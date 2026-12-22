@@ -229,7 +229,7 @@ pub fn suggest_alpha(
             Confidence::High,
             "source has no alpha channel".into(),
         )),
-        AlphaContent::Constant255 if st.alpha_from_mesh() || st.is_roughness_member() => Some((
+        AlphaContent::Constant255 if st.alpha_from_mesh() || st.packs_roughness() => Some((
             AlphaPolicy::Remove,
             Confidence::High,
             "alpha is constant 255".into(),

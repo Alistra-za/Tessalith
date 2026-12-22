@@ -225,7 +225,7 @@ mod tests {
             img: Rgba32F::new(1, 1, px),
             alpha_present,
             domain,
-            roughness_r_squared: false,
+            squared_roughness: None,
             nonfinite_samples: 0,
             source_coverage: None,
         }

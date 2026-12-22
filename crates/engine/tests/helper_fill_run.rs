@@ -796,6 +796,37 @@ fn an_enlarged_target_warns_only_when_it_is_a_colour_map() {
     assert!(bad.is_empty(), "wrong diagnostic: {bad:?}");
 }
 
+/// Note PR4 (plan review round 2): a glossiness hand-set to fill `cnr.a` (coat roughness) is written as it is. An alpha
+/// fill takes no automatic roughness/gloss inversion, so the coat's Roughness kind must not add one.
+#[test]
+fn a_glossiness_filling_coat_roughness_is_not_inverted() {
+    let d = tempfile::tempdir().unwrap();
+    rgb(d.path(), "x_cnr.png");
+    checker(d.path(), "x_glossiness.png", 40, 200);
+    toml(
+        d.path(),
+        "[files.\"textures/a/x_glossiness\"]\nhelper.fills = [\"cnr.a\"]\n",
+    );
+    let p = plan(
+        d.path(),
+        Target::Cs,
+        &["file:**/x_cnr.png.subtype=coat_normal", "format=rgba8"],
+    );
+    let j = job(&p, "x_cnr.png");
+    assert_eq!(j.profile.subtype, Subtype::CoatNormal);
+    assert_eq!(j.status, JobStatus::Ready, "{:#?}", j.warnings);
+    assert_eq!(
+        j.provenance["fill.a"].to_string(),
+        "source:x_glossiness.png:R",
+        "{:?}",
+        j.provenance
+    );
+    run(p);
+    assert_codes(&alpha(d.path(), "x_cnr.dds").1, |x, y| {
+        checker_value(x, y, 40, 200)
+    });
+}
+
 /// Note PB1: cubes are planned before the fills, so a fill that turns its target into a `cubemap` would be written as a
 /// flat 2D texture, and a swizzle on it would lose its alpha. The file fails and says why, with a swizzle or without.
 #[test]

@@ -69,8 +69,9 @@ pub struct Work {
     /// False when the alpha channel was dropped (`remove`); A is 1.0 in `img` and 255 is synthesised at quantise.
     pub alpha_present: bool,
     pub domain: Domain,
-    /// `_rmaos`/`_rfaos`: red is roughness, filtered in squared space by mips.
-    pub roughness_r_squared: bool,
+    /// The channel mips and resize filter in r² space, from the output's kinds
+    /// ([`crate::config::Subtype::squared_roughness_channel`]): R of `_rmaos`/`_rfaos`.
+    pub squared_roughness: Option<usize>,
     /// Source samples (any channel) that were NaN or infinite and were replaced before processing.
     /// Task 37 surfaces a non-zero count as a warning.
     pub nonfinite_samples: u64,
@@ -334,7 +335,7 @@ pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) 
         img,
         alpha_present,
         domain,
-        roughness_r_squared: p.subtype.is_roughness_member(),
+        squared_roughness: p.subtype.squared_roughness_channel(),
         nonfinite_samples,
         source_coverage,
     };
@@ -451,9 +452,10 @@ pub(crate) mod tests {
             domain_for(&p),
             Domain::DualVector(crate::config::HAIR_DUAL_VECTOR)
         );
-        assert!(
+        assert_eq!(
             preprocess(Rgba32F::new(1, 1, [0.5; 4]), &profile(Subtype::SkinRfaos))
-                .roughness_r_squared
+                .squared_roughness,
+            Some(0)
         );
     }
 

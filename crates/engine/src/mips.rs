@@ -199,7 +199,7 @@ pub(crate) fn base_level(work: &Work, p: &Profile, output: Subtype) -> Rgba32F {
 pub(crate) fn weighted_rgb(work: &Work, p: &Profile) -> bool {
     work.alpha_present
         && p.alpha_weighted_mips()
-        && !work.roughness_r_squared
+        && work.squared_roughness.is_none()
         && !matches!(
             work.domain,
             Domain::Normal | Domain::Msn | Domain::SignedRg | Domain::DualVector(_)
@@ -435,8 +435,8 @@ pub(crate) fn clamp_to_footprint(px: &mut [f32; 4], lo: &[f32; 4], hi: &[f32; 4]
 pub(crate) fn finalize(acc: &Rgba32F, work: &Work) -> Rgba32F {
     let mut img = acc.clone();
     for px in &mut img.px {
-        if work.roughness_r_squared {
-            px[0] = px[0].max(0.0).sqrt();
+        if let Some(c) = work.squared_roughness {
+            px[c] = px[c].max(0.0).sqrt();
         }
         match work.domain {
             Domain::Normal | Domain::Msn => normalize_vector(px, work.domain),
@@ -455,9 +455,10 @@ pub fn build_chain(work: &Work, p: &Profile) -> Vec<Rgba32F> {
     build_chain_with(work, p, None)
 }
 
-/// [`build_chain`] with a roughness member's variance bake (spec §6.2): where `bake` adds variance, R is stored as
+/// [`build_chain`] with a packed roughness's variance bake (spec §6.2): where `bake` adds variance, R is stored as
 /// `(min(α² + add, 1))^¼`, α the footprint mean of r²; every other value is bit-identical to [`build_chain`].
-/// A `complex_material` bakes its gloss (G) instead (Note CL40, [`bake_gloss`]); `bake` is ignored on anything else.
+/// A glossiness channel (`complex_material` G) bakes instead (Note CL40, [`bake_gloss`]); `bake` is ignored on
+/// anything else.
 pub fn build_chain_with(work: &Work, p: &Profile, bake: Option<&NormalVariance>) -> Vec<Rgba32F> {
     build_chain_for_output(work, p, bake, p.subtype)
 }
@@ -589,8 +590,8 @@ pub(crate) fn build_chain_for_output(
         return kept_normal_chain(&work.img, n, coat);
     }
     let weighted = weighted_rgb(work, p);
-    let rough = bake.filter(|_| work.roughness_r_squared);
-    let gloss = bake.filter(|_| p.subtype == Subtype::ComplexMaterial);
+    let rough = work.squared_roughness.zip(bake);
+    let gloss = p.subtype.channel_of(ChannelKind::Glossiness).zip(bake);
     let filt = effective_filter(work, p);
     let ringing = anti_ringing(filt);
     let mut out = Vec::with_capacity(n as usize);
@@ -604,20 +605,20 @@ pub(crate) fn build_chain_for_output(
     // The gloss bake's own chain of α = (1 − g)² (Note NU1); stays `None` without the bake.
     let mut gacc: Option<Rgba32F> = None;
     for level in 1..n as usize {
-        let next = match &acc {
-            Some(prev) => downsample(prev, weighted),
-            None if work.roughness_r_squared => {
+        let next = match (&acc, work.squared_roughness) {
+            (Some(prev), _) => downsample(prev, weighted),
+            (None, Some(c)) => {
                 let mut squared = work.img.clone();
                 for px in &mut squared.px {
-                    px[0] *= px[0];
+                    px[c] *= px[c];
                 }
                 downsample(&squared, weighted)
             }
             // A vector chain accumulates from mip 0 as written (unit length unless `normal_base = keep`).
-            None if matches!(work.domain, Domain::Normal | Domain::Msn) => {
+            (None, None) if matches!(work.domain, Domain::Normal | Domain::Msn) => {
                 downsample(&out[0], weighted)
             }
-            None => downsample(&work.img, weighted),
+            (None, None) => downsample(&work.img, weighted),
         };
         let mut fin = finalize(&next, work);
         if let Some(edges) = edges {
@@ -639,24 +640,24 @@ pub(crate) fn build_chain_for_output(
                 }
             }
         }
-        if let Some(b) = rough {
-            bake_roughness(&mut fin, level, b, |i| next.px[i][0]);
+        if let Some((c, b)) = rough {
+            bake_roughness(&mut fin, level, b, c, |i| next.px[i][c]);
         }
-        if let Some(b) = gloss {
+        if let Some((c, b)) = gloss {
             let mean = match gacc.take() {
                 Some(prev) => downsample(&prev, false),
                 None => {
-                    // A float source can hold G outside [0, 1], so the seed clamps it per mip-0 texel.
+                    // A float source can hold gloss outside [0, 1], so the seed clamps it per mip-0 texel.
                     let mut seed = work.img.clone();
                     for px in &mut seed.px {
-                        let r = 1.0 - px[1].clamp(0.0, 1.0);
-                        px[1] = r * r;
+                        let r = 1.0 - px[c].clamp(0.0, 1.0);
+                        px[c] = r * r;
                     }
                     // Unweighted: alpha weights the colour chain by parallax height, not the gloss mean.
                     downsample(&seed, false)
                 }
             };
-            bake_gloss(&mut fin, level, b, |i| mean.px[i][1]);
+            bake_gloss(&mut fin, level, b, c, |i| mean.px[i][c]);
             gacc = Some(mean);
         }
         if let Some(t) = coat {
@@ -668,41 +669,53 @@ pub(crate) fn build_chain_for_output(
     out
 }
 
-/// Spec §6.2 step 4 on R: a texel whose `_n` footprint adds variance gets `(min(α² + add, 1))^¼`, α = `alpha(i)` (the
-/// footprint mean of r²); the rest keep the plain chain's value bit for bit.
+/// Spec §6.2 step 4 on the roughness channel `c` ([`BakeRule::Roughness`]): a texel whose `_n` footprint adds variance
+/// gets `(min(α² + add, 1))^¼`, α = `alpha(i)` (the footprint mean of r²); the rest keep the plain chain's value bit
+/// for bit.
 fn bake_roughness(
     level: &mut Rgba32F,
     index: usize,
     b: &NormalVariance,
+    c: usize,
     alpha: impl Fn(usize) -> f32,
 ) {
     let w = level.width;
     for (i, px) in level.px.iter_mut().enumerate() {
         let add = b.add_at(index, i as u32 % w, i as u32 / w);
         if add > 0.0 {
-            px[0] = baked_roughness(alpha(i), add);
+            px[c] = baked_roughness(alpha(i), add);
         }
     }
 }
 
-/// The opt-in complex `_m` gloss bake (DECISIONS Note CL40): where the `_n` footprint adds variance, G is stored as
-/// `1 − baked_roughness(alpha(i), add)`; the rest keep the plain chain's value bit for bit. `alpha(i)` is the
-/// footprint mean of α = (1 − g)², g clamped per mip-0 texel (Note NU1).
-fn bake_gloss(level: &mut Rgba32F, index: usize, b: &NormalVariance, alpha: impl Fn(usize) -> f32) {
+/// The opt-in complex `_m` gloss bake on the glossiness channel `c` ([`BakeRule::Gloss`], DECISIONS Note CL40): where
+/// the `_n` footprint adds variance, gloss is stored as `1 − baked_roughness(alpha(i), add)`; the rest keep the plain
+/// chain's value bit for bit. `alpha(i)` is the footprint mean of α = (1 − g)², g clamped per mip-0 texel (Note NU1).
+fn bake_gloss(
+    level: &mut Rgba32F,
+    index: usize,
+    b: &NormalVariance,
+    c: usize,
+    alpha: impl Fn(usize) -> f32,
+) {
     let w = level.width;
     for (i, px) in level.px.iter_mut().enumerate() {
         let add = b.add_at(index, i as u32 % w, i as u32 / w);
         if add > 0.0 {
-            px[1] = 1.0 - baked_roughness(alpha(i), add);
+            px[c] = 1.0 - baked_roughness(alpha(i), add);
         }
     }
 }
 
-/// `_cnr` self-bake (owner 2026-10-11, DECISIONS R2): the clamp `t` when a coat normal with
-/// `mips.normal = renormalize_bake` keeps a data alpha (its coat roughness), else `None`.
+/// `_cnr` self-bake (owner 2026-10-11, DECISIONS R2): the clamp `t` when a tangent normal whose alpha is declared
+/// Roughness (`coat_normal`) has `mips.normal = renormalize_bake` and keeps that data alpha, else `None`.
 pub(crate) fn coat_self_bake(p: &Profile, domain: Domain, alpha_present: bool) -> Option<f64> {
-    (p.subtype == Subtype::CoatNormal
-        && domain == Domain::Normal
+    (matches!(
+        p.subtype.normal_family(),
+        Some(NormalFamily::Tangent(TangentGroup::XyzA(
+            ChannelKind::Roughness
+        )))
+    ) && domain == Domain::Normal
         && p.mips.normal == NormalMips::RenormalizeBake
         && alpha_present
         && p.alpha.policy == AlphaPolicy::Data)
@@ -1118,7 +1131,7 @@ pub(crate) mod tests {
             img,
             alpha_present: true,
             domain: Domain::Stored,
-            roughness_r_squared: true,
+            squared_roughness: Some(0),
             nonfinite_samples: 0,
             source_coverage: None,
         };
@@ -1128,6 +1141,55 @@ pub(crate) mod tests {
             "{:?}",
             c[1].px[0]
         );
+    }
+
+    /// Note PR4: only R of `rmaos` and `skin_rfaos` is filtered in r² space; `coat_normal` A and `complex_material` G
+    /// keep a plain mean. 0.2 and 0.4 average to 0.3 plainly and to 0.3162 in r² space, so a kind read that squares
+    /// every Roughness or Glossiness channel fails here.
+    #[test]
+    fn only_packed_roughness_r_is_filtered_in_squared_space() {
+        let mut checked = vec![];
+        for st in Subtype::ALL {
+            let mut p = profile(st);
+            p.mips.filter = MipFilter::Box;
+            p.resize = crate::config::ResizeMode::None;
+            p.mips.levels = MipLevels::Keyword(MipKeyword::Full);
+            let mut img = Rgba32F::new(2, 1, [0.2; 4]);
+            img.px[1] = [0.4; 4];
+            let w = preprocess(img, &p);
+            let channels: &[usize] = match w.domain {
+                Domain::Stored => &[0, 1, 2, 3],
+                Domain::Normal | Domain::Msn => &[3],
+                _ => continue,
+            };
+            let c = build_chain(&w, &p);
+            for &ch in channels {
+                let (a, b) = (w.img.px[0][ch], w.img.px[1][ch]);
+                if (ch == 3 && !w.alpha_present) || a == b {
+                    continue;
+                }
+                let squared = matches!(st, Subtype::Rmaos | Subtype::SkinRfaos) && ch == 0;
+                let want = if squared {
+                    ((a * a + b * b) / 2.0).sqrt()
+                } else {
+                    (a + b) / 2.0
+                };
+                let got = c[1].px[0][ch];
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "{st:?} channel {ch}: {got} vs {want}"
+                );
+                checked.push((st, ch));
+            }
+        }
+        for must in [
+            (Subtype::Rmaos, 0),
+            (Subtype::SkinRfaos, 0),
+            (Subtype::ComplexMaterial, 1),
+            (Subtype::CoatNormal, 3),
+        ] {
+            assert!(checked.contains(&must), "{must:?} not reached: {checked:?}");
+        }
     }
 
     #[test]

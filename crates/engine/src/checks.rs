@@ -2,7 +2,7 @@
 //! neighbour steps. They ride inside the cached [`crate::analyse::Analysis`] (DECISIONS Note CL).
 //! Check 3 (fake resolution) is measured on the export chain instead: [`detail_ratio`], [`low_detail_eligible`].
 use crate::analyse::{code8, AnalyseHints};
-use crate::config::{Category, MipKeyword, MipLevels, Profile, ResizeMode, Subtype};
+use crate::config::{Category, ChannelKind, MipKeyword, MipLevels, Profile, ResizeMode, Subtype};
 use crate::image::Rgba32F;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -99,8 +99,9 @@ pub fn hints_for(suffix: Option<&str>, checks: bool) -> AnalyseHints {
         bands: true,
         curl: suffix == Some("n"),
         steps: match suffix {
-            Some("p") => Some(0),
-            Some("m") => Some(3),
+            Some("p") => Subtype::Height.channel_of(ChannelKind::Height),
+            // `envmask` shares the `_m` suffix and this hint, though its layout holds no height (Note PR4).
+            Some("m") => Subtype::ComplexMaterial.channel_of(ChannelKind::Height),
             _ => None,
         },
     }
@@ -490,6 +491,15 @@ mod tests {
         assert!(hints_for(Some("n"), true).curl && hints_for(Some("n"), true).bands);
         assert_eq!(hints_for(Some("p"), true).steps, Some(0));
         assert_eq!(hints_for(Some("m"), true).steps, Some(3));
+        // Note PR4: an `envmask` keeps the `_m` step hint though its layout holds no height.
+        for (st, steps) in [
+            (Subtype::Height, Some(0)),
+            (Subtype::ComplexMaterial, Some(3)),
+            (Subtype::Envmask, Some(3)),
+            (Subtype::Rmaos, None),
+        ] {
+            assert_eq!(hints_for_subtype(st, true).steps, steps, "{st:?}");
+        }
         assert!(!hints_for(Some("msn"), true).curl);
         assert_eq!(hints_for(Some("n"), false), AnalyseHints::default());
         // Bands are on for every suffix, and for none.

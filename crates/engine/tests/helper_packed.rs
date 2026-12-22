@@ -195,6 +195,162 @@ fn hand_fill_glossiness_into_roughness_is_inverted() {
     );
 }
 
+/// Note PR4: a hand-set fill is stored inverted only for glossiness into a roughness channel and roughness into the
+/// complex `_m` G, and `helper.invert` flips that, over every fillable role and packed target. Catches an inversion
+/// read from the role alone (gloss into `_m` G, or into A, inverted) or from the slot alone.
+#[test]
+fn hand_fill_inversion_follows_role_and_slot() {
+    let targets: [(Target, PackRecipe, bool, &str, RecipeKind, usize); 14] = [
+        (
+            Target::Cs,
+            PackRecipe::Auto,
+            false,
+            "rmaos.r",
+            RecipeKind::Rmaos,
+            0,
+        ),
+        (
+            Target::Cs,
+            PackRecipe::Auto,
+            false,
+            "rmaos.g",
+            RecipeKind::Rmaos,
+            1,
+        ),
+        (
+            Target::Cs,
+            PackRecipe::Auto,
+            false,
+            "rmaos.b",
+            RecipeKind::Rmaos,
+            2,
+        ),
+        (
+            Target::Cs,
+            PackRecipe::Auto,
+            false,
+            "rmaos.a",
+            RecipeKind::Rmaos,
+            3,
+        ),
+        (
+            Target::Cs,
+            PackRecipe::Rfaos,
+            false,
+            "rfaos.r",
+            RecipeKind::Rfaos,
+            0,
+        ),
+        (
+            Target::Cs,
+            PackRecipe::Rfaos,
+            false,
+            "rfaos.g",
+            RecipeKind::Rfaos,
+            1,
+        ),
+        (
+            Target::Cs,
+            PackRecipe::Rfaos,
+            false,
+            "rfaos.b",
+            RecipeKind::Rfaos,
+            2,
+        ),
+        (
+            Target::Cs,
+            PackRecipe::Rfaos,
+            false,
+            "rfaos.a",
+            RecipeKind::Rfaos,
+            3,
+        ),
+        (
+            Target::Cs,
+            PackRecipe::Auto,
+            false,
+            "p.r",
+            RecipeKind::Parallax,
+            0,
+        ),
+        (
+            Target::Vanilla,
+            PackRecipe::Auto,
+            true,
+            "m.r",
+            RecipeKind::CpmM,
+            0,
+        ),
+        (
+            Target::Vanilla,
+            PackRecipe::Auto,
+            true,
+            "m.g",
+            RecipeKind::CpmM,
+            1,
+        ),
+        (
+            Target::Vanilla,
+            PackRecipe::Auto,
+            true,
+            "m.b",
+            RecipeKind::CpmM,
+            2,
+        ),
+        (
+            Target::Vanilla,
+            PackRecipe::Auto,
+            true,
+            "m.a",
+            RecipeKind::CpmM,
+            3,
+        ),
+        (
+            Target::Vanilla,
+            PackRecipe::Auto,
+            false,
+            "m.r",
+            RecipeKind::VanillaM,
+            0,
+        ),
+    ];
+    let mut inverted = vec![];
+    for (target, recipe, complex, id, kind, ch) in targets {
+        for role in RawMap::ALL {
+            for helper_invert in [false, true] {
+                let files = raw(&[("x_h.png", role)]);
+                let s = HelperSel {
+                    invert: helper_invert,
+                    ..fills(&[id])
+                };
+                let (r, u) =
+                    recipes_for_sel(target, &files, recipe, complex, &sel(vec![("x_h.png", s)]));
+                let at = format!("{role:?} -> {id} ({kind:?}), helper.invert {helper_invert}");
+                let r = r
+                    .iter()
+                    .find(|r| r.kind == kind)
+                    .unwrap_or_else(|| panic!("{at}: {u:?}"));
+                let Source { path, invert, .. } = &r.channels[ch] else {
+                    panic!("{at}: {:?}", r.channels[ch]);
+                };
+                assert_eq!(path, Path::new("x_h.png"), "{at}");
+                if invert ^ helper_invert {
+                    inverted.push((role, id));
+                }
+            }
+        }
+    }
+    inverted.dedup();
+    assert_eq!(
+        inverted,
+        [
+            (Glossiness, "rmaos.r"),
+            (Glossiness, "rfaos.r"),
+            (Roughness, "m.g")
+        ]
+    );
+}
+
 #[test]
 fn read_and_invert_apply_to_suggested_slot() {
     let files = raw(&[("x_gloss.png", Glossiness)]);
@@ -527,6 +683,36 @@ fn if_changed_sees_an_invert_toggle_on_a_mixed_source() {
     assert_eq!(run(true), (1, 0), "the toggle flips R and A");
     assert_eq!(run(true), (0, 1));
     assert_eq!(run(false), (1, 0), "and back");
+}
+
+/// Note PR4: a hand-set glossiness is assembled inverted into `_rmaos` R and as it is into A, and only R's provenance
+/// carries `1-`.
+#[test]
+fn hand_filled_glossiness_is_written_inverted_only_into_roughness() {
+    let d = tempfile::tempdir().unwrap();
+    gray(d.path(), "x_glossiness.png");
+    std::fs::write(
+        d.path().join("in/sdc.toml"),
+        "[files.\"x_glossiness\"]\nhelper.fills = [\"rmaos.r\", \"rmaos.a\"]\n",
+    )
+    .unwrap();
+    let p = plan(d.path(), Target::Cs);
+    let j = packed(&p, "x_rmaos.dds");
+    use engine::presets::Provenance;
+    assert_eq!(
+        (&j.provenance["pack.r"], &j.provenance["pack.a"]),
+        (
+            &Provenance::Source("1-x_glossiness.png:R".into()),
+            &Provenance::Source("x_glossiness.png:R".into())
+        )
+    );
+    let pk = j.pack.as_ref().unwrap();
+    let asm = engine::pack::assemble::assemble(pk, pk.gray).unwrap();
+    for (i, px) in asm.image.px.iter().enumerate() {
+        let g = ((i as u32 % 64) * 3) as u8;
+        let q = px.map(|v| (v * 255.0).round() as u8);
+        assert_eq!((q[0], q[3]), (255 - g, g), "texel {i}");
+    }
 }
 
 /// Final re-review I2: two hand-set sources of one role (both `orm`) swap a channel; every slot either way holds a

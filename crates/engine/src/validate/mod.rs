@@ -461,15 +461,17 @@ pub fn validate(inp: &ValidationInput) -> ValidationReport {
                     ));
                 }
             }
-            if let Some((_, _, px)) = ldr.first() {
+            if let (Some((_, _, px)), Some(h)) =
+                (ldr.first(), p.subtype.channel_of(ChannelKind::Height))
+            {
                 let n = px.len().max(1) as f64;
                 let clip = px
                     .iter()
-                    .filter(|q| q[3] <= 4 || q[3] >= CS_COMPLEX_GATE_CODE)
+                    .filter(|q| q[h] <= 4 || q[h] >= CS_COMPLEX_GATE_CODE)
                     .count() as f64
                     / n;
                 // All texels <= 4 is a deliberate "no parallax" _m (the packed default), not a clipped height.
-                let has_height = px.iter().any(|q| q[3] > 4);
+                let has_height = px.iter().any(|q| q[h] > 4);
                 if alpha_present && has_height && clip > 0.25 {
                     w.push(Warning::new(
                         Code::ValMHeightClip,

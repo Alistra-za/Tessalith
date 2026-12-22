@@ -113,15 +113,100 @@ pub enum TangentGroup {
     XyzA(ChannelKind),
 }
 
-/// What a scalar channel holds (Note PR1). Unserialised.
+/// What a scalar channel holds (Notes PR1, PR4). Unserialised.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChannelKind {
-    Specular,
     Roughness,
+    Glossiness,
+    Metallic,
+    Opacity,
+    Height,
+    Ao,
+    Cavity,
+    Curvature,
+    Specular,
+    EnvMask,
+    FuzzMask,
+    FuzzWeight,
+    SubsurfaceMask,
+    SubsurfaceWeight,
     WetMask,
     DetailStrength,
-    /// Meaning not documented.
+    Noise,
+    Gray,
+    /// No meaning of its own: `detail_normal` A (not documented), `landscape_diffuse` A and the generic maps.
     Data,
+}
+
+/// The two grayscale groups (Note PR4): kinds with a treatment of their own, and plain data averaged as stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrayGroup {
+    Treated,
+    PlainData,
+}
+
+/// How a kind's lower mips average it (Note PR4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MipRule {
+    /// The mean of the stored values.
+    Plain,
+    /// The mean of r², stored as its square root.
+    SquaredRoughness,
+    /// [`MipRule::SquaredRoughness`] on r = 1 − g, stored as 1 − r.
+    InverseSquaredRoughness,
+}
+
+/// The normal-variance bake a kind takes when its job carries one (Note PR4; spec §6.2, Note CL40).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BakeRule {
+    /// r = `baked_roughness(mean r², add)`.
+    Roughness,
+    /// g = 1 − `baked_roughness(mean (1 − g)², add)`.
+    Gloss,
+}
+
+impl ChannelKind {
+    pub const fn group(self) -> GrayGroup {
+        use ChannelKind::*;
+        match self {
+            Roughness | Glossiness | Metallic | Opacity | Height => GrayGroup::Treated,
+            Ao | Cavity | Curvature | Specular | EnvMask | FuzzMask | FuzzWeight
+            | SubsurfaceMask | SubsurfaceWeight | WetMask | DetailStrength | Noise | Gray
+            | Data => GrayGroup::PlainData,
+        }
+    }
+
+    /// The kind `1 − x` turns this one into.
+    pub const fn inverse(self) -> Option<ChannelKind> {
+        match self {
+            ChannelKind::Roughness => Some(ChannelKind::Glossiness),
+            ChannelKind::Glossiness => Some(ChannelKind::Roughness),
+            _ => None,
+        }
+    }
+
+    /// Whether 0 and 255 should stay exact (Note LR8): metallic. The guard itself stays a preset field,
+    /// `encoder.channel_guard`, with deliberate exceptions (Note PR5); BC7 keeps it best-effort per subset.
+    pub const fn keeps_extremes(self) -> bool {
+        matches!(self, ChannelKind::Metallic)
+    }
+
+    /// The kind's own rule; [`Subtype::mip_rules`] holds the outputs that do not follow it yet.
+    pub const fn mip_rule(self) -> MipRule {
+        match self {
+            ChannelKind::Roughness => MipRule::SquaredRoughness,
+            ChannelKind::Glossiness => MipRule::InverseSquaredRoughness,
+            _ => MipRule::Plain,
+        }
+    }
+
+    pub const fn bake(self) -> Option<BakeRule> {
+        match self {
+            ChannelKind::Roughness => Some(BakeRule::Roughness),
+            ChannelKind::Glossiness => Some(BakeRule::Gloss),
+            _ => None,
+        }
+    }
 }
 
 /// What a tangent normal's output stores, from its format and alpha policy (Note PR2).
@@ -468,6 +553,26 @@ impl RawMap {
             RawMap::Roughness | RawMap::Glossiness | RawMap::Metallic | RawMap::Ao | RawMap::Orm
         )
     }
+
+    /// The one kind this role holds (Note PR4); `None` for the multi-channel `Orm`, `Rmaos` and `HairFlow`.
+    pub const fn kind(self) -> Option<ChannelKind> {
+        use ChannelKind as K;
+        match self {
+            RawMap::Roughness => Some(K::Roughness),
+            RawMap::Metallic => Some(K::Metallic),
+            RawMap::Ao => Some(K::Ao),
+            RawMap::Specular => Some(K::Specular),
+            RawMap::Glossiness => Some(K::Glossiness),
+            RawMap::Height => Some(K::Height),
+            RawMap::Opacity => Some(K::Opacity),
+            RawMap::Fuzz => Some(K::FuzzMask),
+            RawMap::Curves => Some(K::Curvature),
+            RawMap::Cavity => Some(K::Cavity),
+            RawMap::FuzzWeight => Some(K::FuzzWeight),
+            RawMap::SubsurfaceWeight => Some(K::SubsurfaceWeight),
+            RawMap::Orm | RawMap::Rmaos | RawMap::HairFlow => None,
+        }
+    }
 }
 
 cfg_enum!(PackPrefer, "lowercase" { Prepacked, Raw });
@@ -715,8 +820,110 @@ impl Subtype {
         )
     }
 
-    pub fn is_roughness_member(self) -> bool {
-        matches!(self, Subtype::Rmaos | Subtype::SkinRfaos)
+    /// What each stored channel holds, R, G, B, A (Note PR4); `None` for colour, vector components and unused or
+    /// mirrored channels. A colour alpha stays policy-driven (`alpha_from_mesh`, coverage), not a kind;
+    /// `complex_grass` stores two halves, so it has none.
+    pub const fn channel_layout(self) -> [Option<ChannelKind>; 4] {
+        use ChannelKind::*;
+        const fn r(k: ChannelKind) -> [Option<ChannelKind>; 4] {
+            [Some(k), None, None, None]
+        }
+        const fn a(k: ChannelKind) -> [Option<ChannelKind>; 4] {
+            [None, None, None, Some(k)]
+        }
+        match self {
+            Self::Rmaos => [Some(Roughness), Some(Metallic), Some(Ao), Some(Specular)],
+            Self::SkinRfaos => [Some(Roughness), Some(FuzzMask), Some(Ao), Some(Specular)],
+            Self::ComplexMaterial => [
+                Some(EnvMask),
+                Some(Glossiness),
+                Some(Metallic),
+                Some(Height),
+            ],
+            // `pbr_normal` declares no alpha; a data alpha it keeps is the shared vanilla specular (JS8).
+            Self::Normal | Self::LandscapeNormal | Self::PbrNormal => a(Specular),
+            Self::DetailNormal | Self::LandscapeDiffuse => a(Data),
+            Self::CoatNormal => a(Roughness),
+            Self::SkinWet => a(WetMask),
+            Self::SkinDetail => a(DetailStrength),
+            Self::PbrFuzz => a(FuzzWeight),
+            // A `_coat` output is a `pbr_subsurface` with coat strength in A (Note PR4).
+            Self::PbrSubsurface => a(SubsurfaceWeight),
+            Self::Envmask => r(EnvMask),
+            Self::MsnSpecular => r(Specular),
+            Self::Height => r(Height),
+            Self::SkinSk => r(SubsurfaceMask),
+            Self::ProjectedNoise => r(Noise),
+            Self::Gray => r(Gray),
+            Self::GenericTwoChannel => [Some(Data), Some(Data), None, None],
+            Self::GenericData => [Some(Data); 4],
+            Self::Diffuse
+            | Self::PbrAlbedo
+            | Self::PbrEmissive
+            | Self::Glow
+            | Self::SubsurfaceTint
+            | Self::BacklightTint
+            | Self::UiSky
+            | Self::SkinAlbedo
+            | Self::Cubemap
+            | Self::HdrSky
+            | Self::Msn
+            | Self::Flow
+            | Self::HairNormalFlow
+            | Self::ComplexGrass => [None; 4],
+        }
+    }
+
+    /// The mip rule each channel of this output takes: its kind's [`ChannelKind::mip_rule`], except `coat_normal` A
+    /// and `complex_material` G, which keep a plain mean (Notes PR4, R2, NU1).
+    pub const fn mip_rules(self) -> [MipRule; 4] {
+        let layout = self.channel_layout();
+        let mut rules = [MipRule::Plain; 4];
+        if matches!(self, Self::CoatNormal | Self::ComplexMaterial) {
+            return rules;
+        }
+        let mut c = 0;
+        while c < 4 {
+            if let Some(k) = layout[c] {
+                rules[c] = k.mip_rule();
+            }
+            c += 1;
+        }
+        rules
+    }
+
+    /// The channel this output's mips and resize filter in r² space: R of `rmaos` and `skin_rfaos`.
+    pub const fn squared_roughness_channel(self) -> Option<usize> {
+        let rules = self.mip_rules();
+        let mut c = 0;
+        while c < 4 {
+            if matches!(rules[c], MipRule::SquaredRoughness) {
+                return Some(c);
+            }
+            c += 1;
+        }
+        None
+    }
+
+    /// R holds packed roughness (`rmaos`, `skin_rfaos`): the `_n`'s bake companion, constant-255 alpha removal and
+    /// R10 read this (Note PR4).
+    pub const fn packs_roughness(self) -> bool {
+        matches!(self.channel_layout()[0], Some(ChannelKind::Roughness))
+    }
+
+    /// The first channel that holds `kind`.
+    pub const fn channel_of(self, kind: ChannelKind) -> Option<usize> {
+        let layout = self.channel_layout();
+        let mut c = 0;
+        while c < 4 {
+            if let Some(k) = layout[c] {
+                if k as u8 == kind as u8 {
+                    return Some(c);
+                }
+            }
+            c += 1;
+        }
+        None
     }
 }
 
@@ -1289,7 +1496,6 @@ mod tests {
         assert_eq!(Subtype::Envmask.category(), Category::Grayscale);
         assert_eq!(Subtype::Flow.category(), Category::MixedPacked);
         assert_eq!(Subtype::HdrSky.category(), Category::Hdr);
-        assert!(Subtype::SkinRfaos.is_roughness_member());
         assert!(Subtype::PbrFuzz.is_pbr_color());
         assert!(!Subtype::Glow.is_pbr_color());
         assert_eq!(Subtype::ComplexMaterial.id(), "complex_material");
@@ -1329,6 +1535,181 @@ mod tests {
                 "{st:?}"
             );
             assert_eq!(st.dual_vector().is_some(), st == Subtype::HairNormalFlow);
+        }
+    }
+
+    /// Note PR4: the placement table, one row per sub-type (review section 1 and Rulings 2, 3). Catches a channel put
+    /// on the wrong index (complex gloss in R), rfaos G read as metallic, coat A as plain data, a colour alpha given a
+    /// kind, and a new sub-type left out (the table must list all 35).
+    #[test]
+    fn channel_layout_places_every_sub_type() {
+        use ChannelKind::*;
+        use Subtype as S;
+        let n = None;
+        let r = |k| [Some(k), n, n, n];
+        let a = |k| [n, n, n, Some(k)];
+        let table: [(Subtype, [Option<ChannelKind>; 4]); 35] = [
+            (
+                S::Rmaos,
+                [Some(Roughness), Some(Metallic), Some(Ao), Some(Specular)],
+            ),
+            (
+                S::SkinRfaos,
+                [Some(Roughness), Some(FuzzMask), Some(Ao), Some(Specular)],
+            ),
+            (
+                S::ComplexMaterial,
+                [
+                    Some(EnvMask),
+                    Some(Glossiness),
+                    Some(Metallic),
+                    Some(Height),
+                ],
+            ),
+            (S::Normal, a(Specular)),
+            (S::LandscapeNormal, a(Specular)),
+            (S::PbrNormal, a(Specular)),
+            (S::DetailNormal, a(Data)),
+            (S::CoatNormal, a(Roughness)),
+            (S::SkinWet, a(WetMask)),
+            (S::SkinDetail, a(DetailStrength)),
+            (S::Envmask, r(EnvMask)),
+            (S::MsnSpecular, r(Specular)),
+            (S::Height, r(Height)),
+            (S::SkinSk, r(SubsurfaceMask)),
+            (S::ProjectedNoise, r(Noise)),
+            (S::Gray, r(Gray)),
+            (S::PbrFuzz, a(FuzzWeight)),
+            (S::PbrSubsurface, a(SubsurfaceWeight)),
+            (S::LandscapeDiffuse, a(Data)),
+            (S::GenericTwoChannel, [Some(Data), Some(Data), n, n]),
+            (S::GenericData, [Some(Data); 4]),
+            (S::Msn, [n; 4]),
+            (S::Flow, [n; 4]),
+            (S::HairNormalFlow, [n; 4]),
+            (S::ComplexGrass, [n; 4]),
+            (S::Diffuse, [n; 4]),
+            (S::PbrAlbedo, [n; 4]),
+            (S::PbrEmissive, [n; 4]),
+            (S::Glow, [n; 4]),
+            (S::SubsurfaceTint, [n; 4]),
+            (S::BacklightTint, [n; 4]),
+            (S::UiSky, [n; 4]),
+            (S::SkinAlbedo, [n; 4]),
+            (S::Cubemap, [n; 4]),
+            (S::HdrSky, [n; 4]),
+        ];
+        for st in Subtype::ALL {
+            let want = table
+                .iter()
+                .find(|(s, _)| *s == st)
+                .unwrap_or_else(|| panic!("{st:?} has no row"))
+                .1;
+            assert_eq!(st.channel_layout(), want, "{st:?}");
+            // A declared XYZ + A normal holds its group's kind in A.
+            if let Some(NormalFamily::Tangent(TangentGroup::XyzA(k))) = st.normal_family() {
+                assert_eq!(want[3], Some(k), "{st:?}");
+            }
+        }
+    }
+
+    /// Note PR4: the kind properties and the separate roughness predicates. Catches coat A or complex G given r²
+    /// filtering in this task, a Roughness-anywhere predicate standing in for packed roughness, and a group, inverse
+    /// or guard property moved to the wrong kind.
+    #[test]
+    fn kinds_carry_their_rules() {
+        use ChannelKind::*;
+        let all = [
+            Roughness,
+            Glossiness,
+            Metallic,
+            Opacity,
+            Height,
+            Ao,
+            Cavity,
+            Curvature,
+            Specular,
+            EnvMask,
+            FuzzMask,
+            FuzzWeight,
+            SubsurfaceMask,
+            SubsurfaceWeight,
+            WetMask,
+            DetailStrength,
+            Noise,
+            Gray,
+            Data,
+        ];
+        for k in all {
+            let treated = matches!(k, Roughness | Glossiness | Metallic | Opacity | Height);
+            assert_eq!(k.group() == GrayGroup::Treated, treated, "{k:?}");
+            assert_eq!(k.keeps_extremes(), k == Metallic, "{k:?}");
+            let (inverse, rule, bake) = match k {
+                Roughness => (
+                    Some(Glossiness),
+                    MipRule::SquaredRoughness,
+                    Some(BakeRule::Roughness),
+                ),
+                Glossiness => (
+                    Some(Roughness),
+                    MipRule::InverseSquaredRoughness,
+                    Some(BakeRule::Gloss),
+                ),
+                _ => (None, MipRule::Plain, None),
+            };
+            assert_eq!(
+                (k.inverse(), k.mip_rule(), k.bake()),
+                (inverse, rule, bake),
+                "{k:?}"
+            );
+        }
+        for st in Subtype::ALL {
+            let packed = matches!(st, Subtype::Rmaos | Subtype::SkinRfaos);
+            assert_eq!(st.packs_roughness(), packed, "{st:?}");
+            assert_eq!(
+                st.squared_roughness_channel(),
+                packed.then_some(0),
+                "{st:?}"
+            );
+            let want = std::array::from_fn(|c| {
+                if packed && c == 0 {
+                    MipRule::SquaredRoughness
+                } else {
+                    MipRule::Plain
+                }
+            });
+            assert_eq!(st.mip_rules(), want, "{st:?}");
+        }
+        assert_eq!(Subtype::ComplexMaterial.channel_of(Glossiness), Some(1));
+        assert_eq!(Subtype::ComplexMaterial.channel_of(Height), Some(3));
+        assert_eq!(Subtype::Height.channel_of(Height), Some(0));
+        assert_eq!(Subtype::CoatNormal.channel_of(Roughness), Some(3));
+        assert_eq!(Subtype::Envmask.channel_of(Height), None);
+    }
+
+    /// Note PR4: every one of the 15 raw-map roles (not only `RawMap::ALL`'s eight). Catches fuzz read as weight,
+    /// curves as cavity, and a multi-channel role given one kind.
+    #[test]
+    fn raw_maps_name_their_kind() {
+        use ChannelKind as K;
+        for (role, want) in [
+            (RawMap::Roughness, Some(K::Roughness)),
+            (RawMap::Metallic, Some(K::Metallic)),
+            (RawMap::Ao, Some(K::Ao)),
+            (RawMap::Specular, Some(K::Specular)),
+            (RawMap::Glossiness, Some(K::Glossiness)),
+            (RawMap::Height, Some(K::Height)),
+            (RawMap::Opacity, Some(K::Opacity)),
+            (RawMap::Fuzz, Some(K::FuzzMask)),
+            (RawMap::Orm, None),
+            (RawMap::Curves, Some(K::Curvature)),
+            (RawMap::Cavity, Some(K::Cavity)),
+            (RawMap::Rmaos, None),
+            (RawMap::FuzzWeight, Some(K::FuzzWeight)),
+            (RawMap::SubsurfaceWeight, Some(K::SubsurfaceWeight)),
+            (RawMap::HairFlow, None),
+        ] {
+            assert_eq!(role.kind(), want, "{role:?}");
         }
     }
 

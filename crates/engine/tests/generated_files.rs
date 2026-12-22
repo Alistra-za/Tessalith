@@ -1098,6 +1098,17 @@ fn a_generated_ao_fills_the_flat_b_of_a_prepacked_rfaos() {
         "{:?}",
         pk.channels[1]
     );
+    // Note PR4: the image's own G (its fuzz) is copied by physical channel, not inverted, and recorded as G.
+    let asm = engine::pack::assemble::assemble(pk, pk.gray).unwrap();
+    for (i, px) in asm.image.px.iter().enumerate() {
+        let x = i as u32 % 16;
+        let q = px.map(|v| (v * 255.0).round() as u8);
+        assert_eq!((q[0], q[1]), (120, x as u8 * 10), "texel {i}");
+    }
+    assert_eq!(
+        j.provenance["pack.g"],
+        Provenance::Source("rock_rfaos.png:G".into())
+    );
     assert!(j.warnings.iter().any(|w| w.code == Code::GenAo));
     assert!(!p
         .jobs

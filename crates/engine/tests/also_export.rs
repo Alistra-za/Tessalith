@@ -2535,6 +2535,52 @@ fn derive_sets_applies_a_cavity_maps_helper_invert() {
     ));
 }
 
+/// Note PR4: Also reads a pre-packed `_rmaos` by physical channel (R roughness, G metallic, B AO, none inverted) and
+/// a packed one through its recipe's sources, where a glossiness sits inverted in R and a metallic plain in G.
+#[test]
+fn derive_sets_read_the_rmaos_slots_by_physical_channel() {
+    use engine::config::RawMap;
+    use engine::pack::ChannelSource::Source;
+    let derived = |m: &Path, loc: &Path| {
+        let p = Engine::new()
+            .unwrap()
+            .plan(
+                request(m, &loc.join("Mod PBR")),
+                &Reporter::new(Arc::new(NullSink), "t"),
+                &CancelToken::default(),
+            )
+            .unwrap();
+        let set = derive_sets(&p, &BTreeSet::new()).0.remove(0);
+        [set.rough, set.metal, set.ao]
+    };
+    let (_d, m, loc) = project(steel);
+    for (c, src) in derived(&m, &loc).iter().enumerate() {
+        assert!(
+            matches!(src, Source { path, role: RawMap::Rmaos, invert: false, channel: Some(ch) }
+                if path.ends_with("steel_rmaos.png") && usize::from(*ch) == c),
+            "channel {c}: {src:?}"
+        );
+    }
+    let (_d, m, loc) = project(|m| {
+        let d = m.join("textures/pbr/arm");
+        png(&d.join("steel.png"), 16, 16, [200, 200, 200, 255]);
+        png(&d.join("steel_n.png"), 16, 16, [128, 128, 255, 255]);
+        png(&d.join("steel_glossiness.png"), 16, 16, [60, 60, 60, 255]);
+        png(&d.join("steel_metallic.png"), 16, 16, [230, 230, 230, 255]);
+    });
+    let [rough, metal, _] = derived(&m, &loc);
+    assert!(
+        matches!(&rough, Source { path, role: RawMap::Glossiness, invert: true, .. }
+            if path.ends_with("steel_glossiness.png")),
+        "{rough:?}"
+    );
+    assert!(
+        matches!(&metal, Source { path, role: RawMap::Metallic, invert: false, .. }
+            if path.ends_with("steel_metallic.png")),
+        "{metal:?}"
+    );
+}
+
 // ---- Note FM: no zip, no sums file, no report; files the run did not write are noted ----
 
 /// Every name in `loc` (not below it) but the opened folder `Mod`.

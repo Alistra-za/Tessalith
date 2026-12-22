@@ -248,9 +248,9 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
     }
     let weighted = mips::weighted_rgb(work, p);
     let filt = mips::effective_filter(work, p);
-    if work.roughness_r_squared {
+    if let Some(c) = work.squared_roughness {
         for px in &mut work.img.px {
-            px[0] *= px[0];
+            px[c] *= px[c];
         }
     }
     let grown = (to.0.max(w), to.1.max(h));
@@ -284,8 +284,8 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
         work.img = out;
     }
     for px in &mut work.img.px {
-        if work.roughness_r_squared {
-            px[0] = px[0].max(0.0).sqrt();
+        if let Some(c) = work.squared_roughness {
+            px[c] = px[c].max(0.0).sqrt();
         }
         // Only the polyphase pass overshoots (M8): a box resize and linear interpolation stay in range, so a float
         // LDR source keeps any value > 1 until Quantise, as without resize.
@@ -1114,7 +1114,7 @@ mod tests {
         let mut img = Rgba32F::new(3, 1, [0.0, 0.0, 0.0, 1.0]);
         img.px[1][0] = 1.0;
         let w = preprocess(img, &profile(Subtype::Rmaos));
-        assert!(w.roughness_r_squared);
+        assert_eq!(w.squared_roughness, Some(0));
         assert_eq!((w.img.width, w.img.height), (2, 1));
         // mean r² = (1 * 0 + 0.5 * 1) / 1.5 = 1/3, R = √(1/3); the area mean of r would be 1/3.
         let want = (1.0f64 / 3.0).sqrt();

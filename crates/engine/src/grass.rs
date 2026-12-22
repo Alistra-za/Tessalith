@@ -121,7 +121,7 @@ pub(crate) fn build(
         img: Rgba32F::new(0, 0, [0.0; 4]),
         alpha_present: p.alpha.policy != AlphaPolicy::Remove,
         domain: Domain::Stored,
-        roughness_r_squared: false,
+        squared_roughness: None,
         nonfinite_samples: tw.nonfinite_samples + bw.nonfinite_samples,
         source_coverage: None,
     };

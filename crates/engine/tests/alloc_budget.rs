@@ -335,7 +335,7 @@ fn growing_one_axis_does_not_copy_the_other() {
             img,
             alpha_present: true,
             domain: Domain::LinearLight,
-            roughness_r_squared: false,
+            squared_roughness: None,
             nonfinite_samples: 0,
             source_coverage: None,
         };

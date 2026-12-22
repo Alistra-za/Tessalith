@@ -16,7 +16,7 @@ pub(crate) fn work(img: Rgba32F, domain: Domain, alpha: bool) -> Work {
         img,
         alpha_present: alpha,
         domain,
-        roughness_r_squared: false,
+        squared_roughness: None,
         nonfinite_samples: 0,
         source_coverage: None,
     }

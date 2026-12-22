@@ -657,6 +657,11 @@ fn complex_m_takes_metallic_from_the_orm_blue() {
     assert_channel(px, 0, 4, m);
     assert_channel(px, 1, 4, |x, y| 255 - r(x, y));
     assert_channel(px, 2, 4, m);
+    // Note PR4: the ORM's G (roughness) is the inverted source; its B (metallic) is not.
+    let job = planned(&o, "iron_orm.png");
+    assert_eq!(job["provenance"]["pack.r"], "source:iron_orm.png:B");
+    assert_eq!(job["provenance"]["pack.g"], "source:1-iron_orm.png:G");
+    assert_eq!(job["provenance"]["pack.b"], "source:iron_orm.png:B");
 }
 
 /// Note AZ (ruling 3): a vanilla set with only glossiness and height packs the complex `_m` when its shader is set to

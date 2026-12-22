@@ -2,7 +2,7 @@
 //! so packed and pre-packed roughness jobs participate, and reports the decision on both the set and its files.
 use super::{bake_shift, BakeJob};
 use crate::codes::{Code, Warning};
-use crate::config::{ColorContent, NormalMips, Profile, RawMap, Subtype, Target};
+use crate::config::{ChannelKind, ColorContent, NormalMips, Profile, RawMap, Subtype, Target};
 use crate::discover::{InputFile, InputKind, IMAGE_EXTS};
 use crate::group::{split_suffix_with, TextureSet};
 use crate::policy::{JobStatus, Provenance, ResolvedJob};
@@ -390,12 +390,12 @@ fn first_of(jobs: &[ResolvedJob], idx: &[usize], st: Subtype) -> Option<usize> {
         .min_by(|&a, &b| jobs[a].input.cmp(&jobs[b].input))
 }
 
-/// The set's roughness members that are (or will be) written.
+/// The set's packed roughness outputs (`_rmaos`, `_rfaos`; Note PR4) that are (or will be) written.
 fn roughness_members(jobs: &[ResolvedJob], idx: &[usize]) -> Vec<usize> {
     idx.iter()
         .copied()
         .filter(|&i| {
-            !is_dds(&jobs[i]) && jobs[i].profile.subtype.is_roughness_member() && writable(&jobs[i])
+            !is_dds(&jobs[i]) && jobs[i].profile.subtype.packs_roughness() && writable(&jobs[i])
         })
         .collect()
 }
@@ -488,7 +488,7 @@ pub(crate) fn plan_bakes_in(
         let producer = key(&group.producer);
         let Some(&m) = of(&producer).iter().find(|&&i| {
             let j = &jobs[i];
-            j.profile.subtype.is_roughness_member()
+            j.profile.subtype.packs_roughness()
                 && j.profile.subtype == group.subtype
                 && j.pack.is_none().then_some(&j.input) == group.source.as_ref()
         }) else {
@@ -625,7 +625,11 @@ pub(crate) fn plan_gloss_bakes_in(
             .copied()
             .filter(|&i| {
                 !is_dds(&jobs[i])
-                    && jobs[i].profile.subtype == Subtype::ComplexMaterial
+                    && jobs[i]
+                        .profile
+                        .subtype
+                        .channel_of(ChannelKind::Glossiness)
+                        .is_some()
                     && writable(&jobs[i])
             })
             .collect();

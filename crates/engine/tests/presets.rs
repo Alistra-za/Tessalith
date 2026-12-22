@@ -200,6 +200,55 @@ fn the_per_type_bc7_settings_follow_the_table() {
     }
 }
 
+/// Note PR5: the channel guard and the metallic kind agree in both directions over every built-in preset, target and
+/// sub-type, with the deliberate exceptions listed (LR8): `skin_rfaos` G (fuzz) and `complex_material` G (gloss) are
+/// guarded, `complex_material` B (metallic) is not. A new packed layout with an unguarded metallic channel, or a guard
+/// on another kind, fails here; so does an exception that stops being one.
+#[test]
+fn guarded_channels_hold_metallic_or_a_listed_exception() {
+    use Subtype::*;
+    let guarded_other = [(SkinRfaos, 1), (ComplexMaterial, 1)];
+    let unguarded_metallic = [(ComplexMaterial, 2)];
+    let r = PresetRegistry::builtin().unwrap();
+    let mut ids: Vec<String> = r.selectable().iter().map(|p| p.id.clone()).collect();
+    ids.push(BASE_ID.into());
+    let mut metallic = 0;
+    for id in &ids {
+        for target in [Target::Cs, Target::Vanilla] {
+            for st in Subtype::ALL {
+                let p = r.profile(id, target, st).unwrap();
+                let g = p.encoder.channel_guard;
+                let layout = st.channel_layout();
+                for (c, guarded) in [g.r, g.g, g.b].into_iter().enumerate() {
+                    let at = format!("{id}/{target:?}/{st:?} channel {c}");
+                    let keeps = layout[c].is_some_and(ChannelKind::keeps_extremes);
+                    let other = guarded_other.contains(&(st, c));
+                    let unguarded = unguarded_metallic.contains(&(st, c));
+                    assert!(
+                        !other || !keeps,
+                        "{at}: a listed non-metallic guard holds metallic"
+                    );
+                    assert!(
+                        !unguarded || keeps,
+                        "{at}: a listed unguarded metallic is not metallic"
+                    );
+                    assert_eq!(guarded, (keeps && !unguarded) || other, "{at}");
+                    metallic += usize::from(keeps);
+                }
+                // No layout holds metallic in A today; one that did would keep it through `alpha.exact_opaque`.
+                if layout[3].is_some_and(ChannelKind::keeps_extremes) {
+                    assert!(p.alpha.exact_opaque, "{id}/{target:?}/{st:?} A");
+                }
+            }
+        }
+    }
+    assert_eq!(
+        metallic,
+        ids.len() * 2 * 2,
+        "rmaos G and complex B per preset and target"
+    );
+}
+
 /// Note NC (NC7): `pbr_subsurface` and `pbr_fuzz` keep their alpha as a weight, so `sdc-base` guards it with the
 /// channel guard's A (`alpha.exact_opaque`) and guards no colour channel.
 #[test]

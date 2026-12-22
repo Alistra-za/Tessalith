@@ -30,7 +30,7 @@ fn ref_kind(prep: &Prepared, p: &Profile) -> RefKind {
             weighted: prep.weighted,
         },
         Domain::Stored => RefKind::Stored {
-            roughness_r: p.subtype.is_roughness_member(),
+            roughness_r: p.subtype.squared_roughness_channel() == Some(0),
         },
         Domain::Normal
             if crate::mips::keeps_normal_lengths(
@@ -493,12 +493,11 @@ fn score_level(
     let d = codes(&raw_d);
     let mut scoring = scored_channels(p, prep.alpha_present, kind);
     if i > 0 && job.bake.is_some() {
-        if p.subtype.is_roughness_member() {
-            scoring.rgb.retain(|&c| c != 0);
-        }
-        if p.subtype == Subtype::ComplexMaterial {
-            scoring.rgb.retain(|&c| c != 1);
-        }
+        let baked = [
+            p.subtype.squared_roughness_channel(),
+            p.subtype.channel_of(crate::config::ChannelKind::Glossiness),
+        ];
+        scoring.rgb.retain(|&c| !baked.contains(&Some(c)));
     }
     if i > 0 && crate::mips::coat_self_bake(p, prep.domain, prep.alpha_present).is_some() {
         scoring.alpha = AlphaScore::None;

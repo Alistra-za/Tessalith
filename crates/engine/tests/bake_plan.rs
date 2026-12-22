@@ -292,6 +292,42 @@ fn a_packed_rfaos_fits_to_its_canvas() {
     );
 }
 
+/// Note PR4: only packed roughness (`_rmaos`, `_rfaos`) is the `_n`'s bake companion. A `_cnr` (Roughness in A) or a
+/// complex `_m` (Glossiness in G) beside an `_n` leaves the `_n` without one and takes no roughness bake.
+#[test]
+fn coat_and_complex_m_are_no_roughness_companion() {
+    let d = tempfile::tempdir().unwrap();
+    normal(d.path(), "textures/pbr/iron_n.png", 64, 64);
+    normal_with_alpha(d.path(), "textures/pbr/iron_cnr.png", 64, 64, 90);
+    normal(d.path(), "textures/pbr/bolt_n.png", 64, 64);
+    rough(d.path(), "textures/pbr/bolt_m.png", 64, 64);
+    let (p, _) = plan(req(
+        d.path(),
+        &["file:**/bolt_m.png.subtype=complex_material"],
+    ));
+    assert_eq!(job(&p, "iron_cnr.png").profile.subtype, Subtype::CoatNormal);
+    assert_eq!(
+        job(&p, "bolt_m.png").profile.subtype,
+        Subtype::ComplexMaterial
+    );
+    for tail in ["iron_n.png", "bolt_n.png"] {
+        let j = job(&p, tail);
+        assert_eq!(set_codes(j), vec![Code::SetMissingCompanion], "{tail}");
+    }
+    for tail in ["iron_cnr.png", "bolt_m.png"] {
+        let j = job(&p, tail);
+        assert!(j.bake.is_none(), "{tail}");
+        assert!(set_codes(j).is_empty(), "{tail}: {:?}", j.warnings);
+    }
+    rough(d.path(), "textures/pbr/iron_rfaos.png", 64, 64);
+    let (p, _) = plan(req(
+        d.path(),
+        &["file:**/bolt_m.png.subtype=complex_material"],
+    ));
+    assert!(job(&p, "iron_rfaos.png").bake.is_some());
+    assert!(set_codes(job(&p, "iron_n.png")).is_empty());
+}
+
 #[test]
 fn a_lone_n_or_a_lone_rmaos_in_a_pbr_set_is_set_missing_companion_info() {
     let d = tempfile::tempdir().unwrap();

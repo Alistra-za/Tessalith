@@ -8,7 +8,7 @@ use crate::settings::ChecksSettings;
 use engine::analyse::{Analysis, ChannelStats};
 use engine::checks::{BandCounts, CheckStats};
 use engine::codes::{Code, Warning};
-use engine::config::{NormalFamily, Subtype};
+use engine::config::{ChannelKind, NormalFamily, Subtype};
 use engine::policy::ResolvedJob;
 use engine::presets::AlphaContent;
 use engine::shader::Shader;
@@ -171,18 +171,23 @@ fn parallax_checks(
     s: &CheckStats,
     neutral: HeightNeutral,
 ) -> Vec<Warning> {
-    let cpm = job.profile.subtype == Subtype::ComplexMaterial;
-    let (c, b, what): (&ChannelStats, &BandCounts, &str) = match job.profile.subtype {
-        Subtype::Height => (&a.channels[0], &s.bands[0], "_p"),
+    let st = job.profile.subtype;
+    let cpm = st == Subtype::ComplexMaterial;
+    let what = match st {
+        Subtype::Height => "_p",
         // CL1 (review M2): without source alpha A reads 1.0 everywhere, so its bands say nothing; the engine's
         // ALPHA-PARALLAX-NO-ALPHA already names that case.
         Subtype::ComplexMaterial
             if job.profile.alpha.parallax == Some(true) && a.alpha != AlphaContent::None =>
         {
-            (&a.channels[3], &s.bands[3], "_m alpha")
+            "_m alpha"
         }
         _ => return vec![],
     };
+    let Some(h) = st.channel_of(ChannelKind::Height) else {
+        return vec![];
+    };
+    let (c, b): (&ChannelStats, &BandCounts) = (&a.channels[h], &s.bands[h]);
     if neutral == HeightNeutral::NotHeight || s.texels == 0 {
         return vec![];
     }

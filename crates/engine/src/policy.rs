@@ -2750,7 +2750,7 @@ fn check_profile_with(
     // M2.5 (spec §6.4): the neutral roughness (0..=1) of the sub-types whose recipe reads it: `_rmaos`/`_rfaos` and
     // complex `_m`. The check also fires for a pre-packed file of that sub-type, which never reads the value; that is
     // harmless (the value is a profile-wide setting, so a bad one is worth flagging wherever it shows up).
-    if (st.is_roughness_member() || st == Subtype::ComplexMaterial)
+    if (st.packs_roughness() || st == Subtype::ComplexMaterial)
         && !(0.0..=1.0).contains(&p.packing.roughness_default)
     {
         add(
@@ -2761,8 +2761,8 @@ fn check_profile_with(
             ),
         );
     }
-    // Spec §6.2 clamp t (DECISIONS Note E, R2): read where a bake writes, a roughness member or a `_cnr`.
-    if (st.is_roughness_member() || st == Subtype::CoatNormal)
+    // Spec §6.2 clamp t (DECISIONS Note E, R2): read where a bake writes, a packed roughness or a `_cnr` (Note PR4).
+    if (st.packs_roughness() || st == Subtype::CoatNormal)
         && (p.mips.bake_clamp.is_nan() || p.mips.bake_clamp <= 0.0 || p.mips.bake_clamp > 1.0)
     {
         add(
@@ -2872,7 +2872,7 @@ fn check_profile_with(
         );
     }
     // DECISIONS R10: roughness is linear data. sRGB content would decode it before the mips and the variance bake.
-    if st.is_roughness_member() && p.color.content == ColorContent::Srgb {
+    if st.packs_roughness() && p.color.content == ColorContent::Srgb {
         add(
             TagContentMismatch,
             "roughness member with sRGB content: roughness is linear data, so it is not variance-baked".into(),
@@ -4345,5 +4345,93 @@ mod tests {
         let mut p = base(Diffuse);
         p.category = Category::Normal;
         assert!(codes(&p).contains(&Code::ChanNormalLength), "{p:?}");
+    }
+
+    /// Note PR4: the four roughness memberships stay separate literal sets over every sub-type. Catches one
+    /// "has a Roughness kind" predicate (coat joining the constant-255 removal or R10, complex leaving the default
+    /// range check or joining the clamp check) and a packed-roughness predicate that drops `skin_rfaos`.
+    #[test]
+    fn roughness_rules_keep_their_sub_type_memberships() {
+        use Subtype::*;
+        let registry = PresetRegistry::builtin().unwrap();
+        let input = InputFile {
+            path: "src/rock.png".into(),
+            rel: "rock.png".into(),
+            game_path: "textures/a/rock.png".into(),
+            output: "out/rock.dds".into(),
+            kind: crate::discover::InputKind::Image,
+            real_rel: None,
+        };
+        let set = TextureSet {
+            key: "k".into(),
+            members: vec![0],
+            suffixes: BTreeSet::new(),
+            shared_skin: false,
+            shares: vec![],
+        };
+        let info = SourceInfo {
+            bit_depth: 8,
+            channels: 4,
+            has_alpha: true,
+            is_float: false,
+            stored_half: false,
+        };
+        let a = crate::analyse::analyse(
+            &crate::image::Rgba32F::new(4, 4, [0.2, 0.5, 0.8, 1.0]),
+            &info,
+        );
+        let facts = FileFacts {
+            input: &input,
+            suffix: None,
+            alias: None,
+            set: &set,
+            analysis: &a,
+            info: &info,
+        };
+        let says = |p: &Profile, code: Code, text: &str| {
+            check_profile(p, &facts, false)
+                .iter()
+                .any(|w| w.code == code && w.message.contains(text))
+        };
+        let packed = [Rmaos, SkinRfaos];
+        for st in Subtype::ALL {
+            let removes = matches!(
+                crate::suggest::suggest_alpha(st, crate::presets::AlphaContent::Constant255, 0.0),
+                Some((AlphaPolicy::Remove, ..))
+            );
+            assert_eq!(
+                removes,
+                st.alpha_from_mesh() || packed.contains(&st),
+                "constant-255 alpha {st:?}"
+            );
+            let base = registry.base_profile(Target::Cs, st);
+            let mut p = base.clone();
+            p.packing.roughness_default = 1.5;
+            assert_eq!(
+                says(&p, Code::CfgInvalid, "packing.roughness_default"),
+                matches!(st, Rmaos | SkinRfaos | ComplexMaterial),
+                "roughness_default {st:?}"
+            );
+            for clamp in [0.0, 1.5, f64::NAN] {
+                let mut p = base.clone();
+                p.mips.bake_clamp = clamp;
+                assert_eq!(
+                    says(&p, Code::CfgInvalid, "mips.bake_clamp"),
+                    matches!(st, Rmaos | SkinRfaos | CoatNormal),
+                    "bake_clamp {clamp} {st:?}"
+                );
+            }
+            let mut p = base.clone();
+            p.color.content = ColorContent::Srgb;
+            assert_eq!(
+                says(
+                    &p,
+                    Code::TagContentMismatch,
+                    "roughness member with sRGB content"
+                ),
+                packed.contains(&st),
+                "R10 {st:?}"
+            );
+        }
     }
 }

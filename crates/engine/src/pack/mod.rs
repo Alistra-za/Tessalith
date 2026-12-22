@@ -4,7 +4,7 @@
 pub mod assemble;
 pub mod plan;
 
-use crate::config::{GraySource, PackRecipe, PackingSpec, RawMap, Subtype, Target};
+use crate::config::{ChannelKind, GraySource, PackRecipe, PackingSpec, RawMap, Subtype, Target};
 use crate::policy::SourceStamp;
 use crate::presets::Provenance;
 use schemars::JsonSchema;
@@ -105,6 +105,20 @@ impl Slot {
             Slot::EnvMask => "env_mask",
             Slot::Height => "height",
             Slot::Fuzz => "fuzz",
+        }
+    }
+
+    /// The kind the slot holds (Note PR4).
+    pub const fn kind(self) -> ChannelKind {
+        match self {
+            Slot::Roughness => ChannelKind::Roughness,
+            Slot::Glossiness => ChannelKind::Glossiness,
+            Slot::Metallic => ChannelKind::Metallic,
+            Slot::Ao => ChannelKind::Ao,
+            Slot::Specular => ChannelKind::Specular,
+            Slot::EnvMask => ChannelKind::EnvMask,
+            Slot::Height => ChannelKind::Height,
+            Slot::Fuzz => ChannelKind::FuzzMask,
         }
     }
 }
@@ -546,10 +560,8 @@ pub fn recipes_for_sel(
                 }
             }
             // Glossiness into a roughness slot (or back) is stored inverted, as a suggested source is.
-            let invert = matches!(
-                (r.role, slot_of(kind, ch)),
-                (Glossiness, Some(Slot::Roughness)) | (Roughness, Some(Slot::Glossiness))
-            );
+            let inverse = r.role.kind().and_then(ChannelKind::inverse);
+            let invert = slot_of(kind, ch).is_some_and(|s| Some(s.kind()) == inverse);
             let old = std::mem::replace(
                 &mut recipe.channels[ch],
                 ChannelNeed::Source {
@@ -832,6 +844,41 @@ pub fn source_fill(pk: &PackJob, s: &PackSource) -> String {
 #[cfg(test)]
 mod tests {
     use super::common_size;
+    use super::{slot_of, ChannelKind, RecipeKind, Slot};
+
+    /// Note PR4: every recipe channel holds, as a slot, the kind its output sub-type's layout places there; the
+    /// mirrored and opaque fillers are no slot and no kind. Catches `Slot::Fuzz` read as metallic or weight and a
+    /// recipe whose channel order drifts from its output's layout.
+    #[test]
+    fn recipe_slots_hold_their_outputs_kinds() {
+        for (slot, kind) in [
+            (Slot::Roughness, ChannelKind::Roughness),
+            (Slot::Glossiness, ChannelKind::Glossiness),
+            (Slot::Metallic, ChannelKind::Metallic),
+            (Slot::Ao, ChannelKind::Ao),
+            (Slot::Specular, ChannelKind::Specular),
+            (Slot::EnvMask, ChannelKind::EnvMask),
+            (Slot::Height, ChannelKind::Height),
+            (Slot::Fuzz, ChannelKind::FuzzMask),
+        ] {
+            assert_eq!(slot.kind(), kind, "{slot:?}");
+        }
+        for kind in [
+            RecipeKind::Rmaos,
+            RecipeKind::Rfaos,
+            RecipeKind::Parallax,
+            RecipeKind::CpmM,
+            RecipeKind::VanillaM,
+        ] {
+            for (ch, want) in kind.subtype().channel_layout().into_iter().enumerate() {
+                assert_eq!(
+                    slot_of(kind, ch).map(Slot::kind),
+                    want,
+                    "{kind:?} channel {ch}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn common_size_is_the_largest_of_one_aspect() {
