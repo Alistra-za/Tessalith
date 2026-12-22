@@ -1033,6 +1033,7 @@ fn check_family_fixtures(d: &Path, identity: &BTreeMap<String, Value>) {
     }
     // BC5 rebuilds Z, so the written X and Y are the unit direction's, not the authored codes.
     for name in ["detail_opaque", "bumpy_n"] {
+        assert!(job(&on, name).bake.is_none(), "{name}");
         let dds = engine::dds::read_dds(
             &std::fs::read(out_dir(d, "fam/").join(format!("textures/f/{name}.dds"))).unwrap(),
         )
@@ -1060,10 +1061,9 @@ fn check_family_fixtures(d: &Path, identity: &BTreeMap<String, Value>) {
             kept / n
         );
     }
-    assert!(
-        on.shaders
-            .values()
-            .any(|s| s.shader == engine::shader::Shader::Pbr),
+    assert_eq!(
+        on.shaders[&job(&on, "bumpy_n").set_key].shader,
+        engine::shader::Shader::Pbr,
         "{:?}",
         on.shaders
     );
