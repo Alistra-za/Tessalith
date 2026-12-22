@@ -21,6 +21,9 @@ const RMAOS: &str = "pbr/iron_rmaos.png";
 const RMAOS2: &str = "pbr/steel_rmaos.png";
 const CNR: &str = "pbr/coat_cnr.png";
 const M: &str = "clutter/bolt_m.png";
+/// The 8 x 8 normal of [`SMALL_M`], which is 16 x 16 like every other file.
+const SMALL_N: &str = "clutter/small_n.png";
+const SMALL_M: &str = "clutter/small_m.png";
 const WALL: &str = "clutter/wall.png";
 const DOOR: &str = "clutter/door.png";
 const NOTHING_BAKES: &str = "no effect: no normal map bakes into this texture";
@@ -40,6 +43,7 @@ fn project(dir: &Path, files: &[&str], extra: &[(&str, &str)]) -> AppModel {
     for key in files {
         let p = root.join(key);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let side = if *key == SMALL_N { 8 } else { 16 };
         let x_of = |x: u32| if x.is_multiple_of(2) { 242u8 } else { 13 };
         let (st, img) = match key.rsplit_once('_').map(|k| k.1) {
             Some("n.png") => (
@@ -48,7 +52,7 @@ fn project(dir: &Path, files: &[&str], extra: &[(&str, &str)]) -> AppModel {
                 } else {
                     "normal"
                 },
-                ImageBuffer::from_fn(16, 16, |x, _| Rgba([x_of(x), 128, 183, 255])),
+                ImageBuffer::from_fn(side, side, |x, _| Rgba([x_of(x), 128, 183, 255])),
             ),
             Some("cnr.png") => (
                 "coat_normal",
@@ -366,6 +370,43 @@ fn a_coat_normals_hint_follows_the_mip_levels_through_a_partial_plan() {
         idle(h.state_mut());
         h.run();
         assert_eq!(hint(&h), want, "{levels}: after the full plan");
+    }
+}
+
+/// A normal half its `_m`'s size adds from mip 2 on. Catches a bake taken as an effect when no written mip's texel covers
+/// two normal texels, and a level count or shift read from before the edit.
+#[test]
+fn a_bake_that_adds_nothing_in_any_written_mip_says_so() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(
+        d.path(),
+        &[SMALL_N, SMALL_M],
+        &[
+            (SMALL_N, "mips = { normal = \"renormalize_bake\" }"),
+            (SMALL_M, "mips = { levels = 3 }"),
+        ],
+    );
+    m.select_item(SMALL_M);
+    let mut h = harness(m);
+    let bakes = hint(&h);
+    assert!(
+        !bakes.is_empty() && !bakes.starts_with("no effect"),
+        "premise: three levels bake: {bakes}"
+    );
+    let small = "no effect: the normal map is too small for these mipmaps";
+    for (levels, want) in [(2, small), (3, bakes.as_str())] {
+        let (partial, full) = held_edit(h.state_mut(), |m| {
+            m.set_field(SMALL_M, "mips.levels", json!(levels));
+        });
+        for (what, plan) in [("partial", partial), ("full", full)] {
+            h.state_mut().handle_held(plan);
+            h.run();
+            let shift = job(h.state(), SMALL_M).bake.as_ref().map(|b| b.shift);
+            assert_eq!(shift, Some(-1), "premise: {levels} levels, {what}");
+            assert_eq!(hint(&h), want, "{levels} levels, {what} plan");
+        }
+        h.state_mut().hold_plan_results = false;
+        idle(h.state_mut());
     }
 }
 

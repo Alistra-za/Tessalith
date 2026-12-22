@@ -272,7 +272,8 @@ impl BakeJob {
 
     /// Peak bytes the bake holds, for `--mem-budget` admission (DECISIONS R4, Task 7 review I2): the `_n`'s
     /// [`decode_peak`], plus the fit term (`w * h * 23` for a member-sized resample and pyramid when `fit` is set).
-    /// Each part is 0 when the `_n`'s header cannot be read (the load then fails with its own error).
+    /// The decode part is 0 when the `_n`'s header cannot be read (the load then fails with its own error); the fit term
+    /// stays.
     pub fn estimated_bytes(&self) -> u64 {
         // A fit also holds the member-sized resample and its pyramid (~23 per member texel).
         let fit = self

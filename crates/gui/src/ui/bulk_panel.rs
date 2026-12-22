@@ -445,9 +445,9 @@ fn row(
     }
     // E14: the note names options and counts, so it can outgrow the column: truncated, the whole text on hover with
     // the skip reasons under it (rule 3.4).
-    let text = r.note();
+    let text = r.hover.lines().next().unwrap_or_default();
     let note = ui.add(
-        egui::Label::new(egui::RichText::new(&text).small().weak())
+        egui::Label::new(egui::RichText::new(text).small().weak())
             .truncate()
             .show_tooltip_when_elided(false),
     );

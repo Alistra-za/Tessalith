@@ -946,10 +946,13 @@ pub fn bake_limit_idle(job: &ResolvedJob, field: &str, mips: Option<u32>) -> Opt
         return Some("out of range: use more than 0, up to 1");
     }
     if p.subtype != Subtype::CoatNormal {
-        return job
-            .bake
-            .is_none()
-            .then_some("no effect: no normal map bakes into this texture");
+        let Some(b) = &job.bake else {
+            return Some("no effect: no normal map bakes into this texture");
+        };
+        // `NormalVariance::add_at` is 0 where a texel covers at most one normal texel.
+        return mips
+            .is_some_and(|n| i64::from(n) - 1 + i64::from(b.shift) < 1)
+            .then_some("no effect: the normal map is too small for these mipmaps");
     }
     if p.mips.normal != NormalMips::RenormalizeBake {
         Some("no effect while Normal handling is Renormalise")
