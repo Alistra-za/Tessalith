@@ -209,6 +209,7 @@ fn cube_section_alone(
         facts: None,
         analysis: None,
         retype: sdc_gui::model::format_rule::Retype::No,
+        mips: None,
     };
     let head = sdc_gui::ui::group::GroupHead {
         title: "Cubemap",

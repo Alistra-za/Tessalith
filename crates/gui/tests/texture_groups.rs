@@ -1996,6 +1996,7 @@ fn the_mipmaps_group_draws_the_rows_that_are_present() {
                         facts: None,
                         analysis: None,
                         retype: sdc_gui::model::format_rule::Retype::No,
+                        mips: None,
                     };
                     let mut acts = vec![];
                     group_section(ui, &cx, PanelGroup::Mipmaps, views, &mut acts);

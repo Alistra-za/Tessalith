@@ -831,18 +831,19 @@ fn bake_limit(
     f: &FieldView,
     mixed: bool,
 ) -> (Option<Value>, egui::Response) {
-    // No edit gives 0, so over a mixed row every typed value differs from it and is written.
-    let current = f.value.as_f64().filter(|_| !mixed);
+    // What a row without one value stands on. It has to differ from every number a user can give, 0 included, or that
+    // edit is no change to egui and is lost; a drag and the arrow keys still start at 0.
+    const NONE: f64 = -f64::MIN_POSITIVE;
+    let current = f.value.as_f64().filter(|_| !mixed).unwrap_or(NONE);
     let unset = if mixed { "— mixed" } else { "— not set" };
-    let shown = current.unwrap_or(0.0);
-    let (out, r) = super::number_input::held(ui, id, shown, busy, true, |ui, v| {
+    let (out, r) = super::number_input::held(ui, id, current, busy, true, |ui, v| {
         let came_in = *v;
         let r = ui.add(
             egui::DragValue::new(v)
                 .speed(0.005)
                 .update_while_editing(false)
                 .custom_formatter(move |x, _| {
-                    if x == 0.0 && current.is_none() {
+                    if x == NONE {
                         unset.to_string()
                     } else {
                         x.to_string()
@@ -1201,6 +1202,8 @@ pub struct Ctx<'a> {
     pub analysis: Option<&'a engine::analyse::Analysis>,
     /// What a two-channel pick in the Format row does (Note NZ1).
     pub retype: Retype,
+    /// The output's level count, as the size line shows it; `None` in the strip and while the size is not known.
+    pub mips: Option<u32>,
 }
 
 /// What a field row asks of the model.
@@ -1497,7 +1500,7 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
             hint_label(ui, reason);
         } else if let Some(reason) =
             crate::model::fields::no_effect_reason(&cx.job.profile, f.field)
-                .or_else(|| crate::model::fields::bake_limit_idle(cx.job, f.field))
+                .or_else(|| crate::model::fields::bake_limit_idle(cx.job, f.field, cx.mips))
         {
             hint_label(ui, reason);
         } else if cx.alpha_asked && f.field == "alpha.policy" {
@@ -2959,6 +2962,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                     .and_then(|i| Some((i.source?, i.analysis.as_ref()?.alpha))),
                 analysis: model.item(key).and_then(|i| i.analysis.as_deref()),
                 retype: model.retype_for(key),
+                mips: size.flatten().map(|s| s.mips),
             };
             match &status {
                 ItemStatus::Skipped(r) => {

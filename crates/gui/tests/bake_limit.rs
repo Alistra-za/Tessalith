@@ -27,10 +27,16 @@ const NOTHING_BAKES: &str = "no effect: no normal map bakes into this texture";
 
 /// Writes `textures/<key>` for each key: an `_n` whose columns alternate between ±0.9 in X (every footprint at the
 /// limit), a `_cnr` like it with a varying alpha, a `_rmaos` or `_m` with R 0, else a colour ramp. The types come from
-/// `[files]`, and `extra` holds more keys of a file's entry.
+/// `[files]`, and `extra` holds more keys of a file's entry, or of `[subtypes.rmaos]` under the key `rmaos`.
 fn project(dir: &Path, files: &[&str], extra: &[(&str, &str)]) -> AppModel {
     let root = dir.join("textures");
     let mut toml = String::from("[subtypes.rmaos]\nformat = \"rgba8\"\n");
+    let more = |toml: &mut String, key: &str| {
+        for (_, line) in extra.iter().filter(|(k, _)| *k == key) {
+            writeln!(toml, "{line}").unwrap();
+        }
+    };
+    more(&mut toml, "rmaos");
     for key in files {
         let p = root.join(key);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -61,14 +67,13 @@ fn project(dir: &Path, files: &[&str], extra: &[(&str, &str)]) -> AppModel {
                     .save(p)
                     .unwrap();
                 writeln!(toml, "[files.\"{key}\"]\nsubtype = \"diffuse\"").unwrap();
+                more(&mut toml, key);
                 continue;
             }
         };
         img.save(p).unwrap();
         writeln!(toml, "[files.\"{key}\"]\nsubtype = \"{st}\"").unwrap();
-        for (_, line) in extra.iter().filter(|(k, _)| k == key) {
-            writeln!(toml, "{line}").unwrap();
-        }
+        more(&mut toml, key);
     }
     std::fs::write(root.join("sdc.toml"), toml).unwrap();
     let mut m = support::opened_as_the_app(root, dir.join("export"));
@@ -172,6 +177,39 @@ fn type_in(h: &mut App, text: &str) {
     land(h);
 }
 
+/// An assistive tool sets the box's number.
+fn set_value(h: &mut App, v: f64) {
+    let (target_node, target_tree) = h
+        .get_by_role_and_label(Role::SpinButton, "Bake limit")
+        .accesskit_node()
+        .locate();
+    h.event(egui::Event::AccessKitActionRequest(
+        egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::SetValue,
+            target_node,
+            target_tree,
+            data: Some(egui::accesskit::ActionData::NumericValue(v)),
+        },
+    ));
+    land(h);
+}
+
+/// Press the ↺ of the Bake limit row.
+fn reset(h: &mut App) {
+    let y = box_rect(h).y_range();
+    let at = h
+        .query_all_by_label("↺")
+        .find(|n| y.contains(n.rect().center().y))
+        .expect("the row's reset")
+        .rect()
+        .center();
+    h.hover_at(at);
+    h.run();
+    h.drag_at(at);
+    h.drop_at(at);
+    land(h);
+}
+
 /// Decoded R of mip 1 of the exported `_rmaos`: one value, as every footprint is alike.
 fn mip1_r(m: &AppModel) -> u8 {
     let p = m.sets_root().join(&m.item(RMAOS).unwrap().job_key);
@@ -247,17 +285,7 @@ fn an_edit_lands_on_the_baked_texture_and_resets() {
     assert_eq!(job(m, N).profile.mips.bake_clamp, 0.25);
     assert_eq!(shown(&h), "0.4");
     assert_eq!(hint(&h), "from this texture's settings");
-    let y = box_rect(&h).y_range();
-    let reset = h
-        .query_all_by_label("↺")
-        .find(|n| y.contains(n.rect().center().y))
-        .expect("the row's reset")
-        .rect();
-    h.hover_at(reset.center());
-    h.run();
-    h.drag_at(reset.center());
-    h.drop_at(reset.center());
-    land(&mut h);
+    reset(&mut h);
     assert_eq!(own(h.state(), RMAOS), None);
     assert_eq!(job(h.state(), RMAOS).profile.mips.bake_clamp, 0.25);
     assert_eq!(shown(&h), "0.25");
@@ -450,21 +478,7 @@ fn edits_are_kept_or_brought_into_range() {
     ] {
         edited(&mut h, text, want, &|h| type_in(h, text));
     }
-    edited(&mut h, "SetValue 3", 1.0, &|h| {
-        let (target_node, target_tree) = h
-            .get_by_role_and_label(Role::SpinButton, "Bake limit")
-            .accesskit_node()
-            .locate();
-        h.event(egui::Event::AccessKitActionRequest(
-            egui::accesskit::ActionRequest {
-                action: egui::accesskit::Action::SetValue,
-                target_node,
-                target_tree,
-                data: Some(egui::accesskit::ActionData::NumericValue(3.0)),
-            },
-        ));
-        land(h);
-    });
+    edited(&mut h, "SetValue 3", 1.0, &|h| set_value(h, 3.0));
     edited(&mut h, "a drag past 1", 1.0, &|h| {
         let at = box_rect(h).center();
         h.hover_at(at);
@@ -488,13 +502,13 @@ fn edits_are_kept_or_brought_into_range() {
     });
 }
 
-/// Two `_rmaos` at 0.3 and 0.5 and a diffuse, all selected, the 0.3 one active.
+/// An `_rmaos` that inherits 0.3, one with its own 0.5 and a diffuse, all selected, the first one active.
 fn two_limits(dir: &Path) -> AppModel {
     let mut m = project(
         dir,
         &[RMAOS, RMAOS2, WALL],
         &[
-            (RMAOS, "mips = { bake_clamp = 0.3 }"),
+            ("rmaos", "mips = { bake_clamp = 0.3 }"),
             (RMAOS2, "mips = { bake_clamp = 0.5 }"),
         ],
     );
@@ -514,7 +528,8 @@ fn copy_offers(m: &mut AppModel) -> bool {
     }
 }
 
-/// Catches a box whose mixed value is one of the selected ones: typing that value would write nothing.
+/// Catches a box whose mixed value is one of the selected ones (typing that value would write nothing) and a write that
+/// leaves out a texture whose inherited value is already the typed one.
 #[test]
 fn bulk_writes_the_limit_and_skips_the_rest() {
     let d = tempfile::tempdir().unwrap();
@@ -531,6 +546,24 @@ fn bulk_writes_the_limit_and_skips_the_rest() {
         g.unwrap().1.text.clone()
     };
     assert_eq!(normal_map(&mut h), "Bake limit: mixed");
+    let note = h
+        .query_all_by_label("— mixed · applies to 2 of 3")
+        .find(|n| box_rect(&h).y_range().contains(n.rect().center().y))
+        .expect("the row's note")
+        .rect();
+    h.hover_at(note.center());
+    h.run();
+    h.get_by_label(&format!(
+        "— mixed · applies to 2 of 3\nlocked on 1 of 3: {why}"
+    ));
+    let limits = |h: &App| [RMAOS, RMAOS2].map(|k| own(h.state(), k));
+    let before = [None, Some(json!(0.5))];
+    assert_eq!(limits(&h), before, "premise: one inherited, one own");
+    type_in(&mut h, "0.3");
+    assert_eq!(limits(&h), [Some(json!(0.3)), Some(json!(0.3))]);
+    h.state_mut().undo();
+    land(&mut h);
+    assert_eq!(limits(&h), before);
     type_in(&mut h, "0.3");
     for (key, want) in [
         (RMAOS, Some(json!(0.3))),
@@ -542,20 +575,140 @@ fn bulk_writes_the_limit_and_skips_the_rest() {
     assert_eq!(shown(&h), "0.3");
     assert_eq!(normal_map(&mut h), "Bake limit 0.3");
     assert!(copy_offers(h.state_mut()), "the texture's own value");
-    let y = box_rect(&h).y_range();
-    let reset = h
-        .query_all_by_label("↺")
-        .find(|n| y.contains(n.rect().center().y))
-        .expect("the row's reset")
-        .rect();
-    h.hover_at(reset.center());
-    h.run();
-    h.drag_at(reset.center());
-    h.drop_at(reset.center());
-    land(&mut h);
+    reset(&mut h);
     assert_eq!([RMAOS, RMAOS2].map(|k| own(h.state(), k)), [None, None]);
-    assert_eq!(shown(&h), "0.25");
+    assert_eq!(shown(&h), "0.3", "the inherited value");
     assert!(!copy_offers(h.state_mut()), "no own value");
+}
+
+/// Catches a mixed box that stands on 0: zero typed or set there is then no change and writes nothing.
+#[test]
+fn zero_on_a_mixed_row_writes_the_lowest_limit_to_every_receiver() {
+    type Edit = fn(&mut App);
+    let ways: [(&str, Edit); 3] = [
+        ("typed 0", |h| type_in(h, "0")),
+        ("typed -1", |h| type_in(h, "-1")),
+        ("SetValue 0", |h| set_value(h, 0.0)),
+    ];
+    for (what, edit) in ways {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = harness(two_limits(d.path()));
+        let limits = |h: &App| [RMAOS, RMAOS2, WALL].map(|k| own(h.state(), k));
+        let (before, pushes) = (limits(&h), h.state().history.pushes);
+        edit(&mut h);
+        let low = Some(json!(0.001));
+        assert_eq!(limits(&h), [low.clone(), low, None], "{what}");
+        assert_eq!(h.state().history.pushes, pushes + 1, "{what}");
+        assert_eq!(shown(&h), "0.001", "{what}");
+        h.state_mut().undo();
+        land(&mut h);
+        assert_eq!(limits(&h), before, "{what}: undone");
+        assert_eq!(shown(&h), "— mixed", "{what}: undone");
+    }
+}
+
+/// Note HS8: the copied Texture type decides whether the limit is written, in whichever order the two are listed. Catches a
+/// verdict on the destination's old type, which overwrites the limit of an `_rmaos` that becomes a diffuse.
+#[test]
+fn a_copied_type_decides_whether_the_limit_is_copied() {
+    let copy = |from: &str, to: &str, fields: &[&str]| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(
+            d.path(),
+            &[RMAOS, WALL],
+            &[
+                (RMAOS, "mips = { bake_clamp = 0.16 }"),
+                (WALL, "mips = { bake_clamp = 0.4 }"),
+            ],
+        );
+        let fields: Vec<String> = fields.iter().map(|f| f.to_string()).collect();
+        m.apply_copy_settings(from, &[to.to_string()], &fields);
+        idle(&mut m);
+        (own(&m, to), job(&m, to).profile.subtype)
+    };
+    for fields in [["subtype", LIMIT], [LIMIT, "subtype"]] {
+        assert_eq!(
+            copy(WALL, RMAOS, &fields),
+            (Some(json!(0.16)), Subtype::Diffuse),
+            "{fields:?}: no longer a receiver, so its own limit stays"
+        );
+        assert_eq!(
+            copy(RMAOS, WALL, &fields),
+            (Some(json!(0.16)), Subtype::Rmaos),
+            "{fields:?}: now a receiver, so it takes the limit"
+        );
+    }
+    let alone = copy(RMAOS, WALL, &[LIMIT]);
+    assert_eq!(
+        alone,
+        (Some(json!(0.4)), Subtype::Diffuse),
+        "no type copied"
+    );
+}
+
+/// Catches a limit out of range blamed on a missing normal map: the engine takes the bake away because of the limit. It
+/// comes before every other reason, and the box stays live.
+#[test]
+fn a_limit_out_of_range_is_the_reason_shown() {
+    let limit_2 = "mips = { bake_clamp = 2.0 }";
+    /// The texture, the files and their extra settings.
+    type Case<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, &'a str)]);
+    let cases: [Case<'_>; 5] = [
+        (RMAOS, &[N, RMAOS], &[(RMAOS, limit_2)]),
+        (RMAOS, &[RMAOS], &[(RMAOS, "mips = { bake_clamp = 0.0 }")]),
+        (
+            M,
+            &["clutter/bolt_n.png", M],
+            &[
+                (
+                    "clutter/bolt_n.png",
+                    "mips = { normal = \"renormalize_bake\" }",
+                ),
+                (M, "mips = { bake_clamp = -0.5 }"),
+            ],
+        ),
+        (CNR, &[CNR], &[(CNR, limit_2)]),
+        (
+            CNR,
+            &[CNR],
+            &[(
+                CNR,
+                "mips = { bake_clamp = 2.0, normal = \"renormalize\", levels = 1 }",
+            )],
+        ),
+    ];
+    for (key, files, extra) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), files, extra);
+        m.select_item(key);
+        let mut h = harness(m);
+        assert_eq!(
+            hint(&h),
+            "out of range: use more than 0, up to 1",
+            "{key} {extra:?}"
+        );
+        type_in(&mut h, "0.5");
+        assert_eq!(own(h.state(), key), Some(json!(0.5)), "{key} {extra:?}");
+        assert!(!hint(&h).starts_with("out of range"), "{key} {extra:?}");
+    }
+}
+
+/// A 1x1 output has one level whatever `mips.levels` says. Catches a check of the setting alone.
+#[test]
+fn a_1x1_coat_normal_has_no_smaller_mipmaps() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), &[CNR], &[]);
+    m.select_item(CNR);
+    let mut h = harness(m);
+    assert_eq!(hint(&h), "Tessalith's default", "premise: 16x16 bakes");
+    ImageBuffer::from_pixel(1, 1, Rgba([242u8, 128, 183, 90]))
+        .save(d.path().join("textures").join(CNR))
+        .unwrap();
+    h.state_mut().replan();
+    land(&mut h);
+    let size = h.state_mut().size_of(CNR).expect("the size is known");
+    assert_eq!((size.width, size.height, size.mips), (1, 1, 1), "premise");
+    assert_eq!(hint(&h), "no effect: the texture has no smaller mipmaps");
 }
 
 /// Catches a disabled Bake limit row over textures no bake writes, and a row that loses its skip counts.
@@ -589,7 +742,7 @@ fn an_all_diffuse_bulk_selection_has_no_limit_row() {
     assert_eq!(row.skipped.iter().map(|s| s.1).sum::<usize>(), 2);
 }
 
-/// Screens for a layout review: the row on an `_rmaos`, a `_cnr` and an `_m` (stored as a long number at 1100 px) and in a
+/// Screens for a layout review: the row on an `_rmaos` (in range and out of it), a `_cnr` and an `_m` (stored as a long number at 1100 px) and in a
 /// mixed bulk selection, cropped to the centre, written to `SDC_PANEL_SHOTS`. GPU (`render_`): skipped unless that
 /// variable names a folder.
 #[test]
@@ -601,8 +754,9 @@ fn render_bake_limit_shots() {
     };
     std::fs::create_dir_all(&out).unwrap();
     type Make = fn(&Path) -> AppModel;
-    let cases: [(&str, Make); 4] = [
+    let cases: [(&str, Make); 5] = [
         ("rmaos", |d| baked(d, Some("0.4"))),
+        ("range", |d| baked(d, Some("2.0"))),
         ("cnr", |d| {
             let mut m = project(d, &[CNR], &[]);
             m.select_item(CNR);

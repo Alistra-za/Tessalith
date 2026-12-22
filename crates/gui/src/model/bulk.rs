@@ -1112,8 +1112,10 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
     } else {
         None
     };
+    let mut receives_variance = false;
     for k in keys {
         let job = m.item(k).and_then(|i| i.job.as_ref());
+        receives_variance |= job.is_some_and(|j| j.profile.subtype.receives_variance());
         let facts = facts_of(m, k);
         // One profile serialisation per texture, not one per row.
         let views = job.map_or_else(Vec::new, |j| views_of(&fields, m.target, j));
@@ -1154,6 +1156,11 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                     row.applies += 1;
                     if let Some(v) = view {
                         let own = live.and_then(|p| own_value(p, k, row.field));
+                        row.edited += usize::from(v.edited || own.is_some());
+                        // Two values already make the row mixed.
+                        if values[n].len() > 1 {
+                            continue;
+                        }
                         // Note NS11: the Format row reads the bare format; the DDS tag row beside it reads the tag.
                         let value = match (row.field, job) {
                             ("format", Some(j)) => live
@@ -1164,12 +1171,11 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                                 let (bc1, radius) = bc3_pair(&j.profile);
                                 serde_json::json!([BC3_CUSTOM, bc1, radius])
                             }
-                            _ => own.clone().unwrap_or_else(|| v.value.clone()),
+                            _ => own.unwrap_or_else(|| v.value.clone()),
                         };
                         if !values[n].contains(&value) {
                             values[n].push(value);
                         }
-                        row.edited += usize::from(v.edited || own.is_some());
                     }
                 }
             }
@@ -1183,11 +1189,7 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
         }
     }
     // Note PS4: no Bake limit row over textures no bake can write; a receiver in a locked slot keeps it.
-    let receives = |k: &String| {
-        let job = m.item(k).and_then(|i| i.job.as_ref());
-        job.is_some_and(|j| j.profile.subtype.receives_variance())
-    };
-    if !keys.iter().any(receives) {
+    if !receives_variance {
         rows.retain(|r| r.field != BAKE_LIMIT);
     }
     rows
@@ -1751,6 +1753,8 @@ impl AppModel {
         self.rejudge(&mut writes, to, |f| {
             matches!(f, BC1_WEIGHTING | "encoder.bc1_alpha")
         });
+        // Note PS4: a copied Texture type can leave a destination that no bake writes, so its own limit stays.
+        self.rejudge(&mut writes, to, |f| f == BAKE_LIMIT);
         // Note PP: so can a copied format take a packed normal's legacy header away.
         self.rejudge(&mut writes, to, |f| f == "header");
         // Note NF4: the checks above and the copied value read landed plans, so a BC1/BC3 weighting is never decided

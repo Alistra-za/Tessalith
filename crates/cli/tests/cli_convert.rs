@@ -1406,7 +1406,11 @@ fn convert_help_names_the_bake_limit() {
         .unwrap();
     assert_eq!(code(&o), 0);
     let help = text(&o.stdout);
-    for part in ["mips.bake_clamp=0.4", "default 0.25"] {
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for part in [
+        "--set subtype:rmaos.mips.bake_clamp=0.4",
+        "(above 0, up to 1; default 0.25)",
+    ] {
         assert!(help.contains(part), "{part}: {help}");
     }
 }

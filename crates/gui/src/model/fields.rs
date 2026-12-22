@@ -934,15 +934,17 @@ pub fn no_effect_reason(p: &Profile, field: &str) -> Option<&'static str> {
     }
 }
 
-/// Why the Bake limit changes nothing now, shown in place of its provenance (Note PS4): the row stays, so a value out of
-/// range, which itself stops the bake, can still be fixed. A `_cnr` bakes its own normal and so has no `BakeJob`.
-// shortcut: a 1x1 `_cnr` with a full chain has no smaller mip either and gets no reason; read the output size here if
-// the panel's context ever holds it.
-pub fn bake_limit_idle(job: &ResolvedJob, field: &str) -> Option<&'static str> {
+/// Why the Bake limit changes nothing now, shown in place of its provenance (Note PS4). A value out of range comes
+/// first: it is the error that stops the bake, and the row stays so it can be fixed. A `_cnr` bakes its own normal and
+/// so has no `BakeJob`. `mips` is the output's level count, `None` while its size is not known.
+pub fn bake_limit_idle(job: &ResolvedJob, field: &str, mips: Option<u32>) -> Option<&'static str> {
     if field != BAKE_LIMIT {
         return None;
     }
     let p = &job.profile;
+    if !(p.mips.bake_clamp > 0.0 && p.mips.bake_clamp <= 1.0) {
+        return Some("out of range: use more than 0, up to 1");
+    }
     if p.subtype != Subtype::CoatNormal {
         return job
             .bake
@@ -953,7 +955,7 @@ pub fn bake_limit_idle(job: &ResolvedJob, field: &str) -> Option<&'static str> {
         Some("no effect while Normal handling is Renormalise")
     } else if p.alpha.policy != AlphaPolicy::Data {
         Some("no effect: the alpha is not kept as data")
-    } else if engine::mips::level_count(2, 2, &p.mips.levels) == 1 {
+    } else if mips.unwrap_or_else(|| engine::mips::level_count(2, 2, &p.mips.levels)) == 1 {
         Some("no effect: the texture has no smaller mipmaps")
     } else {
         None
