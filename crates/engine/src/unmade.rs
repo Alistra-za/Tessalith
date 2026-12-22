@@ -6,7 +6,7 @@ use crate::codes::{Code, Warning};
 use crate::events::{SkipKind, Stage};
 use crate::manifest::{output_record, Manifest};
 use crate::pack::{file_name, RecipeKind};
-use crate::policy::{JobStatus, ResolvedJob, SourceStamp};
+use crate::policy::{allow_lifts, JobStatus, ResolvedJob, SourceStamp};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -168,12 +168,13 @@ pub(crate) fn recipe_failed(source: &Path, kind: RecipeKind) -> String {
     )
 }
 
+fn list(codes: &[Code]) -> String {
+    let ids: Vec<_> = codes.iter().map(|c| c.as_str()).collect();
+    ids.join(", ")
+}
+
 /// The code and text of the event that ends a job which is not `Ready`; the text of a failure is its error.
 pub(crate) fn outcome(job: &ResolvedJob) -> (Option<Code>, String) {
-    let list = |codes: &[Code]| {
-        let ids: Vec<_> = codes.iter().map(|c| c.as_str()).collect();
-        ids.join(", ")
-    };
     match &job.status {
         JobStatus::Ready => (None, String::new()),
         JobStatus::Unresolved { reasons, .. } => (Some(unresolved_code(job)), reasons.join("; ")),
@@ -304,7 +305,14 @@ impl Plan {
                 JobStatus::PackingInput { .. } => Why::LeftOut,
                 JobStatus::Unresolved { .. } | JobStatus::Blocked { .. } => Why::NotConverted,
             };
-            let (code, reason) = outcome(job);
+            let (code, mut reason) = outcome(job);
+            // The event's text offers `--allow` for every code; the text of an event does not change.
+            match &job.status {
+                JobStatus::Blocked { codes } if codes.iter().any(|c| !allow_lifts(job, *c)) => {
+                    reason = format!("blocked by {}; change the setting", list(codes));
+                }
+                _ => {}
+            }
             out.push(Unmade {
                 why,
                 input: Some(job.input.clone()),

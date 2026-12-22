@@ -1,14 +1,16 @@
 //! The short text of a run (Note PT): problems counted by code from the events, and the lists of what was not made from
 //! the run's result. No file that failed or was left out is missing from both its list and the list's `and N more`.
 use crate::human::{done_line, shown, skip_line};
-use engine::api::{BatchSummary, CHECKED_IN_PLACE_FAILED};
+use engine::also::NOT_WRITTEN;
+use engine::api::BatchSummary;
 use engine::codes::{Code, Severity, Warning};
-use engine::events::{EngineEvent, EventKind, EventSink, SkipKind};
-use engine::policy::JobStatus;
+use engine::discover::{InputFile, InputKind};
+use engine::events::{EngineEvent, EventKind, EventSink};
+use engine::overrides::project_rel;
 use engine::sets::set_id;
 use engine::unmade::{Unmade, Why};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -27,6 +29,8 @@ pub struct Outcome<'a> {
     pub out: &'a Path,
     /// The request's `output_root`, one per Also folder: set ids are cut below it.
     pub roots: &'a [PathBuf],
+    /// The folder `[files]` keys are relative to.
+    pub project: Option<&'a Path>,
     pub dry_run: bool,
     pub validated: bool,
 }
@@ -58,9 +62,6 @@ struct Counts {
     batch: Option<(String, usize)>,
     shaders: BTreeMap<&'static str, usize>,
     problems: BTreeMap<(Severity, Code), Problem>,
-    ready: usize,
-    /// Input and job key of each output whose validation failed.
-    invalid: Vec<(String, String)>,
 }
 
 impl Counts {
@@ -88,13 +89,6 @@ impl Counts {
             name: name.to_string(),
             message: says.then(|| w.message.clone()),
         });
-    }
-
-    fn invalid(&mut self, ev: &EngineEvent) {
-        self.invalid.push((
-            ev.path.clone().unwrap_or_default(),
-            ev.job.clone().unwrap_or_default(),
-        ));
     }
 }
 
@@ -131,18 +125,7 @@ impl EventSink for Summary {
                     c.problem(ev, w);
                 }
             }
-            // The job's own warnings are not counted here: each comes again as a `Warning`.
-            EventKind::FilePlanned { job } if matches!(job.status, JobStatus::Ready) => {
-                self.counts().ready += 1;
-            }
-            EventKind::FileDone { validation, .. } if !validation.passed => {
-                self.counts().invalid(ev);
-            }
-            EventKind::FileSkipped {
-                kind: SkipKind::UpToDate,
-                reason,
-                ..
-            } if reason.ends_with(CHECKED_IN_PLACE_FAILED) => self.counts().invalid(ev),
+            // Not `FilePlanned`: each of the job's own warnings comes again as a `Warning`.
             _ => {}
         }
     }
@@ -169,15 +152,32 @@ impl Summary {
         }
     }
 
+    /// [`Self::file`], and the file's `[files]` key where a config outside the input folder makes it another name.
+    fn keyed(&self, p: &Path, end: &Outcome) -> String {
+        let name = self.file(p);
+        let file = InputFile {
+            path: p.to_path_buf(),
+            rel: p.to_path_buf(),
+            game_path: String::new(),
+            output: PathBuf::new(),
+            kind: InputKind::Image,
+            real_rel: None,
+        };
+        match end.project.and_then(|root| project_rel(root, &file)) {
+            Some(key) if key != name => format!("{name} ([files] key: {key})"),
+            _ => name,
+        }
+    }
+
     pub fn render(&self, end: &Outcome) -> String {
         let c = self.counts();
-        let lists = self.lists(&c, end);
+        let lists = self.lists(end);
         if end.sum.is_none() && lists.is_empty() {
             return String::new();
         }
         let mut t = self.first_line(&c, end.unmade);
         t.push_str("\n\n");
-        let problems = self.problems(&c, end.roots);
+        let problems = self.problems(&c, end);
         if !problems.is_empty() {
             t.push_str(&problems);
             t.push('\n');
@@ -195,14 +195,14 @@ impl Summary {
             let _ = writeln!(
                 t,
                 "plan: {} ready, {} skipped ({} on purpose), {} failed, {} cancelled",
-                c.ready,
+                s.ready,
                 s.skipped,
                 s.skipped_intentional,
                 s.failed,
                 s.cancelled.len()
             );
         } else {
-            let _ = writeln!(t, "{}", done_line(end.validated, s));
+            let _ = writeln!(t, "{}", done_line(end.validated, s, s.cancelled.len()));
         }
         t.push_str("Add --verbose for a line per file, or --json for every event.\n");
         t
@@ -243,7 +243,7 @@ impl Summary {
         )
     }
 
-    fn problems(&self, c: &Counts, roots: &[PathBuf]) -> String {
+    fn problems(&self, c: &Counts, end: &Outcome) -> String {
         let mut groups: Vec<_> = c.problems.iter().collect();
         groups.sort_by_key(|((severity, code), p)| {
             (
@@ -262,15 +262,20 @@ impl Summary {
                 p.count,
                 fix_sentence(*code)
             );
+            let keys = (p.examples.iter().filter_map(|e| e.message.as_deref()))
+                .chain([fix_sentence(*code).as_ref()])
+                .any(names_config);
             let mut names: Vec<String> = vec![];
             for e in &p.examples {
                 let name = match e.label {
+                    Label::File if keys => self.keyed(Path::new(&e.name), end),
                     Label::File => self.file(Path::new(&e.name)),
-                    Label::Set => roots
-                        .iter()
-                        .map(|r| set_id(r, &e.name))
-                        .find(|id| *id != e.name)
-                        .unwrap_or_else(|| e.name.clone()),
+                    Label::Set => set_name(
+                        (end.roots.iter())
+                            .map(|r| set_id(r, &e.name))
+                            .find(|id| *id != e.name)
+                            .unwrap_or_else(|| e.name.clone()),
+                    ),
                     Label::Message => e.name.clone(),
                 };
                 // Two Also folders can hold one set id.
@@ -288,7 +293,7 @@ impl Summary {
     }
 
     /// Every list, each with an empty line after it.
-    fn lists(&self, c: &Counts, end: &Outcome) -> String {
+    fn lists(&self, end: &Outcome) -> String {
         let mut t = String::new();
         for (why, title) in [
             (Why::Unreadable, "Could not be read"),
@@ -304,31 +309,42 @@ impl Summary {
                     plain_list(&mut t, title, of.map(|u| u.reason.clone()).collect())
                 }
                 Why::NotRun => {
-                    plain_list(&mut t, title, of.map(|u| self.entry(u, end.out)).collect());
+                    plain_list(&mut t, title, of.map(|u| self.entry(u, end)).collect());
                 }
-                _ => self.reasons_list(&mut t, title, of, end.out),
+                _ => self.reasons_list(&mut t, title, of, end),
             }
         }
-        let invalid =
-            |(input, key): &(String, String)| format!("{} -> {key}", self.file(Path::new(input)));
-        let invalid = c.invalid.iter().map(invalid).collect();
+        let sum = end.sum;
+        let invalid = sum.map_or(&[][..], |s| &s.invalid);
+        let invalid = (invalid.iter())
+            .map(|(i, o)| format!("{} -> {}", self.file(i), below(end.out, o)))
+            .collect();
         plain_list(&mut t, "Failed validation", invalid);
-        let cancelled = end.sum.map_or(&[][..], |s| &s.cancelled);
+        let cancelled = sum.map_or(&[][..], |s| &s.cancelled);
         let cancelled = cancelled.iter().map(|p| self.file(p)).collect();
         plain_list(&mut t, "Cancelled", cancelled);
         t
     }
 
-    fn entry(&self, u: &Unmade, out: &Path) -> String {
+    fn entry(&self, u: &Unmade, end: &Outcome) -> String {
         let input = u.input.as_deref();
         // The default name of an output that waits for a decision adds nothing.
         let output = u.output.as_deref().filter(|o| {
             u.why != Why::NotConverted || input.is_none_or(|i| i.file_stem() != o.file_stem())
         });
+        let keys =
+            names_config(&u.reason) || u.code.is_some_and(|c| names_config(&fix_sentence(c)));
+        let input = input.map(|i| {
+            if keys {
+                self.keyed(i, end)
+            } else {
+                self.file(i)
+            }
+        });
+        let output = output.map(|o| below(end.out, o));
         match (input, output) {
-            (Some(i), Some(o)) => format!("{} -> {}", self.file(i), below(out, o)),
-            (Some(i), None) => self.file(i),
-            (None, Some(o)) => below(out, o),
+            (Some(i), Some(o)) => format!("{i} -> {o}"),
+            (Some(name), None) | (None, Some(name)) => name,
             (None, None) => u.reason.clone(),
         }
     }
@@ -338,7 +354,7 @@ impl Summary {
         t: &mut String,
         title: &str,
         of: impl Iterator<Item = &'a Unmade>,
-        out: &Path,
+        end: &Outcome,
     ) {
         let mut at: HashMap<(Option<Code>, &str), usize> = HashMap::new();
         let mut reasons: Vec<(String, Vec<String>)> = vec![];
@@ -347,7 +363,7 @@ impl Summary {
                 reasons.push((skip_line(u.code, &u.reason), vec![]));
                 reasons.len() - 1
             });
-            reasons[i].1.push(self.entry(u, out));
+            reasons[i].1.push(self.entry(u, end));
         }
         let sizes: Vec<usize> = reasons.iter().map(|(_, files)| files.len()).collect();
         let total: usize = sizes.iter().sum();
@@ -417,6 +433,39 @@ pub fn capped(mut lines: impl ExactSizeIterator<Item = String>) -> Vec<String> {
     v
 }
 
+/// `notes` of an Also export without the kept files that a list of `sum` names as an output.
+pub fn unlisted(notes: &[String], sum: &BatchSummary, out: &Path) -> Vec<String> {
+    let outputs = (sum.not_written.iter().map(|n| &n.path))
+        .chain(sum.unmade.iter().filter_map(|u| u.output.as_ref()));
+    let listed: HashSet<String> = outputs.map(|p| below(out, p).to_lowercase()).collect();
+    let file = |n: &String| {
+        Some(
+            n.strip_suffix(NOT_WRITTEN)?
+                .strip_suffix(": ")?
+                .to_lowercase(),
+        )
+    };
+    (notes.iter())
+        .filter(|n| !file(n).is_some_and(|f| listed.contains(&f)))
+        .cloned()
+        .collect()
+}
+
+/// A set's id as `--set set:<id>` takes it for that set alone: an id without a `/` also names each set whose id ends in
+/// it.
+pub fn set_name(id: String) -> String {
+    if id.contains('/') {
+        id
+    } else {
+        format!("/{id}")
+    }
+}
+
+/// Whether advice sends the reader to `sdc.toml`, where a file is named by its key.
+fn names_config(advice: &str) -> bool {
+    advice.contains("[files]") || advice.contains("sdc.toml")
+}
+
 fn slashed(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
@@ -443,7 +492,7 @@ fn severity_id(s: Severity) -> &'static str {
 pub fn fix_sentence(code: Code) -> Cow<'static, str> {
     use Code::*;
     Cow::Borrowed(match code {
-        SugLowConfidence => "The type or alpha is not decided - set it in sdc.toml or with --set; --accept-suggestions high takes the sure suggestions",
+        SugLowConfidence => "The type or alpha is not confirmed - set it in sdc.toml or with --set; --accept-suggestions high takes the sure suggestions",
         CfgInvalid => "A setting has a value that isn't allowed - fix it in sdc.toml or --set",
         CfgFileUnmatched => "A [files] entry matches no file - fix its path or remove it",
         SetEditStale => "A set id matches no set - use the set's path below the input folder, such as textures/armor/iron",
@@ -457,9 +506,9 @@ pub fn fix_sentence(code: Code) -> Cow<'static, str> {
         PackAlphaReplaced => "The flow map replaces the specular mask in this normal map's alpha - remove helper.role from the flow to keep the mask, or leave it",
         AlsoPhaseFailed => "An extra export step stopped with an error - fix the cause named here and run again",
         FmtBc3AsBc1 => "BC3 with its alpha removed is stored as BC1 - nothing to do",
-        CfgFilterIgnored => "mips.filter was set for every file and this texture can't use it, so it uses box - nothing to do",
+        CfgFilterIgnored => "The mip filter can't be used on this texture, so it uses box - nothing to do",
         CfgFilterRange => "Kaiser can't be used on values above 1, so this texture uses tent - nothing to do",
-        CfgInheritDropped => "A setting of the source file doesn't fit this output's type and was left out - set it on the output's own path if you need it",
+        CfgInheritDropped => "A setting can't be used for this output, so it was left out - nothing to do",
         CfgKeyIgnored => "This key has no effect - delete it",
         RdoNoLevel => "encoder.rdo has no effect on some textures - nothing to do",
         c if c.sentence().contains('\u{2014}') => {
@@ -558,6 +607,7 @@ mod tests {
             unmade,
             out: Path::new("out"),
             roots: &["out".into()],
+            project: None,
             dry_run: false,
             validated: false,
         })
@@ -687,7 +737,8 @@ mod tests {
         };
         assert!(says(&new(), &clean, &[]));
         type Change = fn(&mut BatchSummary);
-        let changes: [Change; 7] = [
+        let changes: [Change; 8] = [
+            |s| s.invalid = vec![("in/a.png".into(), "out/a.dds".into())],
             |s| s.up_to_date = 0,
             |s| s.converted = 1,
             |s| s.checked_failed = 1,
@@ -712,9 +763,6 @@ mod tests {
             let u = unmade(why, "a.png", "a.dds", "no");
             assert!(!says(&new(), &clean, &[u]), "{why:?}");
         }
-        let s = new();
-        s.counts().invalid.push(("in/a.png".into(), "a.dds".into()));
-        assert!(!says(&s, &clean, &[]));
     }
 
     /// Once a code has its three names, a further event costs no allocation.
@@ -815,6 +863,7 @@ mod tests {
             unmade: &[],
             out: Path::new("."),
             roots: &["out".into(), "out2".into()],
+            project: None,
             dry_run: false,
             validated: false,
         });
@@ -845,6 +894,7 @@ mod tests {
                 unmade,
                 out: Path::new("out"),
                 roots: &[],
+                project: None,
                 dry_run: false,
                 validated: false,
             })

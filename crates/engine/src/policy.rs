@@ -3271,6 +3271,19 @@ pub(crate) fn resized_warning(from: (u32, u32), to: (u32, u32), p: &Profile) -> 
     })
 }
 
+/// Whether `--allow` can lift the blocking `code` of `job`: CFG-UNAVAILABLE only where the type has a fallback to accept,
+/// FMT-CS-SKIN-LOADER never (the file would load as nothing in CS).
+pub(crate) fn allow_lifts(job: &ResolvedJob, code: Code) -> bool {
+    match code {
+        Code::FmtCsSkinLoader => false,
+        Code::CfgUnavailable => matches!(
+            availability(job.profile.target, job.profile.subtype),
+            Availability::Unavailable { fallback: Some(_) }
+        ),
+        _ => true,
+    }
+}
+
 /// Codes of `warnings` at severity `sev` (SUG-LOW-CONFIDENCE excluded), in first-seen order without repeats.
 fn codes_at(warnings: &[Warning], sev: Severity) -> Vec<Code> {
     let mut v: Vec<Code> = vec![];
@@ -3724,8 +3737,8 @@ fn resolve_unhinted(
     if let Some(r) = green_note {
         warnings.push(Warning::new(Code::InGreenUnstated, r));
     }
-    // `--allow` turns a blocking code into a warning. CFG-UNAVAILABLE is acknowledged only by accepting a
-    // fallback (above), FMT-CS-SKIN-LOADER never (the file would load as nothing in CS), and warnings that `check_profile` raised to error stay errors.
+    // `--allow` turns a blocking code into a warning, but for the two `allow_lifts` knows (CFG-UNAVAILABLE is
+    // acknowledged by accepting a fallback, above). Warnings that `check_profile` raised to error stay errors.
     for w in &mut warnings {
         if w.severity == Severity::Blocking
             && !matches!(w.code, Code::CfgUnavailable | Code::FmtCsSkinLoader)

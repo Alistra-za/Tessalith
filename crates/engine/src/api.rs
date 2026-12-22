@@ -747,6 +747,14 @@ pub struct BatchSummary {
     /// theirs. An output whose validation failed was made. For the CLI's text, never part of a stream.
     #[serde(skip)]
     pub unmade: Vec<Unmade>,
+    /// Note PT: input and output of each file `validation_failed` and `checked_failed` count, in any order. Like `unmade`,
+    /// for text only.
+    #[serde(skip)]
+    pub invalid: Vec<(PathBuf, PathBuf)>,
+    /// Note PT: what a dry run found ready to write; 0 for a real run, and for a cancelled one, whose ready files are in
+    /// `cancelled`. For text only.
+    #[serde(skip)]
+    pub ready: u32,
 }
 
 /// An engine error that stopped a run before its first file.
@@ -5124,6 +5132,8 @@ impl Engine {
                 summary
                     .cancelled
                     .extend(plan.ready_jobs().map(|j| j.input.clone()));
+            } else {
+                summary.ready = plan.ready_jobs().count() as u32;
             }
             summary.cancelled.sort();
             rep.emit(None, None, done_event(&summary));
@@ -5581,7 +5591,10 @@ fn check_one(
             let mut s = lock(state);
             s.up_to_date += 1;
             s.checked += 1;
-            s.checked_failed += u32::from(!report.summary.passed);
+            if !report.summary.passed {
+                s.checked_failed += 1;
+                s.invalid.push((job.input.clone(), job.output.clone()));
+            }
             return;
         }
         Ok(Err(FileError::Cancelled)) => {
@@ -5679,6 +5692,7 @@ fn run_one(
                 s.converted += 1;
                 if !out.report.summary.passed {
                     s.validation_failed += 1;
+                    s.invalid.push((job.input.clone(), out.output.clone()));
                 }
             }
             emit(EventKind::FileDone {

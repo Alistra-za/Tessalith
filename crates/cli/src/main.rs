@@ -55,7 +55,7 @@ use engine::session::AnalysisCache;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use summary::{capped, Outcome, Summary, LIST_MAX};
+use summary::{capped, set_name, unlisted, Outcome, Summary, LIST_MAX};
 
 /// `text`, plus JSON Lines on stdout with `--json`. `run_also` takes this and makes its own reporters.
 fn tee_sink(json: bool, text: Arc<dyn EventSink>) -> Arc<dyn EventSink> {
@@ -139,7 +139,9 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
             None => Arc::new(human::HumanSink::new().validating(a.validate)),
         },
     );
-    // The text that ends the run.
+    // Without a config yet, the first input folder is where one would be read from.
+    let project = engine::api::project_root(&req)
+        .or_else(|| req.inputs.first().filter(|p| p.is_dir()).cloned());
     let finish = |sum: &BatchSummary, roots: &[PathBuf]| match &summary {
         Some(s) => {
             let end = Outcome {
@@ -147,6 +149,7 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
                 unmade: &sum.unmade,
                 out: &out,
                 roots,
+                project: project.as_deref(),
                 dry_run: a.dry_run,
                 validated: a.validate,
             };
@@ -181,12 +184,16 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         }
         let sum = sum?;
         // Plain lines on stderr (stdout carries the JSON lines): the files this export did not write, and the sets left out.
-        let notes = sum.notes.iter().cloned();
-        let sets = sum.sets.iter().map(|n| format!("{}: {}", n.id, n.why));
+        let mut all = sum.combined();
+        // What a folder that an engine error stopped did not make is in no phase's summary.
+        all.unmade.extend(sum.unmade.iter().cloned());
         let lines: Vec<String> = if a.batch.verbose {
-            notes.chain(sets).collect()
+            let sets = sum.sets.iter().map(|n| format!("{}: {}", n.id, n.why));
+            sum.notes.iter().cloned().chain(sets).collect()
         } else {
-            [capped(notes), capped(sets)].concat()
+            let sets = (sum.sets.iter()).map(|n| format!("{}: {}", set_name(n.id.clone()), n.why));
+            let notes = unlisted(&sum.notes, &all, &out);
+            [capped(notes.into_iter()), capped(sets)].concat()
         };
         for n in &lines {
             err!("{n}");
@@ -198,9 +205,6 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
             folder_req.set_export(folder);
             folder_req.output_root.clone()
         });
-        let mut all = sum.combined();
-        // What a folder that an engine error stopped did not make is in no phase's summary.
-        all.unmade.extend(sum.unmade.iter().cloned());
         // After the last phase: the list is final (spec C7).
         finish(&all, &roots);
         return Ok(sum.exit_code());

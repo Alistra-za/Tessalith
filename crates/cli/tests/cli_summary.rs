@@ -76,7 +76,7 @@ const MORE: &str = "Add --verbose for a line per file, or --json for every event
 const BODY: &str = "\
 mod: 510 files, 110 sets (100 pbr, 10 default)
 
-blocking SUG-LOW-CONFIDENCE (10): The type or alpha is not decided - set it in sdc.toml or with --set; --accept-suggestions high takes the sure suggestions
+blocking SUG-LOW-CONFIDENCE (10): The type or alpha is not confirmed - set it in sdc.toml or with --set; --accept-suggestions high takes the sure suggestions
   textures/misc/odd0_bump.png: unknown suffix: assign a type with --set file:<path>.subtype=<type> or a [files] entry
   textures/misc/odd1_bump.png
   textures/misc/odd2_bump.png
@@ -127,11 +127,9 @@ fn convert_prints_a_short_summary() {
         "{again}"
     );
     assert!(!again.contains("Nothing to do"), "{again}");
-    // A dry run has the plan in place of the totals.
     let dry = said(d.path(), &[&CONVERT[..], &["--dry-run"]].concat(), 1);
     let plan = "plan: 300 ready, 10 skipped (0 on purpose), 0 failed, 0 cancelled\n";
     assert_eq!(dry, format!("{BODY}{plan}{MORE}"));
-    // The line per file is one flag away.
     let v = ["--verbose", "--on-existing", "overwrite"];
     let v = said(d.path(), &[&CONVERT[..], &v].concat(), 1);
     assert_eq!(v.lines().filter(|l| l.starts_with("ok    ")).count(), 300);
@@ -289,7 +287,6 @@ fn a_set_id_from_the_summary_works_in_set() {
     let first = e.lines().next().unwrap();
     assert!(first.contains("(1 parallax"), "{e}");
     assert!(!e.contains("SET-EDIT-STALE"), "{e}");
-    // An id that names nothing is said.
     let set = ["--set", "set:textures/a/iron.shader=parallax"];
     let e = said(d.path(), &[&args[..], &set].concat(), 0);
     assert!(
@@ -298,33 +295,329 @@ fn a_set_id_from_the_summary_works_in_set() {
     );
 }
 
+/// The output is named as it is on disk, below `-o`: by its case, its `textures` folder and its Also folder.
 #[test]
 fn failed_validations_are_listed() {
     let d = tempfile::tempdir().unwrap();
-    png(d.path(), "mod/textures/a/checker.png", [90; 3]);
-    let run = |out: &str, extra: &[&str]| {
+    for (folder, file) in [
+        ("mod", "textures/a"),
+        ("inner/textures", "a"),
+        ("also", "textures/a"),
+    ] {
+        png(d.path(), &format!("{folder}/{file}/Checker.png"), [90; 3]);
+    }
+    write(
+        d.path(),
+        "also/sdc.toml",
+        b"[export]\nalso = [\"vanilla\"]\n",
+    );
+    let run = |input: &str, out: &str, extra: &[&str]| {
         let o = sdc()
             .current_dir(d.path())
-            .env("SDC_TEST_FAIL_VALIDATION", "checker")
-            .args(["convert", "mod", "-o", out])
+            .env("SDC_TEST_FAIL_VALIDATION", "Checker")
+            .args(["convert", input, "-o", out])
             .args(HIGH)
             .args(extra)
             .output()
             .unwrap();
         (code(&o), text(&o.stderr))
     };
-    let list =
-        "\n\nFailed validation (1):\n  textures/a/checker.png -> textures/a/checker.dds\n\ndone: ";
-    let (exit, e) = run("written", &["--validate"]);
-    assert_eq!(exit, 4, "{e}");
-    assert!(e.contains(list) && e.contains("done: 1 converted"), "{e}");
-    // An unchecked output is checked in place on the next run.
-    let (exit, e) = run("kept", &[]);
-    assert_eq!(exit, 0, "{e}");
-    let (exit, e) = run("kept", &["--validate"]);
-    assert_eq!(exit, 4, "{e}");
-    assert!(e.contains(list), "{e}");
-    assert!(e.contains("done: 0 converted, 1 up to date"), "{e}");
+    for (input, rows) in [
+        (
+            "mod",
+            &["textures/a/Checker.png -> textures/a/Checker.dds"][..],
+        ),
+        (
+            "inner/textures",
+            &["a/Checker.png -> textures/a/Checker.dds"],
+        ),
+        (
+            "also",
+            &[
+                "textures/a/Checker.png -> also PBR/textures/a/Checker.dds",
+                "textures/a/Checker.png -> also Vanilla/textures/a/Checker.dds",
+            ],
+        ),
+    ] {
+        let rows: String = rows.iter().map(|r| format!("  {r}\n")).collect();
+        let list = |e: &str| {
+            let list = e.split_once("\n\nFailed validation (").expect(e).1;
+            let (n, list) = list.split_once("):\n").unwrap();
+            assert_eq!(n, rows.lines().count().to_string(), "{e}");
+            list.split_once("\ndone: ").unwrap().0.to_string()
+        };
+        let (exit, e) = run(
+            input,
+            "written",
+            &["--validate", "--on-existing", "overwrite"],
+        );
+        assert_eq!(exit, 4, "{e}");
+        assert_eq!(list(&e), rows, "{e}");
+        // An unchecked output is checked in place on the next run.
+        let kept = format!("kept-{}", input.len());
+        let (exit, e) = run(input, &kept, &[]);
+        assert_eq!(exit, 0, "{e}");
+        let (exit, e) = run(input, &kept, &["--validate"]);
+        assert_eq!(exit, 4, "{e}");
+        let n = rows.lines().count();
+        assert!(
+            e.contains(&format!("{n} checked in place ({n} failed)")),
+            "{e}"
+        );
+        assert_eq!(list(&e), rows, "{e}");
+    }
+}
+
+/// An id without a folder would also name every set whose id ends in it.
+#[test]
+fn a_root_level_set_id_names_one_set() {
+    let d = tempfile::tempdir().unwrap();
+    for f in ["iron", "armor/iron"] {
+        png(d.path(), &format!("mod/{f}.png"), [120, 90, 60]);
+    }
+    let e = said(d.path(), &CONVERT, 0);
+    let rows: Vec<&str> = e
+        .lines()
+        .skip_while(|l| !l.starts_with("warning SHADER-MISSING-MAP (2): "))
+        .skip(1)
+        .take(2)
+        .map(|l| l.trim().split(':').next().unwrap())
+        .collect();
+    assert_eq!(rows, ["armor/iron", "/iron"], "{e}");
+    for id in rows {
+        let set = format!("set:{id}.shader=parallax");
+        let e = said(d.path(), &[&CONVERT[..], &["--set", &set]].concat(), 0);
+        assert!(
+            e.starts_with("mod: 2 files, 2 sets (1 default, 1 parallax)\n"),
+            "{id}\n{e}"
+        );
+        assert!(!e.contains("SET-EDIT-STALE"), "{e}");
+        assert!(
+            !e.contains(&format!("  {id}: the default shader")),
+            "{id}\n{e}"
+        );
+    }
+}
+
+/// With a config above the input folder a `[files]` key is no name below that folder, so the key is shown too.
+#[test]
+fn a_file_beside_advice_about_files_entries_has_its_key() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "Mod/textures/a/odd_bump.png", [90; 3]);
+    write(d.path(), "Mod/sdc.toml", b"schema_version = 1\n");
+    let args = [
+        &["convert", "Mod/textures", "-o", "out", "--config"],
+        &["Mod/sdc.toml"][..],
+        &HIGH,
+    ]
+    .concat();
+    let e = said(d.path(), &args, 1);
+    let row = "  a/odd_bump.png ([files] key: textures/a/odd_bump.png): ";
+    assert_eq!(e.matches(row).count(), 2, "{e}");
+    let key = e
+        .split_once("[files] key: ")
+        .and_then(|(_, r)| r.split_once(')'))
+        .unwrap()
+        .0;
+    let entry = format!("[files.\"{key}\"]\nsubtype = \"generic_data\"\n");
+    write(d.path(), "Mod/sdc.toml", entry.as_bytes());
+    let e = said(d.path(), &args, 0);
+    assert!(e.contains("done: 1 converted"), "{e}");
+    assert!(!e.contains("matches no file"), "{e}");
+    // The usual place: the key is the name.
+    std::fs::remove_file(d.path().join("Mod/sdc.toml")).unwrap();
+    let e = said(
+        d.path(),
+        &[&["convert", "Mod", "-o", "out2"], &HIGH[..]].concat(),
+        1,
+    );
+    assert!(!e.contains("key: "), "{e}");
+}
+
+#[test]
+fn a_refusal_that_allow_cannot_lift_does_not_advise_it() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "mod/textures/a/wall.png", [120, 90, 240]);
+    const UNAVAILABLE: &str = "CFG-UNAVAILABLE blocked by CFG-UNAVAILABLE";
+    let lift = "; acknowledge with --allow <code> or change the setting";
+    for (sets, code, blocked, lifted) in [
+        (
+            &["subtype=skin_wet", "format=bc4"][..],
+            "FMT-CS-SKIN-LOADER",
+            "FMT-BC5-NORMAL blocked by FMT-BC5-NORMAL, FMT-CS-SKIN-LOADER",
+            false,
+        ),
+        (
+            &["file:**/wall.png.subtype=hdr_sky"],
+            "CFG-UNAVAILABLE",
+            UNAVAILABLE,
+            false,
+        ),
+        (
+            &["file:**/wall.png.subtype=pbr_albedo"],
+            "CFG-UNAVAILABLE",
+            UNAVAILABLE,
+            true,
+        ),
+    ] {
+        let target = if code == "CFG-UNAVAILABLE" {
+            "vanilla"
+        } else {
+            "cs"
+        };
+        let mut args = [&CONVERT[..], &["--target", target]].concat();
+        args.extend(sets.iter().flat_map(|s| ["--set", s]));
+        let e = said(d.path(), &args, 1);
+        let end = if lifted { lift } else { "; change the setting" };
+        let row = format!("  textures/a/wall.png: {blocked}{end}\n");
+        assert!(e.contains(&row), "{sets:?}\n{e}");
+        // The advice is right: the run with the flag agrees.
+        args.extend(["--allow", code]);
+        said(d.path(), &args, i32::from(!lifted));
+        // The line per file keeps the event's text.
+        args.truncate(args.len() - 2);
+        args.push("--verbose");
+        let e = said(d.path(), &args, 1);
+        let line = format!("wall.png: {blocked}{lift}\n");
+        assert!(e.contains(&line), "{e}");
+    }
+}
+
+/// Each case is one the sentence has to hold for: an accepted guess, a filter set by another key than `mips.filter`,
+/// and a setting that the output's own entry can't bring back.
+#[test]
+fn fix_sentences_hold_where_the_engine_says_the_code() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "guess/wall_i.png", [90; 3]);
+    write(
+        d.path(),
+        "leaf/sdc.toml",
+        b"[defaults]\nmips = { alpha_filter = { cutout = \"mitchell\" } }\n",
+    );
+    image::RgbaImage::from_fn(16, 16, |x, _| {
+        image::Rgba([90, 120, 60, if x < 8 { 0 } else { 255 }])
+    })
+    .save(d.path().join("leaf/leaf.png"))
+    .unwrap();
+    std::fs::create_dir(d.path().join("hair")).unwrap();
+    image::Rgba32FImage::from_pixel(64, 64, image::Rgba([0.5, 0.5, 0.8, 0.5]))
+        .save(d.path().join("hair/x_n.exr"))
+        .unwrap();
+    for (folder, args, says) in [
+        (
+            "guess",
+            &["--allow", "SUG-LOW-CONFIDENCE"][..],
+            "warning SUG-LOW-CONFIDENCE (1): The type or alpha is not confirmed - set it in sdc.toml or with --set; --accept-suggestions high takes the sure suggestions",
+        ),
+        (
+            "leaf",
+            &["--set", "alpha.policy=cutout", "--set", "subtype=diffuse"],
+            "info CFG-FILTER-IGNORED (1): The mip filter can't be used on this texture, so it uses box - nothing to do",
+        ),
+        (
+            "hair",
+            &[
+                "--set",
+                "file:**/x_n.exr.subtype=hair_normal_flow",
+                "--set",
+                "file:**/x_n.exr.alpha.exr_straight=false",
+            ],
+            "info CFG-INHERIT-DROPPED (1): A setting can't be used for this output, so it was left out - nothing to do",
+        ),
+    ] {
+        let e = said(
+            d.path(),
+            &[&["convert", folder, "-o", "out"], args].concat(),
+            0,
+        );
+        assert!(e.lines().any(|l| l == says), "{folder}\n{e}");
+    }
+}
+
+/// `SDC_TEST_CANCEL_ON` cancels right before the named file loads, when the first one is planned already.
+#[test]
+fn cancelled_files_are_listed_and_counted_once() {
+    let d = tempfile::tempdir().unwrap();
+    for f in ["a", "b", "c"] {
+        png(d.path(), &format!("mod/textures/{f}.png"), [90; 3]);
+    }
+    for (extra, totals) in [
+        (
+            &["--dry-run"][..],
+            "plan: 0 ready, 0 skipped (0 on purpose), 0 failed, 3 cancelled\n",
+        ),
+        (
+            &[],
+            "done: 0 converted, 0 up to date, 0 skipped (0 on purpose), 0 failed, validation off, 3 cancelled\n",
+        ),
+    ] {
+        let o = sdc()
+            .current_dir(d.path())
+            .env("SDC_TEST_CANCEL_ON", "c.png")
+            .args(CONVERT)
+            .args(["--jobs", "1"])
+            .args(extra)
+            .output()
+            .unwrap();
+        let e = text(&o.stderr);
+        assert_eq!(code(&o), 1, "{e}");
+        let list = "\n\nCancelled (3):\n  textures/a.png\n  textures/b.png\n  textures/c.png\n\n";
+        assert!(e.ends_with(&format!("{list}{totals}{MORE}")), "{e}");
+    }
+}
+
+/// The Vanilla file is a copy of the PBR one, so it is no job of the run that counts.
+#[test]
+fn a_dry_run_counts_the_copies_of_an_also_export() {
+    let d = tempfile::tempdir().unwrap();
+    let mug = "mod/textures/terrain/clutter/mug_n.png";
+    png(d.path(), mug, [128, 128, 255]);
+    write(
+        d.path(),
+        "mod/sdc.toml",
+        b"[export]\nalso = [\"vanilla\"]\n",
+    );
+    said(d.path(), &CONVERT, 0);
+    let e = said(d.path(), &[&CONVERT[..], &["--dry-run"]].concat(), 0);
+    assert!(e.contains("\nplan: 2 ready, 0 skipped"), "{e}");
+}
+
+/// The Also export says of every file it left in its folders that it did not write it. One that a list names already
+/// is not said twice; a stray one still is.
+#[test]
+fn a_kept_also_output_is_said_once() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "mod/textures/a/wall.png", [90; 3]);
+    write(
+        d.path(),
+        "mod/sdc.toml",
+        b"[export]\nalso = [\"vanilla\"]\n",
+    );
+    let foreign = "out/mod Vanilla/textures/a/Wall.dds";
+    write(d.path(), foreign, b"theirs");
+    write(d.path(), "out/mod PBR/textures/stray.dds", b"theirs");
+    let e = said(d.path(), &CONVERT, 1);
+    assert!(e.contains("Not written (1):\n"), "{e}");
+    let note = "not written by this export; kept as it is";
+    let notes = |e: &str| -> Vec<String> {
+        e.lines()
+            .filter_map(|l| l.strip_suffix(note))
+            .map(str::to_string)
+            .collect()
+    };
+    let stray = "mod PBR/textures/stray.dds: ".to_string();
+    let wall = "mod Vanilla/textures/a/Wall.dds: ".to_string();
+    assert_eq!(notes(&e), std::slice::from_ref(&stray), "{e}");
+    let e = said(d.path(), &[&CONVERT[..], &["--verbose"]].concat(), 1);
+    assert_eq!(notes(&e), [stray.clone(), wall], "{e}");
+    // The same for an output the list of files left out names.
+    let e = said(
+        d.path(),
+        &[&CONVERT[..], &["--on-existing", "skip"]].concat(),
+        0,
+    );
+    assert!(e.contains("Left out (2):\n"), "{e}");
+    assert_eq!(notes(&e), [stray], "{e}");
 }
 
 #[test]

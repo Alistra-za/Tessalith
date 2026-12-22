@@ -77,7 +77,7 @@ pub struct AlsoSummary {
     pub unmade: Vec<Unmade>,
 }
 
-/// `b`'s counts added to `a`, `cancelled`, `not_written` and `unmade` concatenated.
+/// `b`'s counts added to `a`, its lists concatenated.
 fn add(a: &mut BatchSummary, b: &BatchSummary) {
     a.converted += b.converted;
     a.up_to_date += b.up_to_date;
@@ -92,10 +92,12 @@ fn add(a: &mut BatchSummary, b: &BatchSummary) {
     a.cancelled.extend(b.cancelled.iter().cloned());
     a.not_written.extend(b.not_written.iter().cloned());
     a.unmade.extend(b.unmade.iter().cloned());
+    a.invalid.extend(b.invalid.iter().cloned());
+    a.ready += b.ready;
 }
 
 impl AlsoSummary {
-    /// Every phase's counts summed, `cancelled`, `not_written` and `unmade` concatenated.
+    /// Every phase's counts summed, the lists concatenated.
     pub fn combined(&self) -> BatchSummary {
         let mut s = BatchSummary::default();
         for (_, p) in &self.phases {
@@ -831,6 +833,7 @@ fn do_copies(
             |kind: EventKind| rep.emit_job(Some(&key), Some(&job.set_key), Some(&job.input), kind);
         if req.dry_run {
             copied += 1;
+            sum.ready += 1;
             continue;
         }
         if cancel.is_cancelled() {

@@ -4,7 +4,6 @@ use engine::codes::{Code, Severity, Warning};
 use engine::events::{EngineEvent, EventKind, EventSink, SkipKind};
 use std::fmt::Write as _;
 use std::io::Write;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 pub struct HumanSink {
@@ -60,8 +59,9 @@ fn kept_clause(older: u32, lower: u32) -> String {
     s
 }
 
-/// The totals of a real run.
-pub fn done_line(validated: bool, s: &BatchSummary) -> String {
+/// The totals of a real run. `cancelled` is passed on its own: the event has the files as text, and `s.cancelled` is not
+/// read.
+pub fn done_line(validated: bool, s: &BatchSummary, cancelled: usize) -> String {
     let checked = if s.checked > 0 {
         format!(
             ", {} checked in place ({} failed)",
@@ -78,7 +78,7 @@ pub fn done_line(validated: bool, s: &BatchSummary) -> String {
         s.skipped_intentional,
         s.failed,
         validation_clause(validated, s.validation_failed),
-        s.cancelled.len(),
+        cancelled,
         kept_clause(s.kept_older_encode, s.kept_lower_target)
     )
 }
@@ -209,10 +209,9 @@ impl EventSink for HumanSink {
                     skipped_intentional: *skipped_intentional,
                     failed: *failed,
                     validation_failed: *validation_failed,
-                    cancelled: cancelled.iter().map(PathBuf::from).collect(),
                     ..Default::default()
                 };
-                Some(done_line(self.validated, &sum))
+                Some(done_line(self.validated, &sum, cancelled.len()))
             }
             _ => None,
         };
