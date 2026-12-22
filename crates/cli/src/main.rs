@@ -47,10 +47,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 /// Human output on stderr, plus JSON Lines on stdout with `--json`. `run_also` takes this and makes its own reporters.
-fn tee_sink(json: bool, validated: bool, also: bool) -> Arc<dyn EventSink> {
-    let mut sinks: Vec<Arc<dyn EventSink>> = vec![Arc::new(
-        human::HumanSink::new().validating(validated).also(also),
-    )];
+fn tee_sink(json: bool, validated: bool) -> Arc<dyn EventSink> {
+    let mut sinks: Vec<Arc<dyn EventSink>> =
+        vec![Arc::new(human::HumanSink::new().validating(validated))];
     if json {
         sinks.push(Arc::new(JsonLinesSink::new(std::io::stdout())));
     }
@@ -58,7 +57,7 @@ fn tee_sink(json: bool, validated: bool, also: bool) -> Arc<dyn EventSink> {
 }
 
 fn reporter(json: bool, validated: bool) -> Reporter {
-    Reporter::new(tee_sink(json, validated, false), new_batch_id())
+    Reporter::new(tee_sink(json, validated), new_batch_id())
 }
 
 /// `SDC_PROFILE`'s folder: `None` when unset or empty; a missing folder is created. A path that is not a folder, or
@@ -142,7 +141,7 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
             &AnalysisCache::default(),
             req,
             &spec,
-            tee_sink(a.batch.json, a.validate, true),
+            tee_sink(a.batch.json, a.validate),
             &cancel,
         );
         if let Some((dir, rec)) = &profile {
@@ -167,6 +166,9 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
     let result = engine.plan(req, &rep, &cancel).and_then(|plan| {
         for n in engine::helper::report::skipped_lines(&plan.helpers) {
             err!("{n}");
+        }
+        for k in &plan.unmatched_keys {
+            err!("{}", engine::api::unmatched_key_line(k));
         }
         for n in &plan.notices {
             err!("{n}");

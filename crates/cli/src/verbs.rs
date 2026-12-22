@@ -507,7 +507,12 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
     }
     if !json {
         for ev in events.take() {
-            print_event(&ev);
+            // Note PT: the event also names the key of an output that failed to plan.
+            let unsaid = matches!(&ev.kind, EventKind::Warning(w) if w.code == Code::CfgFileUnmatched
+                && !plan.unmatched_keys.iter().any(|k| w.data["key"] == k.as_str()));
+            if !unsaid {
+                print_event(&ev);
+            }
         }
     }
     Ok(i32::from(unreadable > 0 || !plan.failed.is_empty()))

@@ -55,6 +55,8 @@ pub struct DerivePlan {
     pub picks: BTreeMap<String, ShaderPick>,
     /// The vanilla set key of each removed member's job or skip, for [`report_unread`]'s skips.
     pub member_sets: BTreeMap<PathBuf, String>,
+    /// Note PT: the `_m` names of the sets left out, for the `[files]` keys that name them.
+    pub left_out: Vec<InputFile>,
 }
 
 fn source_path(c: &ChannelSource) -> Option<&Path> {
@@ -238,6 +240,22 @@ pub fn plan_derived(
             .collect(),
         ..DerivePlan::default()
     };
+    // Note PT: an entry for an output of a set left out on purpose or by rule is right, so its names count. Every derived
+    // output is named as a member or `<base>_m`, and each member gives the set's base.
+    let dds = d.sets.iter().filter(|s| !s.dds.is_empty());
+    for m in dds.flat_map(|s| &s.members).chain(&d.drop) {
+        let Some(&f) = by_path.get(m.as_path()) else {
+            continue;
+        };
+        let folded = |f: InputFile| InputFile {
+            game_path: vanilla_game_path(&f.game_path),
+            ..f
+        };
+        let own_m = folded(virtual_input_as(f, "m"));
+        ctx.files.note_globs(&folded(f.clone()));
+        ctx.files.note_globs(&own_m);
+        out.left_out.push(own_m);
+    }
     let set_keys = keys.clone();
     for (set, key) in d.sets.iter().zip(keys) {
         if let Some(first) = set.dds.first() {

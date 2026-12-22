@@ -2,7 +2,7 @@
 //! plain cs export, byte for byte), `<name> Vanilla` and `<name> CM` side by side, as three engine runs in sequence.
 use crate::api::{
     claim_spec, cleanup_after_failure, currency, ev_covers, kept_note, not_written_events,
-    older_encode_tags, report_not_written, scoped, unmatched_key, BatchRequest, BatchSummary,
+    older_encode_tags, report_not_written, scoped, unmatched_key_line, BatchRequest, BatchSummary,
     CancelToken, Currency, Engine, EngineError, LowDetailMode, OnExisting, Plan, Presence,
 };
 use crate::codes::{Code, Warning};
@@ -63,7 +63,7 @@ pub struct AlsoSummary {
     pub notes: Vec<String>,
     /// The PBR plan's `helper::report::skipped_lines`, then the entries that match nothing in any folder's plan (Note PT):
     /// a `CFG-FILE-UNMATCHED` line per key, then the `Plan::notices`. None of those when the export stops before its last
-    /// plan or left a PBR set out. For the CLI; `notes` also show in the GUI.
+    /// plan. For the CLI; `notes` also show in the GUI.
     pub helper_lines: Vec<String>,
     /// A cancel stopped the export after this phase.
     pub cancelled_after: Option<Phase>,
@@ -1094,15 +1094,10 @@ impl Unmatched {
         self.notices.retain(|n| plan.notices.contains(n));
     }
 
-    /// Adds the lines to `s` once the last plan is made. The outputs of a set left out were never named, so then none.
+    /// Adds the lines to `s` once the last plan is made.
     fn report(&mut self, s: &mut AlsoSummary) {
-        if !s.sets.is_empty() {
-            return;
-        }
-        let code = Code::CfgFileUnmatched.as_str();
-        let keys = self.keys.drain(..);
         s.helper_lines
-            .extend(keys.map(|k| format!("info {code} {}", unmatched_key(&k))));
+            .extend(self.keys.drain(..).map(|k| unmatched_key_line(&k)));
         s.helper_lines.append(&mut self.notices);
     }
 }

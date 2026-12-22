@@ -501,9 +501,9 @@ fn also_export_reports_what_no_folder_has() {
     );
 }
 
-/// The keys `convert`'s text says match no file.
+/// The keys the text says match no file: on stderr for `convert`, on stdout for `inspect`.
 fn unmatched_keys(o: &Output) -> Vec<String> {
-    text(&o.stderr)
+    (text(&o.stderr) + &text(&o.stdout))
         .lines()
         .filter_map(|l| l.strip_prefix("info CFG-FILE-UNMATCHED [files] entry '"))
         .map(|l| l.strip_suffix("' matches no file").unwrap().to_string())
@@ -555,7 +555,7 @@ fn also_export_names_a_key_only_when_no_folder_has_it() {
 /// Note PT: "matches nothing" is never said when the run can't know, because a name it would have made was not planned.
 #[test]
 fn also_export_is_silent_about_what_it_cannot_know() {
-    // The `_m` is refused, but its name is known: the misspelled glob is still reported. A key is matched by a job.
+    // The `_m` is refused, but its name is known: the misspelled entries are still reported.
     let d = tempfile::tempdir().unwrap();
     let o = also_cm(d.path(), 16).output().unwrap();
     let e = text(&o.stderr);
@@ -564,9 +564,9 @@ fn also_export_is_silent_about_what_it_cannot_know() {
         "{e}"
     );
     assert_eq!(notices(&o), [glob_line("**/nope.png")], "{e}");
-    assert_eq!(unmatched_keys(&o), [""; 0], "{e}");
+    assert_eq!(unmatched_keys(&o), ["gone.png"], "{e}");
 
-    // The set is not derived.
+    // A map cannot be read.
     let d = tempfile::tempdir().unwrap();
     let mut c = also_cm(d.path(), 8);
     std::fs::write(d.path().join("in/textures/pbr/a/iron_rmaos.png"), b"x").unwrap();
@@ -605,4 +605,81 @@ fn also_export_is_silent_about_what_it_cannot_know() {
     assert_eq!(code(&o), 1, "{e}");
     assert_eq!(notices(&o), [""; 0], "{e}");
     assert_eq!(unmatched_keys(&o), [""; 0], "{e}");
+}
+
+/// A set left out on purpose, or because it has a DDS source, makes no `_m`; the entries for that `_m` are still right.
+#[test]
+fn also_export_knows_the_names_of_the_sets_it_leaves_out() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = also_cm(d.path(), 8);
+    for f in [
+        "brass.png",
+        "brass_n.png",
+        "brass_rmaos.png",
+        "zinc.png",
+        "zinc_n.png",
+    ] {
+        png(d.path(), &format!("in/textures/pbr/a/{f}"));
+    }
+    std::fs::write(d.path().join("in/textures/pbr/a/zinc_rmaos.dds"), b"no dds").unwrap();
+    let keys: String = ["iron_m", "brass_m", "zinc_m.png", "zink_m"]
+        .iter()
+        .map(|k| format!("[files.\"textures/pbr/a/{k}\"]\nalpha.threshold = 150\n"))
+        .collect();
+    std::fs::write(
+        d.path().join("in/sdc.toml"),
+        format!("[export]\nalso = [\"cm\"]\nskip = [\"textures/pbr/a/brass\"]\n{keys}"),
+    )
+    .unwrap();
+    // The path from textures/ is the one below the output folder, without `pbr`.
+    for g in ["**/brass_m.png", "textures/a/zinc_m.png", "**/bras_m.png"] {
+        c.args(["--set", &format!("file:{g}.format=bc3")]);
+    }
+    let o = c.output().unwrap();
+    let e = text(&o.stderr);
+    assert!(e.contains("textures/pbr/a/brass: skipped"), "{e}");
+    assert!(e.contains("zinc_rmaos.dds is DDS"), "{e}");
+    assert!(
+        d.path().join("out/in CM/textures/a/iron_m.dds").exists(),
+        "{e}"
+    );
+    assert_eq!(
+        notices(&o),
+        [glob_line("**/nope.png"), glob_line("**/bras_m.png")],
+        "{e}"
+    );
+    assert_eq!(unmatched_keys(&o), ["textures/pbr/a/zink_m"], "{e}");
+}
+
+/// The key of a packed output that could not be planned is right; the event says otherwise, and does not change.
+#[test]
+fn the_text_does_not_call_the_key_of_a_failed_packed_output_unmatched() {
+    let d = tempfile::tempdir().unwrap();
+    for f in ["", "_n", "_roughness", "_metallic", "_ao"] {
+        png(d.path(), &format!("in/textures/pbr/a/iron{f}.png"));
+    }
+    std::fs::write(
+        d.path().join("in/sdc.toml"),
+        "[files.\"textures/pbr/a/iron_rmaos\"]\nformat = \"bc7\"\n[files.\"gone.png\"]\nformat = \"bc7\"\n",
+    )
+    .unwrap();
+    let rough = d.path().join("in/textures/pbr/a/iron_roughness.png");
+    let check = |want: &[&str], events: usize| {
+        for cmd in [&["convert", "--dry-run", "-o", "out"][..], &["inspect"]] {
+            let args = [cmd, &["in", "--recursive"]].concat();
+            let o = run_in(d.path(), &args);
+            assert_eq!(unmatched_keys(&o), want, "{args:?}: {}", text(&o.stderr));
+            let json = run_in(d.path(), &[&args[..], &["--json"]].concat());
+            let n = text(&json.stdout).matches("CFG-FILE-UNMATCHED").count();
+            assert_eq!(n, events, "{args:?}");
+        }
+    };
+    check(&["gone.png"], 1);
+    // Refused for its sources' sizes: the name is known, so the other key is still reported.
+    image::RgbImage::from_pixel(16, 8, image::Rgb([90, 90, 90]))
+        .save(&rough)
+        .unwrap();
+    check(&["gone.png"], 2);
+    std::fs::write(&rough, b"x").unwrap();
+    check(&[], 2);
 }

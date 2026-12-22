@@ -647,11 +647,12 @@ pub struct Plan {
     pub kept_twins: KeptTwins,
     /// Note PT: finished lines for the CLI's stderr: each `--set file:` glob that matches no input, in command order,
     /// then each `[files]` key that is a pattern and matches no file. Never an event, so the `--json` stream does not
-    /// have them. Empty on a partial re-plan. An entry is left out when this plan can't know that it matches nothing: all
-    /// of them after a cancel or when a map of a set to derive failed, a key also when an output has no job.
+    /// have them. Empty on a partial re-plan. An entry that names an output this plan refused or left out is not in it,
+    /// and none is when names can't be known: after a cancel, and when an input could not be read (for the globs only
+    /// in a plan that derives: they are compared with a packed output's name before its sources matter).
     pub notices: Vec<String>,
-    /// Note PT: the keys of this plan's `CFG-FILE-UNMATCHED` events, under the same rule as `notices`. An Also export
-    /// words its text from the keys every folder's plan has.
+    /// Note PT: the keys of this plan's `CFG-FILE-UNMATCHED` events, under the same rule as `notices`. The text output
+    /// names these; an Also export those that every folder's plan has.
     pub unmatched_keys: Vec<String>,
 }
 
@@ -4135,6 +4136,7 @@ impl Engine {
         // (a packed member's job goes too) and before the shader assignment, so a derived set carries its vanilla
         // shader (TA29). Without `derive` nothing below runs (C6).
         let mut derive_own = BTreeSet::new();
+        let mut left_out: Vec<InputFile> = vec![];
         let derived = req.derive.as_ref().map(|d| {
             crate::derive::plan::plan_derived(
                 &ctx,
@@ -4149,6 +4151,7 @@ impl Engine {
         if let Some(dp) = derived {
             // The derived jobs resolve under their derived pick.
             picks.extend(dp.picks);
+            left_out = dp.left_out;
             let ctx = ResolveCtx {
                 shaders: &picks,
                 ..base_ctx
@@ -4546,22 +4549,35 @@ impl Engine {
                 );
             }
         }
-        // Note PT: an output that was not planned has no name here, so nothing is said to match nothing.
-        let unsure = cancel.is_cancelled()
-            || req.derive.as_ref().is_some_and(|d| {
-                (failed.iter()).any(|f| d.sets.iter().any(|s| s.members.contains(&f.path)))
-            });
-        // A key is matched by the jobs, and a recipe that failed has none, or one without its output's name.
-        let refused = |j: &ResolvedJob| {
-            matches!(j.status, JobStatus::Error { .. })
-                && j.pack.is_none()
-                && j.derive.is_none()
-                && matches!(j.provenance.get("subtype"), Some(Provenance::Recipe(_)))
-        };
-        if !unmatched_keys.is_empty()
-            && (unsure || !packed.lost.is_empty() || jobs.iter().any(refused))
-        {
+        // Note PT: a set with a map that could not be read is not derived, and its shader may be another one: its outputs
+        // have no name here, so nothing is said to match nothing.
+        let unsure = cancel.is_cancelled() || (req.derive.is_some() && !failed.is_empty());
+        if unsure || !packed.lost.is_empty() {
             unmatched_keys.clear();
+        }
+        if !unmatched_keys.is_empty() {
+            // A refused recipe's job has the output's name in `game_path` alone, so the check above misses it.
+            left_out.extend(
+                jobs.iter()
+                    .filter(|j| {
+                        matches!(j.status, JobStatus::Error { .. })
+                            && j.pack.is_none()
+                            && j.derive.is_none()
+                            && matches!(j.provenance.get("subtype"), Some(Provenance::Recipe(_)))
+                    })
+                    .map(|j| InputFile {
+                        path: j.input.clone(),
+                        rel: PathBuf::from(j.game_path.rsplit('/').next().unwrap_or_default()),
+                        game_path: String::new(),
+                        output: PathBuf::new(),
+                        kind: InputKind::Image,
+                        real_rel: None,
+                    }),
+            );
+            let names: Vec<_> = (left_out.iter())
+                .filter_map(|f| file_scopes.forms_of(f))
+                .collect();
+            unmatched_keys.retain(|k| !names.iter().any(|n| n.matches(k)));
         }
         // Lines for stderr, never events, so the event stream stays as it is.
         let mut notices: Vec<String> = match &file_scopes.globs {
@@ -5925,8 +5941,14 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "panic".into())
 }
 
+/// The text line for a key of `Plan::unmatched_keys`.
+pub fn unmatched_key_line(key: &str) -> String {
+    let code = Code::CfgFileUnmatched.as_str();
+    format!("info {code} {}", unmatched_key(key))
+}
+
 /// The `CFG-FILE-UNMATCHED` message.
-pub(crate) fn unmatched_key(key: &str) -> String {
+fn unmatched_key(key: &str) -> String {
     format!("[files] entry '{key}' matches no file")
 }
 
