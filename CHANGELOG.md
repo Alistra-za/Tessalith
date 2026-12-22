@@ -12,7 +12,7 @@
   - The roughness gained from bumpy normal maps is stronger, up to the same limit (`mips.bake_clamp`). This applies to `_rmaos`, `_rfaos`, `_cnr` and a complex material `_m` whose normal map is set to bake into its gloss. The smallest mip of that `_m` keeps its value.
   - A PBR coat normal (`_cnr`) averages coat roughness (alpha) the way `_rmaos` roughness is averaged, so areas that mix rough and smooth stay rougher at a distance.
   - Complex material gloss (`_m` green) keeps mixes of shiny and rough areas rougher in smaller mips. The smallest mip is unchanged, so Community Shaders still reads the same maps as complex.
-  - Existing files that are otherwise up to date are kept. To encode them again, add these flags to the `sdc convert` command you normally use (same folders, `--recursive`, `--output` and settings): `--on-existing if-changed --ev --property rmaos,mips --property skin_rfaos,mips --property coat_normal,mips --property complex_material,mips`. This covers every older file of these four types that has more than one mip or no recorded mip count, also where its bytes stay the same.
+  - Existing files that are otherwise up to date are kept. To encode them again, take the `sdc convert` command you normally use (same folders, `--recursive`, `--output` and settings). Use `--on-existing if-changed` in it once, in place of any `--on-existing` it already has, and add `--ev --property rmaos,mips --property skin_rfaos,mips --property coat_normal,mips --property complex_material,mips`. This covers every older file of these four types that has more than one mip or no recorded mip count, also where its bytes stay the same.
 - The hover of **Model-space specular** (`msn_specular`) calls it a specular mask instead of glossiness.
 
 ## 3.6.0

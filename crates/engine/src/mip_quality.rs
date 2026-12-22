@@ -2607,11 +2607,21 @@ fn contrived_complex_m_keep_their_cs_gate() {
 /// Note PS1 gate census: the smallest mip of complex `_m` outputs, all Community Shaders' complex-material decision
 /// reads, one [`gate_row`] each: the contrived maps, the pinned complex fixtures' sources, 200 generated `_m`, some of
 /// them again with a gloss bake or limited mips, two packed `_m` and four derived by an Also export. Writes them to
-/// `SDC_T4_GATES`; with `SDC_T4_GATES_BASE` naming an earlier file, every row must equal its row there.
+/// `SDC_T4_GATES`; with `SDC_T4_GATES_BASE` naming another, earlier file, every row must equal its row there.
 #[test]
 #[ignore = "measurement: writes the complex gate census to SDC_T4_GATES"]
 fn complex_m_gate_census() {
     let report = std::env::var_os("SDC_T4_GATES").expect("SDC_T4_GATES");
+    // Read before the report is written: a run must not replace the file it is compared with.
+    let base = std::env::var_os("SDC_T4_GATES_BASE").map(|path| {
+        let path = fs::canonicalize(path).unwrap();
+        assert_ne!(
+            fs::canonicalize(&report).ok().as_ref(),
+            Some(&path),
+            "SDC_T4_GATES names the baseline"
+        );
+        serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()
+    });
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     let mut sets: Vec<String> = vec![];
@@ -2814,11 +2824,10 @@ fn complex_m_gate_census() {
     let result =
         json!({"commit":crate::manifest::engine_commit(),"isa":dispatched_isa(),"gates":rows});
     fs::write(report, serde_json::to_vec_pretty(&result).unwrap()).unwrap();
-    let Some(base) = std::env::var_os("SDC_T4_GATES_BASE") else {
+    let Some(base) = base else {
         println!("VERDICT: census RECORDED {} rows", rows.len());
         return;
     };
-    let base: Value = serde_json::from_slice(&fs::read(base).unwrap()).unwrap();
     let base = base["gates"].as_object().unwrap();
     assert!(
         base.keys().eq(rows.keys()),

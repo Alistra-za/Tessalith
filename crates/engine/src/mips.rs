@@ -2529,23 +2529,36 @@ pub(crate) mod tests {
     }
 
     /// Note PS1: a baked complex `_m` adds 1/κ to every level but the smallest, which adds 1/(2κ). Hand values for a
-    /// footprint length of 0.95 everywhere: mip 1 texel 0 from α 0.4, mip 2 from α 0.28 (0.402644 with 1/κ).
+    /// footprint length of 0.95 everywhere: mip 1 texel 0 from α 0.4, mip 2 from α 0.28 (0.402644 with 1/κ). 8x1 with
+    /// three of its four levels repeats the pattern, so both values hold: a limited chain is exempt in its last level
+    /// alone (0.344642 at mip 1 otherwise).
     #[test]
     fn only_the_smallest_gloss_level_bakes_with_the_old_constant() {
-        let mut img = Rgba32F::new(4, 1, [0.25, 0.6, 0.5, 1.0]);
-        img.px[0][1] = 0.2;
-        let mut normals = Rgba32F::new(4, 1, [0.312_250, 0.0, 0.95, 1.0]);
-        for x in [1, 3] {
-            normals.px[x][0] = -0.312_250;
-        }
-        let lengths = crate::bake::LengthPyramid::build(&normals);
-        let nv = NormalVariance::new(lengths, (4, 1), 0.25).unwrap();
-        let wk = work(img, Domain::Stored, false);
-        let c = build_chain_with(&wk, &profile(Subtype::ComplexMaterial), Some(&nv));
-        assert_eq!(c.len(), 3);
-        for (level, want) in [(1, 0.323_916_f32), (2, 0.433_673)] {
-            let got = c[level].px[0][1];
-            assert!((got - want).abs() < 1e-5, "mip {level}: {got} vs {want}");
+        let mut p = profile(Subtype::ComplexMaterial);
+        for (w, levels) in [
+            (4, MipLevels::Keyword(MipKeyword::Full)),
+            (8, MipLevels::Count(3)),
+        ] {
+            p.mips.levels = levels;
+            let mut img = Rgba32F::new(w, 1, [0.25, 0.6, 0.5, 1.0]);
+            for px in img.px.iter_mut().step_by(4) {
+                px[1] = 0.2;
+            }
+            let mut normals = Rgba32F::new(w, 1, [0.312_250, 0.0, 0.95, 1.0]);
+            for px in normals.px.iter_mut().skip(1).step_by(2) {
+                px[0] = -0.312_250;
+            }
+            let lengths = crate::bake::LengthPyramid::build(&normals);
+            let nv = NormalVariance::new(lengths, (w, 1), 0.25).unwrap();
+            let c = build_chain_with(&work(img, Domain::Stored, false), &p, Some(&nv));
+            assert_eq!(c.len(), 3);
+            for (level, want) in [(1, 0.323_916_f32), (2, 0.433_673)] {
+                let got = c[level].px[0][1];
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "{w}x1 mip {level}: {got} vs {want}"
+                );
+            }
         }
     }
 
@@ -2674,40 +2687,41 @@ pub(crate) mod tests {
     }
 
     /// Note PS1: Community Shaders decides "complex" from the smallest `_m` mip alone, so that level keeps its value bit
-    /// for bit. The first case is the one an f64 reduction misses: the same stored code, one f32 step away.
+    /// for bit. The first case is the one an f64 reduction misses: the same stored code, four f32 steps away.
     #[test]
     fn the_smallest_baked_gloss_level_is_frozen_bit_for_bit() {
         use crate::bake::LengthPyramid;
         let mut p = profile(Subtype::ComplexMaterial);
         // Texels of the smallest levels whose add is 0, below the cap, and at it.
         let mut adds = [0usize; 3];
-        let mut check = |img: &Rgba32F, normals: &Rgba32F, p: &Profile, alpha: bool, tag: &str| {
-            let lengths = LengthPyramid::build(normals);
-            let size = (img.width, img.height);
-            let shift = crate::bake::bake_shift((normals.width, normals.height), size).unwrap();
-            let wk = work(img.clone(), Domain::Stored, alpha);
-            let weighted = p.alpha.policy == AlphaPolicy::Blend;
-            assert_eq!(weighted_rgb(&wk, p), weighted, "{tag}");
-            let nv = NormalVariance::new(lengths.clone(), size, 0.25).unwrap();
-            let chain = build_chain_with(&wk, p, Some(&nv));
-            let n = level_count(size.0, size.1, &p.mips.levels);
-            assert_eq!(chain.len(), n as usize, "{tag}");
-            let want = frozen_smallest_gloss(img, n, weighted, (&lengths, shift, 0.25));
-            let got = chain.last().unwrap();
-            assert_eq!((got.width, got.height), (want.width, want.height), "{tag}");
-            for (i, (a, b)) in got.px.iter().zip(&want.px).enumerate() {
-                let same = a.map(f32::to_bits) == b.map(f32::to_bits);
-                assert!(same, "{tag} texel {i}: {a:?} vs {b:?}");
-            }
-            for &l in &lengths.level((n as i32 - 1 + shift) as usize).unwrap().len {
-                // Hand value: 0.5/κ reaches t² = 0.0625 at a length of about 0.870.
-                let class = [l >= 0.999, l > 0.875 && l < 0.999, l < 0.865];
-                for (count, hit) in adds.iter_mut().zip(class) {
-                    *count += usize::from(hit);
+        let mut check =
+            |img: &Rgba32F, normals: &Rgba32F, p: &Profile, alpha: bool, t: f64, tag: &str| {
+                let lengths = LengthPyramid::build(normals);
+                let size = (img.width, img.height);
+                let shift = crate::bake::bake_shift((normals.width, normals.height), size).unwrap();
+                let wk = work(img.clone(), Domain::Stored, alpha);
+                let weighted = p.alpha.policy == AlphaPolicy::Blend;
+                assert_eq!(weighted_rgb(&wk, p), weighted, "{tag}");
+                let nv = NormalVariance::new(lengths.clone(), size, t).unwrap();
+                let chain = build_chain_with(&wk, p, Some(&nv));
+                let n = level_count(size.0, size.1, &p.mips.levels);
+                assert_eq!(chain.len(), n as usize, "{tag}");
+                let want = frozen_smallest_gloss(img, n, weighted, (&lengths, shift, t));
+                let got = chain.last().unwrap();
+                assert_eq!((got.width, got.height), (want.width, want.height), "{tag}");
+                for (i, (a, b)) in got.px.iter().zip(&want.px).enumerate() {
+                    let same = a.map(f32::to_bits) == b.map(f32::to_bits);
+                    assert!(same, "{tag} texel {i}: {a:?} vs {b:?}");
                 }
-            }
-            want
-        };
+                for &l in &lengths.level((n as i32 - 1 + shift) as usize).unwrap().len {
+                    // Hand value: 0.5/κ reaches the default's t² = 0.0625 at a length of about 0.870.
+                    let class = [l >= 0.999, l > 0.875 && l < 0.999, l < 0.865];
+                    for (count, hit) in adds.iter_mut().zip(class) {
+                        *count += usize::from(hit);
+                    }
+                }
+                want
+            };
 
         let mut img = Rgba32F::new(2, 2, [0.25, 0.0, 0.5, 1.0]);
         for (px, code) in img.px.iter_mut().zip([14u8, 20, 86, 94]) {
@@ -2717,7 +2731,7 @@ pub(crate) mod tests {
         for y in 0..2 {
             normals.at_mut(1, y)[0] = -0.312_25;
         }
-        let g = check(&img, &normals, &p, false, "2x2").px[0][1];
+        let g = check(&img, &normals, &p, false, 0.25, "2x2").px[0][1];
         assert_eq!(g, 0.185_271_68);
 
         for (w, h) in [(64u32, 32u32), (16, 4), (11, 5)] {
@@ -2736,8 +2750,11 @@ pub(crate) mod tests {
                     for &(nw, nh) in &sizes {
                         p.mips.levels = levels;
                         p.alpha.policy = policy;
-                        let tag = format!("{w}x{h} {levels:?} {policy:?}, _n {nw}x{nh}");
-                        check(&img, &tilted_normals(nw, nh), &p, true, &tag);
+                        // 0.1 caps every add above 0.01, which a clamp fixed at the default does not.
+                        for t in [0.25, 0.1] {
+                            let tag = format!("{w}x{h} {levels:?} {policy:?}, _n {nw}x{nh}, t {t}");
+                            check(&img, &tilted_normals(nw, nh), &p, true, t, &tag);
+                        }
                     }
                 }
             }
