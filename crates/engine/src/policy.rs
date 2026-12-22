@@ -3052,7 +3052,10 @@ fn check_profile_with(
     // A dual-vector normal's blue is its second vector, and both vectors are renormalised at export, the reason
     // `reconstruct_z` skips it too (Note PQ3).
     if p.category == Category::Normal
-        && matches!(st.normal_family(), Some(NormalFamily::Tangent(_)))
+        && !matches!(
+            st.normal_family(),
+            Some(NormalFamily::ModelSpace | NormalFamily::Dual(_))
+        )
         && a.normal_len_err > NORMAL_LEN_TOL
         && !p.channels.reconstruct_z
     {
@@ -4266,26 +4269,30 @@ mod tests {
                 st.category() == Category::Normal && st != Msn,
                 "takes_green {st:?}"
             );
+            // The base profiles' colour content (sdc-base.toml) on BC7, so never HDR.
+            let srgb = [
+                Diffuse,
+                LandscapeDiffuse,
+                PbrAlbedo,
+                PbrEmissive,
+                Glow,
+                PbrSubsurface,
+                PbrFuzz,
+                SubsurfaceTint,
+                BacklightTint,
+                UiSky,
+                SkinAlbedo,
+                Cubemap,
+            ];
             let want_domain = match st {
-                Msn => Some(crate::ops::Domain::Msn),
-                HairNormalFlow => Some(crate::ops::Domain::DualVector(
-                    crate::config::HAIR_DUAL_VECTOR,
-                )),
-                _ if in_set(&tangent, st) => Some(crate::ops::Domain::Normal),
-                _ => None,
+                Msn => crate::ops::Domain::Msn,
+                HairNormalFlow => crate::ops::Domain::DualVector(crate::config::HAIR_DUAL_VECTOR),
+                _ if in_set(&tangent, st) => crate::ops::Domain::Normal,
+                Flow => crate::ops::Domain::SignedRg,
+                _ if in_set(&srgb, st) => crate::ops::Domain::LinearLight,
+                _ => crate::ops::Domain::Stored,
             };
-            match want_domain {
-                Some(d) => assert_eq!(domain, d, "domain_for {st:?}"),
-                None => assert!(
-                    !matches!(
-                        domain,
-                        crate::ops::Domain::Normal
-                            | crate::ops::Domain::Msn
-                            | crate::ops::Domain::DualVector(_)
-                    ),
-                    "domain_for {st:?}"
-                ),
-            }
+            assert_eq!(domain, want_domain, "domain_for {st:?}");
             let mut p = base(st);
             p.resize = ResizeMode::None;
             p.mips.levels = MipLevels::Keyword(MipKeyword::Full);
@@ -4333,5 +4340,10 @@ mod tests {
             rows += 1;
         }
         assert_eq!(rows, 35);
+        // The check keys on the profile's category: a hand-built Normal-category profile with a non-normal sub-type
+        // still gets it, as before the families.
+        let mut p = base(Diffuse);
+        p.category = Category::Normal;
+        assert!(codes(&p).contains(&Code::ChanNormalLength), "{p:?}");
     }
 }
