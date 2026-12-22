@@ -1,6 +1,7 @@
-//! Normal-variance bake (spec §6.2, DECISIONS #6, Note R): a normal map's footprint length L → κ = (3L − L³)/(1 − L²)
-//! → v = 0.25/κ → α′² = saturate(α² + min(2v, t²)), r′ = (α′²)^¼ [MIP, Unity HDRP `CommonMaterial.hlsl`]. The
-//! footprint lengths come from box means of the resized normal's unit directions (DECISIONS LA3).
+//! Normal-variance bake (spec §6.2, DECISIONS #6, Notes R, PS1): a normal map's footprint length L →
+//! κ = (3L − L³)/(1 − L²) → α′² = saturate(α² + min(1/κ, t²)), r′ = (α′²)^¼. The form is Unity HDRP's
+//! (`CommonMaterial.hlsl`), which adds 1/(2κ). The footprint lengths come from box means of the resized normal's unit
+//! directions (DECISIONS LA3).
 pub mod plan;
 
 use crate::config::{MipKeyword, MipLevels, Profile};
@@ -20,9 +21,14 @@ use std::path::PathBuf;
 /// (L = 0.99889) widens. Applies to the `_n` → roughness bake and the `_cnr` self-bake alike.
 pub const NOISE_FLOOR_L: f64 = 0.999;
 
-/// `min(2v, t²)` for a footprint whose average normal has length `len` (spec §6.2 steps 2 and 4): 0 at or above
-/// the noise floor [`NOISE_FLOOR_L`] (or NaN), `t²` for a zero-length one. Computed in f64.
+/// `min(1/κ, t²)` for a footprint whose average normal has length `len` (spec §6.2 steps 2 and 4, Note PS1): 0 at or
+/// above the noise floor [`NOISE_FLOOR_L`] (or NaN), `t²` for a zero-length one. Computed in f64.
 pub fn variance_add(len: f32, clamp_t: f64) -> f32 {
+    capped_variance(len, clamp_t, 1.0)
+}
+
+/// [`variance_add`] with `numerator`/κ for 1/κ.
+fn capped_variance(len: f32, clamp_t: f64, numerator: f64) -> f32 {
     let l = f64::from(len);
     let cap = clamp_t * clamp_t;
     if l.is_nan() || l >= NOISE_FLOOR_L {
@@ -32,8 +38,7 @@ pub fn variance_add(len: f32, clamp_t: f64) -> f32 {
         return cap as f32;
     }
     let kappa = (3.0 * l - l * l * l) / (1.0 - l * l);
-    let v = 0.25 / kappa;
-    (2.0 * v).min(cap) as f32
+    (numerator / kappa).min(cap) as f32
 }
 
 /// r′ = (min(α² + add, 1))^¼ from the footprint mean `mean_alpha` of α = r² (spec §6.2 steps 3–4). With nothing to
@@ -159,16 +164,26 @@ impl NormalVariance {
         self.shift
     }
 
-    /// `min(2v, t²)` for texel (x, y) of the member's mip `level`; 0 where the footprint covers at most one `_n`
+    /// [`variance_add`] for texel (x, y) of the member's mip `level`; 0 where the footprint covers at most one `_n`
     /// texel (`level + shift <= 0`). Mip 0 stays as authored (Note HD1).
     pub fn add_at(&self, level: usize, x: u32, y: u32) -> f32 {
+        self.capped_at(level, x, y, 1.0)
+    }
+
+    /// `min(0.5/κ, t²)` where [`add_at`](Self::add_at) gives `min(1/κ, t²)`, for the smallest written gloss level of a
+    /// complex `_m` alone: Community Shaders decides "complex" from that level, so its value must not move (Note PS1).
+    pub(crate) fn smallest_gloss_add_at(&self, level: usize, x: u32, y: u32) -> f32 {
+        self.capped_at(level, x, y, 0.5)
+    }
+
+    fn capped_at(&self, level: usize, x: u32, y: u32, numerator: f64) -> f32 {
         let m = level as i64 + i64::from(self.shift);
         if level == 0 || m < 1 {
             return 0.0;
         }
         match self.lengths.level(m as usize) {
             Some(l) if x < l.width && y < l.height => {
-                variance_add(l.len[(y * l.width + x) as usize], self.clamp_t)
+                capped_variance(l.len[(y * l.width + x) as usize], self.clamp_t, numerator)
             }
             _ => 0.0,
         }
@@ -388,8 +403,8 @@ mod tests {
             } else if l <= 0.0 {
                 t * t
             } else {
-                // 2v = 2 * 0.25 / κ = 0.5 (1 − L²) / (3L − L³)
-                (0.5 * (1.0 - l * l) / (3.0 * l - l * l * l)).min(t * t)
+                // 1/κ = (1 − L²) / (3L − L³)
+                ((1.0 - l * l) / (3.0 * l - l * l * l)).min(t * t)
             }
         };
         if add == 0.0 {
@@ -418,7 +433,7 @@ mod tests {
             let lengths = lengths_from(img, crate::ops::SourceTransfer::Stored, &p, fit);
             NormalVariance::new(lengths, member, 0.25).unwrap()
         };
-        let add = |l: f64| 0.5 * (1.0 - l * l) / (3.0 * l - l.powi(3));
+        let add = |l: f64| (1.0 - l * l) / (3.0 * l - l.powi(3));
         // Each pair has opposing tilts and unequal radii. Vary the angle along both axes.
         let pair_z = |x: u32, y: u32| 0.94 + 0.008 * f64::from(x / 2 + y / 2);
         let unequal = |x, y| {
@@ -518,14 +533,18 @@ mod tests {
         assert_eq!(variance_add(0.9995, 0.25), 0.0);
         assert_eq!(variance_add(0.999, 0.25), 0.0);
         assert!(variance_add(0.9985, 0.25) > 0.0);
-        assert!(close(variance_add(0.0, 0.25), 0.0625)); // t²
-                                                         // L = 0.9: κ = (2.7 − 0.729) / 0.19 = 10.3737, 2v = 0.0482 < t².
-        let l = 0.9f64;
-        let want = 0.5 * (1.0 - l * l) / (3.0 * l - l * l * l);
-        assert!(close(variance_add(0.9, 0.25), want), "{want}");
-        // L = 0.5: 2v = 0.27, clamped to t² = 0.0625; a wider clamp lets more through.
-        assert!(close(variance_add(0.5, 0.25), 0.0625));
-        assert!(close(variance_add(0.5, 1.0), 0.5 * 0.75 / 1.375));
+        // t² for a zero length.
+        assert!(close(variance_add(0.0, 0.25), 0.0625));
+        // Hand values of 1/κ = (1 − L²)/(3L − L³): below the cap, at it, and under a clamp that limits none of them.
+        for (l, t, want) in [
+            (0.95, 0.25, 0.048_930_4),
+            (0.9, 0.25, 0.0625),
+            (0.9, 1.0, 0.096_397_8),
+            (0.5, 1.0, 0.545_454_5),
+        ] {
+            let got = variance_add(l, t);
+            assert!(close(got, want), "L {l}, t {t}: {got} vs {want}");
+        }
     }
 
     #[test]

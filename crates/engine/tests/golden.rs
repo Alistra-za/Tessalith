@@ -239,7 +239,7 @@ fn decoded_normal(p: &image::Rgb<u8>) -> [f64; 3] {
     }
 }
 
-/// Spec §6.2 step 2 in f64 (test code only): `min(2v, t²)` for the mean of `normals`, 0 at or above the noise floor.
+/// Spec §6.2 step 2 in f64 (test code only): `min(1/κ, t²)` (Note PS1) for the mean of `normals`, 0 at or above the noise floor.
 fn reference_add(normals: impl Iterator<Item = [f64; 3]>) -> f64 {
     let t = 0.25f64;
     let (mut s, mut k) = ([0.0f64; 3], 0.0f64);
@@ -256,7 +256,7 @@ fn reference_add(normals: impl Iterator<Item = [f64; 3]>) -> f64 {
     } else if l <= 0.0 {
         t * t
     } else {
-        (0.5 * (1.0 - l * l) / (3.0 * l - l * l * l)).min(t * t)
+        ((1.0 - l * l) / (3.0 * l - l * l * l)).min(t * t)
     }
 }
 

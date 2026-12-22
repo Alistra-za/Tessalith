@@ -296,7 +296,7 @@
   "cov/textures/landscape/rock_rmaos.dds": {
     "format": "Bc7 { srgb: false }",
     "height": 64,
-    "payload_sha256@avx2": "3b46aa1eec62d9af15b1bbe39343d7ac30c9da68a2754ad6c760f11c3219314e",
+    "payload_sha256@avx2": "2a9aa6a573aebd9be5ad759e6b8c6d455af8fb37f6fe3dd8f6b907e4d6f0d9d7",
     "subtype": "rmaos",
     "width": 64
   },
@@ -310,21 +310,21 @@
   "fam/textures/f/bumpy_rmaos.dds": {
     "format": "Bc7 { srgb: false }",
     "height": 64,
-    "payload_sha256@avx2": "40606ba082f5e8843d32f4f9a16fc2eab9f465e05bc52f7e631de058134eae19",
+    "payload_sha256@avx2": "79214d37ce885ab061c9618ad723e3d9012be4e659c822fba5a98e2842d4eb94",
     "subtype": "rmaos",
     "width": 64
   },
   "fam/textures/f/coat_bake.dds": {
     "format": "Bc7 { srgb: false }",
     "height": 64,
-    "payload_sha256@avx2": "c72337a25dfefb8478f09bda9352cdbde6b829303d18ea1af71a5edabefac494",
+    "payload_sha256@avx2": "7557cd033556d5e80db3895bb8a2d8034292be6f8b2cb82dd04942d7206c0a95",
     "subtype": "coat_normal",
     "width": 64
   },
   "fam/textures/f/coat_keep.dds": {
     "format": "Bc7 { srgb: false }",
     "height": 64,
-    "payload_sha256@avx2": "263b6ebc84c096d8bc9833ecc3f7b2a1ee34e241d8aa22a5034bbba677acb119",
+    "payload_sha256@avx2": "fa12047d8170d473750dffcf392cc74d5df946edb98863986c74f0d7315c7b64",
     "subtype": "coat_normal",
     "width": 64
   },
@@ -352,7 +352,7 @@
   "fam/textures/f/gloss_m.dds": {
     "format": "Bc7 { srgb: false }",
     "height": 64,
-    "payload_sha256@avx2": "9ff2808300dbf178fb1ceb0742341bed5e4347295235ab993a0fe1fec8d5bdc2",
+    "payload_sha256@avx2": "552dae93994f92537fadddb5a3e95ba72e4e5b8d08b7a496c1daa3d278bfc420",
     "subtype": "complex_material",
     "width": 64
   },
@@ -422,7 +422,7 @@
   "textures/h/coat_n.dds": {
     "format": "Bc7 { srgb: false }",
     "height": 64,
-    "payload_sha256@avx2": "4078b5fac075f3bd2e723a6ae22056329f7a82276e1706c16ac1f00669134499",
+    "payload_sha256@avx2": "0bf3871313864a970bfdd54b901666450a7349e12754a78c81eaaef7e2866b7d",
     "subtype": "coat_normal",
     "width": 64
   },

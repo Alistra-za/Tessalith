@@ -105,7 +105,7 @@
     },
     "bc7_rmaos": {
       "no_level": false,
-      "payload_sha256@avx2": "e927468b7688d0ec9065696f0f7cebc699389239ff0b0009ddc760550cf81bec"
+      "payload_sha256@avx2": "132dd8ab9dcbff1ae9dfa5a738965e0c33c50d3fe5010609c88b0fdd422a132e"
     },
     "bc7_rmaos_strong": {
       "no_level": false,

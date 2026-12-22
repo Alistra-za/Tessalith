@@ -2001,8 +2001,9 @@ fn rgba64(f: impl Fn(u32, u32) -> [u8; 4]) -> image::DynamicImage {
     }))
 }
 
-/// The roughness-rule fixture under `in/textures/t4/`: packed roughness with and without a `_n` bake, `_rfaos`, and
-/// the coat under renormalise and Keep with and without its self-bake. Returns the `[files]` overrides and the cases.
+/// The roughness-rule fixture under `in/textures/t4/`: packed roughness with and without a `_n` bake, `_rfaos`, the
+/// coat under renormalise and Keep with and without its self-bake, and two bakes (`open_*`) whose clamp of 1 limits
+/// nothing. Returns the `[files]` overrides and the cases.
 fn rough_project(dir: &Path) -> (Vec<String>, Vec<RoughCase>) {
     use RoughVariance::*;
     let t4 = |n: &str| format!("textures/t4/{n}.png");
@@ -2012,7 +2013,7 @@ fn rough_project(dir: &Path) -> (Vec<String>, Vec<RoughCase>) {
         &t4("mix_rmaos"),
         rgb64(|x, y| [if (x + y).is_multiple_of(2) { 0 } else { 255 }, 128, 200]),
     );
-    for set in ["var", "off"] {
+    for set in ["var", "off", "open"] {
         put_png(dir, &t4(&format!("{set}_rmaos")), rgb64(rough));
         put_png(
             dir,
@@ -2025,7 +2026,7 @@ fn rough_project(dir: &Path) -> (Vec<String>, Vec<RoughCase>) {
         &t4("skin_rfaos"),
         rgb64(|x, y| [t4_rough(x, y), 60, 200]),
     );
-    for name in ["coat_r", "coat_r0", "coat_k", "coat_k0"] {
+    for name in ["coat_r", "coat_r0", "coat_k", "coat_k0", "open_coat"] {
         let len = if name.starts_with("coat_k") { 0.7 } else { 1. };
         put_png(
             dir,
@@ -2050,6 +2051,10 @@ fn rough_project(dir: &Path) -> (Vec<String>, Vec<RoughCase>) {
         "coat_k0.png.subtype=coat_normal",
         "coat_k0.png.mips.normal_base=keep",
         "coat_k0.png.mips.normal=renormalize",
+        "open_rmaos.png.subtype=rmaos",
+        "open_rmaos.png.mips.bake_clamp=1.0",
+        "open_coat.png.subtype=coat_normal",
+        "open_coat.png.mips.bake_clamp=1.0",
     ]
     .iter()
     .map(|s| format!("file:**/t4/{s}"))
@@ -2068,11 +2073,13 @@ fn rough_project(dir: &Path) -> (Vec<String>, Vec<RoughCase>) {
         case("coat_r0", 3, Off),
         case("coat_k", 3, Own),
         case("coat_k0", 3, Off),
+        case("open_rmaos", 0, Normal("open_n")),
+        case("open_coat", 3, Own),
     ];
     (sets, cases)
 }
 
-/// `min(2v, t²)` of spec §6.2 for a footprint mean of unit directions of length `l`, in f64, with the 8-bit noise
+/// `min(1/κ, t²)` (spec §6.2, Note PS1) for a footprint mean of unit directions of length `l`, in f64, with the 8-bit noise
 /// floor at 0.999: the reference's own copy of the bake's variance.
 fn reference_add(l: f64, t: f64) -> f64 {
     if l >= 0.999 {
@@ -2081,7 +2088,7 @@ fn reference_add(l: f64, t: f64) -> f64 {
         t * t
     } else {
         let kappa = (3. * l - l * l * l) / (1. - l * l);
-        (0.5 / kappa).min(t * t)
+        (1. / kappa).min(t * t)
     }
 }
 
@@ -2215,7 +2222,9 @@ fn roughness_channels_follow_the_alpha_reference() {
     let records = Manifest::at(&out).read().unwrap();
     let mut results = vec![];
     for case in &cases {
-        let job = named(&jobs, &format!("t4/{}.dds", case.name));
+        // By source name: the output of `open_coat.png` is `open_s.dds`.
+        let source = format!("t4/{}.png", case.name);
+        let job = jobs.iter().find(|j| j.input.ends_with(&source)).unwrap();
         let self_bake =
             crate::mips::coat_self_bake(&job.profile, crate::ops::domain_for(&job.profile), true);
         // Each case reaches the path it names.
@@ -2232,6 +2241,12 @@ fn roughness_channels_follow_the_alpha_reference() {
                 case.name
             ),
         }
+        let clamp = if case.name.starts_with("open") {
+            1.0
+        } else {
+            0.25
+        };
+        assert_eq!(job.profile.mips.bake_clamp, clamp, "{}", case.name);
         // The coat cases' base mode, and the authored length only Keep leaves in mip 0.
         let kept = case.name.starts_with("coat_k");
         if case.channel == 3 {
@@ -2332,6 +2347,372 @@ fn roughness_channels_follow_the_alpha_reference() {
             }
         }
     }
+}
+
+/// A seeded LCG step for the generated `_m` maps.
+fn lcg(s: &mut u32) -> u32 {
+    *s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    *s >> 8
+}
+
+/// Generated complex `_m` `k` of the gate census (Note PS1), 64 x 64, typical PBR ranges in 8 x 8 material blocks:
+/// - kind 0, derived like the CM recipe: B metal 0 or 255 (metal share 0 to 60 %), G gloss 150..230 on metal and
+///   40..140 elsewhere, plus or minus 12 per texel, R = G x B / 255, no alpha;
+/// - kind 1, authored with height: as kind 0 with R an independent smooth env mask 0..255 and A a height 90..255;
+/// - kind 2, dielectric: B 0, G 30..120 plus or minus 12, R 0..40, no alpha;
+/// - kind 3, metal with rust: B 255 except rust blocks (B 0, G 20..80), G 120..240, R = G.
+fn generated_m(k: u32) -> image::DynamicImage {
+    let mut s = 0x7A4_0000 + k;
+    let kind = k % 4;
+    let metal_share = lcg(&mut s) % 61;
+    let blocks: Vec<[u32; 3]> = (0..64)
+        .map(|_| [lcg(&mut s) % 100, lcg(&mut s), lcg(&mut s)])
+        .collect();
+    let (phase, freq) = (lcg(&mut s) % 64, 1 + lcg(&mut s) % 4);
+    let texel = move |x: u32, y: u32, noise: u32| -> [u8; 4] {
+        let [pick, g1, g2] = blocks[(y / 8 * 8 + x / 8) as usize];
+        let jitter = |v: u32| (v + noise % 25).saturating_sub(12).min(255);
+        let wave = |lo: f64, hi: f64| {
+            let t = (f64::from((x + y + phase) * freq) * std::f64::consts::PI / 64.).sin();
+            (lo + (hi - lo) * (0.5 + 0.5 * t)).round() as u32
+        };
+        let (r, g, b, a) = match kind {
+            0 | 1 => {
+                let metal = pick < metal_share;
+                let g = jitter(if metal { 150 + g1 % 81 } else { 40 + g1 % 101 });
+                let b = if metal { 255 } else { 0 };
+                let r = if kind == 0 {
+                    g * b / 255
+                } else {
+                    wave(0., 255.)
+                };
+                (r, g, b, if kind == 1 { wave(90., 255.) } else { 255 })
+            }
+            2 => (g2 % 41, jitter(30 + g1 % 91), 0, 255),
+            _ => {
+                let rust = pick < 15;
+                let g = jitter(if rust { 20 + g1 % 61 } else { 120 + g1 % 121 });
+                (g, g, if rust { 0 } else { 255 }, 255)
+            }
+        };
+        [r, g, b, a].map(|v| v as u8)
+    };
+    let mut noise = s;
+    let img = image::RgbaImage::from_fn(64, 64, |x, y| image::Rgba(texel(x, y, lcg(&mut noise))));
+    if kind == 1 {
+        image::DynamicImage::ImageRgba8(img)
+    } else {
+        image::DynamicImage::ImageRgb8(image::DynamicImage::ImageRgba8(img).to_rgb8())
+    }
+}
+
+/// The contrived complex `_m` near CS's grey or black rule, 50/50 checkers whose smallest mip is the two texels' mean,
+/// with their overrides and CS's gate on that plain mean; the mean of (1 - g)² gives the opposite for each:
+/// - `rv_m`: R = B = 106, A 128, G 51 / 204: plain G 128 is coloured, squared G 106 grey;
+/// - `rv_rev_m`: R = B = 128: plain G 128 grey, squared G 106 coloured;
+/// - `r2_m`: a blend with parallax, `[2,0,2,200]` and `[2,10,2,50]`: weighted G 2 takes the black exception, unweighted
+///   squared G 5 is grey and not black;
+/// - `r2_rev_m`: G 20 in place of 10: weighted G 4 is grey and not black, squared G 10 coloured.
+type ContrivedM = (
+    &'static str,
+    image::DynamicImage,
+    &'static [&'static str],
+    bool,
+);
+fn contrived_m() -> Vec<ContrivedM> {
+    let checker =
+        |a: [u8; 4], b: [u8; 4]| rgba64(move |x, y| if (x + y).is_multiple_of(2) { a } else { b });
+    const R2: &[&str] = &["alpha.policy=blend", "alpha.parallax=true"];
+    vec![
+        (
+            "rv_m",
+            checker([106, 51, 106, 128], [106, 204, 106, 128]),
+            &[],
+            true,
+        ),
+        (
+            "rv_rev_m",
+            checker([128, 51, 128, 128], [128, 204, 128, 128]),
+            &[],
+            false,
+        ),
+        ("r2_m", checker([2, 0, 2, 200], [2, 10, 2, 50]), R2, true),
+        (
+            "r2_rev_m",
+            checker([2, 0, 2, 200], [2, 20, 2, 50]),
+            R2,
+            false,
+        ),
+    ]
+}
+
+/// One census row: the last level of a complex `_m` as it enters the encoder, as decoded from the written file and as
+/// its payload, with CS's gate on both. The rebuilt payload must be the written one, so `job` is the job that wrote it.
+fn gate_row(job: &ResolvedJob) -> Value {
+    let prep = prepare_job(job).unwrap();
+    let dds = read_dds(&fs::read(&job.output).unwrap()).unwrap();
+    assert_eq!(prep.dims.len(), dds.levels.len(), "{:?}", job.output);
+    let last = prep.dims.len() - 1;
+    let (w, h, range) = &dds.levels[last];
+    let payload = &dds.data[range.clone()];
+    let rebuilt = encoded(&prep, last, &job.profile, crate::encode::route(job)).unwrap();
+    assert!(rebuilt == payload, "{:?}: rebuild mismatch", job.output);
+    let input = ldr(&prep.inputs[last]);
+    let decoded = decode_codes(dds.format, *w, *h, payload).unwrap();
+    let gate = crate::validate::cs_reads_complex;
+    json!({"input":input,"decoded":decoded,"bytes":hex::encode(payload),
+        "complex_input":gate(input),"complex_decoded":gate(&decoded)})
+}
+
+/// Note PS1 gate census: the smallest mip of complex `_m` outputs, all Community Shaders' complex-material decision
+/// reads, one [`gate_row`] each: the contrived maps, the pinned complex fixtures' sources, 200 generated `_m`, some of
+/// them again with a gloss bake or limited mips, two packed `_m` and four derived by an Also export. Writes them to
+/// `SDC_T4_GATES`; with `SDC_T4_GATES_BASE` naming an earlier file, every row must equal its row there.
+#[test]
+#[ignore = "measurement: writes the complex gate census to SDC_T4_GATES"]
+fn complex_m_gate_census() {
+    let report = std::env::var_os("SDC_T4_GATES").expect("SDC_T4_GATES");
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let mut sets: Vec<String> = vec![];
+    let mut complex = |name: &str, img, extra: &[&str]| {
+        put_png(d, &format!("textures/g/{name}.png"), img);
+        sets.push(format!("file:**/g/{name}.png.subtype=complex_material"));
+        for e in extra {
+            sets.push(format!("file:**/g/{name}.png.{e}"));
+        }
+    };
+    let contrived = contrived_m();
+    for (name, img, extra, _) in &contrived {
+        complex(name, img.clone(), extra);
+    }
+    // encode_versions.rs: `complex_m` (fam/), `rgba64` (textures/h/) and the `opposed` max pair (cov/).
+    complex(
+        "fam_m",
+        rgb64(|x, y| [64, (60 + (x * 5 + y * 3) % 150) as u8, (x * 3) as u8]),
+        &[],
+    );
+    complex(
+        "h_m",
+        rgba64(|x, y| [(x * 4) as u8, (y * 4) as u8, 90, ((x + y) * 2) as u8]),
+        &[],
+    );
+    let opposed = |x: u32, y: u32| {
+        let k = (7 * x + 5 * y) % 16;
+        if (x + 2 * y) % 10 < 5 {
+            [20 + 8 * k, 170 - 8 * k, 60]
+        } else {
+            [110 + 8 * k, 250 - 8 * k, 150 + 2 * k]
+        }
+        .map(|c| c as u8)
+    };
+    complex(
+        "max_m",
+        rgb64(opposed),
+        &["alpha.policy=remove", "encoder.effort=max"],
+    );
+    complex(
+        "max_data_m",
+        rgba64(|x, y| {
+            let [r, g, b] = opposed(x, y);
+            [r, g, b, (40 + (x * 3 + y * 2) % 180) as u8]
+        }),
+        &["alpha.policy=data", "encoder.effort=max"],
+    );
+    for k in 0..200 {
+        complex(&format!("gen{k:03}_m"), generated_m(k), &[]);
+    }
+    let gloss = |x, y| [64, 255 - t4_rough(x, y), (x * 3) as u8];
+    complex("gm_m", rgb64(gloss), &[]);
+    complex("gp_m", rgb64(gloss), &[]);
+    complex(
+        "gb_m",
+        rgba64(|x, y| {
+            let [r, g, b] = gloss(x, y);
+            [r, g, b, (50 + (x * 3 + y * 2) % 200) as u8]
+        }),
+        &["alpha.policy=blend"],
+    );
+    for k in 0..8 {
+        complex(&format!("bake{k:03}_m"), generated_m(k), &[]);
+    }
+    for k in 0..2 {
+        let open = format!("open{k:03}_m");
+        complex(&open, generated_m(k), &["mips.bake_clamp=1.0"]);
+    }
+    let top = |img: image::DynamicImage| img.crop_imm(0, 0, 64, 32);
+    for name in ["lim_m", "limbake_m"] {
+        complex(name, top(generated_m(1)), &["mips.levels=3"]);
+    }
+    // The gloss bakes, each opted in by the `_n` of its set.
+    let mut baked: Vec<String> = (0..8).map(|k| format!("bake{k:03}")).collect();
+    baked.extend(["open000", "open001", "limbake", "gm"].map(String::from));
+    for set in &baked {
+        let size = |img| if set == "limbake" { top(img) } else { img };
+        let diffuse = rgb64(|x, y| [(x * 4) as u8, (y * 4) as u8, 90]);
+        let normal = rgb64(|x, y| t4_normal(x, y, 1.));
+        put_png(d, &format!("textures/g/{set}.png"), size(diffuse));
+        put_png(d, &format!("textures/g/{set}_n.png"), size(normal));
+        sets.push(format!(
+            "file:**/g/{set}_n.png.mips.normal=renormalize_bake"
+        ));
+    }
+    let mut rows = BTreeMap::new();
+    let mut census = |plan: Plan, out: &Path| {
+        let jobs = plan.jobs.clone();
+        let summary = Engine::new()
+            .unwrap()
+            .run(plan, &reporter(), &CancelToken::default())
+            .unwrap();
+        assert_eq!(summary.failed, 0);
+        for job in jobs
+            .iter()
+            .filter(|j| j.profile.subtype == Subtype::ComplexMaterial)
+        {
+            let stem = job.output.file_stem().unwrap().to_string_lossy();
+            let bakes = baked.iter().any(|set| stem == format!("{set}_m"));
+            assert_eq!(job.bake.is_some(), bakes, "{stem}");
+            let clamp = if stem.starts_with("open") { 1.0 } else { 0.25 };
+            assert_eq!(job.profile.mips.bake_clamp, clamp, "{stem}");
+            rows.insert(output_key(out, &job.output), gate_row(job));
+        }
+    };
+    let out = d.join("out");
+    census(plan(&d.join("in"), &out, &sets.join(";")), &out);
+    // Packed complex `_m` (tests/packing.rs): an ORM, and glossiness with height, under Vanilla complex material.
+    let packed = d.join("packed");
+    let source = |rel: &str, img: image::DynamicImage| {
+        put_png(&packed, &format!("textures/a/{rel}.png"), img);
+    };
+    let ao = |x: u32, y: u32| (150 + (x + y) % 80) as u8;
+    let rough = |x: u32, y: u32| (40 + (x * 5 + y * 3) % 200) as u8;
+    source(
+        "iron_orm",
+        rgb64(|x, y| [ao(x, y), rough(x, y), if x < 24 { 255 } else { 0 }]),
+    );
+    source(
+        "steel_glossiness",
+        rgb64(|x, y| [255 - rough(x, y); 3]).to_luma8().into(),
+    );
+    source(
+        "steel_height",
+        rgb64(|_, y| [(60 + y * 3) as u8; 3]).to_luma8().into(),
+    );
+    let packed_out = packed.join("out");
+    let mut req = BatchRequest::new(vec![packed.join("in")], packed_out.clone(), Target::Vanilla);
+    req.recursive = true;
+    req.accept = AcceptSuggestions::High;
+    req.overrides = [
+        "set:iron.shader=complex_material",
+        "set:steel.shader=complex_material",
+    ]
+    .iter()
+    .map(|s| crate::overrides::parse_set(s).unwrap())
+    .collect();
+    let engine = Engine::new().unwrap();
+    let plan_of = |req| {
+        engine
+            .plan(req, &reporter(), &CancelToken::default())
+            .unwrap()
+    };
+    census(plan_of(req), &packed_out);
+    // Derived `_m`: the CM export of PBR sets with 0, 1, 4 and 8 of 8 metal columns and a roughness ramp in each.
+    let mods = d.join("mods");
+    let arm = mods.join("Mod/textures/pbr/arm");
+    fs::create_dir_all(&arm).unwrap();
+    for metal in [0, 1, 4, 8] {
+        let save = |suffix: &str, f: &dyn Fn(u32, u32) -> [u8; 3]| {
+            let name = format!("s{metal}{suffix}.png");
+            rgb64(f).save(arm.join(name)).unwrap();
+        };
+        save("", &|_, _| [180, 170, 160]);
+        save("_n", &|x, y| t4_normal(x, y, 1.));
+        save("_rmaos", &|x, y| {
+            [rough(x, y), if x / 8 < metal { 255 } else { 0 }, ao(x, y)]
+        });
+    }
+    let mut req = BatchRequest::new(vec![mods.join("Mod")], mods.clone(), Target::Cs);
+    req.recursive = true;
+    req.accept = AcceptSuggestions::High;
+    let spec = crate::also::AlsoSpec {
+        cfg: crate::presets::ExportConfig {
+            also: vec![crate::presets::AlsoTarget::Cm],
+            ..Default::default()
+        },
+        location: mods.clone(),
+        scanned: false,
+    };
+    let summary = crate::also::run_also(
+        &engine,
+        &crate::session::AnalysisCache::default(),
+        req.clone(),
+        &spec,
+        Arc::new(NullSink),
+        &CancelToken::default(),
+    )
+    .unwrap();
+    assert_eq!(summary.exit_code(), 0);
+    // `run_also` returns no jobs, so its CM plan is planned again; `gate_row` proves it is the same one.
+    req.set_export(summary.folders[0].clone());
+    req.skip_root = Some(mods.clone());
+    let (derive_sets, drop, _) =
+        crate::also::derive_sets(&plan_of(req.clone()), &Default::default());
+    req.target = Some(Target::Vanilla);
+    req.set_export(summary.folders[2].clone());
+    req.skip_root = Some(mods.clone());
+    req.derive = Some(crate::derive::DeriveRequest {
+        mode: crate::derive::DeriveMode::Cm,
+        params: spec.cfg.legacy,
+        sets: derive_sets,
+        drop,
+        scanned: false,
+    });
+    let derived = plan_of(req);
+    for metal in [0, 1, 4, 8] {
+        let job = named(&derived.jobs, &format!("textures/arm/s{metal}_m.dds"));
+        assert!(job.derive.is_some() && job.bake.is_none(), "s{metal}_m");
+        rows.insert(format!("derived/s{metal}_m"), gate_row(job));
+    }
+    assert_eq!(rows.len(), 229, "{:?}", rows.keys().collect::<Vec<_>>());
+    for (name, _, _, complex) in &contrived {
+        let row = &rows[&format!("textures/g/{name}.dds")];
+        assert_eq!(row["complex_input"], *complex, "{name}: {row}");
+        assert_eq!(row["complex_decoded"], *complex, "{name}: {row}");
+    }
+    let result =
+        json!({"commit":crate::manifest::engine_commit(),"isa":dispatched_isa(),"gates":rows});
+    fs::write(report, serde_json::to_vec_pretty(&result).unwrap()).unwrap();
+    let Some(base) = std::env::var_os("SDC_T4_GATES_BASE") else {
+        println!("VERDICT: census RECORDED {} rows", rows.len());
+        return;
+    };
+    let base: Value = serde_json::from_slice(&fs::read(base).unwrap()).unwrap();
+    let base = base["gates"].as_object().unwrap();
+    assert!(
+        base.keys().eq(rows.keys()),
+        "the two censuses differ in rows"
+    );
+    let mut differ = vec![];
+    for (key, row) in &rows {
+        for field in [
+            "input",
+            "decoded",
+            "bytes",
+            "complex_input",
+            "complex_decoded",
+        ] {
+            if row[field] != base[key][field] {
+                differ.push(format!("{key} {field}"));
+            }
+        }
+    }
+    let verdict = if differ.is_empty() { "PASS" } else { "FAIL" };
+    println!(
+        "VERDICT: census {verdict} {} rows compared, {} fields differ",
+        rows.len(),
+        differ.len()
+    );
+    assert!(differ.is_empty(), "{differ:?}");
 }
 
 #[test]

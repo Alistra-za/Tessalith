@@ -1786,7 +1786,12 @@ fn changing_only_the_normals_edge_rebakes_its_companion() {
     normal(d.path(), "textures/pbr/iron_n.png", 448, 512);
     rough(d.path(), "textures/pbr/iron_rmaos.png", 512, 512);
     let export = |out: &str, edge: &str| {
-        let mut r = req(d.path(), &[&format!("file:**/iron_n.png.mips.edge={edge}")]);
+        // No clamp: at the default one, the footprints of this steep `_n` that the edge changes stay at the cap.
+        let clamp = "file:**/iron_rmaos.png.mips.bake_clamp=1.0";
+        let mut r = req(
+            d.path(),
+            &[&format!("file:**/iron_n.png.mips.edge={edge}"), clamp],
+        );
         r.output_root = d.path().join(out);
         r.on_existing = OnExisting::IfChanged;
         let (p, _) = plan(r);

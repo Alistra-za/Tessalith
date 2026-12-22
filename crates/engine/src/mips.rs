@@ -689,7 +689,15 @@ pub(crate) fn build_chain_for_output(
                     downsample(&seed, false)
                 }
             };
-            bake_gloss(&mut fin, level, b, c, |i| mean.px[i][c]);
+            let alpha = |i: usize| mean.px[i][c];
+            // Community Shaders decides "complex" from the smallest written level alone (Note PS1).
+            if level + 1 == n as usize {
+                bake_gloss(&mut fin, c, alpha, |x, y| {
+                    b.smallest_gloss_add_at(level, x, y)
+                });
+            } else {
+                bake_gloss(&mut fin, c, alpha, |x, y| b.add_at(level, x, y));
+            }
             gacc = Some(mean);
         }
         if coat_roughness {
@@ -730,18 +738,18 @@ fn bake_roughness(
 }
 
 /// The opt-in complex `_m` gloss bake on the glossiness channel `c` ([`BakeRule::Gloss`], DECISIONS Note CL40): where
-/// the `_n` footprint adds variance, gloss is stored as `1 − baked_roughness(alpha(i), add)`; the rest keep the plain
-/// chain's value bit for bit. `alpha(i)` is the footprint mean of α = (1 − g)², g clamped per mip-0 texel (Note NU1).
+/// the `_n` footprint adds variance (`add(x, y)`), gloss is stored as `1 − baked_roughness(alpha(i), add)`; the rest
+/// keep the plain chain's value bit for bit. `alpha(i)` is the footprint mean of α = (1 − g)², g clamped per mip-0
+/// texel (Note NU1).
 fn bake_gloss(
     level: &mut Rgba32F,
-    index: usize,
-    b: &NormalVariance,
     c: usize,
     alpha: impl Fn(usize) -> f32,
+    add: impl Fn(u32, u32) -> f32,
 ) {
     let w = level.width;
     for (i, px) in level.px.iter_mut().enumerate() {
-        let add = b.add_at(index, i as u32 % w, i as u32 / w);
+        let add = add(i as u32 % w, i as u32 / w);
         if add > 0.0 {
             px[c] = 1.0 - baked_roughness(alpha(i), add);
         }
@@ -828,7 +836,7 @@ pub(crate) mod tests {
         // Note PR7: α is the mean of r², not the plain mean squared.
         let alpha = (0.4f64.powi(2) + 0.2f64.powi(2)) / 2.0;
         let l = 0.8f64;
-        let add = (0.5 * (1.0 - l * l) / (3.0 * l - l * l * l)).min(0.0625);
+        let add = ((1.0 - l * l) / (3.0 * l - l * l * l)).min(0.0625);
         let want = (alpha * alpha + add).min(1.0).powf(0.25);
         let got = f64::from(c[1].px[0][3]);
         assert!((got - want).abs() < 1e-5, "{got} vs {want}");
@@ -857,8 +865,8 @@ pub(crate) mod tests {
                 for x in 0..plain[level].width {
                     let (radius, alpha, add): (f32, f64, f64) = match (level, x) {
                         (1, 0) => (0.9, 0.04, 0.0),
-                        (1, _) => (0.5, 0.17, 0.019647),
-                        _ => (0.7, 0.105, 0.009906),
+                        (1, _) => (0.5, 0.17, 0.039293),
+                        _ => (0.7, 0.105, 0.019812),
                     };
                     let a = plain[level].at(x, y);
                     let b = baked[level].at(x, y);
@@ -892,7 +900,7 @@ pub(crate) mod tests {
         let lengths =
             crate::bake::lengths_from(img, crate::ops::SourceTransfer::Stored, &normal, None);
         let external = NormalVariance::new(lengths, (4, 4), 0.25).unwrap();
-        for (level, x, want) in [(1, 0, 0.0_f64), (1, 1, 0.019647), (2, 0, 0.009906)] {
+        for (level, x, want) in [(1, 0, 0.0_f64), (1, 1, 0.039293), (2, 0, 0.019812)] {
             let add = f64::from(external.add_at(level, x, 0));
             let alpha = f64::from(chain[level].at(x, 0)[3]);
             let want_alpha = (0.25_f64.powi(4) + want).powf(0.25);
@@ -2448,7 +2456,9 @@ pub(crate) mod tests {
                 0.0
             } else {
                 let kappa = (3.0 * l - l * l * l) / (1.0 - l * l);
-                (0.5 / kappa).min(t * t)
+                // The smallest level (3, of an 8x8 `_m`) keeps half the constant (Note PS1).
+                let numerator = if level == 3 { 0.5 } else { 1.0 };
+                (numerator / kappa).min(t * t)
             }
         };
         for (level, (u, v)) in plain.iter().zip(&baked).enumerate() {
@@ -2481,6 +2491,223 @@ pub(crate) mod tests {
         }
         assert_eq!(baked[0], plain[0]); // Note HD1
         assert!(add_ref(1, 0, 0) > 0.0); // and mip 1 still bakes
+    }
+
+    /// Note PS1: a baked complex `_m` adds 1/κ to every level but the smallest, which adds 1/(2κ). Hand values for a
+    /// footprint length of 0.95 everywhere: mip 1 texel 0 from α 0.4, mip 2 from α 0.28 (0.402644 with 1/κ).
+    #[test]
+    fn only_the_smallest_gloss_level_bakes_with_the_old_constant() {
+        let mut img = Rgba32F::new(4, 1, [0.25, 0.6, 0.5, 1.0]);
+        img.px[0][1] = 0.2;
+        let mut normals = Rgba32F::new(4, 1, [0.312_250, 0.0, 0.95, 1.0]);
+        for x in [1, 3] {
+            normals.px[x][0] = -0.312_250;
+        }
+        let lengths = crate::bake::LengthPyramid::build(&normals);
+        let nv = NormalVariance::new(lengths, (4, 1), 0.25).unwrap();
+        let wk = work(img, Domain::Stored, false);
+        let c = build_chain_with(&wk, &profile(Subtype::ComplexMaterial), Some(&nv));
+        assert_eq!(c.len(), 3);
+        for (level, want) in [(1, 0.323_916_f32), (2, 0.433_673)] {
+            let got = c[level].px[0][1];
+            assert!((got - want).abs() < 1e-5, "mip {level}: {got} vs {want}");
+        }
+    }
+
+    /// The smallest written level of a baked complex `_m`, restated so that no change to the production chain can move
+    /// it: the box chain (weighted by alpha when `weighted`), the unweighted chain of α = (1 − clamp(g))² seeded in f32,
+    /// and the add `min(2 · 0.25/κ, t²)`. Only `LengthPyramid::level` is shared with production (Note PS1).
+    fn frozen_smallest_gloss(
+        base: &Rgba32F,
+        levels: u32,
+        weighted: bool,
+        (lengths, shift, t): (&crate::bake::LengthPyramid, i32, f64),
+    ) -> Rgba32F {
+        fn half(prev: &Rgba32F, weighted: bool) -> Rgba32F {
+            let odd = |n: u32| n > 1 && n % 2 == 1;
+            let (w, h) = ((prev.width / 2).max(1), (prev.height / 2).max(1));
+            let mut out = Rgba32F::new(w, h, [0.0; 4]);
+            if odd(prev.width) || odd(prev.height) {
+                let cover = |i: u32, n: u32, m: u32| -> Vec<(u32, f64)> {
+                    let (i, n, m) = (u64::from(i), u64::from(n), u64::from(m));
+                    let (lo, hi) = (i * n, (i + 1) * n);
+                    (lo / m..hi.div_ceil(m).min(n))
+                        .map(|j| {
+                            let overlap = hi.min((j + 1) * m) - lo.max(j * m);
+                            (j as u32, overlap as f64 / n as f64)
+                        })
+                        .collect()
+                };
+                for y in 0..h {
+                    for x in 0..w {
+                        let (mut sum, mut colour) = ([0.0f64; 4], [0.0f64; 3]);
+                        for (cy, vy) in cover(y, prev.height, h) {
+                            for (cx, vx) in cover(x, prev.width, w) {
+                                let k = prev.at(cx, cy);
+                                let area = vx * vy;
+                                for c in 0..4 {
+                                    sum[c] += area * f64::from(k[c]);
+                                }
+                                for c in 0..3 {
+                                    colour[c] += area * f64::from(k[c]) * f64::from(k[3]);
+                                }
+                            }
+                        }
+                        let mut px = sum.map(|v| v as f32);
+                        if weighted && sum[3] > 0.0 {
+                            for c in 0..3 {
+                                px[c] = (colour[c] / sum[3]) as f32;
+                            }
+                        }
+                        *out.at_mut(x, y) = px;
+                    }
+                }
+                return out;
+            }
+            let pair = |d: u32, n: u32| if n == 1 { 0..1 } else { 2 * d..2 * d + 2 };
+            for y in 0..h {
+                for x in 0..w {
+                    let (ys, xs) = (pair(y, prev.height), pair(x, prev.width));
+                    let n = (xs.len() * ys.len()) as f32;
+                    let (mut sum, mut colour) = ([0.0f32; 4], [0.0f32; 3]);
+                    for cy in ys {
+                        for cx in xs.clone() {
+                            let k = prev.at(cx, cy);
+                            for c in 0..4 {
+                                sum[c] += k[c];
+                            }
+                            for c in 0..3 {
+                                colour[c] += k[c] * k[3];
+                            }
+                        }
+                    }
+                    let mut px = sum.map(|v| v / n);
+                    if weighted && sum[3] > 0.0 {
+                        for c in 0..3 {
+                            px[c] = colour[c] / sum[3];
+                        }
+                    }
+                    *out.at_mut(x, y) = px;
+                }
+            }
+            out
+        }
+        let mut alpha = base.clone();
+        for px in &mut alpha.px {
+            let r = 1.0 - px[1].clamp(0.0, 1.0);
+            px[1] = r * r;
+        }
+        let mut plain = base.clone();
+        for _ in 1..levels {
+            (plain, alpha) = (half(&plain, weighted), half(&alpha, false));
+        }
+        let spread = lengths.level((levels as i32 - 1 + shift) as usize).unwrap();
+        assert_eq!((spread.width, spread.height), (plain.width, plain.height));
+        for (i, px) in plain.px.iter_mut().enumerate() {
+            for c in &mut px[..3] {
+                *c = c.clamp(0.0, 1.0);
+            }
+            let l = f64::from(spread.len[i]);
+            let add = if l.is_nan() || l >= 0.999 {
+                0.0
+            } else if l <= 0.0 {
+                (t * t) as f32
+            } else {
+                let v = 0.25 / ((3.0 * l - l * l * l) / (1.0 - l * l));
+                (2.0 * v).min(t * t) as f32
+            };
+            if add > 0.0 {
+                let a = alpha.px[i][1].max(0.0);
+                px[1] = 1.0 - (a * a + add).min(1.0).powf(0.25);
+            }
+        }
+        plain
+    }
+
+    /// Unit normals whose columns tilt left and right in turn, so the mean over an even footprint is (0, 0, z): flat in
+    /// the first quarter of the width, then z about 0.96, 0.9 and 0.6.
+    fn tilted_normals(w: u32, h: u32) -> Rgba32F {
+        let mut img = Rgba32F::new(w, h, [0.0, 0.0, 1.0, 1.0]);
+        for y in 0..h {
+            for x in (0..w).filter(|x| x * 4 >= w) {
+                let z = [0.96f32, 0.9, 0.6][(x * 4 / w) as usize - 1] - 0.01 * (y * 4 / h) as f32;
+                let tilt = (1.0 - z * z).sqrt();
+                *img.at_mut(x, y) = [if x % 2 == 0 { tilt } else { -tilt }, 0.0, z, 1.0];
+            }
+        }
+        img
+    }
+
+    /// Note PS1: Community Shaders decides "complex" from the smallest `_m` mip alone, so that level keeps its value bit
+    /// for bit. The first case is the one an f64 reduction misses: the same stored code, one f32 step away.
+    #[test]
+    fn the_smallest_baked_gloss_level_is_frozen_bit_for_bit() {
+        use crate::bake::LengthPyramid;
+        let mut p = profile(Subtype::ComplexMaterial);
+        // Texels of the smallest levels whose add is 0, below the cap, and at it.
+        let mut adds = [0usize; 3];
+        let mut check = |img: &Rgba32F, normals: &Rgba32F, p: &Profile, alpha: bool, tag: &str| {
+            let lengths = LengthPyramid::build(normals);
+            let size = (img.width, img.height);
+            let shift = crate::bake::bake_shift((normals.width, normals.height), size).unwrap();
+            let wk = work(img.clone(), Domain::Stored, alpha);
+            let weighted = p.alpha.policy == AlphaPolicy::Blend;
+            assert_eq!(weighted_rgb(&wk, p), weighted, "{tag}");
+            let nv = NormalVariance::new(lengths.clone(), size, 0.25).unwrap();
+            let chain = build_chain_with(&wk, p, Some(&nv));
+            let n = level_count(size.0, size.1, &p.mips.levels);
+            assert_eq!(chain.len(), n as usize, "{tag}");
+            let want = frozen_smallest_gloss(img, n, weighted, (&lengths, shift, 0.25));
+            let got = chain.last().unwrap();
+            assert_eq!((got.width, got.height), (want.width, want.height), "{tag}");
+            for (i, (a, b)) in got.px.iter().zip(&want.px).enumerate() {
+                let same = a.map(f32::to_bits) == b.map(f32::to_bits);
+                assert!(same, "{tag} texel {i}: {a:?} vs {b:?}");
+            }
+            for &l in &lengths.level((n as i32 - 1 + shift) as usize).unwrap().len {
+                // Hand value: 0.5/κ reaches t² = 0.0625 at a length of about 0.870.
+                let class = [l >= 0.999, l > 0.875 && l < 0.999, l < 0.865];
+                for (count, hit) in adds.iter_mut().zip(class) {
+                    *count += usize::from(hit);
+                }
+            }
+            want
+        };
+
+        let mut img = Rgba32F::new(2, 2, [0.25, 0.0, 0.5, 1.0]);
+        for (px, code) in img.px.iter_mut().zip([14u8, 20, 86, 94]) {
+            px[1] = f32::from(code) / 255.0;
+        }
+        let mut normals = Rgba32F::new(2, 2, [0.312_25, 0.0, 0.95, 1.0]);
+        for y in 0..2 {
+            normals.at_mut(1, y)[0] = -0.312_25;
+        }
+        let g = check(&img, &normals, &p, false, "2x2").px[0][1];
+        assert_eq!(g, 0.185_271_68);
+
+        for (w, h) in [(64u32, 32u32), (16, 4), (11, 5)] {
+            let mut img = rnd_image(w, h, w * 31 + h);
+            img.at_mut(5, 1)[1] = -0.5;
+            img.at_mut(w - 2, h - 1)[1] = 1.5;
+            for (y, x) in (0..4).flat_map(|y| (0..4).map(move |x| (y, x))) {
+                img.at_mut(x, y)[3] = 0.0;
+            }
+            let mut sizes = vec![(w, h)];
+            if w.is_power_of_two() {
+                sizes.extend([(2 * w, 2 * h), (w / 2, h / 2)]);
+            }
+            for levels in [MipLevels::Keyword(MipKeyword::Full), MipLevels::Count(3)] {
+                for policy in [AlphaPolicy::Data, AlphaPolicy::Blend] {
+                    for &(nw, nh) in &sizes {
+                        p.mips.levels = levels;
+                        p.alpha.policy = policy;
+                        let tag = format!("{w}x{h} {levels:?} {policy:?}, _n {nw}x{nh}");
+                        check(&img, &tilted_normals(nw, nh), &p, true, &tag);
+                    }
+                }
+            }
+        }
+        assert!(adds.iter().all(|&n| n > 0), "{adds:?}");
     }
 
     /// Pin of existing behaviour (Note LX4, the keyless guard): every non-box level's RGB is the frozen resample of

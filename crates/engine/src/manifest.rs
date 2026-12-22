@@ -34,7 +34,7 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.6.0";
 /// the cubemap moves to the current version with FMT-BC6H-SOURCE (Note NC2). These colour types and `hdr_sky` share
 /// the 3.3.0 arm for the BC6H Max refinement (Note NG5), including outputs written earlier on the unreleased 3.3.0
 /// branch. In 3.4 `pbr_normal` moves to the current version because BC5 is allowed for it under cs (Note IP). In 3.5 the colour types that can reach Kaiser and `hdr_sky` move
-/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17); a mesh edge hint under `mips.edge = auto` needs no arm of its own, because the hint is part of the profile and changes its hash (Note NR9). The cubemap moves with its GGX blur (Note NU6), so every sub-type that shipped before 3.7 was on 3.5.0. 3.6 moves no arm (Note PB2). 3.7 moves `coat_normal`, whose coat roughness mips average r² (Note PR7), and its new `hair_normal_flow` starts on 3.7.0 (Note PP). No `_` arm: a new `Subtype` fails to compile until it gets one.
+/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17); a mesh edge hint under `mips.edge = auto` needs no arm of its own, because the hint is part of the profile and changes its hash (Note NR9). The cubemap moves with its GGX blur (Note NU6), so every sub-type that shipped before 3.7 was on 3.5.0. 3.6 moves no arm (Note PB2). 3.7 moves the types that bake a normal's variance into roughness (`rmaos`, `skin_rfaos`, `coat_normal` and `complex_material`), which adds 1/κ (Note PS); `coat_normal`'s coat roughness mips also average r² (Note PR7), and its new `hair_normal_flow` starts on 3.7.0 (Note PP). No `_` arm: a new `Subtype` fails to compile until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
     match st {
@@ -99,13 +99,16 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         Subtype::SkinDetail => "3.5.0",
         // 3.5: a Vanilla `normal` with alpha removed takes the direction weights (Note NR3b).
         Subtype::Normal => "3.5.0",
-        // 3.2: Keep carries authored normal length and bakes angular spread (Note LA), and these get the per-type BC7
+        // 3.2: Keep carries authored normal length and bakes angular spread (Note LA), and it gets the per-type BC7
         // settings (Note LR, LR8).
-        Subtype::LandscapeNormal | Subtype::SkinRfaos | Subtype::ComplexMaterial => "3.5.0",
+        Subtype::LandscapeNormal => "3.5.0",
+        // 3.2: `skin_rfaos` and the complex `_m` get the per-type BC7 settings too (Note LR, LR8).
         // 3.5: with RDO on, an opaque BC1 `rmaos` gains an RDO level (Note NR2).
-        Subtype::Rmaos => "3.5.0",
+        // 3.7: the normal-variance bake adds 1/κ (Note PS1).
+        Subtype::Rmaos | Subtype::SkinRfaos | Subtype::ComplexMaterial => "3.7.0",
         // 3.5: with RDO on, it takes the stock route instead of the weighted one (Note NR2).
-        // 3.7: the mips of coat roughness (data alpha) average r², as `_rmaos` R does (Note PR7).
+        // 3.7: the mips of coat roughness (data alpha) average r², as `_rmaos` R does (Note PR7), and its self-bake
+        // adds 1/κ (Note PS1).
         Subtype::CoatNormal => "3.7.0",
         // 3.4: BC5 is allowed for `pbr_normal` under cs, which changes its verdict (Note IP).
         // 3.5: a PBR Landscape `pbr_normal` takes the direction weights (Note NR3b), and RG8 is allowed as BC5 is
@@ -1076,14 +1079,17 @@ mod tests {
         }
     }
 
-    /// Note PB2: 3.6 moves no mark. 3.7 moves `coat_normal` (Note PR7), and `hair_normal_flow` is new in it (Note PP);
-    /// every other sub-type stays on 3.5.0. The RDO ID is separate: 3.7 moves it, so an RDO output of 3.6 is an older
-    /// encode.
+    /// Note PB2: 3.6 moves no mark. 3.7 moves the four types that bake a normal's variance (Note PS2), and
+    /// `hair_normal_flow` is new in it (Note PP); every other sub-type stays on 3.5.0. The RDO ID is separate: 3.7 moves
+    /// it, so an RDO output of 3.6 is an older encode.
     #[test]
-    fn only_coat_normal_and_hair_normal_flow_are_marked_3_7_0() {
+    fn the_baked_types_and_hair_normal_flow_are_marked_3_7_0() {
         use Subtype::*;
         for st in Subtype::ALL {
-            let want = if matches!(st, HairNormalFlow | CoatNormal) {
+            let want = if matches!(
+                st,
+                HairNormalFlow | CoatNormal | Rmaos | SkinRfaos | ComplexMaterial
+            ) {
                 "3.7.0"
             } else {
                 "3.5.0"

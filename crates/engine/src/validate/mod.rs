@@ -74,6 +74,12 @@ impl CsComplexGate {
     }
 }
 
+/// [`CsComplexGate::complex`] of a smallest mip, for `mip_quality::complex_m_gate_census` (Note PS1).
+#[cfg(test)]
+pub(crate) fn cs_reads_complex(px: &[[u8; 4]]) -> bool {
+    CsComplexGate::of(px).complex()
+}
+
 pub struct ValidationInput<'a> {
     pub bytes: &'a [u8],
     pub profile: &'a Profile,
