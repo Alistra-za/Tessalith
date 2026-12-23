@@ -29,6 +29,7 @@
 - Errors of `sdc convert` and `sdc inspect` name the nearest valid field, type, code or config key, and list every `--set` and `--allow` with a wrong name or value at once (a value the target can't use still comes alone). An unknown `--subtype` of `sdc validate` and `sdc presets show` gets the same hint. With `--json`, an error that stops a command is also a JSON object, the last line of stdout.
 - `sdc convert` and `sdc inspect` say when a `--set "file:<glob>..."` matches no input file, and that a pattern in `[files]` belongs in `[[rules]]`.
 - New section [For agents and scripts](docs/wiki/CLI-Reference.md#for-agents-and-scripts) in the CLI reference.
+- An empty `scan.db`, or one from another version that Tessalith doesn't recognise, is rebuilt. The scan used to stop with "is not a Tessalith scan database".
 
 ## 3.6.0
 
