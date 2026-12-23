@@ -31,8 +31,8 @@ fn tables_of(doc: &ProjectDoc, item: &str, job: Option<&ResolvedJob>) -> Vec<Str
     all
 }
 
-/// The value texture `item` gets for the bake field `f` from `[files]`.
-pub(super) fn bake_value(
+/// The value texture `item` gets for the field `f` from `[files]`.
+pub(super) fn table_value(
     doc: &ProjectDoc,
     job: Option<&ResolvedJob>,
     item: &str,

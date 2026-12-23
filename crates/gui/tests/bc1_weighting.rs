@@ -1451,7 +1451,7 @@ fn reloading_the_sets_file_keeps_a_queued_format_reset() {
 }
 
 /// Locks the slot `key` fills, in the set it belongs to (a lone file gets its own set first).
-fn lock_slot_of(m: &mut AppModel, key: &str) {
+pub(crate) fn lock_slot_of(m: &mut AppModel, key: &str) {
     use sdc_gui::model::sets::{set_views, SlotFill};
     let find = |m: &AppModel| {
         set_views(m)

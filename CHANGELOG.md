@@ -20,7 +20,7 @@
   - A `_cnr` set to not bake bakes again. Turn **Variance bake** off on it.
   - Make these changes before the next export, and `if-changed` keeps the files whose bake stays as it was. One exception, once: any texture that isn't a `_n` or a `_cnr` and had `mips.normal = "renormalize_bake"`, also from `[defaults]`, a rule or a preset, is written again.
 - Fixed: under `if-changed`, a roughness map or a baked `_m` gloss is written again when `mips.levels = "none"` stops its normal map from being resized to a power of two, or when that is undone. Before, the file with the old bake could be kept.
-  - Written again once: a baked file whose normal map has `mips.levels = "none"` and a size that is not a power of two, but only when the normal map, once resized to one, still has another aspect ratio than the baked file.
+  - Written again once: a baked file whose normal map has `mips.levels = "none"` and a size that is not a power of two. This happens only when leaving out that resize gives the normal map another size, and the normal map has to be stretched to fit the baked file with either size.
   - One case isn't repaired: you set `mips.levels` back to `full` on such a normal map before the first export with this version. The baked file is then kept. Delete that `.dds` and export again.
 - A complex material `_m` with a `mips.bake_clamp` of 0 or less, or above 1, now fails with `CFG-INVALID`, as `_rmaos`, `_rfaos` and `_cnr` already did.
 - The hover of **Model-space specular** (`msn_specular`) calls it a specular mask instead of glossiness.

@@ -10,7 +10,7 @@ use super::fields::{
     GUARD_FIELDS, HEADER_OPTIONS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, PLAN_WAIT, VARIANCE_BAKE,
     WEIGHTING,
 };
-use super::file_tables::{bake_value, is_bake};
+use super::file_tables::{is_bake, table_value};
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
 use super::panel_groups::{bulk_summary, panel_group, GroupSummary, PanelGroup};
@@ -755,7 +755,8 @@ pub(crate) fn copy_value(
     f: &str,
 ) -> Option<Value> {
     if is_bake(f) {
-        return bake_value(p, job, k, f);
+        // Without its job a packed output's key reads as a file name, whose tables are another texture's (Note PU).
+        return table_value(p, Some(job?), k, f);
     }
     if !is_weighting(f) {
         if f == "encoder.bc1_alpha" {
@@ -841,11 +842,11 @@ fn judged_by(m: &AppModel, field: &str) -> Target {
 }
 
 /// Note PU: why the bake row `field` takes no edit on texture `k` now: whether a bake can write it is its type's to say,
-/// and the plan that shows its new type has not landed, or (not for a reset, `clear`) no `[files]` table is its own to
-/// write.
+/// and the plan that shows its new type has not landed (`wait`, its `type_wait`), or (not for a reset, `clear`) no
+/// `[files]` table is its own to write.
 fn bake_off(
     m: &AppModel,
-    dirty: &HashSet<String>,
+    wait: Option<&'static str>,
     k: &str,
     field: &str,
     clear: bool,
@@ -853,7 +854,7 @@ fn bake_off(
     if !is_bake(field) {
         return None;
     }
-    m.type_wait(dirty, k).or_else(|| {
+    wait.or_else(|| {
         let job = m.item(k)?.job.as_ref()?;
         let receives = job.profile.subtype.receives_variance();
         (receives && !clear)
@@ -876,6 +877,7 @@ pub fn plan_bulk_edit(
         .map(|k| {
             let job = m.item(k).and_then(|i| i.job.as_ref());
             let view = job.and_then(|j| field_view(m.target, j, field));
+            let wait = is_bake(field).then(|| m.type_wait(&dirty, k)).flatten();
             let change = skip_of(
                 job,
                 view.as_ref(),
@@ -883,7 +885,7 @@ pub fn plan_bulk_edit(
                 Some(op),
                 locked.get(k).map(String::as_str).or(bake_off(
                     m,
-                    &dirty,
+                    wait,
                     k,
                     field,
                     *op == BulkOp::Clear,
@@ -1004,7 +1006,7 @@ pub struct BulkField {
     pub value: Option<Value>,
     /// Textures a write reaches.
     pub applies: usize,
-    /// Textures it applies to whose own `[files]` entry sets it (the row's reset shows when > 0).
+    /// Textures whose own `[files]` entry sets it and that take a reset (the row's reset shows when > 0).
     pub edited: usize,
     /// (reason, count) of the textures a write skips, in first-seen order.
     pub skipped: Vec<(String, usize)>,
@@ -1173,7 +1175,7 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
         }
         if let Some(j) = job.filter(|j| j.profile.subtype.receives_variance()) {
             receives_variance = true;
-            let own = |f| live.and_then(|p| bake_value(p, job, k, f));
+            let own = |f| live.and_then(|p| table_value(p, job, k, f));
             let on = own(VARIANCE_BAKE).map_or_else(|| j.profile.bakes_variance(), |v| v == true);
             let limit = own(BAKE_LIMIT).and_then(|v| v.as_f64());
             all_off &= type_wait.is_none()
@@ -1203,15 +1205,21 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                     skip_of(job, view, row.field, Some(&write), lock, m.target, facts).is_none(),
                 );
             }
+            let bake = is_bake(row.field);
+            let lock = locked.get(k).map(String::as_str);
+            if bake {
+                // Counted apart from `applies`: a shared table can refuse the pick and leave the reset.
+                let clear = Some(&BulkOp::Clear);
+                let lock = lock.or(type_wait);
+                let off = skip_of(job, view, row.field, clear, lock, m.target, facts);
+                row.edited += usize::from(off.is_none() && m.owns_bake(k, row.field));
+            }
             match skip_of(
                 job,
                 view,
                 row.field,
                 None,
-                locked
-                    .get(k)
-                    .map(String::as_str)
-                    .or_else(|| bake_off(m, &dirty, k, row.field, false)),
+                lock.or_else(|| bake_off(m, type_wait, k, row.field, false)),
                 m.target,
                 facts,
             ) {
@@ -1222,15 +1230,11 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                 None => {
                     row.applies += 1;
                     if let Some(v) = view {
-                        let bake = is_bake(row.field);
                         let own = live.and_then(|p| match bake {
-                            true => bake_value(p, job, k, row.field),
+                            true => table_value(p, job, k, row.field),
                             false => own_value(p, k, row.field),
                         });
-                        row.edited += usize::from(match bake {
-                            true => m.owns_bake(k, row.field),
-                            false => v.edited || own.is_some(),
-                        });
+                        row.edited += usize::from(!bake && (v.edited || own.is_some()));
                         // Two values already make the row mixed.
                         if values[n].len() > 1 {
                             continue;
@@ -1741,9 +1745,10 @@ impl AppModel {
         }
     }
 
-    /// Texture `k`'s own Texture type in the document.
+    /// The Texture type `[files]` gives texture `k` in the document.
     fn own_type(&self, k: &str) -> Option<Subtype> {
-        serde_json::from_value(self.own_subtype(k)?).ok()
+        let job = self.item(k).and_then(|i| i.job.as_ref());
+        serde_json::from_value(table_value(self.project.as_ref()?, job, k, "subtype")?).ok()
     }
 
     /// Why texture `k`'s landed type is not to be used: the document gives it another type of its own, or none any more,

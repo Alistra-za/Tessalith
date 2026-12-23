@@ -1610,6 +1610,154 @@ fn the_single_panel_waits_for_the_plan_to_run_again_too() {
     }
 }
 
+/// [`RMAOS`], and `Big_rmaos.png` beside an aliased `big_rmaos.tga`, whose table `shared` turns the switch off; `more`
+/// is added to `sdc.toml`.
+fn aliased(dir: &Path, shared: &str, more: &str) -> AppModel {
+    let mut m = project(dir, &[RMAOS], &[]);
+    let root = dir.join("textures");
+    for n in ["Big_rmaos.png", "big_rmaos.tga"] {
+        ImageBuffer::from_pixel(16, 16, Rgba([0u8, 0, 200, 255]))
+            .save(root.join("pbr").join(n))
+            .unwrap();
+    }
+    let toml = std::fs::read_to_string(root.join("sdc.toml")).unwrap();
+    let alias = format!(
+        "[files.\"{shared}\"]\nsubtype = \"rmaos\"\n{OFF}\n[inputs.\"pbr/big_rmaos.tga\"]\nas = \"pbr/copper_rmaos.tga\"\n"
+    );
+    std::fs::write(root.join("sdc.toml"), toml + &alias + more).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    assert!(m.item("pbr/big_rmaos.tga").is_some(), "premise: two inputs");
+    m
+}
+
+/// A shared table that decides after the texture's own refuses the pick, not the reset. Catches a bulk row that hides the
+/// reset there, and one that offers it on a texture in a locked slot.
+#[test]
+fn a_bulk_reset_counts_a_texture_whose_pick_is_refused() {
+    const BIG: &str = "pbr/Big_rmaos.png";
+    const SHARED: &str = "pbr/big_rmaos";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = aliased(d.path(), SHARED, &format!("[files.\"{BIG}\"]\n{ON}\n"));
+    let keys = [BIG.to_string(), RMAOS.to_string()];
+    let counts = |m: &AppModel| {
+        let rows = sdc_gui::model::bulk::bulk_fields(m, &keys);
+        let row = rows.iter().find(|r| r.field == SWITCH).unwrap();
+        (row.applies, row.edited)
+    };
+    assert_eq!(counts(&m), (1, 1));
+    let shared = table(&m, SHARED);
+    m.apply_bulk_edit(&keys, SWITCH, BulkOp::Clear);
+    idle(&mut m);
+    assert_eq!(table(&m, BIG), None);
+    assert_eq!(table(&m, SHARED), shared);
+    assert_eq!(counts(&m), (1, 0), "nothing of its own is left");
+    m.set_field(RMAOS, SWITCH, json!(false));
+    idle(&mut m);
+    assert_eq!(counts(&m), (1, 1), "premise");
+    crate::bc1_weighting::lock_slot_of(&mut m, RMAOS);
+    assert_eq!(counts(&m), (0, 0), "a locked slot");
+}
+
+/// The type that decides is the last matching table's. After a failed plan, catches a wait that misses a type the engine
+/// would now use, and one for a type that did not change.
+#[test]
+fn a_type_change_is_read_from_the_table_that_decides() {
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    const UPPER: &str = "clutter/Bolt_m.png";
+    const STEM: &str = "clutter/bolt_m";
+    let three = format!(
+        "[files.\"{UPPER}\"]\nsubtype = \"complex_material\"\n[files.\"{STEM}\"]\nsubtype = \"diffuse\"\n\
+         [files.\"{M}\"]\nsubtype = \"complex_material\"\n"
+    );
+    let two = format!(
+        "[files.\"{STEM}\"]\nsubtype = \"complex_material\"\n[files.\"{M}\"]\nmips = {{ bake_clamp = 0.4 }}\n"
+    );
+    type Edit = fn(&mut AppModel);
+    let cases: [(&str, Edit, Change, Subtype); 2] = [
+        (
+            &three,
+            |m| m.clear_field(M, "subtype"),
+            Change::Skip("The plan must run again first.".into()),
+            Subtype::Diffuse,
+        ),
+        (
+            &two,
+            |m| m.set_field(M, "mips.levels", json!(3)),
+            Change::Write,
+            Subtype::ComplexMaterial,
+        ),
+    ];
+    for (toml, edit, want, then) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::textures_fixture(d.path(), &[M], toml);
+        assert_eq!(job(&m, M).profile.subtype, Subtype::ComplexMaterial);
+        m.hold_plan_results = true;
+        edit(&mut m);
+        m.handle_held(WorkerMsg::Planned {
+            generation: m.generation(),
+            result: Err(PlanFailure {
+                message: "the input folder is gone".into(),
+                config: false,
+            }),
+        });
+        let plan = plan_bulk_edit(&m, &[M.to_string()], SWITCH, &BulkOp::Set(json!(true)));
+        assert_eq!(plan[0].1, want, "{toml}");
+        m.hold_plan_results = false;
+        m.replan();
+        idle(&mut m);
+        assert_eq!(
+            job(&m, M).profile.subtype,
+            then,
+            "{toml}: the engine's type"
+        );
+    }
+}
+
+/// Copy settings stays open while its packed source leaves the plan. Catches a checklist, and a copy, that then read the
+/// table of `rock_rmaos` for `rock_rmaos.v2_rmaos`.
+#[test]
+fn a_copy_whose_packed_source_is_gone_carries_no_bake_setting() {
+    let d = tempfile::tempdir().unwrap();
+    let rfaos = d.path().join("textures").join(RFAOS);
+    std::fs::create_dir_all(rfaos.parent().unwrap()).unwrap();
+    ImageBuffer::from_pixel(16, 16, Rgba([0u8, 0, 200, 255]))
+        .save(&rfaos)
+        .unwrap();
+    let more = format!(
+        "[files.\"{RFAOS}\"]\nsubtype = \"skin_rfaos\"\n[files.\"{ROCK}\"]\n{ON}\n[files.\"{DOTTED}.png\"]\n{OFF}\n"
+    );
+    let mut m = two_packed(d.path(), &more);
+    let png = d.path().join("textures/pbr/rock_rmaos.v2_roughness.png");
+    std::fs::remove_file(png).unwrap();
+    m.hold_plan_results = true;
+    m.reload_documents();
+    let to = [RFAOS.to_string()];
+    m.dialog = Some(Dialog::CopySettings {
+        from: DOTTED.into(),
+        to: to.to_vec(),
+        fields: vec![(SWITCH.into(), true)],
+    });
+    let mut h = harness(m);
+    let offered = |h: &App, on: bool| h.query_by_label(&format!("Variance bake: {on}")).is_some();
+    assert!(offered(&h, false), "premise: its own Off");
+    let m = h.state_mut();
+    m.hold_plan_results = false;
+    for msg in m.take_held() {
+        m.handle_held(msg);
+    }
+    idle(m);
+    h.run();
+    let m = h.state();
+    assert!(m.item(DOTTED).is_none(), "premise: the source is gone");
+    assert!(matches!(m.dialog, Some(Dialog::CopySettings { .. })));
+    assert_eq!([true, false].map(|on| offered(&h, on)), [false; 2]);
+    let m = h.state_mut();
+    let before = m.project.as_ref().unwrap().text();
+    m.apply_copy_settings(DOTTED, &to, &[SWITCH.to_string()]);
+    assert_eq!(m.project.as_ref().unwrap().text(), before);
+}
+
 /// `Big_rmaos.png` and an aliased `big_rmaos.tga` share the table `pbr/big_rmaos`. Catches a pick or a reset that changes
 /// the shared table, a reset offered for it, and a pick that a later shared table would override without a word.
 #[test]
@@ -1618,21 +1766,7 @@ fn a_table_shared_by_two_textures_is_not_a_bake_rows_to_change() {
     const SHARED: &str = "pbr/big_rmaos";
     for (shared, taken) in [("pbr/BIG_rmaos", true), (SHARED, false)] {
         let d = tempfile::tempdir().unwrap();
-        let mut m = project(d.path(), &[RMAOS], &[]);
-        let root = d.path().join("textures");
-        for n in ["Big_rmaos.png", "big_rmaos.tga"] {
-            ImageBuffer::from_pixel(16, 16, Rgba([0u8, 0, 200, 255]))
-                .save(root.join("pbr").join(n))
-                .unwrap();
-        }
-        let toml = std::fs::read_to_string(root.join("sdc.toml")).unwrap();
-        let more = format!(
-            "[files.\"{shared}\"]\nsubtype = \"rmaos\"\n{OFF}\n[inputs.\"pbr/big_rmaos.tga\"]\nas = \"pbr/copper_rmaos.tga\"\n"
-        );
-        std::fs::write(root.join("sdc.toml"), toml + &more).unwrap();
-        m.reload_documents();
-        idle(&mut m);
-        assert!(m.item("pbr/big_rmaos.tga").is_some(), "premise: two inputs");
+        let mut m = aliased(d.path(), shared, "");
         let before = table(&m, shared);
         m.select_item(BIG);
         let mut h = harness(m);
