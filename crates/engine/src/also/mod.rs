@@ -684,6 +684,11 @@ fn folder_files(
         Err(e) => failed(folder, e),
     }
     'walk: while let Some(d) = todo.pop() {
+        // An empty folder has no entry to ask at.
+        if cancel.is_cancelled() {
+            break;
+        }
+        crate::publish::walk_folder(&d);
         let entries = match std::fs::read_dir(&d) {
             Ok(entries) => entries,
             Err(e) => {

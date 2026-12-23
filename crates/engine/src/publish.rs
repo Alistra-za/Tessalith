@@ -1591,6 +1591,7 @@ enum Kind {
     BeforeCopyRead,
     BeforeCopies,
     WalkEntry,
+    WalkFolder,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -1710,6 +1711,17 @@ pub(crate) fn before_copies(root: &Path) {
 #[cfg(feature = "test-hooks")]
 pub fn on_walk_entry(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
     add_hook(Kind::WalkEntry, path, f)
+}
+
+/// Run `f` in an Also export's walk of its folders right before it opens the folder `path`.
+#[cfg(feature = "test-hooks")]
+pub fn on_walk_folder(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
+    add_hook(Kind::WalkFolder, path, f)
+}
+
+/// The `on_walk_folder` seam.
+pub(crate) fn walk_folder(path: &Path) {
+    run_hook(Kind::WalkFolder, path);
 }
 
 /// The `on_walk_entry` seam.

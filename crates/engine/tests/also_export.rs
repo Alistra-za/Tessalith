@@ -2826,6 +2826,37 @@ fn a_cancel_stops_the_walk() {
     assert_eq!(s.notes, before);
 }
 
+/// Note PX: an empty folder has no entry to stop at, so the walk asks before it opens a folder too.
+#[test]
+fn a_cancel_stops_the_walk_between_empty_folders() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (_d, m, loc) = project(steel);
+    let cancel = CancelToken::default();
+    let run = start_also(
+        &Engine::new().unwrap(),
+        &engine::session::AnalysisCache::default(),
+        request(&m, &loc),
+        &spec(&loc, &[AlsoTarget::Vanilla]),
+        Arc::new(VecSink::default()),
+        &cancel,
+    )
+    .unwrap();
+    let opened = Arc::new(AtomicUsize::new(0));
+    let _hooks: Vec<_> = (0..50)
+        .map(|i| {
+            let folder = loc.join(format!("Mod Vanilla/empty/{i}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            let (opened, cancel) = (opened.clone(), cancel.clone());
+            engine::publish::on_walk_folder(&folder, move || {
+                opened.fetch_add(1, Ordering::SeqCst);
+                cancel.cancel();
+            })
+        })
+        .collect();
+    finish_also(run, &[], &cancel);
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+}
+
 /// Note PX: an export refused after its PBR plan says what it did not make; one refused before it has nothing to list.
 #[test]
 fn a_refused_start_lists_what_it_did_not_make() {

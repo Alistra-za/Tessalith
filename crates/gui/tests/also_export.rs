@@ -1930,14 +1930,14 @@ fn a_curves_generated_row_is_also_only() {
     );
 }
 
-/// What the window says about the last export: the drawer's notes, the Messages log and the error dialog. `os` is the
-/// system's own text of the failure.
-fn words(m: &AppModel, d: &Path, os: &str) -> Vec<String> {
+/// What the window says about the last export: the drawer's notes, every Messages entry after the first `earlier` and the
+/// error dialog. `os` is the system's own text of the failure.
+fn words(m: &AppModel, earlier: usize, d: &Path, os: &str) -> Vec<String> {
     let notes = m.export.notes.iter().map(|n| format!("note: {n}"));
     let log = m
         .messages
         .entries()
-        .filter(|e| e.text.starts_with("Export") || e.text.starts_with("Also"))
+        .skip(earlier)
         .map(|e| format!("{:?}: {}", e.severity, e.text));
     let dialog = m.dialog.iter().map(|x| match x {
         sdc_gui::model::Dialog::Error(e) => format!("dialog: {e}"),
@@ -1970,14 +1970,17 @@ fn the_window_shows_the_same_words() {
             tick(&mut m, t);
         }
         before(&d.path().join("out"));
+        let earlier = m.messages.entries().count();
         export(&mut m);
-        words(&m, d.path(), &os)
+        words(&m, earlier, d.path(), &os)
     };
     let cm = Some(AlsoTarget::Cm);
     let installs = "note: CM installs on top of Vanilla: the Vanilla folder is written too";
     let copied = "note: 1 Vanilla file copied from the PBR folder";
     let json = "note: PGPatcher JSON written: <d>/out/Mod PBR/PBRNIFPatcher/Mod.json (1 entry)";
     let no_json = "note: PGPatcher JSON not written: the export failed";
+    let saved = "Info: Saved";
+    let none_written = "Error: 0 written, 0 up to date, 5 failed";
     let counts = "Export finished: 5 written, 0 up to date, 0 failed · Vanilla: 3 written, 0 up to date, 0 failed";
 
     let stray = |out: &Path| {
@@ -1991,6 +1994,7 @@ fn the_window_shows_the_same_words() {
             copied,
             json,
             "note: Mod Vanilla/mine.txt: not written by this export; kept as it is",
+            saved,
             &format!("Info: {counts} · CM: 1 written, 0 up to date, 0 failed, 1 skipped source · 1 Vanilla copy"),
         ]
     );
@@ -2009,6 +2013,7 @@ fn the_window_shows_the_same_words() {
             copied,
             &format!("note: {failed}"),
             json,
+            saved,
             &format!("Error: {failed}"),
             &format!("Error: {counts} · 1 Vanilla copy · {failed}"),
         ]
@@ -2024,6 +2029,8 @@ fn the_window_shows_the_same_words() {
         [
             &format!("note: Also export: the PBR phase failed (exit 3): {root}"),
             no_json,
+            saved,
+            none_written,
             &format!("Error: Export failed: {root}"),
             &format!("dialog: {root}"),
         ]
@@ -2034,6 +2041,7 @@ fn the_window_shows_the_same_words() {
         ended(None, &no_out),
         [
             no_json,
+            none_written,
             "Error: Export failed: output root <d>/out/: <os>",
             "dialog: output root <d>/out/: <os>",
         ]

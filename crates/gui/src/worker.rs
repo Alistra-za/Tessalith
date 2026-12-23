@@ -23,6 +23,16 @@ pub struct PlanFailure {
     pub exit_code: i32,
 }
 
+impl From<EngineError> for PlanFailure {
+    fn from(e: EngineError) -> Self {
+        Self {
+            config: matches!(e, EngineError::Config(_)),
+            exit_code: e.exit_code(),
+            message: e.to_string(),
+        }
+    }
+}
+
 /// What one scan-database read returns (`AppModel::refresh_mesh_votes`).
 #[derive(Default)]
 pub struct MeshEvidence {
@@ -418,11 +428,7 @@ pub fn spawn_plan(
             session
                 .plan_and_keep(req, &rep, &cancel)
                 .map(|plan| PlanView::build(&plan, &events.take(), &session, &root))
-                .map_err(|e| PlanFailure {
-                    config: matches!(e, EngineError::Config(_)),
-                    exit_code: e.exit_code(),
-                    message: e.to_string(),
-                })
+                .map_err(PlanFailure::from)
         });
         // The ticker's last report is queued before `Planned`, so none of this generation follows it.
         drop(stop);
@@ -758,7 +764,8 @@ mod tests {
     }
 
     /// The export with a manifest that can't be read in the folder of `phase`; the folders before it are clean.
-    fn folder_error(phase: Phase, name: &str) -> AlsoSummary {
+    /// `want` is all it lists as not made; no folder that ended holds any.
+    fn folder_error(phase: Phase, name: &str, want: &[&str]) -> AlsoSummary {
         let d = tempfile::tempdir().unwrap();
         let req = request(d.path());
         let manifest = d.path().join("mods").join(name).join("_sdc/manifest.jsonl");
@@ -768,19 +775,50 @@ mod tests {
         assert_eq!(detail.exit_code(), 3);
         let s = also(detail);
         assert_eq!(s.error.as_ref().map(|e| e.0), Some(phase));
-        assert!(!s.unmade.is_empty());
+        assert_eq!(unmade_lines(&s.unmade, d.path()), want);
+        for (ended, b) in &s.phases {
+            assert!(b.unmade.is_empty(), "{ended:?}: {:?}", b.unmade);
+        }
         s
+    }
+
+    /// Each entry as `why: input -> output: reason`, below `d`, sorted.
+    fn unmade_lines(unmade: &[engine::unmade::Unmade], d: &Path) -> Vec<String> {
+        let below = |p: &Option<PathBuf>| match p {
+            Some(p) => (p.strip_prefix(d).unwrap().to_string_lossy()).replace('\\', "/"),
+            None => "none".into(),
+        };
+        let mut v: Vec<String> = (unmade.iter())
+            .map(|u| {
+                let (input, output) = (below(&u.input), below(&u.output));
+                format!("{:?}: {input} -> {output}: {}", u.why, u.reason)
+            })
+            .collect();
+        v.sort();
+        v
     }
 
     #[test]
     fn a_vanilla_error_after_a_clean_pbr_folder_is_the_exit_code() {
-        let s = folder_error(Phase::Vanilla, "Mod Vanilla");
+        let s = folder_error(
+            Phase::Vanilla,
+            "Mod Vanilla",
+            &[
+                "NotRun: mods/Mod/textures/clutter/cup_n.png -> mods/Mod Vanilla/textures/clutter/cup_n.dds: not started",
+                "NotRun: mods/Mod/textures/pbr/arm/steel.png -> mods/Mod Vanilla/textures/arm/steel.dds: not started",
+                "NotRun: mods/Mod/textures/pbr/arm/steel_n.png -> mods/Mod Vanilla/textures/arm/steel_n.dds: not started",
+            ],
+        );
         assert_eq!(s.not_run, [Phase::Cm]);
     }
 
     #[test]
     fn a_cm_error_after_two_clean_folders_is_the_exit_code() {
-        let s = folder_error(Phase::Cm, "Mod CM");
+        let s = folder_error(
+            Phase::Cm,
+            "Mod CM",
+            &["NotRun: mods/Mod/textures/pbr/arm/steel.png -> mods/Mod CM/textures/arm/steel_m.dds: not started"],
+        );
         assert_eq!(s.phases.len(), 2);
     }
 
@@ -827,6 +865,19 @@ mod tests {
         assert!(lines[0].starts_with("helper x_mask.png: n.a not filled: "));
         assert_eq!(lines[1], engine::api::unmatched_key_line("textures/a/none"));
         assert!(lines[2].contains("file:**/nope.png"), "{}", lines[2]);
+    }
+
+    #[test]
+    fn a_plan_failure_is_the_engines_error() {
+        for (e, code, config) in [
+            (EngineError::Usage("usage".into()), 2, false),
+            (EngineError::Config("config".into()), 2, true),
+            (EngineError::Fatal("fatal".into()), 3, false),
+        ] {
+            let message = e.to_string();
+            let f = PlanFailure::from(e);
+            assert_eq!((f.message, f.exit_code, f.config), (message, code, config));
+        }
     }
 
     #[test]
