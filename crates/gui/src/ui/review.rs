@@ -1094,13 +1094,13 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(RED, NO_EXPORT_FOLDER);
                     // Rule 5.4: the visible text is the accessible name.
+                    let off = super::header::export_folder_off(m);
                     let r = ui.add_enabled(
-                        !m.picker.busy(),
+                        off.is_none(),
                         egui::Button::new("Choose the export folder…"),
                     );
-                    let r = r
-                        .on_hover_text("Choose where converted textures are written")
-                        .on_disabled_hover_text(picker::BUSY_HOVER);
+                    let r =
+                        super::off_or_tip(r, off, "Choose where converted textures are written");
                     if r.clicked() {
                         act = Some(Act::ChooseExport);
                     }

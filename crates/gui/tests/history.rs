@@ -395,10 +395,10 @@ fn returning_both_fields_to_their_saved_values_clears_user_dirty() {
     assert!(m.request_close());
 }
 
-/// Backlog T37 (Note FP4): a step recorded while the engine refuses `sdc.toml` keeps its text, so Undo and Redo through
-/// it never empty the file.
+/// Note PV: no step is recorded while the engine refuses `sdc.toml`, a set edit included, and Undo and Redo through the
+/// refused step keep its text.
 #[test]
-fn a_step_recorded_while_sdc_toml_is_refused_keeps_its_text() {
+fn no_step_is_recorded_while_sdc_toml_is_refused() {
     let wait = std::time::Duration::from_secs(60);
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
@@ -409,16 +409,10 @@ fn a_step_recorded_while_sdc_toml_is_refused_keeps_its_text() {
     m.edit_docs("hair", None, false, |_, s| {
         s.set_value("landscape/rock01", "hair", Some(json!(true)))
     });
-    let step = m.history.undo.last().unwrap();
-    assert_eq!(
-        (&step.before.sdc_toml, &step.after.sdc_toml),
-        (&refused, &refused)
-    );
-    m.undo();
+    assert_eq!(m.undo_label(), Some("Schema"));
     m.undo();
     assert!(m.wait_idle(wait));
     assert!(!m.project.as_ref().unwrap().read_only(), "undone");
-    m.redo();
     m.redo();
     assert!(m.wait_idle(wait));
     assert!(m.project.as_ref().unwrap().read_only(), "redone");

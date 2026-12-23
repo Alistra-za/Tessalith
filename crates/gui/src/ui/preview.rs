@@ -454,6 +454,8 @@ fn mip_control(ui: &mut egui::Ui, view: &mut ViewState, info: &Info) {
     }
 }
 
+const ENCODE_WAITS: &str = "Waits until sdc.toml is fixed and the folder is planned again";
+
 /// True when the button was pressed. Present (disabled) even when nothing can be encoded, so the toolbar keeps its shape.
 /// The toolbar's is the preview's one filled push button while it can encode (A9).
 fn encode_button(ui: &mut egui::Ui, model: &AppModel) -> bool {
@@ -462,11 +464,15 @@ fn encode_button(ui: &mut egui::Ui, model: &AppModel) -> bool {
     if enabled {
         b = b.fill(ui.visuals().selection.bg_fill);
     }
-    ui.add_enabled(enabled, b).clicked()
+    let r = ui.add_enabled(enabled, b);
+    if model.preview.stopped() {
+        return r.on_disabled_hover_text(ENCODE_WAITS).clicked();
+    }
+    r.clicked()
 }
 
 fn can_encode(model: &AppModel) -> bool {
-    if !model.gpu_available {
+    if !model.gpu_available || model.preview.stopped() {
         return false;
     }
     let encoding = matches!(model.preview.encoded, EncodedState::Encoding { .. });

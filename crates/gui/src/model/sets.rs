@@ -3482,7 +3482,7 @@ impl AppModel {
     /// The view of `set` for an edit. The read-only refusal comes before the missing-set one.
     fn editable_view(&self, set: &str) -> Result<SetView, String> {
         if !self.sets_editable() {
-            return Err(READ_ONLY.into());
+            return Err(self.sets_refusal());
         }
         self.view_of(set).ok_or_else(|| format!("no set {set}"))
     }
@@ -3509,8 +3509,10 @@ impl AppModel {
         self.set_of_item(item).map(|v| v.key)
     }
 
+    /// Whether the set edits and the project settings saved at once are taken: not while either project file is
+    /// read-only (Note PV: nothing is planned or saved while `sdc.toml` can't be used).
     pub(crate) fn sets_editable(&self) -> bool {
-        self.sets_doc.as_ref().is_some_and(|d| !d.read_only())
+        !self.toml_unusable() && self.sets_doc.as_ref().is_some_and(|d| !d.read_only())
     }
 
     /// Whether slot `n` of set `set` is locked (F3a Task 8).
@@ -3524,7 +3526,7 @@ impl AppModel {
     /// files (Note DW).
     pub fn set_slot_lock(&mut self, set: &str, n: u8, on: bool) -> Result<(), String> {
         if !self.sets_editable() {
-            return Err(READ_ONLY.into());
+            return Err(self.sets_refusal());
         }
         // sdc's pin covers the skin `_wet` and `_detail_n` (9, 10) too.
         if !(1..=LAST_SLOT).contains(&n) {
@@ -3604,7 +3606,7 @@ impl AppModel {
     /// Note AN: turn slot `n`'s PGPatcher lock key of set `set` on (`true`) or off (the key removed), as one step.
     pub fn set_pgp_lock(&mut self, set: &str, n: u8, on: bool) -> Result<(), String> {
         if !self.sets_editable() {
-            return Err(READ_ONLY.into());
+            return Err(self.sets_refusal());
         }
         let key = crate::pgp::prefix::lock_key(n)
             .ok_or_else(|| format!("slot{n} has no PGPatcher lock that keeps its texture"))?;
@@ -3982,7 +3984,7 @@ impl AppModel {
     /// A texture dropped on set `set` (spec §3.1, §3.3).
     pub fn drop_on_set(&mut self, item: &str, set: &str) -> DropOutcome {
         if !self.sets_editable() {
-            return DropOutcome::Refused(READ_ONLY.into());
+            return DropOutcome::Refused(self.sets_refusal());
         }
         let target = match self.drop_target(set) {
             Ok(t) => t,
@@ -4034,7 +4036,7 @@ impl AppModel {
     /// would move it; an undecided `item` is typed for the slot in the same step.
     pub fn move_into_slot(&mut self, item: &str, set: &str, kind: SlotKind) -> Result<(), String> {
         if !self.sets_editable() {
-            return Err(READ_ONLY.into());
+            return Err(self.sets_refusal());
         }
         let sub = match kind {
             SlotKind::SkinWet => Subtype::SkinWet,
@@ -4119,7 +4121,7 @@ impl AppModel {
         confirmed: Option<(SlotKind, &BorrowOccupant)>,
     ) -> Result<BorrowOutcome, String> {
         if !self.sets_editable() {
-            return Ok(BorrowOutcome::Refused(READ_ONLY.into()));
+            return Ok(BorrowOutcome::Refused(self.sets_refusal()));
         }
         self.landed_wait()?;
         if membership_edits(self) != self.landed_membership {
@@ -4273,7 +4275,7 @@ impl AppModel {
             return Err(format!("{item} is gone"));
         }
         if !self.sets_editable() {
-            return Err(READ_ONLY.into());
+            return Err(self.sets_refusal());
         }
         let target = self.drop_target(set).map_err(|why| {
             if approved.is_some() {
@@ -4516,7 +4518,7 @@ impl AppModel {
     /// texture filling a locked slot).
     pub fn drop_new_set(&mut self, item: &str) -> Result<String, String> {
         if !self.sets_editable() {
-            return Err(READ_ONLY.into());
+            return Err(self.sets_refusal());
         }
         if self.is_packed(item) {
             return Err(PACKED_MOVE.into());
@@ -4556,7 +4558,7 @@ impl AppModel {
         existing: Option<SlotFill>,
     ) -> Result<(), String> {
         if !self.sets_editable() {
-            return Err(READ_ONLY.into());
+            return Err(self.sets_refusal());
         }
         if self.is_packed(item) {
             return Err(PACKED_DUPLICATE.into());
@@ -4659,7 +4661,7 @@ impl AppModel {
     /// Rename set `id` to `new_id`; refused (returns the reason) when the name is unusable or taken.
     pub fn rename_set(&mut self, id: &str, new_id: &str) -> Result<(), String> {
         if !self.sets_editable() {
-            return Err(READ_ONLY.into());
+            return Err(self.sets_refusal());
         }
         let new_id = new_id.trim().replace('\\', "/");
         let new_id = new_id.trim_matches('/').to_string();
@@ -4920,7 +4922,7 @@ impl AppModel {
     /// `remove_member`'s refusals, in its order; the set's view when it may go ahead.
     fn remove_member_check(&self, id: &str, item: &str) -> Result<SetView, String> {
         if !self.sets_editable() {
-            return Err(READ_ONLY.into());
+            return Err(self.sets_refusal());
         }
         if self.is_packed(item) {
             return Err(PACKED_MOVE.into());
@@ -5031,16 +5033,25 @@ impl AppModel {
         Ok(())
     }
 
-    /// Why `sdc-project.toml` takes no edit, when it does not (the set edits' disabled reason): `None` exactly when
+    /// Why the sets take no edit, when they do not (the set edits' disabled reason): `None` exactly when
     /// `sets_editable()`. Every greyed set control shows this, never the banner (Note FN3).
     pub fn sets_read_only_reason(&self) -> Option<String> {
         if self.sets_editable() {
             return None;
         }
+        if let Some(why) = self.toml_read_only_reason() {
+            return Some(why);
+        }
         Some(match self.sets_doc.as_ref().and_then(|d| d.error()) {
             Some(e) => format!("{READ_ONLY}: {e}"),
             None => READ_ONLY.into(),
         })
+    }
+
+    /// The refusal of a set edit that finds `sets_editable()` false.
+    pub(super) fn sets_refusal(&self) -> String {
+        self.toml_read_only_reason()
+            .unwrap_or_else(|| READ_ONLY.into())
     }
 
     /// Choose set `set`'s shader, or with `None` go back to Auto (M6 spec §7). Plans again.
@@ -5408,7 +5419,7 @@ impl AppModel {
     /// clears an old `output_name` (HJ2). A re-plan follows; inside `batch_edit` it joins the batch.
     pub fn set_output_name(&mut self, set: &str, name: Option<&str>) -> Result<(), String> {
         if !self.sets_editable() {
-            return Err(READ_ONLY.into());
+            return Err(self.sets_refusal());
         }
         let Some(v) = self.view_of(set) else {
             return Err(format!("no set {set}"));
@@ -5574,7 +5585,7 @@ impl AppModel {
         cmd: SlotCommand,
     ) -> Result<(), String> {
         if !self.sets_editable() {
-            return Err(READ_ONLY.into());
+            return Err(self.sets_refusal());
         }
         if !(1..=8).contains(&slot) {
             return Err(format!("slot{slot}: there are slots 1 to 8"));

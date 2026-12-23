@@ -2552,18 +2552,10 @@ impl AppModel {
         v
     }
 
-    /// Why `sdc-project.toml` takes no slot edit, when it does not.
-    fn slot_read_only_reason(&self) -> Option<String> {
-        self.sets_doc
-            .as_ref()
-            .and_then(|d| d.error())
-            .map(|e| format!("sdc-project.toml is read-only: {e}"))
-    }
-
-    /// Why a slot command on game slot `n` of `v` would be refused (read-only `sdc-project.toml`, a pinned slot), or
+    /// Why a slot command on game slot `n` of `v` would be refused (a read-only project file, a pinned slot), or
     /// `None`. The slot menu disables its entries with it, and so do the row's **Unlink** and **Use this file**.
     pub fn slot_command_off(&self, v: &super::sets::SetView, n: u8) -> Option<String> {
-        self.slot_read_only_reason()
+        self.sets_read_only_reason()
             .or_else(|| v.locks.contains(&n).then(|| SLOT_LOCKED.to_string()))
     }
 
@@ -2581,7 +2573,7 @@ impl AppModel {
         };
         let id = v.id.clone();
         let locked = v.locks.contains(&n);
-        let read_only = self.slot_read_only_reason();
+        let read_only = self.sets_read_only_reason();
         let off = self.slot_command_off(v, n);
         // The skin `_wet` and `_detail_n` (9, 10) are no PGPatcher slot: no slot command or PGPatcher lock. An empty
         // one takes a file from the set's folder or borrows another set's (Note JD), a borrowed one offers Clear (no

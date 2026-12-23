@@ -2,7 +2,7 @@
 //! hand-written tables survive. The GUI owns only `target`, `preset`, `[defaults] encoder.rdo`, `[files.*]` and `[inputs]`.
 use engine::codes::Code;
 use engine::config::{RdoLevel, Target};
-use engine::config_clean::{judge, Origin};
+use engine::config_clean::{judge, judge_files, Origin};
 use engine::policy::SourceStamp;
 use engine::presets::{ConfigFile, ExportConfig};
 use engine::publish::{publish, Claim, NotWritten, NotWrittenReason, Outcome};
@@ -758,19 +758,16 @@ impl ProjectDoc {
         #[cfg(feature = "test-hooks")]
         CONFIG_PARSES.with(|c| c.set(c.get() + 1));
         let mut config = ConfigFile::parse(&self.text(), "sdc.toml").map_err(|e| e.to_string())?;
-        let judge = |c: &ConfigFile| judge(c, Origin::Project).map_err(|e| e.to_string());
         // Apart, so that an edit of one file does not try every rule on every type again.
         let files = ConfigFile {
             files: std::mem::take(&mut config.files),
             ..Default::default()
         };
         if self.judged.borrow().as_ref() != Some(&config) {
-            judge(&config)?;
+            judge(&config, Origin::Project).map_err(|e| e.to_string())?;
             *self.judged.borrow_mut() = Some(config.clone());
         }
-        if !files.files.is_empty() {
-            judge(&files)?;
-        }
+        judge_files(&files).map_err(|e| e.to_string())?;
         config.files = files.files;
         Ok(config)
     }

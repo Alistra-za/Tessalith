@@ -455,6 +455,22 @@ fn takes_field<T: DeserializeOwned>(key: &str, v: &Value) -> bool {
     takes::<T>(&nested(key, v))
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static CHAINS_TRIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static VALUE_PROFILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: how many times this thread tried every type's profile ([`judge`]), and how many profiles it built to try one
+/// value ([`check_value`]).
+#[cfg(feature = "test-hooks")]
+pub fn profiles_tried() -> (usize, usize) {
+    (
+        CHAINS_TRIED.with(std::cell::Cell::get),
+        VALUE_PROFILES.with(std::cell::Cell::get),
+    )
+}
+
 /// Whether a profile can hold `value` in `field`, a [`FIELD_PATHS`] entry that is no selector and not `subtype`, or
 /// [`CHANNEL_GUARD_A`]. One type is enough: a value's form does not depend on the type. The error is serde's text.
 pub fn check_value(field: &str, value: &serde_json::Value) -> Result<(), String> {
@@ -471,6 +487,8 @@ pub fn check_value(field: &str, value: &serde_json::Value) -> Result<(), String>
     } else {
         field
     };
+    #[cfg(feature = "test-hooks")]
+    VALUE_PROFILES.with(|n| n.set(n.get() + 1));
     let mut doc = sample.clone();
     merge_json(&mut doc, &to_patch(field, value));
     match finish_profile(doc, Target::Cs, Subtype::Diffuse) {
@@ -498,8 +516,15 @@ pub fn judge(c: &ConfigFile, origin: Origin) -> Result<(), PresetError> {
             }
         }
     }
+    judge_files(c)?;
+    #[cfg(feature = "test-hooks")]
+    CHAINS_TRIED.with(|n| n.set(n.get() + 1));
+    check_chain(&embedded().chain(DEFAULT_PRESET)?, &[c], Target::Cs)
+}
+
+/// The part of [`judge`] that reads `[files]`, which reads nothing else: one profile for each distinct value.
+pub fn judge_files(c: &ConfigFile) -> Result<(), PresetError> {
     let (overrides, _) = c.file_entries()?;
-    check_chain(&embedded().chain(DEFAULT_PRESET)?, &[c], Target::Cs)?;
     let mut seen = BTreeSet::new();
     for o in &overrides {
         let Scope::Path(key) = &o.scope else { continue };

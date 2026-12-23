@@ -116,8 +116,11 @@ pub struct PreviewModel {
     pending_since: Option<Instant>,
     source_pending: bool,
     encode_pending: bool,
-    /// An Encode now pressed during an export: it runs once the export is done, Live encode or not.
+    /// An Encode now pressed during an export, or stopped with the plan (`stop_encodes`): it runs once that is over,
+    /// Live encode or not.
     encode_after_export: bool,
+    /// Note PV: `sdc.toml` can't be used, so the jobs on show are an older plan's: no encode runs until a plan lands.
+    stopped: bool,
     inflight_source: Option<(u64, CancelToken)>,
     inflight_encode: Option<(u64, CancelToken)>,
     next_token: u64,
@@ -146,6 +149,7 @@ impl PreviewModel {
             source_pending: false,
             encode_pending: false,
             encode_after_export: false,
+            stopped: false,
             inflight_source: None,
             inflight_encode: None,
             next_token: 0,
@@ -184,7 +188,7 @@ impl PreviewModel {
 
     /// True while a debounced request waits for its time (the UI keeps frames coming).
     pub fn scheduled(&self) -> bool {
-        self.source_pending || self.encode_pending || self.encode_after_export
+        self.source_pending || (!self.stopped && (self.encode_pending || self.encode_after_export))
     }
 
     /// True while a worker is reading or encoding for the preview.
@@ -204,13 +208,41 @@ impl PreviewModel {
         }
     }
 
+    pub fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// Stops the running encode of a job (a DDS input's read is none), and queues it with those that already wait.
+    pub(super) fn stop_encodes(&mut self) {
+        self.stopped = true;
+        if self.inflight_encode.is_none() || self.profile_sig.is_none() {
+            return;
+        }
+        self.cancel_encode();
+        self.encoded = match self.last_result() {
+            Some(r) => EncodedState::Stale(r),
+            None => EncodedState::NotEncoded,
+        };
+        if self.live {
+            self.encode_pending = true;
+        } else {
+            self.encode_after_export = true;
+        }
+    }
+
+    pub(super) fn resume_encodes(&mut self) {
+        self.stopped = false;
+    }
+
     /// Back to nothing previewed. Cancels both jobs; their results, if they still arrive, are dropped by token.
     fn clear(&mut self) {
         self.cancel_source();
         self.cancel_encode();
         let next_token = self.next_token;
         let heat = self.heat.cleared();
+        let stopped = self.stopped;
         *self = PreviewModel::new(self.live);
+        self.stopped = stopped;
         self.next_token = next_token;
         self.heat = heat;
     }
@@ -782,7 +814,10 @@ impl AppModel {
             self.start_source();
         }
         let p = &mut self.preview;
-        if (p.encode_pending && p.live || p.encode_after_export) && self.export.running.is_none() {
+        if (p.encode_pending && p.live || p.encode_after_export)
+            && !p.stopped
+            && self.export.running.is_none()
+        {
             let rdo = p.encode_after_export;
             p.encode_pending = false;
             p.encode_after_export = false;
@@ -799,7 +834,7 @@ impl AppModel {
         let Some(item) = self.expanded_item() else {
             return;
         };
-        if !matches!(classify(item), Previewable::Job(_)) {
+        if !matches!(classify(item), Previewable::Job(_)) || self.preview.stopped {
             return;
         }
         if !self.gpu_available {

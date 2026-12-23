@@ -4,7 +4,7 @@
 use crate::support;
 use sdc_gui::crash_log::recovery_path;
 use sdc_gui::model::messages::ToastAction;
-use sdc_gui::model::AppModel;
+use sdc_gui::model::{AppModel, Dialog, DocKind};
 use sdc_gui::settings::GuiSettings;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -256,6 +256,80 @@ fn a_read_only_project_does_not_stop_the_sets_restore() {
         CRASHED,
         "still untouched"
     );
+}
+
+/// Note PV: a Save beside an `sdc.toml` that is broken on disk writes neither file and drops no recovery, on every way
+/// that saves; the repaired file is taken with the set edits kept, and then they save. Catches a check that asks only a
+/// document with edits of its own.
+#[test]
+fn a_save_beside_a_broken_sdc_toml_writes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let broken = "target = = broken\n";
+    let (mut m, rec, sets_rec) = crashed_both(d.path(), broken, CRASHED, SETS_CRASHED);
+    let root = m.root.clone().unwrap();
+    let (toml, sets) = (root.join("sdc.toml"), root.join("sdc-project.toml"));
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+    let refused = |m: &mut AppModel, way: &str| {
+        let Some(Dialog::Error(e)) = m.dialog.take() else {
+            panic!("{way}: no error dialog")
+        };
+        assert!(
+            e.contains("Fix sdc.toml") && !e.contains("Undo"),
+            "{way}: {e}"
+        );
+        assert_eq!(
+            [read(&toml), read(&sets), read(&rec), read(&sets_rec)],
+            [broken, SETS_SAVED, CRASHED, SETS_CRASHED],
+            "{way}"
+        );
+        assert_eq!(sets_text(m), SETS_CRASHED, "{way}");
+    };
+    assert!(m.save().is_err());
+    refused(&mut m, "Save");
+    m.resolve_external_change(DocKind::Project, true);
+    refused(&mut m, "Overwrite");
+    let other = d.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    assert!(!m.request_open(other.clone()));
+    m.resolve_open_unsaved(other, true);
+    assert_eq!(m.root.as_ref(), Some(&root));
+    refused(&mut m, "Save in the open dialog");
+    assert!(!m.request_close());
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(800.0, 600.0))
+        .build_ui_state(
+            |ui, m: &mut AppModel| sdc_gui::ui::dialogs::draw(ui.ctx(), m),
+            m,
+        );
+    h.run();
+    {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("Save").click();
+    }
+    h.run();
+    let closed = h
+        .output()
+        .viewport_output
+        .values()
+        .any(|v| v.commands.contains(&eframe::egui::ViewportCommand::Close));
+    assert!(!closed);
+    let mut m = std::mem::replace(
+        h.state_mut(),
+        AppModel::new(Default::default(), None, session()),
+    );
+    refused(&mut m, "Save in the close dialog");
+
+    std::fs::write(&toml, ORIGINAL).unwrap();
+    assert_eq!(m.check_sources(), 1, "the return to the window");
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(sets_text(&m), SETS_CRASHED, "the set edits stay");
+    assert!(!m.items.is_empty());
+    m.save().unwrap();
+    assert_eq!([read(&toml), read(&sets)], [ORIGINAL, SETS_CRASHED]);
+    assert!(!sets_rec.exists());
 }
 
 /// The toast's own `Undo` button does the same through the drawn toast, and the toast goes.

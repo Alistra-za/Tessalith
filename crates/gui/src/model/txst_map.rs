@@ -7,7 +7,7 @@ use super::pbr_export::writes_entry;
 use super::sets::{
     entry_of, has_slot_clear, has_slot_link, link_row_kind, linked_map_slot, member_output_key,
     missing_map_slot, projected_slot, renamed_output, slot_of, slot_string, DefaultOutputs,
-    SetView, SlotFill, SlotKind, SlotLink, LAST_GAME_SLOT, READ_ONLY,
+    SetView, SlotFill, SlotKind, SlotLink, LAST_GAME_SLOT,
 };
 use super::target_mod::{FileBase, MeshPath};
 use super::AppModel;
@@ -831,7 +831,7 @@ impl AppModel {
     /// Map set `set` to a texture set record. A re-plan follows; inside `batch_edit` it joins the batch.
     pub fn map_record(&mut self, set: &str, map: TxstMap) -> Result<(), String> {
         if !self.sets_editable() {
-            return Err(READ_ONLY.into());
+            return Err(self.sets_refusal());
         }
         let Some(v) = self.view_of(set) else {
             return Err(format!("no set {set}"));
@@ -909,7 +909,7 @@ impl AppModel {
     /// Remove set `set`'s record mapping; its outputs go back to their default names.
     pub fn unmap_record(&mut self, set: &str) -> Result<(), String> {
         if !self.sets_editable() {
-            return Err(READ_ONLY.into());
+            return Err(self.sets_refusal());
         }
         let Some(v) = self.view_of(set) else {
             return Err(format!("no set {set}"));

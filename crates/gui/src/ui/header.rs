@@ -59,6 +59,7 @@ pub fn overflow(avail: f32, w: &HeaderWidths) -> Overflow {
 }
 /// Why the export folder cannot change now.
 pub const EXPORT_RUNNING_HOVER: &str = "An export is running: change the folder after it ends";
+const TOML_UNUSABLE_HOVER: &str = "sdc.toml can't be used: fix it first";
 /// The Tools item that makes the next export encode every recorded output again (Notes JA11, JA12).
 pub const REENCODE_TEXT: &str = "Re-encode every output";
 const REENCODE_HOVER: &str =
@@ -860,17 +861,21 @@ fn default_text(id: &str) -> String {
 }
 
 /// The Preset menu's entries (AM12): the tagged default, then each other preset of this target (a user preset appears
-/// once saved); off with no project. The header's combo and the Settings tab's (Note JI1) draw it. The pick (`None` =
+/// once saved); off with no project or a read-only `sdc.toml`. The header's combo and the Settings tab's (Note JI1) draw it. The pick (`None` =
 /// the default), only when it differs from the project's preset.
 pub(super) fn preset_entries(ui: &mut egui::Ui, model: &mut AppModel) -> Option<Option<String>> {
     let default = engine::presets::default_preset_for(model.target);
     let cur = model.project_preset();
     let choices = model.preset_choices();
     let mut picked = None;
-    ui.add_enabled_ui(model.project.is_some(), |ui| {
+    let off = match model.project {
+        None => Some("Open a folder first".to_string()),
+        Some(_) => model.toml_read_only_reason(),
+    };
+    ui.add_enabled_ui(off.is_none(), |ui| {
         let entry = |ui: &mut egui::Ui, on: bool, text: &str| {
             ui.selectable_label(on, text)
-                .on_disabled_hover_text("Open a folder first")
+                .on_disabled_hover_text(off.as_deref().unwrap_or_default())
                 .clicked()
         };
         if entry(
@@ -1048,13 +1053,15 @@ pub fn meshes_view_active(ctx: &egui::Context) -> bool {
         .unwrap_or(false)
 }
 
-/// Why the export folder cannot be chosen now, or `None`: a file dialog is open, or an export runs (AG129: the
+/// Why the export folder cannot be chosen now, or `None`: a file dialog is open, `sdc.toml` can't be used, or an export runs (AG129: the
 /// drawer's links point at the export folder, so it stays put meanwhile). Export to ▾ and the Settings tab (Note JI1).
-pub(super) fn export_folder_off(model: &AppModel) -> Option<&'static str> {
+pub(crate) fn export_folder_off(model: &AppModel) -> Option<&'static str> {
     if model.picker.busy() {
         Some(picker::BUSY_HOVER)
     } else if model.export.running.is_some() {
         Some(EXPORT_RUNNING_HOVER)
+    } else if model.toml_unusable() {
+        Some(TOML_UNUSABLE_HOVER)
     } else {
         None
     }

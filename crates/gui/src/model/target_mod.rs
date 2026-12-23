@@ -258,6 +258,9 @@ impl AppModel {
                 return Err(TARGET_IS_EXPORT);
             }
         }
+        if self.toml_unusable() {
+            return Err("sdc.toml can't be used, so the target mod can't be saved");
+        }
         let Some(d) = self.sets_doc.as_mut().filter(|d| !d.read_only()) else {
             return Err("sdc-project.toml is read-only, so the target mod can't be saved");
         };

@@ -1232,13 +1232,14 @@ fn quick_export_menu(ui: &mut egui::Ui, m: &mut MeshesModel) {
         ui.close();
     }
     if m.nif_export_root.is_none() {
-        let r = ui.add_enabled(
-            !m.export_running,
-            egui::Button::new("Choose export folder…"),
-        );
-        let r = match m.export_running {
-            true => r.on_disabled_hover_text("An export is running"),
-            false => r.on_hover_text("Choose where converted textures and NIF edits are written"),
+        let off = m
+            .export_running
+            .then_some("An export is running")
+            .or(m.export_folder_off);
+        let r = ui.add_enabled(off.is_none(), egui::Button::new("Choose export folder…"));
+        let r = match off {
+            Some(why) => r.on_disabled_hover_text(why),
+            None => r.on_hover_text("Choose where converted textures and NIF edits are written"),
         };
         if r.clicked() {
             m.pick_export_folder_request = true;

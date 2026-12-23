@@ -854,6 +854,10 @@ fn the_plan_names_a_read_only_file_in_both_modes() {
     let recipe = m.last_recipe.clone();
     assert!(!m.apply_rename());
     assert_eq!(m.last_recipe, recipe);
+    std::fs::write(bad.join("sdc.toml"), "schema_version = 9\n").unwrap();
+    m.project = Some(sdc_gui::project::ProjectDoc::open(&bad));
+    m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(d.path()));
+    assert_eq!(plan(&m).error.as_deref(), Some("sdc.toml is read-only"));
 }
 
 /// Review M1: when the new id already has an entry, the old one stays where it is and the user is told.

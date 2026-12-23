@@ -698,6 +698,8 @@ pub struct MeshesModel {
     pub reveal_request: Option<PathBuf>,
     /// Note GH9: a texture export runs (set by the app each frame); `Export this NIF` waits for it.
     pub export_running: bool,
+    /// Why no export folder can be chosen now (set by the app each frame).
+    pub export_folder_off: Option<&'static str>,
     /// Note GD18: the edit panel's Diff view, set by `show_nif_diff`: the NIF's data path and `nif_diff`'s lines.
     pub nif_diff_view: Option<(String, Vec<String>)>,
     /// Note GD2: Review's Keep / Overwrite answers by lowercase data path, with the hash each was given for.
@@ -840,6 +842,7 @@ impl MeshesModel {
             open_review_request: false,
             quick_export_result: None,
             pick_export_folder_request: false,
+            export_folder_off: None,
             reveal_request: None,
             export_running: false,
             nif_diff_view: None,

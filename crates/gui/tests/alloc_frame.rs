@@ -52,8 +52,9 @@ unsafe impl GlobalAlloc for Counting {
 static COUNTING: Counting = Counting;
 
 /// Note PV: an edit reads the whole `sdc.toml` again, but the engine's check of `[files]` builds one profile for each
-/// distinct value, not one for each entry: a new value costs much more than an entry that repeats one. Catches a check that builds a profile per entry, and one that tries the rules
-/// again when only `[files]` changed.
+/// distinct value, not one for each entry: a new value costs much more than an entry that repeats one. Catches a check
+/// that builds a profile per entry, and one that tries every type again when only `[files]` changed (the counts are
+/// pinned in `unusable_project::one_edit_reads_the_file_once`).
 #[test]
 fn a_reading_of_the_project_checks_each_distinct_value_once() {
     use std::fmt::Write as _;

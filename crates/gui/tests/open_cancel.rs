@@ -41,6 +41,36 @@ fn cancel_keeps_the_previous_project() {
     assert_eq!(m.target, Target::Cs);
 }
 
+/// Note PV: a file another program replaced while the other folder was opening is not what the old steps were made on.
+/// Catches an Undo that puts the old text over it, which the next Save writes without a question.
+#[test]
+fn cancel_leaves_no_undo_over_a_file_that_changed_meanwhile() {
+    for (name, text) in [
+        ("sdc.toml", "schema_version = 9\n"),
+        ("sdc.toml", "target = \"cs\"\n# another program's\n"),
+        ("sdc-project.toml", "# another program's\n"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = opened(d.path());
+        let first = m.root.clone().unwrap();
+        m.set_target(Target::Vanilla);
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        m.save().unwrap();
+        let od = tempfile::tempdir().unwrap();
+        m.open_folder(mod_folder(od.path()));
+        let file = first.join(name);
+        std::fs::write(&file, text).unwrap();
+        m.cancel_open();
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert_eq!(m.root.as_ref(), Some(&first));
+        m.undo();
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        let _ = m.save();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "{name}");
+        assert!(!m.can_undo() && !m.can_redo(), "{name}");
+    }
+}
+
 /// Note FC14 (final review, minor): the folder Cancel goes back to finds a crash `.recovery` file, so the re-open pushes
 /// its `Restore crash edits` step. That history is kept (it matches the documents), so the toast's Undo takes back the
 /// restore, never the older `Mode` step it would otherwise have matched.

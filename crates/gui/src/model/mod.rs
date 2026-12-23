@@ -192,6 +192,18 @@ pub fn plan_bar_text(cause: PlanCause, done: usize, total: usize) -> String {
     )
 }
 
+/// The status line while the engine can't use `sdc.toml`.
+const NOT_PLANNED: &str = "Not planned: sdc.toml can't be used";
+
+/// `AppModel::opening`: the folder, Recent, the history, the selection, `saved_texts`.
+type Opening = (
+    Option<PathBuf>,
+    Vec<PathBuf>,
+    history::History,
+    Selection,
+    [Option<String>; 2],
+);
+
 /// `n` with a comma between each group of three digits.
 fn thousands(n: usize) -> String {
     let s = n.to_string();
@@ -1551,8 +1563,8 @@ pub struct AppModel {
     /// The cause of the latest plan started (it stays after the plan lands); words its status line and progress text.
     pub plan_cause: PlanCause,
     /// While a folder's first plan is in flight: the folder open before it (`None`: none), Recent as it was, and that
-    /// folder's undo history and selection (Note FC12). Cancel goes back to all of them.
-    opening: Option<(Option<PathBuf>, Vec<PathBuf>, history::History, Selection)>,
+    /// folder's undo history, selection and saved texts (Note FC12). Cancel goes back to all of them.
+    opening: Option<Opening>,
     /// The last open was cancelled with no folder to go back to (the empty state says so).
     open_cancelled: bool,
     tx: Sender<WorkerMsg>,
@@ -1961,6 +1973,7 @@ impl AppModel {
         }
         self.never_saved =
             !root.join("sdc.toml").exists() && !root.join("sdc-project.toml").exists();
+        let saved = self.saved_texts();
         let project = ProjectDoc::open(&root);
         self.project = Some(project);
         self.sets_doc = Some(crate::sets_doc::SetsDoc::open(&root));
@@ -1978,7 +1991,7 @@ impl AppModel {
         let previous = self.root.replace(root);
         // A second open while the first is still planning goes back to the folder before both.
         if !(self.opening.is_some() && self.planning.is_some()) {
-            self.opening = Some((previous, recent, kept.0, kept.1));
+            self.opening = Some((previous, recent, kept.0, kept.1, saved));
         }
         self.items.clear();
         self.changed_count = 0;
@@ -1991,6 +2004,10 @@ impl AppModel {
         self.also_written = None;
         self.unmatched_keys.clear();
         self.ignored_keys.clear();
+        self.unreadable.clear();
+        self.batch_preset.clear();
+        self.refresh_game_paths();
+        self.inherited_rdo = None;
         self.selection = Selection::None;
         self.reset_multi();
         self.bulk = Default::default();
@@ -2121,7 +2138,10 @@ impl AppModel {
             self.status_line = EXPORT_WITHOUT_REVIEW_WAIT.into();
             return;
         }
-        let Some(d) = self.sets_doc.as_mut().filter(|d| !d.read_only()) else {
+        if !self.sets_editable() {
+            return;
+        }
+        let Some(d) = self.sets_doc.as_mut() else {
             return;
         };
         if d.export_without_review() == on {
@@ -2430,9 +2450,12 @@ impl AppModel {
             p.check();
         }
         // Note FC1: read the presets once per plan, not per frame (the export gate asks every frame).
-        self.missing_preset_id = self.missing_preset();
+        // An unusable `sdc.toml` takes no other preset, so its row waits.
+        self.missing_preset_id = (!self.toml_unusable())
+            .then(|| self.missing_preset())
+            .flatten();
         self.refresh_banner();
-        if self.project.as_ref().is_some_and(ProjectDoc::read_only) {
+        if self.toml_unusable() {
             return self.stop_planning();
         }
         let mut slot_paths = BTreeMap::new();
@@ -2495,7 +2518,12 @@ impl AppModel {
         self.generation += 1;
         self.invalidate_currency();
         self.plan_progress = None;
-        self.opening = None;
+        self.preview.stop_encodes();
+        if self.opening.take().is_some() {
+            // The last folder's mode; a plan would have set this one's.
+            let own = self.project.as_ref().and_then(ProjectDoc::target);
+            self.target = own.unwrap_or(Target::Cs);
+        }
         // A partial in flight is one of an older text.
         self.edit_seq += 1;
         self.applied_seq = self.edit_seq;
@@ -2504,7 +2532,7 @@ impl AppModel {
         self.partial_pending = false;
         self.drop_pending_votes();
         self.no_plan_lands();
-        self.status_line = "Not planned: sdc.toml can't be used".into();
+        self.status_line = NOT_PLANNED.into();
     }
 
     /// Whatever waited for the plan that failed or was given up goes with it.
@@ -2648,7 +2676,7 @@ impl AppModel {
         }
         self.generation += 1;
         self.plan_progress = None;
-        let Some((previous, recent, mut history, selection)) = self.opening.take() else {
+        let Some((previous, recent, mut history, selection, saved)) = self.opening.take() else {
             return;
         };
         // AG93: Recent is as it was before the open, so a cancelled folder new to it is not listed.
@@ -2663,7 +2691,11 @@ impl AppModel {
                 // documents were clean when the open started (saved, or their edits dropped and the history cleared),
                 // so the re-read files are where the history left them. Note FC14: unless the re-open restored crash
                 // edits as a step; then its history is the one that matches the documents (and the toast's Undo).
-                if self.history.undo.is_empty() {
+                // Note PV: nor when a file changed meanwhile or can't be used; an old step would write over it.
+                if self.history.undo.is_empty()
+                    && !self.toml_unusable()
+                    && self.saved_texts() == saved
+                {
                     history.pushes = history.pushes.max(self.history.pushes);
                     self.history = history;
                 }
@@ -2691,6 +2723,14 @@ impl AppModel {
         if !self.full_plan_pending() {
             self.hold_settled();
         }
+    }
+
+    /// Both project files as last read or written.
+    fn saved_texts(&self) -> [Option<String>; 2] {
+        [
+            self.project.as_ref().map(|p| p.saved_text().to_owned()),
+            self.sets_doc.as_ref().map(|s| s.saved_text().to_owned()),
+        ]
     }
 
     /// The hover of the header's Cancel while a folder opens.
@@ -2911,6 +2951,7 @@ impl AppModel {
                 self.landing += 1;
                 match result {
                     Ok(view) => {
+                        self.preview.resume_encodes();
                         self.landed_sig = Some(self.plan_sig.1);
                         if let Some(inputs) = &self.last_inputs {
                             self.landed_membership.clone_from(&inputs.set_edits);
@@ -4175,12 +4216,10 @@ impl AppModel {
     fn read_sources(&mut self) -> (usize, bool) {
         // A hand edit of a clean `sdc.toml` is simply taken (nothing to lose): the next plan reads it. With unsaved
         // edits the save dialog still asks (audit 2026-10-14 finding 3). Automatic types alone are recorded again
-        // (Note FI4).
-        let hand_edited = !self.unsaved()
-            && self
-                .project
-                .as_ref()
-                .is_some_and(ProjectDoc::changed_on_disk);
+        // (Note FI4). Note PV: one the engine can't use is taken beside unsaved set edits too, which its Reload would drop.
+        let hand_edited = self.project.as_ref().is_some_and(|p| {
+            (!self.unsaved() || (p.read_only() && !p.needs_save())) && p.changed_on_disk()
+        });
         if hand_edited {
             if let Some(p) = self.project.as_mut() {
                 p.reload();
@@ -5583,7 +5622,8 @@ impl AppModel {
     /// Every edit goes through here (spec §7.2): run `f` on both documents, record one undo step when anything
     /// changed, and plan again when `replan` (DECISIONS P7: JSON-only edits do not). A read-only document ignores
     /// its own edits (its text does not change, so it adds nothing to the step); the other document is unaffected
-    /// (DECISIONS P8).
+    /// (DECISIONS P8). While the engine can't use `sdc.toml` neither takes an edit (Note PV): nothing could be planned or
+    /// saved with it. Only the crash restore still runs.
     pub fn edit_docs(
         &mut self,
         label: &str,
@@ -5615,6 +5655,9 @@ impl AppModel {
         f: impl FnOnce(&mut ProjectDoc, &mut crate::sets_doc::SetsDoc),
     ) {
         if self.project.is_none() || self.sets_doc.is_none() {
+            return;
+        }
+        if self.toml_unusable() && self.automatic_step != Some(AutomaticStep::Recovery) {
             return;
         }
         // A batch records one step around all its writes (`batch_edit`): no snapshot per write, and the shared-alpha
@@ -6195,6 +6238,9 @@ impl AppModel {
     }
 
     pub fn status_line_counts(&self) -> String {
+        if self.toml_unusable() {
+            return NOT_PLANNED.into();
+        }
         let s = self.export_summary();
         let packed = if s.generated > 0 {
             format!(" ({} packed or generated)", s.generated)
@@ -7062,6 +7108,11 @@ impl AppModel {
         });
     }
 
+    /// The engine can't use `sdc.toml` (Note PV): nothing is planned, edited, saved or exported.
+    pub fn toml_unusable(&self) -> bool {
+        self.project.as_ref().is_some_and(ProjectDoc::read_only)
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.needs_write()
     }
@@ -7158,13 +7209,15 @@ impl AppModel {
                 self.open_problems(None);
                 return;
             }
-            // Only edits that make the file unusable get here: one unusable on disk takes none, so it has none to save.
             SaveError::ReadOnly if kind == DocKind::SdcToml => {
-                let why = self.project.as_ref().and_then(|p| p.error());
-                Dialog::Error(format!(
-                    "sdc.toml was not saved: {}\nUse Undo to take back the edit that caused it, then save.",
-                    why.unwrap_or_default()
-                ))
+                let p = self.project.as_ref();
+                let why = p.and_then(|p| p.error()).unwrap_or_default();
+                let then = if p.is_some_and(ProjectDoc::is_dirty) {
+                    "Use Undo to take back the edit that caused it, then save."
+                } else {
+                    "Fix sdc.toml first: it is reloaded when you come back to this window, and your unsaved edits stay. Then save."
+                };
+                Dialog::Error(format!("Nothing was saved: {why}\n{then}"))
             }
             e => Dialog::Error(format!("{}: {e}", kind.file())),
         });
@@ -7419,8 +7472,17 @@ impl AppModel {
     }
 
     /// Save pending edits to `sdc.toml`, then persist any pending sets text, including an automatic listing.
-    /// Return the first write error and show its dialog.
+    /// Return the first write error and show its dialog. With an unusable `sdc.toml` neither is written, nor a crash
+    /// recovery dropped (Note PV).
     pub fn save(&mut self) -> Result<(), SaveError> {
+        let pending = self.project.as_ref().is_some_and(ProjectDoc::needs_save)
+            || self
+                .sets_doc
+                .as_ref()
+                .is_some_and(crate::sets_doc::SetsDoc::needs_save);
+        if pending {
+            self.refuse_unusable_save()?;
+        }
         let user_save = self.unsaved();
         let type_alpha = self.project.as_ref().and_then(|p| p.type_alpha_edit);
         let mut wrote = false;
@@ -7458,6 +7520,18 @@ impl AppModel {
         Ok(())
     }
 
+    /// `Err`, with its dialog, while the engine can't use `sdc.toml`.
+    fn refuse_unusable_save(&mut self) -> Result<(), SaveError> {
+        if let Some(p) = self.project.as_mut() {
+            p.check();
+        }
+        if !self.toml_unusable() {
+            return Ok(());
+        }
+        self.save_failed(DocKind::SdcToml, &SaveError::ReadOnly);
+        Err(SaveError::ReadOnly)
+    }
+
     /// `crash_log::discard_on_save` for the document at `path`, with its notes logged, unless its load left its
     /// recoveries unexamined (`recovery_unread`, Note NP1).
     fn discard_saved_recovery(&mut self, path: &Path) {
@@ -7471,6 +7545,9 @@ impl AppModel {
 
     pub fn resolve_external_change(&mut self, which: DocKind, overwrite: bool) {
         self.dialog = None;
+        if overwrite && self.refuse_unusable_save().is_err() {
+            return;
+        }
         match which {
             DocKind::SdcToml => {
                 let Some(p) = self.project.as_mut() else {

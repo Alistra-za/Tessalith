@@ -238,8 +238,7 @@ pub fn plan_rename(m: &AppModel, d: &RenameDialog) -> RenamePlan {
         }
     };
     let sets_read_only = m.sets_doc.as_ref().is_some_and(|s| s.read_only());
-    let project_read_only =
-        d.mode == RenameMode::Inputs && m.project.as_ref().is_some_and(|p| p.read_only());
+    let project_read_only = m.toml_unusable();
     let rows = match d.mode {
         RenameMode::Inputs => {
             let mut rows = input_rows(m, d, re.as_ref());

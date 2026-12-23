@@ -483,7 +483,7 @@ pub struct Encoder {
     pub members: BTreeMap<SlotKind, Member>,
     pub cap: u32,
     mode: PreviewMode,
-    /// An export is running: nothing starts (02 §2.3).
+    /// An export is running (02 §2.3), or `sdc.toml` can't be used (Note PV): nothing starts.
     pub paused: bool,
     next_token: u64,
     #[cfg(feature = "test-hooks")]
@@ -850,6 +850,23 @@ impl Encoder {
         });
     }
 
+    /// Note PV: `sdc.toml` can't be used: every running encode stops, its old bytes stay on show, and it is due again.
+    pub fn stop(&mut self, now: Instant) {
+        for mem in self.members.values_mut() {
+            if mem.token != 0 {
+                if let Some(c) = mem.cancel.take() {
+                    c.cancel();
+                }
+                mem.token = 0;
+                mem.state = EncState::Stale(mem.state.shown().cloned());
+                mem.due = Some(now);
+            }
+            if mem.alt_token != 0 {
+                mem.clear_alt();
+            }
+        }
+    }
+
     /// Another set: cancel and forget every member.
     pub fn reset(&mut self) {
         for m in self.members.values() {
@@ -942,15 +959,15 @@ impl Encoder {
         }
     }
 
-    /// Starts every due encode, one thread each (a set has at most 9 members). Nothing starts while an export
-    /// runs or without a session. With A/B in use and every member settled, the missing other-mode copies encode
+    /// Starts every due encode, one thread each (a set has at most 9 members). Nothing starts while `paused` or
+    /// without a session. With A/B in use and every member settled, the missing other-mode copies encode
     /// next (a DDS input has none to make).
-    pub fn pump(&mut self, session: Option<&Arc<Session>>, now: Instant, export_running: bool) {
-        self.paused = export_running;
+    pub fn pump(&mut self, session: Option<&Arc<Session>>, now: Instant, paused: bool) {
+        self.paused = paused;
         let Some(session) = session else {
             return;
         };
-        if export_running {
+        if paused {
             return;
         }
         for (kind, mem) in self.members.iter_mut() {
@@ -1873,6 +1890,8 @@ pub struct SetPreview {
     querying: Option<u64>,
     loading: Option<(u64, i64)>,
     last_check: Option<Instant>,
+    /// `PreviewModel::stopped` on the last poll.
+    stopped: bool,
     next: u64,
     store: RefCell<Option<Store>>,
     store_tried: Cell<bool>,
@@ -1967,6 +1986,7 @@ impl SetPreview {
             querying: None,
             loading: None,
             last_check: None,
+            stopped: false,
             next: 0,
             store: RefCell::new(None),
             store_tried: Cell::new(false),
@@ -2078,6 +2098,14 @@ impl SetPreview {
             self.gone = None;
         }
         self.v3.poll();
+        let stopped = m.preview.stopped();
+        if stopped {
+            self.enc.stop(now);
+        }
+        if std::mem::replace(&mut self.stopped, stopped) && !stopped {
+            // The members take the new plan's jobs before anything encodes.
+            self.last_check = None;
+        }
         // A finished encode on a scene that is already loaded is swapped in (`sync_textures`); the scene is pushed
         // for a first load and when an encode failed (the game's copy of the texture must come back).
         let changed = self.enc.poll();
@@ -2110,8 +2138,8 @@ impl SetPreview {
         if due || mato_due || self.mato_layer {
             self.sync_mato(m, &active);
         }
-        self.enc
-            .pump(m.session.as_ref(), now, m.export.running.is_some());
+        let paused = stopped || m.export.running.is_some();
+        self.enc.pump(m.session.as_ref(), now, paused);
         if self.v3.features_on != self.rebuilt_features {
             self.rebuilt_features = self.v3.features_on;
             if self.on_screen.is_some() && self.rebuilt_for(self.sent.values()) != self.rebuilt {

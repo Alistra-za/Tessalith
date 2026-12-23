@@ -16,7 +16,7 @@ Every later re-plan counts its files too. After your own edit the status line re
 
 ### When `sdc.toml` is rejected
 
-An `sdc.toml` that can't be parsed, or that the engine refuses (an unknown field, an unknown type), stops planning: a folder opens without textures, and an open one keeps those of its last plan. A banner shows the error, and the GUI stays read-only until you fix the file and press **Reload**; then the textures appear. When unsaved edits are the cause (yours, or ones restored after a crash), **Undo** takes them back, and until then neither **Save** nor an export writes `sdc.toml`. Most out-of-range values aren't a rejection: they are reported per file as `CFG-INVALID` ([Diagnostic codes](Diagnostic-Codes.md)).
+An `sdc.toml` that can't be parsed, or that the engine refuses (an unknown field, an unknown type), stops planning: a folder opens without textures, and an open one keeps those of its last plan. A banner shows the error, and the GUI stays read-only until you fix the file and press **Reload**; then the textures appear. When unsaved edits are the cause (yours, or ones restored after a crash), **Undo** takes them back, and until then nothing is saved or exported. Most out-of-range values aren't a rejection: they are reported per file as `CFG-INVALID` ([Diagnostic codes](Diagnostic-Codes.md)).
 
 ## Header
 
@@ -64,7 +64,7 @@ These rows are saved in the open folder's files; with none open, the section rea
 | **Export folder** (**Choose…**, **Open**) | The export folder in `sdc-project.toml`, the same value as [Export to ▾](#export-to). |
 | **Export without review** | Sets `[project] export_without_review` in `sdc-project.toml`. [When Tessalith still opens Review](GUI-Review-and-Export.md#the-export-button). |
 
-**Mode**, **Preset** and **Archive size** save with **Save** and are greyed while `sdc.toml` is read-only. The export folder saves at once, or with **Save** while `sdc-project.toml` has unsaved edits.
+**Mode**, **Preset** and **Archive size** save with **Save**. The export folder saves at once, or with **Save** while `sdc-project.toml` has unsaved edits. All of them, and the set edits, are greyed while `sdc.toml` is read-only.
 
 ### App settings
 
