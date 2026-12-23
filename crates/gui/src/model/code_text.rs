@@ -102,6 +102,7 @@ pub fn row_class(code: Code) -> RowClass {
         | AlphaParallaxNoAlpha
         | AlphaBc1OneBit
         | TagContentMismatch
+        | CfgSkipped
         | CfgPresetSkipped
         | CfgGreenConflict
         | DimFlowSmall

@@ -226,7 +226,8 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         (None, None) => {}
     };
     // Track A (Note CN): `[export] also` in the project `sdc.toml` writes the three folders under `-o`. A bad
-    // `[export.legacy]` value is an error on this path only (O2): `run_also` checks it, `export_config` does not.
+    // `[export.legacy]` value is an error on this path only (O2): `run_also` checks it, `export_config` does not. A choice
+    // the user still has to make ends the command here, before anything is written (Note PV).
     let cfg = engine.export_config(&req)?;
     if !cfg.also.is_empty() {
         let spec = AlsoSpec {

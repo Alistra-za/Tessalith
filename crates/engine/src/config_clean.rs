@@ -1,7 +1,7 @@
 //! Takes out of a settings file what Tessalith can't use, and lists it (Note PV). Only for a file the strict parse or
 //! [`judge`] refused: a file that loads never comes here, so whatever it holds keeps today's meaning. The strict code
 //! judges the cleaned table again, so a fault this walk misses still refuses the file.
-use crate::codes::Code;
+use crate::codes::{Code, Warning};
 use crate::config::{Subtype, Target};
 use crate::derive::recipe::LegacyParams;
 use crate::nearest::{nearest, types};
@@ -62,20 +62,20 @@ pub static CHOICES: [Choice; 10] = [
     Choice {
         id: ChoiceId::Target,
         reason: "it decides which game the files are written for",
-        meanwhile: "the next layer's, or the default",
+        meanwhile: "the one set elsewhere, or the default",
         write: "target = \"cs\" or target = \"vanilla\"",
     },
     Choice {
         id: ChoiceId::Preset,
         reason: "it decides the settings of every file",
-        meanwhile: "the next layer's, or the default",
+        meanwhile: "the one set elsewhere, or the default",
         write: "preset = \"<preset id>\"",
     },
     Choice {
         id: ChoiceId::Also,
         reason: "it decides which folders are written",
         meanwhile: "a plain export",
-        write: "also = [\"vanilla\", \"cm\"], or the ones you want, in [export]",
+        write: "also = [\"vanilla\", \"cm\"] (or only one) in [export]",
     },
     Choice {
         id: ChoiceId::Skip,
@@ -98,20 +98,20 @@ pub static CHOICES: [Choice; 10] = [
     Choice {
         id: ChoiceId::UserExport,
         reason: "it was meant to decide where files are written",
-        meanwhile: "ignored",
+        meanwhile: "it is ignored",
         write: "it in the project's sdc.toml instead",
     },
     Choice {
         id: ChoiceId::Checks,
         reason: "without it, less may be checked",
-        meanwhile: "the next layer's",
+        meanwhile: "the one set elsewhere, or the default",
         write: "validation.mips = \"all\" or validation.mips = \"smallest\"",
     },
     Choice {
         id: ChoiceId::Fills,
         reason: "it decides which channels of other files are filled",
         meanwhile: "the suggested channels",
-        write: "helper.fills = [\"<channel>\"], or [] for none",
+        write: "helper.fills = [\"<channel>\"] ([] for none)",
     },
     Choice {
         id: ChoiceId::PresetBase,
@@ -167,6 +167,24 @@ impl Skipped {
             "{}{table}: skipped {whole}{what}{}",
             self.file, self.reason
         ))
+    }
+
+    /// The entry as an event. The code's own sentence names no setting, so the message is [`Self::text`].
+    pub fn warning(&self) -> Warning {
+        Warning::new(Code::CfgSkipped, self.text())
+            .with_data(serde_json::to_value(self).unwrap_or_default())
+    }
+
+    /// For an open choice, what a command that stops on it says: the text and what to write.
+    pub fn ask(&self) -> Option<String> {
+        let row = self.choice.filter(|_| self.is_open())?.row();
+        let text = self.text();
+        let lead = if text.ends_with('?') {
+            " Write"
+        } else {
+            "; write"
+        };
+        Some(format!("{text}{lead} {}, or remove it", row.write))
     }
 
     /// A choice the user still has to make.
@@ -544,19 +562,22 @@ fn project_only(table: &str) -> String {
     format!("[{table}] is only valid in a project sdc.toml")
 }
 
+/// The user config holds no table that only a project may hold.
+pub(crate) fn judge_tables(c: &ConfigFile, origin: Origin) -> Result<(), PresetError> {
+    let used = [
+        ("files", !c.files.is_empty()),
+        ("export", c.export.is_some()),
+        ("inputs", !c.inputs.is_empty()),
+    ];
+    match used.into_iter().find(|(_, used)| *used) {
+        Some((table, _)) if origin == Origin::User => Err(PresetError::Alias(project_only(table))),
+        _ => Ok(()),
+    }
+}
+
 /// The checks of one config file by itself, without the layers and arguments of a run.
 pub fn judge(c: &ConfigFile, origin: Origin) -> Result<(), PresetError> {
-    if origin == Origin::User {
-        for (table, used) in [
-            ("files", !c.files.is_empty()),
-            ("export", c.export.is_some()),
-            ("inputs", !c.inputs.is_empty()),
-        ] {
-            if used {
-                return Err(PresetError::Alias(project_only(table)));
-            }
-        }
-    }
+    judge_tables(c, origin)?;
     judge_files(c)?;
     #[cfg(feature = "test-hooks")]
     CHAINS_TRIED.with(|n| n.set(n.get() + 1));
@@ -770,7 +791,7 @@ impl Cleaner<'_> {
                     // An empty `[files]` or `[inputs]` loads today.
                     let harmless = key != "export" && value.as_table().is_some_and(Table::is_empty);
                     (!harmless).then(|| {
-                        let reason = format!("{}, not in {}", project_only(key), self.file);
+                        let reason = project_only(key);
                         let choice = self.listed(key).or_else(|| holds_at_top(key, value));
                         Fault::key(path.clone(), reason, choice)
                     })

@@ -8,6 +8,7 @@
 use crate::analyse::analyse_with;
 use crate::codes::{Code, Warning};
 use crate::config::*;
+use crate::config_clean::{judge, judge_tables, typed_config, ChoiceId, Origin, Skipped};
 use crate::discover::{canonicalise_outputs, find, Found, InputFile, InputKind};
 use crate::encode::{route_at, unsigned_route_at, Bc7Route};
 use crate::events::{EventKind, Reporter, SkipKind, Stage};
@@ -142,6 +143,13 @@ pub struct BatchRequest {
     /// The project config as edited in memory (DECISIONS N4). When `Some`, it is used instead of
     /// `project_config` or the first input folder's `sdc.toml`, and `[files]` keys are relative to the first input.
     pub project_config_inline: Option<ConfigFile>,
+    /// What was taken out of `project_config_inline` before it came here (`ConfigFile::read`). An open choice in it
+    /// stops the run as one in a file does (Note PV). It is not reported: the caller has the list. Decides only whether a
+    /// run is allowed, so it is left out of `sig_without_files`.
+    pub project_skips: Vec<Skipped>,
+    /// Plan although a setting still needs the user's choice (`config_clean::Skipped::is_open`), with what is used
+    /// meanwhile. Such a plan or request is never run (Note PV).
+    pub plan_only: bool,
     pub overrides: Vec<SetOverride>,
     pub accept: AcceptSuggestions,
     pub allow: BTreeSet<Code>,
@@ -261,6 +269,8 @@ impl BatchRequest {
             user_presets: None,
             project_config: None,
             project_config_inline: None,
+            project_skips: vec![],
+            plan_only: false,
             overrides: vec![],
             accept: AcceptSuggestions::None,
             allow: BTreeSet::new(),
@@ -344,6 +354,9 @@ impl BatchRequest {
             user_presets,
             project_config,
             project_config_inline,
+            // It changes no plan, only whether there is one.
+            project_skips: _,
+            plan_only,
             overrides,
             accept,
             allow,
@@ -381,7 +394,7 @@ impl BatchRequest {
             // Note LY: left out as `write_only` is: it changes what the run writes, not the plan.
             overwrite: _,
         } = self;
-        let fields: [&dyn std::fmt::Debug; 36] = [
+        let fields: [&dyn std::fmt::Debug; 37] = [
             inputs,
             output_root,
             target,
@@ -390,6 +403,7 @@ impl BatchRequest {
             user_config,
             user_presets,
             project_config,
+            plan_only,
             overrides,
             accept,
             allow,
@@ -597,8 +611,8 @@ fn load_code(e: &LoadError) -> Code {
 
 /// What a caller of [`Engine::preflight`] that does not go on to `plan` needs.
 pub struct Preflight {
-    /// The CFG-PRESET-SKIPPED warnings, for the caller to report.
-    pub preset_skips: Vec<Warning>,
+    /// The CFG-PRESET-SKIPPED and CFG-SKIPPED warnings, for the caller to report.
+    pub warnings: Vec<Warning>,
     /// The project config has `[files]` entries.
     pub file_entries: bool,
 }
@@ -2315,23 +2329,113 @@ pub fn project_root(req: &BatchRequest) -> Option<PathBuf> {
     }
 }
 
-/// The project config: the inline one, `--config`, or the first input folder's `sdc.toml`.
-fn load_project_config(req: &BatchRequest) -> Result<Option<ConfigFile>, EngineError> {
-    if let Some(c) = &req.project_config_inline {
-        return Ok(Some(c.clone()));
+/// A config of a request, and what was taken out of it (Note PV). A file is cleaned at most once, and only when the
+/// strict reading of it, or a check of the whole run that it causes, refuses it: a bad value that another layer hides
+/// stays as it is, unsaid.
+struct ConfigSource {
+    config: ConfigFile,
+    origin: Origin,
+    /// The file's path and text until it is cleaned; `None` also for a config the caller sent, which is never cleaned here.
+    file: Option<(PathBuf, String)>,
+    skipped: Vec<Skipped>,
+}
+
+impl ConfigSource {
+    fn load(path: &Path, origin: Origin) -> Result<Self, PresetError> {
+        let text = crate::presets::config_text(path)?;
+        let strict = ConfigFile::parse(&text, &path.display().to_string())
+            .and_then(|c| judge_tables(&c, origin).map(|()| c));
+        let mut source = ConfigSource {
+            config: ConfigFile::default(),
+            origin,
+            file: Some((path.to_path_buf(), text)),
+            skipped: vec![],
+        };
+        match strict {
+            Ok(config) => source.config = config,
+            Err(refusal) => source.clean().map_err(|_| refusal)?,
+        }
+        Ok(source)
     }
-    let project_path = req.project_config.clone().or_else(|| {
-        req.inputs
-            .first()
-            .filter(|p| p.is_dir())
-            .map(|p| p.join("sdc.toml"))
-            .filter(|p| p.exists())
-    });
-    project_path
-        .as_deref()
-        .map(ConfigFile::load)
-        .transpose()
-        .map_err(config_err)
+
+    /// Reads the file again without the settings that can't be used.
+    fn clean(&mut self) -> Result<(), PresetError> {
+        let Some((path, text)) = self.file.take() else {
+            return Ok(());
+        };
+        let name = match (self.origin, path.file_name()) {
+            (Origin::Project, Some(name)) => name.to_string_lossy().into_owned(),
+            _ => path.display().to_string(),
+        };
+        let table = crate::presets::config_table(&text, &name)?;
+        (self.config, self.skipped) = typed_config(table, self.origin, &name)?;
+        Ok(())
+    }
+
+    /// Whether the file has settings, by itself, that can't be used and that are still in it.
+    fn is_refused(&self) -> bool {
+        self.file.is_some() && judge(&self.config, self.origin).is_err()
+    }
+}
+
+/// The user config and the project config: the inline one, `--config`, or the first input folder's `sdc.toml`.
+fn config_sources(req: &BatchRequest) -> Result<[Option<ConfigSource>; 2], EngineError> {
+    let load = |path: Option<PathBuf>, origin| {
+        path.map(|p| ConfigSource::load(&p, origin))
+            .transpose()
+            .map_err(config_err)
+    };
+    let user = load(req.user_config.clone().filter(|p| p.exists()), Origin::User)?;
+    let project = match &req.project_config_inline {
+        Some(config) => Some(ConfigSource {
+            config: config.clone(),
+            origin: Origin::Project,
+            file: None,
+            skipped: req.project_skips.clone(),
+        }),
+        None => load(
+            req.project_config.clone().or_else(|| {
+                req.inputs
+                    .first()
+                    .filter(|p| p.is_dir())
+                    .map(|p| p.join("sdc.toml"))
+                    .filter(|p| p.exists())
+            }),
+            Origin::Project,
+        )?,
+    };
+    Ok([user, project])
+}
+
+/// Settles each lost `target` and `preset` that `req`, or the project for the user config, decides anyway.
+fn settle(req: &BatchRequest, sources: &mut [Option<ConfigSource>; 2]) {
+    let [user, project] = sources;
+    let decided = |c: Option<&ConfigFile>| {
+        [
+            req.target.is_some() || c.is_some_and(|c| c.target.is_some()),
+            req.preset.is_some() || c.is_some_and(|c| c.preset.is_some()),
+        ]
+    };
+    let of_user = decided(project.as_ref().map(|p| &p.config));
+    for (source, [target, preset]) in [(user, of_user), (project, decided(None))] {
+        for s in source.iter_mut().flat_map(|s| &mut s.skipped) {
+            s.settled = match s.choice {
+                Some(ChoiceId::Target) => target,
+                Some(ChoiceId::Preset) => preset,
+                _ => false,
+            };
+        }
+    }
+}
+
+/// Refuses to run a plan or a request that was only planned to be looked at (`BatchRequest::plan_only`).
+pub(crate) fn refuse_plan_only(req: &BatchRequest) -> Result<(), EngineError> {
+    if req.plan_only {
+        return Err(EngineError::Usage(
+            "this plan is only a preview and can't be exported; plan again for the export".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// What [`Engine::preflight`]'s checks resolve, kept for planning.
@@ -2342,7 +2446,7 @@ struct Setup {
     target: Target,
     target_src: Provenance,
     preset_id: String,
-    preset_skips: Vec<Warning>,
+    warnings: Vec<Warning>,
 }
 
 /// The global half of a plan ([`Engine::prepare`]): everything before the per-set work, owned, so
@@ -2699,22 +2803,30 @@ impl Engine {
         &self.registry
     }
 
-    /// The project config's `[export]`, else the default. Parses only: no `check()`, so a bad `[export.legacy]`
-    /// value cannot break a plain export (O2). `run_also` checks it before anything else.
+    /// The project config's `[export]`, else the default. No `check()`, so a bad `[export.legacy]` value cannot break a
+    /// plain export (O2). `run_also` checks it before anything else. A choice the user still has to make is an error, as in
+    /// a plan: it can decide between a plain and an Also export (Note PV).
     pub fn export_config(&self, req: &BatchRequest) -> Result<ExportConfig, EngineError> {
-        Ok(load_project_config(req)?
-            .and_then(|c| c.export)
-            .unwrap_or_default())
+        let [user, project] = config_sources(req)?;
+        let faulty = |s: &ConfigSource| !s.skipped.is_empty() || s.is_refused();
+        // Only a file with a fault can hold a choice, so any other pays for no whole check here.
+        let project = if user.iter().chain(&project).any(faulty) {
+            self.setup(req)?.project_config
+        } else {
+            project.map(|p| p.config)
+        };
+        Ok(project.and_then(|c| c.export).unwrap_or_default())
     }
 
     /// Spec §8 up-front checks without reading any input: load the preset files and the configs (the user
     /// config, `--config` or the first input folder's `sdc.toml`), resolve the target and preset, and build every
     /// profile with each rule and `--set` value. One that can't be read or built is an error (exit 2); a value outside
     /// its range is not, and fails the files it reaches in the plan. `plan` runs the same checks first; `inspect` calls
-    /// this on its own so a DDS-only or empty input is held to them too (Codex-CLI 2).
+    /// this on its own so a DDS-only or empty input is held to them too (Codex-CLI 2). A setting of a config file that
+    /// can't be used is skipped and listed; a choice the user still has to make is an error (Note PV).
     pub fn preflight(&self, req: &BatchRequest) -> Result<Preflight, EngineError> {
         self.setup(req).map(|s| Preflight {
-            preset_skips: s.preset_skips,
+            warnings: s.warnings,
             file_entries: s.project_config.is_some_and(|c| !c.files.is_empty()),
         })
     }
@@ -2722,7 +2834,7 @@ impl Engine {
     fn setup(&self, req: &BatchRequest) -> Result<Setup, EngineError> {
         let mut registry = self.registry.clone();
         // Spec §3: the user folder first (bad files skipped), then `--preset-file` (a bad one is an error).
-        let preset_skips = req
+        let mut warnings = req
             .user_presets
             .as_deref()
             .map(|d| registry.add_dir(d))
@@ -2730,58 +2842,33 @@ impl Engine {
         for f in &req.preset_files {
             registry.add_file(f).map_err(config_err)?;
         }
-        let user_path = req.user_config.as_deref().filter(|p| p.exists());
-        let user_config = user_path
-            .map(ConfigFile::load)
-            .transpose()
-            .map_err(config_err)?;
-        if let (Some(p), Some(c)) = (user_path, &user_config) {
-            if !c.files.is_empty() {
-                return Err(EngineError::Config(format!(
-                    "[files] is only valid in a project sdc.toml, not in {}",
-                    p.display()
-                )));
+        let mut sources = config_sources(req)?;
+        let mut checked = check_sources(req, &registry, &sources);
+        if matches!(checked, Err(EngineError::Config(_))) {
+            // A file that can't be used even so keeps the error it has.
+            let mut cleaned = false;
+            for s in sources.iter_mut().flatten().filter(|s| s.is_refused()) {
+                cleaned |= s.clean().is_ok();
             }
-            if c.export.is_some() {
-                return Err(EngineError::Config(format!(
-                    "[export] is only valid in a project sdc.toml, not in {}",
-                    p.display()
-                )));
-            }
-            if !c.inputs.is_empty() {
-                return Err(EngineError::Config(format!(
-                    "[inputs] is only valid in a project sdc.toml, not in {}",
-                    p.display()
-                )));
+            if cleaned {
+                checked = check_sources(req, &registry, &sources);
             }
         }
-        let project_config = load_project_config(req)?;
-
-        // Target and preset. An explicitly chosen preset may state the target; otherwise the target picks the
-        // default preset.
-        let chosen = chosen_preset(
-            req.preset.as_deref(),
-            project_config.as_ref(),
-            user_config.as_ref(),
+        settle(req, &mut sources);
+        let skipped = || sources.iter().flatten().flat_map(|s| &s.skipped);
+        // Before the check's own error, which can come from what is used meanwhile.
+        let open: Vec<String> = skipped().filter_map(Skipped::ask).collect();
+        if !open.is_empty() && !req.plan_only {
+            return Err(EngineError::Config(open.join("\n")));
+        }
+        let (target, target_src, preset_id) = checked?;
+        let theirs = req.project_config_inline.is_some();
+        warnings.extend(
+            skipped()
+                .filter(|s| !(theirs && s.origin == Origin::Project))
+                .map(Skipped::warning),
         );
-        let (target, target_src, preset_id) = {
-            let chosen_chain = match &chosen {
-                Some(id) => registry.chain(id).map_err(preset_err)?,
-                None => vec![],
-            };
-            let (target, target_src) = resolve_target(
-                req,
-                project_config.as_ref(),
-                user_config.as_ref(),
-                &chosen_chain,
-            );
-            let preset_id = chosen.unwrap_or_else(|| default_preset_for(target).to_string());
-            let chain = registry.chain(&preset_id).map_err(preset_err)?;
-            let configs: Vec<&ConfigFile> =
-                user_config.iter().chain(project_config.iter()).collect();
-            check_up_front(req, &registry, target, &chain, &configs)?;
-            (target, target_src, preset_id)
-        };
+        let [user_config, project_config] = sources.map(|s| s.map(|s| s.config));
         Ok(Setup {
             registry,
             user_config,
@@ -2789,7 +2876,7 @@ impl Engine {
             target,
             target_src,
             preset_id,
-            preset_skips,
+            warnings,
         })
     }
 
@@ -2889,8 +2976,8 @@ impl Engine {
     }
 
     /// The global half of [`Engine::plan_cached`]: setup, discover, grouping, `[files]` scopes, set edits, output
-    /// paths and duplicates. Emits, in order: `batch_started`; the CFG-PRESET-SKIPPED warnings, then the `[inputs]`
-    /// read-as warnings; one IN-UNREADABLE per unreadable file; one SET-EDIT-STALE per skipped set edit; one
+    /// paths and duplicates. Emits, in order: `batch_started`; the CFG-PRESET-SKIPPED and CFG-SKIPPED warnings, then the
+    /// `[inputs]` read-as warnings; one IN-UNREADABLE per unreadable file; one SET-EDIT-STALE per skipped set edit; one
     /// `file_discovered` per input.
     pub(crate) fn prepare(
         &self,
@@ -2908,7 +2995,7 @@ impl Engine {
             target,
             target_src,
             preset_id,
-            preset_skips,
+            warnings,
         } = self.setup(req)?;
 
         for i in &req.inputs {
@@ -2940,7 +3027,7 @@ impl Engine {
                 inputs: files.len(),
             },
         );
-        for w in preset_skips.into_iter().chain(read_as_warnings) {
+        for w in warnings.into_iter().chain(read_as_warnings) {
             rep.emit(None, None, EventKind::Warning(w));
         }
         for (_, u) in &unread {
@@ -5000,6 +5087,7 @@ impl Engine {
         rep: &Reporter,
         cancel: &CancelToken,
     ) -> Result<BatchSummary, Stopped> {
+        refuse_plan_only(&plan.request)?;
         let mut timing = ProfileCall::begin(&plan.request, profile::CallKind::Run);
         let _batch = timing.as_ref().map(|t| t.recorder.enter_batch(t.id));
         let _span = profile::span(Timing::Run);
@@ -6219,6 +6307,27 @@ pub(crate) fn check_file_overrides(p: &Prepared, ovs: &[&SetOverride]) -> Result
         }
     }
     Ok(())
+}
+
+/// The batch target, where it came from, and the preset, once [`check_up_front`] accepts them with the configs in
+/// `sources`. An explicitly chosen preset may state the target; otherwise the target picks the default preset.
+fn check_sources(
+    req: &BatchRequest,
+    registry: &PresetRegistry,
+    sources: &[Option<ConfigSource>; 2],
+) -> Result<(Target, Provenance, String), EngineError> {
+    let [user, project] = sources.each_ref().map(|s| s.as_ref().map(|s| &s.config));
+    let chosen = chosen_preset(req.preset.as_deref(), project, user);
+    let chosen_chain = match &chosen {
+        Some(id) => registry.chain(id).map_err(preset_err)?,
+        None => vec![],
+    };
+    let (target, target_src) = resolve_target(req, project, user, &chosen_chain);
+    let preset_id = chosen.unwrap_or_else(|| default_preset_for(target).to_string());
+    let chain = registry.chain(&preset_id).map_err(preset_err)?;
+    let configs: Vec<&ConfigFile> = user.into_iter().chain(project).collect();
+    check_up_front(req, registry, target, &chain, &configs)?;
+    Ok((target, target_src, preset_id))
 }
 
 /// Spec §8: a preset, config, rule or `--set` with an unknown field, a value its field can't hold or a glob that does not

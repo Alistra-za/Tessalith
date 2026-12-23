@@ -208,9 +208,13 @@ fn every_code_has_one_class_and_the_counts_match_the_plan() {
         .iter()
         .filter(|c| row_class(**c) == RowClass::Note)
         .count();
-    assert_eq!(engine::codes::Code::ALL.len(), 105);
+    assert_eq!(engine::codes::Code::ALL.len(), 106);
     assert_eq!(notes, 28);
-    assert_eq!(engine::codes::Code::ALL.len() - notes, 77);
+    assert_eq!(engine::codes::Code::ALL.len() - notes, 78);
+    assert_eq!(
+        row_class(engine::codes::Code::CfgSkipped),
+        RowClass::Problem
+    );
     assert_eq!(row_class(engine::codes::Code::RdoNoLevel), RowClass::Note);
     assert_eq!(
         row_class(engine::codes::Code::CfgInheritDropped),

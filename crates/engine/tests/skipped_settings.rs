@@ -1,0 +1,676 @@
+//! A run with a settings file that holds something Tessalith can't use (Note PV): what is skipped, what stops it, and
+//! what is left alone.
+use engine::also::{run_also, start_also, AlsoSpec};
+use engine::api::*;
+use engine::codes::Code;
+use engine::config_clean::{ChoiceId, Origin};
+use engine::events::*;
+use engine::manifest::Manifest;
+use engine::overrides::parse_set;
+use engine::presets::{AlsoTarget, ConfigFile, ExportConfig};
+use engine::session::{AnalysisCache, Session};
+use image::{ImageBuffer, Luma, Rgb};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tempfile::TempDir;
+
+const SKIPPED: &str = "CFG-SKIPPED";
+
+fn put(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// `in/` with a diffuse, a normal, and a roughness and an AO map that cs packs into `rock_rmaos`.
+fn fixture() -> TempDir {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("in/armor");
+    std::fs::create_dir_all(&dir).unwrap();
+    let ramp = |x: u32, y: u32| (x * 5 + y * 3) as u8;
+    ImageBuffer::from_fn(32, 32, |x, y| Rgb([ramp(x, y), ramp(y, x), 40]))
+        .save(dir.join("rock.png"))
+        .unwrap();
+    ImageBuffer::from_fn(32, 32, |x, _| Rgb([120 + (x % 16) as u8, 128, 255]))
+        .save(dir.join("rock_n.png"))
+        .unwrap();
+    for (name, v) in [("roughness", 60), ("ao", 90)] {
+        ImageBuffer::from_fn(32, 32, |x, y| Luma([v + ramp(x, y) / 2]))
+            .save(dir.join(format!("rock_{name}.png")))
+            .unwrap();
+    }
+    d
+}
+
+/// The mode and the preset are left to the files.
+fn req(d: &TempDir) -> BatchRequest {
+    let mut r = BatchRequest::new(
+        vec![d.path().join("in")],
+        d.path().join("out"),
+        engine::config::Target::Cs,
+    );
+    r.target = None;
+    r.recursive = true;
+    r.accept = engine::policy::AcceptSuggestions::High;
+    r.jobs = 1;
+    r
+}
+
+fn plan(r: BatchRequest) -> Result<(Plan, Vec<EngineEvent>), EngineError> {
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "t");
+    let p = Engine::new()
+        .unwrap()
+        .plan(r, &rep, &CancelToken::default())?;
+    Ok((p, sink.take()))
+}
+
+/// The texts of the skipped settings, in order.
+fn skipped(events: &[EngineEvent]) -> Vec<String> {
+    let mut texts = vec![];
+    for e in events {
+        if let EventKind::Warning(w) = &e.kind {
+            if w.code.as_str() == SKIPPED {
+                assert_eq!((&e.path, &e.set), (&None, &None));
+                texts.push(w.message.clone());
+            }
+        }
+    }
+    texts
+}
+
+/// Every file under `root`, with its bytes.
+fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.insert(path.clone(), vec![]);
+                todo.push(path);
+            } else {
+                found.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+/// What a run says, records and writes, without batch ids, times and the list of what was skipped.
+#[derive(Debug, PartialEq)]
+struct Ran {
+    events: Vec<Value>,
+    records: Vec<Value>,
+    outputs: BTreeMap<PathBuf, Vec<u8>>,
+}
+
+/// Exports `r` into an empty folder. The texts are what it skipped.
+fn run(r: BatchRequest) -> (Ran, Vec<String>) {
+    let out = r.output_root.clone();
+    let _ = std::fs::remove_dir_all(&out);
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "t");
+    let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
+    let plan = engine.plan(r, &rep, &cancel).unwrap();
+    let sum = engine.run(plan, &rep, &cancel).unwrap();
+    assert!(sum.converted > 0 && sum.failed == 0, "{sum:?}");
+    let all = sink.take();
+    let texts = skipped(&all);
+    let events = all
+        .iter()
+        .filter(|e| !matches!(&e.kind, EventKind::Warning(w) if w.code.as_str() == SKIPPED))
+        .map(|e| {
+            let mut v = serde_json::to_value(e).unwrap();
+            for key in ["ts", "seq"] {
+                v.as_object_mut().unwrap().remove(key);
+            }
+            v
+        })
+        .collect();
+    let records = Manifest::at(&out)
+        .read()
+        .unwrap()
+        .into_values()
+        .map(|e| {
+            let mut v = e.raw;
+            for key in ["ts", "output_stamp"] {
+                v.as_object_mut().unwrap().remove(key);
+            }
+            v
+        })
+        .collect();
+    let mut outputs = tree(&out);
+    outputs.retain(|p, _| p.extension().is_some_and(|e| e == "dds"));
+    let ran = Ran {
+        events,
+        records,
+        outputs,
+    };
+    (ran, texts)
+}
+
+/// A pin of today's behaviour: whatever a file that loads holds, nothing is taken out of it or said about it.
+#[test]
+fn a_file_that_loads_today_is_untouched() {
+    let d = fixture();
+    let project = d.path().join("in/sdc.toml");
+    let odd = "[defaults]\nformat = \"bc7\"\nalpha.threshold = inf\nmips = {}\n[subtypes.normal]\n[files.\"armor/rock.png\"]\nallow = []\n[[rules]]\nmatch = {}\n";
+    put(&project, odd);
+    // The same file read by the strict parse: the engine takes nothing out of a config it is given.
+    let mut inline = req(&d);
+    inline.project_config_inline = Some(ConfigFile::parse(odd, "sdc.toml").unwrap());
+    let (today, none) = run(inline);
+    assert_eq!(none, [""; 0]);
+    assert_eq!(run(req(&d)), (today, vec![]));
+
+    // A value no profile can hold, in the user config, that the project's own value replaces.
+    let user = d.path().join("user.toml");
+    let mut r = req(&d);
+    r.user_config = Some(user.clone());
+    put(
+        &user,
+        "[defaults]\nformat = \"bc7\"\nmips.edge = \"auto\"\n",
+    );
+    let (today, _) = run(r.clone());
+    put(
+        &user,
+        "[defaults]\nformat = \"bc9\"\nmips.edge = \"auto\"\n",
+    );
+    assert_eq!(run(r), (today, vec![]));
+}
+
+/// The dropped rule stands last, so no other rule's number differs.
+#[test]
+fn a_refused_file_plans_without_the_bad_parts() {
+    let good = "[subtypes.diffuse]\nresize = \"half\"\n[[rules]]\nmatch.suffix = \"n\"\noverrides.mips.levels = 2\n";
+    let bad = "bogus = 1\n[defaults]\nmips.bake_clmp = 0.3\nalpha.threshold = 300\npacking.fill.metallic = 255\n[subtypes.difuse]\nformat = \"bc1\"\n[subtypes.diffuse]\nresize = \"half\"\n[[rules]]\nmatch.suffix = \"n\"\noverrides.mips.levels = 2\noverrides.format = \"bc9\"\n[[rules]]\nmatch.sufix = \"n\"\noverrides.resize = \"half\"\n";
+    let says = |file: &str| {
+        [
+            ": skipped \"bogus\": unknown setting",
+            ": skipped \"alpha.threshold = 300\": not a value for this setting; using the default",
+            ": skipped \"mips.bake_clmp\": unknown setting; did you mean \"mips.bake_clamp\"?",
+            ": skipped \"packing.fill\": fills are set per set; delete the [defaults] packing.fill line by hand, then set each fill on its packed output's card",
+            " [[rules]] #0: skipped \"overrides.format = bc9\": not a value for this setting; using the default",
+            " [[rules]] #1: skipped the whole rule: \"match.sufix\": unknown setting; did you mean \"suffix\"?",
+            " [subtypes]: skipped \"difuse\": unknown type; did you mean \"diffuse\"?",
+        ]
+        .map(|s| format!("{file}{s}"))
+        .to_vec()
+    };
+    let files = "[files.\"armor/rock.png\"]\nformat = \"bc7\"\n";
+    let bad_files =
+        "[files.\"armor/rock.png\"]\nformat = \"bc7\"\nresize = \"halff\"\nallow = [\"NOPE\"]\n";
+    let d = fixture();
+    let user = d.path().join("user.toml");
+    let project = d.path().join("in/sdc.toml");
+    let other = d.path().join("in/other.toml");
+    let sorted = |mut texts: Vec<String>| {
+        texts.sort();
+        texts
+    };
+
+    put(&project, &format!("{good}{files}"));
+    let (want, none) = run(req(&d));
+    assert_eq!(none, [""; 0]);
+    put(&project, &format!("{bad}{bad_files}"));
+    let (got, texts) = run(req(&d));
+    assert_eq!(got, want);
+    let mut all = says("sdc.toml");
+    all.extend([
+        "sdc.toml [files.\"armor/rock.png\"]: skipped \"allow = NOPE\": unknown code".to_string(),
+        "sdc.toml [files.\"armor/rock.png\"]: skipped \"resize = halff\": not a value for this setting; using the default".into(),
+    ]);
+    assert_eq!(sorted(texts), sorted(all.clone()));
+
+    // As `--config`.
+    std::fs::remove_file(&project).unwrap();
+    put(&other, &format!("{bad}{bad_files}"));
+    let mut r = req(&d);
+    r.project_config = Some(other.clone());
+    let (got, texts) = run(r);
+    assert_eq!(got, want);
+    let named: Vec<String> = all
+        .iter()
+        .map(|s| s.replacen("sdc.toml", "other.toml", 1))
+        .collect();
+    assert_eq!(sorted(texts), sorted(named));
+
+    // The user config, by itself and beside a project that is refused as well.
+    let mut r = req(&d);
+    r.user_config = Some(user.clone());
+    put(&user, good);
+    let (want, _) = run(r.clone());
+    put(&user, bad);
+    let (got, texts) = run(r.clone());
+    assert_eq!(got, want);
+    let of_user = says(&user.display().to_string());
+    assert_eq!(sorted(texts), sorted(of_user.clone()));
+
+    put(&user, good);
+    put(&project, "[subtypes.normal]\nresize = \"half\"\n");
+    let (want, _) = run(r.clone());
+    put(&user, bad);
+    put(
+        &project,
+        "[subtypes.normal]\nresize = \"half\"\nformat = \"bc9\"\n",
+    );
+    let (got, texts) = run(r);
+    assert_eq!(got, want);
+    let mut both = of_user;
+    both.push("sdc.toml [subtypes.normal]: skipped \"format = bc9\": not a value for this setting; using the default".into());
+    assert_eq!(sorted(texts), sorted(both));
+}
+
+/// Text that names an open choice, where it is, and how the error asks for it.
+const CHOICES: &[(&str, &str)] = &[
+    (
+        "target = \"skyrim\"\n",
+        "target = \"cs\" or target = \"vanilla\"",
+    ),
+    (
+        "targt = \"vanilla\"\n",
+        "target = \"cs\" or target = \"vanilla\"",
+    ),
+    ("preset = 3\n", "preset = \"<preset id>\""),
+    ("prest = \"vanilla-quality\"\n", "preset = \"<preset id>\""),
+    (
+        "[defaults]\nvalidation.mips = \"al\"\n",
+        "validation.mips = \"all\"",
+    ),
+    (
+        "[subtypes.diffuse]\nvalidation = 5\n",
+        "validation.mips = \"all\"",
+    ),
+    (
+        "[subtypes.difuse]\nvalidation.mips = \"all\"\n",
+        "validation.mips = \"all\"",
+    ),
+    (
+        "[[rules]]\nmatch.sufix = \"n\"\noverrides.validation.mips = \"all\"\n",
+        "validation.mips = \"all\"",
+    ),
+    ("[defaults]\nhelper.fills = []\n", "helper.fills = "),
+];
+const PROJECT_CHOICES: &[(&str, &str)] = &[
+    ("export = 3\n", "also = "),
+    ("[export]\nalso = \"vanilla\"\n", "also = "),
+    ("[export]\nalso = [\"vanila\"]\n", "also = "),
+    ("[exprt]\nalso = [\"vanilla\"]\n", "also = "),
+    ("[export]\nbogus = 1\n", "also = "),
+    ("[export]\nalso = [\"cm\"]\nskip = [3]\n", "skip = "),
+    (
+        "\"export.skip\" = [\"armor/rock\"]\n[export]\nalso = [\"cm\"]\n",
+        "skip = ",
+    ),
+    (
+        "[export]\nalso = [\"cm\"]\nnames.pbr = 5\n",
+        "in [export.names]",
+    ),
+    ("inputs = 3\n", "as = \"<path>\""),
+    (
+        "[input.\"armor/rock.png\"]\nas = \"clutter/rock.png\"\n",
+        "as = \"<path>\"",
+    ),
+    (
+        "[files.\"armor/rock.png\"]\nvalidaton.mips = \"all\"\n",
+        "validation.mips = \"all\"",
+    ),
+    (
+        "[files.\"armor/rock_ao.png\"]\nhelper.fills = [\"nope\"]\n",
+        "helper.fills = ",
+    ),
+    (
+        "[filez.\"armor/rock_ao.png\"]\nhelper.fills = []\n",
+        "helper.fills = ",
+    ),
+];
+const USER_CHOICES: &[(&str, &str)] = &[
+    (
+        "[export]\nalso = [\"vanilla\"]\n",
+        "it in the project's sdc.toml instead",
+    ),
+    (
+        "[inputs.\"armor/rock.png\"]\nas = \"b.png\"\n",
+        "it in the project's sdc.toml instead",
+    ),
+];
+
+fn also_spec(d: &TempDir) -> AlsoSpec {
+    AlsoSpec {
+        cfg: ExportConfig {
+            also: vec![AlsoTarget::Vanilla, AlsoTarget::Cm],
+            ..Default::default()
+        },
+        location: d.path().join("out"),
+        scanned: false,
+    }
+}
+
+fn also(d: &TempDir, r: BatchRequest) -> Result<(), EngineError> {
+    run_also(
+        &Engine::new().unwrap(),
+        &AnalysisCache::default(),
+        r,
+        &also_spec(d),
+        Arc::new(VecSink::default()),
+        &CancelToken::default(),
+    )
+    .map(|_| ())
+}
+
+/// `r` stops through each of the engine's entries, says `want` once, and leaves `d` as it was.
+fn stops(d: &TempDir, r: &BatchRequest, what: &str, want: &str) {
+    let before = tree(d.path());
+    let engine = Engine::new().unwrap();
+    let ends = [
+        ("plan", plan(r.clone()).map(|_| ())),
+        ("export_config", engine.export_config(r).map(|_| ())),
+        ("preflight", engine.preflight(r).map(|_| ())),
+        ("also", also(d, r.clone())),
+    ];
+    for (how, end) in ends {
+        let Err(EngineError::Config(says)) = end else {
+            panic!("{how} went on or failed otherwise: {end:?}\n{what}");
+        };
+        assert_eq!(says.lines().count(), 1, "{how}: {says}");
+        assert!(says.contains(want), "{how}: {says}\n{what}");
+    }
+    assert_eq!(tree(d.path()), before, "{what}");
+}
+
+#[test]
+fn an_open_choice_writes_nothing() {
+    let d = fixture();
+    let (project, user) = (d.path().join("in/sdc.toml"), d.path().join("user.toml"));
+    for (text, want) in CHOICES.iter().chain(PROJECT_CHOICES) {
+        put(&project, text);
+        stops(&d, &req(&d), text, want);
+    }
+    std::fs::remove_file(&project).unwrap();
+    let mut r = req(&d);
+    r.user_config = Some(user.clone());
+    for (text, want) in CHOICES.iter().chain(USER_CHOICES) {
+        put(&user, text);
+        stops(&d, &r, text, want);
+    }
+
+    // In both files, one line each; the folders of a plain and of an Also export keep what they hold.
+    put(
+        &project,
+        "[export]\nalso = \"vanilla\"\n[defaults]\nvalidation.mips = \"al\"\n",
+    );
+    put(&user, "target = \"skyrim\"\n");
+    for file in ["out/armor/rock.dds", "out/in PBR/armor/rock.dds"] {
+        put(&d.path().join(file), "someone else's");
+    }
+    let before = tree(d.path());
+    r.on_existing = OnExisting::Overwrite;
+    let Err(EngineError::Config(says)) = plan(r.clone()).map(|_| ()) else {
+        panic!("planned");
+    };
+    assert_eq!(
+        says.lines().collect::<Vec<_>>(),
+        [
+            &format!("{}: skipped \"target = skyrim\": not a value for this setting; write target = \"cs\" or target = \"vanilla\", or remove it", user.display())[..],
+            "sdc.toml: skipped \"validation.mips = al\": not a value for this setting; write validation.mips = \"all\" or validation.mips = \"smallest\", or remove it",
+            "sdc.toml [export]: skipped \"also = vanilla\": not a value for this setting; write also = [\"vanilla\", \"cm\"] (or only one) in [export], or remove it",
+        ]
+    );
+    let config = Engine::new().unwrap().export_config(&r).unwrap_err();
+    assert_eq!(config.to_string(), says);
+    assert!(also(&d, r).is_err());
+    assert_eq!(tree(d.path()), before);
+}
+
+/// Without its alias the file goes to its own folder, or to the one that another key names, and other rules reach it.
+#[test]
+fn a_lost_alias_moves_no_file() {
+    let d = fixture();
+    let project = d.path().join("in/sdc.toml");
+    let rest = "[inputs.\"armor/rock\"]\nas = \"misc/rock\"\n[[rules]]\nmatch.glob = \"**/armor/**\"\noverrides.resize = \"half\"\n";
+    let rest = format!("{rest}[files.\"armor/rock.png\"]\nformat = \"bc7\"\n");
+    put(
+        &project,
+        &format!(
+            "[inputs.\"armor/rock\"]\nas = \"clutter/rock\"\n{}",
+            rest.split_once("[[")
+                .map(|(_, r)| format!("[[{r}"))
+                .unwrap()
+        ),
+    );
+    let (ran, _) = run(req(&d));
+    let written = d.path().join("out/clutter/rock.dds");
+    assert!(
+        ran.outputs.contains_key(&written),
+        "{:?}",
+        ran.outputs.keys()
+    );
+    for lost in ["as = 3", "", "sa = \"clutter/rock.png\""] {
+        let text = format!("[inputs.\"armor/rock.png\"]\n{lost}\n{rest}");
+        put(&project, &text);
+        stops(
+            &d,
+            &req(&d),
+            &text,
+            "as = \"<path>\" in [inputs.\"<file>\"]",
+        );
+    }
+}
+
+/// `fast-preview` checks only the smallest mip, so without the project's own word a defect in a larger one goes unseen.
+#[test]
+fn a_lost_check_is_no_smaller_check() {
+    let d = fixture();
+    let mut n = 1u32;
+    ImageBuffer::from_fn(64, 64, |_, _| {
+        Rgb([(); 3].map(|()| {
+            n = n.wrapping_mul(1664525).wrapping_add(1013904223);
+            (n >> 24) as u8
+        }))
+    })
+    .save(d.path().join("in/armor/rock.png"))
+    .unwrap();
+    let project = d.path().join("in/sdc.toml");
+    let mut r = req(&d);
+    r.preset = Some("fast-preview".into());
+    r.overrides = vec![parse_set("file:**/rock.png.format=bc1").unwrap()];
+    r.validate = true;
+    let defects = |r: &BatchRequest| {
+        let _ = std::fs::remove_dir_all(&r.output_root);
+        let sink = Arc::new(VecSink::default());
+        let rep = Reporter::new(sink.clone(), "t");
+        let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
+        let plan = engine.plan(r.clone(), &rep, &cancel).unwrap();
+        engine.run(plan, &rep, &cancel).unwrap();
+        let events = serde_json::to_string(&sink.take()).unwrap();
+        events.contains(Code::ValMipError.as_str())
+    };
+    assert!(!defects(&r), "the preset's own check sees it");
+    put(&project, "[defaults]\nvalidation.mips = \"all\"\n");
+    assert!(defects(&r), "the fixture has no defect");
+    put(&project, "[defaults]\nvalidation.mips = \"al\"\n");
+    stops(&d, &r, "al", "validation.mips = \"all\"");
+}
+
+/// What the run decides itself makes a lost `target` or `preset` harmless: then it is listed, and the run goes on.
+#[test]
+fn a_decision_settles_the_target_and_the_preset() {
+    let d = fixture();
+    let (project, user) = (d.path().join("in/sdc.toml"), d.path().join("user.toml"));
+    let lost = "target = \"skyrim\"\npreset = 3\n";
+    let mut r = req(&d);
+    r.user_config = Some(user.clone());
+    let decided = |r: &mut BatchRequest| {
+        r.target = Some(engine::config::Target::Vanilla);
+        r.preset = Some("vanilla-compact".into());
+    };
+    let check = |r: &BatchRequest, texts: usize| {
+        let (p, events) = plan(r.clone()).unwrap();
+        assert_eq!(skipped(&events).len(), texts);
+        assert_eq!(p.preset_id, "vanilla-compact");
+        assert_eq!(p.target, engine::config::Target::Vanilla);
+        Engine::new().unwrap().export_config(r).unwrap();
+    };
+
+    put(&project, lost);
+    put(&user, lost);
+    let mut by_arguments = r.clone();
+    decided(&mut by_arguments);
+    check(&by_arguments, 4);
+
+    put(
+        &project,
+        "target = \"vanilla\"\npreset = \"vanilla-compact\"\n",
+    );
+    check(&r, 2);
+
+    // One decision settles one of the two, and the user config settles nothing for the project.
+    put(&project, "target = \"vanilla\"\n");
+    stops(&d, &r, "the user's preset", "preset = \"<preset id>\"");
+    put(&project, lost);
+    put(
+        &user,
+        "target = \"vanilla\"\npreset = \"vanilla-compact\"\n",
+    );
+    let says = plan(r).map(|_| ()).unwrap_err().to_string();
+    assert_eq!(says.lines().count(), 2, "{says}");
+}
+
+/// A plan made to be looked at goes on over an open choice, with what is used meanwhile. Nothing runs it, nor a request
+/// that asks for one, whatever the files hold.
+#[test]
+fn a_plan_only_request_is_never_executed() {
+    let d = fixture();
+    let project = d.path().join("in/sdc.toml");
+    for (text, listed) in [("target = \"vanila\"\nbogus = 1\n", 2), ("", 0)] {
+        put(&project, text);
+        let mut r = req(&d);
+        r.plan_only = true;
+        let before = tree(d.path());
+        let (p, events) = plan(r.clone()).unwrap();
+        assert_eq!(skipped(&events).len(), listed);
+        assert_eq!(p.target, engine::config::Target::Cs);
+        assert_eq!(p.jobs.len(), 3);
+        let engine = Engine::new().unwrap();
+        engine.export_config(&r).unwrap();
+
+        let (cancel, cache) = (CancelToken::default(), AnalysisCache::default());
+        let sink = Arc::new(VecSink::default());
+        let rep = Reporter::new(sink.clone(), "t");
+        let ends = [
+            ("run", engine.run(p, &rep, &cancel).map(|_| ())),
+            (
+                "export",
+                Session::new()
+                    .unwrap()
+                    .export(r.clone(), &rep, &cancel)
+                    .map(|_| ()),
+            ),
+            (
+                "start_also",
+                start_also(&engine, &cache, r, &also_spec(&d), sink.clone(), &cancel).map(|_| ()),
+            ),
+        ];
+        for (how, end) in ends {
+            let says = end.expect_err(how).to_string();
+            assert!(
+                says.starts_with("this plan is only a preview"),
+                "{how}: {says}"
+            );
+        }
+        assert!(sink.take().is_empty());
+        assert_eq!(tree(d.path()), before);
+    }
+}
+
+/// The engine can't see what the caller took out of an inline config, so the caller's list stops the run.
+#[test]
+fn an_inline_config_brings_its_open_choices() {
+    let d = fixture();
+    let text = "target = \"skyrim\"\nbogus = 1\n";
+    let (config, list) = ConfigFile::read(text, "sdc.toml", Origin::Project).unwrap();
+    assert_eq!(list.len(), 2);
+    let mut r = req(&d);
+    r.project_config_inline = Some(config);
+    let sig = r.sig_without_files();
+    r.project_skips = list;
+    assert_eq!(r.sig_without_files(), sig);
+    stops(&d, &r, text, "target = \"cs\" or target = \"vanilla\"");
+
+    // Decided, or only looked at, it plans; the caller has the list, so it isn't said again.
+    let mut decided = r.clone();
+    decided.target = Some(engine::config::Target::Cs);
+    assert_eq!(skipped(&plan(decided).unwrap().1), [""; 0]);
+    r.plan_only = true;
+    assert_ne!(r.sig_without_files(), sig);
+    let user = d.path().join("user.toml");
+    put(&user, "bogus = 1\n");
+    r.user_config = Some(user.clone());
+    let says = format!("{}: skipped \"bogus\": unknown setting", user.display());
+    assert_eq!(skipped(&plan(r).unwrap().1), [says]);
+
+    // Without a list it is taken as it is: a fault in it is an error, not something to clean.
+    let mut r = req(&d);
+    let bad = "[subtypes.diffuse]\nformat = \"bc9\"\n";
+    r.project_config_inline = Some(ConfigFile::parse(bad, "sdc.toml").unwrap());
+    assert!(matches!(plan(r).map(|_| ()), Err(EngineError::Config(m)) if m.contains("bc9")));
+}
+
+/// Read by itself, a file has no other layer that could hide a fault.
+#[test]
+fn a_config_read_by_itself_is_clean_or_refused() {
+    let read = |text: &str, origin| ConfigFile::read(text, "c.toml", origin);
+    let good = "\u{feff}[defaults]\nalpha.threshold = inf\nmips = {}\n";
+    let (config, list) = read(good, Origin::Project).unwrap();
+    assert_eq!(
+        (config, list),
+        (ConfigFile::parse(good, "c.toml").unwrap(), vec![])
+    );
+
+    // One fault that the strict parse sees, one that only `judge` does, and a table the user config can't hold.
+    for (text, origin, choice) in [
+        (
+            "bogus = 1\n[defaults]\nresize = \"half\"\n",
+            Origin::Project,
+            None,
+        ),
+        (
+            "[defaults]\nresize = \"half\"\nformat = \"bc9\"\n",
+            Origin::User,
+            None,
+        ),
+        (
+            "[defaults]\nresize = \"half\"\n[export]\n",
+            Origin::User,
+            Some(ChoiceId::UserExport),
+        ),
+    ] {
+        let (config, list) = read(text, origin).unwrap();
+        let want = ConfigFile::parse("[defaults]\nresize = \"half\"\n", "c.toml").unwrap();
+        assert_eq!(config, want, "{text}");
+        assert_eq!(list.len(), 1, "{text}");
+        assert_eq!((list[0].choice, list[0].file.as_str()), (choice, "c.toml"));
+    }
+
+    // Unusable for good, with today's words, the path of the file included.
+    let d = fixture();
+    let project = d.path().join("in").join("sdc.toml");
+    for text in [
+        "[defaults\n",
+        "schema_version = 9\nbogus = 1\n",
+        "schema_version = 0\n",
+        "schema_version = \"1\"\n",
+    ] {
+        let strict = ConfigFile::parse(text, "c.toml").unwrap_err();
+        assert_eq!(read(text, Origin::Project).unwrap_err(), strict);
+        put(&project, text);
+        let today = ConfigFile::load(&project).unwrap_err().to_string();
+        assert!(today.contains(&project.display().to_string()), "{today}");
+        let Err(EngineError::Config(says)) = plan(req(&d)).map(|_| ()) else {
+            panic!("{text}");
+        };
+        assert_eq!(says, today);
+    }
+}

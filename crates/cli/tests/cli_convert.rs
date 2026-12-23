@@ -1325,21 +1325,33 @@ fn a_file_that_fails_to_resolve_exits_1_and_the_rest_are_converted() {
 }
 
 #[test]
-fn invalid_configs_are_exit_2_and_valid_ones_are_really_read() {
+fn unusable_settings_are_listed_and_every_config_is_really_read() {
     let fx = Fx::new();
     fx.rgb("wall.png");
     let args = ["--dry-run", "--set", "subtype=diffuse"];
     assert_eq!(code(&fx.convert(&args)), 0);
 
-    // The user config under APPDATA is read: an unknown key is rejected.
+    let skips = |setting: &str| {
+        let o = fx.convert(&args);
+        assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+        let skipped: Vec<String> = events(&o)
+            .iter()
+            .filter(|e| e["code"] == "CFG-SKIPPED")
+            .map(|e| e["message"].to_string())
+            .collect();
+        assert_eq!(skipped.len(), 1, "{skipped:?}");
+        assert!(skipped[0].contains(setting), "{skipped:?}");
+    };
+
+    // The user config under APPDATA is read: an unknown key is listed.
     fx.user_config("no_such_key = 1\n");
+    skips("no_such_key");
+    fx.user_config("[defaults\n"); // not TOML
     let o = fx.convert(&args);
     assert_eq!(code(&o), 2, "{}", text(&o.stderr));
     let ev = events(&o);
     assert_eq!(ev.len(), 1, "{}", text(&o.stdout));
     assert_eq!(ev[0]["kind"], "error");
-    fx.user_config("[defaults\n"); // not TOML
-    assert_eq!(code(&fx.convert(&args)), 2);
     std::fs::remove_file(fx.p("appdata/sdc/config.toml")).unwrap();
     assert_eq!(code(&fx.convert(&args)), 0);
 
@@ -1347,9 +1359,9 @@ fn invalid_configs_are_exit_2_and_valid_ones_are_really_read() {
     fx.project_config(
         "[[rules]]\nmatch = { glob = \"**/*.png\" }\nsubtype = \"no_such_subtype\"\n",
     );
-    assert_eq!(code(&fx.convert(&args)), 2);
+    skips("no_such_subtype");
     fx.project_config("[subtypes.diffuse]\nformat = \"bc9\"\n");
-    assert_eq!(code(&fx.convert(&args)), 2);
+    skips("bc9");
     let missing = fx.p("missing.toml").to_string_lossy().to_string();
     let mut with_missing = args.to_vec();
     with_missing.extend(["--config", &missing]);
@@ -2584,7 +2596,7 @@ fn a_file_the_export_did_not_write_is_named_on_stderr() {
 }
 
 /// Task 10 M3: `[export]` is read on every convert, but without `also` a valid table changes nothing, and a
-/// malformed one is a config error (exit 2) as any bad `sdc.toml` is.
+/// unknown key in it is a config error (exit 2), since it could be a misspelt `also`. The retired `zip` can't be one.
 #[test]
 fn an_export_table_without_also_stays_plain_or_fails_as_config() {
     let fx = Fx::new();
@@ -2594,21 +2606,15 @@ fn an_export_table_without_also_stays_plain_or_fails_as_config() {
     assert_eq!(code(&o), 0, "{}", text(&o.stderr));
     assert!(fx.dds("textures/clutter/cup.dds").exists());
     assert!(!fx.dds("in PBR").exists());
-    for (cfg, named) in [
-        ("[export]\nzip = true\n", "unknown field `zip`"),
-        ("[export]\nbogus = 1\n", "bogus"),
-    ] {
+    for (key, exit) in [("zip", 0), ("bogus", 2)] {
         let fx = Fx::new();
         fx.pbr_and_plain();
-        fx.project_config(cfg);
+        fx.project_config(&format!("[export]\n{key} = true\n"));
         let o = fx.convert(&HI);
-        assert_eq!(code(&o), 2, "{cfg}: {}", text(&o.stderr));
-        assert!(
-            text(&o.stderr).contains(named),
-            "{cfg}: {}",
-            text(&o.stderr)
-        );
-        assert!(!fx.p("out").exists());
+        assert_eq!(code(&o), exit, "{key}: {}", text(&o.stderr));
+        let said = format!("sdc.toml [export]: skipped \"{key}\": unknown setting");
+        assert!(text(&o.stderr).contains(&said), "{}", text(&o.stderr));
+        assert_eq!(fx.p("out").exists(), exit == 0);
     }
 }
 

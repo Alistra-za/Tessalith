@@ -168,27 +168,32 @@ fn the_inline_config_replaces_the_file_on_disk() {
     );
 }
 
+/// The one setting that a plan of `r` skips (Note PV).
+fn skipped(r: BatchRequest) -> String {
+    let (p, events) = plan_events(r);
+    p.unwrap();
+    let mut texts = events.into_iter().filter_map(|e| match e.kind {
+        EventKind::Warning(w) if w.code == Code::CfgSkipped => Some(w.message),
+        _ => None,
+    });
+    let text = texts.next().expect("nothing was skipped");
+    assert_eq!(texts.next(), None);
+    text
+}
+
 #[test]
-fn bad_files_entries_are_config_errors_and_user_config_files_are_rejected() {
-    let config_err = |toml: &str| match plan_events(req(&fixture(toml))).0 {
-        Err(EngineError::Config(m)) => m,
-        other => panic!("expected a config error, got {:?}", other.map(|_| ())),
-    };
-    assert!(config_err("[files.\"x.png\"]\ncolour = \"srgb\"\n").contains("x.png"));
-    assert!(config_err("[files.\"x.png\"]\nallow = [\"NOT-A-CODE\"]\n").contains("NOT-A-CODE"));
-    // Audit REPORT #8 (Note BC): a non-finite number is refused, not ignored.
-    assert!(config_err("[files.\"x.png\"]\nalpha.threshold = nan\n").contains("finite"));
+fn bad_files_entries_and_a_user_configs_files_are_skipped() {
+    let skips = |toml: &str| skipped(req(&fixture(toml)));
+    assert!(skips("[files.\"x.png\"]\ncolour = \"srgb\"\n").contains("x.png"));
+    assert!(skips("[files.\"x.png\"]\nallow = [\"NOT-A-CODE\"]\n").contains("NOT-A-CODE"));
+    // Audit REPORT #8 (Note BC): a non-finite number is named, not ignored.
+    assert!(skips("[files.\"x.png\"]\nalpha.threshold = nan\n").contains("finite"));
     let d = fixture("");
     let user = d.path().join("user.toml");
     std::fs::write(&user, "[files.\"a.png\"]\nalpha.threshold = 90\n").unwrap();
     let mut r = req(&d);
     r.user_config = Some(user);
-    match plan_events(r).0 {
-        Err(EngineError::Config(m)) => {
-            assert!(m.contains("[files] is only valid in a project sdc.toml"))
-        }
-        other => panic!("expected a config error, got {:?}", other.map(|_| ())),
-    }
+    assert!(skipped(r).contains("[files] is only valid in a project sdc.toml"));
 }
 
 #[test]
@@ -342,16 +347,13 @@ fn check_preset_and_the_batch_refuse_the_same_bad_preset() {
     }
 }
 
-/// Audit REPORT #7 (Note BC): a config rule glob or a file-scoped override built without `parse_set` (the GUI) that
-/// does not compile stops the plan before any work.
+/// Audit REPORT #7 (Note BC): a glob that does not compile never matches nothing in silence. A config rule goes with it and
+/// is named; a file-scoped override built without `parse_set` (the GUI) stops the plan before any work.
 #[test]
-fn a_glob_that_does_not_compile_stops_the_plan() {
+fn a_glob_that_does_not_compile_is_named() {
     let d =
         fixture("[[rules]]\nmatch = { glob = \"**/[x\" }\noverrides = { mips = { levels = 2 } }\n");
-    match plan_events(req(&d)).0 {
-        Err(EngineError::Config(m)) => assert!(m.contains("glob"), "{m}"),
-        other => panic!("expected a config error, got {:?}", other.map(|_| ())),
-    }
+    assert!(skipped(req(&d)).contains("glob"));
     let d = fixture("");
     let mut r = req(&d);
     r.overrides.push(engine::overrides::SetOverride {
@@ -365,16 +367,13 @@ fn a_glob_that_does_not_compile_stops_the_plan() {
     }
 }
 
-/// Audit EC-4 (Note BC): a config rule that sets the sub-type in `overrides` stops the plan.
+/// Audit EC-4 (Note BC): the sub-type in a config rule's `overrides` is skipped with the way to write it.
 #[test]
-fn a_config_rule_override_of_the_subtype_stops_the_plan() {
+fn a_config_rule_override_of_the_subtype_is_named() {
     let d = fixture(
         "[[rules]]\nmatch = { suffix = \"n\" }\noverrides = { subtype = \"pbr_normal\" }\n",
     );
-    match plan_events(req(&d)).0 {
-        Err(EngineError::Config(m)) => assert!(m.contains("not in overrides"), "{m}"),
-        other => panic!("expected a config error, got {:?}", other.map(|_| ())),
-    }
+    assert!(skipped(req(&d)).contains("not in overrides"));
 }
 
 // Track A Task 6: the `[export]` table (C3, C4, C2; Note CN).

@@ -4,7 +4,7 @@ For anyone setting a profile field by hand in `sdc.toml`, in a `--set` or in a p
 
 ## Fields
 
-Every field works in `[defaults]`, `[subtypes.<id>]`, a rule's `overrides` and a `[files]` entry, except `subtype`, `target`, `category` and `resize_reference`: the type is decided per file, and the planner alone writes the other three. Defaults are the base preset's; a type or preset may change them, as noted.
+Every field works in `[defaults]`, `[subtypes.<id>]`, a rule's `overrides` and a `[files]` entry, except `subtype`, `target`, `category` and `resize_reference`: the type is decided per file, and the planner alone writes the other three. `packing.fill` doesn't work in `[defaults]`; set it for one type or file. Defaults are the base preset's; a type or preset may change them, as noted.
 
 ### Type and colour
 

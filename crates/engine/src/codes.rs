@@ -27,6 +27,7 @@
 //! and OUT-KEPT-OLDER-ENCODE / OUT-KEPT-LOWER-TARGET (outputs `if-changed` kept, counted per run, DECISIONS Note JA).
 //! and PACK-ALPHA-REPLACED (a hair flow packed over a normal's specular mask, DECISIONS Note PP).
 //! and CFG-KEY-IGNORED (`mips.anti_ringing`, read from older projects and ignored, DECISIONS Note NQ9).
+//! and CFG-SKIPPED (a setting of a settings file that can't be used, `config_clean`, DECISIONS Note PV).
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -90,6 +91,7 @@ impl Code {
             TagContentMismatch => "The colour tag doesn't match what the image holds — check the colour setting",
             CfgUnavailable => "A setting needs something that isn't available here — change the setting",
             CfgInvalid => "A setting has a value that isn't allowed — fix it in the settings",
+            CfgSkipped => "Tessalith skipped a setting it can't use.",
             CfgPresetSkipped => "A preset file could not be loaded and was skipped — fix or remove the file",
             CfgGreenConflict => "The green-channel setting contradicts the normal-map convention — pick one of them",
             DimNpot => "Keeps a size that isn't a power of two. That's fine: it has no mips.",
@@ -199,6 +201,9 @@ codes! {
     CfgKeyIgnored = "CFG-KEY-IGNORED" => Info,
     // RDO is on and some textures have no measured level (Perceptual, a class without one), once per full plan (Note NR2).
     RdoNoLevel = "RDO-NO-LEVEL" => Info,
+    // An unknown or unusable setting taken out of a settings file, one for each place (Note PV). `data` is the
+    // `config_clean::Skipped`.
+    CfgSkipped = "CFG-SKIPPED" => Warning,
     CfgPresetSkipped = "CFG-PRESET-SKIPPED" => Warning,
     CfgGreenConflict = "CFG-GREEN-CONFLICT" => Warning,
     // Note FM29: only a `mips.levels = "none"` texture keeps an odd size, and it may.
@@ -381,7 +386,9 @@ mod tests {
 
     #[test]
     fn codes_count() {
-        assert_eq!(Code::ALL.len(), 105);
+        assert_eq!(Code::ALL.len(), 106);
+        assert_eq!(Code::parse("CFG-SKIPPED"), Some(Code::CfgSkipped));
+        assert_eq!(Code::CfgSkipped.severity(), Severity::Warning);
         assert_eq!(Code::CfgInheritDropped.severity(), Severity::Info);
         assert_eq!(
             Code::parse("CFG-INHERIT-DROPPED"),

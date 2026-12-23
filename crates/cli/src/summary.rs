@@ -107,6 +107,16 @@ impl Counts {
     fn problem(&mut self, ev: &EngineEvent, w: &Warning) {
         let p = self.problems.entry((w.severity, w.code)).or_default();
         p.count += 1;
+        if w.code == Code::CfgSkipped {
+            // Each is a place in the user's file, so all are shown, two with the same text too (Note PV).
+            p.examples.push(Example {
+                label: Label::Message,
+                name: w.message.clone(),
+                key: None,
+                message: None,
+            });
+            return;
+        }
         if p.examples.len() == EXAMPLES {
             return;
         }
@@ -397,7 +407,7 @@ impl Summary {
                     Label::Message => e.name.clone(),
                 };
                 // Two Also folders can hold one set id.
-                if names.contains(&name) {
+                if e.label != Label::Message && names.contains(&name) {
                     continue;
                 }
                 let _ = match &e.message {

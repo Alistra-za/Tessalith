@@ -561,19 +561,23 @@ fn authored_storage_markers_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     rgb(dir.path());
     let engine = Engine::new().unwrap();
-    let (rep, _) = reporter();
+    let (rep, sink) = reporter();
     let config = dir.path().join("in/sdc.toml");
     for section in ["[defaults]\n", PROJECT_PIN] {
         std::fs::write(&config, format!("{section}format_requested = \"bc3\"\n")).unwrap();
-        let err = engine
+        let plan = engine
             .plan(
                 request(dir.path(), Target::Cs, &[]),
                 &rep,
                 &CancelToken::default(),
             )
-            .err()
-            .expect("the config must be rejected");
-        assert!(err.to_string().contains("format_requested"), "{err}");
+            .unwrap();
+        assert_eq!(plan.jobs[0].profile.format_requested, None);
+        assert!(sink.take().iter().any(|e| matches!(
+            &e.kind,
+            EventKind::Warning(w) if w.code == Code::CfgSkipped
+                && w.message.contains("format_requested")
+        )));
     }
     std::fs::remove_file(&config).unwrap();
     let preset = dir.path().join("mine.toml");

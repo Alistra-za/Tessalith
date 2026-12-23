@@ -1,6 +1,7 @@
 //! Presets (spec §3.5): versioned bundles of profile defaults plus ordered rules, with single inheritance.
 use crate::codes::{Code, Warning};
 use crate::config::*;
+use crate::config_clean::{judge, typed_config, Origin, Skipped};
 use crate::group::SUFFIXES;
 use crate::overrides::{Scope, SetOverride};
 use schemars::JsonSchema;
@@ -280,9 +281,14 @@ pub struct ExportConfig {
 }
 
 impl ExportConfig {
-    /// Every value in range and the three folder names usable and distinct. Run by `run_also`, not by planning.
+    /// Every value in range and [`Self::check_names`]. Run by `run_also`, not by planning.
     pub fn check(&self) -> Result<(), String> {
         self.legacy.check()?;
+        self.check_names()
+    }
+
+    /// The three folder names are usable and distinct.
+    pub fn check_names(&self) -> Result<(), String> {
         let n = &self.names;
         for (key, v) in [("pbr", &n.pbr), ("vanilla", &n.vanilla), ("cm", &n.cm)] {
             let Some(v) = v else { continue };
@@ -346,18 +352,31 @@ pub struct ReadAs {
 pub type FileEntries = (Vec<SetOverride>, BTreeMap<String, BTreeSet<Code>>);
 
 impl ConfigFile {
+    /// The strict reading: one setting that can't be used refuses the file.
     pub fn load(path: &Path) -> Result<ConfigFile, PresetError> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| PresetError::Parse(format!("{}: {e}", path.display())))?;
-        Self::parse(&text, &path.display().to_string())
+        Self::parse(&config_text(path)?, &path.display().to_string())
     }
 
-    /// A config file's text (`origin` names it in errors), BOM stripped.
+    /// A config file's text (`origin` names it in errors), BOM stripped. Strict, as [`Self::load`] is.
     pub fn parse(text: &str, origin: &str) -> Result<ConfigFile, PresetError> {
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        let raw: toml::Table =
-            toml::from_str(text).map_err(|e| PresetError::Parse(format!("{origin}: {e}")))?;
-        Self::from_table(raw, origin)
+        Self::from_table(config_table(text, origin)?, origin)
+    }
+
+    /// The text of the config file `file` as [`Self::parse`] and `config_clean::judge` take it. A file they refuse is read
+    /// without the settings that can't be used, and those are listed (Note PV). The error is the refusal of a file that
+    /// can't be used even so.
+    pub fn read(
+        text: &str,
+        file: &str,
+        origin: Origin,
+    ) -> Result<(ConfigFile, Vec<Skipped>), PresetError> {
+        let judged = |c: ConfigFile| judge(&c, origin).map(|()| c);
+        match Self::parse(text, file).and_then(judged) {
+            Ok(c) => Ok((c, vec![])),
+            Err(refusal) => typed_config(config_table(text, file)?, origin, file)
+                .and_then(|(c, skipped)| Ok((judged(c)?, skipped)))
+                .map_err(|_| refusal),
+        }
     }
 
     /// The checks of `migrate`, then deserialised.
@@ -396,6 +415,17 @@ impl ConfigFile {
         }
         Ok((overrides, allow))
     }
+}
+
+pub(crate) fn config_text(path: &Path) -> Result<String, PresetError> {
+    std::fs::read_to_string(path)
+        .map_err(|e| PresetError::Parse(format!("{}: {e}", path.display())))
+}
+
+/// A config file's text as TOML, BOM stripped. `origin` names it in the error.
+pub(crate) fn config_table(text: &str, origin: &str) -> Result<toml::Table, PresetError> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    toml::from_str(text).map_err(|e| PresetError::Parse(format!("{origin}: {e}")))
 }
 
 /// A skip reason without the `preset parse error: ` lead-in of `PresetError::Parse` and the `<file>: ` that `add_file`
@@ -1133,11 +1163,11 @@ pub(crate) const PLANNER_KEYS: [(&str, &str); 6] = [
     ("category", "it has no effect there"),
     (
         "resize_reference",
-        "the planner sets it itself and a hand-written value skews the size checks",
+        "Tessalith sets it itself, and a hand-written value skews the size checks",
     ),
     (
         "edge_evidence",
-        "the planner sets it from the scan; write mips.edge to decide an edge yourself",
+        "Tessalith sets it from the scan; write mips.edge to decide an edge yourself",
     ),
     (
         "format_requested",

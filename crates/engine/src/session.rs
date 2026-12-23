@@ -590,6 +590,7 @@ impl Session {
         rep: &Reporter,
         cancel: &CancelToken,
     ) -> Result<BatchSummary, EngineError> {
+        crate::api::refuse_plan_only(&req)?;
         let profiled = self.profile_out.as_deref().map(|dir| {
             let rec = crate::profile::Recorder::new();
             req.profile = Some(rec.clone());

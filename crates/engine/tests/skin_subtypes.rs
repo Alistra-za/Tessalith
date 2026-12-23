@@ -639,19 +639,22 @@ fn the_old_rfaos_id_is_not_read() {
     );
     let d = tempfile::tempdir().unwrap();
     put(d.path(), "x_rfaos.png", colour(64));
-    std::fs::write(
-        d.path().join("in/sdc.toml"),
-        "[subtypes.rfaos]\nmips = { levels = \"none\" }\n",
-    )
-    .unwrap();
-    let rep = Reporter::new(Arc::new(NullSink), "skin-rfaos");
-    let err = Engine::new()
-        .unwrap()
-        .plan(req(&d, Target::Cs, &[]), &rep, &CancelToken::default())
-        .err()
-        .expect("an unknown sub-type id is refused")
+    let config = d.path().join("in/sdc.toml");
+    std::fs::write(&config, "[subtypes.rfaos]\nmips = { levels = \"none\" }\n").unwrap();
+    let err = engine::presets::ConfigFile::load(&config)
+        .unwrap_err()
         .to_string();
     assert!(err.contains("unknown variant `rfaos`"), "{err}");
+    // A run skips the table and says so (Note PV).
+    let checked = Engine::new()
+        .unwrap()
+        .preflight(&req(&d, Target::Cs, &[]))
+        .unwrap();
+    let [w] = &checked.warnings[..] else {
+        panic!("{:?}", checked.warnings);
+    };
+    assert_eq!(w.code, engine::codes::Code::CfgSkipped);
+    assert!(w.message.contains("rfaos"), "{}", w.message);
     let e = engine::overrides::parse_set("subtype=rfaos").unwrap_err();
     assert!(e.ends_with("unknown type 'rfaos'"), "{e}");
 }

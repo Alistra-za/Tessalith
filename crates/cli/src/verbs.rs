@@ -266,7 +266,7 @@ fn print_event(ev: &EngineEvent) {
             out!("{path}\n  skipped {}", skip_line(*code, reason))
         }
         EventKind::FileFailed { error, .. } => out!("{path}\n  cannot be read: {error}"),
-        // A batch-level warning (CFG-PRESET-SKIPPED).
+        // A batch-level warning (CFG-PRESET-SKIPPED, CFG-SKIPPED).
         EventKind::Warning(w) => out!("{}", warning_line(None, w)),
         EventKind::SetResolved {
             recipes,
@@ -584,7 +584,7 @@ fn inspect_request(mut req: BatchRequest, b: &BatchArgs, root: &Path) -> Result<
         {
             out!("{}", unmatched_key_line(k));
         }
-        // No plan reports the skipped user presets here, so we do.
+        // No plan reports the skipped user presets and settings here, so we do.
         // One reporter, so every skip shares one batch id.
         let sink = Arc::new(VecSink::default());
         let rep = if json {
@@ -595,7 +595,7 @@ fn inspect_request(mut req: BatchRequest, b: &BatchArgs, root: &Path) -> Result<
         } else {
             Reporter::new(sink.clone(), new_batch_id())
         };
-        for w in checked.preset_skips {
+        for w in checked.warnings {
             rep.emit(None, None, EventKind::Warning(w));
         }
         sink.take().iter().for_each(print_event);

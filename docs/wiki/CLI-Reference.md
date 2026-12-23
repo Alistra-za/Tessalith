@@ -546,7 +546,7 @@ Exit codes: 1 if an image or DDS file couldn't be read, or planning it failed (a
 
 ### Checking a config file
 
-`sdc inspect <folder> --recursive` checks `sdc.toml` and the presets without writing anything. A misspelt key or type stops it with [an error](#error-messages) and exit 2; an entry that names no file, and a value outside its range, are in what it prints. `sdc presets schema config` prints the JSON Schema for `sdc.toml` (the repository has it as `schema/config.schema.json`, for editor completion).
+`sdc inspect <folder> --recursive` checks `sdc.toml` and the presets without writing anything. It lists each [setting `sdc` can't use](#settings-sdc-cant-use), entry that names no file and value outside its range. `sdc presets schema config` prints the JSON Schema for `sdc.toml` (the repository has it as `schema/config.schema.json`, for editor completion).
 
 ## sdc validate
 
@@ -894,7 +894,7 @@ That is an error that stops a run, exit 2 or 3: see [Error messages](#error-mess
 
 When several apply, the highest wins: 3, then 2, then 1, then 4, then 0. Intentional skips, up-to-date files and raw maps consumed by packing never cause exit 1.
 
-A value outside its range, such as `alpha.threshold = 0`, fails only the files it reaches: `CFG-INVALID`, exit 1. A value the key can't hold at all, such as `alpha.threshold = 256`, stops the run with exit 2. Both are the same in `sdc.toml`, a rule, a preset and `--set`.
+A value outside its range, such as `alpha.threshold = 0`, fails only the files it reaches: `CFG-INVALID`, exit 1. A value the key can't hold at all, such as `alpha.threshold = 256`, stops the run with exit 2 in a preset or `--set`; in `sdc.toml` and the user config [it is skipped](#settings-sdc-cant-use).
 
 ## Error messages
 
@@ -930,7 +930,7 @@ It has these four fields and no others. <!-- D:PT7 --> A run in which only some 
 
 | Message | Cause and fix |
 |---|---|
-| `--set '<s>': unknown field '<f>'` and `unknown type '<id>'` | A misspelt field or type. `[files]`, rules and presets give the same words with their own place in front. [The field list](Project-Config-Fields.md#fields). |
+| `--set '<s>': unknown field '<f>'` and `unknown type '<id>'` | A misspelt field or type. A preset gives the same words with its own place in front. [The field list](Project-Config-Fields.md#fields). |
 | `--set '<s>': expected file:<glob>.<field>` | No field `sdc` knows at the end of a `file:` override. |
 | ``--set '<s>': a `subtype:` scope cannot set the type`` | A `subtype:` scope can't set `subtype`, `reencode` or `helper.*`, and an unscoped `--set` can't set `helper.*`: use `file:<glob>.…`. |
 | ``--set '<s>': a set scope sets only `shader` `` | `set:<id>.` takes `shader` and nothing else. |
@@ -945,8 +945,35 @@ It has these four fields and no others. <!-- D:PT7 --> A run in which only some 
 | `unknown preset '<id>'` | A preset id that isn't loaded. `sdc presets list` shows the ids. |
 | `preset inheritance cycle at '<id>'` | Presets whose `base` chain loops. |
 | `<file>: config schema_version N is newer than this sdc supports (1)` | The file was written by a newer version. A preset gives `preset schema_version N is newer …`. |
-| `<file>: <key>: removed in <version>; <fix>` | A key or value Tessalith doesn't read; the message names the replacement (for example `use skin_rfaos`). The text names the key, the version and what to write; `--set` gives the same text. The GUI stays read-only until the file is fixed. <!-- D:FM10 --> |
-| `[files] is only valid in a project sdc.toml, not in <path>` | `[files]`, `[inputs]` or `[export]` in the user config. |
+| `<file>: skipped "<setting>": …; write …, or remove it` | A setting that [needs your choice](#settings-that-need-your-choice). |
+
+### Settings `sdc` can't use
+
+A setting in `sdc.toml`, a `--config` file or the user config that `sdc` doesn't know, or whose value it can't use, is skipped. The run goes on with the rest of the file, and the summary lists every one:
+
+```text
+warning CFG-SKIPPED (2): Tessalith skipped a setting it can't use.
+  sdc.toml: skipped "mips.bake_clmp": unknown setting; did you mean "mips.bake_clamp"?
+  sdc.toml [files."armor/iron.png"]: skipped "format = bc9": not a value for this setting; using the default
+```
+
+- **A rule** goes whole when its `match` or `subtype` can't be used, because without them it would reach other files.
+- **`[files]` in the user config** is skipped too: it belongs to one project.
+- **A file that isn't TOML**, or that a newer version wrote, stops the run with exit 2.
+
+### Settings that need your choice
+
+Some settings decide what is written, where, or how much is checked. When `sdc` can't use one of these it writes nothing, exits 2 and says what to write, one line for each:
+
+```text
+sdc: sdc.toml [export]: skipped "also = ["vanila"]": not a value for this setting; write also = ["vanilla", "cm"] (or only one) in [export], or remove it
+```
+
+- **`target` and `preset`:** `--target` and `--preset` settle them for one run. In the user config, the project's own `target` or `preset` does too.
+- **`[export]`**, except `[export.legacy]`.
+- **`[inputs]`:** an entry without a usable `as`.
+- **`validation.mips` and `helper.fills`**, wherever they stand.
+- **`[export]` or `[inputs]` in the user config:** they belong in the project's `sdc.toml`.
 
 ### Entries that match nothing
 

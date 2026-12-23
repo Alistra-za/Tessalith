@@ -6,8 +6,8 @@ For anyone writing `sdc.toml` by hand or checking what the GUI saved: every key 
 
 - **Project config:** `sdc.toml` in the folder you open. The GUI reads and writes it. Which file the command line reads: [CLI reference](CLI-Reference.md#flags-shared-by-convert-and-inspect).
 - **GUI-only setting:** the GUI keeps `[project] target_mod` in `sdc-project.toml`: the mod folder you're working on ([Mapping to a target](GUI-Set-Editor.md#mapping-to-a-target)).
-- **User config:** `%APPDATA%\sdc\config.toml`, for personal defaults such as a preferred target. Same format, but `[files]`, `[inputs]` and `[export]` belong to one project: each is refused here.
-- **Errors:** an unknown key, an unknown value or a wrong type gets the file refused. The GUI shows a banner ([When `sdc.toml` is rejected](GUI-Main-Window.md#when-sdctoml-is-rejected)); the command line stops with an error ([CLI reference](CLI-Reference.md#presets-and-config)).
+- **User config:** `%APPDATA%\sdc\config.toml`, for personal defaults such as a preferred target. Same format, but `[files]`, `[inputs]` and `[export]` belong to one project and don't work here.
+- **Errors:** an unknown key, an unknown value or a wrong type gets `sdc.toml` refused by the GUI, with a banner ([When `sdc.toml` is rejected](GUI-Main-Window.md#when-sdctoml-is-rejected)). The command line skips it, or stops when the setting matters too much to guess ([CLI reference](CLI-Reference.md#settings-sdc-cant-use)).
 - **Checking a file:** the repository has the JSON Schema as `schema/config.schema.json`, for editor completion. To check a file without the GUI: [CLI reference](CLI-Reference.md#checking-a-config-file).
 
 ## A complete example

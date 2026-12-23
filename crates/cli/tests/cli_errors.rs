@@ -120,7 +120,7 @@ fn other_commands_hint_only_an_unknown_subtype() {
 fn an_error_with_json_is_one_object_on_stdout() {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir(d.path().join("in")).unwrap();
-    std::fs::write(d.path().join("bad.toml"), "[subtypes.difuse]\n").unwrap();
+    std::fs::write(d.path().join("bad.toml"), "targt = \"cs\"\n").unwrap();
     for (args, want) in [
         (
             &["convert", "in", "--nope"][..],
@@ -133,7 +133,7 @@ fn an_error_with_json_is_one_object_on_stdout() {
         ),
         (
             &["convert", "in", "--config", "bad.toml"],
-            "did you mean 'diffuse'?",
+            "did you mean \"target\"?",
         ),
         (&["validate", "in"], "is a folder; give .dds files"),
     ] {
@@ -196,30 +196,45 @@ fn a_fatal_error_with_json_ends_stdout_with_the_object() {
     );
 }
 
-/// The names come from three places: the engine's own field, type and code lists, and serde's "expected" list.
+/// The names come from the engine's field, type and code lists. `validation.mips` decides how much is checked, so that one
+/// stops the run.
 #[test]
 fn a_misspelled_config_key_gets_the_nearest_name() {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir(d.path().join("in")).unwrap();
-    for (toml, want) in [
-        ("[defaults.color]\ncontnt = \"srgb\"\n", "content"),
-        ("[defaults.validation]\nmpis = \"all\"\n", "mips"),
+    for (toml, want, exit) in [
+        (
+            "[defaults.color]\ncontnt = \"srgb\"\n",
+            "color.content",
+            0,
+        ),
+        (
+            "[defaults.validation]\nmpis = \"all\"\n",
+            "validation.mips",
+            2,
+        ),
         (
             "[[rules]]\nmatch = { glob = \"**/x.png\" }\noverrides = { color = { contnt = \"srgb\" } }\n",
             "color.content",
+            0,
         ),
-        ("[files.\"a.png\"]\nallow = [\"DIM-SMAL\"]\n", "DIM-SMALL"),
-        ("[files.\"b.png\"]\nsubtype = \"nrmal\"\n", "normal"),
+        (
+            "[files.\"a.png\"]\nallow = [\"DIM-SMAL\"]\n",
+            "DIM-SMALL",
+            0,
+        ),
+        (
+            "[files.\"b.png\"]\nsubtype = \"nrmal\"\n",
+            "normal",
+            0,
+        ),
     ] {
         std::fs::write(d.path().join("c.toml"), toml).unwrap();
         let o = run_in(d.path(), &["convert", "in", "--config", "c.toml"]);
-        assert_eq!(code(&o), 2, "{toml}: {}", text(&o.stderr));
+        assert_eq!(code(&o), exit, "{toml}: {}", text(&o.stderr));
         let e = text(&o.stderr);
-        assert!(
-            e.trim_end()
-                .ends_with(&format!("; did you mean '{want}'?")),
-            "{want}\n{e}"
-        );
+        assert_eq!(e.matches("did you mean").count(), 1, "{e}");
+        assert!(e.contains(&format!("; did you mean \"{want}\"?")), "{e}");
     }
 }
 

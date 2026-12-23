@@ -1161,7 +1161,7 @@ fn user_dir_retries_file_refused_by_a_skipped_preset() {
     }
 }
 
-/// What a run with `text` as its `--config` is refused with.
+/// What the strict reading refuses `text` with. A run with it as its `--config` skips that one setting.
 fn refusal(text: &str) -> String {
     let d = tempfile::tempdir().unwrap();
     let config = write(d.path(), "sdc.toml", text);
@@ -1171,11 +1171,16 @@ fn refusal(text: &str) -> String {
         Target::Cs,
     );
     r.project_config = Some(config);
-    engine::api::Engine::new()
+    let checked = engine::api::Engine::new()
         .unwrap()
         .preflight(&r)
-        .err()
-        .unwrap_or_else(|| panic!("not refused: {text}"))
+        .unwrap_or_else(|e| panic!("{text}: {e}"));
+    assert_eq!(checked.warnings.len(), 1, "{text}: {:?}", checked.warnings);
+    assert_eq!(checked.warnings[0].code, Code::CfgSkipped, "{text}");
+    let project = engine::config_clean::Origin::Project;
+    ConfigFile::parse(text, "sdc.toml")
+        .and_then(|c| engine::config_clean::judge(&c, project))
+        .expect_err(text)
         .to_string()
 }
 
@@ -1232,7 +1237,7 @@ fn a_retired_setting_is_refused_as_an_unknown_one() {
         plain(table, e.to_string(), says);
     }
     for (entry, says) in [
-        ("subtype = \"rfaos\"", "unknown type \"rfaos\""),
+        ("subtype = \"rfaos\"", "subtype=\"rfaos\": unknown type"),
         ("drop_top_mip = true", "unknown field 'drop_top_mip'"),
         ("resize = \"pot-down\"", "`pot-down`"),
         ("rnm.bump.mask = false", "unknown field 'rnm.bump.mask'"),

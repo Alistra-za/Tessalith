@@ -340,7 +340,7 @@ fn each_unusable_part_is_one_entry() {
             "[defaults]\nformat = \"bc7\"\nresize_reference = [2, 2]\n",
             "[defaults]\nformat = \"bc7\"\n",
             vec!["defaults", "resize_reference"],
-            ": skipped \"resize_reference\": the planner sets it itself and a hand-written value skews the size checks; remove it",
+            ": skipped \"resize_reference\": Tessalith sets it itself, and a hand-written value skews the size checks; remove it",
         ),
         (
             "[subtypes.diffuse]\nformat = \"bc7\"\nsubtype = \"glow\"\n",
@@ -458,7 +458,7 @@ fn each_unusable_part_is_one_entry() {
     let texts: Vec<_> = list.iter().map(Skipped::text).collect();
     assert_eq!(
         texts,
-        ["sdc.toml: skipped \"files\": [files] is only valid in a project sdc.toml, not in sdc.toml"]
+        ["sdc.toml: skipped \"files\": [files] is only valid in a project sdc.toml"]
     );
     assert_eq!(cleaned("[files]\n", Origin::User).1, []);
 

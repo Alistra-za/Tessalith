@@ -454,6 +454,7 @@
         "CFG-FILTER-RANGE",
         "CFG-KEY-IGNORED",
         "RDO-NO-LEVEL",
+        "CFG-SKIPPED",
         "CFG-PRESET-SKIPPED",
         "CFG-GREEN-CONFLICT",
         "DIM-NPOT",

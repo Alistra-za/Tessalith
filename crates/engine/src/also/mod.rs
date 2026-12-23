@@ -2,8 +2,9 @@
 //! plain cs export, byte for byte), `<name> Vanilla` and `<name> CM` side by side, as three engine runs in sequence.
 use crate::api::{
     claim_spec, cleanup_after_failure, currency, ev_covers, kept_note, not_written_events,
-    older_encode_tags, report_not_written, scoped, unmatched_key_line, BatchRequest, BatchSummary,
-    CancelToken, Currency, Engine, EngineError, LowDetailMode, OnExisting, Plan, Presence, Stopped,
+    older_encode_tags, refuse_plan_only, report_not_written, scoped, unmatched_key_line,
+    BatchRequest, BatchSummary, CancelToken, Currency, Engine, EngineError, LowDetailMode,
+    OnExisting, Plan, Presence, Stopped,
 };
 use crate::codes::{Code, Warning};
 use crate::config::{Format, GraySource, Profile, RawMap, Subtype, Target};
@@ -1112,6 +1113,7 @@ fn start_listed(
     sink: Arc<dyn EventSink>,
     cancel: &CancelToken,
 ) -> Result<AlsoRun, Stopped> {
+    refuse_plan_only(&base)?;
     let keys: [Arc<Mutex<BTreeSet<String>>>; 3] = Default::default();
     let dry_run = base.dry_run;
     // Note HQ1: job keys are under each phase's output root, the walk's under the folder; this is the part between.

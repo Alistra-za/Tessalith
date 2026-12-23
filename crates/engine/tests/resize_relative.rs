@@ -310,7 +310,7 @@ fn self_is_byte_identical_to_today() {
     assert_eq!(out(&plain, "rock_n.png", (256, 256)), (128, 128));
 }
 
-/// Only the planner writes `resize_reference`: a config or `--set` naming it is refused.
+/// Only the planner writes `resize_reference`: a config's is skipped and named, a `--set`'s refused.
 #[test]
 fn resize_reference_is_not_a_setting() {
     let d = tempfile::tempdir().unwrap();
@@ -323,17 +323,18 @@ fn resize_reference_is_not_a_setting() {
     .unwrap();
     let mut r = request(d.path(), &sets);
     r.project_config = Some(i.join("sdc.toml"));
-    let rep = Reporter::new(Arc::new(VecSink::default()), new_batch_id());
-    let Err(e) = Engine::new()
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), new_batch_id());
+    let p = Engine::new()
         .unwrap()
         .plan(r, &rep, &CancelToken::default())
-    else {
-        panic!("planned with resize_reference in [files]");
-    };
-    assert!(
-        e.to_string().contains("unknown field 'resize_reference'"),
-        "{e}"
-    );
+        .unwrap();
+    assert_eq!(job(&p, "rock.png").profile.resize_reference, None);
+    assert!(sink.take().iter().any(|e| matches!(
+        &e.kind,
+        EventKind::Warning(w) if w.code == Code::CfgSkipped
+            && w.message.contains("\"resize_reference\": unknown setting")
+    )));
     assert!(parse_set("resize_reference=[8,8]").is_err());
 }
 
