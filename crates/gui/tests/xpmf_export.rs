@@ -600,6 +600,7 @@ fn a_failed_pbr_phase_skips_the_profile_and_names_it() {
             cancelled_after: None,
             error,
             unmade: vec![],
+            not_run: vec![],
         });
         m.export.notes.clear();
         m.finish_xpmf(prepare(&m));

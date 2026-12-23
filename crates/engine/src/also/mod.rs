@@ -3,7 +3,7 @@
 use crate::api::{
     claim_spec, cleanup_after_failure, currency, ev_covers, kept_note, not_written_events,
     older_encode_tags, report_not_written, scoped, unmatched_key_line, BatchRequest, BatchSummary,
-    CancelToken, Currency, Engine, EngineError, LowDetailMode, OnExisting, Plan, Presence,
+    CancelToken, Currency, Engine, EngineError, LowDetailMode, OnExisting, Plan, Presence, Stopped,
 };
 use crate::codes::{Code, Warning};
 use crate::config::{Format, GraySource, Profile, RawMap, Subtype, Target};
@@ -75,6 +75,9 @@ pub struct AlsoSummary {
     pub error: Option<(Phase, String, i32)>,
     /// Note PT: what that phase did not make, when it stopped after its plan; `phases` holds the lists of the others.
     pub unmade: Vec<Unmade>,
+    /// Note PT: the folders that were due after the one a cancel or an error stopped at. No CM when no PBR set is left to
+    /// derive.
+    pub not_run: Vec<Phase>,
 }
 
 /// `b`'s counts added to `a`, its lists concatenated.
@@ -90,6 +93,7 @@ fn add(a: &mut BatchSummary, b: &BatchSummary) {
     a.failed += b.failed;
     a.validation_failed += b.validation_failed;
     a.cancelled.extend(b.cancelled.iter().cloned());
+    a.cancelled_to.extend(b.cancelled_to.iter().cloned());
     a.not_written.extend(b.not_written.iter().cloned());
     a.unmade.extend(b.unmade.iter().cloned());
     a.invalid.extend(b.invalid.iter().cloned());
@@ -837,7 +841,7 @@ fn do_copies(
             continue;
         }
         if cancel.is_cancelled() {
-            sum.cancelled.push(job.input.clone());
+            sum.cancel(job);
             continue;
         }
         let mine = output_record(existing, root, &job.output);
@@ -1051,7 +1055,19 @@ pub fn run_also(
     sink: Arc<dyn EventSink>,
     cancel: &CancelToken,
 ) -> Result<AlsoSummary, EngineError> {
-    let run = start_also(engine, cache, base, spec, sink, cancel)?;
+    run_also_listed(engine, cache, base, spec, sink, cancel).map_err(|s| s.error)
+}
+
+/// [`run_also`] that also gives what an export refused after its PBR plan did not make (Note PT).
+pub fn run_also_listed(
+    engine: &Engine,
+    cache: &AnalysisCache,
+    base: BatchRequest,
+    spec: &AlsoSpec,
+    sink: Arc<dyn EventSink>,
+    cancel: &CancelToken,
+) -> Result<AlsoSummary, Stopped> {
+    let run = start_listed(engine, cache, base, spec, sink, cancel)?;
     Ok(finish_also(run, &[], cancel))
 }
 
@@ -1073,6 +1089,17 @@ pub fn start_also(
     sink: Arc<dyn EventSink>,
     cancel: &CancelToken,
 ) -> Result<AlsoRun, EngineError> {
+    start_listed(engine, cache, base, spec, sink, cancel).map_err(|s| s.error)
+}
+
+fn start_listed(
+    engine: &Engine,
+    cache: &AnalysisCache,
+    base: BatchRequest,
+    spec: &AlsoSpec,
+    sink: Arc<dyn EventSink>,
+    cancel: &CancelToken,
+) -> Result<AlsoRun, Stopped> {
     let keys: [Arc<Mutex<BTreeSet<String>>>; 3] = Default::default();
     let dry_run = base.dry_run;
     // Note HQ1: job keys are under each phase's output root, the walk's under the folder; this is the part between.
@@ -1193,7 +1220,7 @@ fn run_phases(
     cancel: &CancelToken,
     rep: &Reporter,
     recorder: &dyn Fn(usize, Arc<dyn EventSink>) -> Arc<dyn EventSink>,
-) -> Result<AlsoSummary, EngineError> {
+) -> Result<AlsoSummary, Stopped> {
     let cfg = &spec.cfg;
     let project = project_name(&base.inputs)?;
     let folders = folders(spec, &project);
@@ -1253,6 +1280,7 @@ fn run_phases(
         cancelled_after: None,
         error: None,
         unmade: vec![],
+        not_run: vec![],
     };
 
     // PBR phase: today's export into folder 0, unprefixed, so the GUI's PGPatcher-JSON rows match.
@@ -1263,9 +1291,12 @@ fn run_phases(
         notices: pbr_plan.notices.clone(),
     };
     if pbr_plan.target != Target::Cs {
-        return Err(EngineError::Usage(
-            "Also export needs the cs mode: the PBR folder is the cs export".into(),
-        ));
+        return Err(Stopped {
+            error: EngineError::Usage(
+                "Also export needs the cs mode: the PBR folder is the cs export".into(),
+            ),
+            unmade: pbr_plan.not_run(),
+        });
     }
     let skip: BTreeSet<String> = cfg.skip.iter().cloned().collect();
     let mut left_out = LeftOut {
@@ -1279,6 +1310,16 @@ fn run_phases(
     left_out.ids = set_notes.iter().map(|n| n.id.clone()).collect();
     s.sets = set_notes;
     let pbr_jobs = pbr_plan.jobs.clone();
+    let due_after = |phase: Phase| -> Vec<Phase> {
+        let due = [
+            (Phase::Vanilla, want_vanilla),
+            (Phase::Cm, want_cm && !sets.is_empty()),
+        ];
+        due.into_iter()
+            .filter(|(p, wanted)| *wanted && *p as usize > phase as usize)
+            .map(|(p, _)| p)
+            .collect()
+    };
     // Review M1: a phase's error keeps its phase and exit code, and is reported as an event, which goes out unprefixed
     // under the PBR phase's batch, as the later phases' batch-level events do. N1 (CN56): the PBR phase's too, so the
     // export still returns its summary. `carried` is the refusals the phase's run was to list in its `batch_done` (the
@@ -1293,6 +1334,7 @@ fn run_phases(
         }
         rep.emit(None, None, EventKind::Warning(w));
         s.error = Some((phase, e.to_string(), e.exit_code()));
+        s.not_run = due_after(phase);
     };
     match engine.run_listed(pbr_plan, rep, cancel) {
         Ok(sum) => s.phases.push((Phase::Pbr, sum)),
@@ -1311,6 +1353,7 @@ fn run_phases(
     }
     if cancel.is_cancelled() {
         s.cancelled_after = Some(Phase::Pbr);
+        s.not_run = due_after(Phase::Pbr);
         return Ok(s);
     }
 
@@ -1476,6 +1519,7 @@ fn run_phases(
     }
     if cancel.is_cancelled() {
         s.cancelled_after = Some(Phase::Vanilla);
+        s.not_run = due_after(Phase::Vanilla);
         return Ok(s);
     }
 
@@ -1517,6 +1561,7 @@ fn run_phases(
     cplan.skipped.retain(|f| members.contains(f.path.as_path()));
     cplan.failed.retain(|f| members.contains(f.path.as_path()));
     cplan.cancelled.retain(|p| members.contains(p.as_path()));
+    (cplan.cancelled_to).retain(|(p, _)| members.contains(p.as_path()));
     // Discovery's entries and the packing recipes of the other sets, which the earlier phases list; a derived set has none.
     cplan.unmade.clear();
     drop_used(&mut s.phases, &cplan);
@@ -1629,6 +1674,7 @@ mod tests {
             cancelled_after: None,
             error: None,
             unmade: vec![],
+            not_run: vec![],
         };
         super::note_unwritten_files(&mut s, &Default::default());
         s.notes

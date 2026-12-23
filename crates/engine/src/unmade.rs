@@ -7,7 +7,7 @@ use crate::events::{SkipKind, Stage};
 use crate::manifest::{output_record, Manifest};
 use crate::pack::{file_name, RecipeKind};
 use crate::policy::{allow_lifts, JobStatus, ResolvedJob, SourceStamp};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,6 +93,22 @@ pub struct FailedRecipe {
     pub sources: Vec<PathBuf>,
     /// The packed output and the report's reason, when no job, skip or failure names that output.
     pub unnamed: Option<(PathBuf, String)>,
+}
+
+/// Each entry of `cancelled`, with the output it was to become where `to` has one for it. `cancelled` decides how many
+/// there are, so an entry `to` lacks is not lost.
+pub fn cancelled_files<'a>(
+    cancelled: &'a [PathBuf],
+    to: &'a [(PathBuf, PathBuf)],
+) -> Vec<(&'a Path, Option<&'a Path>)> {
+    let mut outputs: BTreeMap<&Path, Vec<&Path>> = BTreeMap::new();
+    for (input, output) in to {
+        outputs.entry(input).or_default().push(output);
+    }
+    let output = |p: &Path| outputs.get_mut(p).and_then(Vec::pop);
+    (cancelled.iter().map(PathBuf::as_path))
+        .scan(output, |output, p| Some((p, output(p))))
+        .collect()
 }
 
 /// Every file `j` reads, its input included.
@@ -324,18 +340,20 @@ impl Plan {
         out
     }
 
-    /// Adds what a run that stops before its first file leaves: each ready output, and each input cancelled while
+    /// Adds what a run that stops before its first file leaves: each ready output, and each file cancelled while
     /// planning, once.
     pub(crate) fn add_not_run(&self, out: &mut Vec<Unmade>) {
         out.extend(
             self.ready_jobs()
                 .map(|j| Unmade::not_run(&j.input, Some(&j.output), "not started")),
         );
-        let cancelled: BTreeSet<&PathBuf> = self.cancelled.iter().collect();
+        let cancelled: BTreeSet<_> = cancelled_files(&self.cancelled, &self.cancelled_to)
+            .into_iter()
+            .collect();
         out.extend(
             cancelled
                 .into_iter()
-                .map(|p| Unmade::not_run(p, None, "cancelled")),
+                .map(|(input, output)| Unmade::not_run(input, output, "cancelled")),
         );
     }
 

@@ -48,16 +48,17 @@ mod verbs;
 
 use args::*;
 use clap::Parser;
-use engine::also::{run_also, AlsoSpec, AlsoSummary, Phase};
+use engine::also::{folders, project_name, run_also_listed, AlsoSpec, AlsoSummary, Phase};
 use engine::api::{
     BatchSummary, CancelToken, Engine, EngineError, EvScope, OverwriteScope, Stopped,
 };
 use engine::events::{new_batch_id, EventSink, JsonLinesSink, Reporter};
 use engine::session::AnalysisCache;
+use engine::unmade::Why;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use summary::{capped, unlisted, Outcome, Summary, LIST_MAX};
+use summary::{short_notes, Outcome, Summary, LIST_MAX};
 
 /// `text`, plus JSON Lines on stdout with `--json`. `run_also` takes this and makes its own reporters.
 fn tee_sink(json: bool, text: Arc<dyn EventSink>) -> Arc<dyn EventSink> {
@@ -80,22 +81,33 @@ fn profile_dir(v: Option<std::ffi::OsString>) -> Result<Option<std::path::PathBu
     Ok(Some(path))
 }
 
-/// Why an Also export ended before its last folder.
+/// How a cancel or an error stopped the Also export `s`.
 fn also_stopped(s: &AlsoSummary) -> Option<String> {
     let name = |p: Phase| match p {
         Phase::Pbr => "PBR",
         Phase::Vanilla => "Vanilla",
         Phase::Cm => "CM",
     };
+    let later: Vec<&str> = (s.not_run.iter())
+        .map(|p| match p {
+            Phase::Cm => "complex-material",
+            p => name(*p),
+        })
+        .collect();
+    let later = match later.as_slice() {
+        [] => String::new(),
+        [one] => format!(" The {one} folder did not run."),
+        many => format!(" The {} folders did not run.", many.join(" and ")),
+    };
     if let Some((phase, ..)) = &s.error {
         return Some(format!(
-            "Stopped: an error ended the export in the {} folder. Totals are partial.",
+            "Stopped: an error ended the export in the {} folder.{later} Totals are partial.",
             name(*phase)
         ));
     }
     s.cancelled_after.map(|phase| {
         format!(
-            "Stopped: cancelled in or after the {} folder. Later folders did not run.",
+            "Stopped: cancelled in or after the {} folder.{later}",
             name(phase)
         )
     })
@@ -124,6 +136,7 @@ fn also_totals(s: &AlsoSummary) -> BatchSummary {
     let mut all = s.combined();
     // What a folder that an engine error stopped did not make is in no phase's summary.
     all.unmade.extend(s.unmade.iter().cloned());
+    all.failed += s.unmade.iter().filter(|u| u.why == Why::Failed).count() as u32;
     all
 }
 
@@ -226,9 +239,18 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
             // The CLI reads no scan (TA13, TA18), so no env `_m` is written.
             scanned: false,
         };
-        let mut folder_req = req.clone();
+        let roots: Vec<PathBuf> = project_name(&req.inputs)
+            .map(|name| folders(&spec, &name))
+            .into_iter()
+            .flatten()
+            .map(|folder| {
+                let mut req = req.clone();
+                req.set_export(folder);
+                req.output_root
+            })
+            .collect();
         // `run_also` returns Ok even when the PBR phase failed (CN56), so the exit code is the summary's.
-        let sum = run_also(
+        let sum = run_also_listed(
             &engine,
             &AnalysisCache::default(),
             req,
@@ -239,17 +261,23 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         if let Some((dir, rec)) = &profile {
             rec.write_and_note(dir, &new_batch_id(), true);
         }
-        let sum = sum?;
+        let sum = match sum {
+            Ok(sum) => sum,
+            Err(s) => {
+                finish(Outcome {
+                    unmade: &s.unmade,
+                    roots: &roots,
+                    ..end
+                });
+                return Err(s.error);
+            }
+        };
         let all = also_totals(&sum);
-        let roots = sum.folders.clone().map(|folder| {
-            folder_req.set_export(folder);
-            folder_req.output_root.clone()
-        });
         let end = also_outcome(&sum, &all, &roots, end);
         // Plain lines on stderr (stdout carries the JSON lines): the files this export did not write, and with
         // `--verbose` the sets left out, which the summary lists itself.
         let lines: Vec<String> = match &summary {
-            Some(s) => capped(unlisted(&sum.notes, &closing_text(s, &end, hint), &out).into_iter()),
+            Some(s) => short_notes(&sum.notes, &closing_text(s, &end, hint), &out),
             None => {
                 let sets = sum.sets.iter().map(|n| format!("{}: {}", n.id, n.why));
                 sum.notes.iter().cloned().chain(sets).collect()
@@ -271,10 +299,7 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
     }
     let rep = Reporter::new(sink, new_batch_id());
     let roots = [req.output_root.clone()];
-    let planned = engine.plan(req, &rep, &cancel).map_err(|error| Stopped {
-        error,
-        unmade: vec![],
-    });
+    let planned = engine.plan(req, &rep, &cancel).map_err(Stopped::from);
     let result = planned.and_then(|plan| {
         for n in engine::helper::report::skipped_lines(&plan.helpers) {
             err!("{n}");
@@ -408,12 +433,13 @@ mod tests {
             cancelled_after: None,
             error: None,
             unmade: vec![],
+            not_run: vec![Phase::Vanilla, Phase::Cm],
         };
         assert!(text(&s).contains("Nothing to do"), "the control");
         s.cancelled_after = Some(Phase::Pbr);
         let t = text(&s);
         assert!(
-            t.contains("\nStopped: cancelled in or after the PBR folder. Later folders did not run.\ndone: 0 converted, 3 up to date, "),
+            t.contains("\nStopped: cancelled in or after the PBR folder. The Vanilla and complex-material folders did not run.\ndone: 0 converted, 3 up to date, "),
             "{t}"
         );
         assert!(!t.contains("Nothing to do"), "{t}");
@@ -421,6 +447,7 @@ mod tests {
         // The refusal of a copy, made before the Vanilla run failed.
         s.cancelled_after = None;
         s.error = Some((Phase::Vanilla, "manifest m: no".into(), 3));
+        s.not_run = vec![];
         let kept = not_written::existing(Path::new("out/in Vanilla/a.dds"));
         let vanilla = BatchSummary {
             skipped: 1,

@@ -107,6 +107,7 @@ fn plan(dir: &Path, rough: &Path, normal: &Path, bake: bool, flip_green: bool) -
         unmatched_keys: vec![],
         unmade: vec![],
         lost_sets: vec![],
+        cancelled_to: vec![],
     }
 }
 

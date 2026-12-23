@@ -623,6 +623,8 @@ pub struct Plan {
     /// Files whose Load/Analyse never ran because the batch was cancelled while planning. `run` lists them as
     /// cancelled in `batch_done` (exit 1).
     pub cancelled: Vec<PathBuf>,
+    /// Note PT: input and output of each entry of `cancelled` whose output was known: a packed, derived or filled one.
+    pub cancelled_to: Vec<(PathBuf, PathBuf)>,
     /// M6 (DECISIONS Note S): set key → the set's shader pick.
     pub shaders: BTreeMap<String, ShaderPick>,
     /// Note CN23: members of derived or dropped sets whose own output a job of this plan writes (no TA12 fold: a
@@ -658,7 +660,8 @@ pub struct Plan {
     /// Note PT: what the plan knows is not made and no other field of it holds: the entries discovery could not read,
     /// the outputs of recipes a source stopped, and the other sources of a recipe refused for its sizes or its path.
     pub unmade: Vec<Unmade>,
-    /// Note PT: the sets of the run this plan does not derive because a file they read failed. The Also export takes them.
+    /// Note PT: the sets of the run this plan does not derive because a file they read failed, or derives without the
+    /// colour map their albedo would give. The Also export takes them.
     pub lost_sets: Vec<crate::also::SetNote>,
 }
 
@@ -738,6 +741,10 @@ pub struct BatchSummary {
     pub validation_failed: u32,
     /// Sorted.
     pub cancelled: Vec<PathBuf>,
+    /// Note PT: input and output of each entry of `cancelled` whose output was known, in any order. For text only
+    /// (`unmade::cancelled_files`).
+    #[serde(skip)]
+    pub cancelled_to: Vec<(PathBuf, PathBuf)>,
     /// The outputs kept because they are not Tessalith's, with why and the hash seen there (Note LY); each is also
     /// counted in `skipped`, except one carried into the run (`Plan::carried_not_written`), whose count the step that
     /// made it holds. Sorted by path.
@@ -765,7 +772,23 @@ pub struct Stopped {
     pub unmade: Vec<Unmade>,
 }
 
+/// An error before anything was planned.
+impl From<EngineError> for Stopped {
+    fn from(error: EngineError) -> Stopped {
+        Stopped {
+            error,
+            unmade: vec![],
+        }
+    }
+}
+
 impl BatchSummary {
+    pub(crate) fn cancel(&mut self, job: &ResolvedJob) {
+        self.cancelled.push(job.input.clone());
+        self.cancelled_to
+            .push((job.input.clone(), job.output.clone()));
+    }
+
     /// Spec §8 precedence for a batch that ran: 1 partial (unintentionally skipped, failed or cancelled
     /// files) > 4 validation failed on a written or checked output > 0. Up-to-date files, raw packing inputs and
     /// intentional skips (DECISIONS Note I) do not make a batch partial. (2 and 3 come from
@@ -3463,6 +3486,7 @@ impl Engine {
         let mut failed = vec![];
         failed.extend(self_overwrite);
         let mut cancelled = vec![];
+        let mut cancelled_to = vec![];
         for (wi, (item, slot)) in work.iter().zip(slots).enumerate() {
             let Some(r) = slot.into_inner().unwrap_or_else(|e| e.into_inner()) else {
                 cancelled.push(item.1.path.clone());
@@ -3922,8 +3946,9 @@ impl Engine {
                     set_key: c.set_key.clone(),
                     kind: c.kind,
                     sources: c.job.sources.iter().map(|s| s.path.clone()).collect(),
-                    unnamed: Some((output, "cancelled".into())),
+                    unnamed: Some((output.clone(), "cancelled".into())),
                 });
+                cancelled_to.push((path.clone(), output));
                 cancelled.push(path);
                 continue;
             };
@@ -4169,6 +4194,7 @@ impl Engine {
                 }
                 None => {
                     cancelled.push(c.target.clone());
+                    cancelled_to.push((c.target.clone(), jobs[ji].output.clone()));
                     gone.insert(ji);
                 }
             }
@@ -4257,7 +4283,10 @@ impl Engine {
             for (c, r) in dp.candidates.iter().zip(results) {
                 let path = c.input.path.clone();
                 match r {
-                    None => cancelled.push(path),
+                    None => {
+                        cancelled_to.push((path.clone(), c.input.output.clone()));
+                        cancelled.push(path);
+                    }
                     Some(Ok(mut job)) => {
                         job.provenance.insert("target".into(), target_src.clone());
                         jobs.push(job);
@@ -4818,7 +4847,9 @@ impl Engine {
         // Note HF9: a file cancelled while planning is listed only when its set is in the run (`run` filters the
         // rest; a cancelled path keeps no set, so it is done here, where the sets are known).
         if let Some(only) = &req.write_only {
-            cancelled.retain(|p| set_of.get(p.as_path()).is_none_or(|k| only.contains(*k)));
+            let listed = |p: &Path| set_of.get(p).is_none_or(|k| only.contains(*k));
+            cancelled.retain(|p| listed(p));
+            cancelled_to.retain(|(p, _)| listed(p));
         }
         // Note PT: judged last, when every job, skip and failure is known. The sets are known only here, so those outside
         // the run are left out here too, and so are the PBR sets of an Also export, derived or not: what they would pack
@@ -4867,6 +4898,7 @@ impl Engine {
             unmatched_keys,
             unmade,
             lost_sets,
+            cancelled_to,
         };
         Ok((plan, pbr_sets, f_sets))
     }
@@ -4952,6 +4984,7 @@ impl Engine {
         let mut summary = BatchSummary {
             failed: plan.failed.len() as u32,
             cancelled: plan.cancelled.clone(),
+            cancelled_to: plan.cancelled_to.clone(),
             not_written: carried,
             ..Default::default()
         };
@@ -5120,9 +5153,7 @@ impl Engine {
         summary.unmade = plan.not_made(&skips);
         if req.dry_run {
             if cancel.is_cancelled() {
-                summary
-                    .cancelled
-                    .extend(plan.ready_jobs().map(|j| j.input.clone()));
+                plan.ready_jobs().for_each(|j| summary.cancel(j));
             } else {
                 summary.ready = plan.ready_jobs().count() as u32;
             }
@@ -5166,7 +5197,7 @@ impl Engine {
             classify_ready_jobs(run_call, &plan, &existing, &encoders, &bc6h, &pool, cancel)
         } {
             if cancel.is_cancelled() {
-                summary.cancelled.push(job.input.clone());
+                summary.cancel(job);
                 continue;
             }
             let (mut presence, recorded, ownership) =
@@ -5338,7 +5369,7 @@ impl Engine {
                     Work::Check(job, ..) | Work::Encode(job, ..) => job,
                 };
                 if cancel.is_cancelled() {
-                    lock(&state).cancelled.push(job.input.clone());
+                    lock(&state).cancel(job);
                     continue;
                 }
                 let est = {
@@ -5357,14 +5388,14 @@ impl Engine {
                 let admitted = Admitted(&budget, est);
                 if cancel.is_cancelled() {
                     drop(admitted);
-                    lock(&state).cancelled.push(job.input.clone());
+                    lock(&state).cancel(job);
                     continue;
                 }
                 let (state, manifest, bc6h) = (&state, &manifest, &bc6h);
                 scope.spawn(move |_| {
                     let _admitted = admitted;
                     if cancel.is_cancelled() {
-                        lock(state).cancelled.push(job.input.clone());
+                        lock(state).cancel(job);
                         return;
                     }
                     match *work {
@@ -5589,7 +5620,7 @@ fn check_one(
             return;
         }
         Ok(Err(FileError::Cancelled)) => {
-            lock(state).cancelled.push(job.input.clone());
+            lock(state).cancel(job);
             return;
         }
         Ok(Err(FileError::Failed(stage, error))) => (stage, error),
@@ -5693,7 +5724,7 @@ fn run_one(
             return;
         }
         Ok(Err(FileError::Cancelled)) => {
-            lock(state).cancelled.push(job.input.clone());
+            lock(state).cancel(job);
             return;
         }
         Ok(Err(FileError::Failed(stage, error))) => (stage, error),

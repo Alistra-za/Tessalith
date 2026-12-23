@@ -58,7 +58,7 @@ pub struct DerivePlan {
     pub member_sets: BTreeMap<PathBuf, String>,
     /// Note PT: the `_m` names of the sets left out, for the `[files]` keys that name them.
     pub left_out: Vec<InputFile>,
-    /// The sets not derived because a file they read failed.
+    /// The sets not derived because a file they read failed, and the ones that lose a colour map for want of an albedo.
     pub lost: Vec<SetNote>,
 }
 
@@ -398,6 +398,18 @@ pub fn plan_derived(
                 Code::DeriveNoAlbedo,
                 format!("set {}: no albedo, so no diffuse is written", set.id),
             ));
+            // Note PT: the set's other outputs are made, so no list of files says what the folder lacks.
+            out.lost.push(SetNote {
+                id: set.id.clone(),
+                why: match d.mode {
+                    DeriveMode::Vanilla => "no albedo, so the Vanilla folder has no diffuse",
+                    DeriveMode::Cm if grass => {
+                        "no albedo, so the CM folder has no complex-grass texture"
+                    }
+                    DeriveMode::Cm => "no albedo, so the CM folder has no diffuse",
+                }
+                .into(),
+            });
         }
         // TA11: members that feed no slot are reported once, on the Vanilla plan.
         if d.mode == DeriveMode::Vanilla {

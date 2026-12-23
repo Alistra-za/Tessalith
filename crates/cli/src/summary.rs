@@ -1,7 +1,7 @@
 //! The short text of a run (Note PT): problems counted by code from the events, and the lists of what was not made from
 //! the run's result. No file that failed or was left out is missing from both its list and the list's `and N more`.
 use crate::human::{done_line, shown, skip_line};
-use engine::also::{SetNote, NOT_WRITTEN, SKIPPED_SET};
+use engine::also::{SetNote, NOT_WRITTEN, NO_PBR_SETS, SKIPPED_SET};
 use engine::api::BatchSummary;
 use engine::codes::{Code, Severity, Warning};
 use engine::discover::{InputFile, InputKind};
@@ -10,7 +10,7 @@ use engine::overrides::project_rel;
 use engine::pack::plan::key_stem;
 use engine::policy::ResolvedJob;
 use engine::sets::set_id;
-use engine::unmade::{Unmade, Why};
+use engine::unmade::{cancelled_files, Unmade, Why};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -35,11 +35,12 @@ pub struct Outcome<'a> {
     pub project: Option<&'a Path>,
     pub dry_run: bool,
     pub validated: bool,
-    /// The sets the Vanilla or CM folder of an Also export lacks, one note per folder.
+    /// What the Vanilla or CM folder of an Also export lacks by set: a note per folder, one for both when the set was left
+    /// out before them.
     pub sets: &'a [SetNote],
     /// `AlsoSummary::copied`: in no `converted` count.
     pub copied: u32,
-    /// Why an Also export ended before its last folder, as a sentence.
+    /// How a cancel or an error stopped an Also export, in whole sentences.
     pub stopped: Option<String>,
 }
 
@@ -360,9 +361,12 @@ impl Summary {
             .map(|(i, o)| format!("{} -> {}", self.file(i), below(end.out, o)))
             .collect();
         plain_list(&mut t, "Failed validation", invalid);
-        let cancelled = sum.map_or(&[][..], |s| &s.cancelled);
-        let cancelled = cancelled.iter().map(|p| self.file(p)).collect();
-        plain_list(&mut t, "Cancelled", cancelled);
+        let cancelled = sum.map_or(vec![], |s| cancelled_files(&s.cancelled, &s.cancelled_to));
+        let cancelled = cancelled.iter().map(|(input, output)| match output {
+            Some(o) => format!("{} -> {}", self.file(input), below(end.out, o)),
+            None => self.file(input),
+        });
+        plain_list(&mut t, "Cancelled", cancelled.collect());
         let (skipped, lost): (Vec<_>, Vec<_>) = end.sets.iter().partition(|n| n.why == SKIPPED_SET);
         for (title, notes) in [
             ("Sets not made for Vanilla or CM", lost),
@@ -479,7 +483,7 @@ fn plain_list(t: &mut String, title: &str, mut names: Vec<String>) {
 }
 
 /// `lines`, at most [`LIST_MAX`], then `and N more`.
-pub fn capped(mut lines: impl ExactSizeIterator<Item = String>) -> Vec<String> {
+fn capped(mut lines: impl ExactSizeIterator<Item = String>) -> Vec<String> {
     let mut v: Vec<String> = lines.by_ref().take(LIST_MAX).collect();
     if lines.len() > 0 {
         v.push(format!("and {} more", lines.len()));
@@ -487,9 +491,10 @@ pub fn capped(mut lines: impl ExactSizeIterator<Item = String>) -> Vec<String> {
     v
 }
 
-/// `notes` of an Also export without the kept files that a row of `text`, the run's whole summary, shows. Read from the
-/// text: a row can leave its output out, and `and N more` stands for rows that name none.
-pub fn unlisted(notes: &[String], text: &str, out: &Path) -> Vec<String> {
+/// The `notes` of an Also export for the short text: first the ones about the export or a whole folder, all of them, then
+/// the kept files that no row of `text`, the run's whole summary, shows, [`capped`]. Read from the text: a row can leave
+/// its output out, and `and N more` stands for rows that name none.
+pub fn short_notes(notes: &[String], text: &str, out: &Path) -> Vec<String> {
     let row = |l: &str| {
         let l = l.trim_start();
         let l = l.split_once(" -> ").map_or(l, |(_, output)| output);
@@ -504,10 +509,17 @@ pub fn unlisted(notes: &[String], text: &str, out: &Path) -> Vec<String> {
                 .to_lowercase(),
         )
     };
-    (notes.iter())
+    let (files, other): (Vec<_>, Vec<_>) = notes.iter().partition(|n| n.ends_with(NOT_WRITTEN));
+    let files: Vec<String> = (files.into_iter())
         .filter(|n| !file(n).is_some_and(|f| listed.contains(&f)))
         .cloned()
-        .collect()
+        .collect();
+    // The engine's text says that the project has no PBR set and that Vanilla holds copies only. Neither has to be so.
+    let other = other.into_iter().map(|n| match n.as_str() {
+        NO_PBR_SETS => "no PBR sets to derive; no CM folder written".into(),
+        _ => n.clone(),
+    });
+    other.chain(capped(files.into_iter())).collect()
 }
 
 /// A set's id as `--set set:<id>` takes it for that set alone: an id without a `/` also names each set whose id ends in

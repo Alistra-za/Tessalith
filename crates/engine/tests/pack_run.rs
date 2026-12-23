@@ -119,6 +119,7 @@ fn plan_with(
         unmatched_keys: vec![],
         unmade: vec![],
         lost_sets: vec![],
+        cancelled_to: vec![],
     }
 }
 

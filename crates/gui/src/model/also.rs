@@ -559,6 +559,7 @@ mod tests {
             cancelled_after: None,
             error: phase.map(|p| (p, "plan broke".to_string(), 3)),
             unmade: vec![],
+            not_run: vec![],
         }
     }
 

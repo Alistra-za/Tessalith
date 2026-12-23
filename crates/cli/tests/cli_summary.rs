@@ -566,7 +566,8 @@ fn fix_sentences_hold_where_the_engine_says_the_code() {
     }
 }
 
-/// `SDC_TEST_CANCEL_ON` cancels right before the named file loads, when the first one is planned already.
+/// `SDC_TEST_CANCEL_ON` cancels right before the named file loads, when the first one is planned already. A file that is
+/// not planned yet has no output to name; how many are depends on the threads.
 #[test]
 fn cancelled_files_are_listed_and_counted_once() {
     let d = tempfile::tempdir().unwrap();
@@ -593,8 +594,14 @@ fn cancelled_files_are_listed_and_counted_once() {
             .unwrap();
         let e = text(&o.stderr);
         assert_eq!(code(&o), 1, "{e}");
-        let list = "\n\nCancelled (3):\n  textures/a.png\n  textures/b.png\n  textures/c.png\n\n";
-        assert!(e.ends_with(&format!("{list}{totals}{MORE}")), "{e}");
+        let list = rows(&e, "Cancelled");
+        assert_eq!(list.len(), 3, "{e}");
+        for (row, f) in list.iter().zip(["a", "b", "c"]) {
+            let pending = format!("  textures/{f}.png");
+            let planned = format!("{pending} -> textures/{f}.dds");
+            assert!(*row == pending || *row == planned, "{row}\n{e}");
+        }
+        assert!(e.ends_with(&format!("\n\n{totals}{MORE}")), "{e}");
     }
 }
 
@@ -835,11 +842,9 @@ fn also_export_prints_one_summary() {
         "{e}"
     );
     assert!(!e.contains("copied: "), "{e}");
-    // Nothing is copied again.
     let e = said(d.path(), &CONVERT, 0);
     assert!(e.contains("\nNothing to do: "), "{e}");
     assert!(!e.contains("copied: "), "{e}");
-    // A copy is work, though no folder converts anything.
     std::fs::remove_file(
         d.path()
             .join("out/mod Vanilla/textures/terrain/clutter/mug_n.dds"),
@@ -869,7 +874,6 @@ fn an_also_export_names_the_sets_a_folder_lacks() {
             ["  textures/pbr/a/steel: skipped (Skip vanilla/CM for this set)"],
             "{e}"
         );
-        // Not above the summary too.
         assert_eq!(e.matches("skipped (Skip vanilla/CM").count(), 1, "{e}");
     };
     let e = said(d.path(), &CONVERT, 1);
@@ -879,7 +883,6 @@ fn an_also_export_names_the_sets_a_folder_lacks() {
         ["  textures/pbr/a/gold: not derived: 1 map failed in the PBR export"],
         "{e}"
     );
-    // The set left out is the only thing this run has to say.
     std::fs::remove_dir_all(d.path().join("mod/textures/pbr/a")).unwrap();
     for set in ["a/iron", "a/steel"] {
         pbr_set(d.path(), &format!("mod/textures/pbr/{set}"));
@@ -892,16 +895,91 @@ fn an_also_export_names_the_sets_a_folder_lacks() {
     assert!(!e.contains("Nothing to do"), "{e}");
 }
 
+/// The folder a file stands in for, what it holds back, and what the run says. A broken file fails in each folder that
+/// plans it, so the totals and the list must agree on it.
 #[test]
 fn an_export_stopped_by_an_error_ends_with_one_object() {
-    for (folder, phase, done) in [
-        ("PBR", "Pbr", "done: 0 converted"),
-        ("Vanilla", "Vanilla", "done: 3 converted"),
+    const VANILLA: &[u8] = b"[export]\nalso = [\"vanilla\"]\n";
+    struct Case {
+        folder: &'static str,
+        config: &'static [u8],
+        pbr: bool,
+        left: &'static str,
+        converted: u32,
+        broken: &'static [&'static str],
+        not_run: &'static [&'static str],
+    }
+    let vanilla = Case {
+        folder: "Vanilla",
+        config: ALSO,
+        pbr: true,
+        left: " The complex-material folder did not run.",
+        converted: 3,
+        broken: &["PBR", "Vanilla"],
+        not_run: &[
+            "iron.png -> textures/a/iron.dds",
+            "iron_n.png -> textures/a/iron_n.dds",
+        ],
+    };
+    for case in [
+        Case {
+            folder: "PBR",
+            left: " The Vanilla and complex-material folders did not run.",
+            converted: 0,
+            broken: &["PBR"],
+            not_run: &[
+                "iron.png -> textures/pbr/a/iron.dds",
+                "iron_n.png -> textures/pbr/a/iron_n.dds",
+                "iron_roughness.png -> textures/pbr/a/iron_rmaos.dds",
+            ],
+            ..vanilla
+        },
+        Case {
+            folder: "PBR",
+            config: VANILLA,
+            pbr: false,
+            left: " The Vanilla folder did not run.",
+            converted: 0,
+            broken: &["PBR"],
+            not_run: &[],
+        },
+        Case {
+            folder: "CM",
+            left: "",
+            converted: 5,
+            not_run: &["iron.png -> textures/a/iron_m.dds"],
+            ..vanilla
+        },
+        Case {
+            config: VANILLA,
+            left: "",
+            ..vanilla
+        },
+        // Without a PBR set there is no CM folder to make.
+        Case {
+            pbr: false,
+            left: "",
+            converted: 0,
+            not_run: &[],
+            ..vanilla
+        },
+        vanilla,
     ] {
+        let folder = case.folder;
+        let phase = if folder == "PBR" {
+            "Pbr"
+        } else if folder == "CM" {
+            "Cm"
+        } else {
+            folder
+        };
         for verbose in [false, true] {
             let d = tempfile::tempdir().unwrap();
-            pbr_set(d.path(), "mod/textures/pbr/a/iron");
-            write(d.path(), "mod/sdc.toml", ALSO);
+            if case.pbr {
+                pbr_set(d.path(), "mod/textures/pbr/a/iron");
+            }
+            write(d.path(), "mod/textures/b/bad.png", b"no image");
+            write(d.path(), "mod/sdc.toml", case.config);
             write(d.path(), &format!("out/mod {folder}"), b"a file");
             let extra: &[&str] = if verbose {
                 &["--json", "--verbose"]
@@ -916,7 +994,6 @@ fn an_export_stopped_by_an_error_ends_with_one_object() {
             assert_eq!(last["kind"], "error", "{last}");
             assert_eq!(last["exit_code"], 3, "{last}");
             assert!(events.iter().all(|v| v["kind"] != "error"), "{events:?}");
-            // The event's own text, and nothing after the event but the object.
             let event = events.last().unwrap();
             assert_eq!(event["code"], "ALSO-PHASE-FAILED", "{event}");
             assert_eq!(last["message"], event["message"]);
@@ -926,27 +1003,194 @@ fn an_export_stopped_by_an_error_ends_with_one_object() {
                 "{message}"
             );
             assert!(!e.contains("\nsdc: "), "{e}");
-            let stopped = format!(
-                "\nStopped: an error ended the export in the {folder} folder. Totals are partial.\n{done}"
-            );
-            assert_eq!(e.contains(&stopped), !verbose, "{e}");
             if verbose {
+                let line = format!("error ALSO-PHASE-FAILED {message}");
+                assert_eq!(e.lines().filter(|l| *l == line).count(), 1, "{e}");
+                assert!(!e.contains("Stopped: "), "{e}");
                 continue;
             }
-            assert!(e.contains(message), "{e}");
-            let not_run = rows(&e, "Not run");
-            for file in ["iron.dds", "iron_n.dds"] {
-                let output = format!("-> mod {folder}/textures/");
-                assert!(
-                    not_run
-                        .iter()
-                        .any(|r| r.contains(&output) && r.ends_with(file)),
-                    "{file}\n{e}"
-                );
+            assert!(e.contains(&format!("\n  {message}\n")), "{e}");
+            let stopped = format!(
+                "\nStopped: an error ended the export in the {folder} folder.{} Totals are partial.\ndone: {} converted, 0 up to date, ",
+                case.left, case.converted
+            );
+            assert!(e.contains(&stopped), "{e}");
+            let n = case.broken.len();
+            assert!(e.contains(&format!(" on purpose), {n} failed, ")), "{e}");
+            let source = "mod/textures/b/bad.png".replace('/', MAIN_SEPARATOR_STR);
+            let reason =
+                format!("Load: {source}: Format error decoding Png: Invalid PNG signature.");
+            let row = |f: &str| format!("textures/b/bad.png -> mod {f}/textures/b/bad.dds");
+            let failed = match case.broken {
+                [f] => format!("Failed (1):\n  {}: {reason}\n\n", row(f)),
+                many => {
+                    let rows: String = many.iter().map(|f| format!("    {}\n", row(f))).collect();
+                    format!("Failed ({n}):\n  {reason}\n{rows}\n")
+                }
+            };
+            assert!(e.contains(&failed), "{failed}\n{e}");
+            if case.not_run.is_empty() {
+                assert!(!e.contains("Not run ("), "{e}");
+            } else {
+                let want: Vec<String> = (case.not_run.iter())
+                    .map(|r| {
+                        format!(
+                            "  textures/pbr/a/{}",
+                            r.replace("-> ", &format!("-> mod {folder}/"))
+                        )
+                    })
+                    .collect();
+                assert_eq!(rows(&e, "Not run"), want, "{e}");
             }
             assert!(!e.contains("Nothing to do"), "{e}");
         }
     }
+}
+
+/// The export is refused for its target only once the PBR folder is planned.
+#[test]
+fn an_export_refused_after_its_plan_names_every_file() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "mod/textures/a/wall.png", [90; 3]);
+    write(d.path(), "mod/textures/a/bad.png", b"no image");
+    write(d.path(), "mod/sdc.toml", ALSO);
+    let args = [&CONVERT[..], &["--target", "vanilla", "--json"]].concat();
+    let o = run(d.path(), &args);
+    let e = text(&o.stderr);
+    assert_eq!(code(&o), 2, "{e}");
+    let failed = rows(&e, "Failed");
+    assert_eq!(failed.len(), 1, "{e}");
+    let row = "  textures/a/bad.png -> mod PBR/textures/a/bad.dds: Load: ";
+    assert!(failed[0].starts_with(row), "{e}");
+    assert_eq!(
+        rows(&e, "Not run"),
+        ["  textures/a/wall.png -> mod PBR/textures/a/wall.dds"],
+        "{e}"
+    );
+    assert!(!e.contains("done: "), "{e}");
+    let lines = json_lines(&o);
+    let (last, events) = lines.split_last().unwrap();
+    assert_eq!(last["exit_code"], 2, "{last}");
+    assert!(events.iter().all(|v| v["kind"] != "error"), "{events:?}");
+    let error = format!("\n\nsdc: {}\n", last["message"].as_str().unwrap());
+    assert!(e.ends_with(&error), "{e}");
+    let e = said(d.path(), &[&args[..], &["--verbose"]].concat(), 2);
+    assert!(!e.contains("Not run"), "{e}");
+}
+
+/// The CM diffuse and the CM `_m` are both made from the colour map first.
+#[test]
+fn cancelled_outputs_of_one_input_are_told_apart() {
+    let d = tempfile::tempdir().unwrap();
+    pbr_set(d.path(), "mod/textures/pbr/a/iron");
+    let keep = [ALSO, b"[export.legacy]\nkeep_metal_brightness = true\n"].concat();
+    write(d.path(), "mod/sdc.toml", &keep);
+    let o = sdc()
+        .current_dir(d.path())
+        .env("SDC_TEST_CANCEL_ON", "iron_m.dds")
+        .args(CONVERT)
+        .arg("--json")
+        .output()
+        .unwrap();
+    let e = text(&o.stderr);
+    assert_eq!(code(&o), 1, "{e}");
+    let row = |f: &str| format!("  textures/pbr/a/iron.png -> mod CM/textures/a/{f}.dds");
+    assert_eq!(rows(&e, "Cancelled"), [row("iron"), row("iron_m")], "{e}");
+    assert!(e.contains(", 2 cancelled\n"), "{e}");
+    let lines = json_lines(&o);
+    let input = "mod/textures/pbr/a/iron.png";
+    assert_eq!(
+        lines.last().unwrap()["cancelled"],
+        serde_json::json!([input, input])
+    );
+}
+
+/// A set without a colour map gets its other files, so no list of files names what the folder lacks.
+#[test]
+fn a_set_without_an_albedo_is_named() {
+    for (keep, folders) in [(false, &["Vanilla"][..]), (true, &["CM", "Vanilla"])] {
+        let d = tempfile::tempdir().unwrap();
+        pbr_set(d.path(), "mod/textures/pbr/a/iron");
+        std::fs::remove_file(d.path().join("mod/textures/pbr/a/iron.png")).unwrap();
+        let legacy = format!("[export.legacy]\nkeep_metal_brightness = {keep}\n");
+        write(
+            d.path(),
+            "mod/sdc.toml",
+            &[ALSO, legacy.as_bytes()].concat(),
+        );
+        for _ in 0..2 {
+            let e = said(d.path(), &CONVERT, 0);
+            let want: Vec<String> = folders
+                .iter()
+                .map(|f| {
+                    format!("  textures/pbr/a/iron: no albedo, so the {f} folder has no diffuse")
+                })
+                .collect();
+            assert_eq!(rows(&e, "Sets not made for Vanilla or CM"), want, "{e}");
+            assert!(!e.contains("Nothing to do"), "{e}");
+        }
+    }
+}
+
+/// `and N more` counts files; a folder that could not be read hides an unknown number of them.
+#[test]
+fn a_folder_that_cannot_be_read_is_said_beside_twenty_files() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "mod/textures/a/wall.png", [90; 3]);
+    write(
+        d.path(),
+        "mod/sdc.toml",
+        b"[export]\nalso = [\"vanilla\"]\n",
+    );
+    for i in 0..21 {
+        write(
+            d.path(),
+            &format!("out/mod PBR/textures/stray{i:02}.dds"),
+            b"theirs",
+        );
+    }
+    let closed = d.path().join("out/mod PBR/closed");
+    std::fs::create_dir_all(&closed).unwrap();
+    let icacls = |args: &[&str]| {
+        std::process::Command::new("icacls")
+            .arg(&closed)
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    let denied = icacls(&["/deny", "*S-1-1-0:(RD)"]) && closed.read_dir().is_err();
+    let o = denied.then(|| run(d.path(), &CONVERT));
+    icacls(&["/remove:d", "*S-1-1-0"]);
+    let Some(o) = o else {
+        eprintln!("skipped: the folder cannot be denied here");
+        return;
+    };
+    let e = text(&o.stderr);
+    assert_eq!(code(&o), 0, "{e}");
+    let said = |what: &str| e.lines().filter(|l| l.contains(what)).count();
+    assert_eq!(said("mod PBR: some files could not be listed ("), 1, "{e}");
+    assert_eq!(said("stray"), 20, "{e}");
+    assert_eq!(said("and 1 more"), 1, "{e}");
+}
+
+/// A set left out on purpose is a PBR set, and the plain file here is encoded for Vanilla, not copied.
+#[test]
+fn the_note_on_a_missing_cm_folder_is_true() {
+    let d = tempfile::tempdir().unwrap();
+    pbr_set(d.path(), "mod/textures/pbr/a/iron");
+    png(d.path(), "mod/textures/b/wall.png", [90; 3]);
+    let skip = [ALSO, b"skip = [\"textures/pbr/a/iron\"]\n"].concat();
+    write(d.path(), "mod/sdc.toml", &skip);
+    let e = said(d.path(), &CONVERT, 0);
+    assert!(!e.contains("copied: "), "{e}");
+    assert!(
+        e.starts_with("no PBR sets to derive; no CM folder written\n"),
+        "{e}"
+    );
+    assert!(!e.contains("copies only"), "{e}");
+    let e = said(d.path(), &[&CONVERT[..], &["--verbose"]].concat(), 0);
+    let line = "no PBR sets: Vanilla holds copies only; no CM folder written";
+    assert!(e.lines().any(|l| l == line), "{e}");
 }
 
 #[test]
@@ -958,7 +1202,6 @@ fn a_vanilla_record_that_cannot_be_read_lists_the_folder() {
     write(d.path(), "mod/sdc.toml", ALSO);
     let record = "out/mod Vanilla/_sdc/manifest.jsonl";
     std::fs::create_dir_all(d.path().join(record)).unwrap();
-    // The second run finds the PBR folder up to date.
     for totals in ["done: 4 converted, ", "done: 0 converted, 4 up to date, "] {
         let e = said(d.path(), &CONVERT, 3);
         let not_run = rows(&e, "Not run");
@@ -971,7 +1214,7 @@ fn a_vanilla_record_that_cannot_be_read_lists_the_folder() {
         }
         assert!(
             e.contains(&format!(
-                "in the Vanilla folder. Totals are partial.\n{totals}"
+                "in the Vanilla folder. The complex-material folder did not run. Totals are partial.\n{totals}"
             )),
             "{e}"
         );
@@ -998,7 +1241,13 @@ fn a_fatal_error_names_every_file() {
     assert!(e.starts_with("in: 1 file, 1 set (1 default)\n\n"), "{e}");
     assert!(e.contains(not_run), "{e}");
     png(d.path(), "in/lonely_unknown.png", [90; 3]);
+    write(d.path(), "in/bad.png", b"no image");
     let e = said(d.path(), &args, 3);
+    let source = "in/bad.png".replace('/', MAIN_SEPARATOR_STR);
+    let row = format!(
+        "  bad.png -> bad.dds: Load: {source}: Format error decoding Png: Invalid PNG signature."
+    );
+    assert_eq!(rows(&e, "Failed"), [row], "{e}");
     assert_eq!(rows(&e, "Not converted").len(), 1, "{e}");
     assert!(
         rows(&e, "Not converted")[0].starts_with("  lonely_unknown.png: "),
