@@ -202,9 +202,39 @@ pub fn discover_reporting(
     recursive: bool,
     skip: Option<&Path>,
 ) -> std::io::Result<(Vec<InputFile>, Vec<String>)> {
+    let found = find(inputs, output_root, recursive, skip)?;
+    let unread = found.unread.into_iter().map(|(_, text)| text).collect();
+    Ok((found.files, unread))
+}
+
+/// What the inputs of a request hold (`Engine::find_inputs`).
+pub struct Found {
+    pub files: Vec<InputFile>,
+    /// Each entry that could not be read, once per walk that met it: its absolute path and discovery's text.
+    pub(crate) unread: Vec<(PathBuf, String)>,
+}
+
+impl Found {
+    /// The text of each entry that could not be read, once: overlapping inputs meet one under two spellings.
+    pub fn unreadable(&self) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        (self.unread.iter())
+            .filter(|(path, _)| seen.insert(path))
+            .map(|(_, text)| text.clone())
+            .collect()
+    }
+}
+
+pub(crate) fn find(
+    inputs: &[PathBuf],
+    output_root: &Path,
+    recursive: bool,
+    skip: Option<&Path>,
+) -> std::io::Result<Found> {
+    visit!(Discoveries, 1);
     let out_abs = std::path::absolute(skip.unwrap_or(output_root))?;
     let mut files = vec![];
-    let mut skipped = vec![];
+    let mut unread = vec![];
     // Note BQ1: a file reached through two inputs is kept once, through the first.
     let mut seen = std::collections::HashSet::new();
     let mut first_sight = |p: &Path| {
@@ -252,20 +282,31 @@ pub fn discover_reporting(
                         if err.depth() == 0 {
                             return Err(std::io::Error::other(err));
                         }
+                        let absolute = crate::overrides::absolute_or_same;
                         // `<path>: <reason>`, the shape the Problems row's Open folder fix parses (Note FM5);
                         // walkdir's own text puts "IO error for operation on" before the path.
-                        skipped.push(match err.path() {
-                            Some(p) => match (err.loop_ancestor(), err.io_error()) {
-                                (Some(a), _) => {
-                                    format!("{}: file system loop to {}", p.display(), a.display())
-                                }
-                                (None, Some(io)) => format!("{}: {io}", p.display()),
-                                (None, None) => err.to_string(),
-                            },
+                        unread.push(match err.path() {
+                            Some(p) => {
+                                let text = match (err.loop_ancestor(), err.io_error()) {
+                                    (Some(a), _) => {
+                                        format!(
+                                            "{}: file system loop to {}",
+                                            p.display(),
+                                            a.display()
+                                        )
+                                    }
+                                    (None, Some(io)) => format!("{}: {io}", p.display()),
+                                    (None, None) => err.to_string(),
+                                };
+                                (absolute(p), text)
+                            }
                             None => {
                                 let v = dirs.borrow();
                                 let parent = &v[err.depth().saturating_sub(1).min(v.len() - 1)];
-                                format!("{}: {err}", unreadable_child(parent))
+                                (
+                                    unreadable_child(&absolute(parent)).into(),
+                                    format!("{}: {err}", unreadable_child(parent)),
+                                )
                             }
                         });
                         continue;
@@ -298,7 +339,7 @@ pub fn discover_reporting(
         }
     }
     files.sort_by(|a, b| a.rel.cmp(&b.rel));
-    Ok((files, skipped))
+    Ok(Found { files, unread })
 }
 
 /// The sub-folders of `parent` that cannot be opened, joined; `parent` itself when none is found (walkdir does not

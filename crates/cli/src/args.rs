@@ -62,7 +62,10 @@ pub struct Cli {
 pub enum Command {
     /// Convert images or folders to DDS.
     Convert(ConvertArgs),
-    /// Analyse inputs; print proposed sub-type, profile and warnings; DDS headers and mip statistics.
+    /// Summarise what convert would do, and list the DDS files with a problem; writes nothing.
+    ///
+    /// A DDS file named on the command line gets its header and mip statistics. --verbose prints those for every DDS file,
+    /// and the proposed sub-type, profile and warnings of each image.
     Inspect(InspectArgs),
     /// Run the spec §5.8 checks on existing DDS files.
     Validate(ValidateArgs),

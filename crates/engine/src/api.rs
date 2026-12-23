@@ -8,7 +8,7 @@
 use crate::analyse::analyse_with;
 use crate::codes::{Code, Warning};
 use crate::config::*;
-use crate::discover::{canonicalise_outputs, discover_reporting, InputFile, InputKind};
+use crate::discover::{canonicalise_outputs, find, Found, InputFile, InputKind};
 use crate::encode::{route_at, unsigned_route_at, Bc7Route};
 use crate::events::{EventKind, Reporter, SkipKind, Stage};
 use crate::group::{
@@ -2819,6 +2819,27 @@ impl Engine {
             .map(|(plan, ..)| plan)
     }
 
+    /// The files `req` names, as [`Engine::plan`] looks for them.
+    pub fn find_inputs(&self, req: &BatchRequest) -> Result<Found, EngineError> {
+        let _span = profile::span(Timing::PlanDiscover);
+        let skip = req.skip_root.as_deref();
+        find(&req.inputs, &req.output_root, req.recursive, skip)
+            .map_err(|e| EngineError::Usage(format!("discover: {e}")))
+    }
+
+    /// [`Engine::plan`] of the files [`Engine::find_inputs`] gave for the same `req`, so that a caller which reports on
+    /// them itself speaks of the same ones.
+    pub fn plan_found(
+        &self,
+        req: BatchRequest,
+        found: Found,
+        rep: &Reporter,
+        cancel: &CancelToken,
+    ) -> Result<Plan, EngineError> {
+        self.plan_of(&req, Some(found), rep, cancel, &AnalysisCache::default())
+            .map(|(plan, ..)| plan)
+    }
+
     /// The one composition of a full plan: [`Engine::prepare`] then every set through [`Engine::plan_sets`].
     /// Also returns the `Prepared`, the PBR set keys and the keys of the sets read with `f` (Fuzz-1a), which a
     /// session keeps as its skeleton.
@@ -2829,16 +2850,25 @@ impl Engine {
         cancel: &CancelToken,
         cache: &AnalysisCache,
     ) -> Result<(Plan, Prepared, BTreeSet<String>, BTreeSet<String>), EngineError> {
+        self.plan_of(req, None, rep, cancel, cache)
+    }
+
+    /// [`Engine::plan_full`], of `found` when the caller has looked for the files already.
+    fn plan_of(
+        &self,
+        req: &BatchRequest,
+        found: Option<Found>,
+        rep: &Reporter,
+        cancel: &CancelToken,
+        cache: &AnalysisCache,
+    ) -> Result<(Plan, Prepared, BTreeSet<String>, BTreeSet<String>), EngineError> {
         let mut timing = ProfileCall::begin(req, profile::CallKind::Plan);
         let _batch = timing.as_ref().map(|t| t.recorder.enter_batch(t.id));
         let _span = profile::span(Timing::Plan);
-        let mut p = self.prepare(req, rep, cancel)?;
+        let mut p = self.prepare(req, found, rep, cancel)?;
         let (mut plan, pbr, f) = self.plan_sets(&p, None, rep, cancel, cache)?;
-        // Overlapping inputs walk an entry twice. Compared as paths: the two roots can be spelled with other separators.
-        let mut seen = BTreeSet::new();
         let unreadable = std::mem::take(&mut p.unreadable).into_iter();
-        let once = unreadable.filter(|u| seen.insert(PathBuf::from(u)));
-        plan.unmade.extend(once.map(Unmade::unreadable));
+        plan.unmade.extend(unreadable.map(Unmade::unreadable));
         if let Some(t) = &mut timing {
             t.limit = budget_limit(req);
             t.peak = plan.peak_admitted_bytes;
@@ -2863,6 +2893,7 @@ impl Engine {
     pub(crate) fn prepare(
         &self,
         req: &BatchRequest,
+        found: Option<Found>,
         rep: &Reporter,
         cancel: &CancelToken,
     ) -> Result<Prepared, EngineError> {
@@ -2886,16 +2917,9 @@ impl Engine {
                 )));
             }
         }
-        let (mut files, unreadable) = {
-            let _span = profile::span(Timing::PlanDiscover);
-            discover_reporting(
-                &req.inputs,
-                &req.output_root,
-                req.recursive,
-                req.skip_root.as_deref(),
-            )
-        }
-        .map_err(|e| EngineError::Usage(format!("discover: {e}")))?;
+        let found = found.map_or_else(|| self.find_inputs(req), Ok)?;
+        let unreadable = found.unreadable();
+        let Found { mut files, unread } = found;
         // F3b: `[inputs]` aliases rename files before anything reads their names.
         let read_as_warnings = match (&project_config, project_root(req)) {
             (Some(c), Some(root)) if !c.inputs.is_empty() => {
@@ -2917,7 +2941,7 @@ impl Engine {
         for w in preset_skips.into_iter().chain(read_as_warnings) {
             rep.emit(None, None, EventKind::Warning(w));
         }
-        for u in &unreadable {
+        for (_, u) in &unread {
             rep.emit(
                 None,
                 None,
@@ -6053,6 +6077,19 @@ static KEY_PATH_FORMS: AtomicU64 = AtomicU64::new(0);
 #[doc(hidden)]
 pub fn key_path_forms() -> u64 {
     KEY_PATH_FORMS.load(Ordering::Relaxed)
+}
+
+/// How often a command says that it still works: `every`. A test build takes the milliseconds in `SDC_TEST_PROGRESS_MS`
+/// instead (`test-hooks` feature only), so the lines of a short run can be read.
+pub fn progress_every(every: std::time::Duration) -> std::time::Duration {
+    #[cfg(feature = "test-hooks")]
+    if let Some(ms) = std::env::var("SDC_TEST_PROGRESS_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return std::time::Duration::from_millis(ms);
+    }
+    every
 }
 
 /// Test hook (`test-hooks` feature only): when `SDC_TEST_CANCEL_ON` names an input's file name, planning cancels
@@ -11317,7 +11354,7 @@ mod tests {
         let cache = AnalysisCache::default();
         let cancel = CancelToken::default();
         let rep = Reporter::new(Arc::new(VecSink::default()), "t");
-        let p = engine.prepare(&req, &rep, &cancel).unwrap();
+        let p = engine.prepare(&req, None, &rep, &cancel).unwrap();
         let run = || {
             let sink = Arc::new(VecSink::default());
             let rep = Reporter::new(sink.clone(), "t");

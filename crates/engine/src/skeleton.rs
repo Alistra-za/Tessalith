@@ -561,7 +561,7 @@ mod tests {
         let rep = Reporter::new(Arc::new(NullSink), "t");
         Engine::new()
             .unwrap()
-            .prepare(req, &rep, &CancelToken::default())
+            .prepare(req, None, &rep, &CancelToken::default())
             .unwrap()
     }
 

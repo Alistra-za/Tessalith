@@ -2,14 +2,13 @@
 //! the run's result. No file that failed or was left out is missing from both its list and the list's `and N more`.
 use crate::human::{done_line, shown, skip_line};
 use engine::also::{SetNote, NOT_WRITTEN, NO_PBR_SETS, SKIPPED_SET};
-use engine::api::BatchSummary;
+use engine::api::{progress_every, BatchSummary};
 use engine::codes::{Code, Severity, Warning};
 use engine::discover::{InputFile, InputKind};
 use engine::events::{EngineEvent, EventKind, EventSink, SkipKind};
 use engine::overrides::project_rel;
 use engine::pack::plan::key_stem;
 use engine::policy::ResolvedJob;
-use engine::reports::DdsInfo;
 use engine::sets::set_id;
 use engine::unmade::{cancelled_files, Unmade, Why};
 use std::borrow::Cow;
@@ -84,6 +83,8 @@ struct Counts {
     planned: Option<(String, String)>,
     /// Whether any job is planned: the plan sends them all at its end.
     any_planned: bool,
+    /// The DDS files `inspect` has read, and all of them.
+    dds: Option<(usize, usize)>,
     /// Outputs written or found up to date.
     done: usize,
 }
@@ -191,16 +192,23 @@ impl Summary {
         self.counts.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The line of a run that takes long. It has no total: a file can still fail while it is planned.
+    /// `inspect` has read `done` of its `all` DDS files.
+    pub fn reading_dds(&self, done: usize, all: usize) {
+        self.counts().dds = Some((done, all));
+    }
+
+    /// The line of a run that takes long. Once files are planned it has no total: one can still have failed.
     pub fn progress(&self, elapsed: Duration) -> String {
-        let (files, any_planned, done) = {
+        let (dds, files, any_planned, done) = {
             let c = self.counts();
-            (c.batch.as_ref().map(|(_, n)| *n), c.any_planned, c.done)
+            let files = c.batch.as_ref().map(|(_, n)| *n);
+            (c.dds, files, c.any_planned, c.done)
         };
-        let at = match files {
-            None => "looking for files".to_string(),
-            Some(n) if !any_planned => format!("planning {}", plural(n, "file")),
-            Some(_) => format!("{} done", plural(done, "file")),
+        let at = match (files, dds) {
+            (None, None) => "looking for files".to_string(),
+            (None, Some((read, all))) => format!("reading DDS files, {read} of {all}"),
+            (Some(n), _) if !any_planned => format!("planning {}", plural(n, "file")),
+            (Some(_), _) => format!("{} done", plural(done, "file")),
         };
         format!("still working: {at}, {} s", elapsed.as_secs())
     }
@@ -528,20 +536,22 @@ pub struct DdsFiles {
 }
 
 impl DdsFiles {
-    pub fn add(&mut self, name: String, info: &DdsInfo) {
+    /// One more: its header issues, or why it can't be read. Runs once for each file: `name` only for one with a problem.
+    pub fn add(&mut self, name: impl Fn() -> String, issues: Result<Vec<String>, String>) {
         self.count += 1;
-        match info {
-            DdsInfo::Unreadable(u) => {
+        match issues {
+            Err(error) => {
                 self.unreadable += 1;
                 self.rows
-                    .push(format!("{name}: cannot be read: {}", u.error));
+                    .push(format!("{}: cannot be read: {error}", name()));
             }
-            DdsInfo::Info(h) if !h.header_issues.is_empty() => {
+            Ok(issues) if !issues.is_empty() => {
                 self.issues += 1;
-                let issues = h.header_issues.join("; ");
-                self.rows.push(format!("{name}: header issue: {issues}"));
+                let issues = issues.join("; ");
+                self.rows
+                    .push(format!("{}: header issue: {issues}", name()));
             }
-            DdsInfo::Info(_) => {}
+            Ok(_) => {}
         }
     }
 
@@ -581,7 +591,7 @@ impl Progress {
     pub fn watch(s: &Arc<Summary>) -> Progress {
         let (s, began) = (s.clone(), Instant::now());
         let line = move || s.progress(began.elapsed());
-        Progress::start(PROGRESS_EVERY, line, std::io::stderr())
+        Progress::start(progress_every(PROGRESS_EVERY), line, std::io::stderr())
     }
 
     pub fn start(
@@ -1256,6 +1266,8 @@ mod tests {
         let s = new();
         let at = |secs: u64| s.progress(Duration::from_millis(secs * 1000 + 900));
         assert_eq!(at(30), "still working: looking for files, 30 s");
+        s.reading_dds(3, 14);
+        assert_eq!(at(30), "still working: reading DDS files, 3 of 14, 30 s");
         let EventKind::BatchStarted { target, preset, .. } = started().kind else {
             unreachable!()
         };

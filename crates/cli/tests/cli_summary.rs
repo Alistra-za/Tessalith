@@ -1407,6 +1407,156 @@ fn inspect_counts_the_dds_files_of_a_folder() {
     assert!(!t.contains("DDS files"), "{t}");
 }
 
+/// The plan leaves this one out because a real map takes its place, not because it is a DDS.
+#[test]
+fn a_generated_dds_is_in_the_dds_report_alone() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "mix/textures/a/rock_p_generated.dds", b"no dds");
+    png(d.path(), "mix/textures/a/rock_p.png", [90; 3]);
+    let t = inspected(d.path(), &[&["mix"], &HIGH[..]].concat(), 1);
+    assert!(t.starts_with("DDS files: 1 (1 unreadable)\n"), "{t}");
+    assert_eq!(t.matches("rock_p_generated").count(), 1, "{t}");
+    assert!(
+        t.contains("\nplan: 1 ready, 0 skipped (0 on purpose), "),
+        "{t}"
+    );
+}
+
+#[test]
+fn inspect_says_which_fill_of_a_helper_cannot_land() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "mod/textures/a/x.png", [120, 90, 60]);
+    png(d.path(), "mod/textures/a/x_mask.png", [90; 3]);
+    let entry = b"[files.\"textures/a/x_mask\"]\nhelper.role = \"opacity\"\nhelper.fills = [\"diffuse.a\", \"n.a\"]\n";
+    write(d.path(), "mod/sdc.toml", entry);
+    let sets = [
+        "--set",
+        "file:**/x.png.subtype=diffuse",
+        "--set",
+        "alpha.policy=blend",
+    ];
+    let t = inspected(d.path(), &[&["mod"], &HIGH[..], &sets].concat(), 0);
+    assert!(t.starts_with("helper x_mask.png: n.a not filled: "), "{t}");
+    let dry = [&CONVERT[..], &sets, &["--dry-run"]].concat();
+    assert_eq!(t, said(d.path(), &dry, 0));
+}
+
+/// The output of a run that says that it still works as often as it can, both streams in the order they were written.
+fn merged(dir: &Path, args: &[&str]) -> String {
+    let log = dir.join("merged.log");
+    let f = std::fs::File::create(&log).unwrap();
+    sdc()
+        .current_dir(dir)
+        .env("SDC_TEST_PROGRESS_MS", "0")
+        .args(args)
+        .stdout(f.try_clone().unwrap())
+        .stderr(f)
+        .status()
+        .unwrap();
+    std::fs::read_to_string(log).unwrap()
+}
+
+const WORKING: &str = "still working: ";
+
+/// The first of up to fifty runs that is `wanted`: on a busy machine a short run can end before its first line.
+fn until<T>(run: impl Fn() -> T, wanted: impl Fn(&T) -> bool) -> T {
+    (0..50)
+        .map(|_| run())
+        .find(wanted)
+        .expect("no run had the line")
+}
+
+/// The report comes in one piece after the last such line. A run writes them without a pause, so one that is stopped
+/// late has some among or after its report.
+#[test]
+fn no_working_line_is_in_or_after_the_report() {
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..20 {
+        pbr_set(d.path(), &format!("mod/textures/pbr/a/iron{i}"));
+        pbr_set(d.path(), &format!("also/textures/pbr/a/iron{i}"));
+        write(d.path(), &format!("mod/textures/junk{i}.dds"), b"no dds");
+    }
+    write(d.path(), "also/sdc.toml", ALSO);
+    write(d.path(), "file", b"x");
+    let named = "mod/textures/junk0.dds";
+    let last = |out: &'static str| ["-o", out];
+    for (args, first, end) in [
+        (
+            [&["convert", "mod"], &last("o")[..]].concat(),
+            "mod: ",
+            MORE,
+        ),
+        (
+            [&["convert", "also"], &last("o")[..]].concat(),
+            "also: ",
+            MORE,
+        ),
+        // The error comes after the lists.
+        (
+            [&["convert", "mod"], &last("file")[..]].concat(),
+            "mod: ",
+            "",
+        ),
+        (vec!["inspect", "mod"], "DDS files: 20 ", MORE),
+        (vec!["inspect", "mod", named], named, MORE),
+    ] {
+        let args = [&args[..], &HIGH].concat();
+        for _ in 0..3 {
+            let t = until(|| merged(d.path(), &args), |t| t.starts_with(WORKING));
+            let report = t.find(&format!("\n{first}")).unwrap_or_else(|| {
+                let end = t.len().saturating_sub(3000);
+                panic!("{args:?}: no line before {first:?}\n{}", &t[end..])
+            });
+            let (before, report) = t.split_at(report + 1);
+            assert!(before.starts_with(WORKING), "{args:?}");
+            assert!(!report.contains(WORKING), "{args:?}\n{report}");
+            assert!(report.ends_with(end), "{args:?}\n{report}");
+        }
+    }
+}
+
+#[test]
+fn inspect_says_that_it_reads_dds_files() {
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..500 {
+        write(d.path(), &format!("dds/{i}.dds"), b"no dds");
+    }
+    let reads = |l: &str| {
+        l.starts_with("still working: reading DDS files, ") && l.ends_with(" of 500, 0 s")
+    };
+    let t = until(
+        || merged(d.path(), &["inspect", "dds"]),
+        |t| t.lines().any(reads),
+    );
+    let last = "\nDDS files: 500 (500 unreadable)\n";
+    assert!(!t.split_once(last).unwrap().1.contains(WORKING), "{t}");
+}
+
+#[test]
+fn the_working_lines_are_on_stderr_without_verbose() {
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..20 {
+        pbr_set(d.path(), &format!("mod/textures/pbr/a/iron{i}"));
+    }
+    for cmd in [&["convert", "mod", "-o", "out"][..], &["inspect", "mod"]] {
+        for json in [&[][..], &["--json"]] {
+            let args = [cmd, &HIGH, json].concat();
+            let run = |extra: &[&str]| {
+                let mut c = sdc();
+                c.current_dir(d.path()).env("SDC_TEST_PROGRESS_MS", "0");
+                c.args(&args).args(extra).output().unwrap()
+            };
+            let planning = "still working: planning 100 files, 0 s\n";
+            let o = until(|| run(&[]), |o| text(&o.stderr).contains(planning));
+            assert!(!text(&o.stdout).contains(WORKING), "{args:?}");
+            let o = run(&["--verbose"]);
+            for stream in [&o.stdout, &o.stderr] {
+                assert!(!text(stream).contains(WORKING), "{args:?}");
+            }
+        }
+    }
+}
+
 /// A folder of DDS files alone reaches no plan. Every one with a problem is a row or is in `and N more`, and one that is
 /// also named on the command line has its own report instead, however it is spelled.
 #[test]
@@ -1467,7 +1617,11 @@ fn inspect_of_an_empty_folder_says_so() {
         assert!(!t.contains("Nothing to"), "{t}");
     };
     // Two spellings of one folder reach each entry twice.
-    unread(&inspected(d.path(), &["empty", "empty/"], 0));
+    let whole = d.path().join("empty");
+    for other in ["empty/", whole.to_str().unwrap()] {
+        unread(&inspected(d.path(), &["empty", other], 0));
+        unread(&said(d.path(), &["convert", "empty", other, "-o", "o"], 0));
+    }
     write(d.path(), "empty/good.dds", &good_dds(d.path()));
     let t = inspected(d.path(), &["empty"], 0);
     assert!(

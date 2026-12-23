@@ -50,9 +50,11 @@ pub enum Row {
     RankedLists,
     /// `policy::glob_match_input`: hashes of the compiled-glob cache's map, one per operation (`CountingHasher`).
     GlobProbes,
+    /// `discover::find`: walks of the inputs.
+    Discoveries,
 }
 
-const ROWS: usize = Row::GlobProbes as usize + 1;
+const ROWS: usize = Row::Discoveries as usize + 1;
 
 thread_local! {
     static HERE: [Cell<u64>; ROWS] = const { [const { Cell::new(0) }; ROWS] };
