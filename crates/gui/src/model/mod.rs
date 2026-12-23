@@ -4181,7 +4181,9 @@ impl AppModel {
                 }
                 // The decisions made in Review can change the blocks (a diffuse decided as PBR switches the set's
                 // checks on), and an edit after the click can add a pitfall, so the guards and the gate run again
-                // on the settled plan (audit 08f-2, Review Focus 1).
+                // on the settled plan (audit 08f-2, Review Focus 1). The target-mod check resolves the folders on
+                // disk, which move no key of the cached blockers (Note PX).
+                pbr_export::drop_blocks(self);
                 if self.export_stopped() {
                     self.intent_dropped(carried);
                     return;
@@ -8108,6 +8110,28 @@ mod tests {
             0,
             "also_skipped copied the skip list"
         );
+    }
+
+    /// Catches folder names taken from a copy of the whole `[export]` configuration.
+    #[test]
+    fn working_out_the_also_folders_again_copies_no_skipped_set_ids() {
+        use crate::project::SKIPPED_IDS_COPIED;
+        let d = tempfile::tempdir().unwrap();
+        let mut m = packed_named_model(d.path());
+        m.set_also_settings(|c| c.skip = (0..3000).map(|n| format!("sets/{n}")).collect());
+        m.set_also_tick(engine::presets::AlsoTarget::Vanilla, true);
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert_eq!(m.output_memo().also.len(), 2, "guard: PBR and Vanilla");
+        m.project.as_mut().unwrap().set_file_value(
+            "landscape/leaf.png",
+            "format",
+            &serde_json::json!("bc7"),
+        );
+        let stale = !m.output_root_memo.borrow().as_ref().unwrap().current(&m);
+        assert!(stale, "guard: the edit asks for the folders again");
+        SKIPPED_IDS_COPIED.set(0);
+        assert_eq!(m.output_memo().also.len(), 2);
+        assert_eq!(SKIPPED_IDS_COPIED.get(), 0);
     }
 
     #[test]

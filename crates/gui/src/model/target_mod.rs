@@ -15,7 +15,7 @@ pub const RECORDS_NO_PLUGIN: &str = "Records come from the MO2 scan; this folder
 /// Refused: the target mod and the export folder, or a folder an Also export writes (Note PX), are one folder, or one
 /// holds the other.
 pub const TARGET_IS_EXPORT: &str =
-    "The target mod can't be the export folder, sit inside it or hold it";
+    "The target mod can't be the export folder or a folder Also export writes, sit inside one or hold one";
 
 /// Everything read from the target mod. Paths are lower case, use `/` and start `textures/`; a slot path ends
 /// `.dds`, a `base` doesn't (the form of `TxstMap.slots`).
@@ -257,7 +257,7 @@ impl AppModel {
         if self.also_root().is_none() {
             return vec![];
         }
-        let mut folders = self.also_folders().to_vec();
+        let mut folders = Vec::from(self.also_folders());
         if !self.also_ticks().1 {
             folders.pop();
         }

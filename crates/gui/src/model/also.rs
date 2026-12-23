@@ -212,7 +212,7 @@ impl AppModel {
     /// The PBR, Vanilla and CM folders: the location joined with `[export.names]` (default `<project> PBR`, …).
     pub fn also_folders(&self) -> [PathBuf; 3] {
         let loc = self.also_location();
-        self.folders_in(&self.also_config(), loc)
+        self.with_also_config(|c| self.folders_in(c, loc))
     }
 
     /// `also_folders` under location `loc`, named by configuration `c`.

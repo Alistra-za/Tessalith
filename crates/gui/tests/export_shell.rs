@@ -2486,6 +2486,36 @@ fn the_click_reads_the_export_blockers_fresh() {
     assert!(m.review.is_some(), "the overlap blocker opens Review");
 }
 
+/// Note PX: Review's Export reads the blockers from the disk too. The Vanilla folder is a junction into the target mod
+/// whose destination is missing while Review lists the blockers, so the list says nothing; it is back before the click,
+/// with every path and revision the same. Catches a confirmed export that trusts the list Review drew.
+#[test]
+fn reviews_export_reads_the_export_blockers_fresh() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    let target = d.path().join("mods/My Mod");
+    let inside = target.join("Generated");
+    std::fs::create_dir_all(&target).unwrap();
+    m.set_also_location(&d.path().join("mods"));
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    dir_link(&m.also_folders()[1], &inside);
+    m.set_target_mod(Some(target)).unwrap();
+    idle_long(&mut m);
+    m.header_export_clicked();
+    idle_long(&mut m);
+    assert!(m.review.is_some(), "guard: Review is open");
+    assert!(m.review_gate().is_ok(), "guard: {:?}", m.review_gate());
+    std::fs::create_dir_all(&inside).unwrap();
+    m.export_from_review();
+    assert!(
+        m.export.running.is_none(),
+        "an export into the target mod started"
+    );
+    assert!(m.review.is_some(), "Review stays open");
+    assert!(m.review_gate().is_err(), "and lists the blocker");
+    assert_eq!(std::fs::read_dir(&inside).unwrap().count(), 0);
+}
+
 #[test]
 fn a_scoped_overlap_refusal_refreshes_the_whole_project_header() {
     let d = tempfile::tempdir().unwrap();
