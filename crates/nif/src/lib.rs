@@ -5,6 +5,7 @@ pub mod anim;
 pub mod clips;
 pub mod ctrl;
 pub mod cursor;
+pub mod diff;
 pub mod edit;
 pub mod extra;
 pub mod fields;
