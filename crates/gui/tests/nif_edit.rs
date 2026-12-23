@@ -1679,7 +1679,17 @@ use nif::edit::validate::Target;
 use nif::extra::ExtraValue;
 
 /// The Meshes view alone, as `meshes_view.rs` draws it.
-fn view(m: MeshesModel) -> Harness<'static, MeshesModel> {
+/// Waits for the Controllers read first: lines that land between the lookup of a card and the click's press move the
+/// card away from the click.
+fn view(mut m: MeshesModel) -> Harness<'static, MeshesModel> {
+    let t = Instant::now();
+    while m.poll_card_ctrls() {
+        assert!(
+            t.elapsed() < Duration::from_secs(60),
+            "the Controllers read did not end"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let h = Harness::builder()
         .with_context_setup(|ctx| {
             sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
