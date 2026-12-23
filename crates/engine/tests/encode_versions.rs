@@ -911,17 +911,17 @@ fn family_sets(bake: bool) -> Vec<String> {
     .iter()
     .map(|s| format!("file:**/f/{s}"))
     .collect();
-    // The `_rmaos` bake is the built-in default; only an explicit `renormalize` on its `_n` stops it (R6).
+    // The `_rmaos` and coat bakes are the built-in default (Note PU).
     let mips: &[&str] = if bake {
         &[
-            "gloss_n.png.mips.normal=renormalize_bake",
-            "coat_bake.png.mips.normal=renormalize_bake",
+            "gloss_m.png.mips.variance_bake=true",
+            "coat_bake.png.mips.variance_bake=true",
         ]
     } else {
         &[
-            "coat_keep.png.mips.normal=renormalize",
-            "coat_bake.png.mips.normal=renormalize",
-            "bumpy_n.png.mips.normal=renormalize",
+            "coat_keep.png.mips.variance_bake=false",
+            "coat_bake.png.mips.variance_bake=false",
+            "bumpy_rmaos.png.mips.variance_bake=false",
         ]
     };
     sets.extend(mips.iter().map(|s| format!("file:**/f/{s}")));
@@ -931,7 +931,7 @@ fn family_sets(bake: bool) -> Vec<String> {
 /// The premises of the `family_fixture` pins: each output's written format, resolved sub-type and bake attachment,
 /// and a decoded or prepared value that only its intended path gives.
 fn check_family_fixtures(d: &Path, identity: &BTreeMap<String, Value>) {
-    use engine::config::{NormalBase, NormalMips};
+    use engine::config::NormalBase;
     use engine::dds::DdsPixelFormat;
     let plan = |bake| {
         Engine::new()
@@ -1018,7 +1018,7 @@ fn check_family_fixtures(d: &Path, identity: &BTreeMap<String, Value>) {
     // some mip 1 texel over the unbaked chain.
     for name in ["coat_keep", "coat_bake"] {
         let j = job(&on, name);
-        assert_eq!(j.profile.mips.normal, NormalMips::RenormalizeBake, "{name}");
+        assert!(j.profile.bakes_variance(), "{name}");
         assert!(j.bake.is_none(), "{name}");
         let (baked, plain) = (chain(&j), chain(&job(&off, name)));
         assert!(baked[0].px == plain[0].px, "{name} mip 0 bakes nothing");
@@ -1579,18 +1579,19 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
     identity.extend(fam);
 
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/encode_versions");
+    // The bytes first: a moved encode input fails below, and must not hide a moved byte.
+    let identity_file = dir.join("identity.json");
+    if encoders_sys::intel_cpu() {
+        without_isa_hashes(&identity_file, &mut identity);
+    }
+    let failures = check_strict(&identity_file, identity);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
     let failures = check_pins(
         &dir.join("encode_inputs.json"),
         observed,
         "encode input",
         &bumped,
     );
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    let identity_file = dir.join("identity.json");
-    if encoders_sys::intel_cpu() {
-        without_isa_hashes(&identity_file, &mut identity);
-    }
-    let failures = check_strict(&identity_file, identity);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

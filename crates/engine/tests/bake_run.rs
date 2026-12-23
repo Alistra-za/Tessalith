@@ -396,7 +396,7 @@ fn acknowledged_bc5_keep_fails_before_if_changed() {
         .collect();
         if bake_off {
             req.overrides
-                .push(parse_set("file:*iron_n.png.mips.normal=renormalize").unwrap());
+                .push(parse_set("file:*iron_rmaos.png.mips.variance_bake=false").unwrap());
         }
         let rep = Reporter::new(Arc::new(VecSink::default()), "bc5-keep");
         Engine::new()
@@ -606,8 +606,8 @@ fn keep_bake_changes_only_angular_roughness() {
             .save(dir.join(name))
             .unwrap();
     }
-    let outputs = |base, mode| {
-        let out = d.path().join(format!("{base}-{mode}"));
+    let outputs = |base, bake: bool| {
+        let out = d.path().join(format!("{base}-{bake}"));
         let mut req = BatchRequest::new(vec![input.clone()], out.clone(), Target::Cs);
         req.recursive = true;
         req.accept = AcceptSuggestions::High;
@@ -620,7 +620,8 @@ fn keep_bake_changes_only_angular_roughness() {
             "file:**/iron_n.png.subtype=pbr_normal",
             "file:**/skin_rfaos.png.subtype=skin_rfaos",
             &format!("file:**/iron_n.png.mips.normal_base={base}"),
-            &format!("file:**/iron_n.png.mips.normal={mode}"),
+            &format!("file:**/iron_rmaos.png.mips.variance_bake={bake}"),
+            &format!("file:**/skin_rfaos.png.mips.variance_bake={bake}"),
         ]
         .map(|s| engine::overrides::parse_set(s).unwrap())
         .into();
@@ -639,7 +640,7 @@ fn keep_bake_changes_only_angular_roughness() {
             let j = p.jobs.iter().find(|j| j.profile.subtype == st).unwrap();
             assert_eq!(
                 j.bake.as_ref().map(|b| &b.normal),
-                (mode == "renormalize_bake").then_some(&dir.join("iron_n.png"))
+                bake.then_some(&dir.join("iron_n.png"))
             );
             let source = j.bake.as_ref().map(|b| {
                 assert_eq!(
@@ -662,7 +663,7 @@ fn keep_bake_changes_only_angular_roughness() {
             assert_eq!(
                 manifest[&key].sources,
                 source.as_slice(),
-                "{key} {base} {mode}"
+                "{key} {base} {bake}"
             );
             let f = read_dds(&std::fs::read(path).unwrap()).unwrap();
             assert_eq!(f.format, Format::Rgba8.pixel_format(false));
@@ -676,9 +677,9 @@ fn keep_bake_changes_only_angular_roughness() {
             })
         })
     };
-    let plain = outputs("keep", "renormalize");
-    let unit = outputs("renormalize", "renormalize_bake");
-    let kept = outputs("keep", "renormalize_bake");
+    let plain = outputs("keep", false);
+    let unit = outputs("renormalize", true);
+    let kept = outputs("keep", true);
     for member in 0..2 {
         for level in 0..=2 {
             let width = 8 >> level;
@@ -750,7 +751,7 @@ fn up_to_date_until_the_normal_or_its_decode_settings_change() {
     assert_eq!((s.converted, s.up_to_date), (1, 0));
 }
 
-/// Task 6 carry: `coat_normal` defaults to `mips.normal = renormalize_bake` for its own self-bake, which must not
+/// Task 6 carry: `coat_normal`'s switch is on by default for its own self-bake, which must not
 /// make it a companion-bake target. Only roughness members widen from a `BakeJob`; one handed to a `_cnr` changes
 /// none of its bytes.
 #[test]
@@ -759,7 +760,7 @@ fn a_bake_job_on_a_coat_normal_changes_nothing() {
     let coat = registry
         .profile("cs-quality", Target::Cs, Subtype::CoatNormal)
         .unwrap();
-    assert_eq!(coat.mips.normal, NormalMips::RenormalizeBake);
+    assert!(coat.bakes_variance());
     let bytes = |bake: bool| {
         let d = tempfile::tempdir().unwrap();
         let n = bumpy_n(d.path(), 32, 0.0);
@@ -969,13 +970,11 @@ fn a_plain_normal_that_starts_baking_re_encodes_only_its_roughness() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::rename(bumpy_n(d.path(), 32, 0.0), dir.join("iron_n.png")).unwrap();
         std::fs::rename(rmaos(d.path(), 32), dir.join("iron_rmaos.png")).unwrap();
-        let toml = |opt_out: bool| {
-            let mut t =
-                format!("[files.\"textures/{folder}/iron_n.png\"]\nsubtype = \"{subtype}\"\n");
-            if opt_out {
-                // DECISIONS R6: an explicit `renormalize` opts out, as every plain normal behaved before.
-                t.push_str("mips.normal = \"renormalize\"\n");
-            }
+        let toml = |bake: bool| {
+            let t = format!(
+                "[files.\"textures/{folder}/iron_n.png\"]\nsubtype = \"{subtype}\"\n\
+                 [files.\"textures/{folder}/iron_rmaos.png\"]\nmips.variance_bake = {bake}\n"
+            );
             std::fs::write(d.path().join("in/sdc.toml"), t).unwrap();
         };
         let convert = || {
@@ -989,10 +988,10 @@ fn a_plain_normal_that_starts_baking_re_encodes_only_its_roughness() {
             let p = e.plan(req, &rep, &CancelToken::default()).unwrap();
             e.run(p, &rep, &CancelToken::default()).unwrap()
         };
-        toml(true);
+        toml(false);
         let s = convert();
         assert_eq!((s.converted, s.up_to_date), (2, 0), "{folder}");
-        toml(false);
+        toml(true);
         let s = convert();
         assert_eq!(
             (s.converted, s.up_to_date),

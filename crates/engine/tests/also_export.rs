@@ -313,6 +313,64 @@ fn the_also_phases_follow_the_requests_validate() {
     }
 }
 
+/// Note PU: an Advanced Skin set whose `_rfaos` bakes and a complex set whose `_m` is switched on: a second Also export
+/// writes and copies nothing in any folder. A plain `_n` that is baked equals its Vanilla twin, so that file is a copy.
+#[test]
+fn a_second_also_export_of_baking_sets_writes_nothing() {
+    let (_d, m, loc) = project(|m| {
+        steel(m);
+        let bumpy = |path: &Path| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            image::ImageBuffer::from_fn(16, 16, |x, _| {
+                image::Rgba([if x % 2 == 0 { 242u8 } else { 13 }, 128, 183, 255])
+            })
+            .save(path)
+            .unwrap();
+        };
+        let skin = m.join("textures/actors/skin");
+        gradient(&skin.join("body.png"));
+        bumpy(&skin.join("body_n.png"));
+        png(&skin.join("body_rfaos.png"), 16, 16, [90, 30, 200, 255]);
+        let wall = m.join("textures/clutter");
+        gradient(&wall.join("wall.png"));
+        bumpy(&wall.join("wall_n.png"));
+        png(&wall.join("wall_m.png"), 16, 16, [64, 204, 90, 255]);
+    });
+    let mut req = request(&m, &loc);
+    req.on_existing = OnExisting::IfChanged;
+    for s in [
+        "file:**/body_n.png.subtype=normal",
+        "file:**/wall_m.png.subtype=complex_material",
+        "file:**/wall_m.png.mips.variance_bake=true",
+    ] {
+        req.overrides.push(parse_set(s).unwrap());
+    }
+    let sp = spec(&loc, BOTH);
+    let run = || {
+        let s = also(req.clone(), &sp).0.unwrap();
+        let written = [Phase::Pbr, Phase::Vanilla, Phase::Cm].map(|p| {
+            let b = phase(&s, p);
+            assert_eq!((b.failed, b.validation_failed), (0, 0), "{p:?}: {b:?}");
+            b.converted
+        });
+        (s.copied, written)
+    };
+    let first = run();
+    assert!(first.1.iter().all(|&n| n > 0), "{first:?}");
+    let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
+    for (folder, key) in [
+        (&pbr, "textures/actors/skin/body_rfaos.dds"),
+        (&pbr, "textures/clutter/wall_m.dds"),
+        (&van, "textures/clutter/wall_m.dds"),
+    ] {
+        let r = record(folder, key);
+        assert!(r.sources.iter().any(|s| s.bake.is_some()), "{key} bakes");
+    }
+    let n = record(&van, "textures/actors/skin/body_n.dds");
+    assert!(!n.raw["copied_from"].is_null(), "the _n is a copy");
+    assert_eq!(run(), (0, [0; 3]), "the second export");
+}
+
 /// Note FM43: the vanilla presets encode a diffuse perceptually and cs-quality does not, so the Vanilla phase encodes
 /// the diffuse itself instead of copying the PBR output. The normal map has the same profile in both and is copied.
 #[test]

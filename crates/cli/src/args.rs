@@ -585,7 +585,7 @@ mod tests {
     #[test]
     fn a_valid_value_of_every_field_passes() {
         // The fields the diffuse profile below leaves out or holds as null.
-        const REST: [(&str, &str); 47] = [
+        const REST: [(&str, &str); 48] = [
             ("alpha.parallax", "true"),
             ("alpha.exr_straight", "true"),
             ("channels.swizzle", "rrr1"),
@@ -594,6 +594,7 @@ mod tests {
             ("mips.edge", "auto"),
             ("mips.anti_ringing", "true"),
             ("mips.kaiser_width", "4"),
+            ("mips.variance_bake", "true"),
             ("mips.coverage_rank", "box"),
             ("resize", "half"),
             ("resize_floor", "256"),

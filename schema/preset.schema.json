@@ -510,12 +510,20 @@
           "$ref": "#/$defs/MipLevels"
         },
         "normal": {
-          "$ref": "#/$defs/NormalMips"
+          "$ref": "#/$defs/NormalMips",
+          "description": "Ignored since 3.7 (Note PU) and kept so older files load: `variance_bake`, on the texture the bake writes into,\nis the switch."
         },
         "normal_base": {
           "$ref": "#/$defs/NormalBase",
           "default": "renormalize",
           "description": "Normal length after resizing. `renormalize` (default) stores unit vectors.\nAdvanced Skin detail normals and tangent-space normal outputs in formats that drop Z always start from unit length.\nFor other normal maps, `keep` preserves mip 0 as authored.\nOn XYZ tangent-space base normals and coat normals, lower mips carry the mean authored length,\nup to what XYZ can hold. Other normal maps renormalize lower mips."
+        },
+        "variance_bake": {
+          "description": "The variance bake: in the smaller mips, bumps of the normal map that are averaged away raise this texture's\nroughness (or lower its gloss). It reads the set's normal map, or a `coat_normal`'s own directions. Set on the\ntexture that is baked into. Unset: on for `rmaos`, `skin_rfaos` and `coat_normal`, off for `complex_material`.\nNo effect on any other type.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -719,12 +727,20 @@
           "$ref": "#/$defs/MipLevels"
         },
         "normal": {
-          "$ref": "#/$defs/NormalMips"
+          "$ref": "#/$defs/NormalMips",
+          "description": "Ignored since 3.7 (Note PU) and kept so older files load: `variance_bake`, on the texture the bake writes into,\nis the switch."
         },
         "normal_base": {
           "$ref": "#/$defs/NormalBase",
           "default": "renormalize",
           "description": "Normal length after resizing. `renormalize` (default) stores unit vectors.\nAdvanced Skin detail normals and tangent-space normal outputs in formats that drop Z always start from unit length.\nFor other normal maps, `keep` preserves mip 0 as authored.\nOn XYZ tangent-space base normals and coat normals, lower mips carry the mean authored length,\nup to what XYZ can hold. Other normal maps renormalize lower mips."
+        },
+        "variance_bake": {
+          "description": "The variance bake: in the smaller mips, bumps of the normal map that are averaged away raise this texture's\nroughness (or lower its gloss). It reads the set's normal map, or a `coat_normal`'s own directions. Set on the\ntexture that is baked into. Unset: on for `rmaos`, `skin_rfaos` and `coat_normal`, off for `complex_material`.\nNo effect on any other type.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1248,12 +1264,20 @@
           "$ref": "#/$defs/MipLevels"
         },
         "normal": {
-          "$ref": "#/$defs/NormalMips"
+          "$ref": "#/$defs/NormalMips",
+          "description": "Ignored since 3.7 (Note PU) and kept so older files load: `variance_bake`, on the texture the bake writes into,\nis the switch."
         },
         "normal_base": {
           "$ref": "#/$defs/NormalBase",
           "default": "renormalize",
           "description": "Normal length after resizing. `renormalize` (default) stores unit vectors.\nAdvanced Skin detail normals and tangent-space normal outputs in formats that drop Z always start from unit length.\nFor other normal maps, `keep` preserves mip 0 as authored.\nOn XYZ tangent-space base normals and coat normals, lower mips carry the mean authored length,\nup to what XYZ can hold. Other normal maps renormalize lower mips."
+        },
+        "variance_bake": {
+          "description": "The variance bake: in the smaller mips, bumps of the normal map that are averaged away raise this texture's\nroughness (or lower its gloss). It reads the set's normal map, or a `coat_normal`'s own directions. Set on the\ntexture that is baked into. Unset: on for `rmaos`, `skin_rfaos` and `coat_normal`, off for `complex_material`.\nNo effect on any other type.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "type": "object"

@@ -1287,6 +1287,8 @@ fn layered_profile_with(
     if prov.contains_key("mips.anti_ringing") {
         profile.mips.anti_ringing = false;
     }
+    // Note PU: retired the same way; every layer chain sets it.
+    profile.mips.normal = NormalMips::Renormalize;
     // Last: `filter_allowed` reads the final format, content, category and alpha policy.
     let dropped = unscoped_filter_falls_back(&mut profile, &mut prov, &sources);
     // Note LZ2: then the image, so an unscoped Kaiser the profile may use is judged too. A packed output's placeholder

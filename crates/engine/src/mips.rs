@@ -25,9 +25,9 @@
 //! complex `_m`'s gloss takes its levels from an unweighted r² chain of its own (r = 1 − g), except the smallest
 //! written one: that keeps the plain chain's value, or where a bake finds variance, the bake with half the constant
 //! (Notes PS1, PS3).
-//! A `_cnr` with `mips.normal = renormalize_bake` (the default) widens its own coat roughness (alpha) from its own
-//! mean unit directions (DECISIONS R2, LA3); `mips.normal` is inert on every other sub-type here: the `_n` -> `_rmaos` bake
-//! and the opt-in `normal` -> complex `_m` gloss bake (Note CL40) arrive through [`build_chain_with`].
+//! A `_cnr` whose `mips.variance_bake` is on (the default) widens its own coat roughness (alpha) from its own
+//! mean unit directions (DECISIONS R2, LA3); no other sub-type's switch is read here: the `_n` -> `_rmaos` bake
+//! and the `normal` -> complex `_m` gloss bake (Note CL40) arrive through [`build_chain_with`].
 use crate::bake::{baked_roughness, variance_add, NormalVariance};
 use crate::config::*;
 use crate::filter::AxisEdge;
@@ -787,7 +787,7 @@ fn bake_smallest_gloss(
 }
 
 /// `_cnr` self-bake (owner 2026-10-11, DECISIONS R2): the clamp `t` when a tangent normal whose alpha is declared
-/// Roughness (`coat_normal`) has `mips.normal = renormalize_bake` and keeps that data alpha, else `None`.
+/// Roughness (`coat_normal`) has its switch on ([`Profile::bakes_variance`]) and keeps that data alpha, else `None`.
 pub(crate) fn coat_self_bake(p: &Profile, domain: Domain, alpha_present: bool) -> Option<f64> {
     (matches!(
         p.subtype.normal_family(),
@@ -795,7 +795,7 @@ pub(crate) fn coat_self_bake(p: &Profile, domain: Domain, alpha_present: bool) -
             ChannelKind::Roughness
         )))
     ) && domain == Domain::Normal
-        && p.mips.normal == NormalMips::RenormalizeBake
+        && p.bakes_variance()
         && alpha_present
         && p.alpha.policy == AlphaPolicy::Data)
         .then_some(p.mips.bake_clamp)
@@ -834,14 +834,8 @@ pub(crate) mod tests {
 
     #[test]
     fn cnr_profiles_self_bake_by_default() {
-        assert_eq!(
-            profile(Subtype::CoatNormal).mips.normal,
-            NormalMips::RenormalizeBake
-        );
-        assert_eq!(
-            profile(Subtype::PbrNormal).mips.normal,
-            NormalMips::Renormalize
-        );
+        assert!(profile(Subtype::CoatNormal).bakes_variance());
+        assert!(!profile(Subtype::PbrNormal).bakes_variance());
     }
 
     #[test]
@@ -852,7 +846,7 @@ pub(crate) mod tests {
         }
         let (w, p) = coat(img);
         let mut off = p.clone();
-        off.mips.normal = NormalMips::Renormalize;
+        off.mips.variance_bake = Some(false);
         assert_eq!(build_chain(&w, &p), build_chain(&w, &off));
     }
 
@@ -885,7 +879,7 @@ pub(crate) mod tests {
         let mut p = profile(Subtype::CoatNormal);
         p.mips.normal_base = NormalBase::Keep;
         let baked = build_chain(&w, &p);
-        p.mips.normal = NormalMips::Renormalize;
+        p.mips.variance_bake = Some(false);
         let plain = build_chain(&w, &p);
         assert_eq!(plain[0], w.img);
         assert_eq!(baked[0], w.img);
@@ -940,11 +934,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn renormalize_turns_the_coat_self_bake_off() {
+    fn the_switch_turns_the_coat_self_bake_off() {
         let mut img = Rgba32F::new(2, 1, [0.8, 0.5, 0.9, 0.4]);
         img.px[1] = [0.2, 0.5, 0.9, 0.2];
         let (w, mut p) = coat(img);
-        p.mips.normal = NormalMips::Renormalize;
+        p.mips.variance_bake = Some(false);
         let c = build_chain(&w, &p);
         // Note PR7: no add, so √(mean r²) = √0.1, not the plain mean 0.3.
         assert!(
@@ -1033,7 +1027,7 @@ pub(crate) mod tests {
                 let cnr = work(image(|r| [0.0, 0.0, 1.0, r]), Domain::Normal, true);
                 let mut p = profile(Subtype::CoatNormal);
                 p.mips.normal_base = base;
-                p.mips.normal = NormalMips::Renormalize;
+                p.mips.variance_bake = Some(false);
                 let chain = build_chain(&cnr, &p);
                 assert_eq!(chain.len(), packed.len());
                 for (level, (a, b)) in chain.iter().zip(&packed).enumerate() {
@@ -1091,7 +1085,7 @@ pub(crate) mod tests {
             };
             let check = |st: Subtype, base: NormalBase, img: Rgba32F, c: usize| {
                 let mut p = profile(st);
-                p.mips.normal = NormalMips::Renormalize;
+                p.mips.variance_bake = Some(false);
                 p.mips.normal_base = base;
                 let chain = build_chain(&preprocess(img, &p), &p);
                 assert_eq!(chain[0].px[0][c], rough[0], "{st:?}: mip 0 as authored");

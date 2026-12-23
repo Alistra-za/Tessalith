@@ -2185,22 +2185,22 @@ fn rough_project(dir: &Path) -> (Vec<String>, Vec<RoughCase>) {
         "mix_rmaos.png.subtype=rmaos",
         "var_rmaos.png.subtype=rmaos",
         "off_rmaos.png.subtype=rmaos",
-        "off_n.png.mips.normal=renormalize",
+        "off_rmaos.png.mips.variance_bake=false",
         "skin_rfaos.png.subtype=skin_rfaos",
         "coat_r.png.subtype=coat_normal",
         "coat_r0.png.subtype=coat_normal",
-        "coat_r0.png.mips.normal=renormalize",
+        "coat_r0.png.mips.variance_bake=false",
         "coat_k.png.subtype=coat_normal",
         "coat_k.png.mips.normal_base=keep",
         "coat_k0.png.subtype=coat_normal",
         "coat_k0.png.mips.normal_base=keep",
-        "coat_k0.png.mips.normal=renormalize",
+        "coat_k0.png.mips.variance_bake=false",
         "open_rmaos.png.subtype=rmaos",
         "open_rmaos.png.mips.bake_clamp=1.0",
         "open_coat.png.subtype=coat_normal",
         "open_coat.png.mips.bake_clamp=1.0",
         "gm_m.png.subtype=complex_material",
-        "gm_n.png.mips.normal=renormalize_bake",
+        "gm_m.png.mips.variance_bake=true",
         "gp_m.png.subtype=complex_material",
         "gb_m.png.subtype=complex_material",
         "gb_m.png.alpha.policy=blend",
@@ -2813,7 +2813,7 @@ fn complex_m_gate_census() {
     for name in ["lim_m", "limbake_m"] {
         complex(name, top(generated_m(1)), &["mips.levels=3"]);
     }
-    // The gloss bakes, each opted in by the `_n` of its set.
+    // The gloss bakes, each switched on on the `_m`.
     let mut baked: Vec<String> = (0..8).map(|k| format!("bake{k:03}")).collect();
     baked.extend(["open000", "open001", "limbake", "gm"].map(String::from));
     for set in &baked {
@@ -2822,9 +2822,7 @@ fn complex_m_gate_census() {
         let normal = rgb64(|x, y| t4_normal(x, y, 1.));
         put_png(d, &format!("textures/g/{set}.png"), size(diffuse));
         put_png(d, &format!("textures/g/{set}_n.png"), size(normal));
-        sets.push(format!(
-            "file:**/g/{set}_n.png.mips.normal=renormalize_bake"
-        ));
+        sets.push(format!("file:**/g/{set}_m.png.mips.variance_bake=true"));
     }
     let mut rows = BTreeMap::new();
     let mut census = |plan: Plan, out: &Path| {

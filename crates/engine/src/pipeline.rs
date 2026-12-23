@@ -219,7 +219,7 @@ fn hook_resolve(p: &Path) -> PathBuf {
 
 /// Test hook (Note DM): SHA-256 of everything that decides a file's encoded bytes and validation verdict, so the
 /// encode-version guard pins it per sub-type without depending on ISA-specific encoder output. Covers the header,
-/// each level's quantised encoder input (length-prefixed), the resolved profile and the verdict.
+/// each level's quantised encoder input (length-prefixed), the manifest's profile hash and the verdict.
 #[cfg(feature = "test-hooks")]
 fn encode_input_sha256(header: &[u8], prep: &Prepared, p: &Profile, passed: bool) -> String {
     use sha2::{Digest, Sha256};
@@ -239,7 +239,7 @@ fn encode_input_sha256(header: &[u8], prep: &Prepared, p: &Profile, passed: bool
             }
         }
     }
-    h.update(crate::manifest::sha256_json(p).expect("profile json"));
+    h.update(crate::manifest::profile_sha256(p).expect("profile json"));
     h.update([passed as u8]);
     hex::encode(h.finalize())
 }
