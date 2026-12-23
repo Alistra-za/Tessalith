@@ -6385,16 +6385,18 @@ impl AppModel {
             // An empty recovery goes alone (FS-C105), and discovery runs again so the next older one is offered in this
             // load: a Save before the next open removes every indexed recovery, unseen ones included.
             while let Some(rec) = next.take() {
-                // The sets document (index 1) compares without the retired keys: a recovery that differs from the
-                // cleaned document by them alone is empty like an equal one (Note IO1).
-                let stripped = (i == 1)
-                    .then(|| crate::sets_doc::strip_removed_keys_in_text(&rec.text))
-                    .flatten();
-                let kind = match &stripped {
+                // The sets document (index 1) compares without the retired keys and with the sidecar's hash records: a
+                // recovery that differs by them alone is empty like an equal one (Notes IO1, PX).
+                let recovered = self
+                    .sets_doc
+                    .as_ref()
+                    .filter(|_| i == 1)
+                    .and_then(|s| s.recovered_text(&rec.text));
+                let kind = match &recovered {
                     Some((clean, _)) => rec.kind_of(clean, &path, Some(&doc_text)),
                     None => rec.kind(&path, Some(&doc_text)),
                 };
-                if let Some((_, keys)) = &stripped {
+                if let Some((_, keys)) = &recovered {
                     if kind == Recovery::Empty {
                         if let Some(s) = self.sets_doc.as_mut() {
                             s.add_dropped_keys(keys);
@@ -6456,9 +6458,9 @@ impl AppModel {
                 }
             }
             if let Some((t, rec)) = sets {
-                // `t` is already without the retired keys (Note IO1), so a recovery never puts them back.
+                // `t` is `recovered_text`: a restore never puts back a retired key or an older hash record.
                 let old = s.text();
-                s.restore_recovered(&t);
+                s.restore(&t);
                 if s.text() != old {
                     s.add_dropped_keys(&recovered_keys);
                     restored.push(rec);

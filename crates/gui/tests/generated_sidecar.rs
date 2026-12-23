@@ -765,3 +765,34 @@ fn a_preview_starts_a_missing_table_from_the_document() {
     s.record_changes(&gone).unwrap();
     assert!(s.sidecar_path().is_file(), "the writer writes it too");
 }
+
+/// Note PX: the drawer's Overwrite of a malformed sidecar after a run that only removed the last record: the refused
+/// run took it out of the document in memory, which was then never saved. Catches a repair that writes no table, so
+/// the next open reads the record from `sdc-project.toml` again.
+#[test]
+fn an_overwritten_sidecar_keeps_a_removal_of_the_last_record() {
+    use sdc_gui::sets_doc::{HashTable, SetsDoc, SideWrite};
+    use std::collections::{BTreeMap, BTreeSet};
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("sdc-project.toml"),
+        "[project]\ncs_pbr_sha256 = { a = \"1\" }\n",
+    )
+    .unwrap();
+    let mut s = SetsDoc::open(d.path());
+    let side = s.sidecar_path();
+    std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+    std::fs::write(&side, b"{not json").unwrap();
+    let refused = s
+        .record_table(HashTable::CsPbr, &BTreeMap::new(), &BTreeSet::new())
+        .unwrap();
+    let SideWrite::Refused { pending, .. } = refused else {
+        panic!("guard: {refused:?}");
+    };
+    let approved = engine::publish::sha256_hex(b"{not json");
+    assert_eq!(
+        s.overwrite_sidecar(&approved, &pending).unwrap(),
+        SideWrite::Written
+    );
+    assert_eq!(SetsDoc::open(d.path()).cs_pbr_shas(), BTreeMap::new());
+}
