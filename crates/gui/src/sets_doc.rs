@@ -108,6 +108,16 @@ fn side_table(o: &serde_json::Map<String, Json>) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// The record `side` holds under `key` as the document stores it (its inner `None`: an empty table); `None` when it
+/// holds none, so the document's own counts.
+fn side_record(side: &serde_json::Map<String, Json>, key: &str) -> Option<Option<Value>> {
+    match side.get(key)? {
+        Json::String(sha) if key == LAST_SHA => Some(Some(Value::from(sha.as_str()))),
+        Json::Object(o) if key != LAST_SHA => Some(shas_value(&side_table(o))),
+        _ => None,
+    }
+}
+
 /// Puts the records `side` holds into `doc`'s readable copy; whether that changed it.
 fn put_side_records(
     side: &serde_json::Map<String, Json>,
@@ -115,14 +125,38 @@ fn put_side_records(
 ) -> bool {
     let mut changed = false;
     for key in HASH_KEYS {
-        let v = match side.get(key) {
-            Some(Json::String(sha)) if key == LAST_SHA => Some(Value::from(sha.as_str())),
-            Some(Json::Object(o)) if key != LAST_SHA => shas_value(&side_table(o)),
-            _ => continue,
+        let Some(v) = side_record(side, key) else {
+            continue;
         };
         changed |= !project_value_same(doc, key, &v) && put_project(doc, key, v);
     }
     changed
+}
+
+/// A project text without the records `side` holds, and its comment lines, which can go with a removed key or header.
+/// A `[project]` that held nothing else goes too: a standard table `[project.<key>]` needs no such header.
+fn beside_side_records(
+    side: &serde_json::Map<String, Json>,
+    text: &str,
+) -> Option<(String, Vec<String>)> {
+    let text = text.replace("\r\n", "\n");
+    let mut doc: toml_edit::DocumentMut = text.parse().ok()?;
+    if let Some(p) = doc.get_mut("project").and_then(Item::as_table_like_mut) {
+        for key in HASH_KEYS {
+            if side_record(side, key).is_some() {
+                p.remove(key);
+            }
+        }
+        if p.is_empty() {
+            doc.remove("project");
+        }
+    }
+    let comments = text
+        .lines()
+        .filter(|l| l.trim_start().starts_with('#'))
+        .map(str::to_string)
+        .collect();
+    Some((doc.to_string(), comments))
 }
 
 /// `table` with one kind's delta applied per path: a hash recorded, `None` forgotten (`record_changes`, FS-C55).
@@ -1078,6 +1112,13 @@ impl SetsDoc {
         Some((doc.to_string(), keys))
     }
 
+    /// Note PX: whether two project texts differ by the hash records the sidecar holds alone, or by how those are
+    /// spelled (a standard, dotted or inline table).
+    pub(crate) fn same_beside_records(&self, a: &str, b: &str) -> bool {
+        let a = beside_side_records(&self.side, a);
+        a.is_some() && a == beside_side_records(&self.side, b)
+    }
+
     /// Note FC11, Task 13: merge `changes` into `_sdc/generated.json` under `_sdc/generated.lock`, held from the read
     /// to the rename, then record them in the document's copy (if writable). The file is read once, the changes are
     /// applied per path to what it holds (another instance's paths and kinds stay), and the result is published bound
@@ -1184,7 +1225,9 @@ impl SetsDoc {
     /// Task 13: Overwrite on a `Sidecar` row. Under the lock the file is read again and must still hold the bytes the
     /// row showed (`approved_sha256`), else `ChangedSinceApproved`. `pending` is merged into those bytes when they are
     /// JSON (another writer's entries stay), else into an empty map, and published bound to the approved hash. Needs no
-    /// document: it works while `sdc-project.toml` is read-only.
+    /// document: it works while `sdc-project.toml` is read-only. Note PX: bytes that are not JSON are replaced only while
+    /// `sdc-project.toml` is the file this document read (else an error): the new tables start from this document, and
+    /// would hide a record another window saved there since.
     pub fn overwrite_sidecar(
         &mut self,
         approved_sha256: &str,
@@ -1214,6 +1257,9 @@ impl SetsDoc {
                 });
             }
         };
+        if disk.is_none() && self.changed_on_disk() {
+            return Err(std::io::Error::other(SaveError::ChangedOnDisk.to_string()));
+        }
         let mut merged = disk.clone().unwrap_or_default();
         pending.apply(&mut merged, |kind| self.doc_shas(kind));
         // Bytes that were not JSON are always replaced; JSON that already holds the merge is left as it is.

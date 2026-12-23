@@ -1293,3 +1293,95 @@ fn older_hashes_leave_the_sets_document_clean_beside_a_files_restore() {
     let doc = m.sets_doc.as_ref().unwrap();
     assert!(!doc.is_dirty() && !doc.user_dirty());
 }
+
+/// The hash table of `a_newest_sets_recovery_with_only_older_hashes_leaves_the_older_edit` in every spelling TOML has
+/// for it, in the saved document and in the crashed ones.
+const SPELLINGS: [(&str, &str); 3] = [
+    (
+        "standard",
+        "[project.cs_pbr_sha256]\n\"a.json\" = \"HASH\"\n",
+    ),
+    ("dotted", "[project]\ncs_pbr_sha256.\"a.json\" = \"HASH\"\n"),
+    (
+        "inline",
+        "[project]\ncs_pbr_sha256 = { \"a.json\" = \"HASH\" }\n",
+    ),
+];
+const ROCK: &str = "\n[[sets]]\nid = 'landscape/rock01'\n";
+
+/// `sdc-project.toml` = `saved`, a sidecar that records `a.json` as "new", then one crash per text, oldest first.
+fn crashed_sets(dir: &Path, saved: &str, crashes: &[&str]) -> (PathBuf, PathBuf) {
+    let root = mod_folder(dir);
+    let file = root.join("sdc-project.toml");
+    std::fs::write(&file, saved).unwrap();
+    age(&file, 86_400);
+    std::fs::create_dir_all(root.join("_sdc")).unwrap();
+    std::fs::write(
+        root.join("_sdc/generated.json"),
+        r#"{"cs_pbr_sha256":{"a.json":"new"}}"#,
+    )
+    .unwrap();
+    let mut newest = PathBuf::new();
+    for text in crashes {
+        newest = crash(&file, text);
+    }
+    (root, newest)
+}
+
+/// Catches a comparison of the texts with the records written into them: a record that is replaced is spelled inline,
+/// one that is equal keeps its spelling, so the texts differ though the content does not.
+#[test]
+fn older_hashes_are_nothing_to_restore_however_the_table_is_spelled() {
+    for (saved_as, saved) in SPELLINGS {
+        for (crashed_as, crashed) in SPELLINGS {
+            let case = format!("saved {saved_as}, crashed {crashed_as}");
+            let d = tempfile::tempdir().unwrap();
+            let hashes = format!("{}{ROCK}", crashed.replace("HASH", "old"));
+            let (root, newest) = crashed_sets(
+                d.path(),
+                &format!("{}{ROCK}", saved.replace("HASH", "new")),
+                &[&format!("{hashes}roughness_scale = 0.5\n"), &hashes],
+            );
+            let mut m = open(root.clone());
+            assert!(
+                sets_text(&m).contains("roughness_scale = 0.5"),
+                "{case}: {}",
+                sets_text(&m)
+            );
+            assert!(!newest.exists(), "{case}: discarded");
+            edit_sets(&mut m);
+            m.save().unwrap();
+            drop(m);
+            let again = sets_text(&open(root));
+            assert!(again.contains("roughness_scale = 0.5"), "{case}: {again}");
+            assert!(
+                again.contains("\"new\"") && !again.contains("\"old\""),
+                "{case}: {again}"
+            );
+        }
+    }
+}
+
+/// One character beside the records is an edit, a comment's included. Catches a comparison that drops more than the
+/// records: the values of `[[sets]]`, or the comments of a `[project]` that holds nothing else.
+#[test]
+fn one_character_beside_the_hashes_is_offered() {
+    for (spelled, table) in SPELLINGS {
+        for (was, is) in [
+            ("roughness_scale = 0.5", "roughness_scale = 0.6"),
+            ("# note 1", "# note 2"),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let saved = format!("# note 1\n{table}{ROCK}roughness_scale = 0.5\n");
+            let (root, newest) = crashed_sets(
+                d.path(),
+                &saved.replace("HASH", "new"),
+                &[&saved.replace("HASH", "old").replace(was, is)],
+            );
+            let m = open(root);
+            assert!(restore_toast(&m), "{spelled}, {is}: {}", sets_text(&m));
+            assert!(newest.exists(), "{spelled}, {is}");
+            assert!(!sets_text(&m).contains("\"old\""), "{spelled}, {is}");
+        }
+    }
+}

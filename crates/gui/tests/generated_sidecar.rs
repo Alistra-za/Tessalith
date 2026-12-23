@@ -796,3 +796,70 @@ fn an_overwritten_sidecar_keeps_a_removal_of_the_last_record() {
     );
     assert_eq!(SetsDoc::open(d.path()).cs_pbr_shas(), BTreeMap::new());
 }
+
+/// Note PX: two windows and a malformed sidecar. A removes the last record and saves; B then records `b`, which only
+/// `sdc-project.toml` holds. A's Overwrite would seed the new table from A's older document, and the table hides `b`
+/// at the next open. Catches a repair that does not look at the file A read.
+#[test]
+fn an_overwritten_sidecar_never_hides_another_windows_record() {
+    use sdc_gui::sets_doc::{HashTable, SetsDoc, SideWrite};
+    use std::collections::{BTreeMap, BTreeSet};
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("sdc-project.toml"),
+        "[project]\ncs_pbr_sha256 = { a = \"1\" }\n",
+    )
+    .unwrap();
+    let none = BTreeSet::new();
+    let mut a = SetsDoc::open(d.path());
+    let side = a.sidecar_path();
+    std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+    std::fs::write(&side, b"{not json").unwrap();
+    let refused = a
+        .record_table(HashTable::CsPbr, &BTreeMap::new(), &none)
+        .unwrap();
+    let SideWrite::Refused { pending, .. } = refused else {
+        panic!("guard: {refused:?}");
+    };
+    a.save(false).unwrap();
+    let b_record = BTreeMap::from([("b".to_string(), "2".to_string())]);
+    let mut b = SetsDoc::open(d.path());
+    b.record_table(HashTable::CsPbr, &b_record, &none).unwrap();
+    b.save(false).unwrap();
+
+    let approved = engine::publish::sha256_hex(b"{not json");
+    assert!(a.overwrite_sidecar(&approved, &pending).is_err());
+    assert_eq!(std::fs::read(&side).unwrap(), b"{not json");
+    assert_eq!(SetsDoc::open(d.path()).cs_pbr_shas(), b_record);
+
+    a.reload();
+    assert_eq!(
+        a.overwrite_sidecar(&approved, &pending).unwrap(),
+        SideWrite::Written
+    );
+    assert_eq!(SetsDoc::open(d.path()).cs_pbr_shas(), b_record);
+}
+
+/// The same refusal through the drawer: the question a Save asks about a changed file, and the row stays.
+#[test]
+fn a_sidecar_overwrite_asks_about_a_changed_project_file() {
+    use sdc_gui::model::{Dialog, DocKind};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = record_only_in_the_document(d.path());
+    let doc = m.sets_doc.as_ref().unwrap();
+    let (side, toml) = (doc.sidecar_path(), doc.path().to_path_buf());
+    std::fs::write(&side, b"{not json").unwrap();
+    export_through(&mut m);
+    idle_long(&mut m);
+    select_sidecar_rows(&mut m);
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("{text}# another window\n")).unwrap();
+    m.overwrite_not_written().unwrap();
+    assert!(
+        matches!(m.dialog, Some(Dialog::ExternalChange(DocKind::Project))),
+        "{:?}",
+        m.dialog
+    );
+    assert_eq!(std::fs::read(&side).unwrap(), b"{not json");
+    select_sidecar_rows(&mut m);
+}
