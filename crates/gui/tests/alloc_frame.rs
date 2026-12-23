@@ -2177,3 +2177,22 @@ fn a_settled_meshes_frame_with_cards_stays_within_its_allocation_budget() {
         "a settled Meshes cards frame made {largest} allocation calls, budget {MESHES_CARDS_FRAME_CALLS}"
     );
 }
+
+/// Note PX: the export blocks are asked for many times a frame. Comparing their key, the Also folders' names included,
+/// allocates nothing.
+#[test]
+fn cached_export_blocks_with_an_also_tick_do_not_allocate() {
+    use sdc_gui::model::pbr_export::export_blocks;
+    // A model with no scan database, as in `an_idle_cs_cards_lookup_does_not_copy_the_settings`.
+    let tmp = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened(tmp.path());
+    m.set_also_location(&tmp.path().join("mods"));
+    m.set_also_tick(engine::presets::AlsoTarget::Vanilla, true);
+    m.set_also_settings(|c| c.names.vanilla = Some("Custom vanilla".into()));
+    assert!(m.also_on());
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let first = export_blocks(&m);
+    let (second, calls, _) = counted(|| export_blocks(&m));
+    assert!(std::sync::Arc::ptr_eq(&first, &second), "recomputed");
+    assert_eq!(calls, 0, "a cached list allocated");
+}

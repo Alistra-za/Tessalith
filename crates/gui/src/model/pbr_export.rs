@@ -483,15 +483,8 @@ fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
     let mut out = vec![];
     // Note HL: an export folder picked after the target mod, or a hand-edited `target_mod`, still overlaps it.
     let target = m.sets_doc.as_ref().and_then(|d| d.target_mod());
-    if let Some((t, e)) = target.zip(m.export_folder_chosen()) {
-        if super::target_mod::overlaps(&t, &e) {
-            out.push(ExportIssue {
-                set_id: String::new(),
-                set_key: String::new(),
-                text: super::target_mod::TARGET_IS_EXPORT.into(),
-                fix: None,
-            });
-        }
+    if target.is_some_and(|t| m.export_overlaps(&t)) {
+        out.push(general(super::target_mod::TARGET_IS_EXPORT.into()));
     }
     // Note HF9: a set outside the run gates nothing; the project-wide checks below still block.
     for v in set_views(m).iter().filter(|v| m.in_run(&v.key)) {

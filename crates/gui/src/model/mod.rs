@@ -767,6 +767,9 @@ pub(crate) struct ViewKey {
     doc: u64,
     root: Option<PathBuf>,
     export_root: PathBuf,
+    /// Note PX: `AppModel::also_outputs`, which the target mod's overlap block reads: a rename of the Vanilla or CM
+    /// folder, or a second tick, moves nothing else here.
+    also_folders: Arc<[PathBuf]>,
     target: Target,
     /// The scan database the statics rule read (design §5.1): a new scan changes the export blocks.
     scan_db: Option<PathBuf>,
@@ -780,8 +783,8 @@ pub(crate) struct ViewKey {
     scope: u64,
 }
 
-/// `AppModel::output_root()` kept with what it is worked out from, so `view_key_matches` can read it without building
-/// the path again. The inputs are the ones `review::writes_key` names for it: the Also ticks (`sdc.toml`, `project`),
+/// `AppModel::output_root()` and `also_outputs()` kept with what they are worked out from, so `view_key_matches` can read
+/// them without building a path again. The inputs are the ones `review::writes_key` names for the root: the Also ticks (`sdc.toml`, `project`),
 /// the Also location and the export folder (`sdc-project.toml`, `doc`), the folder names (`root`), `gui.toml`'s folder
 /// when there is no document (`settings_export`), the target, and whether either document is read-only.
 pub(crate) struct OutputMemo {
@@ -793,6 +796,7 @@ pub(crate) struct OutputMemo {
     root: Option<PathBuf>,
     settings_export: Option<PathBuf>,
     path: PathBuf,
+    also: Arc<[PathBuf]>,
 }
 
 impl OutputMemo {
@@ -809,10 +813,11 @@ impl OutputMemo {
             root: m.root.clone(),
             settings_export: m.settings.export_folder.clone(),
             path: m.output_root(),
+            also: m.also_outputs().into(),
         }
     }
 
-    /// Whether `path` was worked out from what the model holds now. No allocation.
+    /// Whether the folders were worked out from what the model holds now. No allocation.
     fn current(&self, m: &AppModel) -> bool {
         self.project
             == m.project
@@ -5378,6 +5383,7 @@ impl AppModel {
             doc,
             root,
             export_root,
+            also_folders,
             target,
             scan_db,
             scan,
@@ -5400,12 +5406,19 @@ impl AppModel {
             && *target_mod_rev == self.target_mod_rev
             && *scope == self.view_scope_rev()
             && {
-                let mut memo = self.output_root_memo.borrow_mut();
-                if !memo.as_ref().is_some_and(|o| o.current(self)) {
-                    *memo = Some(OutputMemo::new(self));
-                }
-                memo.as_ref().is_some_and(|o| o.path == *export_root)
+                let memo = self.output_memo();
+                memo.path == *export_root && memo.also == *also_folders
             }
+    }
+
+    /// The remembered output folders, worked out again once an input of theirs moved.
+    fn output_memo(&self) -> std::cell::Ref<'_, OutputMemo> {
+        let memo = &self.output_root_memo;
+        if !memo.borrow().as_ref().is_some_and(|o| o.current(self)) {
+            let new = OutputMemo::new(self);
+            *memo.borrow_mut() = Some(new);
+        }
+        std::cell::Ref::map(memo.borrow(), |o| o.as_ref().expect("filled above"))
     }
 
     /// Everything `sets::views` and `pbr_export::export_blocks` read (DECISIONS Note Y7).
@@ -5420,6 +5433,7 @@ impl AppModel {
             root: self.root.clone(),
             // Note CN: the PBR folder while a tick is on, so the JSON paths follow a tick at once.
             export_root: self.output_root(),
+            also_folders: self.output_memo().also.clone(),
             target: self.target,
             scan_db: self.scan_db.clone(),
             scan: self.scan_stamp,

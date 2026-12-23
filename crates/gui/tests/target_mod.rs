@@ -1625,3 +1625,133 @@ fn a_set_with_no_entry_gets_no_no_albedo_row() {
         .all(|(v, _)| v.id != id));
     assert!(!row(&m));
 }
+
+// ---- the Also export's folders and the target mod (Note PX) ----
+
+use engine::presets::AlsoTarget;
+
+/// `plain` with the Also folders (`textures PBR`, `textures Vanilla`, `textures CM`) under `dir/mods`, saved.
+fn with_also(dir: &Path, ticks: &[AlsoTarget]) -> AppModel {
+    let mut m = plain(dir);
+    m.set_also_location(&dir.join("mods"));
+    for t in ticks {
+        m.set_also_tick(*t, true);
+    }
+    assert_eq!(m.also_on(), !ticks.is_empty(), "guard: the cs mode");
+    idle(&mut m);
+    m.save().unwrap();
+    m
+}
+
+/// Catches a check of the PBR folder alone, one of all three folders whatever the ticks, and one that takes a CM tick
+/// for the CM folder only (its export writes the Vanilla folder too).
+#[test]
+fn an_also_folder_that_is_the_target_mod_blocks() {
+    use AlsoTarget::{Cm, Vanilla};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_also(d.path(), &[]);
+    let mods = d.path().join("mods");
+    let folder = |n: &str| mods.join(format!("textures {n}"));
+    let mut cases = vec![(mods.clone(), true, true)];
+    for (name, vanilla, cm) in [
+        ("PBR", true, true),
+        ("Vanilla", true, true),
+        ("CM", false, true),
+    ] {
+        cases.push((folder(name), vanilla, cm));
+        cases.push((folder(name).join("sub"), vanilla, cm));
+    }
+    for (target, vanilla, cm) in cases {
+        assert_eq!(m.set_target_mod(Some(target.clone())), Ok(()));
+        assert!(!blocked_row(&m), "no tick: {target:?}");
+        for (tick, blocked) in [(Vanilla, vanilla), (Cm, cm)] {
+            m.set_also_tick(tick, true);
+            assert_eq!(blocked_row(&m), blocked, "{tick:?}: {target:?}");
+            m.set_also_tick(tick, false);
+        }
+        idle(&mut m);
+        m.save().unwrap();
+    }
+}
+
+/// MO2's `mods` folder as the location holds the target mod beside the Also folders. Catches a check of the location.
+#[test]
+fn a_mods_folder_as_location_is_fine() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_also(d.path(), &[AlsoTarget::Vanilla, AlsoTarget::Cm]);
+    let target = d.path().join("mods/My Mod");
+    assert_eq!(m.set_target_mod(Some(target)), Ok(()));
+    assert!(!blocked_row(&m));
+}
+
+/// Neither rename moves the PBR folder. Read before the plan the edit starts lands: that plan would rebuild the blocks
+/// whatever their key holds. Catches a key without the Vanilla folder's name.
+#[test]
+fn renaming_the_vanilla_folder_refreshes_the_block() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_also(d.path(), &[AlsoTarget::Vanilla]);
+    m.set_target_mod(Some(d.path().join("mods/My Mod")))
+        .unwrap();
+    assert!(!blocked_row(&m));
+    m.set_also_settings(|c| c.names.vanilla = Some("My Mod".into()));
+    assert!(blocked_row(&m), "renamed onto the target");
+    m.set_also_settings(|c| c.names.vanilla = None);
+    assert!(!blocked_row(&m), "renamed back");
+}
+
+#[test]
+fn a_target_mod_picked_onto_an_also_folder_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_also(d.path(), &[AlsoTarget::Vanilla]);
+    let before = std::fs::read_to_string(project_file(&m)).unwrap();
+    let mods = d.path().join("mods");
+    for bad in [
+        mods.join("textures PBR"),
+        mods.join("textures Vanilla"),
+        mods.join("textures Vanilla/sub"),
+        mods.clone(),
+    ] {
+        assert_eq!(
+            m.set_target_mod(Some(bad.clone())),
+            Err(TARGET_IS_EXPORT),
+            "{bad:?}"
+        );
+        assert_eq!(std::fs::read_to_string(project_file(&m)).unwrap(), before);
+    }
+    assert_eq!(m.set_target_mod(Some(mods.join("textures CM"))), Ok(()));
+}
+
+/// Note HF9: the ticks do not run in a scoped export, so a Vanilla folder it never writes does not gate it.
+#[test]
+fn an_export_of_one_set_is_not_blocked_by_the_vanilla_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = skyrim_shaped(d.path());
+    m.set_also_location(&d.path().join("mods"));
+    m.set_target_mod(Some(d.path().join("mods/textures Vanilla")))
+        .unwrap();
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    idle(&mut m);
+    assert!(blocked_row(&m), "the whole project");
+    let key = sdc_gui::model::sets::views(&m)[0].key.clone();
+    m.export_sets([key].into(), "Export set".into());
+    assert!(m.export_scope().is_some(), "guard: Review of one set");
+    assert!(!blocked_row(&m));
+    m.close_review();
+    assert!(blocked_row(&m), "the whole project again");
+}
+
+/// With no export folder chosen nothing is written, and the Also folders fall back to names under the opened folder.
+/// Catches a check of that fallback, which refuses a mod opened as its own target.
+#[test]
+fn a_tick_without_an_export_folder_refuses_no_target() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut m = AppModel::new(Default::default(), None, session());
+    m.open_folder(root.clone());
+    idle(&mut m);
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    assert!(m.also_on() && m.export_folder_chosen().is_none(), "guard");
+    assert_eq!(m.set_target_mod(Some(root)), Ok(()));
+    assert!(!blocked_row(&m));
+}
