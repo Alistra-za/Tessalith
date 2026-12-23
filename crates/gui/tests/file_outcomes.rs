@@ -754,6 +754,13 @@ fn a_preview_collects_no_outcome_data() {
     assert_eq!((p.files.len(), p.refused.len()), (2, 1));
     assert!(p.sets.is_empty() && p.omissions.is_empty(), "{p:?}");
     let d = tempfile::tempdir().unwrap();
+    let mut m = cm(d.path());
+    m.set_cm_export("m/bolt", true);
+    idle_long(&mut m);
+    let p = sdc_gui::model::cm_json::prepare(&m).unwrap();
+    assert_eq!((p.files.len(), p.notes.len()), (1, 1));
+    assert!(p.sets.is_empty() && p.omissions.is_empty(), "{p:?}");
+    let d = tempfile::tempdir().unwrap();
     let m = crate::pbr_export::vanilla_borrow(d.path()).0;
     let p = sdc_gui::model::pbr_export::prepare(&m).unwrap();
     assert!(p.copies.len() == 1 && p.copies[0].3.is_empty(), "{p:?}");
@@ -766,4 +773,60 @@ fn a_preview_collects_no_outcome_data() {
     idle_long(&mut m);
     let p = sdc_gui::model::xpmf_json::prepare(&m).unwrap();
     assert!(p.notes.len() == 1 && p.omissions.is_empty(), "{p:?}");
+}
+
+/// Two entries with one id, the block on the second: the CS PBR writer reads both, so an excluded set names its files.
+/// Catches the first entry deciding, as it does for the other kinds.
+#[test]
+fn a_block_on_a_repeated_set_entry_is_left_out_too() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::cs_pbr_export::with_blocks(d.path());
+    m.save().unwrap();
+    let path = m.sets_doc.as_ref().unwrap().path().to_path_buf();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let first = format!("[[sets]]\nid = \"{ROCK}\"\n\n[[sets]]");
+    let text = text.replacen("[[sets]]", &first, 1);
+    std::fs::write(&path, text).unwrap();
+    m.reload_documents();
+    idle_long(&mut m);
+    let ids = m.sets_doc.as_ref().unwrap().entries();
+    let ids = ids.iter().filter(|e| e.id == ROCK).count();
+    assert_eq!(ids, 2, "guard");
+    export(&mut m);
+    assert_eq!(files_of(&m, FileKind::CsPbr).len(), 3);
+    let mut m = excluded(m, ROCK);
+    export(&mut m);
+    assert!(files_of(&m, FileKind::CsPbr).is_empty());
+    let mine = m.export.omissions.iter();
+    let mine: Vec<_> = mine.filter(|o| o.kind == FileKind::CsPbr).collect();
+    let left_out = omitted(FileKind::CsPbr, ROCK, "left out of this export", false);
+    assert_eq!(mine, [&left_out]);
+}
+
+/// Review asks whether a set is in the run only for one with a slot command, and an export indexes what it said before
+/// only when there is more to say.
+#[test]
+fn outcome_data_costs_nothing_where_there_is_none() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::cs_pbr_export::with_blocks(d.path());
+    m.set_cs_statics(ROCK, sdc_gui::model::cs_pbr::Statics::Always);
+    idle_long(&mut m);
+    let entries = |m: &AppModel| {
+        sdc_gui::model::pbr_export::prepare(m)
+            .unwrap()
+            .entries
+            .len()
+    };
+    assert_eq!(entries(&m), 1);
+    let asked = hot_calls(Hot::RunAsks);
+    entries(&m);
+    assert_eq!(hot_calls(Hot::RunAsks) - asked, 0);
+    let indexed = hot_calls(Hot::OutcomesIndexed);
+    export(&mut m);
+    let kinds: Vec<_> = m.export.files.iter().map(|f| f.kind).collect();
+    use FileKind::{CsPbr, PgPatcher};
+    assert_eq!(kinds, [PgPatcher, CsPbr, CsPbr, CsPbr]);
+    // The CS PBR files meet the PGPatcher JSON; the complex material and hair finishers add none.
+    assert_eq!(hot_calls(Hot::OutcomesIndexed) - indexed, 1);
 }

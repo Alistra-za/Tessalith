@@ -361,11 +361,17 @@ pub enum Hot {
     HairFlowAsks,
     /// The files a hair JSON finish reads and hashes.
     HairFileReads,
+    /// The sets visited to name the set of a recorded hair JSON.
+    HairOwnerVisits,
+    /// `AppModel::in_run`.
+    RunAsks,
+    /// The earlier outcomes `ExportModel::take_in` indexes.
+    OutcomesIndexed,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 11] = const { [const { std::cell::Cell::new(0) }; 11] };
+    static HOT: [std::cell::Cell<u64>; 14] = const { [const { std::cell::Cell::new(0) }; 14] };
 }
 
 #[cfg(feature = "test-hooks")]

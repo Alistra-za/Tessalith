@@ -22,6 +22,15 @@ impl AppModel {
         self.in_run(&engine::sets::set_key(&self.sets_root(), id))
     }
 
+    /// `in_run` for `v`. One without files of its own has no key, and its group and scope know it by its id.
+    pub(super) fn view_in_run(&self, v: &super::sets::SetView) -> bool {
+        if v.key.is_empty() {
+            self.in_run_id(&v.id)
+        } else {
+            self.in_run(&v.key)
+        }
+    }
+
     /// The Export set / group / N sets that Review or the running export is for.
     pub fn export_scope(&self) -> Option<&ExportScope> {
         if self.whole_view.get() {

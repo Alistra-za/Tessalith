@@ -95,7 +95,7 @@ impl AppModel {
         v || c
     }
 
-    /// Note HF9: the ticks run on a whole-project export only (owner: "Also export can be left to a whole project
+    /// Note HF10: the ticks run on a whole-project export only (owner: "Also export can be left to a whole project
     /// export"), so they neither open Review for a scoped one nor gate it.
     pub fn also_runs(&self) -> bool {
         self.also_on() && self.export_scope().is_none()

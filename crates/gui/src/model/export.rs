@@ -559,11 +559,21 @@ impl ExportModel {
     pub(super) fn take_in(&mut self, f: Finishing) {
         self.notes.extend(f.notes);
         self.pending_rows.extend(f.refused);
+        self.add_files(f.files);
+        self.add_omissions(f.omissions);
+    }
+
+    fn add_files(&mut self, files: Vec<FileOutcome>) {
+        if files.is_empty() {
+            return;
+        }
         let mut at: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, old) in self.files.iter().enumerate() {
+            #[cfg(feature = "test-hooks")]
+            super::hot(super::Hot::OutcomesIndexed);
             at.entry(path_key(&old.path)).or_default().push(i);
         }
-        for new in f.files {
+        for new in files {
             let near = at.entry(path_key(&new.path)).or_default();
             // The key may join two files (`path_key`), so the disk decides.
             let same = |old: &FileOutcome| {
@@ -586,10 +596,16 @@ impl ExportModel {
                 }
             }
         }
+    }
+
+    fn add_omissions(&mut self, omissions: Vec<Omission>) {
+        if omissions.is_empty() {
+            return;
+        }
         // `why` names what the set lacks (an EDID, a texture, a folder), so two of one set stay apart.
         let key = |o: &Omission| (o.kind, fold_id(&o.set), o.why.to_lowercase());
         let mut seen: HashSet<_> = self.omissions.iter().map(key).collect();
-        let new = f.omissions.into_iter().filter(|o| seen.insert(key(o)));
+        let new = omissions.into_iter().filter(|o| seen.insert(key(o)));
         self.omissions.extend(new);
     }
 

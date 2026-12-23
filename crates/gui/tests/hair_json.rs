@@ -829,6 +829,26 @@ fn key_of(m: &AppModel, id: &str) -> String {
         .clone()
 }
 
+/// The set of a recorded JSON is asked for by an export only: it visits every set.
+#[test]
+fn review_does_not_look_for_the_set_of_a_recorded_json() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    textures(&root.join("wigs"), "x", true);
+    let mut m = open(d.path(), &root, &entries("wigs/", "x", false));
+    export(&mut m);
+    std::fs::remove_file(root.join("wigs/x_flow.png")).unwrap();
+    m.replan();
+    idle_long(&mut m);
+    let before = hot_calls(Hot::HairOwnerVisits);
+    assert_eq!(lines(&m).len(), 1, "guard: the recorded JSON");
+    assert_eq!(hot_calls(Hot::HairOwnerVisits) - before, 0);
+    export(&mut m);
+    assert!(hot_calls(Hot::HairOwnerVisits) > before);
+    assert_eq!(m.export.files[0].set.as_deref(), Some("wigs/x"));
+}
+
 /// Both sets are packed on disk and their JSON was deleted: a run of `a` alone, and one with `b`'s group left out, write
 /// `a`'s again and not `b`'s, though the manifest and the hash record name both.
 #[test]
@@ -903,12 +923,37 @@ fn a_partial_export_clears_only_a_wrong_flag_of_a_gone_texture() {
         check(&m, X_N, false, Some(before));
         remove_x(&mut m, &hair, &["x.png", "x_n.png", "x_flow.png"]);
         scope_to(&mut m, "keep");
+        // A JSON the run keeps is not due: Review doesn't list it, and it has no outcome.
+        assert_eq!(lines(&m).len(), usize::from(wrong));
         m.export_from_review();
         idle_long(&mut m);
         assert!(m.export.summary.is_some());
         check(&m, X_N, false, Some(if wrong { CLEARED } else { before }));
+        let states = |m: &AppModel| -> Vec<_> {
+            assert_eq!(m.export.omissions, []);
+            m.export.files.iter().map(|f| f.state).collect()
+        };
+        let replaced = [FileState::Replaced];
+        assert_eq!(states(&m), if wrong { &replaced[..] } else { &[] });
         export(&mut m);
         check(&m, X_N, false, Some(CLEARED));
+        let written = if wrong {
+            FileState::Current
+        } else {
+            FileState::Replaced
+        };
+        assert_eq!(states(&m), [written]);
+        // Only a whole export is to write it, and without the normal it can't.
+        std::fs::remove_file(out(&m, X_N)).unwrap();
+        assert_eq!(lines(&m).len(), 1);
+        export(&mut m);
+        assert_eq!(states(&m), [FileState::Failed]);
+        assert_eq!(json_at(&m, X_N).as_deref(), Some(CLEARED));
+        scope_to(&mut m, "keep");
+        assert_eq!(lines(&m), []);
+        m.export_from_review();
+        idle_long(&mut m);
+        assert_eq!(states(&m), []);
     }
 }
 
@@ -1124,6 +1169,13 @@ fn retype_to_complex(blocked: bool) {
     export(&mut m);
     let kinds: Vec<_> = m.export.omissions.iter().map(|o| o.kind).collect();
     assert_eq!(kinds, [FileKind::ComplexMaterial]);
+    // It stays so once the texture is gone. The blocked one is still packed on disk.
+    m.set_group_excluded("Out", false).unwrap();
+    remove_x(&mut m, &root.join("misc"), &["x_m.png"]);
+    export(&mut m);
+    let hair = m.export.files.iter().filter(|f| f.kind == FileKind::Hair);
+    let failed = hair.filter(|f| f.state == FileState::Failed).count();
+    assert_eq!(failed, 0, "{:?}", m.export.files);
 }
 
 #[test]

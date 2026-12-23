@@ -1721,7 +1721,7 @@ fn a_target_mod_picked_onto_an_also_folder_is_refused() {
     assert_eq!(m.set_target_mod(Some(mods.join("textures CM"))), Ok(()));
 }
 
-/// Note HF9: the ticks do not run in a scoped export, so a Vanilla folder it never writes does not gate it.
+/// Note HF10: the ticks do not run in a scoped export, so a Vanilla folder it never writes does not gate it.
 #[test]
 fn an_export_of_one_set_is_not_blocked_by_the_vanilla_folder() {
     let d = tempfile::tempdir().unwrap();

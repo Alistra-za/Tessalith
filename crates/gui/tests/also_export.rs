@@ -2160,3 +2160,45 @@ fn a_failed_plan_keeps_its_exit_code() {
     m.replan();
     assert_eq!(m.plan_exit_code, None);
 }
+
+/// A card with no files of its own has no engine key, so only its document id says that its group is left out. Catches
+/// the empty key asked instead: a failure for a set the user excluded.
+#[test]
+fn an_excluded_keyless_set_is_no_failure() {
+    use engine::outcome::{FileKind, Omission};
+    use sdc_gui::model::cs_pbr::Kind;
+    use sdc_gui::model::set_groups::GroupTarget;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path());
+    let SetTarget::Id(id) = add_keyless_pbr(&mut m) else {
+        panic!("guard: a card without a key");
+    };
+    // Its lender is left out too and was never exported, so the entry names files that are not there.
+    let group = GroupTarget::New("Out".into());
+    m.move_to_group(&[id.clone(), steel_id(&m)], group).unwrap();
+    m.set_group_excluded("Out", true).unwrap();
+    let entry = |m: &mut AppModel| -> Omission {
+        idle_long(m);
+        export(m);
+        let of = m.export.omissions.iter();
+        let mut of = of.filter(|o| o.kind == FileKind::PgPatcher && o.set == id);
+        let found = of
+            .next()
+            .unwrap_or_else(|| panic!("{:?} {:?}", m.export.omissions, m.export.notes))
+            .clone();
+        assert_eq!(of.next(), None);
+        found
+    };
+    let o = entry(&mut m);
+    assert_eq!((o.why.as_str(), o.failure), ("not exported yet", false));
+    let json = |f: &&engine::outcome::FileOutcome| f.kind == FileKind::PgPatcher;
+    assert_eq!(m.export.files.iter().find(json), None, "nothing was due");
+    // With a texture-set block, statics on Auto and no scan.
+    m.add_cs_block(&id, Kind::Txst);
+    let o = entry(&mut m);
+    assert!(
+        o.why.starts_with("the scan database cannot be read"),
+        "{o:?}"
+    );
+    assert!(!o.failure);
+}

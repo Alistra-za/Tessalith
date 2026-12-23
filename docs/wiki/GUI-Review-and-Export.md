@@ -94,7 +94,7 @@ When an export leaves files alone because they aren't Tessalith's ([the rule](Va
 ![The Files tab's Not written (4) section: Select all, four files with a box, the path and the reason (one ticked, one unreadable with its box off), then Overwrite 1 selected file and Keep these 4 files.](../img/gui/GUI-Review-and-Export/files-not-written.png)
 
 1. Tick the files to replace, or **Select all**.
-2. Click **Overwrite n selected files**. The same export runs again, for the same sets, and opens Review if it would anyway. (If you ticked only a `_sdc\generated.json` that couldn't be read as JSON, that file is rewritten at once and no export runs.) Each ticked file is written only while it still holds the bytes its row showed.
+2. Click **Overwrite n selected files**. The same export runs again, for the same sets, and opens Review if it would anyway. (If you ticked only a `_sdc\generated.json` that couldn't be read as JSON, that file is rewritten at once and no export runs.) Each ticked file is written only while it still holds the bytes its row showed. If `sdc-project.toml` changed on disk, the **sdc-project.toml changed on disk** dialog can open first. Once you reload or overwrite there, export again to get a fresh list.
 
 Or click **Keep these n files**: the list clears and the files stay as they are. <!-- D:LY8 -->
 

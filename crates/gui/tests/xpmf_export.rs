@@ -660,3 +660,71 @@ fn a_skipped_vanilla_copy_is_an_omission_of_its_own() {
         m.export.files
     );
 }
+
+/// The files under `dir`, with their bytes.
+fn contents(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let files = walkdir::WalkDir::new(dir).into_iter().map(|e| e.unwrap());
+    let files = files.filter(|e| e.file_type().is_file());
+    files
+        .map(|e| (e.path().to_owned(), std::fs::read(e.path()).unwrap()))
+        .collect()
+}
+
+/// An export of one set runs no Also export, so the Vanilla folder may be the target mod: nothing in it changes, and
+/// nothing is said of it. Catches a copy prepared by the tick alone, whose old textures let it be written.
+#[test]
+fn an_export_of_one_set_leaves_the_vanilla_folder_alone() {
+    use engine::outcome::FileKind;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_pbr_dir(d.path());
+    let fade = |m: &mut AppModel, n: i32| {
+        let block = json!({"shelterFade": n}).as_object().cloned();
+        m.sets_doc.as_mut().unwrap().set_xpmf(PBR_ID, block);
+    };
+    fade(&mut m, 40);
+    m.set_also_location(&d.path().join("mods"));
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    export(&mut m);
+    let [pbr, vanilla, _] = m.also_folders();
+    let before = contents(&vanilla);
+    assert!(before.contains_key(&vanilla.join(FILE)), "{}", notes(&m));
+    let record = |m: &AppModel| {
+        let shas = m.sets_doc.as_ref().unwrap().xpmf_shas();
+        shas.get(&record_key(&vanilla.join(FILE))).cloned()
+    };
+    let sha = record(&m);
+    assert!(sha.is_some(), "guard: recorded");
+    m.set_also_tick(AlsoTarget::Vanilla, false);
+    m.set_target_mod(Some(vanilla.clone())).unwrap();
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    for (n, skip) in [(50, false), (60, true)] {
+        fade(&mut m, n);
+        m.set_skip_also(PBR_ID, skip);
+        idle_long(&mut m);
+        let views = sdc_gui::model::sets::set_views(&m);
+        let key = views.iter().find(|v| v.id == PBR_ID).unwrap().key.clone();
+        m.export_sets([key].into(), "Export set".into());
+        if m.review.is_some() {
+            assert_eq!(
+                xpmf_lines(&m).len(),
+                1,
+                "Review lists the main profile only"
+            );
+            m.export_from_review();
+        }
+        idle_long(&mut m);
+        assert!(m.export.summary.is_some(), "{}", m.status_line);
+        assert_eq!(
+            read_doc(&pbr.join(FILE))["shelterFade"],
+            json!(n),
+            "{}",
+            notes(&m)
+        );
+        assert_eq!(contents(&vanilla), before);
+        assert_eq!(record(&m), sha);
+        let inside = |f: &&engine::outcome::FileOutcome| f.path.starts_with(&vanilla);
+        assert_eq!(m.export.files.iter().find(inside), None);
+        let omitted = m.export.omissions.iter().find(|o| o.kind == FileKind::Xpmf);
+        assert_eq!(omitted, None);
+    }
+}

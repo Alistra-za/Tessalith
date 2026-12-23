@@ -271,7 +271,7 @@ impl AppModel {
         let Some(export) = self.export_folder_chosen() else {
             return false;
         };
-        // Note HF9: an export of some sets writes the PBR folder only.
+        // Note HF10: an export of some sets writes the PBR folder only.
         let written = if self.also_runs() { 3 } else { 1 };
         overlaps(target, &export)
             || self

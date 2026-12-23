@@ -260,15 +260,16 @@ pub(super) fn left_out(m: &AppModel) -> Vec<Omission> {
     };
     let cs = m.target == Target::Cs;
     let mut seen = std::collections::HashSet::new();
-    // The first entry with an id decides, as in the kinds' own `prepare`.
     for e in doc.entries().iter() {
-        if !seen.insert(engine::sets::fold_id(&e.id)) {
-            continue;
-        }
         let excluded = !m.in_run_id(&e.id);
         let records = [&e.cs_txst, &e.cs_mato];
+        // The CS PBR files are those of every entry; for the other kinds the first with an id decides, as in their own
+        // `prepare`.
         if excluded && cs && records.into_iter().flatten().any(|b| !b.edids.is_empty()) {
             add(FileKind::CsPbr, &e.id, EXCLUDED);
+        }
+        if !seen.insert(engine::sets::fold_id(&e.id)) {
+            continue;
         }
         match &e.cm {
             Some(b) if !b.export => add(FileKind::ComplexMaterial, &e.id, "its export is off"),

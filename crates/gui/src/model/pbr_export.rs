@@ -933,11 +933,13 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson>
     // Design §5.1: a set with a texture-set block gets its entry only for the statics that use its diffuse.
     for v in views.iter().filter(|v| writes_entry(m, v)) {
         let commands = has_slot_link(&v.settings) || has_slot_clear(&v.settings);
-        let left_out = !m.in_run(&v.key);
-        if left_out && for_export {
+        if for_export && !m.view_in_run(v) {
             outside.insert(v.id.clone());
         }
-        match (commands && left_out).then(|| refused(v)).flatten() {
+        match (commands && !m.in_run(&v.key))
+            .then(|| refused(v))
+            .flatten()
+        {
             Some(why) => held.push((v.id.clone(), why)),
             None => {
                 let (e, winners) = entry_for(v, &views, &paths, m, &roots);

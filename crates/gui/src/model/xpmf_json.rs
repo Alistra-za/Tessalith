@@ -462,7 +462,7 @@ pub struct PendingXpmf {
     pub own_textures: BTreeMap<String, Vec<String>>,
     /// Note GI27: with Vanilla ticked in an Also export, the `pbr = false` copies for the Vanilla folder (its `root`,
     /// the same relative paths), written, guarded and reported as the files above. `None` as `prepare` leaves it
-    /// without the tick.
+    /// without the tick, or for an export of some sets.
     pub vanilla: Option<Box<PendingXpmf>>,
     /// Note HF9: a run that leaves sets out (a scope or an excluded group) reports no orphans.
     pub scoped: bool,
@@ -554,9 +554,9 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
     let mut p = PendingXpmf {
         root: m.output_root(),
         scoped,
-        // Note GI27 (owner ruling): a ticked Vanilla folder of an Also export gets a `pbr = false` copy of each PBR
-        // Landscape set's profile, guarded and recorded as the main file is.
-        vanilla: (m.also_ticks().0 && m.also_root().is_some()).then(|| {
+        // Note GI27 (owner ruling): the ticked Vanilla folder of an Also export that runs (Note HF10) gets a
+        // `pbr = false` copy of each PBR Landscape set's profile, guarded and recorded as the main file is.
+        vanilla: (m.also_ticks().0 && m.also_runs() && m.also_root().is_some()).then(|| {
             Box::new(PendingXpmf {
                 root: m.also_folders()[1].clone(),
                 scoped,

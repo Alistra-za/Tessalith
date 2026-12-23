@@ -3465,6 +3465,8 @@ impl AppModel {
     /// scope, true only for its sets; otherwise false for an excluded group's sets. Every gate and count that reads a
     /// texture's questions or files asks this.
     pub fn in_run(&self, set_key: &str) -> bool {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::RunAsks);
         if self.no_set_sets().contains(set_key) {
             return false;
         }
