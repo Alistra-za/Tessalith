@@ -913,7 +913,7 @@ fn an_export_stopped_by_an_error_ends_with_one_object() {
         folder: "Vanilla",
         config: ALSO,
         pbr: true,
-        left: " The complex-material folder did not run.",
+        left: " The CM folder did not run.",
         converted: 3,
         broken: &["PBR", "Vanilla"],
         not_run: &[
@@ -924,7 +924,7 @@ fn an_export_stopped_by_an_error_ends_with_one_object() {
     for case in [
         Case {
             folder: "PBR",
-            left: " The Vanilla and complex-material folders did not run.",
+            left: " The Vanilla and CM folders did not run.",
             converted: 0,
             broken: &["PBR"],
             not_run: &[
@@ -1214,7 +1214,7 @@ fn a_vanilla_record_that_cannot_be_read_lists_the_folder() {
         }
         assert!(
             e.contains(&format!(
-                "in the Vanilla folder. The complex-material folder did not run. Totals are partial.\n{totals}"
+                "in the Vanilla folder. The CM folder did not run. Totals are partial.\n{totals}"
             )),
             "{e}"
         );
@@ -1280,4 +1280,180 @@ fn a_run_with_failed_files_has_no_error_object() {
         assert_eq!(lines.last().unwrap()["kind"], "batch_done");
         assert!(lines.iter().all(|v| v["kind"] != "error"));
     }
+}
+
+/// `inspect`'s report, on stdout, and the exit code it must have.
+fn inspected(dir: &Path, args: &[&str], exit: i32) -> String {
+    let o = run(dir, &[&["inspect"], args].concat());
+    let (t, e) = (text(&o.stdout), text(&o.stderr));
+    assert_eq!(code(&o), exit, "{args:?}\n{t}{e}");
+    assert_eq!(e, "", "{args:?}");
+    t
+}
+
+#[test]
+fn inspect_prints_the_same_summary_as_a_dry_run() {
+    let d = tempfile::tempdir().unwrap();
+    fixture(d.path());
+    // With a `textures` folder as the input, outputs and set ids are cut below different folders.
+    for input in ["mod", "mod/textures"] {
+        let t = inspected(d.path(), &[&[input], &HIGH[..]].concat(), 0);
+        let dry = [&["convert", input, "-o", "out", "--dry-run"], &HIGH[..]].concat();
+        assert_eq!(t, said(d.path(), &dry, 1));
+        if input == "mod" {
+            let plan = "plan: 300 ready, 10 skipped (0 on purpose), 0 failed, 0 cancelled\n";
+            assert_eq!(t, format!("{BODY}{plan}{MORE}"));
+            assert!(t.len() < 2048, "{} bytes", t.len());
+        }
+    }
+    assert!(!d.path().join("out").exists());
+}
+
+/// A DDS `sdc` made, without a header issue under its own name.
+fn good_dds(dir: &Path) -> Vec<u8> {
+    png(dir, "src/good.png", [120, 90, 60]);
+    said(
+        dir,
+        &["convert", "src", "-o", "made", "--set", "subtype=diffuse"],
+        0,
+    );
+    std::fs::read(dir.join("made/good.dds")).unwrap()
+}
+
+#[test]
+fn inspect_counts_the_dds_files_of_a_folder() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "mix/textures/a/good.dds", &good_dds(d.path()));
+    write(d.path(), "mix/textures/a/junk.dds", b"no dds");
+    png(d.path(), "mix/textures/a/wall.png", [120, 90, 60]);
+    let t = inspected(d.path(), &[&["mix"], &HIGH[..]].concat(), 1);
+    let block = "DDS files: 2 (1 unreadable)\n  textures/a/junk.dds: cannot be read: ";
+    assert!(t.starts_with(block), "{t}");
+    assert_eq!(t.lines().nth(2), Some(""), "{t}");
+    assert_eq!(t.matches("junk.dds").count(), 1, "{t}");
+    assert!(!t.contains("good.dds"), "{t}");
+    let plan = "\nplan: 1 ready, 0 skipped (0 on purpose), 0 failed, 0 cancelled\n";
+    assert!(t.contains(plan), "{t}");
+    let good = "mix/textures/a/good.dds";
+    let t = inspected(d.path(), &[good], 0);
+    assert!(t.starts_with(&format!("{good}\n  format Bc")), "{t}");
+    assert!(!t.contains("DDS files"), "{t}");
+}
+
+/// A folder of DDS files alone reaches no plan. Every one with a problem is a row or is in `and N more`, and one that is
+/// also named on the command line has its own report instead, however it is spelled.
+#[test]
+fn every_dds_with_a_problem_is_listed_or_counted() {
+    let d = tempfile::tempdir().unwrap();
+    let good = good_dds(d.path());
+    for f in ["b/good", "a_e"] {
+        write(d.path(), &format!("dds/textures/{f}.dds"), &good);
+    }
+    let issue = "  textures/a_e.dds: header issue: 2D texture where a cubemap is expected (the game reads _e and textures\\cubemaps\\ files as cubes)\n";
+    let t = inspected(d.path(), &["dds", "--recursive"], 0);
+    assert_eq!(t, format!("DDS files: 2 (1 with header issues)\n{issue}\n"));
+    for i in 0..22 {
+        write(
+            d.path(),
+            &format!("dds/textures/c/junk{i:02}.dds"),
+            b"no dds",
+        );
+    }
+    let t = inspected(d.path(), &["dds", "--recursive"], 1);
+    let first = "DDS files: 24 (22 unreadable, 1 with header issues)\n";
+    assert!(t.starts_with(&format!("{first}{issue}")), "{t}");
+    assert_eq!(t.matches(": cannot be read: ").count(), 19, "{t}");
+    assert!(t.ends_with("\n  and 3 more\n\n"), "{t}");
+    let named = "dds/textures/../textures/c/junk00.dds";
+    let t = inspected(d.path(), &["dds", named, "--recursive"], 1);
+    assert!(t.contains("junk00.dds\n  cannot be read: "), "{t}");
+    assert_eq!(t.matches("junk00").count(), 1, "{t}");
+    assert!(t.contains("\nDDS files: 23 (21 unreadable, 1 with"), "{t}");
+}
+
+#[test]
+fn inspect_of_an_empty_folder_says_so() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("empty")).unwrap();
+    let nothing = "Nothing to inspect: no images or DDS files in empty.";
+    assert_eq!(
+        inspected(d.path(), &["empty"], 0),
+        format!("{nothing} Add --recursive to read its subfolders.\n")
+    );
+    assert_eq!(
+        inspected(d.path(), &["empty", "--recursive"], 0),
+        format!("{nothing}\n")
+    );
+    for i in 0..4 {
+        if let Err(e) = dangling(d.path(), &format!("empty/gone{i}")) {
+            eprintln!("skipped: no junction here ({e})");
+            return;
+        }
+    }
+    let unread = |t: &str| {
+        let list = t.split_once("Could not be read (4):\n").expect(t).1;
+        let list = list.split_once("\n\n").unwrap().0;
+        assert_eq!(list.lines().count(), 4, "{t}");
+        for i in 0..4 {
+            assert_eq!(list.matches(&format!("gone{i}: ")).count(), 1, "{t}");
+        }
+        assert!(!t.contains("Nothing to"), "{t}");
+    };
+    // Two spellings of one folder reach each entry twice.
+    unread(&inspected(d.path(), &["empty", "empty/"], 0));
+    write(d.path(), "empty/good.dds", &good_dds(d.path()));
+    let t = inspected(d.path(), &["empty"], 0);
+    assert!(
+        t.starts_with("DDS files: 1\n\nCould not be read (4):\n"),
+        "{t}"
+    );
+    unread(&t);
+    png(d.path(), "empty/wall.png", [90; 3]);
+    let t = inspected(d.path(), &[&["empty"], &HIGH[..]].concat(), 0);
+    unread(&t);
+    assert!(t.contains("\nplan: 1 ready, "), "{t}");
+}
+
+#[test]
+fn inspect_names_every_file_it_cannot_plan() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "bad/textures/a/bad.png", b"no image");
+    let t = inspected(d.path(), &["bad", "--recursive"], 1);
+    assert_eq!(rows(&t, "Failed").len(), 1, "{t}");
+    let row = "  textures/a/bad.png -> textures/a/bad.dds: Load: ";
+    assert!(rows(&t, "Failed")[0].starts_with(row), "{t}");
+    let plan = "\nplan: 0 ready, 0 skipped (0 on purpose), 1 failed, 0 cancelled\n";
+    assert!(t.contains(plan), "{t}");
+    // A setting that is refused fails the file; the exit code is for files that cannot be read.
+    png(d.path(), "in/textures/a/wall.png", [90; 3]);
+    png(d.path(), "in/textures/a/odd_bump.png", [90; 3]);
+    let threshold = ["--set", "file:**/wall.png.alpha.threshold=0"];
+    let args = [&["in"], &HIGH[..], &threshold].concat();
+    let t = inspected(d.path(), &args, 0);
+    let failed =
+        ["  textures/a/wall.png -> textures/a/wall.dds: Resolve: resolve error: CFG-INVALID"];
+    assert_eq!(rows(&t, "Failed"), failed, "{t}");
+    let undecided = rows(&t, "Not converted");
+    assert_eq!(undecided.len(), 1, "{t}");
+    assert!(
+        undecided[0].starts_with("  textures/a/odd_bump.png: "),
+        "{t}"
+    );
+}
+
+/// The engine's text for two writers of one file holds the whole output path.
+#[test]
+fn inspect_never_shows_its_temporary_folder() {
+    let d = tempfile::tempdir().unwrap();
+    for f in ["x.png", "x_rough.png", "x_ao.png", "x_ao.tga"] {
+        png(d.path(), &format!("in/{f}"), [90; 3]);
+    }
+    let rule = b"[[rules]]\nmatch = { glob = \"**/x_ao.*\" }\nsubtype = \"diffuse\"\n";
+    write(d.path(), "in/sdc.toml", rule);
+    let t = inspected(d.path(), &["in"], 0);
+    assert!(
+        t.contains("two outputs map to one path (x_ao.dds is also written"),
+        "{t}"
+    );
+    assert!(!t.contains("sdc-inspect-"), "{t}");
 }

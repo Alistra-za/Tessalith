@@ -58,7 +58,7 @@ use engine::unmade::Why;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use summary::{short_notes, Outcome, Summary, LIST_MAX};
+use summary::{short_notes, Outcome, Progress, Summary, LIST_MAX};
 
 /// `text`, plus JSON Lines on stdout with `--json`. `run_also` takes this and makes its own reporters.
 fn tee_sink(json: bool, text: Arc<dyn EventSink>) -> Arc<dyn EventSink> {
@@ -88,12 +88,7 @@ fn also_stopped(s: &AlsoSummary) -> Option<String> {
         Phase::Vanilla => "Vanilla",
         Phase::Cm => "CM",
     };
-    let later: Vec<&str> = (s.not_run.iter())
-        .map(|p| match p {
-            Phase::Cm => "complex-material",
-            p => name(*p),
-        })
-        .collect();
+    let later: Vec<&str> = s.not_run.iter().map(|p| name(*p)).collect();
     let later = match later.as_slice() {
         [] => String::new(),
         [one] => format!(" The {one} folder did not run."),
@@ -208,9 +203,8 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
             None => Arc::new(human::HumanSink::new().validating(a.validate)),
         },
     );
-    // Without a config yet, the first input folder is where one would be read from.
-    let project = engine::api::project_root(&req)
-        .or_else(|| req.inputs.first().filter(|p| p.is_dir()).cloned());
+    let progress = summary.as_ref().map(Progress::watch);
+    let project = keys_root(&req);
     let end = Outcome {
         sum: None,
         unmade: &[],
@@ -261,6 +255,7 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         if let Some((dir, rec)) = &profile {
             rec.write_and_note(dir, &new_batch_id(), true);
         }
+        let _quiet = progress.as_ref().map(Progress::finish);
         let sum = match sum {
             Ok(sum) => sum,
             Err(s) => {
@@ -315,6 +310,7 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
     if let Some((dir, rec)) = &profile {
         rec.write_and_note(dir, &rep.batch, true);
     }
+    let _quiet = progress.as_ref().map(Progress::finish);
     match result {
         Ok(sum) => {
             finish(Outcome {
@@ -439,7 +435,7 @@ mod tests {
         s.cancelled_after = Some(Phase::Pbr);
         let t = text(&s);
         assert!(
-            t.contains("\nStopped: cancelled in or after the PBR folder. The Vanilla and complex-material folders did not run.\ndone: 0 converted, 3 up to date, "),
+            t.contains("\nStopped: cancelled in or after the PBR folder. The Vanilla and CM folders did not run.\ndone: 0 converted, 3 up to date, "),
             "{t}"
         );
         assert!(!t.contains("Nothing to do"), "{t}");

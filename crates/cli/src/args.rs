@@ -489,6 +489,12 @@ fn check_value(doc: &Value, o: &SetOverride) -> Result<(), String> {
     }
 }
 
+/// The folder `[files]` keys are relative to. Without a config yet, the first input folder is where one would be read
+/// from.
+pub fn keys_root(req: &BatchRequest) -> Option<PathBuf> {
+    engine::api::project_root(req).or_else(|| req.inputs.first().filter(|p| p.is_dir()).cloned())
+}
+
 /// Translate the shared batch flags into a `BatchRequest`. Errors are usage or configuration errors (exit 2).
 pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, String> {
     // `BatchRequest::new` takes a target; `--target` is optional, so reset it to "not given".

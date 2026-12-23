@@ -5,13 +5,14 @@
 //! object per file) and `validate`'s human report moves to stderr.
 use crate::args::*;
 use crate::errors::unknown_subtype;
-use crate::human::{skip_line, warning_line};
-use engine::api::{BatchRequest, CancelToken, Engine, EngineError};
+use crate::human::{skip_line, warning_line, TeeSink};
+use crate::summary::{DdsFiles, Outcome, Progress, Summary};
+use engine::api::{unmatched_key_line, BatchRequest, CancelToken, Engine, EngineError};
 use engine::codes::{Code, Warning};
 use engine::config::*;
 use engine::dds::{check_header, read_dds, DdsFile, DdsPixelFormat};
 use engine::decode::{decode_level, Decoded};
-use engine::discover::{discover, game_path, InputKind};
+use engine::discover::{discover_reporting, game_path, InputKind};
 use engine::events::{
     new_batch_id, EngineEvent, EventKind, EventSink, JsonLinesSink, NullSink, Reporter, SkipKind,
     VecSink,
@@ -396,8 +397,46 @@ fn quiet_notices(engine: &Engine, req: BatchRequest, file_entries: bool) -> Vec<
         .unwrap_or_default()
 }
 
-/// `sdc inspect`: DDS headers and mip alpha for `.dds` inputs; a dry-run plan for images. Exit 0 unless the
-/// command line or a config is invalid (2), or an input could not be read (1, spec §8).
+/// The summary of a dry run of `req`, whose outputs go below the temporary folder `root`, and whether a file could not
+/// be read. The DDS files are left to their own report.
+fn dry_run_text(
+    engine: &Engine,
+    req: BatchRequest,
+    s: &Arc<Summary>,
+    root: &Path,
+) -> Result<(String, bool), EngineError> {
+    let (roots, project) = ([req.output_root.clone()], keys_root(&req));
+    let rep = Reporter::new(s.clone(), new_batch_id());
+    let cancel = CancelToken::default();
+    let mut plan = engine.plan(req, &rep, &cancel)?;
+    print_notices(&plan.notices);
+    let failed = !plan.failed.is_empty();
+    let mut t: String = (plan.unmatched_keys.iter())
+        .map(|k| unmatched_key_line(k) + "\n")
+        .collect();
+    plan.skipped
+        .retain(|sk| sk.code != Some(Code::InDdsSkipped));
+    let sum = engine.run(plan, &rep, &cancel)?;
+    t += &s.render(&Outcome {
+        sum: Some(&sum),
+        unmade: &sum.unmade,
+        out: root,
+        roots: &roots,
+        project: project.as_deref(),
+        dry_run: true,
+        validated: false,
+        sets: &[],
+        copied: 0,
+        stopped: None,
+    });
+    // An engine message can hold a whole output path.
+    let root = root.to_string_lossy().replace('\\', "/") + "/";
+    Ok((t.replace(&root, ""), failed))
+}
+
+/// `sdc inspect`: DDS headers and mip alpha for `.dds` inputs; a dry-run plan for images. By default a summary, in which
+/// a DDS found in a folder is only counted, or listed for its problem (Note PT). Exit 0 unless the command line or a
+/// config is invalid (2), or an input could not be read (1, spec §8).
 pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
     let json = a.batch.json;
     if let Some(p) = a.batch.inputs.iter().find(|p| !p.exists()) {
@@ -432,8 +471,21 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
     let checked = engine.preflight(&req)?;
     // The encoders' tables (bc7e, the BC6H profiles) are global state; set them once, up front.
     encoders_sys::init();
-    let found = discover(&a.batch.inputs, root.path(), a.batch.recursive)
-        .map_err(|e| EngineError::Usage(format!("discover: {e}")))?;
+    let summary =
+        (!a.batch.verbose).then(|| Arc::new(Summary::new(&a.batch.inputs, a.batch.recursive)));
+    let progress = summary.as_ref().map(Progress::watch);
+    let text = summary.as_ref().filter(|_| !json);
+    let (found, mut unread) =
+        discover_reporting(&a.batch.inputs, root.path(), a.batch.recursive, None)
+            .map_err(|e| EngineError::Usage(format!("discover: {e}")))?;
+    // The same file can be found in a folder first, under another spelling.
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let named: BTreeSet<PathBuf> = (a.batch.inputs.iter())
+        .filter(|p| p.is_file())
+        .filter_map(|p| real(p))
+        .collect();
+    let is_named = |p: &Path| !named.is_empty() && real(p).is_some_and(|p| named.contains(&p));
+    let (mut reports, mut in_folders) = (vec![], DdsFiles::default());
     let mut unreadable = 0u32;
     for f in found.iter().filter(|f| f.kind == InputKind::Dds) {
         let info = dds_info(&f.path);
@@ -441,11 +493,22 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
         if json {
             out!("{}", serde_json::to_value(&info).unwrap_or(Value::Null));
         } else {
-            print_dds_info(&info);
+            match text {
+                Some(s) if !is_named(&f.path) => in_folders.add(s.file(&f.path), &info),
+                Some(_) => reports.push(info),
+                None => print_dds_info(&info),
+            }
         }
     }
+    let print_dds = || {
+        reports.iter().for_each(print_dds_info);
+        out_raw!("{}", in_folders.text());
+    };
     if !found.iter().any(|f| f.kind == InputKind::Image) {
-        print_notices(&quiet_notices(&engine, req, checked.file_entries));
+        let notices = quiet_notices(&engine, req, checked.file_entries);
+        let _quiet = progress.as_ref().map(Progress::finish);
+        print_dds();
+        print_notices(&notices);
         // No plan reports the skipped user presets here, so we do.
         // One reporter, so every skip shares one batch id.
         let sink = Arc::new(VecSink::default());
@@ -461,10 +524,23 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
             rep.emit(None, None, EventKind::Warning(w));
         }
         sink.take().iter().for_each(print_event);
+        if let Some(s) = text {
+            // Overlapping inputs find an entry twice, perhaps with other separators.
+            let mut seen = BTreeSet::new();
+            unread.retain(|u| seen.insert(PathBuf::from(u)));
+            out_raw!("{}", s.without_images(!found.is_empty(), unread));
+        }
         return Ok(i32::from(unreadable > 0));
     }
 
+    print_dds();
     req.dry_run = true;
+    if let Some(s) = text {
+        let (t, failed) = dry_run_text(&engine, req, s, root.path())?;
+        let _quiet = progress.as_ref().map(Progress::finish);
+        out_raw!("{t}");
+        return Ok(i32::from(unreadable > 0 || failed));
+    }
     let events = Arc::new(VecSink::default());
     let sink = RelativeRoot {
         root: root
@@ -474,7 +550,10 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
             .to_lowercase(),
         inner: inspect_inner(json, &events, std::io::stdout()),
     };
-    let rep = Reporter::new(Arc::new(sink), new_batch_id());
+    let mut sinks: Vec<Arc<dyn EventSink>> = vec![Arc::new(sink)];
+    // For the progress line alone.
+    sinks.extend(summary.iter().map(|s| s.clone() as Arc<dyn EventSink>));
+    let rep = Reporter::new(Arc::new(TeeSink(sinks)), new_batch_id());
     let plan = engine.plan(req, &rep, &CancelToken::default())?;
     print_notices(&plan.notices);
     // What `run` would report for the files `plan` set aside. DDS files are inspected above, not skipped.

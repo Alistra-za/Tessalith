@@ -5,22 +5,29 @@ use engine::also::{SetNote, NOT_WRITTEN, NO_PBR_SETS, SKIPPED_SET};
 use engine::api::BatchSummary;
 use engine::codes::{Code, Severity, Warning};
 use engine::discover::{InputFile, InputKind};
-use engine::events::{EngineEvent, EventKind, EventSink};
+use engine::events::{EngineEvent, EventKind, EventSink, SkipKind};
 use engine::overrides::project_rel;
 use engine::pack::plan::key_stem;
 use engine::policy::ResolvedJob;
+use engine::reports::DdsInfo;
 use engine::sets::set_id;
 use engine::unmade::{cancelled_files, Unmade, Why};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// The most files one list shows.
 pub const LIST_MAX: usize = 20;
+/// The title of the folder entries discovery could not read.
+const UNREADABLE: &str = "Could not be read";
 /// The most names one problem shows.
 const EXAMPLES: usize = 3;
+/// How often a run says that it still works.
+pub const PROGRESS_EVERY: Duration = Duration::from_secs(30);
 
 /// How a run ended.
 pub struct Outcome<'a> {
@@ -75,11 +82,16 @@ struct Counts {
     problems: BTreeMap<(Severity, Code), Problem>,
     /// A planned job (`EngineEvent::job`) and its `key_stem`: the warnings that follow name only its input.
     planned: Option<(String, String)>,
+    /// Whether any job is planned: the plan sends them all at its end.
+    any_planned: bool,
+    /// Outputs written or found up to date.
+    done: usize,
 }
 
 impl Counts {
     /// Builds nothing once the problems of `job` have their names.
     fn plan(&mut self, ev: &EngineEvent, job: &ResolvedJob) {
+        self.any_planned = true;
         let open = |w: &Warning| {
             let p = self.problems.get(&(w.severity, w.code));
             p.is_none_or(|p| p.examples.len() < EXAMPLES)
@@ -156,6 +168,11 @@ impl EventSink for Summary {
             }
             // Its warnings are not counted here: each comes again as a `Warning`.
             EventKind::FilePlanned { job } => self.counts().plan(ev, job),
+            EventKind::FileDone { .. }
+            | EventKind::FileSkipped {
+                kind: SkipKind::UpToDate,
+                ..
+            } => self.counts().done += 1,
             _ => {}
         }
     }
@@ -174,8 +191,33 @@ impl Summary {
         self.counts.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The line of a run that takes long. It has no total: a file can still fail while it is planned.
+    pub fn progress(&self, elapsed: Duration) -> String {
+        let (files, any_planned, done) = {
+            let c = self.counts();
+            (c.batch.as_ref().map(|(_, n)| *n), c.any_planned, c.done)
+        };
+        let at = match files {
+            None => "looking for files".to_string(),
+            Some(n) if !any_planned => format!("planning {}", plural(n, "file")),
+            Some(_) => format!("{} done", plural(done, "file")),
+        };
+        format!("still working: {at}, {} s", elapsed.as_secs())
+    }
+
+    /// `inspect`'s text for inputs without an image: the entries that could not be read, or that there is nothing.
+    pub fn without_images(&self, found_dds: bool, unreadable: Vec<String>) -> String {
+        let mut t = String::new();
+        plain_list(&mut t, UNREADABLE, unreadable);
+        if !found_dds && t.is_empty() {
+            t = self.nothing("inspect");
+            t.push('\n');
+        }
+        t
+    }
+
     /// A file below the input folder when there is one, the form `[files]` keys and `file:` globs take.
-    fn file(&self, p: &Path) -> String {
+    pub fn file(&self, p: &Path) -> String {
         match self.inputs.as_slice() {
             [one] => below(one, p),
             _ => slashed(p),
@@ -250,22 +292,31 @@ impl Summary {
         t
     }
 
-    fn first_line(&self, c: &Counts, unmade: &[Unmade]) -> String {
-        let input = match self.inputs.as_slice() {
+    fn input(&self) -> String {
+        match self.inputs.as_slice() {
             [one] => one.display().to_string(),
             many => format!("{} inputs", many.len()),
+        }
+    }
+
+    fn nothing(&self, verb: &str) -> String {
+        let hint = if self.recursive {
+            ""
+        } else {
+            " Add --recursive to read its subfolders."
         };
+        let input = self.input();
+        format!("Nothing to {verb}: no images or DDS files in {input}.{hint}")
+    }
+
+    fn first_line(&self, c: &Counts, unmade: &[Unmade]) -> String {
+        let input = self.input();
         let files = c.batch.as_ref().map_or(0, |(_, n)| *n);
         if files == 0 {
             if unmade.iter().any(|u| u.why == Why::Unreadable) {
                 return format!("{input}: 0 files");
             }
-            let hint = if self.recursive {
-                ""
-            } else {
-                " Add --recursive to read its subfolders."
-            };
-            return format!("Nothing to convert: no images or DDS files in {input}.{hint}");
+            return self.nothing("convert");
         }
         let mut shaders: Vec<(&str, usize)> = c.shaders.iter().map(|(s, n)| (*s, *n)).collect();
         // Stable, so shaders of one count stay by name.
@@ -337,7 +388,7 @@ impl Summary {
     fn lists(&self, end: &Outcome) -> String {
         let mut t = String::new();
         for (why, title) in [
-            (Why::Unreadable, "Could not be read"),
+            (Why::Unreadable, UNREADABLE),
             (Why::Failed, "Failed"),
             (Why::Recipe, "Packed maps not made"),
             (Why::NotConverted, "Not converted"),
@@ -448,6 +499,122 @@ impl Summary {
             let _ = writeln!(t, "  and {past} more");
         }
         t.push('\n');
+    }
+}
+
+/// The DDS files `inspect` found in a folder.
+#[derive(Default)]
+pub struct DdsFiles {
+    count: usize,
+    unreadable: usize,
+    issues: usize,
+    /// One for each file with a problem.
+    rows: Vec<String>,
+}
+
+impl DdsFiles {
+    pub fn add(&mut self, name: String, info: &DdsInfo) {
+        self.count += 1;
+        match info {
+            DdsInfo::Unreadable(u) => {
+                self.unreadable += 1;
+                self.rows
+                    .push(format!("{name}: cannot be read: {}", u.error));
+            }
+            DdsInfo::Info(h) if !h.header_issues.is_empty() => {
+                self.issues += 1;
+                let issues = h.header_issues.join("; ");
+                self.rows.push(format!("{name}: header issue: {issues}"));
+            }
+            DdsInfo::Info(_) => {}
+        }
+    }
+
+    /// Nothing without a file, else the block with an empty line after it.
+    pub fn text(self) -> String {
+        if self.count == 0 {
+            return String::new();
+        }
+        let bad: Vec<String> = [
+            (self.unreadable, "unreadable"),
+            (self.issues, "with header issues"),
+        ]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+        let mut t = format!("DDS files: {}", self.count);
+        if !bad.is_empty() {
+            let _ = write!(t, " ({})", bad.join(", "));
+        }
+        t.push('\n');
+        for line in capped(self.rows.into_iter()) {
+            let _ = writeln!(t, "  {line}");
+        }
+        t.push('\n');
+        t
+    }
+}
+
+/// Says every so often that a run still works, from a thread of its own: planning sends no events for minutes (Note PT).
+/// The thread is never joined, because it sleeps. It looks at the flag and writes under one lock, so that no line follows
+/// the final text, which is printed while [`Progress::finish`]'s guard is held.
+pub struct Progress(Arc<Mutex<bool>>);
+
+impl Progress {
+    /// The progress of `s`, on stderr.
+    pub fn watch(s: &Arc<Summary>) -> Progress {
+        let (s, began) = (s.clone(), Instant::now());
+        let line = move || s.progress(began.elapsed());
+        Progress::start(PROGRESS_EVERY, line, std::io::stderr())
+    }
+
+    pub fn start(
+        every: Duration,
+        line: impl Fn() -> String + Send + 'static,
+        out: impl Write + Send + 'static,
+    ) -> Progress {
+        Progress::spawn(every, line, out, || {})
+    }
+
+    /// `before_lock` runs right before the thread takes the lock: a pause, in the test.
+    fn spawn(
+        every: Duration,
+        line: impl Fn() -> String + Send + 'static,
+        mut out: impl Write + Send + 'static,
+        before_lock: impl Fn() + Send + 'static,
+    ) -> Progress {
+        let stopped = Arc::new(Mutex::new(false));
+        let flag = stopped.clone();
+        // Without the thread the lines are simply not printed.
+        let _ = std::thread::Builder::new()
+            .name("sdc-progress".into())
+            .spawn(move || loop {
+                std::thread::sleep(every);
+                let line = format!("{}\n", line());
+                before_lock();
+                let stopped = flag.lock().unwrap_or_else(|e| e.into_inner());
+                if *stopped {
+                    return;
+                }
+                // A closed stderr is not a crash.
+                let _ = out.write_all(line.as_bytes());
+            });
+        Progress(stopped)
+    }
+
+    /// Stops the lines. Print the final text while holding the guard. A second call while it is held never returns.
+    pub fn finish(&self) -> MutexGuard<'_, bool> {
+        let mut stopped = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *stopped = true;
+        stopped
+    }
+}
+
+/// For the ways out by `?`: the error is printed after them.
+impl Drop for Progress {
+    fn drop(&mut self) {
+        drop(self.finish());
     }
 }
 
@@ -1000,6 +1167,116 @@ mod tests {
                 assert!(!f.contains(gui), "{}: {f}", c.as_str());
             }
         }
+    }
+
+    #[test]
+    fn the_progress_line_names_the_stage() {
+        let s = new();
+        let at = |secs: u64| s.progress(Duration::from_millis(secs * 1000 + 900));
+        assert_eq!(at(30), "still working: looking for files, 30 s");
+        let EventKind::BatchStarted { target, preset, .. } = started().kind else {
+            unreachable!()
+        };
+        let kind = EventKind::BatchStarted {
+            target,
+            preset,
+            inputs: 510,
+        };
+        s.emit(&event(None, None, kind));
+        assert_eq!(at(60), "still working: planning 510 files, 60 s");
+        for ev in planned_events() {
+            s.emit(&ev);
+        }
+        let failed = EventKind::FileFailed {
+            stage: Stage::Load,
+            error: "no".into(),
+        };
+        s.emit(&event(Some("in/bad.png"), None, failed));
+        let skipped = |kind| EventKind::FileSkipped {
+            kind,
+            code: None,
+            reason: String::new(),
+        };
+        s.emit(&event(
+            Some("in/b.png"),
+            None,
+            skipped(SkipKind::Unresolved),
+        ));
+        assert_eq!(at(90), "still working: 0 files done, 90 s");
+        s.emit(&event(Some("in/c.png"), None, skipped(SkipKind::UpToDate)));
+        assert_eq!(at(90), "still working: 1 file done, 90 s");
+        let kind = EventKind::FileDone {
+            output: "out/d.dds".into(),
+            validation: Default::default(),
+        };
+        s.emit(&event(Some("in/d.png"), None, kind));
+        assert_eq!(at(120), "still working: 2 files done, 120 s");
+    }
+
+    /// The `file_planned` events of a plan of one image.
+    fn planned_events() -> Vec<EngineEvent> {
+        use engine::api::{BatchRequest, CancelToken, Engine};
+        let d = tempfile::tempdir().unwrap();
+        let input = d.path().join("wall_n.png");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([128, 128, 255]))
+            .save(&input)
+            .unwrap();
+        let out = d.path().join("out");
+        let req = BatchRequest::new(vec![input], out, engine::config::Target::Cs);
+        let events = Arc::new(engine::events::VecSink::default());
+        let rep = engine::events::Reporter::new(events.clone(), "b");
+        let engine = Engine::new().unwrap();
+        engine.plan(req, &rep, &CancelToken::default()).unwrap();
+        let mut events = events.take();
+        events.retain(|e| matches!(e.kind, EventKind::FilePlanned { .. }));
+        assert_eq!(events.len(), 1);
+        events
+    }
+
+    #[test]
+    fn no_progress_line_follows_the_final_text() {
+        use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+        struct Out(Sender<String>);
+        impl Write for Out {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.send(String::from_utf8(b.to_vec()).unwrap()).unwrap();
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let long = Duration::from_secs(10);
+        let ((said, says), (paused, in_pause), (end, ended)) = (channel(), channel(), channel());
+        let out = Out(said.clone());
+        let pause = move || {
+            paused.send(()).unwrap();
+            ended.recv().unwrap();
+        };
+        let line = || "still working".to_string();
+        let p = Progress::spawn(Duration::from_millis(1), line, out, pause);
+        // The control: a line comes, whole, while nothing has stopped it.
+        in_pause.recv_timeout(long).unwrap();
+        end.send(()).unwrap();
+        assert_eq!(says.recv_timeout(long).unwrap(), "still working\n");
+        in_pause.recv_timeout(long).unwrap();
+        let quiet = p.finish();
+        said.send("final".into()).unwrap();
+        drop((quiet, said));
+        end.send(()).unwrap();
+        assert_eq!(says.recv_timeout(long).unwrap(), "final");
+        assert_eq!(says.recv_timeout(long), Err(RecvTimeoutError::Disconnected));
+    }
+
+    /// An error leaves by `?`, with no call of `finish`.
+    #[test]
+    fn a_dropped_progress_is_stopped() {
+        let line = || "still working".to_string();
+        let p = Progress::start(PROGRESS_EVERY, line, std::io::sink());
+        let flag = p.0.clone();
+        assert!(!*flag.lock().unwrap());
+        drop(p);
+        assert!(*flag.lock().unwrap());
     }
 
     #[test]

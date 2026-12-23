@@ -69,7 +69,7 @@ fn inspect_reports_suggestions_and_dds_headers() {
         .save(d.path().join("rock_n.png"))
         .unwrap();
     let o = sdc()
-        .arg("inspect")
+        .args(["inspect", "--verbose"])
         .arg(d.path().join("rock_n.png"))
         .output()
         .unwrap();
@@ -152,7 +152,7 @@ fn inspect_lists_dds_files_found_in_a_folder_and_reports_unreadable_ones() {
     let dds = converted_normal(d.path());
     std::fs::write(d.path().join("out/junk.dds"), b"not a dds").unwrap();
     let o = sdc()
-        .arg("inspect")
+        .args(["inspect", "--verbose"])
         .arg(dds.parent().unwrap())
         .output()
         .unwrap();
@@ -582,7 +582,11 @@ fn inspect_and_dry_run_convert_plan_an_image_next_to_its_same_stem_dds() {
     assert!(out.contains("\"kind\":\"file_planned\""), "{out}");
     assert!(out.contains("\"kind\":\"dds_info\""), "{out}");
     assert!(!out.contains("IN-DUPLICATE"), "{out}");
-    let o = sdc().arg("inspect").arg(&dir).output().unwrap();
+    let o = sdc()
+        .args(["inspect", "--verbose"])
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         text(&o.stdout).contains("suggested normal"),
         "{}",
@@ -911,7 +915,11 @@ fn inspect_prints_the_packing_recipes_of_a_set() {
     ImageBuffer::from_fn(16, 16, |x, _| Luma([x as u8 * 16]))
         .save(d.path().join("iron_roughness.png"))
         .unwrap();
-    let o = sdc().arg("inspect").arg(d.path()).output().unwrap();
+    let o = sdc()
+        .args(["inspect", "--verbose"])
+        .arg(d.path())
+        .output()
+        .unwrap();
     assert_eq!(code(&o), 0, "{}", text(&o.stderr));
     let out = text(&o.stdout);
     assert!(out.contains("pack iron_rmaos.dds (rmaos) run"), "{out}");
@@ -1069,6 +1077,7 @@ fn inspect_prints_the_set_shader_and_its_warnings() {
     let o = sdc()
         .args([
             "inspect",
+            "--verbose",
             "--recursive",
             "--target",
             "vanilla",
@@ -1189,7 +1198,11 @@ fn inspect_prints_no_rnm_lines_for_old_layer_files() {
             .save(d.path().join(n))
             .unwrap();
     }
-    let o = sdc().arg("inspect").arg(d.path()).output().unwrap();
+    let o = sdc()
+        .args(["inspect", "--verbose"])
+        .arg(d.path())
+        .output()
+        .unwrap();
     assert_eq!(code(&o), 0, "{}", text(&o.stderr));
     let out = text(&o.stdout);
     assert!(out.contains("iron_n.png"), "{out}");
@@ -1328,7 +1341,7 @@ fn a_plain_normal_in_a_pbr_set_is_silent_in_convert_and_inspect() {
     assert!(!err.contains("SHADER-EXTRA-MAP"), "{err}");
 
     let o = sdc()
-        .args(["inspect", "--recursive", "--target", "cs"])
+        .args(["inspect", "--verbose", "--recursive", "--target", "cs"])
         .args(sets)
         .arg(d.path().join("in"))
         .output()
