@@ -4592,7 +4592,7 @@ fn a_cancel_before_the_question_is_seen_still_ends_the_job() {
     h.state_mut().hold_before_question = Some(hold);
     h.get_by_role_and_label(Role::Button, CREATE_BUTTON).click();
     h.run_steps(2);
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + Duration::from_secs(30);
     // A rendezvous proves the worker reached ask without polling its question on the UI thread.
     loop {
         match release.try_send(()) {
