@@ -133,30 +133,21 @@ fn put_side_records(
     changed
 }
 
-/// A project text without the records `side` holds, and its comment lines, which can go with a removed key or header.
-/// A `[project]` that held nothing else goes too: a standard table `[project.<key>]` needs no such header.
-fn beside_side_records(
-    side: &serde_json::Map<String, Json>,
-    text: &str,
-) -> Option<(String, Vec<String>)> {
-    let text = text.replace("\r\n", "\n");
-    let mut doc: toml_edit::DocumentMut = text.parse().ok()?;
-    if let Some(p) = doc.get_mut("project").and_then(Item::as_table_like_mut) {
+/// The values of a project text without the hash records `side` holds: comments, spelling and layout don't count, and
+/// neither does an empty `[project]`. `None` when it does not parse.
+fn values_beside_records(side: &serde_json::Map<String, Json>, text: &str) -> Option<toml::Table> {
+    let mut doc: toml::Table = toml::from_str(text).ok()?;
+    let project = doc
+        .entry("project")
+        .or_insert_with(|| toml::Table::new().into());
+    if let Some(p) = project.as_table_mut() {
         for key in HASH_KEYS {
             if side_record(side, key).is_some() {
                 p.remove(key);
             }
         }
-        if p.is_empty() {
-            doc.remove("project");
-        }
     }
-    let comments = text
-        .lines()
-        .filter(|l| l.trim_start().starts_with('#'))
-        .map(str::to_string)
-        .collect();
-    Some((doc.to_string(), comments))
+    Some(doc)
 }
 
 /// `table` with one kind's delta applied per path: a hash recorded, `None` forgotten (`record_changes`, FS-C55).
@@ -212,6 +203,13 @@ impl SideChanges {
             tables: BTreeMap::from([(kind.to_string(), delta)]),
             last_json_sha256: None,
         }
+    }
+
+    /// Whether `apply` starts a table that `side` lacks from the document's.
+    fn starts_a_table(&self, side: &serde_json::Map<String, Json>) -> bool {
+        self.tables.iter().any(|(kind, delta)| {
+            !delta.is_empty() && !matches!(side.get(kind), Some(Json::Object(_)))
+        })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1102,21 +1100,19 @@ impl SetsDoc {
 
     /// A recovered `sdc-project.toml` as a restore takes it, and the removed keys it held (Note IO1): without them, and
     /// with the sidecar's hash records in place of its own, which describe the files on disk and may be newer than the
-    /// crash (Note PX). A blank text gets no records, so it still counts as empty. `None` when it does not parse.
-    pub(crate) fn recovered_text(&self, text: &str) -> Option<(String, Vec<&'static str>)> {
+    /// crash (Note PX). Its text is `None` when it holds nothing to restore: blank, or no value beside those records
+    /// that this document lacks. `None` when it does not parse.
+    pub(crate) fn recovered_text(&self, text: &str) -> Option<(Option<String>, Vec<&'static str>)> {
         let mut doc: toml_edit::DocumentMut = text.parse().ok()?;
         let keys = strip_removed_keys(&mut doc);
-        if !text.trim().is_empty() {
-            put_side_records(&self.side, &mut doc);
+        // Before the records go in: a table they replace loses its spelling and comments.
+        let values = values_beside_records(&self.side, &doc.to_string());
+        let same = values.is_some() && values == values_beside_records(&self.side, &self.text());
+        if same || text.trim().is_empty() {
+            return Some((None, keys));
         }
-        Some((doc.to_string(), keys))
-    }
-
-    /// Note PX: whether two project texts differ by the hash records the sidecar holds alone, or by how those are
-    /// spelled (a standard, dotted or inline table).
-    pub(crate) fn same_beside_records(&self, a: &str, b: &str) -> bool {
-        let a = beside_side_records(&self.side, a);
-        a.is_some() && a == beside_side_records(&self.side, b)
+        put_side_records(&self.side, &mut doc);
+        Some((Some(doc.to_string()), keys))
     }
 
     /// Note FC11, Task 13: merge `changes` into `_sdc/generated.json` under `_sdc/generated.lock`, held from the read
@@ -1167,6 +1163,22 @@ impl SetsDoc {
         self.sidecar_path().with_file_name("generated.lock")
     }
 
+    /// `changes` applied to what the sidecar file holds. Note PX: a table it lacks starts from this document only while
+    /// `sdc-project.toml` is the file this document read (else an error): the new table would hide a record another
+    /// window saved there since.
+    fn merged(
+        &self,
+        disk: &serde_json::Map<String, Json>,
+        changes: &SideChanges,
+    ) -> std::io::Result<serde_json::Map<String, Json>> {
+        if changes.starts_a_table(disk) && self.changed_on_disk() {
+            return Err(std::io::Error::other(SaveError::ChangedOnDisk.to_string()));
+        }
+        let mut merged = disk.clone();
+        changes.apply(&mut merged, |kind| self.doc_shas(kind));
+        Ok(merged)
+    }
+
     fn merge_into_sidecar(&mut self, changes: &SideChanges) -> std::io::Result<SideWrite> {
         if changes.is_empty() {
             return Ok(SideWrite::Unchanged);
@@ -1185,8 +1197,7 @@ impl SetsDoc {
             } => (map, Observation::Present { sha256 }),
             refused => return Ok(cannot_merge(refused, changes)),
         };
-        let mut merged = disk.clone();
-        changes.apply(&mut merged, |kind| self.doc_shas(kind));
+        let merged = self.merged(&disk, changes)?;
         if merged == disk {
             return Ok(self.adopt(disk));
         }
@@ -1225,9 +1236,7 @@ impl SetsDoc {
     /// Task 13: Overwrite on a `Sidecar` row. Under the lock the file is read again and must still hold the bytes the
     /// row showed (`approved_sha256`), else `ChangedSinceApproved`. `pending` is merged into those bytes when they are
     /// JSON (another writer's entries stay), else into an empty map, and published bound to the approved hash. Needs no
-    /// document: it works while `sdc-project.toml` is read-only. Note PX: bytes that are not JSON are replaced only while
-    /// `sdc-project.toml` is the file this document read (else an error): the new tables start from this document, and
-    /// would hide a record another window saved there since.
+    /// document: it works while `sdc-project.toml` is read-only.
     pub fn overwrite_sidecar(
         &mut self,
         approved_sha256: &str,
@@ -1257,11 +1266,7 @@ impl SetsDoc {
                 });
             }
         };
-        if disk.is_none() && self.changed_on_disk() {
-            return Err(std::io::Error::other(SaveError::ChangedOnDisk.to_string()));
-        }
-        let mut merged = disk.clone().unwrap_or_default();
-        pending.apply(&mut merged, |kind| self.doc_shas(kind));
+        let merged = self.merged(disk.as_ref().unwrap_or(&serde_json::Map::new()), pending)?;
         // Bytes that were not JSON are always replaced; JSON that already holds the merge is left as it is.
         if disk.is_some_and(|disk| disk == merged) {
             return Ok(self.adopt(merged));

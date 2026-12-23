@@ -179,8 +179,8 @@ fn recovery_marks_changes_to_type_or_alpha_values() {
     }
 }
 
-const SETS_SAVED: &str = "# saved\n";
-const SETS_CRASHED: &str = "# crashed\n";
+const SETS_SAVED: &str = "[project]\njson_name = \"saved\"\n";
+const SETS_CRASHED: &str = "[project]\njson_name = \"crashed\"\n";
 
 /// Both documents saved (older) and each with a `.recovery` file (newer); then the folder is opened.
 fn crashed_both(dir: &Path, doc: &str, rec: &str, sets_rec: &str) -> (AppModel, PathBuf, PathBuf) {
@@ -1296,10 +1296,14 @@ fn older_hashes_leave_the_sets_document_clean_beside_a_files_restore() {
 
 /// The hash table of `a_newest_sets_recovery_with_only_older_hashes_leaves_the_older_edit` in every spelling TOML has
 /// for it, in the saved document and in the crashed ones.
-const SPELLINGS: [(&str, &str); 3] = [
+const SPELLINGS: [(&str, &str); 4] = [
     (
         "standard",
         "[project.cs_pbr_sha256]\n\"a.json\" = \"HASH\"\n",
+    ),
+    (
+        "standard with a note",
+        "[project.cs_pbr_sha256]\n# keep this note\n\"a.json\" = \"HASH\"\n",
     ),
     ("dotted", "[project]\ncs_pbr_sha256.\"a.json\" = \"HASH\"\n"),
     (
@@ -1328,8 +1332,8 @@ fn crashed_sets(dir: &Path, saved: &str, crashes: &[&str]) -> (PathBuf, PathBuf)
     (root, newest)
 }
 
-/// Catches a comparison of the texts with the records written into them: a record that is replaced is spelled inline,
-/// one that is equal keeps its spelling, so the texts differ though the content does not.
+/// Catches a comparison of the texts, and one made after the records were written into them: a record that is replaced
+/// is spelled inline and loses the comments of its table, one that is equal keeps both.
 #[test]
 fn older_hashes_are_nothing_to_restore_however_the_table_is_spelled() {
     for (saved_as, saved) in SPELLINGS {
@@ -1362,26 +1366,68 @@ fn older_hashes_are_nothing_to_restore_however_the_table_is_spelled() {
     }
 }
 
-/// One character beside the records is an edit, a comment's included. Catches a comparison that drops more than the
-/// records: the values of `[[sets]]`, or the comments of a `[project]` that holds nothing else.
+/// One character of a value beside the records is an edit. Catches a comparison that drops more than the records.
 #[test]
 fn one_character_beside_the_hashes_is_offered() {
     for (spelled, table) in SPELLINGS {
-        for (was, is) in [
-            ("roughness_scale = 0.5", "roughness_scale = 0.6"),
-            ("# note 1", "# note 2"),
-        ] {
-            let d = tempfile::tempdir().unwrap();
-            let saved = format!("# note 1\n{table}{ROCK}roughness_scale = 0.5\n");
-            let (root, newest) = crashed_sets(
-                d.path(),
-                &saved.replace("HASH", "new"),
-                &[&saved.replace("HASH", "old").replace(was, is)],
-            );
-            let m = open(root);
-            assert!(restore_toast(&m), "{spelled}, {is}: {}", sets_text(&m));
-            assert!(newest.exists(), "{spelled}, {is}");
-            assert!(!sets_text(&m).contains("\"old\""), "{spelled}, {is}");
-        }
+        let d = tempfile::tempdir().unwrap();
+        let saved = format!("{table}{ROCK}roughness_scale = 0.5\n");
+        let (root, newest) = crashed_sets(
+            d.path(),
+            &saved.replace("HASH", "new"),
+            &[&saved.replace("HASH", "old").replace("0.5", "0.6")],
+        );
+        let m = open(root);
+        assert!(restore_toast(&m), "{spelled}: {}", sets_text(&m));
+        assert!(newest.exists(), "{spelled}");
+        assert!(sets_text(&m).contains("roughness_scale = 0.6"), "{spelled}");
+        assert!(!sets_text(&m).contains("\"old\""), "{spelled}");
+    }
+}
+
+/// The order of the sets is the user's. Catches a comparison that takes them as a map of ids.
+#[test]
+fn a_reordered_set_is_offered() {
+    let d = tempfile::tempdir().unwrap();
+    let project = "[project]\ncs_pbr_sha256 = { \"a.json\" = \"new\" }\n";
+    let other = "\n[[sets]]\nid = 'landscape/other'\n";
+    let crashed = format!("{project}{other}{ROCK}");
+    let (root, _) = crashed_sets(d.path(), &format!("{project}{ROCK}{other}"), &[&crashed]);
+    let m = open(root);
+    assert!(restore_toast(&m));
+    assert_eq!(sets_text(&m), crashed);
+}
+
+/// The window edits no comment and no empty `[project]` header, so a newest backup that differs by those alone is
+/// discarded and the older edit offered. Catches a comparison that counts either.
+#[test]
+fn a_comment_or_an_empty_header_is_nothing_to_restore() {
+    for (name, saved, newest, side) in [
+        ("comment line", "# note 1\n", "# note 2\n", "{}"),
+        ("header comment", "[project] # a\n", "[project] # b\n", "{}"),
+        (
+            "no header",
+            "",
+            "[project.cs_pbr_sha256]\n\"a.json\" = \"old\"\n",
+            r#"{"cs_pbr_sha256":{}}"#,
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let (root, rec) = crashed_sets(
+            d.path(),
+            &format!("{saved}{ROCK}"),
+            &[
+                &format!("{saved}{ROCK}roughness_scale = 0.5\n"),
+                &format!("{newest}{ROCK}"),
+            ],
+        );
+        std::fs::write(root.join("_sdc/generated.json"), side).unwrap();
+        let m = open(root);
+        assert!(!rec.exists(), "{name}: discarded");
+        assert!(
+            sets_text(&m).contains("roughness_scale = 0.5"),
+            "{name}: {}",
+            sets_text(&m)
+        );
     }
 }

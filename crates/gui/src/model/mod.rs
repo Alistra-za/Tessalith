@@ -6429,17 +6429,16 @@ impl AppModel {
             // An empty recovery goes alone (FS-C105), and discovery runs again so the next older one is offered in this
             // load: a Save before the next open removes every indexed recovery, unseen ones included.
             while let Some(rec) = next.take() {
-                // The sets document (index 1) compares without the retired keys and the sidecar's hash records: a
-                // recovery that differs by them alone is empty like an equal one (Notes IO1, PX).
-                let sets = self.sets_doc.as_ref().filter(|_| i == 1);
-                let recovered = sets.and_then(|s| s.recovered_text(&rec.text));
+                // The sets document (index 1) compares by value, without the retired keys and the sidecar's hash records:
+                // a recovery that differs by them alone is empty like an equal one (Notes IO1, PX).
+                let recovered = self
+                    .sets_doc
+                    .as_ref()
+                    .filter(|_| i == 1)
+                    .and_then(|s| s.recovered_text(&rec.text));
                 let kind = match &recovered {
-                    Some((clean, _))
-                        if sets.is_some_and(|s| s.same_beside_records(clean, &doc_text)) =>
-                    {
-                        Recovery::Empty
-                    }
-                    Some((clean, _)) => rec.kind_of(clean, &path, Some(&doc_text)),
+                    Some((Some(clean), _)) => Recovery::Pending(clean.clone()),
+                    Some((None, _)) => Recovery::Empty,
                     None => rec.kind(&path, Some(&doc_text)),
                 };
                 if let Some((_, keys)) = &recovered {

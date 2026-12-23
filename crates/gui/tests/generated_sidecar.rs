@@ -798,23 +798,27 @@ fn an_overwritten_sidecar_keeps_a_removal_of_the_last_record() {
 }
 
 /// Note PX: two windows and a malformed sidecar. A removes the last record and saves; B then records `b`, which only
-/// `sdc-project.toml` holds. A's Overwrite would seed the new table from A's older document, and the table hides `b`
-/// at the next open. Catches a repair that does not look at the file A read.
-#[test]
-fn an_overwritten_sidecar_never_hides_another_windows_record() {
+/// `sdc-project.toml` holds. Then the sidecar holds `side`. Returns A, its refused changes and B's records.
+fn a_stale_window(
+    dir: &std::path::Path,
+    side: &str,
+) -> (
+    sdc_gui::sets_doc::SetsDoc,
+    sdc_gui::sets_doc::SideChanges,
+    std::collections::BTreeMap<String, String>,
+) {
     use sdc_gui::sets_doc::{HashTable, SetsDoc, SideWrite};
     use std::collections::{BTreeMap, BTreeSet};
-    let d = tempfile::tempdir().unwrap();
     std::fs::write(
-        d.path().join("sdc-project.toml"),
+        dir.join("sdc-project.toml"),
         "[project]\ncs_pbr_sha256 = { a = \"1\" }\n",
     )
     .unwrap();
     let none = BTreeSet::new();
-    let mut a = SetsDoc::open(d.path());
-    let side = a.sidecar_path();
-    std::fs::create_dir_all(side.parent().unwrap()).unwrap();
-    std::fs::write(&side, b"{not json").unwrap();
+    let mut a = SetsDoc::open(dir);
+    let file = a.sidecar_path();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"{not json").unwrap();
     let refused = a
         .record_table(HashTable::CsPbr, &BTreeMap::new(), &none)
         .unwrap();
@@ -823,21 +827,60 @@ fn an_overwritten_sidecar_never_hides_another_windows_record() {
     };
     a.save(false).unwrap();
     let b_record = BTreeMap::from([("b".to_string(), "2".to_string())]);
-    let mut b = SetsDoc::open(d.path());
+    let mut b = SetsDoc::open(dir);
     b.record_table(HashTable::CsPbr, &b_record, &none).unwrap();
     b.save(false).unwrap();
+    std::fs::write(&file, side).unwrap();
+    (a, pending, b_record)
+}
 
-    let approved = engine::publish::sha256_hex(b"{not json");
-    assert!(a.overwrite_sidecar(&approved, &pending).is_err());
-    assert_eq!(std::fs::read(&side).unwrap(), b"{not json");
+/// A new table would start from A's older document and hide `b` at the next open, in the Overwrite and in an export's
+/// own record. Catches a writer that does not look at the file A read, and a check of malformed sidecars alone.
+#[test]
+fn a_stale_window_starts_no_sidecar_table() {
+    use sdc_gui::sets_doc::{HashTable, SetsDoc, SideWrite};
+    use std::collections::{BTreeMap, BTreeSet};
+    for side in ["{not json", r#"{"copy_sha256":{"x":"1"}}"#] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut a, pending, b_record) = a_stale_window(d.path(), side);
+        let approved = engine::publish::sha256_hex(side.as_bytes());
+        assert!(a.overwrite_sidecar(&approved, &pending).is_err(), "{side}");
+        assert_eq!(std::fs::read(a.sidecar_path()).unwrap(), side.as_bytes());
+        assert_eq!(SetsDoc::open(d.path()).cs_pbr_shas(), b_record, "{side}");
+        a.reload();
+        assert_eq!(
+            a.overwrite_sidecar(&approved, &pending).unwrap(),
+            SideWrite::Written
+        );
+        assert_eq!(SetsDoc::open(d.path()).cs_pbr_shas(), b_record, "{side}");
+    }
+
+    let d = tempfile::tempdir().unwrap();
+    let side = r#"{"copy_sha256":{"x":"1"}}"#;
+    let (mut a, _, b_record) = a_stale_window(d.path(), side);
+    let c = BTreeMap::from([("c".to_string(), "3".to_string())]);
+    assert!(a
+        .record_table(HashTable::CsPbr, &c, &BTreeSet::new())
+        .is_err());
+    assert_eq!(std::fs::read(a.sidecar_path()).unwrap(), side.as_bytes());
     assert_eq!(SetsDoc::open(d.path()).cs_pbr_shas(), b_record);
+}
 
-    a.reload();
+/// A table that is there takes a stale window's paths: nothing of its document goes in. Catches a check of every write.
+#[test]
+fn a_stale_window_still_records_in_a_table_that_is_there() {
+    use sdc_gui::sets_doc::{HashTable, SideWrite};
+    use std::collections::{BTreeMap, BTreeSet};
+    let d = tempfile::tempdir().unwrap();
+    let (mut a, _, _) = a_stale_window(d.path(), r#"{"cs_pbr_sha256":{"b":"2"}}"#);
+    let c = BTreeMap::from([("c".to_string(), "3".to_string())]);
+    let wrote = a.record_table(HashTable::CsPbr, &c, &BTreeSet::new());
+    assert_eq!(wrote.unwrap(), SideWrite::Written);
     assert_eq!(
-        a.overwrite_sidecar(&approved, &pending).unwrap(),
-        SideWrite::Written
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(a.sidecar_path()).unwrap())
+            .unwrap()["cs_pbr_sha256"],
+        serde_json::json!({ "b": "2", "c": "3" })
     );
-    assert_eq!(SetsDoc::open(d.path()).cs_pbr_shas(), b_record);
 }
 
 /// The same refusal through the drawer: the question a Save asks about a changed file, and the row stays.

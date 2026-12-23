@@ -3748,18 +3748,21 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
 - **PX1 A missing table starts from the document's.** A kind's hash table in the sidecar hides the one in `sdc-project.toml` as a whole, so a first table made from one run's paths alone would lose every record that only the document holds, and the next export would keep Tessalith's own file as someone else's. `SideChanges::apply` therefore starts a table that is missing, or is no JSON object, from the document's and then applies the changes. The finishers, a `Sidecar` row's Overwrite and Review's preview (`RecordPreview::record`) all go through it. `last_json_sha256` names no path and is not carried over.
   - **A table that exists is not filled up,** because that could bring back a record another window removed. A record that only the document holds beside such a table stays hidden (row in `.claude/backlog.md`).
   - **A change that leaves no path writes the empty table.** Without it the next open would read the removed records from the document's old copy.
-- **PX2 Repairing a malformed sidecar is refused when `sdc-project.toml` changed on disk.** The new tables start from this window's document and would hide a record another window saved there since. `overwrite_sidecar` gives an error, the row stays, and the "changed on disk" dialog opens. Its Reload and its Overwrite both move the project's revision, so the row then asks for a new export. A sidecar that is JSON is merged without this check.
+- **PX2 No table is started from the document when `sdc-project.toml` changed on disk.** The new table starts from this window's document (PX1) and would hide a record another window saved in the file since. Both writers, an export's own record and a `Sidecar` row's Overwrite, then give an error and leave the sidecar as it was (`SetsDoc::merged`). A table that exists takes its changes without this check.
+  - **An Overwrite** keeps its row and opens the "changed on disk" dialog. Its Reload and its Overwrite both move the project's revision, so the row then asks for a new export.
+  - **An export's record** stays in this window's document. Saving it opens the same dialog.
 - **PX3 The window takes the sidecar's records in at an open or a reload.** The document stays clean, and the records reach `sdc-project.toml` with the next real save, the one at the start of an export included.
 
 **Crash backups of `sdc-project.toml` (FB5, IO4)**
 
 - **PX4 A restore takes every field of the backup except the hash records the sidecar holds** (`SetsDoc::recovered_text`; the retired keys stay out too, IO1). Those describe the files on disk and may be newer than the crash.
-- **PX5 An empty backup is told by its content.** The backup and the loaded document are compared without the hash keys the sidecar holds, however those are spelled (standard, dotted or inline table), and without a `[project]` that held nothing else (`same_beside_records`). Whole comment lines are compared too. A backup with no other difference is discarded alone, and the same load looks at the next older one (IO4). Otherwise it would hide an older backup with real edits, which the next Save deletes.
+- **PX5 An empty backup is told by its content.** The backup, before any record is put into it, and the loaded document are compared as parsed values without the hash keys the sidecar holds (`values_beside_records`). Comments, spelling, layout and an empty `[project]` don't count, since the window edits none of them; the order of `[[sets]]` and of a list's items does. A blank backup is empty too. A backup with no other difference is discarded alone, and the same load looks at the next older one (IO4). Otherwise it would hide an older backup with real edits, which the next Save deletes.
 - **PX6 Accepted limits of PX2, PX4 and PX5.**
   - With no table of a kind in the sidecar (a missing or malformed file), a restore brings back the backup's older hashes of that kind.
-  - A comment at the end of a hash record's line, or of a `[project]` header that held only hashes, is not compared.
+  - A backup that differs only by a comment is discarded. The file on disk keeps its own comments.
+  - After Reload in PX2's dialog, the records of the export that was refused are gone, and the next export that changes those files lists them under **Not written**.
   - **Overwrite with my changes** in PX2's dialog replaces the other window's `sdc-project.toml`, its records included, as it does after a Save.
-  - The changed-file check goes by size and time, as Save's first check does. A save by the other window between the check and the repair is not seen.
+  - The changed-file check goes by size and time, as Save's first check does. A save by the other window between the check and the write is not seen.
 
 **The target mod (HL1)**
 
