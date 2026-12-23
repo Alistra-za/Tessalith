@@ -269,7 +269,7 @@ The GUI always runs with the defaults (all cores, 50% of RAM). These two flags a
 
 - One summary covers the three folders. Its totals are their sum, its sets are the PBR folder's, and a problem met in two folders counts twice. `copied:` counts the Vanilla files copied from the PBR folder. `--verbose` prints the lines and the totals of each folder instead.
 - A set missing from Vanilla or CM is listed by its id with the reason: under `Sets left out of Vanilla and CM on purpose` when `[export] skip` names it, else under `Sets not made for Vanilla or CM`.
-- Files in the three folders that this export didn't write come first on stderr, 20 at most without `--verbose`: `IronPlate PBR/textures/hand.dds: not written by this export; kept as it is`.
+- Files in the three folders that this export didn't write come first on stderr, 20 at most without `--verbose`: `IronPlate PBR/textures/hand.dds: not written by this export; kept as it is`. A run that Ctrl-C or an error stopped lists none.
 - When an error stops a folder, or Ctrl-C comes before the last folder starts, a `Stopped:` line names the folder it stopped in and the ones that didn't run, and the totals are partial. After Ctrl-C in the last folder there is only the `Cancelled` list.
 - An error that stops a folder is in the summary, under `ALSO-PHASE-FAILED`. No `sdc:` line follows.
 

@@ -885,14 +885,8 @@ impl RecoveryFound {
 
     /// `Empty` or `Pending` for the chosen text against `file` on disk and `doc_text`, the document as loaded.
     pub fn kind(&self, file: &Path, doc_text: Option<&str>) -> Recovery {
-        self.kind_of(&self.text, file, doc_text)
-    }
-
-    /// [`Self::kind`] for `text` standing in for the chosen text (a recovery with the retired keys taken out, Note
-    /// IO1): the file chosen is still the one an `Empty` verdict discards.
-    pub fn kind_of(&self, text: &str, file: &Path, doc_text: Option<&str>) -> Recovery {
         let on_disk = std::fs::read_to_string(file).ok();
-        let norm = lf(text);
+        let norm = lf(&self.text);
         if norm.trim().is_empty()
             || [on_disk.as_deref(), doc_text]
                 .into_iter()
@@ -901,7 +895,7 @@ impl RecoveryFound {
         {
             Recovery::Empty
         } else {
-            Recovery::Pending(text.to_string())
+            Recovery::Pending(self.text.clone())
         }
     }
 }

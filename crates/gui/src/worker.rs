@@ -1,8 +1,9 @@
 //! Engine work off the UI thread (M3a spec §3): every call runs on its own thread with a fresh `CancelToken`,
 //! catches panics at the thread boundary (spec §7.6) and reports through one channel the UI drains each frame.
+use crate::model::export::{ExportDetail, RunDetail, RunFailure};
 use crate::model::items::PlanView;
 use crate::model::preview::{dds_preview, dds_thumbnail, Decoded, PreviewOut, SourceOut};
-use engine::api::{BatchRequest, BatchSummary, CancelToken, EngineError, PlanProgress};
+use engine::api::{BatchRequest, BatchSummary, CancelToken, EngineError, PlanProgress, Stopped};
 use engine::events::{EngineEvent, EventSink, Reporter, VecSink};
 use engine::policy::{ResolvedJob, SourceStamp};
 use engine::session::{Session, Thumbnail};
@@ -16,6 +17,17 @@ use std::time::Duration;
 #[derive(Debug, Clone)]
 pub struct PlanFailure {
     pub message: String,
+    /// `EngineError::exit_code`; 3 for a panic.
+    pub exit_code: i32,
+}
+
+impl From<EngineError> for PlanFailure {
+    fn from(e: EngineError) -> Self {
+        Self {
+            exit_code: e.exit_code(),
+            message: e.to_string(),
+        }
+    }
 }
 
 /// What one scan-database read returns (`AppModel::refresh_mesh_votes`).
@@ -81,6 +93,8 @@ pub enum WorkerMsg {
     },
     Event(EngineEvent),
     ExportDone(Result<BatchSummary, String>),
+    /// Note PX: the ended run's whole answer; sent just before its `ExportDone`.
+    ExportDetail(Box<ExportDetail>),
     /// Note CN: an Also export's phases' summary; sent just before its `ExportDone`. The worker then waits on the
     /// sender for the files the JSON finishers wrote into the PBR folder (final review I2; dropped = none).
     AlsoFinished(Box<engine::also::AlsoSummary>, Sender<Vec<PathBuf>>),
@@ -290,16 +304,39 @@ pub fn spawn_export(
             engine::events::new_batch_id(),
         );
         // The export's token is its own: a re-plan never cancels it, so its skeleton must not replace the edit's.
-        let result = session
-            .export(req, &rep, &cancel)
-            .map_err(|e| e.to_string());
-        let _ = tx.send(WorkerMsg::ExportDone(result));
+        match session.export_listed(req, &rep, &cancel) {
+            Ok((summary, lines)) => {
+                let run = RunDetail::Plain {
+                    summary: summary.clone(),
+                    lines,
+                };
+                send_end(tx, run.into(), Ok(summary));
+            }
+            Err(stopped) => send_stopped(tx, stopped),
+        }
     });
 }
 
-/// Note CN: the Also export (`start_also`: the PBR, Vanilla and CM phases), tagged "export" like `spawn_export`, so
-/// the `Panicked` router ends it. Sends `AlsoFinished`, then `ExportDone`: an `Err` when the run failed or its PBR
-/// phase did (CN56: `start_also` returns `Ok` then, and nothing must be written after it); otherwise every phase's
+/// The two messages that end a run, in the order the model needs them.
+fn send_end(tx: &Sender<WorkerMsg>, detail: ExportDetail, done: Result<BatchSummary, String>) {
+    let _ = tx.send(WorkerMsg::ExportDetail(Box::new(detail)));
+    let _ = tx.send(WorkerMsg::ExportDone(done));
+}
+
+/// [`send_end`] for a run an engine error stopped.
+fn send_stopped(tx: &Sender<WorkerMsg>, stopped: Stopped) {
+    let failure = RunFailure::from(stopped);
+    let message = failure.message.clone();
+    let detail = ExportDetail {
+        run: None,
+        failed: Some(failure),
+    };
+    send_end(tx, detail, Err(message));
+}
+
+/// Note CN: the Also export (`start_also_listed`: the PBR, Vanilla and CM phases), tagged "export" like `spawn_export`, so
+/// the `Panicked` router ends it. Sends `AlsoFinished`, `ExportDetail`, then `ExportDone`: an `Err` when the run failed or its PBR
+/// phase did (CN56: `start_also_listed` returns `Ok` then, and nothing must be written after it); otherwise every phase's
 /// counts, with the copies (left out of `batch_done`) counted as written. Then (final review I2) it waits for the
 /// JSON the model wrote into the PBR folder, runs `finish_also` (the walk of the folders) and sends `AlsoWalked`.
 pub fn spawn_export_also(
@@ -310,34 +347,39 @@ pub fn spawn_export_also(
     cancel: CancelToken,
 ) {
     spawn_guarded(tx, "export", move |tx| {
-        let result = engine::also::start_also(
-            session.engine(),
-            session.cache(),
-            req,
-            &spec,
-            Arc::new(ChannelSink(tx.clone())),
-            &cancel,
-        );
-        let run = match result {
-            Err(e) => {
-                let _ = tx.send(WorkerMsg::ExportDone(Err(e.to_string())));
-                return;
-            }
-            Ok(run) => run,
-        };
-        let (json_tx, json_rx) = std::sync::mpsc::channel();
-        let before = run.summary.notes.len();
-        let _ = tx.send(WorkerMsg::AlsoFinished(
-            Box::new(run.summary.clone()),
-            json_tx,
-        ));
-        let _ = tx.send(WorkerMsg::ExportDone(also_done(&run.summary)));
-        // A model that dropped the sender (a panic, a new export) sends nothing: no extra file, never a hang.
-        let extra = json_rx.recv().unwrap_or_default();
-        let mut s = engine::also::finish_also(run, &extra, &cancel);
-        s.notes.drain(..before);
-        let _ = tx.send(WorkerMsg::AlsoWalked(Box::new(s)));
+        let sink = Arc::new(ChannelSink(tx.clone()));
+        export_also(tx, sink, &session, req, &spec, &cancel);
     });
+}
+
+/// `spawn_export_also` on this thread, its events into `sink`.
+fn export_also(
+    tx: &Sender<WorkerMsg>,
+    sink: Arc<dyn EventSink>,
+    session: &Session,
+    req: BatchRequest,
+    spec: &engine::also::AlsoSpec,
+    cancel: &CancelToken,
+) {
+    let (engine, cache) = (session.engine(), session.cache());
+    let checked = engine.check(req).map_err(Stopped::from);
+    let run = match checked
+        .and_then(|c| engine::also::start_also_listed(engine, cache, c, spec, sink, cancel))
+    {
+        Err(stopped) => return send_stopped(tx, stopped),
+        Ok(run) => run,
+    };
+    let (json_tx, json_rx) = std::sync::mpsc::channel();
+    let before = run.summary.notes.len();
+    let summary = Box::new(run.summary.clone());
+    let _ = tx.send(WorkerMsg::AlsoFinished(summary, json_tx));
+    let detail = RunDetail::Also(run.summary.clone()).into();
+    send_end(tx, detail, also_done(&run.summary));
+    // A model that dropped the sender (a panic, a new export) sends nothing: no extra file, never a hang.
+    let extra = json_rx.recv().unwrap_or_default();
+    let mut s = engine::also::finish_also(run, &extra, cancel);
+    s.notes.drain(..before);
+    let _ = tx.send(WorkerMsg::AlsoWalked(Box::new(s)));
 }
 
 /// An Also export's `ExportDone`: `Err` when its PBR phase failed (CN56), else every phase's counts with the copies
@@ -358,6 +400,7 @@ pub(crate) fn also_done(s: &engine::also::AlsoSummary) -> Result<BatchSummary, S
 fn plan_result(f: impl FnOnce() -> Result<PlanView, PlanFailure>) -> Result<PlanView, PlanFailure> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
         Err(PlanFailure {
+            exit_code: 3,
             message: format!("internal error in plan: {}", panic_text(&*p)),
         })
     })
@@ -384,9 +427,7 @@ pub fn spawn_plan(
             session
                 .plan_and_keep(req, &rep, &cancel)
                 .map(|plan| PlanView::build(&plan, &events.take(), &session, &root))
-                .map_err(|e| PlanFailure {
-                    message: e.to_string(),
-                })
+                .map_err(PlanFailure::from)
         });
         // The ticker's last report is queued before `Planned`, so none of this generation follows it.
         drop(stop);
@@ -581,6 +622,285 @@ pub fn start_scan(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use engine::also::{AlsoSpec, AlsoSummary, Phase};
+    use engine::config::Target;
+    use engine::overrides::parse_set;
+    use engine::presets::{AlsoTarget, ExportConfig};
+    use std::path::Path;
+
+    fn png(path: &Path, px: [u8; 3]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        image::RgbImage::from_pixel(16, 16, image::Rgb(px))
+            .save(path)
+            .unwrap();
+    }
+
+    /// `mods/Mod` with a PBR set and a plain one, and its request; the Also folders go beside it.
+    fn request(d: &Path) -> BatchRequest {
+        let root = d.join("mods/Mod");
+        let arm = root.join("textures/pbr/arm");
+        png(&arm.join("steel.png"), [200; 3]);
+        png(&arm.join("steel_n.png"), [128, 128, 255]);
+        png(&arm.join("steel_rmaos.png"), [128, 255, 200]);
+        png(&root.join("textures/clutter/cup_n.png"), [128, 128, 255]);
+        let mut req = BatchRequest::new(vec![root], d.join("out"), Target::Cs);
+        req.recursive = true;
+        req.accept = engine::policy::AcceptSuggestions::High;
+        req
+    }
+
+    fn spec(d: &Path) -> AlsoSpec {
+        AlsoSpec {
+            cfg: ExportConfig {
+                also: vec![AlsoTarget::Vanilla, AlsoTarget::Cm],
+                ..Default::default()
+            },
+            location: d.join("mods"),
+            scanned: false,
+        }
+    }
+
+    /// Cancels at the first `batch_done`: between the PBR folder and the Vanilla one.
+    struct CancelAtBatchDone(CancelToken);
+
+    impl EventSink for CancelAtBatchDone {
+        fn emit(&self, ev: &EngineEvent) {
+            if matches!(ev.kind, engine::events::EventKind::BatchDone { .. }) {
+                self.0.cancel();
+            }
+        }
+    }
+
+    /// Runs the plain or the Also worker to its end; its `ExportDetail` and the `ExportDone` right after it.
+    fn ended(
+        req: BatchRequest,
+        spec: Option<AlsoSpec>,
+        cancel_between: bool,
+    ) -> (ExportDetail, Result<BatchSummary, String>) {
+        let session = Arc::new(Session::new().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cancel = CancelToken::default();
+        match spec {
+            None => spawn_export(tx, session, req, cancel),
+            Some(spec) if cancel_between => spawn_guarded(tx, "export", move |tx| {
+                let sink = Arc::new(CancelAtBatchDone(cancel.clone()));
+                export_also(tx, sink, &session, req, &spec, &cancel);
+            }),
+            Some(spec) => spawn_export_also(tx, session, req, spec, cancel),
+        }
+        let mut last = None;
+        for msg in rx {
+            match (last.take(), msg) {
+                (Some(WorkerMsg::ExportDetail(d)), WorkerMsg::ExportDone(r)) => return (*d, r),
+                (_, WorkerMsg::ExportDone(_)) => panic!("no detail just before the end"),
+                (_, WorkerMsg::Panicked { message, .. }) => panic!("{message}"),
+                (_, msg) => last = Some(msg),
+            }
+        }
+        panic!("the worker sent no end");
+    }
+
+    fn also(d: ExportDetail) -> AlsoSummary {
+        match d.run {
+            Some(RunDetail::Also(s)) => s,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn names(unmade: &[engine::unmade::Unmade]) -> Vec<String> {
+        let mut v: Vec<String> = (unmade.iter())
+            .filter_map(|u| u.input.as_ref()?.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    const ALL: [&str; 4] = ["cup_n.png", "steel.png", "steel_n.png", "steel_rmaos.png"];
+
+    #[test]
+    fn a_failed_export_keeps_its_exit_code_and_its_lists() {
+        type Case = (&'static str, bool, fn(&Path, &mut BatchRequest), i32, bool);
+        let bad_key: fn(&Path, &mut BatchRequest) =
+            |_, r| r.overrides.push(parse_set("format=bc6h_uf16").unwrap());
+        let no_input: fn(&Path, &mut BatchRequest) = |d, r| r.inputs = vec![d.join("mods/None")];
+        let vanilla: fn(&Path, &mut BatchRequest) = |_, r| r.target = Some(Target::Vanilla);
+        let no_preset: fn(&Path, &mut BatchRequest) = |_, r| r.preset = Some("none".into());
+        let no_root: fn(&Path, &mut BatchRequest) =
+            |d, _| std::fs::write(d.join("out"), b"a file").unwrap();
+        let cases: [Case; 6] = [
+            ("plain, plan", false, no_input, 2, false),
+            ("plain, setup", false, no_preset, 2, false),
+            ("plain, output root", false, no_root, 3, true),
+            ("Also, plan", true, no_input, 2, false),
+            ("Also, Vanilla preflight", true, bad_key, 2, false),
+            ("Also, after its PBR plan", true, vanilla, 2, true),
+        ];
+        for (what, with_also, breaks, code, listed) in cases {
+            let d = tempfile::tempdir().unwrap();
+            let mut req = request(d.path());
+            breaks(d.path(), &mut req);
+            let (detail, done) = ended(req, with_also.then(|| spec(d.path())), false);
+            assert_eq!(detail.exit_code(), code, "{what}: {detail:?}");
+            assert!(detail.run.is_none(), "{what}");
+            let failed = detail.failed.expect(what);
+            assert_eq!(done, Err(failed.message.clone()), "{what}");
+            let want: &[&str] = if listed { &ALL } else { &[] };
+            assert_eq!(names(&failed.unmade), want, "{what}");
+        }
+        // An unwritable PBR folder leaves the summary, which holds the error and the list.
+        let d = tempfile::tempdir().unwrap();
+        let req = request(d.path());
+        std::fs::write(d.path().join("mods/Mod PBR"), b"a file").unwrap();
+        let (detail, done) = ended(req, Some(spec(d.path())), false);
+        assert_eq!(detail.exit_code(), 3);
+        let s = also(detail);
+        let (phase, message, _) = s.error.as_ref().unwrap();
+        assert_eq!((*phase, done), (Phase::Pbr, Err(message.clone())));
+        assert_eq!(names(&s.unmade), ALL);
+        assert_eq!(s.not_run, [Phase::Vanilla, Phase::Cm]);
+    }
+
+    /// The export with a manifest that can't be read in the folder of `phase`; the folders before it are clean.
+    /// `want` is all it lists as not made; no folder that ended holds any.
+    fn folder_error(phase: Phase, name: &str, want: &[&str]) -> AlsoSummary {
+        let d = tempfile::tempdir().unwrap();
+        let req = request(d.path());
+        let manifest = d.path().join("mods").join(name).join("_sdc/manifest.jsonl");
+        std::fs::create_dir_all(manifest).unwrap();
+        let (detail, done) = ended(req, Some(spec(d.path())), false);
+        assert_eq!(done.unwrap().exit_code(), 0, "guard: the rest is clean");
+        assert_eq!(detail.exit_code(), 3);
+        let s = also(detail);
+        assert_eq!(s.error.as_ref().map(|e| e.0), Some(phase));
+        assert_eq!(unmade_lines(&s.unmade, d.path()), want);
+        for (ended, b) in &s.phases {
+            assert!(b.unmade.is_empty(), "{ended:?}: {:?}", b.unmade);
+        }
+        s
+    }
+
+    /// Each entry as `why: input -> output: reason`, below `d`, sorted.
+    fn unmade_lines(unmade: &[engine::unmade::Unmade], d: &Path) -> Vec<String> {
+        let below = |p: &Option<PathBuf>| match p {
+            Some(p) => (p.strip_prefix(d).unwrap().to_string_lossy()).replace('\\', "/"),
+            None => "none".into(),
+        };
+        let mut v: Vec<String> = (unmade.iter())
+            .map(|u| {
+                let (input, output) = (below(&u.input), below(&u.output));
+                format!("{:?}: {input} -> {output}: {}", u.why, u.reason)
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_vanilla_error_after_a_clean_pbr_folder_is_the_exit_code() {
+        let s = folder_error(
+            Phase::Vanilla,
+            "Mod Vanilla",
+            &[
+                "NotRun: mods/Mod/textures/clutter/cup_n.png -> mods/Mod Vanilla/textures/clutter/cup_n.dds: not started",
+                "NotRun: mods/Mod/textures/pbr/arm/steel.png -> mods/Mod Vanilla/textures/arm/steel.dds: not started",
+                "NotRun: mods/Mod/textures/pbr/arm/steel_n.png -> mods/Mod Vanilla/textures/arm/steel_n.dds: not started",
+            ],
+        );
+        assert_eq!(s.not_run, [Phase::Cm]);
+    }
+
+    #[test]
+    fn a_cm_error_after_two_clean_folders_is_the_exit_code() {
+        let s = folder_error(
+            Phase::Cm,
+            "Mod CM",
+            &["NotRun: mods/Mod/textures/pbr/arm/steel.png -> mods/Mod CM/textures/arm/steel_m.dds: not started"],
+        );
+        assert_eq!(s.phases.len(), 2);
+    }
+
+    #[test]
+    fn a_cancel_between_two_folders_is_partial() {
+        let d = tempfile::tempdir().unwrap();
+        let req = request(d.path());
+        let (detail, done) = ended(req, Some(spec(d.path())), true);
+        let done = done.unwrap();
+        assert!(done.cancelled.is_empty() && done.exit_code() == 0, "guard");
+        assert_eq!(detail.exit_code(), 1);
+        let s = also(detail);
+        assert_eq!(s.cancelled_after, Some(Phase::Pbr));
+        assert_eq!(s.not_run, [Phase::Vanilla, Phase::Cm]);
+    }
+
+    /// The lines are `convert`'s, in its order: a fill that can't land, a key and a `--set` glob that match nothing.
+    #[test]
+    fn a_plain_export_keeps_the_lines_convert_prints() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("in");
+        png(&root.join("textures/a/x.png"), [120, 90, 60]);
+        png(&root.join("textures/a/x_mask.png"), [90; 3]);
+        let toml = "[files.\"textures/a/none\"]\nformat = \"bc7\"\n[files.\"textures/a/x_mask\"]\n\
+                    helper.role = \"opacity\"\nhelper.fills = [\"diffuse.a\", \"n.a\"]\n";
+        std::fs::write(root.join("sdc.toml"), toml).unwrap();
+        let mut req = BatchRequest::new(vec![root], d.path().join("out"), Target::Cs);
+        req.recursive = true;
+        req.accept = engine::policy::AcceptSuggestions::High;
+        req.overrides = [
+            "file:**/x.png.subtype=diffuse",
+            "alpha.policy=blend",
+            "file:**/nope.png.format=bc7",
+        ]
+        .map(|s| parse_set(s).unwrap())
+        .to_vec();
+        let (detail, done) = ended(req, None, false);
+        assert_eq!(detail.exit_code(), 0);
+        let Some(RunDetail::Plain { summary, lines }) = detail.run else {
+            panic!("a plain run");
+        };
+        assert_eq!(Ok(summary), done);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[0].starts_with("helper x_mask.png: n.a not filled: "));
+        assert_eq!(lines[1], engine::api::unmatched_key_line("textures/a/none"));
+        assert!(lines[2].contains("file:**/nope.png"), "{}", lines[2]);
+    }
+
+    #[test]
+    fn a_plan_failure_is_the_engines_error() {
+        for (e, code) in [
+            (EngineError::Usage("usage".into()), 2),
+            (EngineError::Config("config".into()), 2),
+            (EngineError::Fatal("fatal".into()), 3),
+        ] {
+            let message = e.to_string();
+            let f = PlanFailure::from(e);
+            assert_eq!((f.message, f.exit_code), (message, code));
+        }
+    }
+
+    #[test]
+    fn a_plan_failure_has_the_engines_exit_code() {
+        let session = Arc::new(Session::new().unwrap());
+        for (preset, folder, want) in [(Some("none"), "mods/Mod", 2), (None, "mods/None", 2)] {
+            let d = tempfile::tempdir().unwrap();
+            let mut req = request(d.path());
+            req.preset = preset.map(Into::into);
+            req.inputs = vec![d.path().join(folder)];
+            let (tx, rx) = std::sync::mpsc::channel();
+            let root = req.inputs[0].clone();
+            spawn_plan(tx, session.clone(), req, CancelToken::default(), 1, root);
+            let failure = rx
+                .into_iter()
+                .find_map(|m| match m {
+                    WorkerMsg::Planned { result, .. } => Some(result.err()),
+                    _ => None,
+                })
+                .flatten();
+            assert_eq!(failure.expect("a failure").exit_code, want);
+        }
+    }
+
     #[test]
     fn a_replaced_preview_stops_checking_destinations() {
         let cancel = engine::api::CancelToken::default();
@@ -606,5 +926,6 @@ mod tests {
         let r = super::plan_result(|| panic!("boom"));
         let Err(f) = r else { panic!("a failure") };
         assert!(f.message.contains("boom"), "{}", f.message);
+        assert_eq!(f.exit_code, 3);
     }
 }

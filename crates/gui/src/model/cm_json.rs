@@ -321,6 +321,7 @@ pub fn refuse_clashes(out: &mut [CmTarget], exporting: impl Fn(&str) -> bool) {
 }
 
 use super::history::{normalized_records, orphans};
+use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
 
 use std::path::{Path, PathBuf};
 
@@ -330,6 +331,10 @@ pub struct PendingCm {
     pub root: PathBuf,
     /// (path under the root, `/`-separated; text).
     pub files: Vec<(String, String)>,
+    /// The set of each of `files`, by its path there.
+    pub sets: BTreeMap<String, String>,
+    /// The sets a refusal leaves without a file.
+    pub omissions: Vec<Omission>,
     /// Refused files and left-out keys, for the export report.
     pub notes: Vec<String>,
     /// Note FC14: a ticked set writes no file this time (its complex `_m` is undecided, or a path is refused), so
@@ -342,6 +347,12 @@ pub struct PendingCm {
 /// Design §6: one file per complex `_m` of every set whose export is ticked, on every target (D2). `Some` even when
 /// nothing is ticked: the untick/orphan report needs it.
 pub fn prepare(m: &AppModel) -> Option<PendingCm> {
+    prepare_for(m, false)
+}
+
+/// `prepare` for an export (`for_export`), which gets the outcome data too (Note PX): `sets` and `omissions`. Review asks
+/// each second and reads neither, so it gets none.
+pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCm> {
     let entries = m.sets_doc.as_ref()?.entries();
     let ts = targets(m);
     let mut p = PendingCm {
@@ -364,8 +375,12 @@ pub fn prepare(m: &AppModel) -> Option<PendingCm> {
             ));
         }
         let mine: Vec<&CmTarget> = ts.iter().filter(|t| same_id(&t.set, &e.id)).collect();
+        let refuse = |why: String| Omission::failure(FileKind::ComplexMaterial, &e.id, why);
         if mine.is_empty() {
             p.partial = true;
+            if for_export {
+                p.omissions.push(refuse("no complex _m".into()));
+            }
             p.notes.push(format!(
                 "set {}: no complex _m; complex material JSON not written",
                 e.id
@@ -376,18 +391,29 @@ pub fn prepare(m: &AppModel) -> Option<PendingCm> {
         let doc: Json = serde_json::from_str(&text).expect("to_text writes JSON");
         // A safety net that should never fire: `to_text` writes only schema keys with their schema types.
         if let Err(errs) = crate::pgp::validate::validate_cm(&doc) {
+            let why = errs.join("; ");
             p.notes.push(format!(
-                "set {}: complex material JSON not written: {}",
-                e.id,
-                errs.join("; ")
+                "set {}: complex material JSON not written: {why}",
+                e.id
             ));
+            if for_export {
+                p.omissions.push(refuse(why));
+            }
             continue;
         }
         for t in mine {
             match &t.rel {
-                Ok(r) => p.files.push((r.clone(), text.clone())),
+                Ok(r) => {
+                    if for_export {
+                        p.sets.insert(r.clone(), e.id.clone());
+                    }
+                    p.files.push((r.clone(), text.clone()));
+                }
                 Err(why) => {
                     p.partial = true;
+                    if for_export {
+                        p.omissions.push(refuse(format!("{}: {why}", t.name)));
+                    }
                     p.notes.push(format!(
                         "{}: complex material JSON not written: {why}",
                         t.name
@@ -406,42 +432,45 @@ fn json_dds(path: &Path) -> PathBuf {
 
 /// After a clean export (design §6): write each file whose `_m` is on disk, unless it was edited outside Tessalith,
 /// then report the recorded files this run did not write (D7: never deleted). `shas` is the record (path → hash of
-/// what was last written there); returns the new record. A file kept adds its row to `refused`; `approvals` are the
-/// export's (Note LY). `done` gets each file the publish step wrote or adopted (FS-C61).
+/// what was last written there); returns the new record. Each file adds its outcome to `fin`, one kept its row too;
+/// `approvals` are the export's (Note LY). `done` gets each file the publish step wrote or adopted (FS-C61).
 pub fn finish(
     p: &PendingCm,
     shas: &BTreeMap<String, String>,
     approvals: &super::json_finish::Approvals,
-    notes: &mut Vec<String>,
-    refused: &mut Vec<super::export::NotWrittenRow>,
+    fin: &mut super::export::Finishing,
     done: &mut Vec<PathBuf>,
 ) -> BTreeMap<String, String> {
     use super::json_finish::{approved_for, guarded_write};
-    notes.extend(p.notes.iter().cloned());
+    fin.notes.extend(p.notes.iter().cloned());
     // Audit 08c-1: every record is kept, whatever folder it names and whether its file is there.
     let mut out = normalized_records(shas);
     let mut written = 0;
     for (rel, text) in &p.files {
         let path = p.root.join(rel);
+        let set = p.sets.get(rel).map(String::as_str);
         let dds = json_dds(&path);
         if !dds.is_file() {
-            notes.push(format!(
-                "{}: {} was not exported; JSON not written",
-                path.display(),
+            let why = format!(
+                "{} was not exported",
                 dds.file_name().unwrap_or_default().to_string_lossy()
-            ));
+            );
+            fin.notes
+                .push(format!("{}: {why}; JSON not written", path.display()));
+            fin.files.push(
+                FileOutcome::new(FileKind::ComplexMaterial, set, &path, FileState::Failed)
+                    .because(why),
+            );
             continue;
         }
         // O6, spec C14 (as in cs_pbr_export): a case-only rename gives sdc's own file the new name; a hand edit stays.
         let approved = approved_for(approvals, &path);
         let kind = super::review::JsonKind::ComplexMaterial;
-        if guarded_write(&path, text, kind, approved, &mut out, notes, refused) {
-            written += 1;
-            done.push(path);
-        }
+        let file = guarded_write(&path, text, kind, set, approved, &mut out, fin);
+        written += usize::from(fin.add(file, done));
     }
     if written > 0 {
-        notes.push(format!(
+        fin.notes.push(format!(
             "Complex material JSON written: {written} file{} under {}",
             if written == 1 { "" } else { "s" },
             p.root.display()
@@ -451,7 +480,7 @@ pub fn finish(
         .into_iter()
         .filter(|_| !p.scoped)
     {
-        notes.push(format!(
+        fin.notes.push(format!(
             "{}: complex material export is off for its set (or the _m left the set); the file was left in \
              place. Delete it to drop the overrides.",
             path.display()
@@ -470,20 +499,20 @@ impl AppModel {
 
 impl super::json_finish::Guarded for PendingCm {
     const NAME: &'static str = "Complex material JSON";
+    const KIND: super::review::JsonKind = super::review::JsonKind::ComplexMaterial;
     // Note FW1: its own (CM) phase, not the Vanilla copies' failures.
     const GATE: Option<engine::also::Phase> = Some(engine::also::Phase::Cm);
-    fn has_files(&self) -> bool {
-        !self.files.is_empty()
+    fn targets(&self) -> Vec<(Option<String>, PathBuf)> {
+        super::json_finish::with_sets(&self.root, &self.files, &self.sets)
     }
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,
         approvals: &super::json_finish::Approvals,
-        notes: &mut Vec<String>,
-        refused: &mut Vec<super::export::NotWrittenRow>,
+        fin: &mut super::export::Finishing,
         done: &mut Vec<PathBuf>,
     ) -> BTreeMap<String, String> {
-        finish(self, recorded, approvals, notes, refused, done)
+        finish(self, recorded, approvals, fin, done)
     }
     fn current(&self) -> Vec<PathBuf> {
         super::also::current_files(&self.root, &self.files)

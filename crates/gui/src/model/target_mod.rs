@@ -12,9 +12,10 @@ use std::sync::Arc;
 pub const RECORDS_NOT_IN_SCAN: &str = "Records come from the MO2 scan; this mod isn't in it";
 /// Shown instead when the target mod holds no plugin at all (a plain texture folder).
 pub const RECORDS_NO_PLUGIN: &str = "Records come from the MO2 scan; this folder has no plugin";
-/// Refused: the target mod and the export folder are one folder, or one holds the other.
+/// Refused: the target mod and the export folder, or a folder an Also export writes (Note PX), are one folder, or one
+/// holds the other.
 pub const TARGET_IS_EXPORT: &str =
-    "The target mod can't be the export folder, sit inside it or hold it";
+    "The target mod can't be the export folder or a folder Also export writes, sit inside one or hold one";
 
 /// Everything read from the target mod. Paths are lower case, use `/` and start `textures/`; a slot path ends
 /// `.dds`, a `base` doesn't (the form of `TxstMap.slots`).
@@ -250,11 +251,42 @@ impl AppModel {
         self.target_mod.as_ref()
     }
 
+    /// The folders a whole-project Also export writes: PBR, Vanilla (a CM tick needs it too, TA30) and, with its own
+    /// tick, CM. Empty while no tick is on or outside the cs mode.
+    pub(super) fn also_outputs(&self) -> Vec<PathBuf> {
+        if self.also_root().is_none() {
+            return vec![];
+        }
+        let mut folders = Vec::from(self.also_folders());
+        if !self.also_ticks().1 {
+            folders.pop();
+        }
+        folders
+    }
+
+    /// Whether `target` overlaps the export folder or a folder the export writes with an Also tick on (Note PX). The
+    /// location itself may hold the target (MO2's `mods`). Without a chosen export folder nothing is written, and the
+    /// Also folders are only names under the opened one.
+    pub(super) fn export_overlaps(&self, target: &Path) -> bool {
+        let Some(export) = self.export_folder_chosen() else {
+            return false;
+        };
+        // Note HF10: an export of some sets writes the PBR folder only.
+        let written = if self.also_runs() { 3 } else { 1 };
+        overlaps(target, &export)
+            || self
+                .also_outputs()
+                .iter()
+                .take(written)
+                .any(|f| overlaps(target, f))
+    }
+
     /// Store (or clear) the target mod in `sdc-project.toml`, saved at once like the export folder. `Err` leaves the
     /// file as it was.
     pub fn set_target_mod(&mut self, p: Option<PathBuf>) -> Result<(), &'static str> {
         if let Some(p) = &p {
-            if self.export_folder_chosen().is_some_and(|e| overlaps(p, &e)) {
+            // As for the whole project, whatever Review is open.
+            if self.with_whole_view(|| self.export_overlaps(p)) {
                 return Err(TARGET_IS_EXPORT);
             }
         }

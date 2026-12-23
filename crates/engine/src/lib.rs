@@ -49,6 +49,7 @@ mod mip_render;
 pub mod mips;
 pub mod nearest;
 pub mod ops;
+pub mod outcome;
 pub mod overrides;
 pub mod pack;
 pub(crate) mod pipeline;

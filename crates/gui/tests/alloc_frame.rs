@@ -1281,6 +1281,20 @@ fn a_warm_review_json_read_copies_no_line() {
     assert!(after <= 10, "the shared read made {after} allocation calls");
 }
 
+/// Review prepares the JSON files again each second.
+#[test]
+fn an_expired_review_json_read_stays_within_its_allocation_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let m = cm_json_sets(tmp.path());
+    let files = m.review_json().len();
+    assert_eq!(files, SKIPPED_PBR_SETS);
+    m.expire_review_json();
+    let (_, calls, bytes) = counted(|| m.review_json_shared());
+    eprintln!("expired read of {files} lines: {calls} calls, {bytes} bytes");
+    assert!(calls <= EXPIRED_JSON_CALLS, "{calls} allocation calls");
+}
+
 /// Packed outputs the helper rows' pack lines are searched among.
 const PACKED_JOBS: usize = 1_000;
 
@@ -1366,6 +1380,11 @@ const PACK_LINES_CALLS: u64 = 2_300;
 
 /// PBR sets, every one of them in `[export] skip`, in the Review tests.
 const SKIPPED_PBR_SETS: usize = 300;
+
+// Measured 2026-12-23, 3 runs: 1388611 calls each time. 1388611 * 1.01 = 1402497, rounded up to five significant figures.
+// The 650 calls that collect the sets of 300 files fit in that room: `file_outcomes::a_preview_collects_no_outcome_data`
+// catches those.
+const EXPIRED_JSON_CALLS: u64 = 1_402_500;
 
 /// H02 (Note PJ3): Review draws its "Recipe settings…" link by whether a PBR set exists, not by building the set the
 /// link would open, which searches the skip list for a set that is not skipped.
@@ -2251,4 +2270,23 @@ fn a_settled_meshes_frame_with_cards_stays_within_its_allocation_budget() {
         largest <= MESHES_CARDS_FRAME_CALLS,
         "a settled Meshes cards frame made {largest} allocation calls, budget {MESHES_CARDS_FRAME_CALLS}"
     );
+}
+
+/// Note PX: the export blocks are asked for many times a frame. Comparing their key, the Also folders' names included,
+/// allocates nothing.
+#[test]
+fn cached_export_blocks_with_an_also_tick_do_not_allocate() {
+    use sdc_gui::model::pbr_export::export_blocks;
+    // A model with no scan database, as in `an_idle_cs_cards_lookup_does_not_copy_the_settings`.
+    let tmp = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened(tmp.path());
+    m.set_also_location(&tmp.path().join("mods"));
+    m.set_also_tick(engine::presets::AlsoTarget::Vanilla, true);
+    m.set_also_settings(|c| c.names.vanilla = Some("Custom vanilla".into()));
+    assert!(m.also_on());
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let first = export_blocks(&m);
+    let (second, calls, _) = counted(|| export_blocks(&m));
+    assert!(std::sync::Arc::ptr_eq(&first, &second), "recomputed");
+    assert_eq!(calls, 0, "a cached list allocated");
 }

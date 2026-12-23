@@ -179,8 +179,8 @@ fn recovery_marks_changes_to_type_or_alpha_values() {
     }
 }
 
-const SETS_SAVED: &str = "# saved\n";
-const SETS_CRASHED: &str = "# crashed\n";
+const SETS_SAVED: &str = "[project]\njson_name = \"saved\"\n";
+const SETS_CRASHED: &str = "[project]\njson_name = \"crashed\"\n";
 
 /// Both documents saved (older) and each with a `.recovery` file (newer); then the folder is opened.
 fn crashed_both(dir: &Path, doc: &str, rec: &str, sets_rec: &str) -> (AppModel, PathBuf, PathBuf) {
@@ -1242,4 +1242,301 @@ fn an_automatic_only_close_and_reopen_offers_no_restore() {
     // The automatic baseline needs no recovery step.
     assert!(!restore_toast(&m));
     assert!(!m.can_undo());
+}
+
+// ---- Note PX: a crash restore keeps the sidecar's hash records.
+
+/// Catches a restore that puts the crashed document's older tables over the ones the open took from
+/// `_sdc/generated.json` (the readable copy; the getters read the sidecar first, so this looks at the text), and one
+/// that keeps the live export folder instead of the recovered one.
+#[test]
+fn crash_edits_keep_the_sidecars_hashes() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc-project.toml");
+    let saved =
+        "[project]\nexport_folder = 'D:\\before'\ncs_pbr_sha256 = { \"a.json\" = \"old\" }\n";
+    let crashed = format!(
+        "{}\n[[sets]]\nid = 'landscape/rock01'\nroughness_scale = 0.5\n",
+        saved.replace("before", "after")
+    );
+    std::fs::write(&file, saved).unwrap();
+    age(&file, 86_400);
+    std::fs::create_dir_all(root.join("_sdc")).unwrap();
+    std::fs::write(
+        root.join("_sdc/generated.json"),
+        r#"{"cs_pbr_sha256":{"a.json":"new","b.json":"b"},"last_json_sha256":"L"}"#,
+    )
+    .unwrap();
+    let rec = crash(&file, &crashed);
+    let mut m = open(root);
+    assert!(restore_toast(&m));
+    let has_hashes = |text: &str| {
+        text.contains("\"new\"")
+            && text.contains("\"b.json\"")
+            && text.contains("last_json_sha256 = \"L\"")
+            && !text.contains("\"old\"")
+    };
+    let restored = sets_text(&m);
+    assert!(has_hashes(&restored), "{restored}");
+    assert!(restored.contains("roughness_scale = 0.5"), "{restored}");
+    assert!(restored.contains("after"), "{restored}");
+    assert!(m.sets_doc.as_ref().unwrap().user_dirty());
+
+    m.undo();
+    let undone = sets_text(&m);
+    assert!(has_hashes(&undone), "{undone}");
+    assert!(!undone.contains("roughness_scale"), "{undone}");
+    m.redo();
+    assert_eq!(sets_text(&m), restored);
+    m.save().unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), restored);
+    assert!(!m.is_dirty());
+    assert!(!rec.exists(), "Save wrote the recovered edits");
+}
+
+/// A recovery that differs from the document by its older hash tables alone restores nothing and leaves the document
+/// clean. Catches a restore that writes the tables back and leaves the document marked unsaved.
+#[test]
+fn a_recovery_with_only_older_hashes_restores_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc-project.toml");
+    let saved = "[project]\ncs_pbr_sha256 = { \"a.json\" = \"new\" }\n";
+    std::fs::write(&file, saved).unwrap();
+    age(&file, 86_400);
+    std::fs::create_dir_all(root.join("_sdc")).unwrap();
+    std::fs::write(
+        root.join("_sdc/generated.json"),
+        r#"{"cs_pbr_sha256":{"a.json":"new"}}"#,
+    )
+    .unwrap();
+    crash(&file, &saved.replace("new", "old"));
+    let m = open(root);
+    assert_eq!(sets_text(&m), saved);
+    assert!(!m.is_dirty());
+    assert!(!restore_toast(&m));
+    assert!(!m.can_undo());
+}
+
+/// A newest recovery with nothing to restore once the sidecar's records are in it is discarded alone, and the older
+/// backup with a real edit is offered in the same load: a Save removes every indexed recovery, unseen ones included.
+/// Catches a comparison made with the crashed document's own older hashes, and one that puts the records into an
+/// empty recovery, which is then no longer empty.
+#[test]
+fn a_newest_sets_recovery_with_only_older_hashes_leaves_the_older_edit() {
+    let saved = "[project]\ncs_pbr_sha256 = { \"a.json\" = \"new\" }\n\n[[sets]]\nid = 'landscape/rock01'\n";
+    let hashes = saved.replace("new", "old");
+    for (name, newest) in [
+        ("older hashes", hashes.clone()),
+        (
+            "and a retired key",
+            format!("{hashes}lock_cubemap = true\n"),
+        ),
+        ("empty", String::new()),
+        ("a nan", hashes.clone()),
+    ] {
+        // A nan is no other number, itself included.
+        let nan = if name == "a nan" {
+            "coat_strength = nan\nparams = [1.0, { x = nan }]\n"
+        } else {
+            ""
+        };
+        let (saved, newest) = (format!("{saved}{nan}"), format!("{newest}{nan}"));
+        let hashes = format!("{hashes}{nan}");
+        let d = tempfile::tempdir().unwrap();
+        let root = mod_folder(d.path());
+        let file = root.join("sdc-project.toml");
+        std::fs::write(&file, saved).unwrap();
+        age(&file, 86_400);
+        std::fs::create_dir_all(root.join("_sdc")).unwrap();
+        std::fs::write(
+            root.join("_sdc/generated.json"),
+            r#"{"cs_pbr_sha256":{"a.json":"new"}}"#,
+        )
+        .unwrap();
+        crash(&file, &format!("{hashes}roughness_scale = 0.5\n"));
+        let newest = crash(&file, &newest);
+        let mut m = open(root.clone());
+        assert!(
+            sets_text(&m).contains("roughness_scale = 0.5"),
+            "{name}: the older edit is offered in this load: {}",
+            sets_text(&m)
+        );
+        assert!(restore_toast(&m), "{name}");
+        assert!(!newest.exists(), "{name}: discarded");
+        edit_sets(&mut m);
+        m.save().unwrap();
+        drop(m);
+        let again = sets_text(&open(root));
+        assert!(again.contains("roughness_scale = 0.5"), "{name}: {again}");
+        assert!(again.contains("\"new\""), "{name}: {again}");
+        assert!(!again.contains("\"old\""), "{name}: {again}");
+    }
+}
+
+/// The same recovery beside a real one of `sdc.toml`: the step changes the pair, so nothing puts the sets document's
+/// flags back. Catches a sets document marked unsaved for its records alone.
+#[test]
+fn older_hashes_leave_the_sets_document_clean_beside_a_files_restore() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let (files, sets) = (root.join("sdc.toml"), root.join("sdc-project.toml"));
+    let saved = "[project]\ncs_pbr_sha256 = { \"a.json\" = \"new\" }\n";
+    std::fs::write(&files, ORIGINAL).unwrap();
+    std::fs::write(&sets, saved).unwrap();
+    age(&files, 86_400);
+    age(&sets, 86_400);
+    std::fs::create_dir_all(root.join("_sdc")).unwrap();
+    std::fs::write(
+        root.join("_sdc/generated.json"),
+        r#"{"cs_pbr_sha256":{"a.json":"new"}}"#,
+    )
+    .unwrap();
+    crash(&files, CRASHED);
+    crash(&sets, &saved.replace("new", "old"));
+    let m = open(root);
+    assert_eq!(text(&m), CRASHED);
+    assert!(restore_toast(&m));
+    assert_eq!(sets_text(&m), saved);
+    let doc = m.sets_doc.as_ref().unwrap();
+    assert!(!doc.is_dirty() && !doc.user_dirty());
+}
+
+/// The hash table of `a_newest_sets_recovery_with_only_older_hashes_leaves_the_older_edit` in every spelling TOML has
+/// for it, in the saved document and in the crashed ones.
+const SPELLINGS: [(&str, &str); 4] = [
+    (
+        "standard",
+        "[project.cs_pbr_sha256]\n\"a.json\" = \"HASH\"\n",
+    ),
+    (
+        "standard with a note",
+        "[project.cs_pbr_sha256]\n# keep this note\n\"a.json\" = \"HASH\"\n",
+    ),
+    ("dotted", "[project]\ncs_pbr_sha256.\"a.json\" = \"HASH\"\n"),
+    (
+        "inline",
+        "[project]\ncs_pbr_sha256 = { \"a.json\" = \"HASH\" }\n",
+    ),
+];
+const ROCK: &str = "\n[[sets]]\nid = 'landscape/rock01'\n";
+
+/// `sdc-project.toml` = `saved`, a sidecar that records `a.json` as "new", then one crash per text, oldest first.
+fn crashed_sets(dir: &Path, saved: &str, crashes: &[&str]) -> (PathBuf, PathBuf) {
+    let root = mod_folder(dir);
+    let file = root.join("sdc-project.toml");
+    std::fs::write(&file, saved).unwrap();
+    age(&file, 86_400);
+    std::fs::create_dir_all(root.join("_sdc")).unwrap();
+    std::fs::write(
+        root.join("_sdc/generated.json"),
+        r#"{"cs_pbr_sha256":{"a.json":"new"}}"#,
+    )
+    .unwrap();
+    let mut newest = PathBuf::new();
+    for text in crashes {
+        newest = crash(&file, text);
+    }
+    (root, newest)
+}
+
+/// Catches a comparison of the texts, and one made after the records were written into them: a record that is replaced
+/// is spelled inline and loses the comments of its table, one that is equal keeps both.
+#[test]
+fn older_hashes_are_nothing_to_restore_however_the_table_is_spelled() {
+    for (saved_as, saved) in SPELLINGS {
+        for (crashed_as, crashed) in SPELLINGS {
+            let case = format!("saved {saved_as}, crashed {crashed_as}");
+            let d = tempfile::tempdir().unwrap();
+            let hashes = format!("{}{ROCK}", crashed.replace("HASH", "old"));
+            let (root, newest) = crashed_sets(
+                d.path(),
+                &format!("{}{ROCK}", saved.replace("HASH", "new")),
+                &[&format!("{hashes}roughness_scale = 0.5\n"), &hashes],
+            );
+            let mut m = open(root.clone());
+            assert!(
+                sets_text(&m).contains("roughness_scale = 0.5"),
+                "{case}: {}",
+                sets_text(&m)
+            );
+            assert!(!newest.exists(), "{case}: discarded");
+            edit_sets(&mut m);
+            m.save().unwrap();
+            drop(m);
+            let again = sets_text(&open(root));
+            assert!(again.contains("roughness_scale = 0.5"), "{case}: {again}");
+            assert!(
+                again.contains("\"new\"") && !again.contains("\"old\""),
+                "{case}: {again}"
+            );
+        }
+    }
+}
+
+/// One character of a value beside the records is an edit. Catches a comparison that drops more than the records.
+#[test]
+fn one_character_beside_the_hashes_is_offered() {
+    for (spelled, table) in SPELLINGS {
+        let d = tempfile::tempdir().unwrap();
+        let saved = format!("{table}{ROCK}roughness_scale = 0.5\n");
+        let (root, newest) = crashed_sets(
+            d.path(),
+            &saved.replace("HASH", "new"),
+            &[&saved.replace("HASH", "old").replace("0.5", "0.6")],
+        );
+        let m = open(root);
+        assert!(restore_toast(&m), "{spelled}: {}", sets_text(&m));
+        assert!(newest.exists(), "{spelled}");
+        assert!(sets_text(&m).contains("roughness_scale = 0.6"), "{spelled}");
+        assert!(!sets_text(&m).contains("\"old\""), "{spelled}");
+    }
+}
+
+/// The order of the sets is the user's. Catches a comparison that takes them as a map of ids.
+#[test]
+fn a_reordered_set_is_offered() {
+    let d = tempfile::tempdir().unwrap();
+    let project = "[project]\ncs_pbr_sha256 = { \"a.json\" = \"new\" }\n";
+    let other = "\n[[sets]]\nid = 'landscape/other'\n";
+    let crashed = format!("{project}{other}{ROCK}");
+    let (root, _) = crashed_sets(d.path(), &format!("{project}{ROCK}{other}"), &[&crashed]);
+    let m = open(root);
+    assert!(restore_toast(&m));
+    assert_eq!(sets_text(&m), crashed);
+}
+
+/// The window edits no comment and no empty `[project]` header, so a newest backup that differs by those alone is
+/// discarded and the older edit offered. Catches a comparison that counts either.
+#[test]
+fn a_comment_or_an_empty_header_is_nothing_to_restore() {
+    for (name, saved, newest, side) in [
+        ("comment line", "# note 1\n", "# note 2\n", "{}"),
+        ("header comment", "[project] # a\n", "[project] # b\n", "{}"),
+        (
+            "no header",
+            "",
+            "[project.cs_pbr_sha256]\n\"a.json\" = \"old\"\n",
+            r#"{"cs_pbr_sha256":{}}"#,
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let (root, rec) = crashed_sets(
+            d.path(),
+            &format!("{saved}{ROCK}"),
+            &[
+                &format!("{saved}{ROCK}roughness_scale = 0.5\n"),
+                &format!("{newest}{ROCK}"),
+            ],
+        );
+        std::fs::write(root.join("_sdc/generated.json"), side).unwrap();
+        let m = open(root);
+        assert!(!rec.exists(), "{name}: discarded");
+        assert!(
+            sets_text(&m).contains("roughness_scale = 0.5"),
+            "{name}: {}",
+            sets_text(&m)
+        );
+    }
 }

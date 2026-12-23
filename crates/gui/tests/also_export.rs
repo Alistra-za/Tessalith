@@ -8,7 +8,7 @@ use engine::events::{EngineEvent, EventKind, EVENT_SCHEMA};
 use engine::presets::{AlsoTarget, FolderNames};
 use image::{ImageBuffer, Rgb, Rgba};
 use sdc_gui::model::bottom::{problems, At};
-use sdc_gui::model::export::{cli_command, RowState};
+use sdc_gui::model::export::{cli_command, RowState, RunDetail};
 use sdc_gui::model::review::DiskState;
 use sdc_gui::model::{AppModel, SetTarget};
 use std::path::{Path, PathBuf};
@@ -1928,4 +1928,318 @@ fn a_curves_generated_row_is_also_only() {
             true
         )
     );
+}
+
+/// What the window says about the last export: the drawer's notes, every Messages entry after the first `earlier` and the
+/// error dialog. `os` is the system's own text of the failure.
+fn words(m: &AppModel, earlier: usize, d: &Path, os: &str) -> Vec<String> {
+    let notes = m.export.notes.iter().map(|n| format!("note: {n}"));
+    let log = m
+        .messages
+        .entries()
+        .skip(earlier)
+        .map(|e| format!("{:?}: {}", e.severity, e.text));
+    let dialog = m.dialog.iter().map(|x| match x {
+        sdc_gui::model::Dialog::Error(e) => format!("dialog: {e}"),
+        other => format!("{other:?}"),
+    });
+    let tmp = d.display().to_string();
+    notes
+        .chain(log)
+        .chain(dialog)
+        .map(|t| {
+            t.replace(&tmp, "<d>")
+                .replace('\\', "/")
+                .replace(os, "<os>")
+        })
+        .collect()
+}
+
+/// Note PX: the detail the worker sends as well changes nothing the window says. A pin: the texts are those of the code
+/// before it.
+#[test]
+fn the_window_shows_the_same_words() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("file");
+    std::fs::write(&file, b"a file").unwrap();
+    let os = std::fs::create_dir_all(&file).unwrap_err().to_string();
+    let ended = |also: Option<AlsoTarget>, before: &dyn Fn(&Path)| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path());
+        if let Some(t) = also {
+            tick(&mut m, t);
+        }
+        before(&d.path().join("out"));
+        let earlier = m.messages.entries().count();
+        export(&mut m);
+        words(&m, earlier, d.path(), &os)
+    };
+    let cm = Some(AlsoTarget::Cm);
+    let installs = "note: CM installs on top of Vanilla: the Vanilla folder is written too";
+    let copied = "note: 1 Vanilla file copied from the PBR folder";
+    let json = "note: PGPatcher JSON written: <d>/out/Mod PBR/PBRNIFPatcher/Mod.json (1 entry)";
+    let no_json = "note: PGPatcher JSON not written: the export failed";
+    let saved = "Info: Saved";
+    let none_written = "Error: 0 written, 0 up to date, 5 failed";
+    let counts = "Export finished: 5 written, 0 up to date, 0 failed · Vanilla: 3 written, 0 up to date, 0 failed";
+
+    let stray = |out: &Path| {
+        std::fs::create_dir_all(out.join("Mod Vanilla")).unwrap();
+        std::fs::write(out.join("Mod Vanilla/mine.txt"), b"mine").unwrap();
+    };
+    assert_eq!(
+        ended(cm, &stray),
+        [
+            installs,
+            copied,
+            json,
+            "note: Mod Vanilla/mine.txt: not written by this export; kept as it is",
+            saved,
+            &format!("Info: {counts} · CM: 1 written, 0 up to date, 0 failed, 1 skipped source · 1 Vanilla copy"),
+        ]
+    );
+
+    let no_cm = |out: &Path| {
+        std::fs::create_dir_all(out.join("Mod CM/_sdc/manifest.jsonl")).unwrap();
+    };
+    let manifest = "<d>/out/Mod CM/_sdc/manifest.jsonl";
+    let failed = format!(
+        "Also export: the CM phase failed (exit 3): manifest {manifest}: {manifest} must be a regular file"
+    );
+    assert_eq!(
+        ended(cm, &no_cm),
+        [
+            installs,
+            copied,
+            &format!("note: {failed}"),
+            json,
+            saved,
+            &format!("Error: {failed}"),
+            &format!("Error: {counts} · 1 Vanilla copy · {failed}"),
+        ]
+    );
+
+    let no_pbr = |out: &Path| {
+        std::fs::create_dir_all(out).unwrap();
+        std::fs::write(out.join("Mod PBR"), b"a file").unwrap();
+    };
+    let root = "output root <d>/out/Mod PBR/: <os>";
+    assert_eq!(
+        ended(cm, &no_pbr),
+        [
+            &format!("note: Also export: the PBR phase failed (exit 3): {root}"),
+            no_json,
+            saved,
+            none_written,
+            &format!("Error: Export failed: {root}"),
+            &format!("dialog: {root}"),
+        ]
+    );
+
+    let no_out = |out: &Path| std::fs::write(out, b"a file").unwrap();
+    assert_eq!(
+        ended(None, &no_out),
+        [
+            no_json,
+            none_written,
+            "Error: Export failed: output root <d>/out/: <os>",
+            "dialog: output root <d>/out/: <os>",
+        ]
+    );
+}
+
+/// Note PX: the drawer's count takes the copies in, the detail keeps them apart.
+#[test]
+fn copies_are_counted_apart() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path());
+    tick(&mut m, AlsoTarget::Cm);
+    export(&mut m);
+    let s = also_detail(&m);
+    let converted: Vec<u32> = s.phases.iter().map(|(_, b)| b.converted).collect();
+    assert_eq!((converted, s.copied), (vec![5, 3, 1], 1));
+    assert_eq!(m.export.summary.as_ref().unwrap().converted, 10);
+}
+
+fn also_detail(m: &AppModel) -> &engine::also::AlsoSummary {
+    match m.export.detail.as_ref().and_then(|d| d.run.as_ref()) {
+        Some(RunDetail::Also(s)) => s,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_notes_before_and_after_the_walk_are_both_kept() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path());
+    tick(&mut m, AlsoTarget::Cm);
+    let van = d.path().join("out/Mod Vanilla");
+    std::fs::create_dir_all(&van).unwrap();
+    std::fs::write(van.join("mine.txt"), b"mine").unwrap();
+    export(&mut m);
+    let walk = format!("Mod Vanilla/mine.txt: {}", engine::also::NOT_WRITTEN);
+    assert_eq!(
+        also_detail(&m).notes,
+        [engine::also::CM_NEEDS_VANILLA, walk.as_str()]
+    );
+}
+
+/// Note PX: Cancel while the folders are walked reaches the walk: no file is noted.
+#[test]
+fn a_cancel_stops_the_walk() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path());
+    tick(&mut m, AlsoTarget::Vanilla);
+    let van = d.path().join("out/Mod Vanilla");
+    std::fs::create_dir_all(&van).unwrap();
+    // The walk waits at the first file until Cancel has been clicked.
+    let (at, reached) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (at, wait) = (std::sync::Mutex::new(at), std::sync::Mutex::new(wait));
+    let mine = van.join("mine.txt");
+    std::fs::write(&mine, b"mine").unwrap();
+    let _hook = engine::publish::on_walk_entry(&mine, move || {
+        let _ = at.lock().unwrap().send(());
+        let _ = wait.lock().unwrap().recv();
+    });
+    support::export_through(&mut m);
+    let end = std::time::Instant::now() + WAIT;
+    while reached.try_recv().is_err() {
+        assert!(std::time::Instant::now() < end, "the walk never started");
+        m.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    m.cancel_export();
+    go.send(()).unwrap();
+    idle_long(&mut m);
+    let noted = |n: &[String]| n.iter().any(|n| n.ends_with(engine::also::NOT_WRITTEN));
+    assert!(!noted(&m.export.notes), "{:?}", m.export.notes);
+    assert!(!noted(&also_detail(&m).notes));
+}
+
+/// Note PX: a worker that dies in the walk leaves the folders' summary and a failure, whose code wins.
+#[test]
+fn a_panic_in_the_walk_is_the_exit_code() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path());
+    tick(&mut m, AlsoTarget::Vanilla);
+    let van = d.path().join("out/Mod Vanilla");
+    std::fs::create_dir_all(&van).unwrap();
+    std::fs::write(van.join("mine.txt"), b"mine").unwrap();
+    let _hook = engine::publish::on_walk_entry(&van.join("mine.txt"), || panic!("walk broke"));
+    export(&mut m);
+    assert_eq!(
+        also_detail(&m).exit_code(),
+        0,
+        "guard: the folders are fine"
+    );
+    let detail = m.export.detail.as_ref().unwrap();
+    assert_eq!(detail.exit_code(), 3);
+    let message = &detail.failed.as_ref().unwrap().message;
+    assert!(message.contains("walk broke"), "{message}");
+}
+
+/// Note PX: a plan that fails keeps its exit code until the next plan starts.
+#[test]
+fn a_failed_plan_keeps_its_exit_code() {
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path());
+    assert_eq!(m.plan_exit_code, None);
+    for code in [2, 3] {
+        m.handle_held(WorkerMsg::Planned {
+            generation: m.generation(),
+            result: Err(PlanFailure {
+                message: "the plan failed".into(),
+                exit_code: code,
+            }),
+        });
+        assert_eq!(m.plan_exit_code, Some(code));
+    }
+    m.replan();
+    assert_eq!(m.plan_exit_code, None);
+}
+
+/// A card with no files of its own has no engine key, so only its document id says that its group is left out. Catches
+/// the empty key asked instead: a failure for a set the user excluded.
+#[test]
+fn an_excluded_keyless_set_is_no_failure() {
+    use engine::outcome::{FileKind, Omission};
+    use sdc_gui::model::cs_pbr::Kind;
+    use sdc_gui::model::set_groups::GroupTarget;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path());
+    let SetTarget::Id(id) = add_keyless_pbr(&mut m) else {
+        panic!("guard: a card without a key");
+    };
+    // Its lender is left out too and was never exported, so the entry names files that are not there.
+    let group = GroupTarget::New("Out".into());
+    m.move_to_group(&[id.clone(), steel_id(&m)], group).unwrap();
+    m.set_group_excluded("Out", true).unwrap();
+    let entry = |m: &mut AppModel| -> Omission {
+        idle_long(m);
+        export(m);
+        let of = m.export.omissions.iter();
+        let mut of = of.filter(|o| o.kind == FileKind::PgPatcher && o.set == id);
+        let found = of
+            .next()
+            .unwrap_or_else(|| panic!("{:?} {:?}", m.export.omissions, m.export.notes))
+            .clone();
+        assert_eq!(of.next(), None);
+        found
+    };
+    let o = entry(&mut m);
+    assert_eq!((o.why.as_str(), o.failure), ("not exported yet", false));
+    let json = |f: &&engine::outcome::FileOutcome| f.kind == FileKind::PgPatcher;
+    assert_eq!(m.export.files.iter().find(json), None, "nothing was due");
+    // Asked for by name the group is exported, so the same lack is a failure.
+    let by_name = |m: &mut AppModel| {
+        idle_long(m);
+        m.export_group("Out");
+        if m.review.is_some() {
+            m.export_from_review();
+        }
+        idle_long(m);
+        assert!(m.export.summary.is_some(), "{}", m.status_line);
+        let of = m.export.omissions.iter();
+        let of = of.filter(|o| o.kind == FileKind::PgPatcher && o.set == id);
+        of.map(|o| (o.why.clone(), o.failure)).collect::<Vec<_>>()
+    };
+    let lender = m.root.clone().unwrap().join("textures/pbr/arm/steel.png");
+    let good = std::fs::read(&lender).unwrap();
+    m.before_export_worker = Some(|m| {
+        let lender = m.root.as_ref().unwrap().join("textures/pbr/arm/steel.png");
+        std::fs::write(lender, b"bad").unwrap();
+    });
+    let o = by_name(&mut m);
+    assert!(
+        o.len() == 1 && o[0].0.starts_with("failed: ") && o[0].1,
+        "{o:?}"
+    );
+    let failed = m.export.files.iter().find(json).map(|f| f.state);
+    assert_eq!(failed, Some(engine::outcome::FileState::Failed));
+    std::fs::write(&lender, good).unwrap();
+    m.replan();
+    // With a texture-set block, statics on Auto and no scan.
+    m.add_cs_block(&id, Kind::Txst);
+    let o = entry(&mut m);
+    assert!(
+        o.why.starts_with("the scan database cannot be read"),
+        "{o:?}"
+    );
+    assert!(!o.failure);
+    m.set_cs_edids(&id, Kind::Txst, &["Borrower".into()]);
+    let o = by_name(&mut m);
+    assert!(o.len() == 1 && o[0].1, "{o:?}");
+    let own = m.output_root().join("PBRTextureSets/Borrower.json");
+    assert!(own.is_file(), "its own file too: {:?}", m.export.notes);
+    // Its problems stop the export that takes it, and no other.
+    let blocks = |m: &AppModel| sdc_gui::model::pbr_export::export_blocks(m).len();
+    m.remove_cs_block(&id, Kind::Txst);
+    m.set_json_value(&id, "parallax", Some(serde_json::json!(true)));
+    idle_long(&mut m);
+    assert_eq!(blocks(&m), 0);
+    m.export_group("Out");
+    assert!(m.review.is_some(), "guard");
+    assert_eq!(blocks(&m), 1);
 }

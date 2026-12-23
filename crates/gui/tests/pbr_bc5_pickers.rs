@@ -360,6 +360,7 @@ fn a_two_channel_pick_waits_after_a_failed_plan() {
         generation: m.generation(),
         result: Err(PlanFailure {
             message: "the plan failed".into(),
+            exit_code: 3,
         }),
     });
     assert!(!m.plan_wait() && !m.full_plan_pending(), "premise: no plan");

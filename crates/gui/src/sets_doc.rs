@@ -101,6 +101,69 @@ fn doc_table(doc: &toml_edit::DocumentMut, key: &str) -> BTreeMap<String, String
         .unwrap_or_default()
 }
 
+/// A hash table of the sidecar.
+fn side_table(o: &serde_json::Map<String, Json>) -> BTreeMap<String, String> {
+    o.iter()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+        .collect()
+}
+
+/// The record `side` holds under `key` as the document stores it (its inner `None`: an empty table); `None` when it
+/// holds none, so the document's own counts.
+fn side_record(side: &serde_json::Map<String, Json>, key: &str) -> Option<Option<Value>> {
+    match side.get(key)? {
+        Json::String(sha) if key == LAST_SHA => Some(Some(Value::from(sha.as_str()))),
+        Json::Object(o) if key != LAST_SHA => Some(shas_value(&side_table(o))),
+        _ => None,
+    }
+}
+
+/// Puts the records `side` holds into `doc`'s readable copy; whether that changed it.
+fn put_side_records(
+    side: &serde_json::Map<String, Json>,
+    doc: &mut toml_edit::DocumentMut,
+) -> bool {
+    let mut changed = false;
+    for key in HASH_KEYS {
+        let Some(v) = side_record(side, key) else {
+            continue;
+        };
+        changed |= !project_value_same(doc, key, &v) && put_project(doc, key, v);
+    }
+    changed
+}
+
+/// The values of a project text without the hash records `side` holds: comments, spelling and layout don't count, and
+/// neither does an empty `[project]`. `None` when it does not parse.
+fn values_beside_records(side: &serde_json::Map<String, Json>, text: &str) -> Option<toml::Value> {
+    let mut doc: toml::Table = toml::from_str(text).ok()?;
+    let project = doc
+        .entry("project")
+        .or_insert_with(|| toml::Table::new().into());
+    if let Some(p) = project.as_table_mut() {
+        for key in HASH_KEYS {
+            if side_record(side, key).is_some() {
+                p.remove(key);
+            }
+        }
+    }
+    Some(doc.into())
+}
+
+/// `a == b`, but a `nan` equals a `nan`: the window keeps one it can't use.
+fn same_toml(a: &toml::Value, b: &toml::Value) -> bool {
+    use toml::Value::{Array, Float, Table};
+    match (a, b) {
+        (Float(a), Float(b)) => a == b || (a.is_nan() && b.is_nan()),
+        (Array(a), Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_toml(a, b)),
+        (Table(a), Table(b)) => {
+            let same = |(k, a)| b.get(k).is_some_and(|b| same_toml(a, b));
+            a.len() == b.len() && a.iter().all(same)
+        }
+        _ => a == b,
+    }
+}
+
 /// `table` with one kind's delta applied per path: a hash recorded, `None` forgotten (`record_changes`, FS-C55).
 fn with_delta(
     mut table: BTreeMap<String, String>,
@@ -156,6 +219,13 @@ impl SideChanges {
         }
     }
 
+    /// Whether `apply` starts a table that `side` lacks from the document's.
+    fn starts_a_table(&self, side: &serde_json::Map<String, Json>) -> bool {
+        self.tables.iter().any(|(kind, delta)| {
+            !delta.is_empty() && !matches!(side.get(kind), Some(Json::Object(_)))
+        })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.last_json_sha256.is_none() && self.tables.values().all(BTreeMap::is_empty)
     }
@@ -185,17 +255,25 @@ impl SideChanges {
         }
     }
 
-    /// The changes applied to the sidecar's map. A table is created only for a path to record; one already there stays,
-    /// even when its last path goes.
-    fn apply(&self, side: &mut serde_json::Map<String, Json>) {
+    /// The changes applied to the sidecar's map. Note PX: a missing table starts from the document's (`doc_shas`), since
+    /// `SetsDoc::shas` reads the whole sidecar table and would hide a record only the document holds. One already there
+    /// is not filled up, which could bring back a record another instance removed. A change that leaves no path still
+    /// writes the empty table: without it the next open reads the removed records from an unsaved document's old copy.
+    fn apply(
+        &self,
+        side: &mut serde_json::Map<String, Json>,
+        doc_shas: impl Fn(&str) -> BTreeMap<String, String>,
+    ) {
         for (kind, delta) in &self.tables {
             if delta.is_empty() {
                 continue;
             }
-            let there = matches!(side.get(kind), Some(Json::Object(_)));
             let mut t = match side.get(kind) {
                 Some(Json::Object(o)) => o.clone(),
-                _ => serde_json::Map::new(),
+                _ => doc_shas(kind)
+                    .into_iter()
+                    .map(|(path, sha)| (path, Json::from(sha)))
+                    .collect(),
             };
             for (path, sha) in delta {
                 match sha {
@@ -207,9 +285,7 @@ impl SideChanges {
                     }
                 }
             }
-            if there || !t.is_empty() {
-                side.insert(kind.clone(), Json::Object(t));
-            }
+            side.insert(kind.clone(), Json::Object(t));
         }
         match &self.last_json_sha256 {
             Some(Some(sha)) => {
@@ -382,7 +458,7 @@ impl RecordPreview {
     /// writer refuses never changes here; the document still takes the record, as `record_changes` gives it.
     pub fn record(&mut self, changes: &SideChanges) -> bool {
         let mut side = self.side.clone();
-        changes.apply(&mut side);
+        changes.apply(&mut side, |kind| doc_table(&self.doc, kind));
         if !self.side_refused && side != self.side {
             self.side = side;
             self.side_changed = true;
@@ -760,14 +836,6 @@ fn strip_removed_keys(doc: &mut toml_edit::DocumentMut) -> Vec<&'static str> {
     found
 }
 
-/// Note IO1: `text` (a recovered `sdc-project.toml`) without the removed keys, and which it held; `None` when it holds
-/// none or does not parse.
-pub(crate) fn strip_removed_keys_in_text(text: &str) -> Option<(String, Vec<&'static str>)> {
-    let mut doc: toml_edit::DocumentMut = text.parse().ok()?;
-    let keys = strip_removed_keys(&mut doc);
-    (!keys.is_empty()).then(|| (doc.to_string(), keys))
-}
-
 /// Note FC11: the `[project]` key of the current PGPatcher JSON's hash (also a sidecar key).
 const LAST_SHA: &str = "last_json_sha256";
 
@@ -1029,23 +1097,8 @@ impl SetsDoc {
             Seen::Bytes { map: Some(map), .. } => map,
             _ => serde_json::Map::new(),
         };
-        if let Some(s) = self.side.get(LAST_SHA).and_then(Json::as_str) {
-            let v = Value::from(s);
-            self.set_project(LAST_SHA, Some(v));
-        }
-        for k in [
-            PGP_SHA,
-            CS_SHA,
-            CM_SHA,
-            COPY_SHA,
-            XPMF_SHA,
-            CS_SKIN_SHA,
-            HAIR_SHA,
-        ] {
-            if self.side.contains_key(k) {
-                let m = self.shas(k);
-                self.set_shas(k, &m);
-            }
+        if !self.read_only() && put_side_records(&self.side, &mut self.f.doc) {
+            self.f.touch();
         }
         // Fix round 1 (controller ruling): applied quietly. The records are not the user's edits, so the document stays
         // clean (Discard leaves it clean too); the readable copy reaches `sdc-project.toml` with the next real Save.
@@ -1057,6 +1110,24 @@ impl SetsDoc {
             self.f.baseline_text.clone_from(&self.f.saved_text);
             self.f.user_dirty = false;
         }
+    }
+
+    /// A recovered `sdc-project.toml` as a restore takes it, and the removed keys it held (Note IO1): without them, and
+    /// with the sidecar's hash records in place of its own, which describe the files on disk and may be newer than the
+    /// crash (Note PX). Its text is `None` when it holds nothing to restore: blank, or no value beside those records
+    /// that this document lacks. `None` when it does not parse.
+    pub(crate) fn recovered_text(&self, text: &str) -> Option<(Option<String>, Vec<&'static str>)> {
+        let mut doc: toml_edit::DocumentMut = text.parse().ok()?;
+        let keys = strip_removed_keys(&mut doc);
+        // Before the records go in: a table they replace loses its spelling and comments.
+        let values = values_beside_records(&self.side, &doc.to_string());
+        let own = values_beside_records(&self.side, &self.text());
+        let same = values.zip(own).is_some_and(|(a, b)| same_toml(&a, &b));
+        if same || text.trim().is_empty() {
+            return Some((None, keys));
+        }
+        put_side_records(&self.side, &mut doc);
+        Some((Some(doc.to_string()), keys))
     }
 
     /// Note FC11, Task 13: merge `changes` into `_sdc/generated.json` under `_sdc/generated.lock`, held from the read
@@ -1107,6 +1178,22 @@ impl SetsDoc {
         self.sidecar_path().with_file_name("generated.lock")
     }
 
+    /// `changes` applied to what the sidecar file holds. Note PX: a table it lacks starts from this document only while
+    /// `sdc-project.toml` is the file this document read (else an error): the new table would hide a record another
+    /// window saved there since.
+    fn merged(
+        &self,
+        disk: &serde_json::Map<String, Json>,
+        changes: &SideChanges,
+    ) -> std::io::Result<serde_json::Map<String, Json>> {
+        if changes.starts_a_table(disk) && self.changed_on_disk() {
+            return Err(std::io::Error::other(SaveError::ChangedOnDisk.to_string()));
+        }
+        let mut merged = disk.clone();
+        changes.apply(&mut merged, |kind| self.doc_shas(kind));
+        Ok(merged)
+    }
+
     fn merge_into_sidecar(&mut self, changes: &SideChanges) -> std::io::Result<SideWrite> {
         if changes.is_empty() {
             return Ok(SideWrite::Unchanged);
@@ -1125,8 +1212,7 @@ impl SetsDoc {
             } => (map, Observation::Present { sha256 }),
             refused => return Ok(cannot_merge(refused, changes)),
         };
-        let mut merged = disk.clone();
-        changes.apply(&mut merged);
+        let merged = self.merged(&disk, changes)?;
         if merged == disk {
             return Ok(self.adopt(disk));
         }
@@ -1195,8 +1281,7 @@ impl SetsDoc {
                 });
             }
         };
-        let mut merged = disk.clone().unwrap_or_default();
-        pending.apply(&mut merged);
+        let merged = self.merged(disk.as_ref().unwrap_or(&serde_json::Map::new()), pending)?;
         // Bytes that were not JSON are always replaced; JSON that already holds the merge is left as it is.
         if disk.is_some_and(|disk| disk == merged) {
             return Ok(self.adopt(merged));
@@ -1554,10 +1639,7 @@ impl SetsDoc {
     /// A hash table: the sidecar's copy when it has one (Note FC11), else the document's.
     fn shas(&self, key: &str) -> BTreeMap<String, String> {
         match self.side.get(key) {
-            Some(Json::Object(o)) => o
-                .iter()
-                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
-                .collect(),
+            Some(Json::Object(o)) => side_table(o),
             _ => self.doc_shas(key),
         }
     }
@@ -3304,6 +3386,28 @@ fn is_id(t: &Table, lower: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nan_is_the_same_value_and_nothing_else_is_looser() {
+        let same = |a: &str, b: &str| {
+            let [a, b] = [a, b].map(|t| toml::from_str::<toml::Table>(t).unwrap().into());
+            same_toml(&a, &b)
+        };
+        assert!(same(
+            "a = nan\nb = [{ c = nan }]",
+            "b = [{ c = nan }]\na = nan"
+        ));
+        for (a, b) in [
+            ("a = nan", "a = 1.0"),
+            ("a = 1", "a = 1.0"),
+            ("a = [1, 2]", "a = [2, 1]"),
+            ("a = [1]", "a = [1, 2]"),
+            ("a = 1", "a = 1\nb = 2"),
+            ("a = 1\nb = 2", "a = 1"),
+        ] {
+            assert!(!same(a, b), "{a} / {b}");
+        }
+    }
     use serde_json::json;
 
     fn mark_key(n: usize) -> IntendedKey {

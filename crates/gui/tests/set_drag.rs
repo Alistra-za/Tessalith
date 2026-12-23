@@ -1577,6 +1577,7 @@ fn a_failed_subtype_replan_refuses_replace_and_chip_release() {
             generation: m.generation(),
             result: Err(PlanFailure {
                 message: "the plan failed".into(),
+                exit_code: 3,
             }),
         });
         m.dialog = None;
@@ -3215,6 +3216,7 @@ fn a_refusal_waits_until_the_error_dialog_closes() {
         generation: m.generation(),
         result: Err(PlanFailure {
             message: "the plan failed".into(),
+            exit_code: 3,
         }),
     });
     assert!(matches!(m.dialog, Some(Dialog::Error(_))), "premise");

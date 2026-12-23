@@ -1,4 +1,5 @@
 use crate::support;
+use sdc_gui::model::export::Finishing;
 use sdc_gui::model::pbr_export::*;
 use sdc_gui::model::sets::{set_views, DropChoice, DropOutcome};
 use sdc_gui::model::Dialog;
@@ -600,6 +601,7 @@ fn finish_leaves_out_sets_whose_outputs_did_not_export() {
         copies: vec![],
         leaves_sets_out: false,
         held: vec![],
+        outside: Default::default(),
     };
     let rows = vec![
         Row {
@@ -615,9 +617,10 @@ fn finish_leaves_out_sets_whose_outputs_did_not_export() {
             warnings: vec![],
         },
     ];
-    let mut notes = vec![];
-    let r = finish(&p, &rows, None, None, &mut notes);
-    assert!(matches!(r, Finish::Written(_)), "{r:?}");
+    let mut fin = Finishing::default();
+    let r = finish(&p, &rows, None, None, &mut fin);
+    let notes = fin.notes;
+    assert!(matches!(r, Finish::Written(..)), "{r:?}");
     let text = std::fs::read_to_string(&p.path).unwrap();
     assert!(
         text.contains(r#""a\\one.dds""#) && !text.contains(r#""a\\two.dds""#),
@@ -659,6 +662,7 @@ fn finish_with_every_set_failed_keeps_the_old_json_even_with_a_delete_section() 
         copies: vec![],
         leaves_sets_out: false,
         held: vec![],
+        outside: Default::default(),
     };
     let rows = vec![Row {
         job_key: "a/one.dds".into(),
@@ -666,11 +670,11 @@ fn finish_with_every_set_failed_keeps_the_old_json_even_with_a_delete_section() 
         state: RowState::Failed("boom".into()),
         warnings: vec![],
     }];
-    let mut notes = vec![];
-    assert_eq!(
-        finish(&p, &rows, last.as_deref(), None, &mut notes),
-        Finish::Nothing
-    );
+    let mut fin = Finishing::default();
+    let r = finish(&p, &rows, last.as_deref(), None, &mut fin);
+    let why = "no PBR set exported completely (the previous JSON is kept; delete sections alone would remove shapes with no PBR replacement)";
+    assert_eq!(r, Finish::Failed(why.into()));
+    let notes = fin.notes;
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "old good json");
     assert!(
         notes
@@ -686,12 +690,14 @@ fn finish_with_every_set_failed_keeps_the_old_json_even_with_a_delete_section() 
         copies: vec![],
         leaves_sets_out: false,
         held: vec![],
+        outside: Default::default(),
     };
-    let mut notes = vec![];
+    let mut fin = Finishing::default();
     assert_eq!(
-        finish(&only, &rows, last.as_deref(), None, &mut notes),
+        finish(&only, &rows, last.as_deref(), None, &mut fin),
         Finish::Nothing
     );
+    let notes = fin.notes;
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "old good json");
     // Review round 1 M6: nothing failed there, and the note says so.
     assert_eq!(
@@ -718,12 +724,24 @@ fn finish_copies_borrowed_slots_and_skips_what_did_not_export() {
                 src.clone(),
                 dir.path().join("borrower_n.dds"),
                 "o/n.dds".into(),
+                "a".into(),
             ),
-            (gone, dir.path().join("x.dds"), "o/gone.dds".into()),
-            (stale, dir.path().join("y.dds"), "o/stale.dds".into()),
+            (
+                gone,
+                dir.path().join("x.dds"),
+                "o/gone.dds".into(),
+                "b".into(),
+            ),
+            (
+                stale,
+                dir.path().join("y.dds"),
+                "o/stale.dds".into(),
+                "c".into(),
+            ),
         ],
         leaves_sets_out: false,
         held: vec![],
+        outside: Default::default(),
     };
     let row = |k: &str, state| Row {
         job_key: k.into(),
@@ -736,16 +754,16 @@ fn finish_copies_borrowed_slots_and_skips_what_did_not_export() {
         row("o/gone.dds", RowState::UpToDate),
         row("o/stale.dds", RowState::Failed("boom".into())),
     ];
-    let mut notes = vec![];
+    let mut fin = Finishing::default();
     copy_files(
         &p,
         &rows,
         &mut Default::default(),
         &Default::default(),
-        &mut notes,
-        &mut vec![],
+        &mut fin,
     );
-    assert_eq!(finish(&p, &rows, None, None, &mut notes), Finish::Nothing);
+    assert_eq!(finish(&p, &rows, None, None, &mut fin), Finish::Nothing);
+    let notes = fin.notes;
     assert_eq!(
         std::fs::read(dir.path().join("borrower_n.dds")).unwrap(),
         b"dds"
@@ -844,7 +862,7 @@ fn prepare_on_vanilla_plans_the_borrowed_slot_copy_with_the_borrowers_name() {
     let p = prepare(&m).expect("a borrowed slot on vanilla plans a copy");
     assert!(p.entries.is_empty() && p.path.as_os_str().is_empty());
     assert!(
-        p.copies.iter().any(|(s, t, _)| *s == src && *t == want),
+        p.copies.iter().any(|(s, t, ..)| *s == src && *t == want),
         "want {src:?} -> {want:?}, got {:?}",
         p.copies
     );
@@ -861,6 +879,7 @@ fn an_unfinished_export_writes_no_json_and_says_why() {
         copies: vec![],
         leaves_sets_out: false,
         held: vec![],
+        outside: Default::default(),
     };
     assert_eq!(
         unfinished_note(&p, false).as_deref(),
@@ -879,6 +898,7 @@ fn an_unfinished_export_writes_no_json_and_says_why() {
         copies: vec![],
         leaves_sets_out: false,
         held: vec![],
+        outside: Default::default(),
     };
     assert_eq!(unfinished_note(&v, false), None);
 }
@@ -902,6 +922,7 @@ fn an_identical_file_on_disk_is_not_asked_about() {
         copies: vec![],
         leaves_sets_out: false,
         held: vec![],
+        outside: Default::default(),
     };
     let rows = vec![Row {
         job_key: "a/one.dds".into(),
@@ -909,19 +930,19 @@ fn an_identical_file_on_disk_is_not_asked_about() {
         state: RowState::UpToDate,
         warnings: vec![],
     }];
-    let mut notes = vec![];
+    let mut fin = Finishing::default();
     assert!(matches!(
-        finish(&p, &rows, None, None, &mut notes),
-        Finish::Written(_)
+        finish(&p, &rows, None, None, &mut fin),
+        Finish::Written(..)
     ));
     // Same content, no recorded hash: still no prompt.
     assert!(matches!(
-        finish(&p, &rows, None, None, &mut notes),
-        Finish::Written(_)
+        finish(&p, &rows, None, None, &mut fin),
+        Finish::Written(..)
     ));
     std::fs::write(&p.path, "{ \"edited\": true }\n").unwrap();
     assert!(matches!(
-        finish(&p, &rows, None, None, &mut notes),
+        finish(&p, &rows, None, None, &mut fin),
         Finish::Refused(_)
     ));
 }
@@ -1412,22 +1433,16 @@ fn a_recorded_copy_follows_its_owner() {
     let rows: Vec<Row> = p
         .copies
         .iter()
-        .map(|(_, _, k)| Row {
+        .map(|(_, _, k, _)| Row {
             job_key: k.clone(),
             path: String::new(),
             state: RowState::UpToDate,
             warnings: vec![],
         })
         .collect();
-    let mut notes = vec![];
-    copy_files(
-        &p,
-        &rows,
-        &mut shas,
-        &Default::default(),
-        &mut notes,
-        &mut vec![],
-    );
+    let mut fin = Finishing::default();
+    copy_files(&p, &rows, &mut shas, &Default::default(), &mut fin);
+    let notes = fin.notes;
     assert_eq!(
         std::fs::read(&want).unwrap(),
         b"new owner bytes",
@@ -1442,9 +1457,10 @@ fn an_unfinished_vanilla_export_says_the_copies_were_not_made() {
         root: Default::default(),
         path: std::path::PathBuf::new(),
         entries: vec![],
-        copies: vec![("a.dds".into(), "b_n.dds".into(), "a.dds".into())],
+        copies: vec![("a.dds".into(), "b_n.dds".into(), "a.dds".into(), "b".into())],
         leaves_sets_out: false,
         held: vec![],
+        outside: Default::default(),
     };
     assert_eq!(
         unfinished_note(&p, true).as_deref(),

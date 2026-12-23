@@ -130,6 +130,8 @@ mod export_undecided;
 mod fast_replan;
 #[path = "../fields.rs"]
 mod fields;
+#[path = "../file_outcomes.rs"]
+mod file_outcomes;
 #[path = "../fill_from_names.rs"]
 mod fill_from_names;
 #[path = "../fuzz_follow.rs"]

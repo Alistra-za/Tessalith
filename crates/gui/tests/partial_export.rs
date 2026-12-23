@@ -1648,6 +1648,44 @@ fn an_entry_left_out_of_the_run_is_held_when_its_own_checks_refuse_it() {
     );
 }
 
+/// The same entry, whatever ends the run: known before it, so no gate loses it. Catches an omission told by the finisher.
+#[test]
+fn a_held_entry_is_an_omission_however_the_export_ends() {
+    use engine::config::Subtype;
+    use engine::outcome::{FileKind, Omission};
+    let break_manifest = |m: &AppModel| {
+        let root =
+            engine::discover::effective_output_root(m.root.as_ref().unwrap(), &m.output_root());
+        std::fs::create_dir_all(root.join("_sdc/manifest.jsonl")).unwrap();
+    };
+    let ends: [Option<fn(&AppModel)>; 3] = [
+        None,
+        Some(|m| m.export.running.as_ref().unwrap().cancel()),
+        Some(break_manifest),
+    ];
+    for end in ends {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = no_albedo_pair_with(
+            d.path(),
+            &[("leaf_p.png", [128, 128, 128], Subtype::Height)],
+        );
+        m.set_json_value("arch/leaf", "parallax", Some(json!(true)));
+        m.set_json_value("arch/leaf", "slot4", Some(json!("")));
+        group(&mut m, "Leaf", &["arch/leaf"]);
+        m.set_group_excluded("Leaf", true).unwrap();
+        m.before_export_worker = end;
+        whole(&mut m);
+        let why = "parallax is on but the set has no height texture (_p)";
+        let held = Omission {
+            failure: false,
+            ..Omission::failure(FileKind::PgPatcher, "arch/leaf", why)
+        };
+        let entries = m.export.omissions.iter();
+        let entries: Vec<_> = entries.filter(|o| o.kind == FileKind::PgPatcher).collect();
+        assert_eq!(entries, [&held], "{}", notes(&m));
+    }
+}
+
 /// 3b-F7 (pin): an entry's dependencies are the local files its slots name, for a clear as for a link, so a clear over
 /// a borrow from a never-exported set left out of the run lets the entry in.
 #[test]

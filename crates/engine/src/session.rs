@@ -3,7 +3,10 @@
 //! changed.
 use crate::analyse::{code8, AnalyseHints, Analysis};
 use crate::analysis_store::AnalysisStore;
-use crate::api::{lock, BatchRequest, BatchSummary, CancelToken, Engine, EngineError, Plan};
+use crate::api::{
+    lock, unmatched_key_line, BatchRequest, BatchSummary, CancelToken, Engine, EngineError, Plan,
+    Stopped,
+};
 use crate::codes::Warning;
 use crate::config::{Category, Format, NormalFamily, Profile, RawMap};
 use crate::dds::{dds_bytes, read_dds};
@@ -591,10 +594,23 @@ impl Session {
     /// writes nothing, no report either (Note PV).
     pub fn export(
         &self,
-        mut req: BatchRequest,
+        req: BatchRequest,
         rep: &Reporter,
         cancel: &CancelToken,
     ) -> Result<BatchSummary, EngineError> {
+        self.export_listed(req, rep, cancel)
+            .map(|(summary, _)| summary)
+            .map_err(|s| s.error)
+    }
+
+    /// [`Self::export`] that also gives the lines `convert` prints for the plan (the helpers' skipped fills, the keys
+    /// that match nothing, the notices) and, for a run that stopped, what it did not make (Note PX).
+    pub fn export_listed(
+        &self,
+        mut req: BatchRequest,
+        rep: &Reporter,
+        cancel: &CancelToken,
+    ) -> Result<(BatchSummary, Vec<String>), Stopped> {
         crate::api::refuse_plan_only(&req)?;
         let profiled = self.profile_out.as_deref().map(|dir| {
             let rec = crate::profile::Recorder::new();
@@ -602,11 +618,14 @@ impl Session {
             (dir, rec)
         });
         let plan = self.plan(req, rep, cancel)?;
-        let result = self.run(plan, rep, cancel);
+        let mut lines = crate::helper::report::skipped_lines(&plan.helpers);
+        lines.extend(plan.unmatched_keys.iter().map(|k| unmatched_key_line(k)));
+        lines.extend(plan.notices.iter().cloned());
+        let result = self.engine.run_listed(plan, rep, cancel);
         if let Some((dir, rec)) = profiled {
             rec.write_and_note(dir, &rep.batch, false);
         }
-        result
+        Ok((result?, lines))
     }
     pub fn thumbnail(&self, job: &ResolvedJob) -> Option<Arc<Thumbnail>> {
         self.cache.thumbnail(job)

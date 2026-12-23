@@ -95,7 +95,7 @@ impl AppModel {
         v || c
     }
 
-    /// Note HF9: the ticks run on a whole-project export only (owner: "Also export can be left to a whole project
+    /// Note HF10: the ticks run on a whole-project export only (owner: "Also export can be left to a whole project
     /// export"), so they neither open Review for a scoped one nor gate it.
     pub fn also_runs(&self) -> bool {
         self.also_on() && self.export_scope().is_none()
@@ -212,7 +212,7 @@ impl AppModel {
     /// The PBR, Vanilla and CM folders: the location joined with `[export.names]` (default `<project> PBR`, …).
     pub fn also_folders(&self) -> [PathBuf; 3] {
         let loc = self.also_location();
-        self.folders_in(&self.also_config(), loc)
+        self.with_also_config(|c| self.folders_in(c, loc))
     }
 
     /// `also_folders` under location `loc`, named by configuration `c`.
@@ -463,6 +463,10 @@ impl AppModel {
             self.abandon_nif_export();
         }
         self.export.notes.extend(s.notes.iter().cloned());
+        let run = self.export.detail.as_mut().and_then(|d| d.run.as_mut());
+        if let Some(super::export::RunDetail::Also(all)) = run {
+            all.notes.extend(s.notes);
+        }
         self.after_export(failure);
     }
 }

@@ -319,9 +319,11 @@ fn entry_json(settings: &[(&str, Value)]) -> (Value, Vec<String>) {
         copies: vec![],
         leaves_sets_out: true,
         held: vec![],
+        outside: Default::default(),
     };
-    let mut notes = vec![];
-    sdc_gui::model::pbr_export::finish(&p, &[], None, None, &mut notes);
+    let mut fin = sdc_gui::model::export::Finishing::default();
+    sdc_gui::model::pbr_export::finish(&p, &[], None, None, &mut fin);
+    let mut notes = fin.notes;
     notes.retain(|w| w.contains("not a colour"));
     (sdc_gui::pgp::writer::entry_node(&e).to_value(), notes)
 }

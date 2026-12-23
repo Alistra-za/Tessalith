@@ -1282,6 +1282,7 @@ fn a_failed_plan_keeps_the_bake_rows_off_until_the_next_one() {
         m.handle_held(WorkerMsg::Planned {
             generation: m.generation(),
             result: Err(PlanFailure {
+                exit_code: 2,
                 message: "the input folder is gone".into(),
             }),
         });
@@ -1582,6 +1583,7 @@ fn the_single_panel_waits_for_the_plan_to_run_again_too() {
         m.handle_held(WorkerMsg::Planned {
             generation: m.generation(),
             result: Err(PlanFailure {
+                exit_code: 2,
                 message: "the input folder is gone".into(),
             }),
         });
@@ -1695,6 +1697,7 @@ fn a_type_change_is_read_from_the_table_that_decides() {
         m.handle_held(WorkerMsg::Planned {
             generation: m.generation(),
             result: Err(PlanFailure {
+                exit_code: 2,
                 message: "the input folder is gone".into(),
             }),
         });

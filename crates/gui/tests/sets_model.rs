@@ -3893,6 +3893,7 @@ fn a_clear_on_a_borrow_chain_goes_ahead_after_a_failed_plan() {
         generation: m.generation(),
         result: Err(PlanFailure {
             message: "the plan failed".into(),
+            exit_code: 3,
         }),
     });
     m.dialog = None;
@@ -6242,6 +6243,7 @@ fn after_a_failed_plan_clear_still_works() {
         generation: m.generation(),
         result: Err(PlanFailure {
             message: "the plan failed".into(),
+            exit_code: 3,
         }),
     });
     m.dialog = None;

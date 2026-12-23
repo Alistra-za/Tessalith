@@ -77,6 +77,7 @@ use engine::codes::Code;
 use engine::config::{
     AlphaPolicy, GreenConvention, RdoLevel, ResizeMode, ResizeRelativeTo, Subtype, Target,
 };
+use engine::outcome::{FileKind, Omission};
 use engine::policy::{AcceptSuggestions, SourceStamp};
 use engine::presets::{default_preset_for, ConfigFile, PresetRegistry};
 use engine::session::{Session, Thumbnail};
@@ -369,11 +370,17 @@ pub enum Hot {
     HairFlowAsks,
     /// The files a hair JSON finish reads and hashes.
     HairFileReads,
+    /// The sets visited to name the set of a recorded hair JSON.
+    HairOwnerVisits,
+    /// `AppModel::in_run`.
+    RunAsks,
+    /// The earlier outcomes `ExportModel::take_in` indexes.
+    OutcomesIndexed,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 11] = const { [const { std::cell::Cell::new(0) }; 11] };
+    static HOT: [std::cell::Cell<u64>; 14] = const { [const { std::cell::Cell::new(0) }; 14] };
 }
 
 #[cfg(feature = "test-hooks")]
@@ -782,6 +789,9 @@ pub(crate) struct ViewKey {
     doc: u64,
     root: Option<PathBuf>,
     export_root: PathBuf,
+    /// Note PX: `AppModel::also_outputs`, which the target mod's overlap block reads: a rename of the Vanilla or CM
+    /// folder, or a second tick, moves nothing else here.
+    also_folders: Arc<[PathBuf]>,
     target: Target,
     /// The scan database the statics rule read (design §5.1): a new scan changes the export blocks.
     scan_db: Option<PathBuf>,
@@ -795,8 +805,8 @@ pub(crate) struct ViewKey {
     scope: u64,
 }
 
-/// `AppModel::output_root()` kept with what it is worked out from, so `view_key_matches` can read it without building
-/// the path again. The inputs are the ones `review::writes_key` names for it: the Also ticks (`sdc.toml`, `project`),
+/// `AppModel::output_root()` and `also_outputs()` kept with what they are worked out from, so `view_key_matches` can read
+/// them without building a path again. The inputs are the ones `review::writes_key` names for the root: the Also ticks (`sdc.toml`, `project`),
 /// the Also location and the export folder (`sdc-project.toml`, `doc`), the folder names (`root`), `gui.toml`'s folder
 /// when there is no document (`settings_export`), the target, and whether either document is read-only.
 pub(crate) struct OutputMemo {
@@ -808,6 +818,7 @@ pub(crate) struct OutputMemo {
     root: Option<PathBuf>,
     settings_export: Option<PathBuf>,
     path: PathBuf,
+    also: Arc<[PathBuf]>,
 }
 
 impl OutputMemo {
@@ -824,10 +835,11 @@ impl OutputMemo {
             root: m.root.clone(),
             settings_export: m.settings.export_folder.clone(),
             path: m.output_root(),
+            also: m.also_outputs().into(),
         }
     }
 
-    /// Whether `path` was worked out from what the model holds now. No allocation.
+    /// Whether the folders were worked out from what the model holds now. No allocation.
     fn current(&self, m: &AppModel) -> bool {
         self.project
             == m.project
@@ -1527,6 +1539,9 @@ pub struct AppModel {
     /// Ruling 3b-F21: the last full plan failed, or `sdc.toml` can't be used, so the items are still the plan before it;
     /// set by `no_plan_lands`, cleared when the next plan starts. A From another set pick waits (`pick_waits`).
     plan_failed: bool,
+    /// Note PX: that failure's exit code, until the next plan starts. An `sdc.toml` that can't be used starts no plan, so
+    /// its code is the project's load error (`ProjectDoc::read_only`), not this.
+    pub plan_exit_code: Option<i32>,
     /// Fast re-plan (R2 §5): bumped by every `replan`; its partial and its full plan carry this value.
     pub edit_seq: u64,
     /// The `edit_seq` of the newest partial or full plan that landed: an older partial is dropped.
@@ -1870,6 +1885,7 @@ impl AppModel {
             generation: 0,
             planning: None,
             plan_failed: false,
+            plan_exit_code: None,
             edit_seq: 0,
             applied_seq: 0,
             dirty_keys: Default::default(),
@@ -2472,6 +2488,7 @@ impl AppModel {
             c.cancel();
         }
         self.plan_failed = false;
+        self.plan_exit_code = None;
         self.pending_slot_paths = slot_paths;
         self.generation += 1;
         self.invalidate_currency();
@@ -2999,7 +3016,17 @@ impl AppModel {
                         // Final review I2: the worker is gone; nothing waits for the JSON and no `AlsoWalked` comes.
                         self.also_reply = None;
                         self.also_tail = None;
-                        self.export_ended(Err(format!("internal error: {message}")));
+                        let error = format!("internal error: {message}");
+                        // The summary of an Also export whose walk panicked stays beside it.
+                        self.export
+                            .detail
+                            .get_or_insert_with(Default::default)
+                            .failed = Some(export::RunFailure {
+                            exit_code: 3,
+                            message: error.clone(),
+                            unmade: vec![],
+                        });
+                        self.export_ended(Err(error));
                         if self.dialog.is_some() {
                             return;
                         }
@@ -3020,6 +3047,7 @@ impl AppModel {
     /// A plan failed: a dialog. It is never about `sdc.toml`, which is checked before a plan starts.
     fn plan_failed(&mut self, f: PlanFailure) {
         self.no_plan_lands();
+        self.plan_exit_code = Some(f.exit_code);
         self.status_line = format!("Planning failed: {}", f.message);
         self.raise_error(f.message);
     }
@@ -3039,6 +3067,7 @@ impl AppModel {
                 self.also_finished(*s)
             }
             WorkerMsg::AlsoWalked(s) => self.also_walked(*s),
+            WorkerMsg::ExportDetail(d) => self.export.detail = Some(*d),
             WorkerMsg::ExportDone(result) => self.export_ended(result),
             WorkerMsg::Source { token, result } => self.on_source(token, result),
             WorkerMsg::Encoded { token, result } => self.on_encoded(token, result),
@@ -3313,6 +3342,11 @@ impl AppModel {
                 Ok(SideWrite::Locked) => {
                     self.messages
                         .notify(messages::Severity::Warning, SIDECAR_LOCKED);
+                    list.push(row);
+                }
+                // The answer to the dialog, Reload or Overwrite, moves the revision, so the row asks for a new export.
+                Err(_) if d.changed_on_disk() => {
+                    self.dialog = Some(Dialog::ExternalChange(DocKind::Project));
                     list.push(row);
                 }
                 Err(e) => {
@@ -4175,7 +4209,9 @@ impl AppModel {
                 }
                 // The decisions made in Review can change the blocks (a diffuse decided as PBR switches the set's
                 // checks on), and an edit after the click can add a pitfall, so the guards and the gate run again
-                // on the settled plan (audit 08f-2, Review Focus 1).
+                // on the settled plan (audit 08f-2, Review Focus 1). The target-mod check resolves the folders on
+                // disk, which move no key of the cached blockers (Note PX).
+                pbr_export::drop_blocks(self);
                 if self.export_stopped() {
                     self.intent_dropped(carried);
                     return;
@@ -4338,12 +4374,27 @@ impl AppModel {
         self.also_json.clear();
         self.also_cancel = None;
         self.also_tail = None;
-        self.pending_json = pbr_export::prepare(self);
-        self.pending_cs = cs_pbr_export::prepare(self);
-        self.pending_cm = cm_json::prepare(self);
-        self.pending_xpmf = xpmf_json::prepare(self);
-        self.pending_cs_skin = cs_skin_json::prepare(self);
+        self.pending_json = pbr_export::prepare_for(self, true);
+        self.pending_cs = cs_pbr_export::prepare_for(self, true);
+        self.pending_cm = cm_json::prepare_for(self, true);
+        self.pending_xpmf = xpmf_json::prepare_for(self, true);
+        self.pending_cs_skin = cs_skin_json::prepare_for(self, true);
         self.pending_hair = hair_json::prepare(self, true);
+        let mut omissions = json_finish::left_out(self);
+        let refused = [
+            self.pending_cs.as_ref().map(|p| &p.omissions),
+            self.pending_cm.as_ref().map(|p| &p.omissions),
+            self.pending_xpmf.as_ref().map(|p| &p.omissions),
+            self.pending_cs_skin.as_ref().map(|p| &p.omissions),
+        ];
+        omissions.extend(refused.into_iter().flatten().flatten().cloned());
+        let held = self.pending_json.iter().flat_map(|p| &p.held);
+        omissions.extend(held.map(|(set, why)| Omission {
+            kind: FileKind::PgPatcher,
+            set: set.clone(),
+            why: why.clone(),
+            failure: false,
+        }));
         // R4: the ticks are for this export only.
         self.review.take();
         self.invalidate_currency();
@@ -4383,6 +4434,10 @@ impl AppModel {
             pending_rows: sidecar_rows,
             ..Default::default()
         };
+        self.export.take_in(export::Finishing {
+            omissions,
+            ..Default::default()
+        });
         self.show_tab(bottom::BottomTab::Files);
         self.drawer_epoch += 1;
         let cancel = CancelToken::default();
@@ -4406,17 +4461,16 @@ impl AppModel {
         let Some(p) = self.pending_json.take() else {
             return;
         };
-        let ok = self.export.error.is_none()
-            && self
-                .export
-                .summary
-                .as_ref()
-                .is_some_and(|s| s.cancelled.is_empty());
-        if !ok {
+        if let Err((state, why)) = self.json_gate(None) {
             let failed = self.export.error.is_some();
             if let Some(n) = pbr_export::unfinished_note(&p, failed) {
                 self.export.notes.push(n);
             }
+            let held = pbr_export::held_back(&p, state, &why);
+            self.export.take_in(export::Finishing {
+                files: held,
+                ..Default::default()
+            });
             return;
         }
         self.copy_files(&p);
@@ -4449,16 +4503,21 @@ impl AppModel {
                 )
             })
             .collect();
-        let at = self.export.notes.len();
-        match pbr_export::finish(
+        let mut fin = export::Finishing::default();
+        let finish = pbr_export::finish(
             &p,
             &self.export.rows,
             recorded.as_deref(),
             approved,
-            &mut self.export.notes,
-        ) {
-            pbr_export::Finish::Written(sha) => {
-                self.export.notes.splice(at..at, orphans);
+            &mut fin,
+        );
+        fin.files.extend(finish.outcome(&p.path));
+        if matches!(finish, pbr_export::Finish::Written(..)) {
+            self.export.notes.extend(orphans);
+        }
+        self.export.take_in(fin);
+        match finish {
+            pbr_export::Finish::Written(sha, _) => {
                 self.also_json.push(p.path.clone());
                 self.record_json_sha(&p.path, &sha)
             }
@@ -4478,21 +4537,22 @@ impl AppModel {
                     selected: false,
                 });
             }
-            pbr_export::Finish::Nothing => {}
+            pbr_export::Finish::Failed(_) | pbr_export::Finish::Nothing => {}
         }
     }
 
     /// The vanilla borrowed-slot copies, and their hash records (Note BV3).
     fn copy_files(&mut self, p: &pbr_export::PendingJson) {
+        let mut fin = export::Finishing::default();
         let Some(d) = self.sets_doc.as_ref() else {
             pbr_export::copy_files(
                 p,
                 &self.export.rows,
                 &mut Default::default(),
                 &self.export.approvals,
-                &mut self.export.notes,
-                &mut self.export.pending_rows,
+                &mut fin,
             );
+            self.export.take_in(fin);
             return;
         };
         // FS-C60: the table is normalized before the copies change it, as the guarded finishers' (`normalized_records`),
@@ -4504,9 +4564,9 @@ impl AppModel {
             &self.export.rows,
             &mut shas,
             &self.export.approvals,
-            &mut self.export.notes,
-            &mut self.export.pending_rows,
+            &mut fin,
         );
+        self.export.take_in(fin);
         // FS-C54: as `finish_guarded`, the copies written or adopted are asked of the sidecar.
         let touched = history::recorded_keys(&shas, &done);
         let changed = shas != old;
@@ -5393,6 +5453,7 @@ impl AppModel {
             doc,
             root,
             export_root,
+            also_folders,
             target,
             scan_db,
             scan,
@@ -5415,12 +5476,19 @@ impl AppModel {
             && *target_mod_rev == self.target_mod_rev
             && *scope == self.view_scope_rev()
             && {
-                let mut memo = self.output_root_memo.borrow_mut();
-                if !memo.as_ref().is_some_and(|o| o.current(self)) {
-                    *memo = Some(OutputMemo::new(self));
-                }
-                memo.as_ref().is_some_and(|o| o.path == *export_root)
+                let memo = self.output_memo();
+                memo.path == *export_root && memo.also == *also_folders
             }
+    }
+
+    /// The remembered output folders, worked out again once an input of theirs moved.
+    fn output_memo(&self) -> std::cell::Ref<'_, OutputMemo> {
+        let memo = &self.output_root_memo;
+        if !memo.borrow().as_ref().is_some_and(|o| o.current(self)) {
+            let new = OutputMemo::new(self);
+            *memo.borrow_mut() = Some(new);
+        }
+        std::cell::Ref::map(memo.borrow(), |o| o.as_ref().expect("filled above"))
     }
 
     /// Everything `sets::views` and `pbr_export::export_blocks` read (DECISIONS Note Y7).
@@ -5435,6 +5503,7 @@ impl AppModel {
             root: self.root.clone(),
             // Note CN: the PBR folder while a tick is on, so the JSON paths follow a tick at once.
             export_root: self.output_root(),
+            also_folders: self.output_memo().also.clone(),
             target: self.target,
             scan_db: self.scan_db.clone(),
             scan: self.scan_stamp,
@@ -6360,16 +6429,19 @@ impl AppModel {
             // An empty recovery goes alone (FS-C105), and discovery runs again so the next older one is offered in this
             // load: a Save before the next open removes every indexed recovery, unseen ones included.
             while let Some(rec) = next.take() {
-                // The sets document (index 1) compares without the retired keys: a recovery that differs from the
-                // cleaned document by them alone is empty like an equal one (Note IO1).
-                let stripped = (i == 1)
-                    .then(|| crate::sets_doc::strip_removed_keys_in_text(&rec.text))
-                    .flatten();
-                let kind = match &stripped {
-                    Some((clean, _)) => rec.kind_of(clean, &path, Some(&doc_text)),
+                // The sets document (index 1) compares by value, without the retired keys and the sidecar's hash records:
+                // a recovery that differs by them alone is empty like an equal one (Notes IO1, PX).
+                let recovered = self
+                    .sets_doc
+                    .as_ref()
+                    .filter(|_| i == 1)
+                    .and_then(|s| s.recovered_text(&rec.text));
+                let kind = match &recovered {
+                    Some((Some(clean), _)) => Recovery::Pending(clean.clone()),
+                    Some((None, _)) => Recovery::Empty,
                     None => rec.kind(&path, Some(&doc_text)),
                 };
-                if let Some((_, keys)) = &stripped {
+                if let Some((_, keys)) = &recovered {
                     if kind == Recovery::Empty {
                         if let Some(s) = self.sets_doc.as_mut() {
                             s.add_dropped_keys(keys);
@@ -6431,7 +6503,7 @@ impl AppModel {
                 }
             }
             if let Some((t, rec)) = sets {
-                // `t` is already without the retired keys (Note IO1), so a recovery never puts them back.
+                // `t` is `recovered_text`: a restore never puts back a retired key or an older hash record.
                 let old = s.text();
                 s.restore(&t);
                 if s.text() != old {
@@ -8088,6 +8160,28 @@ mod tests {
         );
     }
 
+    /// Catches folder names taken from a copy of the whole `[export]` configuration.
+    #[test]
+    fn working_out_the_also_folders_again_copies_no_skipped_set_ids() {
+        use crate::project::SKIPPED_IDS_COPIED;
+        let d = tempfile::tempdir().unwrap();
+        let mut m = packed_named_model(d.path());
+        m.set_also_settings(|c| c.skip = (0..3000).map(|n| format!("sets/{n}")).collect());
+        m.set_also_tick(engine::presets::AlsoTarget::Vanilla, true);
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert_eq!(m.output_memo().also.len(), 2, "guard: PBR and Vanilla");
+        m.project.as_mut().unwrap().set_file_value(
+            "landscape/leaf.png",
+            "format",
+            &serde_json::json!("bc7"),
+        );
+        let stale = !m.output_root_memo.borrow().as_ref().unwrap().current(&m);
+        assert!(stale, "guard: the edit asks for the folders again");
+        SKIPPED_IDS_COPIED.set(0);
+        assert_eq!(m.output_memo().also.len(), 2);
+        assert_eq!(SKIPPED_IDS_COPIED.get(), 0);
+    }
+
     #[test]
     fn also_skipped_reads_the_default_for_a_read_only_project() {
         let d = tempfile::tempdir().unwrap();
@@ -8124,6 +8218,7 @@ mod tests {
             generation: m.generation,
             result: Err(PlanFailure {
                 message: "failed".into(),
+                exit_code: 3,
             }),
         });
         assert!(!m.inputs_unsettled() && !m.full_plan_pending());

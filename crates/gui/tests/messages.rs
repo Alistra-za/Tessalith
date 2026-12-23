@@ -1056,6 +1056,7 @@ fn a_failed_plan_drops_the_queued_choice() {
             generation,
             result: Err(PlanFailure {
                 message: "boom".into(),
+                exit_code: 3,
             }),
         })
         .unwrap();

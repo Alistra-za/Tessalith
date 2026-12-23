@@ -3,13 +3,17 @@ use super::bottom::open_export_warnings;
 use super::export_scope::ExportScope;
 use super::review::JsonKind;
 use super::AppModel;
-use engine::api::{BatchSummary, CancelToken, CHECKED_IN_PLACE, CHECKED_IN_PLACE_FAILED};
+use engine::also::AlsoSummary;
+use engine::api::{BatchSummary, CancelToken, Stopped, CHECKED_IN_PLACE, CHECKED_IN_PLACE_FAILED};
 use engine::codes::{Code, Warning};
 use engine::events::{EngineEvent, EventKind, SkipKind};
-use engine::publish::NotWritten;
+use engine::outcome::{FileOutcome, Omission};
+use engine::publish::{path_key, same_file, NotWritten};
+use engine::sets::fold_id;
+use engine::unmade::Unmade;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -392,6 +396,86 @@ pub fn result_line(result: &ExportResult) -> String {
     line
 }
 
+/// What a run that gave a summary holds, as the engine gave it.
+#[derive(Debug)]
+pub enum RunDetail {
+    Plain {
+        summary: BatchSummary,
+        /// The lines `convert` prints for the plan (`Session::export_listed`).
+        lines: Vec<String>,
+    },
+    /// An error of one of its folders, the PBR folder's included, is in `AlsoSummary::error`.
+    Also(AlsoSummary),
+}
+
+/// The error that ended an export: an engine error that left no summary, or a panic of its worker.
+#[derive(Debug)]
+pub struct RunFailure {
+    pub exit_code: i32,
+    pub message: String,
+    pub unmade: Vec<Unmade>,
+}
+
+impl From<Stopped> for RunFailure {
+    fn from(s: Stopped) -> Self {
+        Self {
+            exit_code: s.error.exit_code(),
+            message: s.error.to_string(),
+            unmade: s.unmade,
+        }
+    }
+}
+
+/// Note PX: the export worker's whole answer. Both are `Some` when a panic ended an Also export after its folders.
+#[derive(Debug, Default)]
+pub struct ExportDetail {
+    pub run: Option<RunDetail>,
+    pub failed: Option<RunFailure>,
+}
+
+impl From<RunDetail> for ExportDetail {
+    fn from(run: RunDetail) -> Self {
+        Self {
+            run: Some(run),
+            failed: None,
+        }
+    }
+}
+
+impl ExportDetail {
+    /// The exit code `convert` would end with. The JSON files, and a cancel after the last folder, do not count here.
+    pub fn exit_code(&self) -> i32 {
+        match (&self.failed, &self.run) {
+            (Some(f), _) => f.exit_code,
+            (None, Some(RunDetail::Also(s))) => s.exit_code(),
+            (None, Some(RunDetail::Plain { summary, .. })) => summary.exit_code(),
+            (None, None) => 3, // no answer is no success
+        }
+    }
+}
+
+/// Note PX: what one JSON or copy finisher adds to the export: what the window shows (`notes`, `refused`), and the
+/// same as data.
+#[derive(Debug, Default)]
+pub struct Finishing {
+    pub notes: Vec<String>,
+    pub refused: Vec<NotWrittenRow>,
+    pub files: Vec<FileOutcome>,
+    pub omissions: Vec<Omission>,
+}
+
+impl Finishing {
+    /// Whether the file holds this export's bytes now; `done` gets its path then (FS-C61).
+    pub(super) fn add(&mut self, file: FileOutcome, done: &mut Vec<PathBuf>) -> bool {
+        let ok = !file.state.is_failure();
+        if ok {
+            done.push(file.path.clone());
+        }
+        self.files.push(file);
+        ok
+    }
+}
+
 #[derive(Default)]
 pub struct ExportModel {
     pub running: Option<CancelToken>,
@@ -401,12 +485,21 @@ pub struct ExportModel {
     pub events: Vec<EngineEvent>,
     pub summary: Option<BatchSummary>,
     pub result: Option<ExportResult>,
+    /// Note PX: what the worker said when its run ended, an Also export's walk notes added when they come. `None` while
+    /// the engine runs.
+    pub detail: Option<ExportDetail>,
     /// Reviewed keys plus terminal keys reported by the primary writer.
     pub(super) primary_keys: HashMap<String, Option<Terminal>>,
     pub(super) primary_finished: usize,
     pub error: Option<String>,
     /// What the export did besides converting: the JSON, the vanilla copies, and what was left out.
     pub notes: Vec<String>,
+    /// Note PX: every JSON file and borrowed copy this export was to write, with what became of it. A file whose set
+    /// has none is in `omissions`.
+    pub files: Vec<FileOutcome>,
+    /// Note PX: the sets without their JSON file, copy or PGPatcher entry; those known before the run are here from its
+    /// start.
+    pub omissions: Vec<Omission>,
     /// The export ran with Validate exported DDS on (its `BatchRequest::validate`); the report words follow it.
     pub validated: bool,
     /// Job key to the file the engine plans to write (or wrote): an absolute path with forward slashes.
@@ -462,6 +555,60 @@ fn same_path(a: &str, b: &str) -> bool {
 }
 
 impl ExportModel {
+    /// The one way into `files` and `omissions`: each file and each omission is there once, whatever its producers say.
+    pub(super) fn take_in(&mut self, f: Finishing) {
+        self.notes.extend(f.notes);
+        self.pending_rows.extend(f.refused);
+        self.add_files(f.files);
+        self.add_omissions(f.omissions);
+    }
+
+    fn add_files(&mut self, files: Vec<FileOutcome>) {
+        if files.is_empty() {
+            return;
+        }
+        let mut at: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, old) in self.files.iter().enumerate() {
+            #[cfg(feature = "test-hooks")]
+            super::hot(super::Hot::OutcomesIndexed);
+            at.entry(path_key(&old.path)).or_default().push(i);
+        }
+        for new in files {
+            let near = at.entry(path_key(&new.path)).or_default();
+            // The key may join two files (`path_key`), so the disk decides.
+            let same = |old: &FileOutcome| {
+                old.kind == new.kind
+                    && (old.path == new.path || same_file(&old.path, &new.path).unwrap_or(false))
+            };
+            match near.iter().copied().find(|&i| same(&self.files[i])) {
+                Some(i) => {
+                    let old = &mut self.files[i];
+                    // The first write says what the export did; the next one only finds its text, unless one failed.
+                    if old.state.is_failure() || new.state.is_failure() {
+                        (old.state, old.why) = (new.state, new.why);
+                    }
+                    old.path = new.path;
+                    old.set = old.set.take().or(new.set);
+                }
+                None => {
+                    near.push(self.files.len());
+                    self.files.push(new);
+                }
+            }
+        }
+    }
+
+    fn add_omissions(&mut self, omissions: Vec<Omission>) {
+        if omissions.is_empty() {
+            return;
+        }
+        // `why` names what the set lacks (an EDID, a texture, a folder), so two of one set stay apart.
+        let key = |o: &Omission| (o.kind, fold_id(&o.set), o.why.to_lowercase());
+        let mut seen: HashSet<_> = self.omissions.iter().map(key).collect();
+        let new = omissions.into_iter().filter(|o| seen.insert(key(o)));
+        self.omissions.extend(new);
+    }
+
     /// The engine's refusals as DDS rows, in the order it reported them; an Also export's summary holds every phase's.
     pub(super) fn add_engine_rows(&mut self, rows: &[NotWritten]) {
         self.pending_rows
@@ -1069,6 +1216,41 @@ pub fn warning_line(w: &Warning) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two reports of one file are one outcome: a failure wins over an earlier success, a later success over a failure,
+    /// and the first success over the next. Files the disk keeps apart, or does not have, stay apart.
+    #[test]
+    fn a_file_reported_twice_has_one_outcome() {
+        use engine::outcome::{FileKind, FileState as S};
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("a.json");
+        let of = |path: &Path, state| FileOutcome::new(FileKind::Hair, None, path, state);
+        let merged = |files: Vec<FileOutcome>| {
+            let mut m = ExportModel::default();
+            for f in files {
+                m.take_in(Finishing {
+                    files: vec![f],
+                    ..Default::default()
+                });
+            }
+            m.files
+        };
+        for (first, next, want) in [
+            (S::Created, S::Current, S::Created),
+            (S::Replaced, S::Failed, S::Failed),
+            (S::Failed, S::Current, S::Current),
+        ] {
+            assert_eq!(
+                merged(vec![of(&path, first), of(&path, next)]),
+                [of(&path, want)]
+            );
+        }
+        let absent = vec![
+            of(&path, S::Failed),
+            of(&d.path().join("A.json"), S::Failed),
+        ];
+        assert_eq!(merged(absent.clone()), absent);
+    }
 
     /// Note HF9 (review round 1, Minor 2): only queued rows of textures outside the run go; a queued row of one in
     /// the run stays to end as "not run".
