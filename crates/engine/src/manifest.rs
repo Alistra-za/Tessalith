@@ -390,7 +390,7 @@ impl SourceRef {
 /// Every recorded source of `job`, in record order: the pack sources, a derived job's sources, a six-file cube's
 /// faces, the baked `_n`, then the helper that fills the alpha. `process_file` records this list and `if-changed`
 /// compares against it (`api::current_sources`), so the two never drift. Empty for an ordinary file; the error is
-/// `"<path>: <io error>"` for the first source that cannot be hashed.
+/// `"<path>: <error>"` for the first source that cannot be hashed, or whose bake identity cannot be read.
 pub(crate) fn recorded_sources(job: &crate::policy::ResolvedJob) -> Result<Vec<SourceRef>, String> {
     fn at(p: &Path) -> impl FnOnce(io::Error) -> String + '_ {
         move |e| format!("{}: {e}", p.display())
@@ -430,7 +430,7 @@ pub(crate) fn recorded_sources(job: &crate::policy::ResolvedJob) -> Result<Vec<S
     }
     // DECISIONS R12: the baked `_n`, with the identity of its decode settings.
     if let Some(b) = &job.bake {
-        sources.push(SourceRef::of_bake(&b.normal, b.identity_sha256()).map_err(at(&b.normal))?);
+        sources.push(SourceRef::of_bake(&b.normal, b.identity_sha256()?).map_err(at(&b.normal))?);
     }
     // Note DY: the helper that fills the alpha, with its read and invert, so `if-changed` re-encodes on either.
     if let Some(f) = &job.fill {

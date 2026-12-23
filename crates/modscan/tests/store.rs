@@ -290,9 +290,6 @@ fn schema_v3_rebuilds_old_databases_and_sets_pragmas() {
              INSERT INTO shape VALUES (1, 1); PRAGMA user_version = 2;",
         )
         .unwrap();
-        // Tessalith's own store (Note LY18): a database it cannot prove its own is never rebuilt.
-        c.pragma_update(None, "application_id", modscan::store::SCAN_APP_ID)
-            .unwrap();
     }
     let s = Store::open(&p).unwrap();
     let c = s.conn();
@@ -1149,9 +1146,6 @@ fn outdated_schema_rebuild_waits_for_the_scan_lock() {
     {
         let c = rusqlite::Connection::open(&old).unwrap();
         c.execute_batch("CREATE TABLE shape (a INTEGER); INSERT INTO shape VALUES (1); PRAGMA user_version = 2;")
-            .unwrap();
-        // Tessalith's own store (Note LY18): a database it cannot prove its own is never rebuilt.
-        c.pragma_update(None, "application_id", modscan::store::SCAN_APP_ID)
             .unwrap();
     }
     let lock = std::fs::OpenOptions::new()

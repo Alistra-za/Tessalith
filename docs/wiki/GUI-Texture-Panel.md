@@ -21,7 +21,8 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 | Alpha, Threshold, Comparison | `alpha.policy`, `alpha.threshold`, `alpha.compare` |
 | Enable parallax (complex `_m` only) | `alpha.parallax`: ticked keeps the `_m` alpha as parallax height, unticked writes alpha 0 |
 | Coverage, 1-bit alpha | `mips.coverage`, `encoder.bc1_alpha` |
-| Normal handling, Bake limit, Normal base level | `mips.normal`, `mips.bake_clamp`, `mips.normal_base` |
+| Variance bake, Bake limit (`_rmaos`, `_rfaos`, `_cnr`, complex `_m`) | `mips.variance_bake`, `mips.bake_clamp`: [Turning the bake on or off](Texture-Packing.md#turning-it-on-or-off) |
+| Normal base level | `mips.normal_base` |
 | Baked in (`msn` only) | `channels.msn_source`: [Texture types](Texture-Types.md#model-space-normals-msn) |
 | Mipmaps: Levels, Filter, Edge | `mips.levels`, `mips.filter`, `mips.edge` |
 | Size: Resize, Relative to, Size floor | `resize`, `resize_relative_to`, `resize_floor`: [below](#resize-and-size-floor) |
@@ -34,7 +35,7 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 | DDS header | `header` |
 
 - **Normal base level**: **Keep as authored** carries deliberately short normals into the smaller mips of an XYZ base or coat normal; other normal types: [Normal length by output](Project-Config-Fields.md#normal-length-by-output).
-- With the set's [roughness bake](Texture-Packing.md#variance-and-gloss-bake) on, the normal's **Normal handling** reads *decided by the texture set*, or where an explicit `renormalize_bake` came from. **Bake limit** is on the texture the bake writes to, and its row says when nothing bakes into it.
+- On a texture with **Variance bake**, the closed **Normal map** group reads "Variance bake on, Bake limit 0.25" or "Variance bake off". You can still edit **Bake limit** while the bake is off. <!-- D:PU7 -->
 - The **Texture type** picker is also what Problems' **Set type…** opens. Hover a type for the file ending that gives it. **Search types** matches name, description and id. Every type, with the name the window shows: [Texture types](Texture-Types.md#types-what-each-file-becomes). <!-- D:LM1 -->
 - An emissive's reason for BC6H or BC7 sRGB shows under Compression (`FMT-HDR-SOURCE`).
 - On a colour map, **Format** greys BC6H when the source can't take it ([the rule](Texture-Types.md#when-to-use-bc6h-for-colour)); the hover gives the source's depth or alpha, or says Tessalith hasn't read the file yet (`FMT-BC6H-SOURCE`). <!-- D:NC5 --> On a landscape diffuse with an alpha channel, BC1 is greyed or left out until you set Alpha to Remove, or to Data with an alpha that is all white. <!-- D:NR5 -->

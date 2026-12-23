@@ -944,8 +944,8 @@ pub fn no_effect_reason(p: &Profile, field: &str) -> Option<&'static str> {
 pub const BAKE_OFF: &str = "no effect while Variance bake is off";
 
 /// Whether the engine takes the limit: outside (0, 1] it is an error, whatever the switch says.
-pub fn bake_limit_in_range(p: &Profile) -> bool {
-    p.mips.bake_clamp > 0.0 && p.mips.bake_clamp <= 1.0
+pub fn bake_limit_in_range(limit: f64) -> bool {
+    limit > 0.0 && limit <= 1.0
 }
 
 /// Why the Bake limit changes nothing now, shown in place of its provenance (Notes PS4, PU). A value out of range comes
@@ -957,7 +957,7 @@ pub fn bake_limit_idle(job: &ResolvedJob, field: &str, mips: Option<u32>) -> Opt
         return None;
     }
     let p = &job.profile;
-    if !bake_limit_in_range(p) {
+    if !bake_limit_in_range(p.mips.bake_clamp) {
         return Some("out of range: use more than 0, up to 1");
     }
     if !p.bakes_variance() {

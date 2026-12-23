@@ -648,7 +648,7 @@ fn keep_bake_changes_only_angular_roughness() {
                     base
                 );
                 engine::manifest::SourceRef {
-                    bake: Some(b.identity_sha256()),
+                    bake: Some(b.identity_sha256().unwrap()),
                     ..engine::manifest::SourceRef::of(&dir.join("iron_n.png")).unwrap()
                 }
             });
@@ -925,6 +925,90 @@ fn a_resized_pair_bakes_from_the_resized_normal() {
     assert!(got > 102.0, "the bake adds roughness: {got}");
 }
 
+/// Note PU: `mips.levels = "none"` on the `_n` stops its power-of-two resize, so the roughness baked from it is written
+/// again under `if-changed`, also when it still fits the `_n` to the same size. The columns lean right, left, right:
+/// 48 to 32 texels gives every texel one direction before the directions are normalised, so nothing is baked; the direct
+/// fit averages unit directions, so the variance stays.
+#[test]
+fn a_normal_that_stops_resizing_bakes_again() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("in/textures/pbr");
+    std::fs::create_dir_all(&dir).unwrap();
+    ImageBuffer::from_fn(48, 48, |x, _| {
+        Rgb([if x % 3 == 1 { 13u8 } else { 242 }, 128, 183])
+    })
+    .save(dir.join("iron_n.png"))
+    .unwrap();
+    ImageBuffer::from_pixel(32, 16, Rgba([100u8, 0, 255, 255]))
+        .save(dir.join("iron_rmaos.png"))
+        .unwrap();
+    let export = |out: &str, levels: &str| {
+        let out = d.path().join(out);
+        let mut req = BatchRequest::new(vec![d.path().join("in")], out.clone(), Target::Cs);
+        req.recursive = true;
+        req.accept = AcceptSuggestions::High;
+        req.on_existing = OnExisting::IfChanged;
+        let set = format!("file:**/iron_n.png.mips.levels={levels}");
+        req.overrides = vec![engine::overrides::parse_set(&set).unwrap()];
+        let rep = Reporter::new(Arc::new(NullSink), "exempt");
+        let p = Engine::new()
+            .unwrap()
+            .plan(req, &rep, &CancelToken::default())
+            .unwrap();
+        let is_rough = |j: &&ResolvedJob| j.profile.subtype == Subtype::Rmaos;
+        let bake = p.jobs.iter().find(is_rough).unwrap().bake.as_ref();
+        assert_eq!(bake.unwrap().fit, Some((32, 16)), "{levels}");
+        let s = run(p).0;
+        assert_eq!(s.failed, 0);
+        let bytes = std::fs::read(out.join("textures/pbr/iron_rmaos.dds")).unwrap();
+        (s.converted, bytes)
+    };
+    let full = export("out", "full").1;
+    let again = export("out", "none").1;
+    assert_eq!(export("out", "none").0, 0, "none, unchanged");
+    let fresh = export("fresh", "none").1;
+    assert!(full != fresh, "the resize reaches the bake");
+    assert!(again == fresh, "the second export equals a fresh one");
+    assert!(export("out", "full").1 == full, "and back");
+    assert_eq!(export("out", "full").0, 0, "full, unchanged");
+}
+
+/// Note PU: when the header of a fitted, exempt `_n` can't be read, its bake identity is unknown, so `if-changed` never
+/// keeps the output on a guess, and the encode fails at Load. The record is given the unreadable file's hash, so the
+/// header alone can tell: the hash matches, as after a read that failed once.
+#[test]
+fn an_unreadable_normal_header_never_keeps_the_output() {
+    let d = tempfile::tempdir().unwrap();
+    let n = bumpy_n(d.path(), 48, 0.0);
+    let r = d.path().join("in/iron_rmaos.png");
+    ImageBuffer::from_pixel(32, 16, Rgba([100u8, 0, 255, 255]))
+        .save(&r)
+        .unwrap();
+    let fitted = |levels| {
+        let mut p = plan(d.path(), &r, &n, true, false);
+        let b = p.jobs[0].bake.as_mut().unwrap();
+        b.normal_profile.mips.levels = MipLevels::Keyword(levels);
+        b.fit = Some((32, 16));
+        b.stamp = None;
+        p
+    };
+    assert_eq!(run(fitted(MipKeyword::Full)).0.converted, 1);
+    let good = sha256_file(&n).unwrap();
+    std::fs::write(&n, b"not an image").unwrap();
+    let path = Manifest::at(&d.path().join("out")).path().to_path_buf();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(&good), "{text}");
+    std::fs::write(&path, text.replace(&good, &sha256_file(&n).unwrap())).unwrap();
+    // Without the exemption no header is read, and the edited record is current.
+    assert_eq!(run(fitted(MipKeyword::Full)).0.up_to_date, 1);
+    let (s, ev) = run(fitted(MipKeyword::None));
+    assert_eq!((s.up_to_date, s.failed), (0, 1), "{ev:#?}");
+    let named = ev.iter().any(|e| {
+        matches!(&e.kind, EventKind::FileFailed { stage: Stage::Load, error } if error.contains("iron_n.png"))
+    });
+    assert!(named, "{ev:#?}");
+}
+
 /// Pin (Note GW3): a bake with no RNM layer hashes as it did before `rnm` left the tuple, so no such bake re-exports.
 /// `bake/mod.rs::a_bake_identity_follows_fit` pins the same hash.
 #[test]
@@ -933,7 +1017,7 @@ fn a_no_layer_bake_keeps_its_identity() {
     let n = bumpy_n(d.path(), 32, 0.0);
     let r = rmaos(d.path(), 32);
     let p = plan(d.path(), &r, &n, true, false);
-    let id = p.jobs[0].bake.as_ref().unwrap().identity_sha256();
+    let id = p.jobs[0].bake.as_ref().unwrap().identity_sha256().unwrap();
     assert_eq!(
         id,
         "4601ca0e9449fc8e6ae19ec9f0eb557b7c2532c4d9488821f460039552018b7b"

@@ -17,6 +17,7 @@ pub mod encoding_follow;
 pub mod export;
 pub mod export_scope;
 pub mod fields;
+mod file_tables;
 pub mod format_rule;
 pub mod hair_json;
 pub mod heatmap;
@@ -846,7 +847,7 @@ impl OutputMemo {
 pub struct RowOwn {
     /// `resize` or `resize_relative_to`: the size reset clears both (`AppModel::clear_own_size`).
     pub resize: bool,
-    /// Why a size pick is off (`out_size::SizeTables::write`).
+    /// Why a size pick is off (`out_size::size_write`).
     pub size_off: Option<&'static str>,
     pub alpha: bool,
 }
@@ -1186,7 +1187,7 @@ pub struct AppModel {
     /// Ruling 3b-F24: the From another set rows' settled check (`settled_wait`) and the key it was computed under.
     pick_cache: std::cell::RefCell<Option<(PickKey, Option<&'static str>)>>,
     retype_cache: std::cell::RefCell<Option<format_rule::TableAnswer>>,
-    own_cache: std::cell::RefCell<out_size::OwnCache>,
+    own_cache: std::cell::RefCell<file_tables::OwnCache>,
     /// K3: `review_json` for a view key, and when it was read; cleared with `review`.
     review_json_cache: std::cell::RefCell<Option<review::JsonCache>>,
     /// E7: `review_writes` for its key, and when it was built; the footer draws from the `Arc`.
@@ -2787,18 +2788,29 @@ impl AppModel {
     /// full plan's settle writes it), or an edit since the last plan that landed (partial or full) is still planning
     /// and its partial either is out with `key`'s own `[files]` entry among the changed ones, or is not coming (a
     /// global edit, a `NeedsFull`), so every texture waits for the full plan. Otherwise a landed partial is current: it
-    /// planned every `[files]` entry changed since the last full plan.
-    pub(crate) fn plan_behind(&self, key: &str) -> bool {
-        // `[files]` keys fold Unicode case (Note BF), as `ProjectDoc` finds an entry.
-        let folded = key.to_lowercase();
-        let same = |d: &str| d == key || d.to_lowercase() == folded;
+    /// planned every `[files]` entry changed since the last full plan. `dirty` is `dirty_folded()`, taken once for all
+    /// the textures asked about.
+    pub(crate) fn plan_behind(&self, dirty: &HashSet<String>, key: &str) -> bool {
+        // An entry names its texture as `engine::overrides::path_key_matches` tells: any case (Note BF), and also
+        // without the extension.
+        let full = key.to_lowercase();
+        let stem = crate::project::without_ext(&full);
+        let same = |d: &str| {
+            let d = d.to_lowercase();
+            d == full || stem == Some(d.as_str())
+        };
         if self.follow.iter().any(|(f, _)| f.writes_to(same)) {
             return true;
         }
         if self.applied_seq >= self.edit_seq {
             return false;
         }
-        !self.partial_pending || self.dirty_keys.iter().any(|d| same(d))
+        !self.partial_pending || dirty.contains(&full) || stem.is_some_and(|s| dirty.contains(s))
+    }
+
+    /// `dirty_keys` in lower case, for `plan_behind`.
+    pub(crate) fn dirty_folded(&self) -> HashSet<String> {
+        self.dirty_keys.iter().map(|d| d.to_lowercase()).collect()
     }
 
     /// Note FL: a full plan (or the scan-database votes) is still out; Review says "Planning…" and an Export click
@@ -6579,31 +6591,31 @@ impl AppModel {
         let Some(doc) = &self.project else {
             return RowOwn::default();
         };
-        let mut cache = self.own_cache.borrow_mut();
-        let rev = (self.items_rev(), doc.rev());
-        if cache.rev != rev {
-            *cache = out_size::OwnCache {
-                rev,
-                ..Default::default()
-            };
+        {
+            let mut cache = self.own_cache.borrow_mut();
+            cache.sync(self.items_rev(), doc.rev());
+            if let Some(own) = cache.rows.get(item) {
+                return *own;
+            }
         }
-        if let Some(own) = cache.rows.get(item) {
-            return *own;
-        }
-        let size = self.size_tables(item, &cache.inputs);
+        let tables = self.file_tables(item);
         let own = RowOwn {
-            resize: size.own.iter().any(|t| out_size::sizes(doc, t)),
-            size_off: size.write.err(),
+            resize: tables.own.iter().any(|t| out_size::sizes(doc, t)),
+            size_off: out_size::size_write(doc, &tables).err(),
             alpha: doc.file_value(item, "alpha.policy").is_some(),
         };
+        let mut cache = self.own_cache.borrow_mut();
         cache.rows.insert(item.to_string(), own);
         own
     }
 
     /// Note PA4: the slot row's size, a step of the texture's own: `resize`, and `resize_relative_to = "self"` where the
-    /// texture is measured from a slot, in one step. Nothing where `size_tables` has no table to write.
+    /// texture is measured from a slot, in one step. Nothing where `size_write` has no table to write.
     pub fn set_own_size(&mut self, item: &str, mode: ResizeMode) {
-        let Ok(k) = self.size_tables(item, &Default::default()).write else {
+        let Some(doc) = &self.project else {
+            return;
+        };
+        let Ok(k) = out_size::size_write(doc, &self.file_tables(item)) else {
             return;
         };
         let relative = self
@@ -6621,17 +6633,9 @@ impl AppModel {
     /// Note PA4: the slot row's size reset: the inherited size, and what it is measured from, apply again. It clears the
     /// texture's own tables alone.
     pub fn clear_own_size(&mut self, item: &str) {
-        let own = self.size_tables(item, &Default::default()).own;
+        let own = self.file_tables(item).own;
         self.edit(&field_step_label("Reset", "resize"), move |d| {
-            for t in &own {
-                for f in out_size::SIZE_FIELDS {
-                    // Asked by its exact name: a table the first clear emptied is gone, and a lookup would find another's.
-                    let held = d.has_file_key(t).then(|| d.file_value(t, f)).flatten();
-                    if let Some(v) = held {
-                        d.clear_exact_file_value(t, f, &v);
-                    }
-                }
-            }
+            file_tables::clear_own(d, &own, &out_size::SIZE_FIELDS)
         });
     }
 
@@ -6681,6 +6685,15 @@ impl AppModel {
                 }
                 return self.edit_subtype("Change type", item_key, Some(st));
             }
+        }
+        if file_tables::is_bake(field) {
+            let Ok(table) = self.bake_table(item_key, field) else {
+                return self.note_refused(item_key, field);
+            };
+            let f = field.to_string();
+            return self.edit(&field_step_label("Change", field), move |p| {
+                p.set_exact_file_value(&table, &f, &value)
+            });
         }
         if !self.format_write_ok(item_key, field, &value) {
             self.note_refused(item_key, field);
@@ -6735,6 +6748,13 @@ impl AppModel {
         }
         if field == "subtype" {
             return self.edit_subtype("Reset type", item_key, None);
+        }
+        if file_tables::is_bake(field) {
+            let own = self.file_tables(item_key).own;
+            let f = field.to_string();
+            return self.edit(&field_step_label("Reset", field), move |p| {
+                file_tables::clear_own(p, &own, &[f.as_str()])
+            });
         }
         // Note JI4: the BC3 Effort row's ↺ clears both search fields, as one step.
         if field == fields::BC3_SEARCH {

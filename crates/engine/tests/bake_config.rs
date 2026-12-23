@@ -546,6 +546,8 @@ fn a_packed_receiver_follows_its_own_switch() {
             let config = format!("[files.\"{skin}_rfaos\".packing]\nrecipe = \"rfaos\"\n");
             req.project_config_inline = Some(ConfigFile::parse(&config, "sdc.toml").unwrap());
             let ran = export(req);
+            // The `_n` and the `_rfaos`, and the lender's diffuse: the packed sources are not written on their own.
+            assert_eq!(ran.written, 2 + u32::from(borrowed), "borrowed {borrowed}");
             let j = ran.job("b_rfaos.dds");
             assert_eq!(j.profile.subtype, Subtype::SkinRfaos);
             assert!(j.pack.is_some());
@@ -565,6 +567,7 @@ fn a_packed_receiver_follows_its_own_switch() {
         let mut all = vec!["set:iron.shader=complex_material"];
         all.extend(sets);
         let ran = export(switch_request(d.path(), Target::Vanilla, &all));
+        assert_eq!(ran.written, 2, "the _n and the _m");
         let j = ran.job("iron_m.dds");
         assert_eq!(j.profile.subtype, Subtype::ComplexMaterial);
         assert!(j.pack.is_some());
@@ -577,7 +580,8 @@ fn a_packed_receiver_follows_its_own_switch() {
 }
 
 /// Note PU: the switch is each receiver's own: an `_rmaos` and an `_rfaos` of one set, and the `_rmaos` maps of two sets
-/// that borrow one `_n`, can differ. Catches one decision for the whole set or for the whole `_n`.
+/// that borrow one `_n`, can differ, or both be off. Catches one decision for the whole set or for the whole `_n`, and a
+/// lender told that it has no roughness because its borrowers are off.
 #[test]
 fn receivers_of_one_normal_can_differ() {
     // (borrowed, the two receivers): one set, then two sets that borrow `iron_n`.
@@ -585,14 +589,15 @@ fn receivers_of_one_normal_can_differ() {
         (false, ["iron_rmaos", "iron_rfaos"]),
         (true, ["steel_rmaos", "brass_rmaos"]),
     ] {
-        let run = |off: Option<&str>| {
+        let run = |off: &[&str]| {
             let d = tempfile::tempdir().unwrap();
             steep_n(d.path(), "textures/pbr/iron_n.png");
             for r in receivers {
                 constant(d.path(), &format!("textures/pbr/{r}.png"), [0, 0, 200, 255]);
             }
-            let set = off.map(|r| format!("file:**/{r}.png.mips.variance_bake=false"));
-            let sets: Vec<&str> = set.iter().map(String::as_str).collect();
+            let set = |r: &&str| format!("file:**/{r}.png.mips.variance_bake=false");
+            let sets: Vec<String> = off.iter().map(set).collect();
+            let sets: Vec<&str> = sets.iter().map(String::as_str).collect();
             let mut req = switch_request(d.path(), Target::Cs, &sets);
             if borrowed {
                 for b in ["steel", "brass"] {
@@ -612,14 +617,16 @@ fn receivers_of_one_normal_can_differ() {
                 (ran.job(&r).bake.is_some(), ran.levels(&r))
             })
         };
-        let both = run(None);
+        let both = run(&[]);
         assert!(both.iter().all(|r| r.0));
         for i in 0..2 {
-            let one = run(Some(receivers[i]));
+            let one = run(&[receivers[i]]);
             assert_eq!(one.each_ref().map(|r| r.0), [i != 0, i != 1]);
             assert_baked(&both[i].1, &one[i].1, 0, false, receivers[i]);
             assert!(one[1 - i].1 == both[1 - i].1, "{} moved", receivers[1 - i]);
         }
+        // With both off no bake is left, and `run` finds no note on the `_n`: its receivers are still its companions.
+        assert!(run(&receivers).iter().all(|r| !r.0), "{receivers:?} off");
     }
 }
 
@@ -638,7 +645,8 @@ fn off_and_on_again_gives_the_first_bytes() {
                 let set = value.map(|v| format!("file:**/{name}.png.mips.variance_bake={v}"));
                 let sets: Vec<&str> = set.iter().map(String::as_str).collect();
                 let ran = export(switch_request(d.path(), Target::Cs, &sets));
-                (ran.written, ran.bytes(&format!("{name}.dds")))
+                let out = format!("{name}.dds");
+                (ran.written, ran.bytes(&out), ran.levels(&out))
             };
             let at = format!("{name}, first {first}");
             let start = run(Some(first));
@@ -646,7 +654,18 @@ fn off_and_on_again_gives_the_first_bytes() {
             assert_eq!(run(Some(first)).0, 0, "{at}: unchanged");
             let other = run(Some(!first));
             assert_eq!(other.0, 1, "{at}: switched");
-            assert!(other.1 != start.1, "{at}: the bytes follow the switch");
+            let (on, off) = if first {
+                (&start, &other)
+            } else {
+                (&other, &start)
+            };
+            assert_baked(
+                &on.2,
+                &off.2,
+                if name == "silk_cnr" { 3 } else { 0 },
+                false,
+                &at,
+            );
             let back = run(Some(first));
             assert_eq!(back.0, 1, "{at}: switched back");
             assert!(back.1 == start.1, "{at}: the first bytes");

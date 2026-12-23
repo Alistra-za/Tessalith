@@ -368,6 +368,10 @@ fn a_second_also_export_of_baking_sets_writes_nothing() {
     }
     let n = record(&van, "textures/actors/skin/body_n.dds");
     assert!(!n.raw["copied_from"].is_null(), "the _n is a copy");
+    // A copied record would carry its twin's bake source, so only these two show that Vanilla baked its own.
+    let m = record(&van, "textures/clutter/wall_m.dds");
+    assert!(m.raw["copied_from"].is_null(), "the _m is encoded");
+    assert_eq!(m.raw["profile"]["target"], "vanilla");
     assert_eq!(run(), (0, [0; 3]), "the second export");
 }
 

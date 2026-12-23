@@ -1434,7 +1434,7 @@ fn guard_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Actio
             hint_label(ui, &provenance_text(&f.provenance));
         }
     };
-    if hint_and_reset(ui, f.edited, hint) {
+    if hint_and_reset(ui, f.edited, None, hint) {
         actions.push(Action::Clear(CHANNEL_GUARD));
     }
     ui.end_row();
@@ -1505,7 +1505,7 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
             hint_label(ui, &provenance_text(&f.provenance));
         }
     };
-    if hint_and_reset(ui, f.edited, hint) {
+    if hint_and_reset(ui, f.edited, reset_name(f.field), hint) {
         edit = Some(RowEdit::Clear);
     }
     ui.end_row();
@@ -1564,8 +1564,13 @@ fn hint_label(ui: &mut egui::Ui, text: &str) {
 }
 
 /// The last cell of a field row: ↺ (when `edited`) is laid out first on the right, the hint takes what is left
-/// (Note FI12, rule 3.3), so the reset never leaves the panel. Returns true when ↺ is clicked.
-fn hint_and_reset(ui: &mut egui::Ui, edited: bool, hint: impl FnOnce(&mut egui::Ui)) -> bool {
+/// (Note FI12, rule 3.3), so the reset never leaves the panel. Returns true when ↺ is clicked. `name` is `reset_name`'s.
+fn hint_and_reset(
+    ui: &mut egui::Ui,
+    edited: bool,
+    name: Option<&str>,
+    hint: impl FnOnce(&mut egui::Ui),
+) -> bool {
     // The panel's scroll bar (floating, thin in the centre: rule 3.2) senses its full width, which reaches over the
     // content's right edge, and with Levels, Size and DDS header (Note JI3) the panel scrolls at 800 px high: ↺ keeps
     // clear of it, or its click goes to the bar.
@@ -1578,14 +1583,32 @@ fn hint_and_reset(ui: &mut egui::Ui, edited: bool, hint: impl FnOnce(&mut egui::
             .truncate()
             .show(ui, hint, |ui| {
                 edited
-                    && ui
-                        .small_button("↺")
+                    && reset_button(ui, name)
                         .on_hover_text("Use the inherited value")
                         .clicked()
             })
             .1
     })
     .inner
+}
+
+/// What a screen reader calls a field's ↺ (rule 8.4), if it has a name of its own. A fixed text: every frame asks.
+// shortcut: the two bake rows only; upgrade by naming every row's, with the tests that find a reset by "↺".
+pub(super) fn reset_name(field: &str) -> Option<&'static str> {
+    match field {
+        VARIANCE_BAKE => Some("Reset Variance bake"),
+        BAKE_LIMIT => Some("Reset Bake limit"),
+        _ => None,
+    }
+}
+
+/// A row's ↺, called `name` (`reset_name`).
+pub(super) fn reset_button(ui: &mut egui::Ui, name: Option<&str>) -> egui::Response {
+    let r = ui.small_button("↺");
+    if let Some(name) = name {
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, r.enabled(), name));
+    }
+    r
 }
 
 /// The Sub-type field (Note FB9, owner amendment J): a button showing the type that opens the type picker, the
@@ -1652,7 +1675,7 @@ fn mips_tick_and_levels(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mu
     let hint = |ui: &mut egui::Ui| {
         ui.label("");
     };
-    if hint_and_reset(ui, cx.compact && f.edited, hint) {
+    if hint_and_reset(ui, cx.compact && f.edited, None, hint) {
         actions.push(Action::Clear(f.field));
     }
     ui.end_row();
@@ -1726,7 +1749,7 @@ fn filter_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Acti
             hint_label(ui, &provenance_text(&f.provenance));
         }
     };
-    if hint_and_reset(ui, f.edited, hint) {
+    if hint_and_reset(ui, f.edited, None, hint) {
         actions.push(Action::Clear(f.field));
     }
     ui.end_row();
@@ -2089,7 +2112,12 @@ fn panel_cache(
             return slot.cache.clone();
         }
     }
-    let views = panel_groups::panel_views(model.target, job);
+    let mut views = panel_groups::panel_views(model.target, job);
+    let bake = |v: &&mut FieldView| matches!(v.field, VARIANCE_BAKE | BAKE_LIMIT);
+    // Note PU: the landed provenance also names a table the texture shares with another, which these rows leave alone.
+    for v in views.iter_mut().filter(bake) {
+        v.edited = model.owns_bake(key, v.field);
+    }
     // The Channels lines are read-only text no field carries: one per packed channel, from `pack.r` .. `pack.a`.
     let lines = ["r", "g", "b", "a"].map(|ch| {
         job.provenance
@@ -2110,6 +2138,13 @@ fn panel_cache(
             )
         })
         .collect();
+    // After the summaries, which leave a locked row out: the bake still runs.
+    let wait = model.type_wait(&model.dirty_folded(), key);
+    for v in views.iter_mut().filter(bake) {
+        v.lock = wait.or_else(|| model.bake_table(key, v.field).err());
+        // A locked row keeps its ↺, which would edit by the old type too.
+        v.edited &= wait.is_none();
+    }
     let cache = Arc::new(PanelCache { views, summaries });
     let slot = Arc::new(PanelSlot {
         key: key.to_owned(),

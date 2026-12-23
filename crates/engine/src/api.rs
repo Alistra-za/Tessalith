@@ -1442,7 +1442,7 @@ type SourceKey = (String, Option<String>, Option<String>, Option<String>);
 
 /// Every recorded source of `job` now, as `SourceKey`s in record order: the pack sources, a derived job's sources,
 /// a six-file cube's faces, the baked `_n` and the helper that fills the alpha (`manifest::recorded_sources`, the
-/// list `process_file` records). Empty for an ordinary file; `None` when a source cannot be hashed (then the output
+/// list `process_file` records). Empty for an ordinary file; `None` when `recorded_sources` fails (then the output
 /// is not up to date).
 fn current_sources(job: &ResolvedJob) -> Option<Vec<SourceKey>> {
     let now = recorded_sources(job).ok()?;

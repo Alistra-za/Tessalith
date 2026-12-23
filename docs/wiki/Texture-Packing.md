@@ -85,7 +85,7 @@ It describes the `foo_n.dds` on disk after the export, also when you cancelled o
 ### What changes in the panels
 
 - **Hair flow** is in the role list only in a `cs` set with the **Hair** shader, or on a file that already has the role. It has no **Read from** and no **Invert**, because it fills two channels. <!-- D:PP4 -->
-- On the packed `_n`, **Texture type**, **Alpha**, **Straight alpha** and Channel guard **A** are off, with "Set by foo_flow.png, packed into this texture." on hover. Your own values apply again when you untick. **Normal handling** and **Normal base level** are fixed. <!-- D:PP6,PP7 -->
+- On the packed `_n`, **Texture type**, **Alpha**, **Straight alpha** and Channel guard **A** are off, with "Set by foo_flow.png, packed into this texture." on hover. Your own values apply again when you untick. **Normal base level** is fixed. <!-- D:PP6,PP7 -->
 - A specular mask in the `_n`'s alpha is replaced (`PACK-ALPHA-REPLACED`), and no other helper can fill that alpha.
 - The set preview shows only the normal. A DDS you keep shows as stored. <!-- D:PP8 -->
 - **Your `_n` already holds a flow?** Leave **Helper** off and set its type to **Hair normal + flow**.
@@ -160,11 +160,24 @@ A helper that fills nothing is reported (`PACK-UNUSED-INPUT`, or `IN-PACKING-INP
 
 On `cs`, the red channel of an `_rmaos` or `_rfaos` can gain roughness where normal directions vary across a smaller mip. Tessalith uses each texel's direction after resizing, before fitting the normal to the roughness map, so short normals that all point the same way add none. Mip 0 keeps its authored roughness. A `_cnr` bakes its own directions into its coat roughness (alpha), whose mips [average like `_rmaos` red](Texture-Types.md#how-grey-channels-shrink). <!-- D:HD1,LA3 -->
 
-**Bake limit** (`mips.bake_clamp`, in the **Normal map** group) sets how strongly the bake can raise roughness: lower it to keep bumpy areas shinier. Set it on the texture that is baked into (`_rmaos`, `_rfaos`, `_cnr` or complex `_m`), because Tessalith never reads it from the `_n` ([values](Project-Config-Fields.md#mipmaps)). <!-- D:PS4 -->
+### Turning it on or off
+
+Select the texture that is baked into, open its **Normal map** group and set **Variance bake** (`mips.variance_bake`). It is on for `_rmaos`, `_rfaos` and `_cnr`, and off for a complex `_m`. No other type has it. To bake an `_m`'s gloss without the GUI: <!-- D:PU1 -->
+
+```toml
+[files."textures/clutter/wall_m.png"]
+mips.variance_bake = true
+```
+
+Notice: the key goes on the `_m`, not on the `_n`. One `_n` can feed several textures, so each has its own switch. A shared roughness map follows the switch on the map itself, not on the sets that use it. <!-- D:PU1 -->
+
+**Bake limit** (`mips.bake_clamp`), the row below, sets how strongly the bake can raise roughness: lower it to keep bumpy areas shinier. It sits on the same texture ([values](Project-Config-Fields.md#mipmaps)). <!-- D:PS4 --> On a very bumpy texture you can try 0.5; higher does almost nothing more. <!-- D:PU10 --> The row says why when the bake is off or finds no normal map.
+
+### Which normal it reads
 
 Tessalith looks for a `pbr_normal` first under any shader. A chosen or automatic PBR, PBR Grass or PBR Landscape shader can then use a plain `normal`, followed by a `landscape_normal`. Advanced Skin can use a plain normal too. It flags a landscape normal as an extra map and leaves the roughness unbaked if that is its only normal. Ties within a type go to the first source path in sort order. <!-- D:JS2 -->
 
 When you borrow a Normal slot, the bake takes the highest-priority normal in the other set that your set’s shader accepts. So the slot can show that set’s landscape normal while your PBR roughness bakes from its plain normal. If the other set borrows its Normal slot too, the bake reads the set that one borrows from. <!-- D:JS2,NS15 -->
 
-- **Include both inputs in the batch.** A decided normal and a writable linear roughness map with smaller mips can bake. DDS inputs skip the bake. A shared roughness map bakes once if every set uses the same eligible normal, including a borrowed one. Otherwise its mips skip the bake and **Problems** explains why. <!-- D:LE1 --> With `mips.levels = "none"` the roughness has no smaller mips to bake. Different sizes or shapes work. Set `mips.normal = "renormalize"` on the normal to opt out. See [companion diagnostics](Diagnostic-Codes.md#sets-and-suggestions) for a missing input. <!-- D:HD2,HD5 -->
-- **Complex `_m` gloss bake (opt-in).** On either target, choose **Bake normal detail into roughness or gloss** under **Normal handling** (`mips.normal = "renormalize_bake"`) on the set's plain `_n`. In each smaller mip, the `_m`'s green falls where the normal map is bumpy, as in the roughness bake. Elsewhere it keeps its [average without a bake](Texture-Types.md#how-grey-channels-shrink). There, a chain cut short by `mips.levels` keeps the plain gloss average in its last level, since that is its smallest mip. Mip 0 keeps its gloss. Only an explicit choice enables this bake. <!-- D:CL40,JS2 -->
+- **Include both inputs in the batch.** A decided normal and a writable linear roughness map with smaller mips can bake. DDS inputs skip the bake, except a re-encoded `_cnr`, which reads its own directions. A shared roughness map bakes once if every set uses the same eligible normal, including a borrowed one. Otherwise its mips skip the bake and **Problems** explains why. <!-- D:LE1 --> With `mips.levels = "none"` the roughness has no smaller mips to bake. Different sizes or shapes work. See [companion diagnostics](Diagnostic-Codes.md#sets-and-suggestions) for a missing input. <!-- D:HD2,HD5 -->
+- **Complex `_m` gloss.** This bake works on either target and reads only the set's own plain `_n`, never a borrowed one. In each smaller mip, the `_m`'s green falls where the normal map is bumpy, as in the roughness bake. Elsewhere it keeps its [average without a bake](Texture-Types.md#how-grey-channels-shrink). There, a chain cut short by `mips.levels` keeps the plain gloss average in its last level, since that is its smallest mip. Mip 0 keeps its gloss. <!-- D:CL40 -->

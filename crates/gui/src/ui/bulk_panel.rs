@@ -4,7 +4,7 @@ use super::columns::AMBER;
 use super::group::{collapsing_group, GroupHead};
 use super::settings_panel::{
     editor, field_label, likely_buttons, offered_groups, own_name_after_link, reach_combo,
-    set_group_open, subtype_label, switch_hover, waiting_button, RowEdit,
+    reset_button, reset_name, set_group_open, subtype_label, switch_hover, waiting_button, RowEdit,
 };
 use crate::look::Combo036 as _;
 use crate::model::bulk::{
@@ -464,8 +464,7 @@ fn row(
             .on_disabled_hover_text(r.hover.as_str());
     }
     if r.edited > 0
-        && ui
-            .small_button("↺")
+        && reset_button(ui, reset_name(r.field))
             .on_hover_text("Use the inherited value on every selected texture")
             .clicked()
     {

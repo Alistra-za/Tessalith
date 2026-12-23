@@ -705,6 +705,34 @@ fn a_cached_bulk_view_does_not_copy_the_selection() {
     assert_eq!(calls, 0, "a cached bulk view allocated");
 }
 
+/// Note PU: while a type change of every selected texture is planned, the bulk view asks once per texture whether its
+/// entry changed. A walk over the changed entries for each texture would add about n * n / 2 calls.
+#[test]
+fn a_bulk_view_over_a_planned_type_change_looks_each_entry_up_once() {
+    use sdc_gui::model::bulk::{bulk_fields, BulkOp};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    support::write_undecided_pngs(tmp.path(), CARD_KEYS);
+    let mut m =
+        support::opened_as_the_app(support::mod_folder(tmp.path()), tmp.path().join("export"));
+    m.select_all_visible();
+    let keys = m.selected_undecided();
+    let n = keys.len();
+    assert!(n >= CARD_KEYS);
+    m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(serde_json::json!("diffuse")));
+    support::idle(&mut m);
+    m.hold_plan_results = true;
+    m.apply_bulk_edit(&keys, "mips.levels", BulkOp::Set(serde_json::json!(3)));
+    let (_, plain, _) = counted(|| bulk_fields(&m, &keys));
+    m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(serde_json::json!("rmaos")));
+    assert!(m.partial_pending && m.dirty_keys.len() == n, "premise");
+    let (rows, typed, _) = counted(|| bulk_fields(&m, &keys));
+    eprintln!("bulk_fields over {n} textures: {plain} allocation calls, {typed} with a type change planned");
+    let bake = rows.iter().find(|r| r.field == "mips.variance_bake");
+    assert_eq!(bake.expect("the row").skipped[0].1, n, "all wait");
+    assert!(typed < plain + 20 * n as u64);
+}
+
 /// H12 (Note PJ1): the Sets column's "N selected" line looks the selected keys up among the visible sets in place; it
 /// copies none of the 1,000 visible keys (1015 calls before, 7 now: the two small tables and the text).
 #[test]

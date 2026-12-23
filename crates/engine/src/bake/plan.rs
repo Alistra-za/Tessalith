@@ -165,7 +165,7 @@ fn missing_normal(cx: &BakeCtx, set: &TextureSet, outside: &Outside, j: &mut Res
     }
     if let Some(f) = member_file(cx, set, InputKind::Dds, is_normal_suffix) {
         let msg = format!(
-            "Variance bake has no normal map to read: the set's _n is only a DDS ({}), and DDS members do not bake",
+            "Variance bake has no normal map to read: the set's _n is only a DDS ({}), and a DDS normal can't supply the bake to another texture",
             f.path.display()
         );
         note(j, Code::SetCompanionDds, msg, Some(&f.path));
@@ -383,13 +383,30 @@ fn is_roughness_member(j: &ResolvedJob) -> bool {
     !is_dds(j) && j.profile.subtype.packs_roughness() && writable(j)
 }
 
+/// Why a shared roughness has no `_n` to bake from. The text is built only for a note, so an off producer builds none.
+enum NoSharedNormal<'a> {
+    Unverified(&'a str),
+    Different,
+    NoUsers,
+}
+
+impl NoSharedNormal<'_> {
+    fn text(&self) -> String {
+        match self {
+            Self::Unverified(user) => format!("The shared roughness skips the variance bake because {user} has no verified normal map for it."),
+            Self::Different => "The shared roughness skips the variance bake because its sets use different normal maps.".into(),
+            Self::NoUsers => "The shared roughness has no verified normal map for the variance bake.".into(),
+        }
+    }
+}
+
 /// Verify the effective slot image against the planner's normal priority for each receiving shader (JS2).
-fn shared_normal(
-    group: &crate::api::SharedRoughness,
+fn shared_normal<'a>(
+    group: &'a crate::api::SharedRoughness,
     root: &Path,
     jobs: &[ResolvedJob],
     by_set: &BTreeMap<String, Vec<usize>>,
-) -> Result<usize, String> {
+) -> Result<usize, NoSharedNormal<'a>> {
     let of = |id: &str| {
         by_set
             .get(&crate::sets::set_key(root, id))
@@ -402,16 +419,14 @@ fn shared_normal(
             (decided(&jobs[n]) && jobs[n].input == *path).then_some(n)
         });
         let Some(n) = normal else {
-            return Err(format!("The shared roughness skips the variance bake because {user} has no verified normal map for it."));
+            return Err(NoSharedNormal::Unverified(user));
         };
         if common.is_some_and(|first| first != n) {
-            return Err("The shared roughness skips the variance bake because its sets use different normal maps.".into());
+            return Err(NoSharedNormal::Different);
         }
         common = Some(n);
     }
-    common.ok_or_else(|| {
-        "The shared roughness has no verified normal map for the variance bake.".into()
-    })
+    common.ok_or(NoSharedNormal::NoUsers)
 }
 
 /// Decide every set's bake (spec §6.2–6.3). Attaches `ResolvedJob::bake` to each roughness member whose switch is on
@@ -496,7 +511,12 @@ pub(crate) fn plan_bakes_in(
                     baking.insert(producer);
                 }
             }
-            Err(reason) if on => note(&mut jobs[m], Code::SetSharedRoughnessNormal, reason, None),
+            Err(why) if on => note(
+                &mut jobs[m],
+                Code::SetSharedRoughnessNormal,
+                why.text(),
+                None,
+            ),
             Err(_) => {}
         }
     }

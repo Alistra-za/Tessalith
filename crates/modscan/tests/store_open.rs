@@ -1,9 +1,9 @@
-//! Note LY18: `Store::open` never initialises, rebuilds or deletes a database it cannot prove is Tessalith's, and
-//! moves a file it cannot read aside instead of deleting it.
-use modscan::store::{test_hooks, Store, SCAN_APP_ID, SCHEMA_VERSION};
+//! Note KA: `Store::open` treats whatever is at its path as its own cache. Another version is rebuilt, a file SQLite
+//! cannot read is moved aside instead of deleted, and a `-wal` that may hold committed frames is never lost.
+use modscan::store::{test_hooks, Store, SCHEMA_VERSION};
 use modscan::ScanError;
-use rusqlite::{Connection, OpenFlags};
-use std::path::{Path, PathBuf};
+use rusqlite::Connection;
+use std::path::Path;
 
 /// The tables of schema 8 as 1.x (Alpha to 1.1.0) created them, without the indexes.
 const SCHEMA_8_TABLES: &str = r#"
@@ -56,10 +56,6 @@ CREATE TABLE placed (plugin_id INTEGER NOT NULL, base_local INTEGER NOT NULL, ba
 CREATE TABLE rec_inert (formid INTEGER PRIMARY KEY, reason INTEGER NOT NULL);
 "#;
 
-fn read_only(p: &Path) -> Connection {
-    Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
-}
-
 fn pragma(c: &Connection, name: &str) -> i64 {
     c.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
         .unwrap()
@@ -95,33 +91,6 @@ fn open_err(p: &Path) -> ScanError {
 }
 
 #[test]
-fn a_foreign_database_with_a_known_table_name_keeps_its_data() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path().join("scan.db");
-    {
-        let c = Connection::open(&p).unwrap();
-        c.execute_batch(
-            "CREATE TABLE path (name TEXT, note TEXT); INSERT INTO path VALUES ('a', 'keep me');
-             PRAGMA user_version = 7;",
-        )
-        .unwrap();
-    }
-    let e = open_err(&p);
-    assert!(matches!(&e, ScanError::Foreign(f) if f == &p), "{e}");
-    assert!(
-        !d.path().join("scan.db-wal").exists(),
-        "no WAL before ownership"
-    );
-    let c = read_only(&p);
-    let note: String = c
-        .query_row("SELECT note FROM path WHERE name = 'a'", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(note, "keep me");
-    assert_eq!(pragma(&c, "user_version"), 7);
-    assert_eq!(tables(&c), ["path"]);
-}
-
-#[test]
 fn a_non_database_file_is_moved_aside_not_deleted() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("scan.db");
@@ -132,7 +101,7 @@ fn a_non_database_file_is_moved_aside_not_deleted() {
     assert_eq!(bad.len(), 1, "{bad:?}");
     assert!(bad[0].ends_with("-1"), "{bad:?}");
     assert_eq!(std::fs::read(d.path().join(&bad[0])).unwrap(), junk);
-    assert_eq!(pragma(s.conn(), "application_id"), i64::from(SCAN_APP_ID));
+    assert_eq!(pragma(s.conn(), "user_version"), SCHEMA_VERSION);
 }
 
 #[test]
@@ -161,7 +130,7 @@ fn a_bad_set_never_overwrites_an_earlier_bad_set() {
     );
 }
 
-/// Pins the behaviour before Note LY18: a 1.x scan database (schema 8, no application id) is rebuilt empty.
+/// A 1.x scan database (schema 8) is rebuilt empty.
 #[test]
 fn a_tessalith_database_of_another_version_is_rebuilt() {
     let d = tempfile::tempdir().unwrap();
@@ -185,81 +154,66 @@ fn a_tessalith_database_of_another_version_is_rebuilt() {
     assert!(!tables(c).contains(&"tex_ref".to_string()));
 }
 
-/// A scan database 3.2.0 or earlier wrote (the current schema, no application id) keeps its rows and gets the id.
+/// A scan database 2.0 to 3.6.0 wrote: the current schema, without an application id (to 3.2.0) or with "SDCS".
 #[test]
-fn a_current_database_without_the_id_keeps_its_rows_and_gets_the_id() {
+fn a_current_database_keeps_its_rows_with_or_without_an_application_id() {
+    for id in [0, 0x5344_4353] {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("scan.db");
+        drop(Store::open(&p).unwrap());
+        {
+            let c = Connection::open(&p).unwrap();
+            c.pragma_update(None, "application_id", id).unwrap();
+            c.execute_batch(
+                "INSERT INTO origin(kind, name, root, priority, enabled) VALUES (1, 'A', 'C:/mods/A', 1, 1);",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&p).unwrap();
+        let origins: i64 = s
+            .conn()
+            .query_row("SELECT count(*) FROM origin", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(origins, 1, "application id {id}");
+    }
+}
+
+/// No table list has to match: the version alone decides (Note KA).
+#[test]
+fn a_database_at_another_version_is_rebuilt_whatever_its_tables() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("scan.db");
-    drop(Store::open(&p).unwrap());
     {
         let c = Connection::open(&p).unwrap();
         c.execute_batch(
-            "PRAGMA application_id = 0;
-             INSERT INTO origin(kind, name, root, priority, enabled) VALUES (1, 'A', 'C:/mods/A', 1, 1);",
+            "CREATE TABLE path (name TEXT, note TEXT); INSERT INTO path VALUES ('a', 'b'); PRAGMA user_version = 7;",
         )
         .unwrap();
     }
     let s = Store::open(&p).unwrap();
-    let origins: i64 = s
+    assert_eq!(pragma(s.conn(), "user_version"), SCHEMA_VERSION);
+    let paths: i64 = s
         .conn()
-        .query_row("SELECT count(*) FROM origin", [], |r| r.get(0))
+        .query_row("SELECT count(*) FROM path", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(origins, 1);
-    assert_eq!(pragma(s.conn(), "application_id"), i64::from(SCAN_APP_ID));
+    assert_eq!(paths, 0);
 }
 
+/// A zero-byte `scan.db`, alone or beside sidecars that hold no committed frames, becomes a store.
 #[test]
-fn the_writable_connection_is_rechecked_before_any_pragma() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path().join("scan.db");
-    drop(Store::open(&p).unwrap());
-    test_hooks::take_open_trace();
-    let _s = Store::open(&p).unwrap();
-    assert_eq!(
-        test_hooks::take_open_trace(),
-        [
-            "read-only probe",
-            "writable open",
-            "ownership re-check",
-            "first pragma"
-        ]
-    );
-}
-
-/// FS-T1 R5: a database swapped in after the probe is refused by the writable re-check, before any pragma or rebuild.
-#[test]
-fn a_database_swapped_in_after_the_probe_is_refused_by_the_recheck() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path().join("scan.db");
-    drop(Store::open(&p).unwrap());
-    test_hooks::set_after_probe(|db: &Path| {
-        std::fs::remove_file(db).unwrap();
-        let c = Connection::open(db).unwrap();
-        c.execute_batch(
-            "CREATE TABLE notes (t TEXT); INSERT INTO notes VALUES ('mine'); PRAGMA user_version = 3;",
-        )
-        .unwrap();
-    });
-    let e = open_err(&p);
-    assert!(matches!(&e, ScanError::Foreign(f) if f == &p), "{e}");
-    let c = read_only(&p);
-    assert_eq!(tables(&c), ["notes"]);
-    assert_eq!(pragma(&c, "user_version"), 3);
-    let mode: String = c
-        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(mode, "delete", "no WAL switch on the swapped-in file");
-}
-
-/// The read-only probe's `file:` URI escapes what SQLite would read as a query or fragment.
-#[test]
-fn a_store_under_a_folder_with_uri_characters_opens_again() {
-    let d = tempfile::tempdir().unwrap();
-    // `?` cannot be in a Windows name; `%41` would read as `A` unescaped, and `#` would end the path.
-    let p = d.path().join("a b%41#c&d=ü").join("scan.db");
-    drop(Store::open(&p).unwrap());
-    let s = Store::open(&p).unwrap();
-    assert_eq!(pragma(s.conn(), "application_id"), i64::from(SCAN_APP_ID));
+fn a_zero_byte_database_without_frames_becomes_a_store() {
+    for sidecars in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("scan.db");
+        std::fs::write(&p, b"").unwrap();
+        if sidecars {
+            std::fs::write(d.path().join("scan.db-wal"), b"").unwrap();
+            std::fs::write(d.path().join("scan.db-shm"), b"index bytes".repeat(50)).unwrap();
+        }
+        let s = Store::open(&p).unwrap_or_else(|e| panic!("sidecars {sidecars}: {e}"));
+        assert_eq!(pragma(s.conn(), "user_version"), SCHEMA_VERSION);
+        assert!(tables(s.conn()).contains(&"nif_copy".to_string()));
+    }
 }
 
 #[test]
@@ -290,7 +244,6 @@ fn a_zero_byte_database_beside_a_wal_is_reported_without_opening_it() {
     std::fs::write(&p, b"").unwrap();
     let frames = b"committed frames".repeat(100);
     std::fs::write(&wal, &frames).unwrap();
-    test_hooks::take_open_trace();
     let e = Store::open(&p).err();
     let now = std::fs::read(&wal).ok();
     assert!(
@@ -301,10 +254,6 @@ fn a_zero_byte_database_beside_a_wal_is_reported_without_opening_it() {
     assert!(
         matches!(&e, Some(ScanError::Interrupted(v)) if v.as_slice() == std::slice::from_ref(&wal)),
         "{e:?}"
-    );
-    assert!(
-        !test_hooks::take_open_trace().contains(&"read-only probe"),
-        "never opened through SQLite"
     );
     assert_eq!(std::fs::read(&p).unwrap(), b"");
     assert_eq!(names(d.path(), "scan.db"), ["scan.db", "scan.db-wal"]);
@@ -344,7 +293,7 @@ fn a_lone_shm_beside_an_absent_database_is_kept_and_a_store_built() {
     std::fs::write(d.path().join("scan.db-shm"), b"index bytes".repeat(50)).unwrap();
     test_hooks::set_bad_stamp("20261202T130000");
     let s = Store::open(&p).unwrap();
-    assert_eq!(pragma(s.conn(), "application_id"), i64::from(SCAN_APP_ID));
+    assert_eq!(pragma(s.conn(), "user_version"), SCHEMA_VERSION);
     assert_eq!(
         std::fs::read(d.path().join("scan.db.bad-20261202T130000-1-shm")).unwrap(),
         b"index bytes".repeat(50)
@@ -370,31 +319,6 @@ fn a_wal_that_is_a_folder_is_reported_not_moved() {
     );
     assert!(wal.is_dir());
     assert_eq!(names(d.path(), "scan.db"), ["scan.db-wal"]);
-}
-
-/// FS-C124 F1: a zero-byte `scan.db` beside sidecars with no committed frames is still never opened through SQLite; it
-/// is `Foreign` (the probe's verdict on an empty file), and the sidecars are left as they are.
-#[test]
-fn a_zero_byte_database_beside_an_empty_wal_is_foreign_without_opening_it() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path().join("scan.db");
-    let (wal, shm) = (d.path().join("scan.db-wal"), d.path().join("scan.db-shm"));
-    std::fs::write(&p, b"").unwrap();
-    std::fs::write(&wal, b"").unwrap();
-    std::fs::write(&shm, b"index bytes".repeat(50)).unwrap();
-    test_hooks::take_open_trace();
-    let e = open_err(&p);
-    assert!(matches!(&e, ScanError::Foreign(f) if f == &p), "{e}");
-    assert!(
-        !test_hooks::take_open_trace().contains(&"read-only probe"),
-        "never opened through SQLite"
-    );
-    assert_eq!(std::fs::read(&wal).unwrap(), b"");
-    assert_eq!(std::fs::read(&shm).unwrap(), b"index bytes".repeat(50));
-    assert_eq!(
-        names(d.path(), "scan.db"),
-        ["scan.db", "scan.db-shm", "scan.db-wal"]
-    );
 }
 
 /// FS-C124 F6: `sdc uv`'s read-only open leaves an empty `-wal` and a `-shm` on close. After the user deletes only
@@ -427,7 +351,7 @@ fn the_reset_after_a_read_only_open_keeps_the_leftovers_and_builds_a_store() {
     };
     std::fs::write(set(1, ""), b"an earlier set").unwrap();
     let s = Store::open(&p).unwrap();
-    assert_eq!(pragma(s.conn(), "application_id"), i64::from(SCAN_APP_ID));
+    assert_eq!(pragma(s.conn(), "user_version"), SCHEMA_VERSION);
     let origins: i64 = s
         .conn()
         .query_row("SELECT count(*) FROM origin", [], |r| r.get(0))
@@ -447,7 +371,7 @@ fn the_reset_after_a_read_only_open_keeps_the_leftovers_and_builds_a_store() {
 }
 
 /// FS-C124 F2: another process moved the unreadable file away and built a store between this open's diagnosis and
-/// its lock. Decided again under the lock, that store is Tessalith's and readable, so it is opened, not moved aside.
+/// its lock. Decided again under the lock, that store is readable, so it is opened, not moved aside.
 #[test]
 fn a_store_rebuilt_by_another_process_meanwhile_is_not_moved_aside() {
     let d = tempfile::tempdir().unwrap();
@@ -476,67 +400,38 @@ fn a_store_rebuilt_by_another_process_meanwhile_is_not_moved_aside() {
 }
 
 #[test]
-fn an_absent_database_is_created_with_its_id() {
+fn an_absent_database_is_created() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("sub").join("scan.db");
     let s = Store::open(&p).unwrap();
-    assert_eq!(pragma(s.conn(), "application_id"), i64::from(SCAN_APP_ID));
     assert_eq!(pragma(s.conn(), "user_version"), SCHEMA_VERSION);
-    assert!(names(&d.path().join("sub"), "scan.db.new-").is_empty());
 }
 
+/// Opens at the same moment, of an absent, a zero-byte and an outdated database, all end with the one built store.
 #[test]
-fn a_valid_foreign_database_arriving_during_creation_is_never_initialised() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path().join("scan.db");
-    test_hooks::set_before_publish(|db: &Path| {
-        let c = Connection::open(db).unwrap();
-        c.execute_batch("CREATE TABLE notes (t TEXT); INSERT INTO notes VALUES ('mine');")
-            .unwrap();
-    });
-    let s = Store::open(&p).unwrap();
-    let bad: Vec<PathBuf> = names(d.path(), "scan.db.bad-")
-        .iter()
-        .map(|n| d.path().join(n))
-        .collect();
-    assert_eq!(bad.len(), 1, "{bad:?}");
-    let c = read_only(&bad[0]);
-    assert_eq!(tables(&c), ["notes"]);
-    let t: String = c
-        .query_row("SELECT t FROM notes", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(t, "mine");
-    assert_eq!(pragma(&c, "application_id"), 0);
-    assert_eq!(pragma(s.conn(), "application_id"), i64::from(SCAN_APP_ID));
-}
-
-#[test]
-fn the_probe_leaves_a_foreign_wal_in_place() {
-    let d = tempfile::tempdir().unwrap();
-    let src = d.path().join("src");
-    std::fs::create_dir(&src).unwrap();
-    let p = d.path().join("scan.db");
-    {
-        // The writer stays open while its files are copied, so its uncheckpointed WAL is what the copy holds.
-        let w = Connection::open(src.join("f.db")).unwrap();
-        let _: String = w
-            .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
-            .unwrap();
-        w.execute_batch(
-            "PRAGMA wal_autocheckpoint = 0; CREATE TABLE notes (t TEXT);
-             INSERT INTO notes VALUES ('one'); INSERT INTO notes VALUES ('two');",
-        )
-        .unwrap();
-        std::fs::copy(src.join("f.db"), &p).unwrap();
-        std::fs::copy(src.join("f.db-wal"), d.path().join("scan.db-wal")).unwrap();
+fn opens_at_the_same_moment_share_one_store() {
+    for round in 0..6 {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("scan.db");
+        match round % 3 {
+            0 => {}
+            1 => std::fs::write(&p, b"").unwrap(),
+            _ => Connection::open(&p)
+                .unwrap()
+                .execute_batch("CREATE TABLE path (a INTEGER); PRAGMA user_version = 8;")
+                .unwrap(),
+        }
+        let go = std::sync::Barrier::new(6);
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(|| {
+                    go.wait();
+                    let s = Store::open(&p).unwrap_or_else(|e| panic!("round {round}: {e}"));
+                    assert_eq!(pragma(s.conn(), "user_version"), SCHEMA_VERSION);
+                    assert!(tables(s.conn()).contains(&"nif_copy".to_string()));
+                });
+            }
+        });
+        assert_eq!(names(d.path(), "scan.db.bad-"), Vec::<String>::new());
     }
-    let wal = std::fs::read(d.path().join("scan.db-wal")).unwrap();
-    assert!(!wal.is_empty());
-    let e = open_err(&p);
-    assert!(matches!(&e, ScanError::Foreign(f) if f == &p), "{e}");
-    assert_eq!(
-        std::fs::read(d.path().join("scan.db-wal")).unwrap(),
-        wal,
-        "the WAL is neither checkpointed nor deleted"
-    );
 }
