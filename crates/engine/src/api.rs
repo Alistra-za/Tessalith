@@ -2948,7 +2948,7 @@ impl Engine {
         let mut asked = vec![];
         match registry.add_user(req.user_presets.as_deref(), &req.preset_files) {
             Ok(_) => {}
-            Err(e @ PresetError::NeedsChoice(_)) => asked.push(e.to_string()),
+            Err(PresetError::NeedsChoice(asks)) => asked = asks,
             Err(e) => return Err(config_err(e)),
         }
         let mut sources = config_sources(req)?;
@@ -2963,28 +2963,49 @@ impl Engine {
                 checked = check_sources(req, &registry, &sources);
             }
         }
-        if matches!(checked, Err(EngineError::Config(_))) {
+        let chosen = chosen_of(req, &sources);
+        // The default stands in for a chosen preset without its base, and passes.
+        let lost = |r: &PresetRegistry| r.missing_from(chosen.as_deref()?).map(str::to_string);
+        if matches!(checked, Err(EngineError::Config(_))) || lost(&registry).is_some() {
             match clean_presets(req, &mut registry, &sources) {
                 Ok(false) => {}
                 Ok(true) => checked = check_sources(req, &registry, &sources),
-                Err(e) => asked.push(e.to_string()),
+                Err(PresetError::NeedsChoice(asks)) => asked.extend(asks),
+                Err(e) => checked = Err(config_err(e)),
             }
         }
         settle(req, &mut sources);
         let skipped = skipped_settings(&sources);
         // Before the check's own error, which can come from what is used meanwhile.
         let mut open: Vec<String> = skipped.iter().filter_map(|s| s.ask()).collect();
-        let chosen = chosen_of(req, &sources);
+        // A preview goes on without a preset of the folder, but not without a file that was given.
+        let stops = !asked.is_empty();
         let in_use = chosen
             .as_deref()
             .into_iter()
             .chain(registry.alias_presets());
-        open.extend(registry.choices_missing_from(in_use));
-        if !asked.is_empty() || (!open.is_empty() && !req.plan_only) {
-            open.extend(asked);
+        let mut reasons = vec![];
+        for e in registry.missing_reasons(in_use) {
+            match e {
+                PresetError::NeedsChoice(asks) => {
+                    for ask in asks {
+                        if !asked.contains(&ask) {
+                            asked.push(ask);
+                        }
+                    }
+                }
+                e => reasons.push(e.to_string()),
+            }
+        }
+        if stops || (!(open.is_empty() && asked.is_empty()) && !req.plan_only) {
+            if !asked.is_empty() {
+                open.push(PresetError::NeedsChoice(asked).to_string());
+                open.extend(reasons);
+            }
             return Err(EngineError::Config(open.join("\n")));
         }
-        let lost = chosen.as_deref().and_then(|id| registry.missing_from(id));
+        let lost = lost(&registry);
+        let lost = lost.as_deref();
         if let Some(id) = lost.filter(|id| !req.plan_only || Some(*id) != chosen.as_deref()) {
             let unknown = PresetError::Unknown(id.to_string());
             return Err(preset_err(registry.name_refused(unknown)));
@@ -6485,7 +6506,8 @@ fn missing_preset(
     Some(preset_not_loaded(origin, file, id, &why))
 }
 
-/// [`PresetRegistry::clean_failing`] for the chains that [`check_up_front`] checks.
+/// [`PresetRegistry::clean_failing`] for the chains that [`check_up_front`] checks, and what there is of a chosen preset
+/// without its base.
 fn clean_presets(
     req: &BatchRequest,
     registry: &mut PresetRegistry,
@@ -6494,11 +6516,19 @@ fn clean_presets(
     let Ok((target, _, preset_id)) = resolve_batch(req, registry, sources) else {
         return Ok(false);
     };
+    let ids = |id: &str, chain: Result<Vec<&PresetFile>, PresetError>| match chain {
+        Ok(chain) => chain.iter().map(|p| p.id.clone()).collect(),
+        Err(_) => {
+            let there = registry.reach(id).0.into_iter().rev();
+            there.map(str::to_string).collect::<Vec<_>>()
+        }
+    };
+    let chosen = chosen_of(req, sources).filter(|id| *id != preset_id);
+    let chosen = chosen.iter().chain([&preset_id]);
     let aliases = registry.alias_presets().into_iter();
-    let chains: Vec<Vec<String>> = std::iter::once(registry.chain(&preset_id))
-        .chain(aliases.map(|id| registry.alias_chain(id, target)))
-        .flatten()
-        .map(|chain| chain.iter().map(|p| p.id.clone()).collect())
+    let chains: Vec<Vec<String>> = chosen
+        .map(|id| ids(id, registry.chain(id)))
+        .chain(aliases.map(|id| ids(id, registry.alias_chain(id, target))))
         .collect();
     let configs: Vec<_> = sources.iter().flatten().map(|s| &s.config).collect();
     registry.clean_failing(&chains, |c| check_chain(c, &configs, target).is_ok())

@@ -811,6 +811,32 @@ fn a_misspelt_table_beside_the_right_one_is_compared_by_its_settings() {
             "filez",
             Fills,
         ),
+        // Names are compared as the engine matches them: in any case, and a name without its extension names the file too.
+        (
+            Project,
+            "[input.\"WALL.png\"]\nas = \"b\"\n",
+            "[inputs.\"wall2.png\"]\nas = \"d\"\n",
+            "[inputs.wall]\nas = \"e\"\n",
+            "input",
+            Alias,
+        ),
+        // The one with the extension names fewer files.
+        (
+            Project,
+            "[input.WALL]\nas = \"b\"\n",
+            "[inputs.\"wall.png\"]\nas = \"d\"\n",
+            "[inputs.wall]\nas = \"e\"\n",
+            "input",
+            Alias,
+        ),
+        (
+            Project,
+            &format!("[filez.\"\u{c4}/A.png\"]\n{mips}"),
+            &format!("[files.\"\u{e4}/b.png\"]\n{mips}"),
+            &format!("[files.\"\u{e4}/a.PNG\"]\n{mips}"),
+            "filez",
+            Checks,
+        ),
         (
             Project,
             &format!("{rule}overides.{mips}"),

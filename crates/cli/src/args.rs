@@ -497,7 +497,8 @@ pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, Str
                 Ok(_) | Err(PresetError::NeedsChoice(_)) => {}
                 Err(e) => return Err(format!("--preset {p}: {e}")),
             }
-            r.preset = reg.user_presets().first().map(|(id, _)| id.to_string());
+            let loaded = reg.user_presets().first().map(|(id, _)| id.to_string());
+            r.preset = loaded.or_else(|| reg.refused().first()?.id.clone());
         }
         Some(p) => r.preset = Some(p.clone()),
         None => {}

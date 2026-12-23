@@ -4,7 +4,7 @@ use engine::api::*;
 use engine::config::{Format, ResizeMode, Target};
 use engine::events::*;
 use engine::manifest::Manifest;
-use engine::presets::PresetRegistry;
+use engine::presets::{check_chain, PresetFile, PresetRegistry};
 use image::{ImageBuffer, Rgb};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -378,8 +378,9 @@ fn a_preset_that_checks_less_is_refused() {
     assert_eq!(reasons, [&both]);
     let mut r = req(d.path());
     r.preset = Some("mine".into());
-    let lead = format!("preset 'mine' was skipped: {}: ", file.display());
-    assert_eq!(says(r), format!("{lead}{both}"));
+    let file = file.display();
+    let both = format!("{file}: skipped {mips}\n{file} [subtypes.diffuse]: skipped {mips}");
+    assert_eq!(says(r), both);
 
     // Given by itself: an error when it is in use, or when the strict parse refuses it.
     let given = d.path().join("given.toml");
@@ -589,10 +590,187 @@ fn a_base_whose_fault_is_hidden_keeps_its_hash() {
         &preset("other", "cs-quality", other),
     );
     r.preset_files.push(other);
-    let (now, said) = run(r);
+    let (now, said) = run(r.clone());
     assert_eq!(now, today);
     assert_eq!(codes(&said), [SKIPPED]);
     assert!(said[0].1.contains("other.toml"), "{said:?}");
+
+    // The chosen one fails by itself: without its fault the rest passes as it is.
+    r.preset_files.pop();
+    let faulty = late("bc7").replace("[defaults]", "[defaults]\nbogus = 1");
+    put(
+        d.path().join("mine.toml"),
+        &preset("mine", "ground", &faulty),
+    );
+    let (now, said) = run(r);
+    assert_eq!(now, today);
+    assert_eq!(codes(&said), [SKIPPED], "{said:?}");
+    assert!(said[0].1.contains("mine.toml"), "{said:?}");
+}
+
+/// Every setting that a profile has to have, for a preset without a base.
+const WHOLE: &str = r#"
+color = { content = "linear", tag = "unorm" }
+alpha = { policy = "remove", threshold = 127, compare = "gt", exact_opaque = false }
+channels = { flip_green = false, reconstruct_z = false, grayscale_source = "r" }
+mips = { levels = "full", filter = "box", normal = "renormalize", normal_base = "renormalize", bake_clamp = 0.25, coverage = "auto" }
+format = "bc7"
+header = "auto"
+encoder = { effort = "default", perceptual = false, bc45_search_radius = "default" }
+packing = { enabled = true, roughness_default = 0.5, prefer = "prepacked" }
+"#;
+/// Swaps red and blue. It loads today, though it is no table.
+const SWAPPED: &str = "[subtypes.diffuse]\nchannels = [\"bgra\", false, false, \"r\"]\n";
+
+/// A preset for one suffix is used over the default preset, and passes there. That another preset built on it fails is no
+/// reason to touch it.
+#[test]
+fn a_shared_base_that_works_is_never_cleaned() {
+    let d = fixture();
+    image::RgbImage::from_pixel(32, 32, Rgb([255, 0, 0]))
+        .save(d.path().join("in/armor/cup_zz9.png"))
+        .unwrap();
+    let alias = format!("[suffix_aliases]\nzz9 = \"d\"\n{SWAPPED}");
+    let ground = preset("ground", "", &alias).replace("base = \"\"\n", "");
+    let file = d.path().join("mine.toml");
+    let mut r = req(d.path());
+    r.preset = Some("mine".into());
+    r.preset_files = vec![put(d.path().join("ground.toml"), &ground), file.clone()];
+    let mine = |fault: &str| preset("mine", "ground", &format!("[defaults]{WHOLE}{fault}"));
+    put(file.clone(), &mine(""));
+    let (by_hand, none) = run(r.clone());
+    assert_eq!(none, []);
+    put(file, &mine("bogus = 1\n"));
+    let (now, said) = run(r);
+    assert_eq!(codes(&said), [SKIPPED], "{said:?}");
+    assert!(said[0].1.contains("mine.toml"), "{said:?}");
+    let cup = now.1.keys().position(|key| key.contains("cup")).unwrap();
+    let f = engine::dds::read_dds(&now.2[cup]).unwrap();
+    let (w, h, level) = f.levels[0].clone();
+    let px = engine::decode::decode_level(f.format, w, h, &f.data[level]).unwrap();
+    let engine::decode::Decoded::Ldr(px) = px else {
+        panic!("not 8 bit");
+    };
+    assert!(px[0][0] < 8 && px[0][2] > 247, "{:?}", px[0]);
+    assert_eq!(now, by_hand);
+}
+
+/// The base works for its alias and not for the chosen preset, which has nothing to take out itself. Without what the base
+/// swaps it would pass, but the alias would write other colours.
+#[test]
+fn a_preset_that_only_a_changed_working_base_would_save_stops() {
+    let d = fixture();
+    let ground = format!("[defaults]{WHOLE}{SWAPPED}[suffix_aliases]\nzz9 = \"d\"\n");
+    let ground = preset("ground", "", &ground).replace("base = \"\"\n", "");
+    let mine = preset(
+        "mine",
+        "ground",
+        "[subtypes.diffuse]\nchannels.flip_green = true\n",
+    );
+    let mut r = req(d.path());
+    r.preset_files = vec![
+        put(d.path().join("ground.toml"), &ground),
+        put(d.path().join("mine.toml"), &mine),
+    ];
+    let (_, none) = run(r.clone());
+    assert_eq!(none, []);
+    r.preset = Some("mine".into());
+    let says = says(r);
+    assert!(
+        says.contains("preset 'mine', diffuse") && says.contains("missing field"),
+        "{says}"
+    );
+}
+
+/// A file with an open choice claims nothing, so the choice is what is said, whichever of the two comes first.
+#[test]
+fn a_choice_comes_before_a_clash() {
+    for (ids, aliases) in [
+        (["one", "two"], "[suffix_aliases]\nzz9 = \"d\"\n"),
+        (["mine", "mine"], ""),
+    ] {
+        let d = fixture();
+        put(d.path().join("in/sdc.toml"), "target = \"skyrim\"\n");
+        let asks = preset(
+            ids[0],
+            "cs-quality",
+            &format!("target = \"skyrim\"\n{aliases}"),
+        );
+        let asks = put(d.path().join("asks.toml"), &asks);
+        let works = preset(ids[1], "cs-quality", aliases);
+        let works = put(d.path().join("works.toml"), &works);
+        let clashes = preset(ids[1], "fast-preview", aliases);
+        let clashes = put(d.path().join("clashes.toml"), &clashes);
+        // Before a clash of two others too, and once when it is given twice.
+        for files in [
+            vec![works.clone(), clashes, asks.clone()],
+            vec![asks.clone(), works.clone()],
+            vec![works.clone(), asks.clone()],
+            vec![asks.clone(), works.clone(), asks.clone()],
+        ] {
+            let mut r = req(d.path());
+            r.preset_files = files.clone();
+            let says = says(r);
+            let lines: Vec<&str> = says.lines().collect();
+            assert_eq!(lines.len(), 2, "{says}");
+            assert!(
+                lines[0].starts_with("sdc.toml: skipped \"target = skyrim\""),
+                "{says}"
+            );
+            let lead = format!("{}: skipped \"target = skyrim\"", asks.display());
+            assert!(lines[1].starts_with(&lead), "{says}");
+
+            let mut registry = PresetRegistry::builtin().unwrap();
+            let first = registry.add_user(None, &files).unwrap_err();
+            assert!(registry.source(ids[0]).is_none_or(|s| !s.contains("asks")));
+            assert_eq!(registry.add_user(None, &files).unwrap_err(), first);
+        }
+    }
+}
+
+/// A preset whose base isn't there still says what it asks itself, chosen or used for its alias.
+#[test]
+fn a_missing_base_does_not_hide_a_choice() {
+    let d = fixture();
+    let folder = d.path().join("presets").join("broken.toml");
+    let alias = "[suffix_aliases]\nzz9 = \"d\"\n";
+    let mips = "[defaults]\nvalidation.mips = \"of\"\n";
+    let file = put(
+        d.path().join("other.toml"),
+        &preset("other", "ground", mips),
+    );
+    let mut r = req(d.path());
+    r.preset_files = vec![file.clone()];
+    let choice = format!("{}: skipped \"validation.mips = of\"", file.display());
+    for (base, reason) in [
+        (
+            "target = \"skyrim\"\n",
+            format!("{}: skipped \"target = skyrim\"", folder.display()),
+        ),
+        (
+            "base = 3\n",
+            format!("{}: skipped \"base = 3\"", folder.display()),
+        ),
+        ("", "unknown preset 'ground'".to_string()),
+    ] {
+        let _ = std::fs::remove_file(&folder);
+        if !base.is_empty() {
+            let text = preset("ground", "cs-quality", "").replace("base = \"cs-quality\"\n", base);
+            put(folder.clone(), &text);
+        }
+        for (chosen, alias) in [(None, alias), (Some("other"), alias), (Some("other"), "")] {
+            put(
+                file.clone(),
+                &preset("other", "ground", &format!("{mips}{alias}")),
+            );
+            r.preset = chosen.map(str::to_string);
+            let says = says(r.clone());
+            let lines: Vec<&str> = says.lines().collect();
+            assert_eq!(lines.len(), 2, "{chosen:?}: {says}");
+            assert!(lines[0].starts_with(&choice), "{says}");
+            assert!(lines[1].starts_with(&reason), "{says}");
+        }
+    }
 }
 
 /// A preview stands in for a chosen preset that isn't there, not for the missing base of one that is.
@@ -728,6 +906,26 @@ fn a_cleaned_preset_keeps_its_text_until_it_is_removed() {
     r.remove("mine");
     assert!(r.table("mine").is_none() && r.get("mine").is_none());
     assert_eq!((r.alias_for("zz9"), r.skipped().count()), (None, 0));
+}
+
+/// The registry is as it was after an open choice, so the choice is there again the next time.
+#[test]
+fn a_choice_found_in_use_is_asked_again() {
+    let d = tempfile::tempdir().unwrap();
+    let text = preset(
+        "mine",
+        "cs-quality",
+        "[defaults]\nvalidation.mips = \"of\"\n",
+    );
+    let mut r = PresetRegistry::builtin().unwrap();
+    r.add_file(&put(d.path().join("mine.toml"), &text)).unwrap();
+    let chain = r.chain("mine").unwrap();
+    let ids = vec![chain.iter().map(|p| p.id.clone()).collect()];
+    for _ in 0..2 {
+        let passes = |chain: &[&PresetFile]| check_chain(chain, &[], Target::Cs).is_ok();
+        let e = r.clean_failing(&ids, passes).unwrap_err();
+        assert!(e.to_string().contains("validation.mips = of"), "{e}");
+    }
 }
 
 /// `helper.fills` does something in `[files]` only, so its loss leaves a preset as it is and asks nothing.

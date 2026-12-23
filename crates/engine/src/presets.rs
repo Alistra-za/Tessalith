@@ -915,8 +915,8 @@ pub struct RefusedPreset {
     pub reason: String,
     /// The reason as the error words it.
     error: String,
-    /// It waits for the user's choice.
-    needs_choice: bool,
+    /// The choices it waits for, as [`PresetError::NeedsChoice`] holds them.
+    asks: Vec<(String, String)>,
     /// `file` is a preset file, not the folder.
     is_entry: bool,
     /// `None` when there was nothing to read.
@@ -930,7 +930,7 @@ impl RefusedPreset {
             id: None,
             reason: e.to_string(),
             error: e.to_string(),
-            needs_choice: false,
+            asks: vec![],
             is_entry,
             reading: None,
         }
@@ -954,7 +954,10 @@ impl RefusedPreset {
             id: id.map(str::to_string),
             reason,
             error,
-            needs_choice: matches!(e, PresetError::NeedsChoice(_)),
+            asks: match e {
+                PresetError::NeedsChoice(asks) => asks.clone(),
+                _ => vec![],
+            },
             is_entry: true,
             reading: Some(reading),
         }
@@ -1118,14 +1121,14 @@ impl PresetRegistry {
     /// ones loses an id or an alias to them:
     /// 1. the folder `dir`, as [`Self::add_dir`] loads it;
     /// 2. `files`, given by themselves. One that [`Self::add_file`] refuses is read without what can't be used; the error
-    ///    is that of a file which can't be loaded even so;
+    ///    is that of the first file which can't be loaded even so;
     /// 3. what step 1 refused, in the order of the paths, again and again until nothing more loads: as it is, since its
     ///    base may have come, or without what can't be used.
     ///
     /// A preset without its `base`, its `target` or its checks isn't loaded. The warnings are [`Self::user_warnings`].
     ///
-    /// [`PresetError::NeedsChoice`] says what each of `files` lacks. They are in the registry all the same, so that a
-    /// caller can find what else needs a choice; nothing may be made with it.
+    /// [`PresetError::NeedsChoice`] says what each of `files` lacks, before any other error. Such a file claims no id and
+    /// no alias: it is one of [`Self::refused`], so that a caller can find what else needs a choice.
     pub fn add_user(
         &mut self,
         dir: Option<&Path>,
@@ -1134,25 +1137,40 @@ impl PresetRegistry {
         self.refused = dir.map(|d| self.load_dir(d)).unwrap_or_default();
         // `load_dir` lists them by when they were refused.
         self.refused.sort_by(|a, b| a.file.cmp(&b.file));
-        let mut asks = vec![];
+        let (mut asks, mut failed) = (vec![], None);
         for f in files {
             let real = std::fs::canonicalize(f).ok();
-            if self.loaded_from(real.as_deref()).is_some() {
+            // Given twice. The folder's own are not cleaned yet, so they ask nothing here.
+            let asked = |r: &RefusedPreset| {
+                !r.asks.is_empty() && r.reading.as_ref().is_some_and(|r| r.real == real)
+            };
+            if self.loaded_from(real.as_deref()).is_some() || self.refused.iter().any(asked) {
                 continue;
             }
-            let r = Reading::of(f, real);
-            let Err(refusal) = self.register(&r) else {
+            let r = Arc::new(Reading::of(f, real));
+            // What the strict reading accepts asks only when it is used.
+            let cleaned = r.strict.is_err().then(|| r.cleaned()).flatten();
+            if let Some(c) = cleaned.filter(|c| !c.asks.is_empty()) {
+                asks.extend(c.asks.iter().cloned());
+                let e = PresetError::NeedsChoice(c.asks.clone());
+                self.refused.push(RefusedPreset::new(r.clone(), &e));
                 continue;
+            }
+            let loaded = match (self.register(&r), cleaned) {
+                (Err(_), Some(c)) => self.register_cleaned(&r, c),
+                (loaded, _) => loaded,
             };
-            let c = r.cleaned().ok_or(refusal)?;
-            self.register_cleaned(&r, c)?;
-            asks.extend(c.asks.iter().cloned());
+            if let Err(e) = loaded {
+                failed.get_or_insert(e);
+            }
         }
         self.admit_refused();
-        if asks.is_empty() {
-            Ok(self.user_warnings())
-        } else {
-            Err(PresetError::NeedsChoice(asks))
+        if !asks.is_empty() {
+            return Err(PresetError::NeedsChoice(asks));
+        }
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(self.user_warnings()),
         }
     }
 
@@ -1202,51 +1220,54 @@ impl PresetRegistry {
         checked
     }
 
-    /// For a command that a preset stops: [`Self::add_file`] loads one with a fault that only its use finds. Reads again,
-    /// without what can't be used, the presets that keep one of `chains` (ids, root base first) from passing `passes`, and
-    /// no other: one whose own chain passes keeps its text and its hash, whatever is in it. True when there was one.
+    /// For a command that a preset stops: [`Self::add_file`] loads one with a fault that only its use finds. `chains` are
+    /// all that the command uses, as it uses them (ids, root base first; of a chain with a base that isn't loaded, what
+    /// there is). One that doesn't pass `passes` is read again without what can't be used: first its own preset, then base
+    /// by base down to the root, until it passes. No preset of a chain that passes is touched, though another chain has
+    /// it too: it keeps its text and its hash. True when a preset was cleaned.
     ///
-    /// The error is every choice these presets need; as after [`Self::add_user`], nothing may be made with the registry.
+    /// The error is every choice these presets need, and leaves the registry as it was.
     pub fn clean_failing(
         &mut self,
         chains: &[Vec<String>],
         passes: impl Fn(&[&PresetFile]) -> bool,
     ) -> Result<bool, PresetError> {
-        let (mut cleaned, mut asks) = (false, vec![]);
-        for ids in chains {
-            let up_to = |r: &Self, n: usize| {
-                let chain: Vec<_> = ids[..n].iter().filter_map(|id| r.get(id)).collect();
-                passes(&chain)
-            };
-            if up_to(self, ids.len()) {
-                continue;
-            }
-            // From the root, so that each is tried over bases that pass.
-            for (n, id) in (1..).zip(ids) {
-                if self.skipped.contains_key(id) || up_to(self, n) {
+        let works = |r: &Self, ids: &[String]| {
+            let chain: Vec<_> = ids.iter().filter_map(|id| r.get(id)).collect();
+            passes(&chain)
+        };
+        let (working, failing): (Vec<_>, Vec<_>) = chains.iter().partition(|ids| works(self, ids));
+        let kept: BTreeSet<&String> = working.into_iter().flatten().collect();
+        let (mut next, mut cleaned, mut asks) = (self.clone(), false, vec![]);
+        for ids in failing {
+            for id in ids.iter().rev() {
+                if works(&next, ids) {
+                    break;
+                }
+                if kept.contains(id) || next.skipped.contains_key(id) {
                     continue;
                 }
-                let (Some(raw), Some(source)) = (self.tables.get(id), self.sources.get(id)) else {
+                let (Some(raw), Some(source)) = (next.tables.get(id), next.sources.get(id)) else {
                     continue;
                 };
                 let Some(c) = Cleaned::of(raw, source.label()) else {
                     continue;
                 };
                 // Its id and its aliases passed the strict reading, so both stay.
-                self.presets.insert(id.clone(), c.preset);
-                self.skipped.insert(id.clone(), c.skipped);
+                next.presets.insert(id.clone(), c.preset);
+                next.skipped.insert(id.clone(), c.skipped);
                 asks.extend(c.asks);
                 cleaned = true;
             }
         }
+        if !asks.is_empty() {
+            return Err(PresetError::NeedsChoice(asks));
+        }
         if cleaned {
+            *self = next;
             self.admit_refused();
         }
-        if asks.is_empty() {
-            Ok(cleaned)
-        } else {
-            Err(PresetError::NeedsChoice(asks))
-        }
+        Ok(cleaned)
     }
 
     /// The presets whose suffix aliases are in use, in id order.
@@ -1284,6 +1305,7 @@ impl PresetRegistry {
     pub fn name_refused(&self, e: PresetError) -> PresetError {
         match e {
             PresetError::Unknown(id) => match self.refused_as(&id) {
+                Some(r) if !r.asks.is_empty() => PresetError::NeedsChoice(r.asks.clone()),
                 Some(r) => PresetError::Refused {
                     file: r.file.clone(),
                     reason: r.reason.clone(),
@@ -1305,33 +1327,34 @@ impl PresetRegistry {
         find(&|r| r.id.as_deref() == Some(id)).or_else(|| find(&|r| r.is_called(id)))
     }
 
-    /// The first id that isn't loaded, from `id` down its bases.
-    pub fn missing_from<'a>(&'a self, id: &'a str) -> Option<&'a str> {
-        let mut next = Some(id);
-        // No longer than every preset once, so a cycle ends too.
-        for _ in 0..=self.presets.len() {
-            match self.presets.get(next?) {
-                Some(p) => next = p.base.as_deref(),
-                None => return next,
-            }
+    /// The loaded presets from `id` down its bases, and the first base (or `id`) that isn't loaded.
+    pub(crate) fn reach<'a>(&'a self, id: &'a str) -> (Vec<&'a str>, Option<&'a str>) {
+        let (mut ids, mut next) = (vec![], Some(id));
+        while let Some(id) = next.filter(|id| !ids.contains(id)) {
+            let Some(p) = self.presets.get(id) else {
+                return (ids, Some(id));
+            };
+            ids.push(id);
+            next = p.base.as_deref();
         }
-        None
+        (ids, None)
     }
 
-    /// The reason of each refused file that waits for the user's choice and that one of `ids` is built on, once.
-    pub(crate) fn choices_missing_from<'a>(
+    /// The first id that isn't loaded, from `id` down its bases.
+    pub fn missing_from<'a>(&'a self, id: &'a str) -> Option<&'a str> {
+        self.reach(id).1
+    }
+
+    /// Why each preset that one of `ids` needs isn't loaded, once.
+    pub(crate) fn missing_reasons<'a>(
         &'a self,
         ids: impl Iterator<Item = &'a str>,
-    ) -> Vec<String> {
+    ) -> Vec<PresetError> {
         let missing: BTreeSet<&str> = ids.filter_map(|id| self.missing_from(id)).collect();
-        missing
+        let unknown = missing
             .into_iter()
-            .filter(|id| self.refused_as(id).is_some_and(|r| r.needs_choice))
-            .map(|id| {
-                self.name_refused(PresetError::Unknown(id.into()))
-                    .to_string()
-            })
-            .collect()
+            .map(|id| PresetError::Unknown(id.into()));
+        unknown.map(|e| self.name_refused(e)).collect()
     }
 
     pub fn get(&self, id: &str) -> Option<&PresetFile> {

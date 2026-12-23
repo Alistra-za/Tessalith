@@ -6,8 +6,8 @@ use crate::config::{Subtype, Target};
 use crate::derive::recipe::LegacyParams;
 use crate::nearest::{nearest, types};
 use crate::overrides::{
-    is_selector, to_patch, Scope, CHANNEL_GUARD_A, EXACT_OPAQUE_FIELD, FIELD_PATHS, GUARD_CLASH,
-    REENCODE_FIELD, SUBTYPE_FIELD,
+    is_selector, path_key_matches, to_patch, Scope, CHANNEL_GUARD_A, EXACT_OPAQUE_FIELD,
+    FIELD_PATHS, GUARD_CLASH, REENCODE_FIELD, SUBTYPE_FIELD,
 };
 use crate::presets::{
     alias_fault, chain_doc, check_chain, embedded, finish_profile, merge_json, AlsoTarget,
@@ -986,14 +986,20 @@ impl Cleaner<'_> {
         };
         let choice = match head {
             "export" => lost_export(v, Some(there)),
-            "inputs" if lost.keys().any(|file| !there.contains_key(file)) => Some(ChoiceId::Alias),
+            "inputs" => {
+                let gone = |file: &String| !there.keys().any(|k| path_key_matches(k, file));
+                lost.keys().any(gone).then_some(ChoiceId::Alias)
+            }
             "defaults" => lost_settings(v, Some(there)),
             "subtypes" => lost.iter().fold(None, |id, (key, v)| {
                 stronger(id, lost_subtype(key, v, Some(there)))
             }),
             "files" => lost.iter().fold(None, |id, (name, v)| {
-                let entry = there.get(name).and_then(Value::as_table);
-                stronger(id, lost_settings(v, entry))
+                let same = there.iter().filter(|(k, _)| path_key_matches(k, name));
+                // Nothing is lost when one of the entries for that file has it all.
+                let left = same.map(|(_, entry)| lost_settings(v, entry.as_table()));
+                let left = left.reduce(Option::and);
+                stronger(id, left.unwrap_or_else(|| lost_settings(v, None)))
             }),
             _ => holds_at_top(key, v),
         };

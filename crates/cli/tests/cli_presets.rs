@@ -356,6 +356,55 @@ fn show_asks_only_for_what_it_prints() {
     assert_eq!((code, err.lines().count()), (0, 1), "{err}");
 }
 
+/// An accepted limit: a preset that waits for a choice isn't used at all, so `show` asks even where the choice is in another
+/// type than the one to print. The line says which file and which setting.
+#[test]
+fn show_stops_at_a_choice_of_another_type() {
+    let d = tempfile::tempdir().unwrap();
+    let given = d.path().join("given.toml");
+    let faults = "bogus = 1\n[subtypes.normal]\nvalidation.mips = \"of\"\n";
+    std::fs::write(&given, format!("{MINE}{faults}")).unwrap();
+    let given = given.to_str().unwrap();
+    let args = [
+        "presets",
+        "--preset-file",
+        given,
+        "show",
+        "mine",
+        "--subtype",
+        "diffuse",
+    ];
+    let (code, out, err) = sdc_in(d.path(), &args);
+    assert_eq!(
+        (code, out.as_str(), err.lines().count()),
+        (2, "", 1),
+        "{err}"
+    );
+    let line = format!("sdc: {given} [subtypes.normal]: skipped \"validation.mips = of\"");
+    assert!(err.starts_with(&line), "{err}");
+}
+
+/// Each choice of a refused preset is a line with its file.
+#[test]
+fn show_names_the_file_of_every_choice() {
+    let d = appdata_with_mine();
+    let file = d.path().join("sdc/presets/z.toml");
+    let mips = "validation.mips = \"of\"\n";
+    let text = MINE.replace("\"mine\"", "\"ground\"");
+    std::fs::write(&file, format!("{text}{mips}[subtypes.normal]\n{mips}")).unwrap();
+    let (code, _, err) = sdc_in(d.path(), &["presets", "show", "ground"]);
+    assert_eq!(code, 2);
+    let lines: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains("validation.mips = of"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{err}");
+    assert!(
+        lines.iter().all(|l| l.contains("z.toml [subtypes.")),
+        "{err}"
+    );
+}
+
 /// The error of `show` says why the file isn't loaded, and says it once.
 #[test]
 fn show_names_the_file_of_a_refused_preset() {
@@ -379,13 +428,13 @@ fn show_names_the_file_of_a_refused_preset() {
     assert!(err.contains("broken.toml"), "{err}");
 }
 
-/// A choice in the `--preset` file doesn't hide the project's.
+/// A choice in the `--preset` file doesn't hide the project's, and the file still settles the project's own `preset`.
 #[test]
 fn a_preset_file_and_the_project_ask_together() {
     let d = tempfile::tempdir().unwrap();
     let input = d.path().join("in");
     std::fs::create_dir(&input).unwrap();
-    std::fs::write(input.join("sdc.toml"), "target = \"skyrim\"\n").unwrap();
+    std::fs::write(input.join("sdc.toml"), "target = \"skyrim\"\npreset = 3\n").unwrap();
     let file = d.path().join("x.toml");
     std::fs::write(&file, format!("target = \"skyrim\"\n{MINE}")).unwrap();
     let args = [
@@ -401,6 +450,7 @@ fn a_preset_file_and_the_project_ask_together() {
         2,
         "{err}"
     );
+    assert_eq!(err.lines().count(), 2, "{err}");
 }
 
 /// M6 Track D spec §8: the CLI help names the user presets folder.
