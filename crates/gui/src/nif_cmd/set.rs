@@ -111,7 +111,10 @@ fn real_output(req: &SetRequest) -> Result<PathBuf, Usage> {
 /// Refuses two files for one output, and an output that is an input. Names that differ in case only are one name.
 fn no_clash(req: &SetRequest, out: &Path, files: &[Input]) -> Result<(), Usage> {
     // An input that is a link counts at its own place too.
-    let own = |f: &Input| Some(resolved(f.path.parent()?).ok()?.join(f.path.file_name()?));
+    let own = |f: &Input| {
+        let full = std::path::absolute(&f.path).ok()?;
+        Some(resolved(full.parent()?).ok()?.join(full.file_name()?))
+    };
     let real = |f: &Input| std::fs::canonicalize(&f.path).ok();
     let places = files.iter().flat_map(|f| [own(f), real(f)]).flatten();
     let inputs: HashSet<String> = places.map(|p| path_key(&p)).collect();
