@@ -368,9 +368,13 @@ impl AppModel {
                     .notes
                     .push(format!("{} not written: {why}", P::NAME));
             }
-            self.export.files.extend(held.iter().map(|(set, path)| {
+            let files = held.iter().map(|(set, path)| {
                 FileOutcome::new(P::KIND.into(), set.as_deref(), path, state).because(&why)
-            }));
+            });
+            self.export.take_in(Finishing {
+                files: files.collect(),
+                ..Default::default()
+            });
             return;
         }
         let recorded = match self.sets_doc.as_ref() {

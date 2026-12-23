@@ -138,6 +138,12 @@ pub struct PendingCs {
 
 /// Design §5: one file per EDID per block (CS only). `Some` on CS even without blocks: the orphan report needs it.
 pub fn prepare(m: &AppModel) -> Option<PendingCs> {
+    prepare_for(m, false)
+}
+
+/// `prepare` for an export (`for_export`), which gets the outcome data too (Note PX): `sets` and `omissions`. Review asks
+/// each second and reads neither, so it gets none.
+pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCs> {
     if m.target != Target::Cs {
         return None;
     }
@@ -184,9 +190,11 @@ pub fn prepare(m: &AppModel) -> Option<PendingCs> {
                 match refused.get(&(e.id.clone(), kind, edid.clone())) {
                     Some(why) => {
                         p.refused.push(rel_path(kind, edid));
-                        let what = format!("{} {edid}: {why}", kind.label());
-                        p.omissions
-                            .push(Omission::failure(FileKind::CsPbr, &e.id, what));
+                        if for_export {
+                            let what = format!("{} {edid}: {why}", kind.label());
+                            p.omissions
+                                .push(Omission::failure(FileKind::CsPbr, &e.id, what));
+                        }
                         let n = format!("{} {edid} not written: {why}", kind.label());
                         if !p.notes.contains(&n) {
                             p.notes.push(n);
@@ -195,7 +203,9 @@ pub fn prepare(m: &AppModel) -> Option<PendingCs> {
                     None => {
                         if done.insert((kind, edid.to_lowercase())) {
                             let rel = rel_path(kind, edid);
-                            p.sets.insert(rel.clone(), e.id.clone());
+                            if for_export {
+                                p.sets.insert(rel.clone(), e.id.clone());
+                            }
                             p.files.push((rel, to_text(kind, &values)));
                         }
                     }
@@ -209,19 +219,19 @@ pub fn prepare(m: &AppModel) -> Option<PendingCs> {
         let (why, failure) = match m.statics_status(&v) {
             // Note BM6: a PBR Landscape set keeps its entry without a scan, so it is not left out.
             Some(StaticsStatus::NoScan(e)) if !crate::model::sets::is_pbr_landscape(&v) => {
-                let why = format!("the scan database cannot be read ({e})");
+                let why = for_export.then(|| format!("the scan database cannot be read ({e})"));
                 no_scan.push(e);
                 (why, m.in_run(&v.key))
             }
-            Some(StaticsStatus::Never) => ("statics = never".to_string(), false),
+            Some(StaticsStatus::Never) => (for_export.then(|| "statics = never".into()), false),
             _ => continue,
         };
-        p.omissions.push(Omission {
+        p.omissions.extend(why.map(|why| Omission {
             kind: FileKind::PgPatcher,
             set: v.id,
             why,
             failure,
-        });
+        }));
     }
     if let Some(e) = no_scan.first() {
         p.notes.push(format!(

@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileKind {
     Dds,
@@ -136,6 +136,52 @@ mod tests {
             r#"{"kind":"pg_patcher","set":"a/b","path":"x.json","state":"kept","why":"changed"}"#
         );
         assert_eq!(serde_json::from_str::<FileOutcome>(&text).unwrap(), o);
+    }
+
+    #[test]
+    fn every_kind_and_state_has_its_name_on_the_wire() {
+        use {FileKind as K, FileState as S};
+        let kinds = [
+            (K::Dds, "dds"),
+            (K::Copy, "copy"),
+            (K::PgPatcher, "pg_patcher"),
+            (K::CsPbr, "cs_pbr"),
+            (K::ComplexMaterial, "complex_material"),
+            (K::Xpmf, "xpmf"),
+            (K::CsSkin, "cs_skin"),
+            (K::Hair, "hair"),
+        ];
+        for (kind, name) in kinds {
+            assert_eq!(serde_json::to_value(kind).unwrap(), name);
+            let back: K = serde_json::from_value(name.into()).unwrap();
+            assert_eq!(back, kind);
+        }
+        let states = [
+            (S::Written, "written"),
+            (S::Created, "created"),
+            (S::Replaced, "replaced"),
+            (S::Current, "current"),
+            (S::Kept, "kept"),
+            (S::Failed, "failed"),
+            (S::Cancelled, "cancelled"),
+        ];
+        for (state, name) in states {
+            assert_eq!(serde_json::to_value(state).unwrap(), name);
+            let back: S = serde_json::from_value(name.into()).unwrap();
+            assert_eq!(back, state);
+        }
+        for failure in [true, false] {
+            let o = Omission {
+                failure,
+                ..Omission::failure(K::CsSkin, "a/b", "no diffuse")
+            };
+            let text = serde_json::to_string(&o).unwrap();
+            let want = format!(
+                r#"{{"kind":"cs_skin","set":"a/b","why":"no diffuse","failure":{failure}}}"#
+            );
+            assert_eq!(text, want);
+            assert_eq!(serde_json::from_str::<Omission>(&text).unwrap(), o);
+        }
     }
 
     #[test]

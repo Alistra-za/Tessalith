@@ -77,6 +77,7 @@ use engine::codes::Code;
 use engine::config::{
     AlphaPolicy, GreenConvention, RdoLevel, ResizeMode, ResizeRelativeTo, Subtype, Target,
 };
+use engine::outcome::{FileKind, Omission};
 use engine::policy::{AcceptSuggestions, SourceStamp};
 use engine::presets::{default_preset_for, ConfigFile, PresetRegistry};
 use engine::session::{Session, Thumbnail};
@@ -4362,11 +4363,11 @@ impl AppModel {
         self.also_json.clear();
         self.also_cancel = None;
         self.also_tail = None;
-        self.pending_json = pbr_export::prepare(self);
-        self.pending_cs = cs_pbr_export::prepare(self);
-        self.pending_cm = cm_json::prepare(self);
-        self.pending_xpmf = xpmf_json::prepare(self);
-        self.pending_cs_skin = cs_skin_json::prepare(self);
+        self.pending_json = pbr_export::prepare_for(self, true);
+        self.pending_cs = cs_pbr_export::prepare_for(self, true);
+        self.pending_cm = cm_json::prepare_for(self, true);
+        self.pending_xpmf = xpmf_json::prepare_for(self, true);
+        self.pending_cs_skin = cs_skin_json::prepare_for(self, true);
         self.pending_hair = hair_json::prepare(self, true);
         let mut omissions = json_finish::left_out(self);
         let refused = [
@@ -4376,6 +4377,13 @@ impl AppModel {
             self.pending_cs_skin.as_ref().map(|p| &p.omissions),
         ];
         omissions.extend(refused.into_iter().flatten().flatten().cloned());
+        let held = self.pending_json.iter().flat_map(|p| &p.held);
+        omissions.extend(held.map(|(set, why)| Omission {
+            kind: FileKind::PgPatcher,
+            set: set.clone(),
+            why: why.clone(),
+            failure: false,
+        }));
         // R4: the ticks are for this export only.
         self.review.take();
         self.invalidate_currency();
@@ -4413,9 +4421,12 @@ impl AppModel {
             scope: self.export_scope.clone(),
             approvals,
             pending_rows: sidecar_rows,
-            omissions,
             ..Default::default()
         };
+        self.export.take_in(export::Finishing {
+            omissions,
+            ..Default::default()
+        });
         self.show_tab(bottom::BottomTab::Files);
         self.drawer_epoch += 1;
         let cancel = CancelToken::default();
@@ -4445,7 +4456,10 @@ impl AppModel {
                 self.export.notes.push(n);
             }
             let held = pbr_export::held_back(&p, state, &why);
-            self.export.files.extend(held);
+            self.export.take_in(export::Finishing {
+                files: held,
+                ..Default::default()
+            });
             return;
         }
         self.copy_files(&p);

@@ -347,6 +347,12 @@ pub struct PendingCm {
 /// Design §6: one file per complex `_m` of every set whose export is ticked, on every target (D2). `Some` even when
 /// nothing is ticked: the untick/orphan report needs it.
 pub fn prepare(m: &AppModel) -> Option<PendingCm> {
+    prepare_for(m, false)
+}
+
+/// `prepare` for an export (`for_export`), which gets the outcome data too (Note PX): `sets` and `omissions`. Review asks
+/// each second and reads neither, so it gets none.
+pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCm> {
     let entries = m.sets_doc.as_ref()?.entries();
     let ts = targets(m);
     let mut p = PendingCm {
@@ -372,7 +378,9 @@ pub fn prepare(m: &AppModel) -> Option<PendingCm> {
         let refuse = |why: String| Omission::failure(FileKind::ComplexMaterial, &e.id, why);
         if mine.is_empty() {
             p.partial = true;
-            p.omissions.push(refuse("no complex _m".into()));
+            if for_export {
+                p.omissions.push(refuse("no complex _m".into()));
+            }
             p.notes.push(format!(
                 "set {}: no complex _m; complex material JSON not written",
                 e.id
@@ -388,18 +396,24 @@ pub fn prepare(m: &AppModel) -> Option<PendingCm> {
                 "set {}: complex material JSON not written: {why}",
                 e.id
             ));
-            p.omissions.push(refuse(why));
+            if for_export {
+                p.omissions.push(refuse(why));
+            }
             continue;
         }
         for t in mine {
             match &t.rel {
                 Ok(r) => {
-                    p.sets.insert(r.clone(), e.id.clone());
+                    if for_export {
+                        p.sets.insert(r.clone(), e.id.clone());
+                    }
                     p.files.push((r.clone(), text.clone()));
                 }
                 Err(why) => {
                     p.partial = true;
-                    p.omissions.push(refuse(format!("{}: {why}", t.name)));
+                    if for_export {
+                        p.omissions.push(refuse(format!("{}: {why}", t.name)));
+                    }
                     p.notes.push(format!(
                         "{}: complex material JSON not written: {why}",
                         t.name

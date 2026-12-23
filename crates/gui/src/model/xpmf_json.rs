@@ -534,6 +534,12 @@ fn refusal(
 /// block and nothing is recorded; with a record and no block it is empty, so the old profiles are reported (Task 5
 /// ruling). Two sets whose ids fold to one file name are both refused.
 pub fn prepare(m: &AppModel) -> Option<PendingXpmf> {
+    prepare_for(m, false)
+}
+
+/// `prepare` for an export (`for_export`), which gets the outcome data too (Note PX): `sets` and `omissions`. Review asks
+/// each second and reads neither, so it gets none.
+pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf> {
     let doc = m.sets_doc.as_ref()?;
     let entries = doc.entries();
     // The first entry with an id decides, as in cm_json. Note HF9: only a set in the run writes its profile.
@@ -588,7 +594,9 @@ pub fn prepare(m: &AppModel) -> Option<PendingXpmf> {
         let name = match file_name(&e.id) {
             Ok(n) => n,
             Err(why) => {
-                p.omissions.push(refuse(&why));
+                if for_export {
+                    p.omissions.push(refuse(&why));
+                }
                 p.notes
                     .push(format!("{}: XPMF profile not written: {why}", e.id));
                 continue;
@@ -607,17 +615,22 @@ pub fn prepare(m: &AppModel) -> Option<PendingXpmf> {
             Ok::<_, String>((text, own))
         };
         // The set gets a copy in the Vanilla folder (when the tick is on).
-        let copy = !m.also_skipped(&e.id)
-            && vs
-                .iter()
-                .any(|v| same_id(&v.id, &e.id) && vanilla_keeps(m, v));
+        let keeps = || {
+            vs.iter()
+                .any(|v| same_id(&v.id, &e.id) && vanilla_keeps(m, v))
+        };
+        let skipped = m.also_skipped(&e.id);
+        let copy = !skipped && keeps();
+        let copy_skipped = for_export && skipped && p.vanilla.is_some() && keeps();
         let van = p.vanilla.as_mut().filter(|_| copy);
         match build(false, &own_outputs) {
             Ok((text, own)) => {
                 if !own.is_empty() {
                     p.own_textures.insert(rel.clone(), own);
                 }
-                p.sets.insert(rel.clone(), e.id.clone());
+                if for_export {
+                    p.sets.insert(rel.clone(), e.id.clone());
+                }
                 p.files.push((rel.clone(), text));
             }
             Err(note) => {
@@ -628,10 +641,20 @@ pub fn prepare(m: &AppModel) -> Option<PendingXpmf> {
                 if let Some(van) = van {
                     van.refused.push(rel);
                 }
-                p.omissions.push(refuse(&note));
+                if for_export {
+                    p.omissions.push(refuse(&note));
+                }
                 p.notes.push(note);
                 continue;
             }
+        }
+        if copy_skipped {
+            p.omissions.push(Omission {
+                kind: FileKind::Xpmf,
+                set: e.id.clone(),
+                why: "Vanilla folder: skipped for this set".into(),
+                failure: false,
+            });
         }
         if let Some(van) = van {
             match build(true, &vanilla_outputs) {
@@ -639,14 +662,18 @@ pub fn prepare(m: &AppModel) -> Option<PendingXpmf> {
                     if !own.is_empty() {
                         van.own_textures.insert(rel.clone(), own);
                     }
-                    van.sets.insert(rel.clone(), e.id.clone());
+                    if for_export {
+                        van.sets.insert(rel.clone(), e.id.clone());
+                    }
                     van.files.push((rel, text));
                 }
                 Err(note) => {
                     van.refused.push(rel);
-                    let mut o = refuse(&note);
-                    o.why.insert_str(0, "Vanilla folder: ");
-                    p.omissions.push(o);
+                    if for_export {
+                        let mut o = refuse(&note);
+                        o.why.insert_str(0, "Vanilla folder: ");
+                        p.omissions.push(o);
+                    }
                     p.notes.push(format!("Vanilla folder: {note}"));
                 }
             }

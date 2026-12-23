@@ -1234,6 +1234,21 @@ fn a_warm_review_json_read_copies_no_line() {
     assert!(after <= 10, "the shared read made {after} allocation calls");
 }
 
+/// Review prepares the JSON files again each second. What only an export's outcomes need (each file's set, Note PX) is
+/// not collected then.
+#[test]
+fn an_expired_review_json_read_collects_no_outcome_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let m = cm_json_sets(tmp.path());
+    let files = m.review_json().len();
+    assert_eq!(files, SKIPPED_PBR_SETS);
+    m.expire_review_json();
+    let (_, calls, bytes) = counted(|| m.review_json_shared());
+    eprintln!("expired read of {files} lines: {calls} calls, {bytes} bytes");
+    assert!(calls <= EXPIRED_JSON_CALLS, "{calls} allocation calls");
+}
+
 /// Packed outputs the helper rows' pack lines are searched among.
 const PACKED_JOBS: usize = 1_000;
 
@@ -1319,6 +1334,10 @@ const PACK_LINES_CALLS: u64 = 2_300;
 
 /// PBR sets, every one of them in `[export] skip`, in the Review tests.
 const SKIPPED_PBR_SETS: usize = 300;
+
+// Measured 2026-12-23, 6 runs: 1388611 calls each time, and 1389261 when the sets of the files were collected. The margin
+// is well below one call for each file.
+const EXPIRED_JSON_CALLS: u64 = 1_388_700;
 
 /// H02 (Note PJ3): Review draws its "Recipe settings…" link by whether a PBR set exists, not by building the set the
 /// link would open, which searches the skip list for a set that is not skipped.

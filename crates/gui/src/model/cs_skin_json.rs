@@ -321,7 +321,8 @@ pub(super) fn left_out(m: &AppModel) -> Vec<String> {
 /// One file an export writes once it has ended.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CsSkinFile {
-    pub set: String,
+    /// Known to an export only (`prepare_for`).
+    pub set: Option<String>,
     /// The JSON's path under the root, `/`-separated (the hash record's key).
     pub rel: String,
     /// The diffuse DDS `authoredFor` hashes.
@@ -348,6 +349,12 @@ pub struct PendingCsSkin {
 /// One file per planned set (P4). `None` when no set plans one and nothing is recorded; with a record it is `Some`, so
 /// the stale files are reported (P3).
 pub(super) fn prepare(m: &AppModel) -> Option<PendingCsSkin> {
+    prepare_for(m, false)
+}
+
+/// `prepare` for an export (`for_export`), which gets the outcome data too (Note PX): each file's `set`, and `omissions`.
+/// Review asks each second and reads neither, so it gets none.
+pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCsSkin> {
     let doc = m.sets_doc.as_ref()?;
     let plan = plan(m);
     let mut p = PendingCsSkin {
@@ -371,7 +378,9 @@ pub(super) fn prepare(m: &AppModel) -> Option<PendingCsSkin> {
             );
             p.notes
                 .push(format!("{}: CS skin JSON not written: {why}", r.id));
-            p.omissions.push(refuse(why));
+            if for_export {
+                p.omissions.push(refuse(why));
+            }
             continue;
         };
         if let Some(why) = r
@@ -382,7 +391,9 @@ pub(super) fn prepare(m: &AppModel) -> Option<PendingCsSkin> {
         {
             p.notes
                 .push(format!("{}: CS skin JSON not written: {why}", r.id));
-            p.omissions.push(refuse(why));
+            if for_export {
+                p.omissions.push(refuse(why));
+            }
             p.refused.push(rel);
             continue;
         }
@@ -390,11 +401,13 @@ pub(super) fn prepare(m: &AppModel) -> Option<PendingCsSkin> {
         if !seen.insert(rel.to_lowercase()) {
             let why = format!("{rel} is also another set's CS skin JSON");
             p.notes.push(format!("{}: {why}; written once", r.id));
-            p.omissions.push(refuse(why));
+            if for_export {
+                p.omissions.push(refuse(why));
+            }
             continue;
         }
         p.files.push(CsSkinFile {
-            set: r.id.clone(),
+            set: for_export.then(|| r.id.clone()),
             rel,
             diffuse: r.diffuse.clone(),
             material: r.material.clone(),
@@ -453,7 +466,7 @@ pub(super) fn finish(
                     }
                 };
                 fin.notes.push(format!("{}: {note}", path.display()));
-                let set = Some(f.set.as_str());
+                let set = f.set.as_deref();
                 fin.files.push(
                     FileOutcome::new(FileKind::CsSkin, set, &path, FileState::Failed).because(why),
                 );
@@ -468,7 +481,7 @@ pub(super) fn finish(
         }
         let approved = approved_for(approvals, &path);
         let kind = super::review::JsonKind::CsSkin;
-        let set = Some(f.set.as_str());
+        let set = f.set.as_deref();
         let file = guarded_write(&path, &text, kind, set, approved, &mut out, fin);
         written += usize::from(fin.add(file, done));
     }
@@ -499,7 +512,7 @@ impl super::json_finish::Guarded for PendingCsSkin {
     fn targets(&self) -> Vec<(Option<String>, PathBuf)> {
         let files = self.files.iter();
         files
-            .map(|f| (Some(f.set.clone()), self.root.join(&f.rel)))
+            .map(|f| (f.set.clone(), self.root.join(&f.rel)))
             .collect()
     }
     fn write(
@@ -555,7 +568,7 @@ mod tests {
         PendingCsSkin {
             root: root.into(),
             files: vec![CsSkinFile {
-                set: "h".into(),
+                set: Some("h".into()),
                 rel: "textures/h.csskin.json".into(),
                 diffuse,
                 material: SkinMaterial {

@@ -9,7 +9,7 @@ use super::xpmf_json::data_rel;
 use super::{AppModel, TextureItem};
 use engine::config::{Subtype, Target};
 use engine::manifest::{written_subtype, Manifest, ManifestEntry};
-use engine::outcome::{FileKind, FileOutcome, FileState};
+use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
 use engine::policy::ResolvedJob;
 use engine::publish::{path_key, sha256_hex};
 use serde_json::json;
@@ -43,8 +43,9 @@ pub fn sidecar_text(s: &HairState) -> String {
 /// One normal whose JSON an export may write.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HairRow {
-    /// `None` for a JSON known only from a record or the manifest.
-    set: Option<String>,
+    /// `None` for a JSON known only from a record or the manifest, whose normal no set writes. Shared: Review copies the
+    /// rows each second.
+    set: Option<Arc<str>>,
     json: PathBuf,
     normal: PathBuf,
     /// The key of the texture whose output has `normal`'s name, up to its case.
@@ -55,6 +56,21 @@ pub struct HairRow {
     flow: Option<(PathBuf, Result<String, String>)>,
     /// Review lists it: the plan leads to a JSON, or one is recorded.
     expected: bool,
+    /// Not `expected` only because the JSON cannot name its flow map.
+    refused: bool,
+}
+
+impl HairRow {
+    /// The set's omission when the refusal leaves it without this JSON.
+    fn refusal(&self) -> Option<Omission> {
+        let (Some(set), Some((_, Err(why)))) = (&self.set, &self.flow) else {
+            return None;
+        };
+        let name = self.json.file_name()?.to_string_lossy();
+        let why = || format!("{name}: its flow map cannot be named: {why}");
+        self.refused
+            .then(|| Omission::failure(FileKind::Hair, set, why()))
+    }
 }
 
 fn build_plan(m: &AppModel) -> Vec<HairRow> {
@@ -77,6 +93,11 @@ fn build_plan(m: &AppModel) -> Vec<HairRow> {
         .filter_map(|i| Some((&i.key, &i.job.as_ref()?.output)))
         .map(|(k, o)| (path_key(o), (k, o)))
         .collect();
+    let mut sets: HashMap<String, Arc<str>> = HashMap::new();
+    for v in views(m).iter() {
+        let id: Arc<str> = v.id.as_str().into();
+        sets.extend(v.outputs.iter().map(|(_, k, _)| (k.clone(), id.clone())));
+    }
     let under = under_root(&root);
     for json in shas.keys().filter_map(|k| under(k)) {
         // The user can edit the record: a key naming a DDS would have it overwritten with JSON text.
@@ -87,13 +108,14 @@ fn build_plan(m: &AppModel) -> Vec<HairRow> {
         let normal = json.with_extension("dds");
         let writer = writers.get(&path_key(&normal));
         rows.push(HairRow {
-            set: None,
+            set: writer.and_then(|(k, _)| sets.get(*k).cloned()),
             gone: writer.is_none(),
             json,
             normal: writer.map_or(normal, |(_, o)| o.to_path_buf()),
             writer: writer.map(|(k, _)| k.to_string()),
             flow: None,
             expected: true,
+            refused: false,
         });
     }
     rows
@@ -137,11 +159,12 @@ fn set_rows(
                 continue;
             }
             let flow = flow.map(|f| (f.output.clone(), flow_path(root, f)));
+            let known = packed || record_for(shas, &json).is_some();
+            let takes = takes_flow(j.profile.subtype);
             rows.push(HairRow {
-                set: Some(v.id.clone()),
-                expected: packed
-                    || record_for(shas, &json).is_some()
-                    || (takes_flow(j.profile.subtype) && matches!(flow, Some((_, Ok(_))))),
+                set: Some(v.id.as_str().into()),
+                expected: known || (takes && matches!(flow, Some((_, Ok(_))))),
+                refused: !known && takes && matches!(flow, Some((_, Err(_)))),
                 json,
                 normal: j.output.clone(),
                 writer: Some(key.clone()),
@@ -184,15 +207,22 @@ fn plan(m: &AppModel) -> Arc<Vec<HairRow>> {
     )
 }
 
-/// The sets that would get a JSON but are outside the run.
-pub(super) fn left_out(m: &AppModel) -> Vec<String> {
+/// The set of each JSON that is due but outside the run.
+pub(super) fn left_out(m: &AppModel) -> Vec<Arc<str>> {
     let outside = |r: &&HairRow| {
         let writer = r.writer.as_deref().and_then(|k| m.item(k));
-        r.expected && writer.is_some_and(|i| !m.item_in_run(i))
+        let normal = |i: &&TextureItem| i.job.as_ref().is_some_and(is_normal);
+        let out = writer.filter(normal).is_some_and(|i| !m.item_in_run(i));
+        out && (r.expected || r.refused)
     };
     let rows = plan(m);
     let rows = rows.iter().filter(outside);
     rows.filter_map(|r| r.set.clone()).collect()
+}
+
+/// Beside a texture planned as another type the JSON is another kind's (a complex material's).
+fn is_normal(j: &ResolvedJob) -> bool {
+    slot_kind(j.profile.subtype) == Some(SlotKind::Normal)
 }
 
 /// What an export about to start looks at once it has ended.
@@ -237,11 +267,8 @@ pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
         return None;
     }
     let all = !m.leaves_sets_out();
-    // A texture outside the run, or one planned as another type than a normal, where the JSON is another kind's (a complex
-    // material's).
-    let leaves_json = |i: &TextureItem, j: &ResolvedJob| {
-        slot_kind(j.profile.subtype) != Some(SlotKind::Normal) || !(all || m.item_in_run(i))
-    };
+    let leaves_json =
+        |i: &TextureItem, j: &ResolvedJob| !is_normal(j) || !(all || m.item_in_run(i));
     let mut left_out = HashSet::new();
     if for_export {
         #[cfg(feature = "test-hooks")]
@@ -311,6 +338,7 @@ impl PendingHair {
                 gone: true,
                 flow: None,
                 expected: false,
+                refused: false,
             })
             .collect()
     }
@@ -405,6 +433,8 @@ impl super::json_finish::Guarded for PendingHair {
                 let expected = self.rows.iter().filter(|r| r.expected);
                 let before = fin.files.len();
                 fin.files.extend(expected.map(|r| failed(r, &why)));
+                fin.omissions
+                    .extend(self.rows.iter().filter_map(HairRow::refusal));
                 // A JSON that only the manifest names is unknown now, so the manifest stands for it.
                 if fin.files.len() == before {
                     let path = manifest.path();
@@ -433,6 +463,8 @@ impl super::json_finish::Guarded for PendingHair {
                             "its normal or flow map is not on disk as Tessalith exported it";
                         fin.files.push(failed(r, WHY));
                     }
+                    // Not at the export's start: a packed normal on disk still gets its JSON.
+                    fin.omissions.extend(r.refusal());
                     continue;
                 }
                 Err(e) => {

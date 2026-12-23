@@ -809,9 +809,9 @@ pub struct PendingJson {
     /// Note HF9: a run that leaves sets out accepts an untouched dependency present on disk.
     pub leaves_sets_out: bool,
     /// 3b-F7: entries of sets outside the run that their own checks refuse, as (set id, why); `finish` notes each as
-    /// "not in JSON" and writes the rest.
+    /// "not in JSON" and writes the rest. Their omissions are the export's from its start: a cancel skips `finish`.
     pub held: Vec<(String, String)>,
-    /// The ids of `entries` and `held` outside the run: one left out of the JSON is no failure.
+    /// The ids of `entries` and `held` outside the run: one left out of the JSON is no failure. For an export only.
     pub outside: BTreeSet<String>,
 }
 
@@ -840,20 +840,27 @@ impl Finish {
     }
 }
 
-/// The JSON and copies of an export that did not end cleanly, each in the gate's `state` for its reason `why`.
+/// The JSON and copies of an export that did not end cleanly, each in the gate's `state` for its reason `why`. Delete
+/// sections alone are never written (`json_text`), so no JSON was due for them.
 pub(super) fn held_back(p: &PendingJson, state: FileState, why: &str) -> Vec<FileOutcome> {
     let copies = p
         .copies
         .iter()
         .map(|(_, dst, _, set)| FileOutcome::new(FileKind::Copy, Some(set), dst, state));
-    let json = (!p.entries.is_empty())
-        .then(|| FileOutcome::new(FileKind::PgPatcher, None, &p.path, state));
+    let due = p.entries.iter().any(|(_, _, e)| !e.section);
+    let json = due.then(|| FileOutcome::new(FileKind::PgPatcher, None, &p.path, state));
     copies.chain(json).map(|f| f.because(why)).collect()
 }
 
 /// What the export about to start will write afterwards (computed when it starts, so edits made while it runs do
 /// not change it).
 pub fn prepare(m: &AppModel) -> Option<PendingJson> {
+    prepare_for(m, false)
+}
+
+/// `prepare` for an export (`for_export`), which gets the outcome data too (Note PX): the set of each copy, and `outside`.
+/// Review asks each second and reads neither, so it gets none.
+pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson> {
     let views = set_views(m);
     if m.target != Target::Cs {
         let mut copies = vec![];
@@ -890,7 +897,12 @@ pub fn prepare(m: &AppModel) -> Option<PendingJson> {
                 } else {
                     format!("{stem}_{}.dds", kind.suffix())
                 };
-                copies.push((src, dout.with_file_name(name), owner_key, v.id.clone()));
+                let set = if for_export {
+                    v.id.clone()
+                } else {
+                    String::new()
+                };
+                copies.push((src, dout.with_file_name(name), owner_key, set));
             }
         }
         return (!copies.is_empty()).then(|| PendingJson {
@@ -922,7 +934,7 @@ pub fn prepare(m: &AppModel) -> Option<PendingJson> {
     for v in views.iter().filter(|v| writes_entry(m, v)) {
         let commands = has_slot_link(&v.settings) || has_slot_clear(&v.settings);
         let left_out = !m.in_run(&v.key);
-        if left_out {
+        if left_out && for_export {
             outside.insert(v.id.clone());
         }
         match (commands && left_out).then(|| refused(v)).flatten() {
@@ -1128,29 +1140,20 @@ pub fn copy_files(
 }
 
 /// The PGPatcher JSON text `finish` writes after a run with these `rows`, and its entry count. `Err` (with its note)
-/// when it writes none: why, or `None` when no set in the run was to have an entry. Each set left out of the text is an
-/// omission in `fin`.
+/// when it writes none: why, or `None` when no set in the run was to have an entry. `omitted` gets each set left out of
+/// the text, but not those `held` back: the export has them from its start.
 pub(super) fn json_text(
     p: &PendingJson,
     rows: &[Row],
-    fin: &mut Finishing,
+    notes: &mut Vec<String>,
+    mut omitted: Option<&mut Vec<Omission>>,
 ) -> Result<(String, usize), Option<String>> {
-    let omit = |fin: &mut Finishing, id: &str, why: String| {
-        fin.notes.push(format!("not in JSON: {id} ({why})"));
-        fin.omissions.push(Omission {
-            kind: FileKind::PgPatcher,
-            set: id.to_owned(),
-            why,
-            failure: !p.outside.contains(id),
-        });
-    };
-    let not_written = |fin: &mut Finishing, why: String| {
-        fin.notes.push(format!("PGPatcher JSON not written: {why}"));
+    let left_out = |id: &str, why: &str| format!("not in JSON: {id} ({why})");
+    let not_written = |notes: &mut Vec<String>, why: String| {
+        notes.push(format!("PGPatcher JSON not written: {why}"));
         why
     };
-    for (id, why) in &p.held {
-        omit(fin, id, why.clone());
-    }
+    notes.extend(p.held.iter().map(|(id, why)| left_out(id, why)));
     if p.entries.is_empty() {
         return Err(None);
     }
@@ -1170,26 +1173,36 @@ pub(super) fn json_text(
         {
             None => {
                 for key in crate::pgp::prefix::malformed_colours(&e.settings) {
-                    fin.notes.push(format!(
+                    notes.push(format!(
                         "{id}: {key} is not a colour (an array of three numbers), so it is left out of the PGPatcher JSON"
                     ));
                 }
                 kept.push(e.clone());
             }
-            Some(why) => omit(fin, id, why),
+            Some(why) => {
+                notes.push(left_out(id, &why));
+                if let Some(o) = omitted.as_deref_mut() {
+                    o.push(Omission {
+                        kind: FileKind::PgPatcher,
+                        set: id.clone(),
+                        why,
+                        failure: !p.outside.contains(id),
+                    });
+                }
+            }
         }
     }
     // DECISIONS AF1: delete sections alone would strip vanilla shapes with no PBR replacement; keep the old JSON.
     if p.entries.iter().all(|(_, _, e)| e.section) {
         not_written(
-            fin,
+            notes,
             "there is no PBR set, and delete sections alone are not written".into(),
         );
         return Err(None);
     }
     if kept.iter().all(|e| e.section) {
         let why = not_written(
-            fin,
+            notes,
             "no PBR set exported completely (the previous JSON is kept; delete sections alone would remove shapes with no PBR replacement)"
                 .into(),
         );
@@ -1200,7 +1213,7 @@ pub(super) fn json_text(
     let doc = document(&kept);
     if let Err(errs) = validate(&doc.to_value()) {
         return Err(Some(not_written(
-            fin,
+            notes,
             format!("it does not validate ({})", errs[0]),
         )));
     }
@@ -1219,7 +1232,7 @@ pub fn finish(
     fin: &mut Finishing,
 ) -> Finish {
     use engine::publish::{publish, Claim, Outcome};
-    let (text, kept) = match json_text(p, rows, fin) {
+    let (text, kept) = match json_text(p, rows, &mut fin.notes, Some(&mut fin.omissions)) {
         Ok(t) => t,
         Err(why) => return why.map_or(Finish::Nothing, Finish::Failed),
     };

@@ -8,7 +8,8 @@ use engine::api::{BatchSummary, CancelToken, Stopped, CHECKED_IN_PLACE, CHECKED_
 use engine::codes::{Code, Warning};
 use engine::events::{EngineEvent, EventKind, SkipKind};
 use engine::outcome::{FileOutcome, Omission};
-use engine::publish::NotWritten;
+use engine::publish::{path_key, same_file, NotWritten};
+use engine::sets::fold_id;
 use engine::unmade::Unmade;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
@@ -554,11 +555,42 @@ fn same_path(a: &str, b: &str) -> bool {
 }
 
 impl ExportModel {
+    /// The one way into `files` and `omissions`: each file and each omission is there once, whatever its producers say.
     pub(super) fn take_in(&mut self, f: Finishing) {
         self.notes.extend(f.notes);
         self.pending_rows.extend(f.refused);
-        self.files.extend(f.files);
-        self.omissions.extend(f.omissions);
+        let mut at: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, old) in self.files.iter().enumerate() {
+            at.entry(path_key(&old.path)).or_default().push(i);
+        }
+        for new in f.files {
+            let near = at.entry(path_key(&new.path)).or_default();
+            // The key may join two files (`path_key`), so the disk decides.
+            let same = |old: &FileOutcome| {
+                old.kind == new.kind
+                    && (old.path == new.path || same_file(&old.path, &new.path).unwrap_or(false))
+            };
+            match near.iter().copied().find(|&i| same(&self.files[i])) {
+                Some(i) => {
+                    let old = &mut self.files[i];
+                    // The first write says what the export did; the next one only finds its text, unless one failed.
+                    if old.state.is_failure() || new.state.is_failure() {
+                        (old.state, old.why) = (new.state, new.why);
+                    }
+                    old.path = new.path;
+                    old.set = old.set.take().or(new.set);
+                }
+                None => {
+                    near.push(self.files.len());
+                    self.files.push(new);
+                }
+            }
+        }
+        // `why` names what the set lacks (an EDID, a texture, a folder), so two of one set stay apart.
+        let key = |o: &Omission| (o.kind, fold_id(&o.set), o.why.to_lowercase());
+        let mut seen: HashSet<_> = self.omissions.iter().map(key).collect();
+        let new = f.omissions.into_iter().filter(|o| seen.insert(key(o)));
+        self.omissions.extend(new);
     }
 
     /// The engine's refusals as DDS rows, in the order it reported them; an Also export's summary holds every phase's.
@@ -1168,6 +1200,41 @@ pub fn warning_line(w: &Warning) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two reports of one file are one outcome: a failure wins over an earlier success, a later success over a failure,
+    /// and the first success over the next. Files the disk keeps apart, or does not have, stay apart.
+    #[test]
+    fn a_file_reported_twice_has_one_outcome() {
+        use engine::outcome::{FileKind, FileState as S};
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("a.json");
+        let of = |path: &Path, state| FileOutcome::new(FileKind::Hair, None, path, state);
+        let merged = |files: Vec<FileOutcome>| {
+            let mut m = ExportModel::default();
+            for f in files {
+                m.take_in(Finishing {
+                    files: vec![f],
+                    ..Default::default()
+                });
+            }
+            m.files
+        };
+        for (first, next, want) in [
+            (S::Created, S::Current, S::Created),
+            (S::Replaced, S::Failed, S::Failed),
+            (S::Failed, S::Current, S::Current),
+        ] {
+            assert_eq!(
+                merged(vec![of(&path, first), of(&path, next)]),
+                [of(&path, want)]
+            );
+        }
+        let absent = vec![
+            of(&path, S::Failed),
+            of(&d.path().join("A.json"), S::Failed),
+        ];
+        assert_eq!(merged(absent.clone()), absent);
+    }
 
     /// Note HF9 (review round 1, Minor 2): only queued rows of textures outside the run go; a queued row of one in
     /// the run stays to end as "not run".

@@ -444,6 +444,8 @@ fn a_refused_edid_is_an_omission() {
     let of = |k| m.export.omissions.iter().filter(move |o| o.kind == k);
     let refused: Vec<_> = of(FileKind::CsPbr).collect();
     assert_eq!(refused.len(), 1, "{refused:?}");
+    // Written: the two texture sets.
+    assert_eq!(files_of(&m, FileKind::CsPbr).len(), 2);
     assert!(refused[0].failure && refused[0].set == ROCK);
     assert!(refused[0].why.contains("CON"), "{refused:?}");
     // No scan: the set's texture-set block leaves it without a PGPatcher entry.
@@ -536,4 +538,232 @@ fn a_refused_profile_is_an_omission_with_its_reason() {
     let want = omitted(FileKind::Xpmf, ROCK, "no editorIds", true);
     assert_eq!(of.next(), Some(&want), "{:?}", m.export.omissions);
     assert_eq!(of.next(), None);
+}
+
+/// `CON` typed twice, once in another case, is one file that is not there; another set's refusal is its own.
+#[test]
+fn an_edid_refused_twice_is_one_omission() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = two_entries(d.path());
+    for (set, edids) in [
+        (ROCK, vec!["CON", "con", "Shared"]),
+        ("landscape/leaf", vec!["Shared"]),
+    ] {
+        m.add_cs_block(set, Kind::Mato);
+        let edids: Vec<String> = edids.into_iter().map(String::from).collect();
+        m.set_cs_edids(set, Kind::Mato, &edids);
+    }
+    export(&mut m);
+    let refused = m.export.omissions.iter();
+    let refused = refused.filter(|o| o.kind == FileKind::CsPbr);
+    let sets: Vec<_> = refused.map(|o| o.set.as_str()).collect();
+    let o = &m.export.omissions;
+    assert_eq!(sets, [ROCK, ROCK, "landscape/leaf"], "{o:?}");
+}
+
+fn files_of(m: &AppModel, kind: FileKind) -> Vec<PathBuf> {
+    let of = m.export.files.iter().filter(|f| f.kind == kind);
+    let mut paths: Vec<_> = of.map(|f| f.path.clone()).collect();
+    paths.sort();
+    paths
+}
+
+#[test]
+fn each_file_of_a_set_has_its_own_outcome() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::cs_pbr_export::with_blocks(d.path());
+    export(&mut m);
+    let mut want = vec![];
+    for folder in ["PBRTextureSets", "PBRMaterialObjects"] {
+        let files = std::fs::read_dir(m.export_root().join(folder)).unwrap();
+        want.extend(files.map(|f| f.unwrap().path()));
+    }
+    want.sort();
+    assert_eq!(want.len(), 3);
+    assert_eq!(files_of(&m, FileKind::CsPbr), want);
+    let mut mine = m.export.files.iter().filter(|f| f.kind == FileKind::CsPbr);
+    assert!(mine.all(|f| f.set.as_deref() == Some(ROCK) && f.state == FileState::Created));
+}
+
+/// It is written after any end, so it fails for what the cancelled run did not leave on disk.
+#[test]
+fn a_cancelled_first_export_fails_the_hair_json() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::hair_json::project(d.path(), false);
+    m.before_export_worker = Some(cancel);
+    export(&mut m);
+    let path = m.export_root().join("textures/hair/x_n.json");
+    let (kind, set, state, why) = said(&m, &path);
+    assert_eq!((kind, state), (FileKind::Hair, FileState::Failed));
+    assert_eq!(set.as_deref(), Some("hair/x"));
+    let want = "its normal or flow map is not on disk as Tessalith exported it";
+    assert_eq!(why.as_deref(), Some(want));
+    assert!(!path.exists());
+    assert_eq!(m.export.files.len(), 1);
+}
+
+/// Catches either list carried over from the export before.
+#[test]
+fn the_next_export_says_nothing_of_a_file_no_longer_due() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cm(d.path());
+    m.set_cm_export("m/bolt", true);
+    export(&mut m);
+    assert_eq!((m.export.files.len(), m.export.omissions.len()), (1, 1));
+    let off = ["m/bolt", "m/iron"].map(|set| {
+        m.set_cm_export(set, false);
+        omitted(FileKind::ComplexMaterial, set, "its export is off", false)
+    });
+    export(&mut m);
+    assert_eq!(m.export.files, []);
+    let mut omissions = m.export.omissions.clone();
+    omissions.sort_by(|a, b| a.set.cmp(&b.set));
+    assert_eq!(omissions, off);
+}
+
+/// Delete sections alone are never written, so no end of the run fails a file. The note stays as it is.
+#[test]
+fn delete_sections_alone_are_no_file() {
+    for end in ENDS {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = crate::cm_json::fixture(d.path(), Target::Cs);
+        m.add_section("aaa_one");
+        m.before_export_worker = end;
+        export(&mut m);
+        let noted = |n: &String| n.starts_with("PGPatcher JSON not written");
+        assert!(m.export.notes.iter().any(noted), "{:?}", m.export.notes);
+        assert!(files_of(&m, FileKind::PgPatcher).is_empty());
+        assert_eq!(m.export.omissions, []);
+    }
+}
+
+/// A clean run, a cancelled one and one that fails.
+const ENDS: [Option<fn(&AppModel)>; 3] = [None, Some(cancel), Some(break_manifest)];
+
+/// Projects with sets that get no file or entry, for a reason known before the run.
+const OMITTING: [fn(&Path) -> AppModel; 10] = [
+    crate::hair_json::refused_flow,
+    |d| excluded(crate::hair_json::refused_flow(d), "hår/x"),
+    |d| excluded(cm(d), "m/iron"),
+    |d| excluded(crate::hair_json::project(d, false), "hair/x"),
+    |d| {
+        let m = crate::cs_skin_json::skin_project(d, "textures/x", &["h"]);
+        excluded(m, "textures/x/h")
+    },
+    |d| excluded(crate::pbr_export::vanilla_borrow(d).0, "landscape/leaf-2"),
+    |d| {
+        let mut m = cm(d);
+        m.set_cm_export("m/bolt", true);
+        m
+    },
+    |d| {
+        let mut m = crate::cs_pbr_export::with_blocks(d);
+        m.set_cs_edids(ROCK, Kind::Mato, &["CON".into(), "con".into()]);
+        m
+    },
+    |d| {
+        let mut m = xpmf(d);
+        m.set_cs_edids(ROCK, Kind::Mato, &[]);
+        m
+    },
+    |d| {
+        let mut m = crate::xpmf_export::opened_pbr_dir(d);
+        let (id, block) = (crate::xpmf_export::PBR_ID, json!({"shelterFade": 40}));
+        let doc = m.sets_doc.as_mut().unwrap();
+        doc.set_xpmf(id, block.as_object().cloned());
+        m.set_also_tick(engine::presets::AlsoTarget::Vanilla, true);
+        m.set_skip_also(id, true);
+        m
+    },
+];
+
+fn excluded(mut m: AppModel, set: &str) -> AppModel {
+    m.move_to_group(&[set.to_string()], GroupTarget::New("Out".into()))
+        .unwrap();
+    m.set_group_excluded("Out", true).unwrap();
+    m
+}
+
+/// The files due: those Review lists, and the borrowed copies.
+fn due(m: &mut AppModel) -> Vec<(String, PathBuf)> {
+    idle_long(m);
+    m.expire_review_json();
+    let lines = m.review_json();
+    let mut due: Vec<_> = lines
+        .iter()
+        .map(|l| (format!("{:?}", FileKind::from(l.kind)), l.path.clone()))
+        .collect();
+    let copies = sdc_gui::model::pbr_export::prepare(m).map(|p| p.copies);
+    let copies = copies.into_iter().flatten();
+    due.extend(copies.map(|(_, to, ..)| ("Copy".to_string(), to)));
+    due.sort();
+    due
+}
+
+/// However a run ends, the files due and the outcomes match one to one, and the sets without a file are the same.
+#[test]
+fn every_due_file_and_set_is_named_once_however_the_run_ends() {
+    let projects = CASES.map(|c| c.open).into_iter().chain(OMITTING);
+    for (n, open) in projects.enumerate() {
+        let mut clean: Option<Vec<Omission>> = None;
+        for (e, end) in ENDS.into_iter().enumerate() {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = open(d.path());
+            let mut want = due(&mut m);
+            m.before_export_worker = end;
+            export(&mut m);
+            // An unreadable manifest hides which hair normals are packed: it stands for them when no set names one.
+            let hair = |(k, _): &(String, PathBuf)| k == "Hair";
+            if e == 2 && m.target == Target::Cs && !want.iter().any(hair) {
+                let root = engine::discover::effective_output_root(
+                    m.root.as_ref().unwrap(),
+                    &m.output_root(),
+                );
+                want.push(("Hair".into(), root.join("_sdc/manifest.jsonl")));
+                want.sort();
+            }
+            let files = m.export.files.iter();
+            let mut got: Vec<_> = files
+                .map(|f| (format!("{:?}", f.kind), f.path.clone()))
+                .collect();
+            got.sort();
+            assert_eq!(got, want, "project {n}, end {e}");
+            let omissions = &m.export.omissions;
+            for (i, o) in omissions.iter().enumerate() {
+                assert!(!omissions[..i].contains(o), "project {n}: {omissions:?}");
+            }
+            let clean = clean.get_or_insert_with(|| omissions.clone());
+            assert_eq!(omissions, clean, "project {n}, end {e}");
+            assert_eq!(
+                clean.is_empty(),
+                n < CASES.len() && n != 1,
+                "project {n}: {clean:?}"
+            );
+        }
+    }
+}
+
+/// Review prepares the same files each second, without what only an export's outcomes need.
+#[test]
+fn a_preview_collects_no_outcome_data() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::cs_pbr_export::with_blocks(d.path());
+    m.set_cs_edids(ROCK, Kind::Mato, &["CON".into()]);
+    idle_long(&mut m);
+    let p = sdc_gui::model::cs_pbr_export::prepare(&m).unwrap();
+    assert_eq!((p.files.len(), p.refused.len()), (2, 1));
+    assert!(p.sets.is_empty() && p.omissions.is_empty(), "{p:?}");
+    let d = tempfile::tempdir().unwrap();
+    let m = crate::pbr_export::vanilla_borrow(d.path()).0;
+    let p = sdc_gui::model::pbr_export::prepare(&m).unwrap();
+    assert!(p.copies.len() == 1 && p.copies[0].3.is_empty(), "{p:?}");
+    let d = tempfile::tempdir().unwrap();
+    let mut m = xpmf(d.path());
+    idle_long(&mut m);
+    let p = sdc_gui::model::xpmf_json::prepare(&m).unwrap();
+    assert!(p.files.len() == 1 && p.sets.is_empty());
+    m.set_cs_edids(ROCK, Kind::Mato, &[]);
+    idle_long(&mut m);
+    let p = sdc_gui::model::xpmf_json::prepare(&m).unwrap();
+    assert!(p.notes.len() == 1 && p.omissions.is_empty(), "{p:?}");
 }

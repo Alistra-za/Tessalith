@@ -615,3 +615,48 @@ fn set_block_pbr(m: &mut AppModel) {
         .set_xpmf(PBR_ID, json!({"shelterFade": 40}).as_object().cloned());
     idle_long(m);
 }
+
+/// "Skip vanilla/CM for this set": the Vanilla folder's profile is left out, the main one is not. Catches the copy
+/// named by nothing.
+#[test]
+fn a_skipped_vanilla_copy_is_an_omission_of_its_own() {
+    use engine::outcome::{FileKind, FileState, Omission};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_pbr_dir(d.path());
+    let block = json!({"shelterFade": 40}).as_object().cloned();
+    m.sets_doc.as_mut().unwrap().set_xpmf(PBR_ID, block);
+    m.set_skip_also(PBR_ID, true);
+    idle_long(&mut m);
+    let xpmf = |m: &AppModel| -> (Vec<FileState>, Vec<Omission>) {
+        let files = m.export.files.iter().filter(|f| f.kind == FileKind::Xpmf);
+        let omissions = m.export.omissions.iter();
+        let omissions = omissions.filter(|o| o.kind == FileKind::Xpmf);
+        (
+            files.map(|f| f.state).collect(),
+            omissions.cloned().collect(),
+        )
+    };
+    export(&mut m);
+    assert_eq!(
+        xpmf(&m),
+        (vec![FileState::Created], vec![]),
+        "no tick, no copy"
+    );
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    idle_long(&mut m);
+    export(&mut m);
+    let [pbr, vanilla, _] = m.also_folders();
+    assert!(pbr.join(FILE).is_file() && !vanilla.join(FILE).exists());
+    let why = "Vanilla folder: skipped for this set";
+    let skipped = Omission {
+        failure: false,
+        ..Omission::failure(FileKind::Xpmf, PBR_ID, why)
+    };
+    assert_eq!(xpmf(&m).1, [skipped]);
+    assert_eq!(
+        xpmf(&m).0.len(),
+        1,
+        "the main profile: {:?}",
+        m.export.files
+    );
+}

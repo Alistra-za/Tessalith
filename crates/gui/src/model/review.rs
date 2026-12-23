@@ -898,7 +898,7 @@ impl AppModel {
                 if changes {
                     json.push((p.path.clone(), true));
                 }
-            } else if let Ok((text, _)) = pbr_export::json_text(p, &[], &mut Default::default()) {
+            } else if let Ok((text, _)) = pbr_export::json_text(p, &[], &mut vec![], None) {
                 if self.pgp_writes(p, &text, approved, link) {
                     self.writes_fs_query();
                     // `finish` gives an old spelling that is the same file the new name (C14).
