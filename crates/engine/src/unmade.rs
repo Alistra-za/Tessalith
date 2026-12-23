@@ -277,7 +277,8 @@ impl Plan {
     /// planning are not in it.
     ///
     /// The Vanilla and CM plans of an Also export list outputs only. Every input goes to the PBR folder first, whose
-    /// run made something of it or lists it, so an input these two leave out is made or listed already.
+    /// run made something of it or lists it, so an input these two leave out is made or listed already. An entry that
+    /// only their own discovery could not read is theirs to list.
     pub(crate) fn not_made(&self, skips: &[&SkippedFile]) -> Vec<Unmade> {
         let inputs = self.request.derive.is_none();
         let mut out: Vec<Unmade> = (self.unmade.iter())

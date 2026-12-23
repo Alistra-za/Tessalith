@@ -230,6 +230,20 @@ fn a_taken_output_path_lists_every_map_once() {
     );
 }
 
+/// A link to the folder `to` at `link`; false when this machine makes none.
+fn linked(link: &Path, to: &Path) -> bool {
+    #[cfg(windows)]
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(to)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(to, link).is_ok();
+    made
+}
+
 #[test]
 fn unreadable_entries_are_listed() {
     let d = tempfile::tempdir().unwrap();
@@ -245,16 +259,7 @@ fn unreadable_entries_are_listed() {
         })
         .collect();
     for l in &links {
-        #[cfg(windows)]
-        let made = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(l)
-            .arg(&gone)
-            .output()
-            .is_ok_and(|o| o.status.success());
-        #[cfg(unix)]
-        let made = std::os::unix::fs::symlink(&gone, l).is_ok();
-        if !made {
+        if !linked(l, &gone) {
             eprintln!("skipped: no junction here");
             return;
         }
@@ -670,6 +675,61 @@ fn a_stopped_phase_lists_its_files() {
             assert_eq!(before, [], "case {i}");
         }
     }
+}
+
+/// Removes the next of `0` at the end of each phase.
+struct RemoveAfterPhase(std::sync::Mutex<Vec<PathBuf>>);
+
+impl EventSink for RemoveAfterPhase {
+    fn emit(&self, ev: &EngineEvent) {
+        if matches!(ev.kind, EventKind::BatchDone { .. }) {
+            if let Some(gone) = self.0.lock().unwrap().pop() {
+                std::fs::remove_dir_all(gone).unwrap();
+            }
+        }
+    }
+}
+
+/// Each phase looks for the files again. The first that can't read an entry lists it, and the later ones don't.
+#[test]
+fn an_entry_a_later_folder_cannot_read_is_listed_once() {
+    let (d, m, loc) = project(steel_and_cup);
+    let target = |name: &str| d.path().join(name);
+    for name in ["gone1", "gone2", "gone3"] {
+        png(&target(name).join("wall.png"), 16, 16, GREY);
+        if !linked(&m.join("textures").join(name), &target(name)) {
+            eprintln!("skipped: no junction here");
+            return;
+        }
+    }
+    std::fs::remove_dir_all(target("gone1")).unwrap();
+    let s = also_support::also_with(
+        also_support::request(&m, &loc),
+        &spec(&loc, BOTH),
+        Arc::new(RemoveAfterPhase(
+            vec![target("gone3"), target("gone2")].into(),
+        )),
+        &CancelToken::default(),
+    )
+    .unwrap();
+    let listed: Vec<(Phase, &str)> = (s.phases.iter())
+        .flat_map(|(p, sum)| sum.unmade.iter().map(|u| (*p, u.reason.as_str())))
+        .collect();
+    assert_eq!(listed.len(), 3, "{listed:#?}");
+    let folders = [
+        (Phase::Pbr, "gone1"),
+        (Phase::Vanilla, "gone2"),
+        (Phase::Cm, "gone3"),
+    ];
+    for ((phase, reason), (p, name)) in listed.into_iter().zip(folders) {
+        let entry = format!("{}: ", m.join("textures").join(name).display());
+        assert!(
+            phase == p && reason.starts_with(&entry),
+            "{phase:?} {reason}"
+        );
+    }
+    // As after a plain export: the text alone says it.
+    assert_eq!(s.exit_code(), 0);
 }
 
 /// Each phase lists the outputs it was to write and did not; an input that no folder uses is named once, by the first.

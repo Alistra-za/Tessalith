@@ -885,7 +885,7 @@ That is an error that stops a run, exit 2 or 3: see [Error messages](#error-mess
 
 | Code | Meaning |
 |---|---|
-| 0 | Success. Every file converted (or was up to date or skipped on purpose) and no file checked this run failed validation. |
+| 0 | Success. Every file converted (or was up to date or skipped on purpose) and no file checked this run failed validation. A folder or file under `Could not be read` doesn't change the code, also when only the Vanilla or CM folder of an Also export missed it. |
 | 1 | Partial. Some files were unresolved, blocked, failed or cancelled, or a file was not written because it isn't Tessalith's ([Not written](#not-written)). |
 | 2 | Usage or configuration error: a bad flag, `--set` value, input path, preset or config file. Nothing was converted. |
 | 3 | Fatal: an I/O failure on the output root or manifest, an internal error (`sdc: internal error`), or a second Ctrl-C. |

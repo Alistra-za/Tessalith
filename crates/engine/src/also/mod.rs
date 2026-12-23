@@ -616,6 +616,12 @@ impl EventSink for NoBatchWarnings {
     }
 }
 
+/// The entry `u` could not read, without the reason, which can be another one the next time.
+fn unread_entry(u: &Unmade) -> String {
+    let (entry, _) = u.reason.split_once(": ").unwrap_or((&u.reason, ""));
+    entry.to_owned()
+}
+
 /// P4: the job keys (relative to the phase's folder, lower-cased) a phase wrote or found up to date, copies included.
 /// It is the first sink under the phase's `Reporter`, so the keys are not yet prefixed.
 struct Recorder {
@@ -1298,6 +1304,11 @@ fn run_phases(
             unmade: pbr_plan.not_run(),
         });
     }
+    // Each phase looks for the files again, and an entry can become unreadable between two of them.
+    let mut unread: BTreeSet<String> = (pbr_plan.unmade.iter())
+        .filter(|u| u.why == Why::Unreadable)
+        .map(unread_entry)
+        .collect();
     let skip: BTreeSet<String> = cfg.skip.iter().cloned().collect();
     let mut left_out = LeftOut {
         ids: Default::default(),
@@ -1379,8 +1390,7 @@ fn run_phases(
     };
     s.sets.extend(skipped_sets(&vplan, &sets));
     s.sets.append(&mut vplan.lost_sets);
-    // Discovery's entries are the PBR plan's too, and listed there.
-    vplan.unmade.retain(|u| u.why != Why::Unreadable);
+    (vplan.unmade).retain(|u| u.why != Why::Unreadable || unread.insert(unread_entry(u)));
     drop_used(&mut s.phases, &vplan);
     unmatched.keep(&vplan);
     if !want_cm || sets.is_empty() {
@@ -1562,8 +1572,8 @@ fn run_phases(
     cplan.failed.retain(|f| members.contains(f.path.as_path()));
     cplan.cancelled.retain(|p| members.contains(p.as_path()));
     (cplan.cancelled_to).retain(|(p, _)| members.contains(p.as_path()));
-    // Discovery's entries and the packing recipes of the other sets, which the earlier phases list; a derived set has none.
-    cplan.unmade.clear();
+    // The earlier phases list the packing recipes of the other sets; a derived set has none.
+    (cplan.unmade).retain(|u| u.why == Why::Unreadable && unread.insert(unread_entry(u)));
     drop_used(&mut s.phases, &cplan);
     let paths: BTreeSet<String> = members
         .iter()
