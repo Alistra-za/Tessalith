@@ -321,11 +321,13 @@ pub fn shape_fields(h: &Header, b: &[u8], m: &NifModel, shape: u32) -> Vec<(Stri
     let Some(s) = m.shape(shape) else {
         return vec![];
     };
-    let set = s
-        .shader
-        .and_then(|l| m.lighting.get(&l))
-        .and_then(|l| l.texture_set);
-    let blocks = [s.shader, set, s.alpha];
+    // A broken file can have a ref to a block of another type.
+    let shader = s.shader.filter(|b| m.lighting.contains_key(b));
+    let set = shader
+        .and_then(|l| m.lighting[&l].texture_set)
+        .filter(|b| m.texsets.contains_key(b));
+    let alpha = s.alpha.filter(|b| m.alphas.contains_key(b));
+    let blocks = [shader, set, alpha];
     blocks
         .into_iter()
         .flatten()

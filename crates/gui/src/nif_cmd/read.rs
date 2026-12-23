@@ -15,7 +15,7 @@ pub(super) fn info(path: String, b: &[u8]) -> Result<InfoRow, String> {
     let h = Header::parse(b).map_err(|e| e.to_string())?;
     h.check_file_length(b).map_err(|e| e.to_string())?;
     let m = read_model(b).map_err(|e| e.to_string())?;
-    let mut problems = m.problems.clone();
+    let mut problems = unread(b, &m);
     let shapes = m
         .shapes
         .iter()
@@ -115,13 +115,22 @@ fn extra_text(v: &ExtraValue) -> String {
     }
 }
 
+/// What the model and the scan can't read; the scan also knows a shader or alpha ref to a block of another type.
+fn unread(b: &[u8], m: &NifModel) -> Vec<String> {
+    let mut v = m.problems.clone();
+    if let Ok(s) = nif::scan::scan(b) {
+        v.extend(s.problems.into_iter().filter(|p| !m.problems.contains(p)));
+    }
+    v
+}
+
 /// The parts of the file that don't read, each an error, then the editor's own warnings.
 pub(super) fn findings(b: &[u8], m: &NifModel, warnings: &[Warning]) -> Vec<Finding> {
-    let unread = m.problems.iter().map(|p| Finding {
+    let unread = unread(b, m).into_iter().map(|text| Finding {
         error: true,
         block: None,
         shape: None,
-        text: p.clone(),
+        text,
         fix: None,
     });
     unread.chain(warning_rows(b, m, warnings)).collect()

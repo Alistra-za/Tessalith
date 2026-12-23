@@ -269,3 +269,19 @@ fn what_is_not_there_is_named() {
         assert_eq!(lacks(&bare, t), Lacks::Shader, "{t}");
     }
 }
+
+/// Seen in a real mesh: the alpha ref of a shape names a lighting shader.
+#[test]
+fn a_ref_to_the_wrong_type_shows_nothing() {
+    let mut n = builder::Nif::new(100);
+    let s = n.string("S");
+    n.block("BSTriShape", scenes::bstri_named(s, 2, 1));
+    n.block("BSLightingShaderProperty", scenes::lsp(0, -1));
+    n.block("NiAlphaProperty", {
+        let net = nif::net::encode_net(-1, &[], -1);
+        [net.as_slice(), &[0xED, 0, 128]].concat()
+    });
+    let b = n.bytes();
+    let (h, m) = open(&b);
+    assert_eq!(shape_fields(&h, &b, &m, 0), []);
+}

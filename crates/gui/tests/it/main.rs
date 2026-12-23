@@ -202,6 +202,8 @@ mod model;
 mod msn_source;
 #[path = "../nif_cmd.rs"]
 mod nif_cmd;
+#[path = "../nif_cmd_corpus.rs"]
+mod nif_cmd_corpus;
 #[path = "../no_codes.rs"]
 mod no_codes;
 #[path = "../no_rnm_ui.rs"]

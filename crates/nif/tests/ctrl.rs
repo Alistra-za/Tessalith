@@ -347,3 +347,24 @@ fn text_keys_cannot_amplify_one_large_string() {
         .collect();
     assert_eq!(ptrs.len(), 1);
 }
+
+/// Particle controllers are ordinary blocks that nothing here reads: the chain ends there without a problem.
+#[test]
+fn a_particle_controller_ends_the_chain_without_a_problem() {
+    let file = |kind: &str| {
+        let mut n = builder::Nif::new(100);
+        n.block(
+            "BSLightingShaderPropertyFloatController",
+            scenes::ctrl_body(1, 0x48, -1, builder::W::default().i32(-1).u32(9)),
+        );
+        n.block(kind, scenes::ctrl_body(-1, 0x48, -1, builder::W::default()));
+        n.bytes()
+    };
+    for (kind, problems) in [("NiPSysUpdateCtlr", 0), ("NiNode", 1)] {
+        let b = file(kind);
+        let h = nif::header::Header::parse(&b).unwrap();
+        let mut p = vec![];
+        assert_eq!(nif::ctrl::chain(&h, &b, 0, &mut p), [0]);
+        assert_eq!(p.len(), problems, "{kind}: {p:?}");
+    }
+}

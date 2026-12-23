@@ -252,6 +252,16 @@ fn a_part_that_does_not_read_is_an_error() {
     assert!(findings.iter().any(|f| f.error && f.block.is_none()));
     let (_, rows) = run(info, &[&p], false);
     assert!(matches!(&rows[0], Row::Info(i) if !i.problems.is_empty()));
+    // An alpha ref to a shader.
+    let mut n = builder::Nif::new(100);
+    n.block("BSTriShape", scenes::bstri(1, 1));
+    n.block("BSLightingShaderProperty", scenes::lsp(0, -1));
+    let p = put(d.path(), "b.nif", &n.bytes());
+    let (done, rows) = run(check, &[&p], false);
+    assert_eq!(done.exit_code, 4);
+    assert!(
+        matches!(&rows[0], Row::Check { findings, .. } if findings.iter().any(|f| f.text.contains("alpha")))
+    );
 }
 
 fn le_shape() -> Vec<u8> {
@@ -790,6 +800,11 @@ fn nothing_is_written_through_a_linked_folder() {
     req.overwrite = true;
     let (done, rows) = run_set(&req);
     assert_eq!((done.exit_code, done.kept), (1, 1), "{rows:?}");
+    let plain = |why: &str| why.contains(r"out\sub") && !why.contains(r"\\?\");
+    assert!(
+        matches!(state(&rows[0]), SetState::Kept(why) if plain(why)),
+        "{rows:?}"
+    );
     assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
 }
 

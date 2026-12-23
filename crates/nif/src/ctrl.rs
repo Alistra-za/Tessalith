@@ -111,7 +111,8 @@ pub fn read_ctrl(h: &Header, b: &[u8], block: usize) -> Result<TimeCtrl, NifErro
     })
 }
 
-/// Block ids of the controller chain starting at `first`, following `next`.
+/// Block ids of the controller chain starting at `first`, following `next`. A particle controller (`NiPSys…Ctlr`),
+/// which nothing here reads, ends the chain; that is no problem of the file.
 pub fn chain(h: &Header, b: &[u8], first: i32, problems: &mut Vec<String>) -> Vec<u32> {
     let mut ids: Vec<u32> = vec![];
     let mut at = first;
@@ -122,6 +123,10 @@ pub fn chain(h: &Header, b: &[u8], first: i32, problems: &mut Vec<String>) -> Ve
         }
         if ids.len() >= 256 {
             problems.push("controller chain longer than 256".into());
+            break;
+        }
+        let kind = usize::try_from(at).ok().filter(|&i| i < h.sizes.len());
+        if kind.is_some_and(|i| h.kind(i).ends_with(b"Ctlr")) {
             break;
         }
         match read_ctrl(h, b, at as usize) {

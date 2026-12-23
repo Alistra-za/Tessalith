@@ -3,6 +3,7 @@
 use super::files::{collect, linked_below, record_of, resolved, Input};
 use super::rows::{BlockRow, Done, Finding, Row, SetState, Usage};
 use super::{guarded, read, Tally};
+use crate::ui::header::display_path;
 use engine::api::CancelToken;
 use engine::publish::{link_at, observe, path_key, publish, Claim, Observation, Outcome};
 use nif::edit::assign::{self, Assignment, Lacks, What};
@@ -188,19 +189,21 @@ enum Looked {
     Free(Observation),
 }
 
+/// A resolved path has Windows' `\\?\` prefix, which nobody typed.
+fn shown(p: &Path) -> String {
+    display_path(&p.display().to_string()).into_owned()
+}
+
 /// What is at the output, and whether it stays.
 fn kept(out: &Path, dest: &Path, overwrite: bool) -> Result<Looked, String> {
     if let Some(link) = linked_below(out, dest) {
-        let why = format!(
-            "{} is a link; nothing is written through it",
-            link.display()
-        );
+        let why = format!("{} is a link; nothing is written through it", shown(&link));
         return Ok(Looked::Kept(why));
     }
     if let Some(record) = record_of(dest) {
         let why = format!(
             "Tessalith exported this NIF from an edit ({}); change it in the GUI",
-            record.display()
+            shown(&record)
         );
         return Ok(Looked::Kept(why));
     }
@@ -210,7 +213,7 @@ fn kept(out: &Path, dest: &Path, overwrite: bool) -> Result<Looked, String> {
         ));
     }
     if dest.is_dir() {
-        return Err(format!("{} is a folder", dest.display()));
+        return Err(format!("{} is a folder", shown(dest)));
     }
     Ok(match observe(dest) {
         Observation::Absent => Looked::Free(Observation::Absent),
