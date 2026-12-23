@@ -7,17 +7,20 @@ use std::path::{Path, PathBuf};
 
 /// The whole section, on stderr.
 pub fn print(list: &[NotWritten], hint: &str) {
-    err_raw!("{}", section(list, hint, usize::MAX));
+    err_raw!("{}", section(list, hint, usize::MAX).0);
 }
 
 /// `Not written (N):`, one `  <path>: <reason>` line per file sorted by path, then `hint`. Empty for an empty list. Past
-/// `max` files the rest is `  and <n> more`.
-pub fn section(list: &[NotWritten], hint: &str, max: usize) -> String {
+/// `max` files the rest is `  and <n> more`. With it, the paths it names.
+pub fn section<'a>(list: &'a [NotWritten], hint: &str, max: usize) -> (String, Vec<&'a Path>) {
     if list.is_empty() {
-        return String::new();
+        return (String::new(), vec![]);
     }
+    let mut shown: Vec<&NotWritten> = list.iter().collect();
+    shown.sort_by(|a, b| a.path.cmp(&b.path));
+    shown.truncate(max);
     let mut t = format!("Not written ({}):\n", list.len());
-    for nw in shown(list, max) {
+    for nw in &shown {
         // `NotWritten`'s own text: the path, the reason's Display text, and a staged file left in place.
         let _ = writeln!(t, "  {nw}");
     }
@@ -25,15 +28,7 @@ pub fn section(list: &[NotWritten], hint: &str, max: usize) -> String {
         let _ = writeln!(t, "  and {} more", list.len() - max);
     }
     let _ = writeln!(t, "{hint}");
-    t
-}
-
-/// The files [`section`] names.
-pub fn shown(list: &[NotWritten], max: usize) -> Vec<&NotWritten> {
-    let mut sorted: Vec<&NotWritten> = list.iter().collect();
-    sorted.sort_by(|a, b| a.path.cmp(&b.path));
-    sorted.truncate(max);
-    sorted
+    (t, shown.iter().map(|nw| &*nw.path).collect())
 }
 
 /// The last line of the section for `uv`, `dilate` and `cubemap-marker`, whose one flag replaces what they kept.
@@ -151,17 +146,17 @@ mod tests {
             .rev()
             .map(|i| existing(Path::new(&format!("{i:02}.dds"))))
             .collect();
-        let short = section(&list, "the hint", 20);
+        let short = section(&list, "the hint", 20).0;
         let lines: Vec<&str> = short.lines().collect();
         assert_eq!(lines.len(), 23, "{short}");
         assert_eq!(lines[0], "Not written (23):");
         assert!(lines[1].starts_with("  00.dds: exists"), "{short}");
         assert!(lines[20].starts_with("  19.dds: exists"), "{short}");
         assert_eq!(&lines[21..], ["  and 3 more", "the hint"]);
-        let whole = section(&list, "the hint", usize::MAX);
+        let whole = section(&list, "the hint", usize::MAX).0;
         assert_eq!(whole.lines().count(), 25, "{whole}");
         assert!(!whole.contains("more"), "{whole}");
-        assert_eq!(section(&[], "the hint", 20), "");
+        assert_eq!(section(&[], "the hint", 20).0, "");
     }
 
     /// Review I5: the advice must not be a usage error in the mode it is given for. Catches one hint for all modes

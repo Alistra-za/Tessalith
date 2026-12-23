@@ -757,6 +757,22 @@ fn a_cancelled_packed_output_is_in_one_list() {
     }
 }
 
+/// The file already packed has a job of its own for the output the recipe was to make. That it did not run says nothing
+/// about the recipe, which failed because of its source.
+#[test]
+fn a_failed_recipe_is_listed_beside_a_stopped_prepacked_file() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "outfile", b"x");
+    pbr_set(d.path(), "mod/textures/pbr/a/iron");
+    write(d.path(), "mod/textures/pbr/a/iron_ao.png", b"no image");
+    png(d.path(), "mod/textures/pbr/a/iron_rmaos.png", [128, 0, 200]);
+    let e = said(d.path(), &[&CONVERT[..6], &["outfile"]].concat(), 3);
+    let own = "  textures/pbr/a/iron_rmaos.png -> textures/pbr/a/iron_rmaos.dds";
+    assert!(rows(&e, "Not run").contains(&own), "{e}");
+    let recipe = "  textures/pbr/a/iron_rmaos.dds: source iron_ao.png could not be read";
+    assert_eq!(rows(&e, "Packed maps not made"), [recipe], "{e}");
+}
+
 #[test]
 fn notices_stay_with_verbose() {
     let d = tempfile::tempdir().unwrap();
@@ -1458,16 +1474,31 @@ fn merged(dir: &Path, args: &[&str]) -> String {
 
 const WORKING: &str = "still working: ";
 
-/// The first of up to fifty runs that is `wanted`: on a busy machine a short run can end before its first line.
-fn until<T>(run: impl Fn() -> T, wanted: impl Fn(&T) -> bool) -> T {
-    (0..50)
-        .map(|_| run())
-        .find(wanted)
-        .expect("no run had the line")
+/// Runs `run`, which checks its own output and returns it, until a line says `stage`; up to fifty times, because on a busy
+/// machine a short run, or one stage of it, can end before a line is due.
+fn until(stage: &str, run: impl Fn() -> String) {
+    let says = |t: String| {
+        let mut stages = t.lines().filter_map(|l| l.strip_prefix(WORKING));
+        stages.any(|l| l.starts_with(stage))
+    };
+    assert!((0..50).any(|_| says(run())), "no run said {stage:?}");
 }
 
-/// The report comes in one piece after the last such line. A run writes them without a pause, so one that is stopped
-/// late has some among or after its report.
+/// The lines about the work come first, then the report in one piece, which starts with `first`.
+fn split_report<'a>(t: &'a str, first: &str) -> (Vec<&'a str>, &'a str) {
+    let at = if t.starts_with(first) {
+        0
+    } else {
+        let line = t.find(&format!("\n{first}"));
+        line.unwrap_or_else(|| panic!("no line starts with {first:?}\n{t:.3000}")) + 1
+    };
+    let (before, report) = t.split_at(at);
+    assert!(before.lines().all(|l| l.starts_with(WORKING)), "{before}");
+    assert!(!report.contains(WORKING), "{report}");
+    (before.lines().collect(), report)
+}
+
+/// A run writes the lines without a pause, so one that is stopped late has some among or after its report.
 #[test]
 fn no_working_line_is_in_or_after_the_report() {
     let d = tempfile::tempdir().unwrap();
@@ -1479,6 +1510,10 @@ fn no_working_line_is_in_or_after_the_report() {
     write(d.path(), "also/sdc.toml", ALSO);
     write(d.path(), "file", b"x");
     let named = "mod/textures/junk0.dds";
+    let junk: Vec<String> = (0..20)
+        .map(|i| format!("mod/textures/junk{i}.dds"))
+        .collect();
+    let junk: Vec<&str> = junk.iter().map(String::as_str).collect();
     let last = |out: &'static str| ["-o", out];
     for (args, first, end) in [
         (
@@ -1499,37 +1534,51 @@ fn no_working_line_is_in_or_after_the_report() {
         ),
         (vec!["inspect", "mod"], "DDS files: 20 ", MORE),
         (vec!["inspect", "mod", named], named, MORE),
+        ([&["inspect"], &junk[..]].concat(), named, ""),
     ] {
         let args = [&args[..], &HIGH].concat();
         for _ in 0..3 {
-            let t = until(|| merged(d.path(), &args), |t| t.starts_with(WORKING));
-            let report = t.find(&format!("\n{first}")).unwrap_or_else(|| {
-                let end = t.len().saturating_sub(3000);
-                panic!("{args:?}: no line before {first:?}\n{}", &t[end..])
+            until("", || {
+                let t = merged(d.path(), &args);
+                let (_, report) = split_report(&t, first);
+                assert!(report.ends_with(end), "{args:?}\n{report}");
+                t
             });
-            let (before, report) = t.split_at(report + 1);
-            assert!(before.starts_with(WORKING), "{args:?}");
-            assert!(!report.contains(WORKING), "{args:?}\n{report}");
-            assert!(report.ends_with(end), "{args:?}\n{report}");
         }
     }
 }
 
+/// The `[files]` entry needs a plan, whose events nobody sees.
 #[test]
-fn inspect_says_that_it_reads_dds_files() {
+fn inspect_reads_dds_files_and_then_plans() {
     let d = tempfile::tempdir().unwrap();
     for i in 0..500 {
         write(d.path(), &format!("dds/{i}.dds"), b"no dds");
     }
-    let reads = |l: &str| {
-        l.starts_with("still working: reading DDS files, ") && l.ends_with(" of 500, 0 s")
-    };
-    let t = until(
-        || merged(d.path(), &["inspect", "dds"]),
-        |t| t.lines().any(reads),
+    write(
+        d.path(),
+        "dds/sdc.toml",
+        b"[files.\"*.png\"]\nformat = \"bc7\"\n",
     );
-    let last = "\nDDS files: 500 (500 unreadable)\n";
-    assert!(!t.split_once(last).unwrap().1.contains(WORKING), "{t}");
+    for stage in ["reading DDS files, ", "planning 500 files, "] {
+        until(stage, || {
+            let t = merged(d.path(), &["inspect", "dds"]);
+            let notice = "warning: [files] \"*.png\" matches no file";
+            let (lines, report) = split_report(&t, notice);
+            assert!(
+                report.contains("\nDDS files: 500 (500 unreadable)\n"),
+                "{t}"
+            );
+            let reads = |l: &&str| l.contains(": reading DDS files, ");
+            assert!(lines
+                .iter()
+                .filter(|l| reads(l))
+                .all(|l| l.contains(" of 500, ")));
+            let plans = lines.iter().skip_while(|l| !l.contains(": planning "));
+            assert_eq!(plans.filter(|l| reads(l)).count(), 0, "{t}");
+            t
+        });
+    }
 }
 
 #[test]
@@ -1546,9 +1595,11 @@ fn the_working_lines_are_on_stderr_without_verbose() {
                 c.current_dir(d.path()).env("SDC_TEST_PROGRESS_MS", "0");
                 c.args(&args).args(extra).output().unwrap()
             };
-            let planning = "still working: planning 100 files, 0 s\n";
-            let o = until(|| run(&[]), |o| text(&o.stderr).contains(planning));
-            assert!(!text(&o.stdout).contains(WORKING), "{args:?}");
+            until("planning 100 files, ", || {
+                let o = run(&[]);
+                assert!(!text(&o.stdout).contains(WORKING), "{args:?}");
+                text(&o.stderr)
+            });
             let o = run(&["--verbose"]);
             for stream in [&o.stdout, &o.stderr] {
                 assert!(!text(stream).contains(WORKING), "{args:?}");

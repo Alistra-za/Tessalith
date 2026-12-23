@@ -20,7 +20,7 @@ use crate::policy::{
     SourceStamp, SubtypeDecision,
 };
 use crate::presets::Provenance;
-use crate::unmade::{recipe_failed, FailedRecipe};
+use crate::unmade::{recipe_failed, FailedRecipe, CANCELLED};
 use serde_json::json;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1344,7 +1344,7 @@ pub fn plan_packing(
                     set_key: set.key.clone(),
                     kind: recipe.kind,
                     sources,
-                    unnamed: Some((vin.output, "cancelled".into())),
+                    unnamed: Some((vin.output, CANCELLED.into())),
                 });
                 continue;
             }

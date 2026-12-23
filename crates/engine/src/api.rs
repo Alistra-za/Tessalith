@@ -31,7 +31,7 @@ use crate::publish::{observe, NotWritten, NotWrittenReason, Observation, Removed
 use crate::session::{fill_cache_key, pack_cache_key, AnalysisCache, PackEntry};
 use crate::shader::{MeshAlpha, Shader, ShaderPick};
 use crate::suggest::{is_pbr_set, SuggestContext};
-use crate::unmade::{outcome, FailedRecipe, Unmade};
+use crate::unmade::{outcome, FailedRecipe, Unmade, CANCELLED};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cell::Cell;
@@ -3970,7 +3970,7 @@ impl Engine {
                     set_key: c.set_key.clone(),
                     kind: c.kind,
                     sources: c.job.sources.iter().map(|s| s.path.clone()).collect(),
-                    unnamed: Some((output.clone(), "cancelled".into())),
+                    unnamed: Some((output.clone(), CANCELLED.into())),
                 });
                 cancelled_to.push((path.clone(), output));
                 cancelled.push(path);
@@ -6190,10 +6190,11 @@ pub(crate) fn check_file_overrides(p: &Prepared, ovs: &[&SetOverride]) -> Result
     Ok(())
 }
 
-/// Spec §8: an invalid preset, config, rule or `--set` value, or a setting unavailable for the whole batch, is an
-/// error (exit 2) before any work. Profiles are built for every sub-type from the batch preset chain and the
-/// configs, then with each rule's and each `--set` override's patch; every suffix alias preset's chain (spec §3.7)
-/// must build too.
+/// Spec §8: a preset, config, rule or `--set` with an unknown field, a value its field can't hold or a glob that does not
+/// compile, or a setting unavailable for the whole batch, is an error (exit 2) before any work. Profiles are built for
+/// every sub-type from the batch preset chain and the configs, then with each rule's and each `--set` override's patch;
+/// every suffix alias preset's chain (spec §3.7) must build too. Ranges are not checked here: a value outside its range,
+/// such as `alpha.threshold=0`, fails only the files it reaches (`CFG-INVALID`, exit 1).
 fn check_up_front(
     req: &BatchRequest,
     registry: &PresetRegistry,

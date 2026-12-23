@@ -564,6 +564,9 @@ fn inspect_request(mut req: BatchRequest, b: &BatchArgs, root: &Path) -> Result<
             print_dds_info(&info);
         }
     }
+    if let Some(s) = summary.as_ref().filter(|_| !found.files.is_empty()) {
+        s.planning(found.files.len());
+    }
     let print_dds = || {
         reports.iter().for_each(print_dds_info);
         out_raw!("{}", in_folders.text());

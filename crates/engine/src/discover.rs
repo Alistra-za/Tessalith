@@ -259,7 +259,7 @@ pub(crate) fn find(
                 .follow_links(true) // as vfs loose.rs does; a loop or dead link is an Err below (Note CV)
                 .max_depth(max_depth);
             // With links followed, walkdir's open-folder errors carry no path: remember the folder kept at each depth
-            // so the unreadable child can be named (see unreadable_child).
+            // so the unreadable child can be named (see unreadable_children).
             let dirs = std::cell::RefCell::new(vec![input.clone()]);
             let keep = |e: &walkdir::DirEntry| {
                 if !e.file_type().is_dir() {
@@ -303,9 +303,12 @@ pub(crate) fn find(
                             None => {
                                 let v = dirs.borrow();
                                 let parent = &v[err.depth().saturating_sub(1).min(v.len() - 1)];
+                                let bad = unreadable_children(parent);
+                                let absolutes: Vec<PathBuf> =
+                                    bad.iter().map(|p| absolute(p)).collect();
                                 (
-                                    unreadable_child(&absolute(parent)).into(),
-                                    format!("{}: {err}", unreadable_child(parent)),
+                                    joined(&absolutes).into(),
+                                    format!("{}: {err}", joined(&bad)),
                                 )
                             }
                         });
@@ -342,23 +345,28 @@ pub(crate) fn find(
     Ok(Found { files, unread })
 }
 
-/// The sub-folders of `parent` that cannot be opened, joined; `parent` itself when none is found (walkdir does not
-/// say which one failed once it follows links).
-fn unreadable_child(parent: &Path) -> String {
-    let bad: Vec<String> = std::fs::read_dir(parent)
+/// The sub-folders of `parent` that cannot be opened; `parent` itself when none is found (walkdir does not say which one
+/// failed once it follows links).
+fn unreadable_children(parent: &Path) -> Vec<PathBuf> {
+    let bad: Vec<PathBuf> = std::fs::read_dir(parent)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.is_dir() && std::fs::read_dir(p).is_err())
-        .map(|p| p.display().to_string())
         .collect();
     if bad.is_empty() {
-        parent.display().to_string()
+        vec![parent.to_path_buf()]
     } else {
-        bad.join(", ")
+        bad
     }
 }
+
+fn joined(paths: &[PathBuf]) -> String {
+    let texts: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+    texts.join(", ")
+}
+
 /// M6 Track F3b: apply the project's `[inputs]` aliases. A file whose project-relative path matches a key (as a
 /// `[files]` key does) takes the alias as its `rel`, `game_path` and output, and keeps its real `rel` in
 /// `real_rel`; its `path` (what is decoded) is unchanged. Call it right after discovery, before

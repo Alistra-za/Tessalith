@@ -139,8 +139,9 @@ fn also_totals(s: &AlsoSummary) -> BatchSummary {
 fn closing_text<'a>(text: &Summary, end: &Outcome<'a>, hint: &str) -> (String, Vec<&'a Path>) {
     let kept = end.sum.map_or(&[][..], |s| &s.not_written);
     let (mut t, mut outputs) = text.render_with_outputs(end);
-    t += &not_written::section(kept, hint, LIST_MAX);
-    outputs.extend(not_written::shown(kept, LIST_MAX).iter().map(|n| &*n.path));
+    let (section, shown) = not_written::section(kept, hint, LIST_MAX);
+    t += &section;
+    outputs.extend(shown);
     (t, outputs)
 }
 

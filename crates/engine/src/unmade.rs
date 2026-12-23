@@ -25,6 +25,9 @@ pub enum Why {
     NotRun,
 }
 
+/// The reason of an entry the user's cancel stopped.
+pub(crate) const CANCELLED: &str = "cancelled";
+
 /// One input or output that was not made. Never serialised.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unmade {
@@ -67,6 +70,11 @@ impl Unmade {
             code: None,
             reason: reason.to_owned(),
         }
+    }
+
+    /// Whether a cancel stopped it while it was planned.
+    pub fn is_cancelled(&self) -> bool {
+        self.reason == CANCELLED
     }
 
     /// The input of an entry that says no output uses it.
@@ -353,7 +361,7 @@ impl Plan {
         out.extend(
             cancelled
                 .into_iter()
-                .map(|(input, output)| Unmade::not_run(input, output, "cancelled")),
+                .map(|(input, output)| Unmade::not_run(input, output, CANCELLED)),
         );
     }
 

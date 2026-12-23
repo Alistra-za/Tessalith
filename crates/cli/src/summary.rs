@@ -85,6 +85,8 @@ struct Counts {
     any_planned: bool,
     /// The DDS files `inspect` has read, and all of them.
     dds: Option<(usize, usize)>,
+    /// The files `inspect` has read and plans next, for a plan whose events do not come here.
+    planning: Option<usize>,
     /// Outputs written or found up to date.
     done: usize,
 }
@@ -197,11 +199,16 @@ impl Summary {
         self.counts().dds = Some((done, all));
     }
 
+    /// `inspect` has read its DDS files and goes on to plan its `files`.
+    pub fn planning(&self, files: usize) {
+        self.counts().planning = Some(files);
+    }
+
     /// The line of a run that takes long. Once files are planned it has no total: one can still have failed.
     pub fn progress(&self, elapsed: Duration) -> String {
         let (dds, files, any_planned, done) = {
             let c = self.counts();
-            let files = c.batch.as_ref().map(|(_, n)| *n);
+            let files = c.batch.as_ref().map(|(_, n)| *n).or(c.planning);
             (c.dds, files, c.any_planned, c.done)
         };
         let at = match (files, dds) {
@@ -404,13 +411,16 @@ impl Summary {
         let mut l = Lists::default();
         let sum = end.sum;
         let cancelled = sum.map_or(vec![], |s| cancelled_files(&s.cancelled, &s.cancelled_to));
-        // A packed output cancelled before it was put together is a failed recipe to the engine too.
-        let not_run = end.unmade.iter().filter(|u| u.why == Why::NotRun);
+        // A packed output cancelled before it was put together is a failed recipe to the engine too. A recipe that
+        // failed for its own reason stays: the row of the same output is a file already packed.
+        let not_run = (end.unmade.iter()).filter(|u| u.why == Why::NotRun && u.is_cancelled());
         let stopped: HashSet<&Path> = (cancelled.iter().filter_map(|(_, output)| *output))
             .chain(not_run.filter_map(|u| u.output.as_deref()))
             .collect();
         let twice = |u: &Unmade| {
-            u.why == Why::Recipe && u.output.as_deref().is_some_and(|o| stopped.contains(o))
+            u.why == Why::Recipe
+                && u.is_cancelled()
+                && u.output.as_deref().is_some_and(|o| stopped.contains(o))
         };
         for (why, title) in [
             (Why::Unreadable, UNREADABLE),
@@ -981,6 +991,34 @@ mod tests {
         assert_eq!(accounted(&t, "Not run"), 23, "{t}");
     }
 
+    /// A file already packed can have the output of a recipe too, so only a cancel of both is one event.
+    #[test]
+    fn only_a_cancelled_recipe_with_a_cancelled_output_is_left_out() {
+        let lost = "source a_ao.png could not be read";
+        for (why, stopped, listed) in [
+            ("cancelled", "cancelled", false),
+            ("cancelled", "not started", true),
+            (lost, "cancelled", true),
+            (lost, "not started", true),
+        ] {
+            let mut recipe = unmade(Why::Recipe, "", "a.dds", why);
+            recipe.input = None;
+            let t = list(&[
+                recipe.clone(),
+                unmade(Why::NotRun, "a.png", "a.dds", stopped),
+            ]);
+            assert_eq!(t.contains("Packed maps not made (1):"), listed, "{t}");
+            assert_eq!(accounted(&t, "Not run"), 1, "{t}");
+            let sum = BatchSummary {
+                cancelled: vec!["in/a.png".into()],
+                cancelled_to: vec![("in/a.png".into(), "out/a.dds".into())],
+                ..Default::default()
+            };
+            let t = text(&new(), &sum, &[recipe]);
+            assert_eq!(t.contains("Packed maps not made (1):"), why == lost, "{t}");
+        }
+    }
+
     /// A kept file whose row `and N more` stands for keeps its own note.
     #[test]
     fn only_the_outputs_of_shown_rows_are_given() {
@@ -1268,6 +1306,8 @@ mod tests {
         assert_eq!(at(30), "still working: looking for files, 30 s");
         s.reading_dds(3, 14);
         assert_eq!(at(30), "still working: reading DDS files, 3 of 14, 30 s");
+        s.planning(14);
+        assert_eq!(at(30), "still working: planning 14 files, 30 s");
         let EventKind::BatchStarted { target, preset, .. } = started().kind else {
             unreachable!()
         };
