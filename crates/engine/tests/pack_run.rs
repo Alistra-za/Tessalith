@@ -97,30 +97,13 @@ fn plan_with(
         data_alpha: false,
         offer: Default::default(),
     };
-    Plan {
+    Plan::of_jobs(
         request,
         registry,
-        preset_id: "cs-quality".into(),
-        target: Target::Cs,
-        jobs: vec![job],
-        skipped: vec![],
-        failed: vec![],
-        peak_admitted_bytes: 0,
-        cancelled: vec![],
-        shaders: Default::default(),
-        derive_own: Default::default(),
-        fill_ends: Default::default(),
-        helpers: vec![],
-        no_set: Default::default(),
-        no_set_sets: Default::default(),
-        carried_not_written: vec![],
-        kept_twins: Default::default(),
-        notices: vec![],
-        unmatched_keys: vec![],
-        unmade: vec![],
-        lost_sets: vec![],
-        cancelled_to: vec![],
-    }
+        "cs-quality".into(),
+        Target::Cs,
+        vec![job],
+    )
 }
 
 fn run(plan: Plan) -> (BatchSummary, Vec<EngineEvent>) {

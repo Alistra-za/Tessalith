@@ -2,7 +2,7 @@
 //! (`engine::visits`, `test-hooks`) on a synthetic batch of thousands of sets, which no allocation budget sees, and
 //! pins the answer the lookup gives (Notes HH1, DY).
 use engine::also::derive_sets;
-use engine::api::{BatchRequest, KeptTwins, Plan, SkippedFile};
+use engine::api::{BatchRequest, Plan, SkippedFile};
 use engine::codes::Code;
 use engine::config::*;
 use engine::discover::{InputFile, InputKind};
@@ -523,40 +523,22 @@ fn a_large_batch_joins_without_scanning_the_sets_per_companion() {
 
 /// A PBR plan of the given sets: every job and skipped record is the plan's, in the order given.
 fn pbr_plan(keys: &[String], jobs: Vec<ResolvedJob>, skipped: Vec<SkippedFile>) -> Plan {
-    Plan {
-        request: BatchRequest::new(vec![], PathBuf::from("out"), Target::Cs),
-        registry: PresetRegistry::builtin().unwrap(),
-        preset_id: "cs-quality".into(),
-        target: Target::Cs,
-        jobs,
-        skipped,
-        failed: vec![],
-        peak_admitted_bytes: 0,
-        cancelled: vec![],
-        shaders: keys
-            .iter()
-            .map(|k| {
-                let pick = ShaderPick {
-                    shader: Shader::Pbr,
-                    provenance: ShaderOrigin::Set,
-                    wanted: None,
-                };
-                (k.clone(), pick)
-            })
-            .collect(),
-        derive_own: BTreeSet::new(),
-        fill_ends: vec![],
-        helpers: vec![],
-        no_set: BTreeSet::new(),
-        no_set_sets: BTreeSet::new(),
-        carried_not_written: vec![],
-        kept_twins: KeptTwins::default(),
-        notices: vec![],
-        unmatched_keys: vec![],
-        unmade: vec![],
-        lost_sets: vec![],
-        cancelled_to: vec![],
-    }
+    let request = BatchRequest::new(vec![], PathBuf::from("out"), Target::Cs);
+    let registry = PresetRegistry::builtin().unwrap();
+    let mut plan = Plan::of_jobs(request, registry, "cs-quality".into(), Target::Cs, jobs);
+    plan.skipped = skipped;
+    plan.shaders = keys
+        .iter()
+        .map(|k| {
+            let pick = ShaderPick {
+                shader: Shader::Pbr,
+                provenance: ShaderOrigin::Set,
+                wanted: None,
+            };
+            (k.clone(), pick)
+        })
+        .collect();
+    plan
 }
 
 /// The key of PBR set `id` under the plan's output root.

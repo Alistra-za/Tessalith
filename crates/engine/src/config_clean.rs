@@ -270,6 +270,28 @@ struct Fault {
 }
 
 impl Fault {
+    /// `inside` is a choice that is lost with what goes. It comes before a lost mode or preset, which an argument can
+    /// settle; any other choice already stops the run.
+    fn holding(mut self, inside: Option<ChoiceId>) -> Fault {
+        self.choice = match self.choice {
+            Some(ChoiceId::Checks | ChoiceId::Fills) => stronger(self.choice, inside),
+            None | Some(ChoiceId::Target | ChoiceId::Preset) => inside.or(self.choice),
+            other => other,
+        };
+        self
+    }
+
+    /// No setting has the name of the last key of `cause`, which means `meant` if anything.
+    fn unknown(
+        cause: Vec<String>,
+        value: &Value,
+        meant: Option<&str>,
+        choice: Option<ChoiceId>,
+    ) -> Fault {
+        let inside = cause.last().and_then(|key| holds(&under(key, value)));
+        Fault::key(cause, format!("{UNKNOWN}{}", hint(meant)), choice).holding(inside)
+    }
+
     /// The key itself is at fault.
     fn key(cause: Vec<String>, reason: String, choice: Option<ChoiceId>) -> Fault {
         let written = brief(&cause[table_of(&cause).1..].join("."));
@@ -298,16 +320,16 @@ impl Fault {
         } else {
             format!("{} = {shown}", f.written)
         };
-        f
+        f.holding(holds(value))
     }
 
     /// `key` has to be there and isn't.
-    fn missing(at: &[String], key: &str) -> Fault {
+    fn missing(at: &[String], key: &str, choice: Option<ChoiceId>) -> Fault {
         Fault {
             cause: child(at, key),
             written: String::new(),
             reason: format!("\"{key}\" is missing"),
-            choice: None,
+            choice,
         }
     }
 }
@@ -454,17 +476,116 @@ fn holds_at_top(key: &str, v: &Value) -> Option<ChoiceId> {
 fn lost_export(lost: &Value, export: Option<&Table>) -> Option<ChoiceId> {
     let written = |table: Option<&Table>| table.map(keys).unwrap_or_default();
     let at = ["export", "names"].map(str::to_string);
-    lost.as_table()?
-        .iter()
-        .find_map(|(key, v)| match (key.as_str(), v) {
-            ("legacy", _) => None,
-            ("names", Value::Table(lost)) => {
-                let names = written(export.and_then(|e| e.get(key)?.as_table()));
-                lost.keys()
-                    .find_map(|key| unknown_export_key(&at, key, &FOLDER_KEYS, &names).choice)
+    lost.as_table()?.iter().find_map(|(key, v)| {
+        if key.contains('.') {
+            return lost_export(&nested(key, v), export);
+        }
+        match (nearest(key, EXPORT_KEYS), v) {
+            (Some("legacy"), _) => holds(v),
+            (Some("names"), Value::Table(lost)) => {
+                let names = written(export.and_then(|e| e.get("names")?.as_table()));
+                lost.iter().find_map(|(key, v)| {
+                    unknown_export_key(&at, key, v, &FOLDER_KEYS, &names).choice
+                })
             }
-            _ => unknown_export_key(&at[..1], key, &EXPORT_KEYS, &written(export)).choice,
-        })
+            _ => unknown_export_key(&at[..1], key, v, &EXPORT_KEYS, &written(export)).choice,
+        }
+    })
+}
+
+/// The choice that `lost`, which belongs in the settings table `there`, is where `there` doesn't have the same setting.
+fn lost_settings(lost: &Value, there: Option<&Table>) -> Option<ChoiceId> {
+    let mut leaves = vec![];
+    leaves_of(lost, &mut vec![], &mut leaves);
+    leaves.into_iter().fold(None, |found, (path, v)| {
+        let whole = path.iter().rev().fold(v.clone(), |v, key| under(key, &v));
+        let Some(id) = holds(&whole) else {
+            return found;
+        };
+        // The field that the path names, segment by segment.
+        let named = path
+            .iter()
+            .flat_map(|key| key.split('.'))
+            .try_fold(vec![], |at, key| {
+                let field = Place::File.meant(&at, key)?;
+                Some(field.split('.').map(str::to_string).collect())
+            });
+        let exists = LISTED.iter().any(|(table, field, listed)| {
+            *listed == id
+                && named
+                    .as_ref()
+                    .is_some_and(|n| n[0] == *table && n.get(1).is_none_or(|f| f == field))
+                && there.is_some_and(|t| lookup(t, &format!("{table}.{field}")).is_some())
+        });
+        stronger(found, (!exists).then_some(id))
+    })
+}
+
+/// Every value under `v` that is no table, or an empty one, with its keys.
+fn leaves_of<'v>(v: &'v Value, at: &mut Vec<&'v str>, out: &mut Vec<(Vec<&'v str>, &'v Value)>) {
+    match v {
+        Value::Table(t) if !t.is_empty() => {
+            for (key, v) in t {
+                at.push(key);
+                leaves_of(v, at, out);
+                at.pop();
+            }
+        }
+        _ => out.push((at.clone(), v)),
+    }
+}
+
+/// The choice that `v`, written at `path` below `[files]`, is where `files` doesn't have the same setting. A file's name
+/// has dots too, and only what comes after it is a setting.
+fn lost_in_files(path: &str, v: &Value, files: Option<&Table>) -> Option<ChoiceId> {
+    let after = |name: &str| match path.strip_prefix(name)? {
+        "" => Some(""),
+        rest => rest.strip_prefix('.'),
+    };
+    let entry = files
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, entry)| Some((name.len(), after(name)?, entry)))
+        .max_by_key(|(len, ..)| *len);
+    if let Some((_, rest, entry)) = entry {
+        return lost_settings(&at(rest, v), entry.as_table());
+    }
+    // No setting has more than two segments that decide.
+    let segments: Vec<&str> = path.split('.').collect();
+    let ends = segments.len().saturating_sub(2).max(1)..segments.len();
+    holds(v).or_else(|| {
+        ends.into_iter()
+            .find_map(|i| holds(&nested(&segments[i..].join("."), v)))
+    })
+}
+
+/// The choice that `v`, written at `path` below `[inputs]`, is where none of `files` is the file it names.
+fn lost_alias<'f>(
+    path: &str,
+    v: &Value,
+    mut files: impl Iterator<Item = &'f String>,
+) -> Option<ChoiceId> {
+    let there = files.any(|file| match path.strip_prefix(file.as_str()) {
+        Some("") => true,
+        Some(rest) => rest
+            .strip_prefix('.')
+            .is_some_and(|key| nearest(key, ["as"]).is_some()),
+        None => false,
+    });
+    if there {
+        holds(v)
+    } else {
+        Some(ChoiceId::Alias)
+    }
+}
+
+/// `v` at `path`, which can be empty.
+fn at(path: &str, v: &Value) -> Value {
+    if path.is_empty() {
+        v.clone()
+    } else {
+        nested(path, v)
+    }
 }
 
 /// `v` under `key`, whose dots stay.
@@ -830,24 +951,13 @@ impl Cleaner<'_> {
                     continue;
                 }
                 _ => {
-                    let known: &[&str] = match self.origin {
-                        Origin::Preset => &PRESET_KEYS,
-                        Origin::Project | Origin::User => &CONFIG_KEYS,
-                    };
-                    let meant = nearest(key, known.iter().copied());
-                    // The place that a dotted key names, when the file has it.
-                    let there = key.contains('.').then(|| lookup(table, key)).flatten();
+                    let meant = self.key_meant(key);
                     let choice = meant
                         .filter(|name| !written.iter().any(|k| k == name))
-                        .and_then(|name| self.listed(name))
-                        .or_else(|| self.quoted_path(table, key, value))
-                        .or_else(|| holds_at_top(key, value))
-                        .filter(|_| there.is_none_or(Value::is_table));
-                    Some(Fault::key(
-                        path.clone(),
-                        format!("{UNKNOWN}{}", hint(meant)),
-                        choice,
-                    ))
+                        .and_then(|name| self.listed(name));
+                    let reason = format!("{UNKNOWN}{}", hint(meant));
+                    let inside = self.quoted_path(table, key, value);
+                    Some(Fault::key(path.clone(), reason, choice).holding(inside))
                 }
             };
             if let Some(f) = fault {
@@ -857,28 +967,45 @@ impl Cleaner<'_> {
         }
     }
 
-    /// The choice that `"export.skip"` or `"inputs.a.png"`, one quoted key at the top, names where the file doesn't have
-    /// that setting. A misspelt first name counts as the right one.
-    fn quoted_path(&self, table: &Table, key: &str, v: &Value) -> Option<ChoiceId> {
-        if self.origin == Origin::Preset {
-            return None;
-        }
-        let (first, rest) = key.split_once('.')?;
-        let head = nearest(first, CONFIG_KEYS)?;
-        let there = table.get(head).and_then(Value::as_table);
-        let choice = match head {
-            "export" => lost_export(&nested(rest, v), there),
-            "inputs" => {
-                let file = rest.strip_suffix(".as").unwrap_or(rest);
-                let has = there.is_some_and(|t| t.contains_key(rest) || t.contains_key(file));
-                (!has).then_some(ChoiceId::Alias)
-            }
-            _ => None,
+    /// The key of this file that `key` means.
+    fn key_meant(&self, key: &str) -> Option<&'static str> {
+        let known: &[&str] = match self.origin {
+            Origin::Preset => &PRESET_KEYS,
+            Origin::Project | Origin::User => &CONFIG_KEYS,
         };
-        choice.and_then(|id| match self.origin {
-            Origin::User => self.listed(head),
-            _ => Some(id),
-        })
+        nearest(key, known.iter().copied())
+    }
+
+    /// The choice that is lost with the unknown `key = v` at the top. `"export.skip"` or `"defaults.validation.mips"` as
+    /// one quoted key names a place, each segment by the name it means, and is no loss where the file has a setting there.
+    fn quoted_path(&self, table: &Table, key: &str, v: &Value) -> Option<ChoiceId> {
+        let path = key.split_once('.');
+        let Some((head, rest)) = path.and_then(|(head, rest)| Some((self.key_meant(head)?, rest)))
+        else {
+            return holds_at_top(key, v);
+        };
+        let there = table.get(head).and_then(Value::as_table);
+        match head {
+            "export" | "inputs" => {
+                let id = if head == "export" {
+                    lost_export(&nested(rest, v), there)
+                } else {
+                    lost_alias(rest, v, there.into_iter().flat_map(Table::keys))
+                }?;
+                match self.origin {
+                    Origin::User => self.listed(head),
+                    _ => Some(id),
+                }
+            }
+            "defaults" => lost_settings(&nested(rest, v), there),
+            "subtypes" => {
+                let (id, rest) = rest.split_once('.').unwrap_or((rest, ""));
+                let there = nearest(id, types()).and_then(|id| there?.get(id)?.as_table());
+                lost_settings(&at(rest, v), there)
+            }
+            "files" => lost_in_files(rest, v, there),
+            _ => holds_at_top(key, v),
+        }
     }
 
     /// The choice that a top-level key of this file is.
@@ -903,7 +1030,7 @@ impl Cleaner<'_> {
                 });
             } else if let Some(v) = table.remove(&key) {
                 let reason = format!("unknown type{}", hint(nearest(&key, types())));
-                self.skip(Fault::key(child(at, &key), reason, holds(&v)));
+                self.skip(Fault::key(child(at, &key), reason, holds(&under(&key, &v))));
             }
         }
     }
@@ -928,20 +1055,25 @@ impl Cleaner<'_> {
             let whole = match &table[&key] {
                 Value::Table(t) => match t.get("as") {
                     Some(Value::String(_)) => None,
-                    Some(v) => Some(Fault::value(child(&path, "as"), v, NOT_A_VALUE, None)),
-                    None => Some(Fault::missing(&path, "as")),
+                    Some(v) => {
+                        let alias = Some(ChoiceId::Alias);
+                        Some(Fault::value(child(&path, "as"), v, NOT_A_VALUE, alias))
+                    }
+                    None => Some(Fault::missing(&path, "as", Some(ChoiceId::Alias))),
                 },
-                v => Some(Fault::value(path.clone(), v, NOT_A_VALUE, None)),
+                v => {
+                    let alias = lost_alias(&key, v, table.keys().filter(|k| **k != key));
+                    Some(Fault::value(path.clone(), v, NOT_A_VALUE, alias))
+                }
             };
-            if let Some(mut f) = whole {
-                f.choice = Some(ChoiceId::Alias);
+            if let Some(f) = whole {
                 self.list(path, f);
                 table.remove(&key);
                 continue;
             }
             self.inside(table, at, &key, None, |c, t, at| {
                 for extra in keys(t).into_iter().filter(|k| k != "as") {
-                    c.skip(Fault::key(child(at, &extra), UNKNOWN.into(), None));
+                    c.skip(Fault::unknown(child(at, &extra), &t[&extra], None, None));
                     t.remove(&extra);
                 }
             });
@@ -965,7 +1097,13 @@ impl Cleaner<'_> {
                     .then(|| Fault::value(child(at, key), v, NOT_A_VALUE, Some(ChoiceId::Also))),
                 "skip" => (!takes::<Vec<String>>(v))
                     .then(|| Fault::value(child(at, key), v, NOT_A_VALUE, Some(ChoiceId::Skip))),
-                _ => Some(unknown_export_key(at, key, &EXPORT_KEYS, &written)),
+                _ => {
+                    let mut f = unknown_export_key(at, key, v, &EXPORT_KEYS, &written);
+                    if key.contains('.') {
+                        f.choice = lost_export(&nested(key, v), Some(table));
+                    }
+                    Some(f)
+                }
             };
             if let Some(f) = fault {
                 self.skip(f);
@@ -982,7 +1120,7 @@ impl Cleaner<'_> {
                 (!v.is_str())
                     .then(|| Fault::value(child(at, key), v, NOT_A_VALUE, Some(ChoiceId::Names)))
             } else {
-                Some(unknown_export_key(at, key, &FOLDER_KEYS, &written))
+                Some(unknown_export_key(at, key, v, &FOLDER_KEYS, &written))
             };
             if let Some(f) = fault {
                 self.skip(f);
@@ -1063,7 +1201,13 @@ impl Cleaner<'_> {
             } else {
                 format!("{UNKNOWN}{}", hint(meant))
             };
-            let choice = table.remove(&key).and_then(|v| holds(&under(&key, &v)));
+            let choice = table.remove(&key).and_then(|v| {
+                if rest.is_empty() || nearest(first, RULE_KEYS) != Some("overrides") {
+                    return holds(&under(&key, &v));
+                }
+                let there = table.get("overrides").and_then(Value::as_table);
+                lost_settings(&nested(rest, &v), there)
+            });
             let f = Fault::key(child(at, &key), reason, choice);
             match meant {
                 Some("match" | "subtype") => conditions.push(f),
@@ -1071,7 +1215,7 @@ impl Cleaner<'_> {
             }
         }
         match table.get("match") {
-            None => conditions.push(Fault::missing(at, "match")),
+            None => conditions.push(Fault::missing(at, "match", None)),
             Some(Value::Table(m)) => {
                 let at = child(at, "match");
                 conditions.extend(m.iter().filter_map(|(key, v)| {
@@ -1239,6 +1383,7 @@ impl Cleaner<'_> {
 fn unknown_export_key(
     at: &[String],
     key: &str,
+    v: &Value,
     known: &[&'static str],
     written: &[String],
 ) -> Fault {
@@ -1250,7 +1395,7 @@ fn unknown_export_key(
         Some("names" | "pbr" | "vanilla" | "cm") => Some(ChoiceId::Names),
         _ => Some(ChoiceId::Also),
     };
-    Fault::key(child(at, key), format!("{UNKNOWN}{}", hint(meant)), choice)
+    Fault::unknown(child(at, key), v, meant, choice)
 }
 
 /// The fault of `key = v` in a table that is read as `T`, whose fields are all optional and named by `known`.
@@ -1261,8 +1406,8 @@ fn field_fault<T: DeserializeOwned>(
     v: &Value,
 ) -> Option<Fault> {
     if !known.contains(&key) {
-        let reason = format!("{UNKNOWN}{}", hint(nearest(key, known.iter().copied())));
-        return Some(Fault::key(child(at, key), reason, None));
+        let meant = nearest(key, known.iter().copied());
+        return Some(Fault::unknown(child(at, key), v, meant, None));
     }
     (!takes_field::<T>(key, v)).then(|| Fault::value(child(at, key), v, NOT_A_VALUE, None))
 }

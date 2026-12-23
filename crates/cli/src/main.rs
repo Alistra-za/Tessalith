@@ -69,18 +69,6 @@ fn tee_sink(json: bool, text: Arc<dyn EventSink>) -> Arc<dyn EventSink> {
     Arc::new(human::TeeSink(sinks))
 }
 
-/// `SDC_PROFILE`'s folder: `None` when unset or empty; a missing folder is created. A path that is not a folder, or
-/// cannot be created, is an error (a usage error: nothing has been written).
-fn profile_dir(v: Option<std::ffi::OsString>) -> Result<Option<std::path::PathBuf>, String> {
-    let Some(v) = v.filter(|v| !v.is_empty()) else {
-        return Ok(None);
-    };
-    let path = std::path::PathBuf::from(v);
-    engine::profile::Recorder::ensure_dir(&path)
-        .map_err(|e| format!("SDC_PROFILE must name a folder: {}: {e}", path.display()))?;
-    Ok(Some(path))
-}
-
 /// How a cancel or an error stopped the Also export `s`.
 fn also_stopped(s: &AlsoSummary) -> Option<String> {
     let name = |p: Phase| match p {
@@ -146,7 +134,6 @@ fn closing_text<'a>(text: &Summary, end: &Outcome<'a>, hint: &str) -> (String, V
 }
 
 fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
-    let profile_out = profile_dir(std::env::var_os("SDC_PROFILE")).map_err(EngineError::Usage)?;
     let out = a
         .output
         .clone()
@@ -184,9 +171,9 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
     };
     req.dry_run = a.dry_run;
     req.validate = a.validate;
-    let profile = profile_out
-        .as_deref()
-        .map(|dir| (dir, engine::profile::Recorder::new()));
+    let profile = std::env::var_os("SDC_PROFILE")
+        .filter(|v| !v.is_empty())
+        .map(|dir| (PathBuf::from(dir), engine::profile::Recorder::new()));
     req.profile = profile.as_ref().map(|(_, r)| r.clone());
     // Before planning, so a Ctrl-C during a long scan is not lost. A failed install is not fatal, but it is
     // reported: without the handler Ctrl-C ends the process at once, as for any console program.
@@ -226,9 +213,19 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         (None, None) => {}
     };
     // Track A (Note CN): `[export] also` in the project `sdc.toml` writes the three folders under `-o`. A bad
-    // `[export.legacy]` value is an error on this path only (O2): `run_also` checks it, `export_config` does not. A choice
-    // the user still has to make ends the command here, before anything is written (Note PV).
-    let cfg = engine.export_config(&req)?;
+    // `[export.legacy]` value is an error on this path only (O2): `run_also` checks it, `Checked::export` does not. A choice
+    // the user still has to make ends the command here, before anything is written or created (Note PV).
+    let checked = engine.check(req)?;
+    if let Some((dir, _)) = &profile {
+        engine::profile::Recorder::ensure_dir(dir).map_err(|e| {
+            EngineError::Usage(format!(
+                "SDC_PROFILE must name a folder: {}: {e}",
+                dir.display()
+            ))
+        })?;
+    }
+    let req = checked.request();
+    let cfg = checked.export();
     if !cfg.also.is_empty() {
         let spec = AlsoSpec {
             cfg,
@@ -251,7 +248,7 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         let sum = run_also_listed(
             &engine,
             &AnalysisCache::default(),
-            req,
+            req.clone(),
             &spec,
             sink,
             &cancel,
@@ -302,7 +299,9 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
     }
     let rep = Reporter::new(sink, new_batch_id());
     let roots = [req.output_root.clone()];
-    let planned = engine.plan(req, &rep, &cancel).map_err(Stopped::from);
+    let planned = engine
+        .plan_checked(checked, &rep, &cancel, &AnalysisCache::default())
+        .map_err(Stopped::from);
     let result = planned.and_then(|plan| {
         for n in engine::helper::report::skipped_lines(&plan.helpers) {
             err!("{n}");

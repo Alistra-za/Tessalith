@@ -545,13 +545,17 @@ impl Session {
         rep: &Reporter,
         cancel: &CancelToken,
     ) -> Result<PartialPlan, Partial> {
-        use crate::skeleton::{CANCELLED, DERIVE, WRITER_CLASH};
+        use crate::skeleton::{CANCELLED, DERIVE, OPEN_CHOICE, WRITER_CLASH};
         if req.derive.is_some() {
             return Err(Partial::NeedsFull(DERIVE));
         }
+        if crate::api::has_open_choice(req) {
+            return Err(Partial::NeedsFull(OPEN_CHOICE));
+        }
         let sig = req.sig_without_files();
-        let (skel, hit) =
+        let (mut skel, hit) =
             Skeleton::patch_sig(skeleton, sig, changed).map_err(|e| Partial::NeedsFull(e.0))?;
+        (skel.prepared.req.project_skips).clone_from(&req.project_skips);
         let scope = skel.scope(&hit);
         if scope.iter().any(|k| skel.clash_sets.contains(k)) {
             return Err(Partial::NeedsFull(WRITER_CLASH));
@@ -583,7 +587,8 @@ impl Session {
     }
 
     /// `plan` then `run`. With a profile folder set, a recorder goes on the request and its report is written after
-    /// the run; a write error goes to stderr and the run's result is returned unchanged.
+    /// the run; a write error goes to stderr and the run's result is returned unchanged. A request that can't be planned
+    /// writes nothing, no report either (Note PV).
     pub fn export(
         &self,
         mut req: BatchRequest,
@@ -596,9 +601,8 @@ impl Session {
             req.profile = Some(rec.clone());
             (dir, rec)
         });
-        let result = self
-            .plan(req, rep, cancel)
-            .and_then(|p| self.run(p, rep, cancel));
+        let plan = self.plan(req, rep, cancel)?;
+        let result = self.run(plan, rep, cancel);
         if let Some((dir, rec)) = profiled {
             rec.write_and_note(dir, &rep.batch, false);
         }

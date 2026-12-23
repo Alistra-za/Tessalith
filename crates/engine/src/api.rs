@@ -622,6 +622,8 @@ pub struct Preflight {
 }
 
 pub struct Plan {
+    /// Made for a `plan_only` request. `request` is the caller's to change, so the plan keeps this itself (Note PV).
+    preview: bool,
     pub request: BatchRequest,
     pub registry: PresetRegistry,
     pub preset_id: String,
@@ -689,7 +691,62 @@ pub struct Plan {
 #[derive(Default)]
 pub struct KeptTwins(pub(crate) BTreeMap<PathBuf, (ManifestEntry, ResolvedJob)>);
 
+/// A request that [`Engine::check`] accepted, with what the checks resolved: planning it checks nothing again.
+pub struct Checked {
+    req: BatchRequest,
+    setup: Setup,
+}
+
+impl Checked {
+    pub fn request(&self) -> &BatchRequest {
+        &self.req
+    }
+
+    /// The project config's `[export]`, else the default. A bad `[export.legacy]` value is not refused, so it cannot break
+    /// a plain export (O2): `run_also` checks it before anything else.
+    pub fn export(&self) -> ExportConfig {
+        let project = self.setup.project_config.as_ref();
+        project.and_then(|c| c.export.clone()).unwrap_or_default()
+    }
+}
+
 impl Plan {
+    /// Tests: a plan of `jobs` alone.
+    #[doc(hidden)]
+    pub fn of_jobs(
+        request: BatchRequest,
+        registry: PresetRegistry,
+        preset_id: String,
+        target: Target,
+        jobs: Vec<ResolvedJob>,
+    ) -> Plan {
+        Plan {
+            preview: request.plan_only,
+            request,
+            registry,
+            preset_id,
+            target,
+            jobs,
+            skipped: vec![],
+            failed: vec![],
+            peak_admitted_bytes: 0,
+            cancelled: vec![],
+            cancelled_to: vec![],
+            shaders: BTreeMap::new(),
+            derive_own: BTreeSet::new(),
+            fill_ends: vec![],
+            helpers: vec![],
+            no_set: BTreeSet::new(),
+            no_set_sets: BTreeSet::new(),
+            carried_not_written: vec![],
+            kept_twins: KeptTwins::default(),
+            notices: vec![],
+            unmatched_keys: vec![],
+            unmade: vec![],
+            lost_sets: vec![],
+        }
+    }
+
     /// Note NS20: the record and the job that decide the currency of `job`'s recorded output. A copy of a kept twin, by
     /// its output hash and its sources, is judged by the twin's: the twin can be recorded again for the same bytes, and
     /// the copy's own record then names an encode it would be stale by (Note PC5). Every other output is judged by its
@@ -2339,8 +2396,10 @@ pub fn project_root(req: &BatchRequest) -> Option<PathBuf> {
 struct ConfigSource {
     config: ConfigFile,
     origin: Origin,
-    /// The file's path and text until it is cleaned; `None` also for a config the caller sent, which is never cleaned here.
-    file: Option<(PathBuf, String)>,
+    /// `None` for a config the caller sent.
+    path: Option<PathBuf>,
+    /// The file's text until it is cleaned; `None` also for a config the caller sent, which is never cleaned here.
+    text: Option<String>,
     skipped: Vec<Skipped>,
 }
 
@@ -2352,7 +2411,8 @@ impl ConfigSource {
         let mut source = ConfigSource {
             config: ConfigFile::default(),
             origin,
-            file: Some((path.to_path_buf(), text)),
+            path: Some(path.to_path_buf()),
+            text: Some(text),
             skipped: vec![],
         };
         match strict {
@@ -2364,7 +2424,7 @@ impl ConfigSource {
 
     /// Reads the file again without the settings that can't be used.
     fn clean(&mut self) -> Result<(), PresetError> {
-        let Some((path, text)) = self.file.take() else {
+        let (Some(path), Some(text)) = (&self.path, self.text.take()) else {
             return Ok(());
         };
         let name = match (self.origin, path.file_name()) {
@@ -2378,7 +2438,7 @@ impl ConfigSource {
 
     /// Whether the file has settings, by itself, that can't be used and that are still in it.
     fn is_refused(&self) -> bool {
-        self.file.is_some() && judge(&self.config, self.origin).is_err()
+        self.text.is_some() && judge(&self.config, self.origin).is_err()
     }
 }
 
@@ -2394,7 +2454,8 @@ fn config_sources(req: &BatchRequest) -> Result<[Option<ConfigSource>; 2], Engin
         Some(config) => Some(ConfigSource {
             config: config.clone(),
             origin: Origin::Project,
-            file: None,
+            path: None,
+            text: None,
             skipped: req.project_skips.clone(),
         }),
         None => load(
@@ -2411,30 +2472,62 @@ fn config_sources(req: &BatchRequest) -> Result<[Option<ConfigSource>; 2], Engin
     Ok([user, project])
 }
 
-/// Settles each lost `target` and `preset` that `req`, or the project for the user config, decides anyway.
-fn settle(req: &BatchRequest, sources: &mut [Option<ConfigSource>; 2]) {
-    let [user, project] = sources;
-    let decided = |c: Option<&ConfigFile>| {
-        [
-            req.target.is_some() || c.is_some_and(|c| c.target.is_some()),
-            req.preset.is_some() || c.is_some_and(|c| c.preset.is_some()),
-        ]
-    };
-    let of_user = decided(project.as_ref().map(|p| &p.config));
-    for (source, [target, preset]) in [(user, of_user), (project, decided(None))] {
-        for s in source.iter_mut().flat_map(|s| &mut s.skipped) {
-            s.settled = match s.choice {
-                Some(ChoiceId::Target) => target,
-                Some(ChoiceId::Preset) => preset,
-                _ => false,
-            };
-        }
+/// Whether `req`, or `above` (the project's config, for a choice of the user config), decides the lost `target` or
+/// `preset` that `choice` is.
+fn settles(req: &BatchRequest, above: Option<&ConfigFile>, choice: Option<ChoiceId>) -> bool {
+    match choice {
+        Some(ChoiceId::Target) => req.target.is_some() || above.is_some_and(|c| c.target.is_some()),
+        Some(ChoiceId::Preset) => req.preset.is_some() || above.is_some_and(|c| c.preset.is_some()),
+        _ => false,
     }
 }
 
-/// Refuses to run a plan or a request that was only planned to be looked at (`BatchRequest::plan_only`).
+/// Settles what is decided anyway.
+fn settle(req: &BatchRequest, sources: &mut [Option<ConfigSource>; 2]) {
+    let [user, project] = sources;
+    let above = project.as_ref().map(|p| &p.config);
+    for s in user.iter_mut().flat_map(|s| &mut s.skipped) {
+        s.settled = settles(req, above, s.choice);
+    }
+    for s in project.iter_mut().flat_map(|s| &mut s.skipped) {
+        s.settled = settles(req, None, s.choice);
+    }
+}
+
+/// Whether the list that came with an inline config stops a plan of `req` that is to be run, as [`Engine::check`] would.
+pub(crate) fn has_open_choice(req: &BatchRequest) -> bool {
+    let open = |s: &Skipped| s.choice.is_some() && !settles(req, None, s.choice);
+    !req.plan_only && req.project_config_inline.is_some() && req.project_skips.iter().any(open)
+}
+
+/// What was taken out of the configs, the user's first. `--config` can name the user config: what both say about the one
+/// file is there once.
+fn skipped_settings(sources: &[Option<ConfigSource>; 2]) -> Vec<&Skipped> {
+    let [user, project] = sources.each_ref().map(Option::as_ref);
+    let [users, projects] = [user, project].map(|s| s.map_or(&[][..], |s| &s.skipped));
+    let paths = user.and_then(|u| Some((u.path.as_ref()?, project?.path.as_ref()?)));
+    let one_file = !users.is_empty()
+        && !projects.is_empty()
+        && paths.is_some_and(|(u, p)| crate::publish::same_file(u, p).unwrap_or(false));
+    let said = |s: &Skipped| {
+        let as_users = |u: &Skipped| Skipped {
+            origin: s.origin,
+            file: s.file.clone(),
+            ..u.clone()
+        };
+        one_file && users.iter().any(|u| u.path == s.path && as_users(u) == *s)
+    };
+    let theirs = projects.iter().filter(|s| !said(s));
+    users.iter().chain(theirs).collect()
+}
+
+/// Refuses to run a request that is only to be planned and looked at (`BatchRequest::plan_only`).
 pub(crate) fn refuse_plan_only(req: &BatchRequest) -> Result<(), EngineError> {
-    if req.plan_only {
+    refuse_preview(req.plan_only)
+}
+
+fn refuse_preview(preview: bool) -> Result<(), EngineError> {
+    if preview {
         return Err(EngineError::Usage(
             "this plan is only a preview and can't be exported; plan again for the export".into(),
         ));
@@ -2443,7 +2536,7 @@ pub(crate) fn refuse_plan_only(req: &BatchRequest) -> Result<(), EngineError> {
 }
 
 /// What [`Engine::preflight`]'s checks resolve, kept for planning.
-struct Setup {
+pub(crate) struct Setup {
     registry: PresetRegistry,
     user_config: Option<ConfigFile>,
     project_config: Option<ConfigFile>,
@@ -2807,19 +2900,24 @@ impl Engine {
         &self.registry
     }
 
-    /// The project config's `[export]`, else the default. No `check()`, so a bad `[export.legacy]` value cannot break a
-    /// plain export (O2). `run_also` checks it before anything else. A choice the user still has to make is an error, as in
-    /// a plan: it can decide between a plain and an Also export (Note PV).
-    pub fn export_config(&self, req: &BatchRequest) -> Result<ExportConfig, EngineError> {
-        let [user, project] = config_sources(req)?;
-        let faulty = |s: &ConfigSource| !s.skipped.is_empty() || s.is_refused();
-        // Only a file with a fault can hold a choice, so any other pays for no whole check here.
-        let project = if user.iter().chain(&project).any(faulty) {
-            self.setup(req)?.project_config
-        } else {
-            project.map(|p| p.config)
-        };
-        Ok(project.and_then(|c| c.export).unwrap_or_default())
+    /// [`Engine::preflight`]'s checks of `req`, kept for [`Engine::plan_checked`]: a caller that needs the config before
+    /// the plan ([`Checked::export`]) has it checked once.
+    pub fn check(&self, req: BatchRequest) -> Result<Checked, EngineError> {
+        let setup = self.setup(&req)?;
+        Ok(Checked { req, setup })
+    }
+
+    /// [`Engine::plan_cached`] of a request that is checked already.
+    pub fn plan_checked(
+        &self,
+        checked: Checked,
+        rep: &Reporter,
+        cancel: &CancelToken,
+        cache: &AnalysisCache,
+    ) -> Result<Plan, EngineError> {
+        let Checked { req, setup } = checked;
+        self.plan_of(&req, Some(setup), None, rep, cancel, cache)
+            .map(|(plan, ..)| plan)
     }
 
     /// Spec §8 up-front checks without reading any input: load the preset files and the configs (the user
@@ -2863,9 +2961,9 @@ impl Engine {
             }
         }
         settle(req, &mut sources);
-        let skipped = || sources.iter().flatten().flat_map(|s| &s.skipped);
+        let skipped = skipped_settings(&sources);
         // Before the check's own error, which can come from what is used meanwhile.
-        let open: Vec<String> = skipped().filter_map(Skipped::ask).collect();
+        let open: Vec<String> = skipped.iter().filter_map(|s| s.ask()).collect();
         if !open.is_empty() && !req.plan_only {
             return Err(EngineError::Config(open.join("\n")));
         }
@@ -2880,9 +2978,10 @@ impl Engine {
         }
         let theirs = req.project_config_inline.is_some();
         warnings.extend(
-            skipped()
+            skipped
+                .iter()
                 .filter(|s| !(theirs && s.origin == Origin::Project))
-                .map(Skipped::warning),
+                .map(|s| s.warning()),
         );
         warnings.extend(missing.map(|(_, entry)| entry.warning()));
         let [user_config, project_config] = sources.map(|s| s.map(|s| s.config));
@@ -2942,8 +3041,15 @@ impl Engine {
         rep: &Reporter,
         cancel: &CancelToken,
     ) -> Result<Plan, EngineError> {
-        self.plan_of(&req, Some(found), rep, cancel, &AnalysisCache::default())
-            .map(|(plan, ..)| plan)
+        self.plan_of(
+            &req,
+            None,
+            Some(found),
+            rep,
+            cancel,
+            &AnalysisCache::default(),
+        )
+        .map(|(plan, ..)| plan)
     }
 
     /// The one composition of a full plan: [`Engine::prepare`] then every set through [`Engine::plan_sets`].
@@ -2956,13 +3062,15 @@ impl Engine {
         cancel: &CancelToken,
         cache: &AnalysisCache,
     ) -> Result<(Plan, Prepared, BTreeSet<String>, BTreeSet<String>), EngineError> {
-        self.plan_of(req, None, rep, cancel, cache)
+        self.plan_of(req, None, None, rep, cancel, cache)
     }
 
-    /// [`Engine::plan_full`], of `found` when the caller has looked for the files already.
+    /// [`Engine::plan_full`], with `setup` when `req` is checked already, and of `found` when the caller has looked for the
+    /// files already.
     fn plan_of(
         &self,
         req: &BatchRequest,
+        setup: Option<Setup>,
         found: Option<Found>,
         rep: &Reporter,
         cancel: &CancelToken,
@@ -2971,7 +3079,7 @@ impl Engine {
         let mut timing = ProfileCall::begin(req, profile::CallKind::Plan);
         let _batch = timing.as_ref().map(|t| t.recorder.enter_batch(t.id));
         let _span = profile::span(Timing::Plan);
-        let mut p = self.prepare(req, found, rep, cancel)?;
+        let mut p = self.prepare(req, setup, found, rep, cancel)?;
         let (mut plan, pbr, f) = self.plan_sets(&p, None, rep, cancel, cache)?;
         let unreadable = std::mem::take(&mut p.unreadable).into_iter();
         plan.unmade.extend(unreadable.map(Unmade::unreadable));
@@ -2999,6 +3107,7 @@ impl Engine {
     pub(crate) fn prepare(
         &self,
         req: &BatchRequest,
+        setup: Option<Setup>,
         found: Option<Found>,
         rep: &Reporter,
         cancel: &CancelToken,
@@ -3013,7 +3122,7 @@ impl Engine {
             target_src,
             preset_id,
             warnings,
-        } = self.setup(req)?;
+        } = setup.map_or_else(|| self.setup(req), Ok)?;
 
         for i in &req.inputs {
             if !i.exists() {
@@ -5014,6 +5123,7 @@ impl Engine {
             &cancelled,
         );
         let plan = Plan {
+            preview: req.plan_only,
             request: req.clone(),
             registry: PresetRegistry::clone(registry),
             preset_id: preset_id.clone(),
@@ -5104,7 +5214,7 @@ impl Engine {
         rep: &Reporter,
         cancel: &CancelToken,
     ) -> Result<BatchSummary, Stopped> {
-        refuse_plan_only(&plan.request)?;
+        refuse_preview(plan.preview || plan.request.plan_only)?;
         let mut timing = ProfileCall::begin(&plan.request, profile::CallKind::Run);
         let _batch = timing.as_ref().map(|t| t.recorder.enter_batch(t.id));
         let _span = profile::span(Timing::Run);
@@ -6372,6 +6482,17 @@ fn clean_presets(
     registry.clean_used(&used).map_err(config_err)
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static UP_FRONT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: how many times this thread ran the up-front checks of a whole request.
+#[cfg(feature = "test-hooks")]
+pub fn up_front_checks() -> usize {
+    UP_FRONT.with(std::cell::Cell::get)
+}
+
 /// The batch target, where it came from, and the preset, once [`check_up_front`] accepts them with the configs in
 /// `sources`. An explicitly chosen preset may state the target; otherwise the target picks the default preset.
 fn check_sources(
@@ -6379,6 +6500,8 @@ fn check_sources(
     registry: &PresetRegistry,
     sources: &[Option<ConfigSource>; 2],
 ) -> Result<(Target, Provenance, String), EngineError> {
+    #[cfg(feature = "test-hooks")]
+    UP_FRONT.with(|n| n.set(n.get() + 1));
     let [user, project] = sources.each_ref().map(|s| s.as_ref().map(|s| &s.config));
     let chosen = chosen_preset(req.preset.as_deref(), project, user)
         .filter(|id| !req.plan_only || registry.get(id).is_some());
@@ -11554,7 +11677,7 @@ mod tests {
         let cache = AnalysisCache::default();
         let cancel = CancelToken::default();
         let rep = Reporter::new(Arc::new(VecSink::default()), "t");
-        let p = engine.prepare(&req, None, &rep, &cancel).unwrap();
+        let p = engine.prepare(&req, None, None, &rep, &cancel).unwrap();
         let run = || {
             let sink = Arc::new(VecSink::default());
             let rep = Reporter::new(sink.clone(), "t");

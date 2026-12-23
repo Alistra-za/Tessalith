@@ -306,6 +306,23 @@ fn the_channel_guard_a_is_in_the_partial_schema_only() {
     assert!(props.get("a").is_none(), "{props}");
 }
 
+/// `[defaults]` takes no `packing.fill` (Note FM16), so an editor doesn't offer one there; the other tables do.
+#[test]
+fn the_defaults_schema_offers_no_fill() {
+    for kind in [SchemaKind::Config, SchemaKind::Preset] {
+        let v: serde_json::Value = serde_json::from_str(&schema_json(kind)).unwrap();
+        let props = |r: &serde_json::Value| {
+            let name = r["$ref"].as_str().unwrap().trim_start_matches("#/$defs/");
+            v["$defs"][name]["properties"].clone()
+        };
+        let defaults = props(&props(&v["properties"]["defaults"])["packing"]);
+        assert!(defaults.get("fill").is_none(), "{defaults}");
+        assert!(defaults.get("enabled").is_some(), "{defaults}");
+        let rmaos = &v["properties"]["subtypes"]["properties"]["rmaos"];
+        assert!(props(&props(rmaos)["packing"]).get("fill").is_some());
+    }
+}
+
 /// Audit REPORT #17 (Note BC): every settable field (`FIELD_PATHS`, which `[files]` entries accept) is in the
 /// config schema's `[files]` entry, including `reencode`; `subtype` is not a `[files]` field.
 #[test]

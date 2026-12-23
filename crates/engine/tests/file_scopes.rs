@@ -156,7 +156,7 @@ fn a_left_out_set_is_named_only_for_an_unmatched_entry() {
         req.overrides = sets.iter().map(|s| parse_set(s).unwrap()).collect();
         let e = Engine::new().unwrap();
         let spec = engine::also::AlsoSpec {
-            cfg: e.export_config(&req).unwrap(),
+            cfg: e.check(req.clone()).unwrap().export(),
             location: d.path().join("out"),
             scanned: false,
         };

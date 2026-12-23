@@ -170,8 +170,8 @@ const VALID: [(&str, &str); 82] = [
 #[test]
 fn every_schema_field_has_its_scopes() {
     let schema: serde_json::Value = serde_json::from_str(&schema_json(SchemaKind::Config)).unwrap();
-    let [profile, rule, file] =
-        ["PartialProfile", "RuleOverrides", "FileEntry"].map(|n| offered(&schema, n));
+    let [defaults, profile, rule, file] =
+        ["Defaults", "PartialProfile", "RuleOverrides", "FileEntry"].map(|n| offered(&schema, n));
     let every: BTreeSet<String> = [&profile, &rule, &file]
         .into_iter()
         .flatten()
@@ -182,7 +182,7 @@ fn every_schema_field_has_its_scopes() {
     let planner = ["target", "category", "subtype"];
     let values: BTreeMap<&str, &str> = VALID.into_iter().collect();
     for (head, offers) in [
-        ("[defaults]\n", &profile),
+        ("[defaults]\n", &defaults),
         ("[subtypes.diffuse]\n", &profile),
         ("[[rules]]\nmatch = {}\n[rules.overrides]\n", &rule),
         ("[files.\"a.png\"]\n", &file),
@@ -190,7 +190,6 @@ fn every_schema_field_has_its_scopes() {
         for field in &every {
             let refused = match head {
                 "[files.\"a.png\"]\n" => false,
-                "[defaults]\n" if field.starts_with("packing.fill.") => true,
                 _ => planner.contains(&field.as_str()),
             };
             let allowed = offers.contains(field) && !refused;
@@ -604,7 +603,7 @@ fn a_dot_inside_a_misspelt_name_does_not_hide_the_choice() {
 /// is there.
 #[test]
 fn a_quoted_path_at_the_top_is_the_choice_it_names() {
-    use ChoiceId::{Alias, Also, Checks, Names, Skip, UserExport};
+    use ChoiceId::{Alias, Also, Checks, Fills, Names, Skip, UserExport};
     use Origin::{Project, User};
     for (key, value, beside, want) in [
         ("export.skip", "[\"a\"]", "", Some(Skip)),
@@ -660,6 +659,81 @@ fn a_quoted_path_at_the_top_is_the_choice_it_names() {
             "[inputs.\"a.png\"]\nas = \"d.png\"\n",
             None,
         ),
+        (
+            "export.nams.pbr",
+            "\"x\"",
+            "[export.names]\nvanilla = \"y\"\n",
+            Some(Names),
+        ),
+        (
+            "export.nams.pbr",
+            "\"x\"",
+            "[export.names]\npbr = \"y\"\n",
+            None,
+        ),
+        (
+            "inputs.a.png.ass",
+            "\"b.png\"",
+            "[inputs.\"a.png\"]\nas = \"d.png\"\n",
+            None,
+        ),
+        (
+            "defaults.validation",
+            "{ mips = \"all\" }",
+            "",
+            Some(Checks),
+        ),
+        (
+            "defaults.validation",
+            "{ mips = \"all\" }",
+            "[defaults]\nvalidation.mips = \"all\"\n",
+            None,
+        ),
+        (
+            "defalts.validaton.mpis",
+            "\"all\"",
+            "[defaults]\nvalidation.mips = \"all\"\n",
+            None,
+        ),
+        // One leaf is there, the other isn't.
+        (
+            "defaults.validation",
+            "{ mips = \"all\", x = { helper.fills = [] } }",
+            "[defaults]\nvalidation.mips = \"all\"\n",
+            Some(Fills),
+        ),
+        (
+            "subtypes.normal.validation.mips",
+            "\"all\"",
+            "[subtypes.diffuse]\nvalidation.mips = \"all\"\n",
+            Some(Checks),
+        ),
+        (
+            "subtypes.normal.validation.mips",
+            "\"all\"",
+            "[subtypes.normal]\nvalidation.mips = \"all\"\n",
+            None,
+        ),
+        // The place is there, but not what else was in the value.
+        (
+            "files.a.png.helper.fills",
+            "[{ validation.mips = \"all\" }]",
+            "[files.\"a.png\"]\nhelper.fills = []\n",
+            Some(Checks),
+        ),
+        ("files.a.png.validation.mips", "\"all\"", "", Some(Checks)),
+        (
+            "files.a.png.validation.mips",
+            "\"all\"",
+            "[files.a]\nvalidation.mips = \"all\"\n",
+            Some(Checks),
+        ),
+        (
+            "files.a.png.validation.mips",
+            "\"all\"",
+            "[files.\"a.png\"]\nvalidation.mips = \"all\"\n",
+            None,
+        ),
         ("defaults.validation.mips", "\"all\"", "", Some(Checks)),
         (
             "defaults.validation.mips",
@@ -677,6 +751,95 @@ fn a_quoted_path_at_the_top_is_the_choice_it_names() {
             [(key.to_string(), Some(UserExport))]
         );
     }
+}
+
+/// The same inside the table that the path starts in.
+#[test]
+fn a_quoted_path_in_its_own_table_is_the_choice_it_names() {
+    use ChoiceId::{Alias, Checks, Names};
+    let rule = "[[rules]]\nmatch = {}\n\"overrides.validation.mips\" = \"all\"\noverrides.";
+    for (text, path, want) in [
+        (
+            "[export]\n\"names.pbr\" = \"x\"\nnames.pbr = \"y\"\n".to_string(),
+            "export/names.pbr",
+            None,
+        ),
+        (
+            "[export]\n\"names.pbr\" = \"x\"\nnames.cm = \"y\"\n".into(),
+            "export/names.pbr",
+            Some(Names),
+        ),
+        (
+            "[inputs]\n\"a.png.as\" = \"x\"\n\"a.png\".as = \"y\"\n".into(),
+            "inputs/a.png.as",
+            None,
+        ),
+        (
+            "[inputs]\n\"a.png.as\" = \"x\"\n\"a\".as = \"y\"\n".into(),
+            "inputs/a.png.as",
+            Some(Alias),
+        ),
+        (
+            format!("{rule}validation.mips = \"all\"\n"),
+            "rules/0/overrides.validation.mips",
+            None,
+        ),
+        (
+            format!("{rule}format = \"bc7\"\n"),
+            "rules/0/overrides.validation.mips",
+            Some(Checks),
+        ),
+    ] {
+        assert_eq!(
+            choices(&text, Origin::Project),
+            [(path.to_string(), want)],
+            "{text}"
+        );
+    }
+}
+
+/// Whatever goes, and wherever, a setting inside it that decides what is checked or filled goes with it. `--target` and
+/// `--preset` settle a lost mode or preset, but not what was inside.
+#[test]
+fn nothing_that_is_dropped_hides_a_choice_inside_it() {
+    use ChoiceId::{Checks, Fills};
+    let entry = "[inputs.\"a.png\"]\nas = \"b.png\"\n";
+    let rule = "[[rules]]\nmatch = {}\nsubtype = \"glow\"\n";
+    for (head, dropped, path) in [
+        (entry, "@", "inputs/a.png/@"),
+        (entry, "x = { @ }", "inputs/a.png/x"),
+        ("", "target = { @ }", "target"),
+        ("", "preset = { @ }", "preset"),
+        ("", "targt = { @ }", "targt"),
+        ("[export]\n", "zip = { @ }", "export/zip"),
+        ("[export]\nalso = []\n", "alos = { @ }", "export/alos"),
+        ("[export.legacy]\n", "@", "export/legacy/@"),
+        (
+            "[files.\"a.png\"]\n",
+            "allow = [{ @ }]",
+            "files/a.png/allow/0",
+        ),
+        ("[files.\"a.png\"]\n", "allow = { @ }", "files/a.png/allow"),
+        (rule, "overrides = [{ @ }]", "rules/0/overrides"),
+    ] {
+        for (setting, key, want) in [
+            ("validation.mips = \"all\"", "validation", Checks),
+            ("validation_mips = \"all\"", "validation_mips", Checks),
+            ("helper.fills = []", "helper", Fills),
+        ] {
+            let text = format!("{head}{}\n", dropped.replace('@', setting));
+            assert_eq!(
+                choices(&text, Origin::Project),
+                [(path.replace('@', key), Some(want))],
+                "{text}"
+            );
+        }
+    }
+    let text = "[subtypes.validation]\nmips = \"all\"\n";
+    assert_eq!(
+        choices(text, Origin::Project),
+        [("subtypes/validation".to_string(), Some(Checks))]
+    );
 }
 
 /// The spelling with `_` is the same choice in a table that goes whole as in one that stays.

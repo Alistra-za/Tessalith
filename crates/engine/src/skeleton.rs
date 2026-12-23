@@ -35,6 +35,8 @@ pub const MEMBERSHIP_CHANGE: &str = "membership change";
 pub const DUPLICATE_CHANGE: &str = "duplicate change";
 pub const PBR_CHANGE: &str = "set PBR status change";
 pub const PATCHED: &str = "patched skeleton";
+/// A skipped setting of the edited config needs the user's choice (Note PV): the full plan says which.
+pub const OPEN_CHOICE: &str = "open choice";
 /// An Also export's derive step reads its PBR sets as a whole (`plan_derived`, `report_unread`).
 pub const DERIVE: &str = "derive request";
 /// The scope holds a set in a BV2 writer collision, or the partial writes an output another job writes.
@@ -561,7 +563,7 @@ mod tests {
         let rep = Reporter::new(Arc::new(NullSink), "t");
         Engine::new()
             .unwrap()
-            .prepare(req, None, &rep, &CancelToken::default())
+            .prepare(req, None, None, &rep, &CancelToken::default())
             .unwrap()
     }
 

@@ -8,7 +8,7 @@ use engine::events::*;
 use engine::manifest::Manifest;
 use engine::overrides::parse_set;
 use engine::presets::{AlsoTarget, ConfigFile, ExportConfig};
-use engine::session::{AnalysisCache, Session};
+use engine::session::{AnalysisCache, Partial, Session};
 use image::{ImageBuffer, Luma, Rgb};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -366,7 +366,7 @@ fn stops(d: &TempDir, r: &BatchRequest, what: &str, want: &str) {
     let engine = Engine::new().unwrap();
     let ends = [
         ("plan", plan(r.clone()).map(|_| ())),
-        ("export_config", engine.export_config(r).map(|_| ())),
+        ("check", engine.check(r.clone()).map(|_| ())),
         ("preflight", engine.preflight(r).map(|_| ())),
         ("also", also(d, r.clone())),
     ];
@@ -418,8 +418,8 @@ fn an_open_choice_writes_nothing() {
             "sdc.toml [export]: skipped \"also = vanilla\": not a value for this setting; write also = [\"vanilla\", \"cm\"] (or only one) in [export], or remove it",
         ]
     );
-    let config = Engine::new().unwrap().export_config(&r).unwrap_err();
-    assert_eq!(config.to_string(), says);
+    let checked = Engine::new().unwrap().check(r.clone()).map(|_| ());
+    assert_eq!(checked.unwrap_err().to_string(), says);
     assert!(also(&d, r).is_err());
     assert_eq!(tree(d.path()), before);
 }
@@ -511,7 +511,6 @@ fn a_decision_settles_the_target_and_the_preset() {
         assert_eq!(skipped(&events).len(), texts);
         assert_eq!(p.preset_id, "vanilla-compact");
         assert_eq!(p.target, engine::config::Target::Vanilla);
-        Engine::new().unwrap().export_config(r).unwrap();
     };
 
     put(&project, lost);
@@ -554,7 +553,7 @@ fn a_plan_only_request_is_never_executed() {
         assert_eq!(p.target, engine::config::Target::Cs);
         assert_eq!(p.jobs.len(), 3);
         let engine = Engine::new().unwrap();
-        engine.export_config(&r).unwrap();
+        engine.check(r.clone()).unwrap();
 
         let (cancel, cache) = (CancelToken::default(), AnalysisCache::default());
         let sink = Arc::new(VecSink::default());
@@ -583,6 +582,149 @@ fn a_plan_only_request_is_never_executed() {
         assert!(sink.take().is_empty());
         assert_eq!(tree(d.path()), before);
     }
+}
+
+/// The plan itself knows that it is a preview, whatever happens to its request.
+#[test]
+fn a_preview_stays_one_when_its_request_is_changed() {
+    let d = fixture();
+    put(&d.path().join("in/sdc.toml"), "target = \"vanila\"\n");
+    let mut r = req(&d);
+    r.plan_only = true;
+    let (mut p, _) = plan(r).unwrap();
+    p.request.plan_only = false;
+    let before = tree(d.path());
+    let rep = Reporter::new(Arc::new(VecSink::default()), "t");
+    let engine = Engine::new().unwrap();
+    let says = engine.run(p, &rep, &CancelToken::default()).unwrap_err();
+    assert!(says.to_string().contains("only a preview"), "{says}");
+    assert_eq!(tree(d.path()), before);
+}
+
+/// The signature leaves the list of skipped settings out, so the fast re-plan looks at it itself.
+#[test]
+fn a_fast_re_plan_stops_at_a_new_open_choice() {
+    let d = fixture();
+    let read = |entry: &str| {
+        let text = format!("[files.\"armor/rock.png\"]\n{entry}");
+        ConfigFile::read(&text, "sdc.toml", Origin::Project).unwrap()
+    };
+    let (session, cancel) = (Session::new().unwrap(), CancelToken::default());
+    let rep = Reporter::new(Arc::new(VecSink::default()), "t");
+    for plan_only in [false, true] {
+        let mut r = req(&d);
+        r.plan_only = plan_only;
+        r.project_config_inline = Some(read("format = \"bc7\"\n").0);
+        session.plan_and_keep(r.clone(), &rep, &cancel).unwrap();
+        for (entry, open) in [
+            ("format = \"bc1\"\nbogus = 1\n", false),
+            ("format = \"bc1\"\nvalidation.mips = \"al\"\n", true),
+        ] {
+            let (config, list) = read(entry);
+            assert_eq!(list.len(), 1);
+            let changed = [(
+                "armor/rock.png".to_string(),
+                Some(toml::from_str("format = \"bc1\"").unwrap()),
+            )];
+            r.project_config_inline = Some(config);
+            r.project_skips = list;
+            match session.replan_sets(&r, &changed, &rep, &cancel) {
+                Ok(p) => {
+                    assert!(plan_only || !open, "{entry}");
+                    assert_eq!(p.plan.request.project_skips, r.project_skips);
+                    let run = session.run(p.plan, &rep, &cancel);
+                    assert_eq!(run.is_err(), plan_only);
+                }
+                Err(Partial::NeedsFull(_)) => assert!(open && !plan_only, "{entry}"),
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+        // What the arguments decide is no open choice.
+        let (config, list) =
+            ConfigFile::read("target = \"skyrim\"\n", "sdc.toml", Origin::Project).unwrap();
+        r.project_config_inline = Some(config);
+        r.project_skips = list;
+        r.target = Some(engine::config::Target::Cs);
+        session.plan_and_keep(r.clone(), &rep, &cancel).unwrap();
+        assert!(session.replan_sets(&r, &[], &rep, &cancel).is_ok());
+    }
+}
+
+/// The CLI reads `[export]` before it plans: a project with thousands of entries is checked once for both.
+#[test]
+fn a_clean_project_is_checked_once() {
+    use engine::config_clean::profiles_tried;
+    let d = fixture();
+    let project = d.path().join("in/sdc.toml");
+    let entry = "[files.\"armor/rock.png\"]\nformat = \"bc7\"\n";
+    put(&project, &format!("{entry}[export]\nskip = [\"x\"]\n"));
+    let engine = Engine::new().unwrap();
+    let rep = Reporter::new(Arc::new(VecSink::default()), "t");
+    let (cancel, cache) = (CancelToken::default(), AnalysisCache::default());
+    let before = (up_front_checks(), profiles_tried().0);
+    let checked = engine.check(req(&d)).unwrap();
+    assert_eq!(checked.export().skip, ["x"]);
+    let p = engine.plan_checked(checked, &rep, &cancel, &cache).unwrap();
+    assert_eq!(p.jobs.len(), 3);
+    assert_eq!(
+        (up_front_checks(), profiles_tried().0),
+        (before.0 + 1, before.1)
+    );
+}
+
+/// A timing report counts as written.
+#[test]
+fn an_open_choice_leaves_no_timing_report() {
+    let d = fixture();
+    put(&d.path().join("in/sdc.toml"), "targt = \"vanilla\"\n");
+    let mut session = Session::new().unwrap();
+    session.set_profile_out(Some(d.path().join("profiles")));
+    let before = tree(d.path());
+    let rep = Reporter::new(Arc::new(VecSink::default()), "t");
+    assert!(session
+        .export(req(&d), &rep, &CancelToken::default())
+        .is_err());
+    assert_eq!(tree(d.path()), before);
+}
+
+/// `--config` can name the user config.
+#[test]
+fn one_file_in_both_places_is_reported_once() {
+    let d = fixture();
+    let file = d.path().join("config.toml");
+    let mut r = req(&d);
+    r.user_config = Some(file.clone());
+    r.project_config = Some(d.path().join("in").join("..").join("config.toml"));
+    put(
+        &file,
+        "bogus = 1\n[files.\"armor/rock.png\"]\nallow = [\"NOPE\", \"NOPE\"]\n",
+    );
+    let name = file.display();
+    assert_eq!(
+        skipped(&plan(r.clone()).unwrap().1),
+        [
+            format!("{name}: skipped \"bogus\": unknown setting"),
+            format!("{name}: skipped \"files\": [files] is only valid in a project sdc.toml"),
+            "config.toml [files.\"armor/rock.png\"]: skipped \"allow = NOPE\": unknown code".into(),
+            "config.toml [files.\"armor/rock.png\"]: skipped \"allow = NOPE\": unknown code".into(),
+        ]
+    );
+    // One place, wrong for a reason of its own in each layer.
+    put(&file, "files = 3\n");
+    let said = skipped(&plan(r.clone()).unwrap().1);
+    assert!(
+        said.len() == 2 && said[0].contains("only valid") && said[1].contains("files = 3"),
+        "{said:?}"
+    );
+    put(&file, "targt = \"vanilla\"\n");
+    stops(&d, &r, "targt", "target = \"cs\" or target = \"vanilla\"");
+
+    // Two files with the same text are two faults.
+    put(&file, "bogus = 1\n");
+    let other = d.path().join("other.toml");
+    put(&other, "bogus = 1\n");
+    r.project_config = Some(other);
+    assert_eq!(skipped(&plan(r).unwrap().1).len(), 2);
 }
 
 /// The engine can't see what the caller took out of an inline config, so the caller's list stops the run.

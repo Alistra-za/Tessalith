@@ -188,7 +188,7 @@ pub struct PresetFile {
     #[serde(default)]
     pub description: String,
     #[serde(default)]
-    #[schemars(schema_with = "crate::schemas::partial_profile_schema")]
+    #[schemars(schema_with = "crate::schemas::defaults_schema")]
     pub defaults: Value,
     #[serde(default)]
     #[schemars(schema_with = "crate::schemas::subtypes_schema")]
@@ -235,7 +235,7 @@ pub struct ConfigFile {
     pub preset: Option<String>,
     #[serde(default)]
     pub target: Option<Target>,
-    #[schemars(schema_with = "crate::schemas::partial_profile_schema")]
+    #[schemars(schema_with = "crate::schemas::defaults_schema")]
     #[serde(default)]
     pub defaults: Value,
     #[schemars(schema_with = "crate::schemas::subtypes_schema")]

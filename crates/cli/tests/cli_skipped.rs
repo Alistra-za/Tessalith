@@ -184,6 +184,59 @@ fn a_clean_project_lists_nothing() {
     }
 }
 
+/// `--target` settles the mode alone and `--preset` the preset alone.
+#[test]
+fn one_argument_settles_one_choice() {
+    let d = tempfile::tempdir().unwrap();
+    png(&d.path().join("in/wall.png"));
+    write(d.path(), "target = \"skyrim\"\npreset = 3\n", "");
+    for (settled, open) in [
+        (["--target", "cs"], "\"preset = 3\""),
+        (["--preset", "cs-quality"], "\"target = skyrim\""),
+    ] {
+        for more in [&[][..], &["--dry-run"]] {
+            let args = [&["convert", "in", "-o", "out"], &settled[..], more].concat();
+            let o = run(d.path(), &args, 2);
+            let e = text(&o.stderr);
+            assert!(e.lines().count() == 1 && e.contains(open), "{e}");
+            let o = run(d.path(), &[&args[..], &["--json"]].concat(), 2);
+            let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+            assert_eq!(format!("sdc: {}\n", v["message"].as_str().unwrap()), e);
+        }
+    }
+    // Not what was inside the mode's own table.
+    write(d.path(), "target = { validation.mips = \"all\" }\n", "");
+    let args = ["convert", "in", "-o", "out", "--target", "cs"];
+    let e = text(&run(d.path(), &args, 2).stderr);
+    assert!(e.contains("write validation.mips = \"all\""), "{e}");
+    assert!(!d.path().join("out").exists());
+}
+
+/// The folder of the timing reports too is made only for a run that starts.
+#[test]
+fn an_open_choice_makes_no_profile_folder() {
+    let d = tempfile::tempdir().unwrap();
+    png(&d.path().join("in/wall.png"));
+    // The last is seen only by the checks of the whole run.
+    for project in [
+        "targt = \"vanilla\"\n",
+        "[defaults]\nvalidation.mips = \"al\"\n",
+    ] {
+        write(d.path(), project, "");
+        for more in [&[][..], &["--dry-run"]] {
+            let o = common::sdc()
+                .current_dir(d.path())
+                .env("APPDATA", d.path().join("appdata"))
+                .env("SDC_PROFILE", d.path().join("out/profiles"))
+                .args([&["convert", "in", "-o", "out"], more].concat())
+                .output()
+                .unwrap();
+            assert_eq!(o.status.code(), Some(2), "{}", text(&o.stderr));
+            assert!(!d.path().join("out").exists());
+        }
+    }
+}
+
 /// Exit 2 before anything is written, with one line for each choice in either file.
 #[test]
 fn an_open_choice_stops_every_command() {

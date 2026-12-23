@@ -428,7 +428,7 @@ fn a_bad_legacy_value_does_not_break_a_plain_export() {
     let plain = fixture("");
     let eng = Engine::new().unwrap();
     // export_config parses only; check() is run by run_also.
-    let cfg = eng.export_config(&req(&bad)).unwrap();
+    let cfg = eng.check(req(&bad)).unwrap().export();
     assert!(cfg.also.is_empty() && cfg.check().is_err());
     let outs = |d: &TempDir| -> Vec<String> {
         let mut v: Vec<String> = plan(req(d))
@@ -447,7 +447,7 @@ fn a_bad_legacy_value_does_not_break_a_plain_export() {
     };
     assert_eq!(outs(&bad), outs(&plain));
     assert_eq!(
-        eng.export_config(&req(&plain)).unwrap(),
+        eng.check(req(&plain)).unwrap().export(),
         ExportConfig::default()
     );
 }

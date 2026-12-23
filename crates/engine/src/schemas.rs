@@ -260,6 +260,22 @@ pub fn partial_profile_schema(gen: &mut schemars::SchemaGenerator) -> schemars::
     schemars::json_schema!({ "$ref": format!("{prefix}{name}") })
 }
 
+/// `[defaults]`: a partial profile without `packing.fill`, which only a type or a file can set (Note FM16).
+pub fn defaults_schema(gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let prefix = defs_prefix(gen);
+    partial_profile_schema(gen);
+    let defs = gen.definitions_mut();
+    let mut packing = defs.get("PartialPackingSpec").cloned().unwrap_or_default();
+    if let Some(Value::Object(props)) = packing.get_mut("properties") {
+        props.remove("fill");
+    }
+    defs.insert("DefaultsPackingSpec".into(), packing);
+    let mut def = defs.get("PartialProfile").cloned().unwrap_or_default();
+    def["properties"]["packing"]["$ref"] = format!("{prefix}DefaultsPackingSpec").into();
+    defs.insert("Defaults".into(), def);
+    schemars::json_schema!({ "$ref": format!("{prefix}Defaults") })
+}
+
 /// Points `props.mips` at `FileMipSpec`, a copy of `PartialMipSpec` without `alpha_filter` (Note NQ5): `[files]`
 /// entries and `[[rules]]` overrides refuse that key (it is no `FIELD_PATHS` entry), so their schemas do not offer it.
 fn without_alpha_filter(gen: &mut schemars::SchemaGenerator, props: &mut Map<String, Value>) {

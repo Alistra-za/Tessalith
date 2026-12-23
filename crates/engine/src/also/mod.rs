@@ -1270,7 +1270,7 @@ fn run_phases(
             });
             r
         };
-    engine.preflight(&pbr_req)?;
+    let pbr_checked = engine.check(pbr_req.clone())?;
     if want_vanilla {
         engine.preflight(&phase_req(
             1,
@@ -1298,7 +1298,7 @@ fn run_phases(
     };
 
     // PBR phase: today's export into folder 0, unprefixed, so the GUI's PGPatcher-JSON rows match.
-    let pbr_plan = engine.plan_cached(pbr_req.clone(), rep, cancel, cache)?;
+    let pbr_plan = engine.plan_checked(pbr_checked, rep, cancel, cache)?;
     s.helper_lines = crate::helper::report::skipped_lines(&pbr_plan.helpers);
     let mut unmatched = Unmatched {
         keys: pbr_plan.unmatched_keys.clone(),
