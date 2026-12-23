@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const BASE_ID: &str = "sdc-base";
@@ -79,9 +80,9 @@ pub enum PresetError {
     /// project may hold, found in the user config (`config_clean::judge`).
     #[error("{0}")]
     Alias(String),
-    /// A preset that isn't loaded without the user's choice (Note PV): for each one the rest of its line, after the file.
-    #[error("{}", asks.iter().map(|a| format!("{file}{a}")).collect::<Vec<_>>().join("\n"))]
-    NeedsChoice { file: String, asks: Vec<String> },
+    /// Presets that aren't loaded without the user's choice (Note PV): for each choice the file and the rest of its line.
+    #[error("{}", .0.iter().map(|(file, ask)| format!("{file}{ask}")).collect::<Vec<_>>().join("\n"))]
+    NeedsChoice(Vec<(String, String)>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -737,8 +738,12 @@ pub fn leaf_paths(v: &Value, prefix: &str, out: &mut Vec<String>) {
 enum Source {
     Builtin,
     Inline,
-    /// The path as given (`Path::display`).
-    File(String),
+    File {
+        /// The path as given (`Path::display`).
+        label: String,
+        /// The path without links, to know the file under another name.
+        real: Option<PathBuf>,
+    },
 }
 
 impl Source {
@@ -746,17 +751,9 @@ impl Source {
         match self {
             Source::Builtin => SOURCE_BUILTIN,
             Source::Inline => SOURCE_INLINE,
-            Source::File(p) => p,
+            Source::File { label, .. } => label,
         }
     }
-}
-
-/// Whether a registry source is the file `path` (both canonicalised).
-fn same_file(source: &Source, path: &Path) -> bool {
-    matches!(source, Source::File(s) if matches!(
-        (std::fs::canonicalize(s), std::fs::canonicalize(path)),
-        (Ok(a), Ok(b)) if a == b
-    ))
 }
 
 /// Why `alias = "canonical"` is no suffix alias, by itself (spec §3.7): an alias is `[a-z0-9]+`, is neither a §6.1 suffix
@@ -796,8 +793,116 @@ pub(crate) fn embedded() -> &'static PresetRegistry {
     })
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CLEANED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: how many times this thread read a preset file, and how many times it cleaned a preset.
+#[cfg(feature = "test-hooks")]
+pub fn files_read() -> (usize, usize) {
+    (
+        READ.with(std::cell::Cell::get),
+        CLEANED.with(std::cell::Cell::get),
+    )
+}
+
+/// A preset without what can't be used.
+#[derive(Debug, Clone)]
+struct Cleaned {
+    preset: PresetFile,
+    /// The choices among them are settled: what is left of them in `asks` stops the run by itself, and the others do
+    /// nothing in a preset.
+    skipped: Vec<Skipped>,
+    /// The file and what to write, for each lost setting without which this is another preset, or one that checks less
+    /// (Note PV). With one of these it isn't loaded.
+    asks: Vec<(String, String)>,
+}
+
+impl Cleaned {
+    /// `None` when there is nothing to take out of `raw`, or it can't be used even so.
+    fn of(raw: &toml::Table, file: &str) -> Option<Cleaned> {
+        #[cfg(feature = "test-hooks")]
+        CLEANED.with(|n| n.set(n.get() + 1));
+        let (preset, mut skipped) = typed_preset(raw.clone(), file).ok()?;
+        if skipped.is_empty() {
+            return None;
+        }
+        let asks = skipped
+            .iter()
+            .filter(|s| matches!(s.choice, Some(ChoiceId::PresetBase | ChoiceId::Checks)))
+            .filter_map(|s| {
+                let nameless = Skipped {
+                    file: String::new(),
+                    ..s.clone()
+                };
+                Some((file.to_string(), nameless.ask()?))
+            })
+            .collect();
+        for s in &mut skipped {
+            s.settled = s.choice.is_some();
+        }
+        Some(Cleaned {
+            preset,
+            skipped,
+            asks,
+        })
+    }
+}
+
+/// A preset file, read once however often it is tried.
+#[derive(Debug)]
+struct Reading {
+    file: PathBuf,
+    real: Option<PathBuf>,
+    /// Empty when the file is no TOML.
+    raw: toml::Table,
+    strict: Result<PresetFile, PresetError>,
+    cleaned: OnceLock<Option<Cleaned>>,
+}
+
+impl Reading {
+    fn of(file: &Path, real: Option<PathBuf>) -> Reading {
+        #[cfg(feature = "test-hooks")]
+        READ.with(|n| n.set(n.get() + 1));
+        let label = file.display().to_string();
+        let named = |m: String| PresetError::Parse(format!("{label}: {m}"));
+        let table = config_text(file).and_then(|text| config_table(&text, &label));
+        let (raw, strict) = match table {
+            Ok(raw) => {
+                let strict = PresetFile::from_table(raw.clone(), &label).map_err(|e| match e {
+                    PresetError::Parse(m) => named(m),
+                    e => e,
+                });
+                (raw, strict)
+            }
+            Err(e) => (toml::Table::new(), Err(e)),
+        };
+        Reading {
+            file: file.to_path_buf(),
+            real,
+            raw,
+            strict,
+            cleaned: OnceLock::new(),
+        }
+    }
+
+    fn cleaned(&self) -> Option<&Cleaned> {
+        let clean = || Cleaned::of(&self.raw, &self.file.display().to_string());
+        self.cleaned.get_or_init(clean).as_ref()
+    }
+
+    fn source(&self) -> Source {
+        Source::File {
+            label: self.file.display().to_string(),
+            real: self.real.clone(),
+        }
+    }
+}
+
 /// A file of the user presets folder that isn't loaded.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct RefusedPreset {
     /// The file, or the folder when it can't be read.
     pub file: PathBuf,
@@ -807,38 +912,48 @@ pub struct RefusedPreset {
     pub reason: String,
     /// The reason as the error words it.
     error: String,
-    /// There is a file to read; false for a folder or an entry that can't be opened.
-    is_preset: bool,
+    /// It waits for the user's choice.
+    needs_choice: bool,
+    /// `file` is a preset file, not the folder.
+    is_entry: bool,
+    /// `None` when there was nothing to read.
+    reading: Option<Arc<Reading>>,
 }
 
 impl RefusedPreset {
-    fn unreadable(file: PathBuf, e: std::io::Error) -> Self {
+    fn unreadable(file: PathBuf, e: &std::io::Error, is_entry: bool) -> Self {
         RefusedPreset {
             file,
             id: None,
             reason: e.to_string(),
             error: e.to_string(),
-            is_preset: false,
+            needs_choice: false,
+            is_entry,
+            reading: None,
         }
     }
 
-    fn new(file: PathBuf, e: &PresetError) -> Self {
+    fn new(reading: Arc<Reading>, e: &PresetError) -> Self {
         let error = e.to_string();
+        let file = reading.file.clone();
         let reason = match e {
             // "skipped" is said of the file already.
-            PresetError::NeedsChoice { asks, .. } => asks
+            PresetError::NeedsChoice(asks) => asks
                 .iter()
-                .map(|a| a.trim_start_matches([':', ' ']).replacen("skipped ", "", 1))
+                .map(|(_, a)| a.trim_start_matches([':', ' ']).replacen("skipped ", "", 1))
                 .collect::<Vec<_>>()
                 .join("\n"),
             _ => bare_reason(&file.display().to_string(), &error).to_string(),
         };
+        let id = reading.raw.get("id").and_then(toml::Value::as_str);
         RefusedPreset {
             file,
-            id: None,
+            id: id.map(str::to_string),
             reason,
             error,
-            is_preset: true,
+            needs_choice: matches!(e, PresetError::NeedsChoice(_)),
+            is_entry: true,
+            reading: Some(reading),
         }
     }
 
@@ -851,40 +966,11 @@ impl RefusedPreset {
         .with_data(serde_json::json!({ "file": file, "reason": self.reason }))
     }
 
-    /// Its declared id is `id`; a file that declares none that can be read goes by its name.
-    fn is_named(&self, id: &str) -> bool {
-        match &self.id {
-            Some(own) => own == id,
-            None => {
-                self.is_preset
-                    && self
-                        .file
-                        .file_stem()
-                        .is_some_and(|s| s.eq_ignore_ascii_case(id))
-            }
-        }
+    /// The file says nothing of its id, but it is called `<id>.toml`.
+    fn is_called(&self, id: &str) -> bool {
+        let stem = self.file.file_stem().filter(|_| self.is_entry);
+        self.id.is_none() && stem.is_some_and(|s| s.eq_ignore_ascii_case(id))
     }
-}
-
-/// A preset without the settings in `skipped`. An error with what to write when one of them is a choice that makes it
-/// another preset, or one that checks less (Note PV). The other choices do nothing in a preset, so they are settled.
-fn without_choice(skipped: &mut [Skipped]) -> Result<(), PresetError> {
-    let asks: Vec<String> = skipped
-        .iter()
-        .filter(|s| matches!(s.choice, Some(ChoiceId::PresetBase | ChoiceId::Checks)))
-        .filter_map(|s| {
-            let file = String::new();
-            Skipped { file, ..s.clone() }.ask()
-        })
-        .collect();
-    if let (Some(first), false) = (skipped.first(), asks.is_empty()) {
-        let file = first.file.clone();
-        return Err(PresetError::NeedsChoice { file, asks });
-    }
-    for s in skipped {
-        s.settled = s.choice.is_some();
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, Default)]
@@ -996,41 +1082,32 @@ impl PresetRegistry {
     /// Load a user preset file. The same file already loaded (e.g. from the user folder) is not loaded again
     /// (Note T6); another file under a loaded id is refused (Note T7).
     pub fn add_file(&mut self, path: &Path) -> Result<String, PresetError> {
-        if let Some(id) = self.loaded_from(path) {
-            return Ok(id);
+        let real = std::fs::canonicalize(path).ok();
+        match self.loaded_from(real.as_deref()) {
+            Some(id) => Ok(id),
+            None => self.register(&Reading::of(path, real)),
         }
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| PresetError::Parse(format!("{}: {e}", path.display())))?;
-        self.insert_toml(&text, Source::File(path.display().to_string()))
-            .map_err(|e| match e {
-                PresetError::Parse(m) => PresetError::Parse(format!("{}: {m}", path.display())),
-                e => e,
-            })
     }
 
-    fn loaded_from(&self, path: &Path) -> Option<String> {
+    /// The preset that was read from the file `real`, under whatever name.
+    fn loaded_from(&self, real: Option<&Path>) -> Option<String> {
+        let real = real?;
+        let from =
+            |s: &Source| matches!(s, Source::File { real: Some(r), .. } if r.as_path() == real);
         let mut loaded = self.sources.iter();
-        loaded
-            .find(|(_, s)| same_file(s, path))
-            .map(|(id, _)| id.clone())
+        loaded.find(|(_, s)| from(s)).map(|(id, _)| id.clone())
     }
 
-    /// Loads `path`, which the strict reading refused with `refusal`, without the settings that can't be used. When there
-    /// is nothing to take out, or the file can't be used even so, `refusal` stands.
-    fn add_cleaned(&mut self, path: &Path, refusal: PresetError) -> Result<String, PresetError> {
-        let file = path.display().to_string();
-        let Ok(raw) = config_text(path).and_then(|text| config_table(&text, &file)) else {
-            return Err(refusal);
-        };
-        let Ok((p, mut skipped)) = typed_preset(raw.clone(), &file) else {
-            return Err(refusal);
-        };
-        if skipped.is_empty() {
-            return Err(refusal);
+    fn register(&mut self, r: &Reading) -> Result<String, PresetError> {
+        match self.loaded_from(r.real.as_deref()) {
+            Some(id) => Ok(id),
+            None => self.insert(r.strict.clone()?, r.raw.clone(), r.source()),
         }
-        without_choice(&mut skipped)?;
-        let id = self.insert(p, raw, Source::File(file))?;
-        self.skipped.insert(id.clone(), skipped);
+    }
+
+    fn register_cleaned(&mut self, r: &Reading, c: &Cleaned) -> Result<String, PresetError> {
+        let id = self.insert(c.preset.clone(), r.raw.clone(), r.source())?;
+        self.skipped.insert(id.clone(), c.skipped.clone());
         Ok(id)
     }
 
@@ -1039,23 +1116,41 @@ impl PresetRegistry {
     /// 1. the folder `dir`, as [`Self::add_dir`] loads it;
     /// 2. `files`, given by themselves. One that [`Self::add_file`] refuses is read without what can't be used; the error
     ///    is that of a file which can't be loaded even so;
-    /// 3. what step 1 refused, again and again until nothing more loads: as it is, since its base may have come, or
-    ///    without what can't be used.
+    /// 3. what step 1 refused, in the order of the paths, again and again until nothing more loads: as it is, since its
+    ///    base may have come, or without what can't be used.
     ///
     /// A preset without its `base`, its `target` or its checks isn't loaded. The warnings are [`Self::user_warnings`].
+    ///
+    /// [`PresetError::NeedsChoice`] says what each of `files` lacks. They are in the registry all the same, so that a
+    /// caller can find what else needs a choice; nothing may be made with it.
     pub fn add_user(
         &mut self,
         dir: Option<&Path>,
         files: &[PathBuf],
     ) -> Result<Vec<Warning>, PresetError> {
         self.refused = dir.map(|d| self.load_dir(d)).unwrap_or_default();
+        // `load_dir` lists them by when they were refused.
+        self.refused.sort_by(|a, b| a.file.cmp(&b.file));
+        let mut asks = vec![];
         for f in files {
-            if let Err(refusal) = self.add_file(f) {
-                self.add_cleaned(f, refusal)?;
+            let real = std::fs::canonicalize(f).ok();
+            if self.loaded_from(real.as_deref()).is_some() {
+                continue;
             }
+            let r = Reading::of(f, real);
+            let Err(refusal) = self.register(&r) else {
+                continue;
+            };
+            let c = r.cleaned().ok_or(refusal)?;
+            self.register_cleaned(&r, c)?;
+            asks.extend(c.asks.iter().cloned());
         }
         self.admit_refused();
-        Ok(self.user_warnings())
+        if asks.is_empty() {
+            Ok(self.user_warnings())
+        } else {
+            Err(PresetError::NeedsChoice(asks))
+        }
     }
 
     fn admit_refused(&mut self) {
@@ -1063,34 +1158,36 @@ impl PresetRegistry {
         while admitted {
             admitted = false;
             for r in std::mem::take(&mut self.refused) {
-                if !r.is_preset {
+                let Some(reading) = r.reading.clone() else {
                     self.refused.push(r);
                     continue;
-                }
-                match self.admit(&r.file) {
+                };
+                match self.admit(&reading) {
                     Ok(()) => admitted = true,
-                    Err(e) => self.refused.push(RefusedPreset::new(r.file, &e)),
+                    Err(e) => self.refused.push(RefusedPreset::new(reading, &e)),
                 }
             }
         }
-        for r in self.refused.iter_mut().filter(|r| r.is_preset) {
-            let table = config_text(&r.file).and_then(|text| config_table(&text, ""));
-            r.id = table
-                .ok()
-                .and_then(|t| Some(t.get("id")?.as_str()?.to_string()));
-        }
     }
 
-    fn admit(&mut self, path: &Path) -> Result<(), PresetError> {
-        // Given as a file too, and loaded as that: it stays, whatever its check says.
-        if let Some(id) = self.loaded_from(path) {
-            return self.check_preset(&id);
+    fn admit(&mut self, r: &Reading) -> Result<(), PresetError> {
+        // Given as a file too, and loaded as that: it stays, whatever its check says. One that was cleaned is listed by
+        // what it lost.
+        if let Some(id) = self.loaded_from(r.real.as_deref()) {
+            return match self.skipped.contains_key(&id) {
+                true => Ok(()),
+                false => self.check_preset(&id),
+            };
         }
-        let strict = self.add_file(path).and_then(|id| self.keep_checked(&id));
+        let strict = self.register(r).and_then(|id| self.keep_checked(&id));
         let Err(refusal) = strict else {
             return Ok(());
         };
-        let id = self.add_cleaned(path, refusal)?;
+        let c = r.cleaned().ok_or(refusal)?;
+        if !c.asks.is_empty() {
+            return Err(PresetError::NeedsChoice(c.asks.clone()));
+        }
+        let id = self.register_cleaned(r, c)?;
         self.keep_checked(&id)
     }
 
@@ -1102,50 +1199,51 @@ impl PresetRegistry {
         checked
     }
 
-    /// Reads each preset that `ids` are built on again without what can't be used, where it holds such a setting; true
-    /// when there was one. For a run that a preset stops: [`Self::add_file`] loads one with a fault that only the check of
-    /// its use finds, and a config can hide that fault. The error is that of a preset which can't be used even so.
-    pub fn clean_used(&mut self, ids: &[String]) -> Result<bool, PresetError> {
-        let mut used: Vec<String> = vec![];
-        for id in ids {
-            let mut next = Some(id.as_str());
-            while let Some(p) = next.and_then(|id| self.presets.get(id)) {
-                if used.contains(&p.id) {
-                    break;
-                }
-                used.push(p.id.clone());
-                next = p.base.as_deref();
-            }
-        }
-        let mut cleaned = false;
-        for id in used {
-            if self.is_builtin(&id) || self.skipped.contains_key(&id) || self.judge(&id).is_ok() {
-                continue;
-            }
-            let file = self.sources[&id].label().to_string();
-            let Ok((p, mut skipped)) = typed_preset(self.tables[&id].clone(), &file) else {
-                continue;
+    /// For a command that a preset stops: [`Self::add_file`] loads one with a fault that only its use finds. Reads again,
+    /// without what can't be used, the presets that keep one of `chains` (ids, root base first) from passing `passes`, and
+    /// no other: one whose own chain passes keeps its text and its hash, whatever is in it. True when there was one.
+    ///
+    /// The error is every choice these presets need; as after [`Self::add_user`], nothing may be made with the registry.
+    pub fn clean_failing(
+        &mut self,
+        chains: &[Vec<String>],
+        passes: impl Fn(&[&PresetFile]) -> bool,
+    ) -> Result<bool, PresetError> {
+        let (mut cleaned, mut asks) = (false, vec![]);
+        for ids in chains {
+            let up_to = |r: &Self, n: usize| {
+                let chain: Vec<_> = ids[..n].iter().filter_map(|id| r.get(id)).collect();
+                passes(&chain)
             };
-            if skipped.is_empty() {
+            if up_to(self, ids.len()) {
                 continue;
             }
-            without_choice(&mut skipped)?;
-            // Its id and its aliases passed the strict reading, so both stay.
-            self.presets.insert(id.clone(), p);
-            self.skipped.insert(id, skipped);
-            cleaned = true;
+            // From the root, so that each is tried over bases that pass.
+            for (n, id) in (1..).zip(ids) {
+                if self.skipped.contains_key(id) || up_to(self, n) {
+                    continue;
+                }
+                let (Some(raw), Some(source)) = (self.tables.get(id), self.sources.get(id)) else {
+                    continue;
+                };
+                let Some(c) = Cleaned::of(raw, source.label()) else {
+                    continue;
+                };
+                // Its id and its aliases passed the strict reading, so both stay.
+                self.presets.insert(id.clone(), c.preset);
+                self.skipped.insert(id.clone(), c.skipped);
+                asks.extend(c.asks);
+                cleaned = true;
+            }
         }
         if cleaned {
             self.admit_refused();
         }
-        Ok(cleaned)
-    }
-
-    /// The check of a preset by itself, over the default preset instead of its own base.
-    fn judge(&self, id: &str) -> Result<(), PresetError> {
-        let mut chain = embedded().chain(DEFAULT_PRESET)?;
-        chain.extend(self.presets.get(id));
-        check_chain(&chain, &[], Target::Cs)
+        if asks.is_empty() {
+            Ok(cleaned)
+        } else {
+            Err(PresetError::NeedsChoice(asks))
+        }
     }
 
     /// The presets whose suffix aliases are in use, in id order.
@@ -1156,8 +1254,15 @@ impl PresetRegistry {
     /// One CFG-PRESET-SKIPPED for each file that isn't loaded, then one CFG-SKIPPED for each setting that was taken out of
     /// a loaded preset.
     pub fn user_warnings(&self) -> Vec<Warning> {
-        let refused = self.refused.iter().map(RefusedPreset::warning);
+        self.warnings_without(None)
+    }
+
+    /// [`Self::user_warnings`] without the refused file that `id` means: what is said of the id says why.
+    pub fn warnings_without(&self, id: Option<&str>) -> Vec<Warning> {
+        let said = id.and_then(|id| Some(&self.refused_as(id)?.file));
+        let refused = self.refused.iter().filter(|r| Some(&r.file) != said);
         refused
+            .map(RefusedPreset::warning)
             .chain(self.skipped().map(Skipped::warning))
             .collect()
     }
@@ -1173,7 +1278,7 @@ impl PresetRegistry {
     }
 
     /// `e` with the reason of the file, when it is about an id whose file was refused.
-    pub(crate) fn name_refused(&self, e: PresetError) -> PresetError {
+    pub fn name_refused(&self, e: PresetError) -> PresetError {
         match e {
             PresetError::Unknown(id) => match self.refused_as(&id) {
                 Some(r) => PresetError::Refused {
@@ -1187,10 +1292,43 @@ impl PresetRegistry {
         }
     }
 
-    /// The refused file that `id` means, when no preset has that id.
+    /// The refused file that `id` means, when no preset has that id: the first that declares it, or else the first that
+    /// is called like it and declares none that can be read.
     pub fn refused_as(&self, id: &str) -> Option<&RefusedPreset> {
-        let mut refused = self.refused.iter();
-        refused.find(|r| !self.presets.contains_key(id) && r.is_named(id))
+        if self.presets.contains_key(id) {
+            return None;
+        }
+        let find = |means: &dyn Fn(&RefusedPreset) -> bool| self.refused.iter().find(|r| means(r));
+        find(&|r| r.id.as_deref() == Some(id)).or_else(|| find(&|r| r.is_called(id)))
+    }
+
+    /// The first id that isn't loaded, from `id` down its bases.
+    pub fn missing_from<'a>(&'a self, id: &'a str) -> Option<&'a str> {
+        let mut next = Some(id);
+        // No longer than every preset once, so a cycle ends too.
+        for _ in 0..=self.presets.len() {
+            match self.presets.get(next?) {
+                Some(p) => next = p.base.as_deref(),
+                None => return next,
+            }
+        }
+        None
+    }
+
+    /// The reason of each refused file that waits for the user's choice and that one of `ids` is built on, once.
+    pub(crate) fn choices_missing_from<'a>(
+        &'a self,
+        ids: impl Iterator<Item = &'a str>,
+    ) -> Vec<String> {
+        let missing: BTreeSet<&str> = ids.filter_map(|id| self.missing_from(id)).collect();
+        missing
+            .into_iter()
+            .filter(|id| self.refused_as(id).is_some_and(|r| r.needs_choice))
+            .map(|id| {
+                self.name_refused(PresetError::Unknown(id.into()))
+                    .to_string()
+            })
+            .collect()
     }
 
     pub fn get(&self, id: &str) -> Option<&PresetFile> {
@@ -1268,7 +1406,7 @@ impl PresetRegistry {
         let rd = match std::fs::read_dir(dir) {
             Ok(rd) => rd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return vec![],
-            Err(e) => return vec![RefusedPreset::unreadable(dir.into(), e)],
+            Err(e) => return vec![RefusedPreset::unreadable(dir.into(), &e, false)],
         };
         let mut out = vec![];
         let mut files: Vec<PathBuf> = vec![];
@@ -1277,7 +1415,7 @@ impl PresetRegistry {
                 Ok(e) => e.path(),
                 // The entry's name is unknown, so the warning names the folder.
                 Err(e) => {
-                    out.push(RefusedPreset::unreadable(dir.into(), e));
+                    out.push(RefusedPreset::unreadable(dir.into(), &e, false));
                     continue;
                 }
             };
@@ -1291,16 +1429,17 @@ impl PresetRegistry {
             match std::fs::metadata(&p) {
                 Ok(m) if m.is_file() => files.push(p),
                 Ok(_) => {}
-                Err(e) => out.push(RefusedPreset::unreadable(p, e)),
+                Err(e) => out.push(RefusedPreset::unreadable(p, &e, true)),
             }
         }
         files.sort();
         let mut loaded = vec![];
-        let mut pending = files;
+        let read = |f: PathBuf| Arc::new(Reading::of(&f, std::fs::canonicalize(&f).ok()));
+        let mut pending: Vec<_> = files.into_iter().map(read).collect();
         loop {
             let mut refused = vec![];
             for f in pending {
-                match self.add_file(&f) {
+                match self.register(&f) {
                     Ok(id) => loaded.push((id, f)),
                     Err(e) => refused.push((f, e)),
                 }

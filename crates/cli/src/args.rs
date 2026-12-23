@@ -5,7 +5,7 @@ use engine::codes::Code;
 use engine::config::Target;
 use engine::overrides::{is_selector, parse_set, Scope, SetOverride, SUBTYPE_FIELD};
 use engine::policy::AcceptSuggestions;
-use engine::presets::PresetRegistry;
+use engine::presets::{PresetError, PresetRegistry};
 use engine::schemas::SchemaKind;
 use std::path::PathBuf;
 
@@ -492,8 +492,11 @@ pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, Str
             let path = PathBuf::from(p);
             let mut reg = PresetRegistry::builtin().map_err(|e| format!("--preset {p}: {e}"))?;
             r.preset_files.push(path);
-            reg.add_user(None, &r.preset_files)
-                .map_err(|e| format!("--preset {p}: {e}"))?;
+            match reg.add_user(None, &r.preset_files) {
+                // What it needs the user to choose is asked with the choices of the configs.
+                Ok(_) | Err(PresetError::NeedsChoice(_)) => {}
+                Err(e) => return Err(format!("--preset {p}: {e}")),
+            }
             r.preset = reg.user_presets().first().map(|(id, _)| id.to_string());
         }
         Some(p) => r.preset = Some(p.clone()),

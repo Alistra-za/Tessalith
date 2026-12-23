@@ -305,7 +305,8 @@ fn a_preset_waits_for_its_base() {
                 let mut r = req(d.path());
                 r.preset = Some("child".into());
                 if base_dir == "given" {
-                    // The strict parse has to refuse it: nothing else asks for this file by itself.
+                    // A fault that the strict parse sees; `a_folder_preset_on_a_given_base_with_a_late_fault_stops` has the
+                    // other kind.
                     let bogus = if base.is_empty() { "" } else { "bogus = 1\n" };
                     put(
                         ground.clone(),
@@ -392,14 +393,335 @@ fn a_preset_that_checks_less_is_refused() {
         let lead = format!("{}: skipped ", given.display());
         assert_eq!(says, format!("{lead}{want}"));
     }
+}
 
-    // What the project's file asks comes first.
-    put(given.clone(), &checks);
+/// Checks that ended up in the table of the aliases are lost with it.
+#[test]
+fn a_check_in_the_alias_table_is_asked_for() {
+    for table in [
+        "[suffix_aliases.zz9]\nvalidation.mips = \"all\"\n",
+        "[suffix_aliases.validation]\nmips = \"all\"\n",
+    ] {
+        let d = fixture();
+        let text = preset("mine", "fast-preview", table);
+        let file = put(d.path().join("presets/mine.toml"), &text);
+        let (_, events) = plan(req(d.path())).unwrap();
+        assert_eq!(codes(&said(&events)), [REFUSED], "{table}");
+        let mut r = req(d.path());
+        r.user_presets = None;
+        r.preset_files = vec![file];
+        let says = says(r);
+        assert!(says.contains("write validation.mips = \"all\""), "{says}");
+    }
+}
+
+/// One error asks for everything: what the project's file lost and what each preset in use did, whichever way it was found.
+#[test]
+fn every_open_choice_is_in_one_error() {
+    let d = fixture();
+    let project = "target = \"skyrim\"\n[defaults]\nvalidation.mips = \"al\"\n";
+    put(d.path().join("in/sdc.toml"), project);
+    let late = |id: &str, rest: &str| {
+        let tables = format!("[defaults]\nvalidation.mips = \"of\"\n{rest}");
+        preset(id, "cs-quality", &tables)
+    };
+    let early = |id: &str| preset(id, "cs-quality", "target = \"skyrim\"\n");
+    let alias = "[suffix_aliases]\nzz9 = \"d\"\n";
+    let (folder, given) = (d.path().join("presets"), d.path().join("given"));
+    for (chosen, files, asked) in [
+        // Found by the check of the run, by the strict reading, and one of each.
+        (late("mine", ""), vec![], ["mine.toml"].as_slice()),
+        (early("mine"), vec![], &["mine.toml"]),
+        (
+            early("mine"),
+            vec![late("other", alias)],
+            &["mine.toml", "other.toml"],
+        ),
+        (
+            late("mine", ""),
+            vec![early("other")],
+            &["mine.toml", "other.toml"],
+        ),
+        (
+            early("mine"),
+            vec![early("other")],
+            &["mine.toml", "other.toml"],
+        ),
+    ] {
+        for in_folder in [false, true] {
+            let _ = std::fs::remove_dir_all(&folder);
+            let dir = if in_folder { &folder } else { &given };
+            let mine = put(dir.join("mine.toml"), &chosen);
+            let mut r = req(d.path());
+            r.preset = Some("mine".into());
+            if !in_folder {
+                r.preset_files.push(mine);
+            }
+            for text in &files {
+                r.preset_files.push(put(given.join("other.toml"), text));
+            }
+            let says = says(r);
+            let lines: Vec<&str> = says.lines().collect();
+            assert_eq!(lines.len(), 2 + asked.len(), "{says}");
+            for part in [
+                "sdc.toml: skipped \"target",
+                "sdc.toml: skipped \"validation",
+            ] {
+                assert_eq!(
+                    lines.iter().filter(|l| l.starts_with(part)).count(),
+                    1,
+                    "{says}"
+                );
+            }
+            for file in asked {
+                assert_eq!(
+                    lines.iter().filter(|l| l.contains(file)).count(),
+                    1,
+                    "{says}"
+                );
+            }
+        }
+    }
+}
+
+/// Neither file loads today, so the first one by name wins what both claim, whatever each was refused for.
+#[test]
+fn refused_files_are_tried_in_file_order() {
+    let early =
+        |size: &str| format!("bogus = 1\n[defaults]\nresize_floor = 1\nresize = \"{size}\"\n");
+    let late =
+        |size: &str| format!("[defaults]\nbogus = 1\nresize_floor = 1\nresize = \"{size}\"\n");
+    for (first, second) in [
+        (early("half"), late("quarter")),
+        (late("half"), early("quarter")),
+        (early("half"), early("quarter")),
+    ] {
+        for (ids, aliases, stem) in [
+            (["mine", "mine"], "", "rock"),
+            (["one", "two"], "[suffix_aliases]\nzz9 = \"d\"\n", "cup"),
+        ] {
+            let d = fixture();
+            let dir = d.path().join("presets");
+            for ((name, version), (id, text)) in [("a.toml", "first"), ("b.toml", "second")]
+                .into_iter()
+                .zip(ids.into_iter().zip([&first, &second]))
+            {
+                let text = preset(id, "cs-quality", &format!("{text}{aliases}"));
+                let text = text.replace("version = \"1\"", &format!("version = \"{version}\""));
+                put(dir.join(name), &text);
+            }
+            let mut r = req(d.path());
+            if ids[0] == ids[1] {
+                r.preset = Some("mine".into());
+            }
+            let ((_, records, _), said) = run(r);
+            assert_eq!(codes(&said), [REFUSED, SKIPPED]);
+            assert!(said[0].1.contains("b.toml"), "{said:?}");
+            let (key, record) = records.iter().find(|(key, _)| key.contains(stem)).unwrap();
+            assert_eq!(record["preset"]["version"], "first", "{key}");
+            // The height, in the header of the file on disk.
+            let dds = std::fs::read(d.path().join("out").join(key)).unwrap();
+            assert_eq!(dds[12..16], 16u32.to_le_bytes(), "{key}");
+        }
+    }
+}
+
+/// Another preset's fault is no reason to touch one that this run can use as it is, even where they share a chain.
+#[test]
+fn a_preset_that_passes_keeps_its_hash_beside_one_that_fails() {
+    for base in ["cs-quality", "mine"] {
+        let d = fixture();
+        put(
+            d.path().join("in/sdc.toml"),
+            "[defaults]\nformat = \"bc7\"\n",
+        );
+        let hidden = "[defaults]\nformat = \"bc9\"\n";
+        let mine = put(
+            d.path().join("mine.toml"),
+            &preset("mine", "cs-quality", hidden),
+        );
+        let mut r = req(d.path());
+        r.preset = Some("mine".into());
+        r.preset_files = vec![mine];
+        let (today, none) = run(r.clone());
+        assert_eq!(none, []);
+
+        let other = "[defaults]\nbogus = 1\n[suffix_aliases]\nxx9 = \"d\"\n";
+        r.preset_files.push(put(
+            d.path().join("other.toml"),
+            &preset("other", base, other),
+        ));
+        let (now, said) = run(r);
+        assert_eq!(now, today, "{base}");
+        assert_eq!(codes(&said), [SKIPPED]);
+        assert!(said[0].1.contains("other.toml"), "{said:?}");
+    }
+}
+
+/// The chosen preset hides its base's fault, so the base keeps its text while another preset is cleaned.
+#[test]
+fn a_base_whose_fault_is_hidden_keeps_its_hash() {
+    let d = fixture();
+    let late = |format: &str| format!("[defaults]\nformat = \"{format}\"\n");
     let mut r = req(d.path());
-    r.preset_files = vec![given];
     r.preset = Some("mine".into());
-    put(d.path().join("in/sdc.toml"), "target = \"skyrim\"\n");
-    assert!(says(r).starts_with("sdc.toml: skipped \"target = skyrim\""));
+    r.preset_files = vec![
+        put(
+            d.path().join("ground.toml"),
+            &preset("ground", "cs-quality", &late("bc9")),
+        ),
+        put(
+            d.path().join("mine.toml"),
+            &preset("mine", "ground", &late("bc7")),
+        ),
+    ];
+    let (today, none) = run(r.clone());
+    assert_eq!(none, []);
+    let other = "[defaults]\nbogus = 1\n[suffix_aliases]\nxx9 = \"d\"\n";
+    let other = put(
+        d.path().join("other.toml"),
+        &preset("other", "cs-quality", other),
+    );
+    r.preset_files.push(other);
+    let (now, said) = run(r);
+    assert_eq!(now, today);
+    assert_eq!(codes(&said), [SKIPPED]);
+    assert!(said[0].1.contains("other.toml"), "{said:?}");
+}
+
+/// A preview stands in for a chosen preset that isn't there, not for the missing base of one that is.
+#[test]
+fn a_preview_stops_at_a_missing_base() {
+    let d = fixture();
+    let mut r = req(d.path());
+    r.plan_only = true;
+    r.preset = Some("mine".into());
+    r.preset_files = vec![put(d.path().join("mine.toml"), &preset("mine", "nope", ""))];
+    assert_eq!(says(r), "unknown preset 'nope'");
+}
+
+/// An accepted limit: the folder's preset can't be checked over a base whose fault only shows in use, and nothing uses that
+/// base by itself. Choosing it stops with the reason, as before.
+#[test]
+fn a_folder_preset_on_a_given_base_with_a_late_fault_stops() {
+    let d = fixture();
+    let child = put(
+        d.path().join("presets/child.toml"),
+        &preset("child", "ground", ""),
+    );
+    let late = preset("ground", "cs-quality", "[defaults]\nbogus = 1\n");
+    let mut r = req(d.path());
+    r.preset_files = vec![put(d.path().join("ground.toml"), &late)];
+    let (_, events) = plan(r.clone()).unwrap();
+    assert_eq!(codes(&said(&events)), [REFUSED]);
+    r.preset = Some("child".into());
+    let says = says(r);
+    let lead = format!("preset 'child' was skipped: {}: ", child.display());
+    assert!(
+        says.starts_with(&lead) && says.contains("`bogus`"),
+        "{says}"
+    );
+}
+
+/// The file that declares the id, not one that is only called like it; the name counts when the file says nothing.
+#[test]
+fn a_refused_preset_is_known_by_the_id_it_declares() {
+    let d = fixture();
+    let dir = d.path().join("presets");
+    let named = put(dir.join("mine.toml"), "id = [\n");
+    // Both are refused by the strict reading, so nothing but the id puts this one first.
+    let no_version = preset("mine", "nope", "").replace("version = \"1\"\n", "");
+    let declares = put(dir.join("z.toml"), &no_version);
+    let mut r = req(d.path());
+    r.preset = Some("mine".into());
+    let lead = |file: &Path| format!("preset 'mine' was skipped: {}: ", file.display());
+    let stop = says(r.clone());
+    assert!(stop.starts_with(&lead(&declares)), "{stop}");
+    r.plan_only = true;
+    let all = said(&plan(r.clone()).unwrap().1);
+    assert_eq!(codes(&all), [REFUSED, SKIPPED]);
+    assert!(
+        all[0].1.contains("mine.toml") && all[1].1.contains("z.toml"),
+        "{all:?}"
+    );
+
+    // An id is compared as the registry does, a file name as Windows does.
+    r.plan_only = false;
+    std::fs::remove_file(&declares).unwrap();
+    assert!(says(r.clone()).starts_with(&lead(&named)));
+    std::fs::write(&named, preset("mine", "nope", "")).unwrap();
+    r.preset = Some("Mine".into());
+    assert_eq!(says(r.clone()), "unknown preset 'Mine'");
+
+    // A link to nothing.
+    std::fs::remove_file(&named).unwrap();
+    // A junction, which needs no privilege.
+    #[cfg(windows)]
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .args([&named, &dir.join("gone")])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(dir.join("gone"), &named).is_ok();
+    if !made {
+        eprintln!("skipped: a link cannot be created here");
+        return;
+    }
+    r.preset = Some("mine".into());
+    let says = says(r);
+    assert!(says.starts_with(&lead(&named)), "{says}");
+}
+
+/// The chain of a suffix alias names the refused file as the chosen preset's does.
+#[test]
+fn an_alias_preset_on_a_refused_base_names_the_file() {
+    let d = fixture();
+    let broken = preset("ground", "cs-quality", "").replace("version = \"1\"\n", "");
+    let broken = put(d.path().join("presets").join("broken.toml"), &broken);
+    let mut r = req(d.path());
+    let alias = preset("other", "ground", "[suffix_aliases]\nzz9 = \"d\"\n");
+    r.preset_files = vec![put(d.path().join("other.toml"), &alias)];
+    let says = says(r);
+    let lead = format!("preset 'ground' was skipped: {}: ", broken.display());
+    assert!(
+        says.starts_with(&lead) && says.contains("version"),
+        "{says}"
+    );
+}
+
+/// A preset for one suffix needs no base, though it could not be chosen. In the folder and given by itself it is used, so
+/// nothing says that it was skipped.
+#[test]
+fn a_given_file_that_was_cleaned_is_not_refused_as_well() {
+    let d = fixture();
+    let text = "schema_version = 1\nid = \"mine\"\nversion = \"1\"\nbogus = 1\n[subtypes.diffuse]\nformat = \"bc1\"\n[suffix_aliases]\nzz9 = \"d\"\n";
+    let mut r = req(d.path());
+    r.preset_files = vec![put(d.path().join("presets/mine.toml"), text)];
+    let ((_, records, _), said) = run(r);
+    let (_, cup) = records.iter().find(|(key, _)| key.contains("cup")).unwrap();
+    assert_eq!(cup["preset"]["id"], "mine");
+    assert_eq!(codes(&said), [SKIPPED], "{said:?}");
+}
+
+/// The registry keeps what the file says beside what is used of it, and forgets both together.
+#[test]
+fn a_cleaned_preset_keeps_its_text_until_it_is_removed() {
+    let d = tempfile::tempdir().unwrap();
+    let text = preset(
+        "mine",
+        "cs-quality",
+        "bogus = 1\n[defaults]\nformat = \"bc9\"\n[suffix_aliases]\nzz9 = \"d\"\n",
+    );
+    put(d.path().join("mine.toml"), &text);
+    let mut r = PresetRegistry::builtin().unwrap();
+    r.add_user(Some(d.path()), &[]).unwrap();
+    assert_eq!(r.table("mine"), Some(&toml::from_str(&text).unwrap()));
+    assert!(r.get("mine").unwrap().defaults.get("format").is_none());
+    assert_eq!(r.skipped().count(), 2);
+    r.remove("mine");
+    assert!(r.table("mine").is_none() && r.get("mine").is_none());
+    assert_eq!((r.alias_for("zz9"), r.skipped().count()), (None, 0));
 }
 
 /// `helper.fills` does something in `[files]` only, so its loss leaves a preset as it is and asks nothing.
@@ -468,7 +790,11 @@ fn each_preset_skip_is_reported_once() {
     put(dir.join("b.toml"), &bad("b", "c"));
     let last = put(dir.join("c.toml"), &bad("c", "cs-quality"));
     put(dir.join("d.toml"), &bad("d", "nope"));
+    let before = engine::presets::files_read();
     let (_, events) = plan(req(d.path())).unwrap();
+    let after = engine::presets::files_read();
+    // However many tries a file takes.
+    assert_eq!((after.0 - before.0, after.1 - before.1), (4, 4));
     let all = said(&events);
     assert_eq!(codes(&all), [REFUSED, SKIPPED, SKIPPED, SKIPPED]);
     assert!(all[0].1.contains("unknown preset 'nope'"), "{all:?}");

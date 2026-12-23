@@ -2935,9 +2935,13 @@ impl Engine {
 
     fn setup(&self, req: &BatchRequest) -> Result<Setup, EngineError> {
         let mut registry = self.registry.clone();
-        let mut warnings = registry
-            .add_user(req.user_presets.as_deref(), &req.preset_files)
-            .map_err(config_err)?;
+        // What the presets need the user to choose. The checks go on, to ask for everything at once.
+        let mut asked = vec![];
+        match registry.add_user(req.user_presets.as_deref(), &req.preset_files) {
+            Ok(_) => {}
+            Err(e @ PresetError::NeedsChoice(_)) => asked.push(e.to_string()),
+            Err(e) => return Err(config_err(e)),
+        }
         let mut sources = config_sources(req)?;
         let mut checked = check_sources(req, &registry, &sources);
         if matches!(checked, Err(EngineError::Config(_))) {
@@ -2953,29 +2957,32 @@ impl Engine {
         if matches!(checked, Err(EngineError::Config(_))) {
             match clean_presets(req, &mut registry, &sources) {
                 Ok(false) => {}
-                Ok(true) => {
-                    checked = check_sources(req, &registry, &sources);
-                    warnings = registry.user_warnings();
-                }
-                Err(e) => checked = Err(e),
+                Ok(true) => checked = check_sources(req, &registry, &sources),
+                Err(e) => asked.push(e.to_string()),
             }
         }
         settle(req, &mut sources);
         let skipped = skipped_settings(&sources);
         // Before the check's own error, which can come from what is used meanwhile.
-        let open: Vec<String> = skipped.iter().filter_map(|s| s.ask()).collect();
-        if !open.is_empty() && !req.plan_only {
+        let mut open: Vec<String> = skipped.iter().filter_map(|s| s.ask()).collect();
+        let chosen = chosen_of(req, &sources);
+        let in_use = chosen
+            .as_deref()
+            .into_iter()
+            .chain(registry.alias_presets());
+        open.extend(registry.choices_missing_from(in_use));
+        if !asked.is_empty() || (!open.is_empty() && !req.plan_only) {
+            open.extend(asked);
             return Err(EngineError::Config(open.join("\n")));
         }
-        let (target, target_src, preset_id) = checked?;
-        // Only a `plan_only` request gets here with a chosen preset that isn't loaded.
-        let missing = missing_preset(req, &registry, &sources);
-        if let Some(r) = missing.as_ref().and_then(|(id, _)| registry.refused_as(id)) {
-            let file = r.file.display().to_string();
-            warnings.retain(|w| {
-                w.code != Code::CfgPresetSkipped || w.data["file"].as_str() != Some(file.as_str())
-            });
+        let lost = chosen.as_deref().and_then(|id| registry.missing_from(id));
+        if let Some(id) = lost.filter(|id| !req.plan_only || Some(*id) != chosen.as_deref()) {
+            let unknown = PresetError::Unknown(id.to_string());
+            return Err(preset_err(registry.name_refused(unknown)));
         }
+        let (target, target_src, preset_id) = checked?;
+        let mut warnings = registry.warnings_without(lost);
+        let missing = lost.and_then(|id| missing_preset(req, &registry, &sources, id));
         let theirs = req.project_config_inline.is_some();
         warnings.extend(
             skipped
@@ -2983,7 +2990,7 @@ impl Engine {
                 .filter(|s| !(theirs && s.origin == Origin::Project))
                 .map(|s| s.warning()),
         );
-        warnings.extend(missing.map(|(_, entry)| entry.warning()));
+        warnings.extend(missing.map(|entry| entry.warning()));
         let [user_config, project_config] = sources.map(|s| s.map(|s| s.config));
         Ok(Setup {
             registry,
@@ -6436,17 +6443,20 @@ pub(crate) fn check_file_overrides(p: &Prepared, ovs: &[&SetOverride]) -> Result
     Ok(())
 }
 
-/// The chosen preset when it isn't loaded: its id, and the entry that names it where it is chosen.
+/// [`chosen_preset`] of `req` and its configs.
+fn chosen_of(req: &BatchRequest, sources: &[Option<ConfigSource>; 2]) -> Option<String> {
+    let [user, project] = sources.each_ref().map(|s| s.as_ref().map(|s| &s.config));
+    chosen_preset(req.preset.as_deref(), project, user)
+}
+
+/// The entry for the chosen preset `id`, which isn't loaded, where it is chosen.
 fn missing_preset(
     req: &BatchRequest,
     registry: &PresetRegistry,
     sources: &[Option<ConfigSource>; 2],
-) -> Option<(String, Skipped)> {
-    let [user, project] = sources.each_ref().map(|s| s.as_ref().map(|s| &s.config));
-    let id = chosen_preset(req.preset.as_deref(), project, user)?;
-    if registry.get(&id).is_some() {
-        return None;
-    }
+    id: &str,
+) -> Option<Skipped> {
+    let project = sources[1].as_ref().map(|s| &s.config);
     let (origin, file) = if req.preset.is_some() {
         (Origin::Project, "--preset".to_string())
     } else if project.is_some_and(|c| c.preset.is_some()) {
@@ -6459,27 +6469,49 @@ fn missing_preset(
         let path = req.user_config.as_deref()?;
         (Origin::User, path.display().to_string())
     };
-    let why = match registry.refused_as(&id) {
+    let why = match registry.refused_as(id) {
         Some(r) => format!("{} was skipped: {}", r.file.display(), r.reason),
         None => "the preset is not installed".to_string(),
     };
-    let entry = preset_not_loaded(origin, file, &id, &why);
-    Some((id, entry))
+    Some(preset_not_loaded(origin, file, id, &why))
 }
 
-/// [`PresetRegistry::clean_used`] for the presets this run uses: the chosen one, and those with a suffix alias.
+/// [`PresetRegistry::clean_failing`] for the chains that [`check_up_front`] checks.
 fn clean_presets(
     req: &BatchRequest,
     registry: &mut PresetRegistry,
     sources: &[Option<ConfigSource>; 2],
-) -> Result<bool, EngineError> {
-    let [user, project] = sources.each_ref().map(|s| s.as_ref().map(|s| &s.config));
-    let chosen = chosen_preset(req.preset.as_deref(), project, user);
-    let aliases = registry.alias_presets();
-    let used: Vec<String> = (chosen.as_deref().into_iter().chain(aliases))
-        .map(str::to_string)
+) -> Result<bool, PresetError> {
+    let Ok((target, _, preset_id)) = resolve_batch(req, registry, sources) else {
+        return Ok(false);
+    };
+    let aliases = registry.alias_presets().into_iter();
+    let chains: Vec<Vec<String>> = std::iter::once(registry.chain(&preset_id))
+        .chain(aliases.map(|id| registry.alias_chain(id, target)))
+        .flatten()
+        .map(|chain| chain.iter().map(|p| p.id.clone()).collect())
         .collect();
-    registry.clean_used(&used).map_err(config_err)
+    let configs: Vec<_> = sources.iter().flatten().map(|s| &s.config).collect();
+    registry.clean_failing(&chains, |c| check_chain(c, &configs, target).is_ok())
+}
+
+/// The batch target, where it came from, and the preset. An explicitly chosen preset may state the target; otherwise the
+/// target picks the default preset, which also stands in for a chosen one that isn't loaded or has no whole chain: the
+/// caller says so, once it knows what else is wrong.
+fn resolve_batch(
+    req: &BatchRequest,
+    registry: &PresetRegistry,
+    sources: &[Option<ConfigSource>; 2],
+) -> Result<(Target, Provenance, String), EngineError> {
+    let [user, project] = sources.each_ref().map(|s| s.as_ref().map(|s| &s.config));
+    let chosen = chosen_of(req, sources).filter(|id| registry.missing_from(id).is_none());
+    let chosen_chain = match &chosen {
+        Some(id) => registry.chain(id).map_err(preset_err)?,
+        None => vec![],
+    };
+    let (target, target_src) = resolve_target(req, project, user, &chosen_chain);
+    let preset_id = chosen.unwrap_or_else(|| default_preset_for(target).to_string());
+    Ok((target, target_src, preset_id))
 }
 
 #[cfg(feature = "test-hooks")]
@@ -6493,8 +6525,7 @@ pub fn up_front_checks() -> usize {
     UP_FRONT.with(std::cell::Cell::get)
 }
 
-/// The batch target, where it came from, and the preset, once [`check_up_front`] accepts them with the configs in
-/// `sources`. An explicitly chosen preset may state the target; otherwise the target picks the default preset.
+/// [`resolve_batch`], once [`check_up_front`] accepts it with the configs in `sources`.
 fn check_sources(
     req: &BatchRequest,
     registry: &PresetRegistry,
@@ -6502,17 +6533,9 @@ fn check_sources(
 ) -> Result<(Target, Provenance, String), EngineError> {
     #[cfg(feature = "test-hooks")]
     UP_FRONT.with(|n| n.set(n.get() + 1));
-    let [user, project] = sources.each_ref().map(|s| s.as_ref().map(|s| &s.config));
-    let chosen = chosen_preset(req.preset.as_deref(), project, user)
-        .filter(|id| !req.plan_only || registry.get(id).is_some());
-    let chosen_chain = match &chosen {
-        Some(id) => (registry.chain(id)).map_err(|e| preset_err(registry.name_refused(e)))?,
-        None => vec![],
-    };
-    let (target, target_src) = resolve_target(req, project, user, &chosen_chain);
-    let preset_id = chosen.unwrap_or_else(|| default_preset_for(target).to_string());
+    let (target, target_src, preset_id) = resolve_batch(req, registry, sources)?;
     let chain = registry.chain(&preset_id).map_err(preset_err)?;
-    let configs: Vec<&ConfigFile> = user.into_iter().chain(project).collect();
+    let configs: Vec<_> = sources.iter().flatten().map(|s| &s.config).collect();
     check_up_front(req, registry, target, &chain, &configs)?;
     Ok((target, target_src, preset_id))
 }
@@ -6544,7 +6567,8 @@ fn check_up_front(
     }
     let mut alias_chains = vec![];
     for pid in registry.alias_presets() {
-        let c = registry.alias_chain(pid, target).map_err(config_err)?;
+        let c = registry.alias_chain(pid, target);
+        let c = c.map_err(|e| config_err(registry.name_refused(e)))?;
         alias_chains.push((pid, c));
     }
     // Audit #7 (Note BC): a glob that does not compile would match nothing, silently.

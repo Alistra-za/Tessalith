@@ -22,7 +22,7 @@ use engine::events::{
 use engine::group::split_suffix_with;
 use engine::manifest::output_key;
 use engine::policy::{availability, Availability, JobStatus, ResolvedJob};
-use engine::presets::{default_preset_for, AlphaContent};
+use engine::presets::{default_preset_for, AlphaContent, PresetFile};
 use engine::reports::{
     DdsHeaderInfo, DdsInfo, DdsInfoKind, DdsMipInfo, DdsUnreadable, DdsValidation,
     DdsValidationKind, DdsValidationUnreadable, DdsVerdict, REPORT_SCHEMA,
@@ -1030,6 +1030,22 @@ fn policy_id(p: AlphaPolicy) -> String {
     }
 }
 
+/// The types that `presets show` prints.
+fn shown_types(subtype: Option<&str>) -> Result<Vec<Subtype>, EngineError> {
+    match subtype {
+        Some(s) => serde_json::from_value(Value::String(s.to_string()))
+            .map(|st| vec![st])
+            .map_err(|_| unknown_subtype(s)),
+        None => Ok(Subtype::ALL.to_vec()),
+    }
+}
+
+/// The target that `presets show` prints the last preset of `chain` for.
+fn shown_target(given: Option<TargetArg>, chain: &[&PresetFile]) -> Target {
+    let own = chain.last().and_then(|p| p.target);
+    given.map(Target::from).or(own).unwrap_or(Target::Cs)
+}
+
 /// `sdc presets …`. Result verb: the report goes to stdout (DECISIONS Note J); skipped user presets go to stderr.
 pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
     let engine = Engine::new()?;
@@ -1039,13 +1055,29 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
     let mut warnings = reg
         .add_user(dir.as_deref(), &args.preset_file)
         .map_err(config)?;
-    // A `--preset-file` with a fault that only its use finds, as `convert` reads it.
     let mut cleaned = Ok(false);
-    if let PresetsCmd::Show { id, .. } = &args.cmd {
-        let fails = |st: &Subtype| reg.profile(id, Target::Cs, *st).is_err();
-        if Subtype::ALL.iter().any(fails) {
-            cleaned = reg.clean_used(std::slice::from_ref(id)).map_err(config);
-            warnings = reg.user_warnings();
+    if let PresetsCmd::Show {
+        id,
+        subtype,
+        target,
+    } = &args.cmd
+    {
+        if let Some(lost) = reg.missing_from(id) {
+            warnings = reg.warnings_without(Some(lost));
+        } else if let (Ok(chain), Ok(types)) = (reg.chain(id), shown_types(subtype.as_deref())) {
+            // A `--preset-file` with a fault that only its use finds, as `convert` reads it.
+            let target = shown_target(*target, &chain);
+            let ids = chain.iter().map(|p| p.id.clone()).collect();
+            let passes = |chain: &[&PresetFile]| {
+                types.iter().all(|st| {
+                    let doc = engine::presets::chain_doc(chain, &[], *st);
+                    engine::presets::finish_profile(doc, target, *st).is_ok()
+                })
+            };
+            cleaned = reg.clean_failing(&[ids], passes).map_err(config);
+            if let Ok(true) = cleaned {
+                warnings = reg.user_warnings();
+            }
         }
     }
     for w in warnings {
@@ -1092,19 +1124,12 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
             target,
         } => {
             let usage = |e: engine::presets::PresetError| EngineError::Usage(e.to_string());
-            reg.chain(&id).map_err(usage)?;
+            let chain = reg.chain(&id).map_err(|e| usage(reg.name_refused(e)))?;
             let preset = reg
                 .get(&id)
                 .ok_or_else(|| EngineError::Usage(format!("unknown preset '{id}'")))?;
-            let target = target
-                .map(Target::from)
-                .or(preset.target)
-                .unwrap_or(Target::Cs);
-            let subtypes: Vec<Subtype> = match subtype {
-                Some(s) => vec![serde_json::from_value(Value::String(s.clone()))
-                    .map_err(|_| unknown_subtype(&s))?],
-                None => Subtype::ALL.to_vec(),
-            };
+            let target = shown_target(target, &chain);
+            let subtypes = shown_types(subtype.as_deref())?;
             if let Some(a) = alias_list(&preset.suffix_aliases) {
                 out!("suffix aliases: {a}");
             }

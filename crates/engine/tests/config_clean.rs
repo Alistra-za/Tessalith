@@ -1011,6 +1011,18 @@ fn an_underscore_in_a_dropped_table_does_not_hide_the_choice() {
             "subtypes/unknown",
         ),
         ("[filez.\"a.png\"]\nvalidation_mips = \"all\"\n", "filez"),
+        (
+            "[subtypes.nrmal]\nvalidation_mips = \"all\"\n",
+            "subtypes/nrmal",
+        ),
+        (
+            "[subtypes.nrmal]\nvalidation_mips = \"all\"\n[subtypes.normal]\nformat = \"bc7\"\n",
+            "subtypes/nrmal",
+        ),
+        (
+            "[defalts]\nvalidation_mips = \"all\"\n[defaults]\nformat = \"bc7\"\n",
+            "defalts",
+        ),
     ] {
         assert_eq!(
             choices(text, Origin::Project),
