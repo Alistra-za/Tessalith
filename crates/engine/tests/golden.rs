@@ -2632,7 +2632,8 @@ fn an_opted_in_dds_normal_does_not_bake() {
     assert!(planned(&o, "iron_rmaos.png").get("bake").is_none());
     let w = warning_of(&o, "iron_rmaos.png", Code::SetCompanionDds);
     assert!(
-        w.message.contains("DDS members do not bake"),
+        w.message
+            .contains("a DDS normal can't supply the bake to another texture"),
         "{}",
         w.message
     );

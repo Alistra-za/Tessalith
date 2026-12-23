@@ -165,7 +165,7 @@ fn missing_normal(cx: &BakeCtx, set: &TextureSet, outside: &Outside, j: &mut Res
     }
     if let Some(f) = member_file(cx, set, InputKind::Dds, is_normal_suffix) {
         let msg = format!(
-            "Variance bake has no normal map to read: the set's _n is only a DDS ({}), and DDS members do not bake",
+            "Variance bake has no normal map to read: the set's _n is only a DDS ({}), and a DDS normal can't supply the bake to another texture",
             f.path.display()
         );
         note(j, Code::SetCompanionDds, msg, Some(&f.path));
