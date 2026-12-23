@@ -233,9 +233,9 @@ fn reset(h: &mut App, row: &str) {
     land(h);
 }
 
-/// Decoded R of mip 1 of the exported `_rmaos`: one value, as every footprint is alike.
-fn mip1_r(m: &AppModel) -> u8 {
-    let p = m.sets_root().join(&m.item(RMAOS).unwrap().job_key);
+/// Decoded R of mip 1 of the exported texture `key`: one value, as every footprint is alike.
+fn mip1_r(m: &AppModel, key: &str) -> u8 {
+    let p = m.sets_root().join(&m.item(key).unwrap().job_key);
     let f =
         engine::dds::read_dds(&std::fs::read(&p).unwrap_or_else(|e| panic!("{p:?}: {e}"))).unwrap();
     let (w, h, r) = f.levels[1].clone();
@@ -314,7 +314,7 @@ fn the_limit_survives_a_save_and_reaches_the_file() {
     assert_eq!(own(&m, RMAOS), Some(json!(0.16)));
     support::export_through(&mut m);
     idle(&mut m);
-    assert_eq!(mip1_r(&m), 102);
+    assert_eq!(mip1_r(&m, RMAOS), 102);
 }
 
 /// Catches an idle text read from state only the full plan refreshes.
@@ -1330,6 +1330,214 @@ fn a_type_change_outside_the_bake_keeps_the_bulk_off_note() {
             "{to}: {}",
             row.hover
         );
+    }
+}
+
+const ROCK: &str = "pbr/rock_rmaos";
+/// Its key without what follows the last dot is [`ROCK`].
+const DOTTED: &str = "pbr/rock_rmaos.v2_rmaos";
+
+/// The PBR sets `rock` and `rock_rmaos.v2`, each with a bumpy normal and a roughness of 0 that is packed; `more` is added
+/// to `sdc.toml`.
+fn two_packed(dir: &Path, more: &str) -> AppModel {
+    let pbr = dir.join("textures/pbr");
+    std::fs::create_dir_all(&pbr).unwrap();
+    let mut toml = String::from("[subtypes.rmaos]\nformat = \"rgba8\"\n");
+    for base in ["rock", "rock_rmaos.v2"] {
+        let save = |end: &str, px: &dyn Fn(u32) -> [u8; 3]| {
+            ImageBuffer::from_fn(16, 16, |x, _| Rgb(px(x)))
+                .save(pbr.join(format!("{base}{end}.png")))
+                .unwrap();
+        };
+        save("", &|x| [(x * 16) as u8, 90, 90]);
+        save("_n", &|x| {
+            [if x.is_multiple_of(2) { 242 } else { 13 }, 128, 183]
+        });
+        save("_roughness", &|_| [0; 3]);
+        for (end, st) in [("", "pbr_albedo"), ("_n", "pbr_normal")] {
+            writeln!(toml, "[files.\"pbr/{base}{end}.png\"]\nsubtype = \"{st}\"").unwrap();
+        }
+    }
+    let root = dir.join("textures");
+    std::fs::write(root.join("sdc.toml"), toml + more).unwrap();
+    let mut m = support::opened_as_the_app(root, dir.join("export"));
+    support::open_texture_groups(&mut m);
+    for key in [ROCK, DOTTED] {
+        assert!(job(&m, key).pack.is_some(), "premise: {key} is packed");
+    }
+    m
+}
+
+/// Whether each of the two packed outputs bakes: by its plan, then by the DDS an export writes (R 128 at the limit).
+fn packed_bakes(m: &mut AppModel) -> [bool; 2] {
+    let planned = [ROCK, DOTTED].map(|k| job(m, k).bake.is_some());
+    support::export_through(m);
+    idle(m);
+    let written = [ROCK, DOTTED].map(|k| match mip1_r(m, k) {
+        0 => false,
+        128 => true,
+        r => panic!("{k}: {r}"),
+    });
+    assert_eq!(planned, written, "the plan and the files");
+    planned
+}
+
+/// The table spelled exactly `table`, as text.
+fn table(m: &AppModel, table: &str) -> Option<String> {
+    m.project.as_ref().unwrap().exact_file_entry_text(table)
+}
+
+/// A packed output's key has no extension, so the dot in `rock_rmaos.v2_rmaos` is part of its name and the table of
+/// `rock_rmaos` is another texture's. Catches an edit, a bulk edit, a reset or a copy that lands there: the next export
+/// would then bake the wrong texture.
+#[test]
+fn a_packed_bake_edit_leaves_another_textures_table_alone() {
+    type Edit = fn(&mut AppModel, bool);
+    let ways: [(&str, Edit); 3] = [
+        ("single", |m, on| m.set_field(DOTTED, SWITCH, json!(on))),
+        ("bulk", |m, on| {
+            let keys = [DOTTED.to_string()];
+            m.apply_bulk_edit(&keys, SWITCH, BulkOp::Set(json!(on)));
+        }),
+        ("copy", |m, on| {
+            m.set_field(RFAOS, SWITCH, json!(on));
+            idle(m);
+            m.apply_copy_settings(RFAOS, &[DOTTED.to_string()], &[SWITCH.to_string()]);
+        }),
+    ];
+    for (what, edit) in ways {
+        let d = tempfile::tempdir().unwrap();
+        let rfaos = d.path().join("textures").join(RFAOS);
+        std::fs::create_dir_all(rfaos.parent().unwrap()).unwrap();
+        ImageBuffer::from_pixel(16, 16, Rgba([0u8, 0, 200, 255]))
+            .save(&rfaos)
+            .unwrap();
+        let more =
+            format!("[files.\"{RFAOS}\"]\nsubtype = \"skin_rfaos\"\n[files.\"{ROCK}\"]\n{ON}\n");
+        let mut m = two_packed(d.path(), &more);
+        let other = table(&m, ROCK);
+        assert!(other.is_some(), "premise");
+        assert_eq!(packed_bakes(&mut m), [true; 2], "{what}: premise");
+        edit(&mut m, false);
+        idle(&mut m);
+        assert_eq!(table(&m, ROCK), other, "{what}");
+        assert_eq!(packed_bakes(&mut m), [true, false], "{what}: off");
+        let keys = [DOTTED.to_string(), ROCK.to_string()];
+        let rows = sdc_gui::model::bulk::bulk_fields(&m, &keys);
+        let row = rows.iter().find(|r| r.field == SWITCH).unwrap();
+        assert_eq!((row.value.clone(), row.edited), (None, 2), "{what}");
+        // A reset with nothing of its own left clears nothing of the other's.
+        for _ in 0..2 {
+            m.clear_field(DOTTED, SWITCH);
+            m.apply_bulk_edit(&keys[..1], SWITCH, BulkOp::Clear);
+            idle(&mut m);
+        }
+        assert_eq!(table(&m, ROCK), other, "{what}: reset");
+        assert_eq!(table(&m, DOTTED), None, "{what}: reset");
+        assert_eq!(packed_bakes(&mut m), [true; 2], "{what}: reset");
+        let rows = sdc_gui::model::bulk::bulk_fields(&m, &keys);
+        let row = rows.iter().find(|r| r.field == SWITCH).unwrap();
+        assert_eq!(row.edited, 1, "{what}: only the other's is left");
+        m.set_field(ROCK, SWITCH, json!(false));
+        assert!(m.busy(), "premise: the plan runs");
+        let rows = sdc_gui::model::bulk::bulk_fields(&m, &keys[..1]);
+        let row = rows.iter().find(|r| r.field == SWITCH).unwrap();
+        assert_eq!(row.value, Some(json!(true)), "{what}: while it runs");
+    }
+}
+
+/// The engine also reads a packed output's table under its virtual file name, after the one without the extension. Catches
+/// a pick it overrides, a reset that leaves it, and a copy that cannot read it.
+#[test]
+fn a_packed_textures_full_name_table_is_read_written_and_reset() {
+    let full = format!("{ROCK}.png");
+    let d = tempfile::tempdir().unwrap();
+    let more = format!(
+        "[files.\"{ROCK}\"]\nmips = {{ bake_clamp = 0.16, variance_bake = true }}\n\
+         [files.\"{full}\"]\nmips = {{ bake_clamp = 0.25, variance_bake = false }}\n"
+    );
+    let mut m = two_packed(d.path(), &more);
+    assert_eq!(
+        packed_bakes(&mut m),
+        [false, true],
+        "premise: the full name"
+    );
+    m.apply_copy_settings(ROCK, &[DOTTED.to_string()], &[SWITCH.to_string()]);
+    idle(&mut m);
+    assert_eq!(packed_bakes(&mut m), [false; 2], "copied");
+    m.select_item(ROCK);
+    let mut h = harness(m);
+    pick(&mut h, "On");
+    assert_eq!(switch_shown(&h).as_deref(), Some("On"));
+    assert_eq!(packed_bakes(h.state_mut()), [true, false], "picked");
+    pick(&mut h, "Off");
+    for row in ["Variance bake", "Bake limit"] {
+        reset(&mut h, row);
+        assert_eq!(
+            h.query_all_by_label(&format!("Reset {row}")).count(),
+            0,
+            "{row}: nothing of its own is left"
+        );
+    }
+    let m = h.state_mut();
+    assert_eq!((table(m, ROCK), table(m, &full)), (None, None));
+    assert_eq!(packed_bakes(m), [true, false], "reset");
+}
+
+/// `Big_rmaos.png` and an aliased `big_rmaos.tga` share the table `pbr/big_rmaos`. Catches a pick or a reset that changes
+/// the shared table, a reset offered for it, and a pick that a later shared table would override without a word.
+#[test]
+fn a_table_shared_by_two_textures_is_not_a_bake_rows_to_change() {
+    const BIG: &str = "pbr/Big_rmaos.png";
+    const SHARED: &str = "pbr/big_rmaos";
+    for (shared, taken) in [("pbr/BIG_rmaos", true), (SHARED, false)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), &[RMAOS], &[]);
+        let root = d.path().join("textures");
+        for n in ["Big_rmaos.png", "big_rmaos.tga"] {
+            ImageBuffer::from_pixel(16, 16, Rgba([0u8, 0, 200, 255]))
+                .save(root.join("pbr").join(n))
+                .unwrap();
+        }
+        let toml = std::fs::read_to_string(root.join("sdc.toml")).unwrap();
+        let more = format!(
+            "[files.\"{shared}\"]\nsubtype = \"rmaos\"\n{OFF}\n[inputs.\"pbr/big_rmaos.tga\"]\nas = \"pbr/copper_rmaos.tga\"\n"
+        );
+        std::fs::write(root.join("sdc.toml"), toml + &more).unwrap();
+        m.reload_documents();
+        idle(&mut m);
+        assert!(m.item("pbr/big_rmaos.tga").is_some(), "premise: two inputs");
+        let before = table(&m, shared);
+        m.select_item(BIG);
+        let mut h = harness(m);
+        assert_eq!(switch_shown(&h).as_deref(), Some("Off"), "{shared}");
+        assert_eq!(h.query_all_by_label("Reset Variance bake").count(), 0);
+        let combo = h.get_by_role_and_label(Role::ComboBox, "Variance bake");
+        assert_eq!(combo.accesskit_node().is_disabled(), !taken, "{shared}");
+        let m = h.state_mut();
+        let keys = [BIG.to_string()];
+        let plan = plan_bulk_edit(m, &keys, SWITCH, &BulkOp::Set(json!(true)));
+        assert_eq!(plan[0].1 == Change::Write, taken, "{shared}: {plan:?}");
+        let rows = sdc_gui::model::bulk::bulk_fields(m, &keys);
+        let row = rows.iter().find(|r| r.field == SWITCH).unwrap();
+        assert_eq!(
+            (row.applies, row.edited),
+            (usize::from(taken), 0),
+            "{shared}"
+        );
+        if !taken {
+            m.set_field(RMAOS, SWITCH, json!(true));
+            idle(m);
+            m.apply_copy_settings(RMAOS, &keys, &[SWITCH.to_string()]);
+            let report = m.bulk.report.clone().unwrap();
+            let why = "also matches another texture decides this setting";
+            assert!(report.contains(why), "{report}");
+        }
+        m.set_field(BIG, SWITCH, json!(true));
+        m.clear_field(BIG, LIMIT);
+        idle(m);
+        assert_eq!(job(m, BIG).profile.mips.variance_bake, Some(taken));
+        assert_eq!(table(m, shared), before, "{shared}");
     }
 }
 

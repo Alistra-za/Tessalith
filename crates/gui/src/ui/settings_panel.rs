@@ -2112,7 +2112,12 @@ fn panel_cache(
             return slot.cache.clone();
         }
     }
-    let views = panel_groups::panel_views(model.target, job);
+    let mut views = panel_groups::panel_views(model.target, job);
+    let bake = |v: &&mut FieldView| matches!(v.field, VARIANCE_BAKE | BAKE_LIMIT);
+    // Note PU: the landed provenance also names a table the texture shares with another, which these rows leave alone.
+    for v in views.iter_mut().filter(bake) {
+        v.edited = model.owns_bake(key, v.field);
+    }
     // The Channels lines are read-only text no field carries: one per packed channel, from `pack.r` .. `pack.a`.
     let lines = ["r", "g", "b", "a"].map(|ch| {
         job.provenance
@@ -2133,6 +2138,10 @@ fn panel_cache(
             )
         })
         .collect();
+    // After the summaries, which leave a locked row out: the bake still runs.
+    for v in views.iter_mut().filter(bake) {
+        v.lock = model.bake_table(key, v.field).err();
+    }
     let cache = Arc::new(PanelCache { views, summaries });
     let slot = Arc::new(PanelSlot {
         key: key.to_owned(),

@@ -10,6 +10,7 @@ use super::fields::{
     GUARD_FIELDS, HEADER_OPTIONS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, PLAN_WAIT, VARIANCE_BAKE,
     WEIGHTING,
 };
+use super::file_tables::{bake_value, is_bake};
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
 use super::panel_groups::{bulk_summary, panel_group, GroupSummary, PanelGroup};
@@ -748,6 +749,9 @@ pub(crate) fn copy_value(
     k: &str,
     f: &str,
 ) -> Option<Value> {
+    if is_bake(f) {
+        return bake_value(p, job, k, f);
+    }
     if !is_weighting(f) {
         if f == "encoder.bc1_alpha" {
             job.filter(|j| hidden_reason(&j.profile, f).is_none())?;
@@ -831,12 +835,26 @@ fn judged_by(m: &AppModel, field: &str) -> Target {
     }
 }
 
-/// Note PU: why the bake rows take no write or reset on texture `k` now: whether a bake can write it is its type's to
-/// say, and the plan that shows its new type has not landed.
-fn bake_wait(m: &AppModel, dirty: &HashSet<String>, k: &str, field: &str) -> Option<&'static str> {
-    matches!(field, VARIANCE_BAKE | BAKE_LIMIT)
-        .then(|| m.type_wait(dirty, k))
-        .flatten()
+/// Note PU: why the bake row `field` takes no edit on texture `k` now: whether a bake can write it is its type's to say,
+/// and the plan that shows its new type has not landed, or (not for a reset, `clear`) no `[files]` table is its own to
+/// write.
+fn bake_off(
+    m: &AppModel,
+    dirty: &HashSet<String>,
+    k: &str,
+    field: &str,
+    clear: bool,
+) -> Option<&'static str> {
+    if !is_bake(field) {
+        return None;
+    }
+    m.type_wait(dirty, k).or_else(|| {
+        let job = m.item(k)?.job.as_ref()?;
+        let receives = job.profile.subtype.receives_variance();
+        (receives && !clear)
+            .then(|| m.bake_table(k, field).err())
+            .flatten()
+    })
 }
 
 /// F3a D5: what a bulk edit of `field` does to each of `keys`, in order. Pure: the apply writes exactly this.
@@ -858,10 +876,13 @@ pub fn plan_bulk_edit(
                 view.as_ref(),
                 field,
                 Some(op),
-                locked
-                    .get(k)
-                    .map(String::as_str)
-                    .or(bake_wait(m, &dirty, k, field)),
+                locked.get(k).map(String::as_str).or(bake_off(
+                    m,
+                    &dirty,
+                    k,
+                    field,
+                    *op == BulkOp::Clear,
+                )),
                 target,
                 facts_of(m, k),
             )
@@ -1147,7 +1168,7 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
         }
         if let Some(j) = job.filter(|j| j.profile.subtype.receives_variance()) {
             receives_variance = true;
-            let own = |f| live.and_then(|p| p.file_value(k, f));
+            let own = |f| live.and_then(|p| bake_value(p, job, k, f));
             let on = own(VARIANCE_BAKE).map_or_else(|| j.profile.bakes_variance(), |v| v == true);
             let limit = own(BAKE_LIMIT).and_then(|v| v.as_f64());
             all_off &= type_wait.is_none()
@@ -1185,7 +1206,7 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                 locked
                     .get(k)
                     .map(String::as_str)
-                    .or(type_wait.filter(|_| matches!(row.field, VARIANCE_BAKE | BAKE_LIMIT))),
+                    .or_else(|| bake_off(m, &dirty, k, row.field, false)),
                 m.target,
                 facts,
             ) {
@@ -1196,8 +1217,15 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                 None => {
                     row.applies += 1;
                     if let Some(v) = view {
-                        let own = live.and_then(|p| own_value(p, k, row.field));
-                        row.edited += usize::from(v.edited || own.is_some());
+                        let bake = is_bake(row.field);
+                        let own = live.and_then(|p| match bake {
+                            true => bake_value(p, job, k, row.field),
+                            false => own_value(p, k, row.field),
+                        });
+                        row.edited += usize::from(match bake {
+                            true => m.owns_bake(k, row.field),
+                            false => v.edited || own.is_some(),
+                        });
                         // Two values already make the row mixed.
                         if values[n].len() > 1 {
                             continue;
@@ -1833,16 +1861,20 @@ impl AppModel {
         });
         // Notes PS4, PU: a copied Texture type can leave a destination that no bake writes, so its own limit and switch
         // stay.
-        self.rejudge(&mut writes, to, |f| matches!(f, VARIANCE_BAKE | BAKE_LIMIT));
+        self.rejudge(&mut writes, to, is_bake);
         // Note PU: a destination whose own type change is still planned takes neither, unless this copy decides its type.
+        // One with no table of its own to write takes neither at all.
         let dirty = self.dirty_folded();
         for (n, k) in to.iter().enumerate() {
             let retyped = (writes.iter()).any(|w| w.0 == "subtype" && w.2[n].1 == Change::Write);
-            if retyped || locked.contains_key(k) {
+            if locked.contains_key(k) {
                 continue;
             }
-            for (f, _, plan) in &mut writes {
-                if let Some(why) = bake_wait(self, &dirty, k, f) {
+            for (f, _, plan) in writes.iter_mut().filter(|w| is_bake(&w.0)) {
+                let wait = (!retyped).then(|| self.type_wait(&dirty, k)).flatten();
+                let table = || self.bake_table(k, f).err();
+                let off = wait.or_else(|| (plan[n].1 == Change::Write).then(table).flatten());
+                if let Some(why) = off {
                     plan[n].1 = Change::Skip(why.to_string());
                 }
             }

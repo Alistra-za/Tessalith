@@ -149,6 +149,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - `src/model/nav.rs` - keyboard navigation and command palette search; `Nav`, `Palette`, `Hit`, `palette_hits`, `rank`, `RevealSlot`, `RevealField`.
 - `src/model/new_set_note.rs` - note for a type choice that makes a new set card; `new_set_notes_pending`.
 - `src/model/normal_follow.rs` - untouched tangent-space normals become `pbr_normal` in PBR sets; `tangent`, `untouched_normal`, `normal_for`.
+- `src/model/file_tables.rs` - which `[files]` tables are one texture's own; the size and variance bake edits write and reset them.
 - `src/model/out_size.rs` - estimated output DDS size from engine size rules; `SizeEst`, `SizeCache`, `estimate_job`, `resized_to`, `file_bytes`, `human`.
 - `src/model/pack.rs` - "Pack..." dialog in Files tab: draft, job, result over `vfs::pack`; `PackDraft`, `PackModel`, `PackState`, `PackFailure`.
 - `src/model/pack_fills.rs` - per-output packing fills and `_rmaos` or `_rfaos` choice; `set_pack_fill`, `set_packing_recipe`, `clear_packing_recipe`, `set_channel_helper`, `channel_roles`.
