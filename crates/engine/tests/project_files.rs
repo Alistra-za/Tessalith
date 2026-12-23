@@ -323,10 +323,10 @@ fn files_entries_beat_rules_and_drop_rules_for_another_subtype() {
     assert_eq!(prov(j, "alpha.threshold"), "project_file");
 }
 
-/// Audit EC-6 (Note BJ): `presets validate` and the batch share one check, so a preset rule that overrides an
-/// identity field (`target`, which `finish_profile` would silently overwrite) is refused by both.
+/// Audit EC-6 (Note BJ): a preset rule that overrides an identity field (`target`, which `finish_profile` would silently
+/// overwrite) is refused by the check that the preset creator and the batch share, and the batch skips that rule (Note PV).
 #[test]
-fn check_preset_and_the_batch_refuse_the_same_bad_preset() {
+fn a_rule_that_check_preset_refuses_is_skipped_by_the_batch() {
     let d = fixture("");
     let file = d.path().join("idrule.toml");
     std::fs::write(
@@ -341,10 +341,13 @@ fn check_preset_and_the_batch_refuse_the_same_bad_preset() {
     let mut q = req(&d);
     q.preset_files = vec![file];
     q.preset = Some("idrule".into());
-    match plan_events(q).0 {
-        Err(EngineError::Config(m)) => assert!(m.contains("unknown field 'target'"), "{m}"),
-        other => panic!("expected a config error, got {:?}", other.map(|_| ())),
-    }
+    let says = skipped(q);
+    assert!(
+        says.ends_with(
+            "[[rules]] #0: skipped the whole rule: \"overrides.target\": unknown setting"
+        ),
+        "{says}"
+    );
 }
 
 /// Audit REPORT #7 (Note BC): a glob that does not compile never matches nothing in silence. A config rule goes with it and

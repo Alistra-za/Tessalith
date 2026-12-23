@@ -142,6 +142,6 @@ A suffix alias makes Tessalith read another suffix as a canonical one. With `rma
 
 To see what a preset resolves to, use `presets show`: [CLI reference](CLI-Reference.md#sdc-presets).
 
-A file in the user presets folder that fails to load is skipped with `CFG-PRESET-SKIPPED` (a warning naming the file and the reason) and the run continues.
+A setting that Tessalith can't use is left out of the preset and listed ([which ones](CLI-Reference.md#settings-sdc-cant-use)). A file in the user presets folder that can't be used at all is skipped with `CFG-PRESET-SKIPPED` (a warning naming the file and the reason), and the run continues unless it uses that preset.
 
 After you change a preset, the next `if-changed` run re-encodes only the textures whose resolved settings changed; a quality target set lower keeps the existing files ([re-runs](Validation-and-Output.md#re-runs-and-if-changed)).

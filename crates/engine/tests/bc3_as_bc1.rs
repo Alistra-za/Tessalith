@@ -589,11 +589,14 @@ fn authored_storage_markers_are_rejected() {
     let mut req = request(dir.path(), Target::Cs, &[]);
     req.preset_files.push(preset);
     req.preset = Some("mine".into());
-    let err = engine
-        .plan(req, &rep, &CancelToken::default())
-        .err()
-        .expect("the preset must be rejected");
-    assert!(err.to_string().contains("format_requested"), "{err}");
+    let plan = engine.plan(req, &rep, &CancelToken::default()).unwrap();
+    assert_eq!(plan.preset_id, "mine");
+    assert_eq!(plan.jobs[0].profile.format_requested, None);
+    assert!(sink.take().iter().any(|e| matches!(
+        &e.kind,
+        EventKind::Warning(w) if w.code == Code::CfgSkipped
+            && w.message.contains("format_requested")
+    )));
 }
 
 #[test]

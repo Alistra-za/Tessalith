@@ -1,7 +1,7 @@
 //! Presets (spec §3.5): versioned bundles of profile defaults plus ordered rules, with single inheritance.
 use crate::codes::{Code, Warning};
 use crate::config::*;
-use crate::config_clean::{judge, typed_config, Origin, Skipped};
+use crate::config_clean::{judge, typed_config, typed_preset, ChoiceId, Origin, Skipped};
 use crate::group::SUFFIXES;
 use crate::overrides::{Scope, SetOverride};
 use schemars::JsonSchema;
@@ -54,6 +54,13 @@ pub enum PresetError {
     Parse(String),
     #[error("unknown preset '{0}'")]
     Unknown(String),
+    /// [`Self::Unknown`] for an id whose file is there but couldn't be loaded.
+    #[error("preset '{id}' was skipped: {}: {reason}", file.display())]
+    Refused {
+        id: String,
+        file: PathBuf,
+        reason: String,
+    },
     #[error("preset inheritance cycle at '{0}'")]
     Cycle(String),
     #[error("preset schema_version {0} is newer than this sdc supports ({SCHEMA_VERSION})")]
@@ -72,6 +79,9 @@ pub enum PresetError {
     /// project may hold, found in the user config (`config_clean::judge`).
     #[error("{0}")]
     Alias(String),
+    /// A preset that isn't loaded without the user's choice (Note PV): for each one the rest of its line, after the file.
+    #[error("{}", asks.iter().map(|a| format!("{file}{a}")).collect::<Vec<_>>().join("\n"))]
+    NeedsChoice { file: String, asks: Vec<String> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -786,6 +796,97 @@ pub(crate) fn embedded() -> &'static PresetRegistry {
     })
 }
 
+/// A file of the user presets folder that isn't loaded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RefusedPreset {
+    /// The file, or the folder when it can't be read.
+    pub file: PathBuf,
+    /// The id the file declares, when it can be read.
+    pub id: Option<String>,
+    /// Why, without the file's name.
+    pub reason: String,
+    /// The reason as the error words it.
+    error: String,
+    /// There is a file to read; false for a folder or an entry that can't be opened.
+    is_preset: bool,
+}
+
+impl RefusedPreset {
+    fn unreadable(file: PathBuf, e: std::io::Error) -> Self {
+        RefusedPreset {
+            file,
+            id: None,
+            reason: e.to_string(),
+            error: e.to_string(),
+            is_preset: false,
+        }
+    }
+
+    fn new(file: PathBuf, e: &PresetError) -> Self {
+        let error = e.to_string();
+        let reason = match e {
+            // "skipped" is said of the file already.
+            PresetError::NeedsChoice { asks, .. } => asks
+                .iter()
+                .map(|a| a.trim_start_matches([':', ' ']).replacen("skipped ", "", 1))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => bare_reason(&file.display().to_string(), &error).to_string(),
+        };
+        RefusedPreset {
+            file,
+            id: None,
+            reason,
+            error,
+            is_preset: true,
+        }
+    }
+
+    fn warning(&self) -> Warning {
+        let file = self.file.display().to_string();
+        Warning::new(
+            Code::CfgPresetSkipped,
+            format!("user preset {file} skipped: {}", self.error),
+        )
+        .with_data(serde_json::json!({ "file": file, "reason": self.reason }))
+    }
+
+    /// Its declared id is `id`; a file that declares none that can be read goes by its name.
+    fn is_named(&self, id: &str) -> bool {
+        match &self.id {
+            Some(own) => own == id,
+            None => {
+                self.is_preset
+                    && self
+                        .file
+                        .file_stem()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(id))
+            }
+        }
+    }
+}
+
+/// A preset without the settings in `skipped`. An error with what to write when one of them is a choice that makes it
+/// another preset, or one that checks less (Note PV). The other choices do nothing in a preset, so they are settled.
+fn without_choice(skipped: &mut [Skipped]) -> Result<(), PresetError> {
+    let asks: Vec<String> = skipped
+        .iter()
+        .filter(|s| matches!(s.choice, Some(ChoiceId::PresetBase | ChoiceId::Checks)))
+        .filter_map(|s| {
+            let file = String::new();
+            Skipped { file, ..s.clone() }.ask()
+        })
+        .collect();
+    if let (Some(first), false) = (skipped.first(), asks.is_empty()) {
+        let file = first.file.clone();
+        return Err(PresetError::NeedsChoice { file, asks });
+    }
+    for s in skipped {
+        s.settled = s.choice.is_some();
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PresetRegistry {
     presets: BTreeMap<String, PresetFile>,
@@ -795,8 +896,12 @@ pub struct PresetRegistry {
     alias_owner: BTreeMap<String, String>,
     /// Id → where the preset was loaded from: `builtin`, `inline` or a file path (M6 Track D, Note T7).
     sources: BTreeMap<String, Source>,
-    /// Id → the preset's TOML table as loaded.
+    /// Id → the preset's TOML table as in its file, with what was skipped.
     tables: BTreeMap<String, toml::Table>,
+    /// Id → what was taken out of the preset; only for one that was cleaned.
+    skipped: BTreeMap<String, Vec<Skipped>>,
+    /// The folder's files that [`PresetRegistry::add_user`] couldn't load.
+    refused: Vec<RefusedPreset>,
 }
 
 impl PresetRegistry {
@@ -821,6 +926,16 @@ impl PresetRegistry {
         let raw: toml::Table =
             toml::from_str(text).map_err(|e| PresetError::Parse(e.to_string()))?;
         let p = PresetFile::from_table(raw.clone(), source.label())?;
+        self.insert(p, raw, source)
+    }
+
+    /// `p`, read from the table `raw`, when its id is free and its aliases are.
+    fn insert(
+        &mut self,
+        p: PresetFile,
+        raw: toml::Table,
+        source: Source,
+    ) -> Result<String, PresetError> {
         if source != Source::Builtin && p.id == BASE_ID {
             return Err(PresetError::Alias(format!(
                 "CFG-INVALID: preset id '{BASE_ID}' from {} is reserved for the built-in base profile, already loaded from {SOURCE_BUILTIN}",
@@ -881,8 +996,8 @@ impl PresetRegistry {
     /// Load a user preset file. The same file already loaded (e.g. from the user folder) is not loaded again
     /// (Note T6); another file under a loaded id is refused (Note T7).
     pub fn add_file(&mut self, path: &Path) -> Result<String, PresetError> {
-        if let Some((id, _)) = self.sources.iter().find(|(_, s)| same_file(s, path)) {
-            return Ok(id.clone());
+        if let Some(id) = self.loaded_from(path) {
+            return Ok(id);
         }
         let text = std::fs::read_to_string(path)
             .map_err(|e| PresetError::Parse(format!("{}: {e}", path.display())))?;
@@ -891,6 +1006,191 @@ impl PresetRegistry {
                 PresetError::Parse(m) => PresetError::Parse(format!("{}: {m}", path.display())),
                 e => e,
             })
+    }
+
+    fn loaded_from(&self, path: &Path) -> Option<String> {
+        let mut loaded = self.sources.iter();
+        loaded
+            .find(|(_, s)| same_file(s, path))
+            .map(|(id, _)| id.clone())
+    }
+
+    /// Loads `path`, which the strict reading refused with `refusal`, without the settings that can't be used. When there
+    /// is nothing to take out, or the file can't be used even so, `refusal` stands.
+    fn add_cleaned(&mut self, path: &Path, refusal: PresetError) -> Result<String, PresetError> {
+        let file = path.display().to_string();
+        let Ok(raw) = config_text(path).and_then(|text| config_table(&text, &file)) else {
+            return Err(refusal);
+        };
+        let Ok((p, mut skipped)) = typed_preset(raw.clone(), &file) else {
+            return Err(refusal);
+        };
+        if skipped.is_empty() {
+            return Err(refusal);
+        }
+        without_choice(&mut skipped)?;
+        let id = self.insert(p, raw, Source::File(file))?;
+        self.skipped.insert(id.clone(), skipped);
+        Ok(id)
+    }
+
+    /// The user presets of a run (Note PV), each step after the one before it, so nothing that loads without the later
+    /// ones loses an id or an alias to them:
+    /// 1. the folder `dir`, as [`Self::add_dir`] loads it;
+    /// 2. `files`, given by themselves. One that [`Self::add_file`] refuses is read without what can't be used; the error
+    ///    is that of a file which can't be loaded even so;
+    /// 3. what step 1 refused, again and again until nothing more loads: as it is, since its base may have come, or
+    ///    without what can't be used.
+    ///
+    /// A preset without its `base`, its `target` or its checks isn't loaded. The warnings are [`Self::user_warnings`].
+    pub fn add_user(
+        &mut self,
+        dir: Option<&Path>,
+        files: &[PathBuf],
+    ) -> Result<Vec<Warning>, PresetError> {
+        self.refused = dir.map(|d| self.load_dir(d)).unwrap_or_default();
+        for f in files {
+            if let Err(refusal) = self.add_file(f) {
+                self.add_cleaned(f, refusal)?;
+            }
+        }
+        self.admit_refused();
+        Ok(self.user_warnings())
+    }
+
+    fn admit_refused(&mut self) {
+        let mut admitted = true;
+        while admitted {
+            admitted = false;
+            for r in std::mem::take(&mut self.refused) {
+                if !r.is_preset {
+                    self.refused.push(r);
+                    continue;
+                }
+                match self.admit(&r.file) {
+                    Ok(()) => admitted = true,
+                    Err(e) => self.refused.push(RefusedPreset::new(r.file, &e)),
+                }
+            }
+        }
+        for r in self.refused.iter_mut().filter(|r| r.is_preset) {
+            let table = config_text(&r.file).and_then(|text| config_table(&text, ""));
+            r.id = table
+                .ok()
+                .and_then(|t| Some(t.get("id")?.as_str()?.to_string()));
+        }
+    }
+
+    fn admit(&mut self, path: &Path) -> Result<(), PresetError> {
+        // Given as a file too, and loaded as that: it stays, whatever its check says.
+        if let Some(id) = self.loaded_from(path) {
+            return self.check_preset(&id);
+        }
+        let strict = self.add_file(path).and_then(|id| self.keep_checked(&id));
+        let Err(refusal) = strict else {
+            return Ok(());
+        };
+        let id = self.add_cleaned(path, refusal)?;
+        self.keep_checked(&id)
+    }
+
+    fn keep_checked(&mut self, id: &str) -> Result<(), PresetError> {
+        let checked = self.check_preset(id);
+        if checked.is_err() {
+            self.remove(id);
+        }
+        checked
+    }
+
+    /// Reads each preset that `ids` are built on again without what can't be used, where it holds such a setting; true
+    /// when there was one. For a run that a preset stops: [`Self::add_file`] loads one with a fault that only the check of
+    /// its use finds, and a config can hide that fault. The error is that of a preset which can't be used even so.
+    pub fn clean_used(&mut self, ids: &[String]) -> Result<bool, PresetError> {
+        let mut used: Vec<String> = vec![];
+        for id in ids {
+            let mut next = Some(id.as_str());
+            while let Some(p) = next.and_then(|id| self.presets.get(id)) {
+                if used.contains(&p.id) {
+                    break;
+                }
+                used.push(p.id.clone());
+                next = p.base.as_deref();
+            }
+        }
+        let mut cleaned = false;
+        for id in used {
+            if self.is_builtin(&id) || self.skipped.contains_key(&id) || self.judge(&id).is_ok() {
+                continue;
+            }
+            let file = self.sources[&id].label().to_string();
+            let Ok((p, mut skipped)) = typed_preset(self.tables[&id].clone(), &file) else {
+                continue;
+            };
+            if skipped.is_empty() {
+                continue;
+            }
+            without_choice(&mut skipped)?;
+            // Its id and its aliases passed the strict reading, so both stay.
+            self.presets.insert(id.clone(), p);
+            self.skipped.insert(id, skipped);
+            cleaned = true;
+        }
+        if cleaned {
+            self.admit_refused();
+        }
+        Ok(cleaned)
+    }
+
+    /// The check of a preset by itself, over the default preset instead of its own base.
+    fn judge(&self, id: &str) -> Result<(), PresetError> {
+        let mut chain = embedded().chain(DEFAULT_PRESET)?;
+        chain.extend(self.presets.get(id));
+        check_chain(&chain, &[], Target::Cs)
+    }
+
+    /// The presets whose suffix aliases are in use, in id order.
+    pub(crate) fn alias_presets(&self) -> BTreeSet<&str> {
+        self.alias_owner.values().map(String::as_str).collect()
+    }
+
+    /// One CFG-PRESET-SKIPPED for each file that isn't loaded, then one CFG-SKIPPED for each setting that was taken out of
+    /// a loaded preset.
+    pub fn user_warnings(&self) -> Vec<Warning> {
+        let refused = self.refused.iter().map(RefusedPreset::warning);
+        refused
+            .chain(self.skipped().map(Skipped::warning))
+            .collect()
+    }
+
+    /// What was taken out of the loaded user presets, the hidden ones too.
+    pub fn skipped(&self) -> impl Iterator<Item = &Skipped> {
+        self.skipped.values().flatten()
+    }
+
+    /// The files of the user presets folder that [`Self::add_user`] couldn't load.
+    pub fn refused(&self) -> &[RefusedPreset] {
+        &self.refused
+    }
+
+    /// `e` with the reason of the file, when it is about an id whose file was refused.
+    pub(crate) fn name_refused(&self, e: PresetError) -> PresetError {
+        match e {
+            PresetError::Unknown(id) => match self.refused_as(&id) {
+                Some(r) => PresetError::Refused {
+                    file: r.file.clone(),
+                    reason: r.reason.clone(),
+                    id,
+                },
+                None => PresetError::Unknown(id),
+            },
+            e => e,
+        }
+    }
+
+    /// The refused file that `id` means, when no preset has that id.
+    pub fn refused_as(&self, id: &str) -> Option<&RefusedPreset> {
+        let mut refused = self.refused.iter();
+        refused.find(|r| !self.presets.contains_key(id) && r.is_named(id))
     }
 
     pub fn get(&self, id: &str) -> Option<&PresetFile> {
@@ -920,7 +1220,7 @@ impl PresetRegistry {
             .collect()
     }
 
-    /// The preset's TOML table as loaded.
+    /// The preset's TOML table as its file has it, with what was skipped.
     pub fn table(&self, id: &str) -> Option<&toml::Table> {
         self.tables.get(id)
     }
@@ -931,6 +1231,7 @@ impl PresetRegistry {
         self.presets.remove(id);
         self.sources.remove(id);
         self.tables.remove(id);
+        self.skipped.remove(id);
         let owner = &self.alias_owner;
         self.aliases
             .retain(|a, _| owner.get(a).map(String::as_str) != Some(id));
@@ -957,28 +1258,26 @@ impl PresetRegistry {
     /// based on a skipped one. A file refused while a preset skipped later held its id or an alias is tried again.
     /// A missing folder loads nothing.
     pub fn add_dir(&mut self, dir: &Path) -> Vec<Warning> {
-        let skip = |file: &Path, reason: String| {
-            let file = file.display().to_string();
-            let bare = bare_reason(&file, &reason);
-            Warning::new(
-                Code::CfgPresetSkipped,
-                format!("user preset {file} skipped: {reason}"),
-            )
-            .with_data(serde_json::json!({ "file": file, "reason": bare }))
-        };
+        self.load_dir(dir)
+            .iter()
+            .map(RefusedPreset::warning)
+            .collect()
+    }
+
+    fn load_dir(&mut self, dir: &Path) -> Vec<RefusedPreset> {
         let rd = match std::fs::read_dir(dir) {
             Ok(rd) => rd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return vec![],
-            Err(e) => return vec![skip(dir, e.to_string())],
+            Err(e) => return vec![RefusedPreset::unreadable(dir.into(), e)],
         };
-        let mut warnings = vec![];
+        let mut out = vec![];
         let mut files: Vec<PathBuf> = vec![];
         for entry in rd {
             let p = match entry {
                 Ok(e) => e.path(),
                 // The entry's name is unknown, so the warning names the folder.
                 Err(e) => {
-                    warnings.push(skip(dir, e.to_string()));
+                    out.push(RefusedPreset::unreadable(dir.into(), e));
                     continue;
                 }
             };
@@ -992,7 +1291,7 @@ impl PresetRegistry {
             match std::fs::metadata(&p) {
                 Ok(m) if m.is_file() => files.push(p),
                 Ok(_) => {}
-                Err(e) => warnings.push(skip(&p, e.to_string())),
+                Err(e) => out.push(RefusedPreset::unreadable(p, e)),
             }
         }
         files.sort();
@@ -1015,14 +1314,14 @@ impl PresetRegistry {
             {
                 let (id, f) = loaded.remove(i);
                 self.remove(&id);
-                warnings.push(skip(&f, e.to_string()));
+                out.push(RefusedPreset::new(f, &e));
                 removed = true;
             }
             // Trace-debug #15 (Note BQ): a removed preset frees its id and aliases, so a file refused for claiming
             // them is tried again. Each pass removes a preset that never comes back, so this ends.
             if !removed || refused.is_empty() {
-                warnings.extend(refused.into_iter().map(|(f, e)| skip(&f, e.to_string())));
-                return warnings;
+                out.extend(refused.into_iter().map(|(f, e)| RefusedPreset::new(f, &e)));
+                return out;
             }
             pending = refused.into_iter().map(|(f, _)| f).collect();
         }

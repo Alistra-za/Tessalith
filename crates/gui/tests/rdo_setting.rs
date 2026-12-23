@@ -234,6 +234,25 @@ fn off_writes_off_when_the_user_config_picks_a_preset_that_sets_it() {
     assert_eq!(default_value(h.state()).as_deref(), Some("off"));
 }
 
+/// Note PV: a preset with a setting that can't be used still says what the row inherits.
+#[test]
+fn the_row_inherits_from_a_user_preset_with_a_bad_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = with_config(dir.path(), "# Archive size is inherited\n");
+    user_preset(&mut m, dir.path());
+    let file = dir.path().join("presets/archive.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text + "bogus = 1\n").unwrap();
+    user_config(&mut m, dir.path(), "preset = \"archive\"\n");
+    m.replan();
+    settle(&mut m);
+    let h = settings(m);
+    assert_eq!(
+        archive_size(&h).accesskit_node().value().as_deref(),
+        Some("Varies by texture type")
+    );
+}
+
 #[test]
 fn off_removes_the_key_when_the_project_preset_overrides_that_user_config() {
     let dir = tempfile::tempdir().unwrap();

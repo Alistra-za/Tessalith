@@ -395,14 +395,15 @@ impl PresetsModel {
         self.skipped = self
             .dir
             .as_deref()
-            .map(|d| self.registry.add_dir(d))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|w| {
-                let s = |k: &str| w.data[k].as_str().unwrap_or_default().to_string();
-                (s("file"), s("reason"))
+            .map(|d| {
+                // Without a file given by itself there is no error.
+                let _ = self.registry.add_user(Some(d), &[]);
+                let refused = self.registry.refused().iter();
+                refused
+                    .map(|r| (r.file.display().to_string(), r.reason.clone()))
+                    .collect()
             })
-            .collect();
+            .unwrap_or_default();
         self.refresh();
     }
 

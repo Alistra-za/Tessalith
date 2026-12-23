@@ -411,13 +411,13 @@ fn preset_file_loads_alias_presets_without_selecting_them() {
 }
 
 #[test]
-fn invalid_preset_or_alias_is_a_config_error_exit_2() {
+fn a_preset_that_cannot_be_used_is_a_config_error_exit_2() {
     let d = tempfile::tempdir().unwrap();
     normal_fixture(d.path());
     let bad = d.path().join("bad.toml");
     std::fs::write(
         &bad,
-        "schema_version = 1\nid = \"bad\"\nversion = \"1.0.0\"\n[suffix_aliases]\nn = \"rmaos\"\n",
+        "schema_version = 1\nid = \"bad\"\nversion = \"1.0.0\"\nbase = \"nope\"\n[suffix_aliases]\nzz9 = \"rmaos\"\n",
     )
     .unwrap();
     for flag in ["--preset-file", "--preset"] {

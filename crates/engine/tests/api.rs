@@ -1673,7 +1673,7 @@ fn suffix_alias_preset_is_recorded_in_the_manifest() {
     let bad = d.path().join("bad.toml");
     std::fs::write(
         &bad,
-        "schema_version = 1\nid = \"bad\"\nversion = \"1.0.0\"\n[suffix_aliases]\nn = \"rmaos\"\n",
+        "schema_version = 1\nid = \"bad\"\nversion = \"1.0.0\"\nbase = \"nope\"\n[suffix_aliases]\nzz9 = \"rmaos\"\n",
     )
     .unwrap();
     let mut req = BatchRequest::new(

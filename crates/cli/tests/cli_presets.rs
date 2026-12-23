@@ -251,6 +251,80 @@ fn preset_file_on_the_verbs_and_duplicates() {
     assert!(err.contains("already loaded"), "{err}");
 }
 
+/// Note PV: a setting that can't be used is named once on stderr, in a hidden preset too, and the preset loads. A fault that
+/// only the use of a `--preset-file` finds is one for `show`, as it is for `convert`.
+#[test]
+fn each_skipped_setting_of_a_preset_is_on_stderr_once() {
+    let d = appdata_with_mine();
+    let folder = d.path().join("sdc/presets");
+    std::fs::remove_file(folder.join("broken.toml")).unwrap();
+    let hidden = MINE.replace("\"mine\"", "\"unseen\"");
+    let hidden = hidden.replace("[subtypes", "hidden = true\nbogus = 1\n[subtypes");
+    std::fs::write(folder.join("unseen.toml"), hidden).unwrap();
+    let given = d.path().join("given.toml");
+    let fault = "resize = \"halff\"\n";
+    std::fs::write(&given, MINE.replace("\"mine\"", "\"given\"") + fault).unwrap();
+    let given = given.to_str().unwrap();
+
+    let (code, out, err) = sdc_in(d.path(), &["presets", "list", "--preset-file", given]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("given") && !out.contains("unseen"), "{out}");
+    let unseen = "unseen.toml: skipped \"bogus\": unknown setting\n";
+    assert!(
+        err.starts_with("CFG-SKIPPED: ") && err.ends_with(unseen),
+        "{err}"
+    );
+    assert_eq!(err.lines().count(), 1, "{err}");
+
+    let show = [
+        "presets",
+        "--preset-file",
+        given,
+        "show",
+        "given",
+        "--subtype",
+        "diffuse",
+    ];
+    let (code, out, err) = sdc_in(d.path(), &show);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["profile"]["format"], "bc1");
+    // The default is not written.
+    assert!(v["profile"].get("resize").is_none(), "{out}");
+    assert_eq!(err.lines().count(), 2, "{err}");
+    assert!(err.contains("skipped \"resize = halff\""), "{err}");
+}
+
+/// Note PV: `--preset <file>` selects the id of a file that the strict reading refuses.
+#[test]
+fn a_preset_given_as_a_file_loads_without_the_bad_parts() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("in")).unwrap();
+    image::RgbImage::from_fn(8, 8, |x, y| image::Rgb([x as u8 * 30, y as u8 * 30, 90]))
+        .save(d.path().join("in/rock.png"))
+        .unwrap();
+    let file = d.path().join("x.toml");
+    std::fs::write(&file, format!("bogus = 1\n{MINE}")).unwrap();
+    let (input, file) = (d.path().join("in"), file.to_str().unwrap());
+    let args = [
+        "convert",
+        "--dry-run",
+        "--json",
+        "--preset",
+        file,
+        input.to_str().unwrap(),
+    ];
+    let (code, out, err) = sdc_in(d.path(), &args);
+    assert!(code < 2, "{err}");
+    let events: Vec<serde_json::Value> = out
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(events[0]["preset"], "mine");
+    let skipped = events.iter().filter(|e| e["code"] == "CFG-SKIPPED");
+    assert_eq!(skipped.count(), 1, "{out}");
+}
+
 /// M6 Track D spec §8: the CLI help names the user presets folder.
 #[test]
 fn help_names_the_user_presets_folder() {

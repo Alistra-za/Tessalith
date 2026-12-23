@@ -1034,15 +1034,24 @@ fn policy_id(p: AlphaPolicy) -> String {
 pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
     let engine = Engine::new()?;
     let mut reg = engine.registry().clone();
-    if let Some(dir) = engine::presets::user_presets_dir() {
-        for w in reg.add_dir(&dir) {
-            err!("{}: {}", w.code.as_str(), w.message);
+    let config = |e: engine::presets::PresetError| EngineError::Config(e.to_string());
+    let dir = engine::presets::user_presets_dir();
+    let mut warnings = reg
+        .add_user(dir.as_deref(), &args.preset_file)
+        .map_err(config)?;
+    // A `--preset-file` with a fault that only its use finds, as `convert` reads it.
+    let mut cleaned = Ok(false);
+    if let PresetsCmd::Show { id, .. } = &args.cmd {
+        let fails = |st: &Subtype| reg.profile(id, Target::Cs, *st).is_err();
+        if Subtype::ALL.iter().any(fails) {
+            cleaned = reg.clean_used(std::slice::from_ref(id)).map_err(config);
+            warnings = reg.user_warnings();
         }
     }
-    for f in &args.preset_file {
-        reg.add_file(f)
-            .map_err(|e| EngineError::Config(e.to_string()))?;
+    for w in warnings {
+        err!("{}: {}", w.code.as_str(), w.message);
     }
+    cleaned?;
     let reg = &reg;
     match args.cmd {
         PresetsCmd::List { json } => {

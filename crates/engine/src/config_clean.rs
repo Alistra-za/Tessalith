@@ -193,6 +193,21 @@ impl Skipped {
     }
 }
 
+/// The entry for the `preset = "<id>"` of the settings file `file`, which names a preset that isn't loaded, for `why`.
+pub(crate) fn preset_not_loaded(origin: Origin, file: String, id: &str, why: &str) -> Skipped {
+    let path = vec!["preset".to_string()];
+    Skipped {
+        origin,
+        file,
+        cause: path.clone(),
+        path,
+        written: format!("preset = {id}"),
+        reason: why.lines().map(str::trim).collect::<Vec<_>>().join(" "),
+        choice: Some(ChoiceId::Preset),
+        settled: false,
+    }
+}
+
 /// How a text names the table that holds `path` (nothing for the top level and `[defaults]`), and how many of `path`'s
 /// segments that name covers.
 fn table_of(path: &[String]) -> (String, usize) {

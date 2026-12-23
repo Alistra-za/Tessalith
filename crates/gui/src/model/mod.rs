@@ -6942,9 +6942,7 @@ impl AppModel {
         if r.get(&id).is_some() {
             return None;
         }
-        if let Some(d) = &self.user_presets {
-            r.add_dir(d);
-        }
+        r.add_user(self.user_presets.as_deref(), &[]).ok()?;
         r.get(&id).is_none().then_some(id)
     }
 
@@ -7053,9 +7051,7 @@ impl AppModel {
         };
         let project = self.project_config_for_plan(project).ok()?;
         let mut registry = PresetRegistry::builtin().ok()?;
-        if let Some(dir) = &self.user_presets {
-            registry.add_dir(dir);
-        }
+        registry.add_user(self.user_presets.as_deref(), &[]).ok()?;
         Some((registry, project, user))
     }
 

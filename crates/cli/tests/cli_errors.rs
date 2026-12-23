@@ -89,7 +89,8 @@ fn other_commands_hint_only_an_unknown_subtype() {
     let d = tempfile::tempdir().unwrap();
     std::fs::write(
         d.path().join("bad.toml"),
-        "schema_version = 1\nid = \"mine\"\nversion = \"1\"\ntarget = \"vanila\"\n",
+        // Without its version no reading can use it, so the first fault is an error.
+        "schema_version = 1\nid = \"mine\"\ntarget = \"vanila\"\n",
     )
     .unwrap();
     let said =
@@ -247,8 +248,8 @@ fn an_event_keeps_the_engine_text() {
     std::fs::create_dir_all(&presets).unwrap();
     std::fs::write(
         presets.join("typo.toml"),
-        "schema_version = 1\nid = \"typo\"\nversion = \"1\"\nbase = \"cs-quality\"\n\
-         [[rules]]\nmatch = { glob = \"**/x.png\" }\noverrides = { mips = { bake_clmp = 0.3 } }\n",
+        // Without its version no reading can use it, so the first fault is the reason.
+        "schema_version = 1\nid = \"typo\"\nbase = \"cs-quality\"\ntarget = \"vanila\"\n",
     )
     .unwrap();
     let o = sdc()
@@ -266,9 +267,10 @@ fn an_event_keeps_the_engine_text() {
     assert_eq!(skipped.len(), 1, "{}", text(&o.stdout));
     let message = skipped[0]["message"].as_str().unwrap();
     assert!(
-        message.ends_with("unknown field 'mips.bake_clmp'"),
+        message.contains("unknown variant `vanila`, expected `cs` or `vanilla`"),
         "{message}"
     );
+    assert!(!message.contains("did you mean"), "{message}");
 }
 
 /// An 8 px image at `dir/rel`.

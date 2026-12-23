@@ -490,11 +490,11 @@ pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, Str
         Some(p) if p.to_ascii_lowercase().ends_with(".toml") => {
             // `--preset <file.toml>` loads the file and selects the id it declares.
             let path = PathBuf::from(p);
-            let id = PresetRegistry::builtin()
-                .and_then(|mut reg| reg.add_file(&path))
-                .map_err(|e| format!("--preset {p}: {e}"))?;
+            let mut reg = PresetRegistry::builtin().map_err(|e| format!("--preset {p}: {e}"))?;
             r.preset_files.push(path);
-            r.preset = Some(id);
+            reg.add_user(None, &r.preset_files)
+                .map_err(|e| format!("--preset {p}: {e}"))?;
+            r.preset = reg.user_presets().first().map(|(id, _)| id.to_string());
         }
         Some(p) => r.preset = Some(p.clone()),
         None => {}

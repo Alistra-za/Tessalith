@@ -456,7 +456,7 @@ fn a_skipped_user_preset_names_its_reason() {
     std::fs::create_dir_all(&presets).unwrap();
     std::fs::write(
         presets.join("oldy.toml"),
-        "schema_version = 1\nid = \"oldy\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n[subtypes.diffuse]\nresize = \"pot-down\"\n",
+        "schema_version = 1\nid = \"oldy\"\nversion = \"1.0.0\"\nbase = \"cs-qualty\"\n",
     )
     .unwrap();
     let mut m = sdc_gui::model::AppModel::new(
@@ -475,7 +475,7 @@ fn a_skipped_user_preset_names_its_reason() {
     assert_eq!(m.missing_preset_id(), Some("oldy"));
     use sdc_gui::model::bottom::{problems, Fix, Level};
     let rows = problems(&m);
-    let why = "invalid profile: preset 'oldy', diffuse under Cs: invalid profile: unknown variant `pot-down`, expected one of `none`, `half`, `quarter`, `eighth`";
+    let why = "unknown preset 'cs-qualty'";
     let blocks = rows
         .iter()
         .find(|p| p.level == Level::Blocks && p.text.starts_with("Preset oldy was skipped: "))
@@ -494,6 +494,44 @@ fn a_skipped_user_preset_names_its_reason() {
         (Level::Warning, Some(Fix::OpenFolder(presets)))
     );
     assert_eq!(m.review_gate(), Err(blocks.text.clone()));
+}
+
+/// Note PV: a user preset with one setting that can't be used is there for the project that names it, and in the creator's
+/// list. Neither calls it missing or skipped.
+#[test]
+fn a_user_preset_with_a_bad_setting_is_installed() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    std::fs::create_dir_all(root.join("a")).unwrap();
+    image::ImageBuffer::from_fn(64, 64, |x, _| image::Rgb([x as u8, 10, 200]))
+        .save(root.join("a/box.png"))
+        .unwrap();
+    std::fs::write(root.join("sdc.toml"), "preset = \"oldy\"\n").unwrap();
+    let presets = d.path().join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    std::fs::write(
+        presets.join("oldy.toml"),
+        "schema_version = 1\nid = \"oldy\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n[subtypes.diffuse]\nresize = \"pot-down\"\n",
+    )
+    .unwrap();
+    let mut m = sdc_gui::model::AppModel::new(
+        sdc_gui::settings::GuiSettings {
+            export_folder: Some(d.path().join("export")),
+            ..Default::default()
+        },
+        None,
+        std::sync::Arc::new(engine::session::Session::new().unwrap()),
+    );
+    m.user_presets = Some(presets);
+    m.open_folder(root);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    assert_eq!(m.missing_preset_id(), None);
+    assert_eq!(m.batch_preset, "oldy");
+    assert!(m.skipped_user_presets.is_empty());
+    m.open_presets();
+    let creator = m.presets_model();
+    assert!(creator.list().contains(&("oldy".to_string(), false)));
+    assert_eq!(creator.skipped, []);
 }
 
 #[test]

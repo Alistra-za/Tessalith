@@ -230,7 +230,7 @@ Each flag is the first thing checked; `sdc.toml`, the user config and the defaul
 - `--target cs|vanilla` beats `target` in `sdc.toml`, the user config and the preset's own target.
 - `--preset <id>` beats `preset` in `sdc.toml`, the user config and the target's default.
 - `--target cpm` and `--preset cpm-quality` are errors ([why](Presets-and-Targets.md#which-target)).
-- A preset named by `sdc.toml` that isn't installed makes `sdc convert` exit 2. In the GUI the same preset blocks the export.
+- A preset named by `sdc.toml` that isn't installed, or whose file can't be used, makes `sdc convert` exit 2. In the GUI the same preset blocks the export.
 - Load a preset file for one run with `--preset-file <file>` (load only) or `--preset <file.toml>` (load and select); copy it into `%APPDATA%\sdc\presets\` to keep it ([how to write one](Presets-and-Targets.md#writing-a-preset-by-hand)). A file given with `--preset-file` that fails to load is an error.
 - `sdc presets list` shows each preset's suffix aliases, and keeps presets marked `hidden = true` out.
 - `sdc presets --preset-file my-armor.toml show my-armor --subtype diffuse` shows what a preset resolves to for one type, before you convert with it.
@@ -586,7 +586,7 @@ Exit codes: 1 if any file couldn't be read, otherwise 4 if any failed, otherwise
 sdc presets [--preset-file <file>]... <COMMAND>
 ```
 
-`--preset-file` loads extra preset files after the user presets folder. A user preset that fails to load is skipped with `CFG-PRESET-SKIPPED` on stderr.
+`--preset-file` loads extra preset files after the user presets folder. A user preset that can't be used is skipped with `CFG-PRESET-SKIPPED` on stderr, and so is each [setting left out](#settings-sdc-cant-use) of one that loads, with `CFG-SKIPPED`.
 
 | Command | What it does |
 |---|---|
@@ -897,7 +897,7 @@ That is an error that stops a run, exit 2 or 3: see [Error messages](#error-mess
 
 When several apply, the highest wins: 3, then 2, then 1, then 4, then 0. Intentional skips, up-to-date files and raw maps consumed by packing never cause exit 1.
 
-A value outside its range, such as `alpha.threshold = 0`, fails only the files it reaches: `CFG-INVALID`, exit 1. A value the key can't hold at all, such as `alpha.threshold = 256`, stops the run with exit 2 in a preset or `--set`; in `sdc.toml` and the user config [it is skipped](#settings-sdc-cant-use).
+A value outside its range, such as `alpha.threshold = 0`, fails only the files it reaches: `CFG-INVALID`, exit 1. A value the key can't hold at all, such as `alpha.threshold = 256`, stops the run with exit 2 in `--set`; in `sdc.toml`, the user config and a preset [it is skipped](#settings-sdc-cant-use).
 
 ## Error messages
 
@@ -933,7 +933,7 @@ It has these four fields and no others. <!-- D:PT7 --> A run in which only some 
 
 | Message | Cause and fix |
 |---|---|
-| `--set '<s>': unknown field '<f>'` and `unknown type '<id>'` | A misspelt field or type. A preset gives the same words with its own place in front. [The field list](Project-Config-Fields.md#fields). |
+| `--set '<s>': unknown field '<f>'` and `unknown type '<id>'` | A misspelt field or type. [The field list](Project-Config-Fields.md#fields). |
 | `--set '<s>': expected file:<glob>.<field>` | No field `sdc` knows at the end of a `file:` override. |
 | ``--set '<s>': a `subtype:` scope cannot set the type`` | A `subtype:` scope can't set `subtype`, `reencode` or `helper.*`, and an unscoped `--set` can't set `helper.*`: use `file:<glob>.…`. |
 | ``--set '<s>': a set scope sets only `shader` `` | `set:<id>.` takes `shader` and nothing else. |
@@ -946,13 +946,14 @@ It has these four fields and no others. <!-- D:PT7 --> A run in which only some 
 | Message | Cause and fix |
 |---|---|
 | `unknown preset '<id>'` | A preset id that isn't loaded. `sdc presets list` shows the ids. |
+| `preset '<id>' was skipped: <file>: <reason>` | The run uses a user preset whose file can't be used. Fix the file, or pick another preset. |
 | `preset inheritance cycle at '<id>'` | Presets whose `base` chain loops. |
 | `<file>: config schema_version N is newer than this sdc supports (1)` | The file was written by a newer version. A preset gives `preset schema_version N is newer …`. |
 | `<file>: skipped "<setting>": …; write …, or remove it` | A setting that [needs your choice](#settings-that-need-your-choice). |
 
 ### Settings `sdc` can't use
 
-A setting in `sdc.toml`, a `--config` file or the user config that `sdc` doesn't know, or whose value it can't use, is skipped. The run goes on with the rest of the file, and the summary lists every one:
+A setting in `sdc.toml`, a `--config` file, the user config or a preset that `sdc` doesn't know, or whose value it can't use, is skipped. The run goes on with the rest of the file, and the summary lists every one:
 
 ```text
 warning CFG-SKIPPED (2): Tessalith skipped a setting it can't use.
@@ -962,7 +963,8 @@ warning CFG-SKIPPED (2): Tessalith skipped a setting it can't use.
 
 - **A rule** goes whole when its `match` or `subtype` can't be used, because without them it would reach other files.
 - **`[files]` in the user config** is skipped too: it belongs to one project.
-- **A file that isn't TOML**, or that a newer version wrote, stops the run with exit 2.
+- **A preset** that needs this loads after the ones that don't, so those keep their ids and suffix aliases. Without a usable `base`, `target` or `validation.mips` it isn't loaded at all (`CFG-PRESET-SKIPPED`), which stops a run that uses it.
+- **A settings file that isn't TOML**, or that a newer version wrote, stops the run with exit 2.
 
 ### Settings that need your choice
 
