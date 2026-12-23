@@ -195,7 +195,7 @@ pub fn plan_bar_text(cause: PlanCause, done: usize, total: usize) -> String {
 /// The status line while the engine can't use `sdc.toml`.
 const NOT_PLANNED: &str = "Not planned: sdc.toml can't be used";
 
-/// `AppModel::opening`: the folder, Recent, the history, the selection, `saved_texts`.
+/// `AppModel::opening`: the folder, Recent, the history, the selection, `disk_hashes`.
 type Opening = (
     Option<PathBuf>,
     Vec<PathBuf>,
@@ -1973,7 +1973,7 @@ impl AppModel {
         }
         self.never_saved =
             !root.join("sdc.toml").exists() && !root.join("sdc-project.toml").exists();
-        let saved = self.saved_texts();
+        let on_disk = self.disk_hashes();
         let project = ProjectDoc::open(&root);
         self.project = Some(project);
         self.sets_doc = Some(crate::sets_doc::SetsDoc::open(&root));
@@ -1991,7 +1991,7 @@ impl AppModel {
         let previous = self.root.replace(root);
         // A second open while the first is still planning goes back to the folder before both.
         if !(self.opening.is_some() && self.planning.is_some()) {
-            self.opening = Some((previous, recent, kept.0, kept.1, saved));
+            self.opening = Some((previous, recent, kept.0, kept.1, on_disk));
         }
         self.items.clear();
         self.changed_count = 0;
@@ -2676,7 +2676,7 @@ impl AppModel {
         }
         self.generation += 1;
         self.plan_progress = None;
-        let Some((previous, recent, mut history, selection, saved)) = self.opening.take() else {
+        let Some((previous, recent, mut history, selection, on_disk)) = self.opening.take() else {
             return;
         };
         // AG93: Recent is as it was before the open, so a cancelled folder new to it is not listed.
@@ -2694,7 +2694,7 @@ impl AppModel {
                 // Note PV: nor when a file changed meanwhile or can't be used; an old step would write over it.
                 if self.history.undo.is_empty()
                     && !self.toml_unusable()
-                    && self.saved_texts() == saved
+                    && self.disk_hashes() == on_disk
                 {
                     history.pushes = history.pushes.max(self.history.pushes);
                     self.history = history;
@@ -2725,19 +2725,19 @@ impl AppModel {
         }
     }
 
-    /// Both project files as last read or written.
-    fn saved_texts(&self) -> [Option<String>; 2] {
-        [
-            self.project.as_ref().map(|p| p.saved_text().to_owned()),
-            self.sets_doc.as_ref().map(|s| s.saved_text().to_owned()),
-        ]
+    /// The hashes of both project files as last read or written. Not their texts: the sets' one takes the sidecar's
+    /// records, which no step holds.
+    fn disk_hashes(&self) -> [Option<String>; 2] {
+        let project = self.project.as_ref().and_then(ProjectDoc::disk_sha256);
+        let sets = self.sets_doc.as_ref().and_then(|s| s.disk_sha256());
+        [project, sets].map(|h| h.map(str::to_owned))
     }
 
     /// The hover of the header's Cancel while a folder opens.
     pub fn cancel_open_hover(&self) -> &'static str {
         match &self.opening {
             Some((Some(_), ..)) => {
-                "Stops opening and goes back to the previous folder, with its selection and undo history"
+                "Stops opening and goes back to the previous folder, with its selection and undo history. The undo history goes if a project file changed meanwhile."
             }
             _ => "Stops opening; no folder stays open",
         }
@@ -4221,13 +4221,17 @@ impl AppModel {
             (!self.unsaved() || (p.read_only() && !p.needs_save())) && p.changed_on_disk()
         });
         if hand_edited {
+            let was_unusable = self.toml_unusable();
             if let Some(p) = self.project.as_mut() {
                 p.reload();
             }
             self.reset_type_follow();
             self.drop_follow_ups();
             self.drop_undo_note();
-            self.history.clear();
+            match &self.project {
+                Some(p) if was_unusable => self.history.clear_onto(&p.text()),
+                _ => self.history.clear(),
+            }
             // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
             self.reset_fuzz_switch();
             self.refresh_banner();
@@ -4681,10 +4685,10 @@ impl AppModel {
     }
 
     /// The one save-if-clean rule for records kept outside the undo history (JSON hashes; P14): saves
-    /// `sdc-project.toml` when it had no unsaved edits, else leaves the record for the next Save. True when it
-    /// deferred.
+    /// `sdc-project.toml` when it had no unsaved edits and `sdc.toml` can be used (Note PV), else leaves the record for
+    /// the next Save. True when it deferred.
     pub(crate) fn save_record(&mut self, was_dirty: bool) -> bool {
-        if was_dirty {
+        if was_dirty || self.toml_unusable() {
             return true;
         }
         let Some(d) = self.sets_doc.as_mut() else {

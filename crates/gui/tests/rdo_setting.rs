@@ -492,6 +492,28 @@ fn live_encode_skips_rdo_and_encode_now_runs_it() {
     assert!(h.query_by_label(NOTICE).is_none(), "RDO was already Off");
 }
 
+/// Note PV: an Encode now that a broken `sdc.toml` stopped runs again as one after the repair, Live encode on or not.
+#[test]
+fn a_stopped_encode_now_resumes_with_rdo() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut m, key, off, balanced) = preview_fixture(dir.path());
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    let good = std::fs::read_to_string(&toml).unwrap();
+    m.expand(&key);
+    settle(&mut m);
+    m.set_live(true);
+    live_tick(&mut m);
+    assert!(shown_levels(&m) == exported_levels(&off), "premise");
+    m.encode_now();
+    for text in ["schema_version = 9\n", &good] {
+        std::fs::write(&toml, text).unwrap();
+        m.reload_documents();
+        settle(&mut m);
+    }
+    live_tick(&mut m);
+    assert!(shown_levels(&m) == exported_levels(&balanced));
+}
+
 #[test]
 fn encode_after_export_runs_rdo() {
     let dir = tempfile::tempdir().unwrap();

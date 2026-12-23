@@ -571,6 +571,71 @@ fn a_set_encode_stops_with_the_plan_and_runs_after_the_repair() {
     assert_ne!(s.enc.token_of(Diffuse), 0, "it runs again");
 }
 
+/// Note PV: what the repair changed or removed starts no job of the old plan. Catches an encode that starts before the
+/// panel reads the new plan, and members left by a selection that went with it.
+#[test]
+fn a_repair_starts_no_job_of_the_old_plan() {
+    use sdc_gui::model::set_preview::{SetPreview, DEFAULT_CAP};
+    use sdc_gui::model::sets::SlotKind::Diffuse;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_field(ROCK, "resize", json!("half"));
+    idle(&mut m);
+    m.save().unwrap();
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    let half = std::fs::read_to_string(&toml).unwrap();
+    m.undo();
+    idle(&mut m);
+    m.save().unwrap();
+    let full = std::fs::read_to_string(&toml).unwrap();
+    m.select_item(ROCK);
+    m.expand(ROCK);
+    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    s.enc.hold_workers(true);
+    let at = Instant::now();
+    let poll = |s: &mut SetPreview, m: &AppModel, at: Instant| {
+        s.shown = true;
+        s.poll_at(m, at);
+    };
+    let repair = |m: &mut AppModel, text: &str| {
+        std::fs::write(&toml, text).unwrap();
+        m.reload_documents();
+        idle(m);
+    };
+    poll(&mut s, &m, at);
+    let sig = s.enc.members[&Diffuse].slot.sig.clone();
+    assert_ne!(s.enc.token_of(Diffuse), 0, "premise");
+
+    break_on_disk(&mut m, &toml);
+    poll(&mut s, &m, at);
+    repair(&mut m, &half);
+    // Inside the throttle of the last check.
+    poll(&mut s, &m, at);
+    assert_ne!(s.enc.members[&Diffuse].slot.sig, sig, "the new plan's job");
+    assert_eq!(s.enc.token_of(Diffuse), 0, "an edit waits its debounce");
+    poll(&mut s, &m, at + Duration::from_secs(5));
+    assert_ne!(s.enc.token_of(Diffuse), 0, "then it encodes");
+
+    m.encode_now();
+    break_on_disk(&mut m, &toml);
+    poll(&mut s, &m, at + Duration::from_secs(5));
+    for i in m.items.iter().filter(|i| i.key.contains("/rock01")) {
+        // Two items can share an input.
+        let _ = std::fs::remove_file(&i.input);
+    }
+    repair(&mut m, &full);
+    assert!(m.item(ROCK).is_none() && m.resolved_selection().target.is_none());
+    // Hidden while the plan landed, then shown again.
+    s.poll_at(&m, at + Duration::from_secs(6));
+    poll(&mut s, &m, at + Duration::from_secs(10));
+    assert_eq!(s.enc.token_of(Diffuse), 0, "the set preview");
+    assert!(!s.enc.busy());
+    let now = Instant::now();
+    m.tick(now);
+    m.tick(now + Duration::from_secs(5));
+    assert!(!m.preview.working() && !m.preview.scheduled(), "2D");
+}
+
 /// Catches a missing preset's button, and preset entries that close the menu and change nothing.
 #[test]
 fn no_preset_is_offered_that_cannot_be_set() {

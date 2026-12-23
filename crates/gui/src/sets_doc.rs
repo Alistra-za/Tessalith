@@ -1245,6 +1245,9 @@ impl SetsDoc {
     pub fn saved_text(&self) -> &str {
         &self.f.saved_text
     }
+    pub(crate) fn disk_sha256(&self) -> Option<&str> {
+        self.f.disk_sha256.as_deref()
+    }
 
     pub fn path(&self) -> &Path {
         &self.f.path

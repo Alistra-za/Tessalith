@@ -232,6 +232,24 @@ impl History {
         self.evicted_switch = None;
         self.follow_held.clear();
     }
+    /// `clear` for a reload of an `sdc.toml` that couldn't be used (Note PV): beside it only the sets' crash restore can
+    /// be a step. That one stays, over the text just read, which its Undo and Redo then keep.
+    pub(super) fn clear_onto(&mut self, sdc_toml: &str) {
+        let (mut undo, mut redo) = (
+            std::mem::take(&mut self.undo),
+            std::mem::take(&mut self.redo),
+        );
+        self.clear();
+        let mut steps = undo.iter().chain(&redo);
+        if steps.any(|c| c.before.sdc_toml != c.after.sdc_toml) {
+            return;
+        }
+        for c in undo.iter_mut().chain(&mut redo) {
+            sdc_toml.clone_into(&mut c.before.sdc_toml);
+            sdc_toml.clone_into(&mut c.after.sdc_toml);
+        }
+        (self.undo, self.redo) = (undo, redo);
+    }
     /// `clear` for a reload of `sdc-project.toml` alone (Note PB6): the preset switch in force is in `sdc.toml`, which
     /// stays, so its waiting pins still apply.
     pub(super) fn clear_keeping_switch(&mut self) {

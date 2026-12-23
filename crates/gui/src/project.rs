@@ -46,7 +46,7 @@ pub(crate) struct TomlFile {
     disk: Option<SourceStamp>,
     /// The hash of the bytes last loaded or saved, `None` when there was no file (spec C12): Save replaces the file
     /// only while it still has them.
-    disk_sha256: Option<String>,
+    pub(crate) disk_sha256: Option<String>,
     pub(crate) dirty: bool,
     /// The text last loaded or saved: `restore` compares with it, so an Undo back to it is clean (Note FB3).
     pub(crate) saved_text: String,
@@ -544,6 +544,9 @@ impl ProjectDoc {
     }
     pub(crate) fn saved_text(&self) -> &str {
         &self.f.saved_text
+    }
+    pub(crate) fn disk_sha256(&self) -> Option<&str> {
+        self.f.disk_sha256.as_deref()
     }
     pub fn open(root: &Path) -> ProjectDoc {
         let mut d = ProjectDoc {

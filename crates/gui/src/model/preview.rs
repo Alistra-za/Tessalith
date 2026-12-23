@@ -123,6 +123,8 @@ pub struct PreviewModel {
     stopped: bool,
     inflight_source: Option<(u64, CancelToken)>,
     inflight_encode: Option<(u64, CancelToken)>,
+    /// Whether that encode runs Archive size (Encode now), which a stop must ask for again.
+    encode_rdo: bool,
     next_token: u64,
     /// Everything that shapes the job's output; a change makes a finished result stale.
     profile_sig: Option<String>,
@@ -152,6 +154,7 @@ impl PreviewModel {
             stopped: false,
             inflight_source: None,
             inflight_encode: None,
+            encode_rdo: false,
             next_token: 0,
             profile_sig: None,
             dds_stamp: None,
@@ -223,7 +226,7 @@ impl PreviewModel {
             Some(r) => EncodedState::Stale(r),
             None => EncodedState::NotEncoded,
         };
-        if self.live {
+        if self.live && !self.encode_rdo {
             self.encode_pending = true;
         } else {
             self.encode_after_export = true;
@@ -926,6 +929,7 @@ impl AppModel {
         self.preview.cancel_encode();
         let (token, cancel) = self.preview.fresh_token();
         self.preview.inflight_encode = Some((token, cancel.clone()));
+        self.preview.encode_rdo = rdo;
         self.preview.encoded = EncodedState::Encoding { previous };
         spawn_encode(self.tx.clone(), session, *job, max, cancel, token, rdo);
     }

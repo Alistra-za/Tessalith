@@ -26,7 +26,7 @@ fn cancel_keeps_the_previous_project() {
     m.open_folder(mod_folder(od.path()));
     assert_eq!(
         m.cancel_open_hover(),
-        "Stops opening and goes back to the previous folder, with its selection and undo history"
+        "Stops opening and goes back to the previous folder, with its selection and undo history. The undo history goes if a project file changed meanwhile."
     );
     m.cancel_open();
     assert!(m.wait_idle(Duration::from_secs(60)));
@@ -69,6 +69,34 @@ fn cancel_leaves_no_undo_over_a_file_that_changed_meanwhile() {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "{name}");
         assert!(!m.can_undo() && !m.can_redo(), "{name}");
     }
+}
+
+/// Note PV: hashes that another window recorded in `_sdc/generated.json` meanwhile are in no step. Catches a comparison
+/// of the loaded documents, which take them.
+#[test]
+fn cancel_keeps_the_undo_when_only_the_recorded_hashes_changed() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let first = m.root.clone().unwrap();
+    m.set_target(Target::Vanilla);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.save().unwrap();
+    let od = tempfile::tempdir().unwrap();
+    m.open_folder(mod_folder(od.path()));
+    let side = first.join("_sdc/generated.json");
+    std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+    std::fs::write(&side, r#"{"last_json_sha256":"ab"}"#).unwrap();
+    m.cancel_open();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let recorded = |m: &sdc_gui::model::AppModel| {
+        let text = m.sets_doc.as_ref().unwrap().text();
+        text.contains("last_json_sha256 = \"ab\"")
+    };
+    assert!(recorded(&m), "premise");
+    m.undo();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(m.target, Target::Cs);
+    assert!(recorded(&m), "the record is outside the step");
 }
 
 /// Note FC14 (final review, minor): the folder Cancel goes back to finds a crash `.recovery` file, so the re-open pushes

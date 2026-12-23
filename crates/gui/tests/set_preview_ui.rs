@@ -90,6 +90,26 @@ fn without_a_scan_db_the_panel_says_so_and_shows_the_simulated_sphere() {
     assert!(h.query_by_label(NEEDS_CS).is_none());
 }
 
+/// Note PV: while `sdc.toml` can't be used the panel says so, and names no export.
+#[test]
+fn a_stopped_preview_names_sdc_toml() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_selected(d.path());
+    m.save().unwrap();
+    let mut h = harness(m, SetPreview::new(None, DEFAULT_CAP));
+    settle(&mut h);
+    let m = &mut h.state_mut().0;
+    std::fs::write(
+        m.root.clone().unwrap().join("sdc.toml"),
+        "schema_version = 9\n",
+    )
+    .unwrap();
+    m.check_sources();
+    settle(&mut h);
+    h.get_by_label(WAITS_FOR_PLAN);
+    assert!(h.query_by_label(WAITS_FOR_EXPORT).is_none());
+}
+
 #[test]
 fn a_set_the_simulation_cannot_preview_shows_plain_textures_and_the_notice() {
     let d = tempfile::tempdir().unwrap();

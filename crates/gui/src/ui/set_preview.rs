@@ -6,6 +6,7 @@ use crate::model::set_preview::{
     badge_text, builtin_name, cap_text, count_text, Candidates, EncState, MeshChoice, Outcome,
     Pick, PreviewMode, SetPreview, BUILTINS, GRASS_APPROX, JSON_WINS, MATO_HOVER, MATO_TOGGLE,
     MODE_LABEL_ENCODED, MODE_LABEL_SOURCE, NEEDS_CS, NO_MATCH, TILING, WAITS_FOR_EXPORT,
+    WAITS_FOR_PLAN,
 };
 use crate::model::sets::SetView;
 use crate::model::AppModel;
@@ -132,7 +133,9 @@ pub fn draw(ui: &mut egui::Ui, m: &mut AppModel, s: &mut SetPreview) {
             if grass {
                 ui.colored_label(AMBER, GRASS_APPROX);
             }
-            if s.enc.paused {
+            if s.stopped {
+                ui.colored_label(AMBER, WAITS_FOR_PLAN);
+            } else if s.enc.paused {
                 ui.colored_label(AMBER, WAITS_FOR_EXPORT);
             }
             if let Candidates::Error(e) = &s.candidates {

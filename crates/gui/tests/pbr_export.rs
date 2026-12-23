@@ -1305,6 +1305,42 @@ fn a_project_file_changed_during_the_export_asks_about_it() {
     );
 }
 
+/// Note PV: an export that ends after `sdc.toml` broke records its hash beside the project and leaves
+/// `sdc-project.toml` alone until the next Save. Catches the record's own save, which asks nothing.
+#[test]
+fn a_hash_recorded_beside_a_broken_sdc_toml_waits_for_the_next_save() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_ready(d.path());
+    m.save().unwrap();
+    export_through(&mut m);
+    assert!(m.export.running.is_some(), "premise");
+    let sets = m.sets_doc.as_ref().unwrap().path().to_path_buf();
+    let toml = sets.with_file_name("sdc.toml");
+    let [good, before] = [&toml, &sets].map(|p| std::fs::read_to_string(p).unwrap());
+    std::fs::write(&toml, "schema_version = 9\n").unwrap();
+    m.check_sources();
+    assert!(m.project.as_ref().unwrap().read_only(), "premise");
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(pgp_json_path(&m).is_file(), "premise: the export went on");
+    assert_eq!(std::fs::read_to_string(&sets).unwrap(), before);
+    assert_eq!(m.dialog, None);
+    let note = "hash recorded; written with the next Save";
+    assert!(
+        m.export.notes.iter().any(|n| n == note),
+        "{:?}",
+        m.export.notes
+    );
+    let side = std::fs::read_to_string(m.sets_doc.as_ref().unwrap().sidecar_path()).unwrap();
+    assert!(side.contains("pgp_json_sha256"), "{side}");
+
+    std::fs::write(&toml, good).unwrap();
+    m.check_sources();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.save().unwrap();
+    let after = std::fs::read_to_string(&sets).unwrap();
+    assert!(after.contains("pgp_json_sha256"), "{after}");
+}
+
 /// Trace-debug 2026-10-16 #43: renaming the PGPatcher JSON leaves the old file with a note (PGPatcher still reads
 /// it), and renaming back finds sdc's own file, so it is not asked about as edited outside.
 #[test]

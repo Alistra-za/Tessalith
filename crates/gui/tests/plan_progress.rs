@@ -182,7 +182,7 @@ fn cancel_with_a_previous_folder_keeps_it() {
     assert!(m.can_cancel_open());
     assert_eq!(
         m.cancel_open_hover(),
-        "Stops opening and goes back to the previous folder, with its selection and undo history"
+        "Stops opening and goes back to the previous folder, with its selection and undo history. The undo history goes if a project file changed meanwhile."
     );
     let cancelled = m.generation();
     m.cancel_open();

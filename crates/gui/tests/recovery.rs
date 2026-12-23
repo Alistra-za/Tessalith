@@ -332,6 +332,32 @@ fn a_save_beside_a_broken_sdc_toml_writes_nothing() {
     assert!(!sets_rec.exists());
 }
 
+/// Note PV: the restored set edits can still be taken back after `sdc.toml` is repaired, by Undo and by the toast, and
+/// no step puts the broken text over the repair. Catches a reload that drops the step, or keeps the old text in it.
+#[test]
+fn a_repair_of_sdc_toml_keeps_the_sets_restore_undoable() {
+    for broken in ["target = = broken\n", "schema_version = 9\n"] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, _, sets_rec) = crashed_both(d.path(), broken, CRASHED, SETS_CRASHED);
+        let back_to_window = |m: &mut AppModel, toml: &str| {
+            std::fs::write(m.root.clone().unwrap().join("sdc.toml"), toml).unwrap();
+            assert_eq!(m.check_sources(), 1);
+            assert!(m.wait_idle(Duration::from_secs(60)));
+        };
+        let texts = |m: &AppModel| [text(m), sets_text(m)];
+        back_to_window(&mut m, ORIGINAL);
+        m.undo();
+        assert_eq!(texts(&m), [ORIGINAL, SETS_SAVED], "{broken}: Undo");
+        assert!(!m.is_dirty());
+        m.redo();
+        assert_eq!(texts(&m), [ORIGINAL, SETS_CRASHED], "{broken}: Redo");
+        m.undo_crash_restore();
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert_eq!(texts(&m), [ORIGINAL, SETS_SAVED], "{broken}: the toast");
+        assert!(!m.is_dirty() && !sets_rec.exists());
+    }
+}
+
 /// The toast's own `Undo` button does the same through the drawn toast, and the toast goes.
 #[test]
 fn the_drawn_toast_has_an_undo_button_that_rejects_the_recovery() {

@@ -55,6 +55,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 /// D5: the preview's encode size cap. The old `[render3d] set_preview_max` key in `gui.toml` is ignored (Note GJ8).
 pub const DEFAULT_CAP: u32 = 2048;
 pub const WAITS_FOR_EXPORT: &str = "Preview encoding waits for the export to finish";
+pub const WAITS_FOR_PLAN: &str =
+    "Preview encoding waits until sdc.toml is fixed and the folder is planned again";
 const BLOCKED_ERROR: &str = "the texture has an error";
 const BLOCKED_NOTHING: &str = "nothing to encode";
 
@@ -1891,7 +1893,7 @@ pub struct SetPreview {
     loading: Option<(u64, i64)>,
     last_check: Option<Instant>,
     /// `PreviewModel::stopped` on the last poll.
-    stopped: bool,
+    pub(crate) stopped: bool,
     next: u64,
     store: RefCell<Option<Store>>,
     store_tried: Cell<bool>,
@@ -2099,12 +2101,16 @@ impl SetPreview {
         }
         self.v3.poll();
         let stopped = m.preview.stopped();
-        if stopped {
-            self.enc.stop(now);
-        }
-        if std::mem::replace(&mut self.stopped, stopped) && !stopped {
-            // The members take the new plan's jobs before anything encodes.
-            self.last_check = None;
+        match (std::mem::replace(&mut self.stopped, stopped), stopped) {
+            (false, true) => self.enc.stop(now),
+            // The members take the new plan's jobs before anything encodes, or go with the selection.
+            (true, false) => {
+                self.last_check = None;
+                if m.resolved_selection().target.is_none() {
+                    self.drop_set();
+                }
+            }
+            _ => {}
         }
         // A finished encode on a scene that is already loaded is swapped in (`sync_textures`); the scene is pushed
         // for a first load and when an encode failed (the game's copy of the texture must come back).
@@ -2177,6 +2183,25 @@ impl SetPreview {
         }
     }
 
+    fn drop_set(&mut self) {
+        if self.fp.is_none() {
+            return;
+        }
+        self.enc.reset();
+        self.rows.clear();
+        self.notices.clear();
+        self.nif = None;
+        self.sent.clear();
+        self.entry = None;
+        self.fp = None;
+        self.candidates = Candidates::NotAsked;
+        self.querying = None;
+        self.loading = None;
+        self.on_screen = None;
+        self.want_scene = false;
+        self.v3.set_content(None, false);
+    }
+
     fn check(&mut self, m: &AppModel, active: &ResolvedSelection, key: &SetTarget, now: Instant) {
         self.checks += 1;
         let Some(fp) = active
@@ -2184,21 +2209,7 @@ impl SetPreview {
             .map(|v| fingerprint_of(m, key, &active.views, v))
         else {
             // The followed set is gone: drop the scene and remember the key so the next frames settle.
-            if self.fp.is_some() {
-                self.enc.reset();
-                self.rows.clear();
-                self.notices.clear();
-                self.nif = None;
-                self.sent.clear();
-                self.entry = None;
-                self.fp = None;
-                self.candidates = Candidates::NotAsked;
-                self.querying = None;
-                self.loading = None;
-                self.on_screen = None;
-                self.want_scene = false;
-                self.v3.set_content(None, false);
-            }
+            self.drop_set();
             if self.gone.as_ref() != Some(key) {
                 self.gone = Some(key.clone());
             }
