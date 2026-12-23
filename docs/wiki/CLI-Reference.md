@@ -101,7 +101,7 @@ For an AI agent, or anyone running `sdc` from another program. Work in this orde
 ### Paste names from the summary
 
 - **A set** is shown by its id: `--set "set:textures/armor/iron/iron.shader=envmap"`. Keep a leading `/`, as in `/iron`: without it the id names every set called `iron`. <!-- D:PT10 -->
-- **A file** is shown by its path below the input folder. A `file:` glob takes that path as it is, and so does `[files]` when `sdc.toml` is in the input folder. A file with an `[inputs]` entry is shown by its real path: `[files]` takes that one, but a `file:` glob takes the entry's `as` name.
+- **A file** is shown by its path below the input folder. A `file:` glob takes that path as it is, and so does `[files]` when `sdc.toml` is in the input folder. A file with an `[inputs]` entry is shown by its real path: `[files]` takes that one, but a `file:` glob takes the entry's `as` name, with the file's own extension if `as` has none (`textures/a/y.png` for `as = "textures/a/y"`).
 - **A file with `([files] key: ...)` behind it** has another key in `sdc.toml`. Paste the key from the brackets into `[files."<key>"]`.
 - **A packed output** has a key without an extension: `[files."textures/pbr/armor/ironplate/ironplate_rmaos"]`.
 
@@ -994,4 +994,4 @@ After an error that stops the command, the last line of stdout is [an error obje
 - `skip` values: `up_to_date`, `on_existing_skip`, `unresolved`, `blocked`, `duplicate`, `dds_input`, `packing_input`, `unknown_existing`, `pack_conflict`, `packed_source`, `generated_replaced`.
 - `stage` values: `discover`, `group`, `load`, `analyse`, `resolve`, `preprocess`, `mipmaps`, `compress`, `write`, `validate`.
 - `validate --json` writes one `dds_validation` record per file (`schema` 1; `path`, `readable`, `subtype`, `alpha_policy`, `judged`, `note`, `passed`, `summary`, `warnings`). An unreadable file gets a shorter record: `kind`, `schema`, `path`, `readable` (false), `passed` (false), `error`.
-- `inspect --json` writes `dds-info` objects for DDS inputs and the event stream for images. Without an image it has no `CFG-FILE-UNMATCHED` event: only the text, without `--json`, names a `[files]` key that matches nothing.
+- `inspect --json` writes `dds-info` objects for DDS inputs and the event stream for images. Without an image it has no `CFG-FILE-UNMATCHED` event: only the text, without `--json`, names a `[files]` key that matches no file. The warning about a pattern still goes to stderr.
