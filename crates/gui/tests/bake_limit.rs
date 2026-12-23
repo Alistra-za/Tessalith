@@ -9,6 +9,7 @@ use engine::config::{Subtype, Target};
 use engine::decode::{decode_level, Decoded};
 use engine::policy::{JobStatus, ResolvedJob};
 use image::{ImageBuffer, Rgb, Rgba};
+use sdc_gui::model::bulk::{plan_bulk_edit, BulkOp, Change};
 use sdc_gui::model::fields::{hidden_reason, BAKE_LIMIT as LIMIT};
 use sdc_gui::model::panel_groups::{panel_group, panel_views, summary, PanelGroup, SummaryExtra};
 use sdc_gui::model::{AppModel, Dialog};
@@ -22,6 +23,7 @@ const RMAOS: &str = "pbr/iron_rmaos.png";
 const RMAOS2: &str = "pbr/steel_rmaos.png";
 const CNR: &str = "pbr/coat_cnr.png";
 const M: &str = "clutter/bolt_m.png";
+const M2: &str = "clutter/nut_m.png";
 const BOLT_N: &str = "clutter/bolt_n.png";
 const FACE_N: &str = "pbr/face_n.png";
 const RFAOS: &str = "pbr/face_rfaos.png";
@@ -35,19 +37,23 @@ const NOTHING_BAKES: &str = "no effect: no normal map bakes into this texture";
 const SWITCHED_OFF: &str = "no effect while Variance bake is off";
 const OFF: &str = "mips = { variance_bake = false }";
 const ON: &str = "mips = { variance_bake = true }";
+const WAITING: &str = "Wait for the plan to finish";
 const NOT_A_RECEIVER: &str = "roughness, coat and complex material textures only";
 
 /// Writes `textures/<key>` for each key: an `_n` whose columns alternate between ±0.9 in X (every footprint at the
 /// limit), a `_cnr` like it with a varying alpha, a `_rmaos`, `_rfaos` or `_m` with R 0, else a colour ramp. The types come from
-/// `[files]`, and `extra` holds more keys of a file's entry, or of `[subtypes.rmaos]` under the key `rmaos`.
+/// `[files]`, and `extra` holds more keys of a file's entry, of `[subtypes.rmaos]` under the key `rmaos`, or of
+/// `[defaults]` under the key `defaults`.
 fn project(dir: &Path, files: &[&str], extra: &[(&str, &str)]) -> AppModel {
     let root = dir.join("textures");
-    let mut toml = String::from("[subtypes.rmaos]\nformat = \"rgba8\"\n");
+    let mut toml = String::from("[defaults]\n");
     let more = |toml: &mut String, key: &str| {
         for (_, line) in extra.iter().filter(|(k, _)| *k == key) {
             writeln!(toml, "{line}").unwrap();
         }
     };
+    more(&mut toml, "defaults");
+    toml.push_str("[subtypes.rmaos]\nformat = \"rgba8\"\n");
     more(&mut toml, "rmaos");
     for key in files {
         let p = root.join(key);
@@ -214,18 +220,10 @@ fn set_value(h: &mut App, v: f64) {
     land(h);
 }
 
-/// Press the ↺ of the Bake limit row.
-fn reset(h: &mut App) {
-    let y = box_rect(h).y_range();
-    reset_in(h, y);
-}
-
-/// Press the ↺ of the row at `y`.
-fn reset_in(h: &mut App, y: egui::Rangef) {
+/// Press the reset button of the row named `row`.
+fn reset(h: &mut App, row: &str) {
     let at = h
-        .query_all_by_label("↺")
-        .find(|n| y.contains(n.rect().center().y))
-        .expect("the row's reset")
+        .get_by_role_and_label(Role::Button, &format!("Reset {row}"))
         .rect()
         .center();
     h.hover_at(at);
@@ -298,7 +296,7 @@ fn an_edit_lands_on_the_baked_texture_and_resets() {
     assert_eq!(job(m, N).profile.mips.bake_clamp, 0.25);
     assert_eq!(shown(&h), "0.4");
     assert_eq!(hint(&h), "from this texture's settings");
-    reset(&mut h);
+    reset(&mut h, "Bake limit");
     assert_eq!(own(h.state(), RMAOS), None);
     assert_eq!(job(h.state(), RMAOS).profile.mips.bake_clamp, 0.25);
     assert_eq!(shown(&h), "0.25");
@@ -633,7 +631,7 @@ fn bulk_writes_the_limit_and_skips_the_rest() {
     assert_eq!(shown(&h), "0.3");
     assert_eq!(normal_map(&mut h), "Variance bake on, Bake limit 0.3");
     assert!(copy_offers(h.state_mut()), "the texture's own value");
-    reset(&mut h);
+    reset(&mut h, "Bake limit");
     assert_eq!([RMAOS, RMAOS2].map(|k| own(h.state(), k)), [None, None]);
     assert_eq!(shown(&h), "0.3", "the inherited value");
     assert!(!copy_offers(h.state_mut()), "no own value");
@@ -1011,11 +1009,7 @@ fn switching_off_and_resetting_replans() {
         "the plan bakes nothing"
     );
     assert_eq!(switch_shown(&h).as_deref(), Some("Off"));
-    let y = h
-        .get_by_role_and_label(Role::ComboBox, "Variance bake")
-        .rect()
-        .y_range();
-    reset_in(&mut h, y);
+    reset(&mut h, "Variance bake");
     assert_eq!(own_switch(h.state(), RMAOS), None, "the key is gone");
     assert!(job(h.state(), RMAOS).bake.is_some(), "it bakes again");
     assert_eq!(switch_shown(&h).as_deref(), Some("On"));
@@ -1058,6 +1052,8 @@ fn bulk_switches_the_receivers_and_skips_the_rest() {
     pick(&mut h, "On");
     assert_eq!(hint(&h), "applies to 2 of 3");
     assert!(job(h.state(), M).bake.is_some(), "the _m bakes its gloss");
+    reset(&mut h, "Variance bake");
+    assert_eq!(switches(&h), [None, None, None]);
 }
 
 /// The off note of a bulk selection follows the document while the plan of the pick still runs, as the row's own value
@@ -1079,7 +1075,7 @@ fn the_bulk_off_note_agrees_with_the_switch_above_it() {
     );
     let on = (Some(json!(true)), "applies to 2 of 2".to_string());
     for (v, want) in [(false, off), (true, on)] {
-        m.apply_bulk_edit(&keys, SWITCH, sdc_gui::model::bulk::BulkOp::Set(json!(v)));
+        m.apply_bulk_edit(&keys, SWITCH, BulkOp::Set(json!(v)));
         assert!(m.busy(), "premise: the plan runs");
         assert_eq!(seen(&mut m), want, "{v}: while it runs");
         idle(&mut m);
@@ -1089,11 +1085,171 @@ fn the_bulk_off_note_agrees_with_the_switch_above_it() {
     let d = tempfile::tempdir().unwrap();
     let mut m = project(d.path(), &[RMAOS, RMAOS2], &[(RMAOS, bad), (RMAOS2, bad)]);
     select(&mut m, &[RMAOS, RMAOS2]);
-    assert_eq!(seen(&mut m).1, "applies to 2 of 2", "an error, not idle");
+    let error = "applies to 2 of 2";
+    assert_eq!(seen(&mut m).1, error, "an error, not idle");
+    m.hold_plan_results = true;
+    m.apply_bulk_edit(&keys, LIMIT, BulkOp::Set(json!(0.5)));
+    let idle_note = format!("{SWITCHED_OFF} · applies to 2 of 2");
+    assert_eq!(seen(&mut m).1, idle_note, "repaired, no plan landed");
+    m.undo();
+    assert_eq!(seen(&mut m).1, error, "undone, no plan landed");
+}
+
+/// Two `_m` that become diffuse, two diffuses that become `_m`, and two `_m` whose own type is cleared, with their own
+/// switch and limit. Catches a bulk pick, a reset or a copy decided from the landed type while that change is planned:
+/// it would write the switch onto a texture that is a diffuse by then.
+#[test]
+fn the_bake_rows_wait_for_a_type_change() {
+    let own_both = "mips = { variance_bake = false, bake_clamp = 0.4 }";
+    let copied = "mips = { variance_bake = true, bake_clamp = 0.16 }";
+    let cases = [
+        ([M, M2], Some("diffuse")),
+        ([WALL, DOOR], Some("complex_material")),
+        ([M, M2], None),
+    ];
+    for (keys, to) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let extra = [
+            (M, own_both),
+            (M2, own_both),
+            (WALL, own_both),
+            (DOOR, own_both),
+            (RMAOS, copied),
+        ];
+        let mut m = project(d.path(), &[M, M2, WALL, DOOR, RMAOS], &extra);
+        select(&mut m, &keys);
+        let mut h = harness(m);
+        let m = h.state_mut();
+        let keys = keys.map(str::to_string);
+        let (partial, full) = held_edit(m, |m| {
+            let op = to.map_or(BulkOp::Clear, |t| BulkOp::Set(json!(t)));
+            m.apply_bulk_edit(&keys, "subtype", op);
+        });
+        let docs = |m: &AppModel| {
+            let p = m.project.as_ref().unwrap();
+            [M, M2, WALL, DOOR].map(|k| p.entry_fields(k))
+        };
+        let (before, pushes) = (docs(m), m.history.pushes);
+        for (field, set) in [(SWITCH, json!(true)), (LIMIT, json!(0.5))] {
+            for op in [BulkOp::Set(set), BulkOp::Clear] {
+                m.apply_bulk_edit(&keys, field, op.clone());
+                let report = m.bulk.report.clone().unwrap();
+                assert!(report.contains(WAITING), "{to:?} {op:?}: {report}");
+                assert_eq!(docs(m), before, "{to:?} {field} {op:?}");
+            }
+        }
+        m.apply_copy_settings(RMAOS, &keys, &[SWITCH.into(), LIMIT.into()]);
+        let report = m.bulk.report.clone().unwrap();
+        assert_eq!(report.matches(WAITING).count(), 2, "{to:?}: {report}");
+        assert_eq!(docs(m), before, "{to:?}: copy");
+        assert_eq!(m.history.pushes, pushes, "{to:?}: no step");
+        for r in m.bulk_view().rows.iter() {
+            if [SWITCH, LIMIT].contains(&r.field) {
+                assert_eq!((r.applies, r.edited), (0, 0), "{to:?}");
+                assert_eq!(r.skipped, [(WAITING.to_string(), 2)], "{to:?}");
+            }
+        }
+        h.run();
+        assert!(switch_shown(&h).is_some(), "{to:?}: the row stays");
+        assert_eq!(hint(&h), format!("{WAITING} · applies to 0 of 2"), "{to:?}");
+        for (role, name) in [
+            (Role::ComboBox, "Variance bake"),
+            (Role::SpinButton, "Bake limit"),
+        ] {
+            let node = h.get_by_role_and_label(role, name);
+            assert!(node.accesskit_node().is_disabled(), "{to:?}: {name}");
+        }
+        assert_eq!(h.query_all_by_label("Reset Variance bake").count(), 0);
+        let m = h.state_mut();
+        m.handle_held(partial);
+        m.handle_held(full);
+        m.hold_plan_results = false;
+        idle(m);
+        let (switch, limit) = match to {
+            Some("complex_material") => (json!(true), json!(0.5)),
+            // With no type of its own the `_m` lands as one no bake writes.
+            _ => (json!(false), json!(0.4)),
+        };
+        m.apply_bulk_edit(&keys, SWITCH, BulkOp::Set(json!(true)));
+        m.apply_bulk_edit(&keys, LIMIT, BulkOp::Set(json!(0.5)));
+        let report = m.bulk.report.clone().unwrap();
+        assert!(!report.contains(WAITING), "{to:?}: landed: {report}");
+        for k in &keys {
+            assert_eq!(own_switch(m, k), Some(switch.clone()), "{to:?}: landed");
+            assert_eq!(own(m, k), Some(limit.clone()), "{to:?}: landed");
+        }
+    }
+}
+
+/// The wait is for the texture's own type change only. Catches a guard over every edit in flight, and one that refuses a
+/// copy that decides the type itself.
+#[test]
+fn only_an_unknown_type_makes_the_bake_rows_wait() {
+    let d = tempfile::tempdir().unwrap();
+    let extra = [(RMAOS, "mips = { variance_bake = true, bake_clamp = 0.16 }")];
+    let mut m = project(d.path(), &[M, M2, WALL, RMAOS], &extra);
+    let _held = held_edit(&mut m, |m| {
+        m.set_field(M, "subtype", json!("diffuse"));
+        m.set_field(M2, "mips.levels", json!(3));
+    });
+    let keys = [M, M2, WALL].map(str::to_string);
+    let plan = plan_bulk_edit(&m, &keys, SWITCH, &BulkOp::Set(json!(true)));
+    let skip = |why: &str| Change::Skip(why.to_string());
+    let want = [skip(WAITING), Change::Write, skip(NOT_A_RECEIVER)];
+    let got: Vec<Change> = plan.into_iter().map(|(_, c)| c).collect();
+    assert_eq!(got, want);
+    let fields = ["subtype", SWITCH, LIMIT].map(str::to_string);
+    m.apply_copy_settings(RMAOS, &[M.to_string()], &fields);
+    assert_eq!(
+        own_switch(&m, M),
+        Some(json!(true)),
+        "the type is copied too"
+    );
+    assert_eq!(own(&m, M), Some(json!(0.16)));
+}
+
+/// Catches a reader that takes the type's default where `[defaults]` decides, and a reset or an undo that ends there.
+#[test]
+fn an_inherited_switch_reaches_every_reader() {
+    for (key, normal, inherited) in [(RMAOS, N, false), (M, BOLT_N, true)] {
+        let d = tempfile::tempdir().unwrap();
+        let line = if inherited { ON } else { OFF };
+        let mut m = project(d.path(), &[normal, key, WALL], &[("defaults", line)]);
+        let check = |m: &AppModel, on: bool, from: &str, what: &str| {
+            let j = job(m, key);
+            assert_eq!(j.bake.is_some(), on, "{key} {what}: the plan");
+            let views = panel_views(m.target, j);
+            let view = views.iter().find(|v| v.field == SWITCH).unwrap();
+            assert_eq!(view.value, json!(on), "{key} {what}: the panel");
+            assert_eq!(view.provenance, from, "{key} {what}: the panel");
+            let preset = sdc_gui::ui::presets::value_of(&j.profile, SWITCH);
+            assert_eq!(preset, json!(on), "{key} {what}: the preset reader");
+            let rows = sdc_gui::model::bulk::bulk_fields(m, &[key.into(), WALL.into()]);
+            let row = rows.iter().find(|r| r.field == SWITCH).unwrap();
+            assert_eq!(row.value, Some(json!(on)), "{key} {what}: bulk");
+            let reg = m.session.as_ref().unwrap().engine().registry();
+            let rows = sdc_gui::model::inspector::inspector_rows(j, reg);
+            let row = rows.into_iter().find(|r| r.field == SWITCH).unwrap();
+            assert_eq!(row.value, json!(on), "{key} {what}: the sources");
+            assert_eq!(row.provenance, from, "{key} {what}: the sources");
+            // The type's own default is On for the `_rmaos` and Off for the `_m`: the opposite of what is inherited.
+            assert_eq!(row.differs_from_base, on == inherited, "{key} {what}");
+        };
+        check(&m, inherited, "project_config", "inherited");
+        m.set_field(key, SWITCH, json!(!inherited));
+        idle(&mut m);
+        check(&m, !inherited, "project_file", "its own");
+        m.clear_field(key, SWITCH);
+        idle(&mut m);
+        check(&m, inherited, "project_config", "reset");
+        m.undo();
+        idle(&mut m);
+        check(&m, !inherited, "project_file", "undone");
+    }
 }
 
 /// Catches the general sentence on a `_cnr`, which reads no other file, a `_cnr` sentence over a selection that also holds
-/// an `_rmaos`, and a hover on the label alone.
+/// an `_rmaos`, and a hover missing from the label, its `?` or the combo.
 #[test]
 fn the_hover_says_where_the_bake_reads_and_writes() {
     const SHARED: &str = "Adds roughness in the smaller mipmaps where the normal map is bumpy, so distant bumps don't turn shiny.";
@@ -1116,8 +1272,18 @@ fn the_hover_says_where_the_bake_reads_and_writes() {
         let combo = h
             .get_by_role_and_label(Role::ComboBox, "Variance bake")
             .rect();
-        let label = h.get_by_label("Help: Variance bake").rect();
-        for (what, at) in [("combo", combo.center()), ("?", label.center())] {
+        let mark = h.get_by_label("Help: Variance bake").rect();
+        let label = h
+            .query_all_by_role(Role::Label)
+            .find(|n| n.accesskit_node().value().as_deref() == Some("Variance bake"))
+            .expect("the row's label")
+            .rect();
+        assert!(!label.intersects(mark) && !label.intersects(combo));
+        for (what, at) in [
+            ("label", label.center()),
+            ("combo", combo.center()),
+            ("?", mark.center()),
+        ] {
             h.hover_at(egui::pos2(1.0, 1.0));
             h.run();
             let tips = |h: &App| {
@@ -1231,10 +1397,11 @@ fn the_sources_list_shows_the_switch_in_effect() {
 }
 
 /// An `_rmaos` that a second set shares, one whose set borrows its normal, and a packed one. After each toggle the partial
-/// plan alone gives every job (its bake and its notes) and every closed header the full plan gives. Catches a partial that
-/// leaves a baked texture on its old switch.
+/// plan alone gives every job (its bake and its notes) and every closed header the full plan gives, and makes the open
+/// preview's encode stale. Catches a partial that leaves a baked texture, or its preview, on its old switch.
 #[test]
 fn a_partial_replan_agrees_with_the_full_plan() {
+    use sdc_gui::model::preview::EncodedState;
     use sdc_gui::model::sets::{DropChoice, DropOutcome};
     const PACKED: &str = "pbr/plate_rmaos";
     let d = tempfile::tempdir().unwrap();
@@ -1275,9 +1442,16 @@ fn a_partial_replan_agrees_with_the_full_plan() {
         for on in [false, true] {
             let mut want = [true; 3];
             want[n] = on;
+            m.expand(key);
+            m.encode_now();
+            idle(&mut m);
+            let encoded = |m: &AppModel| matches!(m.preview.encoded, EncodedState::Done(_));
+            assert!(encoded(&m) && !m.preview.scheduled(), "premise: {key} {on}");
             let (partial, full) = held_edit(&mut m, |m| m.set_field(key, SWITCH, json!(on)));
             m.handle_held(partial);
             assert_eq!(bakes(&m), want, "{key} {on}: the partial plan alone");
+            let stale = matches!(m.preview.encoded, EncodedState::Stale(_));
+            assert!(stale && m.preview.scheduled(), "{key} {on}: the preview");
             let after_partial = state(&m);
             m.handle_held(full);
             m.hold_plan_results = false;

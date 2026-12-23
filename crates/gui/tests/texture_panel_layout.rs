@@ -169,6 +169,28 @@ fn every_dropdown_has_the_same_width() {
     }
 }
 
+/// Note PU: the Variance bake combo keeps the panel's one control column and width. The diffuse the tests above select
+/// has no such row.
+#[test]
+fn the_variance_bake_combo_lines_up_with_texture_type() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path());
+    m.set_field(KEY, "subtype", serde_json::json!(Subtype::Rmaos));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let h = sized_harness(m, 1280.0, 1600.0);
+    let c = centre(&h);
+    let sub = control(&h, Role::ComboBox, "Texture type", c);
+    let switch = control(&h, Role::ComboBox, "Variance bake", c);
+    assert!(
+        (switch.min.x - sub.min.x).abs() <= 1.0,
+        "{switch:?}, Type {sub:?}"
+    );
+    assert!(
+        (switch.width() - sub.width()).abs() <= 1.0,
+        "{switch:?}, Type {sub:?}"
+    );
+}
+
 #[test]
 fn mipmaps_tick_is_in_the_control_column() {
     let d = tempfile::tempdir().unwrap();

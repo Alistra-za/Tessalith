@@ -7,7 +7,8 @@ use super::fields::{
     type_lock, views_of, weighting_option_lock, weighting_options, weighting_value, FieldView,
     BAKE_LIMIT, BAKE_OFF, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD,
     EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS, FLOW_FIELDS, GUARD_A_ALIAS,
-    GUARD_FIELDS, HEADER_OPTIONS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, VARIANCE_BAKE, WEIGHTING,
+    GUARD_FIELDS, HEADER_OPTIONS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, PLAN_WAIT, VARIANCE_BAKE,
+    WEIGHTING,
 };
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
@@ -828,6 +829,12 @@ fn judged_by(m: &AppModel, field: &str) -> Target {
     }
 }
 
+/// Note PU: why the bake rows take no write or reset on texture `k` now: whether a bake can write it is its type's to
+/// say, and the plan that shows its new type has not landed.
+fn bake_wait(m: &AppModel, k: &str, field: &str) -> Option<&'static str> {
+    (matches!(field, VARIANCE_BAKE | BAKE_LIMIT) && m.type_behind(k)).then_some(PLAN_WAIT)
+}
+
 /// F3a D5: what a bulk edit of `field` does to each of `keys`, in order. Pure: the apply writes exactly this.
 pub fn plan_bulk_edit(
     m: &AppModel,
@@ -846,7 +853,7 @@ pub fn plan_bulk_edit(
                 view.as_ref(),
                 field,
                 Some(op),
-                locked.get(k).map(String::as_str),
+                locked.get(k).map(String::as_str).or(bake_wait(m, k, field)),
                 target,
                 facts_of(m, k),
             )
@@ -1121,12 +1128,18 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
     let (mut receives_variance, mut all_off) = (false, true);
     for k in keys {
         let job = m.item(k).and_then(|i| i.job.as_ref());
+        let type_wait = m.type_behind(k).then_some(PLAN_WAIT);
+        if type_wait.is_some() {
+            all_off = false;
+            // A texture that becomes a receiver shows the rows at once, with the reason they wait.
+            receives_variance |= m.own_type(k).is_some_and(|t| t.receives_variance());
+        }
         if let Some(j) = job.filter(|j| j.profile.subtype.receives_variance()) {
             receives_variance = true;
-            let on = live
-                .and_then(|p| p.file_value(k, VARIANCE_BAKE))
-                .map_or_else(|| j.profile.bakes_variance(), |v| v == true);
-            all_off &= !on && bake_limit_in_range(&j.profile);
+            let own = |f| live.and_then(|p| p.file_value(k, f));
+            let on = own(VARIANCE_BAKE).map_or_else(|| j.profile.bakes_variance(), |v| v == true);
+            let limit = own(BAKE_LIMIT).and_then(|v| v.as_f64());
+            all_off &= !on && bake_limit_in_range(limit.unwrap_or(j.profile.mips.bake_clamp));
         }
         let facts = facts_of(m, k);
         // One profile serialisation per texture, not one per row.
@@ -1156,7 +1169,10 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                 view,
                 row.field,
                 None,
-                locked.get(k).map(String::as_str),
+                locked
+                    .get(k)
+                    .map(String::as_str)
+                    .or(type_wait.filter(|_| matches!(row.field, VARIANCE_BAKE | BAKE_LIMIT))),
                 m.target,
                 facts,
             ) {
@@ -1205,7 +1221,10 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
             row.hover.push_str(&row.skipped_text());
         }
         // Note PU: first, since the column cuts the note short.
-        if row.field == BAKE_LIMIT && receives_variance && all_off {
+        let waits = row.applies == 0 && row.skipped.iter().any(|s| s.0 == PLAN_WAIT);
+        if waits {
+            row.hover = format!("{PLAN_WAIT} · {}", row.hover);
+        } else if row.field == BAKE_LIMIT && receives_variance && all_off {
             row.hover = format!("{BAKE_OFF} · {}", row.hover);
         }
     }
@@ -1674,6 +1693,25 @@ impl AppModel {
         }
     }
 
+    /// Texture `k`'s own Texture type in the document.
+    fn own_type(&self, k: &str) -> Option<Subtype> {
+        serde_json::from_value(self.own_subtype(k)?).ok()
+    }
+
+    /// Whether the document gives texture `k` another type of its own than its landed job has, or none any more, and
+    /// the plan that shows it is still out.
+    // shortcut: a type inherited from `[defaults]` or a rule is not compared; upgrade if the GUI ever edits one.
+    fn type_behind(&self, k: &str) -> bool {
+        let Some(job) = self.item(k).and_then(|i| i.job.as_ref()) else {
+            return false;
+        };
+        let changed = match self.own_type(k) {
+            Some(t) => t != job.profile.subtype,
+            None => job.provenance.get("subtype") == Some(&Provenance::ProjectFile),
+        };
+        changed && self.plan_behind(k)
+    }
+
     /// F3a D4: write each of `fields`, valued as in `from`'s `[files]` entry, to every texture of `to` it applies
     /// to, as one step (Note Z5).
     pub fn apply_copy_settings(&mut self, from: &str, to: &[String], fields: &[String]) {
@@ -1777,6 +1815,18 @@ impl AppModel {
         // Notes PS4, PU: a copied Texture type can leave a destination that no bake writes, so its own limit and switch
         // stay.
         self.rejudge(&mut writes, to, |f| matches!(f, VARIANCE_BAKE | BAKE_LIMIT));
+        // Note PU: a destination whose own type change is still planned takes neither, unless this copy decides its type.
+        for (n, k) in to.iter().enumerate() {
+            let retyped = (writes.iter()).any(|w| w.0 == "subtype" && w.2[n].1 == Change::Write);
+            if retyped || locked.contains_key(k) {
+                continue;
+            }
+            for (f, _, plan) in &mut writes {
+                if let Some(why) = bake_wait(self, k, f) {
+                    plan[n].1 = Change::Skip(why.to_string());
+                }
+            }
+        }
         // Note PP: so can a copied format take a packed normal's legacy header away.
         self.rejudge(&mut writes, to, |f| f == "header");
         // Note NF4: the checks above and the copied value read landed plans, so a BC1/BC3 weighting is never decided
@@ -1797,13 +1847,11 @@ impl AppModel {
             .enumerate()
             .map(|(n, k)| {
                 writes.iter().any(|(f, v, plan)| {
-                    let parse = |v: Value| serde_json::from_value::<Subtype>(v).ok();
                     f == "subtype"
                         && plan[n].1 == Change::Write
-                        && self
-                            .own_subtype(k)
-                            .and_then(parse)
-                            .is_none_or(|own| parse(v.clone()) != Some(own))
+                        && self.own_type(k).is_none_or(|own| {
+                            serde_json::from_value::<Subtype>(v.clone()).ok() != Some(own)
+                        })
                 })
             })
             .collect();

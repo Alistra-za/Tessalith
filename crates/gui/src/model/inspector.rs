@@ -23,8 +23,9 @@ fn shown(p: &Profile) -> Value {
     let mut v = serde_json::to_value(p).unwrap_or_default();
     if let Some(mips) = v.get_mut("mips").and_then(Value::as_object_mut) {
         mips.remove("normal");
-        mips.remove("variance_bake");
-        if p.subtype.receives_variance() {
+        if !p.subtype.receives_variance() {
+            mips.remove("variance_bake");
+        } else if !mips.contains_key("variance_bake") {
             mips.insert("variance_bake".into(), p.bakes_variance().into());
         }
     }
