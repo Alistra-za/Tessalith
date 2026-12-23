@@ -185,18 +185,28 @@ impl SideChanges {
         }
     }
 
-    /// The changes applied to the sidecar's map. A table is created only for a path to record; one already there stays,
-    /// even when its last path goes.
-    fn apply(&self, side: &mut serde_json::Map<String, Json>) {
+    /// The changes applied to the sidecar's map. Note PX: a missing table starts from the document's (`doc_shas`), since
+    /// `SetsDoc::shas` reads the whole sidecar table and would hide a record only the document holds. One already there
+    /// is not filled up, which could bring back a record another instance removed; it stays, even when its last path
+    /// goes. With no table and no document records, one is created only for a path to record.
+    fn apply(
+        &self,
+        side: &mut serde_json::Map<String, Json>,
+        doc_shas: impl Fn(&str) -> BTreeMap<String, String>,
+    ) {
         for (kind, delta) in &self.tables {
             if delta.is_empty() {
                 continue;
             }
-            let there = matches!(side.get(kind), Some(Json::Object(_)));
+            let in_side = matches!(side.get(kind), Some(Json::Object(_)));
             let mut t = match side.get(kind) {
                 Some(Json::Object(o)) => o.clone(),
-                _ => serde_json::Map::new(),
+                _ => doc_shas(kind)
+                    .into_iter()
+                    .map(|(path, sha)| (path, Json::from(sha)))
+                    .collect(),
             };
+            let there = in_side || !t.is_empty();
             for (path, sha) in delta {
                 match sha {
                     Some(sha) => {
@@ -382,7 +392,7 @@ impl RecordPreview {
     /// writer refuses never changes here; the document still takes the record, as `record_changes` gives it.
     pub fn record(&mut self, changes: &SideChanges) -> bool {
         let mut side = self.side.clone();
-        changes.apply(&mut side);
+        changes.apply(&mut side, |kind| doc_table(&self.doc, kind));
         if !self.side_refused && side != self.side {
             self.side = side;
             self.side_changed = true;
@@ -1029,6 +1039,21 @@ impl SetsDoc {
             Seen::Bytes { map: Some(map), .. } => map,
             _ => serde_json::Map::new(),
         };
+        self.copy_side_records();
+        // Fix round 1 (controller ruling): applied quietly. The records are not the user's edits, so the document stays
+        // clean (Discard leaves it clean too); the readable copy reaches `sdc-project.toml` with the next real Save.
+        // Note FC14: only a document that was clean before; `TomlFile::open`/`reload` always leave it so today.
+        if self.f.dirty && !was_dirty {
+            self.f.dirty = false;
+            self.sidecar_pending_save = true;
+            self.f.saved_text = self.text();
+            self.f.baseline_text.clone_from(&self.f.saved_text);
+            self.f.user_dirty = false;
+        }
+    }
+
+    /// The document's readable copy of the records the in-memory sidecar holds.
+    fn copy_side_records(&mut self) {
         if let Some(s) = self.side.get(LAST_SHA).and_then(Json::as_str) {
             let v = Value::from(s);
             self.set_project(LAST_SHA, Some(v));
@@ -1046,16 +1071,6 @@ impl SetsDoc {
                 let m = self.shas(k);
                 self.set_shas(k, &m);
             }
-        }
-        // Fix round 1 (controller ruling): applied quietly. The records are not the user's edits, so the document stays
-        // clean (Discard leaves it clean too); the readable copy reaches `sdc-project.toml` with the next real Save.
-        // Note FC14: only a document that was clean before; `TomlFile::open`/`reload` always leave it so today.
-        if self.f.dirty && !was_dirty {
-            self.f.dirty = false;
-            self.sidecar_pending_save = true;
-            self.f.saved_text = self.text();
-            self.f.baseline_text.clone_from(&self.f.saved_text);
-            self.f.user_dirty = false;
         }
     }
 
@@ -1126,7 +1141,7 @@ impl SetsDoc {
             refused => return Ok(cannot_merge(refused, changes)),
         };
         let mut merged = disk.clone();
-        changes.apply(&mut merged);
+        changes.apply(&mut merged, |kind| self.doc_shas(kind));
         if merged == disk {
             return Ok(self.adopt(disk));
         }
@@ -1196,7 +1211,7 @@ impl SetsDoc {
             }
         };
         let mut merged = disk.clone().unwrap_or_default();
-        pending.apply(&mut merged);
+        pending.apply(&mut merged, |kind| self.doc_shas(kind));
         // Bytes that were not JSON are always replaced; JSON that already holds the merge is left as it is.
         if disk.is_some_and(|disk| disk == merged) {
             return Ok(self.adopt(merged));
@@ -1376,6 +1391,18 @@ impl SetsDoc {
     pub fn restore(&mut self, text: &str) {
         self.lists = None;
         self.f.restore(text);
+    }
+
+    /// Note PX: `restore` of a crash recovery. Every field is the recovered one, except the hash records the sidecar
+    /// holds: they describe the files on disk, which may be newer than the crash.
+    pub(crate) fn restore_recovered(&mut self, text: &str) {
+        if self.read_only() {
+            return;
+        }
+        self.restore(text);
+        self.copy_side_records();
+        // The records are no edit: a recovery that differs by them alone leaves the document as it was.
+        self.f.reconcile(&self.text());
     }
 
     /// Undo/redo: `restore` that keeps the live `last_json_sha256`, `cs_pbr_sha256` and `cm_json_sha256`. The hash records the JSON on disk, which undo

@@ -6427,7 +6427,7 @@ impl AppModel {
             if let Some((t, rec)) = sets {
                 // `t` is already without the retired keys (Note IO1), so a recovery never puts them back.
                 let old = s.text();
-                s.restore(&t);
+                s.restore_recovered(&t);
                 if s.text() != old {
                     s.add_dropped_keys(&recovered_keys);
                     restored.push(rec);

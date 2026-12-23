@@ -1143,3 +1143,78 @@ fn an_automatic_only_close_and_reopen_offers_no_restore() {
     assert!(!restore_toast(&m));
     assert!(!m.can_undo());
 }
+
+// ---- Note PX: a crash restore keeps the sidecar's hash records.
+
+/// Catches a restore that puts the crashed document's older tables over the ones the open took from
+/// `_sdc/generated.json` (the readable copy; the getters read the sidecar first, so this looks at the text), and one
+/// that keeps the live export folder instead of the recovered one.
+#[test]
+fn crash_edits_keep_the_sidecars_hashes() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc-project.toml");
+    let saved =
+        "[project]\nexport_folder = 'D:\\before'\ncs_pbr_sha256 = { \"a.json\" = \"old\" }\n";
+    let crashed = format!(
+        "{}\n[[sets]]\nid = 'landscape/rock01'\nroughness_scale = 0.5\n",
+        saved.replace("before", "after")
+    );
+    std::fs::write(&file, saved).unwrap();
+    age(&file, 86_400);
+    std::fs::create_dir_all(root.join("_sdc")).unwrap();
+    std::fs::write(
+        root.join("_sdc/generated.json"),
+        r#"{"cs_pbr_sha256":{"a.json":"new","b.json":"b"},"last_json_sha256":"L"}"#,
+    )
+    .unwrap();
+    let rec = crash(&file, &crashed);
+    let mut m = open(root);
+    assert!(restore_toast(&m));
+    let has_hashes = |text: &str| {
+        text.contains("\"new\"")
+            && text.contains("\"b.json\"")
+            && text.contains("last_json_sha256 = \"L\"")
+            && !text.contains("\"old\"")
+    };
+    let restored = sets_text(&m);
+    assert!(has_hashes(&restored), "{restored}");
+    assert!(restored.contains("roughness_scale = 0.5"), "{restored}");
+    assert!(restored.contains("after"), "{restored}");
+    assert!(m.sets_doc.as_ref().unwrap().user_dirty());
+
+    m.undo();
+    let undone = sets_text(&m);
+    assert!(has_hashes(&undone), "{undone}");
+    assert!(!undone.contains("roughness_scale"), "{undone}");
+    m.redo();
+    assert_eq!(sets_text(&m), restored);
+    m.save().unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), restored);
+    assert!(!m.is_dirty());
+    assert!(!rec.exists(), "Save wrote the recovered edits");
+}
+
+/// A recovery that differs from the document by its older hash tables alone restores nothing and leaves the document
+/// clean. Catches a restore that writes the tables back and leaves the document marked unsaved.
+#[test]
+fn a_recovery_with_only_older_hashes_restores_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc-project.toml");
+    let saved = "[project]\ncs_pbr_sha256 = { \"a.json\" = \"new\" }\n";
+    std::fs::write(&file, saved).unwrap();
+    age(&file, 86_400);
+    std::fs::create_dir_all(root.join("_sdc")).unwrap();
+    std::fs::write(
+        root.join("_sdc/generated.json"),
+        r#"{"cs_pbr_sha256":{"a.json":"new"}}"#,
+    )
+    .unwrap();
+    crash(&file, &saved.replace("new", "old"));
+    let m = open(root);
+    assert_eq!(sets_text(&m), saved);
+    assert!(!m.is_dirty());
+    assert!(!restore_toast(&m));
+    assert!(!m.can_undo());
+}

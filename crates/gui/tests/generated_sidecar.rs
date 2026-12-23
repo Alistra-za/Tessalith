@@ -596,3 +596,172 @@ fn the_sidecar_wins_and_reconcile_is_quiet() {
     m.save().unwrap();
     assert_eq!(std::fs::read_to_string(&toml).unwrap(), saved);
 }
+
+/// The CS PBR JSON `cs_project` writes for `edid`.
+fn cs_json(m: &AppModel, edid: &str) -> std::path::PathBuf {
+    m.export_root()
+        .join("PBRTextureSets")
+        .join(format!("{edid}.json"))
+}
+
+/// A project whose `LandscapeRock01.json` (A) is recorded in `sdc-project.toml` only, bound to another EDID (B) now.
+fn record_only_in_the_document(dir: &std::path::Path) -> AppModel {
+    use sdc_gui::model::cs_pbr::Kind;
+    let mut m = cs_project(dir);
+    export_through(&mut m);
+    idle_long(&mut m);
+    assert!(cs_json(&m, "LandscapeRock01").is_file(), "guard: A written");
+    m.set_cs_edids(ROCK_SET, Kind::Txst, &["Other01".into()]);
+    m.save().unwrap();
+    std::fs::remove_file(m.sets_doc.as_ref().unwrap().sidecar_path()).unwrap();
+    reopen(&mut m);
+    let key = sdc_gui::model::history::record_key(&cs_json(&m, "LandscapeRock01"));
+    assert!(
+        m.sets_doc
+            .as_ref()
+            .unwrap()
+            .cs_pbr_shas()
+            .contains_key(&key),
+        "guard: the document alone records A"
+    );
+    m
+}
+
+fn reopen(m: &mut AppModel) {
+    m.open_folder(m.root.clone().unwrap());
+    idle_long(m);
+}
+
+/// Opens the folder afresh, binds A again with another value and exports: A is Tessalith's own, so it is replaced.
+fn assert_a_is_replaced(m: &mut AppModel) {
+    use sdc_gui::model::cs_pbr::Kind;
+    reopen(m);
+    let a = cs_json(m, "LandscapeRock01");
+    let old = std::fs::read(&a).unwrap();
+    m.set_cs_edids(ROCK_SET, Kind::Txst, &["LandscapeRock01".into()]);
+    m.set_cs_value(
+        ROCK_SET,
+        Kind::Txst,
+        "roughnessScale",
+        Some(serde_json::json!(0.25)),
+    );
+    m.save().unwrap();
+    idle_long(m);
+    export_through(m);
+    idle_long(m);
+    assert!(
+        m.export.not_written.is_empty(),
+        "A is kept as another program's: {:?}",
+        m.export.not_written
+    );
+    assert_ne!(std::fs::read(&a).unwrap(), old, "{:?}", m.export.notes);
+}
+
+/// Note PX: the first write of a sidecar table takes the document's records along. Catches a table made from the run's
+/// own paths, which hides A at the next open, where the whole sidecar table wins.
+#[test]
+fn a_first_sidecar_table_keeps_the_documents_records() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = record_only_in_the_document(d.path());
+    export_through(&mut m);
+    idle_long(&mut m);
+    assert!(
+        sidecar_record(&m, "cs_pbr_sha256", &cs_json(&m, "Other01")).is_some(),
+        "guard: the run made the table: {:?}",
+        m.export.notes
+    );
+    assert_a_is_replaced(&mut m);
+}
+
+/// Note PX: the same through the drawer's Overwrite of a malformed sidecar, the other caller that makes tables.
+#[test]
+fn an_overwritten_sidecar_keeps_the_documents_records() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = record_only_in_the_document(d.path());
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    std::fs::write(&side, b"{not json").unwrap();
+    export_through(&mut m);
+    idle_long(&mut m);
+    select_sidecar_rows(&mut m);
+    m.overwrite_not_written().unwrap();
+    assert!(
+        sidecar_record(&m, "cs_pbr_sha256", &cs_json(&m, "Other01")).is_some(),
+        "guard: the Overwrite made the table"
+    );
+    assert_a_is_replaced(&mut m);
+}
+
+/// Note PX: only a missing table starts from the document's, and the run's own changes come after it. `existing`: a
+/// table another instance took a path from is not filled up again. `same change`: a path removed by the change that
+/// makes the table stays removed, at the next open too. Catches a fill-up of any table, and a fill after the changes.
+#[test]
+fn a_removed_record_stays_removed() {
+    use sdc_gui::sets_doc::{HashTable, SetsDoc};
+    use std::collections::{BTreeMap, BTreeSet};
+    let shas = |keys: &[&str]| -> BTreeMap<String, String> {
+        keys.iter()
+            .map(|k| (k.to_string(), format!("hash of {k}")))
+            .collect()
+    };
+    let none = BTreeSet::new();
+    let on_disk = |dir: &std::path::Path| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(dir.join("_sdc/generated.json")).unwrap()).unwrap()
+    };
+
+    let d = tempfile::tempdir().unwrap();
+    let mut first = SetsDoc::open(d.path());
+    first
+        .record_table(HashTable::CsPbr, &shas(&["a", "c"]), &none)
+        .unwrap();
+    let mut other = SetsDoc::open(d.path());
+    other
+        .record_table(HashTable::CsPbr, &shas(&["c"]), &none)
+        .unwrap();
+    first
+        .record_table(HashTable::CsPbr, &shas(&["a", "b", "c"]), &none)
+        .unwrap();
+    assert_eq!(
+        on_disk(d.path())["cs_pbr_sha256"],
+        serde_json::json!(shas(&["b", "c"])),
+        "existing"
+    );
+
+    for (new, what) in [(&["b", "c"][..], "same change"), (&[][..], "all removed")] {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("sdc-project.toml"),
+            "[project]\ncs_pbr_sha256 = { a = \"hash of a\", c = \"hash of c\" }\n",
+        )
+        .unwrap();
+        let mut s = SetsDoc::open(d.path());
+        s.record_table(HashTable::CsPbr, &shas(new), &none).unwrap();
+        assert_eq!(
+            on_disk(d.path())["cs_pbr_sha256"],
+            serde_json::json!(shas(new)),
+            "{what}"
+        );
+        // The document was not saved: its old copy still names `a`.
+        assert_eq!(SetsDoc::open(d.path()).cs_pbr_shas(), shas(new), "{what}");
+    }
+}
+
+/// Note PX: Review's copy of the records starts a missing table as the writer does, so it lists the sidecar the writer
+/// makes for a removal alone. Catches a preview that applies the change to an empty table, where nothing changes.
+#[test]
+fn a_preview_starts_a_missing_table_from_the_document() {
+    use sdc_gui::sets_doc::{HashTable, SetsDoc};
+    use std::collections::{BTreeMap, BTreeSet};
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("sdc-project.toml"),
+        "[project]\ncs_pbr_sha256 = { a = \"1\" }\n",
+    )
+    .unwrap();
+    let mut s = SetsDoc::open(d.path());
+    let gone = s.table_changes(HashTable::CsPbr, &BTreeMap::new(), &BTreeSet::new());
+    let mut preview = s.record_preview();
+    preview.record(&gone);
+    assert!(preview.side_changed());
+    s.record_changes(&gone).unwrap();
+    assert!(s.sidecar_path().is_file(), "the writer writes it too");
+}
