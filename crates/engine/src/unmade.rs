@@ -305,14 +305,14 @@ impl Plan {
                 JobStatus::PackingInput { .. } => Why::LeftOut,
                 JobStatus::Unresolved { .. } | JobStatus::Blocked { .. } => Why::NotConverted,
             };
-            let (code, mut reason) = outcome(job);
-            // The event's text offers `--allow` for every code; the text of an event does not change.
-            match &job.status {
-                JobStatus::Blocked { codes } if codes.iter().any(|c| !allow_lifts(job, *c)) => {
-                    reason = format!("blocked by {}; change the setting", list(codes));
-                }
-                _ => {}
-            }
+            let (code, reason) = match &job.status {
+                // The event's text offers `--allow` for every code; the text of an event does not change.
+                JobStatus::Blocked { codes } if codes.iter().any(|c| !allow_lifts(job, *c)) => (
+                    codes.first().copied(),
+                    format!("blocked by {}; change the setting", list(codes)),
+                ),
+                _ => outcome(job),
+            };
             out.push(Unmade {
                 why,
                 input: Some(job.input.clone()),

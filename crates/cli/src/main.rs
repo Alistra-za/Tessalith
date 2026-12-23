@@ -241,13 +241,19 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         }
         let sum = sum?;
         let all = also_totals(&sum);
+        let roots = sum.folders.clone().map(|folder| {
+            folder_req.set_export(folder);
+            folder_req.output_root.clone()
+        });
+        let end = also_outcome(&sum, &all, &roots, end);
         // Plain lines on stderr (stdout carries the JSON lines): the files this export did not write, and with
         // `--verbose` the sets left out, which the summary lists itself.
-        let lines: Vec<String> = if a.batch.verbose {
-            let sets = sum.sets.iter().map(|n| format!("{}: {}", n.id, n.why));
-            sum.notes.iter().cloned().chain(sets).collect()
-        } else {
-            capped(unlisted(&sum.notes, &all, &out).into_iter())
+        let lines: Vec<String> = match &summary {
+            Some(s) => capped(unlisted(&sum.notes, &closing_text(s, &end, hint), &out).into_iter()),
+            None => {
+                let sets = sum.sets.iter().map(|n| format!("{}: {}", n.id, n.why));
+                sum.notes.iter().cloned().chain(sets).collect()
+            }
         };
         for n in &lines {
             err!("{n}");
@@ -255,12 +261,8 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         for n in &sum.helper_lines {
             err!("{n}");
         }
-        let roots = sum.folders.clone().map(|folder| {
-            folder_req.set_export(folder);
-            folder_req.output_root.clone()
-        });
         // After the last phase: the list is final (spec C7).
-        finish(also_outcome(&sum, &all, &roots, end));
+        finish(end);
         // `run_also` returns no `Err` for this one, so `main` can't add the object (Note PT).
         if let (true, Some((phase, error, code))) = (a.batch.json, &sum.error) {
             errors::object(*code, &format!("{phase:?} phase failed: {error}"));

@@ -134,6 +134,18 @@ pub fn files_stem(job: &ResolvedJob, kind: RecipeKind) -> String {
     }
 }
 
+/// The stem of `job`'s `[files]` key where that is not its input's name: a packed output's ([`files_stem`]), or a derived
+/// `_m`'s (TA15, Note CN19). The key is this stem in the input's folder.
+pub fn key_stem(job: &ResolvedJob) -> Option<String> {
+    match (&job.pack, &job.derive) {
+        (Some(pk), _) => Some(files_stem(job, pk.kind)),
+        (None, Some(dj)) => (dj.kind.suffix())
+            .filter(|s| *s == "m")
+            .map(|s| virtual_stem_as(&job.input, s)),
+        (None, None) => None,
+    }
+}
+
 pub(crate) fn virtual_stem_as(first_source: &Path, suffix: &str) -> String {
     format!("{}_{suffix}", source_base(first_source))
 }

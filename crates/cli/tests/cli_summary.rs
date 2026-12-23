@@ -434,6 +434,39 @@ fn a_file_beside_advice_about_files_entries_has_its_key() {
     assert!(!e.contains("key: "), "{e}");
 }
 
+/// A packed map and a derived `_m` take their settings from a key of their own name, not from their first source's.
+#[test]
+fn a_packed_or_derived_output_beside_advice_has_its_own_key() {
+    for (output, also) in [
+        ("iron_rmaos", ""),
+        ("iron_m", "[export]\nalso = [\"cm\"]\n"),
+    ] {
+        for input in ["mod/textures", "mod"] {
+            let d = tempfile::tempdir().unwrap();
+            pbr_set(d.path(), "mod/textures/pbr/a/iron");
+            let set = |key: &str, threshold: u8| {
+                let entry = format!("{also}[files.\"{key}\"]\nalpha.threshold = {threshold}\n");
+                write(d.path(), "mod/sdc.toml", entry.as_bytes());
+            };
+            set(&format!("textures/pbr/a/{output}"), 0);
+            let args = [
+                &["convert", input, "-o", "out", "--config", "mod/sdc.toml"],
+                &HIGH[..],
+            ]
+            .concat();
+            let e = said(d.path(), &args, 1);
+            assert!(e.contains("error CFG-INVALID (1): "), "{e}");
+            let keys: Vec<&str> = (e.split("([files] key: ").skip(1))
+                .filter_map(|r| Some(r.split_once(')')?.0))
+                .collect();
+            assert_eq!(keys, [format!("textures/pbr/a/{output}")], "{e}");
+            set(keys[0], 100);
+            let e = said(d.path(), &args, 0);
+            assert!(!e.contains("matches no file"), "{e}");
+        }
+    }
+}
+
 #[test]
 fn a_refusal_that_allow_cannot_lift_does_not_advise_it() {
     let d = tempfile::tempdir().unwrap();
@@ -471,7 +504,6 @@ fn a_refusal_that_allow_cannot_lift_does_not_advise_it() {
         let end = if lifted { lift } else { "; change the setting" };
         let row = format!("  textures/a/wall.png: {blocked}{end}\n");
         assert!(e.contains(&row), "{sets:?}\n{e}");
-        // The advice is right: the run with the flag agrees.
         args.extend(["--allow", code]);
         said(d.path(), &args, i32::from(!lifted));
         // The line per file keeps the event's text.
@@ -610,7 +642,6 @@ fn a_kept_also_output_is_said_once() {
     assert_eq!(notes(&e), std::slice::from_ref(&stray), "{e}");
     let e = said(d.path(), &[&CONVERT[..], &["--verbose"]].concat(), 1);
     assert_eq!(notes(&e), [stray.clone(), wall], "{e}");
-    // The same for an output the list of files left out names.
     let e = said(
         d.path(),
         &[&CONVERT[..], &["--on-existing", "skip"]].concat(),
@@ -618,6 +649,38 @@ fn a_kept_also_output_is_said_once() {
     );
     assert!(e.contains("Left out (2):\n"), "{e}");
     assert_eq!(notes(&e), [stray], "{e}");
+}
+
+/// A row that names no output, or that `and N more` stands for, does not say that a file was kept.
+#[test]
+fn a_kept_also_output_no_row_shows_keeps_its_note() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "mod/textures/a/odd_bump.png", [90; 3]);
+    for i in 0..22 {
+        png(d.path(), &format!("mod/textures/a/wall{i:02}.png"), [90; 3]);
+        let foreign = format!("out/mod Vanilla/textures/a/wall{i:02}.dds");
+        write(d.path(), &foreign, b"theirs");
+    }
+    write(
+        d.path(),
+        "mod/sdc.toml",
+        b"[export]\nalso = [\"vanilla\"]\n",
+    );
+    write(d.path(), "out/mod PBR/textures/a/odd_bump.dds", b"theirs");
+    let e = said(d.path(), &CONVERT, 1);
+    assert!(e.contains("\n    textures/a/odd_bump.png\n"), "{e}");
+    assert!(
+        e.contains("Not written (22):\n") && e.contains("and 2 more\n"),
+        "{e}"
+    );
+    let note = ": not written by this export; kept as it is";
+    let notes: Vec<&str> = e.lines().filter_map(|l| l.strip_suffix(note)).collect();
+    let want = [
+        "mod PBR/textures/a/odd_bump.dds",
+        "mod Vanilla/textures/a/wall20.dds",
+        "mod Vanilla/textures/a/wall21.dds",
+    ];
+    assert_eq!(notes, want, "{e}");
 }
 
 #[test]

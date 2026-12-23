@@ -7,6 +7,8 @@ use engine::codes::{Code, Severity, Warning};
 use engine::discover::{InputFile, InputKind};
 use engine::events::{EngineEvent, EventKind, EventSink};
 use engine::overrides::project_rel;
+use engine::pack::plan::key_stem;
+use engine::policy::ResolvedJob;
 use engine::sets::set_id;
 use engine::unmade::{Unmade, Why};
 use std::borrow::Cow;
@@ -53,6 +55,8 @@ struct Example {
     label: Label,
     /// Whole, as the event has it.
     name: String,
+    /// The stem of the `[files]` key the advice is about, where that is not the file's own.
+    key: Option<String>,
     message: Option<String>,
 }
 
@@ -68,9 +72,22 @@ struct Counts {
     batch: Option<(String, usize)>,
     shaders: BTreeMap<&'static str, usize>,
     problems: BTreeMap<(Severity, Code), Problem>,
+    /// A planned job (`EngineEvent::job`) and its `key_stem`: the warnings that follow name only its input.
+    planned: Option<(String, String)>,
 }
 
 impl Counts {
+    /// Builds nothing once the problems of `job` have their names.
+    fn plan(&mut self, ev: &EngineEvent, job: &ResolvedJob) {
+        let open = |w: &Warning| {
+            let p = self.problems.get(&(w.severity, w.code));
+            p.is_none_or(|p| p.examples.len() < EXAMPLES)
+        };
+        if job.warnings.iter().any(|w| open(w) && advises_config(w)) {
+            self.planned = ev.job.clone().zip(key_stem(job));
+        }
+    }
+
     fn problem(&mut self, ev: &EngineEvent, w: &Warning) {
         let p = self.problems.entry((w.severity, w.code)).or_default();
         p.count += 1;
@@ -85,7 +102,11 @@ impl Counts {
         } else {
             (Label::Message, w.message.as_str())
         };
-        if (p.examples.iter()).any(|e| e.label == label && e.name == name) {
+        let key = (self.planned.as_ref())
+            .filter(|(job, _)| ev.job.as_ref() == Some(job) && advises_config(w))
+            .map(|(_, stem)| stem);
+        let same = |e: &Example| e.label == label && e.name == name && e.key.as_ref() == key;
+        if p.examples.iter().any(same) {
             return;
         }
         let says =
@@ -93,6 +114,7 @@ impl Counts {
         p.examples.push(Example {
             label,
             name: name.to_string(),
+            key: key.cloned(),
             message: says.then(|| w.message.clone()),
         });
     }
@@ -131,7 +153,8 @@ impl EventSink for Summary {
                     c.problem(ev, w);
                 }
             }
-            // Not `FilePlanned`: each of the job's own warnings comes again as a `Warning`.
+            // Its warnings are not counted here: each comes again as a `Warning`.
+            EventKind::FilePlanned { job } => self.counts().plan(ev, job),
             _ => {}
         }
     }
@@ -158,12 +181,13 @@ impl Summary {
         }
     }
 
-    /// [`Self::file`], and the file's `[files]` key where a config outside the input folder makes it another name.
-    fn keyed(&self, p: &Path, end: &Outcome) -> String {
+    /// [`Self::file`], and the `[files]` key where it is another name: the config is outside the input folder, or `stem`
+    /// is the key's own.
+    fn keyed(&self, p: &Path, stem: Option<&str>, end: &Outcome) -> String {
         let name = self.file(p);
         let file = InputFile {
             path: p.to_path_buf(),
-            rel: p.to_path_buf(),
+            rel: stem.map_or(p, Path::new).to_path_buf(),
             game_path: String::new(),
             output: PathBuf::new(),
             kind: InputKind::Image,
@@ -284,7 +308,7 @@ impl Summary {
             let mut names: Vec<String> = vec![];
             for e in &p.examples {
                 let name = match e.label {
-                    Label::File if keys => self.keyed(Path::new(&e.name), end),
+                    Label::File if keys => self.keyed(Path::new(&e.name), e.key.as_deref(), end),
                     Label::File => self.file(Path::new(&e.name)),
                     Label::Set => set_name(
                         (end.roots.iter())
@@ -362,7 +386,7 @@ impl Summary {
             names_config(&u.reason) || u.code.is_some_and(|c| names_config(&fix_sentence(c)));
         let input = input.map(|i| {
             if keys {
-                self.keyed(i, end)
+                self.keyed(i, None, end)
             } else {
                 self.file(i)
             }
@@ -463,11 +487,16 @@ pub fn capped(mut lines: impl ExactSizeIterator<Item = String>) -> Vec<String> {
     v
 }
 
-/// `notes` of an Also export without the kept files that a list of `sum` names as an output.
-pub fn unlisted(notes: &[String], sum: &BatchSummary, out: &Path) -> Vec<String> {
-    let outputs = (sum.not_written.iter().map(|n| &n.path))
-        .chain(sum.unmade.iter().filter_map(|u| u.output.as_ref()));
-    let listed: HashSet<String> = outputs.map(|p| below(out, p).to_lowercase()).collect();
+/// `notes` of an Also export without the kept files that a row of `text`, the run's whole summary, shows. Read from the
+/// text: a row can leave its output out, and `and N more` stands for rows that name none.
+pub fn unlisted(notes: &[String], text: &str, out: &Path) -> Vec<String> {
+    let row = |l: &str| {
+        let l = l.trim_start();
+        let l = l.split_once(" -> ").map_or(l, |(_, output)| output);
+        let file = l.split_once(": ").map_or(l, |(file, _)| file);
+        below(out, Path::new(file)).to_lowercase()
+    };
+    let listed: HashSet<String> = text.lines().map(row).collect();
     let file = |n: &String| {
         Some(
             n.strip_suffix(NOT_WRITTEN)?
@@ -489,6 +518,10 @@ pub fn set_name(id: String) -> String {
     } else {
         format!("/{id}")
     }
+}
+
+fn advises_config(w: &Warning) -> bool {
+    names_config(&w.message) || names_config(&fix_sentence(w.code))
 }
 
 /// Whether advice sends the reader to `sdc.toml`, where a file is named by its key.
