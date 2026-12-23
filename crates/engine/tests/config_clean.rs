@@ -551,6 +551,142 @@ fn a_version_or_a_preset_without_its_id_is_not_cleaned() {
     }
 }
 
+/// The path and choice of each entry for `text`.
+fn choices(text: &str, origin: Origin) -> Vec<(String, Option<ChoiceId>)> {
+    let (_, list) = cleaned(text, origin);
+    list.iter().map(|s| (s.path.join("/"), s.choice)).collect()
+}
+
+#[test]
+fn a_dot_inside_a_misspelt_name_does_not_hide_the_choice() {
+    use ChoiceId::{Checks, Fills};
+    for (text, path, want) in [
+        (
+            "[subtypes.unknown]\n\"valid.ation\".mips = \"all\"\n",
+            "subtypes/unknown",
+            Checks,
+        ),
+        (
+            "[subtypes.unknown]\n\"valid.ation.mips\" = \"all\"\n",
+            "subtypes/unknown",
+            Checks,
+        ),
+        (
+            "[subtypes.unknown]\nvalidation.\"mi.ps\" = \"all\"\n",
+            "subtypes/unknown",
+            Checks,
+        ),
+        (
+            "[subtypes.unknown]\n\"other.validation\".mips = \"all\"\n",
+            "subtypes/unknown",
+            Checks,
+        ),
+        (
+            "[defaults]\n\"valid.ation\".mips = \"all\"\n",
+            "defaults/valid.ation",
+            Checks,
+        ),
+        (
+            "[defaults]\n\"hel.per\".fills = []\n",
+            "defaults/hel.per",
+            Fills,
+        ),
+    ] {
+        assert_eq!(
+            choices(text, Origin::Project),
+            [(path.to_string(), Some(want))],
+            "{text}"
+        );
+    }
+}
+
+/// The keys of `[files]` and `[inputs]` are the user's file names, whatever they look like.
+#[test]
+fn a_file_name_is_no_setting() {
+    use ChoiceId::{Checks, Fills};
+    use Origin::{Preset, Project, User};
+    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1\"\n";
+    for (table, origin) in [
+        ("files", User),
+        ("filez", User),
+        ("filez", Project),
+        ("files", Preset),
+    ] {
+        for (file, setting, want) in [
+            ("validation.mips.png", "resize = \"half\"", None),
+            ("validation", "mips.levels = 1", None),
+            ("helper", "fills.x = 1", None),
+            ("validation.mips.png", "helper.fills = []", Some(Fills)),
+            ("a.png", "validaton.mips = \"all\"", Some(Checks)),
+        ] {
+            let head = if origin == Preset { head } else { "" };
+            let text = format!("{head}[{table}.\"{file}\"]\n{setting}\n");
+            assert_eq!(
+                choices(&text, origin),
+                [(table.to_string(), want)],
+                "{text}"
+            );
+        }
+    }
+    for (key, value, want) in [
+        ("files.validation.mips.png", "{ resize = \"half\" }", None),
+        (
+            "filez.validation.mips.png",
+            "{ helper.fills = [] }",
+            Some(Fills),
+        ),
+    ] {
+        let text = format!("\"{key}\" = {value}\n");
+        assert_eq!(choices(&text, Project), [(key.to_string(), want)], "{text}");
+    }
+}
+
+#[test]
+fn a_misspelling_beside_the_right_name_is_no_choice_where_neither_is_allowed() {
+    use ChoiceId::Fills;
+    for (head, at) in [
+        ("[defaults]\n", "defaults"),
+        ("[subtypes.diffuse]\n", "subtypes/diffuse"),
+        (
+            "[[rules]]\nmatch = {}\nsubtype = \"glow\"\n[rules.overrides]\n",
+            "rules/0/overrides",
+        ),
+    ] {
+        for beside in ["helpr", "\"helper.fills\""] {
+            let value = if beside == "helpr" {
+                "{ fills = [] }"
+            } else {
+                "[]"
+            };
+            let text = format!("{head}helper.fills = []\n{beside} = {value}\n");
+            let key = beside.trim_matches('"');
+            assert_eq!(
+                choices(&text, Origin::Project),
+                [
+                    (format!("{at}/helper"), Some(Fills)),
+                    (format!("{at}/{key}"), None)
+                ],
+                "{text}"
+            );
+        }
+    }
+}
+
+/// Unquoted, `subtype.x` would be a table where a type belongs.
+#[test]
+fn only_a_quoted_path_that_exists_is_advised_as_a_table() {
+    for (key, says) in [
+        ("match.glob", "'match.glob' is written as one quoted key; use a nested table or an unquoted dotted key"),
+        ("overrides.mips.filter", "'overrides.mips.filter' is written as one quoted key; use a nested table or an unquoted dotted key"),
+        ("subtype.x", "unknown setting; did you mean \"subtype\"?"),
+        ("match.nothing", "unknown setting; did you mean \"match\"?"),
+        ("overrides.nothing", "unknown setting; did you mean \"overrides\"?"),
+    ] {
+        let text = format!("[[rules]]\nmatch = {{}}\nsubtype = \"glow\"\n\"{key}\" = \"x\"\n");
+        assert_eq!(cleaned(&text, Origin::Project).1[0].reason, says, "{key}");
+    }
+}
+
 #[test]
 fn each_choice_is_marked() {
     use ChoiceId::*;
@@ -1117,8 +1253,14 @@ fn a_rule_with_a_quoted_condition_reaches_no_file() {
     };
     assert_eq!(resized("match.glob = \"**/armor/**\"\n"), want(true, false));
     assert_eq!(resized("match = {}\n"), want(true, true));
-    assert_eq!(
-        resized("match = {}\n\"match.glob\" = \"**/armor/**\"\n"),
-        want(false, false)
-    );
+    for lost in [
+        "\"match.glob\" = \"**/armor/**\"",
+        "\"ma.tch\" = { glob = \"**/armor/**\" }",
+    ] {
+        assert_eq!(
+            resized(&format!("match = {{}}\n{lost}\n")),
+            want(false, false),
+            "{lost}"
+        );
+    }
 }

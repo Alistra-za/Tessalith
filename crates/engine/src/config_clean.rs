@@ -376,26 +376,44 @@ fn holds(v: &Value) -> Option<ChoiceId> {
         .map(|l| l.2)
 }
 
+/// A key is judged whole, and split at its dots only when it is near no name.
 fn has(v: &Value, table: &str, field: &str) -> bool {
-    let is = |key: &str, prefix: &str, name: &str| {
+    let name = |key: &str, prefix: &str| {
         let sibling = |f: &'static str| f.strip_prefix(prefix)?.split('.').next();
         let names: BTreeSet<&str> = Place::File.fields().filter_map(sibling).collect();
-        key == name || (!names.contains(key) && nearest(key, names) == Some(name))
+        nearest(key, names)
     };
     match v {
         Value::Array(a) => a.iter().any(|v| has(v, table, field)),
         Value::Table(t) => t.iter().any(|(key, inner)| {
-            if key.contains('.') {
-                return has(&nested(key, inner), table, field);
+            let whole = name(key, "");
+            if whole.is_none() && key.contains('.') {
+                return nearest(key, Place::File.fields()) == Some(&format!("{table}.{field}"))
+                    || has(&nested(key, inner), table, field);
             }
-            let lost = is(key, "", table)
-                && inner
-                    .as_table()
-                    .is_none_or(|t| t.keys().any(|k| is(k, &format!("{table}."), field)));
+            let is_field = |k: &String| name(k, &format!("{table}.")) == Some(field);
+            let lost =
+                whole == Some(table) && inner.as_table().is_none_or(|t| t.keys().any(is_field));
             lost || has(inner, table, field)
         }),
         _ => false,
     }
+}
+
+/// [`holds`] for `key = v` at the top of a file. The names in `[files]` and `[inputs]` are the user's, so only what is
+/// under them is searched.
+fn holds_at_top(key: &str, v: &Value) -> Option<ChoiceId> {
+    let of_files = |k: &str| matches!(nearest(k, CONFIG_KEYS), Some("files" | "inputs"));
+    match v {
+        Value::Table(t) if of_files(key) => holds(&Value::Array(t.values().cloned().collect())),
+        _ if key.split_once('.').is_some_and(|(k, _)| of_files(k)) => holds(v),
+        _ => holds(&under(key, v)),
+    }
+}
+
+/// `v` under `key`, whose dots stay.
+fn under(key: &str, v: &Value) -> Value {
+    Value::Table(Table::from_iter([(key.to_string(), v.clone())]))
 }
 
 /// `v` at the dotted `path`, as tables.
@@ -730,7 +748,7 @@ impl Cleaner<'_> {
                     let harmless = key != "export" && value.as_table().is_some_and(Table::is_empty);
                     (!harmless).then(|| {
                         let reason = format!("{}, not in {}", project_only(key), self.file);
-                        let choice = self.listed(key).or_else(|| holds(value));
+                        let choice = self.listed(key).or_else(|| holds_at_top(key, value));
                         Fault::key(path.clone(), reason, choice)
                     })
                 }
@@ -761,7 +779,7 @@ impl Cleaner<'_> {
                     let choice = meant
                         .filter(|name| !written.iter().any(|k| k == name))
                         .and_then(|name| self.listed(name))
-                        .or_else(|| holds(&nested(key, value)));
+                        .or_else(|| holds_at_top(key, value));
                     Some(Fault::key(
                         path.clone(),
                         format!("{UNKNOWN}{}", hint(meant)),
@@ -946,14 +964,19 @@ impl Cleaner<'_> {
                 continue;
             }
             // `"match.glob"` is a lost condition as much as a misspelt `match`.
-            let first = key.split('.').next().unwrap_or_default();
-            let meant = nearest(first, RULE_KEYS);
-            let reason = if meant == Some(first) {
+            let (first, rest) = key.split_once('.').unwrap_or((&key, ""));
+            let meant = nearest(&key, RULE_KEYS).or_else(|| nearest(first, RULE_KEYS));
+            let exists = match first {
+                "match" => MATCH_KEYS.contains(&rest),
+                "overrides" => Place::Rule.is_field(rest) || Place::Rule.is_table(rest),
+                _ => false,
+            };
+            let reason = if exists {
                 quoted_key(&key)
             } else {
                 format!("{UNKNOWN}{}", hint(meant))
             };
-            let choice = table.remove(&key).and_then(|v| holds(&nested(&key, &v)));
+            let choice = table.remove(&key).and_then(|v| holds(&under(&key, &v)));
             let f = Fault::key(child(at, &key), reason, choice);
             match meant {
                 Some("match" | "subtype") => conditions.push(f),
@@ -1014,7 +1037,7 @@ impl Cleaner<'_> {
         let set: Vec<ChoiceId> = LISTED
             .into_iter()
             .map(|(t, f, id)| (format!("{t}.{f}"), id))
-            .filter(|(path, _)| place.is_field(path) && lookup(table, path).is_some())
+            .filter(|(path, _)| lookup(table, path).is_some())
             .map(|(_, id)| id)
             .collect();
         let mut faults = vec![];
@@ -1060,10 +1083,12 @@ impl Cleaner<'_> {
                 } else {
                     format!("{UNKNOWN}{}", hint(meant.as_deref()))
                 };
-                // By its own name, or else by the one it means. Harmless beside the right key, unless it is inside.
-                let named = holds(&nested(&field, value))
+                // By its own name, or else by the one it means. Harmless beside the right key, unless it is that key or
+                // the setting is inside.
+                let right = elsewhere && !quoted;
+                let named = holds(&under(&field, value))
                     .or_else(|| holds(&nested(meant.as_deref()?, value)))
-                    .filter(|id| !set.contains(id));
+                    .filter(|id| right || !set.contains(id));
                 Some(Fault::key(cause, reason, stronger(named, holds(value))))
             } else if field == ALLOW {
                 if codes(value, &cause, faults) {
