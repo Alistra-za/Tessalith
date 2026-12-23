@@ -600,6 +600,103 @@ fn a_dot_inside_a_misspelt_name_does_not_hide_the_choice() {
     }
 }
 
+/// `"export.skip" = ...` at the top means `[export] skip`. Its loss is as serious as the setting's own, unless that place
+/// is there.
+#[test]
+fn a_quoted_path_at_the_top_is_the_choice_it_names() {
+    use ChoiceId::{Alias, Also, Checks, Names, Skip, UserExport};
+    use Origin::{Project, User};
+    for (key, value, beside, want) in [
+        ("export.skip", "[\"a\"]", "", Some(Skip)),
+        (
+            "export.skip",
+            "[\"a\"]",
+            "[export]\nalso = []\n",
+            Some(Skip),
+        ),
+        ("export.skip", "[\"a\"]", "[export]\nskip = []\n", None),
+        ("exprt.skp", "[\"a\"]", "", Some(Skip)),
+        ("exprt.skp", "[\"a\"]", "[export]\nskip = []\n", None),
+        ("export.also", "[\"cm\"]", "[export]\n", Some(Also)),
+        ("export.also", "[\"cm\"]", "[export]\nalso = []\n", None),
+        ("export.bogus", "1", "[export]\nalso = []\n", Some(Also)),
+        ("export.zip", "true", "", None),
+        ("export.legacy.brightness", "1", "", None),
+        ("export.names", "{ cm = \"x\" }", "", Some(Names)),
+        (
+            "export.names.cm",
+            "\"x\"",
+            "[export.names]\npbr = \"y\"\n",
+            Some(Names),
+        ),
+        (
+            "export.names.cm",
+            "\"x\"",
+            "[export.names]\ncm = \"y\"\n",
+            None,
+        ),
+        ("inputs.a.png", "{ as = \"b.png\" }", "", Some(Alias)),
+        (
+            "inputs.a",
+            "{ as = \"b.png\" }",
+            "[inputs.\"c.png\"]\nas = \"d.png\"\n",
+            Some(Alias),
+        ),
+        (
+            "inputs.a.png",
+            "{ as = \"b.png\" }",
+            "[inputs.\"a\"]\nas = \"d.png\"\n",
+            Some(Alias),
+        ),
+        (
+            "inputs.a.png",
+            "{ as = \"b.png\" }",
+            "[inputs.\"a.png\"]\nas = \"d.png\"\n",
+            None,
+        ),
+        (
+            "inputs.a.png.as",
+            "\"b.png\"",
+            "[inputs.\"a.png\"]\nas = \"d.png\"\n",
+            None,
+        ),
+        ("defaults.validation.mips", "\"all\"", "", Some(Checks)),
+        (
+            "defaults.validation.mips",
+            "\"all\"",
+            "[defaults]\nvalidation.mips = \"all\"\n",
+            None,
+        ),
+    ] {
+        let text = format!("\"{key}\" = {value}\n{beside}");
+        assert_eq!(choices(&text, Project), [(key.to_string(), want)], "{text}");
+    }
+    for key in ["export.skip", "inputs.a.png"] {
+        assert_eq!(
+            choices(&format!("\"{key}\" = {{}}\n"), User),
+            [(key.to_string(), Some(UserExport))]
+        );
+    }
+}
+
+/// The spelling with `_` is the same choice in a table that goes whole as in one that stays.
+#[test]
+fn an_underscore_in_a_dropped_table_does_not_hide_the_choice() {
+    for (text, path) in [
+        (
+            "[subtypes.unknown]\nvalidation_mips = \"all\"\n",
+            "subtypes/unknown",
+        ),
+        ("[filez.\"a.png\"]\nvalidation_mips = \"all\"\n", "filez"),
+    ] {
+        assert_eq!(
+            choices(text, Origin::Project),
+            [(path.to_string(), Some(ChoiceId::Checks))],
+            "{text}"
+        );
+    }
+}
+
 /// The keys of `[files]` and `[inputs]` are the user's file names, whatever they look like.
 #[test]
 fn a_file_name_is_no_setting() {

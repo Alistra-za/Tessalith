@@ -387,9 +387,15 @@ fn has(v: &Value, table: &str, field: &str) -> bool {
         Value::Array(a) => a.iter().any(|v| has(v, table, field)),
         Value::Table(t) => t.iter().any(|(key, inner)| {
             let whole = name(key, "");
+            // `validation.mips` or `validation_mips` as one key.
+            if whole.is_none()
+                && key.contains(['.', '_'])
+                && nearest(key, Place::File.fields()) == Some(&format!("{table}.{field}"))
+            {
+                return true;
+            }
             if whole.is_none() && key.contains('.') {
-                return nearest(key, Place::File.fields()) == Some(&format!("{table}.{field}"))
-                    || has(&nested(key, inner), table, field);
+                return has(&nested(key, inner), table, field);
             }
             let is_field = |k: &String| name(k, &format!("{table}.")) == Some(field);
             let lost =
@@ -409,6 +415,23 @@ fn holds_at_top(key: &str, v: &Value) -> Option<ChoiceId> {
         _ if key.split_once('.').is_some_and(|(k, _)| of_files(k)) => holds(v),
         _ => holds(&under(key, v)),
     }
+}
+
+/// The choice that `lost`, tables that belong in `[export]`, is where `[export]` doesn't have the same setting.
+fn lost_export(lost: &Value, export: Option<&Table>) -> Option<ChoiceId> {
+    let written = |table: Option<&Table>| table.map(keys).unwrap_or_default();
+    let at = ["export", "names"].map(str::to_string);
+    lost.as_table()?
+        .iter()
+        .find_map(|(key, v)| match (key.as_str(), v) {
+            ("legacy", _) => None,
+            ("names", Value::Table(lost)) => {
+                let names = written(export.and_then(|e| e.get(key)?.as_table()));
+                lost.keys()
+                    .find_map(|key| unknown_export_key(&at, key, &FOLDER_KEYS, &names).choice)
+            }
+            _ => unknown_export_key(&at[..1], key, &EXPORT_KEYS, &written(export)).choice,
+        })
 }
 
 /// `v` under `key`, whose dots stay.
@@ -776,10 +799,14 @@ impl Cleaner<'_> {
                         Origin::Project | Origin::User => &CONFIG_KEYS,
                     };
                     let meant = nearest(key, known.iter().copied());
+                    // The place that a dotted key names, when the file has it.
+                    let there = key.contains('.').then(|| lookup(table, key)).flatten();
                     let choice = meant
                         .filter(|name| !written.iter().any(|k| k == name))
                         .and_then(|name| self.listed(name))
-                        .or_else(|| holds_at_top(key, value));
+                        .or_else(|| self.quoted_path(table, key, value))
+                        .or_else(|| holds_at_top(key, value))
+                        .filter(|_| there.is_none_or(Value::is_table));
                     Some(Fault::key(
                         path.clone(),
                         format!("{UNKNOWN}{}", hint(meant)),
@@ -792,6 +819,30 @@ impl Cleaner<'_> {
                 table.remove(key);
             }
         }
+    }
+
+    /// The choice that `"export.skip"` or `"inputs.a.png"`, one quoted key at the top, names where the file doesn't have
+    /// that setting. A misspelt first name counts as the right one.
+    fn quoted_path(&self, table: &Table, key: &str, v: &Value) -> Option<ChoiceId> {
+        if self.origin == Origin::Preset {
+            return None;
+        }
+        let (first, rest) = key.split_once('.')?;
+        let head = nearest(first, CONFIG_KEYS)?;
+        let there = table.get(head).and_then(Value::as_table);
+        let choice = match head {
+            "export" => lost_export(&nested(rest, v), there),
+            "inputs" => {
+                let file = rest.strip_suffix(".as").unwrap_or(rest);
+                let has = there.is_some_and(|t| t.contains_key(rest) || t.contains_key(file));
+                (!has).then_some(ChoiceId::Alias)
+            }
+            _ => None,
+        };
+        choice.and_then(|id| match self.origin {
+            Origin::User => self.listed(head),
+            _ => Some(id),
+        })
     }
 
     /// The choice that a top-level key of this file is.
