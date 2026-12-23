@@ -62,9 +62,12 @@ A row you must act on has its fix as a button.
 | *No texture set of the latest scan uses this texture* (grey) | No button: the set still exports. |
 | *Replaces {file} of the target mod in the load order* (an output the target mod already ships) | No button: the set still exports. Rename its outputs to keep the target's file ([Renaming](GUI-Bulk-and-Rename.md#renaming)). <!-- D:HL6 --> |
 | *Preset {id} was skipped: it clashes with {other} on aliases* | **Remove aliases from {id}**: [Presets and targets](Presets-and-Targets.md#checking-and-installing). |
+| *Preset {id} is not installed* (or *was skipped*), when `sdc.toml` or the user config names it | **Choose preset…**. In `sdc.toml` you can also click **Use the default**, which takes only that text out. |
+| *{file}: "{setting}" can't be used. Until you pick a value: …* | [Nothing is exported while it waits](GUI-Main-Window.md#when-a-setting-needs-your-choice). **Choose mode…** or **Choose preset…**; for any other setting, **Open in editor**, then **Reload**. |
+| *{file}: skipped "{setting}": …* | Tessalith left this setting out and exports without it. Fix it in the file, or [mark the row](#mark-as-intended). |
 | *{n} saved settings name no file in this mode ({mode})* (grey, on Project; hover lists them) | **Entries ▾** lists each `[files]` entry with its own **Remove**; **Remove all** deletes every one as one undo step. [Before you remove one](#unmatched-files-entries). <!-- D:JI6 --> |
 
-**Remove from set**, **Delete set**, **Remove match**, **Turn off {feature}**, **Turn parallax off**, **Clear read-only flag**, **Clear recipe** and **Remove aliases from {id}** run on a mouse click only. Enter and Space do nothing on them, so a key press never takes a file out of a set or switches a feature off. <!-- D:JO16 -->
+**Remove from set**, **Delete set**, **Remove match**, **Turn off {feature}**, **Turn parallax off**, **Clear read-only flag**, **Clear recipe**, **Use the default** and **Remove aliases from {id}** run on a mouse click only. Enter and Space do nothing on them, so a key press never takes a file out of a set or switches a feature off. <!-- D:JO16 -->
 
 ### Clear recipe
 
@@ -87,7 +90,7 @@ A warning you checked and want to keep as it is (a `_flow` map you made small on
 
 Each click is one undo step. <!-- D:JO4 -->
 
-- **Where it's kept:** `[project] intended` in `sdc-project.toml` records the code, location and sentence. Marks survive a set rename. Deleting the set drops them. A changed sentence shows again. <!-- D:JO4 -->
+- **Where it's kept:** `[project] intended` in `sdc-project.toml` records the code, location and sentence (for a skipped setting, its file and place instead of the sentence). Marks survive a set rename. Deleting the set drops them. A changed sentence shows again. <!-- D:JO4 -->
 - **Warnings and checks only:** blockers, questions and a file that failed validation in the last export have no mark. Fix those, or export again. <!-- D:JO4 -->
 - **Greyed** with no project open and while `sdc-project.toml` is read-only; the hover says why. <!-- D:JO4 -->
 

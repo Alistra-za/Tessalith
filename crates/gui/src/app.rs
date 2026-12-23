@@ -509,6 +509,13 @@ impl SdcApp {
         crate::ui::meshes::show(ui, &mut self.meshes);
     }
 
+    /// Note PV: both NIF writers ask this right before they write. A refusal drops the answers given for the NIF.
+    fn nif_export_refused(&mut self) -> Option<String> {
+        let why = self.model.nif_export_refused()?;
+        self.meshes.clear_nif_answers();
+        Some(why)
+    }
+
     /// Note IV: the poll can run a Review Export that waited for a read, so it compares the NIF edit as it is now.
     fn poll_model(&mut self) {
         self.model.nif_edit_rev = self.meshes.nif_edit_rev();
@@ -624,6 +631,16 @@ impl eframe::App for SdcApp {
         // Note FI18 (GH3's hand-over): the rev moves only when the list does, so an idle frame builds nothing.
         let (rev, paths) = self.model.output_game_paths();
         self.meshes.set_project_textures(rev, paths);
+        // Note GH9: the 3D view's menu reads these and leaves its click for the next frame, here: before its lines go to
+        // Messages, which name the files ahead of the result, and before a Review it asks for opens.
+        self.meshes.export_running = self.model.export.running.is_some();
+        self.meshes.export_hold = self.model.nif_export_hold();
+        if self.meshes.take_quick_export_request() {
+            match self.nif_export_refused() {
+                Some(why) => self.meshes.quick_export_result = Some(Err(why)),
+                None => self.meshes.quick_export(),
+            }
+        }
         // Note GD5: an export folder change's lines about the open NIF edit go to Messages.
         for line in self.meshes.messages.drain(..) {
             self.model
@@ -646,8 +663,6 @@ impl eframe::App for SdcApp {
         if let Some((path, choice, sha)) = self.model.nif_answer_request.take() {
             self.meshes.set_nif_answer(&path, choice, sha);
         }
-        // Note GH9: the 3D view's menu reads these and leaves its click for the next frame.
-        self.meshes.export_running = self.model.export.running.is_some();
         self.meshes.export_folder_off = crate::ui::header::export_folder_off(&self.model);
         if std::mem::take(&mut self.meshes.pick_export_folder_request) {
             self.model.pick_export_folder(&ctx);
@@ -662,7 +677,11 @@ impl eframe::App for SdcApp {
         }
         let mut written = vec![];
         if let Some(approved) = self.model.take_reviewed_nif_export() {
-            written.push(self.meshes.export_reviewed_nif_edits(Some(&approved)));
+            // Pushed even when refused: the texture export's result waits for it.
+            written.push(match self.nif_export_refused() {
+                Some(why) => Err(why),
+                None => self.meshes.export_reviewed_nif_edits(Some(&approved)),
+            });
         }
         // Note LY: an overwrite's approvals become the NIF rows' Overwrite answers; with no project the NIF export runs
         // now, and only when an approval names the open edit's export path (`AppModel::nif_overwrite_started`).

@@ -642,7 +642,7 @@ fn no_preset_is_offered_that_cannot_be_set() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, toml) = open(d.path(), "schema_version = 9\npreset = \"missing\"\n");
     let asks = |m: &AppModel| problems(m).iter().any(|p| p.fix == Some(Fix::ChoosePreset));
-    assert!(!asks(&m) && m.missing_preset_id().is_none());
+    assert!(!asks(&m) && m.skipped_settings().is_empty());
     let mut h = egui_kittest::Harness::builder()
         .with_context_setup(|ctx| {
             sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");

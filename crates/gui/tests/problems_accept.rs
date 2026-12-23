@@ -416,7 +416,7 @@ fn enter_on_a_proposed_alpha_row_confirms_the_shown_type() {
 
 /// Owner ruling (egui 0.37): a popup closes only on a click whose press started while it was open. A missing preset's
 /// `Choose preset…` opens the header's preset list from a click in the Problems tab, and the list stays open for the
-/// pick; the pick closes it and writes the preset into the in-memory `sdc.toml`.
+/// pick; the pick closes it and writes the preset into the in-memory `sdc.toml`, the default one too.
 #[test]
 fn choose_preset_opens_the_preset_list_and_a_pick_closes_it() {
     use egui::accesskit::Role;
@@ -452,12 +452,12 @@ fn choose_preset_opens_the_preset_list_and_a_pick_closes_it() {
         !egui::Popup::is_any_open(&h.ctx),
         "the pick closes the list"
     );
-    assert_eq!(h.state().project_preset(), None, "the default was picked");
+    // Note PV: while the preset needs a choice, the default is written by its id, and the rest of the document is as it
+    // was.
     let text = h.state().project.as_ref().unwrap().text();
-    assert!(!text.contains("ghost"), "sdc.toml's preset changed: {text}");
-    // The preset key itself is gone, and the rest of the document is as it was.
     let doc: toml::Table = text.parse().unwrap();
-    assert_eq!(doc, KEPT.parse::<toml::Table>().unwrap(), "{text}");
+    let want = format!("preset = \"cs-quality\"\n{KEPT}");
+    assert_eq!(doc, want.parse::<toml::Table>().unwrap(), "{text}");
 }
 
 /// Only `ws` on rock01's first member (every other item and set warning cleared), Problems open on the default list.

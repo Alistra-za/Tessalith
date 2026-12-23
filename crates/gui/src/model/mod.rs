@@ -77,6 +77,7 @@ use engine::codes::Code;
 use engine::config::{
     AlphaPolicy, GreenConvention, RdoLevel, ResizeMode, ResizeRelativeTo, Subtype, Target,
 };
+use engine::config_clean::{ChoiceId, Skipped};
 use engine::outcome::{FileKind, Omission};
 use engine::policy::{AcceptSuggestions, SourceStamp};
 use engine::presets::{default_preset_for, ConfigFile, PresetRegistry};
@@ -128,6 +129,14 @@ pub fn makes_a_row(w: &engine::codes::Warning) -> bool {
 pub fn counts_toward_badge(w: &engine::codes::Warning) -> bool {
     use code_text::{row_class, RowClass};
     makes_a_row(w) && row_class(w.code) == RowClass::Problem
+}
+
+/// What `AppModel::export_hold` reads.
+#[derive(PartialEq)]
+struct HoldKey {
+    skipped: Arc<[Skipped]>,
+    revision: u64,
+    target: Target,
 }
 
 /// Why a plan runs. An open starts with "Planning…" and then counts "Analysing n / m files…"; a re-plan after the
@@ -1419,8 +1428,9 @@ pub struct AppModel {
     fuzz_switch_checked: bool,
     /// Fuzz-8: the switch's Problems row, with Undo while its step is on top.
     pub(crate) fuzz_note: Option<auto_record::FuzzNote>,
-    /// Note FC1 (AM14): `preset` names no installed preset; computed once per plan request.
-    missing_preset_id: Option<String>,
+    /// Note PV: `PlanView::skipped` of the last full plan.
+    plan_skipped: Arc<[Skipped]>,
+    hold_cache: std::cell::RefCell<Option<(HoldKey, Option<String>)>>,
     /// Export was clicked while sources had changed: it starts when the fresh plan arrives.
     export_after_plan: bool,
     /// Note LY: the overwrite intent of the export `export_after_plan` waits with, taken at delivery. It is set and
@@ -1865,7 +1875,8 @@ impl AppModel {
             fuzz_switch: None,
             fuzz_switch_checked: false,
             fuzz_note: None,
-            missing_preset_id: None,
+            plan_skipped: Default::default(),
+            hold_cache: Default::default(),
             last_inputs: None,
             landed_membership: Vec::new(),
             auto_replans: 0,
@@ -2021,6 +2032,7 @@ impl AppModel {
         self.also_written = None;
         self.unmatched_keys.clear();
         self.ignored_keys.clear();
+        self.plan_skipped = Default::default();
         self.unreadable.clear();
         self.batch_preset.clear();
         self.refresh_game_paths();
@@ -2209,7 +2221,7 @@ impl AppModel {
         req.target = None;
         req.recursive = true;
         req.accept = self.accept;
-        req.project_config_inline = Some(self.project_config_for_plan(project).ok()?);
+        req.project_config_inline = Some(project.config().ok()?);
         req.user_config.clone_from(&self.user_config);
         req.user_presets.clone_from(&self.user_presets);
         let (edits, paths) = sets::plan_outputs(self, &sets::views(self), game);
@@ -2466,23 +2478,20 @@ impl AppModel {
         if let Some(p) = self.project.as_mut() {
             p.check();
         }
-        // Note FC1: read the presets once per plan, not per frame (the export gate asks every frame).
-        // An unusable `sdc.toml` takes no other preset, so its row waits.
-        self.missing_preset_id = (!self.toml_unusable())
-            .then(|| self.missing_preset())
-            .flatten();
         self.refresh_banner();
         if self.toml_unusable() {
             return self.stop_planning();
         }
         let mut slot_paths = BTreeMap::new();
-        let (Some(session), Some(req), Some(root)) = (
+        let (Some(session), Some(mut req), Some(root)) = (
             self.session.clone(),
             self.request_with_paths(Some(&mut slot_paths)),
             self.root.clone(),
         ) else {
             return;
         };
+        // Note PV: an open choice is a row, not a failed plan. Only the export's own request refuses it.
+        req.plan_only = true;
         self.hold_on_pending();
         if let Some(c) = self.planning.take() {
             c.cancel();
@@ -2548,6 +2557,7 @@ impl AppModel {
         self.partial_latest
             .store(self.edit_seq, std::sync::atomic::Ordering::SeqCst);
         self.partial_pending = false;
+        self.plan_skipped = Default::default();
         self.drop_pending_votes();
         self.no_plan_lands();
         self.status_line = NOT_PLANNED.into();
@@ -3114,6 +3124,15 @@ impl AppModel {
         if let Some(p) = self.export.pace.as_mut() {
             p.stop(Instant::now());
         }
+        // Note PV: the engine refused the configuration (exit 2): it changed since the plan on screen, so what was
+        // approved over that plan goes, and a new plan shows why.
+        let refused = result.is_err()
+            && (self.export.detail.as_ref())
+                .and_then(|d| d.failed.as_ref())
+                .is_some_and(|f| f.exit_code == 2);
+        if refused {
+            self.abandon_nif_export();
+        }
         let mut failure = None;
         let mut completed = false;
         match result {
@@ -3137,6 +3156,10 @@ impl AppModel {
             }
         }
         self.finish_export(completed, failure);
+        // Another folder that waited for this end is planning already.
+        if refused && self.planning.is_none() {
+            self.replan();
+        }
     }
 
     /// After the export: the JSON/CS/CM/XPMF files, the checks summary once, then what was asked while the export ran
@@ -3833,8 +3856,8 @@ impl AppModel {
             return true;
         }
         let blocks = pbr_export::export_blocks(self);
-        // Note FO2: a missing preset would export with the fallback; Review's gate lists it and keeps Export off.
-        if !blocks.is_empty() || self.missing_preset_text().is_some() {
+        // Notes FO2, PV: the export would run with what is used meanwhile; Review lists the choice and keeps Export off.
+        if !blocks.is_empty() || self.export_hold().is_some() {
             self.open_review();
             return true;
         }
@@ -4909,6 +4932,7 @@ impl AppModel {
         self.loaded_user_presets = view.user_presets;
         self.suffix_aliases = view.suffix_aliases;
         self.skipped_user_presets = view.skipped_user_presets;
+        self.plan_skipped = view.skipped.into();
         self.unreadable = view.unreadable;
         // Final fix I2: only the sets whose views changed are built again (the frame after a full plan must not
         // rebuild 3k views). The export blocks and asks are built again: they are checked on each full plan (FL7).
@@ -7006,39 +7030,83 @@ impl AppModel {
         self.project.as_ref()?.preset()
     }
 
-    /// AM14: `preset` in `sdc.toml` when it names neither a built-in nor a preset of the presets folder (deleted or
-    /// renamed since). Reads the folder only for a non-built-in id.
-    pub fn missing_preset(&self) -> Option<String> {
-        let id = self.project_preset()?;
-        let mut r = engine::presets::PresetRegistry::builtin().ok()?;
-        if r.get(&id).is_some() {
-            return None;
-        }
-        r.add_user(self.user_presets.as_deref(), &[]).ok()?;
-        r.get(&id).is_none().then_some(id)
+    /// Note PV: every setting Tessalith left out, for the rows and the export's gate. Read every frame: the list is
+    /// the last plan's own.
+    // The project's own entries join it when `ProjectDoc` reads a file that needs cleaning; until then such a file is
+    // refused whole.
+    pub fn skipped_settings(&self) -> Arc<[Skipped]> {
+        self.plan_skipped.clone()
     }
 
-    /// Note FC1 (AM14): the project's `preset` when it names no installed preset, as the last plan request found it.
-    pub fn missing_preset_id(&self) -> Option<&str> {
-        self.missing_preset_id.as_deref()
+    /// A choice of kind `id` waits for the user, so a pick of the value shown is a decision too (Note PV).
+    pub(crate) fn choice_open(&self, id: ChoiceId) -> bool {
+        self.plan_skipped
+            .iter()
+            .any(|s| s.is_open() && s.choice == Some(id))
     }
 
-    /// Ruling FR-b: the missing preset's row text and hover: "Preset X was skipped: <reason>" when a skipped user
-    /// preset file is named after it (the reason's first line; the hover has all of it), else "is not installed".
-    pub fn missing_preset_text(&self) -> Option<(String, Option<String>)> {
-        let id = self.missing_preset_id()?;
-        let skipped = self.skipped_user_presets.iter().find(|(f, _)| {
-            std::path::Path::new(f)
-                .file_stem()
-                .is_some_and(|s| s.eq_ignore_ascii_case(id))
-        });
-        Some(match skipped {
-            Some((f, r)) => {
-                let text = format!("Preset {id} was skipped: {}", bottom::first_line(r));
-                (text, Some(format!("{f}: {r}")))
+    /// Note PV: why no route may write an output now: the first setting that needs a choice, then a folder name of
+    /// `[export.names]` that can't be used, which a scoped export and a NIF edit write under too. `None` with no
+    /// project. Read every frame, built once per project revision, plan and mode.
+    pub fn export_hold(&self) -> Option<String> {
+        self.root.as_ref()?;
+        let key = HoldKey {
+            skipped: self.plan_skipped.clone(),
+            revision: self.project_revision(),
+            target: self.target,
+        };
+        if let Some((k, hold)) = &*self.hold_cache.borrow() {
+            if *k == key {
+                return hold.clone();
             }
-            None => (format!("Preset {id} is not installed"), None),
-        })
+        }
+        let hold = match self.plan_skipped.iter().find(|s| s.is_open()) {
+            Some(s) => Some(bottom::missing_preset(s).unwrap_or_else(|| {
+                let place = s.path.join(".");
+                format!("Pick a value for {place} first")
+            })),
+            None => self.check_also_names().err(),
+        };
+        *self.hold_cache.borrow_mut() = Some((key, hold.clone()));
+        hold
+    }
+
+    /// `export_hold` for the open NIF edit, whose folder an `sdc.toml` the engine can't use may name too.
+    pub fn nif_export_hold(&self) -> Option<String> {
+        self.root.as_ref()?;
+        self.export_hold().or_else(|| self.toml_read_only_reason())
+    }
+
+    /// Note PV: why the NIF edit must not be written now, asked right before the write: the user config may have changed
+    /// since the plan. A refusal plans again, so its row shows. `None` with no project.
+    pub(crate) fn nif_export_refused(&mut self) -> Option<String> {
+        self.root.as_ref()?;
+        if let Some(why) = self.nif_export_hold() {
+            return Some(why);
+        }
+        let req = self.export_request()?;
+        let refused = self.session.as_ref()?.engine().preflight(&req).err()?;
+        self.replan();
+        Some(refused.to_string())
+    }
+
+    /// What a pick of the target's default preset writes: its id where removing `preset` would leave another one in
+    /// charge (a user config that names one) or leave the choice open, else `None`, which removes it. Reads the user
+    /// config: call it on a click.
+    pub(crate) fn default_preset_pick(&self) -> Option<String> {
+        let user_names_one = || {
+            // Read raw: a user config that needs cleaning fails the engine's strict load.
+            let text = std::fs::read_to_string(self.user_config.as_deref()?).ok()?;
+            let table: toml::Table = text.trim_start_matches('\u{feff}').parse().ok()?;
+            table.contains_key("preset").then_some(())
+        };
+        (self.choice_open(ChoiceId::Preset) || user_names_one().is_some())
+            .then(|| default_preset_for(self.target).to_string())
+    }
+
+    /// Note PV, **Use the default**: take the text at `path` out of `sdc.toml`, one undo step.
+    pub fn use_default(&mut self, path: &[String]) {
+        self.edit("Use the default", |p| p.remove_written(path));
     }
 
     /// Pick the project's preset (`None`: the target's default), one undo step, re-planned. Note NC5 (P1): the step
@@ -7086,15 +7154,6 @@ impl AppModel {
         self.edit("Mode", move |p| p.set_target(t));
     }
 
-    fn project_config_for_plan(&self, project: &ProjectDoc) -> Result<ConfigFile, String> {
-        let mut config = project.config()?;
-        // AM14, FC1: plan with the fallback while the missing preset blocks export.
-        if self.missing_preset_id.is_some() {
-            config.preset = None;
-        }
-        Ok(config)
-    }
-
     /// Pick the project's Archive size in one undo step.
     pub fn set_rdo(&mut self, level: RdoLevel) {
         let Some(project) = self.project.as_ref().filter(|p| !p.read_only()) else {
@@ -7121,9 +7180,11 @@ impl AppModel {
             Some(path) if path.try_exists().ok()? => Some(ConfigFile::load(path).ok()?),
             _ => None,
         };
-        let project = self.project_config_for_plan(project).ok()?;
+        let mut project = project.config().ok()?;
         let mut registry = PresetRegistry::builtin().ok()?;
         registry.add_user(self.user_presets.as_deref(), &[]).ok()?;
+        // The plan runs without a preset that isn't there (Note PV).
+        project.preset = project.preset.filter(|id| registry.get(id).is_some());
         Some((registry, project, user))
     }
 

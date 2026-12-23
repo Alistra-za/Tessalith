@@ -561,7 +561,8 @@ impl AppModel {
         }
         self.expand_scope_hosts();
         self.currency.due = false;
-        if self.plan_failed {
+        // Note PV: the engine refuses the export's request while a choice is open.
+        if self.plan_failed || self.export_hold().is_some() {
             return;
         }
         if let (Some(session), Some(req)) = (self.session.clone(), self.export_request()) {
@@ -590,6 +591,15 @@ impl AppModel {
     /// Open Review (its answers are kept when it is already open) and show its tab.
     pub fn open_review(&mut self) {
         self.open_review_with(None);
+    }
+
+    /// Review with its Also options open. They are there for the whole project only.
+    pub(crate) fn show_also_options(&mut self) {
+        self.set_scope(None);
+        self.open_review();
+        if let Some(review) = &mut self.review {
+            review.options_open = true;
+        }
     }
 
     /// `open_review` for an overwrite (Note LY): Review holds `intent` (an open Review's earlier one is replaced) and
@@ -1503,10 +1513,10 @@ impl AppModel {
         if self.export.running.is_some() {
             return Err("An export is running".into());
         }
-        // Note FC1 (AM14): the plan ran on the fallback; exporting it would not be the project's preset (the CLI
-        // exits 2 on the same file).
-        if let Some((text, _)) = self.missing_preset_text() {
-            return Err(text);
+        // Notes FC1, PV: the plan ran with what is used meanwhile; exporting it would not be what the files ask for
+        // (the CLI exits 2 on the same files).
+        if let Some(why) = self.export_hold() {
+            return Err(why);
         }
         let n = blocks();
         if n > 0 {

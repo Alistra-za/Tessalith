@@ -18,6 +18,13 @@ Every later re-plan counts its files too. After your own edit the status line re
 
 An `sdc.toml` that can't be parsed, or that the engine refuses (an unknown field, an unknown type), stops planning: a folder opens without textures, and an open one keeps those of its last plan. A banner shows the error, and the GUI stays read-only until you fix the file and press **Reload**; then the textures appear. When unsaved edits are the cause (yours, or ones restored after a crash), **Undo** takes them back, and until then nothing is saved or exported. Most out-of-range values aren't a rejection: they are reported per file as `CFG-INVALID` ([Diagnostic codes](Diagnostic-Codes.md)).
 
+### When a setting needs your choice
+
+Every export waits, **Export this NIF** included, while the user config holds [one of these settings](CLI-Reference.md#settings-that-need-your-choice) that Tessalith can't use, or while the preset you chose isn't there. You can still edit and **Save**. The row in Problems and Review says what is used meanwhile.
+
+- **Mode or preset:** pick one. Clicking the value already shown counts.
+- **Anything else:** click **Open in editor**, fix the line, then **Reload**.
+
 ## Header
 
 - **Undo** and **Redo** go up to 200 steps (**Ctrl+Z**, **Ctrl+Y**). Hover either button for the step it will apply.

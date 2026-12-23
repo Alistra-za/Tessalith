@@ -8,6 +8,7 @@ use crate::model::picker::{self, PickerPurpose};
 use crate::model::{also, AppModel};
 use eframe::egui;
 use engine::config::Target;
+use engine::config_clean::ChoiceId;
 use engine::presets::AlsoTarget;
 
 /// The Tools entry that opens the PGPatcher JSON editor (R14).
@@ -862,7 +863,7 @@ fn default_text(id: &str) -> String {
 
 /// The Preset menu's entries (AM12): the tagged default, then each other preset of this target (a user preset appears
 /// once saved); off with no project or a read-only `sdc.toml`. The header's combo and the Settings tab's (Note JI1) draw it. The pick (`None` =
-/// the default), only when it differs from the project's preset.
+/// the default, by `default_preset_pick`), only when it differs from the project's preset or settles a choice.
 pub(super) fn preset_entries(ui: &mut egui::Ui, model: &mut AppModel) -> Option<Option<String>> {
     let default = engine::presets::default_preset_for(model.target);
     let cur = model.project_preset();
@@ -883,7 +884,7 @@ pub(super) fn preset_entries(ui: &mut egui::Ui, model: &mut AppModel) -> Option<
             cur.as_deref().is_none_or(|id| id == default),
             &default_text(default),
         ) {
-            picked = Some(None);
+            picked = Some(model.default_preset_pick());
         }
         for id in choices.iter().filter(|id| *id != default) {
             if entry(ui, cur.as_deref() == Some(id.as_str()), id) {
@@ -894,7 +895,7 @@ pub(super) fn preset_entries(ui: &mut egui::Ui, model: &mut AppModel) -> Option<
     if picked.is_some() {
         ui.close();
     }
-    picked.filter(|p| *p != cur)
+    picked.filter(|p| *p != cur || model.choice_open(ChoiceId::Preset))
 }
 
 /// The project's preset (AM12), and Presets….

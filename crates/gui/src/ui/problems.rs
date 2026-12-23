@@ -46,9 +46,9 @@ pub fn status_of(l: Level) -> Status {
 }
 
 /// A row's focus id (Note FB9): by what the row is, not where it is, so focus stays on a row while the rows above it
-/// leave the list.
+/// leave the list. The mark tells two skipped settings apart that read alike (Note PV).
 pub fn row_id(p: &Problem) -> egui::Id {
-    egui::Id::unique(("problem-row", p.level, &p.at, &p.text))
+    egui::Id::unique(("problem-row", p.level, &p.at, &p.text, &p.mark))
 }
 
 /// A row's accessible name: where, then what (Note FB9).
@@ -541,7 +541,7 @@ fn shader_menu(
 
 /// The fix a row's button asks for this frame, or `None`. P8's row has two buttons (Note FC10), so the answer is the
 /// fix, not a click.
-fn fix_click(
+pub(super) fn fix_click(
     ui: &mut egui::Ui,
     m: &AppModel,
     p: &Problem,
@@ -549,19 +549,32 @@ fn fix_click(
     off: Option<&str>,
     sets_off: Option<&str>,
 ) -> Option<Fix> {
-    // Right to left: Reload is the rightmost. Named for its file: the banner has a Reload of its own (rule 8.4).
     if let Fix::OpenInEditor(path) = fix {
-        let r = ui.button("Reload");
-        r.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, "Reload sdc-project.toml")
-        });
-        if r.on_hover_text("Read sdc-project.toml again (asks first when something is unsaved)")
+        // Named for its file: the banner has a Reload of its own (rule 8.4).
+        let reload = |ui: &mut egui::Ui| {
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            let r = ui.button("Reload");
+            r.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Reload {file}"))
+            });
+            r.on_hover_text(format!(
+                "Read {file} again (asks first when something is unsaved)"
+            ))
             .clicked()
-        {
-            return Some(Fix::Reload);
-        }
-        let tip = format!("Open {} with its default program", path.display());
-        return button(ui, "Open in editor", &tip, None).then(|| fix.clone());
+            .then_some(Fix::Reload)
+        };
+        let open = |ui: &mut egui::Ui| {
+            let tip = format!("Open {} with its default program", path.display());
+            button(ui, "Open in editor", &tip, None).then(|| fix.clone())
+        };
+        // Reload is the rightmost, in a Problems row (right to left) and in Review's.
+        return if ui.layout().prefer_right_to_left() {
+            let reload = reload(ui);
+            reload.or(open(ui))
+        } else {
+            let open = open(ui);
+            open.or(reload(ui))
+        };
     }
     // P26, owner 2026-11-04 (Note FN5): one button per feature, neither a default; right to left, so the row reads
     // in the sentence's order.
@@ -666,6 +679,29 @@ fn fix_click(
             "Open the Preset menu and pick an installed preset",
             None,
         ),
+        Fix::ChooseMode => button(
+            ui,
+            "Choose mode…",
+            "Open the Settings tab and pick the Mode there",
+            None,
+        ),
+        Fix::ShowAlsoOptions => button(
+            ui,
+            "Also options…",
+            "Open Review's Options and set what is also exported",
+            None,
+        ),
+        // FC5: a removal runs on a pointer click only.
+        Fix::UseDefault(path) => {
+            let name = format!("Use the default for {}", path.join("."));
+            click_only_button(
+                ui,
+                egui::Button::new("Use the default"),
+                Some(&name),
+                "Take this text out of sdc.toml. Undo brings it back.",
+                off,
+            )
+        }
         // Drawn above with Open in editor.
         Fix::OpenInEditor(_) => false,
         Fix::Reload => button(ui, "Reload", "Read the project files again", None),
@@ -1321,13 +1357,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
             super::navigate(ui.ctx(), model, move |_, m| apply(m, r))
         }
         Some(Act::Pick(r)) => apply(model, r),
-        Some(Act::Apply(
-            fix @ (Fix::FixPath(..) | Fix::ShowNifTab(..) | Fix::ChoosePreset),
-            at,
-        )) => {
-            super::navigate(ui.ctx(), model, move |ctx, m| apply_fix(ctx, m, fix, at));
-        }
-        Some(Act::Apply(fix, at)) => apply_fix(ui.ctx(), model, fix, at),
+        Some(Act::Apply(fix, at)) => run_fix(ui.ctx(), model, fix, at),
         Some(Act::Filter(f)) => model.bottom.filter = f,
         Some(Act::AcceptAll) => model.accept_all_suggestions(),
         Some(Act::HideKind(code, hide)) => model.set_kind_hidden(code, hide),
@@ -1335,6 +1365,16 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         Some(Act::MarkMany(rows)) => model.mark_intended_many(&rows),
         Some(Act::Shader(id, s)) => model.set_shader(&id, Some(s)),
         None => {}
+    }
+}
+
+/// `apply_fix`, for a fix that leads to another panel once the docked tool lets go of its field.
+pub(super) fn run_fix(ctx: &egui::Context, model: &mut AppModel, fix: Fix, at: At) {
+    match fix {
+        Fix::FixPath(..) | Fix::ShowNifTab(..) | Fix::ChoosePreset | Fix::ChooseMode => {
+            super::navigate(ctx, model, move |ctx, m| apply_fix(ctx, m, fix, at));
+        }
+        _ => apply_fix(ctx, model, fix, at),
     }
 }
 
@@ -1370,6 +1410,12 @@ fn apply_fix(ctx: &egui::Context, model: &mut AppModel, fix: Fix, at: At) {
             super::header::set_meshes_view(ctx, false);
             model.choose_preset = Some(ctx.cumulative_pass_nr());
         }
+        Fix::ChooseMode => {
+            super::header::set_meshes_view(ctx, false);
+            model.open_settings_tab();
+        }
+        Fix::ShowAlsoOptions => model.show_also_options(),
+        Fix::UseDefault(path) => model.use_default(&path),
         // Note FC10: each writes from this click only (Review Focus 3); a refusal goes to the status line.
         Fix::OpenInEditor(p) => model.shell.push(ShellRequest::Open(p)),
         Fix::Reload => model.request_reload(),

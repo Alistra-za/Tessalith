@@ -212,7 +212,7 @@ fn off_writes_off_over_a_user_preset_subtype_that_sets_it() {
     .unwrap();
     m.reload_documents();
     settle(&mut m);
-    assert!(m.missing_preset_id().is_none());
+    assert!(m.skipped_settings().is_empty());
     pick_off(m, Some("off"));
 }
 

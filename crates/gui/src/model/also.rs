@@ -372,6 +372,17 @@ impl AppModel {
         engine::also::check_names(&cfg, &project)
     }
 
+    /// Note PV: the folder names while a tick puts every output under the PBR folder (`also_root_in`): a scoped export
+    /// and a NIF edit write there without `also_gate`.
+    pub(super) fn check_also_names(&self) -> Result<(), String> {
+        if !self.also_on() || self.target != Target::Cs {
+            return Ok(());
+        }
+        let cfg = self.also_config();
+        cfg.check_names()?;
+        engine::also::check_names(&cfg, &self.also_project()?)
+    }
+
     /// Note JF1: the folders an Also export writes beside the PBR folder, as the count's texts name them (CM needs
     /// Vanilla, TA30). They get no number: their files are planned by the export itself, after the PBR folder.
     pub fn also_extra_folders(&self) -> &'static str {

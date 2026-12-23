@@ -6788,10 +6788,12 @@ fn the_stored_mark_kinds_never_change() {
             "SKIN-SKIP",
             "READ-ONLY-FLAG",
             "CFG-PRESET-SKIPPED",
+            "CFG-SKIPPED",
         ]
     );
     assert_eq!(
         kind::CFG_PRESET_SKIPPED,
         engine::codes::Code::CfgPresetSkipped.as_str()
     );
+    assert_eq!(kind::CFG_SKIPPED, engine::codes::Code::CfgSkipped.as_str());
 }

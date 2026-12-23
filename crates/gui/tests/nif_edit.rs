@@ -17193,6 +17193,131 @@ fn exporting_the_last_nif_keeps_its_unseen_message_unread() {
     );
 }
 
+// ---- Note PV: a setting that needs a choice holds back both NIF routes ----
+
+const PICK_TARGET: &str = "Pick a value for target first";
+
+/// `review_app` with a user config that holds `text`, planned; `foreign`: another program's file is at the NIF's export
+/// path and Review's Overwrite is given for it.
+fn user_config_app(text: &str, foreign: bool) -> (tempfile::TempDir, tempfile::TempDir, AppH) {
+    let (t, d, mut h) = review_app();
+    std::fs::write(t.path().join("user.toml"), text).unwrap();
+    let m = &mut h.state_mut().model;
+    m.user_config = Some(t.path().join("user.toml"));
+    m.replan();
+    support::idle(m);
+    if foreign {
+        let (path, out_path, _) = nif_out(&h);
+        std::fs::create_dir_all(out_path.parent().unwrap()).unwrap();
+        std::fs::write(&out_path, b"theirs").unwrap();
+        h.run_steps(4);
+        h.state_mut()
+            .meshes
+            .set_nif_answer(&path, GuardChoice::Overwrite, sha(b"theirs"));
+    }
+    h.run_steps(4);
+    (t, d, h)
+}
+
+fn nif_answer(h: &AppH) -> Option<GuardChoice> {
+    h.state().meshes.nif_review_rows()[0].answer
+}
+
+/// Catches a held plan whose NIF routes only look at the export folder.
+#[test]
+fn an_open_choice_blocks_both_nif_routes() {
+    let (_t, _d, mut h) = user_config_app("target = \"vanila\"\n", false);
+    let (_, out_path, _) = nif_out(&h);
+    assert_eq!(
+        h.state().meshes.quick_export_block().as_deref(),
+        Some(PICK_TARGET)
+    );
+    right_click_3d(&mut h);
+    assert!(is_disabled(&h, EXPORT_THIS_NIF));
+    h.state_mut().model.export_clicked();
+    h.state_mut().model.export_from_review();
+    support::idle(&mut h.state_mut().model);
+    h.run_steps(6);
+    assert!(!out_path.exists());
+    assert_eq!(h.state().model.review_gate(), Err(PICK_TARGET.into()));
+}
+
+/// The file changed after the plan, so nothing on screen knows. Catches a NIF written because the last plan was clean,
+/// and an Overwrite answer that outlives the refusal.
+#[test]
+fn a_user_config_that_went_bad_refuses_the_nif() {
+    for reviewed in [false, true] {
+        let (t, _d, mut h) = user_config_app("", true);
+        let (_, out_path, _) = nif_out(&h);
+        assert_eq!(nif_answer(&h), Some(GuardChoice::Overwrite), "guard");
+        assert_eq!(h.state().meshes.quick_export_block(), None, "guard");
+        if reviewed {
+            h.state_mut().model.export_clicked();
+            assert!(h.state().model.review.is_some());
+        } else {
+            right_click_3d(&mut h);
+        }
+        std::fs::write(t.path().join("user.toml"), "target = \"vanila\"\n").unwrap();
+        if reviewed {
+            h.state_mut().model.export_from_review();
+        } else {
+            h.get_by_role_and_label(AkRole::Button, EXPORT_THIS_NIF)
+                .click();
+        }
+        h.run_steps(6);
+        support::idle(&mut h.state_mut().model);
+        h.run_steps(6);
+        support::idle(&mut h.state_mut().model);
+        h.run_steps(2);
+        assert_eq!(std::fs::read(&out_path).unwrap(), b"theirs", "{reviewed}");
+        assert_eq!(nif_answer(&h), None, "the approval is gone: {reviewed}");
+        let rows = sdc_gui::model::bottom::problems(&h.state().model);
+        assert!(
+            rows.iter().any(|p| p.text.contains("\"target = vanila\"")),
+            "{reviewed}: {rows:#?}"
+        );
+    }
+}
+
+/// The folder an absolute `names.pbr` names is outside the export folder.
+#[test]
+fn a_bad_folder_name_holds_a_nif_export() {
+    let (t, _d, mut h) = review_app();
+    let elsewhere = t.path().join("elsewhere");
+    let name = elsewhere.display().to_string().replace('\\', "/");
+    std::fs::write(
+        t.path().join("mod/textures/sdc.toml"),
+        format!("[export]\nalso = [\"vanilla\"]\nnames.pbr = \"{name}\"\n"),
+    )
+    .unwrap();
+    let m = &mut h.state_mut().model;
+    m.reload_documents();
+    support::idle(m);
+    h.run_steps(4);
+    let why = h.state().meshes.quick_export_block().unwrap_or_default();
+    assert!(why.starts_with("export.names.pbr = "), "{why}");
+    h.state_mut().model.export_clicked();
+    h.state_mut().model.export_from_review();
+    support::idle(&mut h.state_mut().model);
+    h.run_steps(6);
+    assert!(!elsewhere.exists());
+}
+
+/// Catches a click that is carried out on another NIF than the one it was made on, or after the edit closed.
+#[test]
+fn a_waiting_quick_export_ends_with_its_edit() {
+    let (_t, _d, mut h) = review_app();
+    let (_, out_path, _) = nif_out(&h);
+    right_click_3d(&mut h);
+    h.get_by_role_and_label(AkRole::Button, EXPORT_THIS_NIF)
+        .click();
+    h.run_steps(1);
+    assert!(!out_path.exists(), "the click itself writes nothing");
+    h.state_mut().meshes.close_edit();
+    h.state_mut().meshes.open_edit();
+    h.run_steps(6);
+    assert!(!out_path.exists());
+}
 /// Q5: the model keeps the result for the app to hand over.
 #[test]
 fn quick_export_keeps_its_result_for_the_app() {

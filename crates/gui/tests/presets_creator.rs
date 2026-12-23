@@ -425,7 +425,6 @@ fn a_deleted_preset_named_in_sdc_toml_falls_back_with_a_banner() {
     assert!(m.dialog.is_none(), "no error dialog");
     assert_eq!(m.batch_preset, "cs-quality");
     assert_eq!(m.banner, None);
-    assert_eq!(m.missing_preset_id(), Some("gone"));
     // The gate's own refusal is pinned in auto_accept.rs.
     use sdc_gui::model::bottom::{problems, Fix, Level};
     assert!(problems(&m).iter().any(|p| p.level == Level::Blocks
@@ -435,14 +434,14 @@ fn a_deleted_preset_named_in_sdc_toml_falls_back_with_a_banner() {
     assert_eq!(m.project_preset().as_deref(), Some("gone"));
     m.set_preset(None);
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
-    assert_eq!(m.missing_preset_id(), None);
+    assert!(m.skipped_settings().is_empty());
     assert!(!problems(&m)
         .iter()
         .any(|p| p.fix == Some(Fix::ChoosePreset)));
 }
 
-/// Ruling FR-b: a user preset with a value no profile can hold is skipped; Problems says so with the reason (one row per file,
-/// Open folder), and a project that names it reads "was skipped: <reason>", not "is not installed".
+/// Rulings FR-b, PV: a user preset with a value no profile can hold is skipped. A project that names it reads "was
+/// skipped: <reason>", not "is not installed", and that is the only row; one in no use has the file's row (Open folder).
 #[test]
 fn a_skipped_user_preset_names_its_reason() {
     let d = tempfile::tempdir().unwrap();
@@ -472,7 +471,6 @@ fn a_skipped_user_preset_names_its_reason() {
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     m.set_export_folder(d.path().join("export"));
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
-    assert_eq!(m.missing_preset_id(), Some("oldy"));
     use sdc_gui::model::bottom::{problems, Fix, Level};
     let rows = problems(&m);
     let why = "unknown preset 'cs-qualty'";
@@ -485,6 +483,13 @@ fn a_skipped_user_preset_names_its_reason() {
         !rows.iter().any(|p| p.text.contains("is not installed")),
         "{rows:#?}"
     );
+    assert_eq!(m.review_gate(), Err(blocks.text.clone()));
+    let named = |p: &&sdc_gui::model::bottom::Problem| p.text.contains("oldy");
+    assert_eq!(rows.iter().filter(named).count(), 1, "{rows:#?}");
+
+    m.set_preset(None);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let rows = problems(&m);
     let file = rows
         .iter()
         .find(|p| p.text == format!("Preset file oldy.toml was skipped: {why}"))
@@ -493,7 +498,7 @@ fn a_skipped_user_preset_names_its_reason() {
         (file.level, file.fix.clone()),
         (Level::Warning, Some(Fix::OpenFolder(presets)))
     );
-    assert_eq!(m.review_gate(), Err(blocks.text.clone()));
+    assert_eq!(rows.iter().filter(named).count(), 1, "{rows:#?}");
 }
 
 /// Note PV: a user preset with one setting that can't be used is there for the project that names it, and in the creator's
@@ -525,7 +530,7 @@ fn a_user_preset_with_a_bad_setting_is_installed() {
     m.user_presets = Some(presets);
     m.open_folder(root);
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
-    assert_eq!(m.missing_preset_id(), None);
+    assert!(m.skipped_settings().iter().all(|s| !s.is_open()));
     assert_eq!(m.batch_preset, "oldy");
     assert!(m.skipped_user_presets.is_empty());
     m.open_presets();

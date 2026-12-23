@@ -216,6 +216,8 @@ pub struct PlanView {
     pub suffix_aliases: std::collections::BTreeMap<String, String>,
     /// `(file, reason)` of every user preset file the plan skipped (CFG-PRESET-SKIPPED).
     pub skipped_user_presets: Vec<(String, String)>,
+    /// Note PV: the plan's CFG-SKIPPED data: what the user config, the presets and a preset that isn't there leave out.
+    pub skipped: Vec<engine::config_clean::Skipped>,
     /// Note FC3 (Y4): the batch's IN-UNREADABLE warnings (entries the discovery skipped).
     pub unreadable: Vec<Warning>,
     pub items: Vec<TextureItem>,
@@ -586,6 +588,7 @@ impl PlanView {
         let mut unmatched = vec![];
         let mut ignored_keys = vec![];
         let mut skipped_user_presets = vec![];
+        let mut skipped = vec![];
         let mut unreadable = vec![];
         for e in events {
             match &e.kind {
@@ -630,6 +633,9 @@ impl PlanView {
                     let s = |k: &str| w.data[k].as_str().unwrap_or_default().to_string();
                     skipped_user_presets.push((s("file"), s("reason")));
                 }
+                EventKind::Warning(w) if w.code == Code::CfgSkipped => {
+                    skipped.extend(serde_json::from_value(w.data.clone()).ok())
+                }
                 EventKind::Warning(w) if w.code == Code::InUnreadable => unreadable.push(w.clone()),
                 _ => {}
             }
@@ -661,6 +667,7 @@ impl PlanView {
                 .collect(),
             suffix_aliases: plan.registry.alias_table().clone(),
             skipped_user_presets,
+            skipped,
             unreadable,
             items,
             sets,

@@ -342,6 +342,8 @@ mod settings_tab;
 mod shown_text;
 #[path = "../skin_card.rs"]
 mod skin_card;
+#[path = "../skipped_settings.rs"]
+mod skipped_settings;
 #[path = "../slot_alpha.rs"]
 mod slot_alpha;
 #[path = "../slot_commands.rs"]

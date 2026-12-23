@@ -3,6 +3,7 @@
 use super::settings_panel::{alpha_question, subtype_label};
 use super::status::{AMBER, RED};
 use super::type_picker::{self, TypeKind};
+use crate::model::bottom::{choice_rows, At, Fix};
 use crate::model::code_text::{
     ack_label, ack_label_for_texture, alpha_confirm_text, change_line, code_line, not_a_cube,
 };
@@ -250,7 +251,8 @@ enum Act {
     AlsoSet(Box<dyn FnOnce(&mut ExportConfig)>),
     AlsoLocation,
     ChooseExport,
-    ChoosePreset,
+    /// The button of a setting that needs a choice, a Problems row's own fix.
+    Fix(Fix, At),
     Skip(String, bool),
     Recipe,
     GoTo(String),
@@ -833,8 +835,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         })
     });
     let gate = m.review_gate();
-    // Note FP8 (T30): the gate also refuses for a missing preset and a read-only `sdc.toml`, so they are blockers.
-    let preset_row = m.missing_preset_text();
+    // Notes FP8 (T30), PV: the gate also refuses for these and a read-only `sdc.toml`, so they are blockers.
+    let choices = choice_rows(m);
+    let hold = m.export_hold();
     let toml_row = m.toml_read_only_reason();
     let nif_folder = m.export_folder_chosen();
     let folder_chosen = nif_folder.is_some();
@@ -1035,11 +1038,11 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                             if !archives {
                                 ui.add_enabled(false, button).on_disabled_hover_text(why);
                             }
-                            // Note FP8: the Blockers column already lists these two reasons.
+                            // Note FP8: the Blockers column already lists these reasons.
                             // Note NW8: "Planning…" is already drawn beside the button.
                             let listed = why == crate::model::review::REVIEW_PLANNING
                                 || toml_row.as_deref() == Some(why.as_str())
-                                || preset_row.as_ref().is_some_and(|(t, _)| t == why);
+                                || hold.as_ref() == Some(why);
                             if !listed {
                                 ui.colored_label(RED, why);
                             }
@@ -1065,10 +1068,13 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     let also_row = also_err
         .as_deref()
         .filter(|why| Some(*why) != toml_row.as_deref());
+    // Note PV: a folder name also holds a scoped export back, which has no Also row.
+    let name_row = (hold.as_deref()).filter(|why| choices.is_empty() && also_row != Some(*why));
     let blockers = blocks.len()
         + usize::from(also_row.is_some())
+        + usize::from(name_row.is_some())
         + usize::from(!folder_chosen)
-        + usize::from(preset_row.is_some())
+        + choices.len()
         + usize::from(toml_row.is_some())
         + m.unanswered_overwrites().len();
     let questions = nif_rows
@@ -1109,21 +1115,26 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
             if let Some(why) = &toml_row {
                 ui.colored_label(RED, why);
             }
-            if let Some(why) = also_row {
+            for why in [also_row, name_row].into_iter().flatten() {
                 ui.add(egui::Label::new(egui::RichText::new(why).color(RED)).wrap());
             }
-            if let Some((text, hover)) = &preset_row {
+            for p in &choices {
                 ui.horizontal_wrapped(|ui| {
-                    let l = ui.colored_label(RED, text);
-                    if let Some(h) = hover {
+                    let l = ui.colored_label(RED, &p.text);
+                    if let Some(h) = &p.detail {
                         l.on_hover_text(h);
                     }
-                    // Rule 5.4: the visible text is the accessible name.
-                    let r = ui.button("Choose preset…");
-                    if r.on_hover_text("Open the Preset menu and pick an installed preset")
-                        .clicked()
-                    {
-                        act = Some(Act::ChoosePreset);
+                    if let At::Texture(k) = &p.at {
+                        if ui.link(k).on_hover_text("Open this texture").clicked() {
+                            act = Some(Act::Row(RowPick::Select(k.clone())));
+                        }
+                    }
+                    for fix in [&p.fix, &p.second_fix].into_iter().flatten() {
+                        if let Some(f) =
+                            super::problems::fix_click(ui, m, p, fix, off.as_deref(), None)
+                        {
+                            act = Some(Act::Fix(f, p.at.clone()));
+                        }
                     }
                 });
             }
@@ -1259,8 +1270,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         Some(Act::ChooseExport) => {
             model.pick_export_folder(ui.ctx());
         }
-        // The header's Preset menu opens on the request (as Problems' `Choose preset…` does).
-        Some(Act::ChoosePreset) => model.choose_preset = Some(ui.ctx().cumulative_pass_nr()),
+        Some(Act::Fix(fix, at)) => super::problems::run_fix(ui.ctx(), model, fix, at),
         Some(Act::Skip(id, on)) => model.set_skip_also(&id, on),
         // Note JI2: the set's Also export tab, in 2D (the set editor is not drawn in 3D or over a preview).
         Some(Act::Recipe) => super::navigate(ui.ctx(), model, |ctx, model| {

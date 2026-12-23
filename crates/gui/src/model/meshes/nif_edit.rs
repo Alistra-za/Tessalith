@@ -3987,6 +3987,7 @@ impl MeshesModel {
         if !self.may_end_edit(switching) {
             return false;
         }
+        self.quick_export_request = None;
         self.clear_nif_answers(); // Note GD29: `close_edit` too, which ends here
         if let Some(column) = self.shapes_col_before.take() {
             self.shapes_col = column;
@@ -4450,6 +4451,9 @@ impl MeshesModel {
         if self.nif_export_root.is_none() {
             return Some(NO_EXPORT_FOLDER.into());
         }
+        if self.export_hold.is_some() {
+            return self.export_hold.clone();
+        }
         match self.nif_review_rows().into_iter().next() {
             Some(r) => r.blocked,
             None => Some(NO_EDITS.into()),
@@ -4479,6 +4483,17 @@ impl MeshesModel {
             e.recheck_record(true);
             self.refresh_edit_badge();
         }
+    }
+
+    /// The click on `Export this NIF`. It checks nothing: `app.rs` asks the project first (Note PV).
+    pub fn request_quick_export(&mut self) {
+        self.quick_export_request = self.edit.as_ref().map(|e| e.data_path.clone());
+    }
+
+    /// Whether the click waits for the edit that is open now; asked once per click.
+    pub(crate) fn take_quick_export_request(&mut self) -> bool {
+        let asked = self.quick_export_request.take();
+        asked.is_some_and(|path| self.edit.as_ref().is_some_and(|e| e.data_path == path))
     }
 
     /// Export the open NIF, or open Review if the installed file needs a hash-bound answer.

@@ -1228,7 +1228,8 @@ fn quick_export_menu(ui: &mut egui::Ui, m: &mut MeshesModel) {
         ),
     };
     if r.clicked() {
-        m.quick_export();
+        m.request_quick_export();
+        ui.ctx().request_repaint();
         ui.close();
     }
     if m.nif_export_root.is_none() {

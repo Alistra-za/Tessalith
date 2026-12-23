@@ -810,6 +810,18 @@ impl ProjectDoc {
         self.touch();
     }
 
+    /// Remove the setting at `path` (table keys from the top), and each table that leaves empty.
+    pub fn remove_written(&mut self, path: &[String]) {
+        if self.read_only() || path.is_empty() {
+            return;
+        }
+        let path: Vec<&str> = path.iter().map(String::as_str).collect();
+        if remove_field(self.f.doc.as_table_mut(), &path) {
+            self.drop_key_index();
+            self.touch();
+        }
+    }
+
     /// The project's Archive size setting, read directly from the editable document.
     pub fn rdo_default(&self) -> Option<RdoLevel> {
         let id = self

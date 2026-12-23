@@ -11,6 +11,7 @@ use super::{
 use crate::pgp::settings::Feature;
 use crate::sets_doc::{normalise_sentence, IntendedKey};
 use engine::codes::Code;
+use engine::config_clean::{ChoiceId, Origin, Skipped};
 use nif::fields::Field;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -277,8 +278,10 @@ pub mod kind {
     pub const READ_ONLY_FLAG: &str = "READ-ONLY-FLAG";
     /// A skipped user preset's rows; the same string as the engine's `Code::CfgPresetSkipped`.
     pub const CFG_PRESET_SKIPPED: &str = "CFG-PRESET-SKIPPED";
+    /// A skipped setting's row (Note PV); the same string as the engine's `Code::CfgSkipped`.
+    pub const CFG_SKIPPED: &str = "CFG-SKIPPED";
     /// Every kind above.
-    pub const ALL: [&str; 8] = [
+    pub const ALL: [&str; 9] = [
         NIF_WARNING,
         PGP_PITFALL,
         SET_MISSING_ENTRY,
@@ -287,6 +290,7 @@ pub mod kind {
         SKIN_SKIP,
         READ_ONLY_FLAG,
         CFG_PRESET_SKIPPED,
+        CFG_SKIPPED,
     ];
 }
 
@@ -416,7 +420,14 @@ pub enum Fix {
     ShowNifTab(String, NifTab, Option<Field>),
     /// Note FC1 (AM14): open the header's Preset menu.
     ChoosePreset,
-    /// Note FC10 (P8): open the unreadable `sdc-project.toml` with the OS default program; the row also has `Reload`.
+    /// Note PV: open the Settings tab, where the Mode is.
+    ChooseMode,
+    /// Note PV: open Review with its Also options.
+    ShowAlsoOptions,
+    /// Note PV: take the text at this path out of `sdc.toml`.
+    UseDefault(Vec<String>),
+    /// Notes FC10 (P8), PV: open a settings file only its user can repair with the OS default program; the row also
+    /// has `Reload`.
     OpenInEditor(PathBuf),
     /// Note FC10 (P8): reload both documents (asks first when something is unsaved), as the banner's Reload.
     Reload,
@@ -836,13 +847,8 @@ pub(crate) fn count_not_written_walk() {
     NOT_WRITTEN_LIST_WALKS.with(|n| n.set(n.get() + 1));
 }
 
-fn build_problems(m: &AppModel) -> Vec<Problem> {
-    let views = sets::views(m);
-    let set_at = |key: &str, id: &str| At::Set {
-        key: key.into(),
-        id: id.into(),
-    };
-    let row = |level, at, text: String, code| Problem {
+fn row(level: Level, at: At, text: String, code: Option<Code>) -> Problem {
+    Problem {
         level,
         at,
         text,
@@ -856,6 +862,96 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         intended: false,
         mark: None,
         target: None,
+    }
+}
+
+/// Rulings FR-b, PV: what the row and the export's gate say of a chosen preset that isn't loaded; `None` for any other
+/// entry, a `preset` that is no text among them.
+pub(super) fn missing_preset(s: &Skipped) -> Option<String> {
+    let id =
+        (s.choice == Some(ChoiceId::Preset)).then(|| s.written.strip_prefix("preset = "))??;
+    if s.reason == "the preset is not installed" {
+        return Some(format!("Preset {id} is not installed"));
+    }
+    let (_, why) = s.reason.split_once(" was skipped: ")?;
+    Some(format!("Preset {id} was skipped: {why}"))
+}
+
+/// Note PV: the blocker rows of the settings that need a choice, in Problems and in Review.
+pub fn choice_rows(m: &AppModel) -> Vec<Problem> {
+    let skipped = m.skipped_settings();
+    skipped
+        .iter()
+        .filter(|s| s.is_open())
+        .filter_map(|s| choice_row(m, s))
+        .collect()
+}
+
+fn choice_row(m: &AppModel, s: &Skipped) -> Option<Problem> {
+    let id = s.choice?;
+    let project = s.origin == Origin::Project;
+    let file = match m.project.as_ref().filter(|_| project) {
+        Some(p) => p.path().to_path_buf(),
+        None => PathBuf::from(&s.file),
+    };
+    let edit = Some(Fix::OpenInEditor(file));
+    let path: Vec<&str> = s.path.iter().map(String::as_str).collect();
+    let texture = || {
+        let ["files" | "inputs", key, ..] = path[..] else {
+            return None;
+        };
+        let named = |i: &&items::TextureItem| engine::overrides::path_key_matches(key, &i.key);
+        let item = m.item(key).or_else(|| m.items.iter().find(named))?;
+        Some(At::Texture(item.key.clone()))
+    };
+    let (at, fix) = match id {
+        ChoiceId::Preset => (None, Some(Fix::ChoosePreset)),
+        ChoiceId::Target => (None, Some(Fix::ChooseMode)),
+        ChoiceId::Also | ChoiceId::Skip | ChoiceId::Names => {
+            // The options write these places only: a misspelt key stays until the user edits the file.
+            let has_control = matches!(
+                path[..],
+                ["export"]
+                    | ["export", "also" | "skip" | "names"]
+                    | ["export", "names", "pbr" | "vanilla" | "cm"]
+            );
+            (None, has_control.then_some(Fix::ShowAlsoOptions).or(edit))
+        }
+        ChoiceId::Alias | ChoiceId::Fills => match texture() {
+            Some(at) => (Some(at), None),
+            None => (None, edit),
+        },
+        ChoiceId::UserExport | ChoiceId::Checks | ChoiceId::PresetBase | ChoiceId::Quoted => {
+            (None, edit)
+        }
+    };
+    let text = missing_preset(s).unwrap_or_else(|| {
+        format!(
+            "{}: \"{}\" can't be used. Until you pick a value: {}.",
+            s.file,
+            s.written,
+            id.row().meanwhile
+        )
+    });
+    let reset = project.then(|| Fix::UseDefault(s.path.clone()));
+    // `second_fix` only beside a `fix`.
+    let (fix, second_fix) = match fix {
+        Some(fix) => (Some(fix), reset),
+        None => (reset, None),
+    };
+    Some(Problem {
+        fix,
+        second_fix,
+        detail: Some(s.text()),
+        ..row(Level::Blocks, at.unwrap_or(At::Project), text, None)
+    })
+}
+
+fn build_problems(m: &AppModel) -> Vec<Problem> {
+    let views = sets::views(m);
+    let set_at = |key: &str, id: &str| At::Set {
+        key: key.into(),
+        id: id.into(),
     };
     // Review E2: a row with no code is marked by its kind, named where it is built.
     let kinded = |p: Problem, kind: &str| Problem {
@@ -878,14 +974,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                 .then(|| row(Level::Info, at.clone(), note_sentence(w), Some(w.code)))
         };
     let mut out = vec![];
-    // Note FC1 (AM14): the plan runs on the fallback so the window is not empty, but the export waits for a preset.
-    if let Some((text, detail)) = m.missing_preset_text() {
-        out.push(Problem {
-            fix: Some(Fix::ChoosePreset),
-            detail,
-            ..row(Level::Blocks, At::Project, text, None)
-        });
-    }
+    out.extend(choice_rows(m));
     // Note FC10 (P8): an unreadable `sdc-project.toml` is a red row with Open in editor and Reload; sets stay
     // read-only until it is fixed. The row names the parser's first line; the hover has all of it.
     if let Some((path, e)) = m
@@ -1280,6 +1369,15 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             )
         };
         out.push(kinded(p, skipped));
+    }
+    // Note PV: no code, since a coded row shows the code's sentence. Two of them can read alike, so the mark names the
+    // place, not the sentence.
+    for s in m.skipped_settings().iter().filter(|s| !s.is_open()) {
+        let place = serde_json::json!([s.file, s.path]).to_string();
+        out.push(Problem {
+            mark: Some(intended_key(&At::Project, kind::CFG_SKIPPED, &place)),
+            ..row(Level::Warning, At::Project, s.text(), None)
+        });
     }
     out.extend(nif_rows(NifLevel::Warning, Level::Warning));
     // Artist checks (DECISIONS Note CL): listed, never "ready"-changing. CHK-GREEN-GUESS, the one Info result, is a
@@ -2124,6 +2222,74 @@ fn reason_text(p: &Problem) -> (String, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Note PV: a project's own choices, whose list the model does not hold yet. Catches a button that leads to a
+    /// control which can't settle the row (a misspelt key), a texture's row left on the project, and a `second_fix` with
+    /// no `fix` beside it.
+    #[test]
+    fn a_project_choice_leads_to_the_control_that_settles_it() {
+        let mut m = AppModel::placeholder(Default::default());
+        m.items.push(items::TextureItem::inert(
+            "a/rock_n.png".into(),
+            "rock_n.png".into(),
+            "rock_n.png".into(),
+            items::ItemKind::Image,
+            ItemStatus::Failed(String::new()),
+        ));
+        let edit = || Some(Fix::OpenInEditor("sdc.toml".into()));
+        let options = || Some(Fix::ShowAlsoOptions);
+        let rock = || At::Texture("a/rock_n.png".into());
+        let cases = [
+            (
+                "target",
+                ChoiceId::Target,
+                At::Project,
+                Some(Fix::ChooseMode),
+            ),
+            ("export/also", ChoiceId::Also, At::Project, options()),
+            ("export/alos", ChoiceId::Also, At::Project, edit()),
+            ("exprt", ChoiceId::Also, At::Project, edit()),
+            ("export/skip", ChoiceId::Skip, At::Project, options()),
+            ("export/names/cm", ChoiceId::Names, At::Project, options()),
+            ("export/names/pbrr", ChoiceId::Names, At::Project, edit()),
+            ("inputs/A|Rock_N.png", ChoiceId::Alias, rock(), None),
+            ("inputs/gone.png", ChoiceId::Alias, At::Project, edit()),
+            ("files/a|rock_n/helper/fills", ChoiceId::Fills, rock(), None),
+            (
+                "defaults/validation/mips",
+                ChoiceId::Checks,
+                At::Project,
+                edit(),
+            ),
+            ("export.skip", ChoiceId::Quoted, At::Project, edit()),
+        ];
+        for (path, id, at, fix) in cases {
+            let path: Vec<String> = path.split('/').map(|s| s.replace('|', "/")).collect();
+            let s = Skipped {
+                origin: Origin::Project,
+                file: "sdc.toml".into(),
+                cause: path.clone(),
+                path: path.clone(),
+                written: "x = 1".into(),
+                reason: "not a value for this setting".into(),
+                choice: Some(id),
+                settled: false,
+            };
+            let row = choice_row(&m, &s).unwrap();
+            let reset = Some(Fix::UseDefault(path.clone()));
+            let want = match fix {
+                Some(_) => (fix, reset),
+                None => (reset, None),
+            };
+            assert_eq!((row.fix, row.second_fix), want, "{path:?}");
+            assert_eq!((row.level, row.at), (Level::Blocks, at), "{path:?}");
+            let text = format!(
+                "sdc.toml: \"x = 1\" can't be used. Until you pick a value: {}.",
+                id.row().meanwhile
+            );
+            assert_eq!(row.text, text);
+        }
+    }
 
     /// Review E2 (controller ruling 5): a note with a button built before a problem row is listed after it. No row
     /// `build_problems` makes today comes in that order, so the rows are written out here.

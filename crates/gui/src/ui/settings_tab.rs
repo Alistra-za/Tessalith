@@ -9,6 +9,7 @@ use crate::model::{AppModel, CentreTab, EXPORT_WITHOUT_REVIEW_WAIT};
 use crate::settings::ChecksSettings;
 use eframe::egui;
 use engine::config::{RdoLevel, Target};
+use engine::config_clean::ChoiceId;
 use engine::rdo::{predicted, RdoClass};
 
 /// The view's heading and tab name.
@@ -157,6 +158,7 @@ pub(super) fn opt_out_checkbox(
 fn mode_row(ui: &mut egui::Ui, model: &AppModel) -> Option<Target> {
     let off = model.toml_read_only_reason();
     let mut picked = model.target;
+    let mut clicked = false;
     ui.horizontal(|ui| {
         row_label(ui, "Mode");
         ui.add_enabled_ui(off.is_none(), |ui| {
@@ -164,8 +166,10 @@ fn mode_row(ui: &mut egui::Ui, model: &AppModel) -> Option<Target> {
                 .selected_text(target_label(model.target))
                 .show_ui_036(ui, |ui| {
                     for t in [Target::Cs, Target::Vanilla] {
-                        ui.selectable_value(&mut picked, t, target_label(t))
-                            .on_hover_text(target_help(t));
+                        clicked |= ui
+                            .selectable_value(&mut picked, t, target_label(t))
+                            .on_hover_text(target_help(t))
+                            .clicked();
                     }
                 })
                 .response;
@@ -195,7 +199,8 @@ fn mode_row(ui: &mut egui::Ui, model: &AppModel) -> Option<Target> {
             "The project's target in sdc.toml is used before the preset's Target (sdc.exe does the same).",
         );
     });
-    (picked != model.target).then_some(picked)
+    // Note PV: while the Mode needs a choice, a click on the one shown is the choice.
+    (picked != model.target || clicked && model.choice_open(ChoiceId::Target)).then_some(picked)
 }
 
 /// The project's preset: the header's Preset menu (`header::preset_entries`), without Presets…. Off while sdc.toml

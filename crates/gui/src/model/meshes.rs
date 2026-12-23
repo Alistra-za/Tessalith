@@ -692,12 +692,17 @@ pub struct MeshesModel {
     /// Note GH9: the 3D view's `Export this NIF` wrote (or skipped) the open edit; the app moves it to
     /// `AppModel::nif_export_result` (Messages, toast, export notes).
     pub quick_export_result: Option<Result<usize, String>>,
+    /// Note PV: `Export this NIF` was clicked on the edit of this data path; the app checks the project, then carries it
+    /// out (`take_quick_export_request`).
+    pub(super) quick_export_request: Option<String>,
     /// Note GH9: the 3D menu's `Choose export folder…` was clicked; the app opens the header's picker.
     pub pick_export_folder_request: bool,
     /// The edit footer's Show in Explorer: the draft to select; the app reveals it (`AppModel::reveal`).
     pub reveal_request: Option<PathBuf>,
     /// Note GH9: a texture export runs (set by the app each frame); `Export this NIF` waits for it.
     pub export_running: bool,
+    /// Note PV: `AppModel::nif_export_hold` (set by the app each frame).
+    pub export_hold: Option<String>,
     /// Why no export folder can be chosen now (set by the app each frame).
     pub export_folder_off: Option<&'static str>,
     /// Note GD18: the edit panel's Diff view, set by `show_nif_diff`: the NIF's data path and `nif_diff`'s lines.
@@ -841,10 +846,12 @@ impl MeshesModel {
             messages: vec![],
             open_review_request: false,
             quick_export_result: None,
+            quick_export_request: None,
             pick_export_folder_request: false,
             export_folder_off: None,
             reveal_request: None,
             export_running: false,
+            export_hold: None,
             nif_diff_view: None,
             nif_answers: HashMap::new(),
             nif_refused: vec![],
@@ -1643,6 +1650,7 @@ impl MeshesModel {
         if self.project_root.as_deref() == root {
             return;
         }
+        self.quick_export_request = None;
         if let Some(old) = self.project_root.take() {
             self.project_seen.insert(old, self.project_on);
         }
