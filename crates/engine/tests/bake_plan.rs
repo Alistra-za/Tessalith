@@ -1,5 +1,5 @@
-//! M4 Task 8: which sets bake (spec §6.2–6.3), the four SET-* codes, opting out and shared roughness slots
-//! (DECISIONS R6–R10).
+//! M4 Task 8: which sets bake (spec §6.2–6.3), the four SET-* codes, the switch and shared roughness slots
+//! (DECISIONS R7–R10, Note PU).
 use engine::api::*;
 use engine::codes::{Code, Severity};
 use engine::config::*;
@@ -917,6 +917,34 @@ fn an_off_receiver_raises_no_bake_note() {
         assert_eq!(on.0, [code], "{name}: on");
         assert_eq!(off.0, [], "{name}: off");
         assert_eq!(on.1, off.1, "{name}: the other textures");
+    }
+}
+
+/// Note PU: of two receivers in one set with nothing to bake from, only the one that is on is told. Catches one verdict for
+/// the whole set.
+#[test]
+fn only_the_receiver_that_is_on_is_told_of_a_missing_normal() {
+    for undecided in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        if undecided {
+            normal(d.path(), "textures/pbr/iron_normal.png", 64, 64);
+        }
+        rough(d.path(), "textures/pbr/iron_rmaos.png", 64, 64);
+        rough(d.path(), "textures/pbr/iron_rfaos.png", 64, 64);
+        let off = "file:**/iron_rfaos.png.mips.variance_bake=false";
+        let mut r = req(d.path(), &[off]);
+        r.accept = AcceptSuggestions::None;
+        let (p, _) = plan(r);
+        assert_eq!(
+            set_codes(job(&p, "iron_rmaos.png")),
+            [Code::SetMissingCompanion],
+            "undecided {undecided}"
+        );
+        assert_eq!(
+            set_codes(job(&p, "iron_rfaos.png")),
+            [],
+            "undecided {undecided}"
+        );
     }
 }
 

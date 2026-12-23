@@ -1,4 +1,4 @@
-//! Set-level variance bake decisions and companion warnings (R6–R10, LE). The engine plans the bake after packing
+//! Set-level variance bake decisions and companion warnings (R7–R10, LE, PU). The engine plans the bake after packing
 //! so packed and pre-packed roughness jobs participate, and reports the decision on both the set and its files.
 use super::{bake_shift, BakeJob};
 use crate::codes::{Code, Warning};

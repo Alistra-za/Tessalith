@@ -686,7 +686,7 @@ fn a_switch_without_a_usable_normal_writes_nothing() {
 /// and opt-in, and a hash that still holds the key.
 #[test]
 fn the_old_key_changes_nothing() {
-    type File = (String, String, bool, Vec<Code>, Vec<u8>);
+    type File = (String, String, bool, Vec<Code>, Vec<u8>, String);
     let run = |place: &str, value: &str| {
         let d = tempfile::tempdir().unwrap();
         steep_n(d.path(), "textures/pbr/iron_n.png");
@@ -757,6 +757,7 @@ fn the_old_key_changes_nothing() {
                     j.bake.is_some(),
                     j.warnings.iter().map(|w| w.code).collect(),
                     std::fs::read(&j.output).unwrap(),
+                    serde_json::to_string(&j.profile).unwrap(),
                 )
             })
             .collect();
@@ -787,6 +788,7 @@ fn the_old_key_changes_nothing() {
                     "{place} {value}"
                 );
                 assert!(a.4 == b.4, "{place} {value}: {} moved", a.0);
+                assert_eq!(a.5, b.5, "{place} {value}: the resolved profile");
             }
         }
     }
