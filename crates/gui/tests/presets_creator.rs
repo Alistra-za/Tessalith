@@ -441,7 +441,7 @@ fn a_deleted_preset_named_in_sdc_toml_falls_back_with_a_banner() {
         .any(|p| p.fix == Some(Fix::ChoosePreset)));
 }
 
-/// Ruling FR-b: a 1.x user preset with a removed key is skipped; Problems says so with the reason (one row per file,
+/// Ruling FR-b: a user preset with a value no profile can hold is skipped; Problems says so with the reason (one row per file,
 /// Open folder), and a project that names it reads "was skipped: <reason>", not "is not installed".
 #[test]
 fn a_skipped_user_preset_names_its_reason() {
@@ -475,8 +475,7 @@ fn a_skipped_user_preset_names_its_reason() {
     assert_eq!(m.missing_preset_id(), Some("oldy"));
     use sdc_gui::model::bottom::{problems, Fix, Level};
     let rows = problems(&m);
-    let why =
-        "subtypes.diffuse.resize: removed in 2.0; the power of two is automatic; delete the key";
+    let why = "invalid profile: preset 'oldy', diffuse under Cs: invalid profile: unknown variant `pot-down`, expected one of `none`, `half`, `quarter`, `eighth`";
     let blocks = rows
         .iter()
         .find(|p| p.level == Level::Blocks && p.text.starts_with("Preset oldy was skipped: "))

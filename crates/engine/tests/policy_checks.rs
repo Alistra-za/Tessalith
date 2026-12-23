@@ -1680,6 +1680,7 @@ fn file_override_matches_non_ascii_case_differences() {
             },
             subtype: None,
             overrides: serde_json::json!({ "channels": { "flip_green": true } }),
+            at: None,
         }],
         ..Default::default()
     };
@@ -2154,21 +2155,6 @@ fn bc1_alpha_warns_on_soft_alpha() {
         }
     }
     assert!(!with(img), "1 % soft alpha");
-}
-
-/// Note FM: the removed key names its replacement.
-#[test]
-fn bc1_transparent_black_is_named() {
-    for s in [
-        "encoder.bc1_transparent_black=true",
-        "file:*.png.encoder.bc1_transparent_black=false",
-    ] {
-        let e = parse_set(s).unwrap_err();
-        assert!(
-            e.contains("removed in 2.0") && e.contains("encoder.bc1_alpha"),
-            "{s}: {e}"
-        );
-    }
 }
 
 /// A 64 x 64 image whose alpha runs through `codes` (8-bit values) across its first texels, 8 texels per code, 255

@@ -477,6 +477,9 @@ pub const SUBTYPE_FIELD: &str = "subtype";
 pub const CHANNEL_GUARD_A: &str = "encoder.channel_guard.a";
 /// Where the channel guard's A is stored.
 pub const EXACT_OPAQUE_FIELD: &str = "alpha.exact_opaque";
+/// Both names of that setting in one table, with different values.
+pub(crate) const GUARD_CLASH: &str =
+    "`encoder.channel_guard.a` and `alpha.exact_opaque` are one setting; set one";
 
 /// Moves a settings table's `encoder.channel_guard.a` to `alpha.exact_opaque` (Note LR, LR8): run once per table at
 /// load (preset and config `[defaults]`, `[subtypes]` and rule overrides, each `[files]` entry), so the merge,
@@ -505,9 +508,7 @@ pub(crate) fn alias_channel_guard_a(table: &mut Value) -> Result<(), String> {
         .or_insert_with(|| Value::Object(Map::new()));
     match alpha.as_object_mut() {
         Some(alpha) => match alpha.get("exact_opaque") {
-            Some(old) if *old != a => Err(format!(
-                "`{CHANNEL_GUARD_A}` and `{EXACT_OPAQUE_FIELD}` are one setting; set one"
-            )),
+            Some(old) if *old != a => Err(GUARD_CLASH.into()),
             Some(_) => Ok(()),
             None => {
                 alpha.insert("exact_opaque".into(), a);
@@ -550,14 +551,6 @@ pub fn parse_set(s: &str) -> Result<SetOverride, String> {
     let mut value = parse_value(raw.trim());
     if non_finite(&value) {
         return Err(format!("--set '{s}': not a finite number"));
-    }
-    // A removed field or value gets its fix, before any "unknown" error. `subtype:<id>.<field>` scopes a table.
-    let removed = crate::migrate::removed_set(key, raw).or_else(|| {
-        let (id, _) = key.strip_prefix("subtype:")?.split_once('.')?;
-        crate::migrate::removed_set(&format!("subtypes.{id}"), "")
-    });
-    if let Some(m) = removed {
-        return Err(format!("--set '{s}': {m}"));
     }
     // The channel guard's A is set as `alpha.exact_opaque` (`CHANNEL_GUARD_A`), in every scope.
     let known = |f: &str| FIELD_PATHS.contains(&f) || f == CHANNEL_GUARD_A;
@@ -699,22 +692,6 @@ mod tests {
                 "{e}"
             );
         }
-    }
-
-    #[test]
-    fn a_removed_sub_type_scope_names_the_fix() {
-        for s in [
-            "subtype:rfaos.format=bc7",
-            "subtype=rfaos",
-            "file:*.png.subtype=rfaos",
-        ] {
-            let e = parse_set(s).unwrap_err();
-            assert!(
-                e.contains("removed in 2.0") && e.contains("skin_rfaos"),
-                "{s}: {e}"
-            );
-        }
-        assert!(parse_set("subtype:skin_rfaos.format=bc7").is_ok());
     }
 
     #[test]

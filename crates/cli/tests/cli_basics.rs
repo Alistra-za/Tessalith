@@ -143,28 +143,23 @@ fn the_nvtt_flag_is_refused() {
     assert!(text(&o.stderr).contains("--nvtt"), "{}", text(&o.stderr));
 }
 
-/// FM14: `--allow` with a code 2.0 removed says so, like the config's `allow` list; an unknown code still doesn't.
+/// Note PV: `--allow` refuses a code that a past version had like one nobody ever had.
 #[test]
-fn allowing_a_removed_nvtt_code_names_the_removal() {
-    for c in ["ENC-NVTT-MISSING", "ENC-NVTT-VERSION", "ENC-NVTT-FAILED"] {
+fn allowing_an_unknown_code_is_refused() {
+    for c in ["ENC-NVTT-MISSING", "NOT-A-CODE"] {
         let o = sdc()
             .args(["convert", "--allow", c, "in", "out"])
             .output()
             .unwrap();
         assert_eq!(code(&o), 2, "{c}");
         let e = text(&o.stderr);
-        assert!(e.contains("removed in 2.0") && e.contains(c), "{e}");
+        assert!(e.contains(&format!("--allow {c}: unknown code")), "{e}");
     }
-    let o = sdc()
-        .args(["convert", "--allow", "NOT-A-CODE", "in", "out"])
-        .output()
-        .unwrap();
-    assert!(text(&o.stderr).contains("unknown code"));
 }
 
-/// Ruling FR-a: every removed `--set` and `--allow` is named in the one error, not only the first.
+/// Ruling FR-a: every unusable `--set` and `--allow` is named in the one error, not only the first.
 #[test]
-fn every_removed_set_and_allow_is_named_at_once() {
+fn every_unusable_set_and_allow_is_named_at_once() {
     let o = sdc()
         .args([
             "convert",

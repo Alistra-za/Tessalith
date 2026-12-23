@@ -67,9 +67,6 @@ fn effort_override_tokens_are_checked_by_field() {
         assert!(rejected, "{setting}");
     }
     assert!(parse_set("encoder.quality=default").is_err());
-    assert!(parse_set("encoder.backend=nvtt")
-        .unwrap_err()
-        .contains("removed"));
 }
 
 #[test]
@@ -1164,114 +1161,146 @@ fn user_dir_retries_file_refused_by_a_skipped_preset() {
     }
 }
 
-/// Note FM11: `[subtypes.rfaos]` (the removed id) is an error that names `skin_rfaos`, alone or beside
-/// `[subtypes.skin_rfaos]`, in a config and in a preset; `skin_rfaos` alone loads.
-#[test]
-fn config_with_rfaos_is_refused_and_names_skin_rfaos() {
-    let alone = "[subtypes.rfaos]\nformat = \"bc3\"\n";
-    let both = format!("{alone}[subtypes.skin_rfaos]\nresize = \"half\"\n");
-    for text in [alone, both.as_str()] {
-        let e = engine::presets::ConfigFile::parse(text, "sdc.toml")
-            .unwrap_err()
-            .to_string();
-        assert!(
-            e.contains("sdc.toml: subtypes.rfaos: removed in 2.0;") && e.contains("skin_rfaos"),
-            "{e}"
-        );
-    }
-    let c =
-        engine::presets::ConfigFile::parse("[subtypes.skin_rfaos]\nformat = \"bc3\"\n", "sdc.toml")
-            .unwrap();
-    assert!(c.subtypes.contains_key(&Subtype::SkinRfaos));
-
-    let head = "schema_version = 1\nid = \"twin\"\nversion = \"1\"\nbase = \"cs-quality\"\n";
-    let mut r = PresetRegistry::builtin().unwrap();
-    for text in [alone, both.as_str()] {
-        let e = r
-            .add_toml(&format!("{head}{text}"))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            e.contains("subtypes.rfaos: removed in 2.0") && e.contains("skin_rfaos"),
-            "{e}"
-        );
-    }
-    r.add_toml(&format!("{head}[subtypes.skin_rfaos]\nformat = \"bc3\"\n"))
-        .unwrap();
-}
-
-/// Note FM14: `encoder.backend = "nvtt"` and an allow list naming one of the three NVTT codes are refused by name.
-#[test]
-fn an_nvtt_backend_names_the_removed_value() {
-    let e = ConfigFile::parse("[defaults]\nencoder = { backend = \"nvtt\" }\n", "sdc.toml")
-        .unwrap_err();
-    assert!(
-        e.to_string().contains("encoder.backend") && e.to_string().contains("NVTT"),
-        "{e}"
+/// What a run with `text` as its `--config` is refused with.
+fn refusal(text: &str) -> String {
+    let d = tempfile::tempdir().unwrap();
+    let config = write(d.path(), "sdc.toml", text);
+    let mut r = engine::api::BatchRequest::new(
+        vec![d.path().to_path_buf()],
+        d.path().join("out"),
+        Target::Cs,
     );
+    r.project_config = Some(config);
+    engine::api::Engine::new()
+        .unwrap()
+        .preflight(&r)
+        .err()
+        .unwrap_or_else(|| panic!("not refused: {text}"))
+        .to_string()
 }
 
-/// `--set encoder.backend=nvtt` (also file- and sub-type-scoped) goes through `removed_set`.
+/// Note PV: a key, value or code that a past version read is refused as one nobody ever read: in a config, a preset,
+/// `--set` and `--allow`, and without the version that removed it.
 #[test]
-fn a_set_override_naming_nvtt_is_refused_with_the_hint() {
-    for field in ["encoder.backend", "file:a.png.encoder.backend"] {
-        let e = engine::overrides::parse_set(&format!("{field}=nvtt")).unwrap_err();
-        assert!(
-            e.contains("encoder.backend: removed in 2.0") && e.contains("NVTT was removed"),
-            "{e}"
-        );
-    }
-}
-
-/// Note FM29: `resize = "pot-down"` and `drop_top_mip` (any value, `false` included) are refused by name in a config,
-/// a preset and `--set`; `resize = "quarter"` and `resize_floor` load.
-#[test]
-fn pot_down_and_drop_top_mip_are_named() {
-    let pot = "power of two is automatic";
-    let half = "use resize = \"half\"";
-    for (text, hint) in [
-        ("[defaults]\nresize = \"pot-down\"\n", pot),
-        ("[files.\"a.png\"]\nresize = \"pot-down\"\n", pot),
-        ("[files.\"a.png\"]\ndrop_top_mip = true\n", half),
-        ("[subtypes.diffuse]\ndrop_top_mip = false\n", half),
+fn a_retired_setting_is_refused_as_an_unknown_one() {
+    let plain = |text: &str, e: String, says: &str| {
+        assert!(e.contains(says) && !e.contains("removed in"), "{text}: {e}");
+    };
+    for (table, says) in [
+        ("[subtypes.rfaos]\nformat = \"bc3\"\n", "`rfaos`"),
+        (
+            "[defaults]\nencoder = { backend = \"nvtt\" }\n",
+            "`backend`",
+        ),
+        (
+            "[subtypes.diffuse]\nencoder = { rgbcx_level = 10 }\n",
+            "`rgbcx_level`",
+        ),
+        ("[defaults]\nresize = \"pot-down\"\n", "`pot-down`"),
+        (
+            "[subtypes.diffuse]\ndrop_top_mip = false\n",
+            "`drop_top_mip`",
+        ),
+        ("bc1_model = \"nvidia\"\n", "`bc1_model`"),
+        ("[defaults]\nbc1_model = \"amd\"\n", "`bc1_model`"),
+        (
+            "[defaults]\nvalidation = { min_mip_psnr_db = 20 }\n",
+            "`min_mip_psnr_db`",
+        ),
+        (
+            "[defaults]\ncubemap = { layout = \"equirect\" }\n",
+            "`equirect`",
+        ),
+        (
+            "[[rules]]\nmatch = { glob = \"*.hdr\" }\noverrides = { cubemap = { ground_fill = \"gradient\" } }\n",
+            "unknown field 'cubemap.ground_fill'",
+        ),
+        (
+            "[subtypes.normal]\nrnm = { bump = { strength = 0.5 } }\n",
+            "`rnm`",
+        ),
+        ("[export]\nzip = true\n", "`"),
+        ("allow = [\"GEN-STALE\"]\n", "`allow`"),
     ] {
-        let e = ConfigFile::parse(text, "sdc.toml").unwrap_err().to_string();
-        assert!(
-            e.contains("removed in 2.0") && e.contains(hint),
-            "{text}: {e}"
-        );
-    }
-    let head = "schema_version = 1\nid = \"p\"\nversion = \"1\"\nbase = \"cs-quality\"\n";
-    let mut r = PresetRegistry::builtin().unwrap();
-    for (text, hint) in [
-        ("[subtypes.normal]\nresize = \"pot-down\"\n", pot),
-        ("[subtypes.normal]\ndrop_top_mip = true\n", half),
-    ] {
+        plain(table, refusal(table), says);
+        let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
+        let mut r = PresetRegistry::builtin().unwrap();
         let e = r
+            .add_toml(&format!("{head}{table}"))
+            .and_then(|id| r.check_preset(&id))
+            .unwrap_err();
+        plain(table, e.to_string(), says);
+    }
+    for (entry, says) in [
+        ("subtype = \"rfaos\"", "unknown type \"rfaos\""),
+        ("drop_top_mip = true", "unknown field 'drop_top_mip'"),
+        ("resize = \"pot-down\"", "`pot-down`"),
+        ("rnm.bump.mask = false", "unknown field 'rnm.bump.mask'"),
+        ("helper.role = \"bump\"", "helper.role takes one of"),
+        ("allow = [\"CHK-RANGE\"]", "unknown code 'CHK-RANGE'"),
+    ] {
+        let text = format!("[files.\"a.png\"]\n{entry}\n");
+        plain(&text, refusal(&text), says);
+    }
+    for (set, says) in [
+        ("encoder.backend=nvtt", "unknown field 'encoder.backend'"),
+        ("drop_top_mip=true", "unknown field 'drop_top_mip'"),
+        ("rnm.enabled=false", "unknown field 'rnm.enabled'"),
+        ("export.zip=true", "unknown field 'export.zip'"),
+        ("allow=[\"CHK-RANGE\"]", "unknown field 'allow'"),
+        ("subtype=rfaos", "unknown type 'rfaos'"),
+        ("subtype:rfaos.format=bc7", "unknown type 'rfaos'"),
+        ("file:a.png.helper.role=bent", "helper.role takes one of"),
+    ] {
+        plain(set, engine::overrides::parse_set(set).unwrap_err(), says);
+    }
+    for code in ["ENC-NVTT-MISSING", "IN-FLOAT-LDR", "RNM-NO-BASE"] {
+        let e = Code::parse_allow(code).unwrap_err();
+        assert_eq!(e, format!("--allow {code}: unknown code"));
+    }
+    // What stayed beside them loads.
+    for layout in ["faces", "hcross", "vcross", "hstrip", "vstrip"] {
+        engine::config_clean::check_value("cubemap.layout", &json!(layout)).unwrap();
+    }
+    for code in ["CHK-PARALLAX", "GEN-AO", "GEN-REPLACED"] {
+        assert!(Code::parse_allow(code).is_ok(), "{code}");
+    }
+    engine::overrides::parse_set("file:a.png.helper.role=opacity").unwrap();
+}
+
+/// Note FM16: the project-wide `[defaults]` fill stays refused by name, however it is written, in a config and a preset.
+/// It is a field a profile holds, so nothing else refuses it. A fill per file or per type loads, and so does the same
+/// path below a file or a type.
+#[test]
+fn a_project_wide_fill_is_refused_by_name() {
+    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
+    for text in [
+        "[defaults]\npacking = { fill = { ao = 1.0 } }\n",
+        "[defaults.packing.fill]\nao = 10\n",
+        "[defaults]\npacking.fill.ao = 10\n",
+        "[defaults]\npacking.fill = 3\n",
+    ] {
+        let config = ConfigFile::parse(text, "sdc.toml").unwrap_err().to_string();
+        let preset = PresetRegistry::builtin()
+            .unwrap()
             .add_toml(&format!("{head}{text}"))
             .unwrap_err()
             .to_string();
-        assert!(e.contains(hint), "{text}: {e}");
+        for e in [config, preset] {
+            assert!(
+                e.contains("defaults.packing.fill: ") && e.contains("per set"),
+                "{text}: {e}"
+            );
+        }
     }
-    for (set, hint) in [
-        ("resize=pot-down", pot),
-        ("file:a.png.resize=pot-down", pot),
-        ("drop_top_mip=true", half),
+    for text in [
+        "[files.\"defaults\".packing.fill]\nao = 10\n",
+        "[subtypes.rmaos]\npacking = { fill = { ao = 10 } }\n",
+        "[defaults]\npacking = { enabled = false }\n",
     ] {
-        let e = engine::overrides::parse_set(set).unwrap_err();
-        assert!(
-            e.contains("removed in 2.0") && e.contains(hint),
-            "{set}: {e}"
-        );
+        ConfigFile::parse(text, "sdc.toml").unwrap_or_else(|e| panic!("{text}: {e}"));
     }
-    let c = ConfigFile::parse(
-        "[subtypes.diffuse]\nresize = \"quarter\"\nresize_floor = 256\n",
-        "sdc.toml",
-    )
-    .unwrap();
-    assert!(c.subtypes.contains_key(&Subtype::Diffuse));
-    engine::overrides::parse_set("resize=eighth").unwrap();
-    engine::overrides::parse_set("resize_floor=128").unwrap();
+    engine::overrides::parse_set("packing.fill.ao=10").unwrap();
 }
 
 /// Note FM29: height maps take `resize_floor = 256` from sdc-base, so a 512 height map under the compact presets'
@@ -1295,342 +1324,6 @@ fn height_maps_shrink_to_a_256_floor() {
         let n = reg.profile(preset, target, Subtype::Normal).unwrap();
         assert_eq!(engine::resize::target_dims((512, 512), &n), (512, 512));
     }
-}
-
-/// Note FM17: `bc1_model` (the 1.x BC1 decoder-model key) is refused by name.
-#[test]
-fn bc1_model_in_a_config_is_named() {
-    for text in [
-        "bc1_model = \"nvidia\"\n",
-        "[defaults]\nbc1_model = \"amd\"\n",
-    ] {
-        let e = ConfigFile::parse(text, "sdc.toml").unwrap_err().to_string();
-        assert!(
-            e.contains("bc1_model") && e.contains("NVIDIA + AMD"),
-            "{text}: {e}"
-        );
-    }
-    let e = engine::overrides::parse_set("bc1_model=nvidia").unwrap_err();
-    assert!(
-        e.contains("bc1_model") && e.contains("removed in 2.0"),
-        "{e}"
-    );
-}
-
-/// Note FM16: the five `validation.*` thresholds are constants and the project-wide `[defaults]` fill is gone, so
-/// each is refused by name in a config (inline or dotted, any table), a preset and `--set`; `validation.mips` and a
-/// per-file fill still load.
-#[test]
-fn removed_validation_and_fill_keys_are_named() {
-    for key in [
-        "min_mip_psnr_db",
-        "coverage_tolerance_pts",
-        "complex_m_warn_alpha",
-        "bc6h_min_peak_ratio",
-        "pgpatcher_non_white_share",
-    ] {
-        let full = format!("validation.{key}");
-        for head in ["[defaults]", "[subtypes.diffuse]", "[files.\"a.png\"]"] {
-            let e = ConfigFile::parse(
-                &format!("{head}\nvalidation = {{ {key} = 1 }}\n"),
-                "sdc.toml",
-            )
-            .unwrap_err();
-            assert!(e.to_string().contains(&full), "{head}: {e}");
-        }
-        let e = engine::overrides::parse_set(&format!("{full}=1")).unwrap_err();
-        assert!(e.contains(&full) && e.contains("removed in 2.0"), "{e}");
-        let e = engine::overrides::parse_set(&format!("file:a.png.{full}=1")).unwrap_err();
-        assert!(e.contains(&full), "{e}");
-    }
-    for text in [
-        "[defaults]\npacking = { fill = { ao = 1.0 } }\n",
-        "[defaults.packing.fill]\nao = 10\n",
-        "[defaults]\npacking.fill.ao = 10\n",
-    ] {
-        let e = ConfigFile::parse(text, "sdc.toml").unwrap_err().to_string();
-        assert!(
-            e.contains("defaults.packing.fill") && e.contains("per set"),
-            "{text}: {e}"
-        );
-    }
-    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
-    let mut r = PresetRegistry::builtin().unwrap();
-    let e = r
-        .add_toml(&format!(
-            "{head}[defaults]\nvalidation = {{ min_mip_psnr_db = 20 }}\n"
-        ))
-        .unwrap_err();
-    assert!(e.to_string().contains("validation.min_mip_psnr_db"), "{e}");
-    // Still legal: `validation.mips`, fills per file and per sub-type, and `--set packing.fill.*`.
-    ConfigFile::parse(
-        "[defaults]\nvalidation = { mips = \"smallest\" }\n\
-         [files.\"a_rmaos.png\".packing.fill]\nao = 10\n\
-         [subtypes.rmaos]\npacking = { fill = { ao = 10 } }\n",
-        "sdc.toml",
-    )
-    .unwrap();
-    engine::overrides::parse_set("packing.fill.ao=10").unwrap();
-}
-
-/// Note FM15: the format alone picks the encoder, so `encoder.backend` and `encoder.rgbcx_level` are refused by name
-/// whatever the value and wherever they sit (config, preset, `--set`); `IN-FLOAT-LDR` is refused in an allow list.
-#[test]
-fn removed_encoder_keys_and_codes_are_named() {
-    for (key, text) in [
-        ("encoder.backend", "encoder = { backend = \"bc7e\" }"),
-        ("encoder.rgbcx_level", "encoder = { rgbcx_level = 10 }"),
-    ] {
-        for head in ["[defaults]", "[subtypes.diffuse]", "[files.\"a.png\"]"] {
-            let e = ConfigFile::parse(&format!("{head}\n{text}\n"), "sdc.toml").unwrap_err();
-            assert!(e.to_string().contains(key), "{head}: {e}");
-        }
-        let e = engine::overrides::parse_set(&format!("{key}=1")).unwrap_err();
-        assert!(e.contains(key) && e.contains("removed in 2.0"), "{e}");
-    }
-    // A user preset file (the `migrate_preset` path) and a `[[rules]]` table in a config or preset.
-    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
-    let mut r = PresetRegistry::builtin().unwrap();
-    let e = r
-        .add_toml(&format!(
-            "{head}[defaults]\nencoder = {{ backend = \"rgbcx\" }}\n"
-        ))
-        .unwrap_err();
-    assert!(e.to_string().contains("encoder.backend"), "{e}");
-    let rule = "[[rules]]\nmatch = { glob = \"*.png\" }\noverrides = { encoder = { backend = \"bc7e\" } }\n";
-    let e = ConfigFile::parse(rule, "sdc.toml").unwrap_err();
-    assert!(e.to_string().contains("encoder.backend"), "{e}");
-    let e = r.add_toml(&format!("{head}{rule}")).unwrap_err();
-    assert!(e.to_string().contains("encoder.backend"), "{e}");
-    // The `nvtt` row comes first, so that value still names NVTT.
-    let e = ConfigFile::parse("[defaults]\nencoder = { backend = \"nvtt\" }\n", "sdc.toml")
-        .unwrap_err();
-    assert!(e.to_string().contains("NVTT"), "{e}");
-
-    let e = ConfigFile::parse("allow = [\"IN-FLOAT-LDR\"]\n", "sdc.toml").unwrap_err();
-    assert!(e.to_string().contains("IN-FLOAT-LDR"), "{e}");
-    let e = engine::codes::Code::parse_allow("IN-FLOAT-LDR").unwrap_err();
-    assert!(
-        e.contains("IN-FLOAT-LDR") && e.contains("removed in 2.0"),
-        "{e}"
-    );
-}
-
-/// Note GU2: the four single-image cube layouts 3.0 removed are refused by value wherever `cubemap.layout` sits
-/// (config defaults, a `[files]` entry, a rule, a user preset, `--set`); the kept layouts still load.
-#[test]
-fn a_removed_layout_is_refused_everywhere() {
-    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
-    for layout in ["equirect", "mirror_ball", "angular", "photo"] {
-        let table = format!("cubemap = {{ layout = \"{layout}\" }}");
-        let rule =
-            format!("[[rules]]\nmatch = {{ glob = \"*.hdr\" }}\noverrides = {{ {table} }}\n");
-        let mut r = PresetRegistry::builtin().unwrap();
-        let mut refused = vec![
-            ConfigFile::parse(&format!("[defaults]\n{table}\n"), "sdc.toml")
-                .unwrap_err()
-                .to_string(),
-            ConfigFile::parse(&format!("[files.\"sky.hdr\"]\n{table}\n"), "sdc.toml")
-                .unwrap_err()
-                .to_string(),
-            ConfigFile::parse(&rule, "sdc.toml")
-                .unwrap_err()
-                .to_string(),
-            r.add_toml(&format!("{head}[defaults]\n{table}\n"))
-                .unwrap_err()
-                .to_string(),
-            r.add_toml(&format!("{head}{rule}"))
-                .unwrap_err()
-                .to_string(),
-        ];
-        for set in [
-            format!("cubemap.layout={layout}"),
-            format!("file:sky.hdr.cubemap.layout={layout}"),
-        ] {
-            refused.push(engine::overrides::parse_set(&set).unwrap_err());
-        }
-        for e in refused {
-            assert!(
-                e.contains("cubemap.layout") && e.contains("removed in 3.0"),
-                "{layout}: {e}"
-            );
-            assert!(e.contains("six faces, a cross or a strip"), "{layout}: {e}");
-        }
-    }
-    for layout in ["faces", "hcross", "vcross", "hstrip", "vstrip"] {
-        ConfigFile::parse(
-            &format!("[defaults]\ncubemap = {{ layout = \"{layout}\" }}\n"),
-            "sdc.toml",
-        )
-        .unwrap();
-        engine::overrides::parse_set(&format!("cubemap.layout={layout}")).unwrap();
-    }
-}
-
-/// Note GU3: `cubemap.ground_fill` and `cubemap.horizon` are refused with the removal message in a project's defaults,
-/// a `[files]` entry, a rule, a user preset and `--set` (with and without `file:`); the kept keys still load.
-#[test]
-fn ground_fill_and_horizon_are_refused() {
-    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
-    for (key, val) in [("ground_fill", "\"gradient\""), ("horizon", "-5.0")] {
-        let table = format!("cubemap = {{ {key} = {val} }}");
-        let rule =
-            format!("[[rules]]\nmatch = {{ glob = \"*.hdr\" }}\noverrides = {{ {table} }}\n");
-        let mut r = PresetRegistry::builtin().unwrap();
-        let mut refused = vec![
-            ConfigFile::parse(&format!("[defaults]\n{table}\n"), "sdc.toml")
-                .unwrap_err()
-                .to_string(),
-            ConfigFile::parse(&format!("[files.\"sky.hdr\"]\n{table}\n"), "sdc.toml")
-                .unwrap_err()
-                .to_string(),
-            ConfigFile::parse(&rule, "sdc.toml")
-                .unwrap_err()
-                .to_string(),
-            r.add_toml(&format!("{head}[defaults]\n{table}\n"))
-                .unwrap_err()
-                .to_string(),
-            r.add_toml(&format!("{head}{rule}"))
-                .unwrap_err()
-                .to_string(),
-        ];
-        for set in [
-            format!("cubemap.{key}={val}"),
-            format!("file:sky.hdr.cubemap.{key}={val}"),
-        ] {
-            refused.push(engine::overrides::parse_set(&set).unwrap_err());
-        }
-        for e in refused {
-            assert!(
-                e.contains(&format!("cubemap.{key}")) && e.contains("removed in 3.0"),
-                "{key}: {e}"
-            );
-        }
-    }
-    ConfigFile::parse("[defaults]\ncubemap = { yaw = 90.0 }\n", "sdc.toml").unwrap();
-}
-
-#[test]
-fn an_allow_list_naming_an_nvtt_code_is_named() {
-    for code in ["ENC-NVTT-MISSING", "ENC-NVTT-VERSION", "ENC-NVTT-FAILED"] {
-        let e = ConfigFile::parse(&format!("allow = [\"{code}\"]\n"), "sdc.toml").unwrap_err();
-        assert!(e.to_string().contains(code), "{e}");
-    }
-}
-
-/// Note FM: the 15 info and low-value warning codes 2.0 removed are named in an `allow` list, in `--set allow=` and in `--allow`.
-#[test]
-fn removed_codes_in_allow_lists_are_named() {
-    for code in [
-        "LOSS-BITDEPTH",
-        "CHAN-CONSTANT-ALPHA-DATA",
-        "CHAN-NORMAL-SHORT",
-        "ALPHA-254",
-        "ALPHA-NEAR-OPAQUE",
-        "ALPHA-PBR-NORMAL-DROPPED",
-        "IN-ICC-IGNORED",
-        "SKIN-WET-FORM",
-        "PACK-ORM-OVERRIDDEN",
-        "RNM-AO-MISSING",
-        "SET-COMPANION-OUTSIDE",
-        "DERIVE-NO-SCAN",
-        "DERIVE-NO-ENVMAP",
-        "CHAN-AO-INVERTED",
-        "CHAN-GLOSS-AS-ROUGH",
-    ] {
-        assert!(Code::parse(code).is_none(), "{code} is still a code");
-        let e = ConfigFile::parse(&format!("allow = [\"{code}\"]\n"), "sdc.toml").unwrap_err();
-        assert!(e.to_string().contains(code), "{e}");
-        let e = Code::parse_allow(code).unwrap_err();
-        assert!(e.contains(code) && e.contains("removed in 2.0"), "{e}");
-    }
-}
-
-/// Note FM26: the Value range and Plastic look checks are gone, and so are their codes. An allow list that names one
-/// gets the removal message from config and `Code::parse_allow` (so `--set` and `--allow` too).
-#[test]
-fn removed_check_codes_in_allow_lists_are_named() {
-    for code in ["CHK-RANGE", "CHK-PLASTIC"] {
-        assert!(Code::parse(code).is_none(), "{code} is still a code");
-        let e = ConfigFile::parse(&format!("allow = [\"{code}\"]\n"), "sdc.toml").unwrap_err();
-        assert!(e.to_string().contains(code), "{e}");
-        let e = Code::parse_allow(code).unwrap_err();
-        assert!(e.contains(code) && e.contains("removed in 2.0"), "{e}");
-        let e = engine::overrides::parse_set(&format!("allow=[\"{code}\"]")).unwrap_err();
-        assert!(e.contains(code), "{e}");
-    }
-    // The checks that stay are still allowable.
-    assert!(Code::parse_allow("CHK-PARALLAX").is_ok());
-}
-
-/// Note GV2: GEN-STALE went with the solver. An allow list that names it gets the 3.0 removal message from config,
-/// `Code::parse_allow` (so `--allow`) and `--set`.
-#[test]
-fn gen_stale_in_allow_is_refused() {
-    assert!(
-        Code::parse("GEN-STALE").is_none(),
-        "GEN-STALE is still a code"
-    );
-    let e = ConfigFile::parse("allow = [\"GEN-STALE\"]\n", "sdc.toml").unwrap_err();
-    assert!(e.to_string().contains("removed in 3.0"), "{e}");
-    let e = Code::parse_allow("GEN-STALE").unwrap_err();
-    assert!(
-        e.contains("GEN-STALE") && e.contains("removed in 3.0"),
-        "{e}"
-    );
-    let e = engine::overrides::parse_set("allow=[\"GEN-STALE\"]").unwrap_err();
-    assert!(e.contains("removed in 3.0"), "{e}");
-}
-
-/// Note IB1: CHK-UV-GUTTER left with the GUI's UV checker. An allow list that names it gets the 3.0 removal message,
-/// which points at `sdc uv`, from config, `Code::parse_allow` (so `--allow`) and `--set`.
-#[test]
-fn chk_uv_gutter_in_allow_is_refused() {
-    assert!(
-        Code::parse("CHK-UV-GUTTER").is_none(),
-        "CHK-UV-GUTTER is still a code"
-    );
-    let e = ConfigFile::parse("allow = [\"CHK-UV-GUTTER\"]\n", "sdc.toml").unwrap_err();
-    assert!(e.to_string().contains("removed in 3.0"), "{e}");
-    let e = Code::parse_allow("CHK-UV-GUTTER").unwrap_err();
-    assert!(
-        e.contains("CHK-UV-GUTTER") && e.contains("removed in 3.0") && e.contains("sdc uv"),
-        "{e}"
-    );
-    let e = engine::overrides::parse_set("allow=[\"CHK-UV-GUTTER\"]").unwrap_err();
-    assert!(e.contains("removed in 3.0"), "{e}");
-}
-
-/// Final review (Important 4): the removed-key walk matches `allow` at every depth, so GEN-STALE is refused under
-/// `[files]`, in a `[[rules]]` entry and in a preset file too. The `Ok` lines are pins (they pass on any code): the
-/// codes that stayed are still accepted.
-#[test]
-fn gen_stale_in_allow_is_refused_at_every_depth() {
-    for text in [
-        "[files.\"a.png\"]\nallow = [\"GEN-STALE\"]\n",
-        "[[rules]]\nallow = [\"GEN-STALE\"]\n",
-    ] {
-        let e = ConfigFile::parse(text, "sdc.toml").unwrap_err();
-        assert!(e.to_string().contains("removed in 3.0"), "{text}: {e}");
-    }
-    let d = tempfile::tempdir().unwrap();
-    let f = write(
-        d.path(),
-        "stale.toml",
-        "schema_version = 1\nid = \"w\"\nversion = \"1\"\nbase = \"cs-quality\"\nallow = [\"GEN-STALE\"]\n",
-    );
-    let e = PresetRegistry::builtin()
-        .unwrap()
-        .add_file(&f)
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("removed in 3.0"), "{e}");
-    for kept in ["GEN-AO", "GEN-REPLACED"] {
-        assert!(Code::parse_allow(kept).is_ok(), "{kept}");
-    }
-    // `allow` lives under `[files]` (a top-level one is an unknown field either way).
-    let r = ConfigFile::parse("[files.\"a.png\"]\nallow = [\"GEN-AO\"]\n", "sdc.toml");
-    assert!(r.is_ok(), "{:?}", r.err());
 }
 
 /// Trace-debug #15: a quoted dotted key under `[files."x"]` used to pass the field check and then read as null (the
@@ -1660,69 +1353,6 @@ fn an_unknown_allow_code_still_reads_unknown_code() {
     let c = ConfigFile::parse("[files.\"a.png\"]\nallow = [\"NOPE\"]\n", "t").unwrap();
     let e = c.file_entries().unwrap_err().to_string();
     assert!(e.contains("unknown code 'NOPE'"), "{e}");
-}
-
-/// Note FM22: the output codes of the removed `.dds.json` sidecar and `patch-header` are gone. An allow list that
-/// names one gets the removal message from config and `Code::parse_allow` (so `--set` and `--allow` too).
-#[test]
-fn removed_output_codes_in_allow_lists_are_named() {
-    for code in [
-        "OUT-SIDECAR-KEPT",
-        "DDS-HEADER-PATCHED",
-        "DDS-HEADER-UNPATCHABLE",
-    ] {
-        assert!(Code::parse(code).is_none(), "{code} is still a code");
-        let e = ConfigFile::parse(&format!("allow = [\"{code}\"]\n"), "sdc.toml").unwrap_err();
-        assert!(e.to_string().contains(code), "{e}");
-        let e = Code::parse_allow(code).unwrap_err();
-        assert!(e.contains(code) && e.contains("removed in 2.0"), "{e}");
-    }
-}
-
-/// Note FM: the `[export] zip` key and the codes of the zip, the conversion report and the `also.json` record are
-/// gone. A 1.x config names them (never a bare "unknown field"), and `ALSO-ZIP-FAILED`, `ALSO-REPORT-FAILED` and
-/// `ALSO-OWNED-UNREADABLE` in an `allow` list, in `--set allow=` and in `--allow` get the removal message.
-#[test]
-fn the_export_zip_key_is_named() {
-    for text in [
-        "[export]\nzip = true\n",
-        "[export]\nalso = [\"cm\"]\nzip = false\n",
-    ] {
-        let e = ConfigFile::parse(text, "sdc.toml").unwrap_err().to_string();
-        assert!(
-            e.contains("sdc.toml: export.zip: removed in 2.0;") && e.contains("zips"),
-            "{e}"
-        );
-    }
-    let ok = ConfigFile::parse("[export]\nalso = [\"cm\"]\n", "sdc.toml").unwrap();
-    assert_eq!(ok.export.unwrap().also, vec![AlsoTarget::Cm]);
-    // A preset names it the same way; `--set` too (the key is not settable, so the removal is what it says).
-    let head = "schema_version = 1\nid = \"twin\"\nversion = \"1\"\nbase = \"cs-quality\"\n";
-    let mut r = PresetRegistry::builtin().unwrap();
-    let e = r
-        .add_toml(&format!("{head}[export]\nzip = true\n"))
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("export.zip: removed in 2.0"), "{e}");
-    let e = engine::overrides::parse_set("export.zip=true").unwrap_err();
-    assert!(
-        e.contains("export.zip") && e.contains("removed in 2.0"),
-        "{e}"
-    );
-
-    for code in [
-        "ALSO-ZIP-FAILED",
-        "ALSO-REPORT-FAILED",
-        "ALSO-OWNED-UNREADABLE",
-    ] {
-        assert!(Code::parse(code).is_none(), "{code} is still a code");
-        let e = ConfigFile::parse(&format!("allow = [\"{code}\"]\n"), "sdc.toml").unwrap_err();
-        assert!(e.to_string().contains(code), "{e}");
-        let e = Code::parse_allow(code).unwrap_err();
-        assert!(e.contains(code) && e.contains("removed in 2.0"), "{e}");
-        let e = engine::overrides::parse_set(&format!("allow=[\"{code}\"]")).unwrap_err();
-        assert!(e.contains(code), "{e}");
-    }
 }
 
 /// FM43: the vanilla quality and compact presets mark diffuse, glow and skin albedo perceptual; the sub-type's partial
@@ -1805,94 +1435,6 @@ fn defaults_tables_refuse_keys_that_would_do_nothing() {
     assert!(check(json!({ "resize": "half" }), json!({})).is_ok());
 }
 
-/// Every key RNM read: the 20 `RnmSpec` fields as dotted paths, each with a TOML literal, then `rnm.target`.
-const RNM_KEYS: [(&str, &str); 21] = [
-    ("rnm.enabled", "false"),
-    ("rnm.order", "[\"bump\"]"),
-    ("rnm.bump.strength", "0.5"),
-    ("rnm.bump.flip_green", "true"),
-    ("rnm.bump.mask", "false"),
-    ("rnm.bump2.strength", "0.5"),
-    ("rnm.bump2.flip_green", "true"),
-    ("rnm.bump2.mask", "false"),
-    ("rnm.detail.strength", "0.5"),
-    ("rnm.detail.flip_green", "true"),
-    ("rnm.detail.mask", "false"),
-    ("rnm.detail2.strength", "0.5"),
-    ("rnm.detail2.flip_green", "true"),
-    ("rnm.detail2.mask", "false"),
-    ("rnm.bent.strength", "0.5"),
-    ("rnm.bent.flip_green", "true"),
-    ("rnm.bent.mask", "false"),
-    ("rnm.bent.mode", "\"detail\""),
-    ("rnm.bent.ao_power", "1.0"),
-    ("rnm.bent.ao", "false"),
-    ("rnm.target", "\"n\""),
-];
-
-/// `rnm.bump.strength` and `0.5` as the inline table `rnm = { bump = { strength = 0.5 } }`.
-fn nested(path: &str, val: &str) -> String {
-    let (head, last) = path.rsplit_once('.').unwrap();
-    let mut s = format!("{last} = {val}");
-    for k in head.rsplit('.') {
-        s = format!("{k} = {{ {s} }}");
-    }
-    s
-}
-
-/// Note GW3: `rnm.*` is refused with the removal message in a project's defaults, a `[files]` entry, a rule, a user
-/// preset and `--set` (with and without `file:`).
-#[test]
-fn rnm_keys_are_refused() {
-    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
-    for (path, val) in RNM_KEYS {
-        let table = nested(path, val);
-        let rule =
-            format!("[[rules]]\nmatch = {{ glob = \"*.png\" }}\noverrides = {{ {table} }}\n");
-        let mut r = PresetRegistry::builtin().unwrap();
-        let mut refused = vec![
-            ConfigFile::parse(&format!("[defaults]\n{table}\n"), "sdc.toml")
-                .unwrap_err()
-                .to_string(),
-            ConfigFile::parse(&format!("[files.\"a.png\"]\n{table}\n"), "sdc.toml")
-                .unwrap_err()
-                .to_string(),
-            ConfigFile::parse(&rule, "sdc.toml")
-                .unwrap_err()
-                .to_string(),
-            r.add_toml(&format!("{head}[defaults]\n{table}\n"))
-                .unwrap_err()
-                .to_string(),
-            r.add_toml(&format!("{head}{rule}"))
-                .unwrap_err()
-                .to_string(),
-        ];
-        refused.push(
-            ConfigFile::parse(&format!("[subtypes.normal]\n{table}\n"), "sdc.toml")
-                .unwrap_err()
-                .to_string(),
-        );
-        refused.push(
-            r.add_toml(&format!("{head}[subtypes.normal]\n{table}\n"))
-                .unwrap_err()
-                .to_string(),
-        );
-        for set in [
-            format!("{path}={val}"),
-            format!("file:a.png.{path}={val}"),
-            format!("subtype:normal.{path}={val}"),
-        ] {
-            refused.push(engine::overrides::parse_set(&set).unwrap_err());
-        }
-        for e in refused {
-            assert!(
-                e.contains(path) && e.contains("removed in 3.0"),
-                "{path}: {e}"
-            );
-        }
-    }
-}
-
 /// Note GW1: a suffix alias spelled like a detail map name is refused, since those names are fixed.
 #[test]
 fn a_detail_map_name_is_no_suffix_alias() {
@@ -1918,64 +1460,6 @@ fn a_file_called_rnm_is_not_refused() {
     ] {
         ConfigFile::parse(text, "sdc.toml").unwrap_or_else(|e| panic!("{text}: {e}"));
     }
-}
-
-/// Note GW3: the four `RNM-*` codes left with the blend; an allow list that names one gets the 3.0 removal message
-/// from config, `Code::parse_allow` (so `--allow`) and `--set`.
-#[test]
-fn rnm_codes_in_allow_are_refused() {
-    for code in [
-        "RNM-NO-BASE",
-        "RNM-IGNORED-EYE",
-        "RNM-MASK-ORPHAN",
-        "RNM-LAYER-SHADOWED",
-    ] {
-        assert!(Code::parse(code).is_none(), "{code} is still a code");
-        let e = ConfigFile::parse(&format!("allow = [\"{code}\"]\n"), "sdc.toml").unwrap_err();
-        assert!(
-            e.to_string().contains(code) && e.to_string().contains("removed in 3.0"),
-            "{e}"
-        );
-        let e = Code::parse_allow(code).unwrap_err();
-        assert!(e.contains(code) && e.contains("removed in 3.0"), "{e}");
-        let e = engine::overrides::parse_set(&format!("allow=[\"{code}\"]")).unwrap_err();
-        assert!(e.contains(code) && e.contains("removed in 3.0"), "{e}");
-    }
-}
-
-/// Note GW3: `helper.role` values that named a normal layer are refused, in a project and in `--set`; the other roles load.
-#[test]
-fn a_layer_role_is_refused() {
-    for role in [
-        "bump",
-        "bumpmask",
-        "bump2",
-        "bumpmask2",
-        "detailnorm",
-        "detailnormmask",
-        "detailnorm2",
-        "detailnormmask2",
-        "bent",
-        "bentmask",
-    ] {
-        let e = ConfigFile::parse(
-            &format!("[files.\"a.png\"]\nhelper.role = \"{role}\"\n"),
-            "sdc.toml",
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            e.contains("helper.role") && e.contains("removed in 3.0"),
-            "{role}: {e}"
-        );
-        let e =
-            engine::overrides::parse_set(&format!("file:a.png.helper.role={role}")).unwrap_err();
-        assert!(
-            e.contains("helper.role") && e.contains("removed in 3.0"),
-            "{role}: {e}"
-        );
-    }
-    ConfigFile::parse("[files.\"a.png\"]\nhelper.role = \"opacity\"\n", "sdc.toml").unwrap();
 }
 
 /// Note HY17: `fast-preview` searches BC1 and BC3 colour with rgbcx's fast level, on every sub-type and target; no

@@ -1,0 +1,885 @@
+//! What the cleaner takes out of a refused settings file, and what it says about it (Note PV).
+use engine::api::{BatchRequest, CancelToken, Engine};
+use engine::config::{Subtype, Target};
+use engine::config_clean::{
+    clean, judge, typed_config, typed_preset, ChoiceId, Origin, Skipped, CHOICES,
+};
+use engine::events::{Reporter, VecSink};
+use engine::overrides::FIELD_PATHS;
+use engine::presets::{ConfigFile, PresetFile, Provenance};
+use engine::schemas::{schema_json, SchemaKind};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use toml::Table;
+
+fn table(text: &str) -> Table {
+    toml::from_str(text).unwrap_or_else(|e| panic!("{text}: {e}"))
+}
+
+/// `text` cleaned, and the list. Whatever was in it, the strict code takes the rest, and there is nothing left to clean.
+fn cleaned(text: &str, origin: Origin) -> (Table, Vec<Skipped>) {
+    let mut t = table(text);
+    let list = clean(&mut t, origin, "sdc.toml");
+    if origin != Origin::Preset {
+        let c = ConfigFile::parse(&toml::to_string(&t).unwrap(), "sdc.toml")
+            .and_then(|c| judge(&c, origin));
+        assert!(c.is_ok(), "{text}\nleft: {t}\n{c:?}");
+    }
+    let mut again = t.clone();
+    assert_eq!(clean(&mut again, origin, "sdc.toml"), [], "{text}");
+    assert_eq!(again, t);
+    (t, list)
+}
+
+fn strictly_refused(text: &str, origin: Origin) -> bool {
+    ConfigFile::parse(text, "sdc.toml")
+        .and_then(|c| judge(&c, origin))
+        .is_err()
+}
+
+/// `text` has one fault: it is listed once, at `path` with `says`, and what is left is `without`.
+fn one(text: &str, without: &str, path: &[&str], says: &str) {
+    assert!(strictly_refused(text, Origin::Project), "loads: {text}");
+    let (t, list) = cleaned(text, Origin::Project);
+    assert_eq!(list.len(), 1, "{text}: {list:#?}");
+    assert_eq!(list[0].path, path, "{text}");
+    assert_eq!(list[0].text(), says, "{text}");
+    assert_eq!(t, table(without), "{text}");
+}
+
+/// Dotted path of each setting that the definition `name` of the config schema offers.
+fn offered(schema: &serde_json::Value, name: &str) -> BTreeSet<String> {
+    fn walk(s: &serde_json::Value, node: &serde_json::Value, at: &str, out: &mut BTreeSet<String>) {
+        let target = node["$ref"]
+            .as_str()
+            .and_then(|r| s.pointer(r.trim_start_matches('#')));
+        match target.unwrap_or(node)["properties"].as_object() {
+            Some(props) => {
+                for (key, child) in props {
+                    let path = if at.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{at}.{key}")
+                    };
+                    walk(s, child, &path, out);
+                }
+            }
+            None => {
+                out.insert(at.to_string());
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(schema, &schema["$defs"][name], "", &mut out);
+    assert!(out.len() > 40, "{name}: {out:?}");
+    out
+}
+
+/// The published schema is made from the types, so a new profile field that the cleaner doesn't know fails here.
+#[test]
+fn every_schema_field_has_its_scopes() {
+    let schema: serde_json::Value = serde_json::from_str(&schema_json(SchemaKind::Config)).unwrap();
+    let [profile, rule, file] =
+        ["PartialProfile", "RuleOverrides", "FileEntry"].map(|n| offered(&schema, n));
+    let every: BTreeSet<String> = [&profile, &rule, &file]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .chain(FIELD_PATHS.iter().map(|f| f.to_string()))
+        .collect();
+    // Offered by the schema, refused by the loader: the planner writes these itself.
+    let planner = ["target", "category", "subtype"];
+    for (head, offers) in [
+        ("[defaults]\n", &profile),
+        ("[subtypes.diffuse]\n", &profile),
+        ("[[rules]]\nmatch = {}\n[rules.overrides]\n", &rule),
+        ("[files.\"a.png\"]\n", &file),
+    ] {
+        for field in &every {
+            // No setting takes this value, so a known field says so and an unknown one says that.
+            let (_, list) = cleaned(&format!("{head}{field} = [\"?\"]\n"), Origin::Project);
+            assert_eq!(list.len(), 1, "{head}{field}: {list:#?}");
+            let known = list[0].reason.starts_with("not a value for this setting")
+                || list[0].reason == "unknown code";
+            let exception = match head {
+                "[files.\"a.png\"]\n" => false,
+                "[defaults]\n" if field.starts_with("packing.fill.") => true,
+                _ => planner.contains(&field.as_str()),
+            };
+            assert_eq!(
+                known,
+                offers.contains(field) && !exception,
+                "{head}{field}: {}",
+                list[0].text()
+            );
+        }
+    }
+}
+
+#[test]
+fn each_unusable_part_is_one_entry() {
+    // Every kind of settings table, in the three ways to write one.
+    for (first, head, label, path) in [
+        ("", "defaults", "", vec!["defaults"]),
+        (
+            "",
+            "subtypes.diffuse",
+            " [subtypes.diffuse]",
+            vec!["subtypes", "diffuse"],
+        ),
+        (
+            "",
+            "files.\"a/b.png\"",
+            " [files.\"a/b.png\"]",
+            vec!["files", "a/b.png"],
+        ),
+        (
+            "[[rules]]\nmatch = {}\n",
+            "rules.overrides",
+            " [[rules]] #0",
+            vec!["rules", "0", "overrides"],
+        ),
+    ] {
+        let without = format!("{first}[{head}.mips]\nlevels = 2\n");
+        let within = if first.is_empty() { "" } else { "overrides." };
+        for (key, value, says) in [
+            (
+                "bake_clmp",
+                "0.3",
+                format!("\"{within}mips.bake_clmp\": unknown setting; did you mean \"mips.bake_clamp\"?"),
+            ),
+            (
+                "filter",
+                "\"boxy\"",
+                format!("\"{within}mips.filter = boxy\": not a value for this setting; using the default"),
+            ),
+            (
+                "bake_clamp",
+                "inf",
+                format!("\"{within}mips.bake_clamp = inf\": not a finite number (inf, -inf and nan are refused)"),
+            ),
+        ] {
+            for text in [
+                format!("{first}[{head}.mips]\nlevels = 2\n{key} = {value}\n"),
+                format!("{first}[{head}]\nmips = {{ levels = 2, {key} = {value} }}\n"),
+                format!("{first}[{head}]\nmips.levels = 2\nmips.{key} = {value}\n"),
+            ] {
+                let (t, list) = cleaned(&text, Origin::Project);
+                assert_eq!(list.len(), 1, "{text}: {list:#?}");
+                assert_eq!(list[0].path, [&path[..], &["mips", key]].concat(), "{text}");
+                assert_eq!(list[0].cause, list[0].path);
+                assert_eq!(list[0].text(), format!("sdc.toml{label}: skipped {says}"));
+                assert_eq!(t, table(&without), "{text}");
+            }
+        }
+    }
+    let file = "[files.\"a.png\"]\nformat = \"bc7\"\n";
+    for (text, without, path, says) in [
+        // The top level, and tables that are no tables.
+        ("bogus = 1\n", "", vec!["bogus"], ": skipped \"bogus\": unknown setting"),
+        (
+            "[bogus]\na = 1\nb = { c = 2 }\nd = [3]\n",
+            "",
+            vec!["bogus"],
+            ": skipped \"bogus\": unknown setting",
+        ),
+        (
+            "defaults = 5\n",
+            "",
+            vec!["defaults"],
+            ": skipped \"defaults = 5\": not a value for this setting; using the default",
+        ),
+        (
+            "rules = 5\n",
+            "",
+            vec!["rules"],
+            ": skipped \"rules = 5\": not a value for this setting; using the default",
+        ),
+        (
+            "[files]\n\"a.png\" = 5\n",
+            "",
+            vec!["files", "a.png"],
+            " [files.\"a.png\"]: skipped the whole entry: \"5\": not a value for this setting; using the default",
+        ),
+        (
+            "[subtypes.rfaos]\nformat = \"bc7\"\nresize = \"half\"\n",
+            "",
+            vec!["subtypes", "rfaos"],
+            " [subtypes]: skipped \"rfaos\": unknown type; did you mean \"rmaos\"?",
+        ),
+        (
+            "[defaults]\nmips = 5\nformat = \"bc7\"\n",
+            "[defaults]\nformat = \"bc7\"\n",
+            vec!["defaults", "mips"],
+            ": skipped \"mips = 5\": not a value for this setting; using the default",
+        ),
+        // A number outside its type, and an unknown table with three children.
+        (
+            "[defaults]\nformat = \"bc7\"\nalpha.threshold = 300\n",
+            "[defaults]\nformat = \"bc7\"\n",
+            vec!["defaults", "alpha", "threshold"],
+            ": skipped \"alpha.threshold = 300\": not a value for this setting; using the default",
+        ),
+        (
+            "[subtypes.normal]\nformat = \"bc7\"\nrnm = { enabled = true, order = [\"bump\"], bump = { mask = true } }\n",
+            "[subtypes.normal]\nformat = \"bc7\"\n",
+            vec!["subtypes", "normal", "rnm"],
+            " [subtypes.normal]: skipped \"rnm\": unknown setting",
+        ),
+        // Today's sentences.
+        (
+            "[defaults]\nformat = \"bc7\"\nresize_reference = [2, 2]\n",
+            "[defaults]\nformat = \"bc7\"\n",
+            vec!["defaults", "resize_reference"],
+            ": skipped \"resize_reference\": the planner sets it itself and a hand-written value skews the size checks; remove it",
+        ),
+        (
+            "[subtypes.diffuse]\nformat = \"bc7\"\nsubtype = \"glow\"\n",
+            "[subtypes.diffuse]\nformat = \"bc7\"\n",
+            vec!["subtypes", "diffuse", "subtype"],
+            " [subtypes.diffuse]: skipped \"subtype\": it has no effect there; remove it",
+        ),
+        (
+            "[defaults]\nformat = \"bc7\"\npacking = { enabled = true, fill = { ao = 10, height = 3 } }\n",
+            "[defaults]\nformat = \"bc7\"\npacking.enabled = true\n",
+            vec!["defaults", "packing", "fill"],
+            ": skipped \"packing.fill\": fills are set per set; delete the [defaults] packing.fill line by hand, then set each fill on its packed output's card",
+        ),
+        (
+            "[defaults]\nformat = \"bc7\"\nalpha.policy = \"data\"\n\"alpha.policy\" = \"cutout\"\n",
+            "[defaults]\nformat = \"bc7\"\nalpha.policy = \"data\"\n",
+            vec!["defaults", "alpha.policy"],
+            ": skipped \"alpha.policy\": 'alpha.policy' is written as one quoted key; use a nested table or an unquoted dotted key",
+        ),
+        // The channel guard's A in its two spellings: they disagree, or only one of them is usable.
+        (
+            "[defaults]\nalpha.exact_opaque = true\nencoder.channel_guard.a = false\n",
+            "[defaults]\nalpha.exact_opaque = true\n",
+            vec!["defaults", "encoder", "channel_guard", "a"],
+            ": skipped \"encoder.channel_guard.a\": `encoder.channel_guard.a` and `alpha.exact_opaque` are one setting; set one",
+        ),
+        (
+            "[defaults]\nalpha.exact_opaque = \"yes\"\nencoder.channel_guard.a = false\n",
+            "[defaults]\nencoder.channel_guard.a = false\n",
+            vec!["defaults", "alpha", "exact_opaque"],
+            ": skipped \"alpha.exact_opaque = yes\": not a value for this setting; using the default",
+        ),
+        (
+            "[defaults]\nalpha.exact_opaque = true\nencoder.channel_guard.a = 1\n",
+            "[defaults]\nalpha.exact_opaque = true\n",
+            vec!["defaults", "encoder", "channel_guard", "a"],
+            ": skipped \"encoder.channel_guard.a = 1\": not a value for this setting; using the default",
+        ),
+        // `[files]` only.
+        (
+            "[files.\"a.png\"]\nresize = \"half\"\nformat = \"bc9\"\n",
+            "[files.\"a.png\"]\nresize = \"half\"\n",
+            vec!["files", "a.png", "format"],
+            " [files.\"a.png\"]: skipped \"format = bc9\": not a value for this setting; using the default",
+        ),
+        (
+            &format!("{file}reencode = \"yes\"\n"),
+            file,
+            vec!["files", "a.png", "reencode"],
+            " [files.\"a.png\"]: skipped \"reencode = yes\": not a value for this setting; using the default",
+        ),
+        (
+            &format!("{file}subtype = \"nrmal\"\n"),
+            file,
+            vec!["files", "a.png", "subtype"],
+            " [files.\"a.png\"]: skipped \"subtype = nrmal\": not a value for this setting; did you mean \"normal\"?",
+        ),
+        (
+            &format!("{file}allow = \"DIM-NPOT\"\n"),
+            file,
+            vec!["files", "a.png", "allow"],
+            " [files.\"a.png\"]: skipped \"allow = DIM-NPOT\": not a value for this setting; using the default",
+        ),
+        (
+            &format!("{file}allow = [\"DIM-NPOT\", \"DIM-SMAL\"]\n"),
+            &format!("{file}allow = [\"DIM-NPOT\"]\n"),
+            vec!["files", "a.png", "allow", "1"],
+            " [files.\"a.png\"]: skipped \"allow = DIM-SMAL\": unknown code; did you mean \"DIM-SMALL\"?",
+        ),
+        (
+            &format!("{file}allow = [3]\n"),
+            file,
+            vec!["files", "a.png", "allow", "0"],
+            " [files.\"a.png\"]: skipped \"allow = 3\": allow codes must be strings",
+        ),
+        // The other tables.
+        (
+            "[inputs.\"a.png\"]\nas = \"b.png\"\nnote = \"x\"\n",
+            "[inputs.\"a.png\"]\nas = \"b.png\"\n",
+            vec!["inputs", "a.png", "note"],
+            " [inputs.\"a.png\"]: skipped \"note\": unknown setting",
+        ),
+        (
+            "[export]\nalso = [\"cm\"]\nzip = true\n",
+            "[export]\nalso = [\"cm\"]\n",
+            vec!["export", "zip"],
+            " [export]: skipped \"zip\": unknown setting",
+        ),
+        (
+            "[export.legacy]\nbrightness = \"high\"\n",
+            "",
+            vec!["export", "legacy", "brightness"],
+            " [export.legacy]: skipped \"brightness = high\": not a value for this setting; using the default",
+        ),
+    ] {
+        one(text, without, &path, &format!("sdc.toml{says}"));
+    }
+
+    // Two equal codes are two places, and the list goes with its last code; tables left empty by hand stay.
+    let (t, list) = cleaned(
+        "[files.\"a.png\"]\nallow = [\"NOPE\", \"NOPE\"]\n[files.\"b.png\"]\nallow = []\nmips = {}\n",
+        Origin::Project,
+    );
+    let paths: Vec<_> = list.iter().map(|s| s.path.join("/")).collect();
+    assert_eq!(paths, ["files/a.png/allow/0", "files/a.png/allow/1"]);
+    assert_eq!(list[0].text(), list[1].text());
+    assert_eq!(t, table("[files.\"b.png\"]\nallow = []\nmips = {}\n"));
+
+    // The user config's `[files]` goes as one entry; an empty one loads today and stays.
+    let (t, list) = cleaned(
+        "[files.\"a.png\"]\nformat = \"bc7\"\n[files.\"b.png\"]\nbogus = 1\n",
+        Origin::User,
+    );
+    assert!(t.is_empty());
+    let texts: Vec<_> = list.iter().map(Skipped::text).collect();
+    assert_eq!(
+        texts,
+        ["sdc.toml: skipped \"files\": [files] is only valid in a project sdc.toml, not in sdc.toml"]
+    );
+    assert_eq!(cleaned("[files]\n", Origin::User).1, []);
+
+    // A preset's own fields and its suffix aliases.
+    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1\"\nbase = \"cs-quality\"\n";
+    let (t, list) = cleaned(
+        &format!("{head}hidden = 1\ndescription = 2\nallow = []\n[suffix_aliases]\nmy_n = \"n\"\nbumpy = \"n\"\nshiny = \"gloss\"\nrough = 3\n"),
+        Origin::Preset,
+    );
+    let texts: Vec<_> = list.iter().map(Skipped::text).collect();
+    assert_eq!(
+        texts,
+        [
+            "sdc.toml: skipped \"allow\": unknown setting",
+            "sdc.toml: skipped \"description = 2\": not a value for this setting; using the default",
+            "sdc.toml: skipped \"hidden = 1\": not a value for this setting; using the default",
+            "sdc.toml [suffix_aliases]: skipped \"my_n = n\": suffix alias 'my_n' must be lower-case ASCII letters and digits, without '_'",
+            "sdc.toml [suffix_aliases]: skipped \"rough = 3\": not a value for this setting; using the default",
+            "sdc.toml [suffix_aliases]: skipped \"shiny = gloss\": suffix alias 'shiny' maps to 'gloss', which is not a canonical suffix",
+        ]
+    );
+    assert_eq!(
+        t,
+        table(&format!("{head}[suffix_aliases]\nbumpy = \"n\"\n"))
+    );
+
+    // Text from the file stays on one line and short.
+    let (_, list) = cleaned(
+        &format!("[defaults]\nformat = \"a\\nb{}\"\n", "c".repeat(500)),
+        Origin::Project,
+    );
+    assert!(list[0].written.starts_with("format = a bccc") && list[0].written.len() < 80);
+}
+
+/// The three tables that only a project may hold are judged by whose file it is, and an empty `[files]` or `[inputs]`
+/// holds nothing.
+#[test]
+fn the_user_config_is_judged_without_a_projects_tables() {
+    let judged = |text: &str, origin| {
+        judge(&ConfigFile::parse(text, "c.toml").unwrap(), origin).map_err(|e| e.to_string())
+    };
+    for (table, text) in [
+        ("files", "[files.\"a.png\"]\nformat = \"bc7\"\n"),
+        ("export", "[export]\n"),
+        ("inputs", "[inputs.\"a.png\"]\nas = \"b.png\"\n"),
+    ] {
+        assert_eq!(judged(text, Origin::Project), Ok(()));
+        assert_eq!(
+            judged(text, Origin::User),
+            Err(format!("[{table}] is only valid in a project sdc.toml"))
+        );
+    }
+    assert_eq!(judged("[files]\n[inputs]\n", Origin::User), Ok(()));
+}
+
+/// A file that can't be read at all is refused, cleaned or not.
+#[test]
+fn a_version_or_a_preset_without_its_id_is_not_cleaned() {
+    for text in [
+        "schema_version = 9\nbogus = 1\n",
+        "schema_version = 0\n",
+        "schema_version = \"1\"\n",
+    ] {
+        assert!(typed_config(table(text), Origin::Project, "sdc.toml").is_err());
+    }
+    for text in [
+        "id = \"x\"\nversion = \"1\"\n",
+        "schema_version = 1\nid = 3\nversion = \"1\"\n",
+        "schema_version = 1\nid = \"x\"\n",
+    ] {
+        assert!(typed_preset(table(text), "p.toml").is_err(), "{text}");
+    }
+}
+
+#[test]
+fn each_choice_is_marked() {
+    use ChoiceId::*;
+    use Origin::{Preset as InPreset, Project, User};
+    let mut met = vec![];
+    let mut marks = |text: &str, origin: Origin, want: &[(&str, Option<ChoiceId>)]| {
+        let (_, list) = cleaned(text, origin);
+        let got: Vec<_> = list.iter().map(|s| (s.path.join("/"), s.choice)).collect();
+        let got: Vec<_> = got.iter().map(|(p, c)| (p.as_str(), *c)).collect();
+        assert_eq!(got, want, "{origin:?}\n{text}");
+        assert!(list.iter().all(|s| s.is_open() == s.choice.is_some()));
+        met.extend(list.iter().filter_map(|s| s.choice));
+    };
+    for origin in [Project, User] {
+        marks(
+            "target = \"cs\"\npreset = \"vanilla-quality\"\n",
+            origin,
+            &[],
+        );
+        marks("target = \"skyrim\"\n", origin, &[("target", Some(Target))]);
+        marks("targt = \"cs\"\n", origin, &[("targt", Some(Target))]);
+        marks(
+            "targt = \"cs\"\ntarget = \"cs\"\n",
+            origin,
+            &[("targt", None)],
+        );
+        marks("preset = 3\n", origin, &[("preset", Some(Preset))]);
+        marks("prest = \"x\"\n", origin, &[("prest", Some(Preset))]);
+        marks(
+            "prest = \"x\"\npreset = \"x\"\n",
+            origin,
+            &[("prest", None)],
+        );
+    }
+    for (text, want) in [
+        (
+            "[export]\nalso = [\"cm\"]\nskip = [\"a\"]\nnames.cm = \"x\"\n",
+            &[][..],
+        ),
+        ("export = 3\n", &[("export", Some(Also))]),
+        ("[exprt]\nalso = [\"cm\"]\n", &[("exprt", Some(Also))]),
+        ("[exprt]\nalso = [\"cm\"]\n[export]\n", &[("exprt", None)]),
+        (
+            "[export]\nalso = [\"cm\", \"vanila\"]\n",
+            &[("export/also", Some(Also))],
+        ),
+        ("[export]\nalso = \"cm\"\n", &[("export/also", Some(Also))]),
+        (
+            "[export]\nalos = [\"cm\"]\n",
+            &[("export/alos", Some(Also))],
+        ),
+        (
+            "[export]\nalos = [\"cm\"]\nalso = []\n",
+            &[("export/alos", None)],
+        ),
+        ("[export]\nbogus = 1\n", &[("export/bogus", Some(Also))]),
+        ("[export]\nzip = true\n", &[("export/zip", None)]),
+        (
+            "[export]\nskip = [\"a\", 3]\n",
+            &[("export/skip", Some(Skip))],
+        ),
+        ("[export]\nskp = [\"a\"]\n", &[("export/skp", Some(Skip))]),
+        (
+            "[export]\nskp = [\"a\"]\nskip = []\n",
+            &[("export/skp", None)],
+        ),
+        (
+            "[export]\nnames = \"x\"\n",
+            &[("export/names", Some(Names))],
+        ),
+        (
+            "[export]\nnmes = { cm = \"x\" }\n",
+            &[("export/nmes", Some(Names))],
+        ),
+        (
+            "[export.names]\npbr = 1\nvanilla = 2\ncm = \"x\"\n",
+            &[
+                ("export/names/pbr", Some(Names)),
+                ("export/names/vanilla", Some(Names)),
+            ],
+        ),
+        (
+            "[export.names]\nvanila = \"x\"\n",
+            &[("export/names/vanila", Some(Names))],
+        ),
+        (
+            "[export.names]\nvanila = \"x\"\nvanilla = \"y\"\n",
+            &[("export/names/vanila", None)],
+        ),
+        (
+            "[export.names]\nbogus = \"x\"\n",
+            &[("export/names/bogus", Some(Also))],
+        ),
+        (
+            "[export.legacy]\nbrightnes = 1\n",
+            &[("export/legacy/brightnes", None)],
+        ),
+        ("inputs = 3\n", &[("inputs", Some(Alias))]),
+        (
+            "[input.\"a.png\"]\nas = \"b.png\"\n",
+            &[("input", Some(Alias))],
+        ),
+        (
+            "[input.\"a.png\"]\nas = \"b.png\"\n[inputs.\"c.png\"]\nas = \"d.png\"\n",
+            &[("input", None)],
+        ),
+        (
+            "[inputs]\n\"a.png\" = \"b.png\"\n",
+            &[("inputs/a.png", Some(Alias))],
+        ),
+        (
+            "[inputs.\"a.png\"]\nas = 3\n",
+            &[("inputs/a.png", Some(Alias))],
+        ),
+        (
+            "[inputs.\"a.png\"]\nsa = \"b.png\"\n",
+            &[("inputs/a.png", Some(Alias))],
+        ),
+        (
+            "[inputs.\"a.png\"]\nas = \"b.png\"\nass = \"c\"\n",
+            &[("inputs/a.png/ass", None)],
+        ),
+    ] {
+        marks(text, Project, want);
+    }
+    for (text, path) in [
+        ("[export]\nalso = [\"cm\"]\n", "export"),
+        ("[exprt]\nalso = [\"cm\"]\n", "exprt"),
+        ("[inputs.\"a.png\"]\nas = \"b.png\"\n", "inputs"),
+        ("[input.\"a.png\"]\nas = \"b.png\"\n", "input"),
+    ] {
+        marks(text, User, &[(path, Some(UserExport))]);
+    }
+
+    // `validation.mips` and `helper.fills` in the tables that hold settings.
+    for (head, at) in [
+        ("[defaults]\n", "defaults"),
+        ("[subtypes.diffuse]\n", "subtypes/diffuse"),
+        ("[files.\"a.png\"]\n", "files/a.png"),
+        (
+            "[[rules]]\nmatch = {}\n[rules.overrides]\nformat = \"bc7\"\n",
+            "rules/0/overrides",
+        ),
+    ] {
+        for (written, path, want) in [
+            (
+                "validation.mips = \"none\"",
+                "validation/mips",
+                Some(Checks),
+            ),
+            ("validation = 5", "validation", Some(Checks)),
+            ("validaton.mips = \"all\"", "validaton", Some(Checks)),
+            ("validaton = 5", "validaton", Some(Checks)),
+            ("validation.mpis = \"all\"", "validation/mpis", Some(Checks)),
+            ("validation_mips = \"all\"", "validation_mips", Some(Checks)),
+            (
+                "\"validation.mips\" = \"all\"",
+                "validation.mips",
+                Some(Checks),
+            ),
+            ("other.validation.mips = \"all\"", "other", Some(Checks)),
+            (
+                "validation.min_mip_psnr_db = 20",
+                "validation/min_mip_psnr_db",
+                None,
+            ),
+            (
+                "validaton.mips = \"all\"\nvalidation.mips = \"all\"",
+                "validaton",
+                None,
+            ),
+            ("packing.enabled = 3", "packing/enabled", None),
+        ] {
+            marks(
+                &format!("{head}{written}\n"),
+                Project,
+                &[(&format!("{at}/{path}"), want)],
+            );
+        }
+    }
+    for (written, path, want) in [
+        (
+            "helper.fills = [\"rmaos.r\", \"nope\"]",
+            "helper/fills",
+            Some(Fills),
+        ),
+        ("helper = 5", "helper", Some(Fills)),
+        ("helper.fils = [\"rmaos.r\"]", "helper/fils", Some(Fills)),
+        ("helpr.fills = [\"rmaos.r\"]", "helpr", Some(Fills)),
+        (
+            "helpr.fills = [\"rmaos.r\"]\nhelper.fills = []",
+            "helpr",
+            None,
+        ),
+        ("helper.role = \"bump\"", "helper/role", None),
+        ("subtype = \"rfaos\"", "subtype", None),
+        ("reencode = 1", "reencode", None),
+    ] {
+        let at = format!("files/a.png/{path}");
+        marks(
+            &format!("[files.\"a.png\"]\n{written}\n"),
+            Project,
+            &[(&at, want)],
+        );
+    }
+
+    // What goes with the table or rule around it, one entry for the whole.
+    let rule = "overrides.validation.mips = \"all\"\noverrides.format = \"bc7\"\n";
+    for (text, path, want) in [
+        (
+            format!("[[ruls]]\nmatch = {{}}\n{rule}"),
+            "ruls",
+            Some(Checks),
+        ),
+        (
+            "[filez.\"a.png\"]\nvalidation.mips = \"all\"\n".into(),
+            "filez",
+            Some(Checks),
+        ),
+        (
+            "[filez.\"a.png\"]\nhelper.fills = []\n".into(),
+            "filez",
+            Some(Fills),
+        ),
+        (
+            "[filez.\"a.png\"]\nformat = \"bc7\"\n".into(),
+            "filez",
+            None,
+        ),
+        (
+            "[subtypes.nope]\nvalidation.mips = \"all\"\n".into(),
+            "subtypes/nope",
+            Some(Checks),
+        ),
+        (
+            "[subtypes.nope]\nformat = \"bc7\"\n".into(),
+            "subtypes/nope",
+            None,
+        ),
+        (
+            "validation.mips = \"all\"\n".into(),
+            "validation",
+            Some(Checks),
+        ),
+        (
+            format!("[[rules]]\nmatch.glob = \"[\"\n{rule}"),
+            "rules/0",
+            Some(Checks),
+        ),
+        (
+            "[[rules]]\nmatch.glob = \"[\"\noverrides.validaton.mips = \"all\"\n".into(),
+            "rules/0",
+            Some(Checks),
+        ),
+        (
+            "[[rules]]\nmatch.glob = \"[\"\noverrides.packing.fill.ao = 3\n".into(),
+            "rules/0",
+            None,
+        ),
+    ] {
+        marks(&text, Project, &[(path, want)]);
+    }
+
+    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1\"\n";
+    for (written, path, want) in [
+        ("base = 3", "base", Some(PresetBase)),
+        ("bse = \"cs-quality\"", "bse", Some(PresetBase)),
+        ("bse = \"x\"\nbase = \"x\"", "bse", None),
+        ("target = \"cpm\"", "target", Some(PresetBase)),
+        ("targt = \"cs\"", "targt", Some(PresetBase)),
+        ("targt = \"cs\"\ntarget = \"cs\"", "targt", None),
+        (
+            "defaults.validation.mips = 1",
+            "defaults/validation/mips",
+            Some(Checks),
+        ),
+        ("exprt = 3", "exprt", None),
+    ] {
+        marks(&format!("{head}{written}\n"), InPreset, &[(path, want)]);
+    }
+
+    for c in &CHOICES {
+        assert!(met.contains(&c.id), "{:?} was never marked", c.id);
+        assert!(std::ptr::eq(c.id.row(), c));
+        assert!(![c.reason, c.meanwhile, c.write].contains(&""));
+    }
+    assert!(met.iter().all(|id| CHOICES.iter().any(|c| c.id == *id)));
+
+    // The entry as another process gets it, and once the user decided.
+    let (_, list) = cleaned("target = \"skyrim\"\n", Project);
+    assert_eq!(
+        list[0].text(),
+        "sdc.toml: skipped \"target = skyrim\": not a value for this setting"
+    );
+    let mut s: Skipped = serde_json::from_str(&serde_json::to_string(&list[0]).unwrap()).unwrap();
+    assert_eq!(s, list[0]);
+    s.settled = true;
+    assert!(!s.is_open() && s.choice == Some(Target));
+}
+
+/// Three rules, the middle one `rule`; cleaned, it must be the file without that rule.
+fn dropped(rule: &str, cause: &[&str], says: &str) {
+    let [first, last] = ["glow", "diffuse"].map(|st| {
+        format!("[[rules]]\nmatch = {{ suffix = \"zz\" }}\nsubtype = \"{st}\"\noverrides.alpha.threshold = 90\n")
+    });
+    let text = format!("{first}[[rules]]\n{rule}{last}");
+    let without = format!("{first}{last}");
+    assert!(strictly_refused(&text, Origin::Project), "loads: {rule}");
+    let (t, list) = cleaned(&text, Origin::Project);
+    assert_eq!(t, table(&without), "{rule}");
+    assert_eq!(list.len(), 1, "{rule}: {list:#?}");
+    assert_eq!(list[0].path, ["rules", "1"], "{rule}");
+    assert_eq!(list[0].cause, [&["rules", "1"], cause].concat(), "{rule}");
+    assert_eq!(
+        list[0].text(),
+        format!("sdc.toml [[rules]] #1: skipped the whole rule: {says}")
+    );
+
+    // The numbers of the kept rules are in memory only.
+    let (c, _) = typed_config(table(&text), Origin::Project, "sdc.toml").unwrap();
+    assert_eq!(
+        c.rules.iter().map(|r| r.at).collect::<Vec<_>>(),
+        [None, Some(2)]
+    );
+    let strict = ConfigFile::parse(&without, "sdc.toml").unwrap();
+    assert_eq!(
+        serde_json::to_string(&c).unwrap(),
+        serde_json::to_string(&strict).unwrap()
+    );
+    // `PresetRegistry::sha256` hashes this JSON.
+    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1\"\nbase = \"cs-quality\"\n";
+    let (p, _) = typed_preset(table(&format!("{head}{text}")), "p.toml").unwrap();
+    let strict: PresetFile = toml::from_str(&format!("{head}{without}")).unwrap();
+    assert_eq!(
+        serde_json::to_string(&p).unwrap(),
+        serde_json::to_string(&strict).unwrap()
+    );
+}
+
+#[test]
+fn a_rule_that_lost_a_condition_is_gone() {
+    let good = "overrides.alpha.threshold = 200\n";
+    for (rule, cause, says) in [
+        (good.to_string(), &["match"][..], "\"match\" is missing"),
+        (
+            format!("mtch = {{ suffix = \"n\" }}\n{good}"),
+            &["mtch"],
+            "\"mtch\": unknown setting; did you mean \"match\"?",
+        ),
+        (
+            format!("match = 3\n{good}"),
+            &["match"],
+            "\"match = 3\": not a value for this setting",
+        ),
+        (
+            format!("match = {{ sufix = \"n\" }}\n{good}"),
+            &["match", "sufix"],
+            "\"match.sufix\": unknown setting; did you mean \"suffix\"?",
+        ),
+        (
+            // One good condition does not save the rule.
+            format!("match = {{ suffix = \"n\", min_bit_depth = 300 }}\n{good}"),
+            &["match", "min_bit_depth"],
+            "\"match.min_bit_depth = 300\": not a value for this setting",
+        ),
+        (
+            format!("match = {{ subtypes = [\"diffuse\", \"rfaos\"] }}\n{good}"),
+            &["match", "subtypes"],
+            "\"match.subtypes = [\"diffuse\", \"rfaos\"]\": not a value for this setting",
+        ),
+        (
+            format!("match = {{}}\nsubtpe = \"glow\"\n{good}"),
+            &["subtpe"],
+            "\"subtpe\": unknown setting; did you mean \"subtype\"?",
+        ),
+        (
+            // The condition is named, not the override that comes before it in key order.
+            format!("match = {{}}\nsubtype = \"rfaos\"\noverrides.bogus = 1\n{good}"),
+            &["subtype"],
+            "\"subtype = rfaos\": not a value for this setting; did you mean \"rmaos\"?",
+        ),
+        (
+            "match = {}\noverrides.mips = { bake_clmp = 0.3 }\n".into(),
+            &["overrides", "mips", "bake_clmp"],
+            "\"overrides.mips.bake_clmp\": unknown setting; did you mean \"mips.bake_clamp\"?",
+        ),
+        (
+            "match = {}\noverides.format = \"bc7\"\n".into(),
+            &["overides"],
+            "\"overides\": unknown setting; did you mean \"overrides\"?",
+        ),
+        (
+            "match = {}\noverrides = { subtype = \"glow\" }\n".into(),
+            &["overrides", "subtype"],
+            "\"overrides.subtype\": set the type with `subtype =` on the rule, not in overrides",
+        ),
+    ] {
+        dropped(&rule, cause, says);
+    }
+    let bad_glob = "[[rules]]\nmatch.glob = \"**/[x\"\nsubtype = \"glow\"\n";
+    let (t, list) = cleaned(bad_glob, Origin::Project);
+    assert!(t.is_empty());
+    assert!(
+        list[0].text().starts_with(
+            "sdc.toml [[rules]] #0: skipped the whole rule: \"match.glob = **/[x\": bad glob '**/[x': "
+        ),
+        "{}",
+        list[0].text()
+    );
+
+    // A rule that keeps an effect loses only the unusable override.
+    for kept in ["subtype = \"glow\"\n", good] {
+        let (t, list) = cleaned(
+            &format!("[[rules]]\nmatch = {{}}\n{kept}overrides.format = \"bc9\"\n"),
+            Origin::Project,
+        );
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].path, ["rules", "0", "overrides", "format"]);
+        assert_eq!(t, table(&format!("[[rules]]\nmatch = {{}}\n{kept}")));
+    }
+}
+
+/// The first matching rule decides the type, so a rule without effect must be gone, and one without its condition must
+/// not reach the file. `match = {}` still matches every file, and a rule is reported by its number in the file.
+#[test]
+fn a_later_rule_decides_and_keeps_its_number() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("in");
+    std::fs::create_dir(&dir).unwrap();
+    image::ImageBuffer::from_fn(64, 64, |x, y| image::Rgb([x as u8 * 3, y as u8 * 3, 90]))
+        .save(dir.join("rock.png"))
+        .unwrap();
+    for broken in [
+        "match = { glob = \"[\" }\nsubtype = \"height\"\n",
+        "match = { sufix = \"n\" }\nsubtype = \"height\"\n",
+        "subtype = \"height\"\n",
+        "match = {}\noverrides.mips.bake_clmp = 0.3\n",
+    ] {
+        let text = format!(
+            "[[rules]]\nmatch.suffix = \"zz\"\nsubtype = \"normal\"\n[[rules]]\n{broken}\
+             [[rules]]\nmatch = {{}}\nsubtype = \"glow\"\noverrides.alpha.threshold = 90\n"
+        );
+        let (config, list) = typed_config(table(&text), Origin::Project, "sdc.toml").unwrap();
+        assert_eq!(list.len(), 1, "{broken}");
+        let mut r = BatchRequest::new(vec![dir.clone()], d.path().join("out"), Target::Cs);
+        r.project_config_inline = Some(config);
+        let rep = Reporter::new(Arc::new(VecSink::default()), "clean");
+        let plan = Engine::new()
+            .unwrap()
+            .plan(r, &rep, &CancelToken::default())
+            .unwrap();
+        let job = &plan.jobs[0];
+        let third = Provenance::Rule("project#2".into());
+        assert_eq!(job.profile.subtype, Subtype::Glow, "{broken}");
+        assert_eq!(job.provenance["subtype"], third, "{broken}");
+        assert_eq!(job.profile.alpha.threshold, 90);
+        assert_eq!(job.provenance["alpha.threshold"], third, "{broken}");
+    }
+}

@@ -279,17 +279,21 @@ fn rule_sources<'a>(ctx: &ResolveCtx<'a>, chain: &[&'a PresetFile]) -> Vec<(Stri
 /// Every rule of one source that matches, in file order: they layer field by field, so a later rule overrides only
 /// the fields it sets (owner ruling, DECISIONS AP10). While layering sub-type `st`, a rule that names another sub-type
 /// (`Rule::subtype`) does not match, so a `--set`/`[files]` sub-type drops it (carried fix 3, Note T10). `alpha` as
-/// in [`rule_matches`].
+/// in [`rule_matches`]. The number is the rule's in its file ([`Rule::at`]).
 fn matching<'a>(
     rules: &'a [Rule],
     f: &'a FileFacts,
     st: Option<Subtype>,
     alpha: Option<AlphaContent>,
 ) -> impl Iterator<Item = (usize, &'a Rule)> {
-    rules.iter().enumerate().filter(move |(_, r)| {
-        st.is_none_or(|s| r.subtype.is_none_or(|x| x == s))
-            && rule_matches(&r.matcher, f, st, alpha)
-    })
+    rules
+        .iter()
+        .enumerate()
+        .filter(move |(_, r)| {
+            st.is_none_or(|s| r.subtype.is_none_or(|x| x == s))
+                && rule_matches(&r.matcher, f, st, alpha)
+        })
+        .map(|(i, r)| (r.at.unwrap_or(i), r))
 }
 
 /// Whether `code` is acknowledged for this file: batch-wide `--allow`, or the file's own `allow`.

@@ -189,14 +189,14 @@ fn an_external_change_needs_force_and_an_invalid_file_is_read_only() {
     assert_eq!(bad.save(true), Err(SaveError::ReadOnly));
 }
 
-/// Note FM: a removed key makes the file read-only with the engine's fix in the error, and the file keeps its bytes.
+/// A type Tessalith doesn't know makes the file read-only with the engine's error, and the file keeps its bytes.
 #[test]
-fn a_removed_key_opens_read_only_and_keeps_the_file() {
+fn an_unknown_type_opens_read_only_and_keeps_the_file() {
     let text = "[subtypes.rfaos]\nformat = \"bc7\"\n";
     let (d, mut doc) = doc_with(text);
     assert!(doc.read_only());
     let e = doc.error().unwrap();
-    assert!(e.contains("rfaos") && e.contains("skin_rfaos"), "{e}");
+    assert!(e.contains("unknown variant `rfaos`"), "{e}");
     doc.set_target(Target::Cs);
     assert!(!doc.is_dirty());
     assert_eq!(doc.save(true), Err(SaveError::ReadOnly));
@@ -206,21 +206,18 @@ fn a_removed_key_opens_read_only_and_keeps_the_file() {
     );
 }
 
-/// Ruling FR-a: a 1.x project the GUI wrote in bulk names every removed key at once, not one per reload.
+/// A project with keys that a past version read opens read-only, with the engine's plain error for the first of them.
 #[test]
-fn every_removed_key_of_a_1x_project_is_named_at_once() {
+fn a_1x_project_opens_read_only_with_the_first_unknown_key() {
     let (_d, doc) = doc_with(
         "[files.\"a.png\"]\ndrop_top_mip = true\n[files.\"b.png\"]\ndrop_top_mip = true\nresize = \"pot-down\"\n",
     );
     assert!(doc.read_only());
     let e = doc.error().unwrap();
-    for k in [
-        "files.\"a.png\".drop_top_mip",
-        "files.\"b.png\".drop_top_mip",
-        "files.\"b.png\".resize",
-    ] {
-        assert!(e.contains(k), "{k}: {e}");
-    }
+    assert!(
+        e.ends_with("[files.\"a.png\"]: unknown field 'drop_top_mip'"),
+        "{e}"
+    );
 }
 
 /// Note FM16: a project-wide `[defaults]` fill makes the file read-only; the hint says to delete the line by hand.

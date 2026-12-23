@@ -17,6 +17,7 @@ pub mod bake;
 pub mod checks;
 pub mod codes;
 pub mod config;
+pub mod config_clean;
 pub(crate) mod coverage;
 pub mod cube;
 pub use texcore::dds;
@@ -46,6 +47,7 @@ mod mip_quality;
 #[cfg(test)]
 mod mip_render;
 pub mod mips;
+pub mod nearest;
 pub mod ops;
 pub mod overrides;
 pub mod pack;

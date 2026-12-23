@@ -806,7 +806,7 @@ impl ProjectDoc {
         }
     }
 
-    /// The document as the engine parses it (version and removed-key checks included, Note FM10).
+    /// The document as the engine parses it (`migrate`'s checks included).
     pub fn config(&self) -> Result<ConfigFile, String> {
         #[cfg(feature = "test-hooks")]
         CONFIG_PARSES.with(|c| c.set(c.get() + 1));

@@ -2009,7 +2009,7 @@ fn set_reencode_true_converts_a_dds_input() {
 }
 
 /// Note FM29: an NPOT file converts at its power-of-two size (48x40 becomes 32x16, exit 0); the 1.x
-/// `resize = pot-down` is refused with a hint.
+/// `resize = pot-down` is refused.
 #[test]
 fn an_npot_file_converts_at_its_power_of_two_size() {
     let fx = Fx::new();
@@ -2029,7 +2029,7 @@ fn an_npot_file_converts_at_its_power_of_two_size() {
     ]);
     assert_ne!(code(&o), 0);
     assert!(
-        text(&o.stderr).contains("power of two is automatic"),
+        text(&o.stderr).contains("unknown variant `pot-down`"),
         "{}",
         text(&o.stderr)
     );
@@ -2584,8 +2584,7 @@ fn a_file_the_export_did_not_write_is_named_on_stderr() {
 }
 
 /// Task 10 M3: `[export]` is read on every convert, but without `also` a valid table changes nothing, and a
-/// malformed one is a config error (exit 2) as any bad `sdc.toml` is. Note FM: so is the removed `zip` key, which
-/// the error names.
+/// malformed one is a config error (exit 2) as any bad `sdc.toml` is.
 #[test]
 fn an_export_table_without_also_stays_plain_or_fails_as_config() {
     let fx = Fx::new();
@@ -2596,8 +2595,7 @@ fn an_export_table_without_also_stays_plain_or_fails_as_config() {
     assert!(fx.dds("textures/clutter/cup.dds").exists());
     assert!(!fx.dds("in PBR").exists());
     for (cfg, named) in [
-        ("[export]\nzip = true\n", "export.zip: removed in 2.0"),
-        ("[export]\nzip = \"yes\"\n", "export.zip: removed in 2.0"),
+        ("[export]\nzip = true\n", "unknown field `zip`"),
         ("[export]\nbogus = 1\n", "bogus"),
     ] {
         let fx = Fx::new();

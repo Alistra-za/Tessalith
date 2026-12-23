@@ -2,12 +2,11 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use engine::api::{BatchRequest, OnExisting, PropertyGroup};
 use engine::codes::Code;
-use engine::config::{Subtype, Target};
-use engine::overrides::{is_selector, parse_set, to_patch, Scope, SetOverride, SUBTYPE_FIELD};
+use engine::config::Target;
+use engine::overrides::{is_selector, parse_set, Scope, SetOverride, SUBTYPE_FIELD};
 use engine::policy::AcceptSuggestions;
-use engine::presets::{chain_doc, finish_profile, merge_json, PresetError, PresetRegistry};
+use engine::presets::PresetRegistry;
 use engine::schemas::SchemaKind;
-use serde_json::Value;
 use std::path::PathBuf;
 
 /// `sdc --version`: the engine version, then each vendored encoder's version, one per line.
@@ -466,30 +465,13 @@ pub fn parse_bytes(s: &str) -> Result<u64, String> {
     }
 }
 
-fn sample_doc() -> Result<Value, PresetError> {
-    let presets = PresetRegistry::builtin()?;
-    Ok(chain_doc(
-        &presets.chain("cs-quality")?,
-        &[],
-        Subtype::Diffuse,
-    ))
-}
-
 /// Whether a profile can hold `o`'s value. The engine makes the same test before a run, on every type, but stops at the
-/// first bad value (Note PT). One type is enough here: a value's form does not depend on the type, and the engine's
-/// test includes this one, so nothing is refused that a run would accept.
-fn check_value(doc: &Value, o: &SetOverride) -> Result<(), String> {
+/// first bad value (Note PT); it includes this one, so nothing is refused that a run would accept.
+fn check_value(o: &SetOverride) -> Result<(), String> {
     if o.field == SUBTYPE_FIELD || is_selector(&o.field) || matches!(o.scope, Scope::Set(_)) {
         return Ok(());
     }
-    let mut doc = doc.clone();
-    merge_json(&mut doc, &to_patch(&o.field, &o.value));
-    match finish_profile(doc, Target::Cs, Subtype::Diffuse) {
-        Ok(_) => Ok(()),
-        // Without the variant's own `invalid profile: `: the value came from the command line.
-        Err(PresetError::Invalid(m)) => Err(m),
-        Err(e) => Err(e.to_string()),
-    }
+    engine::config_clean::check_value(&o.field, &o.value)
 }
 
 /// The folder `[files]` keys are relative to. Without a config yet, the first input folder is where one would be read
@@ -523,16 +505,13 @@ pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, Str
     r.user_presets = engine::presets::user_presets_dir();
     // Ruling FR-a: every bad `--set` and `--allow` in one error, so a pasted 1.x command is fixed in one pass.
     let mut bad = vec![];
-    if !b.set.is_empty() {
-        let doc = sample_doc().map_err(|e| e.to_string())?;
-        for s in &b.set {
-            match parse_set(s) {
-                Ok(o) => match check_value(&doc, &o) {
-                    Ok(()) => r.overrides.push(o),
-                    Err(e) => bad.push(format!("--set '{s}': {e}")),
-                },
-                Err(e) => bad.push(e),
-            }
+    for s in &b.set {
+        match parse_set(s) {
+            Ok(o) => match check_value(&o) {
+                Ok(()) => r.overrides.push(o),
+                Err(e) => bad.push(format!("--set '{s}': {e}")),
+            },
+            Err(e) => bad.push(e),
         }
     }
     for a in &b.allow {
@@ -557,7 +536,9 @@ pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::config::Subtype;
     use engine::overrides::FIELD_PATHS;
+    use serde_json::Value;
 
     #[test]
     fn parse_bytes_units() {

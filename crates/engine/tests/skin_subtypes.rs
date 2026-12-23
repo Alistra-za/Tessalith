@@ -649,17 +649,11 @@ fn the_old_rfaos_id_is_not_read() {
         .unwrap()
         .plan(req(&d, Target::Cs, &[]), &rep, &CancelToken::default())
         .err()
-        .expect("a removed sub-type id is refused")
+        .expect("an unknown sub-type id is refused")
         .to_string();
-    assert!(
-        err.contains("subtypes.rfaos: removed in 2.0") && err.contains("skin_rfaos"),
-        "{err}"
-    );
+    assert!(err.contains("unknown variant `rfaos`"), "{err}");
     let e = engine::overrides::parse_set("subtype=rfaos").unwrap_err();
-    assert!(
-        e.contains("removed in 2.0") && e.contains("skin_rfaos"),
-        "{e}"
-    );
+    assert!(e.ends_with("unknown type 'rfaos'"), "{e}");
 }
 
 /// `_wet` is not a §6.1 suffix (only `join_skin_wet` splits it, in a cs Advanced skin set) and is no vocabulary term.

@@ -67,7 +67,8 @@ pub enum PresetError {
     Invalid(String),
     /// A configuration the registry or the config loader refuses (an invalid or conflicting suffix alias, spec §3.7,
     /// a user preset under the reserved id `sdc-base`, or one table setting `alpha.exact_opaque` and
-    /// `encoder.channel_guard.a` to different values, Note LR); the message starts `CFG-INVALID:`.
+    /// `encoder.channel_guard.a` to different values, Note LR); the message starts `CFG-INVALID:`. Or a table that only a
+    /// project may hold, found in the user config (`config_clean::judge`).
     #[error("{0}")]
     Alias(String),
 }
@@ -155,6 +156,10 @@ pub struct Rule {
     #[serde(default)]
     #[schemars(schema_with = "crate::schemas::rule_overrides_schema")]
     pub overrides: Value,
+    /// The rule's number in its file, when the rules before it are not all here (`config_clean`); `None` = its position.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub at: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -182,6 +187,29 @@ pub struct PresetFile {
     /// Exact suffix aliases (spec §3.7, DECISIONS Note G): `alias = "canonical"`, e.g. `rmaosultrahigh = "rmaos"`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub suffix_aliases: BTreeMap<String, String>,
+}
+
+impl PresetFile {
+    /// The checks of `migrate`, then deserialised. `label` names the file in errors.
+    pub(crate) fn from_table(raw: toml::Table, label: &str) -> Result<PresetFile, PresetError> {
+        let checked =
+            crate::migrate::migrate_preset(toml::Value::Table(raw)).map_err(|e| match e {
+                crate::migrate::MigrateError::Newer { found, .. } => {
+                    PresetError::NewerSchema(found)
+                }
+                e => PresetError::Parse(format!("{label}: {e}")),
+            })?;
+        let mut p: PresetFile = checked
+            .try_into()
+            .map_err(|e: toml::de::Error| PresetError::Parse(e.to_string()))?;
+        alias_tables(
+            &format!("preset '{}' ({label})", p.id),
+            &mut p.defaults,
+            &mut p.subtypes,
+            p.rules.iter_mut().map(|r| &mut r.overrides),
+        )?;
+        Ok(p)
+    }
 }
 
 /// User config (%APPDATA%\sdc\config.toml) and project config (sdc.toml / --config).
@@ -324,12 +352,17 @@ impl ConfigFile {
         Self::parse(&text, &path.display().to_string())
     }
 
-    /// A config file's text (`origin` names it in errors): BOM stripped, the version and removed-key checks, then
-    /// deserialised.
+    /// A config file's text (`origin` names it in errors), BOM stripped.
     pub fn parse(text: &str, origin: &str) -> Result<ConfigFile, PresetError> {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let raw: toml::Table =
+            toml::from_str(text).map_err(|e| PresetError::Parse(format!("{origin}: {e}")))?;
+        Self::from_table(raw, origin)
+    }
+
+    /// The checks of `migrate`, then deserialised.
+    pub(crate) fn from_table(raw: toml::Table, origin: &str) -> Result<ConfigFile, PresetError> {
         let bad = |m: String| PresetError::Parse(format!("{origin}: {m}"));
-        let raw: toml::Table = toml::from_str(text).map_err(|e| bad(e.to_string()))?;
         let checked =
             crate::migrate::migrate_config(toml::Value::Table(raw)).map_err(|e| match e {
                 crate::migrate::MigrateError::Newer { found, .. } => {
@@ -400,6 +433,13 @@ fn alias_tables<'a>(
     Ok(())
 }
 
+pub(crate) const NON_FINITE: &str = "not a finite number (inf, -inf and nan are refused)";
+
+/// A setting written as `"alpha.policy" = ...`.
+pub(crate) fn quoted_key(field: &str) -> String {
+    format!("'{field}' is written as one quoted key; use a nested table or an unquoted dotted key")
+}
+
 /// One `[files]` entry as `Scope::Path` overrides (leaf order) and its `allow` codes, if it lists any.
 pub(crate) fn file_entry(
     key: &str,
@@ -429,9 +469,7 @@ pub(crate) fn file_entry(
     }
     // `leaf_paths` skips nulls, which only a non-finite number makes (audit #8, Note BC).
     if crate::overrides::non_finite(&entry) {
-        return Err(bad(
-            "not a finite number (inf, -inf and nan are refused)".into()
-        ));
+        return Err(bad(NON_FINITE.into()));
     }
     let mut paths = vec![];
     leaf_paths(&entry, "", &mut paths);
@@ -444,11 +482,7 @@ pub(crate) fn file_entry(
             .split('.')
             .try_fold(&entry, |v, part| v.get(part))
             .cloned()
-            .ok_or_else(|| {
-                bad(format!(
-                    "'{field}' is written as one quoted key; use a nested table or an unquoted dotted key"
-                ))
-            })?;
+            .ok_or_else(|| bad(quoted_key(&field)))?;
         if field == crate::overrides::REENCODE_FIELD && !value.is_boolean() {
             return Err(bad("reencode takes true or false".into()));
         }
@@ -685,6 +719,43 @@ fn same_file(source: &Source, path: &Path) -> bool {
     ))
 }
 
+/// Why `alias = "canonical"` is no suffix alias, by itself (spec §3.7): an alias is `[a-z0-9]+`, is neither a §6.1 suffix
+/// nor an exporter vocabulary term (§4.4), and maps to a §6.1 suffix.
+pub(crate) fn alias_fault(alias: &str, canonical: &str) -> Option<String> {
+    let lower = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    if alias.is_empty() || !alias.bytes().all(lower) {
+        Some(format!(
+            "suffix alias '{alias}' must be lower-case ASCII letters and digits, without '_'"
+        ))
+    } else if SUFFIXES.contains(&alias) {
+        Some(format!("suffix alias '{alias}' is a canonical suffix"))
+    } else if alias == crate::group::GENERATED {
+        Some("suffix alias 'generated' is the generated-file marker".into())
+    } else if alias == "orm" {
+        Some("suffix alias 'orm' is an exporter vocabulary term: orm is a built-in packing input (AO, roughness, metallic); remove the alias".into())
+    } else if crate::group::is_vocabulary(alias) {
+        Some(format!(
+            "suffix alias '{alias}' is an exporter vocabulary term"
+        ))
+    } else if crate::group::DETAIL_SPELLINGS.contains(&alias) {
+        Some(format!("suffix alias '{alias}' is a detail map name"))
+    } else if !SUFFIXES.contains(&canonical) {
+        Some(format!(
+            "suffix alias '{alias}' maps to '{canonical}', which is not a canonical suffix"
+        ))
+    } else {
+        None
+    }
+}
+
+/// The built-in presets, read once.
+pub(crate) fn embedded() -> &'static PresetRegistry {
+    static EMBEDDED: std::sync::OnceLock<PresetRegistry> = std::sync::OnceLock::new();
+    EMBEDDED.get_or_init(|| {
+        PresetRegistry::builtin().expect("embedded presets are valid (tests/presets.rs)")
+    })
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PresetRegistry {
     presets: BTreeMap<String, PresetFile>,
@@ -719,26 +790,7 @@ impl PresetRegistry {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let raw: toml::Table =
             toml::from_str(text).map_err(|e| PresetError::Parse(e.to_string()))?;
-        // The version and removed-key checks run before deserialising.
-        let checked =
-            crate::migrate::migrate_preset(toml::Value::Table(raw)).map_err(|e| match e {
-                crate::migrate::MigrateError::Newer { found, .. } => {
-                    PresetError::NewerSchema(found)
-                }
-                e => PresetError::Parse(format!("{}: {e}", source.label())),
-            })?;
-        let toml::Value::Table(table) = checked else {
-            return Err(PresetError::Parse("a preset file is a TOML table".into()));
-        };
-        let mut p: PresetFile = toml::Value::Table(table.clone())
-            .try_into()
-            .map_err(|e: toml::de::Error| PresetError::Parse(e.to_string()))?;
-        alias_tables(
-            &format!("preset '{}' ({})", p.id, source.label()),
-            &mut p.defaults,
-            &mut p.subtypes,
-            p.rules.iter_mut().map(|r| &mut r.overrides),
-        )?;
+        let p = PresetFile::from_table(raw.clone(), source.label())?;
         if source != Source::Builtin && p.id == BASE_ID {
             return Err(PresetError::Alias(format!(
                 "CFG-INVALID: preset id '{BASE_ID}' from {} is reserved for the built-in base profile, already loaded from {SOURCE_BUILTIN}",
@@ -760,50 +812,17 @@ impl PresetRegistry {
             self.alias_owner.insert(alias.clone(), id.clone());
         }
         self.sources.insert(id.clone(), source);
-        self.tables.insert(id.clone(), table);
+        self.tables.insert(id.clone(), raw);
         self.presets.insert(id.clone(), p);
         Ok(id)
     }
 
-    /// Spec §3.7: an alias is `[a-z0-9]+`, is neither a §6.1 suffix nor an exporter vocabulary term (§4.4),
-    /// maps to a §6.1 suffix and is unique across loaded presets.
+    /// Spec §3.7: every alias passes [`alias_fault`] and is unique across loaded presets.
     fn check_aliases(&self, p: &PresetFile) -> Result<(), PresetError> {
         let bad = |m: String| PresetError::Alias(format!("CFG-INVALID: preset '{}': {m}", p.id));
         for (alias, canonical) in &p.suffix_aliases {
-            if alias.is_empty()
-                || !alias
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            {
-                return Err(bad(format!(
-                    "suffix alias '{alias}' must be lower-case ASCII letters and digits, without '_'"
-                )));
-            }
-            if SUFFIXES.contains(&alias.as_str()) {
-                return Err(bad(format!("suffix alias '{alias}' is a canonical suffix")));
-            }
-            if alias == crate::group::GENERATED {
-                return Err(bad(
-                    "suffix alias 'generated' is the generated-file marker".into()
-                ));
-            }
-            if alias == "orm" {
-                return Err(bad(
-                    "suffix alias 'orm' is an exporter vocabulary term: orm is a built-in packing input (AO, roughness, metallic); remove the alias".into(),
-                ));
-            }
-            if crate::group::is_vocabulary(alias) {
-                return Err(bad(format!(
-                    "suffix alias '{alias}' is an exporter vocabulary term"
-                )));
-            }
-            if crate::group::DETAIL_SPELLINGS.contains(&alias.as_str()) {
-                return Err(bad(format!("suffix alias '{alias}' is a detail map name")));
-            }
-            if !SUFFIXES.contains(&canonical.as_str()) {
-                return Err(bad(format!(
-                    "suffix alias '{alias}' maps to '{canonical}', which is not a canonical suffix"
-                )));
+            if let Some(m) = alias_fault(alias, canonical) {
+                return Err(bad(m));
             }
             if let Some(owner) = self.alias_owner.get(alias).filter(|o| **o != p.id) {
                 return Err(bad(format!(
@@ -1020,13 +1039,8 @@ impl PresetRegistry {
     /// where `sdc-base` is the built-in base (user presets cannot replace it); a registry without one (e.g.
     /// `PresetRegistry::default()`) falls back on the embedded built-in base. Never fails.
     pub fn base_profile(&self, target: Target, subtype: Subtype) -> Profile {
-        static EMBEDDED: std::sync::OnceLock<PresetRegistry> = std::sync::OnceLock::new();
         self.profile(BASE_ID, target, subtype).unwrap_or_else(|_| {
-            EMBEDDED
-                .get_or_init(|| {
-                    PresetRegistry::builtin()
-                        .expect("embedded presets are valid (tests/presets.rs)")
-                })
+            embedded()
                 .profile(BASE_ID, target, subtype)
                 .expect("embedded sdc-base is valid for every sub-type (tests/presets.rs)")
         })
@@ -1111,6 +1125,26 @@ pub fn chain_doc(chain: &[&PresetFile], configs: &[&ConfigFile], st: Subtype) ->
     doc
 }
 
+/// The profile fields a defaults table can't set, and why (backlog T10/T11): `finish_profile` overwrites `subtype`,
+/// `target` and `category`, and the planner sets the others in memory.
+pub(crate) const PLANNER_KEYS: [(&str, &str); 6] = [
+    ("subtype", "it has no effect there"),
+    ("target", "it has no effect there"),
+    ("category", "it has no effect there"),
+    (
+        "resize_reference",
+        "the planner sets it itself and a hand-written value skews the size checks",
+    ),
+    (
+        "edge_evidence",
+        "the planner sets it from the scan; write mips.edge to decide an edge yourself",
+    ),
+    (
+        "format_requested",
+        "the planner records it from the resolved format request",
+    ),
+];
+
 /// Spec §3/§4/§8, audit EC-6 (Note BJ): the checks the batch and the GUI preset creator share. Every rule of `chain` and
 /// of `configs` compiles its glob (audit #7), leaves `subtype` out of its overrides (EC-4) and names only known
 /// fields; every sub-type's profile ([`chain_doc`]) deserialises under `target`, alone and with each rule applied.
@@ -1120,8 +1154,6 @@ pub fn check_chain(
     target: Target,
 ) -> Result<(), PresetError> {
     let invalid = PresetError::Invalid;
-    // Backlog T10/T11: `finish_profile` overwrites `subtype`, `target` and `category`, and the planner sets
-    // `resize_reference` in memory; a hand-written value in a defaults table would do nothing or skew DIM-*.
     let tables = chain
         .iter()
         .map(|p| (format!("preset '{}'", p.id), &p.defaults, &p.subtypes))
@@ -1137,25 +1169,8 @@ pub fn check_chain(
                 .map(|(st, v)| (format!("[subtypes.{}]", st.id()), v)),
         );
         for (table, v) in each {
-            for key in [
-                "subtype",
-                "target",
-                "category",
-                "resize_reference",
-                "edge_evidence",
-                "format_requested",
-            ] {
+            for (key, why) in PLANNER_KEYS {
                 if v.get(key).is_some() {
-                    let why = match key {
-                        "resize_reference" => {
-                            "the planner sets it itself and a hand-written value skews the size checks"
-                        }
-                        "edge_evidence" => {
-                            "the planner sets it from the scan; write mips.edge to decide an edge yourself"
-                        }
-                        "format_requested" => "the planner records it from the resolved format request",
-                        _ => "it has no effect there",
-                    };
                     return Err(invalid(format!("{at} {table}: '{key}': {why}; remove it")));
                 }
             }
@@ -1167,13 +1182,13 @@ pub fn check_chain(
             p.rules
                 .iter()
                 .enumerate()
-                .map(|(i, r)| (format!("preset '{}' rule #{i}", p.id), r))
+                .map(|(i, r)| (format!("preset '{}' rule #{}", p.id, r.at.unwrap_or(i)), r))
         })
         .chain(configs.iter().flat_map(|c| {
             c.rules
                 .iter()
                 .enumerate()
-                .map(|(i, r)| (format!("config rule #{i}"), r))
+                .map(|(i, r)| (format!("config rule #{}", r.at.unwrap_or(i)), r))
         }))
         .collect();
     for (at, r) in &rules {
