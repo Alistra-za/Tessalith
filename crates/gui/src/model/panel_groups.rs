@@ -7,7 +7,8 @@ use super::fields::{
     cube_views, edge_view, exr_straight_view, field_hidden, field_views, filter_view, levels_view,
     mips_on, no_effect_reason, FieldView, BAKE_LIMIT, BC1_WEIGHTING, BC3_SEARCH, CHANNEL_GUARD,
     CUBE_FIELDS, EDGE_FIELD, EFFORT_FIELDS, EXR_STRAIGHT_FIELD, FIELDS, FILTER_FIELD,
-    FLOW_ALPHA_LOCK, GUARD_FIELDS, LEVELS_FIELD, MSN_SOURCE, PACKED_LOCK, SEARCH_FIELDS, WEIGHTING,
+    FLOW_ALPHA_LOCK, GUARD_FIELDS, LEVELS_FIELD, MSN_SOURCE, PACKED_LOCK, SEARCH_FIELDS,
+    UNIT_BASE_LABEL, UNIT_BASE_LOCKS, VARIANCE_BAKE, WEIGHTING,
 };
 use crate::settings::GuiSettings;
 use crate::ui::settings_panel::option_label;
@@ -104,7 +105,7 @@ pub fn panel_group(field: &str) -> Option<PanelGroup> {
         return None;
     }
     match field {
-        MSN_SOURCE | "mips.normal" | "mips.normal_base" | BAKE_LIMIT => Some(PanelGroup::NormalMap),
+        MSN_SOURCE | VARIANCE_BAKE | BAKE_LIMIT | "mips.normal_base" => Some(PanelGroup::NormalMap),
         "alpha.policy" | "alpha.threshold" | "alpha.compare" | "mips.coverage"
         | "encoder.bc1_alpha" | "alpha.parallax" => Some(PanelGroup::Alpha),
         "resize" | "resize_relative_to" | "resize_floor" => Some(PanelGroup::Size),
@@ -162,7 +163,8 @@ fn shown(v: &Value) -> String {
 }
 
 /// The header summary of `g` over its rows in `views` (the texture panel's one-line value; the table is the plan's
-/// "Header summaries"). A locked row is left out; a group whose every row is locked reads "not used for this texture".
+/// "Header summaries"). A locked row is left out; a group whose every row is locked reads "not used for this texture",
+/// or names the unit length a normal's format forces (`UNIT_BASE_LOCKS`, Note PU).
 /// `changed` (LQ4): some row of the group shows its ↺ (`edited`), a locked one included, as `field_row` draws it.
 pub fn summary(
     g: PanelGroup,
@@ -201,9 +203,13 @@ pub fn summary(
         // Note PP: the alpha is used, by the flow.
         let mut locks = rows.iter().filter_map(|v| v.lock);
         let flow = locks.find(|l| [PACKED_LOCK, FLOW_ALPHA_LOCK].contains(l));
+        let unit = forced_unit(rows.iter().filter_map(|v| v.lock));
         return GroupSummary {
-            text: flow.unwrap_or(NOT_USED).into(),
-            hover: Some(hover),
+            text: flow
+                .or(unit.map(|_| UNIT_BASE_LABEL))
+                .unwrap_or(NOT_USED)
+                .into(),
+            hover: Some(unit.map_or(hover, Into::into)),
             changed,
             all_locked: true,
         };
@@ -224,6 +230,11 @@ pub fn summary(
         changed,
         all_locked: false,
     }
+}
+
+/// The first of `locks` that forces a normal to unit length: its group is in use although nothing in it can be changed.
+fn forced_unit<'a>(mut locks: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    locks.find(|l| UNIT_BASE_LOCKS.contains(l))
 }
 
 /// One unlocked row as a header summary reads it. `mixed` is a bulk row whose textures hold different values: it reads
@@ -282,15 +293,27 @@ fn summary_text(
                 }),
             ]),
         },
-        PanelGroup::NormalMap => join(vec![
-            named("mips.normal"),
-            named(MSN_SOURCE).map(|b| format!("baked in {b}")),
-            row(BAKE_LIMIT).map(|v| match v.value.as_f64() {
-                // Rust's `{}`, as the row's box writes it: a stored 1 is "1", not JSON's "1.0".
-                Some(x) if !v.mixed => format!("{} {x}", v.title),
-                _ => label(v),
-            }),
-        ]),
+        // Note PU: a texture a bake writes into names its switch, and its limit unless the switch is off; the base level
+        // is a normal map's.
+        PanelGroup::NormalMap => match row(VARIANCE_BAKE) {
+            Some(s) if !s.mixed && s.value.as_bool() == Some(false) => format!("{} off", s.title),
+            Some(s) => join(vec![
+                Some(if s.mixed {
+                    label(s)
+                } else {
+                    format!("{} on", s.title)
+                }),
+                row(BAKE_LIMIT).map(|v| match v.value.as_f64() {
+                    // Rust's `{}`, as the row's box writes it: a stored 1 is "1", not JSON's "1.0".
+                    Some(x) if !v.mixed => format!("{} {x}", v.title),
+                    _ => label(v),
+                }),
+            ]),
+            None => join(vec![
+                named("mips.normal_base"),
+                named(MSN_SOURCE).map(|b| format!("baked in {b}")),
+            ]),
+        },
         PanelGroup::Size => match size_no_effect {
             Some(why) => why.to_string(),
             None => match row("resize") {
@@ -350,11 +373,11 @@ pub fn bulk_summary_builds() -> usize {
 
 /// The header summary of `g` over the bulk panel's rows (`fields`: every row of the selection, any group). A row no
 /// selected texture can use (`applies == 0`) is a locked part: left out, and a group of only such rows reads "not
-/// used for these textures" (R1-9). A row whose textures hold different values reads "{Label}: mixed". `changed` is
-/// the single panel's rule (LQ4): some row of the group shows its ↺ (`edited > 0`, which counts only the textures the
-/// row reaches). `p` is the profile the panel's rows read their option labels from, and
-/// only that (TPC-T7-1): `size_no_effect` is the no-effect reason of Resize when every applying texture shares it, so
-/// one selection reads the same whichever texture is active. `g` is one of `bulk::BULK_GROUPS`.
+/// used for these textures" (R1-9), or names a forced unit length as `summary` does. A row whose textures hold
+/// different values reads "{Label}: mixed". `changed` is the single panel's rule (LQ4): some row of the group shows its
+/// ↺ (`edited > 0`, which counts only the textures the row reaches). `p` is the profile the panel's rows read their
+/// option labels from, and only that (TPC-T7-1): `size_no_effect` is the no-effect reason of Resize when every applying
+/// texture shares it, so one selection reads the same whichever texture is active. `g` is one of `bulk::BULK_GROUPS`.
 // shortcut: option labels (the Relative to slot names, the DDS tag list) come from one representative texture's
 // profile, as the bulk rows' editors do; upgrade if a selection mixing PBR and other maps must name slots per
 // texture.
@@ -401,9 +424,13 @@ pub fn bulk_summary(
             }
             _ => "Each row below says why it is not used.".to_string(),
         };
+        let unit = forced_unit(
+            rows.iter()
+                .flat_map(|f| f.skipped.iter().map(|(why, _)| why.as_str())),
+        );
         return GroupSummary {
-            text: NOT_USED_BULK.into(),
-            hover: Some(hover),
+            text: unit.map_or(NOT_USED_BULK, |_| UNIT_BASE_LABEL).into(),
+            hover: Some(unit.map_or(hover, Into::into)),
             changed,
             all_locked: true,
         };

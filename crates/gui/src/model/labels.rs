@@ -191,12 +191,15 @@ pub fn green_name(g: engine::config::GreenConvention) -> &'static str {
 pub const UNORM_LABEL: &str = "UNORM (as stored)";
 pub const UNORM_HOVER: &str = "The game reads the colours as stored. Right for everything except the colour maps of a PBR set under Community Shaders.";
 
-/// The Normal handling choice that bakes the normal's lost detail into roughness or gloss.
-pub const RENORM_BAKE_LABEL: &str = "Bake normal detail into roughness or gloss";
-pub const RENORM_BAKE_HOVER: &str = "The bake reads unit directions. Where they vary, the smaller mips gain roughness. On a plain normal in a complex material set, choosing this also reduces gloss in the smaller mips of the _m green channel.";
-
-/// Shown on Normal handling while the bake is active, beside `RENORM_BAKE_HOVER`.
-pub const VARIANCE_BAKE_HOVER: &str = "Keep as authored preserves average length in smaller XYZ tangent-space base and coat normal mips. The bake uses unit directions with either base setting.";
+/// The help of the Variance bake row (Note PU), on its label and its combo. `own_bumps`: only coat normals are shown,
+/// which bake their own directions and read no other file.
+pub fn variance_bake_help(own_bumps: bool) -> &'static str {
+    if own_bumps {
+        "Adds roughness in the smaller mipmaps where the normal map is bumpy, so distant bumps don't turn shiny. Uses this texture's own bumps."
+    } else {
+        "Adds roughness in the smaller mipmaps where the normal map is bumpy, so distant bumps don't turn shiny. Writes to this texture; the normal map is only read."
+    }
+}
 
 /// Words kept upper case (compared lower case).
 const INITIALISMS: [&str; 5] = ["ao", "uv", "rgb", "sss", "f0"];

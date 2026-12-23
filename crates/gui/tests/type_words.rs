@@ -851,16 +851,12 @@ fn the_owner_reads_these_words_verbatim() {
         "The game reads the colours as stored. Right for everything except the colour maps of a PBR set under Community Shaders."
     );
     assert_eq!(
-        RENORM_BAKE_LABEL,
-        "Bake normal detail into roughness or gloss"
+        variance_bake_help(false),
+        "Adds roughness in the smaller mipmaps where the normal map is bumpy, so distant bumps don't turn shiny. Writes to this texture; the normal map is only read."
     );
     assert_eq!(
-        RENORM_BAKE_HOVER,
-        "The bake reads unit directions. Where they vary, the smaller mips gain roughness. On a plain normal in a complex material set, choosing this also reduces gloss in the smaller mips of the _m green channel."
-    );
-    assert_eq!(
-        VARIANCE_BAKE_HOVER,
-        "Keep as authored preserves average length in smaller XYZ tangent-space base and coat normal mips. The bake uses unit directions with either base setting."
+        variance_bake_help(true),
+        "Adds roughness in the smaller mipmaps where the normal map is bumpy, so distant bumps don't turn shiny. Uses this texture's own bumps."
     );
     assert_eq!(
         AUTO_SHADER_FIRST,

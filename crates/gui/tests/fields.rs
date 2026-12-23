@@ -44,19 +44,17 @@ fn locks_say_why() {
     p.alpha.policy = AlphaPolicy::Cutout;
     assert_eq!(field_lock(Target::Vanilla, &p, "alpha.threshold"), None);
     let n = REG.base_profile(Target::Cs, Subtype::Normal);
-    assert_eq!(field_lock(Target::Cs, &n, "mips.normal"), None);
+    assert_eq!(field_lock(Target::Cs, &n, "mips.normal_base"), None);
     assert_eq!(
-        field_lock(Target::Cs, &p, "mips.normal"),
+        field_lock(Target::Cs, &p, "mips.normal_base"),
         Some("normal maps only")
     );
     // It is a normal map, with one way to handle it.
     let flow = REG.base_profile(Target::Cs, Subtype::HairNormalFlow);
-    for f in ["mips.normal", "mips.normal_base"] {
-        assert_eq!(
-            field_lock(Target::Cs, &flow, f),
-            Some("fixed for this type")
-        );
-    }
+    assert_eq!(
+        field_lock(Target::Cs, &flow, "mips.normal_base"),
+        Some("fixed for this type")
+    );
     // BC6H wins over the target for the tag; perceptual needs colour, no data alpha and BC7.
     let mut h = REG.base_profile(Target::Cs, Subtype::HdrSky);
     h.format = Format::Bc6hUf16;
@@ -261,7 +259,10 @@ fn size_is_a_group_and_header_stays_in_compression() {
     assert_eq!(panel_group("header"), Some(PanelGroup::Compression));
     assert_eq!(panel_group("mips.levels"), Some(PanelGroup::Mipmaps));
     assert_eq!(panel_group("mips.coverage"), Some(PanelGroup::Alpha));
-    assert_eq!(panel_group("mips.normal"), Some(PanelGroup::NormalMap));
+    assert_eq!(
+        panel_group("mips.variance_bake"),
+        Some(PanelGroup::NormalMap)
+    );
     let all = all_fields();
     for f in [
         "header",

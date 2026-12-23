@@ -1,13 +1,13 @@
 //! M6 Track F3a (design `2026-10-13-sdc-m6-f3a-design.md`): the multi-selection, the bulk edit plan and its
 //! commands. No egui types.
 use super::fields::{
-    all_fields, bc3_pair, effort_field, effort_write, encoding_options, field_view,
-    filter_option_lock, format_name, format_option_lock, hidden_reason, is_weighting,
+    all_fields, bake_limit_in_range, bc3_pair, effort_field, effort_write, encoding_options,
+    field_view, filter_option_lock, format_name, format_option_lock, hidden_reason, is_weighting,
     landscape_bc1_lock, no_effect_reason, packed_header_lock, packed_lock, requested_pair,
     type_lock, views_of, weighting_option_lock, weighting_options, weighting_value, FieldView,
-    BAKE_LIMIT, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD,
-    EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS, FLOW_FIELDS, GUARD_A_ALIAS, GUARD_FIELDS,
-    HEADER_OPTIONS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, WEIGHTING,
+    BAKE_LIMIT, BAKE_OFF, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD,
+    EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS, FLOW_FIELDS, GUARD_A_ALIAS,
+    GUARD_FIELDS, HEADER_OPTIONS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, VARIANCE_BAKE, WEIGHTING,
 };
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
@@ -108,6 +108,8 @@ pub struct BulkView {
     /// Note NS9: each EFFORT_RUNGS entry's hover of the mixed Effort row, built with the view so a frame that draws a
     /// tooltip rebuilds no plan; empty while no row reads mixed formats.
     pub effort_hover: Vec<String>,
+    /// Every selected texture a bake writes into is a coat normal, which picks the Variance bake row's help (Note PU).
+    pub coats_only: bool,
 }
 
 pub const SKIP_NOT_NORMAL: &str = "not a normal map";
@@ -1116,10 +1118,16 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
     } else {
         None
     };
-    let mut receives_variance = false;
+    let (mut receives_variance, mut all_off) = (false, true);
     for k in keys {
         let job = m.item(k).and_then(|i| i.job.as_ref());
-        receives_variance |= job.is_some_and(|j| j.profile.subtype.receives_variance());
+        if let Some(j) = job.filter(|j| j.profile.subtype.receives_variance()) {
+            receives_variance = true;
+            let on = live
+                .and_then(|p| p.file_value(k, VARIANCE_BAKE))
+                .map_or_else(|| j.profile.bakes_variance(), |v| v == true);
+            all_off &= !on && bake_limit_in_range(&j.profile);
+        }
         let facts = facts_of(m, k);
         // One profile serialisation per texture, not one per row.
         let views = job.map_or_else(Vec::new, |j| views_of(&fields, m.target, j));
@@ -1196,10 +1204,14 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
             row.hover.push('\n');
             row.hover.push_str(&row.skipped_text());
         }
+        // Note PU: first, since the column cuts the note short.
+        if row.field == BAKE_LIMIT && receives_variance && all_off {
+            row.hover = format!("{BAKE_OFF} · {}", row.hover);
+        }
     }
-    // Note PS4: no Bake limit row over textures no bake can write; a receiver in a locked slot keeps it.
+    // Notes PS4, PU: no bake rows over textures no bake can write; a receiver in a locked slot keeps them.
     if !receives_variance {
-        rows.retain(|r| r.field != BAKE_LIMIT);
+        rows.retain(|r| ![VARIANCE_BAKE, BAKE_LIMIT].contains(&r.field));
     }
     rows
 }
@@ -1762,8 +1774,9 @@ impl AppModel {
         self.rejudge(&mut writes, to, |f| {
             matches!(f, BC1_WEIGHTING | "encoder.bc1_alpha")
         });
-        // Note PS4: a copied Texture type can leave a destination that no bake writes, so its own limit stays.
-        self.rejudge(&mut writes, to, |f| f == BAKE_LIMIT);
+        // Notes PS4, PU: a copied Texture type can leave a destination that no bake writes, so its own limit and switch
+        // stay.
+        self.rejudge(&mut writes, to, |f| matches!(f, VARIANCE_BAKE | BAKE_LIMIT));
         // Note PP: so can a copied format take a packed normal's legacy header away.
         self.rejudge(&mut writes, to, |f| f == "header");
         // Note NF4: the checks above and the copied value read landed plans, so a BC1/BC3 weighting is never decided
@@ -2253,7 +2266,13 @@ impl AppModel {
         } else {
             vec![]
         };
+        let coats_only = keys
+            .iter()
+            .filter_map(|k| self.item(k).and_then(|i| i.job.as_ref()))
+            .filter(|j| j.profile.subtype.receives_variance())
+            .all(|j| j.profile.subtype == Subtype::CoatNormal);
         let view = std::sync::Arc::new(BulkView {
+            coats_only,
             green,
             effort_hover,
             keys,

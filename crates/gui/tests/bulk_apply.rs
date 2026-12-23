@@ -248,18 +248,15 @@ fn the_report_says_how_many_were_written_and_why_the_rest_were_skipped() {
     let mut m = pbr_opened(d.path());
     m.apply_bulk_edit(
         &strings(&[ROCK, NORMAL]),
-        "mips.normal",
-        BulkOp::Set(json!("renormalize_bake")),
+        "mips.normal_base",
+        BulkOp::Set(json!("keep")),
     );
     assert_eq!(
         m.bulk.report.as_deref(),
-        Some("Normal handling: written to 1 of 2; locked on 1 of 2: normal maps only")
+        Some("Normal base level: written to 1 of 2; locked on 1 of 2: normal maps only")
     );
-    assert_eq!(
-        file(&m, NORMAL, "mips.normal"),
-        Some(json!("renormalize_bake"))
-    );
-    assert_eq!(file(&m, ROCK, "mips.normal"), None);
+    assert_eq!(file(&m, NORMAL, "mips.normal_base"), Some(json!("keep")));
+    assert_eq!(file(&m, ROCK, "mips.normal_base"), None);
 }
 
 /// R6: a Clear reaches a locked field (a stale `[files]` entry must be removable); a Set does not.
@@ -268,14 +265,9 @@ fn a_bulk_clear_is_not_blocked_by_a_field_lock() {
     let d = tempfile::tempdir().unwrap();
     let m = pbr_opened(d.path());
     let ks = strings(&[ROCK, NORMAL]);
-    let set = plan_bulk_edit(
-        &m,
-        &ks,
-        "mips.normal",
-        &BulkOp::Set(json!("renormalize_bake")),
-    );
+    let set = plan_bulk_edit(&m, &ks, "mips.normal_base", &BulkOp::Set(json!("keep")));
     assert!(matches!(set[0].1, Change::Skip(_)), "{set:?}");
-    let clear = plan_bulk_edit(&m, &ks, "mips.normal", &BulkOp::Clear);
+    let clear = plan_bulk_edit(&m, &ks, "mips.normal_base", &BulkOp::Clear);
     assert!(clear.iter().all(|(_, c)| *c == Change::Write), "{clear:?}");
 }
 
