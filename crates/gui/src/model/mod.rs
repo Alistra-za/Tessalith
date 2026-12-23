@@ -2718,18 +2718,29 @@ impl AppModel {
     /// full plan's settle writes it), or an edit since the last plan that landed (partial or full) is still planning
     /// and its partial either is out with `key`'s own `[files]` entry among the changed ones, or is not coming (a
     /// global edit, a `NeedsFull`), so every texture waits for the full plan. Otherwise a landed partial is current: it
-    /// planned every `[files]` entry changed since the last full plan.
-    pub(crate) fn plan_behind(&self, key: &str) -> bool {
-        // `[files]` keys fold Unicode case (Note BF), as `ProjectDoc` finds an entry.
-        let folded = key.to_lowercase();
-        let same = |d: &str| d == key || d.to_lowercase() == folded;
+    /// planned every `[files]` entry changed since the last full plan. `dirty` is `dirty_folded()`, taken once for all
+    /// the textures asked about.
+    pub(crate) fn plan_behind(&self, dirty: &HashSet<String>, key: &str) -> bool {
+        // An entry names its texture as `engine::overrides::path_key_matches` tells: any case (Note BF), and also
+        // without the extension.
+        let full = key.to_lowercase();
+        let stem = crate::project::without_ext(&full);
+        let same = |d: &str| {
+            let d = d.to_lowercase();
+            d == full || stem == Some(d.as_str())
+        };
         if self.follow.iter().any(|(f, _)| f.writes_to(same)) {
             return true;
         }
         if self.applied_seq >= self.edit_seq {
             return false;
         }
-        !self.partial_pending || self.dirty_keys.iter().any(|d| same(d))
+        !self.partial_pending || dirty.contains(&full) || stem.is_some_and(|s| dirty.contains(s))
+    }
+
+    /// `dirty_keys` in lower case, for `plan_behind`.
+    pub(crate) fn dirty_folded(&self) -> HashSet<String> {
+        self.dirty_keys.iter().map(|d| d.to_lowercase()).collect()
     }
 
     /// Note FL: a full plan (or the scan-database votes) is still out; Review says "Planning…" and an Export click

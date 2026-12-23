@@ -1160,8 +1160,36 @@ fn the_bake_rows_wait_for_a_type_change() {
             assert!(node.accesskit_node().is_disabled(), "{to:?}: {name}");
         }
         assert_eq!(h.query_all_by_label("Reset Variance bake").count(), 0);
+        support::instant_tips(&h.ctx);
+        let mark = h.get_by_label("Help: Variance bake").rect().center();
+        h.hover_at(mark);
+        h.run();
+        let general = "Writes to this texture; the normal map is only read.";
+        assert!(
+            h.query_by_label_contains(general).is_some(),
+            "{to:?}: an `_m` reads its set's normal map"
+        );
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.state_mut().handle_held(partial);
+        assert!(h.state().full_plan_pending(), "premise: only the partial");
+        h.run();
+        let receives = to == Some("complex_material");
+        let want = if receives {
+            Change::Write
+        } else {
+            Change::Skip(NOT_A_RECEIVER.into())
+        };
+        for op in [BulkOp::Set(json!(true)), BulkOp::Clear] {
+            let plan = plan_bulk_edit(h.state(), &keys, SWITCH, &op);
+            assert!(plan.iter().all(|(_, c)| *c == want), "{to:?}: {plan:?}");
+        }
+        assert_eq!(switch_shown(&h).is_some(), receives, "{to:?}: the partial");
+        if receives {
+            let combo = h.get_by_role_and_label(Role::ComboBox, "Variance bake");
+            assert!(!combo.accesskit_node().is_disabled(), "live again");
+            assert_eq!(hint(&h), format!("{SWITCHED_OFF} · applies to 2 of 2"));
+        }
         let m = h.state_mut();
-        m.handle_held(partial);
         m.handle_held(full);
         m.hold_plan_results = false;
         idle(m);
@@ -1206,6 +1234,103 @@ fn only_an_unknown_type_makes_the_bake_rows_wait() {
         "the type is copied too"
     );
     assert_eq!(own(&m, M), Some(json!(0.16)));
+}
+
+/// The engine reads `[files."clutter/bolt_m"]` as the entry of `bolt_m.png`, and an edit keeps that spelling. Catches a
+/// wait that looks the changed entry up by the texture's full name only, also when its last field, the type, is cleared.
+#[test]
+fn an_entry_without_the_extension_makes_the_bake_rows_wait_too() {
+    for to in [Some("diffuse"), None] {
+        let d = tempfile::tempdir().unwrap();
+        drop(project(d.path(), &[M, RMAOS], &[(RMAOS, ON)]));
+        let root = d.path().join("textures");
+        let toml = std::fs::read_to_string(root.join("sdc.toml")).unwrap();
+        let bare = toml.replace("clutter/bolt_m.png", "clutter/Bolt_m");
+        assert_ne!(bare, toml);
+        std::fs::write(root.join("sdc.toml"), bare).unwrap();
+        let mut m = support::opened_as_the_app(root, d.path().join("export"));
+        assert!(job(&m, M).profile.subtype.receives_variance(), "premise");
+        let _held = held_edit(&mut m, |m| match to {
+            Some(t) => m.set_field(M, "subtype", json!(t)),
+            None => m.clear_field(M, "subtype"),
+        });
+        assert!(m.dirty_keys.contains("clutter/Bolt_m"), "premise");
+        let keys = [M.to_string()];
+        for op in [BulkOp::Set(json!(true)), BulkOp::Clear] {
+            let plan = plan_bulk_edit(&m, &keys, SWITCH, &op);
+            assert_eq!(plan[0].1, Change::Skip(WAITING.into()), "{to:?} {op:?}");
+        }
+        m.apply_copy_settings(RMAOS, &keys, &[SWITCH.into()]);
+        assert_eq!(own_switch(&m, M), None, "{to:?}: copy");
+    }
+}
+
+/// A full plan that fails before the partial of a type change leaves the old jobs with no plan on its way. Catches writes
+/// decided from those jobs, a row that says to wait for a plan nobody runs, and one still off once the plan is run again.
+#[test]
+fn a_failed_plan_keeps_the_bake_rows_off_until_the_next_one() {
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    const AGAIN: &str = "The plan must run again first.";
+    for (keys, to) in [([M, M2], "diffuse"), ([WALL, DOOR], "complex_material")] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), &[M, M2, WALL, DOOR, RMAOS], &[(RMAOS, ON)]);
+        select(&mut m, &keys);
+        let keys = keys.map(str::to_string);
+        let (partial, _full) = held_edit(&mut m, |m| {
+            m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!(to)));
+        });
+        m.handle_held(WorkerMsg::Planned {
+            generation: m.generation(),
+            result: Err(PlanFailure {
+                message: "the input folder is gone".into(),
+                config: false,
+            }),
+        });
+        m.handle_held(partial);
+        m.dialog = None;
+        for field in [SWITCH, LIMIT] {
+            for op in [BulkOp::Set(json!(0.5)), BulkOp::Clear] {
+                for (k, c) in plan_bulk_edit(&m, &keys, field, &op) {
+                    assert_eq!(c, Change::Skip(AGAIN.into()), "{to}: {k} {field}");
+                }
+            }
+        }
+        m.apply_copy_settings(RMAOS, &keys, &[SWITCH.into()]);
+        assert_eq!(own_switch(&m, &keys[0]), None, "{to}: copy");
+        let view = m.bulk_view();
+        let row = view.rows.iter().find(|r| r.field == SWITCH).unwrap();
+        let note = "The plan must run again first · applies to 0 of 2";
+        assert_eq!(row.hover.lines().next(), Some(note), "{to}");
+        m.hold_plan_results = false;
+        m.replan();
+        idle(&mut m);
+        m.apply_bulk_edit(&keys, SWITCH, BulkOp::Set(json!(true)));
+        let on = (to == "complex_material").then_some(json!(true));
+        for k in &keys {
+            assert_eq!(own_switch(&m, k), on, "{to}: planned again");
+        }
+    }
+}
+
+/// An `_rmaos` that is off beside a diffuse whose new type is planned. Catches an off note that goes away for a texture no
+/// bake writes before or after, and one that stays for a texture about to become a receiver.
+#[test]
+fn a_type_change_outside_the_bake_keeps_the_bulk_off_note() {
+    for (to, off) in [("normal", true), ("complex_material", false)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), &[RMAOS, WALL], &[(RMAOS, OFF)]);
+        select(&mut m, &[RMAOS, WALL]);
+        let _held = held_edit(&mut m, |m| m.set_field(WALL, "subtype", json!(to)));
+        let view = m.bulk_view();
+        let row = view.rows.iter().find(|r| r.field == LIMIT).unwrap();
+        assert_eq!(row.skipped, [(WAITING.to_string(), 1)], "premise: {to}");
+        assert_eq!(
+            row.hover.starts_with(SWITCHED_OFF),
+            off,
+            "{to}: {}",
+            row.hover
+        );
+    }
 }
 
 /// Catches a reader that takes the type's default where `[defaults]` decides, and a reset or an undo that ends there.

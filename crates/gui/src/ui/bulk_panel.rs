@@ -464,7 +464,7 @@ fn row(
             .on_disabled_hover_text(r.hover.as_str());
     }
     if r.edited > 0
-        && reset_button(ui, reset_name(r.field, r.label))
+        && reset_button(ui, reset_name(r.field))
             .on_hover_text("Use the inherited value on every selected texture")
             .clicked()
     {

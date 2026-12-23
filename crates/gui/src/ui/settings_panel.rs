@@ -1505,7 +1505,7 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
             hint_label(ui, &provenance_text(&f.provenance));
         }
     };
-    if hint_and_reset(ui, f.edited, reset_name(f.field, f.label), hint) {
+    if hint_and_reset(ui, f.edited, reset_name(f.field), hint) {
         edit = Some(RowEdit::Clear);
     }
     ui.end_row();
@@ -1592,19 +1592,21 @@ fn hint_and_reset(
     .inner
 }
 
-/// The row whose name a field's ↺ carries (rule 8.4), if it carries one.
-// shortcut: the two bake rows only; upgrade by returning every row's label, with the tests that find a reset by "↺".
-pub(super) fn reset_name<'a>(field: &str, label: &'a str) -> Option<&'a str> {
-    matches!(field, VARIANCE_BAKE | BAKE_LIMIT).then_some(label)
+/// What a screen reader calls a field's ↺ (rule 8.4), if it has a name of its own. A fixed text: every frame asks.
+// shortcut: the two bake rows only; upgrade by naming every row's, with the tests that find a reset by "↺".
+pub(super) fn reset_name(field: &str) -> Option<&'static str> {
+    match field {
+        VARIANCE_BAKE => Some("Reset Variance bake"),
+        BAKE_LIMIT => Some("Reset Bake limit"),
+        _ => None,
+    }
 }
 
-/// A row's ↺, named "Reset {name}" for a screen reader.
+/// A row's ↺, called `name` (`reset_name`).
 pub(super) fn reset_button(ui: &mut egui::Ui, name: Option<&str>) -> egui::Response {
     let r = ui.small_button("↺");
     if let Some(name) = name {
-        r.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, r.enabled(), format!("Reset {name}"))
-        });
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, r.enabled(), name));
     }
     r
 }

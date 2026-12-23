@@ -16,7 +16,7 @@ use super::panel_groups::{bulk_summary, panel_group, GroupSummary, PanelGroup};
 use super::set_groups::GroupTarget;
 use super::sets::{
     locked_items, member_game_path, member_game_path_in, output_roots, slot_gives, slot_of,
-    SlotCommand, SlotKind, NOTHING, SLOT_LOCKED,
+    SlotCommand, SlotKind, NOTHING, PLAN_AGAIN, SLOT_LOCKED,
 };
 use super::{AppModel, Dialog, Selection, SetTarget};
 use engine::config::{AlphaPolicy, ColorTag, Format, MipFilter, Subtype, Target};
@@ -25,6 +25,7 @@ use engine::presets::Provenance;
 use engine::sets::{fold_id, same_id};
 use serde::Deserialize as _;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 /// F3a D1: every selected key of one kind, the active one included, in the order they were added. It is in effect
@@ -109,7 +110,8 @@ pub struct BulkView {
     /// Note NS9: each EFFORT_RUNGS entry's hover of the mixed Effort row, built with the view so a frame that draws a
     /// tooltip rebuilds no plan; empty while no row reads mixed formats.
     pub effort_hover: Vec<String>,
-    /// Every selected texture a bake writes into is a coat normal, which picks the Variance bake row's help (Note PU).
+    /// Every selected texture a bake writes into, or will once its new type is planned, is a coat normal, which picks
+    /// the Variance bake row's help (Note PU).
     pub coats_only: bool,
 }
 
@@ -831,8 +833,10 @@ fn judged_by(m: &AppModel, field: &str) -> Target {
 
 /// Note PU: why the bake rows take no write or reset on texture `k` now: whether a bake can write it is its type's to
 /// say, and the plan that shows its new type has not landed.
-fn bake_wait(m: &AppModel, k: &str, field: &str) -> Option<&'static str> {
-    (matches!(field, VARIANCE_BAKE | BAKE_LIMIT) && m.type_behind(k)).then_some(PLAN_WAIT)
+fn bake_wait(m: &AppModel, dirty: &HashSet<String>, k: &str, field: &str) -> Option<&'static str> {
+    matches!(field, VARIANCE_BAKE | BAKE_LIMIT)
+        .then(|| m.type_wait(dirty, k))
+        .flatten()
 }
 
 /// F3a D5: what a bulk edit of `field` does to each of `keys`, in order. Pure: the apply writes exactly this.
@@ -843,6 +847,7 @@ pub fn plan_bulk_edit(
     op: &BulkOp,
 ) -> Vec<(String, Change)> {
     let locked = locked_items(m);
+    let dirty = m.dirty_folded();
     let target = judged_by(m, field);
     keys.iter()
         .map(|k| {
@@ -853,7 +858,10 @@ pub fn plan_bulk_edit(
                 view.as_ref(),
                 field,
                 Some(op),
-                locked.get(k).map(String::as_str).or(bake_wait(m, k, field)),
+                locked
+                    .get(k)
+                    .map(String::as_str)
+                    .or(bake_wait(m, &dirty, k, field)),
                 target,
                 facts_of(m, k),
             )
@@ -1125,21 +1133,26 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
     } else {
         None
     };
+    let dirty = m.dirty_folded();
     let (mut receives_variance, mut all_off) = (false, true);
     for k in keys {
         let job = m.item(k).and_then(|i| i.job.as_ref());
-        let type_wait = m.type_behind(k).then_some(PLAN_WAIT);
+        let type_wait = m.type_wait(&dirty, k);
         if type_wait.is_some() {
-            all_off = false;
-            // A texture that becomes a receiver shows the rows at once, with the reason they wait.
-            receives_variance |= m.own_type(k).is_some_and(|t| t.receives_variance());
+            // A texture that becomes a receiver shows the rows at once, with the reason they wait. With no type of its
+            // own it may become one.
+            let own = m.own_type(k).map(|t| t.receives_variance());
+            receives_variance |= own == Some(true);
+            all_off &= own == Some(false);
         }
         if let Some(j) = job.filter(|j| j.profile.subtype.receives_variance()) {
             receives_variance = true;
             let own = |f| live.and_then(|p| p.file_value(k, f));
             let on = own(VARIANCE_BAKE).map_or_else(|| j.profile.bakes_variance(), |v| v == true);
             let limit = own(BAKE_LIMIT).and_then(|v| v.as_f64());
-            all_off &= !on && bake_limit_in_range(limit.unwrap_or(j.profile.mips.bake_clamp));
+            all_off &= type_wait.is_none()
+                && !on
+                && bake_limit_in_range(limit.unwrap_or(j.profile.mips.bake_clamp));
         }
         let facts = facts_of(m, k);
         // One profile serialisation per texture, not one per row.
@@ -1221,9 +1234,11 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
             row.hover.push_str(&row.skipped_text());
         }
         // Note PU: first, since the column cuts the note short.
-        let waits = row.applies == 0 && row.skipped.iter().any(|s| s.0 == PLAN_WAIT);
-        if waits {
-            row.hover = format!("{PLAN_WAIT} · {}", row.hover);
+        let wait = [PLAN_WAIT, PLAN_AGAIN]
+            .into_iter()
+            .find(|w| row.applies == 0 && row.skipped.iter().any(|s| s.0 == *w));
+        if let Some(why) = wait {
+            row.hover = format!("{} · {}", why.trim_end_matches('.'), row.hover);
         } else if row.field == BAKE_LIMIT && receives_variance && all_off {
             row.hover = format!("{BAKE_OFF} · {}", row.hover);
         }
@@ -1698,18 +1713,22 @@ impl AppModel {
         serde_json::from_value(self.own_subtype(k)?).ok()
     }
 
-    /// Whether the document gives texture `k` another type of its own than its landed job has, or none any more, and
-    /// the plan that shows it is still out.
+    /// Why texture `k`'s landed type is not to be used: the document gives it another type of its own, or none any more,
+    /// and the plan that shows it is still out, or failed. `dirty` is `dirty_folded()`.
     // shortcut: a type inherited from `[defaults]` or a rule is not compared; upgrade if the GUI ever edits one.
-    fn type_behind(&self, k: &str) -> bool {
-        let Some(job) = self.item(k).and_then(|i| i.job.as_ref()) else {
-            return false;
-        };
+    fn type_wait(&self, dirty: &HashSet<String>, k: &str) -> Option<&'static str> {
+        let job = self.item(k).and_then(|i| i.job.as_ref())?;
         let changed = match self.own_type(k) {
             Some(t) => t != job.profile.subtype,
             None => job.provenance.get("subtype") == Some(&Provenance::ProjectFile),
         };
-        changed && self.plan_behind(k)
+        if !changed {
+            None
+        } else if self.plan_failed {
+            Some(PLAN_AGAIN)
+        } else {
+            self.plan_behind(dirty, k).then_some(PLAN_WAIT)
+        }
     }
 
     /// F3a D4: write each of `fields`, valued as in `from`'s `[files]` entry, to every texture of `to` it applies
@@ -1816,13 +1835,14 @@ impl AppModel {
         // stay.
         self.rejudge(&mut writes, to, |f| matches!(f, VARIANCE_BAKE | BAKE_LIMIT));
         // Note PU: a destination whose own type change is still planned takes neither, unless this copy decides its type.
+        let dirty = self.dirty_folded();
         for (n, k) in to.iter().enumerate() {
             let retyped = (writes.iter()).any(|w| w.0 == "subtype" && w.2[n].1 == Change::Write);
             if retyped || locked.contains_key(k) {
                 continue;
             }
             for (f, _, plan) in &mut writes {
-                if let Some(why) = bake_wait(self, k, f) {
+                if let Some(why) = bake_wait(self, &dirty, k, f) {
                     plan[n].1 = Change::Skip(why.to_string());
                 }
             }
@@ -1832,10 +1852,10 @@ impl AppModel {
         // Note NF4: the checks above and the copied value read landed plans, so a BC1/BC3 weighting is never decided
         // from a plan behind its documents: while the source's plan is, no destination takes it, and while a
         // destination's is, that one does not; the user copies the weighting again once the plan lands.
-        let source_behind = self.plan_behind(from);
+        let source_behind = self.plan_behind(&dirty, from);
         for w in writes.iter_mut().filter(|w| w.0 == BC1_WEIGHTING) {
             for (k, c) in w.2.iter_mut() {
-                if source_behind || self.plan_behind(k) {
+                if source_behind || self.plan_behind(&dirty, k) {
                     *c = Change::Skip(PLAN_RUNNING.to_string());
                 }
             }
@@ -2314,11 +2334,17 @@ impl AppModel {
         } else {
             vec![]
         };
+        let dirty = self.dirty_folded();
         let coats_only = keys
             .iter()
-            .filter_map(|k| self.item(k).and_then(|i| i.job.as_ref()))
-            .filter(|j| j.profile.subtype.receives_variance())
-            .all(|j| j.profile.subtype == Subtype::CoatNormal);
+            .flat_map(|k| {
+                let landed = self.item(k).and_then(|i| i.job.as_ref());
+                let coming = self.type_wait(&dirty, k).and_then(|_| self.own_type(k));
+                [landed.map(|j| j.profile.subtype), coming]
+            })
+            .flatten()
+            .filter(|t| t.receives_variance())
+            .all(|t| t == Subtype::CoatNormal);
         let view = std::sync::Arc::new(BulkView {
             coats_only,
             green,
