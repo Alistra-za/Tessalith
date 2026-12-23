@@ -1,0 +1,159 @@
+//! The NIF commands (`sdc nif`, Note KB): each walks its inputs, hands out one row per file and ends with a [`Done`].
+//! No egui and no `AppModel`: the hidden program runs them without a project.
+pub mod files;
+mod read;
+pub mod rows;
+mod set;
+
+use engine::api::CancelToken;
+use files::collect;
+use nif::edit::validate::validate;
+use nif::model::read_model;
+use rows::{Done, Row, SetState, Usage};
+pub use set::{set, SetRequest};
+use std::path::{Path, PathBuf};
+
+/// One [`Row::Info`] per file.
+pub fn info(
+    inputs: &[PathBuf],
+    recursive: bool,
+    cancel: &CancelToken,
+    row: &mut dyn FnMut(Row),
+) -> Result<Done, Usage> {
+    each(inputs, recursive, cancel, row, |path, b| {
+        Ok(Row::Info(Box::new(read::info(path, b)?)))
+    })
+}
+
+/// One [`Row::Check`] per file: the editor's warnings, and the parts of the file that don't read. Whether a texture
+/// exists is not looked at, because the load order isn't read.
+pub fn check(
+    inputs: &[PathBuf],
+    recursive: bool,
+    cancel: &CancelToken,
+    row: &mut dyn FnMut(Row),
+) -> Result<Done, Usage> {
+    let mut errors = false;
+    let mut done = each(inputs, recursive, cancel, row, |path, b| {
+        let m = read_model(b).map_err(|e| e.to_string())?;
+        let findings = read::findings(b, &m, &validate(&m, None));
+        errors |= findings.iter().any(|f| f.error);
+        Ok(Row::Check { path, findings })
+    })?;
+    if errors && done.exit_code == 0 {
+        done.exit_code = 4;
+    }
+    Ok(done)
+}
+
+/// One [`Row::Diff`]. Differences are no failure.
+pub fn diff(old: &Path, new: &Path, row: &mut dyn FnMut(Row)) -> Result<Done, Usage> {
+    if let Some(dir) = [old, new].into_iter().find(|p| p.is_dir()) {
+        return Err(Usage {
+            text: format!("{}: a folder; name two .nif files", dir.display()),
+            ..Usage::default()
+        });
+    }
+    collect(&[old.to_path_buf(), new.to_path_buf()], false)?;
+    let shown = |p: &Path| p.display().to_string();
+    let read = |p: &Path| {
+        let b = std::fs::read(p).map_err(|e| e.to_string())?;
+        // Read alone first, so that a file that fails is the one named.
+        guarded(|| read_model(&b).map_err(|e| e.to_string()))?;
+        Ok(b)
+    };
+    let failed = |p: &Path, why: String| Row::Failed {
+        path: shown(p),
+        why,
+    };
+    let out = match (read(old), read(new)) {
+        (Err(why), _) => failed(old, why),
+        (_, Err(why)) => failed(new, why),
+        (Ok(x), Ok(y)) => match guarded(|| nif::diff::diff(&x, &y).map_err(|e| e.to_string())) {
+            Ok(d) => read::diff(shown(old), shown(new), d),
+            Err(why) => failed(new, why),
+        },
+    };
+    let mut tally = Tally::default();
+    tally.count(&out);
+    tally.0.files = 2;
+    row(out);
+    Ok(tally.done())
+}
+
+struct Tally(Done);
+
+impl Default for Tally {
+    fn default() -> Tally {
+        Tally(Done {
+            exit_code: 0,
+            files: 0,
+            failed: 0,
+            kept: 0,
+            cancelled: false,
+        })
+    }
+}
+
+impl Tally {
+    fn count(&mut self, row: &Row) {
+        match row {
+            Row::Set {
+                state: SetState::Refused(_),
+                ..
+            }
+            | Row::Failed { .. } => self.0.failed += 1,
+            Row::Set {
+                state: SetState::Kept(_),
+                ..
+            } => self.0.kept += 1,
+            _ => {}
+        }
+    }
+
+    fn done(mut self) -> Done {
+        let d = &mut self.0;
+        d.exit_code = i32::from(d.failed + d.kept > 0 || d.cancelled);
+        self.0
+    }
+}
+
+/// A panic inside a NIF reader is that NIF's error, not the command's.
+fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or_else(|_| Err("the NIF reader failed on this file".into()))
+}
+
+/// `f` on the bytes of every file; its error is that file's [`Row::Failed`].
+///
+/// shortcut: one file at a time; share the files out over threads when a whole mod folder takes too long.
+fn each(
+    inputs: &[PathBuf],
+    recursive: bool,
+    cancel: &CancelToken,
+    row: &mut dyn FnMut(Row),
+    mut f: impl FnMut(String, &[u8]) -> Result<Row, String>,
+) -> Result<Done, Usage> {
+    let (files, failed) = collect(inputs, recursive)?;
+    let mut tally = Tally::default();
+    for r in failed {
+        tally.count(&r);
+        row(r);
+    }
+    for file in files {
+        if cancel.is_cancelled() {
+            tally.0.cancelled = true;
+            break;
+        }
+        let path = file.path.display().to_string();
+        let r = guarded(|| {
+            let b = std::fs::read(&file.path).map_err(|e| e.to_string())?;
+            f(path.clone(), &b)
+        })
+        .unwrap_or_else(|why| Row::Failed { path, why });
+        tally.0.files += 1;
+        tally.count(&r);
+        row(r);
+    }
+    Ok(tally.done())
+}

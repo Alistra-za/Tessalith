@@ -8,6 +8,7 @@ use crate::model::{read_model, NifModel, ShapeModel};
 use crate::write::NifDoc;
 use crate::NifError;
 
+pub mod assign;
 mod compact;
 mod structural;
 pub use compact::compact;
