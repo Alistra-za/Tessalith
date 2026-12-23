@@ -32,6 +32,7 @@
 - An empty `scan.db`, or one from another version that Tessalith doesn't recognise, is rebuilt. The scan used to stop with "is not a Tessalith scan database".
 - Fixed: an export could keep one of Tessalith's own JSON files or borrowed-slot copies and list it under **Not written**. It happened when only `sdc-project.toml` had the record of that file, and an earlier export had started the list for that kind of file in `_sdc\generated.json`.
 - Fixed: after a crash, a backup of `sdc-project.toml` that differed only in Tessalith's own file records counted as unsaved edits. It could hide an older backup with real edits, and the next **Save** deleted both. Such a backup is now skipped, and the older one is restored.
+- Fixed: with **Also export as Vanilla** on, **Export set**, **Export n sets** and **Export group** no longer rewrite the landscape (XPMF) profile in the Vanilla folder.
 - With **Also export as Vanilla** or **Also export as Complex material** on, the target mod can't be one of the folders the export writes, sit inside one or hold one. Picking such a mod is refused, and an overlap that comes later blocks the export. The folder that holds your mods can still be the Also location.
 - **Cancel** also stops the last step of an export with Also folders, the search for files it did not write. The export notes then list none of those files.
 - `sdc convert` with Also export: Ctrl-C during that search stops it too, and no `not written by this export` line is printed.
