@@ -319,16 +319,8 @@ fn a_problems_row_selects_its_texture_and_decides_in_place() {
 #[test]
 fn a_read_only_project_disables_the_fix_buttons_with_the_reason() {
     let d = tempfile::tempdir().unwrap();
-    let root = mod_folder(d.path());
-    std::fs::write(root.join("sdc.toml"), "target = [\n").unwrap();
-    let settings = sdc_gui::settings::GuiSettings {
-        export_folder: Some(d.path().join("export")),
-        ..Default::default()
-    };
-    let mut m = AppModel::new(settings, None, session());
-    m.accept = engine::policy::AcceptSuggestions::None;
-    m.open_folder(root);
-    assert!(m.wait_idle(Duration::from_secs(60)));
+    let mut m = opened(d.path());
+    reload_unusable(&mut m);
     m.open_problems(None);
     let mut h = harness(m);
     h.run();
@@ -355,14 +347,11 @@ fn a_read_only_project_disables_the_fix_buttons_with_the_reason() {
 }
 
 /// A mod folder with one short normal (decodes to length 0.3, R != G) and a model opened on it.
-fn short_normal_model(dir: &std::path::Path, toml: Option<&str>) -> AppModel {
+fn short_normal_model(dir: &std::path::Path) -> AppModel {
     let root = mod_folder(dir);
     image::ImageBuffer::from_fn(64, 64, |_, _| image::Rgb([153u8, 140, 153]))
         .save(root.join("landscape/x_n.png"))
         .unwrap();
-    if let Some(t) = toml {
-        std::fs::write(root.join("sdc.toml"), t).unwrap();
-    }
     let settings = sdc_gui::settings::GuiSettings {
         export_folder: Some(dir.join("export")),
         ..Default::default()
@@ -390,7 +379,7 @@ const X_N_REBUILD_Z: &str = "Rebuild Z for x_n.png";
 fn the_z_row_offers_rebuild_z_and_it_clears_the_row() {
     use engine::codes::Code;
     let d = tempfile::tempdir().unwrap();
-    let mut m = short_normal_model(d.path(), None);
+    let mut m = short_normal_model(d.path());
     m.decide(
         "landscape/x_n.png",
         sdc_gui::model::Answer::Subtype(engine::config::Subtype::Normal),
@@ -422,7 +411,7 @@ fn an_exported_short_normal_still_shows_one_z_row() {
     use engine::codes::Code;
     use sdc_gui::model::bottom::{problems, At};
     let d = tempfile::tempdir().unwrap();
-    let mut m = short_normal_model(d.path(), None);
+    let mut m = short_normal_model(d.path());
     decide_all(&mut m);
     m.decide(
         "landscape/x_n.png",
@@ -478,7 +467,8 @@ fn an_exported_short_normal_still_shows_one_z_row() {
 #[test]
 fn rebuild_z_is_disabled_on_a_read_only_sdc_toml() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = short_normal_model(d.path(), Some("target = [\n"));
+    let mut m = short_normal_model(d.path());
+    reload_unusable(&mut m);
     // Read-only means no decision can be made, so the row is put on the item directly.
     let w = engine::codes::Warning::new(engine::codes::Code::ChanNormalLength, "not unit length");
     let i = m

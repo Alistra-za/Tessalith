@@ -139,6 +139,27 @@ pub fn flat_fixture(dir: &Path, files: &[&str], toml: &str) -> AppModel {
     m
 }
 
+/// A newer build's `sdc.toml` in place of the open project's, read again as **Reload** does: read-only, with the last
+/// plan's textures still on screen.
+#[track_caller]
+pub fn reload_unusable(m: &mut AppModel) {
+    let toml = m.project.as_ref().unwrap().path().to_owned();
+    std::fs::write(toml, "schema_version = 9\n").unwrap();
+    m.reload_documents();
+    idle(m);
+    assert!(m.project.as_ref().unwrap().read_only());
+}
+
+/// `reload_unusable` for `sdc.toml` alone, which keeps its text: the other document, the history and the rows stay as they
+/// are.
+#[track_caller]
+pub fn make_unusable(m: &mut AppModel) {
+    let p = m.project.as_mut().unwrap();
+    std::fs::write(p.path(), format!("schema_version = 9\n{}", p.text())).unwrap();
+    p.reload();
+    assert!(p.read_only());
+}
+
 pub fn instant_tips(ctx: &eframe::egui::Context) {
     ctx.global_style_mut(|s| {
         s.interaction.tooltip_delay = 0.0;
@@ -889,7 +910,7 @@ pub struct PendingRemovals {
 
 impl PendingRemovals {
     fn unsaved_documents(m: &AppModel) -> BTreeSet<PathBuf> {
-        // Includes tentative stashed edits, dirty writable sets and automatic-only settings edits.
+        // Includes edits the engine refuses, dirty writable sets and automatic-only settings edits.
         m.recovery_snapshot()
             .into_iter()
             .map(|(path, _)| path)

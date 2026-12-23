@@ -202,20 +202,19 @@ fn opened_with_toml(d: &std::path::Path, text: &str) -> AppModel {
     m
 }
 
-/// Spec §7.4: a config the engine rejects is ignored (the folder still plans), the banner says why, the GUI is
-/// read-only and the file is untouched; fixing the file and reloading brings the edits back.
-fn assert_rejected_then_fixed(bad: &str, expect_in_banner: &str) {
+/// Spec §7.4, Note PV: a config the engine can't use stops the plan, the banner says why, the GUI is read-only and the
+/// file is untouched; fixing the file and reloading plans the folder and brings the edits back.
+#[test]
+fn a_newer_schema_is_refused_then_fixed() {
+    let bad = "schema_version = 9\n";
     let d = tempfile::tempdir().unwrap();
     let mut m = opened_with_toml(d.path(), bad);
     let toml = m.root.clone().unwrap().join("sdc.toml");
     assert_eq!(m.dialog, None, "no modal loop");
-    assert!(
-        !m.items.is_empty(),
-        "the folder is planned without sdc.toml"
-    );
+    assert!(m.items.is_empty(), "nothing is planned without sdc.toml");
     let banner = m.banner.clone().expect("a banner");
     assert!(
-        banner.contains(expect_in_banner) && banner.contains("sdc.toml"),
+        banner.contains("schema_version 9") && banner.contains("sdc.toml"),
         "{banner}"
     );
     assert!(m.project.as_ref().unwrap().read_only());
@@ -224,13 +223,13 @@ fn assert_rejected_then_fixed(bad: &str, expect_in_banner: &str) {
         "alpha.threshold",
         serde_json::json!(90),
     );
-    assert!(m.wait_idle(Duration::from_secs(60)));
     assert!(!m.is_dirty(), "edits are refused");
     assert_eq!(std::fs::read_to_string(&toml).unwrap(), bad);
 
     std::fs::write(&toml, "# fixed\n").unwrap();
     m.resolve_external_change(DocKind::SdcToml, false);
     assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(!m.items.is_empty());
     assert_eq!(m.banner, None);
     assert_eq!(m.dialog, None);
     assert!(!m.project.as_ref().unwrap().read_only());
@@ -242,35 +241,6 @@ fn assert_rejected_then_fixed(bad: &str, expect_in_banner: &str) {
     assert!(m.is_dirty(), "editable again");
     assert!(m.wait_idle(Duration::from_secs(60)));
     assert_eq!(m.dialog, None);
-}
-
-#[test]
-fn an_unknown_field_in_a_files_entry_makes_the_project_read_only() {
-    assert_rejected_then_fixed(
-        "[files.\"landscape/rock01.png\"]\nbogus_field = 1\n",
-        "bogus_field",
-    );
-}
-
-#[test]
-fn an_unknown_allow_code_in_a_files_entry_makes_the_project_read_only() {
-    assert_rejected_then_fixed(
-        "[files.\"landscape/rock01.png\"]\nallow = [\"NO-SUCH-CODE\"]\n",
-        "NO-SUCH-CODE",
-    );
-}
-
-#[test]
-fn an_out_of_range_default_makes_the_project_read_only() {
-    assert_rejected_then_fixed("[defaults]\nalpha.threshold = 1000\n", "1000");
-}
-
-#[test]
-fn an_unknown_sub_type_in_a_files_entry_makes_the_project_read_only() {
-    assert_rejected_then_fixed(
-        "[files.\"landscape/rock01.png\"]\nsubtype = \"nonsense\"\n",
-        "nonsense",
-    );
 }
 
 /// A model whose export has been started but not polled, so it is still running.
@@ -408,109 +378,27 @@ fn a_user_config_the_engine_rejects_is_not_blamed_on_sdc_toml() {
     let d = tempfile::tempdir().unwrap();
     let root = mod_folder(d.path());
     let user = d.path().join("config.toml");
-    std::fs::write(&user, "[defaults]\nalpha.threshold = 1000\n").unwrap();
+    std::fs::write(&user, "schema_version = 9\n").unwrap();
     std::fs::write(root.join("sdc.toml"), "# fine\n").unwrap();
     let mut m = AppModel::new(GuiSettings::default(), None, session());
     m.accept = engine::policy::AcceptSuggestions::None;
     m.user_config = Some(user);
     m.open_folder(root);
     assert!(m.wait_idle(Duration::from_secs(60)));
-    assert!(matches!(m.dialog, Some(Dialog::Error(ref e)) if e.contains("1000")));
+    assert!(
+        matches!(m.dialog, Some(Dialog::Error(ref e)) if e.contains("schema_version 9") && e.contains("config.toml"))
+    );
     assert_eq!(m.banner, None, "sdc.toml is not the culprit");
     assert!(!m.project.as_ref().unwrap().read_only());
-}
-
-/// Trace-debug #9: the user config goes bad while `sdc.toml` has unsaved edits. The first failure is tentatively
-/// blamed on `sdc.toml`; when the retry without it fails too, its unsaved edits must come back.
-#[test]
-fn a_rejected_user_config_keeps_unsaved_sdc_toml_edits() {
-    let d = tempfile::tempdir().unwrap();
-    let root = mod_folder(d.path());
-    let user = d.path().join("config.toml");
-    std::fs::write(&user, "# fine\n").unwrap();
-    std::fs::write(root.join("sdc.toml"), "# fine\n").unwrap();
-    let mut m = AppModel::new(GuiSettings::default(), None, session());
-    m.accept = engine::policy::AcceptSuggestions::None;
-    m.user_config = Some(user.clone());
-    m.open_folder(root);
-    assert!(m.wait_idle(Duration::from_secs(60)));
-    assert_eq!(m.dialog, None);
-    m.set_target(engine::config::Target::Vanilla);
-    assert!(m.wait_idle(Duration::from_secs(60)));
-    let edited = m.project.as_ref().unwrap().text();
-    assert!(m.project.as_ref().unwrap().is_dirty());
-    std::fs::write(&user, "[defaults]\nalpha.threshold = 1000\n").unwrap();
-    m.replan();
-    assert!(m.wait_idle(Duration::from_secs(60)));
-    assert!(matches!(m.dialog, Some(Dialog::Error(ref e)) if e.contains("1000")));
-    let p = m.project.as_ref().unwrap();
-    assert!(!p.read_only());
-    assert!(p.is_dirty(), "the unsaved edit must survive");
-    assert_eq!(p.text(), edited);
-}
-
-/// Review I1 of #9: once the plan without a rejected `sdc.toml` succeeds, the blame is settled. A later failure of the
-/// user config must not bring the rejected document back as live and editable.
-#[test]
-fn a_settled_blame_is_not_undone_by_a_later_user_config_error() {
-    let d = tempfile::tempdir().unwrap();
-    let root = mod_folder(d.path());
-    let user = d.path().join("config.toml");
-    std::fs::write(&user, "# fine\n").unwrap();
-    std::fs::write(
-        root.join("sdc.toml"),
-        "[defaults]\nalpha.threshold = 1000\n",
-    )
-    .unwrap();
-    let mut m = AppModel::new(GuiSettings::default(), None, session());
-    m.accept = engine::policy::AcceptSuggestions::None;
-    m.user_config = Some(user.clone());
-    m.open_folder(root);
-    assert!(m.wait_idle(Duration::from_secs(60)));
-    assert!(m.project.as_ref().unwrap().read_only(), "sdc.toml blamed");
-    assert!(m.banner.is_some());
-    std::fs::write(&user, "[defaults]\nalpha.threshold = 2000\n").unwrap();
-    m.replan();
-    assert!(m.wait_idle(Duration::from_secs(60)));
-    assert!(
-        m.project.as_ref().unwrap().read_only(),
-        "the rejected sdc.toml stays ignored"
-    );
-    assert!(!m.is_dirty());
-}
-
-/// Review M1 of #9: while the blame is tentative, the stashed edits still count as unsaved (prompts, recovery).
-#[test]
-fn stashed_edits_count_as_unsaved_while_the_blame_is_tentative() {
-    let d = tempfile::tempdir().unwrap();
-    let root = mod_folder(d.path());
-    let user = d.path().join("config.toml");
-    std::fs::write(&user, "# fine\n").unwrap();
-    std::fs::write(root.join("sdc.toml"), "# fine\n").unwrap();
-    let mut m = AppModel::new(GuiSettings::default(), None, session());
-    m.accept = engine::policy::AcceptSuggestions::None;
-    m.user_config = Some(user.clone());
-    m.open_folder(root);
-    assert!(m.wait_idle(Duration::from_secs(60)));
-    m.set_target(engine::config::Target::Vanilla);
-    assert!(m.wait_idle(Duration::from_secs(60)));
-    let edited = m.project.as_ref().unwrap().text();
-    std::fs::write(&user, "[defaults]\nalpha.threshold = 1000\n").unwrap();
-    m.replan();
-    // Only the first failure: the retry has not landed yet.
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while !m.project.as_ref().unwrap().read_only() {
-        assert!(std::time::Instant::now() < deadline, "never blamed");
-        m.poll();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(m.is_dirty(), "the stashed edit is still unsaved");
-    m.request_reload();
-    assert_eq!(m.dialog, Some(Dialog::ReloadUnsaved));
-    let snap = m.recovery_snapshot();
-    assert!(snap.iter().any(|(_, t)| *t == edited), "{snap:?}");
+    // Nor does the failure touch an unsaved edit.
     m.dialog = None;
+    m.set_target(engine::config::Target::Vanilla);
+    let edited = m.project.as_ref().unwrap().text();
     assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(matches!(m.dialog, Some(Dialog::Error(_))));
+    let p = m.project.as_ref().unwrap();
+    assert!(!p.read_only() && p.is_dirty());
+    assert_eq!(p.text(), edited);
 }
 
 /// Pretend an export is running: a token the model treats as the running export (no engine work starts).

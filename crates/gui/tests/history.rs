@@ -202,24 +202,23 @@ fn undo_of_a_sets_only_edit_leaves_sdc_toml_clean() {
     assert!(!m.project.as_ref().unwrap().is_dirty());
 }
 
+/// One undoable step that makes `sdc.toml` a newer build's.
+fn newer_schema(m: &mut sdc_gui::model::AppModel) {
+    m.edit_docs("Schema", None, true, |p, _| {
+        p.restore(&format!("schema_version = 9\n{}", p.text()))
+    });
+}
+
 #[test]
-fn a_plan_rejection_keeps_the_history() {
+fn a_refused_edit_keeps_the_history() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
-    let item = m
-        .items
-        .iter()
-        .find(|i| i.name == "rock01.png")
-        .unwrap()
-        .key
-        .clone();
-    m.set_field(&item, "alpha.threshold", json!(1000));
-    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    newer_schema(&mut m);
     assert!(
         m.project.as_ref().unwrap().read_only(),
-        "the engine rejected it"
+        "the engine refuses it"
     );
-    // Note FC12 (supersedes BN1's clear): the rejected step stays, so Undo can take it back.
+    // Note FC12 (supersedes BN1's clear): the refused step stays, so Undo can take it back.
     assert!(m.can_undo() && !m.can_redo());
 }
 
@@ -396,82 +395,32 @@ fn returning_both_fields_to_their_saved_values_clears_user_dirty() {
     assert!(m.request_close());
 }
 
-/// Backlog T37 (Note FP4): a step recorded while the engine's rejection blames `sdc.toml` keeps the stashed text, not
-/// the empty document, so Undo and Redo through it never empty the file.
+/// Backlog T37 (Note FP4): a step recorded while the engine refuses `sdc.toml` keeps its text, so Undo and Redo through
+/// it never empty the file.
 #[test]
-fn a_step_recorded_while_sdc_toml_is_blamed_keeps_its_text() {
+fn a_step_recorded_while_sdc_toml_is_refused_keeps_its_text() {
     let wait = std::time::Duration::from_secs(60);
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
-    let item = m
-        .items
-        .iter()
-        .find(|i| i.name == "rock01.png")
-        .unwrap()
-        .key
-        .clone();
-    m.set_field(&item, "alpha.threshold", json!(1000));
-    assert!(m.wait_idle(wait));
-    assert!(m.project.as_ref().unwrap().read_only(), "blamed");
+    m.set_target(engine::config::Target::Vanilla);
+    newer_schema(&mut m);
+    let refused = m.project.as_ref().unwrap().text();
+    assert!(m.project.as_ref().unwrap().read_only(), "premise");
     m.edit_docs("hair", None, false, |_, s| {
         s.set_value("landscape/rock01", "hair", Some(json!(true)))
     });
     let step = m.history.undo.last().unwrap();
-    assert!(
-        !step.before.sdc_toml.is_empty() && !step.after.sdc_toml.is_empty(),
-        "before {:?} after {:?}",
-        step.before.sdc_toml,
-        step.after.sdc_toml
+    assert_eq!(
+        (&step.before.sdc_toml, &step.after.sdc_toml),
+        (&refused, &refused)
     );
     m.undo();
-    assert!(m.wait_idle(wait));
     m.undo();
     assert!(m.wait_idle(wait));
     assert!(!m.project.as_ref().unwrap().read_only(), "undone");
-    // Both redos before the plan lands: the second restores its step's text over a document not yet blamed again.
     m.redo();
     m.redo();
     assert!(m.wait_idle(wait));
-    // Redone, the engine rejects the value again, so the text is the stashed one.
-    assert!(
-        m.project
-            .as_ref()
-            .unwrap()
-            .snapshot_text()
-            .contains("threshold"),
-        "sdc.toml was emptied"
-    );
-}
-
-/// Backlog T38 (Note FP7): while the engine's rejection of `sdc.toml` is still being retried, the unsaved edits the
-/// blame stashed are what "Save" in the unsaved dialogs writes.
-#[test]
-fn save_in_the_open_dialog_writes_the_stashed_sdc_toml_edits() {
-    let d = tempfile::tempdir().unwrap();
-    let mut m = opened(d.path());
-    let item = m
-        .items
-        .iter()
-        .find(|i| i.name == "rock01.png")
-        .unwrap()
-        .key
-        .clone();
-    m.set_field(&item, "alpha.threshold", json!(1000));
-    // The state while the retry plan is still running (held, not raced).
-    m.blame_sdc_toml_while_retrying("rejected");
-    let stashed = m.project.as_ref().unwrap().stashed_edits();
-    let Some(stashed) = stashed else {
-        panic!("the retry plan landed before the test could act");
-    };
-    assert!(m.is_dirty(), "the stashed edits count as unsaved");
-    let toml = m.root.clone().unwrap().join("sdc.toml");
-    let other = d.path().join("other");
-    std::fs::create_dir_all(&other).unwrap();
-    assert!(m.save().is_ok(), "Save succeeded");
-    assert_eq!(std::fs::read_to_string(&toml).unwrap_or_default(), stashed);
-    assert!(!m.is_dirty(), "nothing left unsaved");
-    // The dialog's Save then goes on to open the other folder.
-    m.resolve_open_unsaved(other.clone(), true);
-    assert_eq!(m.dialog, None);
-    assert_eq!(m.root.as_deref(), Some(other.as_path()));
+    assert!(m.project.as_ref().unwrap().read_only(), "redone");
+    assert_eq!(m.project.as_ref().unwrap().text(), refused);
 }

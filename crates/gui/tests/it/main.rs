@@ -386,6 +386,8 @@ mod ui_drive_owned;
 mod ui_smoke;
 #[path = "../unknown_suffix.rs"]
 mod unknown_suffix;
+#[path = "../unusable_project.rs"]
+mod unusable_project;
 #[path = "../used_by_meshes.rs"]
 mod used_by_meshes;
 #[path = "../view.rs"]

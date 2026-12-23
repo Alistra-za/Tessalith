@@ -116,8 +116,7 @@ fn no_code_text_in_the_banner() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     let raw = "CFG-INVALID: preset 'mine': suffix alias 'rmaos' is a canonical suffix";
-    m.project.as_mut().unwrap().set_error(raw);
-    m.refresh_banner();
+    m.keep_banner(raw.into());
     let banner = m.banner.clone().expect("a banner");
     assert!(!banner.contains("CFG-"), "{banner}");
     // The code becomes its sentence, then the engine's detail.

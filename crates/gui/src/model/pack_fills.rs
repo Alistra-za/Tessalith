@@ -141,7 +141,7 @@ impl AppModel {
         };
         self.target == Target::Cs
             && ["rmaos", "rfaos"].iter().any(|s| {
-                let value = p.snapshot_file_value(&format!("{base}_{s}"), "packing.recipe");
+                let value = p.file_value(&format!("{base}_{s}"), "packing.recipe");
                 written_recipe(value) != PackRecipe::Auto
             })
     }

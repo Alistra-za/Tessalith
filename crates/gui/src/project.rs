@@ -2,6 +2,7 @@
 //! hand-written tables survive. The GUI owns only `target`, `preset`, `[defaults] encoder.rdo`, `[files.*]` and `[inputs]`.
 use engine::codes::Code;
 use engine::config::{RdoLevel, Target};
+use engine::config_clean::{judge, Origin};
 use engine::policy::SourceStamp;
 use engine::presets::{ConfigFile, ExportConfig};
 use engine::publish::{publish, Claim, NotWritten, NotWrittenReason, Outcome};
@@ -377,10 +378,12 @@ pub struct ProjectDoc {
     f: TomlFile,
     /// Last type or alpha edit since Save. A command records whether this changed during its step.
     pub(crate) type_alpha_edit: Option<u64>,
-    /// The document and dirty flag `set_error` dropped, kept until `unblame` or `reload` (trace-debug #9).
-    stash: Option<(DocumentMut, bool)>,
-    /// `[export]` as last parsed, by `rev` (Note CN: Review and `view_key` read it every frame).
-    export_cache: std::cell::RefCell<(Option<u64>, ExportConfig)>,
+    /// Why the engine can't use the document, as [`Self::check`] last found it. The text stays in place.
+    refused: Option<String>,
+    /// The engine's reading of the document, by `rev` (Note CN: Review and `view_key` read `[export]` every frame).
+    reading: std::cell::RefCell<Reading>,
+    /// The last config `judge` accepted, without its `[files]`.
+    judged: std::cell::RefCell<Option<ConfigFile>>,
     /// The `[inputs]` (key, alias) pairs by lower-cased key, by `rev` (Note NW3: every tile asks on each frame).
     alias_cache: std::cell::RefCell<(Option<u64>, AliasIndex)>,
     /// The `[files]` keys of `f.doc`, built by the first lookup that has no exact match (Note PB5). Not keyed by `rev`:
@@ -388,6 +391,9 @@ pub struct ProjectDoc {
     /// in step, and whatever replaces `f.doc` drops it.
     key_index: std::cell::RefCell<Option<KeyIndex>>,
 }
+
+/// A revision (`None`: none yet) and what the engine makes of its text.
+type Reading = (Option<u64>, Result<ConfigFile, String>);
 
 /// Lower-cased key to its spellings, in document order.
 type KeyIndex = HashMap<String, Vec<String>>;
@@ -487,27 +493,6 @@ pub(crate) fn set_value(t: &mut dyn TableLike, key: &str, mut v: Value) {
     }
 }
 
-/// The spelling `key` has in `[files]`: an exact match, else a case-insensitive one, else one without the extension
-/// (the engine matches `[files]` keys that way, so a GUI write must reuse a hand-written `Landscape/Rock01_N.png` or
-/// `Landscape/Rock01_N` rather than add a twin). Each pass that compares every key counts as a walk (tests, Note JS7
-/// N8-s).
-fn find_file_key(files: &dyn TableLike, key: &str) -> Option<String> {
-    if files.contains_key(key) {
-        return Some(key.to_owned());
-    }
-    let lower = key.to_lowercase();
-    let by = |want: &str| {
-        walked();
-        files
-            .iter()
-            .map(|(k, _)| k)
-            .find(|k| k.to_lowercase() == want)
-            .map(str::to_owned)
-    };
-    // The engine also matches a key written without the file's extension (`path_key_matches`; trace #29).
-    by(&lower).or_else(|| by(without_ext(&lower)?))
-}
-
 fn built<'a>(index: &'a mut Option<KeyIndex>, files: &dyn TableLike) -> &'a KeyIndex {
     index.get_or_insert_with(|| {
         walked();
@@ -519,7 +504,10 @@ fn built<'a>(index: &'a mut Option<KeyIndex>, files: &dyn TableLike) -> &'a KeyI
     })
 }
 
-/// `find_file_key` through `index`, which must be the index of the document `files` is in.
+/// The spelling `key` has in `[files]`: an exact match, else a case-insensitive one, else one without the extension
+/// (the engine matches `[files]` keys that way (`path_key_matches`; trace #29), so a GUI write must reuse a hand-written
+/// `Landscape/Rock01_N.png` or `Landscape/Rock01_N` rather than add a twin). `index` must be that of the document
+/// `files` is in.
 fn indexed_file_key(
     index: &std::cell::RefCell<Option<KeyIndex>>,
     files: &dyn TableLike,
@@ -542,9 +530,10 @@ impl ProjectDoc {
                 doc: text.parse().ok()?,
                 ..Default::default()
             },
-            stash: None,
             type_alpha_edit: None,
-            export_cache: Default::default(),
+            refused: None,
+            reading: std::cell::RefCell::new((None, Ok(ConfigFile::default()))),
+            judged: Default::default(),
             alias_cache: Default::default(),
             key_index: Default::default(),
         })
@@ -559,9 +548,10 @@ impl ProjectDoc {
     pub fn open(root: &Path) -> ProjectDoc {
         let mut d = ProjectDoc {
             f: TomlFile::open(root.join("sdc.toml")),
-            stash: None,
             type_alpha_edit: None,
-            export_cache: Default::default(),
+            refused: None,
+            reading: std::cell::RefCell::new((None, Ok(ConfigFile::default()))),
+            judged: Default::default(),
             alias_cache: Default::default(),
             key_index: Default::default(),
         };
@@ -571,70 +561,25 @@ impl ProjectDoc {
 
     /// Re-read the file, dropping unsaved edits.
     pub fn reload(&mut self) {
-        self.stash = None;
         self.type_alpha_edit = None;
         self.f.reload();
         self.drop_key_index();
         self.check();
     }
 
-    /// The text of the stashed document when it held unsaved edits.
-    pub fn stashed_edits(&self) -> Option<String> {
-        self.stash
-            .as_ref()
-            .filter(|(_, dirty)| *dirty)
-            .map(|(doc, _)| doc.to_string())
-    }
-
-    /// `stashed_edits().is_some()` without building the text.
-    pub fn has_stashed_edits(&self) -> bool {
-        self.stash.as_ref().is_some_and(|(_, dirty)| *dirty)
-    }
-
-    /// `set_error` holds the document (Note FC12: undoing the rejected step puts it back first, with `unblame`).
-    pub fn blamed(&self) -> bool {
-        self.stash.is_some()
-    }
-
-    /// Undo a `set_error` that blamed the file wrongly: its document and unsaved edits come back (or, with nothing
-    /// stashed, the file is re-read).
-    pub fn unblame(&mut self) {
-        match self.stash.take() {
-            Some((doc, dirty)) => {
-                self.f.doc = doc;
-                self.drop_key_index();
-                self.f.dirty = dirty;
-                self.f.error = None;
-                self.f.rev = crate::sets_doc::next_rev();
-            }
-            None => self.reload(),
+    /// Take the document's reading as its error, or as none: a document the engine refuses is read-only until its text
+    /// changes. Call it before a plan reads the document.
+    pub fn check(&mut self) {
+        let refused = match (&self.f.error, &*self.reading()) {
+            (None, Err(e)) => Some(format!("{}: {e}", self.f.path.display())),
+            _ => None,
+        };
+        if refused != self.refused {
+            self.refused = refused;
+            // What is cached by `rev` may hold the other state; the reading itself still stands.
+            self.f.rev = crate::sets_doc::next_rev();
+            self.reading.get_mut().0 = Some(self.f.rev);
         }
-    }
-
-    /// The engine's own up-front checks on `[files]` (unknown field or code) are parse errors too.
-    fn check(&mut self) {
-        if self.f.read_only() {
-            return;
-        }
-        let checked = self
-            .config()
-            .and_then(|c| c.file_entries().map(|_| ()).map_err(|e| e.to_string()));
-        if let Err(e) = checked {
-            self.set_error(&e);
-        }
-    }
-
-    /// Mark the file unusable (M3a spec §7.4): read-only with `message`, its contents and unsaved edits dropped. Used
-    /// when the engine rejects a config that parsed; `reload` clears it. The dropped document is stashed for `unblame`.
-    pub fn set_error(&mut self, message: &str) {
-        self.f.error = Some(format!("{}: {message}", self.f.path.display()));
-        let doc = std::mem::take(&mut self.f.doc);
-        self.drop_key_index();
-        self.stash = Some((
-            doc,
-            std::mem::take(&mut self.f.dirty) || self.type_alpha_edit.is_some(),
-        ));
-        self.f.rev = crate::sets_doc::next_rev();
     }
 
     pub fn path(&self) -> &Path {
@@ -645,22 +590,16 @@ impl ProjectDoc {
     }
     /// Put the flag back after a write that left the text as it was.
     pub fn set_dirty(&mut self, dirty: bool) {
-        if !self.blamed() {
-            self.f.set_dirty(dirty);
-        }
+        self.f.set_dirty(dirty);
     }
 
-    fn update_user_dirty(&mut self) {
-        if !self.blamed() {
-            self.f.compare_text();
-        }
+    /// Whether Save writes the document.
+    pub(crate) fn needs_save(&self) -> bool {
+        self.is_dirty() || self.user_dirty()
     }
+
     pub fn user_dirty(&self) -> bool {
-        (self.f.user_dirty || self.type_alpha_edit.is_some()) && !self.blamed()
-    }
-
-    pub(crate) fn stashed_user_edit(&self) -> bool {
-        (self.f.user_dirty || self.type_alpha_edit.is_some()) && self.blamed()
+        self.f.user_dirty || self.type_alpha_edit.is_some()
     }
 
     pub(crate) fn mark_type_alpha_edit(&mut self) {
@@ -711,7 +650,7 @@ impl ProjectDoc {
         if self.apply_writes(writes) {
             self.touch();
         } else {
-            self.update_user_dirty();
+            self.f.compare_text();
         }
     }
 
@@ -722,10 +661,10 @@ impl ProjectDoc {
         self.f.touch();
     }
     pub fn read_only(&self) -> bool {
-        self.f.read_only()
+        self.error().is_some()
     }
     pub fn error(&self) -> Option<&str> {
-        self.f.error.as_deref()
+        self.f.error.as_deref().or(self.refused.as_deref())
     }
 
     /// The document as text (undo snapshots, DECISIONS P9).
@@ -733,20 +672,12 @@ impl ProjectDoc {
         self.f.text()
     }
 
-    /// [`Self::text`] for an undo step: while a blame holds the document, the stashed text it stands for.
-    pub fn snapshot_text(&self) -> String {
-        self.snapshot_doc().to_string()
-    }
-
-    fn snapshot_doc(&self) -> &DocumentMut {
-        self.stash.as_ref().map_or(&self.f.doc, |(doc, _)| doc)
-    }
-
-    /// Replace the document with `text` (an undo or redo). It is an unsaved change. A read-only document is left
-    /// alone: its edits never happened.
+    /// Replace the document with `text` (an undo or redo). It is an unsaved change. Only a file that wasn't TOML when it
+    /// was read is left alone: a document the engine refuses must take the Undo that repairs it.
     pub fn restore(&mut self, text: &str) {
         self.f.restore(text);
         self.drop_key_index();
+        self.check();
     }
 
     /// `f.doc` was replaced.
@@ -796,7 +727,7 @@ impl ProjectDoc {
     }
 
     pub(crate) fn restore_snapshot(&mut self, text: &str) {
-        if self.read_only() {
+        if self.f.read_only() {
             return;
         }
         if self.text() == text {
@@ -806,11 +737,42 @@ impl ProjectDoc {
         }
     }
 
-    /// The document as the engine parses it (`migrate`'s checks included).
+    /// The document as the engine reads it, or why it can't use it.
     pub fn config(&self) -> Result<ConfigFile, String> {
+        self.reading().clone()
+    }
+
+    fn reading(&self) -> std::cell::Ref<'_, Result<ConfigFile, String>> {
+        let rev = Some(self.rev());
+        if self.reading.borrow().0 != rev {
+            let read = self.read();
+            *self.reading.borrow_mut() = (rev, read);
+        }
+        std::cell::Ref::map(self.reading.borrow(), |(_, read)| read)
+    }
+
+    fn read(&self) -> Result<ConfigFile, String> {
+        if let Some(e) = &self.f.error {
+            return Err(e.clone());
+        }
         #[cfg(feature = "test-hooks")]
         CONFIG_PARSES.with(|c| c.set(c.get() + 1));
-        ConfigFile::parse(&self.f.doc.to_string(), "sdc.toml").map_err(|e| e.to_string())
+        let mut config = ConfigFile::parse(&self.text(), "sdc.toml").map_err(|e| e.to_string())?;
+        let judge = |c: &ConfigFile| judge(c, Origin::Project).map_err(|e| e.to_string());
+        // Apart, so that an edit of one file does not try every rule on every type again.
+        let files = ConfigFile {
+            files: std::mem::take(&mut config.files),
+            ..Default::default()
+        };
+        if self.judged.borrow().as_ref() != Some(&config) {
+            judge(&config)?;
+            *self.judged.borrow_mut() = Some(config.clone());
+        }
+        if !files.files.is_empty() {
+            judge(&files)?;
+        }
+        config.files = files.files;
+        Ok(config)
     }
 
     /// `target`, read from the document (no parse: the unmatched-entries row asks every frame, Note JI6).
@@ -1062,17 +1024,6 @@ impl ProjectDoc {
 
     pub fn file_value(&self, key: &str, field: &str) -> Option<Json> {
         field_value(self.entry(key)?, field)
-    }
-
-    /// For a disabled Problems fix, show the setting the user wrote even while the engine rejects the document.
-    pub(crate) fn snapshot_file_value(&self, key: &str, field: &str) -> Option<Json> {
-        if !self.blamed() {
-            return self.file_value(key, field);
-        }
-        // The index is the live document's, not the stashed one's.
-        let files = self.snapshot_doc().get("files")?.as_table_like()?;
-        let entry = files.get(&find_file_key(files, key)?)?.as_table_like()?;
-        field_value(entry, field)
     }
 
     pub fn set_file_value(&mut self, key: &str, field: &str, value: &Json) {
@@ -1414,7 +1365,7 @@ impl ProjectDoc {
         }
     }
 
-    /// `[export]` (Track A, TA9), the default when absent or unparsable. Cached by `rev`.
+    /// `[export]` (Track A, TA9), the default when absent or when the engine can't use the document.
     pub fn export_config(&self) -> ExportConfig {
         self.with_export_config(|c| {
             #[cfg(test)]
@@ -1424,16 +1375,15 @@ impl ProjectDoc {
     }
 
     pub(crate) fn with_export_config<T>(&self, read: impl FnOnce(&ExportConfig) -> T) -> T {
-        let rev = self.rev();
-        if self.export_cache.borrow().0 != Some(rev) {
-            let config = self
-                .config()
+        static NONE: std::sync::LazyLock<ExportConfig> = std::sync::LazyLock::new(Default::default);
+        let reading = self.reading();
+        read(
+            reading
+                .as_ref()
                 .ok()
-                .and_then(|c| c.export)
-                .unwrap_or_default();
-            *self.export_cache.borrow_mut() = (Some(rev), config);
-        }
-        read(&self.export_cache.borrow().1)
+                .and_then(|c| c.export.as_ref())
+                .unwrap_or(&NONE),
+        )
     }
 
     /// Write `[export]` as `cfg`: only the fields that differ from the default, so a tick does not freeze today's
@@ -1441,7 +1391,8 @@ impl ProjectDoc {
     // shortcut: the table is rewritten, so comments inside `[export]` are lost on a GUI edit (a skip rename keeps
     // them, `rename_skips_also`); upgrade to per-key `set_value` if users hand-annotate it.
     pub fn set_export_config(&mut self, cfg: &ExportConfig) {
-        if self.read_only() || self.export_config() == *cfg {
+        // An earlier write of the same step can have spoiled the document: `cfg` then comes from the defaults.
+        if self.read_only() || self.reading().is_err() || self.export_config() == *cfg {
             return;
         }
         let (Ok(mut v), Ok(d)) = (
@@ -1526,23 +1477,15 @@ impl ProjectDoc {
         self.f.changed_on_disk()
     }
 
-    /// Write the document (atomically: a temporary file, then rename).
+    /// Write the document (atomically: a temporary file, then rename). One the engine refuses is never written.
     pub fn save(&mut self, force: bool) -> Result<(), SaveError> {
+        self.check();
+        if self.read_only() {
+            return Err(SaveError::ReadOnly);
+        }
         self.f.save(force)?;
         self.type_alpha_edit = None;
         Ok(())
-    }
-
-    /// Note FP7 (T38): write the unsaved edits a blame stashed (the engine may still reject them: the file then opens
-    /// read-only with that message). `Ok(false)` when nothing is stashed.
-    pub fn save_stashed(&mut self) -> Result<bool, SaveError> {
-        let Some((doc, dirty)) = self.stash.as_mut().filter(|(_, dirty)| *dirty) else {
-            return Ok(false);
-        };
-        self.f.write_text(doc.to_string(), false)?;
-        self.type_alpha_edit = None;
-        *dirty = false;
-        Ok(true)
     }
 }
 
@@ -1554,7 +1497,7 @@ thread_local! {
     static CONFIG_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Tests (Note PB5): how many times this thread has written out and parsed the whole of `sdc.toml` (`ProjectDoc::config`).
+/// Tests (Note PB5): how many times this thread has written out and parsed the whole of `sdc.toml` (`ProjectDoc::read`).
 #[cfg(feature = "test-hooks")]
 pub fn config_parses() -> usize {
     CONFIG_PARSES.with(std::cell::Cell::get)
@@ -1579,8 +1522,7 @@ fn alias_walked() {
 }
 
 /// Tests (Note JS7, N8-o, N8-s): how many times this thread has walked a document's `[files]` keys: a `file_keys` call,
-/// the key index built by a lookup that missed the exact spelling, or a pass over a blamed document's keys. `[inputs]`
-/// lookups are not counted.
+/// or the key index built by a lookup that missed the exact spelling. `[inputs]` lookups are not counted.
 #[cfg(feature = "test-hooks")]
 pub fn key_walks() -> usize {
     KEY_WALKS.with(std::cell::Cell::get)
@@ -1671,8 +1613,23 @@ mod tests {
         "a/\u{e4}rz_N",
     ];
 
-    /// Every lookup through the index answers as a walk over the keys does, in the live document and in the one a blame
-    /// holds.
+    /// `indexed_file_key` without an index.
+    fn find_file_key(files: &dyn TableLike, key: &str) -> Option<String> {
+        if files.contains_key(key) {
+            return Some(key.to_owned());
+        }
+        let lower = key.to_lowercase();
+        let by = |want: &str| {
+            files
+                .iter()
+                .map(|(k, _)| k)
+                .find(|k| k.to_lowercase() == want)
+                .map(str::to_owned)
+        };
+        by(&lower).or_else(|| by(without_ext(&lower)?))
+    }
+
+    /// Every lookup through the index answers as a walk over the keys does.
     #[track_caller]
     fn same_as_a_walk(p: &ProjectDoc, after: &str) {
         let walked = |doc: &DocumentMut, key: &str| {
@@ -1702,18 +1659,12 @@ mod tests {
             let mut found = p.matching_file_keys(key);
             found.sort();
             assert_eq!(found, all, "{key} after {after}, every match");
-            let shown = walked(p.snapshot_doc(), key).and_then(|(_, depth)| depth);
-            assert_eq!(
-                p.snapshot_file_value(key, "mips.levels"),
-                shown,
-                "{key} after {after}, as blamed"
-            );
         }
     }
 
     /// Note PB5: the key index follows every write that adds or removes a key, each single one of an `apply_writes` call
     /// too (no `touch` between them), and goes with a document that is replaced. Catches a key not added or removed in
-    /// it, one keyed on `rev`, and a blame that keeps the index of the document it took away.
+    /// it, and one keyed on `rev`.
     #[test]
     fn the_key_index_answers_as_the_walk_did() {
         let d = tempfile::tempdir().unwrap();
@@ -1733,8 +1684,8 @@ mod tests {
         };
         let mut seen = BTreeSet::new();
         for step in 0..3_000u32 {
-            let (key, level) = (KEYS[pick(KEYS.len())], json!(step % 9));
-            let what = match pick(13) {
+            let (key, level) = (KEYS[pick(KEYS.len())], json!(step % 8 + 1));
+            let what = match pick(11) {
                 0 | 1 => {
                     p.set_file_value(key, "mips.levels", &level);
                     "set"
@@ -1779,31 +1730,18 @@ mod tests {
                     p.restore_snapshot(&text);
                     "undo"
                 }
-                10 => {
+                _ => {
                     p.reload();
                     "reload"
                 }
-                11 => {
-                    p.set_error("refused");
-                    "set_error"
-                }
-                _ => {
-                    p.unblame();
-                    "unblame"
-                }
             };
             seen.insert(what);
-            if !p.read_only() && texts.len() < 50 {
+            if texts.len() < 50 {
                 texts.push(p.text());
             }
             same_as_a_walk(&p, what);
-            // Half of the runs after a blame lift it at once, so most steps write.
-            if p.read_only() && pick(2) == 0 {
-                p.unblame();
-                same_as_a_walk(&p, "unblame");
-            }
         }
-        assert_eq!(seen.len(), 10, "{seen:?}");
+        assert_eq!(seen.len(), 8, "{seen:?}");
     }
 
     /// Note PB5: a hold delays only the comparison with the saved text: each write still moves `rev`, which the caches

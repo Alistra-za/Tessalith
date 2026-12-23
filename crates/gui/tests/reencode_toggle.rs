@@ -177,9 +177,8 @@ fn bulk_reencode_counts_only_dds() {
 #[test]
 fn reencode_is_off_when_read_only() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = open(d.path(), |r| {
-        std::fs::write(r.join("sdc.toml"), "target = [\n").unwrap()
-    });
+    let mut m = open(d.path(), |_| {});
+    reload_unusable(&mut m);
     let before = toml(&m);
     m.select_item("a.dds");
     let mut h = harness(m);
@@ -254,9 +253,8 @@ fn bulk_reencode_offers_the_free_files_and_names_the_left_out_ones() {
 #[test]
 fn bulk_reencode_is_off_when_read_only() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = open(d.path(), |r| {
-        std::fs::write(r.join("sdc.toml"), "target = [\n").unwrap()
-    });
+    let mut m = open(d.path(), |_| {});
+    reload_unusable(&mut m);
     m.click_item("a.dds", false, false);
     m.click_item("b.dds", true, false);
     let before = toml(&m);

@@ -51,6 +51,52 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static COUNTING: Counting = Counting;
 
+/// Note PV: an edit reads the whole `sdc.toml` again, but the engine's check of `[files]` builds one profile for each
+/// distinct value, not one for each entry: a new value costs much more than an entry that repeats one. Catches a check that builds a profile per entry, and one that tries the rules
+/// again when only `[files]` changed.
+#[test]
+fn a_reading_of_the_project_checks_each_distinct_value_once() {
+    use std::fmt::Write as _;
+    let calls = |entries: usize, values: usize, rules: usize, edits_a_file: bool| {
+        let d = tempfile::tempdir().unwrap();
+        let mut toml = String::new();
+        for i in 0..rules {
+            let _ = write!(
+                toml,
+                "[[rules]]\nmatch.glob = \"r{i}/*\"\noverrides.mips.levels = 3\n"
+            );
+        }
+        for i in 0..entries {
+            let _ = write!(
+                toml,
+                "[files.\"many/t{i:04}.png\"]\nresize_floor = {}\n",
+                16 + i % values
+            );
+        }
+        std::fs::write(d.path().join("sdc.toml"), toml).unwrap();
+        let mut p = sdc_gui::project::ProjectDoc::open(d.path());
+        assert!(!p.read_only(), "{:?}", p.error());
+        if edits_a_file {
+            p.set_file_value("many/t0000.png", "resize_floor", &serde_json::json!(16));
+        } else {
+            p.set_target(engine::config::Target::Vanilla);
+        }
+        counted(|| p.config().unwrap()).1
+    };
+    let one_value = (calls(1_000, 101, 0, true) - calls(1_000, 1, 0, true)) / 100;
+    let one_entry = (calls(2_000, 1, 0, true) - calls(1_000, 1, 0, true)) / 1_000;
+    assert!(
+        one_value > 2 * one_entry,
+        "a value costs {one_value} calls, an entry {one_entry}"
+    );
+    let with_rules = calls(1, 1, 20, true);
+    let rules_again = calls(1, 1, 20, false);
+    assert!(
+        rules_again > 5 * with_rules,
+        "an edit of a file costs {with_rules} calls, one outside [files] {rules_again}"
+    );
+}
+
 /// Redirects the app-data folders to `tmp` and holds the lock for as long as the guard lives: the variables are
 /// process-wide, and a sibling test's redirect between the `set_var` and a read would put this one's scan store in
 /// the sibling's folder.

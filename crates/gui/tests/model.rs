@@ -276,10 +276,7 @@ fn an_invalid_sdc_toml_opens_read_only() {
     m.open_folder(root.clone());
     assert!(m.wait_idle(Duration::from_secs(60)));
     assert!(m.banner.as_deref().unwrap().contains("sdc.toml"));
-    assert!(
-        !m.items.is_empty(),
-        "the folder still plans without sdc.toml"
-    );
+    assert!(m.items.is_empty(), "nothing is planned without sdc.toml");
     m.set_field(
         "landscape/leaf.png",
         "alpha.threshold",

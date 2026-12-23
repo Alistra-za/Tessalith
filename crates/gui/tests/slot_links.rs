@@ -4304,14 +4304,13 @@ fn the_settled_check_is_built_again_after_each_change_of_its_key() {
         generation: m.generation(),
         result: Err(PlanFailure {
             message: "the plan failed".into(),
-            config: false,
         }),
     });
     m.dialog = None;
     assert!(!m.full_plan_pending(), "premise: no plan");
     assert_eq!(frames(&m), 1, "a failed plan");
     // `sdc.toml`'s revision.
-    m.blame_sdc_toml_while_retrying("sdc.toml: test");
+    make_unusable(&mut m);
     assert_eq!(frames(&m), 1, "sdc.toml");
 }
 
@@ -4703,7 +4702,6 @@ fn a_fresh_scoped_export_after_a_terminal_remap_failure_is_refused() {
         generation: m.generation(),
         result: Err(PlanFailure {
             message: "remap failed".into(),
-            config: false,
         }),
     });
     m.dialog = None;
@@ -4861,7 +4859,6 @@ fn a_member_pick_after_a_failed_replan_is_refused() {
         generation: m.generation(),
         result: Err(PlanFailure {
             message: "the plan failed".into(),
-            config: false,
         }),
     });
     // The user closes the error.

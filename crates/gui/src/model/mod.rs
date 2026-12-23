@@ -192,9 +192,6 @@ pub fn plan_bar_text(cause: PlanCause, done: usize, total: usize) -> String {
     )
 }
 
-/// Note FC12: what the top undo step's label gets when the engine rejected `sdc.toml` after it (then the message, `)`).
-const REJECTED: &str = " (sdc.toml rejected it: ";
-
 /// `n` with a comma between each group of three digits.
 fn thousands(n: usize) -> String {
     let s = n.to_string();
@@ -656,12 +653,17 @@ pub(crate) fn export_key_in(prefix: &Path, rel: &str) -> String {
         .to_lowercase()
 }
 
-fn read_only_banner(error: &str) -> String {
-    // A list of removed keys (ruling FR-a) keeps one key per line; the sentence goes under it.
+fn read_only_banner(project: &ProjectDoc, planned: bool) -> Option<String> {
+    let error = project.error()?;
+    // A TOML error draws the line it is about, so the sentence goes under it.
     let sep = if error.contains('\n') { "\n" } else { " — " };
-    format!(
-        "{error}{sep}sdc.toml is ignored and the GUI is read-only until it is fixed and reloaded"
-    )
+    // A file that is unusable on disk takes no edit, so with unsaved ones the fault is theirs.
+    let then = match (project.is_dirty(), planned) {
+        (true, _) => "sdc.toml can't be used with the unsaved edits, so nothing is planned, saved or exported. Undo takes them back",
+        (false, false) => "sdc.toml can't be used: the textures appear once it is fixed and reloaded",
+        (false, true) => "sdc.toml can't be used: the textures keep their last plan, and nothing can be edited or exported, until it is fixed and reloaded",
+    };
+    Some(format!("{error}{sep}{then}"))
 }
 
 /// `(evidence_rev, project.rev(), export.revision, export running, history.pushes, scan_stamp)`.
@@ -978,11 +980,6 @@ fn planned_sources(item: &TextureItem) -> impl Iterator<Item = (&Path, Option<So
 enum AutomaticStep {
     FuzzSwitch,
     Recovery,
-}
-
-enum FilesSave {
-    Live,
-    Stashed,
 }
 
 /// The Settings default below the project. A missing level means it varies by texture type.
@@ -1478,11 +1475,6 @@ pub struct AppModel {
     export_scope: Option<export_scope::ExportScope>,
     /// Bumped with every scope change; part of the view key, so every count and list cached there follows it.
     scope_rev: u64,
-    /// `sdc.toml` was made read-only because the engine rejected it (not because it failed to parse).
-    ignored_by_plan: bool,
-    /// Note FC14: `history.pushes` at the last `replan`, and, when a step was pushed since the one before, that count:
-    /// the step whose edit started this plan, the only one a rejected `sdc.toml` blames.
-    replan_pushes: (u64, Option<u64>),
     /// The export that was in the way of a close has ended; the window may close now (see `take_close_ready`).
     close_ready: bool,
     /// The engine inputs the latest plan was requested with (DECISIONS P1: two-pass planning).
@@ -1519,8 +1511,8 @@ pub struct AppModel {
     votes_read: Option<VoteInputs>,
     generation: u64,
     planning: Option<CancelToken>,
-    /// Ruling 3b-F21: the last full plan failed for good (no retry runs), so the items are still the plan before it;
-    /// set by `plan_failed`, cleared when the next plan starts. A From another set pick waits (`pick_waits`).
+    /// Ruling 3b-F21: the last full plan failed, or `sdc.toml` can't be used, so the items are still the plan before it;
+    /// set by `no_plan_lands`, cleared when the next plan starts. A From another set pick waits (`pick_waits`).
     plan_failed: bool,
     /// Fast re-plan (R2 §5): bumped by every `replan`; its partial and its full plan carry this value.
     pub edit_seq: u64,
@@ -1820,8 +1812,6 @@ impl AppModel {
             also_tail: None,
             export_scope: None,
             scope_rev: 0,
-            ignored_by_plan: false,
-            replan_pushes: (0, None),
             close_ready: false,
             cs_pbr: Default::default(),
             nav: Default::default(),
@@ -1969,7 +1959,6 @@ impl AppModel {
                 self.bottom.filter = None;
             }
         }
-        self.ignored_by_plan = false;
         self.never_saved =
             !root.join("sdc.toml").exists() && !root.join("sdc-project.toml").exists();
         let project = ProjectDoc::open(&root);
@@ -2164,6 +2153,7 @@ impl AppModel {
     }
 
     /// What the next plan uses: the folder, recursive, High suggestions accepted (Note U3), the in-memory `sdc.toml` (DECISIONS N4).
+    /// `None` with no folder, or while the engine can't use `sdc.toml`.
     pub fn request(&self) -> Option<BatchRequest> {
         self.request_with_paths(None)
     }
@@ -2182,7 +2172,7 @@ impl AppModel {
         req.target = None;
         req.recursive = true;
         req.accept = self.accept;
-        req.project_config_inline = Some(self.project_config_for_plan(project).unwrap_or_default());
+        req.project_config_inline = Some(self.project_config_for_plan(project).ok()?);
         req.user_config.clone_from(&self.user_config);
         req.user_presets.clone_from(&self.user_presets);
         let (edits, paths) = sets::plan_outputs(self, &sets::views(self), game);
@@ -2436,9 +2426,15 @@ impl AppModel {
     /// partial plan first (`send_partial`). `cause` words the status line; an open in progress always wins.
     fn replan_with(&mut self, files_edit: bool, cause: PlanCause) {
         self.take_shown_next_step();
+        if let Some(p) = self.project.as_mut() {
+            p.check();
+        }
         // Note FC1: read the presets once per plan, not per frame (the export gate asks every frame).
         self.missing_preset_id = self.missing_preset();
         self.refresh_banner();
+        if self.project.as_ref().is_some_and(ProjectDoc::read_only) {
+            return self.stop_planning();
+        }
         let mut slot_paths = BTreeMap::new();
         let (Some(session), Some(req), Some(root)) = (
             self.session.clone(),
@@ -2456,10 +2452,6 @@ impl AppModel {
         self.generation += 1;
         self.invalidate_currency();
         self.send_partial(files_edit, &session, &req, &root);
-        // A re-plan with no step pushed since (a scan, a superseded plan) keeps the blame of the plan it replaces.
-        let (last, blame) = self.replan_pushes;
-        let pushes = self.history.pushes;
-        self.replan_pushes = (pushes, if pushes != last { Some(pushes) } else { blame });
         self.drop_pending_votes();
         let cancel = CancelToken::default();
         self.planning = Some(cancel.clone());
@@ -2492,6 +2484,43 @@ impl AppModel {
             self.last_inputs = inputs;
         }
         spawn_plan(self.tx.clone(), session, req, cancel, self.generation, root);
+    }
+
+    /// The engine can't use `sdc.toml`, and nothing is planned in its place: the running plan is given up, and the items
+    /// stay those of the plan before it (none in a folder that was opening).
+    fn stop_planning(&mut self) {
+        if let Some(c) = self.planning.take() {
+            c.cancel();
+        }
+        self.generation += 1;
+        self.invalidate_currency();
+        self.plan_progress = None;
+        self.opening = None;
+        // A partial in flight is one of an older text.
+        self.edit_seq += 1;
+        self.applied_seq = self.edit_seq;
+        self.partial_latest
+            .store(self.edit_seq, std::sync::atomic::Ordering::SeqCst);
+        self.partial_pending = false;
+        self.drop_pending_votes();
+        self.no_plan_lands();
+        self.status_line = "Not planned: sdc.toml can't be used".into();
+    }
+
+    /// Whatever waited for the plan that failed or was given up goes with it.
+    fn no_plan_lands(&mut self) {
+        self.next_step_pending = false;
+        self.export_after_plan = false;
+        let approval = self.queued_intent.take().is_some();
+        self.disarm_write();
+        let carried = self
+            .continue_after_plan
+            .take()
+            .is_some_and(|c| c.carries_intent());
+        // Review's preview shows the approval a waiting press carries; it is gone with the press.
+        self.intent_dropped(carried || approval);
+        self.plan_failed = true;
+        self.forget_new_sets();
     }
 
     /// Fast re-plan (R2 §5), the front of `replan`: bump `edit_seq`, add the `[files]` keys `req` changed to
@@ -2882,8 +2911,6 @@ impl AppModel {
                 self.landing += 1;
                 match result {
                     Ok(view) => {
-                        // Note FC14: the edit planned fine; a later failure is not its fault.
-                        self.replan_pushes.1 = None;
                         self.landed_sig = Some(self.plan_sig.1);
                         if let Some(inputs) = &self.last_inputs {
                             self.landed_membership.clone_from(&inputs.set_edits);
@@ -2937,64 +2964,9 @@ impl AppModel {
         }
     }
 
-    /// A plan failed. When the engine rejected the project config that parsed fine (an unknown field or code, an
-    /// out-of-range value), ignore `sdc.toml` as for a parse error (spec §7.4): read-only, banner, and plan the
-    /// folder again without it. Any other failure (or a config error with `sdc.toml` already ignored) is a dialog.
+    /// A plan failed: a dialog. It is never about `sdc.toml`, which is checked before a plan starts.
     fn plan_failed(&mut self, f: PlanFailure) {
-        self.next_step_pending = false;
-        self.export_after_plan = false;
-        let approval = self.queued_intent.take().is_some();
-        self.disarm_write();
-        let carried = self
-            .continue_after_plan
-            .take()
-            .is_some_and(|c| c.carries_intent());
-        // Review's preview shows the approval a waiting press carries; it is gone with the press.
-        self.intent_dropped(carried || approval);
-        // An error naming the user config is not the project's fault; ignoring `sdc.toml` would not help.
-        let from_user_config = self
-            .user_config
-            .as_ref()
-            .is_some_and(|p| f.message.contains(&p.display().to_string()));
-        if f.config && !from_user_config {
-            if let Some(p) = self.project.as_mut().filter(|p| !p.read_only()) {
-                p.set_error(&f.message);
-                self.drop_undo_note();
-                // Note FC12 (supersedes BN1's clear): the history stays. The edit that failed is the top step, named
-                // with the error, and Undo takes it back (`apply_snapshot` lifts the blame first). Note FC14: only
-                // while that step's edit started this plan (nothing pushed since), never an older or later step.
-                let edit_on_top = self.replan_pushes.1 == Some(self.history.pushes);
-                if let Some(top) = self
-                    .history
-                    .undo
-                    .last_mut()
-                    .filter(|c| edit_on_top && !c.label.contains(REJECTED))
-                {
-                    top.label = format!("{}{REJECTED}{})", top.label, f.message);
-                }
-                self.refresh_banner();
-                self.ignored_by_plan = true;
-                self.replan();
-                return;
-            }
-            // The plan without `sdc.toml` failed too: the config is not the project's (the user config, say).
-            // Put the project back as it was, unsaved edits included (trace-debug #9), and raise the error.
-            if std::mem::take(&mut self.ignored_by_plan) {
-                if let Some(p) = self.project.as_mut() {
-                    p.unblame();
-                    self.drop_undo_note();
-                    // Note FC12: the history was kept; the top step was not the culprit after all.
-                    if let Some(top) = self.history.undo.last_mut() {
-                        if let Some(i) = top.label.find(REJECTED) {
-                            top.label.truncate(i);
-                        }
-                    }
-                    self.refresh_banner();
-                }
-            }
-        }
-        self.plan_failed = true;
-        self.forget_new_sets();
+        self.no_plan_lands();
         self.status_line = format!("Planning failed: {}", f.message);
         self.raise_error(f.message);
     }
@@ -3178,16 +3150,6 @@ impl AppModel {
     #[cfg(feature = "test-hooks")]
     pub fn also_finished_with(&mut self, s: engine::also::AlsoSummary) {
         self.also_finished(s);
-    }
-
-    /// Tests: the state `plan_failed` leaves while the retry plan without a rejected `sdc.toml` is still running: the
-    /// file blamed (its unsaved edits stashed) and the blame tentative.
-    #[cfg(feature = "test-hooks")]
-    pub fn blame_sdc_toml_while_retrying(&mut self, message: &str) {
-        if let Some(p) = self.project.as_mut() {
-            p.set_error(message);
-            self.ignored_by_plan = true;
-        }
     }
 
     /// Note LY: the documents' revisions summed. Each revision comes from one rising counter, so any change to either
@@ -3481,9 +3443,10 @@ impl AppModel {
     /// A failed replan leaves the previous jobs on screen. Both Export buttons need a successful plan.
     fn refuse_failed_export_plan(&mut self) -> bool {
         if self.root.is_some() && self.plan_failed {
-            self.dialog = Some(Dialog::Error(
-                "The last plan failed. Reopen the folder to plan it again before exporting.".into(),
-            ));
+            let why = self.toml_read_only_reason().unwrap_or_else(|| {
+                "The last plan failed. Reopen the folder to plan it again before exporting.".into()
+            });
+            self.dialog = Some(Dialog::Error(why));
             return true;
         }
         false
@@ -4228,7 +4191,6 @@ impl AppModel {
             self.history.clear();
             // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
             self.reset_fuzz_switch();
-            self.ignored_by_plan = false;
             self.refresh_banner();
         }
         // Many jobs can name one file (a set's normal): its stamp is read once.
@@ -4783,8 +4745,6 @@ impl AppModel {
     }
 
     fn apply_plan(&mut self, view: PlanView) {
-        // A plan landed: any blame on `sdc.toml` is settled, so a later failure must not unblame it (review I1 of #9).
-        self.ignored_by_plan = false;
         self.keep_type_base();
         // Look the expanded item's set up before the items are replaced: if the item vanishes, its set is the
         // fallback selection (Review Focus 1).
@@ -5586,8 +5546,7 @@ impl AppModel {
         s: Option<&crate::sets_doc::SetsDoc>,
     ) -> history::Snapshot {
         history::Snapshot {
-            // Note FP4 (T37): a blamed document is empty; its stashed text is what the step must keep.
-            sdc_toml: p.map(ProjectDoc::snapshot_text).unwrap_or_default(),
+            sdc_toml: p.map(ProjectDoc::text).unwrap_or_default(),
             project: s.map(crate::sets_doc::SetsDoc::text).unwrap_or_default(),
         }
     }
@@ -6277,21 +6236,6 @@ impl AppModel {
                 self.history.refuse_undo();
                 self.dialog = Some(Dialog::Error(why));
                 return;
-            }
-        }
-        // Note FC12: the step the plan rejected `sdc.toml` after: its document comes back (read-only no more), and
-        // the step's `before` is restored into it. A document rejected when it loaded has no such step.
-        if c.label.contains(REJECTED) {
-            // Note FC14: a Redo re-applies the edit, not the old blame.
-            if let Some(r) = self.history.redo.last_mut() {
-                if let Some(i) = r.label.find(REJECTED) {
-                    r.label.truncate(i);
-                }
-            }
-            if let Some(p) = self.project.as_mut().filter(|p| p.blamed()) {
-                p.unblame();
-                self.ignored_by_plan = false;
-                self.refresh_banner();
             }
         }
         self.apply_snapshot(&c, false);
@@ -7003,9 +6947,6 @@ impl AppModel {
     }
 
     fn project_config_for_plan(&self, project: &ProjectDoc) -> Result<ConfigFile, String> {
-        if project.read_only() {
-            return Ok(ConfigFile::default());
-        }
         let mut config = project.config()?;
         // AM14, FC1: plan with the fallback while the missing preset blocks export.
         if self.missing_preset_id.is_some() {
@@ -7123,20 +7064,13 @@ impl AppModel {
 
     pub fn is_dirty(&self) -> bool {
         self.needs_write()
-            || (self.ignored_by_plan
-                && self
-                    .project
-                    .as_ref()
-                    .is_some_and(ProjectDoc::has_stashed_edits))
     }
 
     pub(crate) fn project_user_dirty(&self) -> bool {
-        self.project
-            .as_ref()
-            .is_some_and(|p| p.user_dirty() || (self.ignored_by_plan && p.stashed_user_edit()))
+        self.project.as_ref().is_some_and(ProjectDoc::user_dirty)
     }
 
-    /// The user's changes since the last save, including a tentative edit the retry plan still holds.
+    /// The user's changes since the last save, those that make `sdc.toml` unusable included.
     pub fn unsaved(&self) -> bool {
         self.project_user_dirty()
             || self
@@ -7170,15 +7104,6 @@ impl AppModel {
         let _ = self.save();
     }
 
-    /// The unsaved `sdc.toml` edits stashed by a blame that is still tentative (the retry plan has not landed), so
-    /// prompts and recovery still see them (review M1 of #9).
-    pub(crate) fn tentative_edits(&self) -> Option<String> {
-        self.project
-            .as_ref()
-            .filter(|_| self.ignored_by_plan)
-            .and_then(ProjectDoc::stashed_edits)
-    }
-
     /// The unsaved documents as `(file, text)`, for the panic hook's recovery files (Note AR).
     pub fn recovery_snapshot(&self) -> Vec<(std::path::PathBuf, String)> {
         let mut out = vec![];
@@ -7192,9 +7117,6 @@ impl AppModel {
             .filter(|p| p.is_dirty() || p.user_dirty())
         {
             out.push((p.path().to_path_buf(), p.text()));
-        }
-        if let (Some(p), Some(text)) = (self.project.as_ref(), self.tentative_edits()) {
-            out.push((p.path().to_path_buf(), text));
         }
         // A files-only user edit needs the recorded types and their ownership listing together on restore.
         if let Some(s) = self
@@ -7235,6 +7157,14 @@ impl AppModel {
                 self.status_line = format!("{} is read-only: not saved", kind.file());
                 self.open_problems(None);
                 return;
+            }
+            // Only edits that make the file unusable get here: one unusable on disk takes none, so it has none to save.
+            SaveError::ReadOnly if kind == DocKind::SdcToml => {
+                let why = self.project.as_ref().and_then(|p| p.error());
+                Dialog::Error(format!(
+                    "sdc.toml was not saved: {}\nUse Undo to take back the edit that caused it, then save.",
+                    why.unwrap_or_default()
+                ))
             }
             e => Dialog::Error(format!("{}: {e}", kind.file())),
         });
@@ -7361,7 +7291,7 @@ impl AppModel {
         // is read-only (it cannot take the edits, so the file stays and the banner names it).
         let project = self.project.as_ref().filter(|p| p.read_only()).map(|p| {
             (
-                p.error().map(read_only_banner),
+                read_only_banner(p, !self.items.is_empty()),
                 p.path().to_path_buf(),
                 p.text(),
             )
@@ -7445,7 +7375,6 @@ impl AppModel {
             s.reload();
         }
         self.drop_follow_ups();
-        self.ignored_by_plan = false;
         self.drop_undo_note();
         self.history.clear();
         // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
@@ -7489,28 +7418,14 @@ impl AppModel {
         }
     }
 
-    fn pending_files_save(&self) -> Option<FilesSave> {
-        let p = self.project.as_ref()?;
-        if self.ignored_by_plan && p.has_stashed_edits() {
-            Some(FilesSave::Stashed)
-        } else {
-            (p.is_dirty() || p.user_dirty()).then_some(FilesSave::Live)
-        }
-    }
-
     /// Save pending edits to `sdc.toml`, then persist any pending sets text, including an automatic listing.
     /// Return the first write error and show its dialog.
     pub fn save(&mut self) -> Result<(), SaveError> {
         let user_save = self.unsaved();
         let type_alpha = self.project.as_ref().and_then(|p| p.type_alpha_edit);
         let mut wrote = false;
-        // Note FP7 (T38): a blame that is still tentative holds the user's unsaved edits; Save writes those.
-        if let (Some(source), Some(p)) = (self.pending_files_save(), self.project.as_mut()) {
-            let result = match source {
-                FilesSave::Live => p.save(false),
-                FilesSave::Stashed => p.save_stashed().map(|_| ()),
-            };
-            if let Err(e) = result {
+        if let Some(p) = self.project.as_mut().filter(|p| p.needs_save()) {
+            if let Err(e) = p.save(false) {
                 self.save_failed(DocKind::SdcToml, &e);
                 return Err(e);
             }
@@ -7584,7 +7499,6 @@ impl AppModel {
                     self.history.clear();
                     // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
                     self.reset_fuzz_switch();
-                    self.ignored_by_plan = false;
                     self.refresh_banner();
                     self.replan();
                 }
@@ -8113,7 +8027,6 @@ mod tests {
             generation: m.generation,
             result: Err(PlanFailure {
                 message: "failed".into(),
-                config: false,
             }),
         });
         assert!(!m.inputs_unsettled() && !m.full_plan_pending());

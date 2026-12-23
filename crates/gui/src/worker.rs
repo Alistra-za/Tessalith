@@ -12,12 +12,10 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Why a plan failed; `config` is true for an invalid preset or config file (`EngineError::Config`), which the
-/// model answers by ignoring `sdc.toml` (M3a spec §7.4).
+/// Why a plan failed.
 #[derive(Debug, Clone)]
 pub struct PlanFailure {
     pub message: String,
-    pub config: bool,
 }
 
 /// What one scan-database read returns (`AppModel::refresh_mesh_votes`).
@@ -360,7 +358,6 @@ pub(crate) fn also_done(s: &engine::also::AlsoSummary) -> Result<BatchSummary, S
 fn plan_result(f: impl FnOnce() -> Result<PlanView, PlanFailure>) -> Result<PlanView, PlanFailure> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
         Err(PlanFailure {
-            config: false,
             message: format!("internal error in plan: {}", panic_text(&*p)),
         })
     })
@@ -388,7 +385,6 @@ pub fn spawn_plan(
                 .plan_and_keep(req, &rep, &cancel)
                 .map(|plan| PlanView::build(&plan, &events.take(), &session, &root))
                 .map_err(|e| PlanFailure {
-                    config: matches!(e, EngineError::Config(_)),
                     message: e.to_string(),
                 })
         });
@@ -609,6 +605,6 @@ mod tests {
     fn a_panicking_plan_is_a_plan_failure_of_its_generation() {
         let r = super::plan_result(|| panic!("boom"));
         let Err(f) = r else { panic!("a failure") };
-        assert!(f.message.contains("boom") && !f.config, "{}", f.message);
+        assert!(f.message.contains("boom"), "{}", f.message);
     }
 }

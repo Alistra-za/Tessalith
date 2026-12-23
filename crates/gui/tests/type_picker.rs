@@ -177,20 +177,14 @@ fn gray_is_in_the_grayscale_group() {
 #[test]
 fn subtype_button_is_disabled_on_a_read_only_sdc_toml() {
     let d = tempfile::tempdir().unwrap();
-    let root = mod_folder(d.path());
-    std::fs::write(
-        root.join("sdc.toml"),
-        "[files.\"landscape/rock01.png\"]\nbogus_field = 1\n",
-    )
-    .unwrap();
     let settings = sdc_gui::settings::GuiSettings {
         export_folder: Some(d.path().join("export")),
         ..Default::default()
     };
     let mut m = AppModel::new(settings, None, session());
-    m.open_folder(root);
-    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
-    assert!(m.project.as_ref().unwrap().read_only());
+    m.open_folder(mod_folder(d.path()));
+    idle(&mut m);
+    reload_unusable(&mut m);
     m.select_item("landscape/rock01_normal.png");
     let mut h = Harness::builder()
         .with_context_setup(|ctx| {

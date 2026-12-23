@@ -1044,16 +1044,15 @@ fn the_unmatched_kind_has_a_name() {
     );
 }
 
-/// Note JI6: a read-only sdc.toml (one the engine rejected) turns Remove all off with its reason. The document it
-/// drops holds no entries, so `Entries ▾` offers no Remove at all.
+/// Note JI6: a read-only sdc.toml turns Remove all off with its reason. One that isn't TOML leaves a document with no
+/// entries, so `Entries ▾` offers no Remove at all.
 #[test]
 fn a_read_only_project_offers_no_removal() {
     let d = tempfile::tempdir().unwrap();
     let mut m = vanilla_with_unmatched(d.path(), true);
-    m.project
-        .as_mut()
-        .unwrap()
-        .set_error("rejected by the engine");
+    let p = m.project.as_mut().unwrap();
+    std::fs::write(p.path(), "target = [\n").unwrap();
+    p.reload();
     let why = m.toml_read_only_reason().expect("read-only");
     let mut h = harness(m);
     no_tooltip_delay(&mut h);

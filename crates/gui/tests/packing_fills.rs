@@ -1091,16 +1091,10 @@ fn a_read_only_sdc_toml_disables_clear_recipe_and_says_why() {
         d.path(),
         "\n[files.\"m/rock01_rfaos\".packing]\nrecipe = \"rfaos\"\n",
     );
-    // The row is built while the entry is there (a read-only doc holds none, review F1); the doc then turns
-    // read-only under it, as `problems_rows::a_read_only_project_offers_no_removal` does, and the button's draw
-    // reads the state.
     assert!(problems(&m)
         .iter()
         .any(|p| p.fix == Some(Fix::ClearRecipe(RMAOS.into()))));
-    m.project
-        .as_mut()
-        .unwrap()
-        .set_error("rejected by the engine");
+    support::make_unusable(&mut m);
     let reason = m.toml_read_only_reason().expect("read-only");
     m.open_problems(None);
     let mut h = app(m);
@@ -2082,11 +2076,7 @@ fn a_format_value_has_its_full_text_on_hover() {
     assert!(!painted_cut(&h, r), "{r:?}");
     for locked in [false, true] {
         let expected = if locked {
-            h.state_mut()
-                .project
-                .as_mut()
-                .unwrap()
-                .set_error("rejected by the engine");
+            support::make_unusable(h.state_mut());
             format!("{VALUE}\n{}", h.state().toml_read_only_reason().unwrap())
         } else {
             VALUE.to_string()

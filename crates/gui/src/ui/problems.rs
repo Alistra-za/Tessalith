@@ -820,7 +820,7 @@ fn unmatched_buttons(
         }),
     }
     .clicked();
-    // Final review I4: the entries still in `[files]` (none in the empty document a read-only `sdc.toml` leaves); with
+    // Final review I4: the entries still in `[files]` (none in the empty document left by an `sdc.toml` that isn't TOML); with
     // none, `Entries ▾` is off with Remove all's reason rather than opening on nothing.
     // A lookup per unmatched key, not a copy of every `[files]` key: this runs on each frame the row is drawn.
     let listed: Vec<&String> = keys

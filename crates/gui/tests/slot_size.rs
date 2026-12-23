@@ -877,10 +877,7 @@ fn the_size_combo_waits_and_locks_as_the_texture_panel_does() {
         let d = tempfile::tempdir().unwrap();
         let mut m = rock(d.path());
         if read_only {
-            m.project
-                .as_mut()
-                .unwrap()
-                .set_error("rejected by the engine");
+            support::make_unusable(&mut m);
         } else {
             m.set_field(ROCK, "resize", json!("half"));
             assert!(m.plan_wait());

@@ -945,9 +945,8 @@ fn two_choices_that_make_two_sets_log_one_line_with_show_for_the_first() {
 fn a_choice_the_read_only_project_refuses_logs_nothing() {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(d.path().join("textures/actors")).unwrap();
-    std::fs::write(d.path().join("textures/sdc.toml"), "target = [\n").unwrap();
     let mut m = lone(d.path(), &["actors/teeth_albedo2.png"]);
-    assert!(m.project.as_ref().unwrap().read_only(), "premise");
+    support::reload_unusable(&mut m);
     let key = item_key_ending(&m, "teeth_albedo2.png");
     let before = m.messages.entries().count();
     m.decide(&key, Answer::Subtype(Subtype::Diffuse));
@@ -1057,7 +1056,6 @@ fn a_failed_plan_drops_the_queued_choice() {
             generation,
             result: Err(PlanFailure {
                 message: "boom".into(),
-                config: false,
             }),
         })
         .unwrap();

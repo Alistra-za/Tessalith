@@ -557,11 +557,7 @@ fn a_read_only_project_keeps_the_texture_panel_groups_openable() {
     );
     assert!(model.wait_idle(std::time::Duration::from_secs(60)));
     model.select_item("landscape/leaf.png");
-    model
-        .project
-        .as_mut()
-        .unwrap()
-        .set_error("broken on purpose");
+    make_unusable(&mut model);
     assert!(model.fix_off().is_some_and(|w| w.contains("read-only")));
     // The state this test needs is set here, not left to the default (R3-2).
     sdc_gui::model::panel_groups::set_open(
@@ -1318,16 +1314,8 @@ fn the_header_shows_the_chosen_export_folder() {
 #[test]
 fn export_is_disabled_while_sdc_toml_is_ignored() {
     let d = tempfile::tempdir().unwrap();
-    let root = mod_folder(d.path());
-    std::fs::write(root.join("sdc.toml"), "target = [\n").unwrap();
-    let settings = GuiSettings {
-        export_folder: Some(d.path().join("export")),
-        ..GuiSettings::default()
-    };
-    let mut model = AppModel::new(settings, None, session());
-    model.accept = engine::policy::AcceptSuggestions::None;
-    model.open_folder(root);
-    assert!(model.wait_idle(std::time::Duration::from_secs(60)));
+    let mut model = opened(d.path());
+    reload_unusable(&mut model);
     let mut h = harness(model);
     h.run();
     assert!(h

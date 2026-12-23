@@ -3,7 +3,7 @@
 //! Undo / Redo name the history they act on (CI23, now labelled).
 use crate::support;
 use engine::config::Target;
-use sdc_gui::model::{Dialog, Selection};
+use sdc_gui::model::Selection;
 use sdc_gui::ui::header::undo_button;
 use sdc_gui::ui::meshes::UndoTarget;
 use std::time::Duration;
@@ -112,58 +112,38 @@ fn a_config_error_keeps_undo() {
     m.set_target(Target::Vanilla);
     assert!(m.wait_idle(Duration::from_secs(60)));
     let good = m.project.as_ref().unwrap().text();
-    let key = m.items[0].key.clone();
-    // An out-of-range value parses, so only the engine rejects it when it plans.
-    m.edit_docs("Set alpha threshold", None, true, |p, _| {
-        p.set_file_value(&key, "alpha.threshold", &serde_json::json!(1000))
+    m.edit_docs("Set schema", None, true, |p, _| {
+        p.restore(&format!("schema_version = 9\n{}", p.text()))
     });
     assert!(m.wait_idle(Duration::from_secs(60)));
-    assert!(
-        m.project.as_ref().unwrap().read_only(),
-        "sdc.toml is blamed"
-    );
+    assert!(m.project.as_ref().unwrap().read_only());
     assert_eq!(m.dialog, None);
-    assert!(m.can_undo(), "the history is kept");
-    let top = m.undo_label().unwrap().to_string();
-    assert!(
-        top.starts_with("Set alpha threshold (sdc.toml rejected it: ") && top.contains("1000"),
-        "{top}"
-    );
-    // Undo takes the failed edit back: the document is usable again, as it was before the edit.
+    assert_eq!(m.undo_label(), Some("Set schema"), "the history is kept");
+    // Undo takes the edit back: the document is usable again, as it was before the edit.
     m.undo();
     assert!(m.wait_idle(Duration::from_secs(60)));
     let p = m.project.as_ref().unwrap();
     assert!(!p.read_only());
     assert_eq!(p.text(), good);
     assert_eq!(m.banner, None);
-    assert!(!matches!(m.dialog, Some(Dialog::Error(_))));
-    assert!(m.can_undo(), "the earlier step is still there");
-    assert_eq!(m.undo_label(), Some("Mode"));
-    // Note FC14: Redo re-applies the edit, without the old blame in its name.
-    assert_eq!(m.redo_label(), Some("Set alpha threshold"));
+    assert_eq!(m.dialog, None);
+    assert_eq!(m.undo_label(), Some("Mode"), "the earlier step is there");
+    assert_eq!(m.redo_label(), Some("Set schema"));
 }
 
-/// Note FC14 (final review, minor): a plan no edit started (here a plain re-plan over a value put into `sdc.toml`
-/// without a step) blames no step: the top step keeps its name.
+/// A fault no edit made (put into `sdc.toml` without a step) stops a plain re-plan too, and names no step.
 #[test]
 fn a_config_error_no_edit_started_blames_no_step() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.set_target(Target::Vanilla);
     assert!(m.wait_idle(Duration::from_secs(60)));
-    assert_eq!(m.undo_label(), Some("Mode"));
-    let key = m.items[0].key.clone();
-    m.project
-        .as_mut()
-        .unwrap()
-        .set_file_value(&key, "alpha.threshold", &serde_json::json!(1000));
+    let p = m.project.as_mut().unwrap();
+    p.restore(&format!("schema_version = 9\n{}", p.text()));
     m.replan();
-    assert!(m.wait_idle(Duration::from_secs(60)));
-    assert!(
-        m.project.as_ref().unwrap().read_only(),
-        "sdc.toml is blamed"
-    );
-    assert_eq!(m.undo_label(), Some("Mode"), "the step is not blamed");
+    assert!(!m.full_plan_pending(), "nothing is planned");
+    assert!(m.project.as_ref().unwrap().read_only());
+    assert_eq!(m.undo_label(), Some("Mode"));
 }
 
 #[test]

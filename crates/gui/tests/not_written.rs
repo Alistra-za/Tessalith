@@ -1434,7 +1434,6 @@ fn a_failed_replan_drops_the_approval_from_both_previews() {
             generation,
             result: Err(PlanFailure {
                 message: "boom".into(),
-                config: false,
             }),
         })
         .unwrap();

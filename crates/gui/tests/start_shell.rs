@@ -170,14 +170,10 @@ fn a_replacement_open_names_only_the_folder_that_settled() {
 }
 
 #[test]
-fn a_failed_open_does_not_publish_a_step_on_the_fallback_plan() {
+fn a_failed_open_does_not_publish_a_step() {
     let d = tempfile::tempdir().unwrap();
     support::write_undecided_pngs(d.path(), 1);
-    std::fs::write(
-        d.path().join("sdc.toml"),
-        "[files.'textures/mystery_0.png']\nalpha.threshold = 1000\n",
-    )
-    .unwrap();
+    std::fs::write(d.path().join("sdc.toml"), "schema_version = 9\n").unwrap();
     let mut m = model();
     m.open_folder(d.path().into());
     let mut h = harness(m);

@@ -296,10 +296,9 @@ fn fills_reset_returns_to_suggestion() {
 #[test]
 fn read_only_project_disables_controls() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = app(
-        support::flat_fixture(d.path(), &XSET, "target = [\n"),
-        "x_roughness.png",
-    );
+    let mut m = support::flat_fixture(d.path(), &XSET, "");
+    support::reload_unusable(&mut m);
+    let mut h = app(m, "x_roughness.png");
     for (role, name) in [
         (Role::ComboBox, "Helper role"),
         (Role::ComboBox, "Add fill target"),
@@ -680,10 +679,9 @@ fn dds_has_no_helper_role_row() {
 #[test]
 fn read_only_disables_the_helper_role_row() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = app(
-        support::flat_fixture(d.path(), &["x.png", "x_mask.png"], "target = [\n"),
-        "x_mask.png",
-    );
+    let mut m = support::flat_fixture(d.path(), &["x.png", "x_mask.png"], "");
+    support::reload_unusable(&mut m);
+    let mut h = app(m, "x_mask.png");
     let n = h.get_by_role_and_label(Role::CheckBox, "Helper");
     assert!(n.accesskit_node().is_disabled());
     n.hover();

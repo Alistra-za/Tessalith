@@ -2883,10 +2883,7 @@ fn a_read_only_sdc_toml_keeps_the_bulk_headers_working() {
     m.click_item(ROCK, false, false);
     m.click_item(LEAF, true, false);
     panel_groups::set_open(&mut m.settings, PanelGroup::Size, false);
-    m.project
-        .as_mut()
-        .unwrap()
-        .set_error("rejected by the engine");
+    support::make_unusable(&mut m);
     assert!(m.toml_read_only_reason().is_some(), "premise: read-only");
     let mut h = bulk_harness(m);
     h.run();
@@ -3431,10 +3428,7 @@ fn the_green_buttons_wait_for_the_plan_and_the_model_refuses() {
 fn a_read_only_sdc_toml_takes_no_green() {
     let d = tempfile::tempdir().unwrap();
     let mut m = normals_and_others(d.path());
-    m.project
-        .as_mut()
-        .unwrap()
-        .set_error("rejected by the engine");
+    support::make_unusable(&mut m);
     let why = m.toml_read_only_reason().expect("read-only");
     assert_eq!(m.fix_off().as_deref(), Some(why.as_str()));
     let keys = select(&mut m, &GREEN_KEYS);
@@ -3553,10 +3547,7 @@ fn the_green_row_follows_the_fast_plan_and_the_full_plan_each_alone() {
 fn a_read_only_sdc_toml_keeps_the_notes_hover() {
     let d = tempfile::tempdir().unwrap();
     let mut m = normals_and_others(d.path());
-    m.project
-        .as_mut()
-        .unwrap()
-        .set_error("rejected by the engine");
+    support::make_unusable(&mut m);
     let mut h = green_panel(m, &GREEN_KEYS, true);
     h.run();
     let note = green_reach_note(&h, "Green: DirectX", "applies to 2 of 4");
@@ -4330,10 +4321,7 @@ fn a_read_only_sdc_toml_still_opens_a_problem_s_group() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, key) = cube_without_mips(d.path());
     panel_groups::set_open(&mut m.settings, PanelGroup::Mipmaps, false);
-    m.project
-        .as_mut()
-        .unwrap()
-        .set_error("rejected by the engine");
+    support::make_unusable(&mut m);
     assert!(m.fix_off().is_some(), "premise: edits are off");
     m.select_item(&key);
     let mut h = harness(m, 1280.0, 800.0);

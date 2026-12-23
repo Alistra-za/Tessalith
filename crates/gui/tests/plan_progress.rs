@@ -201,7 +201,6 @@ fn cancel_with_a_previous_folder_keeps_it() {
             generation: cancelled,
             result: Err(PlanFailure {
                 message: "stale".into(),
-                config: false,
             }),
         })
         .unwrap();

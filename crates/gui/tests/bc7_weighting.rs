@@ -481,7 +481,6 @@ fn a_newer_weighting_pick_wins_over_one_that_waits() {
                     generation: m.generation(),
                     result: Err(PlanFailure {
                         message: "the plan failed".into(),
-                        config: false,
                     }),
                 });
                 m.dialog = None;
@@ -656,7 +655,6 @@ fn a_weighting_pick_after_a_failed_plan_overrides_what_the_row_cannot_show() {
         generation: m.generation(),
         result: Err(PlanFailure {
             message: "the plan failed".into(),
-            config: false,
         }),
     });
     m.dialog = None;

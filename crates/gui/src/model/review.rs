@@ -727,7 +727,7 @@ impl AppModel {
             scope: self.view_scope_rev(),
             root: self.root.as_deref().map(Cow::Borrowed),
             settings_export: self.settings.export_folder.as_deref().map(Cow::Borrowed),
-            project_unsaved: self.pending_files_save().is_some(),
+            project_unsaved: self.project.as_ref().is_some_and(|p| p.needs_save()),
             doc_dirty: self.sets_doc.as_ref().is_some_and(|s| s.is_dirty()),
             side_link: self
                 .sets_doc
@@ -1021,14 +1021,9 @@ impl AppModel {
         // and `removed_on_save` asks the same question; a link at `.recovery` is never one, so it no longer keeps the
         // row (amends FS-C101). Save removes none of a document that was read-only at its load or whose load could not
         // read one (`recovery_unread`, Note NP1).
-        if let (Some(p), Some(source)) = (&self.project, self.pending_files_save()) {
-            let text = match source {
-                super::FilesSave::Live => Some(p.text()),
-                super::FilesSave::Stashed => p.stashed_edits(),
-            };
+        if let Some(p) = self.project.as_ref().filter(|p| p.needs_save()) {
             self.writes_fs_query();
-            let unchanged = text
-                .is_some_and(|t| std::fs::read(p.path()).ok().as_deref() == Some(t.as_bytes()))
+            let unchanged = std::fs::read(p.path()).ok().as_deref() == Some(p.text().as_bytes())
                 && {
                     self.writes_fs_query();
                     self.recovery_unread.contains(p.path())
@@ -1415,7 +1410,7 @@ impl AppModel {
             )
     }
 
-    /// Export can start: a folder is open, no export runs, and `sdc.toml` is not ignored (M3a spec §7.4: an export
+    /// Export can start: a folder is open, no export runs, and `sdc.toml` can be used (M3a spec §7.4: an export
     /// would not be the project's settings).
     pub fn can_export(&self) -> bool {
         let read_only = self.project.as_ref().is_some_and(|p| p.read_only());
@@ -1497,7 +1492,7 @@ impl AppModel {
             }
             return Ok(());
         }
-        // `toml_read_only_reason` is `Some` exactly when `project.read_only()` (both read the load error).
+        // `toml_read_only_reason` is `Some` exactly when `project.read_only()` (both read its error).
         if let Some(why) = self.toml_read_only_reason() {
             return Err(why);
         }

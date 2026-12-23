@@ -16,9 +16,7 @@ Every later re-plan counts its files too. After your own edit the status line re
 
 ### When `sdc.toml` is rejected
 
-An `sdc.toml` that can't be parsed, or that the engine refuses (an unknown field, an unknown type), is left out of the plan. A banner shows the error and the GUI stays read-only until you fix the file and press **Reload**. Most out-of-range values aren't a rejection: they are reported per file as `CFG-INVALID` ([Diagnostic codes](Diagnostic-Codes.md)).
-
-When the rejected value came from a GUI edit, that edit is the top **Undo** step; undoing it makes the file editable again.
+An `sdc.toml` that can't be parsed, or that the engine refuses (an unknown field, an unknown type), stops planning: a folder opens without textures, and an open one keeps those of its last plan. A banner shows the error, and the GUI stays read-only until you fix the file and press **Reload**; then the textures appear. When unsaved edits are the cause (yours, or ones restored after a crash), **Undo** takes them back, and until then neither **Save** nor an export writes `sdc.toml`. Most out-of-range values aren't a rejection: they are reported per file as `CFG-INVALID` ([Diagnostic codes](Diagnostic-Codes.md)).
 
 ## Header
 

@@ -513,15 +513,17 @@ fn save_ignores_automatic_recordings_and_follows_real_edits() {
     assert!(save_enabled(&m), "a real edit");
 }
 
-/// Note NW11: an edit stashed while the retry plan runs is still the user's: Save follows `unsaved`.
+/// An edit the engine refuses is still the user's: Save stays on, and says why it writes nothing.
 #[test]
-fn save_stays_on_for_an_edit_stashed_by_the_plan() {
+fn save_stays_on_for_an_edit_the_engine_refuses() {
     let d = tempfile::tempdir().unwrap();
     let mut m = support::auto_project(d.path());
-    support::set_type(&mut m, "other_unknown.png", "diffuse");
-    m.blame_sdc_toml_while_retrying("rejected by the engine");
-    assert_eq!(save_enabled(&m), m.unsaved());
-    assert!(m.unsaved() && save_enabled(&m), "the stashed edit counts");
+    m.edit_docs("Schema", None, true, |p, _| {
+        p.restore("schema_version = 9\n")
+    });
+    assert!(m.project.as_ref().unwrap().read_only());
+    assert!(m.unsaved() && save_enabled(&m), "the edit counts");
+    assert!(m.save().is_err() && m.dialog.is_some());
 }
 
 #[test]

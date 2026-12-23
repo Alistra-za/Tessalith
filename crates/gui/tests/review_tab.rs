@@ -7,7 +7,6 @@ use egui_kittest::Harness;
 use sdc_gui::model::bottom::BottomTab;
 use sdc_gui::model::meshes::export::GuardChoice;
 use sdc_gui::model::{pbr_export, AppModel, Selection};
-use sdc_gui::settings::GuiSettings;
 use serde_json::json;
 use std::time::Duration;
 use support::*;
@@ -528,16 +527,8 @@ fn problems_and_review_have_their_own_confirm() {
 #[test]
 fn review_export_is_disabled_with_the_reason_while_read_only() {
     let d = tempfile::tempdir().unwrap();
-    let root = mod_folder(d.path());
-    std::fs::write(root.join("sdc.toml"), "target = [\n").unwrap();
-    let settings = GuiSettings {
-        export_folder: Some(d.path().join("export")),
-        ..GuiSettings::default()
-    };
-    let mut m = AppModel::new(settings, None, session());
-    m.accept = engine::policy::AcceptSuggestions::None;
-    m.open_folder(root);
-    assert!(m.wait_idle(Duration::from_secs(60)));
+    let mut m = opened(d.path());
+    reload_unusable(&mut m);
     let reason = m.review_gate().unwrap_err();
     assert!(reason.starts_with("sdc.toml is read-only: "), "{reason}");
     let mut h = harness(m);
