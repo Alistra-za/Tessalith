@@ -161,7 +161,7 @@ impl super::AppModel {
             .project
             .as_ref()
             .filter(|_| !packed)
-            .and_then(|d| d.file_value(item, "subtype"))
+            .and_then(|d| self.row_tables(item, "subtype").value(d, "subtype"))
             .and_then(|v| serde_json::from_value::<Subtype>(v).ok());
         let Some((i, job)) = self.item(item).and_then(|i| Some((i, i.job.as_ref()?))) else {
             // No plan: the format written, a pair's or a bare one, against the rule with no facts (P5).

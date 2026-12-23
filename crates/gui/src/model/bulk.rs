@@ -10,7 +10,7 @@ use super::fields::{
     GUARD_FIELDS, HEADER_OPTIONS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, PLAN_WAIT, VARIANCE_BAKE,
     WEIGHTING,
 };
-use super::file_tables::{is_bake, table_value};
+use super::file_tables::{is_bake, row_value, table_value, RowTables};
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
 use super::panel_groups::{bulk_summary, panel_group, GroupSummary, PanelGroup};
@@ -735,13 +735,13 @@ fn facts_of<'a>(m: &'a AppModel, k: &str) -> Option<Facts<'a>> {
     Some((i.source?, i.analysis.as_deref()?))
 }
 
-/// Texture `k`'s own value of the row `f`, as the row writes it: a weighting row reads `"perceptual"` from its other
-/// field (Notes CP, NF4).
-fn own_value(p: &crate::project::ProjectDoc, k: &str, f: &str) -> Option<Value> {
-    if is_weighting(f) && p.file_value(k, "encoder.perceptual") == Some(Value::Bool(true)) {
+/// The value `tables` give a texture for the row `f`, as the row writes it: a weighting row reads `"perceptual"` from
+/// its other field (Notes CP, NF4).
+fn own_value(p: &crate::project::ProjectDoc, tables: &RowTables, f: &str) -> Option<Value> {
+    if is_weighting(f) && tables.value(p, "encoder.perceptual") == Some(Value::Bool(true)) {
         return Some(Value::from("perceptual"));
     }
-    p.file_value(k, f)
+    tables.value(p, f)
 }
 
 /// The value Copy settings copies of the row `f` from texture `k` (whose job is `job`), or `None` when the row is not
@@ -756,17 +756,17 @@ pub(crate) fn copy_value(
 ) -> Option<Value> {
     if is_bake(f) {
         // Without its job a packed output's key reads as a file name, whose tables are another texture's (Note PU).
-        return table_value(p, Some(job?), k, f);
+        job?;
     }
     if !is_weighting(f) {
         if f == "encoder.bc1_alpha" {
             job.filter(|j| hidden_reason(&j.profile, f).is_none())?;
         }
-        return p.file_value(k, f);
+        return row_value(p, job, k, f);
     }
     let job = job.filter(|j| hidden_reason(&j.profile, f).is_none())?;
-    let owns = p.file_value(k, "encoder.perceptual").is_some() || p.file_value(k, f).is_some();
-    owns.then(|| weighting_value(f, &job.profile))
+    let owns = ["encoder.perceptual", f].map(|f| row_value(p, Some(job), k, f).is_some());
+    (owns != [false; 2]).then(|| weighting_value(f, &job.profile))
 }
 
 /// The pair a format edit `v` carries, when it is a pair (Copy settings carries the source's own).
@@ -841,24 +841,22 @@ fn judged_by(m: &AppModel, field: &str) -> Target {
     }
 }
 
-/// Note PU: why the bake row `field` takes no edit on texture `k` now: whether a bake can write it is its type's to say,
-/// and the plan that shows its new type has not landed (`wait`, its `type_wait`), or (not for a reset, `clear`) no
-/// `[files]` table is its own to write.
-fn bake_off(
+/// Note PU: why the row `field` takes no edit on the texture of `job` now: whether a bake can write a bake row is its
+/// type's to say, and the plan that shows its new type has not landed (`wait`, its `type_wait`), or (not for a reset,
+/// `clear`) `tables` has none of its own to write.
+fn table_off(
     m: &AppModel,
     wait: Option<&'static str>,
-    k: &str,
+    job: Option<&ResolvedJob>,
+    tables: &RowTables,
     field: &str,
     clear: bool,
 ) -> Option<&'static str> {
-    if !is_bake(field) {
-        return None;
-    }
-    wait.or_else(|| {
-        let job = m.item(k)?.job.as_ref()?;
-        let receives = job.profile.subtype.receives_variance();
-        (receives && !clear)
-            .then(|| m.bake_table(k, field).err())
+    wait.filter(|_| is_bake(field)).or_else(|| {
+        let shown = hidden_reason(&job?.profile, field).is_none();
+        // A packed output's Texture type has a reason of its own (`PACKED_TYPE`).
+        (shown && !clear && field != "subtype")
+            .then(|| tables.off(m.project.as_ref()?, field))
             .flatten()
     })
 }
@@ -878,15 +876,17 @@ pub fn plan_bulk_edit(
             let job = m.item(k).and_then(|i| i.job.as_ref());
             let view = job.and_then(|j| field_view(m.target, j, field));
             let wait = is_bake(field).then(|| m.type_wait(&dirty, k)).flatten();
+            let tables = m.row_tables(k, field);
             let change = skip_of(
                 job,
                 view.as_ref(),
                 field,
                 Some(op),
-                locked.get(k).map(String::as_str).or(bake_off(
+                locked.get(k).map(String::as_str).or(table_off(
                     m,
                     wait,
-                    k,
+                    job,
+                    &tables,
                     field,
                     *op == BulkOp::Clear,
                 )),
@@ -917,7 +917,10 @@ pub fn plan_bulk_effort(m: &AppModel, keys: &[String], rung: &str) -> Vec<(Strin
             let why = match (locked.get(k), m.item(k).and_then(|i| i.job.as_ref())) {
                 (Some(lock), _) => Some(lock.clone()),
                 (None, None) => Some(NO_SETTINGS.to_string()),
-                (None, Some(j)) => effort_write(&j.profile, rung).err(),
+                (None, Some(j)) => match effort_write(&j.profile, rung) {
+                    Ok((field, _)) => m.row_off(k, field).map(String::from),
+                    Err(why) => Some(why),
+                },
             };
             (k.clone(), why.map_or(Change::Write, Change::Skip))
         })
@@ -1183,6 +1186,9 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                 && bake_limit_in_range(limit.unwrap_or(j.profile.mips.bake_clamp));
         }
         let facts = facts_of(m, k);
+        // Once per texture, not once per row; the bake rows of a loose one have a rule of their own.
+        let tables = m.row_tables(k, "");
+        let bake_tables = std::cell::LazyCell::new(|| m.row_tables(k, VARIANCE_BAKE));
         // One profile serialisation per texture, not one per row.
         let views = job.map_or_else(Vec::new, |j| views_of(&fields, m.target, j));
         for (n, row) in rows.iter_mut().enumerate() {
@@ -1197,32 +1203,30 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                 other = job.and_then(|j| field_view(m.target, j, row.field));
                 other.as_ref()
             };
+            let bake = is_bake(row.field);
+            let tables = match &tables {
+                RowTables::Key(_) if bake => &*bake_tables,
+                t => t,
+            };
+            let slot = locked.get(k).map(String::as_str);
+            let lock = slot.or_else(|| table_off(m, type_wait, job, tables, row.field, false));
             // E14: the textures a write of each option reaches, by the rule the plan applies.
             for (_, v, reach) in &mut row.option_reach {
                 let write = BulkOp::Set(v.clone());
-                let lock = locked.get(k).map(String::as_str);
                 *reach += usize::from(
                     skip_of(job, view, row.field, Some(&write), lock, m.target, facts).is_none(),
                 );
             }
-            let bake = is_bake(row.field);
-            let lock = locked.get(k).map(String::as_str);
-            if bake {
-                // Counted apart from `applies`: a shared table can refuse the pick and leave the reset.
+            // Counted apart from `applies`: a shared table can refuse the pick and leave the reset.
+            let own_tables = matches!(tables, RowTables::Own(_));
+            if own_tables {
                 let clear = Some(&BulkOp::Clear);
-                let lock = lock.or(type_wait);
+                let lock = slot.or(type_wait.filter(|_| bake));
                 let off = skip_of(job, view, row.field, clear, lock, m.target, facts);
-                row.edited += usize::from(off.is_none() && m.owns_bake(k, row.field));
+                let owns = || (m.project.as_ref()).is_some_and(|p| tables.owns(p, row.field));
+                row.edited += usize::from(off.is_none() && owns());
             }
-            match skip_of(
-                job,
-                view,
-                row.field,
-                None,
-                lock.or_else(|| bake_off(m, type_wait, k, row.field, false)),
-                m.target,
-                facts,
-            ) {
+            match skip_of(job, view, row.field, None, lock, m.target, facts) {
                 Some(r) => match row.skipped.iter_mut().find(|e| e.0 == r) {
                     Some(e) => e.1 += 1,
                     None => row.skipped.push((r, 1)),
@@ -1230,11 +1234,8 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                 None => {
                     row.applies += 1;
                     if let Some(v) = view {
-                        let own = live.and_then(|p| match bake {
-                            true => table_value(p, job, k, row.field),
-                            false => own_value(p, k, row.field),
-                        });
-                        row.edited += usize::from(!bake && (v.edited || own.is_some()));
+                        let own = live.and_then(|p| own_value(p, tables, row.field));
+                        row.edited += usize::from(!own_tables && (v.edited || own.is_some()));
                         // Two values already make the row mixed.
                         if values[n].len() > 1 {
                             continue;
@@ -1242,7 +1243,7 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                         // Note NS11: the Format row reads the bare format; the DDS tag row beside it reads the tag.
                         let value = match (row.field, job) {
                             ("format", Some(j)) => live
-                                .and_then(|p| p.file_value(k, "format"))
+                                .and_then(|p| tables.value(p, "format"))
                                 .unwrap_or_else(|| serde_json::json!(requested_pair(&j.profile).0)),
                             // Note JI4: two different Custom pairs are mixed, so the BC3 row compares the pair.
                             (BC3_SEARCH, Some(j)) if v.value == BC3_CUSTOM => {
@@ -1783,8 +1784,9 @@ impl AppModel {
         // R13: the format goes with its tag, as a pair (the Format row's value), so `skip_of` checks it against
         // each target's sub-type and the write is `set_format`; the tag is then not copied on its own.
         // A source with a tag but no format of its own copies the tag alone (F3a ledger R15, DECISIONS AF5).
-        let pair = fields.iter().any(|f| f == "format") && p.file_value(from, "format").is_some();
         let from_job = self.item(from).and_then(|i| i.job.as_ref());
+        let of_source = |f: &str| row_value(p, from_job, from, f);
+        let pair = fields.iter().any(|f| f == "format") && of_source("format").is_some();
         let green = fields.iter().any(|f| f == GREEN_FIELD).then(|| {
             let v = copy_value(p, from_job, from, GREEN_FIELD)?;
             serde_json::from_value::<engine::config::GreenConvention>(v).ok()
@@ -1796,8 +1798,7 @@ impl AppModel {
             .filter_map(|f| {
                 let mut v = copy_value(p, from_job, from, f)?;
                 if f == "format" {
-                    let tag = p
-                        .file_value(from, "color.tag")
+                    let tag = of_source("color.tag")
                         .or_else(|| from_job.map(|j| serde_json::json!(j.profile.color.tag)))?;
                     v = serde_json::json!([v, tag]);
                 }
@@ -1814,6 +1815,8 @@ impl AppModel {
         // Note HS8: a skipped field is planned again against the target as the copy's written fields leave it.
         // A pass only flips Skip to Write, never back, so the loop ends. Note NC5: a field still skipped takes the
         // reason of that projection, so a format the copied type would take but the source cannot names the source.
+        // A row with no table of its own to write stays skipped (Note PU11); the bake rows are asked after the loop.
+        let no_table = |k: &str, f: &str| !is_bake(f) && self.row_off(k, f).is_some();
         loop {
             let mut flipped = false;
             for (n, k) in to.iter().enumerate() {
@@ -1833,7 +1836,7 @@ impl AppModel {
                     let (f, v, plan) = &writes[i];
                     let retry =
                         f != WEIGHTING && matches!(&plan[n].1, Change::Skip(r) if r != INVALID);
-                    if !retry {
+                    if !retry || no_table(k, f) {
                         continue;
                     }
                     let landed: Vec<(&str, &Value)> = writes
@@ -1883,7 +1886,7 @@ impl AppModel {
             }
             for (f, _, plan) in writes.iter_mut().filter(|w| is_bake(&w.0)) {
                 let wait = (!retyped).then(|| self.type_wait(&dirty, k)).flatten();
-                let table = || self.bake_table(k, f).err();
+                let table = || self.row_off(k, f);
                 let off = wait.or_else(|| (plan[n].1 == Change::Write).then(table).flatten());
                 if let Some(why) = off {
                     plan[n].1 = Change::Skip(why.to_string());
@@ -1959,7 +1962,7 @@ impl AppModel {
         self.batch_edit(&format!("Copy settings from {name}"), |m| {
             let entries = |m: &AppModel| -> Vec<_> {
                 let p = m.project.as_ref();
-                (to.iter().map(|k| p.map(|p| p.entry_fields(k)))).collect()
+                (to.iter().map(|k| p.map(|p| m.row_tables(k, "").fields(p)))).collect()
             };
             let before = entries(m);
             for (f, v, plan) in writes.iter().filter(|w| !is_weighting(&w.0)) {
@@ -2035,18 +2038,15 @@ impl AppModel {
                 // Note PP: what a packed flow decides is off in the panel, so this reset does not take it unseen.
                 let packed = (m.item(k).and_then(|i| i.job.as_ref()))
                     .is_some_and(|j| super::helpers::packed_flow(j).is_some());
-                if !packed
-                    && m.project
-                        .as_ref()
-                        .is_some_and(|p| p.file_value(k, "subtype").is_some())
-                {
+                let tables = m.row_tables(k, "");
+                let typed = (m.project.as_ref()).is_some_and(|p| tables.owns(p, "subtype"));
+                if !packed && typed {
                     m.clear_field(k, "subtype");
                 }
-                let k = (*k).clone();
                 m.edit("Reset all settings", move |p| {
                     let flow = FLOW_FIELDS.into_iter().chain([GUARD_A_ALIAS]);
                     let keep: Vec<&str> = flow.filter(|_| packed).chain(["allow"]).collect();
-                    p.reset_file_entry(&k, &keep);
+                    tables.reset_all(p, &keep);
                 });
             }
         });

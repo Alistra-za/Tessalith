@@ -123,10 +123,16 @@ impl AppModel {
         if self.project.as_ref().is_none_or(|p| p.read_only()) {
             return;
         }
+        if new.is_some() {
+            if let Some(why) = self.row_off(key, "subtype") {
+                return self.refuse(key, "subtype", why);
+            }
+        }
+        let tables = self.row_tables(key, "subtype");
         self.batch_edit(label, |m| {
             m.edit(label, |p| match new {
-                Some(st) => p.set_file_value(key, "subtype", &json!(st)),
-                None => p.clear_file_value(key, "subtype"),
+                Some(st) => tables.set(p, "subtype", &json!(st)),
+                None => tables.clear(p, &["subtype"]),
             });
             // The pick may have created the table another member would now use as its stem.
             m.follow_subtype_pick(label, key, new);

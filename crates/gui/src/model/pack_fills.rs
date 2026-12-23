@@ -8,6 +8,7 @@
 //! Picking `_rfaos` also moves the set to Advanced skin, but only through the engine: with the recipe resolved to
 //! `rfaos` it suggests `skin_albedo` and `skin_sk` for the members whose sub-type is inferred, so nothing else is
 //! written and a member the user set stays put.
+use super::file_tables::RowTables;
 use super::AppModel;
 use crate::project::ProjectDoc;
 use engine::config::{PackRecipe, RawMap, Target};
@@ -38,7 +39,7 @@ fn role_name(role: RawMap) -> String {
     role.id().to_owned()
 }
 
-fn fill_field(role: RawMap) -> String {
+pub(super) fn fill_field(role: RawMap) -> String {
     format!("packing.fill.{}", role.id())
 }
 
@@ -68,6 +69,15 @@ fn written_recipe(value: Option<serde_json::Value>) -> PackRecipe {
 }
 
 impl AppModel {
+    /// The tables of the `_rfaos` and the `_rmaos` output of the set `base`, of which at most one is planned.
+    fn recipe_pair(&self, base: &str) -> [RowTables<'static>; 2] {
+        let [rfaos, rmaos] = ["rfaos", "rmaos"].map(|s| format!("{base}_{s}"));
+        [
+            self.recipe_tables(rfaos.clone(), &rmaos),
+            self.recipe_tables(rmaos, &rfaos),
+        ]
+    }
+
     /// The recipe a packed output was explicitly given: the `_rfaos` key wins, then the `_rmaos` key, then the
     /// output's own resolved `packing.recipe` (a project or preset value). `Auto` when nobody chose.
     pub fn explicit_recipe(&self, packed_key: &str) -> PackRecipe {
@@ -75,9 +85,8 @@ impl AppModel {
         else {
             return PackRecipe::Auto;
         };
-        let recipe =
-            |suffix| written_recipe(p.file_value(&format!("{base}_{suffix}"), "packing.recipe"));
-        let (on_rfaos, on_rmaos) = (recipe("rfaos"), recipe("rmaos"));
+        let [on_rfaos, on_rmaos] =
+            (self.recipe_pair(base)).map(|t| written_recipe(t.value(p, "packing.recipe")));
         if on_rfaos != PackRecipe::Auto {
             return on_rfaos;
         }
@@ -95,11 +104,17 @@ impl AppModel {
         if self.project.as_ref().is_none_or(ProjectDoc::read_only) {
             return;
         }
-        let (k, field) = (packed_key.to_string(), fill_field(role));
+        let field = fill_field(role);
+        if value.is_some() {
+            if let Some(why) = self.row_off(packed_key, &field) {
+                return self.refuse(packed_key, &field, why);
+            }
+        }
+        let tables = self.row_tables(packed_key, &field);
         self.dropped_fills.remove(packed_key);
         self.edit_docs("Fill value", None, true, move |p, _| match value {
-            Some(v) => p.set_file_value(&k, &field, &json!(v)),
-            None => p.clear_file_value(&k, &field),
+            Some(v) => tables.set(p, &field, &json!(v)),
+            None => tables.clear(p, &[&field]),
         });
     }
 
@@ -139,17 +154,24 @@ impl AppModel {
         else {
             return false;
         };
-        self.target == Target::Cs
-            && ["rmaos", "rfaos"].iter().any(|s| {
-                let value = p.snapshot_file_value(&format!("{base}_{s}"), "packing.recipe");
-                written_recipe(value) != PackRecipe::Auto
-            })
+        if self.target != Target::Cs {
+            return false;
+        }
+        let written = |value| written_recipe(value) != PackRecipe::Auto;
+        // shortcut: a rejected `sdc.toml` is asked by the key alone, a dot in it included; upgrade if the Clear recipe
+        // button, which is off then, is reported on the wrong texture.
+        if p.blamed() {
+            return ["rmaos", "rfaos"]
+                .iter()
+                .any(|s| written(p.snapshot_file_value(&format!("{base}_{s}"), "packing.recipe")));
+        }
+        let mut pair = self.recipe_pair(base).into_iter();
+        pair.any(|t| written(t.own_value(p, "packing.recipe")))
     }
 
     /// Owner A1-4, A1-8: take `packing.recipe` off both packed keys of the set that owns `packed_key` (`_rmaos` and
-    /// `_rfaos`), as one undo step; the shader and the maps decide the recipe again. `clear_file_value` prunes an
-    /// emptied `packing` table and an emptied `[files."…"]` entry. Fills stay where they are. Does nothing for a
-    /// non-packed key, off the cs target or on a read-only `sdc.toml`.
+    /// `_rfaos`), as one undo step; the shader and the maps decide the recipe again. Fills stay where
+    /// they are. Does nothing for a non-packed key, off the cs target or on a read-only `sdc.toml`.
     pub fn clear_packing_recipe(&mut self, packed_key: &str) {
         let Some((base, _)) = split_packed_key(packed_key) else {
             return;
@@ -157,10 +179,10 @@ impl AppModel {
         if self.target != Target::Cs || self.project.as_ref().is_none_or(ProjectDoc::read_only) {
             return;
         }
-        let keys = [format!("{base}_rmaos"), format!("{base}_rfaos")];
+        let pair = self.recipe_pair(base);
         self.edit_docs("Packing recipe", None, true, move |p, _| {
-            for k in &keys {
-                p.clear_file_value(k, "packing.recipe");
+            for t in &pair {
+                t.clear(p, &["packing.recipe"]);
             }
         });
         self.dropped_fills.clear();
@@ -183,22 +205,26 @@ impl AppModel {
                 return Some(why.to_string());
             }
         }
-        let key = |kind: RecipeKind| format!("{base}_{}", kind.suffix());
-        let (from, to) = (packed_key.to_string(), key(new));
-        let note_key = to.clone();
-        let other = key(if new == RecipeKind::Rfaos {
-            RecipeKind::Rmaos
-        } else {
-            RecipeKind::Rfaos
-        });
+        let note_key = format!("{base}_{}", new.suffix());
+        let [rfaos, rmaos] = self.recipe_pair(base);
+        let (to, other) = match new {
+            RecipeKind::Rfaos => (rfaos, rmaos),
+            _ => (rmaos, rfaos),
+        };
+        let p = self.project.as_ref()?;
+        // The `_rfaos` table wins over the `_rmaos` one, so one another texture shares would still decide.
+        let wins = (new == RecipeKind::Rmaos).then(|| other.shared_sets(p, "packing.recipe"));
+        if let Some(why) = to.off(p, "packing.recipe").or(wins.flatten()) {
+            return Some(why.to_string());
+        }
         let moves = current != new;
         // A fill with no channel in the new recipe is removed; the card says so.
         let mut notes: Vec<String> = vec![];
-        if let (true, Some(p)) = (moves, self.project.as_ref()) {
+        if moves {
             let dropped: Vec<String> = RawMap::ALL
                 .into_iter()
                 .filter(|r| !SHARED_FILLS.contains(r))
-                .filter(|r| p.file_value(&from, &fill_field(*r)).is_some())
+                .filter(|r| other.own_value(p, &fill_field(*r)).is_some())
                 .map(role_name)
                 .collect();
             if !dropped.is_empty() {
@@ -211,7 +237,7 @@ impl AppModel {
             }
             for r in SHARED_FILLS {
                 let f = fill_field(r);
-                if let (Some(a), Some(b)) = (p.file_value(&from, &f), p.file_value(&to, &f)) {
+                if let (Some(a), Some(b)) = (other.own_value(p, &f), to.value(p, &f)) {
                     if a != b {
                         notes.push(format!(
                             "{} fill {a} not moved: the _{} entry already had {b}",
@@ -224,20 +250,20 @@ impl AppModel {
         }
         self.edit_docs("Packing recipe", None, true, move |p, _| {
             if moves {
-                // The fills follow the output to its new key; one with no channel there is dropped.
+                // The fills follow the output from the other recipe's key; one with no channel here is dropped.
                 for role in RawMap::ALL {
                     let field = fill_field(role);
-                    let held = p.file_value(&from, &field);
-                    if SHARED_FILLS.contains(&role) && p.file_value(&to, &field).is_none() {
+                    let held = other.own_value(p, &field);
+                    if SHARED_FILLS.contains(&role) && to.value(p, &field).is_none() {
                         if let Some(v) = &held {
-                            p.set_file_value(&to, &field, v);
+                            to.set(p, &field, v);
                         }
                     }
-                    p.clear_file_value(&from, &field);
+                    other.clear(p, &[&field]);
                 }
             }
-            p.set_file_value(&to, "packing.recipe", &json!(choice));
-            p.clear_file_value(&other, "packing.recipe");
+            to.set(p, "packing.recipe", &json!(choice));
+            other.clear(p, &["packing.recipe"]);
         });
         // Only the latest switch's notes show.
         self.dropped_fills.clear();
@@ -323,21 +349,25 @@ pub enum FillRow {
         role: RawMap,
         shown: u8,
         own_key: bool,
+        /// Why no value can be set.
+        off: Option<&'static str>,
     },
 }
 
 /// The fill rows of the packed item `key`, in channel order (empty for vanilla `_m` and the parallax map).
 pub fn fill_rows(model: &AppModel, key: &str) -> Vec<FillRow> {
-    let (Some(item), Some(p)) = (model.item(key), model.project.as_ref()) else {
+    let Some(item) = model.item(key) else {
         return vec![];
     };
     let Some(pk) = item.job.as_ref().and_then(|j| j.pack.as_ref()) else {
         return vec![];
     };
+    let own = model.row_owns(key).fills;
     channel_roles(pk.kind)
         .into_iter()
         .zip(&pk.channels)
-        .filter_map(|(role, ch)| {
+        .zip(own)
+        .filter_map(|((role, ch), own)| {
             let role = role?;
             Some(match ch {
                 ChannelSource::Source { path, .. } => {
@@ -364,12 +394,14 @@ pub fn fill_rows(model: &AppModel, key: &str) -> Vec<FillRow> {
                     role,
                     // An inverted fill (glossiness for a roughness channel) is stored as 255 - fill.
                     shown: if *r == role { *code } else { 255 - *code },
-                    own_key: p.file_value(key, &fill_field(role)).is_some(),
+                    own_key: own.own,
+                    off: own.off,
                 },
                 ChannelSource::Default { value } => FillRow::Value {
                     role,
                     shown: (value * 255.0).round().clamp(0.0, 255.0) as u8,
                     own_key: false,
+                    off: own.off,
                 },
                 ChannelSource::MirrorR | ChannelSource::Opaque => return None,
             })

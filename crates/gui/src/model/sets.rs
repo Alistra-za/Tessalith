@@ -5234,7 +5234,8 @@ impl AppModel {
                 .to_string_lossy()
                 .into_owned()
         };
-        let fuzz_map = |k: &String| is_fuzz_member(k);
+        // A packed output is no file: what follows a dot in its key is not an extension.
+        let fuzz_map = |k: &String| is_fuzz_member(k) && self.packed_job(k).is_none();
         // Fuzz-9: only a set holding a fuzz map takes the PBR step; one with its own `_f` keeps the fuzz map
         // untyped (Fuzz-4 lists it unused).
         let has_fuzz = v.members.iter().any(fuzz_map);

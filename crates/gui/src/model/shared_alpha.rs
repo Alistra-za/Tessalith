@@ -1062,6 +1062,10 @@ impl AppModel {
     /// Claim the listed table the picker writes, including when it already holds Data. In a batch the list is rewritten once,
     /// at its end (`end_writes`).
     pub(super) fn data_pick_unlists(&mut self, label: &str, key: &str) -> bool {
+        // The list names normals' tables, never a packed output's own.
+        if self.packed_job(key).is_some() {
+            return false;
+        }
         let (Some(p), Some(s)) = (&self.project, &self.sets_doc) else {
             return false;
         };

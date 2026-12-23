@@ -224,6 +224,8 @@ mod output_names;
 mod overlay;
 #[path = "../pack_dialog.rs"]
 mod pack_dialog;
+#[path = "../packed_tables.rs"]
+mod packed_tables;
 #[path = "../packing_fills.rs"]
 mod packing_fills;
 #[path = "../parallax.rs"]

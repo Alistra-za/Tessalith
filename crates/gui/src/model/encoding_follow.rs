@@ -70,12 +70,6 @@ fn type_name(st: Subtype) -> String {
     super::labels::subtype_name(st)
 }
 
-fn explicit(doc: &ProjectDoc, key: &str) -> bool {
-    ["format", "color.tag"]
-        .iter()
-        .any(|f| doc.file_value(key, f).is_some())
-}
-
 impl AppModel {
     /// Each planned texture's sub-type, by item key.
     pub(super) fn subtypes(&self) -> HashMap<String, Subtype> {
@@ -147,7 +141,8 @@ impl AppModel {
                 continue;
             }
             let earlier = fixed.get(&judged.0);
-            let ex = explicit(doc, &i.key);
+            let tables = self.row_tables(&i.key, "format");
+            let ex = tables.owns(doc, "format");
             if round == 2 && (earlier.is_none_or(|f| f.pinned) || ex) {
                 continue;
             }
@@ -165,6 +160,8 @@ impl AppModel {
                 });
             match decide(list, self.target, st, e, ex) {
                 Verdict::Keep => {}
+                // Nothing this texture alone is named by can hold the pair; the plan's own message stands.
+                Verdict::Pin(_) if tables.off(doc, "format").is_some() => {}
                 v => out.push((i.key.clone(), v, head, judged)),
             }
         }

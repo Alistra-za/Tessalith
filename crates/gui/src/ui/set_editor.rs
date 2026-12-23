@@ -1377,7 +1377,9 @@ fn row(
             // Format and Opaque write `sdc.toml`: a read-only one would drop the edit silently.
             let lock = toml_read_only
                 .clone()
-                .or(field_lock(model.target, &job.profile, "format").map(str::to_string));
+                .or(field_lock(model.target, &job.profile, "format")
+                    .or_else(|| model.row_owns(&i.key).format_off)
+                    .map(str::to_string));
             let mut choice = current;
             // E17: a value reads in full where the row has room: the combo takes what its cell and the File cell
             // leave, up to the painted value. The values are short fixed strings; `truncate` is the floor's answer.
@@ -2368,7 +2370,9 @@ fn fill_controls(
                 role,
                 shown,
                 own_key,
+                off,
             } => {
+                let why_value = why.or(off);
                 ui.horizontal(|ui| {
                     let label = role_label(ui, role);
                     role_cell(ui, &label);
@@ -2378,6 +2382,9 @@ fn fill_controls(
                     // each answer for themselves with the reason (a scope's response covers the box, as a DragValue's
                     // `settled_drag` does not hand its own back).
                     let drag = ui.scope(|ui| {
+                        if off.is_some() {
+                            ui.disable();
+                        }
                         super::number_input::settled_drag(
                             ui,
                             &mut v,
@@ -2388,7 +2395,7 @@ fn fill_controls(
                             key,
                         )
                     });
-                    if let Some(why) = why {
+                    if let Some(why) = why_value {
                         drag.response.on_disabled_hover_text(why);
                     }
                     if drag.inner {
@@ -2417,7 +2424,15 @@ fn unslotted_packed(ui: &mut egui::Ui, model: &AppModel, v: &SetView, acts: &mut
             .job
             .as_ref()
             .filter(|j| !field_hidden(&j.profile, "alpha.parallax"))
-            .and_then(|j| field_view(model.target, j, "alpha.parallax"));
+            .and_then(|j| field_view(model.target, j, "alpha.parallax"))
+            .map(|mut f| {
+                if item.kind == ItemKind::Packed {
+                    let row = model.row_owns(&item.key).parallax;
+                    f.edited = row.own;
+                    f.lock = f.lock.or(row.off);
+                }
+                f
+            });
         let fills = match item.kind {
             ItemKind::Packed => fill_rows(model, &item.key),
             _ => vec![],

@@ -43,7 +43,8 @@ fn probe() {
 impl AppModel {
     /// The item's own written `subtype`, if any.
     pub(super) fn own_subtype(&self, key: &str) -> Option<Value> {
-        self.project.as_ref()?.file_value(key, "subtype")
+        let tables = self.row_tables(key, "subtype");
+        tables.value(self.project.as_ref()?, "subtype")
     }
 
     /// Every card ID listed now, document-only cards included, filtered or not (`sets::views`).

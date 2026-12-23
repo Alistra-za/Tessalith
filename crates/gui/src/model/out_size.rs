@@ -260,6 +260,7 @@ fn beats_pick(doc: &ProjectDoc, table: &str) -> bool {
 /// The table a size pick writes in `doc`, or why there is none.
 pub(super) fn size_write(doc: &ProjectDoc, t: &FileTables) -> Result<String, &'static str> {
     t.write(|k| beats_pick(doc, k), SIZE_NO_NAME, SIZE_SHARED)
+        .cloned()
 }
 
 impl AppModel {
