@@ -124,7 +124,11 @@ pub(super) fn findings(b: &[u8], m: &NifModel, warnings: &[Warning]) -> Vec<Find
         text: p.clone(),
         fix: None,
     });
-    let own = warnings.iter().map(|w| {
+    unread.chain(warning_rows(b, m, warnings)).collect()
+}
+
+pub(super) fn warning_rows(b: &[u8], m: &NifModel, warnings: &[Warning]) -> Vec<Finding> {
+    let rows = warnings.iter().map(|w| {
         let block = match w.target {
             Target::Field { block, .. } | Target::Extra { block } | Target::Block { block } => {
                 block
@@ -139,7 +143,7 @@ pub(super) fn findings(b: &[u8], m: &NifModel, warnings: &[Warning]) -> Vec<Find
             fix: w.fix.as_ref().map(|op| fix_text(b, m, op)),
         }
     });
-    unread.chain(own).collect()
+    rows.collect()
 }
 
 /// The first shape that uses `block`.
@@ -193,8 +197,8 @@ fn fix_text(b: &[u8], m: &NifModel, op: &Op) -> String {
     named.unwrap_or_else(|| op_label(op, m))
 }
 
-pub(super) fn diff(old: String, new: String, d: NifDiff) -> Row {
-    let blocks = d.blocks.into_iter().map(|c| BlockRow {
+pub(super) fn block_rows(blocks: Vec<nif::diff::BlockChange>) -> Vec<BlockRow> {
+    let rows = blocks.into_iter().map(|c| BlockRow {
         block: c.block,
         kind: c.kind,
         change: match c.change {
@@ -209,10 +213,14 @@ pub(super) fn diff(old: String, new: String, d: NifDiff) -> Row {
             ),
         },
     });
+    rows.collect()
+}
+
+pub(super) fn diff(old: String, new: String, d: NifDiff) -> Row {
     Row::Diff {
         old,
         new,
-        blocks: blocks.collect(),
+        blocks: block_rows(d.blocks),
         strings_added: d.strings_added,
         strings_removed: d.strings_removed,
     }

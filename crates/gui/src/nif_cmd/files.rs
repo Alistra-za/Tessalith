@@ -1,6 +1,7 @@
 //! Which files a NIF command works on.
 use super::rows::{Row, Usage};
-use engine::publish::is_reparse_point;
+use crate::model::meshes::edit_doc::doc_path;
+use engine::publish::{is_reparse_point, link_at};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -80,4 +81,37 @@ fn below(dir: &Path, rel: &Path, recursive: bool, files: &mut Vec<Input>, failed
     for name in dirs {
         below(&dir.join(&name), &rel.join(&name), recursive, files, failed);
     }
+}
+
+/// `p` as an absolute path with the links of its existing part resolved; the rest needn't exist.
+pub(super) fn resolved(p: &Path) -> std::io::Result<PathBuf> {
+    let full = std::path::absolute(p)?;
+    for a in full.ancestors() {
+        if let Ok(real) = std::fs::canonicalize(a) {
+            let rest = full.strip_prefix(a).expect("an ancestor is a prefix");
+            // `join` with an empty path would add a separator.
+            return Ok(match rest.as_os_str().is_empty() {
+                true => real,
+                false => real.join(rest),
+            });
+        }
+    }
+    Ok(full)
+}
+
+/// The first folder between `out` and `dest` that is a link. `out` itself is resolved already.
+pub(super) fn linked_below(out: &Path, dest: &Path) -> Option<PathBuf> {
+    let folders = dest.ancestors().skip(1).take_while(|a| *a != out);
+    let linked = folders.filter(|a| link_at(a).is_ok_and(|l| l));
+    linked.last().map(Path::to_path_buf)
+}
+
+/// The record of a NIF edit that Tessalith exported to `dest`, in any folder above it. `dest` is resolved: a record
+/// lies in the real export folder.
+pub(super) fn record_of(dest: &Path) -> Option<PathBuf> {
+    dest.ancestors().skip(1).find_map(|root| {
+        let below = dest.strip_prefix(root).ok()?.to_str()?;
+        let record = doc_path(root, below).ok()?;
+        record.is_file().then_some(record)
+    })
 }

@@ -3,12 +3,14 @@
 pub mod files;
 mod read;
 pub mod rows;
+mod set;
 
 use engine::api::CancelToken;
 use files::collect;
 use nif::edit::validate::validate;
 use nif::model::read_model;
-use rows::{Done, Row, Usage};
+use rows::{Done, Row, SetState, Usage};
+pub use set::{set, SetRequest};
 use std::path::{Path, PathBuf};
 
 /// One [`Row::Info`] per file.
@@ -95,7 +97,18 @@ impl Default for Tally {
 
 impl Tally {
     fn count(&mut self, row: &Row) {
-        self.0.failed += usize::from(matches!(row, Row::Failed { .. }));
+        match row {
+            Row::Set {
+                state: SetState::Refused(_),
+                ..
+            }
+            | Row::Failed { .. } => self.0.failed += 1,
+            Row::Set {
+                state: SetState::Kept(_),
+                ..
+            } => self.0.kept += 1,
+            _ => {}
+        }
     }
 
     fn done(mut self) -> Done {

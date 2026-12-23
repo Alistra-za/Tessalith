@@ -6,7 +6,7 @@ use builder::scenes;
 use engine::api::CancelToken;
 use nif::edit::assign;
 use sdc_gui::nif_cmd::rows::*;
-use sdc_gui::nif_cmd::{check, diff, info};
+use sdc_gui::nif_cmd::{check, diff, info, set, SetRequest};
 use std::path::{Path, PathBuf};
 
 /// `b` with `text` set on its first shape.
@@ -44,6 +44,7 @@ fn paths(rows: &[Row]) -> Vec<String> {
             Row::Info(i) => i.path.clone(),
             Row::Check { path, .. } | Row::Failed { path, .. } => path.clone(),
             Row::Diff { new, .. } => new.clone(),
+            Row::Set { path, .. } => path.clone(),
         })
         .collect()
 }
@@ -253,9 +254,7 @@ fn a_part_that_does_not_read_is_an_error() {
     assert!(matches!(&rows[0], Row::Info(i) if !i.problems.is_empty()));
 }
 
-#[test]
-fn an_le_mesh_is_read_and_named_as_one() {
-    let d = tempfile::tempdir().unwrap();
+fn le_shape() -> Vec<u8> {
     let mut n = builder::Nif::new(83);
     let s = n.string("S");
     let head = scenes::avobj(scenes::net(s));
@@ -266,7 +265,13 @@ fn an_le_mesh_is_read_and_named_as_one() {
         "BSLightingShaderProperty",
         scenes::lsp_body(0, &[], -1, &[]),
     );
-    let p = put(d.path(), "a.nif", &n.bytes());
+    n.bytes()
+}
+
+#[test]
+fn an_le_mesh_is_read_and_named_as_one() {
+    let d = tempfile::tempdir().unwrap();
+    let p = put(d.path(), "a.nif", &le_shape());
     let (_, rows) = run(info, &[&p], false);
     let [Row::Info(i)] = rows.as_slice() else {
         panic!("{rows:?}");
@@ -373,4 +378,469 @@ fn every_row_makes_the_json_round_trip() {
         let text = serde_json::to_string(&r).unwrap();
         assert_eq!(serde_json::from_str::<Row>(&text).unwrap(), r, "{text}");
     }
+}
+
+/// Every file and folder below `d`, with the bytes.
+fn tree(d: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    walkdir::WalkDir::new(d)
+        .into_iter()
+        .map(|e| e.unwrap())
+        .map(|e| {
+            let b = match e.file_type().is_file() {
+                true => std::fs::read(e.path()).unwrap(),
+                false => vec![],
+            };
+            (shown(e.path()), b)
+        })
+        .collect()
+}
+
+fn asked(input: &Path, out: &Path, assignments: &[&str]) -> SetRequest {
+    SetRequest {
+        inputs: vec![input.to_path_buf()],
+        recursive: true,
+        out: out.to_path_buf(),
+        assignments: assignments.iter().map(|s| s.to_string()).collect(),
+        ..SetRequest::default()
+    }
+}
+
+fn run_set(req: &SetRequest) -> (Done, Vec<Row>) {
+    let mut rows = vec![];
+    let done = set(req, &CancelToken::default(), &mut |r| rows.push(r)).unwrap();
+    (done, rows)
+}
+
+fn state(r: &Row) -> &SetState {
+    match r {
+        Row::Set { state, .. } => state,
+        r => panic!("{r:?}"),
+    }
+}
+
+/// `(name, value)` of shape `block`.
+fn fields(b: &[u8], block: u32) -> Vec<(String, String)> {
+    let h = nif::header::Header::parse(b).unwrap();
+    let m = nif::model::read_model(b).unwrap();
+    assign::shape_fields(&h, b, &m, block)
+}
+
+fn value(b: &[u8], block: u32, name: &str) -> Option<String> {
+    fields(b, block)
+        .into_iter()
+        .find(|f| f.0 == name)
+        .map(|f| f.1)
+}
+
+fn junction(link: &Path, target: &Path) -> bool {
+    std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[test]
+fn one_value_goes_into_every_file_of_a_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let (src, out) = (d.path().join("in"), d.path().join("out"));
+    let b = scenes::lsp_shape(0, &[]);
+    put(&src, "a.nif", &b);
+    put(&src, "sub\\B.nif", &b);
+    let before = tree(&src);
+    let (done, rows) = run_set(&asked(&src, &out, &["glossiness=5", "flag.Own_Emit=on"]));
+    assert_eq!((done.exit_code, done.files), (0, 2));
+    assert!(rows.iter().all(|r| *state(r) == SetState::Written));
+    assert_eq!(tree(&src), before);
+    let want = with(&with(&b, "glossiness=5"), "flag.Own_Emit=on");
+    for rel in ["a.nif", "sub\\B.nif"] {
+        assert_eq!(std::fs::read(out.join(rel)).unwrap(), want, "{rel}");
+    }
+    let Row::Set {
+        changes, out: at, ..
+    } = &rows[1]
+    else {
+        panic!();
+    };
+    assert_eq!(*at, shown(&out.join("sub\\B.nif")));
+    let BlockChange::Fields(f) = &changes[0].change else {
+        panic!("{changes:?}");
+    };
+    let names: Vec<&str> = f.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["glossiness", "flag.Own_Emit"]);
+}
+
+#[test]
+fn both_shapes_of_one_name_change_and_no_other() {
+    let d = tempfile::tempdir().unwrap();
+    let mut n = builder::Nif::new(100);
+    let (a, b) = (n.string("A"), n.string("B"));
+    for (name, shader) in [(a, 3), (b, 4), (a, 5)] {
+        n.block("BSTriShape", scenes::bstri_named(name, shader, -1));
+    }
+    for _ in 0..3 {
+        n.block("BSLightingShaderProperty", scenes::lsp(0, -1));
+    }
+    let p = put(d.path(), "in\\a.nif", &n.bytes());
+    let out = d.path().join("out");
+    let mut req = asked(&p, &out, &["glossiness=5"]);
+    req.shapes = vec!["A".into()];
+    assert_eq!(run_set(&req).0.exit_code, 0);
+    let b = std::fs::read(out.join("a.nif")).unwrap();
+    let gloss = [0, 1, 2].map(|s| value(&b, s, "glossiness").unwrap());
+    assert_eq!(gloss, ["5", "80", "5"]);
+    // The name is exact.
+    req.shapes = vec!["a".into()];
+    let (done, rows) = run_set(&req);
+    assert_eq!((done.exit_code, done.failed), (1, 1));
+    assert!(matches!(&rows[0], Row::Failed { why, .. } if why.contains("a")));
+}
+
+#[test]
+fn a_shared_shader_is_refused_for_one_shape_and_changed_once_for_all() {
+    let d = tempfile::tempdir().unwrap();
+    let b = scenes::two_shapes_one_shader();
+    let p = put(d.path(), "in\\a.nif", &b);
+    let out = d.path().join("out");
+    let mut req = asked(&p, &out, &["glossiness=5"]);
+    req.shapes = vec!["A".into()];
+    let (_, rows) = run_set(&req);
+    assert!(
+        matches!(&rows[0], Row::Failed { why, .. } if why.contains("B")),
+        "{rows:?}"
+    );
+    assert!(!out.exists());
+    req.shapes = vec![];
+    assert_eq!(run_set(&req).0.exit_code, 0);
+    let now = std::fs::read(out.join("a.nif")).unwrap();
+    assert_eq!(value(&now, 0, "glossiness").as_deref(), Some("5"));
+    // The editor's own refusal: a texture path on a shared shader.
+    let (_, rows) = run_set(&asked(&p, &d.path().join("o2"), &["slot1=textures\\b.dds"]));
+    assert!(
+        matches!(&rows[0], Row::Failed { why, .. } if why.contains("shared")),
+        "{rows:?}"
+    );
+    let p = put(d.path(), "in\\b.nif", &scenes::shared_alpha_and_set());
+    let (_, rows) = run_set(&asked(&p, &d.path().join("o3"), &["alpha.threshold=9"]));
+    assert!(
+        matches!(&rows[0], Row::Failed { why, .. } if why.contains("shared")),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_shape_that_lacks_it_is_skipped_or_fails_the_file() {
+    let d = tempfile::tempdir().unwrap();
+    let mut n = builder::Nif::new(100);
+    let (a, b) = (n.string("A"), n.string("B"));
+    n.block("BSTriShape", scenes::bstri_named(a, 2, -1));
+    n.block("BSTriShape", scenes::bstri_named(b, 3, -1));
+    n.block(
+        "BSLightingShaderProperty",
+        scenes::lsp_body(1, &[], -1, &[1.0]),
+    );
+    n.block(
+        "BSLightingShaderProperty",
+        scenes::lsp_body(0, &[], -1, &[]),
+    );
+    let p = put(d.path(), "in\\a.nif", &n.bytes());
+    let out = d.path().join("out");
+    let mut req = asked(&p, &out, &["env_map_scale=0.5"]);
+    let (done, rows) = run_set(&req);
+    assert_eq!(done.exit_code, 0);
+    let Row::Set { skipped, .. } = &rows[0] else {
+        panic!("{rows:?}");
+    };
+    assert_eq!(skipped.len(), 1);
+    assert!(skipped[0].contains("B") && skipped[0].contains("env_map_scale"));
+    // Asked for by name, or on no shape at all: the file fails, and what went before it isn't written either.
+    req.out = d.path().join("o2");
+    for (shapes, set) in [
+        (vec!["B".to_string()], "env_map_scale=0.5"),
+        (vec![], "alpha.threshold=5"),
+    ] {
+        req.shapes = shapes;
+        req.assignments = vec!["glossiness=5".into(), set.into()];
+        let (done, rows) = run_set(&req);
+        assert_eq!((done.exit_code, done.failed), (1, 1));
+        assert!(matches!(&rows[0], Row::Failed { .. }), "{rows:?}");
+        assert!(!req.out.exists());
+    }
+}
+
+#[test]
+fn one_bad_file_leaves_the_others_done() {
+    let d = tempfile::tempdir().unwrap();
+    let (src, out) = (d.path().join("in"), d.path().join("out"));
+    let b = scenes::lsp_shape(0, &[]);
+    put(&src, "a.nif", &b);
+    put(&src, "b.nif", b"no nif");
+    put(&src, "c.nif", &b);
+    let (done, rows) = run_set(&asked(&src, &out, &["glossiness=5"]));
+    assert_eq!((done.exit_code, done.files, done.failed), (1, 3, 1));
+    assert!(matches!(rows[1], Row::Failed { .. }));
+    assert!(out.join("a.nif").exists() && !out.join("b.nif").exists());
+    assert!(out.join("c.nif").exists());
+}
+
+#[test]
+fn a_new_error_stops_the_file_and_an_old_one_does_not() {
+    let d = tempfile::tempdir().unwrap();
+    let plain = scenes::lsp_shape(0, &[]);
+    let p = put(d.path(), "in\\a.nif", &plain);
+    let out = d.path().join("out");
+    let mut req = asked(&p, &out, &["flag.FaceGen_RGB_Tint=on"]);
+    let (done, rows) = run_set(&req);
+    assert_eq!((done.exit_code, done.failed), (1, 1));
+    let Row::Set {
+        state, findings, ..
+    } = &rows[0]
+    else {
+        panic!("{rows:?}");
+    };
+    assert!(matches!(state, SetState::Refused(_)));
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].text, nif::edit::validate::SKIN_TINT_TYPE);
+    assert!(!out.exists());
+    req.allow_errors = true;
+    let (done, rows) = run_set(&req);
+    assert_eq!(done.exit_code, 0);
+    assert!(
+        matches!(&rows[0], Row::Set { state: SetState::Written, findings, .. } if findings.len() == 1)
+    );
+    // The same error, there before: the change didn't make it.
+    let p = put(
+        d.path(),
+        "in\\b.nif",
+        &with(&plain, "flag.FaceGen_RGB_Tint=on"),
+    );
+    let (done, rows) = run_set(&asked(&p, &out, &["glossiness=5"]));
+    assert_eq!(done.exit_code, 0, "{rows:?}");
+}
+
+#[test]
+fn a_type_and_its_own_value_in_one_go() {
+    let d = tempfile::tempdir().unwrap();
+    let p = put(d.path(), "in\\a.nif", &scenes::lsp_shape(0, &[]));
+    let out = d.path().join("out");
+    let r = run_set(&asked(
+        &p,
+        &out,
+        &["shader_type=Environment Map", "env_map_scale=0.5"],
+    ));
+    assert_eq!(r.0.exit_code, 0, "{:?}", r.1);
+    let b = std::fs::read(out.join("a.nif")).unwrap();
+    assert_eq!(value(&b, 0, "env_map_scale").as_deref(), Some("0.5"));
+}
+
+#[test]
+fn a_file_that_has_the_value_is_not_written() {
+    let d = tempfile::tempdir().unwrap();
+    let p = put(d.path(), "in\\a.nif", &scenes::lsp_shape(0, &[]));
+    let out = d.path().join("out");
+    let (done, rows) = run_set(&asked(&p, &out, &["glossiness=5", "glossiness=80"]));
+    assert_eq!((done.exit_code, state(&rows[0])), (0, &SetState::Unchanged));
+    assert!(!out.exists());
+}
+
+#[test]
+fn an_le_mesh_is_changed_too() {
+    let d = tempfile::tempdir().unwrap();
+    let p = put(d.path(), "in\\a.nif", &le_shape());
+    let out = d.path().join("out");
+    assert_eq!(run_set(&asked(&p, &out, &["glossiness=5"])).0.exit_code, 0);
+    let b = std::fs::read(out.join("a.nif")).unwrap();
+    assert_eq!(value(&b, 0, "glossiness").as_deref(), Some("5"));
+}
+
+#[test]
+fn what_cannot_work_is_refused_before_anything_is_written() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("in");
+    let b = scenes::lsp_shape(0, &[]);
+    let p = put(&src, "a.nif", &b);
+    put(d.path(), "in2\\A.NIF", &b);
+    let file = put(d.path(), "file", b"x");
+    let linked = junction(&d.path().join("link"), &src);
+    let before = tree(d.path());
+    let refused = |req: &SetRequest| {
+        let e = set(req, &CancelToken::default(), &mut |r| panic!("{r:?}")).unwrap_err();
+        assert_eq!(tree(d.path()), before, "{}", e.text);
+        e
+    };
+    let good = asked(&src, &d.path().join("out"), &["glossiness=5"]);
+    for out in ["in", "IN", "in\\deeper", "in2\\..\\in", "in\\new\\..\\."] {
+        let mut req = good.clone();
+        req.out = d.path().join(out);
+        assert!(refused(&req).text.contains("input"), "{out}");
+    }
+    if linked {
+        for out in ["link", "link\\new"] {
+            let mut req = good.clone();
+            req.out = d.path().join(out);
+            refused(&req);
+        }
+    } else {
+        eprintln!("skipped: no junction could be made here");
+    }
+    // A file named itself: its own folder.
+    refused(&asked(&p, &src, &["glossiness=5"]));
+    let mut req = good.clone();
+    req.out = file;
+    refused(&req);
+    // Two files for one name, whatever the case.
+    let mut req = good.clone();
+    req.inputs.push(d.path().join("in2"));
+    assert!(refused(&req).text.contains("a.nif"));
+    let mut req = good.clone();
+    req.assignments.clear();
+    refused(&req);
+    let mut req = good.clone();
+    req.assignments.push("glosiness=1".into());
+    let e = refused(&req);
+    assert_eq!(e.word, "glosiness");
+    assert!(e.known.contains(&"glossiness".to_string()));
+}
+
+#[test]
+fn a_relative_output_folder_is_the_same_folder() {
+    // The current folder of the tests is the crate's; nothing below may be written there.
+    let rel = Path::new("tests");
+    let e = set(
+        &asked(&std::path::absolute(rel).unwrap(), rel, &["glossiness=5"]),
+        &CancelToken::default(),
+        &mut |r| panic!("{r:?}"),
+    );
+    assert!(e.unwrap_err().text.contains("input folder"));
+}
+
+#[test]
+fn what_is_at_the_output_stays() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("in");
+    let b = scenes::lsp_shape(0, &[]);
+    put(&src, "a.nif", &b);
+    let out = d.path().join("out");
+    let new = with(&b, "glossiness=5");
+    // Even with the same bytes.
+    for there in [b"mine".as_slice(), &new] {
+        let at = put(&out, "a.nif", there);
+        let (done, rows) = run_set(&asked(&src, &out, &["glossiness=5"]));
+        assert_eq!((done.exit_code, done.kept, done.failed), (1, 1, 0));
+        assert!(matches!(state(&rows[0]), SetState::Kept(_)));
+        assert_eq!(std::fs::read(at).unwrap(), there);
+    }
+    put(&out, "a.nif", b"mine");
+    let mut req = asked(&src, &out, &["glossiness=5"]);
+    req.overwrite = true;
+    let (done, _) = run_set(&req);
+    assert_eq!(done.exit_code, 0);
+    assert_eq!(std::fs::read(out.join("a.nif")).unwrap(), new);
+    // A folder with the file's name.
+    std::fs::remove_file(out.join("a.nif")).unwrap();
+    put(&out, "a.nif\\x", b"x");
+    let (done, rows) = run_set(&req);
+    assert_eq!(done.exit_code, 1, "{rows:?}");
+    assert!(out.join("a.nif\\x").exists());
+}
+
+#[test]
+fn a_nif_tessalith_exported_is_always_kept() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("in");
+    let b = scenes::lsp_shape(0, &[]);
+    put(&src, "a.nif", &b);
+    let export = d.path().join("mod");
+    let at = put(&export, "meshes\\armor\\a.nif", b"exported");
+    put(
+        &export,
+        ".sdc\\nif-edits\\meshes\\armor\\a.nif.sdc-nifedit.toml",
+        b"record",
+    );
+    let real = export.join("meshes\\armor");
+    let mut outs = vec![real.clone(), export.join("x\\..\\meshes\\armor")];
+    let link = d.path().join("elsewhere");
+    match junction(&link, &real) {
+        true => outs.push(link),
+        false => eprintln!("skipped: no junction could be made here"),
+    }
+    for out in outs {
+        let mut req = asked(&src, &out, &["glossiness=5"]);
+        req.overwrite = true;
+        let (done, rows) = run_set(&req);
+        assert_eq!((done.exit_code, done.kept), (1, 1), "{rows:?}");
+        assert_eq!(std::fs::read(&at).unwrap(), b"exported");
+    }
+}
+
+#[test]
+fn nothing_is_written_through_a_linked_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("in");
+    put(&src, "sub\\a.nif", &scenes::lsp_shape(0, &[]));
+    let (out, other) = (d.path().join("out"), d.path().join("other"));
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    if !junction(&out.join("sub"), &other) {
+        eprintln!("skipped: no junction could be made here");
+        return;
+    }
+    let mut req = asked(&src, &out, &["glossiness=5"]);
+    req.overwrite = true;
+    let (done, rows) = run_set(&req);
+    assert_eq!((done.exit_code, done.kept), (1, 1), "{rows:?}");
+    assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+}
+
+#[test]
+fn a_dry_run_says_the_same_and_writes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let (src, out) = (d.path().join("in"), d.path().join("out"));
+    let b = scenes::lsp_shape(0, &[]);
+    put(&src, "a.nif", &b);
+    put(&src, "bad.nif", b"no nif");
+    put(&src, "kept.nif", &b);
+    put(&src, "same.nif", &with(&b, "glossiness=5"));
+    put(&out, "kept.nif", b"mine");
+    let mut req = asked(&src, &out, &["glossiness=5"]);
+    req.dry_run = true;
+    let before = tree(d.path());
+    let (dry, mut rows) = run_set(&req);
+    assert_eq!(tree(d.path()), before);
+    assert_eq!((rows.len(), dry.failed, dry.kept), (4, 1, 1));
+    assert_eq!(*state(&rows[0]), SetState::WouldWrite);
+    for r in &mut rows {
+        if let Row::Set { state, .. } = r {
+            if *state == SetState::WouldWrite {
+                *state = SetState::Written;
+            }
+        }
+    }
+    req.dry_run = false;
+    assert_eq!(run_set(&req), (dry, rows));
+}
+
+#[test]
+fn a_cancelled_set_leaves_whole_files() {
+    let d = tempfile::tempdir().unwrap();
+    let (src, out) = (d.path().join("in"), d.path().join("out"));
+    let b = scenes::lsp_shape(0, &[]);
+    for n in ["a", "b", "c"] {
+        put(&src, &format!("{n}.nif"), &b);
+    }
+    let cancel = CancelToken::default();
+    let done = set(&asked(&src, &out, &["glossiness=5"]), &cancel, &mut |_| {
+        cancel.cancel()
+    })
+    .unwrap();
+    assert_eq!((done.exit_code, done.files, done.cancelled), (1, 1, true));
+    let files = tree(&out);
+    assert_eq!(
+        files.len(),
+        2,
+        "the folder and one file: {:?}",
+        files.keys()
+    );
+    assert_eq!(files[&shown(&out.join("a.nif"))], with(&b, "glossiness=5"));
 }

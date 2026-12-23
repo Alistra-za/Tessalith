@@ -16,6 +16,7 @@ pub struct Done {
     pub exit_code: i32,
     /// Files looked at, failed ones included.
     pub files: usize,
+    /// Files that failed or were refused.
     pub failed: usize,
     /// Files left alone because one is at the output already.
     pub kept: usize,
@@ -37,11 +38,36 @@ pub enum Row {
         strings_added: Vec<String>,
         strings_removed: Vec<String>,
     },
+    Set {
+        path: String,
+        /// Where the changed file is, or would be.
+        out: String,
+        state: SetState,
+        changes: Vec<BlockRow>,
+        /// What a shape lacks, when other shapes of the file have it.
+        skipped: Vec<String>,
+        /// The errors the change adds.
+        findings: Vec<Finding>,
+    },
     /// A file or folder that couldn't be done; the others go on.
     Failed {
         path: String,
         why: String,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetState {
+    Written,
+    /// A dry run: the same run without it writes the file.
+    WouldWrite,
+    /// The file has every value already; nothing is written.
+    Unchanged,
+    /// What is at the output stays, and why.
+    Kept(String),
+    /// Not written, and why.
+    Refused(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
