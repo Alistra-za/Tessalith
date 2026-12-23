@@ -477,7 +477,7 @@ fn alias_tables<'a>(
 pub(crate) const NON_FINITE: &str = "not a finite number (inf, -inf and nan are refused)";
 
 /// A setting written as `"alpha.policy" = ...`.
-pub(crate) fn quoted_key(field: &str) -> String {
+fn quoted_key(field: &str) -> String {
     format!("'{field}' is written as one quoted key; use a nested table or an unquoted dotted key")
 }
 
@@ -831,7 +831,10 @@ impl Cleaned {
         }
         let asks = skipped
             .iter()
-            .filter(|s| matches!(s.choice, Some(ChoiceId::PresetBase | ChoiceId::Checks)))
+            .filter(|s| {
+                use ChoiceId::{Checks, PresetBase, Quoted};
+                matches!(s.choice, Some(PresetBase | Checks | Quoted))
+            })
             .filter_map(|s| {
                 let nameless = Skipped {
                     file: String::new(),

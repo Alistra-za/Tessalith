@@ -216,13 +216,13 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
     // `[export.legacy]` value is an error on this path only (O2): `run_also` checks it, `Checked::export` does not. A choice
     // the user still has to make ends the command here, before anything is written or created (Note PV).
     let checked = engine.check(req)?;
+    // The folder is made with the report, which only a run that was accepted gets.
     if let Some((dir, _)) = &profile {
-        engine::profile::Recorder::ensure_dir(dir).map_err(|e| {
-            EngineError::Usage(format!(
-                "SDC_PROFILE must name a folder: {}: {e}",
-                dir.display()
-            ))
-        })?;
+        let full = std::path::absolute(dir).unwrap_or_default();
+        if !(full.ancestors().find(|p| p.exists())).is_some_and(Path::is_dir) {
+            let e = format!("SDC_PROFILE must name a folder: {}", dir.display());
+            return Err(EngineError::Usage(e));
+        }
     }
     let req = checked.request();
     let cfg = checked.export();
@@ -248,12 +248,12 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         let sum = run_also_listed(
             &engine,
             &AnalysisCache::default(),
-            req.clone(),
+            checked,
             &spec,
             sink,
             &cancel,
         );
-        if let Some((dir, rec)) = &profile {
+        if let (Some((dir, rec)), Ok(_)) = (&profile, &sum) {
             rec.write_and_note(dir, &new_batch_id(), true);
         }
         let _quiet = progress.as_ref().map(Progress::finish);
@@ -302,6 +302,7 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
     let planned = engine
         .plan_checked(checked, &rep, &cancel, &AnalysisCache::default())
         .map_err(Stopped::from);
+    let accepted = planned.is_ok();
     let result = planned.and_then(|plan| {
         for n in engine::helper::report::skipped_lines(&plan.helpers) {
             err!("{n}");
@@ -314,7 +315,7 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         }
         engine.run_listed(plan, &rep, &cancel)
     });
-    if let Some((dir, rec)) = &profile {
+    if let Some((dir, rec)) = profile.as_ref().filter(|_| accepted) {
         rec.write_and_note(dir, &rep.batch, true);
     }
     let _quiet = progress.as_ref().map(Progress::finish);

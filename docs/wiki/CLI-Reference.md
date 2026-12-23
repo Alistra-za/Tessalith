@@ -963,7 +963,7 @@ warning CFG-SKIPPED (2): Tessalith skipped a setting it can't use.
 
 - **A rule** goes whole when its `match` or `subtype` can't be used, because without them it would reach other files.
 - **`[files]` in the user config** is skipped too: it belongs to one project.
-- **A preset** that needs this loads after the ones that don't, so those keep their ids and suffix aliases. Without a usable `base`, `target` or `validation.mips` it isn't loaded at all (`CFG-PRESET-SKIPPED`), which stops a run that uses it.
+- **A preset** that needs this loads after the ones that don't, so those keep their ids and suffix aliases. Without a usable `base`, `target` or `validation.mips`, or with a [quoted setting](#settings-that-need-your-choice), it isn't loaded at all (`CFG-PRESET-SKIPPED`), which stops a run that uses it.
 - **A settings file that isn't TOML**, or that a newer version wrote, stops the run with exit 2.
 
 ### Settings that need your choice
@@ -975,10 +975,12 @@ sdc: sdc.toml [export]: skipped "also = ["vanila"]": not a value for this settin
 ```
 
 - **`target` and `preset`:** `--target` and `--preset` settle them for one run. In the user config, the project's own `target` or `preset` does too.
-- **`[export]`**, except `[export.legacy]` and the key `zip`, which are only skipped.
+- **`[export]`**, except `[export.legacy]`, the key `zip`, and a misspelling of a setting that the file also has right (`alos` beside `also`). These are only skipped.
 - **`[inputs]`:** an entry without a usable `as`.
 - **`validation.mips` and `helper.fills`**, wherever they stand.
 - **`[export]` or `[inputs]` in the user config:** they belong in the project's `sdc.toml`.
+
+A setting written as one quoted key with a dot in it, such as `"export.skip" = ["iron"]`, needs your choice too: TOML reads it as one name, so `sdc` can't tell which setting it is. Write `export.skip` without the quotes. File names keep theirs: `[files."armor/iron.png"]`.
 
 ### Entries that match nothing
 

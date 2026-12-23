@@ -702,8 +702,17 @@ impl Checked {
         &self.req
     }
 
+    /// The same request writing into `folder`, a part of the export at `location`: no check reads where the files go.
+    pub(crate) fn into_folder(mut self, folder: PathBuf, location: PathBuf) -> Checked {
+        let from = self.req.output_root.clone();
+        self.req.set_export(folder);
+        self.req.skip_root = Some(location);
+        crate::also::rebase_write_only(&mut self.req, &from);
+        self
+    }
+
     /// The project config's `[export]`, else the default. A bad `[export.legacy]` value is not refused, so it cannot break
-    /// a plain export (O2): `run_also` checks it before anything else.
+    /// a plain export (O2): `run_also` checks it before it plans.
     pub fn export(&self) -> ExportConfig {
         let project = self.setup.project_config.as_ref();
         project.and_then(|c| c.export.clone()).unwrap_or_default()

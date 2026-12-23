@@ -357,7 +357,7 @@ fn each_unusable_part_is_one_entry() {
             "[defaults]\nformat = \"bc7\"\nalpha.policy = \"data\"\n\"alpha.policy\" = \"cutout\"\n",
             "[defaults]\nformat = \"bc7\"\nalpha.policy = \"data\"\n",
             vec!["defaults", "alpha.policy"],
-            ": skipped \"alpha.policy\": 'alpha.policy' is written as one quoted key; use a nested table or an unquoted dotted key",
+            ": skipped \"alpha.policy\": it is written as one quoted key",
         ),
         // The channel guard's A in its two spellings: they disagree, or only one of them is usable.
         (
@@ -556,201 +556,162 @@ fn choices(text: &str, origin: Origin) -> Vec<(String, Option<ChoiceId>)> {
     list.iter().map(|s| (s.path.join("/"), s.choice)).collect()
 }
 
+/// A key with a dot in it is one name to TOML. Where the name of a setting belongs it is a choice by itself, whatever it
+/// looks like and whatever stands beside it. The strict parse refuses each of these as a
+/// config.
 #[test]
-fn a_dot_inside_a_misspelt_name_does_not_hide_the_choice() {
-    use ChoiceId::{Checks, Fills};
-    for (text, path, want) in [
+fn a_quoted_dotted_setting_is_a_choice_and_never_a_guess() {
+    use ChoiceId::Quoted;
+    use Origin::{Preset, Project, User};
+    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1\"\n";
+    for (origins, text, path) in [
+        // The top level, with and without the setting it could mean.
+        (&[Project, User][..], "\"export.skip\" = [\"a\"]\n", "export.skip"),
+        (&[Project], "\"export.skip\" = [\"a\"]\n[export]\nskip = []\n", "export.skip"),
+        (&[Project, User], "\"exprt.skp\" = [\"a\"]\n", "exprt.skp"),
+        (&[Project, User], "\"a.b\" = 1\n", "a.b"),
+        (&[Project, User], "\"inputs.a.png\" = { as = \"b.png\" }\n", "inputs.a.png"),
         (
-            "[subtypes.unknown]\n\"valid.ation\".mips = \"all\"\n",
-            "subtypes/unknown",
-            Checks,
-        ),
-        (
-            "[subtypes.unknown]\n\"valid.ation.mips\" = \"all\"\n",
-            "subtypes/unknown",
-            Checks,
-        ),
-        (
-            "[subtypes.unknown]\nvalidation.\"mi.ps\" = \"all\"\n",
-            "subtypes/unknown",
-            Checks,
-        ),
-        (
-            "[subtypes.unknown]\n\"other.validation\".mips = \"all\"\n",
-            "subtypes/unknown",
-            Checks,
-        ),
-        (
-            "[defaults]\n\"valid.ation\".mips = \"all\"\n",
-            "defaults/valid.ation",
-            Checks,
-        ),
-        (
-            "[defaults]\n\"hel.per\".fills = []\n",
-            "defaults/hel.per",
-            Fills,
-        ),
-    ] {
-        assert_eq!(
-            choices(text, Origin::Project),
-            [(path.to_string(), Some(want))],
-            "{text}"
-        );
-    }
-}
-
-/// `"export.skip" = ...` at the top means `[export] skip`. Its loss is as serious as the setting's own, unless that place
-/// is there.
-#[test]
-fn a_quoted_path_at_the_top_is_the_choice_it_names() {
-    use ChoiceId::{Alias, Also, Checks, Fills, Names, Skip, UserExport};
-    use Origin::{Project, User};
-    for (key, value, beside, want) in [
-        ("export.skip", "[\"a\"]", "", Some(Skip)),
-        (
-            "export.skip",
-            "[\"a\"]",
-            "[export]\nalso = []\n",
-            Some(Skip),
-        ),
-        ("export.skip", "[\"a\"]", "[export]\nskip = []\n", None),
-        ("exprt.skp", "[\"a\"]", "", Some(Skip)),
-        ("exprt.skp", "[\"a\"]", "[export]\nskip = []\n", None),
-        ("export.also", "[\"cm\"]", "[export]\n", Some(Also)),
-        ("export.also", "[\"cm\"]", "[export]\nalso = []\n", None),
-        ("export.bogus", "1", "[export]\nalso = []\n", Some(Also)),
-        ("export.zip", "true", "", None),
-        ("export.legacy.brightness", "1", "", None),
-        ("export.names", "{ cm = \"x\" }", "", Some(Names)),
-        (
-            "export.names.cm",
-            "\"x\"",
-            "[export.names]\npbr = \"y\"\n",
-            Some(Names),
-        ),
-        (
-            "export.names.cm",
-            "\"x\"",
-            "[export.names]\ncm = \"y\"\n",
-            None,
-        ),
-        ("inputs.a.png", "{ as = \"b.png\" }", "", Some(Alias)),
-        (
-            "inputs.a",
-            "{ as = \"b.png\" }",
-            "[inputs.\"c.png\"]\nas = \"d.png\"\n",
-            Some(Alias),
-        ),
-        (
-            "inputs.a.png",
-            "{ as = \"b.png\" }",
-            "[inputs.\"a\"]\nas = \"d.png\"\n",
-            Some(Alias),
-        ),
-        (
-            "inputs.a.png",
-            "{ as = \"b.png\" }",
-            "[inputs.\"a.png\"]\nas = \"d.png\"\n",
-            None,
-        ),
-        (
-            "inputs.a.png.as",
-            "\"b.png\"",
-            "[inputs.\"a.png\"]\nas = \"d.png\"\n",
-            None,
-        ),
-        (
-            "export.nams.pbr",
-            "\"x\"",
-            "[export.names]\nvanilla = \"y\"\n",
-            Some(Names),
-        ),
-        (
-            "export.nams.pbr",
-            "\"x\"",
-            "[export.names]\npbr = \"y\"\n",
-            None,
-        ),
-        (
-            "inputs.a.png.ass",
-            "\"b.png\"",
-            "[inputs.\"a.png\"]\nas = \"d.png\"\n",
-            None,
-        ),
-        (
-            "defaults.validation",
-            "{ mips = \"all\" }",
-            "",
-            Some(Checks),
-        ),
-        (
-            "defaults.validation",
-            "{ mips = \"all\" }",
-            "[defaults]\nvalidation.mips = \"all\"\n",
-            None,
-        ),
-        (
-            "defalts.validaton.mpis",
-            "\"all\"",
-            "[defaults]\nvalidation.mips = \"all\"\n",
-            None,
-        ),
-        // One leaf is there, the other isn't.
-        (
-            "defaults.validation",
-            "{ mips = \"all\", x = { helper.fills = [] } }",
-            "[defaults]\nvalidation.mips = \"all\"\n",
-            Some(Fills),
-        ),
-        (
-            "subtypes.normal.validation.mips",
-            "\"all\"",
-            "[subtypes.diffuse]\nvalidation.mips = \"all\"\n",
-            Some(Checks),
-        ),
-        (
-            "subtypes.normal.validation.mips",
-            "\"all\"",
-            "[subtypes.normal]\nvalidation.mips = \"all\"\n",
-            None,
-        ),
-        // The place is there, but not what else was in the value.
-        (
-            "files.a.png.helper.fills",
-            "[{ validation.mips = \"all\" }]",
-            "[files.\"a.png\"]\nhelper.fills = []\n",
-            Some(Checks),
-        ),
-        ("files.a.png.validation.mips", "\"all\"", "", Some(Checks)),
-        (
-            "files.a.png.validation.mips",
-            "\"all\"",
-            "[files.a]\nvalidation.mips = \"all\"\n",
-            Some(Checks),
-        ),
-        (
-            "files.a.png.validation.mips",
-            "\"all\"",
-            "[files.\"a.png\"]\nvalidation.mips = \"all\"\n",
-            None,
-        ),
-        ("defaults.validation.mips", "\"all\"", "", Some(Checks)),
-        (
+            &[Project, User, Preset],
+            "\"defaults.validation.mips\" = \"all\"\n[defaults]\nvalidation.mips = \"all\"\n",
             "defaults.validation.mips",
-            "\"all\"",
-            "[defaults]\nvalidation.mips = \"all\"\n",
-            None,
+        ),
+        (
+            &[Project, User, Preset],
+            "\"subtypes.validation.mips\" = \"all\"\n",
+            "subtypes.validation.mips",
+        ),
+        (
+            &[Project],
+            "\"files.wall.png.validation.mips\" = [{ helper.fills = [] }]\n[files.\"wall.png\"]\nvalidation.mips = \"all\"\n",
+            "files.wall.png.validation.mips",
+        ),
+        (
+            &[Project, User],
+            "\"files.wall.validation_mips.png\" = { resize = \"half\" }\n",
+            "files.wall.validation_mips.png",
+        ),
+        // Every table with settings in it.
+        (&[Project], "[export]\nskip = [\"wall\"]\n\"sk.ip\" = [\"wall\"]\n", "export/sk.ip"),
+        (&[Project], "[export]\n\"names.pbr\" = \"x\"\nnames.pbr = \"y\"\n", "export/names.pbr"),
+        (&[Project], "[export.names]\n\"p.br\" = \"x\"\n", "export/names/p.br"),
+        (&[Project], "[export.legacy]\n\"bright.ness\" = 1\n", "export/legacy/bright.ness"),
+        (
+            &[Project, User, Preset],
+            "[defaults]\n\"helper.fills\" = []\n",
+            "defaults/helper.fills",
+        ),
+        (
+            &[Project, User, Preset],
+            "[defaults]\nalpha.policy = \"data\"\n\"alpha.policy\" = \"cutout\"\n",
+            "defaults/alpha.policy",
+        ),
+        (
+            &[Project, User, Preset],
+            "[defaults]\nvalidation.\"mi.ps\" = \"all\"\n",
+            "defaults/validation/mi.ps",
+        ),
+        (
+            &[Project, User, Preset],
+            "[subtypes.normal]\n\"validation.mips\" = \"all\"\n",
+            "subtypes/normal/validation.mips",
+        ),
+        (
+            &[Project, User, Preset],
+            "[subtypes.unknown]\n\"valid.ation\".mips = \"all\"\n",
+            "subtypes/unknown/valid.ation",
+        ),
+        (
+            &[Project],
+            "[files.\"a.png\"]\nformat = \"bc7\"\n\"helper.fills\" = []\n",
+            "files/a.png/helper.fills",
+        ),
+        (
+            &[Project],
+            "[inputs.\"a.png\"]\nas = \"b.png\"\n\"a.s\" = \"c.png\"\n",
+            "inputs/a.png/a.s",
+        ),
+        // The entry goes with its only key.
+        (&[Project], "[inputs.\"a.png\"]\n\"a.s\" = \"c.png\"\n", "inputs/a.png/a.s"),
+        // A rule goes with what can be its condition, and otherwise keeps the rest.
+        (
+            &[Project, User, Preset],
+            "[[rules]]\nmatch = {}\nsubtype = \"glow\"\n\"match.glob\" = \"x\"\n",
+            "rules/0",
+        ),
+        (
+            &[Project, User, Preset],
+            "[[rules]]\nmatch = { \"gl.ob\" = \"x\" }\nsubtype = \"glow\"\n",
+            "rules/0",
+        ),
+        (
+            &[Project, User, Preset],
+            "[[rules]]\nmatch = {}\nsubtype = \"glow\"\noverrides.\"mips.filter\" = \"box\"\n",
+            "rules/0/overrides/mips.filter",
+        ),
+        (
+            &[Project, User, Preset],
+            "[[rules]]\nmatch = {}\noverrides.\"mips.filter\" = \"box\"\n",
+            "rules/0",
         ),
     ] {
-        let text = format!("\"{key}\" = {value}\n{beside}");
-        assert_eq!(choices(&text, Project), [(key.to_string(), want)], "{text}");
+        for &origin in origins {
+            let text = match origin {
+                Preset => format!("{head}base = \"cs-quality\"\n{text}"),
+                _ => text.to_string(),
+            };
+            if origin != Preset {
+                assert!(strictly_refused(&text, origin), "loads: {text}");
+            }
+            assert_eq!(
+                choices(&text, origin),
+                [(path.to_string(), Some(Quoted))],
+                "{text}"
+            );
+        }
     }
-    for key in ["export.skip", "inputs.a.png"] {
-        assert_eq!(
-            choices(&format!("\"{key}\" = {{}}\n"), User),
-            [(key.to_string(), Some(UserExport))]
-        );
-    }
+    // The names of files, inputs and types are data, and so are those of a preset's aliases.
+    let named = "[files.\"validation.mips\"]\nformat = \"bc7\"\n[inputs.\"helper.fills\"]\nas = \"b.png\"\n";
+    assert!(!strictly_refused(named, Project));
+    let bad = format!("bogus = 1\n{named}");
+    assert_eq!(choices(&bad, Project), [("bogus".to_string(), None)]);
+    assert_eq!(
+        choices("[subtypes.\"a.b\"]\nformat = \"bc7\"\n", Project),
+        [("subtypes/a.b".to_string(), None)]
+    );
+    assert_eq!(
+        choices(
+            "[suffix_aliases]\n\"validation.mips\" = [\"all\"]\n",
+            Preset
+        ),
+        [("suffix_aliases/validation.mips".to_string(), None)]
+    );
+    assert_eq!(
+        choices(
+            "[inputs]\n\"a.png.as\" = \"x\"\n\"a.png\".as = \"y\"\n",
+            Project
+        ),
+        [("inputs/a.png.as".to_string(), Some(ChoiceId::Alias))]
+    );
+    // What it stands beside is judged as ever.
+    assert_eq!(
+        choices(
+            "[defaults]\n\"a.b\" = 1\nvalidation.mips = \"al\"\n",
+            Project
+        ),
+        [
+            ("defaults/a.b".to_string(), Some(Quoted)),
+            (
+                "defaults/validation/mips".to_string(),
+                Some(ChoiceId::Checks)
+            ),
+        ]
+    );
+    let (_, list) = cleaned("[export]\nskip = []\n\"sk.ip\" = []\n", Project);
+    assert_eq!(
+        list[0].ask().unwrap(),
+        "sdc.toml [export]: skipped \"sk.ip\": it is written as one quoted key; write it without the quotes, or remove it"
+    );
 }
 
 /// A misspelt table beside the right one: each setting in it that decides something is a choice where the right table
@@ -895,10 +856,6 @@ fn a_lost_alias_table_does_not_hide_a_choice() {
             "[suffix_aliases.validation]\nmips = \"all\"\n",
             "validation",
         ),
-        (
-            "[suffix_aliases]\n\"validation.mips\" = [\"all\"]\n",
-            "validation.mips",
-        ),
     ] {
         assert_eq!(
             choices(text, Origin::Preset),
@@ -911,51 +868,6 @@ fn a_lost_alias_table_does_not_hide_a_choice() {
         choices("[suffix_aliases]\nvalidation = \"nope\"\n", Origin::Preset),
         [("suffix_aliases/validation".to_string(), None)]
     );
-}
-
-/// The same inside the table that the path starts in.
-#[test]
-fn a_quoted_path_in_its_own_table_is_the_choice_it_names() {
-    use ChoiceId::{Alias, Checks, Names};
-    let rule = "[[rules]]\nmatch = {}\n\"overrides.validation.mips\" = \"all\"\noverrides.";
-    for (text, path, want) in [
-        (
-            "[export]\n\"names.pbr\" = \"x\"\nnames.pbr = \"y\"\n".to_string(),
-            "export/names.pbr",
-            None,
-        ),
-        (
-            "[export]\n\"names.pbr\" = \"x\"\nnames.cm = \"y\"\n".into(),
-            "export/names.pbr",
-            Some(Names),
-        ),
-        (
-            "[inputs]\n\"a.png.as\" = \"x\"\n\"a.png\".as = \"y\"\n".into(),
-            "inputs/a.png.as",
-            None,
-        ),
-        (
-            "[inputs]\n\"a.png.as\" = \"x\"\n\"a\".as = \"y\"\n".into(),
-            "inputs/a.png.as",
-            Some(Alias),
-        ),
-        (
-            format!("{rule}validation.mips = \"all\"\n"),
-            "rules/0/overrides.validation.mips",
-            None,
-        ),
-        (
-            format!("{rule}format = \"bc7\"\n"),
-            "rules/0/overrides.validation.mips",
-            Some(Checks),
-        ),
-    ] {
-        assert_eq!(
-            choices(&text, Origin::Project),
-            [(path.to_string(), want)],
-            "{text}"
-        );
-    }
 }
 
 /// Whatever goes, and wherever, a setting inside it that decides what is checked or filled goes with it. `--target` and
@@ -1060,17 +972,6 @@ fn a_file_name_is_no_setting() {
             );
         }
     }
-    for (key, value, want) in [
-        ("files.validation.mips.png", "{ resize = \"half\" }", None),
-        (
-            "filez.validation.mips.png",
-            "{ helper.fills = [] }",
-            Some(Fills),
-        ),
-    ] {
-        let text = format!("\"{key}\" = {value}\n");
-        assert_eq!(choices(&text, Project), [(key.to_string(), want)], "{text}");
-    }
 }
 
 #[test]
@@ -1084,38 +985,15 @@ fn a_misspelling_beside_the_right_name_is_no_choice_where_neither_is_allowed() {
             "rules/0/overrides",
         ),
     ] {
-        for beside in ["helpr", "\"helper.fills\""] {
-            let value = if beside == "helpr" {
-                "{ fills = [] }"
-            } else {
-                "[]"
-            };
-            let text = format!("{head}helper.fills = []\n{beside} = {value}\n");
-            let key = beside.trim_matches('"');
-            assert_eq!(
-                choices(&text, Origin::Project),
-                [
-                    (format!("{at}/helper"), Some(Fills)),
-                    (format!("{at}/{key}"), None)
-                ],
-                "{text}"
-            );
-        }
-    }
-}
-
-/// Unquoted, `subtype.x` would be a table where a type belongs.
-#[test]
-fn only_a_quoted_path_that_exists_is_advised_as_a_table() {
-    for (key, says) in [
-        ("match.glob", "'match.glob' is written as one quoted key; use a nested table or an unquoted dotted key"),
-        ("overrides.mips.filter", "'overrides.mips.filter' is written as one quoted key; use a nested table or an unquoted dotted key"),
-        ("subtype.x", "unknown setting; did you mean \"subtype\"?"),
-        ("match.nothing", "unknown setting; did you mean \"match\"?"),
-        ("overrides.nothing", "unknown setting; did you mean \"overrides\"?"),
-    ] {
-        let text = format!("[[rules]]\nmatch = {{}}\nsubtype = \"glow\"\n\"{key}\" = \"x\"\n");
-        assert_eq!(cleaned(&text, Origin::Project).1[0].reason, says, "{key}");
+        let text = format!("{head}helper.fills = []\nhelpr = {{ fills = [] }}\n");
+        assert_eq!(
+            choices(&text, Origin::Project),
+            [
+                (format!("{at}/helper"), Some(Fills)),
+                (format!("{at}/helpr"), None)
+            ],
+            "{text}"
+        );
     }
 }
 
@@ -1280,7 +1158,7 @@ fn each_choice_is_marked() {
             (
                 "\"validation.mips\" = \"all\"",
                 "validation.mips",
-                Some(Checks),
+                Some(Quoted),
             ),
             ("other.validation.mips = \"all\"", "other", Some(Checks)),
             (
@@ -1316,7 +1194,7 @@ fn each_choice_is_marked() {
             ("helper.fils = []", "helper", Some(Fills)),
             ("helpr.fills = []", "helpr", Some(Fills)),
             ("helper = 5", "helper", Some(Fills)),
-            ("\"helper.fills\" = []", "helper.fills", Some(Fills)),
+            ("\"helper.fills\" = []", "helper.fills", Some(Quoted)),
             ("helper.role = \"opacity\"", "helper", None),
         ] {
             let text = format!("{head}{written}\n");
@@ -1421,8 +1299,8 @@ fn each_choice_is_marked() {
         ),
         (
             "[[rules]]\nmatch = {}\nsubtype = \"glow\"\n\"overrides.validation.mips\" = \"all\"\n".into(),
-            "rules/0/overrides.validation.mips",
-            Some(Checks),
+            "rules/0",
+            Some(Quoted),
         ),
         (
             "[[rules]]\nmatch.glob = \"[\"\noverrides.packing.fill.ao = 3\n".into(),
@@ -1549,12 +1427,12 @@ fn a_rule_that_lost_a_condition_is_gone() {
         (
             format!("match = {{}}\n\"match.glob\" = \"armor/**\"\n{good}"),
             &["match.glob"],
-            "\"match.glob\": 'match.glob' is written as one quoted key; use a nested table or an unquoted dotted key",
+            "\"match.glob\": it is written as one quoted key",
         ),
         (
             format!("match = {{}}\n\"mach.glob\" = \"armor/**\"\n{good}"),
             &["mach.glob"],
-            "\"mach.glob\": unknown setting; did you mean \"match\"?",
+            "\"mach.glob\": it is written as one quoted key",
         ),
         (
             format!("match = {{}}\nsubtpe = \"glow\"\n{good}"),

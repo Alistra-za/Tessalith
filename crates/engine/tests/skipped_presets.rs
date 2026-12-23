@@ -338,11 +338,17 @@ fn a_preset_that_checks_less_is_refused() {
         "cs-quality",
         "[defaults]\nvalidation.mips = \"of\"\n",
     );
+    let one_name = "\"defaults.validation.mips\": it is written as one quoted key; write it without the quotes, or remove it";
+    let quoted = preset(
+        "mine",
+        "cs-quality",
+        "\"defaults.validation.mips\" = \"all\"\n",
+    );
     let misspelt =
         preset("mine", "cs-quality", "[suffix_aliases]\nzz9 = \"d\"\n").replace("base =", "bse =");
     let d = fixture();
     let file = d.path().join("presets").join("mine.toml");
-    for (text, want) in [(&checks, mips), (&misspelt, base)] {
+    for (text, want) in [(&checks, mips), (&misspelt, base), (&quoted, one_name)] {
         put(file.clone(), text);
         let (p, events) = plan(req(d.path())).unwrap();
         assert!(p.registry.get("mine").is_none());

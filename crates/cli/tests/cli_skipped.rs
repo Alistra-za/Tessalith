@@ -212,29 +212,46 @@ fn one_argument_settles_one_choice() {
     assert!(!d.path().join("out").exists());
 }
 
-/// The folder of the timing reports too is made only for a run that starts.
+/// The timing report and its folder too are made only for a run that was accepted, which then can fail.
 #[test]
-fn an_open_choice_makes_no_profile_folder() {
+fn only_an_accepted_run_makes_a_timing_report() {
     let d = tempfile::tempdir().unwrap();
     png(&d.path().join("in/wall.png"));
-    // The last is seen only by the checks of the whole run.
-    for project in [
-        "targt = \"vanilla\"\n",
-        "[defaults]\nvalidation.mips = \"al\"\n",
-    ] {
+    let also = "[export]\nalso = [\"vanilla\"]\n";
+    let bad = format!("{also}legacy.brightness = 2.0\n");
+    let run = |project: &str, input: &str, more: &[&str], exit: i32| {
         write(d.path(), project, "");
-        for more in [&[][..], &["--dry-run"]] {
-            let o = common::sdc()
-                .current_dir(d.path())
-                .env("APPDATA", d.path().join("appdata"))
-                .env("SDC_PROFILE", d.path().join("out/profiles"))
-                .args([&["convert", "in", "-o", "out"], more].concat())
-                .output()
-                .unwrap();
-            assert_eq!(o.status.code(), Some(2), "{}", text(&o.stderr));
-            assert!(!d.path().join("out").exists());
+        let o = common::sdc()
+            .current_dir(d.path())
+            .env("APPDATA", d.path().join("appdata"))
+            .env("SDC_PROFILE", d.path().join("out/profiles"))
+            .args([&["convert", input, "-o", "out"], more].concat())
+            .output()
+            .unwrap();
+        assert_eq!(
+            o.status.code(),
+            Some(exit),
+            "{project}\n{}",
+            text(&o.stderr)
+        );
+        std::fs::read_dir(d.path().join("out/profiles")).map_or(0, Iterator::count)
+    };
+    for more in [&[][..], &["--dry-run"]] {
+        for (project, input) in [
+            ("targt = \"vanilla\"\n", "in"),
+            // Seen only by the checks of the whole run.
+            ("[defaults]\nvalidation.mips = \"al\"\n", "in"),
+            // By the Also export itself, and by the plan.
+            (&bad, "in"),
+            ("", "in/none.png"),
+        ] {
+            assert_eq!(run(project, input, more, 2), 0, "{project}");
+            assert!(!d.path().join("out").exists(), "{project}");
         }
     }
+    std::fs::write(d.path().join("in/torn.png"), b"no picture").unwrap();
+    assert_eq!(run("", "in", &[], 1), 1);
+    assert_eq!(run(also, "in", &[], 1), 2);
 }
 
 /// Exit 2 before anything is written, with one line for each choice in either file.

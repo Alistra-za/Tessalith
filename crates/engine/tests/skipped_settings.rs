@@ -1,6 +1,6 @@
 //! A run with a settings file that holds something Tessalith can't use (Note PV): what is skipped, what stops it, and
 //! what is left alone.
-use engine::also::{run_also, start_also, AlsoSpec};
+use engine::also::{run_also, run_also_listed, start_also, AlsoSpec};
 use engine::api::*;
 use engine::codes::Code;
 use engine::config_clean::{ChoiceId, Origin};
@@ -302,7 +302,7 @@ const PROJECT_CHOICES: &[(&str, &str)] = &[
     ("[export]\nalso = [\"cm\"]\nskip = [3]\n", "skip = "),
     (
         "\"export.skip\" = [\"armor/rock\"]\n[export]\nalso = [\"cm\"]\n",
-        "skip = ",
+        "write it without the quotes, or remove it",
     ),
     (
         "[export]\nalso = [\"cm\"]\nnames.pbr = 5\n",
@@ -650,7 +650,8 @@ fn a_fast_re_plan_stops_at_a_new_open_choice() {
     }
 }
 
-/// The CLI reads `[export]` before it plans: a project with thousands of entries is checked once for both.
+/// The CLI reads `[export]` before it plans or starts an Also export: a project with thousands of entries is checked once
+/// for that and the first plan.
 #[test]
 fn a_clean_project_is_checked_once() {
     use engine::config_clean::profiles_tried;
@@ -670,6 +671,17 @@ fn a_clean_project_is_checked_once() {
         (up_front_checks(), profiles_tried().0),
         (before.0 + 1, before.1)
     );
+
+    // The PBR phase alone: the others are for another target, which has its own checks.
+    let checked = engine.check(req(&d)).unwrap();
+    let spec = AlsoSpec {
+        cfg: checked.export(),
+        ..also_spec(&d)
+    };
+    let sink = Arc::new(VecSink::default());
+    let sum = run_also_listed(&engine, &cache, checked, &spec, sink, &cancel).unwrap();
+    assert!(sum.error.is_none() && tree(d.path()).len() > 6);
+    assert_eq!(up_front_checks(), before.0 + 2);
 }
 
 /// A timing report counts as written.

@@ -196,7 +196,7 @@ vanilla = "Iron Armour SE"
 brightness = 0.9
 ```
 
-Also export needs the `cs` target. A value out of range is an error only when an Also export runs, and it names the key (`export.legacy.brightness = 2: must be between 0 and 1.5`). On the command line an unknown key [needs your choice](CLI-Reference.md#settings-that-need-your-choice); in `[export.legacy]`, and for `zip`, it is only skipped.
+Also export needs the `cs` target. A value out of range is an error only when an Also export runs, and it names the key (`export.legacy.brightness = 2: must be between 0 and 1.5`). An unknown key or a value of the wrong kind: [what the command line does](CLI-Reference.md#settings-that-need-your-choice).
 
 | Key | Default | Meaning |
 |---|---|---|

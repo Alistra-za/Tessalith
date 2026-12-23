@@ -3,7 +3,7 @@
 use crate::api::{
     claim_spec, cleanup_after_failure, currency, ev_covers, kept_note, not_written_events,
     older_encode_tags, refuse_plan_only, report_not_written, scoped, unmatched_key_line,
-    BatchRequest, BatchSummary, CancelToken, Currency, Engine, EngineError, LowDetailMode,
+    BatchRequest, BatchSummary, CancelToken, Checked, Currency, Engine, EngineError, LowDetailMode,
     OnExisting, Plan, Presence, Stopped,
 };
 use crate::codes::{Code, Warning};
@@ -1068,14 +1068,16 @@ pub fn run_also(
     sink: Arc<dyn EventSink>,
     cancel: &CancelToken,
 ) -> Result<AlsoSummary, EngineError> {
+    let base = engine.check(base)?;
     run_also_listed(engine, cache, base, spec, sink, cancel).map_err(|s| s.error)
 }
 
-/// [`run_also`] that also gives what an export refused after its PBR plan did not make (Note PT).
+/// [`run_also`] of a checked request, which the PBR phase doesn't check again. Also gives what an export refused after its
+/// PBR plan did not make (Note PT).
 pub fn run_also_listed(
     engine: &Engine,
     cache: &AnalysisCache,
-    base: BatchRequest,
+    base: Checked,
     spec: &AlsoSpec,
     sink: Arc<dyn EventSink>,
     cancel: &CancelToken,
@@ -1102,28 +1104,30 @@ pub fn start_also(
     sink: Arc<dyn EventSink>,
     cancel: &CancelToken,
 ) -> Result<AlsoRun, EngineError> {
+    let base = engine.check(base)?;
     start_listed(engine, cache, base, spec, sink, cancel).map_err(|s| s.error)
 }
 
 fn start_listed(
     engine: &Engine,
     cache: &AnalysisCache,
-    base: BatchRequest,
+    base: Checked,
     spec: &AlsoSpec,
     sink: Arc<dyn EventSink>,
     cancel: &CancelToken,
 ) -> Result<AlsoRun, Stopped> {
-    refuse_plan_only(&base)?;
+    let req = base.request();
+    refuse_plan_only(req)?;
     let keys: [Arc<Mutex<BTreeSet<String>>>; 3] = Default::default();
-    let dry_run = base.dry_run;
+    let dry_run = req.dry_run;
     // Note HQ1: job keys are under each phase's output root, the walk's under the folder; this is the part between.
-    let prefix = match base.inputs.first().filter(|p| p.is_dir()) {
+    let prefix = match req.inputs.first().filter(|p| p.is_dir()) {
         Some(root) => output_key(
             Path::new(""),
             // The PBR folder's, which the other two share (they sit beside it).
             &crate::discover::root_prefix(
                 root,
-                &project_name(&base.inputs)
+                &project_name(&req.inputs)
                     .map(|n| folders(spec, &n)[0].clone())
                     .unwrap_or_else(|_| spec.location.clone()),
             ),
@@ -1177,7 +1181,7 @@ pub fn finish_also(run: AlsoRun, extra: &[PathBuf], cancel: &CancelToken) -> Als
 
 /// Note HF9: set keys hold their output root, so a phase planned under another folder lists the same set ids under
 /// its own root.
-fn rebase_write_only(r: &mut BatchRequest, from: &Path) {
+pub(crate) fn rebase_write_only(r: &mut BatchRequest, from: &Path) {
     if let Some(w) = r.write_only.as_mut() {
         *w = w
             .iter()
@@ -1228,7 +1232,7 @@ fn drop_used(phases: &mut [(Phase, BatchSummary)], next: &Plan) {
 fn run_phases(
     engine: &Engine,
     cache: &AnalysisCache,
-    base: BatchRequest,
+    base: Checked,
     spec: &AlsoSpec,
     sink: Arc<dyn EventSink>,
     cancel: &CancelToken,
@@ -1236,21 +1240,19 @@ fn run_phases(
     recorder: &dyn Fn(usize, Arc<dyn EventSink>) -> Arc<dyn EventSink>,
 ) -> Result<AlsoSummary, Stopped> {
     let cfg = &spec.cfg;
-    let project = project_name(&base.inputs)?;
+    let inputs = &base.request().inputs;
+    let project = project_name(inputs)?;
     let folders = folders(spec, &project);
     let names = cfg.folder_names(&project);
-    check_location(&base.inputs, &spec.location, &folders).map_err(EngineError::Usage)?;
+    check_location(inputs, &spec.location, &folders).map_err(EngineError::Usage)?;
     cfg.check().map_err(EngineError::Config)?;
     check_names(cfg, &project).map_err(EngineError::Config)?;
     let want_cm = cfg.also.contains(&AlsoTarget::Cm);
     let want_vanilla = want_cm || cfg.also.contains(&AlsoTarget::Vanilla);
 
     // TA14: the same request (preset id included) with target vanilla; each preflighted before anything is written.
-    let mut pbr_req = base;
-    let base_root = pbr_req.output_root.clone();
-    pbr_req.set_export(folders[0].clone());
-    pbr_req.skip_root = Some(spec.location.clone());
-    rebase_write_only(&mut pbr_req, &base_root);
+    let pbr_checked = base.into_folder(folders[0].clone(), spec.location.clone());
+    let pbr_req = pbr_checked.request().clone();
     let phase_req =
         |i: usize, mode: DeriveMode, sets: &[DeriveSet], drop: &[PathBuf], left_out: &LeftOut| {
             let mut r = pbr_req.clone();
@@ -1270,7 +1272,6 @@ fn run_phases(
             });
             r
         };
-    let pbr_checked = engine.check(pbr_req.clone())?;
     if want_vanilla {
         engine.preflight(&phase_req(
             1,

@@ -10,9 +10,9 @@ use crate::overrides::{
     REENCODE_FIELD, SUBTYPE_FIELD,
 };
 use crate::presets::{
-    alias_fault, chain_doc, check_chain, embedded, finish_profile, merge_json, quoted_key,
-    AlsoTarget, ConfigFile, PresetError, PresetFile, Rule, RuleMatch, DEFAULT_PRESET, NON_FINITE,
-    PLANNER_KEYS, SUBTYPE_IN_OVERRIDES,
+    alias_fault, chain_doc, check_chain, embedded, finish_profile, merge_json, AlsoTarget,
+    ConfigFile, PresetError, PresetFile, Rule, RuleMatch, DEFAULT_PRESET, NON_FINITE, PLANNER_KEYS,
+    SUBTYPE_IN_OVERRIDES,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,7 @@ pub enum ChoiceId {
     Checks,
     Fills,
     PresetBase,
+    Quoted,
 }
 
 /// A row of [`CHOICES`].
@@ -58,7 +59,7 @@ pub struct Choice {
     pub write: &'static str,
 }
 
-pub static CHOICES: [Choice; 10] = [
+pub static CHOICES: [Choice; 11] = [
     Choice {
         id: ChoiceId::Target,
         reason: "it decides which game the files are written for",
@@ -118,6 +119,12 @@ pub static CHOICES: [Choice; 10] = [
         reason: "without it, it is another preset",
         meanwhile: "the preset isn't loaded",
         write: "base = \"<preset id>\", and target = \"cs\" or \"vanilla\" if it is for one game",
+    },
+    Choice {
+        id: ChoiceId::Quoted,
+        reason: "in quotes it can't be told which setting it is",
+        meanwhile: "it is ignored",
+        write: "it without the quotes",
     },
 ];
 
@@ -431,7 +438,6 @@ fn holds(v: &Value) -> Option<ChoiceId> {
         .map(|l| l.2)
 }
 
-/// A key is judged whole, and split at its dots only when it is near no name.
 fn has(v: &Value, table: &str, field: &str) -> bool {
     let name = |key: &str, prefix: &str| {
         let sibling = |f: &'static str| f.strip_prefix(prefix)?.split('.').next();
@@ -442,15 +448,12 @@ fn has(v: &Value, table: &str, field: &str) -> bool {
         Value::Array(a) => a.iter().any(|v| has(v, table, field)),
         Value::Table(t) => t.iter().any(|(key, inner)| {
             let whole = name(key, "");
-            // `validation.mips` or `validation_mips` as one key.
+            // `validation_mips` as one key.
             if whole.is_none()
-                && key.contains(['.', '_'])
+                && key.contains('_')
                 && nearest(key, Place::File.fields()) == Some(&format!("{table}.{field}"))
             {
                 return true;
-            }
-            if whole.is_none() && key.contains('.') {
-                return has(&nested(key, inner), table, field);
             }
             let is_field = |k: &String| name(k, &format!("{table}.")) == Some(field);
             let lost =
@@ -467,7 +470,6 @@ fn holds_at_top(key: &str, v: &Value) -> Option<ChoiceId> {
     let of_files = |k: &str| matches!(nearest(k, CONFIG_KEYS), Some("files" | "inputs"));
     match v {
         Value::Table(t) if of_files(key) => holds(&Value::Array(t.values().cloned().collect())),
-        _ if key.split_once('.').is_some_and(|(k, _)| of_files(k)) => holds(v),
         _ => holds(&under(key, v)),
     }
 }
@@ -476,11 +478,9 @@ fn holds_at_top(key: &str, v: &Value) -> Option<ChoiceId> {
 fn lost_export(lost: &Value, export: Option<&Table>) -> Option<ChoiceId> {
     let written = |table: Option<&Table>| table.map(keys).unwrap_or_default();
     let at = ["export", "names"].map(str::to_string);
-    lost.as_table()?.iter().find_map(|(key, v)| {
-        if key.contains('.') {
-            return lost_export(&nested(key, v), export);
-        }
-        match (nearest(key, EXPORT_KEYS), v) {
+    lost.as_table()?
+        .iter()
+        .find_map(|(key, v)| match (nearest(key, EXPORT_KEYS), v) {
             (Some("legacy"), _) => holds(v),
             (Some("names"), Value::Table(lost)) => {
                 let names = written(export.and_then(|e| e.get("names")?.as_table()));
@@ -489,8 +489,7 @@ fn lost_export(lost: &Value, export: Option<&Table>) -> Option<ChoiceId> {
                 })
             }
             _ => unknown_export_key(&at[..1], key, v, &EXPORT_KEYS, &written(export)).choice,
-        }
-    })
+        })
 }
 
 /// The choice that `lost`, which belongs in the settings table `there`, is where `there` doesn't have the same setting.
@@ -503,13 +502,10 @@ fn lost_settings(lost: &Value, there: Option<&Table>) -> Option<ChoiceId> {
             return found;
         };
         // The field that the path names, segment by segment.
-        let named = path
-            .iter()
-            .flat_map(|key| key.split('.'))
-            .try_fold(vec![], |at, key| {
-                let field = Place::File.meant(&at, key)?;
-                Some(field.split('.').map(str::to_string).collect())
-            });
+        let named = path.iter().try_fold(vec![], |at, key| {
+            let field = Place::File.meant(&at, key)?;
+            Some(field.split('.').map(str::to_string).collect())
+        });
         let exists = LISTED.iter().any(|(table, field, listed)| {
             *listed == id
                 && named
@@ -543,60 +539,7 @@ fn leaves_of<'v>(v: &'v Value, at: &mut Vec<&'v str>, out: &mut Vec<(Vec<&'v str
     }
 }
 
-/// The choice that `v`, written at `path` below `[files]`, is where `files` doesn't have the same setting. A file's name
-/// has dots too, and only what comes after it is a setting.
-fn lost_in_files(path: &str, v: &Value, files: Option<&Table>) -> Option<ChoiceId> {
-    let after = |name: &str| match path.strip_prefix(name)? {
-        "" => Some(""),
-        rest => rest.strip_prefix('.'),
-    };
-    let entry = files
-        .into_iter()
-        .flatten()
-        .filter_map(|(name, entry)| Some((name.len(), after(name)?, entry)))
-        .max_by_key(|(len, ..)| *len);
-    if let Some((_, rest, entry)) = entry {
-        return lost_settings(&at_path(rest, v), entry.as_table());
-    }
-    // No setting has more than two segments that decide.
-    let segments: Vec<&str> = path.split('.').collect();
-    let ends = segments.len().saturating_sub(2).max(1)..segments.len();
-    holds(v).or_else(|| {
-        ends.into_iter()
-            .find_map(|i| holds(&nested(&segments[i..].join("."), v)))
-    })
-}
-
-/// The choice that `v`, written at `path` below `[inputs]`, is where none of `files` is the file it names.
-fn lost_alias<'f>(
-    path: &str,
-    v: &Value,
-    mut files: impl Iterator<Item = &'f String>,
-) -> Option<ChoiceId> {
-    let there = files.any(|file| match path.strip_prefix(file.as_str()) {
-        Some("") => true,
-        Some(rest) => rest
-            .strip_prefix('.')
-            .is_some_and(|key| nearest(key, ["as"]).is_some()),
-        None => false,
-    });
-    if there {
-        holds(v)
-    } else {
-        Some(ChoiceId::Alias)
-    }
-}
-
-/// `v` at `path`, which can be empty.
-fn at_path(path: &str, v: &Value) -> Value {
-    if path.is_empty() {
-        v.clone()
-    } else {
-        nested(path, v)
-    }
-}
-
-/// `v` under `key`, whose dots stay.
+/// `v` under `key`.
 fn under(key: &str, v: &Value) -> Value {
     Value::Table(Table::from_iter([(key.to_string(), v.clone())]))
 }
@@ -759,6 +702,15 @@ pub fn clean(table: &mut Table, origin: Origin, file: &str) -> Vec<Skipped> {
         checked: HashMap::new(),
         out: vec![],
     };
+    for key in keys(table) {
+        // The names in these are the user's or a type's.
+        let tables = CONFIG_KEYS.into_iter().chain(["suffix_aliases"]);
+        let data = matches!(
+            nearest(&key, tables),
+            Some("files" | "inputs" | "subtypes" | "suffix_aliases")
+        );
+        c.quoted(table, &[], &key, data);
+    }
     c.top(table);
     c.out
 }
@@ -866,6 +818,47 @@ impl Cleaner<'_> {
             f.reason.push_str("; using the default");
         }
         self.list(f.cause.clone(), f);
+    }
+
+    /// Takes out every key with a dot in it that stands where the name of a setting belongs, in `table[key]` and that key
+    /// itself. `"export.skip" = ...` is one name to TOML, and what it was meant to be is never guessed: it is a choice, and
+    /// nothing after this meets one. `data`: the names in `table[key]` are no settings.
+    fn quoted(&mut self, table: &mut Table, at: &[String], key: &str, data: bool) {
+        let path = child(at, key);
+        if key.contains('.') {
+            table.remove(key);
+            let reason = "it is written as one quoted key".to_string();
+            self.skip(Fault::key(path, reason, Some(ChoiceId::Quoted)));
+        } else if table
+            .get_mut(key)
+            .is_some_and(|v| self.quoted_in(v, &path, data))
+        {
+            table.remove(key);
+        }
+    }
+
+    /// [`Self::quoted`] for what is in `v`, and whether that emptied it.
+    fn quoted_in(&mut self, v: &mut Value, at: &[String], data: bool) -> bool {
+        match v {
+            Value::Array(a) => {
+                for (n, v) in a.iter_mut().enumerate() {
+                    self.quoted_in(v, &child(at, &n.to_string()), data);
+                }
+                false
+            }
+            Value::Table(t) => {
+                let names = keys(t);
+                for name in &names {
+                    if !data {
+                        self.quoted(t, at, name, false);
+                    } else if self.quoted_in(&mut t[name], &child(at, name), false) {
+                        t.remove(name);
+                    }
+                }
+                !names.is_empty() && t.is_empty()
+            }
+            _ => false,
+        }
     }
 
     /// Runs `clean` on the table at `key` and takes the table out when that emptied it. Something that is no table goes
@@ -984,52 +977,29 @@ impl Cleaner<'_> {
         nearest(key, known.iter().copied())
     }
 
-    /// The choice that is lost with the unknown `key = v` at the top. `"export.skip"` or `"defaults.validation.mips"` as
-    /// one quoted key names a place, each segment by the name it means, and is no loss where the file has a setting there.
-    /// So does each setting of a misspelt table beside the right one.
+    /// The choice that is lost with the unknown `key = v` at the top. A misspelt table beside the right one is compared
+    /// with it: a setting that is there too is no loss.
     fn lost_at_top(&self, table: &Table, key: &str, v: &Value) -> Option<ChoiceId> {
-        let quoted = || {
-            let (head, rest) = key.split_once('.')?;
-            Some((self.key_meant(head)?, Some(rest)))
-        };
-        let beside = || {
-            let head = self.key_meant(key)?;
-            (v.is_table() && table.get(head)?.is_table()).then_some((head, None))
-        };
-        let Some((head, rest)) = quoted().or_else(beside) else {
+        let head = self.key_meant(key).unwrap_or_default();
+        let (Some(Value::Table(there)), Value::Table(lost)) = (table.get(head), v) else {
             return holds_at_top(key, v);
         };
-        let there = table.get(head).and_then(Value::as_table);
-        let lost = || rest.map_or_else(|| v.clone(), |rest| nested(rest, v));
-        let each = || v.as_table().into_iter().flatten();
-        match head {
-            "export" | "inputs" => {
-                let files = || there.into_iter().flat_map(Table::keys);
-                let id = match rest {
-                    _ if head == "export" => lost_export(&lost(), there),
-                    Some(rest) => lost_alias(rest, v, files()),
-                    None => each().find_map(|(name, v)| lost_alias(name, v, files())),
-                }?;
-                match self.origin {
-                    Origin::User => self.listed(head),
-                    _ => Some(id),
-                }
-            }
-            "defaults" => lost_settings(&lost(), there),
-            "subtypes" => match lost() {
-                Value::Table(lost) => lost.iter().fold(None, |id, (key, v)| {
-                    stronger(id, lost_subtype(key, v, there))
-                }),
-                lost => holds(&lost),
-            },
-            "files" => match rest {
-                Some(rest) => lost_in_files(rest, v, there),
-                None => each().fold(None, |id, (name, v)| {
-                    let entry = there.and_then(|t| t.get(name)?.as_table());
-                    stronger(id, lost_settings(v, entry))
-                }),
-            },
+        let choice = match head {
+            "export" => lost_export(v, Some(there)),
+            "inputs" if lost.keys().any(|file| !there.contains_key(file)) => Some(ChoiceId::Alias),
+            "defaults" => lost_settings(v, Some(there)),
+            "subtypes" => lost.iter().fold(None, |id, (key, v)| {
+                stronger(id, lost_subtype(key, v, Some(there)))
+            }),
+            "files" => lost.iter().fold(None, |id, (name, v)| {
+                let entry = there.get(name).and_then(Value::as_table);
+                stronger(id, lost_settings(v, entry))
+            }),
             _ => holds_at_top(key, v),
+        };
+        match self.origin {
+            Origin::User => choice.map(|id| self.listed(head).unwrap_or(id)),
+            _ => choice,
         }
     }
 
@@ -1090,7 +1060,7 @@ impl Cleaner<'_> {
                     None => Some(Fault::missing(&path, "as", Some(ChoiceId::Alias))),
                 },
                 v => {
-                    let alias = lost_alias(&key, v, table.keys().filter(|k| **k != key));
+                    let alias = Some(ChoiceId::Alias);
                     Some(Fault::value(path.clone(), v, NOT_A_VALUE, alias))
                 }
             };
@@ -1130,8 +1100,8 @@ impl Cleaner<'_> {
                     let beside = v.is_table()
                         && table.get("names").is_some_and(Value::is_table)
                         && nearest(key, EXPORT_KEYS) == Some("names");
-                    if key.contains('.') || beside {
-                        f.choice = lost_export(&nested(key, v), Some(table));
+                    if beside {
+                        f.choice = lost_export(&under(key, v), Some(table));
                     }
                     Some(f)
                 }
@@ -1186,6 +1156,16 @@ impl Cleaner<'_> {
         let mut kept = vec![];
         for (n, mut rule) in std::mem::take(list).into_iter().enumerate() {
             let path = child(&at, &n.to_string());
+            // A quoted key can be a lost condition, unless it is among the overrides and another effect is left.
+            let effect = rule.get(SUBTYPE_FIELD).or(rule.get("overrides")).is_some();
+            let lost = |s: &&mut Skipped| {
+                s.path.starts_with(&path)
+                    && !(effect && s.path[2..].starts_with(&["overrides".into()]))
+            };
+            if let Some(quoted) = self.out.iter_mut().find(lost) {
+                quoted.path = path;
+                continue;
+            }
             let held = holds(&rule);
             let (faults, whole) = self.rule(&mut rule, &path);
             if whole {
@@ -1219,27 +1199,13 @@ impl Cleaner<'_> {
             if RULE_KEYS.contains(&key.as_str()) {
                 continue;
             }
-            // `"match.glob"` is a lost condition as much as a misspelt `match`.
-            let (first, rest) = key.split_once('.').unwrap_or((&key, ""));
-            let meant = nearest(&key, RULE_KEYS).or_else(|| nearest(first, RULE_KEYS));
-            let exists = match first {
-                "match" => MATCH_KEYS.contains(&rest),
-                "overrides" => Place::Rule.is_field(rest) || Place::Rule.is_table(rest),
-                _ => false,
-            };
-            let reason = if exists {
-                quoted_key(&key)
-            } else {
-                format!("{UNKNOWN}{}", hint(meant))
-            };
+            let meant = nearest(&key, RULE_KEYS);
+            let reason = format!("{UNKNOWN}{}", hint(meant));
             let choice = table.remove(&key).and_then(|v| {
-                let settings = nearest(first, RULE_KEYS) == Some("overrides")
-                    && (v.is_table() || !rest.is_empty());
-                if !settings {
+                if meant != Some("overrides") || !v.is_table() {
                     return holds(&under(&key, &v));
                 }
-                let there = table.get("overrides").and_then(Value::as_table);
-                lost_settings(&at_path(rest, &v), there)
+                lost_settings(&v, table.get("overrides").and_then(Value::as_table))
             });
             let f = Fault::key(child(at, &key), reason, choice);
             match meant {
@@ -1331,28 +1297,22 @@ impl Cleaner<'_> {
             let here = child(parent, &key);
             let field = here.join(".");
             let cause = [at, &here].concat();
-            let quoted = key.contains('.');
             let known = place.is_field(&field) || place.is_table(&field);
             let Some(value) = table.get_mut(&key) else {
                 continue;
             };
             let fault = if let Some(reason) = place.refusal(&field) {
                 Some(Fault::key(cause, reason, holds(&nested(&field, value))))
-            } else if quoted || !known {
+            } else if !known {
                 // A setting of `[files]` is no misspelling elsewhere.
                 let elsewhere = Place::File.is_field(&field) || Place::File.is_table(&field);
                 let meant = place.meant(parent, &key).filter(|_| !elsewhere);
-                let reason = if quoted && known {
-                    quoted_key(&field)
-                } else {
-                    format!("{UNKNOWN}{}", hint(meant.as_deref()))
-                };
+                let reason = format!("{UNKNOWN}{}", hint(meant.as_deref()));
                 // By its own name, or else by the one it means. Harmless beside the right key, unless it is that key or
                 // the setting is inside.
-                let right = elsewhere && !quoted;
-                let named = holds(&under(&field, value))
+                let named = holds(&nested(&field, value))
                     .or_else(|| holds(&nested(meant.as_deref()?, value)))
-                    .filter(|id| right || !set.contains(id));
+                    .filter(|id| elsewhere || !set.contains(id));
                 Some(Fault::key(cause, reason, stronger(named, holds(value))))
             } else if field == ALLOW {
                 if codes(value, &cause, faults) {
