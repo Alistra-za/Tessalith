@@ -91,7 +91,7 @@ The GUI shows each field's provenance, so you can see which layer set it.
 
 ## [defaults] and [subtypes]
 
-Both take a partial profile: any of the [fields](Project-Config-Fields.md#fields), as nested tables or dotted keys (`alpha = { policy = "cutout" }` is the same as `alpha.policy = "cutout"`). Type ids are on [Texture types](Texture-Types.md#types-what-each-file-becomes); the type itself is set per file by `[files]` or a rule's `subtype`, not a field here. `subtype`, `target`, `category` and `resize_reference` in either are a load error: the file is rejected and the message tells you to remove the key.
+Both take a partial profile: any of the [fields](Project-Config-Fields.md#fields), as nested tables or dotted keys (`alpha = { policy = "cutout" }` is the same as `alpha.policy = "cutout"`). Type ids are on [Texture types](Texture-Types.md#types-what-each-file-becomes); the type itself is set per file by `[files]` or a rule's `subtype`, not a field here. `subtype`, `target`, `category` and `resize_reference` don't work in either, nor `packing.fill` in `[defaults]`: the command line [skips them](CLI-Reference.md#settings-sdc-cant-use) and the message says what to do.
 
 ## [[rules]]
 
@@ -141,7 +141,7 @@ An entry takes any [field](Project-Config-Fields.md#fields), `subtype` included,
 
 | Key | Meaning |
 |---|---|
-| `allow` | Blocking codes to acknowledge for this file only: `allow = ["DIM-SMALL", "TAG-UNORM-PBR"]`. An unknown code is an error. |
+| `allow` | Blocking codes to acknowledge for this file only: `allow = ["DIM-SMALL", "TAG-UNORM-PBR"]`. The command line [skips](CLI-Reference.md#settings-sdc-cant-use) an unknown code. |
 | `reencode` | `true` converts a DDS input instead of skipping it (`IN-DDS-SKIPPED`). Per file only. Re-encoding a DDS loses quality (`LOSS-REENCODE`). |
 | `helper.role` | For an image: what it is as a [helper texture](Texture-Packing.md#helper-textures). `"none"` (not a helper: convert it on its own), `"roughness"`, `"metallic"`, `"ao"`, `"specular"`, `"glossiness"`, `"height"`, `"opacity"`, `"fuzz"` (skin fuzz mask), `"orm"`, `"curves"`, `"cavity"`, `"fuzzweight"` (PBR `_f` weight), `"subsurfaceweight"` (PBR `_s` weight), `"hairflow"` ([a flow packed into its hair `_n`](Texture-Packing.md#pack-a-hair-flow-into-its-normal)). Overrides the name and any `subtype`. Ignored on a DDS. A role you set keeps its meaning under every shader: `"fuzz"` is the skin fuzz mask ([which sets it makes skin](Texture-Types.md#suffixes)). <!-- D:JQ25,JQ38 --> |
 | `helper.fills` | The channels the helper fills, replacing the suggestion. Alpha: `"diffuse.a"`, `"n.a"`, `"f.a"`, `"s.a"`, `"cnr.a"`. Packed: `"rmaos.r"` to `"rmaos.a"`, `"rfaos.r"` to `"rfaos.a"`, `"m.r"` to `"m.a"`, `"p.r"`. Hair flow only: `"n.ba"`, blue and alpha of the `_n`. `[]` = not used. |
@@ -196,7 +196,7 @@ vanilla = "Iron Armour SE"
 brightness = 0.9
 ```
 
-Also export needs the `cs` target. A value out of range is an error only when an Also export runs, and it names the key (`export.legacy.brightness = 2: must be between 0 and 1.5`). Unknown keys are always an error.
+Also export needs the `cs` target. A value out of range is an error only when an Also export runs, and it names the key (`export.legacy.brightness = 2: must be between 0 and 1.5`). On the command line an unknown key [needs your choice](CLI-Reference.md#settings-that-need-your-choice); in `[export.legacy]`, and for `zip`, it is only skipped.
 
 | Key | Default | Meaning |
 |---|---|---|

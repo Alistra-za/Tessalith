@@ -261,7 +261,7 @@ The GUI always runs with the defaults (all cores, 50% of RAM). These two flags a
 
 - With `[export] also` in the project `sdc.toml` ([keys](Project-Config.md#export)), `sdc convert` makes `-o` the parent of `<project> PBR`, `<project> Vanilla` and `<project> CM`. `<project>` is the first input folder's name.
 - It needs the `cs` target: `Also export needs the cs mode: the PBR folder is the cs export` (exit 2).
-- A bad `[export.legacy]` value or folder name is an error (exit 2) on this path only.
+- An `[export.legacy]` value outside its range or a folder name it can't use is an error (exit 2) on this path only. A legacy value of the wrong kind, such as text for a number, is [skipped](#settings-sdc-cant-use).
 - The CLI reads no mesh scan, so it writes no vanilla environment `_m`.
 - What each folder holds: [Set shaders and Also export](Set-Shaders.md#also-export-as-vanilla-and-cm). The GUI's **Copy CLI command** passes the Also export location as `-o`. Skip sets with `[export] skip`, using the set ids the summary shows.
 
@@ -975,7 +975,7 @@ sdc: sdc.toml [export]: skipped "also = ["vanila"]": not a value for this settin
 ```
 
 - **`target` and `preset`:** `--target` and `--preset` settle them for one run. In the user config, the project's own `target` or `preset` does too.
-- **`[export]`**, except `[export.legacy]`.
+- **`[export]`**, except `[export.legacy]` and the key `zip`, which are only skipped.
 - **`[inputs]`:** an entry without a usable `as`.
 - **`validation.mips` and `helper.fills`**, wherever they stand.
 - **`[export]` or `[inputs]` in the user config:** they belong in the project's `sdc.toml`.
