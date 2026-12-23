@@ -1,14 +1,16 @@
 //! What the cleaner takes out of a refused settings file, and what it says about it (Note PV).
 use engine::api::{BatchRequest, CancelToken, Engine};
-use engine::config::{Subtype, Target};
+use engine::config::{MipFilter, ResizeMode, Subtype, Target};
 use engine::config_clean::{
     clean, judge, typed_config, typed_preset, ChoiceId, Origin, Skipped, CHOICES,
 };
 use engine::events::{Reporter, VecSink};
 use engine::overrides::FIELD_PATHS;
-use engine::presets::{ConfigFile, PresetFile, Provenance};
+use engine::presets::{
+    chain_doc, finish_profile, ConfigFile, PresetFile, PresetRegistry, Provenance,
+};
 use engine::schemas::{schema_json, SchemaKind};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use toml::Table;
 
@@ -75,6 +77,95 @@ fn offered(schema: &serde_json::Value, name: &str) -> BTreeSet<String> {
     out
 }
 
+/// A value each setting takes, as TOML.
+const VALID: [(&str, &str); 82] = [
+    ("allow", "[\"DIM-NPOT\"]"),
+    ("subtype", "\"glow\""),
+    ("reencode", "true"),
+    ("color.content", "\"srgb\""),
+    ("color.tag", "\"unorm\""),
+    ("alpha.policy", "\"cutout\""),
+    ("alpha.threshold", "200"),
+    ("alpha.compare", "\"ge\""),
+    ("alpha.exact_opaque", "true"),
+    ("alpha.parallax", "true"),
+    ("alpha.exr_straight", "true"),
+    ("channels.swizzle", "\"rrr1\""),
+    ("channels.flip_green", "true"),
+    ("channels.green_convention", "\"opengl\""),
+    ("channels.msn_source", "\"swap_gb\""),
+    ("channels.reconstruct_z", "true"),
+    ("channels.grayscale_source", "\"luma\""),
+    ("mips.levels", "2"),
+    ("mips.filter", "\"mitchell\""),
+    ("mips.edge", "\"auto\""),
+    ("mips.anti_ringing", "true"),
+    ("mips.kaiser_width", "4"),
+    ("mips.normal", "\"renormalize\""),
+    ("mips.normal_base", "\"keep\""),
+    ("mips.bake_clamp", "0.3"),
+    ("mips.variance_bake", "true"),
+    ("mips.coverage", "\"off\""),
+    ("mips.coverage_rank", "\"tent\""),
+    ("mips.alpha_filter.cutout", "\"mitchell\""),
+    ("mips.alpha_filter.blend", "\"kaiser\""),
+    ("mips.alpha_filter.cutout_blend", "\"box\""),
+    ("format", "\"bc1\""),
+    ("header", "\"dx10\""),
+    ("resize", "\"half\""),
+    ("resize_floor", "256"),
+    ("resize_relative_to", "\"slot1\""),
+    ("encoder.effort", "\"max\""),
+    ("encoder.perceptual", "true"),
+    ("encoder.bc7_weights", "\"alpha4\""),
+    ("encoder.bc7_flat_tolerance", "\"data\""),
+    ("encoder.channel_guard.r", "true"),
+    ("encoder.channel_guard.g", "true"),
+    ("encoder.channel_guard.b", "true"),
+    ("encoder.channel_guard.a", "true"),
+    ("encoder.bc1_alpha", "true"),
+    ("encoder.bc45_search_radius", "\"max\""),
+    ("encoder.bc1_search", "\"fast\""),
+    ("encoder.rdo", "\"light\""),
+    ("encoder.bc1_weights", "\"channel\""),
+    ("validation.mips", "\"smallest\""),
+    ("packing.enabled", "false"),
+    ("packing.roughness_default", "0.5"),
+    ("packing.prefer", "\"raw\""),
+    ("packing.recipe", "\"rfaos\""),
+    ("packing.fill.roughness", "128"),
+    ("packing.fill.metallic", "0"),
+    ("packing.fill.ao", "255"),
+    ("packing.fill.specular", "10"),
+    ("packing.fill.glossiness", "128"),
+    ("packing.fill.height", "128"),
+    ("packing.fill.opacity", "255"),
+    ("packing.fill.fuzz", "0"),
+    ("helper.role", "\"opacity\""),
+    ("helper.fills", "[\"rmaos.r\"]"),
+    ("helper.read", "\"luma\""),
+    ("helper.invert", "true"),
+    ("cubemap.style", "\"room\""),
+    ("cubemap.layout", "\"hcross\""),
+    ("cubemap.face_size", "256"),
+    ("cubemap.yaw", "90"),
+    ("cubemap.mirror", "true"),
+    ("cubemap.face_rotate", "[0, 0, 0, 0, 0, 90]"),
+    (
+        "cubemap.face_flip",
+        "[\"none\", \"h\", \"v\", \"none\", \"none\", \"none\"]",
+    ),
+    ("cubemap.vcross_negz_rotate", "false"),
+    ("cubemap.blur", "0.5"),
+    ("cubemap.exposure", "0.5"),
+    ("cubemap.brightness", "0.1"),
+    ("cubemap.contrast", "0.1"),
+    ("cubemap.midtones", "1.1"),
+    ("cubemap.saturation", "0.9"),
+    ("cubemap.tint", "[1, 1, 1]"),
+    ("cubemap.highlight_clamp", "4"),
+];
+
 /// The published schema is made from the types, so a new profile field that the cleaner doesn't know fails here.
 #[test]
 fn every_schema_field_has_its_scopes() {
@@ -89,6 +180,7 @@ fn every_schema_field_has_its_scopes() {
         .collect();
     // Offered by the schema, refused by the loader: the planner writes these itself.
     let planner = ["target", "category", "subtype"];
+    let values: BTreeMap<&str, &str> = VALID.into_iter().collect();
     for (head, offers) in [
         ("[defaults]\n", &profile),
         ("[subtypes.diffuse]\n", &profile),
@@ -96,24 +188,41 @@ fn every_schema_field_has_its_scopes() {
         ("[files.\"a.png\"]\n", &file),
     ] {
         for field in &every {
+            let refused = match head {
+                "[files.\"a.png\"]\n" => false,
+                "[defaults]\n" if field.starts_with("packing.fill.") => true,
+                _ => planner.contains(&field.as_str()),
+            };
+            let allowed = offers.contains(field) && !refused;
             // No setting takes this value, so a known field says so and an unknown one says that.
             let (_, list) = cleaned(&format!("{head}{field} = [\"?\"]\n"), Origin::Project);
             assert_eq!(list.len(), 1, "{head}{field}: {list:#?}");
             let known = list[0].reason.starts_with("not a value for this setting")
                 || list[0].reason == "unknown code";
-            let exception = match head {
-                "[files.\"a.png\"]\n" => false,
-                "[defaults]\n" if field.starts_with("packing.fill.") => true,
-                _ => planner.contains(&field.as_str()),
-            };
-            assert_eq!(
-                known,
-                offers.contains(field) && !exception,
-                "{head}{field}: {}",
-                list[0].text()
-            );
+            assert_eq!(known, allowed, "{head}{field}: {}", list[0].text());
+            if allowed {
+                let value = values
+                    .get(field.as_str())
+                    .unwrap_or_else(|| panic!("no value for {field}: add one to VALID"));
+                let text = format!("{head}{field} = {value}\n");
+                let (t, list) = cleaned(&text, Origin::Project);
+                assert_eq!(list, [], "{text}");
+                assert_eq!(t, table(&text));
+            }
         }
     }
+
+    // Beside a fault they reach the profile, the guard's A under its other name too.
+    let text = "bogus = 1\n[defaults]\nmips.alpha_filter.cutout = \"mitchell\"\n[subtypes.diffuse]\nmips.alpha_filter.blend = \"kaiser\"\nencoder.channel_guard.a = true\n";
+    let (c, list) = typed_config(table(text), Origin::Project, "sdc.toml").unwrap();
+    assert_eq!(list.len(), 1);
+    let registry = PresetRegistry::builtin().unwrap();
+    let chain = registry.chain("cs-quality").unwrap();
+    let doc = chain_doc(&chain, &[&c], Subtype::Diffuse);
+    let p = finish_profile(doc, Target::Cs, Subtype::Diffuse).unwrap();
+    assert_eq!(p.mips.alpha_filter.cutout, Some(MipFilter::Mitchell));
+    assert_eq!(p.mips.alpha_filter.blend, Some(MipFilter::Kaiser));
+    assert!(p.alpha.exact_opaque);
 }
 
 #[test]
@@ -376,12 +485,30 @@ fn each_unusable_part_is_one_entry() {
         table(&format!("{head}[suffix_aliases]\nbumpy = \"n\"\n"))
     );
 
-    // Text from the file stays on one line and short.
+    // Text from the file stays on one line and short; the path is the file's own.
+    for (text, origin, path, says) in [
+        (
+            format!("{head}[suffix_aliases]\nbumpy = \"bad\\nsuffix\"\n"),
+            Origin::Preset,
+            vec!["suffix_aliases", "bumpy"],
+            " [suffix_aliases]: skipped \"bumpy = bad\\nsuffix\": suffix alias 'bumpy' maps to 'bad\\nsuffix', which is not a canonical suffix",
+        ),
+        (
+            "[files.\"a\\n\\u0007.png\"]\n\"b\\tc\" = 1\n".into(),
+            Origin::Project,
+            vec!["files", "a\n\u{7}.png", "b\tc"],
+            " [files.\"a\\n\\u{7}.png\"]: skipped \"b\\tc\": unknown setting",
+        ),
+    ] {
+        let (_, list) = cleaned(&text, origin);
+        assert_eq!(list[0].path, path);
+        assert_eq!(list[0].text(), format!("sdc.toml{says}"));
+    }
     let (_, list) = cleaned(
         &format!("[defaults]\nformat = \"a\\nb{}\"\n", "c".repeat(500)),
         Origin::Project,
     );
-    assert!(list[0].written.starts_with("format = a bccc") && list[0].written.len() < 80);
+    assert!(list[0].written.starts_with("format = a\\nbccc") && list[0].written.len() < 80);
 }
 
 /// The three tables that only a project may hold are judged by whose file it is, and an empty `[files]` or `[inputs]`
@@ -604,6 +731,28 @@ fn each_choice_is_marked() {
             );
         }
     }
+    // Outside `[files]` no helper setting is known, and `header` is the nearest name of `helper`.
+    for (head, at) in [
+        ("[defaults]\n", "defaults"),
+        ("[subtypes.diffuse]\n", "subtypes/diffuse"),
+        (
+            "[[rules]]\nmatch = {}\n[rules.overrides]\nformat = \"bc7\"\n",
+            "rules/0/overrides",
+        ),
+    ] {
+        for (written, path, want) in [
+            ("helper.fills = []", "helper", Some(Fills)),
+            ("helper.fils = []", "helper", Some(Fills)),
+            ("helpr.fills = []", "helpr", Some(Fills)),
+            ("helper = 5", "helper", Some(Fills)),
+            ("\"helper.fills\" = []", "helper.fills", Some(Fills)),
+            ("helper.role = \"opacity\"", "helper", None),
+        ] {
+            let text = format!("{head}{written}\n");
+            marks(&text, Project, &[(&format!("{at}/{path}"), want)]);
+            assert!(!cleaned(&text, Project).1[0].reason.contains("header"));
+        }
+    }
     for (written, path, want) in [
         (
             "helper.fills = [\"rmaos.r\", \"nope\"]",
@@ -678,6 +827,32 @@ fn each_choice_is_marked() {
             "rules/0",
             Some(Checks),
         ),
+        // Both listed settings go with one entry: less checking is the stronger choice.
+        (
+            "[subtypes.unknown]\nhelper.fills = []\nvalidation.mips = \"all\"\n".into(),
+            "subtypes/unknown",
+            Some(Checks),
+        ),
+        (
+            "[[rules]]\nmatch.glob = \"[\"\n[rules.overrides]\nhelper.fills = []\nvalidation.mips = \"all\"\n".into(),
+            "rules/0",
+            Some(Checks),
+        ),
+        (
+            "[[rules]]\nmatch.glob = \"[\"\n[rules.overrides]\nhelper.fills = []\nvalidation_mips = \"all\"\n".into(),
+            "rules/0",
+            Some(Checks),
+        ),
+        (
+            "[defaults.validaton]\nmips = \"all\"\nhelper.fills = []\n".into(),
+            "defaults/validaton",
+            Some(Checks),
+        ),
+        (
+            "[[rules]]\nmatch = {}\nsubtype = \"glow\"\n\"overrides.validation.mips\" = \"all\"\n".into(),
+            "rules/0/overrides.validation.mips",
+            Some(Checks),
+        ),
         (
             "[[rules]]\nmatch.glob = \"[\"\noverrides.packing.fill.ao = 3\n".into(),
             "rules/0",
@@ -701,6 +876,12 @@ fn each_choice_is_marked() {
             Some(Checks),
         ),
         ("exprt = 3", "exprt", None),
+        ("bse = { helper.fills = [] }", "bse", Some(PresetBase)),
+        (
+            "[subtypes.unknown]\nhelper.fills = []\nvalidation.mips = \"all\"",
+            "subtypes/unknown",
+            Some(Checks),
+        ),
     ] {
         marks(&format!("{head}{written}\n"), InPreset, &[(path, want)]);
     }
@@ -795,6 +976,16 @@ fn a_rule_that_lost_a_condition_is_gone() {
             "\"match.subtypes = [\"diffuse\", \"rfaos\"]\": not a value for this setting",
         ),
         (
+            format!("match = {{}}\n\"match.glob\" = \"armor/**\"\n{good}"),
+            &["match.glob"],
+            "\"match.glob\": 'match.glob' is written as one quoted key; use a nested table or an unquoted dotted key",
+        ),
+        (
+            format!("match = {{}}\n\"mach.glob\" = \"armor/**\"\n{good}"),
+            &["mach.glob"],
+            "\"mach.glob\": unknown setting; did you mean \"match\"?",
+        ),
+        (
             format!("match = {{}}\nsubtpe = \"glow\"\n{good}"),
             &["subtpe"],
             "\"subtpe\": unknown setting; did you mean \"subtype\"?",
@@ -882,4 +1073,52 @@ fn a_later_rule_decides_and_keeps_its_number() {
         assert_eq!(job.profile.alpha.threshold, 90);
         assert_eq!(job.provenance["alpha.threshold"], third, "{broken}");
     }
+}
+
+/// A condition written as one quoted key is still a condition: without it the rule would reach every file.
+#[test]
+fn a_rule_with_a_quoted_condition_reaches_no_file() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("in");
+    for f in ["armor/plate.png", "clutter/cup.png"] {
+        let f = dir.join(f);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        image::ImageBuffer::from_fn(64, 64, |x, y| image::Rgb([x as u8 * 3, y as u8 * 3, 90]))
+            .save(f)
+            .unwrap();
+    }
+    let resized = |rule: &str| {
+        let text = format!("[[rules]]\n{rule}overrides.resize = \"half\"\n");
+        let (config, _) = typed_config(table(&text), Origin::Project, "sdc.toml").unwrap();
+        let mut r = BatchRequest::new(vec![dir.clone()], d.path().join("out"), Target::Cs);
+        r.recursive = true;
+        r.project_config_inline = Some(config);
+        let rep = Reporter::new(Arc::new(VecSink::default()), "clean");
+        let plan = Engine::new()
+            .unwrap()
+            .plan(r, &rep, &CancelToken::default())
+            .unwrap();
+        let mut files: Vec<_> = plan
+            .jobs
+            .iter()
+            .map(|j| {
+                let name = j.input.file_name().unwrap().to_string_lossy().into_owned();
+                (name, j.profile.resize == ResizeMode::Half)
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    let want = |plate, cup| {
+        vec![
+            ("cup.png".to_string(), cup),
+            ("plate.png".to_string(), plate),
+        ]
+    };
+    assert_eq!(resized("match.glob = \"**/armor/**\"\n"), want(true, false));
+    assert_eq!(resized("match = {}\n"), want(true, true));
+    assert_eq!(
+        resized("match = {}\n\"match.glob\" = \"**/armor/**\"\n"),
+        want(false, false)
+    );
 }

@@ -163,7 +163,10 @@ impl Skipped {
             format!("\"{}\": ", self.written)
         };
         let (table, _) = table_of(&self.path);
-        format!("{}{table}: skipped {whole}{what}{}", self.file, self.reason)
+        one_line(&format!(
+            "{}{table}: skipped {whole}{what}{}",
+            self.file, self.reason
+        ))
     }
 
     /// A choice the user still has to make.
@@ -196,19 +199,25 @@ fn hint(name: Option<&str>) -> String {
     name.map_or_else(String::new, |n| format!("; did you mean \"{n}\"?"))
 }
 
-/// `text` on one line and not too long: it is quoted from the user's file.
-fn brief(text: &str) -> String {
-    const MOST: usize = 60;
-    let mut s: String = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(MOST + 1)
-        .collect();
-    if let Some((at, _)) = s.char_indices().nth(MOST) {
-        s.truncate(at);
-        s.push_str("...");
+/// `text` with its control characters escaped: keys and values are quoted from the user's file.
+fn one_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            line.extend(c.escape_default());
+        } else {
+            line.push(c);
+        }
     }
-    s
+    line
+}
+
+/// [`one_line`] of the start of `text`.
+fn brief(text: &str) -> String {
+    match text.char_indices().nth(60) {
+        Some((at, _)) => format!("{}...", one_line(&text[..at])),
+        None => one_line(text),
+    }
 }
 
 fn child(at: &[String], key: &str) -> Vec<String> {
@@ -345,40 +354,47 @@ impl Place {
     }
 }
 
-/// The settings a table can hold that are a choice.
+/// The settings a table can hold that are a choice, the stronger one first: one entry can stand for both, and a preset
+/// without its checks isn't loaded.
 const LISTED: [(&str, &str, ChoiceId); 2] = [
     ("validation", "mips", ChoiceId::Checks),
     ("helper", "fills", ChoiceId::Fills),
 ];
 
+/// The choice of an entry that stands for `a` and `b`, each one of [`LISTED`].
+fn stronger(a: Option<ChoiceId>, b: Option<ChoiceId>) -> Option<ChoiceId> {
+    let ids = LISTED.map(|l| Some(l.2));
+    ids.into_iter().find(|id| *id == a || *id == b).flatten()
+}
+
 /// The choice that is lost with `v`: `validation.mips` or `helper.fills` anywhere inside, misspelt or not, or something
 /// that is no table where one of the two tables belongs.
 fn holds(v: &Value) -> Option<ChoiceId> {
+    LISTED
+        .into_iter()
+        .find(|(table, field, _)| has(v, table, field))
+        .map(|l| l.2)
+}
+
+fn has(v: &Value, table: &str, field: &str) -> bool {
+    let is = |key: &str, prefix: &str, name: &str| {
+        let sibling = |f: &'static str| f.strip_prefix(prefix)?.split('.').next();
+        let names: BTreeSet<&str> = Place::File.fields().filter_map(sibling).collect();
+        key == name || (!names.contains(key) && nearest(key, names) == Some(name))
+    };
     match v {
-        Value::Array(a) => a.iter().find_map(holds),
-        Value::Table(t) => t.iter().find_map(|(key, inner)| {
-            let is = |key: &str, prefix: &str, name: &str| {
-                let sibling = |f: &'static str| f.strip_prefix(prefix)?.split('.').next();
-                let names: BTreeSet<&str> = Place::File.fields().filter_map(sibling).collect();
-                key == name || (!names.contains(key) && nearest(key, names) == Some(name))
-            };
-            for (table, field, id) in LISTED {
-                if *key == format!("{table}.{field}") {
-                    return Some(id);
-                }
-                if is(key, "", table) {
-                    let lost = match inner {
-                        Value::Table(t) => t.keys().any(|k| is(k, &format!("{table}."), field)),
-                        _ => true,
-                    };
-                    if lost {
-                        return Some(id);
-                    }
-                }
+        Value::Array(a) => a.iter().any(|v| has(v, table, field)),
+        Value::Table(t) => t.iter().any(|(key, inner)| {
+            if key.contains('.') {
+                return has(&nested(key, inner), table, field);
             }
-            holds(inner)
+            let lost = is(key, "", table)
+                && inner
+                    .as_table()
+                    .is_none_or(|t| t.keys().any(|k| is(k, &format!("{table}."), field)));
+            lost || has(inner, table, field)
         }),
-        _ => None,
+        _ => false,
     }
 }
 
@@ -720,7 +736,7 @@ impl Cleaner<'_> {
                     let choice = meant
                         .filter(|name| !written.iter().any(|k| k == name))
                         .and_then(|name| self.listed(name))
-                        .or_else(|| holds(&nested_key(key, value)));
+                        .or_else(|| holds(&nested(key, value)));
                     Some(Fault::key(
                         path.clone(),
                         format!("{UNKNOWN}{}", hint(meant)),
@@ -871,10 +887,10 @@ impl Cleaner<'_> {
         let mut kept = vec![];
         for (n, mut rule) in std::mem::take(list).into_iter().enumerate() {
             let path = child(&at, &n.to_string());
-            let lost = holds(&rule);
+            let held = holds(&rule);
             let (faults, whole) = self.rule(&mut rule, &path);
             if whole {
-                let choice = lost.or_else(|| faults.iter().find_map(|f| f.choice));
+                let choice = faults.iter().fold(held, |id, f| stronger(id, f.choice));
                 if let Some(mut first) = faults.into_iter().next() {
                     first.choice = choice;
                     self.list(path, first);
@@ -901,19 +917,22 @@ impl Cleaner<'_> {
         };
         let (mut conditions, mut others) = (vec![], vec![]);
         for key in keys(table) {
-            if !RULE_KEYS.contains(&key.as_str()) {
-                let meant = nearest(&key, RULE_KEYS);
-                let f = Fault::key(
-                    child(at, &key),
-                    format!("{UNKNOWN}{}", hint(meant)),
-                    table
-                        .remove(&key)
-                        .and_then(|v| holds(&nested_key(&key, &v))),
-                );
-                match meant {
-                    Some("match" | "subtype") => conditions.push(f),
-                    _ => others.push(f),
-                }
+            if RULE_KEYS.contains(&key.as_str()) {
+                continue;
+            }
+            // `"match.glob"` is a lost condition as much as a misspelt `match`.
+            let first = key.split('.').next().unwrap_or_default();
+            let meant = nearest(first, RULE_KEYS);
+            let reason = if meant == Some(first) {
+                quoted_key(&key)
+            } else {
+                format!("{UNKNOWN}{}", hint(meant))
+            };
+            let choice = table.remove(&key).and_then(|v| holds(&nested(&key, &v)));
+            let f = Fault::key(child(at, &key), reason, choice);
+            match meant {
+                Some("match" | "subtype") => conditions.push(f),
+                _ => others.push(f),
             }
         }
         match table.get("match") {
@@ -967,9 +986,14 @@ impl Cleaner<'_> {
 
     /// Cleans the settings table at `at`.
     fn settings(&mut self, table: &mut Table, at: &[String], place: Place) -> Vec<Fault> {
-        let whole = table.clone();
+        let set: Vec<ChoiceId> = LISTED
+            .into_iter()
+            .map(|(t, f, id)| (format!("{t}.{f}"), id))
+            .filter(|(path, _)| place.is_field(path) && lookup(table, path).is_some())
+            .map(|(_, id)| id)
+            .collect();
         let mut faults = vec![];
-        self.fields(table, &whole, at, &[], place, &mut faults);
+        self.fields(table, &set, at, &[], place, &mut faults);
         let guard = lookup(table, CHANNEL_GUARD_A);
         if guard.is_some_and(|a| lookup(table, EXACT_OPAQUE_FIELD).is_some_and(|b| a != b)) {
             let path: Vec<&str> = CHANNEL_GUARD_A.split('.').collect();
@@ -980,11 +1004,12 @@ impl Cleaner<'_> {
         faults
     }
 
-    /// Cleans `table`, which is at `parent` in the settings table `whole`, itself at `at` in the file.
+    /// Cleans `table`, which is at `parent` in the settings table at `at` in the file. `set`: the listed settings that
+    /// the settings table has under their right names.
     fn fields(
         &mut self,
         table: &mut Table,
-        whole: &Table,
+        set: &[ChoiceId],
         at: &[String],
         parent: &[String],
         place: Place,
@@ -1002,20 +1027,19 @@ impl Cleaner<'_> {
             let fault = if let Some(reason) = place.refusal(&field) {
                 Some(Fault::key(cause, reason, holds(&nested(&field, value))))
             } else if quoted || !known {
-                let meant = place.meant(parent, &key);
+                // A setting of `[files]` is no misspelling elsewhere.
+                let elsewhere = Place::File.is_field(&field) || Place::File.is_table(&field);
+                let meant = place.meant(parent, &key).filter(|_| !elsewhere);
                 let reason = if quoted && known {
                     quoted_key(&field)
                 } else {
                     format!("{UNKNOWN}{}", hint(meant.as_deref()))
                 };
-                // Under the name it means, it may set a listed place that nothing else in this table sets.
-                let misspelt = || {
-                    let id = holds(&nested(meant.as_deref()?, value))?;
-                    let (t, f, _) = LISTED.into_iter().find(|l| l.2 == id)?;
-                    lookup(whole, &format!("{t}.{f}")).is_none().then_some(id)
-                };
-                let choice = holds(value).or_else(misspelt);
-                Some(Fault::key(cause, reason, choice))
+                // By its own name, or else by the one it means. Harmless beside the right key, unless it is inside.
+                let named = holds(&nested(&field, value))
+                    .or_else(|| holds(&nested(meant.as_deref()?, value)))
+                    .filter(|id| !set.contains(id));
+                Some(Fault::key(cause, reason, stronger(named, holds(value))))
             } else if field == ALLOW {
                 if codes(value, &cause, faults) {
                     table.remove(&key);
@@ -1026,7 +1050,7 @@ impl Cleaner<'_> {
                     .map(|reason| Fault::value(cause, value, reason, holds(&nested(&field, value))))
             } else if let Value::Table(t) = value {
                 let had = !t.is_empty();
-                self.fields(t, whole, at, &here, place, faults);
+                self.fields(t, set, at, &here, place, faults);
                 if had && t.is_empty() {
                     table.remove(&key);
                 }
@@ -1055,23 +1079,22 @@ impl Cleaner<'_> {
                 .then(|| format!("{NOT_A_VALUE}{}", hint(nearest(typed, types()))));
         }
         let json = serde_json::to_value(value).unwrap_or_default();
-        let ok = if field == REENCODE_FIELD {
-            json.is_boolean()
-        } else if is_selector(field) {
-            crate::helper::value_error(field, &json).is_none()
-        } else {
-            *self
-                .checked
-                .entry((field.to_string(), json.to_string()))
-                .or_insert_with(|| check_value(field, &json).is_ok())
-        };
+        let ok = *self
+            .checked
+            .entry((field.to_string(), json.to_string()))
+            .or_insert_with(|| {
+                #[cfg(test)]
+                CHECKS.set(CHECKS.get() + 1);
+                if field == REENCODE_FIELD {
+                    json.is_boolean()
+                } else if is_selector(field) {
+                    crate::helper::value_error(field, &json).is_none()
+                } else {
+                    check_value(field, &json).is_ok()
+                }
+            });
         (!ok).then(|| NOT_A_VALUE.into())
     }
-}
-
-/// `v` under `key`, which may hold dots.
-fn nested_key(key: &str, v: &Value) -> Value {
-    Value::Table(Table::from_iter([(key.to_string(), v.clone())]))
 }
 
 /// An unknown key in `[export]` or `[export.names]`. It is a choice even when it is close to no name, because the whole
@@ -1135,4 +1158,29 @@ fn codes(list: &mut Value, at: &[String], faults: &mut Vec<Fault>) -> bool {
         ok
     });
     had && items.is_empty()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The values checked on this thread, the remembered ones left out.
+    static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A project holds thousands of entries with a few distinct values.
+    #[test]
+    fn each_distinct_value_is_checked_once() {
+        let entries: String = (0..5000)
+            .map(|i| {
+                let role = ["opacity", "nope"][i % 2];
+                format!("[files.\"{i}.png\"]\nformat = \"bc7\"\nreencode = true\nhelper.role = \"{role}\"\n")
+            })
+            .collect();
+        CHECKS.set(0);
+        let list = clean(&mut toml::from_str(&entries).unwrap(), Origin::Project, "f");
+        assert_eq!((list.len(), CHECKS.get()), (2500, 4));
+    }
 }
