@@ -4351,6 +4351,14 @@ impl AppModel {
         self.pending_xpmf = xpmf_json::prepare(self);
         self.pending_cs_skin = cs_skin_json::prepare(self);
         self.pending_hair = hair_json::prepare(self, true);
+        let mut omissions = json_finish::left_out(self);
+        let refused = [
+            self.pending_cs.as_ref().map(|p| &p.omissions),
+            self.pending_cm.as_ref().map(|p| &p.omissions),
+            self.pending_xpmf.as_ref().map(|p| &p.omissions),
+            self.pending_cs_skin.as_ref().map(|p| &p.omissions),
+        ];
+        omissions.extend(refused.into_iter().flatten().flatten().cloned());
         // R4: the ticks are for this export only.
         self.review.take();
         self.invalidate_currency();
@@ -4388,6 +4396,7 @@ impl AppModel {
             scope: self.export_scope.clone(),
             approvals,
             pending_rows: sidecar_rows,
+            omissions,
             ..Default::default()
         };
         self.show_tab(bottom::BottomTab::Files);
@@ -4413,17 +4422,13 @@ impl AppModel {
         let Some(p) = self.pending_json.take() else {
             return;
         };
-        let ok = self.export.error.is_none()
-            && self
-                .export
-                .summary
-                .as_ref()
-                .is_some_and(|s| s.cancelled.is_empty());
-        if !ok {
+        if let Err((state, why)) = self.json_gate(None) {
             let failed = self.export.error.is_some();
             if let Some(n) = pbr_export::unfinished_note(&p, failed) {
                 self.export.notes.push(n);
             }
+            let held = pbr_export::held_back(&p, state, &why);
+            self.export.files.extend(held);
             return;
         }
         self.copy_files(&p);
@@ -4456,16 +4461,21 @@ impl AppModel {
                 )
             })
             .collect();
-        let at = self.export.notes.len();
-        match pbr_export::finish(
+        let mut fin = export::Finishing::default();
+        let finish = pbr_export::finish(
             &p,
             &self.export.rows,
             recorded.as_deref(),
             approved,
-            &mut self.export.notes,
-        ) {
-            pbr_export::Finish::Written(sha) => {
-                self.export.notes.splice(at..at, orphans);
+            &mut fin,
+        );
+        fin.files.extend(finish.outcome(&p.path));
+        if matches!(finish, pbr_export::Finish::Written(..)) {
+            self.export.notes.extend(orphans);
+        }
+        self.export.take_in(fin);
+        match finish {
+            pbr_export::Finish::Written(sha, _) => {
                 self.also_json.push(p.path.clone());
                 self.record_json_sha(&p.path, &sha)
             }
@@ -4485,21 +4495,22 @@ impl AppModel {
                     selected: false,
                 });
             }
-            pbr_export::Finish::Nothing => {}
+            pbr_export::Finish::Failed(_) | pbr_export::Finish::Nothing => {}
         }
     }
 
     /// The vanilla borrowed-slot copies, and their hash records (Note BV3).
     fn copy_files(&mut self, p: &pbr_export::PendingJson) {
+        let mut fin = export::Finishing::default();
         let Some(d) = self.sets_doc.as_ref() else {
             pbr_export::copy_files(
                 p,
                 &self.export.rows,
                 &mut Default::default(),
                 &self.export.approvals,
-                &mut self.export.notes,
-                &mut self.export.pending_rows,
+                &mut fin,
             );
+            self.export.take_in(fin);
             return;
         };
         // FS-C60: the table is normalized before the copies change it, as the guarded finishers' (`normalized_records`),
@@ -4511,9 +4522,9 @@ impl AppModel {
             &self.export.rows,
             &mut shas,
             &self.export.approvals,
-            &mut self.export.notes,
-            &mut self.export.pending_rows,
+            &mut fin,
         );
+        self.export.take_in(fin);
         // FS-C54: as `finish_guarded`, the copies written or adopted are asked of the sidecar.
         let touched = history::recorded_keys(&shas, &done);
         let changed = shas != old;

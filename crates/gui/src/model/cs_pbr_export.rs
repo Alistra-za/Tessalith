@@ -55,6 +55,7 @@ use super::pbr_export::{file_name_problem, json_entries};
 use super::AppModel;
 use crate::sets_doc::SetEntry;
 use engine::config::Target;
+use engine::outcome::{FileKind, Omission};
 use engine::sets::same_id;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -122,6 +123,11 @@ pub struct PendingCs {
     pub root: PathBuf,
     /// (path under the root, `/`-separated; text).
     pub files: Vec<(String, String)>,
+    /// The set of each of `files`, by its path there.
+    pub sets: BTreeMap<String, String>,
+    /// The sets a refusal leaves without a file, and those the statics rule or its missing scan leaves without a
+    /// PGPatcher entry.
+    pub omissions: Vec<Omission>,
     /// Refused files and left-out keys, for the export report.
     pub notes: Vec<String>,
     /// #49: paths of refused files (already noted): not orphans, and their record stays.
@@ -178,6 +184,9 @@ pub fn prepare(m: &AppModel) -> Option<PendingCs> {
                 match refused.get(&(e.id.clone(), kind, edid.clone())) {
                     Some(why) => {
                         p.refused.push(rel_path(kind, edid));
+                        let what = format!("{} {edid}: {why}", kind.label());
+                        p.omissions
+                            .push(Omission::failure(FileKind::CsPbr, &e.id, what));
                         let n = format!("{} {edid} not written: {why}", kind.label());
                         if !p.notes.contains(&n) {
                             p.notes.push(n);
@@ -185,7 +194,9 @@ pub fn prepare(m: &AppModel) -> Option<PendingCs> {
                     }
                     None => {
                         if done.insert((kind, edid.to_lowercase())) {
-                            p.files.push((rel_path(kind, edid), to_text(kind, &values)));
+                            let rel = rel_path(kind, edid);
+                            p.sets.insert(rel.clone(), e.id.clone());
+                            p.files.push((rel, to_text(kind, &values)));
                         }
                     }
                 }
@@ -193,15 +204,25 @@ pub fn prepare(m: &AppModel) -> Option<PendingCs> {
         }
     }
     // Final review M4: say once why texture-set sets got no PGPatcher entry while the scan cannot be read.
-    let no_scan: Vec<String> = json_entries(m)
-        .into_iter()
-        // Note BM6: a PBR Landscape set keeps its entry without a scan, so it is not left out.
-        .filter(|(v, _)| !crate::model::sets::is_pbr_landscape(v))
-        .filter_map(|(v, _)| match m.statics_status(&v) {
-            Some(StaticsStatus::NoScan(e)) => Some(e),
-            _ => None,
-        })
-        .collect();
+    let mut no_scan: Vec<String> = vec![];
+    for (v, _) in json_entries(m) {
+        let (why, failure) = match m.statics_status(&v) {
+            // Note BM6: a PBR Landscape set keeps its entry without a scan, so it is not left out.
+            Some(StaticsStatus::NoScan(e)) if !crate::model::sets::is_pbr_landscape(&v) => {
+                let why = format!("the scan database cannot be read ({e})");
+                no_scan.push(e);
+                (why, m.in_run(&v.key))
+            }
+            Some(StaticsStatus::Never) => ("statics = never".to_string(), false),
+            _ => continue,
+        };
+        p.omissions.push(Omission {
+            kind: FileKind::PgPatcher,
+            set: v.id,
+            why,
+            failure,
+        });
+    }
     if let Some(e) = no_scan.first() {
         p.notes.push(format!(
             "PGPatcher JSON: {} texture-set set{} left out, the scan database cannot be read ({e}). Rescan, then export again.",
@@ -256,18 +277,17 @@ fn mirror(values: &mut Map<String, Json>, entry: &Json, rejected: &[String]) {
 
 /// After a clean export (design §5, ruling R4): write each file unless it was edited outside sdc, then report the
 /// files sdc wrote before that no block binds any more (never deleted). `shas` = the record (path → hash of what
-/// sdc last wrote there); returns the new record. A file kept adds its row to `refused`; `approvals` are the export's
-/// (Note LY). `done` gets each file the publish step wrote or adopted (FS-C61).
+/// sdc last wrote there); returns the new record. Each file adds its outcome to `fin`, one kept its row too;
+/// `approvals` are the export's (Note LY). `done` gets each file the publish step wrote or adopted (FS-C61).
 pub fn finish(
     p: &PendingCs,
     shas: &BTreeMap<String, String>,
     approvals: &super::json_finish::Approvals,
-    notes: &mut Vec<String>,
-    refused: &mut Vec<super::export::NotWrittenRow>,
+    fin: &mut super::export::Finishing,
     done: &mut Vec<PathBuf>,
 ) -> BTreeMap<String, String> {
     use super::json_finish::{approved_for, guarded_write};
-    notes.extend(p.notes.iter().cloned());
+    fin.notes.extend(p.notes.iter().cloned());
     // Audit 08c-1: every record is kept, whatever folder it names and whether its file is there.
     let mut out = normalized_records(shas);
     let mut written = 0;
@@ -275,13 +295,12 @@ pub fn finish(
         let path = p.root.join(rel);
         let approved = approved_for(approvals, &path);
         let kind = super::review::JsonKind::CsPbr;
-        if guarded_write(&path, text, kind, approved, &mut out, notes, refused) {
-            written += 1;
-            done.push(path);
-        }
+        let set = p.sets.get(rel).map(String::as_str);
+        let file = guarded_write(&path, text, kind, set, approved, &mut out, fin);
+        written += usize::from(fin.add(file, done));
     }
     if written > 0 {
-        notes.push(format!(
+        fin.notes.push(format!(
             "CS PBR JSON written: {} under {}",
             super::code_text::counted(written, "file", "files"),
             p.root.display()
@@ -292,7 +311,7 @@ pub fn finish(
         .into_iter()
         .filter(|_| !p.scoped)
     {
-        notes.push(format!(
+        fin.notes.push(format!(
             "{}: no set binds this EDID any more; the file was left in place",
             path.display()
         ));
@@ -310,20 +329,20 @@ impl AppModel {
 
 impl super::json_finish::Guarded for PendingCs {
     const NAME: &'static str = "CS PBR JSON";
+    const KIND: super::review::JsonKind = super::review::JsonKind::CsPbr;
     // Note FW1: cancel-only, as the PGPatcher JSON.
     const GATE: Option<engine::also::Phase> = None;
-    fn has_files(&self) -> bool {
-        !self.files.is_empty()
+    fn targets(&self) -> Vec<(Option<String>, PathBuf)> {
+        super::json_finish::with_sets(&self.root, &self.files, &self.sets)
     }
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,
         approvals: &super::json_finish::Approvals,
-        notes: &mut Vec<String>,
-        refused: &mut Vec<super::export::NotWrittenRow>,
+        fin: &mut super::export::Finishing,
         done: &mut Vec<PathBuf>,
     ) -> BTreeMap<String, String> {
-        finish(self, recorded, approvals, notes, refused, done)
+        finish(self, recorded, approvals, fin, done)
     }
     fn current(&self) -> Vec<PathBuf> {
         super::also::current_files(&self.root, &self.files)

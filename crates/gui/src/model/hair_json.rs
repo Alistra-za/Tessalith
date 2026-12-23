@@ -9,6 +9,7 @@ use super::xpmf_json::data_rel;
 use super::{AppModel, TextureItem};
 use engine::config::{Subtype, Target};
 use engine::manifest::{written_subtype, Manifest, ManifestEntry};
+use engine::outcome::{FileKind, FileOutcome, FileState};
 use engine::policy::ResolvedJob;
 use engine::publish::{path_key, sha256_hex};
 use serde_json::json;
@@ -42,6 +43,8 @@ pub fn sidecar_text(s: &HairState) -> String {
 /// One normal whose JSON an export may write.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HairRow {
+    /// `None` for a JSON known only from a record or the manifest.
+    set: Option<String>,
     json: PathBuf,
     normal: PathBuf,
     /// The key of the texture whose output has `normal`'s name, up to its case.
@@ -84,6 +87,7 @@ fn build_plan(m: &AppModel) -> Vec<HairRow> {
         let normal = json.with_extension("dds");
         let writer = writers.get(&path_key(&normal));
         rows.push(HairRow {
+            set: None,
             gone: writer.is_none(),
             json,
             normal: writer.map_or(normal, |(_, o)| o.to_path_buf()),
@@ -134,6 +138,7 @@ fn set_rows(
             }
             let flow = flow.map(|f| (f.output.clone(), flow_path(root, f)));
             rows.push(HairRow {
+                set: Some(v.id.clone()),
                 expected: packed
                     || record_for(shas, &json).is_some()
                     || (takes_flow(j.profile.subtype) && matches!(flow, Some((_, Ok(_))))),
@@ -177,6 +182,17 @@ fn plan(m: &AppModel) -> Arc<Vec<HairRow>> {
         |c, v| c.hair_json = Some(v),
         || Arc::new(build_plan(m)),
     )
+}
+
+/// The sets that would get a JSON but are outside the run.
+pub(super) fn left_out(m: &AppModel) -> Vec<String> {
+    let outside = |r: &&HairRow| {
+        let writer = r.writer.as_deref().and_then(|k| m.item(k));
+        r.expected && writer.is_some_and(|i| !m.item_in_run(i))
+    };
+    let rows = plan(m);
+    let rows = rows.iter().filter(outside);
+    rows.filter_map(|r| r.set.clone()).collect()
 }
 
 /// What an export about to start looks at once it has ended.
@@ -288,6 +304,7 @@ impl PendingHair {
                 (looked_at && !entries.values().any(other)).then_some(p)
             })
             .map(|normal| HairRow {
+                set: None,
                 json: normal.with_extension("json"),
                 normal,
                 writer: None,
@@ -358,10 +375,11 @@ impl PendingHair {
 
 impl super::json_finish::Guarded for PendingHair {
     const NAME: &'static str = "Hair JSON";
+    const KIND: super::review::JsonKind = super::review::JsonKind::Hair;
     const GATE: Option<engine::also::Phase> = None;
     const AFTER_ANY_END: bool = true;
-    fn has_files(&self) -> bool {
-        !self.rows.is_empty()
+    fn targets(&self) -> Vec<(Option<String>, PathBuf)> {
+        vec![]
     }
     // shortcut: each row's normal and flow are read and hashed on the UI thread, once per export; move it to the export
     // worker when a project has hundreds of hair sets.
@@ -369,20 +387,32 @@ impl super::json_finish::Guarded for PendingHair {
         &self,
         recorded: &BTreeMap<String, String>,
         approvals: &super::json_finish::Approvals,
-        notes: &mut Vec<String>,
-        refused: &mut Vec<super::export::NotWrittenRow>,
+        fin: &mut super::export::Finishing,
         done: &mut Vec<PathBuf>,
     ) -> BTreeMap<String, String> {
         use super::json_finish::{approved_for, guarded_write};
         let mut out = normalized_records(recorded);
+        let failed = |r: &HairRow, why: &str| {
+            let set = r.set.as_deref();
+            FileOutcome::new(FileKind::Hair, set, &r.json, FileState::Failed).because(why)
+        };
         let manifest = Manifest::at(&self.manifest_root);
         let entries = match manifest.read() {
             Ok(e) => e,
             Err(e) => {
-                notes.push(format!(
-                    "Hair JSON not written: {}: {e}",
-                    manifest.path().display()
-                ));
+                let why = format!("{}: {e}", manifest.path().display());
+                fin.notes.push(format!("Hair JSON not written: {why}"));
+                let expected = self.rows.iter().filter(|r| r.expected);
+                let before = fin.files.len();
+                fin.files.extend(expected.map(|r| failed(r, &why)));
+                // A JSON that only the manifest names is unknown now, so the manifest stands for it.
+                if fin.files.len() == before {
+                    let path = manifest.path();
+                    fin.files.push(
+                        FileOutcome::new(FileKind::Hair, None, path, FileState::Failed)
+                            .because(why),
+                    );
+                }
                 return out;
             }
         };
@@ -395,24 +425,33 @@ impl super::json_finish::Guarded for PendingHair {
         let before = done.len();
         for r in self.rows.iter().chain(&self.recorded_packed(&entries)) {
             let last = record_for(&out, &r.json).map(str::to_owned);
-            let state = match self.state(&mut on_disk, r, last.as_deref(), notes) {
+            let state = match self.state(&mut on_disk, r, last.as_deref(), &mut fin.notes) {
                 Ok(Some(s)) => s,
-                Ok(None) => continue,
+                Ok(None) => {
+                    if r.expected && !r.gone {
+                        const WHY: &str =
+                            "its normal or flow map is not on disk as Tessalith exported it";
+                        fin.files.push(failed(r, WHY));
+                    }
+                    continue;
+                }
                 Err(e) => {
-                    notes.push(format!("{}: hair JSON not written: {e}", r.json.display()));
+                    fin.notes
+                        .push(format!("{}: hair JSON not written: {e}", r.json.display()));
+                    fin.files.push(failed(r, &e));
                     continue;
                 }
             };
             let approved = approved_for(approvals, &r.json);
             let kind = super::review::JsonKind::Hair;
             let text = sidecar_text(&state);
-            if guarded_write(&r.json, &text, kind, approved, &mut out, notes, refused) {
-                done.push(r.json.clone());
-            }
+            let set = r.set.as_deref();
+            let file = guarded_write(&r.json, &text, kind, set, approved, &mut out, fin);
+            fin.add(file, done);
         }
         let written = done.len() - before;
         if written > 0 {
-            notes.push(format!(
+            fin.notes.push(format!(
                 "Hair JSON written: {written} file{} under {}",
                 if written == 1 { "" } else { "s" },
                 self.root.display()

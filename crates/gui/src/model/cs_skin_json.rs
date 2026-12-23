@@ -6,6 +6,7 @@ use super::skin::skin_value_problem;
 use super::xpmf_json::data_rel;
 use super::AppModel;
 use engine::config::{Subtype, Target};
+use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
 use engine::policy::ResolvedJob;
 use serde_json::{json, Map, Value as Json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -310,9 +311,17 @@ fn refused_value(k: &str, v: &Json) -> Option<String> {
     skin_value_problem(k, v).map(|why| format!("{k} = {v} is outside what CS accepts ({why})"))
 }
 
+/// The sets with a planned file that are outside the run.
+pub(super) fn left_out(m: &AppModel) -> Vec<String> {
+    let p = plan(m);
+    let rows = p.rows.iter().filter(|r| !m.in_run_id(&r.id));
+    rows.map(|r| r.id.clone()).collect()
+}
+
 /// One file an export writes once it has ended.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CsSkinFile {
+    pub set: String,
     /// The JSON's path under the root, `/`-separated (the hash record's key).
     pub rel: String,
     /// The diffuse DDS `authoredFor` hashes.
@@ -330,6 +339,8 @@ pub struct PendingCsSkin {
     pub notes: Vec<String>,
     /// Paths (as in `files`) refused this run: not orphans.
     pub refused: Vec<String>,
+    /// The sets a refusal leaves without a file.
+    pub omissions: Vec<Omission>,
     /// Note HF9: a run that leaves sets out (a scope or an excluded group) reports no orphans.
     pub scoped: bool,
 }
@@ -351,13 +362,16 @@ pub(super) fn prepare(m: &AppModel) -> Option<PendingCsSkin> {
     // Note HF9: only the sets in the run write their files.
     for r in plan.rows.iter().filter(|r| m.in_run_id(&r.id)) {
         p.notes.extend(r.notes.iter().cloned());
+        let refuse = |why: String| Omission::failure(FileKind::CsSkin, &r.id, why);
         let Some(rel) = data_rel(&p.root, &r.json) else {
-            p.notes.push(format!(
-                "{}: CS skin JSON not written: {} is outside the export folder {}",
-                r.id,
+            let why = format!(
+                "{} is outside the export folder {}",
                 r.json.display(),
                 p.root.display()
-            ));
+            );
+            p.notes
+                .push(format!("{}: CS skin JSON not written: {why}", r.id));
+            p.omissions.push(refuse(why));
             continue;
         };
         if let Some(why) = r
@@ -368,18 +382,19 @@ pub(super) fn prepare(m: &AppModel) -> Option<PendingCsSkin> {
         {
             p.notes
                 .push(format!("{}: CS skin JSON not written: {why}", r.id));
+            p.omissions.push(refuse(why));
             p.refused.push(rel);
             continue;
         }
         // Windows names ignore case; the borrowed-diffuse rule should make this impossible.
         if !seen.insert(rel.to_lowercase()) {
-            p.notes.push(format!(
-                "{}: {rel} is also another set's CS skin JSON; written once",
-                r.id
-            ));
+            let why = format!("{rel} is also another set's CS skin JSON");
+            p.notes.push(format!("{}: {why}; written once", r.id));
+            p.omissions.push(refuse(why));
             continue;
         }
         p.files.push(CsSkinFile {
+            set: r.id.clone(),
             rel,
             diffuse: r.diffuse.clone(),
             material: r.material.clone(),
@@ -406,18 +421,17 @@ fn text_now(f: &CsSkinFile) -> std::io::Result<(String, Vec<&'static str>)> {
 }
 
 /// After a clean export: write each file whose diffuse is on disk, unless it was edited outside Tessalith, then report
-/// the recorded files this run did not write (never deleted). Returns the new record. A file kept adds its row to
-/// `refused`; `approvals` are the export's (Note LY). `done` gets each file the publish step wrote or adopted (FS-C61).
+/// the recorded files this run did not write (never deleted). Returns the new record. Each file adds its outcome
+/// to `fin`, one kept its row too; `approvals` are the export's (Note LY). `done` gets each file the publish step wrote or adopted (FS-C61).
 pub(super) fn finish(
     p: &PendingCsSkin,
     shas: &BTreeMap<String, String>,
     approvals: &super::json_finish::Approvals,
-    notes: &mut Vec<String>,
-    refused: &mut Vec<super::export::NotWrittenRow>,
+    fin: &mut super::export::Finishing,
     done: &mut Vec<PathBuf>,
 ) -> BTreeMap<String, String> {
     use super::json_finish::{approved_for, guarded_write};
-    notes.extend(p.notes.iter().cloned());
+    fin.notes.extend(p.notes.iter().cloned());
     let mut out = normalized_records(shas);
     let mut written = 0;
     for f in &p.files {
@@ -426,34 +440,40 @@ pub(super) fn finish(
             Ok(t) => t,
             Err(e) => {
                 let name = f.diffuse.file_name().unwrap_or_default().to_string_lossy();
-                notes.push(match e.kind() {
-                    std::io::ErrorKind::NotFound => format!(
-                        "{}: {name} was not exported; CS skin JSON not written",
-                        path.display()
-                    ),
-                    _ => format!(
-                        "{}: CS skin JSON not written: {name} could not be read ({e})",
-                        path.display()
-                    ),
-                });
+                let (why, note) = match e.kind() {
+                    std::io::ErrorKind::NotFound => {
+                        let why = format!("{name} was not exported");
+                        let note = format!("{why}; CS skin JSON not written");
+                        (why, note)
+                    }
+                    _ => {
+                        let why = format!("{name} could not be read ({e})");
+                        let note = format!("CS skin JSON not written: {why}");
+                        (why, note)
+                    }
+                };
+                fin.notes.push(format!("{}: {note}", path.display()));
+                let set = Some(f.set.as_str());
+                fin.files.push(
+                    FileOutcome::new(FileKind::CsSkin, set, &path, FileState::Failed).because(why),
+                );
                 continue;
             }
         };
         for slot in dropped {
-            notes.push(format!(
+            fin.notes.push(format!(
                 "{}: the {slot} texture is not in the export folder; left out",
                 path.display()
             ));
         }
         let approved = approved_for(approvals, &path);
         let kind = super::review::JsonKind::CsSkin;
-        if guarded_write(&path, &text, kind, approved, &mut out, notes, refused) {
-            written += 1;
-            done.push(path);
-        }
+        let set = Some(f.set.as_str());
+        let file = guarded_write(&path, &text, kind, set, approved, &mut out, fin);
+        written += usize::from(fin.add(file, done));
     }
     if written > 0 {
-        notes.push(format!(
+        fin.notes.push(format!(
             "CS skin JSON written: {written} file{} under {}",
             if written == 1 { "" } else { "s" },
             p.root.display()
@@ -464,7 +484,7 @@ pub(super) fn finish(
         .into_iter()
         .filter(|_| !p.scoped)
     {
-        notes.push(format!(
+        fin.notes.push(format!(
             "{}: no Advanced skin set writes this CS skin JSON any more; the file was left in place",
             path.display()
         ));
@@ -474,19 +494,22 @@ pub(super) fn finish(
 
 impl super::json_finish::Guarded for PendingCsSkin {
     const NAME: &'static str = "CS skin JSON";
+    const KIND: super::review::JsonKind = super::review::JsonKind::CsSkin;
     const GATE: Option<engine::also::Phase> = None;
-    fn has_files(&self) -> bool {
-        !self.files.is_empty()
+    fn targets(&self) -> Vec<(Option<String>, PathBuf)> {
+        let files = self.files.iter();
+        files
+            .map(|f| (Some(f.set.clone()), self.root.join(&f.rel)))
+            .collect()
     }
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,
         approvals: &super::json_finish::Approvals,
-        notes: &mut Vec<String>,
-        refused: &mut Vec<super::export::NotWrittenRow>,
+        fin: &mut super::export::Finishing,
         done: &mut Vec<PathBuf>,
     ) -> BTreeMap<String, String> {
-        finish(self, recorded, approvals, notes, refused, done)
+        finish(self, recorded, approvals, fin, done)
     }
     fn current(&self) -> Vec<PathBuf> {
         let files: Vec<(String, String)> = self
@@ -532,6 +555,7 @@ mod tests {
         PendingCsSkin {
             root: root.into(),
             files: vec![CsSkinFile {
+                set: "h".into(),
                 rel: "textures/h.csskin.json".into(),
                 diffuse,
                 material: SkinMaterial {
@@ -556,15 +580,15 @@ mod tests {
             t.join("h.dds"),
             vec![("controls", t.join("h_rfaos.dds"))],
         );
-        let mut notes = vec![];
+        let mut fin = super::super::export::Finishing::default();
         let shas = finish(
             &p,
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &mut notes,
-            &mut vec![],
+            &mut fin,
             &mut vec![],
         );
+        let notes = fin.notes;
         let text = std::fs::read_to_string(t.join("h.csskin.json")).unwrap();
         assert!(!text.contains("textures/h_rfaos.dds"), "{text}");
         assert!(text.contains("authoredFor"), "{text}");
@@ -587,16 +611,15 @@ mod tests {
             (t.join("gone.dds"), "was not exported", "could not be read"),
             (t.join("h.dds"), "could not be read", "was not exported"),
         ] {
-            let mut notes = vec![];
+            let mut fin = super::super::export::Finishing::default();
             finish(
                 &pending(d.path(), diffuse, vec![]),
                 &BTreeMap::new(),
                 &BTreeMap::new(),
-                &mut notes,
-                &mut vec![],
+                &mut fin,
                 &mut vec![],
             );
-            let all = notes.join("\n");
+            let all = fin.notes.join("\n");
             assert!(all.contains(want) && !all.contains(not), "{all}");
             assert!(!t.join("h.csskin.json").exists());
         }

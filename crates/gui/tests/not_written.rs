@@ -1484,15 +1484,14 @@ fn a_case_only_rename_with_unchanged_text_keeps_the_file() {
         files: vec![(rel.into(), text.into())],
         ..Default::default()
     };
-    let (mut notes, mut refused) = (vec![], vec![]);
+    let mut fin = sdc_gui::model::export::Finishing::default();
     std::fs::write(m.join("Iron_M.dds"), b"dds").unwrap();
     let none = Default::default();
     let rec = finish(
         &pending("m/Iron_M.json"),
         &Default::default(),
         &none,
-        &mut notes,
-        &mut refused,
+        &mut fin,
         &mut vec![],
     );
     std::fs::rename(m.join("Iron_M.dds"), m.join("iron_m.dds")).unwrap();
@@ -1500,10 +1499,10 @@ fn a_case_only_rename_with_unchanged_text_keeps_the_file() {
         &pending("m/iron_m.json"),
         &rec,
         &none,
-        &mut notes,
-        &mut refused,
+        &mut fin,
         &mut vec![],
     );
+    let (notes, refused) = (fin.notes, fin.refused);
     assert!(refused.is_empty(), "{notes:?}");
     let mut names: Vec<String> = std::fs::read_dir(&m)
         .unwrap()

@@ -8,6 +8,7 @@ use super::AppModel;
 use crate::sets_doc::SetEntry;
 use engine::config::Target;
 use engine::derive::vanilla_rel;
+use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
 use engine::policy::ResolvedJob;
 use engine::sets::same_id;
 use engine::shader::Shader;
@@ -448,6 +449,10 @@ pub struct PendingXpmf {
     pub root: PathBuf,
     /// (path under the root, `/`-separated; text).
     pub files: Vec<(String, String)>,
+    /// The set of each of `files`, by its path there.
+    pub sets: BTreeMap<String, String>,
+    /// The sets a refusal leaves without a file; the Vanilla folder's are in the main one's list.
+    pub omissions: Vec<Omission>,
     /// Refused profiles, for the export report.
     pub notes: Vec<String>,
     /// Paths of refused files (already noted): not orphans, and their record stays.
@@ -571,9 +576,19 @@ pub fn prepare(m: &AppModel) -> Option<PendingXpmf> {
     };
     let (own_outputs, vanilla_outputs) = (outputs(false), outputs(true));
     for e in &blocks {
+        let refuse = |note: &str| {
+            const SAID: &str = "XPMF profile not written";
+            let why = note.strip_prefix(&format!("{}: ", e.id)).unwrap_or(note);
+            let why = why
+                .strip_prefix(&format!("{SAID}: "))
+                .or_else(|| why.strip_suffix(&format!("; {SAID}")))
+                .unwrap_or(why);
+            Omission::failure(FileKind::Xpmf, &e.id, why)
+        };
         let name = match file_name(&e.id) {
             Ok(n) => n,
             Err(why) => {
+                p.omissions.push(refuse(&why));
                 p.notes
                     .push(format!("{}: XPMF profile not written: {why}", e.id));
                 continue;
@@ -602,6 +617,7 @@ pub fn prepare(m: &AppModel) -> Option<PendingXpmf> {
                 if !own.is_empty() {
                     p.own_textures.insert(rel.clone(), own);
                 }
+                p.sets.insert(rel.clone(), e.id.clone());
                 p.files.push((rel.clone(), text));
             }
             Err(note) => {
@@ -612,6 +628,7 @@ pub fn prepare(m: &AppModel) -> Option<PendingXpmf> {
                 if let Some(van) = van {
                     van.refused.push(rel);
                 }
+                p.omissions.push(refuse(&note));
                 p.notes.push(note);
                 continue;
             }
@@ -622,10 +639,14 @@ pub fn prepare(m: &AppModel) -> Option<PendingXpmf> {
                     if !own.is_empty() {
                         van.own_textures.insert(rel.clone(), own);
                     }
+                    van.sets.insert(rel.clone(), e.id.clone());
                     van.files.push((rel, text));
                 }
                 Err(note) => {
                     van.refused.push(rel);
+                    let mut o = refuse(&note);
+                    o.why.insert_str(0, "Vanilla folder: ");
+                    p.omissions.push(o);
                     p.notes.push(format!("Vanilla folder: {note}"));
                 }
             }
@@ -650,38 +671,37 @@ fn missing_texture<'a>(
 
 /// After a clean export: write each profile whose own textures are on disk, unless it was edited outside Tessalith,
 /// then report the recorded profiles this run did not write (never deleted). `shas` is the record (path → hash of
-/// what was last written there); returns the new record. A file kept adds its row to `refused`; `approvals` are the
-/// export's (Note LY). `done` gets each file the publish step wrote or adopted (FS-C61).
+/// what was last written there); returns the new record. Each file adds its outcome to `fin`, one kept its row too;
+/// `approvals` are the export's (Note LY). `done` gets each file the publish step wrote or adopted (FS-C61).
 pub fn finish(
     p: &PendingXpmf,
     shas: &BTreeMap<String, String>,
     approvals: &super::json_finish::Approvals,
-    notes: &mut Vec<String>,
-    refused: &mut Vec<super::export::NotWrittenRow>,
+    fin: &mut super::export::Finishing,
     done: &mut Vec<PathBuf>,
 ) -> BTreeMap<String, String> {
     use super::json_finish::{approved_for, guarded_write};
-    notes.extend(p.notes.iter().cloned());
+    fin.notes.extend(p.notes.iter().cloned());
     let mut out = normalized_records(shas);
     let mut written = 0;
     for (rel, text) in &p.files {
         let path = p.root.join(rel);
+        let set = p.sets.get(rel).map(String::as_str);
         if let Some(t) = missing_texture(p, rel, |t| t.is_file()) {
-            notes.push(format!(
-                "{}: {t} was not exported; JSON not written",
-                path.display()
-            ));
+            let why = format!("{t} was not exported");
+            fin.notes
+                .push(format!("{}: {why}; JSON not written", path.display()));
+            fin.files
+                .push(FileOutcome::new(FileKind::Xpmf, set, &path, FileState::Failed).because(why));
             continue;
         }
         let approved = approved_for(approvals, &path);
         let kind = super::review::JsonKind::Xpmf;
-        if guarded_write(&path, text, kind, approved, &mut out, notes, refused) {
-            written += 1;
-            done.push(path);
-        }
+        let file = guarded_write(&path, text, kind, set, approved, &mut out, fin);
+        written += usize::from(fin.add(file, done));
     }
     if written > 0 {
-        notes.push(format!(
+        fin.notes.push(format!(
             "XPMF profiles written: {written} file{} under {}",
             if written == 1 { "" } else { "s" },
             p.root.display()
@@ -692,14 +712,14 @@ pub fn finish(
         .into_iter()
         .filter(|_| !p.scoped)
     {
-        notes.push(format!(
+        fin.notes.push(format!(
             "{}: no set writes this XPMF profile any more; the file was left in place",
             path.display()
         ));
     }
     // Note GI27: the Vanilla folder's copies, with the same guard and reports (their records are absolute already).
     match p.vanilla.as_deref() {
-        Some(v) => finish(v, &out, approvals, notes, refused, done),
+        Some(v) => finish(v, &out, approvals, fin, done),
         None => out,
     }
 }
@@ -756,20 +776,22 @@ impl AppModel {
 
 impl super::json_finish::Guarded for PendingXpmf {
     const NAME: &'static str = "XPMF profiles";
+    const KIND: super::review::JsonKind = super::review::JsonKind::Xpmf;
     // Note FW1: the PBR phase wrote the profiles' textures; the Vanilla copies skip a profile whose texture is missing.
     const GATE: Option<engine::also::Phase> = Some(engine::also::Phase::Pbr);
-    fn has_files(&self) -> bool {
-        self.folders().any(|f| !f.files.is_empty())
+    fn targets(&self) -> Vec<(Option<String>, PathBuf)> {
+        self.folders()
+            .flat_map(|f| super::json_finish::with_sets(&f.root, &f.files, &f.sets))
+            .collect()
     }
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,
         approvals: &super::json_finish::Approvals,
-        notes: &mut Vec<String>,
-        refused: &mut Vec<super::export::NotWrittenRow>,
+        fin: &mut super::export::Finishing,
         done: &mut Vec<PathBuf>,
     ) -> BTreeMap<String, String> {
-        finish(self, recorded, approvals, notes, refused, done)
+        finish(self, recorded, approvals, fin, done)
     }
     fn current(&self) -> Vec<PathBuf> {
         self.folders()

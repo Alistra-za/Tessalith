@@ -1,0 +1,202 @@
+== PgPatcher cancelled
+note: PGPatcher JSON not written: the export was cancelled
+Saved
+Export finished: 0 written, 0 up to date, 0 failed, 3 cancelled
+== PgPatcher created
+note: PGPatcher JSON written: <d>/export/PBRNIFPatcher/textures.json (1 entry)
+Export finished: 3 written, 0 up to date, 0 failed, 2 skipped sources
+== PgPatcher current
+note: PGPatcher JSON written: <d>/export/PBRNIFPatcher/textures.json (1 entry)
+Export finished: 0 written, 3 up to date, 0 failed, 2 skipped sources
+== PgPatcher replaced
+note: PGPatcher JSON written: <d>/export/PBRNIFPatcher/textures.json (1 entry)
+Saved
+Export finished: 0 written, 3 up to date, 0 failed, 2 skipped sources
+== PgPatcher kept
+row: Json { kind: PgPatcher } <d>/export/PBRNIFPatcher/textures.json: changed since Tessalith wrote it
+PGPatcher JSON not written: <d>/export/PBRNIFPatcher/textures.json; see Not written in the Files tab
+Export finished: 0 written, 3 up to date, 0 failed, 1 not written, 2 skipped sources
+== PgPatcher folder
+note: PGPatcher JSON not written: <d>/export/PBRNIFPatcher/textures.json is a folder
+Export finished: 0 written, 3 up to date, 0 failed, 2 skipped sources
+== PgPatcher failed
+note: PGPatcher JSON not written: the export failed
+note: Hair JSON not written: <d>/export/textures/_sdc/manifest.jsonl: <d>/export/textures/_sdc/manifest.jsonl must be a regular file
+0 written, 0 up to date, 3 failed, 2 skipped sources
+Export failed: manifest <d>/export/textures/_sdc/manifest.jsonl: <d>/export/textures/_sdc/manifest.jsonl must be a regular file
+== CsPbr cancelled
+note: CS PBR JSON not written: the export did not finish
+Saved
+Export finished: 0 written, 0 up to date, 0 failed, 3 cancelled
+== CsPbr created
+note: PGPatcher JSON: 1 texture-set set left out, the scan database cannot be read (No scan yet: scan the MO2 instance in the Meshes view.). Rescan, then export again.
+note: CS PBR JSON written: 3 files under <d>/export
+Export finished: 3 written, 0 up to date, 0 failed, 2 skipped sources
+== CsPbr current
+note: PGPatcher JSON: 1 texture-set set left out, the scan database cannot be read (No scan yet: scan the MO2 instance in the Meshes view.). Rescan, then export again.
+note: CS PBR JSON written: 3 files under <d>/export
+Export finished: 0 written, 3 up to date, 0 failed, 2 skipped sources
+== CsPbr replaced
+note: PGPatcher JSON: 1 texture-set set left out, the scan database cannot be read (No scan yet: scan the MO2 instance in the Meshes view.). Rescan, then export again.
+note: CS PBR JSON written: 3 files under <d>/export
+Saved
+Export finished: 0 written, 3 up to date, 0 failed, 2 skipped sources
+== CsPbr kept
+note: PGPatcher JSON: 1 texture-set set left out, the scan database cannot be read (No scan yet: scan the MO2 instance in the Meshes view.). Rescan, then export again.
+note: <d>/export/PBRTextureSets/LandscapeRock01.json kept as edited outside Tessalith (changed since Tessalith wrote it)
+note: CS PBR JSON written: 2 files under <d>/export
+row: Json { kind: CsPbr } <d>/export/PBRTextureSets/LandscapeRock01.json: changed since Tessalith wrote it
+Export finished: 0 written, 3 up to date, 0 failed, 1 not written, 2 skipped sources
+== CsPbr folder
+note: PGPatcher JSON: 1 texture-set set left out, the scan database cannot be read (No scan yet: scan the MO2 instance in the Meshes view.). Rescan, then export again.
+note: JSON not written: <d>/export/PBRTextureSets/LandscapeRock01.json is a folder
+note: CS PBR JSON written: 2 files under <d>/export
+Export finished: 0 written, 3 up to date, 0 failed, 2 skipped sources
+== CsPbr failed
+note: CS PBR JSON not written: the export did not finish
+note: Hair JSON not written: <d>/export/textures/_sdc/manifest.jsonl: <d>/export/textures/_sdc/manifest.jsonl must be a regular file
+0 written, 0 up to date, 3 failed, 2 skipped sources
+Export failed: manifest <d>/export/textures/_sdc/manifest.jsonl: <d>/export/textures/_sdc/manifest.jsonl must be a regular file
+== ComplexMaterial cancelled
+note: Complex material JSON not written: the export did not finish
+Saved
+Export finished: 0 written, 0 up to date, 0 failed, 6 cancelled
+== ComplexMaterial created
+note: Complex material JSON written: 1 file under <d>/export
+Export finished: 6 written, 0 up to date, 0 failed
+== ComplexMaterial current
+note: Complex material JSON written: 1 file under <d>/export
+Export finished: 0 written, 6 up to date, 0 failed
+== ComplexMaterial replaced
+note: Complex material JSON written: 1 file under <d>/export
+Saved
+Export finished: 0 written, 6 up to date, 0 failed
+== ComplexMaterial kept
+note: <d>/export/m/iron_m.json kept as edited outside Tessalith (changed since Tessalith wrote it)
+row: Json { kind: ComplexMaterial } <d>/export/m/iron_m.json: changed since Tessalith wrote it
+Export finished: 0 written, 6 up to date, 0 failed, 1 not written
+== ComplexMaterial folder
+note: JSON not written: <d>/export/m/iron_m.json is a folder
+Export finished: 0 written, 6 up to date, 0 failed
+== ComplexMaterial failed
+note: Complex material JSON not written: the export did not finish
+note: Hair JSON not written: <d>/export/_sdc/manifest.jsonl: <d>/export/_sdc/manifest.jsonl must be a regular file
+0 written, 0 up to date, 6 failed
+Export failed: manifest <d>/export/_sdc/manifest.jsonl: <d>/export/_sdc/manifest.jsonl must be a regular file
+== Xpmf cancelled
+note: PGPatcher JSON not written: the export was cancelled
+note: CS PBR JSON not written: the export did not finish
+note: XPMF profiles not written: the export did not finish
+Saved
+Export finished: 0 written, 0 up to date, 0 failed, 5 cancelled
+== Xpmf created
+note: PGPatcher JSON written: <d>/export/PBRNIFPatcher/textures.json (1 entry)
+note: CS PBR JSON written: 2 files under <d>/export
+note: XPMF profiles written: 1 file under <d>/export
+Export finished: 5 written, 0 up to date, 0 failed, 2 skipped sources
+== Xpmf current
+note: PGPatcher JSON written: <d>/export/PBRNIFPatcher/textures.json (1 entry)
+note: CS PBR JSON written: 2 files under <d>/export
+note: XPMF profiles written: 1 file under <d>/export
+Export finished: 0 written, 5 up to date, 0 failed, 2 skipped sources
+== Xpmf replaced
+note: PGPatcher JSON written: <d>/export/PBRNIFPatcher/textures.json (1 entry)
+note: CS PBR JSON written: 2 files under <d>/export
+note: XPMF profiles written: 1 file under <d>/export
+Saved
+Export finished: 0 written, 5 up to date, 0 failed, 2 skipped sources
+== Xpmf kept
+note: PGPatcher JSON written: <d>/export/PBRNIFPatcher/textures.json (1 entry)
+note: CS PBR JSON written: 2 files under <d>/export
+note: <d>/export/SKSE/Plugins/XPMF/tessalith_rock01.json kept as edited outside Tessalith (changed since Tessalith wrote it)
+row: Json { kind: Xpmf } <d>/export/SKSE/Plugins/XPMF/tessalith_rock01.json: changed since Tessalith wrote it
+Export finished: 0 written, 5 up to date, 0 failed, 1 not written, 2 skipped sources
+== Xpmf folder
+note: PGPatcher JSON written: <d>/export/PBRNIFPatcher/textures.json (1 entry)
+note: CS PBR JSON written: 2 files under <d>/export
+note: JSON not written: <d>/export/SKSE/Plugins/XPMF/tessalith_rock01.json is a folder
+Export finished: 0 written, 5 up to date, 0 failed, 2 skipped sources
+== Xpmf failed
+note: PGPatcher JSON not written: the export failed
+note: CS PBR JSON not written: the export did not finish
+note: XPMF profiles not written: the export did not finish
+note: Hair JSON not written: <d>/export/textures/_sdc/manifest.jsonl: <d>/export/textures/_sdc/manifest.jsonl must be a regular file
+0 written, 0 up to date, 5 failed, 2 skipped sources
+Export failed: manifest <d>/export/textures/_sdc/manifest.jsonl: <d>/export/textures/_sdc/manifest.jsonl must be a regular file
+== CsSkin cancelled
+note: CS skin JSON not written: the export did not finish
+Export finished: 0 written, 0 up to date, 0 failed, 4 cancelled
+== CsSkin created
+note: CS skin JSON written: 1 file under <d>/export
+Checks: 2 warnings on 2 textures; see Problems
+Export finished: 4 written, 0 up to date, 0 failed
+== CsSkin current
+note: CS skin JSON written: 1 file under <d>/export
+Checks: 2 warnings on 2 textures; see Problems
+Export finished: 0 written, 4 up to date, 0 failed
+== CsSkin replaced
+note: CS skin JSON written: 1 file under <d>/export
+Saved
+Checks: 2 warnings on 2 textures; see Problems
+Export finished: 0 written, 4 up to date, 0 failed
+== CsSkin kept
+note: <d>/export/textures/x/h.csskin.json kept as edited outside Tessalith (changed since Tessalith wrote it)
+row: Json { kind: CsSkin } <d>/export/textures/x/h.csskin.json: changed since Tessalith wrote it
+Checks: 2 warnings on 2 textures; see Problems
+Export finished: 0 written, 4 up to date, 0 failed, 1 not written
+== CsSkin folder
+note: JSON not written: <d>/export/textures/x/h.csskin.json is a folder
+Checks: 2 warnings on 2 textures; see Problems
+Export finished: 0 written, 4 up to date, 0 failed
+== CsSkin failed
+note: CS skin JSON not written: the export did not finish
+note: Hair JSON not written: <d>/export/_sdc/manifest.jsonl: <d>/export/_sdc/manifest.jsonl must be a regular file
+0 written, 0 up to date, 4 failed
+Export failed: manifest <d>/export/_sdc/manifest.jsonl: <d>/export/_sdc/manifest.jsonl must be a regular file
+== Hair cancelled
+Export finished: 0 written, 0 up to date, 0 failed, 3 cancelled
+== Hair created
+note: Hair JSON written: 1 file under <d>/export
+Export finished: 3 written, 0 up to date, 0 failed
+== Hair current
+note: Hair JSON written: 1 file under <d>/export
+Export finished: 0 written, 3 up to date, 0 failed
+== Hair replaced
+note: Hair JSON written: 1 file under <d>/export
+Saved
+Export finished: 1 written, 1 up to date, 0 failed
+== Hair kept
+note: <d>/export/textures/hair/x_n.json kept as edited outside Tessalith (changed since Tessalith wrote it)
+row: Json { kind: Hair } <d>/export/textures/hair/x_n.json: changed since Tessalith wrote it
+Export finished: 0 written, 2 up to date, 0 failed, 1 not written
+== Hair folder
+note: JSON not written: <d>/export/textures/hair/x_n.json is a folder
+Export finished: 0 written, 2 up to date, 0 failed
+== Hair failed
+note: Hair JSON not written: <d>/export/textures/_sdc/manifest.jsonl: <d>/export/textures/_sdc/manifest.jsonl must be a regular file
+0 written, 0 up to date, 2 failed
+Export failed: manifest <d>/export/textures/_sdc/manifest.jsonl: <d>/export/textures/_sdc/manifest.jsonl must be a regular file
+== Copy cancelled
+note: borrowed-slot copies not made: the export was cancelled
+Saved
+Export finished: 0 written, 0 up to date, 0 failed, 1 cancelled
+== Copy created
+note: copied <d>/export/textures/landscape/rock01_n.dds → <d>/export/textures/landscape/leaf_n.dds
+Export finished: 1 written, 0 up to date, 0 failed, 5 skipped sources
+== Copy current
+note: copied <d>/export/textures/landscape/rock01_n.dds → <d>/export/textures/landscape/leaf_n.dds
+Export finished: 0 written, 1 up to date, 0 failed, 5 skipped sources
+== Copy replaced
+note: copied <d>/export/textures/landscape/rock01_n.dds → <d>/export/textures/landscape/leaf_n.dds
+Export finished: 1 written, 0 up to date, 0 failed, 5 skipped sources
+== Copy kept
+note: <d>/export/textures/landscape/leaf_n.dds kept as edited outside Tessalith (changed since Tessalith wrote it)
+row: Copy <d>/export/textures/landscape/leaf_n.dds: changed since Tessalith wrote it
+Export finished: 0 written, 1 up to date, 0 failed, 1 not written, 5 skipped sources
+== Copy folder
+note: could not copy <d>/export/textures/landscape/rock01_n.dds → <d>/export/textures/landscape/leaf_n.dds (<d>/export/textures/landscape/leaf_n.dds is a folder)
+Export finished: 0 written, 1 up to date, 0 failed, 5 skipped sources
+== Copy failed
+note: borrowed-slot copies not made: the export failed
+0 written, 0 up to date, 1 failed, 5 skipped sources
+Export failed: manifest <d>/export/textures/_sdc/manifest.jsonl: <d>/export/textures/_sdc/manifest.jsonl must be a regular file

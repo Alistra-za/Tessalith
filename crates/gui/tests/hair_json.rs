@@ -56,7 +56,7 @@ fn textures(folder: &Path, stem: &str, flow: bool) {
 }
 
 /// `textures/hair/x` with its flow, opened at `textures`, exports to `export`.
-fn project(dir: &Path, packed: bool) -> AppModel {
+pub(crate) fn project(dir: &Path, packed: bool) -> AppModel {
     let root = dir.join("textures");
     textures(&root.join("hair"), "x", true);
     open(dir, &root, &entries("hair/", "x", packed))
@@ -81,7 +81,7 @@ fn export(m: &mut AppModel) {
     idle_long(m);
 }
 
-fn pack(m: &mut AppModel, key: &str, on: bool) {
+pub(crate) fn pack(m: &mut AppModel, key: &str, on: bool) {
     let role = if on {
         HAIR_FLOW
     } else {

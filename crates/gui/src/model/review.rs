@@ -795,7 +795,7 @@ impl AppModel {
             // FS-C63: the copies decided before the run that `copy_files` writes or adopts (its `done`).
             let mut settled: Vec<PathBuf> = vec![];
             let mut sources = SourceReads::new();
-            for (src, dst, owner_key) in &p.copies {
+            for (src, dst, owner_key, _) in &p.copies {
                 // The writer checks ownership after jobs and earlier copies have written this destination.
                 // FS-C52: a link at the destination is asked before the produced shortcut.
                 let link = is_link(dst);
@@ -898,7 +898,7 @@ impl AppModel {
                 if changes {
                     json.push((p.path.clone(), true));
                 }
-            } else if let Some((text, _)) = pbr_export::json_text(p, &[], &mut vec![]) {
+            } else if let Ok((text, _)) = pbr_export::json_text(p, &[], &mut Default::default()) {
                 if self.pgp_writes(p, &text, approved, link) {
                     self.writes_fs_query();
                     // `finish` gives an old spelling that is the same file the new name (C14).

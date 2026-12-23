@@ -6424,7 +6424,7 @@ fn chained_copies(d: &std::path::Path) -> (AppModel, std::path::PathBuf, std::pa
         .expect("the copies")
         .copies
         .into_iter()
-        .map(|(src, dst, _)| (src, dst))
+        .map(|(src, dst, ..)| (src, dst))
         .collect();
     assert_eq!(
         copies,

@@ -7,11 +7,12 @@ use engine::also::AlsoSummary;
 use engine::api::{BatchSummary, CancelToken, Stopped, CHECKED_IN_PLACE, CHECKED_IN_PLACE_FAILED};
 use engine::codes::{Code, Warning};
 use engine::events::{EngineEvent, EventKind, SkipKind};
+use engine::outcome::{FileOutcome, Omission};
 use engine::publish::NotWritten;
 use engine::unmade::Unmade;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -452,6 +453,28 @@ impl ExportDetail {
     }
 }
 
+/// Note PX: what one JSON or copy finisher adds to the export: what the window shows (`notes`, `refused`), and the
+/// same as data.
+#[derive(Debug, Default)]
+pub struct Finishing {
+    pub notes: Vec<String>,
+    pub refused: Vec<NotWrittenRow>,
+    pub files: Vec<FileOutcome>,
+    pub omissions: Vec<Omission>,
+}
+
+impl Finishing {
+    /// Whether the file holds this export's bytes now; `done` gets its path then (FS-C61).
+    pub(super) fn add(&mut self, file: FileOutcome, done: &mut Vec<PathBuf>) -> bool {
+        let ok = !file.state.is_failure();
+        if ok {
+            done.push(file.path.clone());
+        }
+        self.files.push(file);
+        ok
+    }
+}
+
 #[derive(Default)]
 pub struct ExportModel {
     pub running: Option<CancelToken>,
@@ -470,6 +493,12 @@ pub struct ExportModel {
     pub error: Option<String>,
     /// What the export did besides converting: the JSON, the vanilla copies, and what was left out.
     pub notes: Vec<String>,
+    /// Note PX: every JSON file and borrowed copy this export was to write, with what became of it. A file whose set
+    /// has none is in `omissions`.
+    pub files: Vec<FileOutcome>,
+    /// Note PX: the sets without their JSON file, copy or PGPatcher entry; those known before the run are here from its
+    /// start.
+    pub omissions: Vec<Omission>,
     /// The export ran with Validate exported DDS on (its `BatchRequest::validate`); the report words follow it.
     pub validated: bool,
     /// Job key to the file the engine plans to write (or wrote): an absolute path with forward slashes.
@@ -525,6 +554,13 @@ fn same_path(a: &str, b: &str) -> bool {
 }
 
 impl ExportModel {
+    pub(super) fn take_in(&mut self, f: Finishing) {
+        self.notes.extend(f.notes);
+        self.pending_rows.extend(f.refused);
+        self.files.extend(f.files);
+        self.omissions.extend(f.omissions);
+    }
+
     /// The engine's refusals as DDS rows, in the order it reported them; an Also export's summary holds every phase's.
     pub(super) fn add_engine_rows(&mut self, rows: &[NotWritten]) {
         self.pending_rows

@@ -3609,13 +3609,14 @@ fn in_place_height_uses_its_job_beside_the_source() {
         m.export.on_event(event);
     }
     assert!(textures.join("armor/rock_p.dds").is_file());
-    let mut notes = vec![];
+    let mut fin = sdc_gui::model::export::Finishing::default();
     assert!(
         matches!(
-            finish(&pending, &m.export.rows, None, None, &mut notes),
-            Finish::Written(_)
+            finish(&pending, &m.export.rows, None, None, &mut fin),
+            Finish::Written(..)
         ),
-        "{notes:?}"
+        "{:?}",
+        fin.notes
     );
     let doc: Value = serde_json::from_slice(&std::fs::read(pending.path).unwrap()).unwrap();
     let slot = disk_set(&doc, r"armor\rock.dds")["slot4"].as_str().unwrap();
@@ -3805,13 +3806,14 @@ mod mapped_slot_matrix {
         for event in sink.take() {
             m.export.on_event(event);
         }
-        let mut notes = vec![];
+        let mut fin = sdc_gui::model::export::Finishing::default();
         assert!(
             matches!(
-                finish(&pending, &m.export.rows, None, None, &mut notes),
-                Finish::Written(_)
+                finish(&pending, &m.export.rows, None, None, &mut fin),
+                Finish::Written(..)
             ),
-            "{notes:?}"
+            "{:?}",
+            fin.notes
         );
         let doc: Value = serde_json::from_slice(&fs::read(&pending.path).unwrap()).unwrap();
         let mut missing = Vec::new();
@@ -3846,13 +3848,14 @@ mod mapped_slot_matrix {
                     .find(|(set, _, _)| set == id)
                     .unwrap();
                 entry.slots.insert(4, r"textures\stone_p.dds".into());
-                let mut notes = vec![];
+                let mut fin = sdc_gui::model::export::Finishing::default();
                 assert!(
                     matches!(
-                        finish(&bad, &m.export.rows, None, None, &mut notes),
-                        Finish::Written(_)
+                        finish(&bad, &m.export.rows, None, None, &mut fin),
+                        Finish::Written(..)
                     ),
-                    "{notes:?}"
+                    "{:?}",
+                    fin.notes
                 );
                 let doc: Value = serde_json::from_slice(&fs::read(bad.path).unwrap()).unwrap();
                 assert!(
@@ -3864,8 +3867,10 @@ mod mapped_slot_matrix {
                     "{name}: successful row admitted a different slot4: {doc}"
                 );
                 assert!(
-                    notes.contains(&format!("not in JSON: {id} (not exported yet)")),
-                    "{notes:?}"
+                    fin.notes
+                        .contains(&format!("not in JSON: {id} (not exported yet)")),
+                    "{:?}",
+                    fin.notes
                 );
             }
         }

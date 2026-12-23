@@ -474,7 +474,7 @@ use std::path::PathBuf;
 
 /// Advanced skin sets `bases` (diffuse, `_rfaos`, `_wet`, `_detail_n`, all colour) under `<dir>/<folder>`, exported to
 /// `<dir>/export`.
-fn skin_project(dir: &Path, folder: &str, bases: &[&str]) -> AppModel {
+pub(crate) fn skin_project(dir: &Path, folder: &str, bases: &[&str]) -> AppModel {
     let r = dir.join(folder);
     std::fs::create_dir_all(&r).unwrap();
     for base in bases {

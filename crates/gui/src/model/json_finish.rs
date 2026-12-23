@@ -1,15 +1,29 @@
 //! The five guarded JSON finishers (CS PBR, complex material, CS skin, XPMF, hair) as one (Note FW). Each kind says how it
 //! reads and writes its files and which Also phase gates it; the gate, the guarded write, the hash record and the Also
 //! walk's file list are here once.
-use super::export::{NotWrittenRow, RowKind};
+use super::export::{Finishing, NotWrittenRow, RowKind};
 use super::review::JsonKind;
 use super::{also, AppModel};
 use engine::also::Phase;
+use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Note LY: an export's overwrite approvals, `publish::path_key` to the exact path approved and its disk hash.
 pub type Approvals = BTreeMap<String, (PathBuf, String)>;
+
+impl From<JsonKind> for FileKind {
+    fn from(k: JsonKind) -> Self {
+        match k {
+            JsonKind::PgPatcher => Self::PgPatcher,
+            JsonKind::CsPbr => Self::CsPbr,
+            JsonKind::ComplexMaterial => Self::ComplexMaterial,
+            JsonKind::Xpmf => Self::Xpmf,
+            JsonKind::CsSkin => Self::CsSkin,
+            JsonKind::Hair => Self::Hair,
+        }
+    }
+}
 
 /// The hash approved for overwriting `path`, only when the approval was made for this exact path (FS-C18). The only
 /// approval of a JSON write (spec C9): Review's preview and the finishers both ask this, and it alone decides (FS-C35).
@@ -30,16 +44,16 @@ pub(super) fn approved_for<'a>(approvals: &'a Approvals, path: &Path) -> Option<
 /// (not Tessalith's, changed during the export, unreadable) adds its note and a `kind` row to `refused`, and its
 /// record stays. A case-only rename (O6, C14) is settled only
 /// after the write: the old spelling, when it is the same regular file, gets the new name; a link or another file
-/// is kept with a note (FS-C29, `history::fix_case`). Returns whether the file holds `text` now.
+/// is kept with a note (FS-C29, `history::fix_case`). Returns what became of the file.
 pub(super) fn guarded_write(
     path: &Path,
     text: &str,
     kind: JsonKind,
+    set: Option<&str>,
     approved: Option<&str>,
     out: &mut BTreeMap<String, String>,
-    notes: &mut Vec<String>,
-    refused: &mut Vec<NotWrittenRow>,
-) -> bool {
+    fin: &mut Finishing,
+) -> FileOutcome {
     use super::history::{case_twin, fix_case, put_record, record_for};
     use engine::publish::{publish, Claim, NotWrittenReason, Outcome};
     // FS-C31: only a record written for this very file is a claim.
@@ -50,21 +64,24 @@ pub(super) fn guarded_write(
         approved_sha256: approved,
         ..Claim::default()
     };
+    let outcome = |state| FileOutcome::new(kind.into(), set, path, state);
     match publish(path, text.as_bytes(), &claim, None) {
-        Ok(Outcome::Done { sha256, .. }) => {
+        Ok(Outcome::Done {
+            kind: how, sha256, ..
+        }) => {
             if let Some(old) = twin {
                 if let Err(e) = fix_case(&old, path) {
-                    notes.push(format!(
+                    fin.notes.push(format!(
                         "{}: its old spelling was left: {e}",
                         path.display()
                     ));
                 }
             }
             put_record(out, path, sha256);
-            true
+            outcome(how.into())
         }
         Ok(Outcome::NotWritten(entry)) => {
-            notes.push(match &entry.reason {
+            fin.notes.push(match &entry.reason {
                 NotWrittenReason::Unreadable(e) => {
                     format!("{} kept: it could not be read ({e})", path.display())
                 }
@@ -73,16 +90,17 @@ pub(super) fn guarded_write(
                     path.display()
                 ),
             });
-            refused.push(NotWrittenRow {
+            let kept = outcome(FileState::Kept).because(entry.reason.to_string());
+            fin.refused.push(NotWrittenRow {
                 kind: RowKind::Json { kind },
                 entry,
                 selected: false,
             });
-            false
+            kept
         }
         Err(e) => {
-            notes.push(format!("JSON not written: {e}"));
-            false
+            fin.notes.push(format!("JSON not written: {e}"));
+            outcome(FileState::Failed).because(e.to_string())
         }
     }
 }
@@ -178,22 +196,24 @@ pub(super) type PlannedFolder = (PathBuf, Vec<(PathBuf, Option<String>)>);
 pub(super) trait Guarded {
     /// How the kind's notes start: `<NAME> not written: <why>`.
     const NAME: &'static str;
+    const KIND: JsonKind;
     /// The Also phase whose own summary must have `failed == 0` (Note FW1). `None`: only a cancel or an error holds
     /// the write back.
     const GATE: Option<Phase>;
     /// Note PP: the files are written whatever ended the export (a cancel, an error, a failed texture), because `write`
     /// reads what is on disk. `GATE` is then not asked.
     const AFTER_ANY_END: bool = false;
-    fn has_files(&self) -> bool;
-    /// Write what may be written, each file under its approval in `approvals`; returns the new hash record. A file not
-    /// written because it is not Tessalith's adds its row to `refused`. `done` gets each file whose publish step wrote
-    /// or adopted it (FS-C61), the files whose records are asked of the sidecar (FS-C54).
+    /// The files `write` is to write, each with its set: what the gate holds back. Never asked of an `AFTER_ANY_END`
+    /// kind.
+    fn targets(&self) -> Vec<(Option<String>, PathBuf)>;
+    /// Write what may be written, each file under its approval in `approvals`; returns the new hash record. Each file
+    /// adds its outcome to `fin`, and one kept because it is not Tessalith's its row too. `done` gets each file whose
+    /// publish step wrote or adopted it (FS-C61), the files whose records are asked of the sidecar (FS-C54).
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,
         approvals: &Approvals,
-        notes: &mut Vec<String>,
-        refused: &mut Vec<NotWrittenRow>,
+        fin: &mut Finishing,
         done: &mut Vec<PathBuf>,
     ) -> BTreeMap<String, String>;
     /// Files of this export that now hold their text (for the Also walk). An `AFTER_ANY_END` kind knows them only from
@@ -205,6 +225,74 @@ pub(super) trait Guarded {
     /// whether it is written are decided before the run, else `None`. `written` says whether this run may write a file
     /// (a DDS output).
     fn planned(&self, written: &dyn Fn(&Path) -> bool) -> Vec<PlannedFolder>;
+}
+
+/// `root` joined to each path of `files`, with the set `sets` names for it: `Guarded::targets` of a kind with one text
+/// per file.
+pub(super) fn with_sets(
+    root: &Path,
+    files: &[(String, String)],
+    sets: &BTreeMap<String, String>,
+) -> Vec<(Option<String>, PathBuf)> {
+    files
+        .iter()
+        .map(|(rel, _)| (sets.get(rel).cloned(), root.join(rel)))
+        .collect()
+}
+
+/// Note PX: the sets whose own JSON files or copies this run leaves out because the user excluded them, and those with a
+/// complex material block that is switched off. PGPatcher entries are not here: an excluded set can keep its own.
+pub(super) fn left_out(m: &AppModel) -> Vec<Omission> {
+    use super::sets::{views, SlotFill, SlotKind};
+    use engine::config::Target;
+    const EXCLUDED: &str = "left out of this export";
+    let Some(doc) = m.sets_doc.as_ref() else {
+        return vec![];
+    };
+    let mut out = vec![];
+    let mut add = |kind, set: &str, why: &str| {
+        out.push(Omission {
+            kind,
+            set: set.to_owned(),
+            why: why.to_owned(),
+            failure: false,
+        })
+    };
+    let cs = m.target == Target::Cs;
+    let mut seen = std::collections::HashSet::new();
+    // The first entry with an id decides, as in the kinds' own `prepare`.
+    for e in doc.entries().iter() {
+        if !seen.insert(engine::sets::fold_id(&e.id)) {
+            continue;
+        }
+        let excluded = !m.in_run_id(&e.id);
+        let records = [&e.cs_txst, &e.cs_mato];
+        if excluded && cs && records.into_iter().flatten().any(|b| !b.edids.is_empty()) {
+            add(FileKind::CsPbr, &e.id, EXCLUDED);
+        }
+        match &e.cm {
+            Some(b) if !b.export => add(FileKind::ComplexMaterial, &e.id, "its export is off"),
+            Some(_) if excluded => add(FileKind::ComplexMaterial, &e.id, EXCLUDED),
+            _ => {}
+        }
+        if excluded && e.xpmf.is_some() {
+            add(FileKind::Xpmf, &e.id, EXCLUDED);
+        }
+    }
+    for v in views(m).iter().filter(|v| !m.in_run(&v.key)) {
+        let own = matches!(v.slots.get(&SlotKind::Diffuse), Some(SlotFill::Own { .. }));
+        let borrows = |f: &SlotFill| matches!(f, SlotFill::Borrowed { .. });
+        if !cs && own && v.slots.values().any(borrows) {
+            add(FileKind::Copy, &v.id, EXCLUDED);
+        }
+    }
+    for id in super::cs_skin_json::left_out(m) {
+        add(FileKind::CsSkin, &id, EXCLUDED);
+    }
+    for id in super::hair_json::left_out(m) {
+        add(FileKind::Hair, &id, EXCLUDED);
+    }
+    out
 }
 
 impl AppModel {
@@ -224,7 +312,7 @@ impl AppModel {
     }
 
     /// Why this export writes no JSON of kind `P`, or `Ok`.
-    fn kind_gate<P: Guarded>(&self) -> Result<(), String> {
+    fn kind_gate<P: Guarded>(&self) -> Result<(), (FileState, String)> {
         if P::AFTER_ANY_END {
             return Ok(());
         }
@@ -233,12 +321,14 @@ impl AppModel {
 
     /// Why the JSON of a kind gated on `gate` is not written, or `Ok`. A cancel or an error always holds it back. After
     /// that a plain export needs `failed == 0`; an Also export needs it for `gate`'s phase alone (a CM gate falls back
-    /// to the PBR phase when no CM phase ran: the file sits in the PBR folder).
-    fn json_gate(&self, gate: Option<Phase>) -> Result<(), String> {
+    /// to the PBR phase when no CM phase ran: the file sits in the PBR folder). The state is that of each file held back.
+    pub(super) fn json_gate(&self, gate: Option<Phase>) -> Result<(), (FileState, String)> {
         let summary = self.export.summary.as_ref();
-        let unfinished = || "the export did not finish".to_string();
-        if self.export.error.is_some() || !summary.is_some_and(|s| s.cancelled.is_empty()) {
-            return Err(unfinished());
+        let unfinished = |state| Err((state, "the export did not finish".to_string()));
+        match summary.filter(|_| self.export.error.is_none()) {
+            None => return unfinished(FileState::Failed),
+            Some(s) if !s.cancelled.is_empty() => return unfinished(FileState::Cancelled),
+            Some(_) => {}
         }
         let Some(gate) = gate else {
             return Ok(());
@@ -247,7 +337,7 @@ impl AppModel {
             return if summary.is_some_and(|s| s.failed == 0) {
                 Ok(())
             } else {
-                Err(unfinished())
+                unfinished(FileState::Failed)
             };
         }
         let own = if self.also_phases.iter().any(|(p, _)| *p == gate) {
@@ -256,39 +346,40 @@ impl AppModel {
             Phase::Pbr
         };
         match self.also_phases.iter().find(|(p, _)| *p == own) {
-            Some((_, true)) => Err(format!("the {} phase failed", also::phase_name(own))),
+            Some((_, true)) => Err((
+                FileState::Failed,
+                format!("the {} phase failed", also::phase_name(own)),
+            )),
             _ => Ok(()),
         }
     }
 
     /// The export ended: after a clean one (see `kind_gate`) write the files of `p` under the export's approvals and
     /// record their hashes (saved, like the PGPatcher JSON's), and add each file kept as a not-written row; otherwise
-    /// only a note.
+    /// only a note. Each file's outcome is kept either way.
     pub(super) fn finish_guarded<P: Guarded>(&mut self, p: Option<P>) {
         let Some(p) = p else {
             return;
         };
-        if let Err(why) = self.kind_gate::<P>() {
-            if p.has_files() {
+        if let Err((state, why)) = self.kind_gate::<P>() {
+            let held = p.targets();
+            if !held.is_empty() {
                 self.export
                     .notes
                     .push(format!("{} not written: {why}", P::NAME));
             }
+            self.export.files.extend(held.iter().map(|(set, path)| {
+                FileOutcome::new(P::KIND.into(), set.as_deref(), path, state).because(&why)
+            }));
             return;
         }
         let recorded = match self.sets_doc.as_ref() {
             Some(d) => d.recorded_shas(P::TABLE),
             None => return,
         };
-        let export = &mut self.export;
-        let mut done = vec![];
-        let shas = p.write(
-            &recorded,
-            &export.approvals,
-            &mut export.notes,
-            &mut export.pending_rows,
-            &mut done,
-        );
+        let (mut fin, mut done) = (Finishing::default(), vec![]);
+        let shas = p.write(&recorded, &self.export.approvals, &mut fin, &mut done);
+        self.export.take_in(fin);
         // FS-C54: the files the run wrote or adopted name their records even when the hashes are the same, so the
         // sidecar is asked whether it holds them (one read under its lock); a record only the document holds is written
         // there. FS-C61: only a publish step's outcome counts, never a file that holds its text but was skipped.
@@ -392,10 +483,9 @@ mod tests {
 
     /// `guarded_write` of `text` at `path` under the records `out`: whether it wrote, and the rows it refused.
     fn write(path: &Path, out: &mut BTreeMap<String, String>) -> (bool, Vec<NotWrittenRow>) {
-        let (mut notes, mut refused) = (vec![], vec![]);
-        let kind = JsonKind::CsPbr;
-        let written = guarded_write(path, "new", kind, None, out, &mut notes, &mut refused);
-        (written, refused)
+        let mut fin = Finishing::default();
+        let file = guarded_write(path, "new", JsonKind::CsPbr, None, None, out, &mut fin);
+        (!file.state.is_failure(), fin.refused)
     }
 
     /// FS-C31 (T11 r1 Critical): a record found through the conservative fold grants only the file it was written
@@ -478,9 +568,11 @@ mod tests {
         let _hook = engine::publish::on_before_swap(&path, move || {
             std::fs::write(&late, b"late").unwrap();
         });
-        let (mut notes, mut refused) = (vec![], vec![]);
+        let mut fin = Finishing::default();
         let kind = JsonKind::CsPbr;
-        let written = guarded_write(&path, "new", kind, None, &mut out, &mut notes, &mut refused);
+        let file = guarded_write(&path, "new", kind, None, None, &mut out, &mut fin);
+        let written = !file.state.is_failure();
+        let Finishing { notes, refused, .. } = fin;
         assert!(!written, "{notes:?}");
         assert_eq!(out, before, "the record keeps the old hash");
         assert_eq!(refused.len(), 1, "{notes:?}");
@@ -503,17 +595,11 @@ mod tests {
         let seen = sha256_hex(b"edited");
         std::fs::remove_file(&path).unwrap();
         let mut out = BTreeMap::new();
-        let (mut notes, mut refused) = (vec![], vec![]);
+        let mut fin = Finishing::default();
         let kind = JsonKind::CsPbr;
-        let written = guarded_write(
-            &path,
-            "new",
-            kind,
-            Some(&seen),
-            &mut out,
-            &mut notes,
-            &mut refused,
-        );
+        let file = guarded_write(&path, "new", kind, None, Some(&seen), &mut out, &mut fin);
+        let written = !file.state.is_failure();
+        let Finishing { notes, refused, .. } = fin;
         assert!(!written, "{notes:?}");
         assert_eq!(refused.len(), 1, "{notes:?}");
         assert_eq!(
@@ -536,17 +622,11 @@ mod tests {
             std::fs::rename(&later, &dest).unwrap();
         });
         let mut out = BTreeMap::new();
-        let (mut notes, mut refused) = (vec![], vec![]);
+        let mut fin = Finishing::default();
         let kind = JsonKind::ComplexMaterial;
-        let written = guarded_write(
-            &path,
-            "text",
-            kind,
-            None,
-            &mut out,
-            &mut notes,
-            &mut refused,
-        );
+        let file = guarded_write(&path, "text", kind, None, None, &mut out, &mut fin);
+        let written = !file.state.is_failure();
+        let Finishing { notes, refused, .. } = fin;
         assert!(written, "{notes:?}");
         assert!(refused.is_empty());
         assert_eq!(std::fs::read(&path).unwrap(), b"later", "the file changed");
@@ -707,9 +787,11 @@ mod tests {
             eprintln!("skipped: symbolic links unavailable ({e})");
             return;
         }
-        let (mut notes, mut refused) = (vec![], vec![]);
+        let mut fin = Finishing::default();
         let kind = JsonKind::CsPbr;
-        let written = guarded_write(&path, "new", kind, None, &mut out, &mut notes, &mut refused);
+        let file = guarded_write(&path, "new", kind, None, None, &mut out, &mut fin);
+        let written = !file.state.is_failure();
+        let notes = fin.notes;
         assert!(written, "{notes:?}");
         let meta = std::fs::symlink_metadata(&path).unwrap();
         assert!(
@@ -744,17 +826,11 @@ mod tests {
             (Some(false), false, true)
         );
         // Control: the export adopts the file and renames it.
-        let (mut notes, mut refused, mut rec) = (vec![], vec![], BTreeMap::new());
+        let (mut fin, mut rec) = (Finishing::default(), BTreeMap::new());
         let kind = JsonKind::ComplexMaterial;
-        let written = guarded_write(
-            &path,
-            "text",
-            kind,
-            None,
-            &mut rec,
-            &mut notes,
-            &mut refused,
-        );
+        let file = guarded_write(&path, "text", kind, None, None, &mut rec, &mut fin);
+        let written = !file.state.is_failure();
+        let notes = fin.notes;
         assert!(written, "{notes:?}");
         assert_eq!(names(d.path()), ["iron_m.json"], "{notes:?}");
     }
@@ -773,17 +849,11 @@ mod tests {
             return;
         }
         let other = sha256_hex(b"the bytes the user approved");
-        let (mut notes, mut refused) = (vec![], vec![]);
+        let mut fin = Finishing::default();
         let kind = JsonKind::Xpmf;
-        let written = guarded_write(
-            &path,
-            "new",
-            kind,
-            Some(&other),
-            &mut out,
-            &mut notes,
-            &mut refused,
-        );
+        let file = guarded_write(&path, "new", kind, None, Some(&other), &mut out, &mut fin);
+        let written = !file.state.is_failure();
+        let Finishing { notes, refused, .. } = fin;
         assert!(!written, "{notes:?}");
         assert_eq!(names(d.path()), ["A.json"]);
         assert_eq!(std::fs::read(&old).unwrap(), b"old");

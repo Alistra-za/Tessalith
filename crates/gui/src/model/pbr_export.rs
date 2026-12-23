@@ -1,6 +1,6 @@
 //! Export of PBR sets (M3b spec §6): the checks that block or ask, and the JSON entries. No egui types.
 use super::bottom::Fix;
-use super::export::{Row, RowState};
+use super::export::{Finishing, Row, RowState};
 use super::sets::{
     engine_inputs, feature_slots, has_slot_clear, has_slot_link, item_output_key,
     item_output_key_in, json_files, json_keeps_fill, output_candidates, packed_owners,
@@ -16,6 +16,7 @@ use crate::pgp::settings::{blocked_by, feature_key, feature_on, Feature, Setting
 use crate::pgp::validate::validate;
 use crate::pgp::writer::{document, to_text, EntryInput};
 use engine::config::Target;
+use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
 use engine::sets::{same_id, OutputKey};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -802,22 +803,52 @@ pub struct PendingJson {
     pub path: PathBuf,
     /// Set id, the local outputs its entry depends on, and the entry.
     pub entries: Vec<(String, Vec<JsonDependency>, EntryInput)>,
-    /// Borrowed-slot copies for vanilla: (owner output, borrower path, owner job key), paths absolute (P4).
-    pub copies: Vec<(PathBuf, PathBuf, String)>,
+    /// Borrowed-slot copies for vanilla: (owner output, borrower path, owner job key, borrower set), paths absolute
+    /// (P4).
+    pub copies: Vec<(PathBuf, PathBuf, String, String)>,
     /// Note HF9: a run that leaves sets out accepts an untouched dependency present on disk.
     pub leaves_sets_out: bool,
     /// 3b-F7: entries of sets outside the run that their own checks refuse, as (set id, why); `finish` notes each as
     /// "not in JSON" and writes the rest.
     pub held: Vec<(String, String)>,
+    /// The ids of `entries` and `held` outside the run: one left out of the JSON is no failure.
+    pub outside: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Finish {
-    /// Written (or already holding these bytes), with the hash of the text.
-    Written(String),
+    /// Written (or already holding these bytes), with the hash of the text, and which of these it was.
+    Written(String, FileState),
     /// Kept: not Tessalith's, or not readable (Note LY: a not-written row).
     Refused(engine::publish::NotWritten),
+    /// A set in the run was to have its entry, but no file was written: why.
+    Failed(String),
+    /// No JSON was due.
     Nothing,
+}
+
+impl Finish {
+    /// What became of the JSON at `path`; `None` when none was due.
+    pub(super) fn outcome(&self, path: &Path) -> Option<FileOutcome> {
+        let outcome = |state| FileOutcome::new(FileKind::PgPatcher, None, path, state);
+        match self {
+            Finish::Written(_, state) => Some(outcome(*state)),
+            Finish::Refused(nw) => Some(outcome(FileState::Kept).because(nw.reason.to_string())),
+            Finish::Failed(why) => Some(outcome(FileState::Failed).because(why)),
+            Finish::Nothing => None,
+        }
+    }
+}
+
+/// The JSON and copies of an export that did not end cleanly, each in the gate's `state` for its reason `why`.
+pub(super) fn held_back(p: &PendingJson, state: FileState, why: &str) -> Vec<FileOutcome> {
+    let copies = p
+        .copies
+        .iter()
+        .map(|(_, dst, _, set)| FileOutcome::new(FileKind::Copy, Some(set), dst, state));
+    let json = (!p.entries.is_empty())
+        .then(|| FileOutcome::new(FileKind::PgPatcher, None, &p.path, state));
+    copies.chain(json).map(|f| f.because(why)).collect()
 }
 
 /// What the export about to start will write afterwards (computed when it starts, so edits made while it runs do
@@ -859,7 +890,7 @@ pub fn prepare(m: &AppModel) -> Option<PendingJson> {
                 } else {
                     format!("{stem}_{}.dds", kind.suffix())
                 };
-                copies.push((src, dout.with_file_name(name), owner_key));
+                copies.push((src, dout.with_file_name(name), owner_key, v.id.clone()));
             }
         }
         return (!copies.is_empty()).then(|| PendingJson {
@@ -869,6 +900,7 @@ pub fn prepare(m: &AppModel) -> Option<PendingJson> {
             copies,
             leaves_sets_out: m.leaves_sets_out(),
             held: vec![],
+            outside: BTreeSet::new(),
         });
     }
     // Review E1 (Task 15a): the local files the JSON names (`json_files`): a link that names a set's output is a dep as
@@ -885,14 +917,15 @@ pub fn prepare(m: &AppModel) -> Option<PendingJson> {
         let prefix = format!("{}: ", v.id);
         Some(text.strip_prefix(&prefix).unwrap_or(&text).to_string())
     };
-    let (mut entries, mut held) = (vec![], vec![]);
+    let (mut entries, mut held, mut outside) = (vec![], vec![], BTreeSet::new());
     // Design §5.1: a set with a texture-set block gets its entry only for the statics that use its diffuse.
     for v in views.iter().filter(|v| writes_entry(m, v)) {
         let commands = has_slot_link(&v.settings) || has_slot_clear(&v.settings);
-        match (commands && !m.in_run(&v.key))
-            .then(|| refused(v))
-            .flatten()
-        {
+        let left_out = !m.in_run(&v.key);
+        if left_out {
+            outside.insert(v.id.clone());
+        }
+        match (commands && left_out).then(|| refused(v)).flatten() {
             Some(why) => held.push((v.id.clone(), why)),
             None => {
                 let (e, winners) = entry_for(v, &views, &paths, m, &roots);
@@ -927,6 +960,7 @@ pub fn prepare(m: &AppModel) -> Option<PendingJson> {
         root,
         leaves_sets_out: m.leaves_sets_out(),
         held,
+        outside,
     })
 }
 
@@ -1022,39 +1056,39 @@ pub(super) fn copy_may_write(
 
 /// After a successful export, the vanilla borrowed-slot copies (P4, P22). A copy replaces only a file it wrote
 /// before (its hash is in `shas`, found by `history::record_for`, FS-C31), one the export's `approvals` name by hash, or
-/// one with the same bytes. Any other file is kept, with a note and a `Copy` row in `refused` (Note LY); a destination
-/// that appears late is kept the same way. `shas` gets the hash of each copy written; returns the copies written or
-/// adopted.
+/// one with the same bytes. Any other file is kept, with a note and a `Copy` row in `fin` (Note LY); a destination
+/// that appears late is kept the same way. `shas` gets the hash of each copy written, and `fin` each copy's outcome;
+/// returns the copies written or adopted.
 pub fn copy_files(
     p: &PendingJson,
     rows: &[Row],
     shas: &mut std::collections::BTreeMap<String, String>,
     approvals: &super::json_finish::Approvals,
-    notes: &mut Vec<String>,
-    refused: &mut Vec<super::export::NotWrittenRow>,
+    fin: &mut Finishing,
 ) -> Vec<std::path::PathBuf> {
     use super::export::{NotWrittenRow, RowKind};
     use engine::publish::{publish, NotWrittenReason, Outcome};
     let mut done = vec![];
-    for (src, dst, owner_key) in &p.copies {
+    for (src, dst, owner_key, set) in &p.copies {
+        let outcome = |state| FileOutcome::new(FileKind::Copy, Some(set), dst, state);
+        let failed = |fin: &mut Finishing, why: String| {
+            fin.notes.push(format!(
+                "could not copy {} → {} ({why})",
+                src.display(),
+                dst.display()
+            ));
+            fin.files.push(outcome(FileState::Failed).because(why));
+        };
         if !owner_key.is_empty() {
             if let Err(why) = dep_ok(p, rows, owner_key, src, None) {
-                notes.push(format!(
-                    "could not copy {} → {} ({why})",
-                    src.display(),
-                    dst.display()
-                ));
+                failed(fin, why);
                 continue;
             }
         }
         let bytes = match std::fs::read(src) {
             Ok(b) => b,
             Err(e) => {
-                notes.push(format!(
-                    "could not copy {} → {} ({e}; not exported?)",
-                    src.display(),
-                    dst.display()
-                ));
+                failed(fin, format!("{e}; not exported?"));
                 continue;
             }
         };
@@ -1066,46 +1100,59 @@ pub fn copy_files(
             super::history::record_for(shas, dst),
         );
         match publish(dst, &bytes, &claim, None) {
-            Ok(Outcome::Done { sha256, .. }) => {
+            Ok(Outcome::Done { kind, sha256, .. }) => {
                 super::history::put_record(shas, dst, sha256);
-                notes.push(format!("copied {} → {}", src.display(), dst.display()));
-                done.push(dst.clone());
+                fin.notes
+                    .push(format!("copied {} → {}", src.display(), dst.display()));
+                fin.add(outcome(kind.into()), &mut done);
             }
             Ok(Outcome::NotWritten(entry)) => {
-                notes.push(match &entry.reason {
+                fin.files
+                    .push(outcome(FileState::Kept).because(entry.reason.to_string()));
+                fin.notes.push(match &entry.reason {
                     NotWrittenReason::Unreadable(e) => {
                         format!("{} kept: it could not be read ({e})", dst.display())
                     }
                     why => format!("{} kept as edited outside Tessalith ({why})", dst.display()),
                 });
-                refused.push(NotWrittenRow {
+                fin.refused.push(NotWrittenRow {
                     kind: RowKind::Copy,
                     entry,
                     selected: false,
                 });
             }
-            Err(e) => notes.push(format!(
-                "could not copy {} → {} ({e})",
-                src.display(),
-                dst.display()
-            )),
+            Err(e) => failed(fin, e.to_string()),
         }
     }
     done
 }
 
-/// The PGPatcher JSON text `finish` writes after a run with these `rows`, and its entry count; `None` (with its note)
-/// when it writes none.
+/// The PGPatcher JSON text `finish` writes after a run with these `rows`, and its entry count. `Err` (with its note)
+/// when it writes none: why, or `None` when no set in the run was to have an entry. Each set left out of the text is an
+/// omission in `fin`.
 pub(super) fn json_text(
     p: &PendingJson,
     rows: &[Row],
-    notes: &mut Vec<String>,
-) -> Option<(String, usize)> {
+    fin: &mut Finishing,
+) -> Result<(String, usize), Option<String>> {
+    let omit = |fin: &mut Finishing, id: &str, why: String| {
+        fin.notes.push(format!("not in JSON: {id} ({why})"));
+        fin.omissions.push(Omission {
+            kind: FileKind::PgPatcher,
+            set: id.to_owned(),
+            why,
+            failure: !p.outside.contains(id),
+        });
+    };
+    let not_written = |fin: &mut Finishing, why: String| {
+        fin.notes.push(format!("PGPatcher JSON not written: {why}"));
+        why
+    };
     for (id, why) in &p.held {
-        notes.push(format!("not in JSON: {id} ({why})"));
+        omit(fin, id, why.clone());
     }
     if p.entries.is_empty() {
-        return None;
+        return Err(None);
     }
     let mut kept = vec![];
     for (id, deps, e) in &p.entries {
@@ -1123,38 +1170,41 @@ pub(super) fn json_text(
         {
             None => {
                 for key in crate::pgp::prefix::malformed_colours(&e.settings) {
-                    notes.push(format!(
+                    fin.notes.push(format!(
                         "{id}: {key} is not a colour (an array of three numbers), so it is left out of the PGPatcher JSON"
                     ));
                 }
                 kept.push(e.clone());
             }
-            Some(why) => notes.push(format!("not in JSON: {id} ({why})")),
+            Some(why) => omit(fin, id, why),
         }
     }
     // DECISIONS AF1: delete sections alone would strip vanilla shapes with no PBR replacement; keep the old JSON.
     if p.entries.iter().all(|(_, _, e)| e.section) {
-        notes.push(
-            "PGPatcher JSON not written: there is no PBR set, and delete sections alone are not written".into(),
+        not_written(
+            fin,
+            "there is no PBR set, and delete sections alone are not written".into(),
         );
-        return None;
+        return Err(None);
     }
     if kept.iter().all(|e| e.section) {
-        notes.push(
-            "PGPatcher JSON not written: no PBR set exported completely (the previous JSON is kept; delete sections alone would remove shapes with no PBR replacement)"
+        let why = not_written(
+            fin,
+            "no PBR set exported completely (the previous JSON is kept; delete sections alone would remove shapes with no PBR replacement)"
                 .into(),
         );
-        return None;
+        let in_run = |id: &String, e: &EntryInput| !e.section && !p.outside.contains(id);
+        let due = p.entries.iter().any(|(id, _, e)| in_run(id, e));
+        return Err(due.then_some(why));
     }
     let doc = document(&kept);
     if let Err(errs) = validate(&doc.to_value()) {
-        notes.push(format!(
-            "PGPatcher JSON not written: it does not validate ({})",
-            errs[0]
-        ));
-        return None;
+        return Err(Some(not_written(
+            fin,
+            format!("it does not validate ({})", errs[0]),
+        )));
     }
-    Some((to_text(&doc), kept.len()))
+    Ok((to_text(&doc), kept.len()))
 }
 
 /// After a successful export: the JSON of the sets that fully exported (spec §6.1, §6.4), published (Note LY, spec
@@ -1166,11 +1216,12 @@ pub fn finish(
     rows: &[Row],
     recorded: Option<&str>,
     approved: Option<&str>,
-    notes: &mut Vec<String>,
+    fin: &mut Finishing,
 ) -> Finish {
     use engine::publish::{publish, Claim, Outcome};
-    let Some((text, kept)) = json_text(p, rows, notes) else {
-        return Finish::Nothing;
+    let (text, kept) = match json_text(p, rows, fin) {
+        Ok(t) => t,
+        Err(why) => return why.map_or(Finish::Nothing, Finish::Failed),
     };
     let claim = Claim {
         recorded_sha256: recorded,
@@ -1179,26 +1230,26 @@ pub fn finish(
     };
     let twin = super::history::case_twin(&p.path);
     match publish(&p.path, text.as_bytes(), &claim, None) {
-        Ok(Outcome::Done { sha256, .. }) => {
+        Ok(Outcome::Done { kind, sha256, .. }) => {
             if let Some(old) = twin {
                 if let Err(e) = super::history::fix_case(&old, &p.path) {
-                    notes.push(format!(
+                    fin.notes.push(format!(
                         "PGPatcher JSON {}: its old spelling was left: {e}",
                         p.path.display()
                     ));
                 }
             }
-            notes.push(format!(
+            fin.notes.push(format!(
                 "PGPatcher JSON written: {} ({})",
                 p.path.display(),
                 super::code_text::counted(kept, "entry", "entries")
             ));
-            Finish::Written(sha256)
+            Finish::Written(sha256, kind.into())
         }
         Ok(Outcome::NotWritten(nw)) => Finish::Refused(nw),
         Err(e) => {
-            notes.push(format!("PGPatcher JSON not written: {e}"));
-            Finish::Nothing
+            fin.notes.push(format!("PGPatcher JSON not written: {e}"));
+            Finish::Failed(e.to_string())
         }
     }
 }
@@ -1293,6 +1344,7 @@ mod tests {
             copies: vec![],
             leaves_sets_out: false,
             held: vec![],
+            outside: Default::default(),
         };
         let row = |state| Row {
             job_key: "g/a.dds".into(),
@@ -1316,9 +1368,15 @@ mod tests {
             root: Default::default(),
             path: PathBuf::new(),
             entries: vec![],
-            copies: vec![(src.to_path_buf(), dst.to_path_buf(), String::new())],
+            copies: vec![(
+                src.to_path_buf(),
+                dst.to_path_buf(),
+                String::new(),
+                "borrower".into(),
+            )],
             leaves_sets_out: false,
             held: vec![],
+            outside: Default::default(),
         }
     }
 
@@ -1336,15 +1394,15 @@ mod tests {
             std::fs::create_dir_all(q.parent().unwrap()).unwrap();
             std::fs::write(&q, b"late").unwrap();
         });
-        let (mut shas, mut notes, mut refused) = (Default::default(), vec![], vec![]);
+        let (mut shas, mut fin) = (Default::default(), Finishing::default());
         copy_files(
             &copy_only(&src, &dst),
             &[],
             &mut shas,
             &Default::default(),
-            &mut notes,
-            &mut refused,
+            &mut fin,
         );
+        let Finishing { notes, refused, .. } = fin;
         assert_eq!(std::fs::read(&dst).unwrap(), b"late", "{notes:?}");
         assert!(shas.is_empty(), "no record for a file kept: {shas:?}");
         assert_eq!(refused.len(), 1, "{notes:?}");
@@ -1365,15 +1423,15 @@ mod tests {
         std::fs::write(&src, b"owner bytes").unwrap();
         std::fs::write(d.path().join("out"), b"a file, not a folder").unwrap();
         let dst = d.path().join("out").join("borrower_n.dds");
-        let (mut shas, mut notes, mut refused) = (Default::default(), vec![], vec![]);
+        let (mut shas, mut fin) = (Default::default(), Finishing::default());
         copy_files(
             &copy_only(&src, &dst),
             &[],
             &mut shas,
             &Default::default(),
-            &mut notes,
-            &mut refused,
+            &mut fin,
         );
+        let Finishing { notes, refused, .. } = fin;
         let want = format!("could not copy {} → {} (", src.display(), dst.display());
         assert!(notes.iter().any(|n| n.starts_with(&want)), "{notes:?}");
         assert!(shas.is_empty() && refused.is_empty());
@@ -1388,7 +1446,7 @@ mod tests {
         let (one, two) = (d.path().join("one_n.dds"), d.path().join("two_n.dds"));
         let mut p = copy_only(&src, &one);
         p.copies
-            .push((src.clone(), two.clone(), "o/owner.dds".into()));
+            .push((src.clone(), two.clone(), "o/owner.dds".into(), "two".into()));
         p.copies[0].2 = "o/owner.dds".into();
         let row = |state| Row {
             job_key: "o/owner.dds".into(),
@@ -1401,15 +1459,9 @@ mod tests {
             // Done, but the file is not there to read.
             (vec![row(RowState::UpToDate)], "not exported yet"),
         ] {
-            let (mut shas, mut notes, mut refused) = (Default::default(), vec![], vec![]);
-            copy_files(
-                &p,
-                &rows,
-                &mut shas,
-                &Default::default(),
-                &mut notes,
-                &mut refused,
-            );
+            let (mut shas, mut fin) = (Default::default(), Finishing::default());
+            copy_files(&p, &rows, &mut shas, &Default::default(), &mut fin);
+            let notes = fin.notes;
             for dst in [&one, &two] {
                 let want = format!("could not copy {} → {} (", src.display(), dst.display());
                 assert!(
@@ -1421,15 +1473,15 @@ mod tests {
         // The owner exports, then cannot be read (a folder stands at its path).
         std::fs::create_dir(&src).unwrap();
         let rows = [row(RowState::Done { passed: true })];
-        let mut notes = vec![];
+        let mut fin = Finishing::default();
         copy_files(
             &p,
             &rows,
             &mut Default::default(),
             &Default::default(),
-            &mut notes,
-            &mut vec![],
+            &mut fin,
         );
+        let notes = fin.notes;
         let want = format!("could not copy {} → {} (", src.display(), two.display());
         assert!(notes.iter().any(|n| n.starts_with(&want)), "{notes:?}");
     }

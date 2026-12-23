@@ -17,7 +17,7 @@ const FILE: &str = "SKSE/Plugins/XPMF/tessalith_rock01.json";
 
 /// As `xpmf_json.rs`: `support::pbr_opened` (rock01 auto PBR Landscape on CS) with a `_noise` and a `_detail` and a
 /// `cs_mato` block `[MatoA, MatoB]`; no `[sets.xpmf]` block yet.
-fn opened(dir: &Path) -> AppModel {
+pub(crate) fn opened(dir: &Path) -> AppModel {
     let r = dir.join("textures/landscape");
     std::fs::create_dir_all(&r).unwrap();
     ImageBuffer::from_fn(64, 64, |x, y| Luma([((x + y) * 2) as u8]))
@@ -33,7 +33,7 @@ fn opened(dir: &Path) -> AppModel {
     m
 }
 
-fn set_block(m: &mut AppModel, b: Option<Json>) {
+pub(crate) fn set_block(m: &mut AppModel, b: Option<Json>) {
     let b = b.map(|v| v.as_object().unwrap().clone());
     m.sets_doc.as_mut().unwrap().set_xpmf(ID, b);
 }
@@ -178,9 +178,9 @@ fn an_orphaned_profile_is_left_in_place_with_a_note() {
 
 /// As `opened`, but the set lives under `textures/pbr/landscape/`, so the Vanilla folder's paths differ from the PBR
 /// folder's (TA12): set `pbr/landscape/rock01`, shader PBR Landscape, with a `cs_mato` block.
-const PBR_ID: &str = "pbr/landscape/rock01";
+pub(crate) const PBR_ID: &str = "pbr/landscape/rock01";
 
-fn opened_pbr_dir(dir: &Path) -> AppModel {
+pub(crate) fn opened_pbr_dir(dir: &Path) -> AppModel {
     opened_pbr_dir_with(dir, |_| {})
 }
 
@@ -370,15 +370,10 @@ fn a_refused_profile_does_not_orphan_the_recorded_vanilla_copy() {
     std::fs::write(&path, "{}\n").unwrap();
     let rec: std::collections::BTreeMap<String, String> =
         [(record_key(&path), sha256_of(&path).unwrap())].into();
-    let mut notes = vec![];
-    let out = sdc_gui::model::xpmf_json::finish(
-        &p,
-        &rec,
-        &Default::default(),
-        &mut notes,
-        &mut vec![],
-        &mut vec![],
-    );
+    let mut fin = sdc_gui::model::export::Finishing::default();
+    let out =
+        sdc_gui::model::xpmf_json::finish(&p, &rec, &Default::default(), &mut fin, &mut vec![]);
+    let notes = fin.notes;
     assert!(
         !notes.iter().any(|n| n.contains("no set writes")),
         "{notes:?}"

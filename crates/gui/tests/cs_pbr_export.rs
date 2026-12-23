@@ -133,7 +133,7 @@ fn names(dir: &std::path::Path) -> Vec<String> {
     v
 }
 
-fn with_blocks(d: &std::path::Path) -> AppModel {
+pub(crate) fn with_blocks(d: &std::path::Path) -> AppModel {
     let mut m = pbr_opened_plain(d);
     m.add_cs_block(ROCK, Kind::Txst);
     m.set_cs_edids(
@@ -344,16 +344,11 @@ fn a_hand_edited_old_case_file_survives_the_rename() {
         notes: vec![],
         refused: vec![],
         scoped: false,
+        ..Default::default()
     };
-    let mut notes = vec![];
-    finish(
-        &p,
-        &shas,
-        &Default::default(),
-        &mut notes,
-        &mut vec![],
-        &mut vec![],
-    );
+    let mut fin = sdc_gui::model::export::Finishing::default();
+    finish(&p, &shas, &Default::default(), &mut fin, &mut vec![]);
+    let notes = fin.notes;
     assert!(
         names(&d.path().join("PBRTextureSets")).contains(&"landscapeRock01.json".to_string()),
         "the old-case file is kept"
@@ -585,16 +580,17 @@ fn an_unrecorded_unreadable_old_case_file_survives_the_rename() {
         notes: vec![],
         refused: vec![],
         scoped: false,
+        ..Default::default()
     };
-    let mut notes = vec![];
+    let mut fin = sdc_gui::model::export::Finishing::default();
     finish(
         &p,
         &Default::default(),
         &Default::default(),
-        &mut notes,
-        &mut vec![],
+        &mut fin,
         &mut vec![],
     );
+    let notes = fin.notes;
     drop(held);
     assert_eq!(
         std::fs::read_to_string(&old).ok().as_deref(),
