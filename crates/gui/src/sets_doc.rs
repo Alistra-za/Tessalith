@@ -135,7 +135,7 @@ fn put_side_records(
 
 /// The values of a project text without the hash records `side` holds: comments, spelling and layout don't count, and
 /// neither does an empty `[project]`. `None` when it does not parse.
-fn values_beside_records(side: &serde_json::Map<String, Json>, text: &str) -> Option<toml::Table> {
+fn values_beside_records(side: &serde_json::Map<String, Json>, text: &str) -> Option<toml::Value> {
     let mut doc: toml::Table = toml::from_str(text).ok()?;
     let project = doc
         .entry("project")
@@ -147,7 +147,21 @@ fn values_beside_records(side: &serde_json::Map<String, Json>, text: &str) -> Op
             }
         }
     }
-    Some(doc)
+    Some(doc.into())
+}
+
+/// `a == b`, but a `nan` equals a `nan`: the window keeps one it can't use.
+fn same_toml(a: &toml::Value, b: &toml::Value) -> bool {
+    use toml::Value::{Array, Float, Table};
+    match (a, b) {
+        (Float(a), Float(b)) => a == b || (a.is_nan() && b.is_nan()),
+        (Array(a), Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_toml(a, b)),
+        (Table(a), Table(b)) => {
+            let same = |(k, a)| b.get(k).is_some_and(|b| same_toml(a, b));
+            a.len() == b.len() && a.iter().all(same)
+        }
+        _ => a == b,
+    }
 }
 
 /// `table` with one kind's delta applied per path: a hash recorded, `None` forgotten (`record_changes`, FS-C55).
@@ -1107,7 +1121,8 @@ impl SetsDoc {
         let keys = strip_removed_keys(&mut doc);
         // Before the records go in: a table they replace loses its spelling and comments.
         let values = values_beside_records(&self.side, &doc.to_string());
-        let same = values.is_some() && values == values_beside_records(&self.side, &self.text());
+        let own = values_beside_records(&self.side, &self.text());
+        let same = values.zip(own).is_some_and(|(a, b)| same_toml(&a, &b));
         if same || text.trim().is_empty() {
             return Some((None, keys));
         }
@@ -3368,6 +3383,28 @@ fn is_id(t: &Table, lower: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nan_is_the_same_value_and_nothing_else_is_looser() {
+        let same = |a: &str, b: &str| {
+            let [a, b] = [a, b].map(|t| toml::from_str::<toml::Table>(t).unwrap().into());
+            same_toml(&a, &b)
+        };
+        assert!(same(
+            "a = nan\nb = [{ c = nan }]",
+            "b = [{ c = nan }]\na = nan"
+        ));
+        for (a, b) in [
+            ("a = nan", "a = 1.0"),
+            ("a = 1", "a = 1.0"),
+            ("a = [1, 2]", "a = [2, 1]"),
+            ("a = [1]", "a = [1, 2]"),
+            ("a = 1", "a = 1\nb = 2"),
+            ("a = 1\nb = 2", "a = 1"),
+        ] {
+            assert!(!same(a, b), "{a} / {b}");
+        }
+    }
     use serde_json::json;
 
     fn mark_key(n: usize) -> IntendedKey {

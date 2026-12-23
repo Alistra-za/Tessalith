@@ -488,7 +488,7 @@ fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
         out.push(general(super::target_mod::TARGET_IS_EXPORT.into()));
     }
     // Note HF9: a set outside the run gates nothing; the project-wide checks below still block.
-    for v in set_views(m).iter().filter(|v| m.in_run(&v.key)) {
+    for v in set_views(m).iter().filter(|v| m.view_in_run(v)) {
         // A value CS would reject voids the whole `.csskin.json`; it is not a PGPatcher entry, so it comes first.
         if m.target == Target::Cs && v.skin {
             for (k, why) in super::skin::bad_skin_values(&m.skin_values(&v.id)) {
@@ -521,7 +521,7 @@ fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
                 let (_, paths) = engine_inputs(m);
                 for v in views
                     .iter()
-                    .filter(|v| v.json && m.pgp_entry_wanted(v) && m.in_run(&v.key))
+                    .filter(|v| v.json && m.pgp_entry_wanted(v) && m.view_in_run(v))
                 {
                     for text in unresolved_texts(v, &views, &paths, m) {
                         out.push(issue(v, text));
@@ -730,7 +730,7 @@ fn build_asks(m: &AppModel) -> Vec<ExportIssue> {
     }
     set_views(m)
         .iter()
-        .filter(|v| v.json && m.in_run(&v.key))
+        .filter(|v| v.json && m.view_in_run(v))
         .flat_map(|v| {
             let derived = v.derived_match.as_deref().unwrap_or("");
             pitfalls(&v.settings, derived)
@@ -936,7 +936,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson>
         if for_export && !m.view_in_run(v) {
             outside.insert(v.id.clone());
         }
-        match (commands && !m.in_run(&v.key))
+        match (commands && !m.view_in_run(v))
             .then(|| refused(v))
             .flatten()
         {

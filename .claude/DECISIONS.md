@@ -3750,7 +3750,7 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
   - **A change that leaves no path writes the empty table.** Without it the next open would read the removed records from the document's old copy.
 - **PX2 No table is started from the document when `sdc-project.toml` changed on disk.** The new table starts from this window's document (PX1) and would hide a record another window saved in the file since. Both writers, an export's own record and a `Sidecar` row's Overwrite, then give an error and leave the sidecar as it was (`SetsDoc::merged`). A table that exists takes its changes without this check.
   - **An Overwrite** keeps its row and opens the "changed on disk" dialog. Its Reload and its Overwrite both move the project's revision, so the row then asks for a new export.
-  - **An export's record** stays in this window's document. Saving it opens the same dialog.
+  - **An export's record** stays in this window's document when the document can be written. Saving it opens the same dialog.
 - **PX3 The window takes the sidecar's records in at an open or a reload.** The document stays clean, and the records reach `sdc-project.toml` with the next real save, the one at the start of an export included.
 
 **Crash backups of `sdc-project.toml` (FB5, IO4)**
@@ -3781,7 +3781,7 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
 
 **One outcome per due file and set (`engine::outcome`)**
 
-- **PX10 `ExportModel::files` holds each JSON file and borrowed copy the export was to write.** Its state is created, replaced, current, kept, failed or cancelled, and the last three are failures. No DDS file is in it.
+- **PX10 `ExportModel::files` holds each JSON file and borrowed copy the export was to write.** Its state is created, replaced, current, kept, failed or cancelled, and the last three are failures. The DDS files the engine converts are not in it; the borrowed copies are.
 - **PX11 `ExportModel::omissions` holds each set without its file or PGPatcher entry, with the reason.** It is no failure when the user chose it: a set left out of the export, a complex material block with its export off, `statics = never`, or a Vanilla XPMF copy of a set that skips Vanilla and CM. Everything else is a failure.
   - A set in the run that needs the mesh scan and has no readable one is a failure, because the PGPatcher JSON lacks an entry the user asked for.
   - Whether a set is in the export is asked by its key, and for a card without files of its own, which has none, by its id.

@@ -2193,6 +2193,34 @@ fn an_excluded_keyless_set_is_no_failure() {
     assert_eq!((o.why.as_str(), o.failure), ("not exported yet", false));
     let json = |f: &&engine::outcome::FileOutcome| f.kind == FileKind::PgPatcher;
     assert_eq!(m.export.files.iter().find(json), None, "nothing was due");
+    // Asked for by name the group is exported, so the same lack is a failure.
+    let by_name = |m: &mut AppModel| {
+        idle_long(m);
+        m.export_group("Out");
+        if m.review.is_some() {
+            m.export_from_review();
+        }
+        idle_long(m);
+        assert!(m.export.summary.is_some(), "{}", m.status_line);
+        let of = m.export.omissions.iter();
+        let of = of.filter(|o| o.kind == FileKind::PgPatcher && o.set == id);
+        of.map(|o| (o.why.clone(), o.failure)).collect::<Vec<_>>()
+    };
+    let lender = m.root.clone().unwrap().join("textures/pbr/arm/steel.png");
+    let good = std::fs::read(&lender).unwrap();
+    m.before_export_worker = Some(|m| {
+        let lender = m.root.as_ref().unwrap().join("textures/pbr/arm/steel.png");
+        std::fs::write(lender, b"bad").unwrap();
+    });
+    let o = by_name(&mut m);
+    assert!(
+        o.len() == 1 && o[0].0.starts_with("failed: ") && o[0].1,
+        "{o:?}"
+    );
+    let failed = m.export.files.iter().find(json).map(|f| f.state);
+    assert_eq!(failed, Some(engine::outcome::FileState::Failed));
+    std::fs::write(&lender, good).unwrap();
+    m.replan();
     // With a texture-set block, statics on Auto and no scan.
     m.add_cs_block(&id, Kind::Txst);
     let o = entry(&mut m);
@@ -2201,4 +2229,18 @@ fn an_excluded_keyless_set_is_no_failure() {
         "{o:?}"
     );
     assert!(!o.failure);
+    m.set_cs_edids(&id, Kind::Txst, &["Borrower".into()]);
+    let o = by_name(&mut m);
+    assert!(o.len() == 1 && o[0].1, "{o:?}");
+    let own = m.output_root().join("PBRTextureSets/Borrower.json");
+    assert!(own.is_file(), "its own file too: {:?}", m.export.notes);
+    // Its problems stop the export that takes it, and no other.
+    let blocks = |m: &AppModel| sdc_gui::model::pbr_export::export_blocks(m).len();
+    m.remove_cs_block(&id, Kind::Txst);
+    m.set_json_value(&id, "parallax", Some(serde_json::json!(true)));
+    idle_long(&mut m);
+    assert_eq!(blocks(&m), 0);
+    m.export_group("Out");
+    assert!(m.review.is_some(), "guard");
+    assert_eq!(blocks(&m), 1);
 }

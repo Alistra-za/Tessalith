@@ -1,8 +1,9 @@
 //! Note HF9/HF10: the export scope (Export set, Export group, Export N sets) and what a run leaves out: the request's
 //! `write_only`, the untouched-file check, orphan reports, and the scope's life.
-use super::sets::{set_views, SlotFill};
+use super::sets::{set_views, SetView, SlotFill};
 use super::AppModel;
 use engine::sets::{same_id, set_id, set_key};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -22,13 +23,18 @@ impl AppModel {
         self.in_run(&engine::sets::set_key(&self.sets_root(), id))
     }
 
-    /// `in_run` for `v`. One without files of its own has no key, and its group and scope know it by its id.
-    pub(super) fn view_in_run(&self, v: &super::sets::SetView) -> bool {
+    /// The key `v`'s group and scope know it by: one without files of its own has none, so it is made from its id.
+    fn run_key<'a>(&self, v: &'a SetView) -> Cow<'a, str> {
         if v.key.is_empty() {
-            self.in_run_id(&v.id)
+            set_key(&self.sets_root(), &v.id).into()
         } else {
-            self.in_run(&v.key)
+            (&*v.key).into()
         }
+    }
+
+    /// `in_run` for `v`.
+    pub(super) fn view_in_run(&self, v: &SetView) -> bool {
+        self.in_run(&self.run_key(v))
     }
 
     /// The Export set / group / N sets that Review or the running export is for.
@@ -198,7 +204,7 @@ impl AppModel {
         let keys = set_views(self)
             .iter()
             .filter(|v| g.sets.iter().any(|s| same_id(s, &v.id)))
-            .map(|v| v.key.clone())
+            .map(|v| self.run_key(v).into_owned())
             .collect();
         self.export_sets(keys, format!("Export group {}", g.name));
     }
@@ -210,7 +216,7 @@ impl AppModel {
         let excluded = self.excluded_sets();
         let mut todo: Vec<String> = keys.iter().cloned().collect();
         while let Some(k) = todo.pop() {
-            let Some(v) = views.iter().find(|v| v.key == k) else {
+            let Some(v) = views.iter().find(|v| self.run_key(v) == k) else {
                 continue;
             };
             // Review E1 (Task 15a): a `slotN` link that names a set's output brings that set in as a borrow does.
@@ -222,8 +228,9 @@ impl AppModel {
                 let Some(h) = views.iter().find(|h| same_id(&h.id, from)) else {
                     continue;
                 };
-                if !excluded.contains(&h.key) && keys.insert(h.key.clone()) {
-                    todo.push(h.key.clone());
+                let h = self.run_key(h);
+                if !excluded.contains(&*h) && keys.insert(h.to_string()) {
+                    todo.push(h.into_owned());
                 }
             }
         }

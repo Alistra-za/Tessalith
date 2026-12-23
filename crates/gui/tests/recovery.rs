@@ -1234,7 +1234,16 @@ fn a_newest_sets_recovery_with_only_older_hashes_leaves_the_older_edit() {
             format!("{hashes}lock_cubemap = true\n"),
         ),
         ("empty", String::new()),
+        ("a nan", hashes.clone()),
     ] {
+        // A nan is no other number, itself included.
+        let nan = if name == "a nan" {
+            "coat_strength = nan\nparams = [1.0, { x = nan }]\n"
+        } else {
+            ""
+        };
+        let (saved, newest) = (format!("{saved}{nan}"), format!("{newest}{nan}"));
+        let hashes = format!("{hashes}{nan}");
         let d = tempfile::tempdir().unwrap();
         let root = mod_folder(d.path());
         let file = root.join("sdc-project.toml");

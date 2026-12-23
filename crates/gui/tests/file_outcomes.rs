@@ -822,6 +822,20 @@ fn outcome_data_costs_nothing_where_there_is_none() {
     let asked = hot_calls(Hot::RunAsks);
     entries(&m);
     assert_eq!(hot_calls(Hot::RunAsks) - asked, 0);
+    // Without a scan the CS PBR preview has a note for the set, and asks no more than it does with statics Always.
+    let cs_asks = |m: &AppModel| {
+        let asked = hot_calls(Hot::RunAsks);
+        let notes = sdc_gui::model::cs_pbr_export::prepare(m).unwrap().notes;
+        (notes.len(), hot_calls(Hot::RunAsks) - asked)
+    };
+    cs_asks(&m);
+    let (none, always) = cs_asks(&m);
+    m.set_cs_statics(ROCK, sdc_gui::model::cs_pbr::Statics::Auto);
+    idle_long(&mut m);
+    cs_asks(&m);
+    assert_eq!(cs_asks(&m), (none + 1, always));
+    m.set_cs_statics(ROCK, sdc_gui::model::cs_pbr::Statics::Always);
+    idle_long(&mut m);
     let indexed = hot_calls(Hot::OutcomesIndexed);
     export(&mut m);
     let kinds: Vec<_> = m.export.files.iter().map(|f| f.kind).collect();

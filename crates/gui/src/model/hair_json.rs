@@ -387,11 +387,14 @@ impl PendingHair {
         recorded: Option<&str>,
         notes: &mut Vec<String>,
     ) -> Result<Option<HairState>, String> {
+        // A partial run cannot tell whether a JSON of no texture still names its flow, but a "packed" one is wrong here.
+        let clears = recorded.is_some() && (!r.gone || !self.partial || was_packed(recorded));
+        let cleared = clears.then_some(HairState::Cleared);
         match on_disk(&r.normal)? {
             Some(Subtype::HairNormalFlow) => return Ok(Some(HairState::Packed)),
             Some(st) if takes_flow(st) => {}
-            // It takes no flow, so whatever Tessalith's JSON said before is wrong now.
-            Some(Subtype::Msn) => return Ok(recorded.map(|_| HairState::Cleared)),
+            // It takes no flow, whatever Tessalith's JSON said before.
+            Some(Subtype::Msn) => return Ok(cleared),
             // Beside any other type (a complex material) the JSON is another kind's.
             Some(_) => return Ok(None),
             None => {
@@ -416,9 +419,7 @@ impl PendingHair {
                 }
             }
         }
-        // A partial run cannot tell whether a JSON of no texture still names its flow, but a "packed" one is wrong here.
-        let clears = recorded.is_some() && (!r.gone || !self.partial || was_packed(recorded));
-        Ok(clears.then_some(HairState::Cleared))
+        Ok(cleared)
     }
 }
 

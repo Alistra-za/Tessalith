@@ -221,7 +221,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCs> {
             Some(StaticsStatus::NoScan(e)) if !crate::model::sets::is_pbr_landscape(&v) => {
                 let why = for_export.then(|| format!("the scan database cannot be read ({e})"));
                 no_scan.push(e);
-                (why, m.view_in_run(&v))
+                (why, for_export && m.view_in_run(&v))
             }
             Some(StaticsStatus::Never) => (for_export.then(|| "statics = never".into()), false),
             _ => continue,

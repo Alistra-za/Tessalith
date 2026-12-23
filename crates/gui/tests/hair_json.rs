@@ -957,6 +957,35 @@ fn a_partial_export_clears_only_a_wrong_flag_of_a_gone_texture() {
     }
 }
 
+/// The same for a normal that became a model-space one, whose JSON is cleared already: a run of another set keeps it as it
+/// is. One put back to "packed" is wrong and corrected.
+#[test]
+fn a_partial_export_leaves_a_cleared_model_space_json_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), true);
+    let hair = d.path().join("textures/hair");
+    textures(&hair, "keep", false);
+    m.replan();
+    export(&mut m);
+    let json = out(&m, X_N).with_extension("json");
+    pack(&mut m, X_FLOW, false);
+    m.set_field("hair/x_n.png", "subtype", serde_json::json!("msn"));
+    // Kept as edited, so the record still says packed.
+    std::fs::write(&json, "{}").unwrap();
+    export(&mut m);
+    std::fs::write(&json, PACKED).unwrap();
+    remove_x(&mut m, &hair, &["x.png", "x_n.png", "x_flow.png"]);
+    for (listed, states) in [(1, vec![FileState::Replaced]), (0, vec![])] {
+        scope_to(&mut m, "keep");
+        assert_eq!(lines(&m).len(), listed);
+        m.export_from_review();
+        idle_long(&mut m);
+        check(&m, X_N, false, Some(CLEARED));
+        let got: Vec<_> = m.export.files.iter().map(|f| f.state).collect();
+        assert_eq!(got, states);
+    }
+}
+
 #[test]
 fn an_also_export_writes_it_only_in_the_main_folder() {
     let d = tempfile::tempdir().unwrap();
