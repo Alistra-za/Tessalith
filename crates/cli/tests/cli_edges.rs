@@ -175,6 +175,7 @@ fn partial_outranks_validation_failed_and_fatal_outranks_partial() {
     let o = sdc()
         .args([
             "convert",
+            "--verbose",
             "--recursive",
             "--set",
             "file:**/a.png.subtype=diffuse",
@@ -218,7 +219,9 @@ fn zero_mem_budget_is_a_usage_error() {
         assert_eq!(code(&o), 2, "{zero}: {}", stderr(&o));
         assert!(stderr(&o).contains("--mem-budget"), "{}", stderr(&o));
         assert!(stderr(&o).contains("greater than 0"), "{}", stderr(&o));
-        assert!(o.stdout.is_empty(), "no events before the batch starts");
+        let ev = events(&o);
+        assert_eq!(ev.len(), 1, "no events before the batch starts");
+        assert_eq!(ev[0]["kind"], "error");
         assert!(!out.exists());
     }
     // A real budget still works.
@@ -412,7 +415,9 @@ fn non_ascii_paths_round_trip() {
         );
     }
     // The record lookup finds them again: nothing is converted twice.
-    let o = convert(&d.path().join("in"), &out, &[]).output().unwrap();
+    let o = convert(&d.path().join("in"), &out, &["--verbose"])
+        .output()
+        .unwrap();
     assert_eq!(code(&o), 0, "{}", stderr(&o));
     let done = batch_done(&o);
     assert_eq!(

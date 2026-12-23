@@ -2093,6 +2093,7 @@ fn same_identity_fails_when_any_compared_field_differs() {
         params: Default::default(),
         sets: derive_sets(&cs, &BTreeSet::new()).0,
         drop: vec![],
+        left_out: Default::default(),
         scanned: false,
     });
     let vp = e.plan(vreq, &rep, &CancelToken::default()).unwrap();

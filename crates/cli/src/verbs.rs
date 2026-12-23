@@ -4,15 +4,20 @@
 //! JSON (`inspect`: the plan's events and one `dds_info` object per DDS; `validate`: one `dds_validation`
 //! object per file) and `validate`'s human report moves to stderr.
 use crate::args::*;
-use crate::human::{skip_line, warning_line};
-use engine::api::{CancelToken, Engine, EngineError};
+use crate::errors::unknown_subtype;
+use crate::human::{skip_line, warning_line, TeeSink};
+use crate::summary::{DdsFiles, Outcome, Progress, Summary};
+use engine::api::{unmatched_key_line, BatchRequest, CancelToken, Engine, EngineError, Plan};
 use engine::codes::{Code, Warning};
 use engine::config::*;
-use engine::dds::{check_header, read_dds, DdsFile, DdsPixelFormat};
+use engine::dds::{
+    check_header, read_dds, read_dds_header, DdsFile, DdsPixelFormat, DDS_HEADER_MAX,
+};
 use engine::decode::{decode_level, Decoded};
-use engine::discover::{discover, game_path, InputKind};
+use engine::discover::{game_path, Found, InputKind};
 use engine::events::{
-    new_batch_id, EngineEvent, EventKind, EventSink, JsonLinesSink, Reporter, SkipKind, VecSink,
+    new_batch_id, EngineEvent, EventKind, EventSink, JsonLinesSink, NullSink, Reporter, SkipKind,
+    VecSink,
 };
 use engine::group::split_suffix_with;
 use engine::manifest::output_key;
@@ -59,10 +64,41 @@ fn format_name(f: DdsPixelFormat) -> (String, Option<bool>) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// DDS files `read_file` read on this thread.
+    static WHOLE_READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 fn read_file(path: &Path) -> Result<(Vec<u8>, DdsFile), String> {
+    #[cfg(test)]
+    WHOLE_READS.with(|n| n.set(n.get() + 1));
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let file = read_dds(&bytes).map_err(|e| e.to_string())?;
     Ok((bytes, file))
+}
+
+fn header_issues(path: &str, file: &DdsFile) -> Vec<String> {
+    let mut issues = check_header(file);
+    issues.extend(engine::cube::checks::inspect_issues(path, file));
+    issues
+}
+
+/// The header issues of a DDS, or why it can't be read, as [`dds_info`] finds them. Reads the header alone.
+fn dds_issues(path: &Path) -> Result<Vec<String>, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    let mut head = Vec::with_capacity(DDS_HEADER_MAX);
+    file.take(DDS_HEADER_MAX as u64)
+        .read_to_end(&mut head)
+        .map_err(|e| e.to_string())?;
+    let mut dds = read_dds_header(&head, len).map_err(|e| e.to_string())?;
+    // The check of a 1x1 cube reads its texels.
+    if dds.is_cubemap && (dds.width, dds.height) == (1, 1) {
+        dds = read_file(path)?.1;
+    }
+    Ok(header_issues(&path.to_string_lossy(), &dds))
 }
 
 /// The `dds_info` object for one file: header facts and per-mip decoded-alpha statistics.
@@ -111,10 +147,7 @@ fn dds_info(path: &Path) -> DdsInfo {
         height: file.height,
         mip_count: file.mip_count,
         cubemap: file.is_cubemap,
-        header_issues: check_header(&file)
-            .into_iter()
-            .chain(engine::cube::checks::inspect_issues(&path_s, &file))
-            .collect(),
+        header_issues: header_issues(&path_s, &file),
         mips,
     })
 }
@@ -372,10 +405,89 @@ fn inspect_inner(
     }
 }
 
-/// `sdc inspect`: DDS headers and mip alpha for `.dds` inputs; a dry-run plan for images. Exit 0 unless the
-/// command line or a config is invalid (2), or an input could not be read (1, spec §8).
+/// `Plan::notices`, on stderr: stdout holds the report.
+fn print_notices(notices: &[String]) {
+    for n in notices {
+        err!("{n}");
+    }
+}
+
+/// The plan of a request without an image, for its entries that match nothing. Nobody sees its events. `None` when no
+/// entry could match nothing (`file_entries`: `Preflight`'s), and when it fails: that is no failure of the DDS report.
+fn quiet_plan(
+    engine: &Engine,
+    req: BatchRequest,
+    found: Found,
+    file_entries: bool,
+) -> Option<Plan> {
+    let globs =
+        (req.overrides.iter()).any(|o| matches!(o.scope, engine::overrides::Scope::File(_)));
+    if !globs && !file_entries {
+        return None;
+    }
+    let rep = Reporter::new(Arc::new(NullSink), new_batch_id());
+    engine
+        .plan_found(req, found, &rep, &CancelToken::default())
+        .ok()
+}
+
+/// What a dry run says.
+struct DryRun {
+    /// `Plan::notices`.
+    notices: Vec<String>,
+    text: String,
+    /// Whether a file could not be read.
+    failed: bool,
+}
+
+/// The dry run of `req` on `found`, whose outputs go below the temporary folder `root`. The DDS files are left to their
+/// own report.
+fn dry_run(
+    engine: &Engine,
+    req: BatchRequest,
+    found: Found,
+    s: &Arc<Summary>,
+    root: &Path,
+) -> Result<DryRun, EngineError> {
+    let (roots, project) = ([req.output_root.clone()], keys_root(&req));
+    let rep = Reporter::new(s.clone(), new_batch_id());
+    let cancel = CancelToken::default();
+    let mut plan = engine.plan_found(req, found, &rep, &cancel)?;
+    let notices = std::mem::take(&mut plan.notices);
+    let failed = !plan.failed.is_empty();
+    let mut t: String = (engine::helper::report::skipped_lines(&plan.helpers).into_iter())
+        .chain(plan.unmatched_keys.iter().map(|k| unmatched_key_line(k)))
+        .map(|line| line + "\n")
+        .collect();
+    // Whatever the reason: a real map can take the place of a generated DDS.
+    let is_dds = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds"));
+    plan.skipped.retain(|sk| !is_dds(&sk.path));
+    let sum = engine.run(plan, &rep, &cancel)?;
+    t += &s.render(&Outcome {
+        sum: Some(&sum),
+        unmade: &sum.unmade,
+        out: root,
+        roots: &roots,
+        project: project.as_deref(),
+        dry_run: true,
+        validated: false,
+        sets: &[],
+        copied: 0,
+        stopped: None,
+    });
+    // An engine message can hold a whole output path.
+    let root = root.to_string_lossy().replace('\\', "/") + "/";
+    Ok(DryRun {
+        notices,
+        text: t.replace(&root, ""),
+        failed,
+    })
+}
+
+/// `sdc inspect`: DDS headers and mip alpha for `.dds` inputs; a dry-run plan for images. By default a summary, in which
+/// a DDS found in a folder is only counted, or listed for its problem (Note PT). Exit 0 unless the command line or a
+/// config is invalid (2), or an input could not be read (1, spec §8).
 pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
-    let json = a.batch.json;
     if let Some(p) = a.batch.inputs.iter().find(|p| !p.exists()) {
         return Err(EngineError::Usage(format!(
             "input not found: {}",
@@ -389,35 +501,90 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
         .tempdir()
         .map_err(|e| EngineError::Fatal(format!("temp folder: {e}")))?;
     // Codex-CLI 2: the shared batch options and every config are checked before any output, even when only DDS
-    // files (or nothing) are found and no plan runs.
-    let mut req = build_request(&a.batch, root.path().to_path_buf()).map_err(EngineError::Usage)?;
-    // A DDS is reported once, by its header below, never also as a re-encode job (DECISIONS S6): drop every
-    // command-line `reencode`; the unscoped `false` then outranks any `[files]` opt-in.
-    req.overrides
-        .retain(|o| o.field != engine::overrides::REENCODE_FIELD);
+    // files (or nothing) are found.
+    let req = build_request(&a.batch, root.path().to_path_buf()).map_err(EngineError::Usage)?;
+    inspect_request(req, &a.batch, root.path())
+}
+
+/// [`inspect`] once `req` is built for `b`, with the temporary folder `root`.
+fn inspect_request(mut req: BatchRequest, b: &BatchArgs, root: &Path) -> Result<i32, EngineError> {
+    let json = b.json;
+    // A DDS is reported once, by its header below, never also as a re-encode job (DECISIONS S6): every command-line
+    // `reencode` is off, and the unscoped `false` outranks any `[files]` opt-in. They stay in the list, so the plan
+    // still tells which globs match nothing (Note PT).
+    for o in &mut req.overrides {
+        if o.field == engine::overrides::REENCODE_FIELD {
+            o.value = false.into();
+        }
+    }
     req.overrides.push(engine::overrides::SetOverride {
         scope: engine::overrides::Scope::All,
         field: engine::overrides::REENCODE_FIELD.into(),
         value: false.into(),
     });
     let engine = Engine::new()?;
-    let preset_skips = engine.preflight(&req)?;
+    let checked = engine.preflight(&req)?;
     // The encoders' tables (bc7e, the BC6H profiles) are global state; set them once, up front.
     encoders_sys::init();
-    let found = discover(&a.batch.inputs, root.path(), a.batch.recursive)
-        .map_err(|e| EngineError::Usage(format!("discover: {e}")))?;
+    let summary = (!b.verbose).then(|| Arc::new(Summary::new(&b.inputs, b.recursive)));
+    let progress = summary.as_ref().map(Progress::watch);
+    let text = summary.as_ref().filter(|_| !json);
+    let found = engine.find_inputs(&req)?;
+    // The same file can be found in a folder first, under another spelling.
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let named: BTreeSet<PathBuf> = (b.inputs.iter())
+        .filter(|p| p.is_file())
+        .filter_map(|p| real(p))
+        .collect();
+    let is_named = |p: &Path| !named.is_empty() && real(p).is_some_and(|p| named.contains(&p));
+    let (mut reports, mut in_folders) = (vec![], DdsFiles::default());
     let mut unreadable = 0u32;
-    for f in found.iter().filter(|f| f.kind == InputKind::Dds) {
-        let info = dds_info(&f.path);
+    let dds: Vec<&Path> = (found.files.iter())
+        .filter(|f| f.kind == InputKind::Dds)
+        .map(|f| f.path.as_path())
+        .collect();
+    for (i, path) in dds.iter().enumerate() {
+        if let Some(s) = &summary {
+            s.reading_dds(i, dds.len());
+        }
+        if let Some(s) = text.filter(|_| !is_named(path)) {
+            let issues = dds_issues(path);
+            unreadable += u32::from(issues.is_err());
+            in_folders.add(|| s.file(path), issues);
+            continue;
+        }
+        let info = dds_info(path);
         unreadable += u32::from(matches!(info, DdsInfo::Unreadable(_)));
         if json {
             out!("{}", serde_json::to_value(&info).unwrap_or(Value::Null));
+        } else if text.is_some() {
+            reports.push(info);
         } else {
             print_dds_info(&info);
         }
     }
-    if !found.iter().any(|f| f.kind == InputKind::Image) {
-        // No plan runs here, so report the skipped user presets ourselves (a plan reports them itself).
+    if let Some(s) = summary.as_ref().filter(|_| !found.files.is_empty()) {
+        s.planning(found.files.len());
+    }
+    let print_dds = || {
+        reports.iter().for_each(print_dds_info);
+        out_raw!("{}", in_folders.text());
+    };
+    if !found.files.iter().any(|f| f.kind == InputKind::Image) {
+        let (any_dds, unread) = (!dds.is_empty(), found.unreadable());
+        let plan = quiet_plan(&engine, req, found, checked.file_entries);
+        let _quiet = progress.as_ref().map(Progress::finish);
+        print_notices(plan.as_ref().map_or(&[], |p| &p.notices));
+        print_dds();
+        // Not with `--json`: the events of a request without an image stay as they are (Note PT).
+        for k in plan
+            .iter()
+            .flat_map(|p| &p.unmatched_keys)
+            .filter(|_| !json)
+        {
+            out!("{}", unmatched_key_line(k));
+        }
+        // No plan reports the skipped user presets here, so we do.
         // One reporter, so every skip shares one batch id.
         let sink = Arc::new(VecSink::default());
         let rep = if json {
@@ -428,25 +595,40 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
         } else {
             Reporter::new(sink.clone(), new_batch_id())
         };
-        for w in preset_skips {
+        for w in checked.preset_skips {
             rep.emit(None, None, EventKind::Warning(w));
         }
         sink.take().iter().for_each(print_event);
+        if let Some(s) = text {
+            out_raw!("{}", s.without_images(any_dds, unread));
+        }
         return Ok(i32::from(unreadable > 0));
     }
 
     req.dry_run = true;
+    if let Some(s) = text {
+        let run = dry_run(&engine, req, found, s, root);
+        let _quiet = progress.as_ref().map(Progress::finish);
+        if let Ok(run) = &run {
+            print_notices(&run.notices);
+        }
+        // Before the error of a run that has one, too.
+        print_dds();
+        let run = run?;
+        out_raw!("{}", run.text);
+        return Ok(i32::from(unreadable > 0 || run.failed));
+    }
     let events = Arc::new(VecSink::default());
     let sink = RelativeRoot {
-        root: root
-            .path()
-            .to_string_lossy()
-            .replace('\\', "/")
-            .to_lowercase(),
+        root: root.to_string_lossy().replace('\\', "/").to_lowercase(),
         inner: inspect_inner(json, &events, std::io::stdout()),
     };
-    let rep = Reporter::new(Arc::new(sink), new_batch_id());
-    let plan = engine.plan(req, &rep, &CancelToken::default())?;
+    let mut sinks: Vec<Arc<dyn EventSink>> = vec![Arc::new(sink)];
+    // For the progress line alone.
+    sinks.extend(summary.iter().map(|s| s.clone() as Arc<dyn EventSink>));
+    let rep = Reporter::new(Arc::new(TeeSink(sinks)), new_batch_id());
+    let plan = engine.plan_found(req, found, &rep, &CancelToken::default())?;
+    print_notices(&plan.notices);
     // What `run` would report for the files `plan` set aside. DDS files are inspected above, not skipped.
     for sk in plan
         .skipped
@@ -477,7 +659,12 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
     }
     if !json {
         for ev in events.take() {
-            print_event(&ev);
+            // Note PT: the event also names the key of an output that failed to plan.
+            let unsaid = matches!(&ev.kind, EventKind::Warning(w) if w.code == Code::CfgFileUnmatched
+                && !plan.unmatched_keys.iter().any(|k| w.data["key"] == k.as_str()));
+            if !unsaid {
+                print_event(&ev);
+            }
         }
     }
     Ok(i32::from(unreadable > 0 || !plan.failed.is_empty()))
@@ -685,8 +872,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
         .subtype
         .as_ref()
         .map(|id| {
-            serde_json::from_value(Value::String(id.clone()))
-                .map_err(|_| EngineError::Usage(format!("--subtype {id}: unknown type")))
+            serde_json::from_value(Value::String(id.clone())).map_err(|_| unknown_subtype(id))
         })
         .transpose()?;
     if let Some(st) =
@@ -907,7 +1093,7 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
                 .unwrap_or(Target::Cs);
             let subtypes: Vec<Subtype> = match subtype {
                 Some(s) => vec![serde_json::from_value(Value::String(s.clone()))
-                    .map_err(|_| EngineError::Usage(format!("--subtype {s}: unknown type")))?],
+                    .map_err(|_| unknown_subtype(&s))?],
                 None => Subtype::ALL.to_vec(),
             };
             if let Some(a) = alias_list(&preset.suffix_aliases) {
@@ -1007,6 +1193,137 @@ pub fn cubemap_marker(a: MarkerArgs) -> Result<i32, EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A plan of a DDS-only folder costs as much as the report, so it runs only when it can have a notice. Counted by the
+    /// override lists a plan ranks for each file, on this thread.
+    #[test]
+    fn a_dds_only_folder_is_planned_only_for_entries_that_can_match_nothing() {
+        use engine::visits::{get, Row};
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("x.dds"), b"no dds").unwrap();
+        let engine = Engine::new().unwrap();
+        let run = |sets: &[&str], toml: Option<&str>| {
+            if let Some(toml) = toml {
+                std::fs::write(d.path().join("sdc.toml"), toml).unwrap();
+            }
+            let out = d.path().join("out");
+            let mut req = BatchRequest::new(vec![d.path().to_path_buf()], out, Target::Cs);
+            req.overrides = (sets.iter())
+                .map(|s| engine::overrides::parse_set(s).unwrap())
+                .collect();
+            let entries = engine.preflight(&req).unwrap().file_entries;
+            let before = get(Row::RankedLists);
+            let found = engine.find_inputs(&req).unwrap();
+            let n = quiet_plan(&engine, req, found, entries).map_or(0, |p| p.notices.len());
+            (n, get(Row::RankedLists) > before)
+        };
+        assert_eq!(run(&["format=bc7"], None), (0, false));
+        assert_eq!(
+            run(&["format=bc7"], Some("[defaults]\nformat = \"bc7\"\n")),
+            (0, false)
+        );
+        assert_eq!(run(&["file:nope.dds.format=bc7"], None), (1, true));
+        let key = "[files.\"*_n.dds\"]\nformat = \"bc7\"\n";
+        assert_eq!(run(&["format=bc7"], Some(key)), (1, true));
+    }
+
+    /// A file that comes between two walks would be in the plan's counts and in no DDS report.
+    #[test]
+    fn inspect_looks_for_the_files_once() {
+        use engine::visits::{get, Row};
+        let d = tempfile::tempdir().unwrap();
+        let input = d.path().join("in");
+        std::fs::create_dir(&input).unwrap();
+        std::fs::write(input.join("junk.dds"), b"no dds").unwrap();
+        // With a `[files]` entry a folder of DDS files alone is planned too.
+        let entry = "[files.\"*_n.dds\"]\nformat = \"bc7\"\n";
+        std::fs::write(input.join("sdc.toml"), entry).unwrap();
+        for image in [false, true] {
+            if image {
+                image::RgbImage::new(8, 8)
+                    .save(input.join("wall.png"))
+                    .unwrap();
+            }
+            for (json, verbose) in [(false, false), (true, false), (false, true)] {
+                let b = BatchArgs {
+                    inputs: vec![input.clone()],
+                    target: None,
+                    preset: None,
+                    preset_file: vec![],
+                    config: None,
+                    set: vec![],
+                    accept_suggestions: AcceptArg::None,
+                    allow: vec![],
+                    recursive: true,
+                    json,
+                    verbose,
+                };
+                let mut req = BatchRequest::new(b.inputs.clone(), d.path().join("out"), Target::Cs);
+                req.recursive = true;
+                let before = get(Row::Discoveries);
+                let exit = inspect_request(req, &b, &d.path().join("out")).unwrap();
+                assert_eq!(exit, 1);
+                let walks = get(Row::Discoveries) - before;
+                assert_eq!(walks, 1, "image {image} json {json} verbose {verbose}");
+            }
+        }
+    }
+
+    /// The short check finds what the whole report does, and reads no texels but those of a 1x1 cube.
+    #[test]
+    fn a_dds_in_a_folder_is_judged_by_its_header() {
+        let d = tempfile::tempdir().unwrap();
+        // A 4x4 BC2 file, or the six faces of a 1x1 RGBA8 cube whose +Y is `lit`.
+        let dds = |cube: Option<bool>| {
+            let fourcc = |c: &[u8; 4]| u32::from_le_bytes(*c);
+            let mut fields = vec![(0, fourcc(b"DDS ")), (4, 124), (76, 32)];
+            fields.extend(match cube {
+                Some(lit) => {
+                    let size = [(8, 0x100F), (12, 1), (16, 1), (20, 4)];
+                    let format = [(80, 0x41), (88, 32), (92, 0xFF), (96, 0xFF00)];
+                    let masks = [(100, 0xFF_0000), (104, 0xFF00_0000), (108, 0x1008)];
+                    let up = if lit { 0xFF00_00FF } else { 0xFF00_0000 };
+                    [&size[..], &format, &masks, &[(112, 0xFE00), (128 + 8, up)]].concat()
+                }
+                None => {
+                    let size = [(8, 0x8_1007), (12, 4), (16, 4), (20, 16)];
+                    [&size[..], &[(80, 4), (84, fourcc(b"DXT3")), (108, 0x1000)]].concat()
+                }
+            });
+            let mut b = vec![0u8; 128 + 24];
+            for (at, v) in fields {
+                b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            b
+        };
+        let good = dds(None);
+        let mut odd = good.clone();
+        odd[10] = 0;
+        for (name, bytes, whole, problem) in [
+            ("good.dds", &good[..], 0, ""),
+            ("a_e.dds", &good, 0, "a cubemap is expected"),
+            ("odd.dds", &odd, 0, "LINEARSIZE"),
+            ("short.dds", &good[..140], 0, "truncated"),
+            ("junk.dds", b"no dds", 0, "not a DDS"),
+            ("dark.dds", &dds(Some(false)), 1, ""),
+            ("lit.dds", &dds(Some(true)), 1, "non-black +Y"),
+        ] {
+            let path = d.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            WHOLE_READS.with(|n| n.set(0));
+            let issues = dds_issues(&path);
+            assert_eq!(WHOLE_READS.with(std::cell::Cell::get), whole, "{name}");
+            let said = format!("{issues:?}");
+            assert!(said.contains(problem), "{name}: {said}");
+            assert_eq!(said == "Ok([])", problem.is_empty(), "{name}: {said}");
+            let all = match dds_info(&path) {
+                DdsInfo::Info(h) => Ok(h.header_issues),
+                DdsInfo::Unreadable(u) => Err(u.error),
+            };
+            assert_eq!(issues, all, "{name}");
+        }
+        assert!(dds_issues(&d.path().join("gone.dds")).is_err());
+    }
 
     #[test]
     fn format_name_splits_the_srgb_tag() {

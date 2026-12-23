@@ -202,9 +202,39 @@ pub fn discover_reporting(
     recursive: bool,
     skip: Option<&Path>,
 ) -> std::io::Result<(Vec<InputFile>, Vec<String>)> {
+    let found = find(inputs, output_root, recursive, skip)?;
+    let unread = found.unread.into_iter().map(|(_, text)| text).collect();
+    Ok((found.files, unread))
+}
+
+/// What the inputs of a request hold (`Engine::find_inputs`).
+pub struct Found {
+    pub files: Vec<InputFile>,
+    /// Each entry that could not be read, once per walk that met it: its absolute path and discovery's text.
+    pub(crate) unread: Vec<(PathBuf, String)>,
+}
+
+impl Found {
+    /// The text of each entry that could not be read, once: overlapping inputs meet one under two spellings.
+    pub fn unreadable(&self) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        (self.unread.iter())
+            .filter(|(path, _)| seen.insert(path))
+            .map(|(_, text)| text.clone())
+            .collect()
+    }
+}
+
+pub(crate) fn find(
+    inputs: &[PathBuf],
+    output_root: &Path,
+    recursive: bool,
+    skip: Option<&Path>,
+) -> std::io::Result<Found> {
+    visit!(Discoveries, 1);
     let out_abs = std::path::absolute(skip.unwrap_or(output_root))?;
     let mut files = vec![];
-    let mut skipped = vec![];
+    let mut unread = vec![];
     // Note BQ1: a file reached through two inputs is kept once, through the first.
     let mut seen = std::collections::HashSet::new();
     let mut first_sight = |p: &Path| {
@@ -229,7 +259,7 @@ pub fn discover_reporting(
                 .follow_links(true) // as vfs loose.rs does; a loop or dead link is an Err below (Note CV)
                 .max_depth(max_depth);
             // With links followed, walkdir's open-folder errors carry no path: remember the folder kept at each depth
-            // so the unreadable child can be named (see unreadable_child).
+            // so the unreadable child can be named (see unreadable_children).
             let dirs = std::cell::RefCell::new(vec![input.clone()]);
             let keep = |e: &walkdir::DirEntry| {
                 if !e.file_type().is_dir() {
@@ -252,20 +282,34 @@ pub fn discover_reporting(
                         if err.depth() == 0 {
                             return Err(std::io::Error::other(err));
                         }
+                        let absolute = crate::overrides::absolute_or_same;
                         // `<path>: <reason>`, the shape the Problems row's Open folder fix parses (Note FM5);
                         // walkdir's own text puts "IO error for operation on" before the path.
-                        skipped.push(match err.path() {
-                            Some(p) => match (err.loop_ancestor(), err.io_error()) {
-                                (Some(a), _) => {
-                                    format!("{}: file system loop to {}", p.display(), a.display())
-                                }
-                                (None, Some(io)) => format!("{}: {io}", p.display()),
-                                (None, None) => err.to_string(),
-                            },
+                        unread.push(match err.path() {
+                            Some(p) => {
+                                let text = match (err.loop_ancestor(), err.io_error()) {
+                                    (Some(a), _) => {
+                                        format!(
+                                            "{}: file system loop to {}",
+                                            p.display(),
+                                            a.display()
+                                        )
+                                    }
+                                    (None, Some(io)) => format!("{}: {io}", p.display()),
+                                    (None, None) => err.to_string(),
+                                };
+                                (absolute(p), text)
+                            }
                             None => {
                                 let v = dirs.borrow();
                                 let parent = &v[err.depth().saturating_sub(1).min(v.len() - 1)];
-                                format!("{}: {err}", unreadable_child(parent))
+                                let bad = unreadable_children(parent);
+                                let absolutes: Vec<PathBuf> =
+                                    bad.iter().map(|p| absolute(p)).collect();
+                                (
+                                    joined(&absolutes).into(),
+                                    format!("{}: {err}", joined(&bad)),
+                                )
                             }
                         });
                         continue;
@@ -298,26 +342,31 @@ pub fn discover_reporting(
         }
     }
     files.sort_by(|a, b| a.rel.cmp(&b.rel));
-    Ok((files, skipped))
+    Ok(Found { files, unread })
 }
 
-/// The sub-folders of `parent` that cannot be opened, joined; `parent` itself when none is found (walkdir does not
-/// say which one failed once it follows links).
-fn unreadable_child(parent: &Path) -> String {
-    let bad: Vec<String> = std::fs::read_dir(parent)
+/// The sub-folders of `parent` that cannot be opened; `parent` itself when none is found (walkdir does not say which one
+/// failed once it follows links).
+fn unreadable_children(parent: &Path) -> Vec<PathBuf> {
+    let bad: Vec<PathBuf> = std::fs::read_dir(parent)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.is_dir() && std::fs::read_dir(p).is_err())
-        .map(|p| p.display().to_string())
         .collect();
     if bad.is_empty() {
-        parent.display().to_string()
+        vec![parent.to_path_buf()]
     } else {
-        bad.join(", ")
+        bad
     }
 }
+
+fn joined(paths: &[PathBuf]) -> String {
+    let texts: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+    texts.join(", ")
+}
+
 /// M6 Track F3b: apply the project's `[inputs]` aliases. A file whose project-relative path matches a key (as a
 /// `[files]` key does) takes the alias as its `rel`, `game_path` and output, and keeps its real `rel` in
 /// `real_rel`; its `path` (what is decoded) is unchanged. Call it right after discovery, before

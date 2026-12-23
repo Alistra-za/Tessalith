@@ -2,11 +2,12 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use engine::api::{BatchRequest, OnExisting, PropertyGroup};
 use engine::codes::Code;
-use engine::config::Target;
-use engine::overrides::parse_set;
+use engine::config::{Subtype, Target};
+use engine::overrides::{is_selector, parse_set, to_patch, Scope, SetOverride, SUBTYPE_FIELD};
 use engine::policy::AcceptSuggestions;
-use engine::presets::PresetRegistry;
+use engine::presets::{chain_doc, finish_profile, merge_json, PresetError, PresetRegistry};
 use engine::schemas::SchemaKind;
+use serde_json::Value;
 use std::path::PathBuf;
 
 /// `sdc --version`: the engine version, then each vendored encoder's version, one per line.
@@ -61,7 +62,10 @@ pub struct Cli {
 pub enum Command {
     /// Convert images or folders to DDS.
     Convert(ConvertArgs),
-    /// Analyse inputs; print proposed sub-type, profile and warnings; DDS headers and mip statistics.
+    /// Summarise what convert would do, and list the DDS files with a problem; writes nothing.
+    ///
+    /// A DDS file named on the command line gets its header and mip statistics. --verbose prints those for every DDS file,
+    /// and the proposed sub-type, profile and warnings of each image.
     Inspect(InspectArgs),
     /// Run the spec §5.8 checks on existing DDS files.
     Validate(ValidateArgs),
@@ -279,7 +283,7 @@ pub struct BatchArgs {
     #[arg(long)]
     pub config: Option<PathBuf>,
     /// Field override: field=value, subtype:<id>.field=value, file:<glob>.field=value. `set:<id>.shader=<shader>`
-    /// picks a set's shader (ids as `inspect` prints them after `set`).
+    /// picks a set's shader (an id is the set's path below the input folder, such as textures/armor/iron).
     ///
     /// Use `--set encoder.effort=fast` (ultrafast, fast, default, max),
     /// `--set encoder.bc1_search=default` (fast, default),
@@ -295,9 +299,13 @@ pub struct BatchArgs {
     pub allow: Vec<String>,
     #[arg(long)]
     pub recursive: bool,
-    /// Write JSON Lines events to stdout (human output stays on stderr).
+    /// Write every event to stdout as JSON Lines: about 4 KB per file, meant for scripts. Read stderr too: it has
+    /// convert's summary, and says when a --set glob or a [files] pattern matches nothing.
     #[arg(long)]
     pub json: bool,
+    /// Print a line per file, and all details, instead of the summary.
+    #[arg(long)]
+    pub verbose: bool,
 }
 
 #[derive(Args)]
@@ -458,6 +466,38 @@ pub fn parse_bytes(s: &str) -> Result<u64, String> {
     }
 }
 
+fn sample_doc() -> Result<Value, PresetError> {
+    let presets = PresetRegistry::builtin()?;
+    Ok(chain_doc(
+        &presets.chain("cs-quality")?,
+        &[],
+        Subtype::Diffuse,
+    ))
+}
+
+/// Whether a profile can hold `o`'s value. The engine makes the same test before a run, on every type, but stops at the
+/// first bad value (Note PT). One type is enough here: a value's form does not depend on the type, and the engine's
+/// test includes this one, so nothing is refused that a run would accept.
+fn check_value(doc: &Value, o: &SetOverride) -> Result<(), String> {
+    if o.field == SUBTYPE_FIELD || is_selector(&o.field) || matches!(o.scope, Scope::Set(_)) {
+        return Ok(());
+    }
+    let mut doc = doc.clone();
+    merge_json(&mut doc, &to_patch(&o.field, &o.value));
+    match finish_profile(doc, Target::Cs, Subtype::Diffuse) {
+        Ok(_) => Ok(()),
+        // Without the variant's own `invalid profile: `: the value came from the command line.
+        Err(PresetError::Invalid(m)) => Err(m),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The folder `[files]` keys are relative to. Without a config yet, the first input folder is where one would be read
+/// from.
+pub fn keys_root(req: &BatchRequest) -> Option<PathBuf> {
+    engine::api::project_root(req).or_else(|| req.inputs.first().filter(|p| p.is_dir()).cloned())
+}
+
 /// Translate the shared batch flags into a `BatchRequest`. Errors are usage or configuration errors (exit 2).
 pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, String> {
     // `BatchRequest::new` takes a target; `--target` is optional, so reset it to "not given".
@@ -483,10 +523,16 @@ pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, Str
     r.user_presets = engine::presets::user_presets_dir();
     // Ruling FR-a: every bad `--set` and `--allow` in one error, so a pasted 1.x command is fixed in one pass.
     let mut bad = vec![];
-    for s in &b.set {
-        match parse_set(s) {
-            Ok(o) => r.overrides.push(o),
-            Err(e) => bad.push(e),
+    if !b.set.is_empty() {
+        let doc = sample_doc().map_err(|e| e.to_string())?;
+        for s in &b.set {
+            match parse_set(s) {
+                Ok(o) => match check_value(&doc, &o) {
+                    Ok(()) => r.overrides.push(o),
+                    Err(e) => bad.push(format!("--set '{s}': {e}")),
+                },
+                Err(e) => bad.push(e),
+            }
         }
     }
     for a in &b.allow {
@@ -511,6 +557,7 @@ pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::overrides::FIELD_PATHS;
 
     #[test]
     fn parse_bytes_units() {
@@ -532,6 +579,103 @@ mod tests {
             assert!(parse_bytes(bad).is_err(), "{bad}");
         }
         assert!(parse_bytes("0").unwrap_err().contains("greater than 0"));
+    }
+
+    /// The value check in `build_request` refuses nothing that a run would accept (Note PT).
+    #[test]
+    fn a_valid_value_of_every_field_passes() {
+        // The fields the diffuse profile below leaves out or holds as null.
+        const REST: [(&str, &str); 47] = [
+            ("alpha.parallax", "true"),
+            ("alpha.exr_straight", "true"),
+            ("channels.swizzle", "rrr1"),
+            ("channels.green_convention", "opengl"),
+            ("channels.msn_source", "swap_gb"),
+            ("mips.edge", "auto"),
+            ("mips.anti_ringing", "true"),
+            ("mips.kaiser_width", "4"),
+            ("mips.coverage_rank", "box"),
+            ("resize", "half"),
+            ("resize_floor", "256"),
+            ("resize_relative_to", "slot1"),
+            ("encoder.bc7_weights", "alpha4"),
+            ("encoder.bc7_flat_tolerance", "default"),
+            ("encoder.channel_guard.r", "true"),
+            ("encoder.channel_guard.g", "true"),
+            ("encoder.channel_guard.b", "true"),
+            ("encoder.bc1_alpha", "true"),
+            ("encoder.bc1_search", "fast"),
+            ("encoder.rdo", "light"),
+            ("encoder.bc1_weights", "channel"),
+            ("validation.mips", "smallest"),
+            ("packing.recipe", "rfaos"),
+            ("packing.fill.roughness", "128"),
+            ("packing.fill.metallic", "0"),
+            ("packing.fill.ao", "255"),
+            ("packing.fill.specular", "10"),
+            ("packing.fill.glossiness", "128"),
+            ("packing.fill.height", "128"),
+            ("packing.fill.opacity", "255"),
+            ("packing.fill.fuzz", "0"),
+            ("cubemap.style", "room"),
+            ("cubemap.layout", "hcross"),
+            ("cubemap.face_size", "256"),
+            ("cubemap.yaw", "90"),
+            ("cubemap.mirror", "true"),
+            ("cubemap.face_rotate", "[0,0,0,0,0,90]"),
+            (
+                "cubemap.face_flip",
+                r#"["none","h","v","none","none","none"]"#,
+            ),
+            ("cubemap.vcross_negz_rotate", "true"),
+            ("cubemap.blur", "0.5"),
+            ("cubemap.exposure", "0.5"),
+            ("cubemap.brightness", "0.1"),
+            ("cubemap.contrast", "0.1"),
+            ("cubemap.midtones", "1.1"),
+            ("cubemap.saturation", "0.9"),
+            ("cubemap.tint", "[1,1,1]"),
+            ("cubemap.highlight_clamp", "4"),
+        ];
+        let profile = PresetRegistry::builtin()
+            .unwrap()
+            .profile("cs-quality", Target::Cs, Subtype::Diffuse)
+            .unwrap();
+        let profile = serde_json::to_value(profile).unwrap();
+        let from_profile =
+            |field: &str| match profile.pointer(&format!("/{}", field.replace('.', "/")))? {
+                Value::Null => None,
+                Value::String(s) => Some(s.clone()),
+                v => Some(v.to_string()),
+            };
+        let mut sets = vec!["encoder.channel_guard.a=true".to_string()];
+        for field in FIELD_PATHS
+            .iter()
+            .filter(|f| **f != SUBTYPE_FIELD && !is_selector(f))
+        {
+            let value = from_profile(field)
+                .or_else(|| {
+                    REST.iter()
+                        .find(|(f, _)| f == field)
+                        .map(|(_, v)| (*v).to_string())
+                })
+                .unwrap_or_else(|| panic!("no value for {field}: add one to REST"));
+            sets.push(format!("{field}={value}"));
+        }
+        let scoped: Vec<String> = sets.iter().map(|s| format!("file:**/x.png.{s}")).collect();
+        for sets in [sets, scoped] {
+            let cli = Cli::try_parse_from(
+                ["sdc", "convert", "in"]
+                    .into_iter()
+                    .chain(sets.iter().flat_map(|s| ["--set", s.as_str()])),
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+            let Command::Convert(a) = cli.cmd else {
+                panic!("not convert")
+            };
+            let r = build_request(&a.batch, PathBuf::from("out")).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(r.overrides.len(), sets.len());
+        }
     }
 }
 

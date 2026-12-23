@@ -20,6 +20,8 @@ fn an_also_check_failure_alone_exits_4() {
         helper_lines: vec![],
         cancelled_after: None,
         error: None,
+        unmade: vec![],
+        not_run: vec![],
     };
     assert_eq!(s.exit_code(), 4);
     s.cancelled_after = Some(Phase::Vanilla);

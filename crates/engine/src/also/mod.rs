@@ -2,12 +2,14 @@
 //! plain cs export, byte for byte), `<name> Vanilla` and `<name> CM` side by side, as three engine runs in sequence.
 use crate::api::{
     claim_spec, cleanup_after_failure, currency, ev_covers, kept_note, not_written_events,
-    older_encode_tags, report_not_written, scoped, BatchRequest, BatchSummary, CancelToken,
-    Currency, Engine, EngineError, LowDetailMode, OnExisting, Plan, Presence,
+    older_encode_tags, report_not_written, scoped, unmatched_key_line, BatchRequest, BatchSummary,
+    CancelToken, Currency, Engine, EngineError, LowDetailMode, OnExisting, Plan, Presence, Stopped,
 };
 use crate::codes::{Code, Warning};
 use crate::config::{Format, GraySource, Profile, RawMap, Subtype, Target};
-use crate::derive::{vanilla_rel, DeriveKind, DeriveMode, DeriveRequest, DeriveSet};
+use crate::derive::{
+    vanilla_rel, DeriveKind, DeriveMode, DeriveRequest, DeriveSet, LeftOut, LeftOutSet,
+};
 use crate::encode::route;
 use crate::ev_scope::EvScope;
 use crate::events::{
@@ -22,7 +24,8 @@ use crate::policy::{JobStatus, Provenance, ResolvedJob, SourceStamp};
 use crate::presets::{AlsoTarget, ExportConfig};
 use crate::publish::{observe, publish, NotWritten, NotWrittenReason, Outcome, Written};
 use crate::session::AnalysisCache;
-use crate::shader::{assign, MemberMap, Shader};
+use crate::shader::{assign, MapRole, MemberMap, Shader};
+use crate::unmade::{files_of, Unmade, Why};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -61,16 +64,23 @@ pub struct AlsoSummary {
     pub sets: Vec<SetNote>,
     pub folders: [PathBuf; 3],
     pub notes: Vec<String>,
-    /// The PBR plan's `helper::report::skipped_lines`, for the CLI; `notes` also show in the GUI.
+    /// The PBR plan's `helper::report::skipped_lines`, then the entries that match nothing in any folder's plan (Note PT):
+    /// a `CFG-FILE-UNMATCHED` line per key, then the `Plan::notices`. None of those when the export stops before its last
+    /// plan. For the CLI; `notes` also show in the GUI.
     pub helper_lines: Vec<String>,
     /// A cancel stopped the export after this phase.
     pub cancelled_after: Option<Phase>,
     /// The phase an engine error stopped (the PBR run, CN56; the Vanilla or CM plan or run), its message and its exit
     /// code (`EngineError::exit_code`).
     pub error: Option<(Phase, String, i32)>,
+    /// Note PT: what that phase did not make, when it stopped after its plan; `phases` holds the lists of the others.
+    pub unmade: Vec<Unmade>,
+    /// Note PT: the folders that were due after the one a cancel or an error stopped at. No CM when no PBR set is left to
+    /// derive.
+    pub not_run: Vec<Phase>,
 }
 
-/// `b`'s counts added to `a`, `cancelled` and `not_written` concatenated.
+/// `b`'s counts added to `a`, its lists concatenated.
 fn add(a: &mut BatchSummary, b: &BatchSummary) {
     a.converted += b.converted;
     a.up_to_date += b.up_to_date;
@@ -83,11 +93,15 @@ fn add(a: &mut BatchSummary, b: &BatchSummary) {
     a.failed += b.failed;
     a.validation_failed += b.validation_failed;
     a.cancelled.extend(b.cancelled.iter().cloned());
+    a.cancelled_to.extend(b.cancelled_to.iter().cloned());
     a.not_written.extend(b.not_written.iter().cloned());
+    a.unmade.extend(b.unmade.iter().cloned());
+    a.invalid.extend(b.invalid.iter().cloned());
+    a.ready += b.ready;
 }
 
 impl AlsoSummary {
-    /// Every phase's counts summed, `cancelled` and `not_written` concatenated.
+    /// Every phase's counts summed, the lists concatenated.
     pub fn combined(&self) -> BatchSummary {
         let mut s = BatchSummary::default();
         for (_, p) in &self.phases {
@@ -96,14 +110,20 @@ impl AlsoSummary {
         s
     }
 
-    /// A later phase's engine error code (2 or 3) when there is one, as a plain export that errors exits with it;
-    /// else `combined().exit_code()`, where an export a cancel stopped before its last phase is partial (1, which
-    /// beats 4 as in spec §8) even when the phases that ran were clean.
+    /// [`Self::exit_code_of`] the phases that ran.
     pub fn exit_code(&self) -> i32 {
+        self.exit_code_of(&self.combined())
+    }
+
+    /// The exit code, `all` being [`Self::combined`], for a caller that has it already. A later phase's engine error
+    /// code (2 or 3) when there is one, as a plain export that errors exits with it; else `all`'s, where an export a
+    /// cancel stopped before its last phase is partial (1, which beats 4 as in spec §8) even when the phases that ran
+    /// were clean.
+    pub fn exit_code_of(&self, all: &BatchSummary) -> i32 {
         if let Some((_, _, code)) = &self.error {
             return *code;
         }
-        match self.combined().exit_code() {
+        match all.exit_code() {
             0 | 4 if self.cancelled_after.is_some() => 1,
             c => c,
         }
@@ -263,6 +283,102 @@ pub fn derive_sets(
     pbr: &Plan,
     skip: &BTreeSet<String>,
 ) -> (Vec<DeriveSet>, Vec<PathBuf>, Vec<SetNote>) {
+    derive_sets_naming(pbr, skip, None)
+}
+
+/// A set's jobs without its packed outputs, and the role each fills in the PBR shader, in the same order.
+struct SetRoles<'a> {
+    shader: Shader,
+    plain: Vec<&'a ResolvedJob>,
+    roles: Vec<Option<&'static MapRole>>,
+}
+
+impl<'a> SetRoles<'a> {
+    fn of(shader: Shader, jobs: &[&'a ResolvedJob]) -> Self {
+        let plain: Vec<&ResolvedJob> = jobs.iter().copied().filter(|j| j.pack.is_none()).collect();
+        let maps: Vec<MemberMap> = plain
+            .iter()
+            .map(|j| MemberMap {
+                name: j
+                    .output
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                suffix: None,
+                subtype: Some(j.profile.subtype),
+            })
+            .collect();
+        let roles = assign(shader.spec_for(Target::Cs), &maps);
+        SetRoles {
+            shader,
+            plain,
+            roles,
+        }
+    }
+
+    fn all<'s>(&'s self, label: &'s str) -> impl Iterator<Item = &'a ResolvedJob> + 's {
+        self.plain
+            .iter()
+            .zip(&self.roles)
+            .filter(move |(_, r)| r.is_some_and(|r| r.label == label))
+            .map(|(j, _)| *j)
+    }
+
+    fn role(&self, label: &str) -> Option<&'a ResolvedJob> {
+        self.all(label).next()
+    }
+
+    /// Note JS4 (N-8): on pbr and pbr_grass the `_n` role takes any tangent-space normal; prefer the `pbr_normal`, then
+    /// `normal`, then `landscape_normal`, so a set that had a `pbr_normal` keeps its source. PBR Landscape keeps its
+    /// first-in-order `_n`, as before.
+    fn normal(&self) -> Option<&'a ResolvedJob> {
+        if !matches!(self.shader, Shader::Pbr | Shader::PbrGrass) {
+            return self.role("_n");
+        }
+        [
+            Subtype::PbrNormal,
+            Subtype::Normal,
+            Subtype::LandscapeNormal,
+        ]
+        .into_iter()
+        .find_map(|st| self.all("_n").find(|j| j.profile.subtype == st))
+    }
+}
+
+/// Note PT: the files the outputs of a left-out set would be named after: the ones a derived set takes. A DDS has
+/// no job and so no role: it is taken by its suffix where no job fills the role.
+fn left_out_set(
+    pbr: &Plan,
+    shader: Shader,
+    jobs: &[&ResolvedJob],
+    skipped: &[&crate::api::SkippedFile],
+) -> LeftOutSet {
+    let roles = SetRoles::of(shader, jobs);
+    let dds = |want: &[Option<&str>]| {
+        skipped
+            .iter()
+            .filter(|s| s.code == Some(Code::InDdsSkipped))
+            .map(|s| &s.path)
+            .find(|p| {
+                let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+                let split = crate::group::split_suffix_with(&stem, pbr.registry.alias_table());
+                want.contains(&split.suffix.as_deref())
+            })
+            .cloned()
+    };
+    LeftOutSet {
+        albedo: (roles.role("albedo").map(|j| j.input.clone())).or_else(|| dds(&[None, Some("d")])),
+        normal: (roles.normal().map(|j| j.input.clone())).or_else(|| dds(&[Some("n")])),
+    }
+}
+
+/// [`derive_sets`]; with `left_out`, also what the sets left out would have been named after.
+fn derive_sets_naming(
+    pbr: &Plan,
+    skip: &BTreeSet<String>,
+    mut left_out: Option<&mut Vec<LeftOutSet>>,
+) -> (Vec<DeriveSet>, Vec<PathBuf>, Vec<SetNote>) {
     let root = &pbr.request.output_root;
     let skip: BTreeSet<String> = skip
         .iter()
@@ -306,6 +422,12 @@ pub fn derive_sets(
         }
         visit!(DerivedKeys, 1);
         let jobs: &[&ResolvedJob] = jobs_of.get(key.as_str()).map_or(&[], Vec::as_slice);
+        let set_skipped = skipped_of.get(key.as_str()).map_or(&[][..], Vec::as_slice);
+        let mut leave_out = || {
+            if let Some(l) = left_out.as_deref_mut() {
+                l.push(left_out_set(pbr, pick.shader, jobs, set_skipped));
+            }
+        };
         let mut members: Vec<PathBuf> = vec![];
         for j in jobs {
             match &j.pack {
@@ -324,17 +446,12 @@ pub fn derive_sets(
                 members.extend(found.filter_map(|s| s["path"].as_str()).map(PathBuf::from));
             }
         }
-        members.extend(
-            skipped_of
-                .get(key.as_str())
-                .into_iter()
-                .flatten()
-                .map(|s| s.path.clone()),
-        );
+        members.extend(set_skipped.iter().map(|s| s.path.clone()));
         members.sort();
         members.dedup();
         let id = crate::sets::set_id(root, key);
         if skip.contains(key) {
+            leave_out();
             drop.extend(members);
             notes.push(SetNote {
                 id,
@@ -349,6 +466,7 @@ pub fn derive_sets(
                 .filter(|j| matches!(j.status, JobStatus::Error { .. }))
                 .count();
         if n > 0 {
+            leave_out();
             drop.extend(members);
             notes.push(SetNote {
                 id,
@@ -372,6 +490,7 @@ pub fn derive_sets(
             })
             .count();
         if undecided > 0 {
+            leave_out();
             drop.extend(members);
             notes.push(SetNote {
                 id,
@@ -382,29 +501,10 @@ pub fn derive_sets(
             });
             continue;
         }
-        let plain: Vec<&&ResolvedJob> = jobs.iter().filter(|j| j.pack.is_none()).collect();
-        let maps: Vec<MemberMap> = plain
-            .iter()
-            .map(|j| MemberMap {
-                name: j
-                    .output
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-                suffix: None,
-                subtype: Some(j.profile.subtype),
-            })
-            .collect();
-        let roles = assign(pick.shader.spec_for(Target::Cs), &maps);
-        let role = |label: &str| {
-            plain
-                .iter()
-                .zip(&roles)
-                .find(|(_, r)| r.is_some_and(|r| r.label == label))
-                .map(|(j, _)| **j)
-        };
+        let roles = SetRoles::of(pick.shader, jobs);
+        let role = |label: &str| roles.role(label);
         let albedo = role("albedo");
+        let normal = roles.normal();
         let rmaos_member = role("_rmaos");
         let packed = |k: RecipeKind| {
             jobs.iter()
@@ -433,7 +533,7 @@ pub fn derive_sets(
         };
         // Final review I1: `_curves` and cavity are raw maps, planned as packing inputs (CN3).
         let raw = |want: RawMap| {
-            plain.iter().find_map(|j| match j.status {
+            roles.plain.iter().find_map(|j| match j.status {
                 JobStatus::PackingInput { role } if role == want => {
                     // Backlog T27: the hand-set `helper.invert` / `helper.read`, as the pack loop applies them.
                     let h = pbr.helpers.iter().find(|h| h.path == j.input);
@@ -447,40 +547,23 @@ pub fn derive_sets(
                 _ => None,
             })
         };
+        let dds: Vec<PathBuf> = members
+            .iter()
+            .filter(|m| m.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds")))
+            .cloned()
+            .collect();
+        if !dds.is_empty() {
+            leave_out();
+        }
         out.push(DeriveSet {
             id,
             shader: pick.shader,
-            dds: members
-                .iter()
-                .filter(|m| m.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds")))
-                .cloned()
-                .collect(),
+            dds,
             members,
             albedo: albedo.map(|j| j.input.clone()),
             albedo_subtype: albedo.map(|j| j.profile.subtype),
-            normal_subtype: None,
-            // Note JS4 (N-8): on pbr and pbr_grass the `_n` role takes any tangent-space normal; prefer the
-            // `pbr_normal`, then `normal`, then `landscape_normal`, so a set that had a `pbr_normal` keeps its source.
-            // PBR Landscape keeps its first-in-order `_n`, as before.
-            normal: if matches!(pick.shader, Shader::Pbr | Shader::PbrGrass) {
-                [
-                    Subtype::PbrNormal,
-                    Subtype::Normal,
-                    Subtype::LandscapeNormal,
-                ]
-                .into_iter()
-                .find_map(|st| {
-                    plain
-                        .iter()
-                        .zip(&roles)
-                        .find(|(j, r)| {
-                            r.is_some_and(|r| r.label == "_n") && j.profile.subtype == st
-                        })
-                        .map(|(j, _)| j.input.clone())
-                })
-            } else {
-                role("_n").map(|j| j.input.clone())
-            },
+            normal_subtype: normal.map(|j| j.profile.subtype),
+            normal: normal.map(|j| j.input.clone()),
             rough: channel(Slot::Roughness, rough_default as f32),
             metal: channel(Slot::Metallic, 0.0),
             ao: channel(Slot::Ao, 1.0),
@@ -497,14 +580,6 @@ pub fn derive_sets(
                 .or_else(|| packed(RecipeKind::Parallax))
                 .map_or(GraySource::R, |pk| pk.gray),
         });
-        if let Some(set) = out.last_mut() {
-            set.normal_subtype = set.normal.as_ref().and_then(|n| {
-                plain
-                    .iter()
-                    .find(|j| &j.input == n)
-                    .map(|j| j.profile.subtype)
-            });
-        }
     }
     (out, drop, notes)
 }
@@ -545,6 +620,12 @@ impl EventSink for NoBatchWarnings {
             self.0.emit(ev);
         }
     }
+}
+
+/// The entry `u` could not read, without the reason, which can be another one the next time.
+fn unread_entry(u: &Unmade) -> String {
+    let (entry, _) = u.reason.split_once(": ").unwrap_or((&u.reason, ""));
+    entry.to_owned()
 }
 
 /// P4: the job keys (relative to the phase's folder, lower-cased) a phase wrote or found up to date, copies included.
@@ -768,10 +849,11 @@ fn do_copies(
             |kind: EventKind| rep.emit_job(Some(&key), Some(&job.set_key), Some(&job.input), kind);
         if req.dry_run {
             copied += 1;
+            sum.ready += 1;
             continue;
         }
         if cancel.is_cancelled() {
-            sum.cancelled.push(job.input.clone());
+            sum.cancel(job);
             continue;
         }
         let mine = output_record(existing, root, &job.output);
@@ -798,12 +880,9 @@ fn do_copies(
         if dest_stamp.is_some() {
             match req.on_existing {
                 OnExisting::Skip => {
-                    skipped(
-                        sum,
-                        SkipKind::OnExistingSkip,
-                        None,
-                        "output exists (--on-existing skip)".into(),
-                    );
+                    let reason = "output exists (--on-existing skip)";
+                    skipped(sum, SkipKind::OnExistingSkip, None, reason.into());
+                    sum.unmade.push(Unmade::kept(job, reason));
                     sum.skipped_intentional += 1;
                     continue;
                 }
@@ -831,6 +910,8 @@ fn do_copies(
             }
         }
         let fail = |sum: &mut BatchSummary, stage: Stage, error: String| {
+            sum.unmade
+                .push(Unmade::failed(&job.input, &job.output, stage, &error));
             emit(EventKind::FileFailed { stage, error });
             sum.failed += 1;
         };
@@ -986,7 +1067,19 @@ pub fn run_also(
     sink: Arc<dyn EventSink>,
     cancel: &CancelToken,
 ) -> Result<AlsoSummary, EngineError> {
-    let run = start_also(engine, cache, base, spec, sink, cancel)?;
+    run_also_listed(engine, cache, base, spec, sink, cancel).map_err(|s| s.error)
+}
+
+/// [`run_also`] that also gives what an export refused after its PBR plan did not make (Note PT).
+pub fn run_also_listed(
+    engine: &Engine,
+    cache: &AnalysisCache,
+    base: BatchRequest,
+    spec: &AlsoSpec,
+    sink: Arc<dyn EventSink>,
+    cancel: &CancelToken,
+) -> Result<AlsoSummary, Stopped> {
+    let run = start_listed(engine, cache, base, spec, sink, cancel)?;
     Ok(finish_also(run, &[], cancel))
 }
 
@@ -1008,6 +1101,17 @@ pub fn start_also(
     sink: Arc<dyn EventSink>,
     cancel: &CancelToken,
 ) -> Result<AlsoRun, EngineError> {
+    start_listed(engine, cache, base, spec, sink, cancel).map_err(|s| s.error)
+}
+
+fn start_listed(
+    engine: &Engine,
+    cache: &AnalysisCache,
+    base: BatchRequest,
+    spec: &AlsoSpec,
+    sink: Arc<dyn EventSink>,
+    cancel: &CancelToken,
+) -> Result<AlsoRun, Stopped> {
     let keys: [Arc<Mutex<BTreeSet<String>>>; 3] = Default::default();
     let dry_run = base.dry_run;
     // Note HQ1: job keys are under each phase's output root, the walk's under the folder; this is the part between.
@@ -1080,6 +1184,40 @@ fn rebase_write_only(r: &mut BatchRequest, from: &Path) {
     }
 }
 
+/// Note PT: the entries that match nothing in the plans made so far. A glob or key may name a file of one folder only.
+struct Unmatched {
+    keys: Vec<String>,
+    notices: Vec<String>,
+}
+
+impl Unmatched {
+    fn keep(&mut self, plan: &Plan) {
+        self.keys.retain(|k| plan.unmatched_keys.contains(k));
+        self.notices.retain(|n| plan.notices.contains(n));
+    }
+
+    /// Adds the lines to `s` once the last plan is made.
+    fn report(&mut self, s: &mut AlsoSummary) {
+        s.helper_lines
+            .extend(self.keys.drain(..).map(|k| unmatched_key_line(&k)));
+        s.helper_lines.append(&mut self.notices);
+    }
+}
+
+/// Note PT: the PBR run lists each input no PBR output uses. Drops the ones `next`, a later folder's plan, reads (the
+/// curve map Vanilla's diffuse takes). The later folders list no such input themselves (`Plan::not_made`).
+fn drop_used(phases: &mut [(Phase, BatchSummary)], next: &Plan) {
+    let mut entries = phases.iter().flat_map(|(_, p)| &p.unmade);
+    if !entries.any(|u| u.unused_input().is_some()) {
+        return;
+    }
+    let used: BTreeSet<&Path> = next.ready_jobs().flat_map(files_of).collect();
+    for (_, p) in phases {
+        p.unmade
+            .retain(|u| !u.unused_input().is_some_and(|i| used.contains(i)));
+    }
+}
+
 /// `run_also` without the walk; `rep` is the PBR phase's reporter, `recorder` wraps each later phase's sink (P4).
 #[allow(
     clippy::too_many_arguments,
@@ -1094,7 +1232,7 @@ fn run_phases(
     cancel: &CancelToken,
     rep: &Reporter,
     recorder: &dyn Fn(usize, Arc<dyn EventSink>) -> Arc<dyn EventSink>,
-) -> Result<AlsoSummary, EngineError> {
+) -> Result<AlsoSummary, Stopped> {
     let cfg = &spec.cfg;
     let project = project_name(&base.inputs)?;
     let folders = folders(spec, &project);
@@ -1111,29 +1249,37 @@ fn run_phases(
     pbr_req.set_export(folders[0].clone());
     pbr_req.skip_root = Some(spec.location.clone());
     rebase_write_only(&mut pbr_req, &base_root);
-    let phase_req = |i: usize, mode: DeriveMode, sets: &[DeriveSet], drop: &[PathBuf]| {
-        let mut r = pbr_req.clone();
-        r.target = Some(Target::Vanilla);
-        r.set_export(folders[i].clone());
-        r.skip_root = Some(spec.location.clone());
-        rebase_write_only(&mut r, &pbr_req.output_root);
-        // P10: the low-detail check runs once, in the PBR phase.
-        r.low_detail = LowDetailMode::Off;
-        r.derive = Some(DeriveRequest {
-            mode,
-            params: cfg.legacy,
-            sets: sets.to_vec(),
-            drop: drop.to_vec(),
-            scanned: spec.scanned,
-        });
-        r
-    };
+    let phase_req =
+        |i: usize, mode: DeriveMode, sets: &[DeriveSet], drop: &[PathBuf], left_out: &LeftOut| {
+            let mut r = pbr_req.clone();
+            r.target = Some(Target::Vanilla);
+            r.set_export(folders[i].clone());
+            r.skip_root = Some(spec.location.clone());
+            rebase_write_only(&mut r, &pbr_req.output_root);
+            // P10: the low-detail check runs once, in the PBR phase.
+            r.low_detail = LowDetailMode::Off;
+            r.derive = Some(DeriveRequest {
+                mode,
+                params: cfg.legacy,
+                sets: sets.to_vec(),
+                drop: drop.to_vec(),
+                left_out: left_out.clone(),
+                scanned: spec.scanned,
+            });
+            r
+        };
     engine.preflight(&pbr_req)?;
     if want_vanilla {
-        engine.preflight(&phase_req(1, DeriveMode::Vanilla, &[], &[]))?;
+        engine.preflight(&phase_req(
+            1,
+            DeriveMode::Vanilla,
+            &[],
+            &[],
+            &LeftOut::default(),
+        ))?;
     }
     if want_cm {
-        engine.preflight(&phase_req(2, DeriveMode::Cm, &[], &[]))?;
+        engine.preflight(&phase_req(2, DeriveMode::Cm, &[], &[], &LeftOut::default()))?;
     }
 
     let mut s = AlsoSummary {
@@ -1145,20 +1291,52 @@ fn run_phases(
         helper_lines: vec![],
         cancelled_after: None,
         error: None,
+        unmade: vec![],
+        not_run: vec![],
     };
 
     // PBR phase: today's export into folder 0, unprefixed, so the GUI's PGPatcher-JSON rows match.
     let pbr_plan = engine.plan_cached(pbr_req.clone(), rep, cancel, cache)?;
     s.helper_lines = crate::helper::report::skipped_lines(&pbr_plan.helpers);
+    let mut unmatched = Unmatched {
+        keys: pbr_plan.unmatched_keys.clone(),
+        notices: pbr_plan.notices.clone(),
+    };
     if pbr_plan.target != Target::Cs {
-        return Err(EngineError::Usage(
-            "Also export needs the cs mode: the PBR folder is the cs export".into(),
-        ));
+        return Err(Stopped {
+            error: EngineError::Usage(
+                "Also export needs the cs mode: the PBR folder is the cs export".into(),
+            ),
+            unmade: pbr_plan.not_run(),
+        });
     }
+    // Each phase looks for the files again, and an entry can become unreadable between two of them.
+    let mut unread: BTreeSet<String> = (pbr_plan.unmade.iter())
+        .filter(|u| u.why == Why::Unreadable)
+        .map(unread_entry)
+        .collect();
     let skip: BTreeSet<String> = cfg.skip.iter().cloned().collect();
-    let (sets, drop, set_notes) = derive_sets(&pbr_plan, &skip);
+    let mut left_out = LeftOut {
+        ids: Default::default(),
+        sets: vec![],
+        cm: want_cm,
+    };
+    let entries = !unmatched.keys.is_empty() || !unmatched.notices.is_empty();
+    let (sets, drop, set_notes) =
+        derive_sets_naming(&pbr_plan, &skip, entries.then_some(&mut left_out.sets));
+    left_out.ids = set_notes.iter().map(|n| n.id.clone()).collect();
     s.sets = set_notes;
     let pbr_jobs = pbr_plan.jobs.clone();
+    let due_after = |phase: Phase| -> Vec<Phase> {
+        let due = [
+            (Phase::Vanilla, want_vanilla),
+            (Phase::Cm, want_cm && !sets.is_empty()),
+        ];
+        due.into_iter()
+            .filter(|(p, wanted)| *wanted && *p as usize > phase as usize)
+            .map(|(p, _)| p)
+            .collect()
+    };
     // Review M1: a phase's error keeps its phase and exit code, and is reported as an event, which goes out unprefixed
     // under the PBR phase's batch, as the later phases' batch-level events do. N1 (CN56): the PBR phase's too, so the
     // export still returns its summary. `carried` is the refusals the phase's run was to list in its `batch_done` (the
@@ -1173,11 +1351,13 @@ fn run_phases(
         }
         rep.emit(None, None, EventKind::Warning(w));
         s.error = Some((phase, e.to_string(), e.exit_code()));
+        s.not_run = due_after(phase);
     };
-    match engine.run(pbr_plan, rep, cancel) {
+    match engine.run_listed(pbr_plan, rep, cancel) {
         Ok(sum) => s.phases.push((Phase::Pbr, sum)),
         Err(e) => {
-            failed(&mut s, Phase::Pbr, e, &[]);
+            failed(&mut s, Phase::Pbr, e.error, &[]);
+            s.unmade = e.unmade;
             return Ok(s);
         }
     }
@@ -1185,10 +1365,12 @@ fn run_phases(
         s.notes.push(CM_NEEDS_VANILLA.into());
     }
     if !want_vanilla {
+        unmatched.report(&mut s);
         return Ok(s);
     }
     if cancel.is_cancelled() {
         s.cancelled_after = Some(Phase::Pbr);
+        s.not_run = due_after(Phase::Pbr);
         return Ok(s);
     }
 
@@ -1204,7 +1386,7 @@ fn run_phases(
         ),
         new_batch_id(),
     );
-    let vreq = phase_req(1, DeriveMode::Vanilla, &sets, &drop);
+    let vreq = phase_req(1, DeriveMode::Vanilla, &sets, &drop, &left_out);
     let mut vplan = match engine.plan_cached(vreq.clone(), &vrep, cancel, cache) {
         Ok(p) => p,
         Err(e) => {
@@ -1213,6 +1395,13 @@ fn run_phases(
         }
     };
     s.sets.extend(skipped_sets(&vplan, &sets));
+    s.sets.append(&mut vplan.lost_sets);
+    (vplan.unmade).retain(|u| u.why != Why::Unreadable || unread.insert(unread_entry(u)));
+    drop_used(&mut s.phases, &vplan);
+    unmatched.keep(&vplan);
+    if !want_cm || sets.is_empty() {
+        unmatched.report(&mut s);
+    }
     let pbr_root = &folders[0];
     // Note HQ1: a phase's manifest and its records lie under its request's output root, which a project opened inside
     // `textures` puts below the phase's folder.
@@ -1240,6 +1429,7 @@ fn run_phases(
         Ok(r) => r,
         Err(e) => {
             failed(&mut s, Phase::Vanilla, e, &[]);
+            s.unmade = vplan.not_run();
             return Ok(s);
         }
     };
@@ -1323,13 +1513,14 @@ fn run_phases(
     // failure event lists them instead of a `batch_done`.
     let carried = std::mem::take(&mut vsum.not_written);
     vplan.carried_not_written.clone_from(&carried);
-    let run = engine.run(vplan, &vrep, cancel);
+    let run = engine.run_listed(vplan, &vrep, cancel);
     if let Ok(r) = &run {
         add(&mut vsum, r);
     }
     vsum.cancelled.sort();
     if let Err(e) = run {
-        failed(&mut s, Phase::Vanilla, e, &carried);
+        failed(&mut s, Phase::Vanilla, e.error, &carried);
+        s.unmade = e.unmade;
         vsum.not_written = carried;
         s.phases.push((Phase::Vanilla, vsum));
         return Ok(s);
@@ -1344,6 +1535,7 @@ fn run_phases(
     }
     if cancel.is_cancelled() {
         s.cancelled_after = Some(Phase::Vanilla);
+        s.not_run = due_after(Phase::Vanilla);
         return Ok(s);
     }
 
@@ -1357,7 +1549,7 @@ fn run_phases(
     });
     let crep = Reporter::new(recorder(2, gate.clone()), new_batch_id());
     let mut cplan = match engine.plan_cached(
-        phase_req(2, DeriveMode::Cm, &sets, &drop),
+        phase_req(2, DeriveMode::Cm, &sets, &drop, &left_out),
         &crep,
         cancel,
         cache,
@@ -1369,6 +1561,9 @@ fn run_phases(
             return Ok(s);
         }
     };
+    s.sets.append(&mut cplan.lost_sets);
+    unmatched.keep(&cplan);
+    unmatched.report(&mut s);
     let members: BTreeSet<&Path> = sets
         .iter()
         .flat_map(|d| &d.members)
@@ -1382,6 +1577,10 @@ fn run_phases(
     cplan.skipped.retain(|f| members.contains(f.path.as_path()));
     cplan.failed.retain(|f| members.contains(f.path.as_path()));
     cplan.cancelled.retain(|p| members.contains(p.as_path()));
+    (cplan.cancelled_to).retain(|(p, _)| members.contains(p.as_path()));
+    // The earlier phases list the packing recipes of the other sets; a derived set has none.
+    (cplan.unmade).retain(|u| u.why == Why::Unreadable && unread.insert(unread_entry(u)));
+    drop_used(&mut s.phases, &cplan);
     let paths: BTreeSet<String> = members
         .iter()
         .map(|p| slash(p))
@@ -1398,9 +1597,12 @@ fn run_phases(
         (None, Some(k)) => set_keys.contains(k.as_str()),
         (None, None) => true,
     });
-    match engine.run(cplan, &crep, cancel) {
+    match engine.run_listed(cplan, &crep, cancel) {
         Ok(c) => s.phases.push((Phase::Cm, c)),
-        Err(e) => failed(&mut s, Phase::Cm, e, &[]),
+        Err(e) => {
+            failed(&mut s, Phase::Cm, e.error, &[]);
+            s.unmade = e.unmade;
+        }
     }
     Ok(s)
 }
@@ -1487,6 +1689,8 @@ mod tests {
             helper_lines: vec![],
             cancelled_after: None,
             error: None,
+            unmade: vec![],
+            not_run: vec![],
         };
         super::note_unwritten_files(&mut s, &Default::default());
         s.notes

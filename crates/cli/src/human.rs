@@ -1,4 +1,5 @@
-//! Concise human log on stderr (spec §8: human output on stderr; `--json` keeps stdout for JSON Lines only).
+//! `--verbose`'s line per file on stderr (spec §8: human output on stderr; `--json` keeps stdout for JSON Lines only).
+use engine::api::BatchSummary;
 use engine::codes::{Code, Severity, Warning};
 use engine::events::{EngineEvent, EventKind, EventSink, SkipKind};
 use std::fmt::Write as _;
@@ -9,7 +10,7 @@ pub struct HumanSink {
     err: Mutex<std::io::Stderr>,
     /// Note JA6: the counts of the run-level `OUT-KEPT-OLDER-ENCODE` and `OUT-KEPT-LOWER-TARGET` events, which come
     /// before `batch_done` (it carries no kept counts); the done line reads and clears them, once per phase.
-    kept: Mutex<(u64, u64)>,
+    kept: Mutex<(u32, u32)>,
     /// Whether the run validates (`sdc convert --validate`); the done line names the validation count accordingly.
     validated: bool,
 }
@@ -44,7 +45,7 @@ fn validation_clause(validated: bool, failed: u32) -> String {
 
 /// `, {k} kept from an older encode version (--ev re-encodes), {t} kept at a higher target`, naming only the counts
 /// above 0 (nothing when both are 0).
-fn kept_clause((older, lower): (u64, u64)) -> String {
+fn kept_clause(older: u32, lower: u32) -> String {
     let mut s = String::new();
     if older > 0 {
         let _ = write!(
@@ -56,6 +57,30 @@ fn kept_clause((older, lower): (u64, u64)) -> String {
         let _ = write!(s, ", {lower} kept at a higher target");
     }
     s
+}
+
+/// The totals of a real run. `cancelled` is passed on its own: the event has the files as text, and `s.cancelled` is not
+/// read.
+pub fn done_line(validated: bool, s: &BatchSummary, cancelled: usize) -> String {
+    let checked = if s.checked > 0 {
+        format!(
+            ", {} checked in place ({} failed)",
+            s.checked, s.checked_failed
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "done: {} converted, {} up to date, {} skipped ({} on purpose), {} failed, {}{checked}, {} cancelled{}",
+        s.converted,
+        s.up_to_date,
+        s.skipped,
+        s.skipped_intentional,
+        s.failed,
+        validation_clause(validated, s.validation_failed),
+        cancelled,
+        kept_clause(s.kept_older_encode, s.kept_lower_target)
+    )
 }
 
 impl Default for HumanSink {
@@ -86,6 +111,25 @@ pub fn skip_line(code: Option<Code>, reason: &str) -> String {
     )
 }
 
+/// Whether the text log prints a file's or the run's warning: every one from `warning` up, and the Info codes that
+/// change what the user gets (ignored filters, an ignored key, textures RDO leaves alone, BC3-to-BC1 storage; Notes
+/// LZ2, NH, NQ9, NR2) or say that an entry names nothing (Note PT).
+pub fn shown(w: &Warning) -> bool {
+    w.severity >= Severity::Warning
+        || matches!(
+            w.code,
+            Code::CfgFilterIgnored
+                | Code::CfgInheritDropped
+                | Code::CfgFilterRange
+                | Code::CfgKeyIgnored
+                | Code::RdoNoLevel
+                | Code::FmtBc3AsBc1
+                | Code::CfgFileUnmatched
+                | Code::SetEditStale
+                | Code::InAliasStale
+        )
+}
+
 impl EventSink for HumanSink {
     fn emit(&self, ev: &EngineEvent) {
         let path = ev.path.as_deref().unwrap_or_default();
@@ -94,7 +138,7 @@ impl EventSink for HumanSink {
             EventKind::Warning(w)
                 if matches!(w.code, Code::OutKeptOlderEncode | Code::OutKeptLowerTarget) =>
             {
-                let n = w.data["count"].as_u64().unwrap_or(0);
+                let n = w.data["count"].as_u64().unwrap_or(0) as u32;
                 let mut k = kept();
                 if w.code == Code::OutKeptOlderEncode {
                     k.0 += n;
@@ -124,20 +168,11 @@ impl EventSink for HumanSink {
                 Some(output) => format!("FAIL  {path} -> {output} at {stage:?}: {error}"),
                 None => format!("FAIL  {path} at {stage:?}: {error}"),
             }),
-            // Ignored filters, an ignored key, textures RDO leaves alone and BC3-to-BC1 storage affect what the user gets
-            // (Notes LZ2, NH, NQ9, NR2); the run-level notes have no path label.
-            EventKind::Warning(w)
-                if w.severity >= Severity::Warning
-                    || matches!(
-                        w.code,
-                        Code::CfgFilterIgnored
-                            | Code::CfgInheritDropped
-                            | Code::CfgFilterRange
-                            | Code::CfgKeyIgnored
-                            | Code::RdoNoLevel
-                            | Code::FmtBc3AsBc1
-                    ) =>
-            {
+            // Note PT: the event also names the key of an output that failed to plan, so `convert` prints these lines from
+            // `Plan::unmatched_keys`.
+            EventKind::Warning(w) if w.code == Code::CfgFileUnmatched => None,
+            // The run-level notes have no path label.
+            EventKind::Warning(w) if shown(w) => {
                 Some(warning_line((!path.is_empty()).then_some(path), w))
             }
             // A set's SHADER-* warnings, as `inspect` lists them; the set takes the file's place.
@@ -161,13 +196,23 @@ impl EventSink for HumanSink {
                 checked_failed,
                 cancelled,
                 ..
-            } => Some(format!(
-                "done: {converted} converted, {up_to_date} up to date, {skipped} skipped ({skipped_intentional} on purpose), {failed} failed, {}{}, {} cancelled{}",
-                validation_clause(self.validated, *validation_failed),
-                if *checked > 0 { format!(", {checked} checked in place ({checked_failed} failed)") } else { String::new() },
-                cancelled.len(),
-                kept_clause(std::mem::take(&mut *kept()))
-            )),
+            } => {
+                let (kept_older_encode, kept_lower_target) = std::mem::take(&mut *kept());
+                let sum = BatchSummary {
+                    converted: *converted,
+                    up_to_date: *up_to_date,
+                    checked: *checked,
+                    checked_failed: *checked_failed,
+                    kept_older_encode,
+                    kept_lower_target,
+                    skipped: *skipped,
+                    skipped_intentional: *skipped_intentional,
+                    failed: *failed,
+                    validation_failed: *validation_failed,
+                    ..Default::default()
+                };
+                Some(done_line(self.validated, &sum, cancelled.len()))
+            }
             _ => None,
         };
         if let Some(l) = line {

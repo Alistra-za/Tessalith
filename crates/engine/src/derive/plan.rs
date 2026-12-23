@@ -6,6 +6,7 @@ use super::{
     vanilla_game_path, vanilla_rel, DeriveJob, DeriveKind, DeriveMode, DeriveRequest, DeriveSet,
     DeriveSource,
 };
+use crate::also::SetNote;
 use crate::analyse::Analysis;
 use crate::api::{FailedFile, SkippedFile};
 use crate::codes::{Code, Warning};
@@ -55,6 +56,10 @@ pub struct DerivePlan {
     pub picks: BTreeMap<String, ShaderPick>,
     /// The vanilla set key of each removed member's job or skip, for [`report_unread`]'s skips.
     pub member_sets: BTreeMap<PathBuf, String>,
+    /// Note PT: the `_m` names of the sets left out, for the `[files]` keys that name them.
+    pub left_out: Vec<InputFile>,
+    /// The sets not derived because a file they read failed, and the ones that lose a colour map for want of an albedo.
+    pub lost: Vec<SetNote>,
 }
 
 fn source_path(c: &ChannelSource) -> Option<&Path> {
@@ -238,6 +243,26 @@ pub fn plan_derived(
             .collect(),
         ..DerivePlan::default()
     };
+    let folded = |f: InputFile| InputFile {
+        game_path: vanilla_game_path(&f.game_path),
+        ..f
+    };
+    for set in &d.left_out.sets {
+        let file = |p: &Option<PathBuf>| p.as_deref().and_then(|p| by_path.get(p).copied());
+        let (albedo, normal) = (file(&set.albedo), file(&set.normal));
+        // A `[files]` key names these two by their own paths, so only the globs need the folded ones.
+        if ctx.files.globs.is_some() {
+            for f in albedo.into_iter().chain(normal) {
+                ctx.files.note_globs(&folded(f.clone()));
+            }
+        }
+        if let Some(anchor) = albedo.or(normal).filter(|_| d.left_out.cm) {
+            visit!(LeftOutNames, 1);
+            let m = folded(virtual_input_as(anchor, "m"));
+            ctx.files.note_globs(&m);
+            out.left_out.push(m);
+        }
+    }
     let set_keys = keys.clone();
     for (set, key) in d.sets.iter().zip(keys) {
         if let Some(first) = set.dds.first() {
@@ -262,7 +287,26 @@ pub fn plan_derived(
             });
             continue;
         }
-        let Some(key) = key else { continue };
+        let unread = reads(set).filter(|p| failed.contains(p));
+        let lost = match unread.collect::<BTreeSet<_>>().len() {
+            0 => None,
+            n => Some(SetNote {
+                id: set.id.clone(),
+                why: format!(
+                    "not derived: {n} map{} failed in the {} export",
+                    if n == 1 { "" } else { "s" },
+                    match d.mode {
+                        DeriveMode::Vanilla => "Vanilla",
+                        DeriveMode::Cm => "CM",
+                    }
+                ),
+            }),
+        };
+        // No other file of the set is in this plan: they all failed or are gone.
+        let Some(key) = key else {
+            out.lost.extend(lost);
+            continue;
+        };
         let colour = |p: &Option<PathBuf>| p.as_deref().and_then(|p| by_path.get(p).copied());
         let (albedo, normal) = (colour(&set.albedo), colour(&set.normal));
         let Some(anchor) = albedo.or(normal) else {
@@ -278,7 +322,8 @@ pub fn plan_derived(
             });
             continue;
         };
-        if reads(set).any(|p| failed.contains(p)) {
+        if lost.is_some() {
+            out.lost.extend(lost);
             continue;
         }
 
@@ -353,6 +398,18 @@ pub fn plan_derived(
                 Code::DeriveNoAlbedo,
                 format!("set {}: no albedo, so no diffuse is written", set.id),
             ));
+            // Note PT: the set's other outputs are made, so no list of files says what the folder lacks.
+            out.lost.push(SetNote {
+                id: set.id.clone(),
+                why: match d.mode {
+                    DeriveMode::Vanilla => "no albedo, so the Vanilla folder has no diffuse",
+                    DeriveMode::Cm if grass => {
+                        "no albedo, so the CM folder has no complex-grass texture"
+                    }
+                    DeriveMode::Cm => "no albedo, so the CM folder has no diffuse",
+                }
+                .into(),
+            });
         }
         // TA11: members that feed no slot are reported once, on the Vanilla plan.
         if d.mode == DeriveMode::Vanilla {
@@ -383,6 +440,8 @@ pub fn plan_derived(
             input.output = vanilla_rel(&input.output, &input.game_path);
             input.game_path = vanilla_game_path(&input.game_path);
             input.path.clone_from(&job.sources[0].path);
+            // Note PT: here, not only where the candidate is resolved, which one refused below never is.
+            ctx.files.note_globs(&input);
             let st = kind.subtype(job.landscape);
             let paths: Vec<PathBuf> = job.sources.iter().map(|s| s.path.clone()).collect();
             // P6 (TA22): sources of different aspect ratios fail at plan time, as a packing recipe does; smaller

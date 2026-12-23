@@ -20,6 +20,7 @@ use crate::policy::{
     SourceStamp, SubtypeDecision,
 };
 use crate::presets::Provenance;
+use crate::unmade::{recipe_failed, FailedRecipe, CANCELLED};
 use serde_json::json;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -120,7 +121,11 @@ pub fn virtual_stem(first_source: &Path, kind: RecipeKind) -> String {
 /// `x_mask`) key under their set's name. [`virtual_stem`] when the two agree but for letter case, so existing keys
 /// keep theirs.
 pub fn files_stem(job: &ResolvedJob, kind: RecipeKind) -> String {
-    let own = virtual_stem(&job.input, kind);
+    stem_as_named(job, virtual_stem(&job.input, kind))
+}
+
+/// The stem of `job`'s virtual name (`game_path`), or `own` when the two agree but for letter case.
+fn stem_as_named(job: &ResolvedJob, own: String) -> String {
     let named = Path::new(&job.game_path)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -130,6 +135,28 @@ pub fn files_stem(job: &ResolvedJob, kind: RecipeKind) -> String {
         own
     } else {
         named
+    }
+}
+
+/// The stem of `job`'s `[files]` key where that is not its input's name: a packed output's ([`files_stem`]), or a derived
+/// `_m`'s (TA15, Note CN19). The key is this stem in the input's folder. Policy reads an `_m` of an aliased albedo under
+/// the alias.
+pub fn key_stem(job: &ResolvedJob) -> Option<String> {
+    match &job.pack {
+        Some(_) => matched_stem(job),
+        None => matched_stem(job).map(|own| stem_as_named(job, own)),
+    }
+}
+
+/// Note PT: [`key_stem`] as the `CFG-FILE-UNMATCHED` events compare it: an `_m` under its input's name on disk. The text
+/// output knows the difference (`Plan::unmatched_keys`), and the events stay as they are.
+pub(crate) fn matched_stem(job: &ResolvedJob) -> Option<String> {
+    match (&job.pack, &job.derive) {
+        (Some(pk), _) => Some(files_stem(job, pk.kind)),
+        (None, Some(dj)) => (dj.kind.suffix())
+            .filter(|s| *s == "m")
+            .map(|s| virtual_stem_as(&job.input, s)),
+        (None, None) => None,
     }
 }
 
@@ -249,6 +276,9 @@ pub struct PackPlan {
     pub gen_replaced: Vec<PathBuf>,
     /// Backlog T17: (set key, recipe, source) of every source of a recipe pass 1 failed or cancelled; pass 2 adds its own.
     pub lost: Vec<(String, RecipeKind, PathBuf)>,
+    /// Note PT: the recipes that failed, were cancelled or were refused, for `Plan::unmade` and never an event. Pass 2 adds
+    /// its own.
+    pub failed_recipes: Vec<FailedRecipe>,
 }
 
 /// Marks the report of `c` `Failed` with `reason`: pass 2 could not plan it (a load or assembly failure, a panic, or
@@ -295,11 +325,7 @@ pub fn end_lost_sources(
             output: output.clone(),
             set: Some(set_key.clone()),
             code: Some(Code::DeriveNotConverted),
-            reason: format!(
-                "{} is not converted: its {} recipe failed",
-                name(path),
-                kind.suffix()
-            ),
+            reason: recipe_failed(path, *kind),
         });
     }
 }
@@ -963,6 +989,7 @@ pub fn plan_packing(
         reports: BTreeMap::new(),
         gen_replaced: vec![],
         lost: vec![],
+        failed_recipes: vec![],
     };
     let mut consumed: BTreeSet<PathBuf> = BTreeSet::new();
     let mut heads = vec![];
@@ -1273,6 +1300,12 @@ pub fn plan_packing(
                         ),
                     });
                     consumed.extend(sources.iter().cloned());
+                    out.failed_recipes.push(FailedRecipe {
+                        set_key: set.key.clone(),
+                        kind: recipe.kind,
+                        sources,
+                        unnamed: None,
+                    });
                     continue;
                 }
             }
@@ -1280,7 +1313,8 @@ pub fn plan_packing(
             // cancelled: the report must not claim `default:` channels for sources that exist.
             if let Some(bad) = sources.iter().find(|p| failed.contains(p)) {
                 report.status = RecipeStatus::Failed;
-                report.reason = Some(format!("source {} could not be read", name(bad)));
+                let reason = format!("source {} could not be read", name(bad));
+                report.reason = Some(reason.clone());
                 reports.push(report);
                 out.lost.extend(
                     sources
@@ -1288,6 +1322,12 @@ pub fn plan_packing(
                         .map(|p| (set.key.clone(), recipe.kind, p.clone())),
                 );
                 consumed.extend(sources.iter().cloned());
+                out.failed_recipes.push(FailedRecipe {
+                    set_key: set.key.clone(),
+                    kind: recipe.kind,
+                    sources,
+                    unnamed: Some((vin.output, reason)),
+                });
                 continue;
             }
             if sources.iter().any(|p| cancelled.contains(p)) {
@@ -1300,6 +1340,12 @@ pub fn plan_packing(
                         .map(|p| (set.key.clone(), recipe.kind, p.clone())),
                 );
                 consumed.extend(sources.iter().cloned());
+                out.failed_recipes.push(FailedRecipe {
+                    set_key: set.key.clone(),
+                    kind: recipe.kind,
+                    sources,
+                    unnamed: Some((vin.output, CANCELLED.into())),
+                });
                 continue;
             }
             if !packing.enabled {
@@ -1409,6 +1455,12 @@ pub fn plan_packing(
                     recipe.kind.id(),
                     size_mismatch_warning(&vin.output, &found),
                 ));
+                out.failed_recipes.push(FailedRecipe {
+                    set_key: set.key.clone(),
+                    kind: recipe.kind,
+                    sources,
+                    unnamed: None,
+                });
                 continue;
             }
             reports.push(report);

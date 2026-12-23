@@ -764,6 +764,7 @@ fn unscoped_kaiser_prints_a_colour_only_line() {
     fx.rgb("wall.png");
     fx.normal("wall_n.png");
     let o = fx.convert(&[
+        "--verbose",
         "--set",
         "mips.filter=kaiser",
         "--set",
@@ -792,7 +793,7 @@ fn a_dropped_inherited_format_prints_one_info_line() {
     fx.project_config(&format!(
         "{ALSO_ALL}\n[files.\"textures/pbr/arm/steel_n.png\"]\nformat = \"bc5\"\n"
     ));
-    let o = fx.convert(&HI);
+    let o = fx.convert(&[HI[0], HI[1], "--verbose"]);
     assert_eq!(code(&o), 0, "{}", text(&o.stderr));
     let err = text(&o.stderr);
     let lines: Vec<&str> = err
@@ -817,6 +818,7 @@ fn an_ignored_key_prints_one_info_line() {
         .args(["convert", "--recursive", "--set", "subtype=diffuse", "-o"])
         .arg(fx.p("out"))
         .arg(fx.p("in"))
+        .arg("--verbose")
         .output()
         .unwrap();
     assert_eq!(code(&o), 0, "{}", text(&o.stderr));
@@ -844,6 +846,7 @@ fn rdo_on_a_perceptual_albedo_prints_one_info_line() {
     fx.rgb("floor.png");
     let run = |extra: &[&str]| {
         let mut args = vec![
+            "--verbose",
             "--set",
             "subtype=diffuse",
             "--set",
@@ -895,7 +898,10 @@ fn a_float_format_for_the_whole_batch_under_vanilla_exits_2_before_work() {
     for format in ["bc6h_uf16", "rgba16f"] {
         let o = fx.convert(&["--target", "vanilla", "--set", &format!("format={format}")]);
         assert_eq!(code(&o), 2, "{format}: {}", text(&o.stderr));
-        assert!(o.stdout.is_empty(), "{format}: work began");
+        // The error object alone: any event before it means work began.
+        let ev = events(&o);
+        assert_eq!(ev.len(), 1, "{format}: work began");
+        assert_eq!(ev[0]["kind"], "error", "{format}");
         assert!(
             text(&o.stderr).contains(&format!(
                 "--set format=\"{format}\" is unavailable for the whole batch under Vanilla"
@@ -949,6 +955,7 @@ fn hdr_kaiser_above_one_prints_a_range_line() {
     .save(fx.p("in/textures/a/lamp.hdr"))
     .unwrap();
     let o = fx.convert(&[
+        "--verbose",
         "--set",
         "subtype=glow",
         "--set",
@@ -1328,7 +1335,9 @@ fn invalid_configs_are_exit_2_and_valid_ones_are_really_read() {
     fx.user_config("no_such_key = 1\n");
     let o = fx.convert(&args);
     assert_eq!(code(&o), 2, "{}", text(&o.stderr));
-    assert!(o.stdout.is_empty());
+    let ev = events(&o);
+    assert_eq!(ev.len(), 1, "{}", text(&o.stdout));
+    assert_eq!(ev[0]["kind"], "error");
     fx.user_config("[defaults\n"); // not TOML
     assert_eq!(code(&fx.convert(&args)), 2);
     std::fs::remove_file(fx.p("appdata/sdc/config.toml")).unwrap();
@@ -1608,6 +1617,7 @@ impl Fx {
             .args([
                 "convert",
                 "--json",
+                "--verbose",
                 "--recursive",
                 "--set",
                 "subtype=diffuse",
@@ -3120,7 +3130,7 @@ fn forced_bc3_with_remove_prints_one_storage_info() {
     ];
     let human = fx
         .sdc()
-        .args(["convert", "--recursive"])
+        .args(["convert", "--recursive", "--verbose"])
         .args(settings)
         .arg("-o")
         .arg(fx.p("human"))

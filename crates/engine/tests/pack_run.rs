@@ -115,6 +115,11 @@ fn plan_with(
         no_set_sets: Default::default(),
         carried_not_written: vec![],
         kept_twins: Default::default(),
+        notices: vec![],
+        unmatched_keys: vec![],
+        unmade: vec![],
+        lost_sets: vec![],
+        cancelled_to: vec![],
     }
 }
 

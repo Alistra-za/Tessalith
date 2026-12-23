@@ -108,6 +108,9 @@ const CONFIG_LAYER_CALLS: (u64, u64) = (45, 59);
 // preset's own glob rules fold the file). Folding the paths once for each rule adds 60 (3 a rule). The ceiling is left
 // loose enough for noise.
 const GLOB_RULES_EXTRA_CALLS_PER_FILE: u64 = 6;
+// Measured 2026-12-22 on the unmatched-globs test: 5 calls a file for 20 globs, the fold of its paths (5 * 1.10 = 6). A
+// `String` built for each glob would add 20.
+const UNMATCHED_GLOBS_CALLS_PER_FILE: u64 = 6;
 
 fn reporter() -> Reporter {
     Reporter::new(Arc::new(VecSink::default()), "t")
@@ -740,6 +743,46 @@ fn glob_rules_fold_a_files_paths_once() {
     assert!(
         extra <= GLOB_RULES_EXTRA_CALLS_PER_FILE,
         "{extra} extra allocation calls a file for 20 glob rules"
+    );
+}
+
+/// Note PT: every file and every settings resolution looks for `--set file:` globs that match it. Without one that costs
+/// no allocation; globs that never match cost a file the fold of its paths, not calls a glob.
+#[test]
+fn globs_that_never_match_stay_cheap() {
+    use engine::discover::{InputFile, InputKind};
+    use engine::overrides::{glob_noter, parse_set};
+    let _x = exclusive();
+    let inputs: Vec<InputFile> = (0..100)
+        .map(|i| InputFile {
+            path: format!("f{i}.png").into(),
+            rel: format!("dir\\f{i}.png").into(),
+            game_path: format!("textures/dir/f{i}.png"),
+            output: format!("f{i}.dds").into(),
+            kind: InputKind::Image,
+            real_rel: None,
+        })
+        .collect();
+    let calls = |sets: &[String]| {
+        let overrides: Vec<_> = sets.iter().map(|s| parse_set(s).unwrap()).collect();
+        let note = glob_noter(&overrides);
+        let all = || inputs.iter().for_each(&note);
+        all(); // compiles the globs
+        counted_here(all).1
+    };
+    let none = calls(&["format=bc7".to_string()]);
+    let misses: Vec<String> = (0..20)
+        .map(|i| format!("file:**/miss{i}.png.format=bc7"))
+        .collect();
+    let twenty = calls(&misses);
+    eprintln!(
+        "note_globs over 100 files: {none} allocation calls without a glob, {twenty} with 20"
+    );
+    assert_eq!(none, 0);
+    let per = twenty / 100;
+    assert!(
+        (1..=UNMATCHED_GLOBS_CALLS_PER_FILE).contains(&per),
+        "{per} allocation calls a file"
     );
 }
 
