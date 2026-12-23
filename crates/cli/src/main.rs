@@ -55,7 +55,7 @@ use engine::api::{
 use engine::events::{new_batch_id, EventSink, JsonLinesSink, Reporter};
 use engine::session::AnalysisCache;
 use engine::unmade::Why;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use summary::{short_notes, Outcome, Progress, Summary, LIST_MAX};
@@ -135,11 +135,13 @@ fn also_totals(s: &AlsoSummary) -> BatchSummary {
     all
 }
 
-/// The summary, then the files kept because they are not Tessalith's.
-fn closing_text(text: &Summary, end: &Outcome, hint: &str) -> String {
+/// The summary, then the files kept because they are not Tessalith's; and the outputs its rows show.
+fn closing_text<'a>(text: &Summary, end: &Outcome<'a>, hint: &str) -> (String, Vec<&'a Path>) {
     let kept = end.sum.map_or(&[][..], |s| &s.not_written);
-    let kept = not_written::section(kept, hint, LIST_MAX);
-    format!("{}{kept}", text.render(end))
+    let (mut t, mut outputs) = text.render_with_outputs(end);
+    t += &not_written::section(kept, hint, LIST_MAX);
+    outputs.extend(not_written::shown(kept, LIST_MAX).iter().map(|n| &*n.path));
+    (t, outputs)
 }
 
 fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
@@ -218,7 +220,7 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         stopped: None,
     };
     let finish = |end: Outcome| match (&summary, end.sum) {
-        (Some(s), _) => err_raw!("{}", closing_text(s, &end, hint)),
+        (Some(s), _) => err_raw!("{}", closing_text(s, &end, hint).0),
         (None, Some(sum)) => not_written::print(&sum.not_written, hint),
         (None, None) => {}
     };
@@ -271,8 +273,9 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         let end = also_outcome(&sum, &all, &roots, end);
         // Plain lines on stderr (stdout carries the JSON lines): the files this export did not write, and with
         // `--verbose` the sets left out, which the summary lists itself.
-        let lines: Vec<String> = match &summary {
-            Some(s) => short_notes(&sum.notes, &closing_text(s, &end, hint), &out),
+        let closing = summary.as_ref().map(|s| closing_text(s, &end, hint));
+        let lines: Vec<String> = match &closing {
+            Some((_, outputs)) => short_notes(&sum.notes, outputs, &out),
             None => {
                 let sets = sum.sets.iter().map(|n| format!("{}: {}", n.id, n.why));
                 sum.notes.iter().cloned().chain(sets).collect()
@@ -285,7 +288,10 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
             err!("{n}");
         }
         // After the last phase: the list is final (spec C7).
-        finish(end);
+        match closing {
+            Some((text, _)) => err_raw!("{text}"),
+            None => not_written::print(&all.not_written, hint),
+        }
         // `run_also` returns no `Err` for this one, so `main` can't add the object (Note PT).
         if let (true, Some((phase, error, code))) = (a.batch.json, &sum.error) {
             errors::object(*code, &format!("{phase:?} phase failed: {error}"));
@@ -392,7 +398,6 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     /// The text an Also export that ended as `s` prints.
     fn text(s: &AlsoSummary) -> String {
@@ -410,7 +415,7 @@ mod tests {
             stopped: None,
         };
         let end = also_outcome(s, &all, &s.folders, plain);
-        closing_text(&Summary::new(&["in".into()], true), &end, "the hint")
+        closing_text(&Summary::new(&["in".into()], true), &end, "the hint").0
     }
 
     #[test]

@@ -16,18 +16,24 @@ pub fn section(list: &[NotWritten], hint: &str, max: usize) -> String {
     if list.is_empty() {
         return String::new();
     }
-    let mut sorted: Vec<&NotWritten> = list.iter().collect();
-    sorted.sort_by(|a, b| a.path.cmp(&b.path));
-    let mut t = format!("Not written ({}):\n", sorted.len());
-    for nw in sorted.iter().take(max) {
+    let mut t = format!("Not written ({}):\n", list.len());
+    for nw in shown(list, max) {
         // `NotWritten`'s own text: the path, the reason's Display text, and a staged file left in place.
         let _ = writeln!(t, "  {nw}");
     }
-    if sorted.len() > max {
-        let _ = writeln!(t, "  and {} more", sorted.len() - max);
+    if list.len() > max {
+        let _ = writeln!(t, "  and {} more", list.len() - max);
     }
     let _ = writeln!(t, "{hint}");
     t
+}
+
+/// The files [`section`] names.
+pub fn shown(list: &[NotWritten], max: usize) -> Vec<&NotWritten> {
+    let mut sorted: Vec<&NotWritten> = list.iter().collect();
+    sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    sorted.truncate(max);
+    sorted
 }
 
 /// The last line of the section for `uv`, `dilate` and `cubemap-marker`, whose one flag replaces what they kept.

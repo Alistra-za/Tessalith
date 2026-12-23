@@ -4553,7 +4553,7 @@ impl Engine {
                 // A packed output, or a derived `_m` (TA15, Note CN19): the folder of its first source plus its
                 // stem (e.g. `rock01_rmaos`; a packed output's own name, Note HS2, whatever output path it has),
                 // compared with the extension-less key. A packed output's raw sources count too.
-                match crate::pack::plan::key_stem(j) {
+                match crate::pack::plan::matched_stem(j) {
                     Some(stem) => {
                         if let Some(r) = rel_of_path(&j.input) {
                             let dir = r
@@ -4624,14 +4624,21 @@ impl Engine {
             unmatched_keys.clear();
         }
         if !unmatched_keys.is_empty() {
-            // A refused recipe's job has the output's name in `game_path` alone, so the check above misses it.
+            // A refused recipe's job has the output's name in `game_path` alone, and so has an `_m` of an aliased albedo,
+            // so the check above misses them.
+            let derived_m =
+                |j: &ResolvedJob| (j.derive.as_ref()).is_some_and(|d| d.kind.suffix() == Some("m"));
             left_out.extend(
                 jobs.iter()
                     .filter(|j| {
-                        matches!(j.status, JobStatus::Error { .. })
-                            && j.pack.is_none()
-                            && j.derive.is_none()
-                            && matches!(j.provenance.get("subtype"), Some(Provenance::Recipe(_)))
+                        derived_m(j)
+                            || matches!(j.status, JobStatus::Error { .. })
+                                && j.pack.is_none()
+                                && j.derive.is_none()
+                                && matches!(
+                                    j.provenance.get("subtype"),
+                                    Some(Provenance::Recipe(_))
+                                )
                     })
                     .map(|j| InputFile {
                         path: j.input.clone(),

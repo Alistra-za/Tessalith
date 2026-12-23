@@ -96,7 +96,7 @@ impl Counts {
             let p = self.problems.get(&(w.severity, w.code));
             p.is_none_or(|p| p.examples.len() < EXAMPLES)
         };
-        if job.warnings.iter().any(|w| open(w) && advises_config(w)) {
+        if (job.warnings.iter()).any(|w| shown(w) && open(w) && advises_config(w)) {
             self.planned = ev.job.clone().zip(key_stem(job));
         }
     }
@@ -207,13 +207,12 @@ impl Summary {
 
     /// `inspect`'s text for inputs without an image: the entries that could not be read, or that there is nothing.
     pub fn without_images(&self, found_dds: bool, unreadable: Vec<String>) -> String {
-        let mut t = String::new();
-        plain_list(&mut t, UNREADABLE, unreadable);
-        if !found_dds && t.is_empty() {
-            t = self.nothing("inspect");
-            t.push('\n');
+        let mut l = Lists::default();
+        l.plain(UNREADABLE, texts(unreadable));
+        if !found_dds && l.text.is_empty() {
+            return format!("{}\n", self.nothing("inspect"));
         }
-        t
+        l.text
     }
 
     /// A file below the input folder when there is one, the form `[files]` keys and `file:` globs take.
@@ -243,10 +242,18 @@ impl Summary {
     }
 
     pub fn render(&self, end: &Outcome) -> String {
+        self.render_with_outputs(end).0
+    }
+
+    /// The text, and each output a row of it shows.
+    pub fn render_with_outputs<'a>(&self, end: &Outcome<'a>) -> (String, Vec<&'a Path>) {
         let c = self.counts();
-        let lists = self.lists(end);
+        let Lists {
+            text: lists,
+            outputs,
+        } = self.lists(end);
         if end.sum.is_none() && lists.is_empty() {
-            return String::new();
+            return (lists, outputs);
         }
         let mut t = self.first_line(&c, end.unmade);
         t.push_str("\n\n");
@@ -257,7 +264,7 @@ impl Summary {
         }
         t.push_str(&lists);
         let Some(s) = end.sum else {
-            return t;
+            return (t, outputs);
         };
         let idle = s.converted + s.checked_failed + s.kept_older_encode + s.kept_lower_target == 0;
         let whole = end.stopped.is_none() && lists.is_empty() && s.not_written.is_empty();
@@ -289,7 +296,7 @@ impl Summary {
             let _ = writeln!(t, "{}", done_line(end.validated, s, s.cancelled.len()));
         }
         t.push_str("Add --verbose for a line per file, or --json for every event.\n");
-        t
+        (t, outputs)
     }
 
     fn input(&self) -> String {
@@ -355,7 +362,7 @@ impl Summary {
                 fix_sentence(*code)
             );
             let keys = (p.examples.iter().filter_map(|e| e.message.as_deref()))
-                .chain([fix_sentence(*code).as_ref()])
+                .chain([raw_sentence(*code)])
                 .any(names_config);
             let mut names: Vec<String> = vec![];
             for e in &p.examples {
@@ -385,8 +392,18 @@ impl Summary {
     }
 
     /// Every list, each with an empty line after it.
-    fn lists(&self, end: &Outcome) -> String {
-        let mut t = String::new();
+    fn lists<'a>(&self, end: &Outcome<'a>) -> Lists<'a> {
+        let mut l = Lists::default();
+        let sum = end.sum;
+        let cancelled = sum.map_or(vec![], |s| cancelled_files(&s.cancelled, &s.cancelled_to));
+        // A packed output cancelled before it was put together is a failed recipe to the engine too.
+        let not_run = end.unmade.iter().filter(|u| u.why == Why::NotRun);
+        let stopped: HashSet<&Path> = (cancelled.iter().filter_map(|(_, output)| *output))
+            .chain(not_run.filter_map(|u| u.output.as_deref()))
+            .collect();
+        let twice = |u: &Unmade| {
+            u.why == Why::Recipe && u.output.as_deref().is_some_and(|o| stopped.contains(o))
+        };
         for (why, title) in [
             (Why::Unreadable, UNREADABLE),
             (Why::Failed, "Failed"),
@@ -395,29 +412,25 @@ impl Summary {
             (Why::LeftOut, "Left out"),
             (Why::NotRun, "Not run"),
         ] {
-            let of = end.unmade.iter().filter(|u| u.why == why);
+            let of = (end.unmade.iter()).filter(|u| u.why == why && !twice(u));
             match why {
-                Why::Unreadable => {
-                    plain_list(&mut t, title, of.map(|u| u.reason.clone()).collect())
-                }
-                Why::NotRun => {
-                    plain_list(&mut t, title, of.map(|u| self.entry(u, end)).collect());
-                }
-                _ => self.reasons_list(&mut t, title, of, end),
+                Why::Unreadable => l.plain(title, texts(of.map(|u| u.reason.clone()))),
+                Why::NotRun => l.plain(title, of.map(|u| self.entry(u, end)).collect()),
+                _ => self.reasons_list(&mut l, title, of, end),
             }
         }
-        let sum = end.sum;
+        let made_from = |input: &Path, output: &'a Path| -> Row<'a> {
+            let text = format!("{} -> {}", self.file(input), below(end.out, output));
+            (text, Some(output))
+        };
         let invalid = sum.map_or(&[][..], |s| &s.invalid);
-        let invalid = (invalid.iter())
-            .map(|(i, o)| format!("{} -> {}", self.file(i), below(end.out, o)))
-            .collect();
-        plain_list(&mut t, "Failed validation", invalid);
-        let cancelled = sum.map_or(vec![], |s| cancelled_files(&s.cancelled, &s.cancelled_to));
+        let invalid = invalid.iter().map(|(i, o)| made_from(i, o)).collect();
+        l.plain("Failed validation", invalid);
         let cancelled = cancelled.iter().map(|(input, output)| match output {
-            Some(o) => format!("{} -> {}", self.file(input), below(end.out, o)),
-            None => self.file(input),
+            Some(o) => made_from(input, o),
+            None => (self.file(input), None),
         });
-        plain_list(&mut t, "Cancelled", cancelled.collect());
+        l.plain("Cancelled", cancelled.collect());
         let (skipped, lost): (Vec<_>, Vec<_>) = end.sets.iter().partition(|n| n.why == SKIPPED_SET);
         for (title, notes) in [
             ("Sets not made for Vanilla or CM", lost),
@@ -426,19 +439,18 @@ impl Summary {
             let rows = notes
                 .iter()
                 .map(|n| format!("{}: {}", set_name(n.id.clone()), n.why));
-            plain_list(&mut t, title, rows.collect());
+            l.plain(title, texts(rows));
         }
-        t
+        l
     }
 
-    fn entry(&self, u: &Unmade, end: &Outcome) -> String {
+    fn entry<'a>(&self, u: &'a Unmade, end: &Outcome) -> Row<'a> {
         let input = u.input.as_deref();
         // The default name of an output that waits for a decision adds nothing.
         let output = u.output.as_deref().filter(|o| {
             u.why != Why::NotConverted || input.is_none_or(|i| i.file_stem() != o.file_stem())
         });
-        let keys =
-            names_config(&u.reason) || u.code.is_some_and(|c| names_config(&fix_sentence(c)));
+        let keys = names_config(&u.reason) || u.code.is_some_and(|c| names_config(raw_sentence(c)));
         let input = input.map(|i| {
             if keys {
                 self.keyed(i, None, end)
@@ -446,23 +458,23 @@ impl Summary {
                 self.file(i)
             }
         });
-        let output = output.map(|o| below(end.out, o));
-        match (input, output) {
+        let text = match (input, output.map(|o| below(end.out, o))) {
             (Some(i), Some(o)) => format!("{i} -> {o}"),
             (Some(name), None) | (None, Some(name)) => name,
             (None, None) => u.reason.clone(),
-        }
+        };
+        (text, output)
     }
 
     fn reasons_list<'a>(
         &self,
-        t: &mut String,
+        l: &mut Lists<'a>,
         title: &str,
         of: impl Iterator<Item = &'a Unmade>,
         end: &Outcome,
     ) {
         let mut at: HashMap<(Option<Code>, &str), usize> = HashMap::new();
-        let mut reasons: Vec<(String, Vec<String>)> = vec![];
+        let mut reasons: Vec<(String, Vec<Row>)> = vec![];
         for u in of {
             let i = *at.entry((u.code, &u.reason)).or_insert_with(|| {
                 reasons.push((skip_line(u.code, &u.reason), vec![]));
@@ -475,6 +487,7 @@ impl Summary {
         if total == 0 {
             return;
         }
+        let t = &mut l.text;
         let _ = writeln!(t, "{title} ({total}):");
         let mut dealt: Vec<_> = reasons.iter_mut().zip(deal(&sizes)).collect();
         for ((_, files), _) in &mut dealt {
@@ -482,12 +495,14 @@ impl Summary {
         }
         dealt.sort_by(|((_, a), _), ((_, b), _)| a.first().cmp(&b.first()));
         for ((reason, files), shown) in dealt {
-            if let [file] = files.as_slice() {
+            l.outputs
+                .extend(files[..shown].iter().filter_map(|(_, output)| *output));
+            if let [(file, _)] = files.as_slice() {
                 let _ = writeln!(t, "  {file}: {reason}");
                 continue;
             }
             let _ = writeln!(t, "  {reason}");
-            for file in &files[..shown] {
+            for (file, _) in &files[..shown] {
                 let _ = writeln!(t, "    {file}");
             }
             if files.len() > shown {
@@ -637,16 +652,34 @@ fn plural(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
-fn plain_list(t: &mut String, title: &str, mut names: Vec<String>) {
-    if names.is_empty() {
-        return;
+/// A row's text, and the output it shows.
+type Row<'a> = (String, Option<&'a Path>);
+
+fn texts<'a>(rows: impl IntoIterator<Item = String>) -> Vec<Row<'a>> {
+    rows.into_iter().map(|text| (text, None)).collect()
+}
+
+#[derive(Default)]
+struct Lists<'a> {
+    text: String,
+    /// The outputs of the rows in `text`: none of a row that `and N more` stands for.
+    outputs: Vec<&'a Path>,
+}
+
+impl<'a> Lists<'a> {
+    fn plain(&mut self, title: &str, mut rows: Vec<Row<'a>>) {
+        if rows.is_empty() {
+            return;
+        }
+        rows.sort();
+        let shown = rows.iter().take(LIST_MAX);
+        self.outputs.extend(shown.filter_map(|(_, output)| *output));
+        let _ = writeln!(self.text, "{title} ({}):", rows.len());
+        for line in capped(rows.into_iter().map(|(text, _)| text)) {
+            let _ = writeln!(self.text, "  {line}");
+        }
+        self.text.push('\n');
     }
-    names.sort();
-    let _ = writeln!(t, "{title} ({}):", names.len());
-    for line in capped(names.into_iter()) {
-        let _ = writeln!(t, "  {line}");
-    }
-    t.push('\n');
 }
 
 /// `lines`, at most [`LIST_MAX`], then `and N more`.
@@ -659,16 +692,11 @@ fn capped(mut lines: impl ExactSizeIterator<Item = String>) -> Vec<String> {
 }
 
 /// The `notes` of an Also export for the short text: first the ones about the export or a whole folder, all of them, then
-/// the kept files that no row of `text`, the run's whole summary, shows, [`capped`]. Read from the text: a row can leave
-/// its output out, and `and N more` stands for rows that name none.
-pub fn short_notes(notes: &[String], text: &str, out: &Path) -> Vec<String> {
-    let row = |l: &str| {
-        let l = l.trim_start();
-        let l = l.split_once(" -> ").map_or(l, |(_, output)| output);
-        let file = l.split_once(": ").map_or(l, |(file, _)| file);
-        below(out, Path::new(file)).to_lowercase()
-    };
-    let listed: HashSet<String> = text.lines().map(row).collect();
+/// the kept files that are none of `printed`, the outputs the run's text shows, [`capped`].
+pub fn short_notes(notes: &[String], printed: &[&Path], out: &Path) -> Vec<String> {
+    let listed: HashSet<String> = (printed.iter())
+        .map(|p| below(out, p).to_lowercase())
+        .collect();
     let file = |n: &String| {
         Some(
             n.strip_suffix(NOT_WRITTEN)?
@@ -700,7 +728,7 @@ pub fn set_name(id: String) -> String {
 }
 
 fn advises_config(w: &Warning) -> bool {
-    names_config(&w.message) || names_config(&fix_sentence(w.code))
+    names_config(&w.message) || names_config(raw_sentence(w.code))
 }
 
 /// Whether advice sends the reader to `sdc.toml`, where a file is named by its key.
@@ -729,11 +757,21 @@ fn severity_id(s: Severity) -> &'static str {
     }
 }
 
-/// What to do about `code`, for someone at a command line: `Code::sentence`, but for the ones that name a control of the
-/// GUI and the Info codes it has none for.
+/// What to do about `code`, for someone at a command line, in plain dashes.
 pub fn fix_sentence(code: Code) -> Cow<'static, str> {
+    let s = raw_sentence(code);
+    if s.contains('\u{2014}') {
+        Cow::Owned(s.replace('\u{2014}', "-"))
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
+/// `Code::sentence`, but for the ones that name a control of the GUI and the Info codes it has none for. Builds nothing,
+/// for `emit`.
+fn raw_sentence(code: Code) -> &'static str {
     use Code::*;
-    Cow::Borrowed(match code {
+    match code {
         SugLowConfidence => "The type or alpha is not confirmed - set it in sdc.toml or with --set; --accept-suggestions high takes the sure suggestions",
         CfgInvalid => "A setting has a value that isn't allowed - fix it in sdc.toml or --set",
         CfgFileUnmatched => "A [files] entry matches no file - fix its path or remove it",
@@ -753,11 +791,8 @@ pub fn fix_sentence(code: Code) -> Cow<'static, str> {
         CfgInheritDropped => "A setting can't be used for this output, so it was left out - nothing to do",
         CfgKeyIgnored => "This key has no effect - delete it",
         RdoNoLevel => "encoder.rdo has no effect on some textures - nothing to do",
-        c if c.sentence().contains('\u{2014}') => {
-            return Cow::Owned(c.sentence().replace('\u{2014}', "-"))
-        }
         c => c.sentence(),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -936,6 +971,31 @@ mod tests {
         assert_eq!(accounted(&t, "Not run"), 23, "{t}");
     }
 
+    /// A kept file whose row `and N more` stands for keeps its own note.
+    #[test]
+    fn only_the_outputs_of_shown_rows_are_given() {
+        for why in [Why::NotRun, Why::Failed] {
+            let rows: Vec<Unmade> = (0..23)
+                .map(|i| unmade(why, &format!("{i:02}.png"), &format!("{i:02}.dds"), "no"))
+                .collect();
+            let (t, outputs) = new().render_with_outputs(&Outcome {
+                sum: None,
+                unmade: &rows,
+                out: Path::new("out"),
+                roots: &[],
+                project: None,
+                dry_run: false,
+                validated: false,
+                sets: &[],
+                copied: 0,
+                stopped: None,
+            });
+            assert!(t.contains("and 3 more\n"), "{t}");
+            let want: Vec<PathBuf> = (0..20).map(|i| format!("out/{i:02}.dds").into()).collect();
+            assert_eq!(outputs, want, "{why:?}");
+        }
+    }
+
     #[test]
     fn one_input_with_two_failed_outputs_is_listed_twice() {
         let u = ["a.dds", "a_m.dds"].map(|o| unmade(Why::Failed, "a.png", o, "Write: no"));
@@ -1045,10 +1105,31 @@ mod tests {
         }
     }
 
-    /// Once a code has its three names, a further event costs no allocation.
+    /// A job from a real plan, with `codes` as its warnings.
+    fn planned(codes: &[Code]) -> EventKind {
+        let d = tempfile::tempdir().unwrap();
+        image::RgbImage::new(8, 8)
+            .save(d.path().join("a.png"))
+            .unwrap();
+        let req = engine::api::BatchRequest::new(
+            vec![d.path().into()],
+            d.path().join("out"),
+            engine::config::Target::Cs,
+        );
+        let sink = Arc::new(engine::events::NullSink);
+        let rep = engine::events::Reporter::new(sink, "b");
+        let engine = engine::api::Engine::new().unwrap();
+        let mut job = (engine.plan(req, &rep, &Default::default()).unwrap().jobs).remove(0);
+        job.warnings = codes.iter().map(|c| Warning::new(*c, "m")).collect();
+        EventKind::FilePlanned { job: job.into() }
+    }
+
+    /// Once a code has its three names, a further event costs no allocation, nor does one that is never shown.
     #[test]
     fn a_full_summary_allocates_nothing() {
         let s = new();
+        // A code whose sentence has a dash the CLI replaces, that no summary shows; and one that is full.
+        let job = planned(&[Code::DeriveNifSuggest, Code::CfgInvalid]);
         let of = |i: usize| {
             let (file, set) = (format!("in/{i}.png"), format!("out/{i}"));
             [
@@ -1056,6 +1137,7 @@ mod tests {
                 event(Some(&file), Some(&set), warning(Code::CfgInvalid, "m")),
                 event(None, Some(&set), warning(Code::ShaderMissingMap, "m")),
                 event(None, None, warning(Code::CfgKeyIgnored, &file)),
+                event(Some(&file), Some(&set), job.clone()),
                 event(
                     Some(&file),
                     Some(&set),

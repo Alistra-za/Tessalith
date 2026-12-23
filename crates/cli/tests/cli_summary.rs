@@ -467,6 +467,31 @@ fn a_packed_or_derived_output_beside_advice_has_its_own_key() {
     }
 }
 
+/// The `_m` is named after the albedo's new name, though the file on disk has another. Its folder is the file's.
+#[test]
+fn a_derived_output_of_an_aliased_albedo_has_its_own_key() {
+    let d = tempfile::tempdir().unwrap();
+    pbr_set(d.path(), "mod/textures/pbr/a/Iron");
+    let at = |f: &str| d.path().join("mod/textures/pbr/a").join(f);
+    std::fs::rename(at("Iron.png"), at("source.png")).unwrap();
+    let set = |key: &str, threshold: u8| {
+        let toml = format!(
+            "[export]\nalso = [\"cm\"]\n[inputs.\"textures/pbr/a/source.png\"]\nas = \"textures/pbr/a/Iron.png\"\n[files.\"{key}\"]\nalpha.threshold = {threshold}\n"
+        );
+        write(d.path(), "mod/sdc.toml", toml.as_bytes());
+    };
+    set("textures/pbr/a/iron_m", 0);
+    let e = said(d.path(), &CONVERT, 1);
+    assert!(e.contains("error CFG-INVALID (1): "), "{e}");
+    let key = e.split_once("([files] key: ").expect(&e).1;
+    let key = key.split_once(')').unwrap().0;
+    assert_eq!(key.to_lowercase(), "textures/pbr/a/iron_m", "{e}");
+    assert!(!e.contains("matches no file"), "{e}");
+    set(key, 100);
+    let e = said(d.path(), &CONVERT, 0);
+    assert!(!e.contains("matches no file"), "{e}");
+}
+
 #[test]
 fn a_refusal_that_allow_cannot_lift_does_not_advise_it() {
     let d = tempfile::tempdir().unwrap();
@@ -567,7 +592,7 @@ fn fix_sentences_hold_where_the_engine_says_the_code() {
 }
 
 /// `SDC_TEST_CANCEL_ON` cancels right before the named file loads, when the first one is planned already. A file that is
-/// not planned yet has no output to name; how many are depends on the threads.
+/// not planned yet has no output to name: the last one never is, and whether the second is depends on the threads.
 #[test]
 fn cancelled_files_are_listed_and_counted_once() {
     let d = tempfile::tempdir().unwrap();
@@ -596,11 +621,10 @@ fn cancelled_files_are_listed_and_counted_once() {
         assert_eq!(code(&o), 1, "{e}");
         let list = rows(&e, "Cancelled");
         assert_eq!(list.len(), 3, "{e}");
-        for (row, f) in list.iter().zip(["a", "b", "c"]) {
-            let pending = format!("  textures/{f}.png");
-            let planned = format!("{pending} -> textures/{f}.dds");
-            assert!(*row == pending || *row == planned, "{row}\n{e}");
-        }
+        assert_eq!(list[0], "  textures/a.png -> textures/a.dds", "{e}");
+        let b = ["  textures/b.png", "  textures/b.png -> textures/b.dds"];
+        assert!(b.contains(&list[1]), "{e}");
+        assert_eq!(list[2], "  textures/c.png", "{e}");
         assert!(e.ends_with(&format!("\n\n{totals}{MORE}")), "{e}");
     }
 }
@@ -688,6 +712,49 @@ fn a_kept_also_output_no_row_shows_keeps_its_note() {
         "mod Vanilla/textures/a/wall21.dds",
     ];
     assert_eq!(notes, want, "{e}");
+}
+
+/// The PBR folder can be named like the input's own folder. A file left out has no output to show, and its own name is
+/// not the kept file's.
+#[test]
+fn a_kept_also_output_named_like_an_input_keeps_its_note() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "mod/textures/a/old.dds", b"no dds");
+    let names = b"[export]\nalso = [\"vanilla\"]\n[export.names]\npbr = \"textures\"\n";
+    write(d.path(), "mod/sdc.toml", names);
+    write(d.path(), "out/textures/a/old.dds", b"theirs");
+    let e = said(d.path(), &CONVERT, 0);
+    assert!(
+        rows(&e, "Left out")[0].starts_with("  textures/a/old.dds: "),
+        "{e}"
+    );
+    let note = "textures/a/old.dds: not written by this export; kept as it is";
+    assert_eq!(e.lines().filter(|l| *l == note).count(), 1, "{e}");
+}
+
+/// One worker: the maps are loaded before the last file is, and the packed output is put together after it.
+#[test]
+fn a_cancelled_packed_output_is_in_one_list() {
+    for (out, exit, list) in [("out", 1, "Cancelled"), ("outfile", 3, "Not run")] {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "outfile", b"x");
+        for f in ["iron_roughness", "iron_ao", "x", "zz_hook"] {
+            png(d.path(), &format!("mod/textures/a/{f}.png"), [90; 3]);
+        }
+        let o = sdc()
+            .current_dir(d.path())
+            .env("SDC_TEST_CANCEL_ON", "zz_hook.png")
+            .args(&CONVERT[..6])
+            .args([out, "--jobs", "1"])
+            .output()
+            .unwrap();
+        let e = text(&o.stderr);
+        assert_eq!(code(&o), exit, "{e}");
+        let row = "  textures/a/iron_roughness.png -> textures/a/iron_rmaos.dds";
+        assert!(rows(&e, list).contains(&row), "{e}");
+        assert_eq!(e.matches("iron_rmaos.dds").count(), 1, "{e}");
+        assert!(!e.contains("Packed maps not made"), "{e}");
+    }
 }
 
 #[test]

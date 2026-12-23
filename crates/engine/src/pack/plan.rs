@@ -121,7 +121,11 @@ pub fn virtual_stem(first_source: &Path, kind: RecipeKind) -> String {
 /// `x_mask`) key under their set's name. [`virtual_stem`] when the two agree but for letter case, so existing keys
 /// keep theirs.
 pub fn files_stem(job: &ResolvedJob, kind: RecipeKind) -> String {
-    let own = virtual_stem(&job.input, kind);
+    stem_as_named(job, virtual_stem(&job.input, kind))
+}
+
+/// The stem of `job`'s virtual name (`game_path`), or `own` when the two agree but for letter case.
+fn stem_as_named(job: &ResolvedJob, own: String) -> String {
     let named = Path::new(&job.game_path)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -135,8 +139,18 @@ pub fn files_stem(job: &ResolvedJob, kind: RecipeKind) -> String {
 }
 
 /// The stem of `job`'s `[files]` key where that is not its input's name: a packed output's ([`files_stem`]), or a derived
-/// `_m`'s (TA15, Note CN19). The key is this stem in the input's folder.
+/// `_m`'s (TA15, Note CN19). The key is this stem in the input's folder. Policy reads an `_m` of an aliased albedo under
+/// the alias.
 pub fn key_stem(job: &ResolvedJob) -> Option<String> {
+    match &job.pack {
+        Some(_) => matched_stem(job),
+        None => matched_stem(job).map(|own| stem_as_named(job, own)),
+    }
+}
+
+/// Note PT: [`key_stem`] as the `CFG-FILE-UNMATCHED` events compare it: an `_m` under its input's name on disk. The text
+/// output knows the difference (`Plan::unmatched_keys`), and the events stay as they are.
+pub(crate) fn matched_stem(job: &ResolvedJob) -> Option<String> {
     match (&job.pack, &job.derive) {
         (Some(pk), _) => Some(files_stem(job, pk.kind)),
         (None, Some(dj)) => (dj.kind.suffix())
