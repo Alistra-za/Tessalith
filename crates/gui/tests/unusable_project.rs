@@ -88,6 +88,27 @@ fn an_unusable_project_plans_nothing() {
     }
 }
 
+/// Catches the first folder's textures left on screen under the second folder's name.
+#[test]
+fn an_unusable_folder_opened_over_another_shows_no_textures() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = open(d.path(), GOOD);
+    assert!(!m.items.is_empty(), "premise");
+    let other = d.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let other = mod_folder(&other);
+    std::fs::write(other.join("sdc.toml"), "schema_version = 9\n").unwrap();
+    m.open_folder(other.clone());
+    idle(&mut m);
+    assert_eq!(m.root.as_deref(), Some(other.as_path()));
+    assert!(m.items.is_empty() && !m.can_cancel_open());
+    let banner = m.banner.clone().expect("a banner");
+    assert!(
+        banner.contains("the textures appear once it is fixed"),
+        "{banner}"
+    );
+}
+
 /// Crash edits that no build here can read are restored, shown as the fault, and kept out of `sdc.toml` on every way that
 /// saves. Catches a Save of the document as it stands, a Save that drops the recovery file without writing, and an Undo
 /// that a read-only document refuses.
