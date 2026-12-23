@@ -521,6 +521,14 @@ fn lost_settings(lost: &Value, there: Option<&Table>) -> Option<ChoiceId> {
     })
 }
 
+/// The choice that `key = v` below `[subtypes]` is, where the type that `key` means doesn't have the same setting there.
+fn lost_subtype(key: &str, v: &Value, there: Option<&Table>) -> Option<ChoiceId> {
+    match nearest(key, types()) {
+        Some(id) if v.is_table() => lost_settings(v, there.and_then(|t| t.get(id)?.as_table())),
+        _ => holds(&under(key, v)),
+    }
+}
+
 /// Every value under `v` that is no table, or an empty one, with its keys.
 fn leaves_of<'v>(v: &'v Value, at: &mut Vec<&'v str>, out: &mut Vec<(Vec<&'v str>, &'v Value)>) {
     match v {
@@ -548,7 +556,7 @@ fn lost_in_files(path: &str, v: &Value, files: Option<&Table>) -> Option<ChoiceI
         .filter_map(|(name, entry)| Some((name.len(), after(name)?, entry)))
         .max_by_key(|(len, ..)| *len);
     if let Some((_, rest, entry)) = entry {
-        return lost_settings(&at(rest, v), entry.as_table());
+        return lost_settings(&at_path(rest, v), entry.as_table());
     }
     // No setting has more than two segments that decide.
     let segments: Vec<&str> = path.split('.').collect();
@@ -580,7 +588,7 @@ fn lost_alias<'f>(
 }
 
 /// `v` at `path`, which can be empty.
-fn at(path: &str, v: &Value) -> Value {
+fn at_path(path: &str, v: &Value) -> Value {
     if path.is_empty() {
         v.clone()
     } else {
@@ -956,7 +964,7 @@ impl Cleaner<'_> {
                         .filter(|name| !written.iter().any(|k| k == name))
                         .and_then(|name| self.listed(name));
                     let reason = format!("{UNKNOWN}{}", hint(meant));
-                    let inside = self.quoted_path(table, key, value);
+                    let inside = self.lost_at_top(table, key, value);
                     Some(Fault::key(path.clone(), reason, choice).holding(inside))
                 }
             };
@@ -978,32 +986,49 @@ impl Cleaner<'_> {
 
     /// The choice that is lost with the unknown `key = v` at the top. `"export.skip"` or `"defaults.validation.mips"` as
     /// one quoted key names a place, each segment by the name it means, and is no loss where the file has a setting there.
-    fn quoted_path(&self, table: &Table, key: &str, v: &Value) -> Option<ChoiceId> {
-        let path = key.split_once('.');
-        let Some((head, rest)) = path.and_then(|(head, rest)| Some((self.key_meant(head)?, rest)))
-        else {
+    /// So does each setting of a misspelt table beside the right one.
+    fn lost_at_top(&self, table: &Table, key: &str, v: &Value) -> Option<ChoiceId> {
+        let quoted = || {
+            let (head, rest) = key.split_once('.')?;
+            Some((self.key_meant(head)?, Some(rest)))
+        };
+        let beside = || {
+            let head = self.key_meant(key)?;
+            (v.is_table() && table.get(head)?.is_table()).then_some((head, None))
+        };
+        let Some((head, rest)) = quoted().or_else(beside) else {
             return holds_at_top(key, v);
         };
         let there = table.get(head).and_then(Value::as_table);
+        let lost = || rest.map_or_else(|| v.clone(), |rest| nested(rest, v));
+        let each = || v.as_table().into_iter().flatten();
         match head {
             "export" | "inputs" => {
-                let id = if head == "export" {
-                    lost_export(&nested(rest, v), there)
-                } else {
-                    lost_alias(rest, v, there.into_iter().flat_map(Table::keys))
+                let files = || there.into_iter().flat_map(Table::keys);
+                let id = match rest {
+                    _ if head == "export" => lost_export(&lost(), there),
+                    Some(rest) => lost_alias(rest, v, files()),
+                    None => each().find_map(|(name, v)| lost_alias(name, v, files())),
                 }?;
                 match self.origin {
                     Origin::User => self.listed(head),
                     _ => Some(id),
                 }
             }
-            "defaults" => lost_settings(&nested(rest, v), there),
-            "subtypes" => {
-                let (id, rest) = rest.split_once('.').unwrap_or((rest, ""));
-                let there = nearest(id, types()).and_then(|id| there?.get(id)?.as_table());
-                lost_settings(&at(rest, v), there)
-            }
-            "files" => lost_in_files(rest, v, there),
+            "defaults" => lost_settings(&lost(), there),
+            "subtypes" => match lost() {
+                Value::Table(lost) => lost.iter().fold(None, |id, (key, v)| {
+                    stronger(id, lost_subtype(key, v, there))
+                }),
+                lost => holds(&lost),
+            },
+            "files" => match rest {
+                Some(rest) => lost_in_files(rest, v, there),
+                None => each().fold(None, |id, (name, v)| {
+                    let entry = there.and_then(|t| t.get(name)?.as_table());
+                    stronger(id, lost_settings(v, entry))
+                }),
+            },
             _ => holds_at_top(key, v),
         }
     }
@@ -1030,7 +1055,8 @@ impl Cleaner<'_> {
                 });
             } else if let Some(v) = table.remove(&key) {
                 let reason = format!("unknown type{}", hint(nearest(&key, types())));
-                self.skip(Fault::key(child(at, &key), reason, holds(&under(&key, &v))));
+                let choice = lost_subtype(&key, &v, Some(table));
+                self.skip(Fault::key(child(at, &key), reason, choice));
             }
         }
     }
@@ -1043,7 +1069,9 @@ impl Cleaner<'_> {
                 None => Some(NOT_A_VALUE.into()),
             };
             if let Some(reason) = reason {
-                self.skip(Fault::value(child(at, &key), v, reason, None));
+                // With text it is an alias of that name. Anything else can be settings that ended up here.
+                let inside = (!v.is_str()).then(|| holds(&under(&key, v))).flatten();
+                self.skip(Fault::value(child(at, &key), v, reason, inside));
                 table.remove(&key);
             }
         }
@@ -1099,7 +1127,10 @@ impl Cleaner<'_> {
                     .then(|| Fault::value(child(at, key), v, NOT_A_VALUE, Some(ChoiceId::Skip))),
                 _ => {
                     let mut f = unknown_export_key(at, key, v, &EXPORT_KEYS, &written);
-                    if key.contains('.') {
+                    let beside = v.is_table()
+                        && table.get("names").is_some_and(Value::is_table)
+                        && nearest(key, EXPORT_KEYS) == Some("names");
+                    if key.contains('.') || beside {
                         f.choice = lost_export(&nested(key, v), Some(table));
                     }
                     Some(f)
@@ -1202,11 +1233,13 @@ impl Cleaner<'_> {
                 format!("{UNKNOWN}{}", hint(meant))
             };
             let choice = table.remove(&key).and_then(|v| {
-                if rest.is_empty() || nearest(first, RULE_KEYS) != Some("overrides") {
+                let settings = nearest(first, RULE_KEYS) == Some("overrides")
+                    && (v.is_table() || !rest.is_empty());
+                if !settings {
                     return holds(&under(&key, &v));
                 }
                 let there = table.get("overrides").and_then(Value::as_table);
-                lost_settings(&nested(rest, &v), there)
+                lost_settings(&at_path(rest, &v), there)
             });
             let f = Fault::key(child(at, &key), reason, choice);
             match meant {

@@ -753,6 +753,166 @@ fn a_quoted_path_at_the_top_is_the_choice_it_names() {
     }
 }
 
+/// A misspelt table beside the right one: each setting in it that decides something is a choice where the right table
+/// doesn't have it, and a warning where it does.
+#[test]
+fn a_misspelt_table_beside_the_right_one_is_compared_by_its_settings() {
+    use ChoiceId::{Alias, Checks, Fills, Names, Skip, UserExport};
+    use Origin::{Preset, Project, User};
+    let mips = "validation.mips = \"all\"\n";
+    let rule = "[[rules]]\nmatch = {}\n";
+    for (origin, wrong, right, there, path, want) in [
+        (
+            Project,
+            "[exprt]\nskip = [\"a\"]\n",
+            "[export]\n",
+            "skip = []\n",
+            "exprt",
+            Skip,
+        ),
+        (
+            Project,
+            "[exprt]\nalso = [\"cm\"]\nskp = [\"a\"]\n",
+            "[export]\nalso = []\n",
+            "skip = []\n",
+            "exprt",
+            Skip,
+        ),
+        (
+            Project,
+            "[exprt.nams]\ncm = \"x\"\n",
+            "[export.names]\npbr = \"y\"\n",
+            "cm = \"z\"\n",
+            "exprt",
+            Names,
+        ),
+        (
+            Project,
+            "[export.nmes]\ncm = \"x\"\n",
+            "[export.names]\npbr = \"y\"\n",
+            "cm = \"z\"\n",
+            "export/nmes",
+            Names,
+        ),
+        (
+            User,
+            "[exprt]\nskip = [\"a\"]\n",
+            "",
+            "",
+            "exprt",
+            UserExport,
+        ),
+        (
+            Project,
+            "[input.\"a.png\"]\nas = \"b\"\n",
+            "[inputs.\"c.png\"]\nas = \"d\"\n",
+            "[inputs.\"a.png\"]\nas = \"e\"\n",
+            "input",
+            Alias,
+        ),
+        (
+            Project,
+            &format!("[defalts]\n{mips}"),
+            "[defaults]\nformat = \"bc7\"\n",
+            mips,
+            "defalts",
+            Checks,
+        ),
+        (
+            Project,
+            &format!("[subtypse.normal]\n{mips}"),
+            &format!("[subtypes.diffuse]\n{mips}"),
+            &format!("[subtypes.normal]\n{mips}"),
+            "subtypse",
+            Checks,
+        ),
+        (
+            Project,
+            &format!("[subtypes.nrmal]\n{mips}"),
+            "[subtypes.normal]\nformat = \"bc7\"\n",
+            mips,
+            "subtypes/nrmal",
+            Checks,
+        ),
+        (
+            Preset,
+            &format!("[subtypes.nrmal]\n{mips}"),
+            "[subtypes.normal]\nformat = \"bc7\"\n",
+            mips,
+            "subtypes/nrmal",
+            Checks,
+        ),
+        (
+            Project,
+            "[filez.\"a.png\"]\nhelper.fills = []\n",
+            "[files.\"b.png\"]\nhelper.fills = []\n",
+            "[files.\"a.png\"]\nhelper.fills = []\n",
+            "filez",
+            Fills,
+        ),
+        (
+            Project,
+            &format!("{rule}overides.{mips}"),
+            "overrides.format = \"bc7\"\n",
+            &format!("overrides.{mips}"),
+            "rules/0/overides",
+            Checks,
+        ),
+        // One setting is there, the other isn't.
+        (
+            Project,
+            &format!("[defalts]\nhelper.fills = []\n{mips}"),
+            &format!("[defaults]\n{mips}"),
+            "",
+            "defalts",
+            Fills,
+        ),
+    ] {
+        let list = |text: &str| -> Vec<_> {
+            let list = choices(text, origin).into_iter();
+            list.filter(|(at, _)| at == path).collect()
+        };
+        let lost = format!("{wrong}{right}");
+        assert_eq!(list(&lost), [(path.to_string(), Some(want))], "{lost}");
+        if !there.is_empty() {
+            let text = format!("{lost}{there}");
+            assert_eq!(list(&text), [(path.to_string(), None)], "{text}");
+        }
+    }
+    // What isn't a table has no settings to compare.
+    assert_eq!(
+        choices("exprt = 3\n[export]\nalso = []\n", Project),
+        [("exprt".to_string(), None)]
+    );
+}
+
+/// What stands where an alias belongs can hold the checks of the whole preset.
+#[test]
+fn a_lost_alias_table_does_not_hide_a_choice() {
+    for (text, path) in [
+        ("[suffix_aliases.zz9]\nvalidation.mips = \"all\"\n", "zz9"),
+        (
+            "[suffix_aliases.validation]\nmips = \"all\"\n",
+            "validation",
+        ),
+        (
+            "[suffix_aliases]\n\"validation.mips\" = [\"all\"]\n",
+            "validation.mips",
+        ),
+    ] {
+        assert_eq!(
+            choices(text, Origin::Preset),
+            [(format!("suffix_aliases/{path}"), Some(ChoiceId::Checks))],
+            "{text}"
+        );
+    }
+    // The name of an alias is the user's.
+    assert_eq!(
+        choices("[suffix_aliases]\nvalidation = \"nope\"\n", Origin::Preset),
+        [("suffix_aliases/validation".to_string(), None)]
+    );
+}
+
 /// The same inside the table that the path starts in.
 #[test]
 fn a_quoted_path_in_its_own_table_is_the_choice_it_names() {
@@ -988,7 +1148,10 @@ fn each_choice_is_marked() {
         ),
         ("export = 3\n", &[("export", Some(Also))]),
         ("[exprt]\nalso = [\"cm\"]\n", &[("exprt", Some(Also))]),
-        ("[exprt]\nalso = [\"cm\"]\n[export]\n", &[("exprt", None)]),
+        (
+            "[exprt]\nalso = [\"cm\"]\n[export]\n",
+            &[("exprt", Some(Also))],
+        ),
         (
             "[export]\nalso = [\"cm\", \"vanila\"]\n",
             &[("export/also", Some(Also))],
@@ -1051,7 +1214,7 @@ fn each_choice_is_marked() {
         ),
         (
             "[input.\"a.png\"]\nas = \"b.png\"\n[inputs.\"c.png\"]\nas = \"d.png\"\n",
-            &[("input", None)],
+            &[("input", Some(Alias))],
         ),
         (
             "[inputs]\n\"a.png\" = \"b.png\"\n",
