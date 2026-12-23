@@ -117,7 +117,7 @@ For an AI agent, or anyone running `sdc` from another program. Work in this orde
 
 - **Prefer the summary.** Use `--json` when your program needs every event: its output is long.
 - **With `--json`, read stdout and stderr,** both while `sdc` runs. Some warnings are [on stderr only](#json-event-stream).
-- **An error that stops the command** ends stdout with [one JSON object](#error-messages).
+- **An error that stops a `--json` command** ends stdout with [one JSON object](#error-messages).
 - **For one file's type, format and settings,** add `--verbose` to `inspect` and search its output for the name.
 
 `sdc presets schema config` prints the schema of `sdc.toml`, and `sdc inspect --help` every flag. Next: [the parts of the summary](#reading-the-log).
@@ -127,7 +127,7 @@ For an AI agent, or anyone running `sdc` from another program. Work in this orde
 | Command | What it does |
 |---|---|
 | [`convert`](#sdc-convert) | Convert images or folders to DDS. |
-| [`inspect`](#sdc-inspect) | Show the plan for images, or the header and alpha statistics of DDS files. Writes nothing. |
+| [`inspect`](#sdc-inspect) | Show what `convert` would do, and check DDS files. Writes nothing. |
 | [`validate`](#sdc-validate) | Check existing DDS files against a target's rules. |
 | [`presets`](#sdc-presets) | List and show presets; print JSON schemas. |
 | [`cubemap-marker`](#sdc-cubemap-marker) | Write the 1×1 dynamic-cubemap marker DDS. |
@@ -183,11 +183,10 @@ The GUI accepts High suggestions and writes each into `sdc.toml` as a `[files]` 
 | `field=value` | Every file. | `helper.*` |
 | `subtype:<id>.field=value` | Every file of that type (`subtype` in `sdc.toml`). | `subtype`, `reencode`, `helper.*` |
 | `file:<glob>.field=value` | Files matching the glob ([glob rules](Project-Config.md#rules)). One that matches no input file gets [a warning](#entries-that-match-nothing). | |
-| `set:<set id>.shader=<shader>` | A texture set's shader ([shader ids](Set-Shaders.md)). The set id is the set's path below the input folder, as the summary shows it. An id with no `/` matches every set with that base name; `/iron` is only the `iron` directly in the input folder. An id that names no set gives `SET-EDIT-STALE`. | Anything but `shader` |
+| `set:<set id>.shader=<shader>` | A texture set's shader ([shader ids](Set-Shaders.md)). The set id is the set's path below the input folder, as the summary shows it (`inspect --verbose` starts it at `textures/` even when the input folder is inside `textures`). An id with no `/` matches every set with that base name; `/iron` is only the `iron` directly in the input folder. An id that names no set gives `SET-EDIT-STALE`. | Anything but `shader` |
 
 - Every profile field works with `--set` ([the field list](Project-Config-Fields.md#fields)), except `target`, `category` and `resize_reference`, which the planner alone writes. `subtype` takes the `file:` form only: the type is decided per file.
 - `helper.role`, `helper.fills`, `helper.read` and `helper.invert` take only the `file:` form: an unscoped `helper.role=ao` would make every image a helper.
-- `inspect --verbose` starts a set's name at `textures/` even when the input folder is inside `textures`. There, take the id from the summary.
 - Values are TOML literals (`true`, `127`, `0.5`); anything else is a string, so `format=bc1` needs no quotes.
 - A misspelt field or type is an error, never ignored ([messages](#--set-and---allow)).
 - A `--set` ranks above everything in `sdc.toml`, presets and suggestions ([layer order](Project-Config.md#how-settings-layer)).
@@ -261,11 +260,14 @@ The GUI always runs with the defaults (all cores, 50% of RAM). These two flags a
 - It needs the `cs` target: `Also export needs the cs mode: the PBR folder is the cs export` (exit 2).
 - A bad `[export.legacy]` value or folder name is an error (exit 2) on this path only.
 - The CLI reads no mesh scan, so it writes no vanilla environment `_m`.
+- What each folder holds: [Set shaders and Also export](Set-Shaders.md#also-export-as-vanilla-and-cm). The GUI's **Copy CLI command** passes the Also export location as `-o`. Skip sets with `[export] skip`, using the set ids the summary shows.
+
+#### The summary of three folders
+
 - One summary covers the three folders. Its totals are their sum, its sets are the PBR folder's, and a problem met in two folders counts twice. `copied:` counts the Vanilla files copied from the PBR folder. `--verbose` prints the lines and the totals of each folder instead.
 - A set missing from Vanilla or CM is listed by its id with the reason: under `Sets left out of Vanilla and CM on purpose` when `[export] skip` names it, else under `Sets not made for Vanilla or CM`.
 - Files in the three folders that this export didn't write come first on stderr, 20 at most without `--verbose`: `IronPlate PBR/textures/hand.dds: not written by this export; kept as it is`.
 - After an error or Ctrl-C, a `Stopped:` line names the folder it stopped in and the ones that didn't run, and the totals are partial.
-- What each folder holds: [Set shaders and Also export](Set-Shaders.md#also-export-as-vanilla-and-cm). The GUI's **Copy CLI command** passes the Also export location as `-o`. Skip sets with `[export] skip`, using the set ids the summary shows.
 
 ### Reading the log
 
