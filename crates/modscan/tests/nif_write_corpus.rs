@@ -393,7 +393,7 @@ fn env_path(var: &str) -> Option<PathBuf> {
 }
 
 /// Writes a census report as `name` in a new folder under the system temp folder, kept after the test, and prints
-/// where (Note LY18: no fixed names in the shared temp folder).
+/// where (Note KA: no fixed names in the shared temp folder).
 fn save_report(name: &str, text: &str) {
     let dir = tempfile::Builder::new()
         .prefix("sdc-census-")
