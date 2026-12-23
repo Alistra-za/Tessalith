@@ -94,14 +94,14 @@ For an AI agent, or anyone running `sdc` from another program. Work in this orde
    overrides = { alpha = { policy = "cutout" } }
    ```
 
-3. **Check.** Run the same `inspect` again until the summary has no `Not converted` and no `Failed` list. Read the lists, not the exit code: `inspect` exits 0 when a setting or an open decision puts a file there, where `sdc convert --dry-run` exits 1. Exit 2 means that `sdc.toml` or a flag is wrong, and the message says where.
+3. **Check.** Run the same `inspect` again until the summary has no `Not converted` and no `Failed` list. Read the lists, not the exit code: `inspect` can exit 0 while a setting or an open decision puts a file there, where `sdc convert --dry-run` exits 1. Exit 2 means that `sdc.toml` or a flag is wrong, and the message says where.
 4. **Convert.** Run `sdc convert <folder> --recursive --accept-suggestions high -o <output folder>`, with the same flags as `inspect`. Keep the output folder outside the input folder, or the next `inspect` reads it too.
 5. **Read the summary, on exit 0 too.** Exit 0 doesn't mean that every file was written: `Left out` lists the files skipped on purpose, such as a raw map no recipe used. On exit 1 some files failed, wait for a decision or were [not written](#not-written). Fix those and run the same command: finished files are kept.
 
 ### Paste names from the summary
 
 - **A set** is shown by its id: `--set "set:textures/armor/iron/iron.shader=envmap"`. Keep a leading `/`, as in `/iron`: without it the id names every set called `iron`. <!-- D:PT10 -->
-- **A file** is shown by its path below the input folder. A `file:` glob takes that path as it is, and so does `[files]` when `sdc.toml` is in the input folder.
+- **A file** is shown by its path below the input folder. A `file:` glob takes that path as it is, and so does `[files]` when `sdc.toml` is in the input folder. A file with an `[inputs]` entry is shown by its real path: `[files]` takes that one, but a `file:` glob takes the entry's `as` name.
 - **A file with `([files] key: ...)` behind it** has another key in `sdc.toml`. Paste the key from the brackets into `[files."<key>"]`.
 - **A packed output** has a key without an extension: `[files."textures/pbr/armor/ironplate/ironplate_rmaos"]`.
 
@@ -110,7 +110,7 @@ For an AI agent, or anyone running `sdc` from another program. Work in this orde
 - **Few files or none are found:** without `--recursive`, only the files directly in the folder are read.
 - **A file stays under `Not converted`:** `--accept-suggestions high` settles only the sure types. The others, such as an unknown suffix, need an entry in `sdc.toml` or a `--set` ([why](#why-you-usually-want---accept-suggestions-high)).
 - **A setting has no effect:** the output says `matches no file` or `matches no input file`. `[files]` keys are exact paths; a pattern goes in `[[rules]]` ([messages](#entries-that-match-nothing)).
-- **A DDS file has no details:** the summary checks a DDS it finds in a folder by its header only. Name the file on the command line for the full report.
+- **A DDS file has no details:** the summary checks a DDS it finds in a folder by little more than its header ([what it reads](#sdc-inspect)). Name the file on the command line for the full report.
 - **The set has no PGPatcher JSON:** only the GUI writes one ([what stays in the GUI](#does-the-cli-use-my-gui-edits)).
 
 ### Read the output from a program
@@ -250,7 +250,7 @@ Plans the batch, then encodes every file whose status is ready.
 | `--ev` (alias `--encoder-version`) | off | With `if-changed`, also encode again the outputs written by an older encode version ([after an update](#re-encoding-after-an-update)). |
 | `--property <words>` | none | With `--ev`, only the outputs that have every word of the list. Repeatable: any list may match ([the words](#property-words)). |
 | `--validate` | off | Decode each output again after encoding and check it ([what is checked](Validation-and-Output.md#what-is-checked)). Without the flag the `done` line says `validation off` ([unless a complex output failed](#reading-the-log)). With it and `--on-existing if-changed`, outputs an earlier run left unchecked are checked in place, without encoding them again. <!-- D:LG1,LG10 --> |
-| `--dry-run` | off | Plan and report, write nothing. It doesn't look at existing outputs: `ready` also counts files a real run finds up to date or [keeps](#not-written). |
+| `--dry-run` | off | Plan and report, write nothing. It doesn't look at existing outputs: `ready` also counts files a real run finds up to date or [keeps](#not-written). Only an [Also export](#also-export-as-vanilla--cm) reads the records of its PBR and Vanilla folders, to tell which files it would copy, and stops when it can't. |
 
 The GUI always runs with the defaults (all cores, 50% of RAM). These two flags are the only way to change them.
 
@@ -267,7 +267,8 @@ The GUI always runs with the defaults (all cores, 50% of RAM). These two flags a
 - One summary covers the three folders. Its totals are their sum, its sets are the PBR folder's, and a problem met in two folders counts twice. `copied:` counts the Vanilla files copied from the PBR folder. `--verbose` prints the lines and the totals of each folder instead.
 - A set missing from Vanilla or CM is listed by its id with the reason: under `Sets left out of Vanilla and CM on purpose` when `[export] skip` names it, else under `Sets not made for Vanilla or CM`.
 - Files in the three folders that this export didn't write come first on stderr, 20 at most without `--verbose`: `IronPlate PBR/textures/hand.dds: not written by this export; kept as it is`.
-- After an error or Ctrl-C, a `Stopped:` line names the folder it stopped in and the ones that didn't run, and the totals are partial.
+- When an error stops a folder, or Ctrl-C comes before the last folder starts, a `Stopped:` line names the folder it stopped in and the ones that didn't run, and the totals are partial. After Ctrl-C in the last folder there is only the `Cancelled` list.
+- An error that stops a folder is in the summary, under `ALSO-PHASE-FAILED`. No `sdc:` line follows.
 
 ### Reading the log
 
@@ -302,7 +303,7 @@ Add --verbose for a line per file, or --json for every event.
 ```
 
 - A run that takes long prints a line on stderr about every 30 seconds, such as `still working: planning 10000 files, 30 s`.
-- When an error stops the run, the lists still print, without totals, and the `sdc: <message>` line comes last.
+- When an error stops the run, the lists still print, without totals, and the `sdc: <message>` line comes last ([an Also export](#the-summary-of-three-folders) ends otherwise).
 
 #### The lists of the summary
 
@@ -494,7 +495,7 @@ C:/Work/out/textures/armor/iron/iron.dds
   ...
 ```
 
-The DDS files found in a folder are counted, and only those with a problem are listed, 20 at most. Only their header is read:
+The DDS files found in a folder are counted, and only those with a problem are listed, 20 at most. Only their header and size are checked; a 1×1 cubemap is read whole:
 
 ```text
 DDS files: 7 (1 unreadable, 1 with header issues)
@@ -541,7 +542,7 @@ C:\Work\IronPlate\textures\pbr\armor\ironplate\ironplate.png
 
 Skipped and failed files are the ones `convert` would report: the path, then an indented `skipped <CODE> <reason>` or `cannot be read: <error>` line. With `--json`, each field's provenance (which layer set it) is in the `file_planned` events ([JSON event stream](#json-event-stream)).
 
-Exit codes: 0, also when `Not converted` or `Failed` lists a file because of a setting; 1 if an input couldn't be read; 2 for a usage or config error.
+Exit codes: 1 if an image or DDS file couldn't be read, or planning it failed (a refused helper fill, for example); 2 for a usage or config error; else 0, also when `Not converted` lists a file, or `Failed` does because of a value that isn't allowed.
 
 ### Checking a config file
 
@@ -897,7 +898,7 @@ A value outside its range, such as `alpha.threshold = 0`, fails only the files i
 
 ## Error messages
 
-An error that stops a run prints `sdc: <message>` to stderr and exits 2, or 3 for a write error on the output folder or a crash in `sdc`. The message names the cause; the ones worth a fix are below. Scan errors are on [Mod scanning](Mod-Scanning.md#scan-errors).
+An error that stops a run prints `sdc: <message>` to stderr and exits 2, or 3 for a write error on the output folder or a crash in `sdc` ([an Also export](#the-summary-of-three-folders) puts one that stops a folder in its summary instead). The message names the cause; the ones worth a fix are below. Scan errors are on [Mod scanning](Mod-Scanning.md#scan-errors).
 
 A misspelt field, type, code or config key gets the nearest valid name when exactly one is close. Every `--set` and `--allow` with a wrong name or value is in the one message: <!-- D:PT9 -->
 
@@ -912,7 +913,7 @@ A value the target can't use, such as `format=rgba16f` under Vanilla, comes alon
 With `--json`, the same error is also the last line of stdout, after any events:
 
 ```json
-{"exit_code":2,"kind":"error","message":"--set 'mips.bake_clmp=0.4': unknown field 'mips.bake_clmp'; did you mean 'mips.bake_clamp'?","schema":1}
+{"exit_code":2,"kind":"error","message":"--set 'mips.bake_clmp=0.4': unknown field 'mips.bake_clmp'; did you mean 'mips.bake_clamp'?\n--set 'subtype=nrmal': unknown type 'nrmal'; did you mean 'normal'?\n--allow DIM-SMAL: unknown code; did you mean 'DIM-SMALL'?","schema":1}
 ```
 
 It has these four fields and no others. <!-- D:PT7 --> A run in which only some files fail has no such object: those are `file_failed` events. A second Ctrl-C ends `sdc` without one.
@@ -985,7 +986,7 @@ These don't stop the run and don't change the exit code. `sdc` prints them befor
 **With `--json`, read stderr too.** These are on stderr only: <!-- D:PT6 -->
 
 - the warning that a `--set "file:<glob>..."` matches no input file;
-- the warning that a `[files]` key is a pattern (that the key matches nothing is a `CFG-FILE-UNMATCHED` event as well);
+- the warning that a `[files]` key is a pattern (that the key matches nothing is a `CFG-FILE-UNMATCHED` event as well, but not in an `inspect` that finds no image);
 - `convert`'s summary, or its lines with `--verbose`, and the `still working:` lines.
 
 After an error that stops the command, the last line of stdout is [an error object](#error-messages). It is no event: it has no `seq`, and no `batch_done` comes after it.
@@ -993,4 +994,4 @@ After an error that stops the command, the last line of stdout is [an error obje
 - `skip` values: `up_to_date`, `on_existing_skip`, `unresolved`, `blocked`, `duplicate`, `dds_input`, `packing_input`, `unknown_existing`, `pack_conflict`, `packed_source`, `generated_replaced`.
 - `stage` values: `discover`, `group`, `load`, `analyse`, `resolve`, `preprocess`, `mipmaps`, `compress`, `write`, `validate`.
 - `validate --json` writes one `dds_validation` record per file (`schema` 1; `path`, `readable`, `subtype`, `alpha_policy`, `judged`, `note`, `passed`, `summary`, `warnings`). An unreadable file gets a shorter record: `kind`, `schema`, `path`, `readable` (false), `passed` (false), `error`.
-- `inspect --json` writes `dds-info` objects for DDS inputs and the event stream for images.
+- `inspect --json` writes `dds-info` objects for DDS inputs and the event stream for images. Without an image it has no `CFG-FILE-UNMATCHED` event: only the text, without `--json`, names a `[files]` key that matches nothing.

@@ -110,14 +110,20 @@ impl AlsoSummary {
         s
     }
 
-    /// A later phase's engine error code (2 or 3) when there is one, as a plain export that errors exits with it;
-    /// else `combined().exit_code()`, where an export a cancel stopped before its last phase is partial (1, which
-    /// beats 4 as in spec §8) even when the phases that ran were clean.
+    /// [`Self::exit_code_of`] the phases that ran.
     pub fn exit_code(&self) -> i32 {
+        self.exit_code_of(&self.combined())
+    }
+
+    /// The exit code, `all` being [`Self::combined`], for a caller that has it already. A later phase's engine error
+    /// code (2 or 3) when there is one, as a plain export that errors exits with it; else `all`'s, where an export a
+    /// cancel stopped before its last phase is partial (1, which beats 4 as in spec §8) even when the phases that ran
+    /// were clean.
+    pub fn exit_code_of(&self, all: &BatchSummary) -> i32 {
         if let Some((_, _, code)) = &self.error {
             return *code;
         }
-        match self.combined().exit_code() {
+        match all.exit_code() {
             0 | 4 if self.cancelled_after.is_some() => 1,
             c => c,
         }

@@ -1457,7 +1457,8 @@ fn inspect_says_which_fill_of_a_helper_cannot_land() {
     assert_eq!(t, said(d.path(), &dry, 0));
 }
 
-/// The output of a run that says that it still works as often as it can, both streams in the order they were written.
+/// The output of a run that says that it still works as often as it can, both streams in the order they were written. Its
+/// stages wait for a line of their own (`engine::api::progress_point`).
 fn merged(dir: &Path, args: &[&str]) -> String {
     let log = dir.join("merged.log");
     let f = std::fs::File::create(&log).unwrap();
@@ -1473,16 +1474,6 @@ fn merged(dir: &Path, args: &[&str]) -> String {
 }
 
 const WORKING: &str = "still working: ";
-
-/// Runs `run`, which checks its own output and returns it, until a line says `stage`; up to fifty times, because on a busy
-/// machine a short run, or one stage of it, can end before a line is due.
-fn until(stage: &str, run: impl Fn() -> String) {
-    let says = |t: String| {
-        let mut stages = t.lines().filter_map(|l| l.strip_prefix(WORKING));
-        stages.any(|l| l.starts_with(stage))
-    };
-    assert!((0..50).any(|_| says(run())), "no run said {stage:?}");
-}
 
 /// The lines about the work come first, then the report in one piece, which starts with `first`.
 fn split_report<'a>(t: &'a str, first: &str) -> (Vec<&'a str>, &'a str) {
@@ -1538,12 +1529,10 @@ fn no_working_line_is_in_or_after_the_report() {
     ] {
         let args = [&args[..], &HIGH].concat();
         for _ in 0..3 {
-            until("", || {
-                let t = merged(d.path(), &args);
-                let (_, report) = split_report(&t, first);
-                assert!(report.ends_with(end), "{args:?}\n{report}");
-                t
-            });
+            let t = merged(d.path(), &args);
+            let (lines, report) = split_report(&t, first);
+            assert!(!lines.is_empty(), "{args:?}\n{report}");
+            assert!(report.ends_with(end), "{args:?}\n{report}");
         }
     }
 }
@@ -1552,7 +1541,7 @@ fn no_working_line_is_in_or_after_the_report() {
 #[test]
 fn inspect_reads_dds_files_and_then_plans() {
     let d = tempfile::tempdir().unwrap();
-    for i in 0..500 {
+    for i in 0..3 {
         write(d.path(), &format!("dds/{i}.dds"), b"no dds");
     }
     write(
@@ -1560,25 +1549,24 @@ fn inspect_reads_dds_files_and_then_plans() {
         "dds/sdc.toml",
         b"[files.\"*.png\"]\nformat = \"bc7\"\n",
     );
-    for stage in ["reading DDS files, ", "planning 500 files, "] {
-        until(stage, || {
-            let t = merged(d.path(), &["inspect", "dds"]);
-            let notice = "warning: [files] \"*.png\" matches no file";
-            let (lines, report) = split_report(&t, notice);
-            assert!(
-                report.contains("\nDDS files: 500 (500 unreadable)\n"),
-                "{t}"
-            );
-            let reads = |l: &&str| l.contains(": reading DDS files, ");
-            assert!(lines
-                .iter()
-                .filter(|l| reads(l))
-                .all(|l| l.contains(" of 500, ")));
-            let plans = lines.iter().skip_while(|l| !l.contains(": planning "));
-            assert_eq!(plans.filter(|l| reads(l)).count(), 0, "{t}");
-            t
-        });
-    }
+    let t = merged(d.path(), &["inspect", "dds"]);
+    let notice = "warning: [files] \"*.png\" matches no file";
+    let (lines, report) = split_report(&t, notice);
+    assert!(report.contains("\nDDS files: 3 (3 unreadable)\n"), "{t}");
+    // Without the seconds, once each.
+    let mut stages: Vec<&str> = (lines.iter())
+        .map(|l| l[WORKING.len()..].rsplit_once(", ").unwrap().0)
+        .collect();
+    stages.dedup();
+    let all = [
+        "looking for files",
+        "reading DDS files, 0 of 3",
+        "reading DDS files, 1 of 3",
+        "reading DDS files, 2 of 3",
+        "planning 3 files",
+    ];
+    // A command can find its files before the first line.
+    assert_eq!(stages, all[all.len() - stages.len().clamp(4, 5)..], "{t}");
 }
 
 #[test]
@@ -1595,11 +1583,13 @@ fn the_working_lines_are_on_stderr_without_verbose() {
                 c.current_dir(d.path()).env("SDC_TEST_PROGRESS_MS", "0");
                 c.args(&args).args(extra).output().unwrap()
             };
-            until("planning 100 files, ", || {
-                let o = run(&[]);
-                assert!(!text(&o.stdout).contains(WORKING), "{args:?}");
-                text(&o.stderr)
-            });
+            let o = run(&[]);
+            assert!(!text(&o.stdout).contains(WORKING), "{args:?}");
+            let e = text(&o.stderr);
+            assert!(
+                e.contains("still working: planning 100 files, "),
+                "{args:?}"
+            );
             let o = run(&["--verbose"]);
             for stream in [&o.stdout, &o.stderr] {
                 assert!(!text(stream).contains(WORKING), "{args:?}");
@@ -1684,6 +1674,37 @@ fn inspect_of_an_empty_folder_says_so() {
     let t = inspected(d.path(), &[&["empty"], &HIGH[..]].concat(), 0);
     unread(&t);
     assert!(t.contains("\nplan: 1 ready, "), "{t}");
+}
+
+/// No plan runs for the text of a folder without images, but the entries that match nothing are said all the same.
+#[test]
+fn inspect_names_unmatched_keys_without_an_image() {
+    let d = tempfile::tempdir().unwrap();
+    write(
+        d.path(),
+        "empty/sdc.toml",
+        b"[files.\"missing.png\"]\nformat = \"bc7\"\n",
+    );
+    write(
+        d.path(),
+        "dds/sdc.toml",
+        b"[files.\"missing.png\"]\nformat = \"bc7\"\n",
+    );
+    write(d.path(), "dds/good.dds", &good_dds(d.path()));
+    let line = "info CFG-FILE-UNMATCHED [files] entry 'missing.png' matches no file\n";
+    let t = inspected(d.path(), &["dds"], 0);
+    assert_eq!(t, format!("DDS files: 1\n\n{line}"));
+    for args in [
+        &["empty"][..],
+        &["empty", "--verbose"],
+        &["dds", "--verbose"],
+    ] {
+        let t = inspected(d.path(), args, 0);
+        assert_eq!(t.matches(line).count(), 1, "{args:?}\n{t}");
+    }
+    // Its events stay as they are, so nothing says it there.
+    let t = inspected(d.path(), &["dds", "--json"], 0);
+    assert!(!t.contains("missing.png"), "{t}");
 }
 
 #[test]

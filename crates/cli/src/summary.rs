@@ -2,7 +2,7 @@
 //! the run's result. No file that failed or was left out is missing from both its list and the list's `and N more`.
 use crate::human::{done_line, shown, skip_line};
 use engine::also::{SetNote, NOT_WRITTEN, NO_PBR_SETS, SKIPPED_SET};
-use engine::api::{progress_every, BatchSummary};
+use engine::api::{progress_every, progress_point, progress_written, BatchSummary};
 use engine::codes::{Code, Severity, Warning};
 use engine::discover::{InputFile, InputKind};
 use engine::events::{EngineEvent, EventKind, EventSink, SkipKind};
@@ -152,6 +152,8 @@ impl EventSink for Summary {
                 if c.batch.is_none() {
                     c.batch = Some((ev.batch.clone(), *inputs));
                 }
+                drop(c);
+                progress_point();
             }
             // `convert` prints these from `Plan::unmatched_keys`: the event also names the key of an output that failed
             // to plan.
@@ -197,11 +199,13 @@ impl Summary {
     /// `inspect` has read `done` of its `all` DDS files.
     pub fn reading_dds(&self, done: usize, all: usize) {
         self.counts().dds = Some((done, all));
+        progress_point();
     }
 
     /// `inspect` has read its DDS files and goes on to plan its `files`.
     pub fn planning(&self, files: usize) {
         self.counts().planning = Some(files);
+        progress_point();
     }
 
     /// The line of a run that takes long. Once files are planned it has no total: one can still have failed.
@@ -634,6 +638,7 @@ impl Progress {
                 }
                 // A closed stderr is not a crash.
                 let _ = out.write_all(line.as_bytes());
+                progress_written();
             });
         Progress(stopped)
     }

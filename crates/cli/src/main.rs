@@ -297,7 +297,7 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         if let (true, Some((phase, error, code))) = (a.batch.json, &sum.error) {
             errors::object(*code, &format!("{phase:?} phase failed: {error}"));
         }
-        return Ok(sum.exit_code());
+        return Ok(sum.exit_code_of(&all));
     }
     let rep = Reporter::new(sink, new_batch_id());
     let roots = [req.output_root.clone()];

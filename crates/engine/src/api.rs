@@ -2709,8 +2709,9 @@ impl Engine {
 
     /// Spec §8 up-front checks without reading any input: load the preset files and the configs (the user
     /// config, `--config` or the first input folder's `sdc.toml`), resolve the target and preset, and build every
-    /// profile with each rule and `--set` value. An invalid one is an error (exit 2). `plan` runs the same checks
-    /// first; `inspect` calls this on its own so a DDS-only or empty input is held to them too (Codex-CLI 2).
+    /// profile with each rule and `--set` value. One that can't be read or built is an error (exit 2); a value outside
+    /// its range is not, and fails the files it reaches in the plan. `plan` runs the same checks first; `inspect` calls
+    /// this on its own so a DDS-only or empty input is held to them too (Codex-CLI 2).
     pub fn preflight(&self, req: &BatchRequest) -> Result<Preflight, EngineError> {
         self.setup(req).map(|s| Preflight {
             preset_skips: s.preset_skips,
@@ -2794,7 +2795,8 @@ impl Engine {
 
     /// Discover, group, load, analyse and resolve every input, emitting `batch_started`, `file_discovered`,
     /// `set_resolved`, `file_planned` and every warning. Presets, configs, rules and `--set` values are
-    /// validated first ([`Engine::preflight`]): any invalid one is an error (exit 2) before any file is read.
+    /// checked first ([`Engine::preflight`]): one it refuses is an error (exit 2) before any file is read, and a value
+    /// outside its range fails each file it reaches (`CFG-INVALID`).
     /// Once `cancel` is set, no further file is loaded; those files are returned in `Plan::cancelled`. Each file's
     /// Load, Analyse and Resolve run under `catch_unwind`: a panic fails that file alone (`Plan::failed`).
     pub fn plan(
@@ -6090,6 +6092,35 @@ pub fn progress_every(every: std::time::Duration) -> std::time::Duration {
         return std::time::Duration::from_millis(ms);
     }
     every
+}
+
+/// How many of those lines this process has written.
+#[cfg(feature = "test-hooks")]
+static PROGRESS_LINES: AtomicU64 = AtomicU64::new(0);
+
+/// Call it after each line of [`progress_every`]'s; it does something in a test build only.
+pub fn progress_written() {
+    #[cfg(feature = "test-hooks")]
+    PROGRESS_LINES.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Call it after a change of what the lines say, with no lock held that writing one takes. Under `SDC_TEST_PROGRESS_MS`
+/// it returns once a line says the change, however the threads are scheduled; without it, it does nothing
+/// (`test-hooks` feature only).
+pub fn progress_point() {
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("SDC_TEST_PROGRESS_MS").is_some() {
+        // The next line can be one that was put together before the change.
+        let said = PROGRESS_LINES.load(Ordering::SeqCst) + 2;
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while PROGRESS_LINES.load(Ordering::SeqCst) < said {
+            assert!(
+                std::time::Instant::now() < limit,
+                "test hook: no progress line in 30 s"
+            );
+            std::thread::yield_now();
+        }
+    }
 }
 
 /// Test hook (`test-hooks` feature only): when `SDC_TEST_CANCEL_ON` names an input's file name, planning cancels

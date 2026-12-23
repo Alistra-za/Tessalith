@@ -7,7 +7,7 @@ use crate::args::*;
 use crate::errors::unknown_subtype;
 use crate::human::{skip_line, warning_line, TeeSink};
 use crate::summary::{DdsFiles, Outcome, Progress, Summary};
-use engine::api::{unmatched_key_line, BatchRequest, CancelToken, Engine, EngineError};
+use engine::api::{unmatched_key_line, BatchRequest, CancelToken, Engine, EngineError, Plan};
 use engine::codes::{Code, Warning};
 use engine::config::*;
 use engine::dds::{
@@ -412,24 +412,23 @@ fn print_notices(notices: &[String]) {
     }
 }
 
-/// The notices of a request without an image, from a plan whose events nobody sees; no plan when no entry could match
-/// nothing (`file_entries`: `Preflight`'s). A failure in it is no failure of the DDS report.
-fn quiet_notices(
+/// The plan of a request without an image, for its entries that match nothing. Nobody sees its events. `None` when no
+/// entry could match nothing (`file_entries`: `Preflight`'s), and when it fails: that is no failure of the DDS report.
+fn quiet_plan(
     engine: &Engine,
     req: BatchRequest,
     found: Found,
     file_entries: bool,
-) -> Vec<String> {
+) -> Option<Plan> {
     let globs =
         (req.overrides.iter()).any(|o| matches!(o.scope, engine::overrides::Scope::File(_)));
     if !globs && !file_entries {
-        return vec![];
+        return None;
     }
     let rep = Reporter::new(Arc::new(NullSink), new_batch_id());
     engine
         .plan_found(req, found, &rep, &CancelToken::default())
-        .map(|plan| plan.notices)
-        .unwrap_or_default()
+        .ok()
 }
 
 /// What a dry run says.
@@ -573,10 +572,18 @@ fn inspect_request(mut req: BatchRequest, b: &BatchArgs, root: &Path) -> Result<
     };
     if !found.files.iter().any(|f| f.kind == InputKind::Image) {
         let (any_dds, unread) = (!dds.is_empty(), found.unreadable());
-        let notices = quiet_notices(&engine, req, found, checked.file_entries);
+        let plan = quiet_plan(&engine, req, found, checked.file_entries);
         let _quiet = progress.as_ref().map(Progress::finish);
-        print_notices(&notices);
+        print_notices(plan.as_ref().map_or(&[], |p| &p.notices));
         print_dds();
+        // Not with `--json`: the events of a request without an image stay as they are (Note PT).
+        for k in plan
+            .iter()
+            .flat_map(|p| &p.unmatched_keys)
+            .filter(|_| !json)
+        {
+            out!("{}", unmatched_key_line(k));
+        }
         // No plan reports the skipped user presets here, so we do.
         // One reporter, so every skip shares one batch id.
         let sink = Arc::new(VecSink::default());
@@ -1207,7 +1214,7 @@ mod tests {
             let entries = engine.preflight(&req).unwrap().file_entries;
             let before = get(Row::RankedLists);
             let found = engine.find_inputs(&req).unwrap();
-            let n = quiet_notices(&engine, req, found, entries).len();
+            let n = quiet_plan(&engine, req, found, entries).map_or(0, |p| p.notices.len());
             (n, get(Row::RankedLists) > before)
         };
         assert_eq!(run(&["format=bc7"], None), (0, false));

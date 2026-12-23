@@ -5,7 +5,7 @@
 use engine::api::EngineError;
 use engine::codes::Code;
 use engine::config::Subtype;
-use engine::overrides::FIELD_PATHS;
+use engine::overrides::{CHANNEL_GUARD_A, FIELD_PATHS};
 
 /// `; did you mean 'x'?` for the one name in `known` closest to `word`, or nothing: when none is close, and when two
 /// are equally close.
@@ -47,10 +47,15 @@ fn allowed(chars: usize) -> usize {
     (chars / 4).max(2)
 }
 
+/// Every field `--set` takes.
+fn fields() -> impl Iterator<Item = &'static str> {
+    FIELD_PATHS.iter().copied().chain([CHANNEL_GUARD_A])
+}
+
 /// The end of `key` that can hold a misspelled field and the `.` before it. A key can be as long as a command line, so
 /// what is too long to match any field is cut off first.
 fn field_tail(key: &str) -> &str {
-    let longest = FIELD_PATHS.iter().map(|f| f.len()).max().unwrap_or(0);
+    let longest = fields().map(str::len).max().unwrap_or(0);
     let most = (longest..)
         .take_while(|n| n - allowed(*n) <= longest)
         .last()
@@ -104,7 +109,6 @@ pub fn explain(message: &str) -> String {
 }
 
 fn hint(line: &str) -> String {
-    let fields = || FIELD_PATHS.iter().copied();
     let codes = || Code::ALL.iter().map(|c| c.as_str());
     // `<open>X<close>` at the end of the line. The last `open`, since the line can quote the argument before it.
     let named = |open: &str, close: &str| Some(line.strip_suffix(close)?.rsplit_once(open)?.1);
@@ -169,7 +173,6 @@ mod tests {
 
     #[test]
     fn the_nearest_name_is_close_and_alone() {
-        let fields = || FIELD_PATHS.iter().copied();
         let codes = || Code::ALL.iter().map(|c| c.as_str());
         let said = |name: &str| format!("; did you mean '{name}'?");
         for (word, name) in [

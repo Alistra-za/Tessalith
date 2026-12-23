@@ -17,7 +17,7 @@
 - A complex material `_m` with a `mips.bake_clamp` of 0 or less, or above 1, now fails with `CFG-INVALID`, as `_rmaos`, `_rfaos` and `_cnr` already did.
 - The hover of **Model-space specular** (`msn_specular`) calls it a specular mask instead of glossiness.
 - `sdc convert` and `sdc inspect` print a short summary: totals, sets by shader, problems with what to do about each, and the files that were not converted. **A script that reads the line per file adds `--verbose`.** `Not written` stops at 20 files; `--verbose` lists them all. A long run prints a line about every 30 seconds. `--json` writes the same events as before. [How to read it](docs/wiki/CLI-Reference.md#reading-the-log)
-- `sdc inspect` counts the DDS files it finds in a folder and lists only those with a problem, which it finds from the header alone. Name a DDS on the command line, or add `--verbose`, for its full report.
+- `sdc inspect` counts the DDS files it finds in a folder and lists only those with a problem, which it finds from little more than the header. Name a DDS on the command line, or add `--verbose`, for its full report.
 - Errors of `sdc convert` and `sdc inspect` name the nearest valid field, type, code or config key, and list every `--set` and `--allow` with a wrong name or value at once (a value the target can't use still comes alone). An unknown `--subtype` of `sdc validate` and `sdc presets show` gets the same hint. With `--json`, an error that stops a command is also a JSON object, the last line of stdout.
 - `sdc convert` and `sdc inspect` say when a `--set "file:<glob>..."` matches no input file, and that a pattern in `[files]` belongs in `[[rules]]`.
 - New section [For agents and scripts](docs/wiki/CLI-Reference.md#for-agents-and-scripts) in the CLI reference.

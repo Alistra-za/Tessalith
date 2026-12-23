@@ -27,6 +27,14 @@ fn every_bad_set_is_listed_with_the_nearest_name() {
             "mips.bake_clmp=0.3",
             "unknown field 'mips.bake_clmp'; did you mean 'mips.bake_clamp'?",
         ),
+        (
+            "encoder.chanel_guard.a=true",
+            "unknown field 'encoder.chanel_guard.a'; did you mean 'encoder.channel_guard.a'?",
+        ),
+        (
+            "file:**/x.png.encoder.chanel_guard.a=true",
+            "expected file:<glob>.<field>; did you mean 'encoder.channel_guard.a'?",
+        ),
         ("format=bc9", "unknown variant `bc9`, expected one of `bc1`"),
         ("mips.bake_clamp=abc", "invalid type: string \"abc\""),
         (
