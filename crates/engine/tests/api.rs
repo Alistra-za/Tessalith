@@ -65,7 +65,7 @@ mod wire;
 
 mod legacy_effort {
     use super::*;
-    use engine::config::{Effort, Format, Profile, SearchRadius};
+    use engine::config::{Effort, Format, NormalMips, Profile, SearchRadius};
     use engine::manifest::profile_sha256;
     use serde_json::Value;
 
@@ -275,6 +275,85 @@ mod legacy_effort {
                 let (summary, events) = conversion.run(scoped);
                 assert_counters(&summary, &events, false, lower);
             }
+        }
+    }
+
+    /// Note PU: records the engine wrote while the switch was still `mips.normal`, with the hashes it stored then. A baked
+    /// `_n`'s holds a raw `renormalize_bake` beside the hash of `renormalize`, and still authenticates for an effort drop.
+    /// A `_cnr` that was opted out bakes again, or is kept when it is switched off first; an effort drop then writes it
+    /// again, because its record reads as on. A type that kept `renormalize_bake` in its own hash is written once. No
+    /// file is written twice. Catches a stored `normal` that decides anything.
+    #[test]
+    fn old_records_after_the_switch_moved() {
+        const N: &str = "5af73c402f5e8709a1c484c1553fcc7091fce9ffad0b46295b9ca730e0fce187";
+        const ROUGH: &str = "d59d84094d951ec714b33e35577df38aaffe50f49155748d080afdfcc2d2d539";
+        const ROUGH_KEY: &str = "e4e0cde4fd6399b8cc6da5aea3ddf75249b935489bff62c6558ad13b3e256f59";
+        const COAT: &str = "ae342b6abbb70a94e8d7514a346320cdf0c425a3ae44c8da777508c359544e33";
+        const COAT_OFF: &str = "169e48b1d4843f40425c6549b2469ab5dad7424af485e4e501f72cc2985ad613";
+        let (keep, bake) = ("renormalize", "renormalize_bake");
+        // (sub-type, stored `mips.normal`, stored hash, the switch now, an effort drop, (written, kept lower))
+        for (subtype, normal, hash, switch, drop, want) in [
+            ("pbr_normal", bake, N, None, true, (0, 1)),
+            ("pbr_normal", bake, N, None, false, (0, 0)),
+            ("rmaos", keep, ROUGH, None, false, (0, 0)),
+            ("rmaos", bake, ROUGH_KEY, None, false, (1, 0)),
+            ("coat_normal", bake, COAT, None, false, (0, 0)),
+            ("coat_normal", bake, COAT, None, true, (0, 1)),
+            ("coat_normal", keep, COAT_OFF, None, false, (1, 0)),
+            ("coat_normal", keep, COAT_OFF, Some(false), false, (0, 0)),
+            ("coat_normal", keep, COAT_OFF, Some(false), true, (1, 0)),
+        ] {
+            let at = format!("{subtype} {normal} {switch:?} drop {drop}");
+            let mut encoder = serde_json::json!({
+                "effort": "default", "perceptual": false, "bc7_flat_tolerance": "data",
+                "bc45_search_radius": "default"
+            });
+            if subtype == "rmaos" {
+                encoder["channel_guard"] = serde_json::json!({ "g": true });
+            }
+            let coat = subtype == "coat_normal";
+            let mut conversion = Conversion::seed(&serde_json::json!({
+                "profile_sha256": hash,
+                "engine_version": "3.7.0",
+                "encode_version": if subtype == "pbr_normal" { "3.5.0" } else { "3.7.0" },
+                "profile": {
+                    "target": "cs",
+                    "category": if subtype == "rmaos" { "mixed_packed" } else { "normal" },
+                    "subtype": subtype,
+                    "color": { "content": "linear", "tag": "unorm" },
+                    "alpha": {
+                        "policy": if coat { "data" } else { "remove" }, "threshold": 127,
+                        "compare": "gt", "exact_opaque": false
+                    },
+                    "channels": {
+                        "swizzle": null, "flip_green": false, "reconstruct_z": false,
+                        "grayscale_source": "r"
+                    },
+                    "mips": {
+                        "levels": "full", "filter": "box", "normal": normal,
+                        "normal_base": "renormalize", "bake_clamp": 0.25, "coverage": "auto"
+                    },
+                    "format": "bc7",
+                    "header": "auto",
+                    "encoder": encoder,
+                    "validation": {},
+                    "packing": {
+                        "enabled": true, "roughness_default": 0.5, "prefer": "prepacked", "fill": {}
+                    }
+                }
+            }));
+            // As the planner resolves it now.
+            conversion.profile.mips.normal = NormalMips::Renormalize;
+            conversion.profile.mips.variance_bake = switch;
+            if drop {
+                conversion.profile.encoder.effort = Effort::Fast;
+            }
+            let run = || {
+                let s = conversion.run(conversion.plan(EvScope::Off, false)).0;
+                (s.converted, s.kept_lower_target)
+            };
+            assert_eq!(run(), want, "{at}");
+            assert_eq!(run().0, 0, "{at}: the second run");
         }
     }
 
@@ -3268,7 +3347,7 @@ fn a_gloss_bake_follows_the_reference_after_the_writer_dedupe() {
     std::fs::create_dir_all(t.join("b")).unwrap();
     std::fs::write(
         t.join("sdc.toml"),
-        "[defaults]\nresize_floor = 256\nmips = { normal = \"renormalize_bake\" }\n",
+        "[defaults]\nresize_floor = 256\nmips = { variance_bake = true }\n",
     )
     .unwrap();
     ImageBuffer::from_fn(64, 64, |x, _| Luma([x as u8]))
@@ -3307,7 +3386,7 @@ fn a_gloss_bake_follows_the_reference_after_the_writer_dedupe() {
     let job = |n: &str| plan.jobs.iter().find(|j| j.input.ends_with(n)).unwrap();
     let (n, m) = (job("z_n.png"), job("z_m.png"));
     assert_eq!(n.profile.resize_reference, Some((1024, 1024)));
-    let bake = m.bake.as_ref().expect("the opt-in gloss bake");
+    let bake = m.bake.as_ref().expect("the gloss bake");
     assert_eq!(bake.normal_profile.resize_reference, Some((1024, 1024)));
 }
 

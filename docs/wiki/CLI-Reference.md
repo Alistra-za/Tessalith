@@ -205,6 +205,9 @@ sdc convert src --recursive --accept-suggestions high --set subtype:diffuse.form
 # Let bumpy normals roughen the smaller _rmaos mips more (the GUI's Bake limit)
 sdc convert src --recursive --accept-suggestions high --set subtype:rmaos.mips.bake_clamp=0.4
 
+# Bake bumpy normals into complex material gloss too (the GUI's Variance bake)
+sdc convert src --recursive --accept-suggestions high --set subtype:complex_material.mips.variance_bake=true
+
 # One file is a cutout at threshold 100
 sdc convert src --recursive --accept-suggestions high --set "file:**/fence01.png.alpha.policy=cutout" --set "file:**/fence01.png.alpha.threshold=100"
 

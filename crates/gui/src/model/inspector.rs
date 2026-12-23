@@ -1,5 +1,6 @@
 //! The preset inspector (main spec §9 #3): every resolved field, where it came from, and whether it differs from
 //! the base preset's value for the same target and sub-type.
+use engine::config::Profile;
 use engine::policy::ResolvedJob;
 use engine::presets::{leaf_paths, PresetRegistry};
 use serde_json::Value;
@@ -16,10 +17,24 @@ fn at<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
     path.split('.').try_fold(v, |v, k| v.get(k))
 }
 
+/// `p` as the list reads it (Note PU): the bake switch as it is in effect, on the types it does something for only, and
+/// without the retired `mips.normal`.
+fn shown(p: &Profile) -> Value {
+    let mut v = serde_json::to_value(p).unwrap_or_default();
+    if let Some(mips) = v.get_mut("mips").and_then(Value::as_object_mut) {
+        mips.remove("normal");
+        if !p.subtype.receives_variance() {
+            mips.remove("variance_bake");
+        } else if !mips.contains_key("variance_bake") {
+            mips.insert("variance_bake".into(), p.bakes_variance().into());
+        }
+    }
+    v
+}
+
 pub fn inspector_rows(job: &ResolvedJob, registry: &PresetRegistry) -> Vec<InspectorRow> {
-    let now = serde_json::to_value(&job.profile).unwrap_or_default();
-    let base = serde_json::to_value(registry.base_profile(job.profile.target, job.profile.subtype))
-        .unwrap_or_default();
+    let now = shown(&job.profile);
+    let base = shown(&registry.base_profile(job.profile.target, job.profile.subtype));
     let mut paths = vec![];
     leaf_paths(&now, "", &mut paths);
     paths

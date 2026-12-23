@@ -1902,29 +1902,30 @@ fn a_flat_normal_leaves_the_roughness_chain_bit_identical() {
     assert_eq!(baked, unbaked);
 }
 
-/// Spec §6.3: a non-PBR `_n` never bakes; `renormalize_bake` set on it changes nothing.
+/// Spec §6.3: a non-PBR `_n` is written the same whether the set's `_m` bakes it or not, and the retired `mips.normal`
+/// on it changes nothing (Note PU).
 #[test]
-fn renormalize_bake_on_a_non_pbr_normal_is_inert() {
+fn a_non_pbr_normal_is_unchanged_by_the_bake_it_feeds() {
     let session = Session::new().unwrap();
     let d = tempfile::tempdir().unwrap();
     put(d.path(), "textures/a/wall_n.png", bumpy_normal(64));
-    let (_, plain) = planned_chain(
-        &session,
-        request(d.path(), Target::Cs, &[], &[]),
-        "wall_n.png",
+    put(
+        d.path(),
+        "textures/a/wall_m.png",
+        rgba(64, |x, _| [64, 204, x as u8, 255]),
     );
-    let (job, set) = planned_chain(
-        &session,
-        request(
-            d.path(),
-            Target::Cs,
-            &["file:**/wall_n.png.mips.normal=renormalize_bake"],
-            &[],
-        ),
-        "wall_n.png",
-    );
+    let run = |set: &str, name: &str| {
+        let sets = ["file:**/wall_m.png.subtype=complex_material", set];
+        planned_chain(&session, request(d.path(), Target::Cs, &sets, &[]), name)
+    };
+    let old = "file:**/wall_n.png.mips.normal=renormalize_bake";
+    let on = "file:**/wall_m.png.mips.variance_bake=true";
+    let ((idle, plain_m), (baking, baked_m)) = (run(old, "wall_m.png"), run(on, "wall_m.png"));
+    assert!(idle.bake.is_none() && baking.bake.is_some());
+    assert_ne!(plain_m, baked_m);
+    let ((job, plain), (_, fed)) = (run(old, "wall_n.png"), run(on, "wall_n.png"));
     assert_eq!(job.profile.subtype.id(), "normal");
-    assert_eq!(plain, set);
+    assert_eq!(plain, fed);
 }
 
 /// Owner 2026-10-11 (DECISIONS R2), roadmap exit: a `_cnr` widens its own coat roughness (alpha) by the formula, 1:1,
@@ -2000,7 +2001,7 @@ fn cnr_self_bake_matches_the_reference_and_a_flat_coat_keeps_its_alpha() {
         request(
             d.path(),
             Target::Cs,
-            &["file:**/silk_cnr.png.mips.normal=renormalize"],
+            &["file:**/silk_cnr.png.mips.variance_bake=false"],
             &[],
         ),
         "silk_cnr.png",
@@ -2119,7 +2120,7 @@ fn a_flat_but_noisy_normal_keeps_mirror_roughness_at_every_mip() {
     };
     let (on, off) = (
         chain(&[]),
-        chain(&["file:**/silk_cnr.png.mips.normal=renormalize"]),
+        chain(&["file:**/silk_cnr.png.mips.variance_bake=false"]),
     );
     for (a, b) in on.iter().zip(&off) {
         assert!(
@@ -2631,7 +2632,8 @@ fn an_opted_in_dds_normal_does_not_bake() {
     assert!(planned(&o, "iron_rmaos.png").get("bake").is_none());
     let w = warning_of(&o, "iron_rmaos.png", Code::SetCompanionDds);
     assert!(
-        w.message.contains("DDS members do not bake"),
+        w.message
+            .contains("a DDS normal can't supply the bake to another texture"),
         "{}",
         w.message
     );

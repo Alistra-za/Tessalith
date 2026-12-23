@@ -18,7 +18,7 @@ fn every_panel_field_has_one_place() {
         Some(PanelGroup::NormalMap)
     );
     assert_eq!(
-        panel_groups::panel_group("mips.normal"),
+        panel_groups::panel_group("mips.variance_bake"),
         Some(PanelGroup::NormalMap)
     );
     assert_eq!(
@@ -66,7 +66,7 @@ fn the_whole_field_to_group_table_is_pinned() {
         ("mips.levels", Some(Mipmaps)),
         ("mips.filter", Some(Mipmaps)),
         ("mips.edge", Some(Mipmaps)),
-        ("mips.normal", Some(NormalMap)),
+        ("mips.variance_bake", Some(NormalMap)),
         ("mips.bake_clamp", Some(NormalMap)),
         ("mips.normal_base", Some(NormalMap)),
         ("channels.msn_source", Some(NormalMap)),
@@ -874,7 +874,7 @@ fn a_colour_texture_has_its_normal_map_group_not_used() {
     let s = sum(&m, PanelGroup::NormalMap);
     assert!(s.all_locked);
     assert_eq!(s.text, "not used for this texture");
-    // Baked in is left out by hidden_reason; the other two rows share "normal maps only".
+    // Baked in and the bake's two rows are left out by hidden_reason; Normal base level is the one row left.
     assert_eq!(
         s.hover.as_deref(),
         Some("Every row here: normal maps only.")
@@ -882,7 +882,7 @@ fn a_colour_texture_has_its_normal_map_group_not_used() {
 }
 
 /// Note PS4: the limit is a used row of the types a bake writes, so their Normal map group reads it. Catches an empty
-/// summary on an `_rmaos`, whose two other rows are locked, and 1 shown as "1.0" beside a box that reads "1".
+/// summary on an `_rmaos`, whose Normal base level is locked, and 1 shown as "1.0" beside a box that reads "1".
 #[test]
 fn a_baked_texture_s_normal_map_summary_reads_the_bake_limit() {
     let d = tempfile::tempdir().unwrap();
@@ -904,14 +904,20 @@ fn a_baked_texture_s_normal_map_summary_reads_the_bake_limit() {
         let views = panel_views(m.target, j);
         summary(PanelGroup::NormalMap, &views, m.target, &j.profile, &E).text
     };
-    assert_eq!(text(&m, "pbr/iron_rmaos.png"), "Bake limit 0.25");
+    assert_eq!(
+        text(&m, "pbr/iron_rmaos.png"),
+        "Variance bake on, Bake limit 0.25"
+    );
     assert_eq!(
         text(&m, "pbr/iron_cnr.png"),
-        "Bake normal detail into roughness or gloss, Bake limit 0.25"
+        "Variance bake on, Bake limit 0.25"
     );
     m.set_field("pbr/iron_rmaos.png", "mips.bake_clamp", json!(1.0));
     assert!(m.wait_idle(Duration::from_secs(60)));
-    assert_eq!(text(&m, "pbr/iron_rmaos.png"), "Bake limit 1");
+    assert_eq!(
+        text(&m, "pbr/iron_rmaos.png"),
+        "Variance bake on, Bake limit 1"
+    );
 }
 
 #[test]
@@ -926,7 +932,7 @@ fn rows_with_different_reasons_point_at_the_rows() {
         lock: Some(lock),
     };
     let views = [
-        v("mips.normal", "normal maps only"),
+        v("channels.msn_source", "normal maps only"),
         v("mips.normal_base", "another reason"),
     ];
     let d = tempfile::tempdir().unwrap();
@@ -1305,8 +1311,8 @@ fn an_unused_group_says_so_while_closed_and_opens_to_each_row_s_reason() {
         .query_by_label_contains("Normal map, expanded: ")
         .is_none());
     assert!(
-        h.query_all_by_label("normal maps only").count() >= 2,
-        "Normal handling and Normal base level say why"
+        h.query_by_label("normal maps only").is_some(),
+        "Normal base level says why"
     );
 }
 
@@ -3003,7 +3009,11 @@ fn the_bulk_all_locked_hover_gives_the_shared_reason_or_points_at_the_rows() {
     let reg = engine::presets::PresetRegistry::builtin().unwrap();
     let p = reg.base_profile(Target::Cs, engine::config::Subtype::Diffuse);
     let same = [
-        bulk_row("mips.normal", "Normal handling", &[("normal maps only", 2)]),
+        bulk_row(
+            "channels.msn_source",
+            "Baked in",
+            &[("normal maps only", 2)],
+        ),
         bulk_row(
             "mips.normal_base",
             "Normal base level",
@@ -3018,7 +3028,11 @@ fn the_bulk_all_locked_hover_gives_the_shared_reason_or_points_at_the_rows() {
         Some("Every row here: normal maps only.")
     );
     let differ = [
-        bulk_row("mips.normal", "Normal handling", &[("normal maps only", 2)]),
+        bulk_row(
+            "channels.msn_source",
+            "Baked in",
+            &[("normal maps only", 2)],
+        ),
         bulk_row(
             "mips.normal_base",
             "Normal base level",
@@ -4074,20 +4088,20 @@ fn a_new_selection_closes_a_forced_group_without_sliding() {
 }
 
 /// LQ4 (Minor 8): "● changed" mirrors the resets inside the group, on both panels. A diffuse's Normal map rows are all
-/// locked ("normal maps only"); the texture's own `mips.normal` shows its ↺ on the single panel, so the header says
+/// locked ("normal maps only"); the texture's own `mips.normal_base` shows its ↺ on the single panel, so the header says
 /// changed. In bulk a row counts only the textures it reaches, none here, so neither the ↺ nor "changed" shows. A pin.
 #[test]
 fn changed_follows_the_resets_on_both_panels() {
     let d = tempfile::tempdir().unwrap();
     let mut m = two_alike(d.path());
-    m.set_field("a/one.png", "mips.normal", json!("renormalize_bake"));
+    m.set_field("a/one.png", "mips.normal_base", json!("keep"));
     assert!(m.wait_idle(Duration::from_secs(60)));
     assert_eq!(
         m.project
             .as_ref()
             .unwrap()
-            .file_value("a/one.png", "mips.normal"),
-        Some(json!("renormalize_bake")),
+            .file_value("a/one.png", "mips.normal_base"),
+        Some(json!("keep")),
         "premise: the locked row holds the texture's own value"
     );
     panel_groups::set_open(&mut m.settings, PanelGroup::NormalMap, true);

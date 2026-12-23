@@ -1073,6 +1073,26 @@ fn a_files_key_for_a_derived_m_applies_and_matches() {
     );
 }
 
+/// Note PU: a derived complex `_m` that is switched on still has no normal to bake: its CM plan holds no `_n` job.
+#[test]
+fn a_derived_m_switched_on_has_no_bake() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    let rmaos = Some([128, 255, 255, 255]);
+    steel(&inputs, "textures/pbr/arm", rmaos, false);
+    let (p, _) = cs_then(DeriveMode::Cm, &inputs, d.path(), |r, _| {
+        let on = "subtype:complex_material.mips.variance_bake=true";
+        r.overrides.push(parse_set(on).unwrap());
+    });
+    let m = out_job(&p, "textures/arm/steel_m.dds").unwrap();
+    assert!(m.derive.is_some() && m.profile.bakes_variance());
+    assert!(m.bake.is_none());
+    assert!(!m
+        .warnings
+        .iter()
+        .any(|w| w.code.as_str().starts_with("SET-")));
+}
+
 /// The same key written with the output's file name (`steel_m.png`, the first source's extension) applies and matches.
 #[test]
 fn a_files_key_with_a_derived_ms_file_name_applies_and_matches() {

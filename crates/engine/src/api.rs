@@ -1428,7 +1428,7 @@ type SourceKey = (String, Option<String>, Option<String>, Option<String>);
 
 /// Every recorded source of `job` now, as `SourceKey`s in record order: the pack sources, a derived job's sources,
 /// a six-file cube's faces, the baked `_n` and the helper that fills the alpha (`manifest::recorded_sources`, the
-/// list `process_file` records). Empty for an ordinary file; `None` when a source cannot be hashed (then the output
+/// list `process_file` records). Empty for an ordinary file; `None` when `recorded_sources` fails (then the output
 /// is not up to date).
 fn current_sources(job: &ResolvedJob) -> Option<Vec<SourceKey>> {
     let now = recorded_sources(job).ok()?;
@@ -4542,7 +4542,7 @@ impl Engine {
         let baking = {
             let by_set = crate::bake::plan::jobs_by_set(&jobs);
             let mut baking = crate::bake::plan::plan_bakes_in(&bake_cx, &mut jobs, &by_set);
-            // Note CL40: the opt-in complex `_m` gloss bake, any target.
+            // Note CL40: the complex `_m` gloss bake, any target.
             baking.extend(crate::bake::plan::plan_gloss_bakes_in(
                 &bake_cx, &mut jobs, &by_set,
             ));
@@ -7113,13 +7113,13 @@ mod tests {
         let mut j = png_job(d.path(), "coat.png", (8, 8), Subtype::CoatNormal);
         j.profile.format = Format::Rgba8;
         j.profile.alpha.policy = AlphaPolicy::Data;
-        j.profile.mips.normal = NormalMips::Renormalize;
+        j.profile.mips.variance_bake = Some(false);
         let base = job_bytes(&j);
         j.profile.mips.normal_base = NormalBase::Keep;
         let lengths = 4 * 4 * 8;
-        j.profile.mips.normal = NormalMips::RenormalizeBake;
+        j.profile.mips.variance_bake = None;
         assert_eq!(job_bytes(&j), base + lengths + (8 * 8 + 4 * 4) * 16);
-        j.profile.mips.normal = NormalMips::Renormalize;
+        j.profile.mips.variance_bake = Some(false);
         assert_eq!(job_bytes(&j), base + lengths);
     }
 

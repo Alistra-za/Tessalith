@@ -289,7 +289,8 @@ pub struct BatchArgs {
     /// `--set encoder.bc1_search=default` (fast, default),
     /// `--set encoder.bc45_search_radius=max` (fast, default, max).
     /// `--set subtype:rmaos.mips.bake_clamp=0.4` sets how strongly the normal bake can raise roughness (above 0, up to
-    /// 1; default 0.25).
+    /// 1; default 0.25), and `--set subtype:rmaos.mips.variance_bake=false` turns that bake off (rmaos, skin_rfaos,
+    /// coat_normal; for complex_material it is off, and `true` turns it on).
     #[arg(long = "set")]
     pub set: Vec<String>,
     #[arg(long, value_enum, default_value = "none")]
@@ -585,7 +586,7 @@ mod tests {
     #[test]
     fn a_valid_value_of_every_field_passes() {
         // The fields the diffuse profile below leaves out or holds as null.
-        const REST: [(&str, &str); 47] = [
+        const REST: [(&str, &str); 48] = [
             ("alpha.parallax", "true"),
             ("alpha.exr_straight", "true"),
             ("channels.swizzle", "rrr1"),
@@ -594,6 +595,7 @@ mod tests {
             ("mips.edge", "auto"),
             ("mips.anti_ringing", "true"),
             ("mips.kaiser_width", "4"),
+            ("mips.variance_bake", "true"),
             ("mips.coverage_rank", "box"),
             ("resize", "half"),
             ("resize_floor", "256"),

@@ -390,7 +390,7 @@ impl SourceRef {
 /// Every recorded source of `job`, in record order: the pack sources, a derived job's sources, a six-file cube's
 /// faces, the baked `_n`, then the helper that fills the alpha. `process_file` records this list and `if-changed`
 /// compares against it (`api::current_sources`), so the two never drift. Empty for an ordinary file; the error is
-/// `"<path>: <io error>"` for the first source that cannot be hashed.
+/// `"<path>: <error>"` for the first source that cannot be hashed, or whose bake identity cannot be read.
 pub(crate) fn recorded_sources(job: &crate::policy::ResolvedJob) -> Result<Vec<SourceRef>, String> {
     fn at(p: &Path) -> impl FnOnce(io::Error) -> String + '_ {
         move |e| format!("{}: {e}", p.display())
@@ -430,7 +430,7 @@ pub(crate) fn recorded_sources(job: &crate::policy::ResolvedJob) -> Result<Vec<S
     }
     // DECISIONS R12: the baked `_n`, with the identity of its decode settings.
     if let Some(b) = &job.bake {
-        sources.push(SourceRef::of_bake(&b.normal, b.identity_sha256()).map_err(at(&b.normal))?);
+        sources.push(SourceRef::of_bake(&b.normal, b.identity_sha256()?).map_err(at(&b.normal))?);
     }
     // Note DY: the helper that fills the alpha, with its read and invert, so `if-changed` re-encodes on either.
     if let Some(f) = &job.fill {
@@ -1002,27 +1002,28 @@ pub fn sha256_json<T: Serialize>(v: &T) -> Result<String, serde_json::Error> {
     Ok(hex::encode(Sha256::digest(serde_json::to_vec(v)?)))
 }
 
-/// The manifest's `profile_sha256` for an output written with `p` (spec §8 `if-changed`). A `pbr_normal`'s, and a
-/// `landscape_normal`'s (Note JS2, N-13), `mips.normal = renormalize_bake` hashes as `renormalize`: whether its set bakes changes none of the `_n`'s own
-/// bytes (only its roughness member's), so the bake turning on or off does not re-encode the `_n` (DECISIONS R12,
-/// M4 final review Minor 2). A `normal`'s opt-in gloss bake (Note CL40) hashes the same way, for the same reason. A
-/// `coat_normal`'s self-bake does change its bytes and keeps its own hash.
+/// The manifest's `profile_sha256` for an output written with `p` (spec §8 `if-changed`), over [`profile_json`].
 pub fn profile_sha256(p: &Profile) -> Result<String, serde_json::Error> {
     Ok(crate::publish::sha256_hex(profile_json(p)?.as_bytes()))
 }
 
-/// The normalized compact Profile in struct order, shared by current and historic hashes.
+/// The normalized compact Profile in struct order, shared by current and historic hashes (Note PU). `mips.variance_bake`
+/// is never in it, and the retired `mips.normal` is `renormalize` whatever the profile holds, except on a `coat_normal`
+/// that bakes: a bake from another file is told by the record's bake source, but a coat bakes into itself, so its hash
+/// says it, as `renormalize_bake`.
 pub(crate) fn profile_json(p: &Profile) -> Result<String, serde_json::Error> {
-    if matches!(
-        p.subtype,
-        Subtype::PbrNormal | Subtype::Normal | Subtype::LandscapeNormal
-    ) && p.mips.normal == NormalMips::RenormalizeBake
-    {
-        let mut q = p.clone();
-        q.mips.normal = NormalMips::Renormalize;
-        return serde_json::to_string(&q);
+    let normal = if p.subtype == Subtype::CoatNormal && p.bakes_variance() {
+        NormalMips::RenormalizeBake
+    } else {
+        NormalMips::Renormalize
+    };
+    if p.mips.normal == normal && p.mips.variance_bake.is_none() {
+        return serde_json::to_string(p);
     }
-    serde_json::to_string(p)
+    let mut q = p.clone();
+    q.mips.normal = normal;
+    q.mips.variance_bake = None;
+    serde_json::to_string(&q)
 }
 
 #[cfg(test)]
@@ -1217,21 +1218,26 @@ mod tests {
         assert_ne!(profile_sha256(&p).unwrap(), profile_sha256(&six).unwrap());
     }
 
-    /// Note CL40: a `normal`'s `renormalize_bake` (the opt-in gloss bake) hashes as `renormalize`; a `coat_normal`'s
-    /// does not (its self-bake changes its bytes).
+    /// Note PU: the retired `mips.normal` is in no type's hash, and `mips.variance_bake` only in a `coat_normal`'s, whose
+    /// bake no recorded source tells; there a value equal to the default hashes as an unset one.
     #[test]
-    fn a_normal_hashes_renormalize_bake_as_renormalize() {
+    fn only_a_coats_hash_tells_whether_it_bakes() {
         let reg = PresetRegistry::builtin().unwrap();
-        for (st, same) in [(Subtype::Normal, true), (Subtype::CoatNormal, false)] {
+        for st in Subtype::ALL {
             let mut p = reg.profile("cs-quality", Target::Cs, st).unwrap();
-            p.mips.normal = NormalMips::Renormalize;
-            let mut q = p.clone();
-            q.mips.normal = NormalMips::RenormalizeBake;
-            assert_eq!(
-                profile_sha256(&p).unwrap() == profile_sha256(&q).unwrap(),
-                same,
-                "{st:?}"
-            );
+            let unset = profile_sha256(&p).unwrap();
+            for switch in [None, Some(true), Some(false)] {
+                for normal in [NormalMips::Renormalize, NormalMips::RenormalizeBake] {
+                    p.mips.normal = normal;
+                    p.mips.variance_bake = switch;
+                    let differs = st == Subtype::CoatNormal && switch == Some(false);
+                    assert_eq!(
+                        profile_sha256(&p).unwrap() != unset,
+                        differs,
+                        "{st:?} {switch:?} {normal:?}"
+                    );
+                }
+            }
         }
     }
 

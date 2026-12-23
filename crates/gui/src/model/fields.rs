@@ -31,8 +31,8 @@ pub const FIELDS: [(&str, &str); 23] = [
     // Note FM: shown only for BC1 (`hidden_reason`).
     ("encoder.bc1_alpha", "1-bit alpha"),
     ("alpha.parallax", "Enable parallax"),
-    ("mips.normal", "Normal handling"),
-    // Note PS4: shown only for a type a bake can write (`hidden_reason`).
+    // Notes PU, PS4: both shown only for a type a bake can write (`hidden_reason`).
+    (VARIANCE_BAKE, "Variance bake"),
     (BAKE_LIMIT, "Bake limit"),
     ("mips.normal_base", "Normal base level"),
     ("format", "Format"),
@@ -72,6 +72,10 @@ pub(crate) const RDO_HELP: &str = "Makes textures pack smaller in a BSA for a sm
 
 /// The model-space normal's baker row (Note IA2), in the Normal map group.
 pub const MSN_SOURCE: &str = "channels.msn_source";
+
+/// The switch of the normal-variance bake (Note PU), on the texture whose roughness or gloss it writes. Its default is the
+/// type's own, so its value is read through `Profile::bakes_variance`, never from the serialised profile.
+pub const VARIANCE_BAKE: &str = "mips.variance_bake";
 
 /// The limit on what the normal-variance bake adds (Note PS4), on the texture whose roughness or gloss it writes.
 pub const BAKE_LIMIT: &str = "mips.bake_clamp";
@@ -830,7 +834,7 @@ pub fn hidden_reason(p: &Profile, field: &str) -> Option<&'static str> {
     match field {
         "mips.coverage" if !is_cutout(p) => Some("used only by cutout and cutout + blend"),
         MSN_SOURCE if p.subtype != Subtype::Msn => Some("model-space normal (msn) only"),
-        BAKE_LIMIT if !p.subtype.receives_variance() => {
+        VARIANCE_BAKE | BAKE_LIMIT if !p.subtype.receives_variance() => {
             Some("roughness, coat and complex material textures only")
         }
         // Note CP: the weights reach bc7e only; the engine warns ENC-WEIGHTS-IGNORED anywhere else.
@@ -861,6 +865,16 @@ pub fn hidden_reason(p: &Profile, field: &str) -> Option<&'static str> {
     }
 }
 
+/// Why Normal base level is locked where the output always starts from unit length: the level is in use, only not a
+/// choice, so the group's header names it (`panel_groups::summary`).
+pub const UNIT_BASE_LOCKS: [&str; 2] = [
+    "Advanced Skin detail always starts from unit length",
+    "This format drops Z and needs a unit normal",
+];
+
+/// The label of Normal base level's `renormalize`.
+pub const UNIT_BASE_LABEL: &str = "Renormalise to unit length";
+
 /// Why a field cannot be changed for this profile, or `None`.
 pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static str> {
     let cutout = is_cutout(p);
@@ -887,18 +901,10 @@ pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static s
         "alpha.threshold" | "alpha.compare" if !cutout => {
             Some("used only by cutout and cutout + blend")
         }
-        "mips.normal" | "mips.normal_base" if p.subtype == Subtype::HairNormalFlow => {
-            Some("fixed for this type")
-        }
-        "mips.normal" | "mips.normal_base" if p.subtype.category() != Category::Normal => {
-            Some("normal maps only")
-        }
-        "mips.normal_base" if p.subtype == Subtype::SkinDetail => {
-            Some("Advanced Skin detail always starts from unit length")
-        }
-        "mips.normal_base" if p.subtype.always_unit_base(p.format) => {
-            Some("This format drops Z and needs a unit normal")
-        }
+        "mips.normal_base" if p.subtype == Subtype::HairNormalFlow => Some("fixed for this type"),
+        "mips.normal_base" if p.subtype.category() != Category::Normal => Some("normal maps only"),
+        "mips.normal_base" if p.subtype == Subtype::SkinDetail => Some(UNIT_BASE_LOCKS[0]),
+        "mips.normal_base" if p.subtype.always_unit_base(p.format) => Some(UNIT_BASE_LOCKS[1]),
         "encoder.bc45_search_radius" if !matches!(p.format, Format::Bc4 | Format::Bc5) => {
             Some("BC4 and BC5 only")
         }
@@ -934,16 +940,28 @@ pub fn no_effect_reason(p: &Profile, field: &str) -> Option<&'static str> {
     }
 }
 
-/// Why the Bake limit changes nothing now, shown in place of its provenance (Note PS4). A value out of range comes
-/// first: it is the error that stops the bake, and the row stays so it can be fixed. A `_cnr` bakes its own normal and
-/// so has no `BakeJob`. `mips` is the output's level count, `None` while its size is not known.
+/// The Bake limit's reason while Variance bake is off (Note PU).
+pub const BAKE_OFF: &str = "no effect while Variance bake is off";
+
+/// Whether the engine takes the limit: outside (0, 1] it is an error, whatever the switch says.
+pub fn bake_limit_in_range(limit: f64) -> bool {
+    limit > 0.0 && limit <= 1.0
+}
+
+/// Why the Bake limit changes nothing now, shown in place of its provenance (Notes PS4, PU). A value out of range comes
+/// first: it is the error that stops the export, and the row stays so it can be fixed. The switch comes next, because a
+/// texture that is off has no `BakeJob` either. A `_cnr` bakes its own normal and so never has a `BakeJob`.
+/// `mips` is the output's level count, `None` while its size is not known.
 pub fn bake_limit_idle(job: &ResolvedJob, field: &str, mips: Option<u32>) -> Option<&'static str> {
     if field != BAKE_LIMIT {
         return None;
     }
     let p = &job.profile;
-    if !(p.mips.bake_clamp > 0.0 && p.mips.bake_clamp <= 1.0) {
+    if !bake_limit_in_range(p.mips.bake_clamp) {
         return Some("out of range: use more than 0, up to 1");
+    }
+    if !p.bakes_variance() {
+        return Some(BAKE_OFF);
     }
     if p.subtype != Subtype::CoatNormal {
         let Some(b) = &job.bake else {
@@ -954,9 +972,7 @@ pub fn bake_limit_idle(job: &ResolvedJob, field: &str, mips: Option<u32>) -> Opt
             .is_some_and(|n| i64::from(n) - 1 + i64::from(b.shift) < 1)
             .then_some("no effect: the normal map is too small for these mipmaps");
     }
-    if p.mips.normal != NormalMips::RenormalizeBake {
-        Some("no effect while Normal handling is Renormalise")
-    } else if p.alpha.policy != AlphaPolicy::Data {
+    if p.alpha.policy != AlphaPolicy::Data {
         Some("no effect: the alpha is not kept as data")
     } else if mips.unwrap_or_else(|| engine::mips::level_count(2, 2, &p.mips.levels)) == 1 {
         Some("no effect: the texture has no smaller mipmaps")
@@ -1107,7 +1123,7 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         "mips.levels" => "How many mipmaps to write: the smaller copies the game shows at a distance.",
         "mips.filter" => "How each smaller mipmap is averaged. Box is the default. Tent, Mitchell and Kaiser are for sRGB colour. BC6H and RGBA16F colour takes Tent, or Kaiser for an image whose values stay within 0 to 1 (Tent otherwise). With see-through alpha, sRGB colour takes Box, Tent or Kaiser, and RGBA16F takes Box only. Kaiser is always kept within the source's range; Mitchell never is.",
         "mips.edge" => "How Tent, Mitchell and Kaiser read past the texture's edge: Wrap for a tiling texture, Clamp for one that doesn't tile. Box ignores it.",
-        "mips.normal" => "How normal-map mipmaps are built. The bake option puts the detail each mipmap loses into the roughness of the same texture or of the set's roughness texture, or into a complex material's gloss.",
+        VARIANCE_BAKE => super::labels::variance_bake_help(false),
         BAKE_LIMIT => "How strongly the normal bake can raise roughness in the smaller mipmaps. Lower keeps bumpy areas shinier, higher lets strong bumps get rougher. 0.25 is the default, 1 is no limit.",
         "mips.normal_base" => "Renormalise to unit length is the default. Keep as authored preserves the average authored length in lower mips of XYZ tangent-space base normals and coat normals, up to what XYZ can hold. Advanced Skin detail normals always start from unit length, as do tangent normal outputs in formats that drop Z. On other normal maps Keep preserves the full-size level only. Community Shaders renormalises tangent-space normals before lighting, so their authored length does not affect lighting. See Normal length by output in the wiki for exceptions.",
         "format" => "The block format of the DDS. The DDS tag row below sets its tag.",
@@ -1262,10 +1278,14 @@ pub(crate) fn views_of(
             if field == CHANNEL_GUARD {
                 return guard_view(target, job, label);
             }
-            let value = profile
-                .pointer(&format!("/{}", field.replace('.', "/")))
-                .cloned()
-                .unwrap_or_else(|| unset_default(field));
+            let value = if field == VARIANCE_BAKE {
+                Value::from(job.profile.bakes_variance())
+            } else {
+                profile
+                    .pointer(&format!("/{}", field.replace('.', "/")))
+                    .cloned()
+                    .unwrap_or_else(|| unset_default(field))
+            };
             let provenance = job
                 .provenance
                 .get(field)

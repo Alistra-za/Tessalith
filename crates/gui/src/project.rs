@@ -1617,7 +1617,7 @@ fn remove_field(t: &mut dyn TableLike, parts: &[&str]) -> bool {
 }
 
 /// `key` without the extension of its file name (`a/b.png` → `a/b`), as the engine also matches keys.
-fn without_ext(key: &str) -> Option<&str> {
+pub(crate) fn without_ext(key: &str) -> Option<&str> {
     let dir_len = key.rfind('/').map_or(0, |i| i + 1);
     let dot = key[dir_len..].rfind('.').filter(|&d| d > 0)?;
     Some(&key[..dir_len + dot])

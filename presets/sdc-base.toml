@@ -61,7 +61,6 @@ alpha = { policy = "remove" }
 encoder = { bc7_flat_tolerance = "data" }
 [subtypes.coat_normal]
 alpha = { policy = "data" }
-mips = { normal = "renormalize_bake" }
 encoder = { bc7_flat_tolerance = "data" }
 [subtypes.envmask]
 alpha = { policy = "remove", exact_opaque = true }

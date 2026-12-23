@@ -399,6 +399,56 @@ fn a_plan_builds_the_bake_job_index_once() {
     assert_eq!(builds, 1);
 }
 
+/// Note PU: planning opens no image header for the bake of a texture whose switch is off, its `_n`'s included; a complex
+/// `_m` is off by default. Catches a switch tested after the sizes are read.
+#[test]
+fn an_off_receiver_reads_no_header_for_the_bake() {
+    let _x = exclusive();
+    let d = tempfile::tempdir().unwrap();
+    let put = |rel: &str, px: [u8; 3]| {
+        let p = d.path().join("in/textures").join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        image::ImageBuffer::from_pixel(16, 16, image::Rgb(px))
+            .save(p)
+            .unwrap();
+    };
+    for rel in ["pbr/iron_n.png", "a/wall_n.png"] {
+        put(rel, [128, 128, 255]);
+    }
+    for rel in ["pbr/iron_rmaos.png", "pbr/steel_rmaos.png", "a/wall_m.png"] {
+        put(rel, [100, 40, 200]);
+    }
+    let reads = |sets: &[&str]| {
+        let mut req = BatchRequest::new(
+            vec![d.path().join("in")],
+            d.path().join("out"),
+            engine::config::Target::Cs,
+        );
+        req.recursive = true;
+        req.accept = engine::policy::AcceptSuggestions::High;
+        // `steel` borrows `iron`'s `_n`.
+        req.borrowed_normal
+            .insert("textures/pbr/steel".into(), "textures/pbr/iron".into());
+        req.overrides = ["file:**/wall_m.png.subtype=complex_material"]
+            .iter()
+            .chain(sets)
+            .map(|s| engine::overrides::parse_set(s).unwrap())
+            .collect();
+        let before = engine::bake::plan::bake_header_reads();
+        let engine = engine::api::Engine::new().unwrap();
+        let plan = engine
+            .plan(req, &reporter(), &CancelToken::default())
+            .unwrap();
+        let baking = plan.jobs.iter().filter(|j| j.bake.is_some()).count();
+        (baking, engine::bake::plan::bake_header_reads() - before)
+    };
+    assert_eq!(reads(&["mips.variance_bake=false"]), (0, 0));
+    assert_eq!(reads(&["subtype:rmaos.mips.variance_bake=false"]), (0, 0));
+    // Two sets of a `_n` and an `_rmaos`; then the complex set too.
+    assert_eq!(reads(&[]), (2, 4));
+    assert_eq!(reads(&["mips.variance_bake=true"]), (3, 6));
+}
+
 /// The unmatched `[files]` key check turns no path into match forms when the project has no key to check, and still
 /// does when it has (the fast fixture's keys).
 #[test]

@@ -48,18 +48,13 @@ fn a_locked_field_applies_to_the_rest_and_says_why() {
     let m = pbr_opened(d.path());
     let ks = strings(&[ROCK, NORMAL]);
     assert_eq!(
-        plan_bulk_edit(
-            &m,
-            &ks,
-            "mips.normal",
-            &BulkOp::Set(json!("renormalize_bake"))
-        ),
+        plan_bulk_edit(&m, &ks, "mips.normal_base", &BulkOp::Set(json!("keep"))),
         vec![
             (ROCK.to_string(), Change::Skip("normal maps only".into())),
             (NORMAL.to_string(), Change::Write),
         ]
     );
-    let r = row(&m, &ks, "mips.normal");
+    let r = row(&m, &ks, "mips.normal_base");
     assert_eq!((r.applies, r.total), (1, 2));
     assert_eq!(r.note(), "applies to 1 of 2");
     assert_eq!(r.skipped_text(), "locked on 1 of 2: normal maps only");

@@ -638,6 +638,7 @@ pub fn value_of(p: &Profile, field: &str) -> Value {
     match field {
         "format" => return json!([p.format, p.color.tag]),
         "color.tag" => return json!(p.color.tag),
+        crate::model::fields::VARIANCE_BAKE => return json!(p.bakes_variance()),
         _ => {}
     }
     let v = serde_json::to_value(p).unwrap_or_default();

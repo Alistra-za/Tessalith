@@ -16,14 +16,14 @@ use crate::model::fields::{
     weighting_options, FieldView, BAKE_LIMIT, BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH,
     BC3_STORAGE_LABEL, CHANNEL_GUARD, EDGE_FIELD, EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS,
     GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS, GUARD_RGB_HOVER, HEADER_OPTIONS, HELPER_HELP,
-    LEVELS_FIELD, NOT_VALID, PACKED_LOCK, PARALLAX_HOVER,
+    LEVELS_FIELD, NOT_VALID, PACKED_LOCK, PARALLAX_HOVER, UNIT_BASE_LABEL, VARIANCE_BAKE,
 };
 use crate::model::format_rule::Retype;
 use crate::model::helpers::packed_flow;
 use crate::model::items::{Decision, ItemKind, ItemStatus};
 use crate::model::labels::{
-    bc3_custom_label, effort_choice, type_hover, GREEN_TO_DIRECTX, GREEN_TO_OPENGL,
-    RENORM_BAKE_HOVER, RENORM_BAKE_LABEL, UNORM_HOVER, UNORM_LABEL, VARIANCE_BAKE_HOVER,
+    bc3_custom_label, effort_choice, type_hover, variance_bake_help, GREEN_TO_DIRECTX,
+    GREEN_TO_OPENGL, UNORM_HOVER, UNORM_LABEL,
 };
 use crate::model::nav::RevealField;
 use crate::model::panel_groups::{self, GroupSummary, PanelGroup, SummaryExtra};
@@ -348,6 +348,9 @@ pub(super) fn picker_options(
     if let Some(options) = effort_options(field, p) {
         return Some(Cow::Borrowed(options));
     }
+    if field == VARIANCE_BAKE {
+        return Some(Cow::Borrowed(&SWITCH_OPTIONS[..]));
+    }
     Some(Cow::Owned(match field {
         "subtype" => type_options(target, Some(p.subtype)),
         // Note IA2: named by the baker; the change it makes is in brackets.
@@ -397,12 +400,8 @@ pub(super) fn picker_options(
             v.extend((2..=MAX_LEVELS).map(|n| (json!(n), format!("{n} levels"))));
             v
         }
-        "mips.normal" => vec![
-            opt(json!("renormalize"), "Renormalise"),
-            opt(json!("renormalize_bake"), RENORM_BAKE_LABEL),
-        ],
         "mips.normal_base" => vec![
-            opt(json!("renormalize"), "Renormalise to unit length"),
+            opt(json!("renormalize"), UNIT_BASE_LABEL),
             opt(json!("keep"), "Keep as authored"),
         ],
         "mips.edge" => vec![opt(json!("wrap"), "Wrap"), opt(json!("clamp"), "Clamp")],
@@ -556,6 +555,9 @@ static RDO_OPTIONS: std::sync::LazyLock<Options> = std::sync::LazyLock::new(|| {
         .collect()
 });
 
+static SWITCH_OPTIONS: std::sync::LazyLock<Options> =
+    std::sync::LazyLock::new(|| vec![opt(json!(true), "On"), opt(json!(false), "Off")]);
+
 /// Note JI4: the hover of the BC3 Effort row's read-only entry for a pair no choice names.
 const CUSTOM_HOVER: &str =
     "Mixed values from a preset or [files]; pick Fast, Default or Max to set both";
@@ -705,8 +707,6 @@ pub(super) fn combo_locked(
                         }
                     } else if field == "color.tag" && *v == json!(ColorTag::Unorm) {
                         r = r.on_hover_text(UNORM_HOVER);
-                    } else if field == "mips.normal" && *v == json!("renormalize_bake") {
-                        r = r.on_hover_text(RENORM_BAKE_HOVER);
                     }
                     if r.clicked() {
                         picked = Some(v.clone());
@@ -1434,7 +1434,7 @@ fn guard_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Actio
             hint_label(ui, &provenance_text(&f.provenance));
         }
     };
-    if hint_and_reset(ui, f.edited, hint) {
+    if hint_and_reset(ui, f.edited, None, hint) {
         actions.push(Action::Clear(CHANNEL_GUARD));
     }
     ui.end_row();
@@ -1445,7 +1445,12 @@ fn guard_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Actio
 /// row's edit goes to `actions`, and a waiting Go to for this field takes the focus here.
 pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Action>) {
     let mut edit = None;
-    let help = crate::model::fields::field_help(f.field);
+    let help = if f.field == VARIANCE_BAKE {
+        let own_bumps = cx.job.profile.subtype == Subtype::CoatNormal;
+        Some(variance_bake_help(own_bumps))
+    } else {
+        field_help(f.field)
+    };
     let (set, r) = control_cell(ui, cx, f.label, help, |ui| {
         ui.scope(|ui| {
             if f.lock.is_some() {
@@ -1466,23 +1471,7 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
     });
     let r = own_name_after_link(r, f.field);
     take_field_focus(cx, f.field, &r, actions);
-    // Note CL40: on a `normal` in a complex material set, the bake is the opt-in gloss bake, so its hover shows
-    // before the choice. Elsewhere the hover (and the variance line) belongs to the active bake only.
-    let bake_active = f.field == "mips.normal" && f.value == json!("renormalize_bake");
-    let gloss_opt_in = f.field == "mips.normal"
-        && cx.job.profile.subtype == Subtype::Normal
-        && cx
-            .job
-            .shader
-            .as_ref()
-            .is_some_and(|s| s.shader == engine::shader::Shader::ComplexMaterial);
-    let r = if bake_active {
-        r.on_hover_text(format!("{RENORM_BAKE_HOVER}\n{VARIANCE_BAKE_HOVER}"))
-    } else if gloss_opt_in {
-        r.on_hover_text(RENORM_BAKE_HOVER)
-    } else {
-        r
-    };
+    let r = switch_hover(r, f.field, help);
     if let Some(flow) = packed_flow(cx.job).filter(|_| f.lock == Some(PACKED_LOCK)) {
         r.on_disabled_hover_ui(|ui| {
             ui.label(packed_hover(flow));
@@ -1516,11 +1505,26 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
             hint_label(ui, &provenance_text(&f.provenance));
         }
     };
-    if hint_and_reset(ui, f.edited, hint) {
+    if hint_and_reset(ui, f.edited, reset_name(f.field), hint) {
         edit = Some(RowEdit::Clear);
     }
     ui.end_row();
     push_edit(actions, f.field, edit);
+}
+
+/// The Variance bake combo shows its row's help too, on both panels (Note PU); any other control keeps the hover its
+/// editor gave it. Call it after the control is linked to its label: egui names an unnamed one after its hover.
+pub(super) fn switch_hover(
+    r: egui::Response,
+    field: &str,
+    help: Option<&'static str>,
+) -> egui::Response {
+    match help.filter(|_| field == VARIANCE_BAKE) {
+        Some(t) => r.on_hover_ui(|ui| {
+            ui.label(t);
+        }),
+        None => r,
+    }
 }
 
 /// A Go to waiting for `field` (only the centre's `Ctx` holds one): focus its control, scroll it to the middle and tell
@@ -1560,8 +1564,13 @@ fn hint_label(ui: &mut egui::Ui, text: &str) {
 }
 
 /// The last cell of a field row: ↺ (when `edited`) is laid out first on the right, the hint takes what is left
-/// (Note FI12, rule 3.3), so the reset never leaves the panel. Returns true when ↺ is clicked.
-fn hint_and_reset(ui: &mut egui::Ui, edited: bool, hint: impl FnOnce(&mut egui::Ui)) -> bool {
+/// (Note FI12, rule 3.3), so the reset never leaves the panel. Returns true when ↺ is clicked. `name` is `reset_name`'s.
+fn hint_and_reset(
+    ui: &mut egui::Ui,
+    edited: bool,
+    name: Option<&str>,
+    hint: impl FnOnce(&mut egui::Ui),
+) -> bool {
     // The panel's scroll bar (floating, thin in the centre: rule 3.2) senses its full width, which reaches over the
     // content's right edge, and with Levels, Size and DDS header (Note JI3) the panel scrolls at 800 px high: ↺ keeps
     // clear of it, or its click goes to the bar.
@@ -1574,14 +1583,32 @@ fn hint_and_reset(ui: &mut egui::Ui, edited: bool, hint: impl FnOnce(&mut egui::
             .truncate()
             .show(ui, hint, |ui| {
                 edited
-                    && ui
-                        .small_button("↺")
+                    && reset_button(ui, name)
                         .on_hover_text("Use the inherited value")
                         .clicked()
             })
             .1
     })
     .inner
+}
+
+/// What a screen reader calls a field's ↺ (rule 8.4), if it has a name of its own. A fixed text: every frame asks.
+// shortcut: the two bake rows only; upgrade by naming every row's, with the tests that find a reset by "↺".
+pub(super) fn reset_name(field: &str) -> Option<&'static str> {
+    match field {
+        VARIANCE_BAKE => Some("Reset Variance bake"),
+        BAKE_LIMIT => Some("Reset Bake limit"),
+        _ => None,
+    }
+}
+
+/// A row's ↺, called `name` (`reset_name`).
+pub(super) fn reset_button(ui: &mut egui::Ui, name: Option<&str>) -> egui::Response {
+    let r = ui.small_button("↺");
+    if let Some(name) = name {
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, r.enabled(), name));
+    }
+    r
 }
 
 /// The Sub-type field (Note FB9, owner amendment J): a button showing the type that opens the type picker, the
@@ -1648,7 +1675,7 @@ fn mips_tick_and_levels(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mu
     let hint = |ui: &mut egui::Ui| {
         ui.label("");
     };
-    if hint_and_reset(ui, cx.compact && f.edited, hint) {
+    if hint_and_reset(ui, cx.compact && f.edited, None, hint) {
         actions.push(Action::Clear(f.field));
     }
     ui.end_row();
@@ -1722,7 +1749,7 @@ fn filter_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Acti
             hint_label(ui, &provenance_text(&f.provenance));
         }
     };
-    if hint_and_reset(ui, f.edited, hint) {
+    if hint_and_reset(ui, f.edited, None, hint) {
         actions.push(Action::Clear(f.field));
     }
     ui.end_row();
@@ -2085,7 +2112,12 @@ fn panel_cache(
             return slot.cache.clone();
         }
     }
-    let views = panel_groups::panel_views(model.target, job);
+    let mut views = panel_groups::panel_views(model.target, job);
+    let bake = |v: &&mut FieldView| matches!(v.field, VARIANCE_BAKE | BAKE_LIMIT);
+    // Note PU: the landed provenance also names a table the texture shares with another, which these rows leave alone.
+    for v in views.iter_mut().filter(bake) {
+        v.edited = model.owns_bake(key, v.field);
+    }
     // The Channels lines are read-only text no field carries: one per packed channel, from `pack.r` .. `pack.a`.
     let lines = ["r", "g", "b", "a"].map(|ch| {
         job.provenance
@@ -2106,6 +2138,13 @@ fn panel_cache(
             )
         })
         .collect();
+    // After the summaries, which leave a locked row out: the bake still runs.
+    let wait = model.type_wait(&model.dirty_folded(), key);
+    for v in views.iter_mut().filter(bake) {
+        v.lock = wait.or_else(|| model.bake_table(key, v.field).err());
+        // A locked row keeps its ↺, which would edit by the old type too.
+        v.edited &= wait.is_none();
+    }
     let cache = Arc::new(PanelCache { views, summaries });
     let slot = Arc::new(PanelSlot {
         key: key.to_owned(),

@@ -1,5 +1,5 @@
-//! M4 Task 8: which sets bake (spec §6.2–6.3), the four SET-* codes, opting out and shared roughness slots
-//! (DECISIONS R6–R10).
+//! M4 Task 8: which sets bake (spec §6.2–6.3), the four SET-* codes, the switch and shared roughness slots
+//! (DECISIONS R7–R10, Note PU).
 use engine::api::*;
 use engine::codes::{Code, Severity};
 use engine::config::*;
@@ -100,7 +100,7 @@ fn bake_flag(ev: &[EngineEvent], tail: &str) -> bool {
 }
 
 #[test]
-fn an_n_and_its_rmaos_bake_and_the_n_records_the_set_decision() {
+fn an_n_and_its_rmaos_bake_and_the_n_stays_as_resolved() {
     let d = tempfile::tempdir().unwrap();
     normal(d.path(), "textures/pbr/iron_n.png", 64, 64);
     rough(d.path(), "textures/pbr/iron_rmaos.png", 64, 64);
@@ -113,8 +113,8 @@ fn an_n_and_its_rmaos_bake_and_the_n_records_the_set_decision() {
     assert_eq!(b.shift, 0);
     assert!(b.stamp.is_some());
     let n = job(&p, "iron_n.png");
-    assert_eq!(n.profile.mips.normal, NormalMips::RenormalizeBake);
-    assert_eq!(n.provenance["mips.normal"].to_string(), "set");
+    assert_eq!(n.profile.mips.normal, NormalMips::Renormalize);
+    assert_eq!(n.provenance["mips.normal"].to_string(), "builtin");
     assert!(bake_flag(&ev, "textures/pbr/iron"));
     assert!(set_codes(n).is_empty(), "{:?}", n.warnings);
     assert!(set_codes(job(&p, "iron_rmaos.png")).is_empty());
@@ -248,10 +248,6 @@ fn an_aspect_mismatch_fits_and_bakes() {
     assert_eq!((b.shift, b.fit), (0, Some((64, 32))));
     assert!(!codes(m).contains(&Code::SetBakeRatio), "{:?}", m.warnings);
     assert!(bake_flag(&ev, "textures/pbr/iron"));
-    assert_eq!(
-        job(&p, "iron_n.png").profile.mips.normal,
-        NormalMips::RenormalizeBake
-    );
 }
 
 #[test]
@@ -347,7 +343,10 @@ fn a_lone_n_or_a_lone_rmaos_in_a_pbr_set_is_set_missing_companion_info() {
                 "iron_n.png",
                 "no _rmaos or _rfaos in this set, so there is no roughness bake",
             ),
-            ("steel_rmaos.png", "without the variance bake"),
+            (
+                "steel_rmaos.png",
+                "Variance bake has no normal map to read: no _n in this set",
+            ),
         ] {
             let j = job(&p, tail);
             assert_eq!(set_codes(j), vec![Code::SetMissingCompanion], "{tail}");
@@ -466,21 +465,20 @@ fn a_member_from_another_folder_bakes_from_its_own_path() {
     assert!(b.normal.ends_with("textures/pbr/iron_n.png"));
 }
 
+/// Note PU: the switch is the `_rmaos`'s own; its set does not bake and neither texture says anything.
 #[test]
-fn an_explicit_renormalize_on_the_n_opts_out() {
+fn an_rmaos_switched_off_does_not_bake() {
     let d = tempfile::tempdir().unwrap();
     normal(d.path(), "textures/pbr/iron_n.png", 64, 64);
     rough(d.path(), "textures/pbr/iron_rmaos.png", 64, 64);
     let (p, ev) = plan(req(
         d.path(),
-        &["file:**/iron_n.png.mips.normal=renormalize"],
+        &["file:**/iron_rmaos.png.mips.variance_bake=false"],
     ));
     assert!(job(&p, "iron_rmaos.png").bake.is_none());
-    assert!(set_codes(job(&p, "iron_rmaos.png")).is_empty());
-    assert_eq!(
-        job(&p, "iron_n.png").provenance["mips.normal"].to_string(),
-        "user"
-    );
+    for tail in ["iron_rmaos.png", "iron_n.png"] {
+        assert!(set_codes(job(&p, tail)).is_empty(), "{tail}");
+    }
     assert!(!bake_flag(&ev, "textures/pbr/iron"));
 }
 
@@ -546,7 +544,6 @@ fn a_borrowed_n_bakes_the_borrowers_own_roughness() {
     assert!(set_codes(brass).is_empty(), "{:?}", brass.warnings);
     let copper = job(&p, "copper_n.png");
     assert!(set_codes(copper).is_empty(), "{:?}", copper.warnings);
-    assert_eq!(copper.profile.mips.normal, NormalMips::RenormalizeBake);
     assert!(bake_flag(&ev, "textures/pbr/brass"));
     assert!(!bake_flag(&ev, "textures/pbr/copper"));
 }
@@ -809,19 +806,178 @@ fn stale_shared_cloak_pack_does_not_suppress_the_current_member() {
     );
 }
 
+/// Note PU: a shared roughness follows the switch of the texture itself, its producer. Catches one read from a user's or
+/// the lender's settings.
 #[test]
-fn shared_cloak_honours_the_lenders_explicit_opt_out() {
+fn a_shared_roughness_follows_the_producers_switch() {
+    for (switched, bakes) in [
+        ("07/cloak_rmaos*", false),
+        ("08/cloak*", true),
+        ("02/cloak_n*", true),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let set = format!("file:**/{switched}.mips.variance_bake=false");
+        let (p, ev) = plan(shared_cloak(d.path(), &[&set]));
+        assert_eq!(cloak_pack(&p).bake.is_some(), bakes, "{switched}");
+        assert_eq!(bake_flag(&ev, "07/cloak"), bakes, "{switched}");
+        for j in &p.jobs {
+            assert!(set_codes(j).is_empty(), "{switched}: {:?}", j.warnings);
+        }
+    }
+}
+
+/// Note PU: a third set whose `_n` the users read only through JSON slot links (no `borrowed_normal` entry) lends it
+/// whether the shared roughness bakes or not, so it is never told that its set has no roughness.
+#[test]
+fn a_linked_lender_of_an_off_producer_gets_no_note() {
+    for on in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let set = format!("file:**/07/cloak_rmaos*.mips.variance_bake={on}");
+        let mut r = shared_cloak(d.path(), &[&set]);
+        r.borrowed_normal.clear();
+        let (p, _) = plan(r);
+        assert_eq!(cloak_pack(&p).bake.is_some(), on);
+        for j in &p.jobs {
+            assert!(set_codes(j).is_empty(), "on {on}: {:?}", j.warnings);
+        }
+    }
+}
+
+/// Note PU: a receiver that is off is told nothing about the normal it does not read, in each case where one that is on
+/// is, and the set's other textures keep their notes.
+#[test]
+fn an_off_receiver_raises_no_bake_note() {
+    type Build = fn(&Path) -> BatchRequest;
+    let undecided: Build = |d| {
+        normal(d, "textures/pbr/iron_normal.png", 64, 64);
+        rough(d, "textures/pbr/iron_rmaos.png", 64, 64);
+        let mut r = req(d, &[]);
+        r.accept = AcceptSuggestions::None;
+        r
+    };
+    let conflicting: Build = |d| {
+        let mut r = shared_cloak(d, &[]);
+        let user = "textures/pbr/08/cloak";
+        r.shared_roughness_groups[0].users.insert(user.into(), None);
+        r
+    };
+    let cases: [(&str, Code, Build); 7] = [
+        ("no _n", Code::SetMissingCompanion, |d| {
+            rough(d, "textures/pbr/iron_rmaos.png", 64, 64);
+            req(d, &[])
+        }),
+        ("a DDS _n", Code::SetCompanionDds, |d| {
+            fake_dds(d, "textures/pbr/iron_n.dds");
+            rough(d, "textures/pbr/iron_rmaos.png", 64, 64);
+            req(d, &[])
+        }),
+        ("a DDS _n outside", Code::SetCompanionDds, |d| {
+            fake_dds(d, "textures/pbr/iron_n.dds");
+            rough(d, "textures/pbr/iron_rmaos.png", 64, 64);
+            let mut r = req(d, &[]);
+            r.inputs = vec![d.join("in/textures/pbr/iron_rmaos.png")];
+            r
+        }),
+        ("no normal that bakes", Code::SetMissingCompanion, |d| {
+            normal(d, "textures/pbr/iron_n.png", 64, 64);
+            rough(d, "textures/pbr/iron_rmaos.png", 64, 64);
+            let mut r = req(d, &["file:**/iron_n.png.subtype=normal"]);
+            r.set_shaders
+                .insert("textures/pbr/iron".into(), engine::shader::Shader::Default);
+            r
+        }),
+        ("an empty lender", Code::SetMissingCompanion, |d| {
+            rough(d, "textures/pbr/iron_rmaos.png", 64, 64);
+            gray(d, "textures/pbr/steel_d.png", 90);
+            let mut r = req(d, &[]);
+            borrow(&mut r, &[("textures/pbr/iron", "textures/pbr/steel")]);
+            r
+        }),
+        ("undecided", Code::SetMissingCompanion, undecided),
+        ("conflicting", Code::SetSharedRoughnessNormal, conflicting),
+    ];
+    for (name, code, build) in cases {
+        let run = |on: bool| {
+            let d = tempfile::tempdir().unwrap();
+            let mut r = build(d.path());
+            let set = format!("subtype:rmaos.mips.variance_bake={on}");
+            r.overrides.push(parse_set(&set).unwrap());
+            let (p, _) = plan(r);
+            let of = |rmaos: bool| -> Vec<Code> {
+                p.jobs
+                    .iter()
+                    .filter(|j| (j.profile.subtype == Subtype::Rmaos) == rmaos)
+                    .flat_map(set_codes)
+                    .collect()
+            };
+            assert!(p.jobs.iter().all(|j| j.bake.is_none()), "{name}");
+            (of(true), of(false))
+        };
+        let (on, off) = (run(true), run(false));
+        assert_eq!(on.0, [code], "{name}: on");
+        assert_eq!(off.0, [], "{name}: off");
+        assert_eq!(on.1, off.1, "{name}: the other textures");
+    }
+}
+
+/// Note PU: of two receivers in one set with nothing to bake from, only the one that is on is told. Catches one verdict for
+/// the whole set.
+#[test]
+fn only_the_receiver_that_is_on_is_told_of_a_missing_normal() {
+    for undecided in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        if undecided {
+            normal(d.path(), "textures/pbr/iron_normal.png", 64, 64);
+        }
+        rough(d.path(), "textures/pbr/iron_rmaos.png", 64, 64);
+        rough(d.path(), "textures/pbr/iron_rfaos.png", 64, 64);
+        let off = "file:**/iron_rfaos.png.mips.variance_bake=false";
+        let mut r = req(d.path(), &[off]);
+        r.accept = AcceptSuggestions::None;
+        let (p, _) = plan(r);
+        assert_eq!(
+            set_codes(job(&p, "iron_rmaos.png")),
+            [Code::SetMissingCompanion],
+            "undecided {undecided}"
+        );
+        assert_eq!(
+            set_codes(job(&p, "iron_rfaos.png")),
+            [],
+            "undecided {undecided}"
+        );
+    }
+}
+
+/// Note PU: every text a receiver gets names the row that has nothing to read, and calls no Advanced Skin set PBR.
+#[test]
+fn a_receivers_bake_note_names_the_row() {
     let d = tempfile::tempdir().unwrap();
-    let (p, _) = plan(shared_cloak(
-        d.path(),
-        &["file:**/cloak_n.png.mips.normal=renormalize"],
-    ));
-    let m = cloak_pack(&p);
-    assert!(
-        m.bake.is_none(),
-        "explicit renormalize disables the shared bake"
-    );
-    assert!(set_codes(m).is_empty());
+    rough(d.path(), "textures/pbr/a_rmaos.png", 64, 64);
+    rough(d.path(), "textures/actors/skin/b_rfaos.png", 64, 64);
+    fake_dds(d.path(), "textures/pbr/c_n.dds");
+    rough(d.path(), "textures/pbr/c_rmaos.png", 64, 64);
+    rough(d.path(), "textures/pbr/e_rmaos.png", 64, 64);
+    normal(d.path(), "textures/pbr/f_normal.png", 64, 64);
+    rough(d.path(), "textures/pbr/f_rmaos.png", 64, 64);
+    let mut r = req(d.path(), &[]);
+    r.accept = AcceptSuggestions::None;
+    borrow(&mut r, &[("textures/pbr/e", "textures/pbr/a")]);
+    let (p, _) = plan(r);
+    for tail in ["a_rmaos", "b_rfaos", "c_rmaos", "e_rmaos", "f_rmaos"] {
+        let j = job(&p, &format!("{tail}.png"));
+        let w = j
+            .warnings
+            .iter()
+            .find(|w| matches!(w.code, Code::SetMissingCompanion | Code::SetCompanionDds))
+            .unwrap_or_else(|| panic!("{tail}: {:?}", j.warnings));
+        assert!(
+            w.message
+                .starts_with("Variance bake has no normal map to read: ")
+                && !w.message.contains("PBR"),
+            "{tail}: {}",
+            w.message
+        );
+    }
 }
 
 /// The usual rules hold for a borrowed `_n`: the size ratio.
@@ -869,7 +1025,6 @@ fn a_shared_roughness_never_bakes_even_with_a_borrowed_n() {
     assert!(!bake_flag(&ev, "textures/pbr/steel"));
     // The lent `_n` supplies no bake and raises no warning because its borrower's roughness is shared (R7).
     let n = job(&p, "iron_n.png");
-    assert_eq!(n.profile.mips.normal, NormalMips::Renormalize);
     assert!(set_codes(n).is_empty(), "{:?}", n.warnings);
 }
 
@@ -1073,7 +1228,7 @@ fn a_vanilla_n_lent_to_a_skin_rfaos_bakes_it() {
     assert!(bake_flag(&ev, "skin/b"));
 }
 
-/// A borrowed Normal slot whose owner set has no usable `_n` says so, instead of "no _n in this PBR set".
+/// A borrowed Normal slot whose owner set has no usable `_n` says so, instead of "no _n in this set".
 #[test]
 fn a_borrowed_n_from_a_set_without_one_is_set_missing_companion() {
     let d = tempfile::tempdir().unwrap();
@@ -1183,7 +1338,7 @@ fn a_member_with_no_mips_does_not_bake() {
 }
 
 /// N-7 (Note JS2): an own plain `normal` in a PBR set keeps its alpha and its `_n.dds` name, and the set's `_rmaos`
-/// bakes from it; the `_n` records the bake with provenance `set`.
+/// bakes from it.
 #[test]
 fn an_own_plain_normal_in_a_pbr_set_keeps_its_alpha_and_bakes() {
     let d = tempfile::tempdir().unwrap();
@@ -1194,11 +1349,6 @@ fn an_own_plain_normal_in_a_pbr_set_keeps_its_alpha_and_bakes() {
     assert_eq!(n.profile.subtype, Subtype::Normal);
     assert_eq!(n.profile.alpha.policy, AlphaPolicy::Data);
     assert!(n.output.ends_with("iron_n.dds"), "{}", n.output.display());
-    assert_eq!(n.profile.mips.normal, NormalMips::RenormalizeBake);
-    assert_eq!(
-        n.provenance.get("mips.normal"),
-        Some(&engine::presets::Provenance::Set)
-    );
     let r = job(&p, "iron_rmaos.png");
     assert!(r
         .bake
@@ -1322,10 +1472,9 @@ fn a_regular_borrower_of_a_plain_normal_does_not_bake() {
     let w = s.warnings.last().unwrap();
     assert_eq!(w.code, Code::SetMissingCompanion);
     assert!(
-        w.message.starts_with("the set's borrowed _n (")
-            && w.message.ends_with(
-                "iron_n.png) has no usable normal job: the roughness is written without the variance bake"
-            ),
+        w.message
+            .starts_with("Variance bake has no normal map to read: the set's borrowed _n (")
+            && w.message.ends_with("iron_n.png) has no usable normal job"),
         "{}",
         w.message
     );

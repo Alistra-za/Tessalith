@@ -1025,6 +1025,8 @@ pub struct MipSpec {
     )]
     #[schemars(range(min = 3, max = 8))]
     pub kaiser_width: u8,
+    /// Ignored since 3.7 (Note PU) and kept so older files load: `variance_bake`, on the texture the bake writes into,
+    /// is the switch.
     pub normal: NormalMips,
     /// Normal length after resizing. `renormalize` (default) stores unit vectors.
     /// Advanced Skin detail normals and tangent-space normal outputs in formats that drop Z always start from unit length.
@@ -1037,6 +1039,12 @@ pub struct MipSpec {
     /// allowed (0, 1]. Read from the profile the bake writes into: a roughness member, or a `_cnr`.
     #[serde(default = "default_bake_clamp")]
     pub bake_clamp: f64,
+    /// The variance bake: in the smaller mips, bumps of the normal map that are averaged away raise this texture's
+    /// roughness (or lower its gloss). It reads the set's normal map, or a `coat_normal`'s own directions. Set on the
+    /// texture that is baked into. Unset: on for `rmaos`, `skin_rfaos` and `coat_normal`, off for `complex_material`.
+    /// No effect on any other type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variance_bake: Option<bool>,
     /// Coverage preservation (spec §5.5). It only ever applies to the alpha-tested policies `cutout` and
     /// `cutout_blend`: `auto` and `on` both enable it there, `off` disables it, and on any other policy (`blend`,
     /// `data`, `remove`) every mode is a no-op, because blended alpha must keep box-averaged opacity.
@@ -1325,6 +1333,16 @@ impl Profile {
             self.subtype,
             Subtype::Rmaos | Subtype::SkinRfaos | Subtype::ComplexMaterial | Subtype::GenericData
         )
+    }
+
+    /// The normal-variance bake is on for this texture (`mips.variance_bake`, Note PU): unset, every type that can
+    /// receive it but `complex_material`. The one reader of the field, because its default depends on the type.
+    pub fn bakes_variance(&self) -> bool {
+        self.subtype.receives_variance()
+            && self
+                .mips
+                .variance_bake
+                .unwrap_or(self.subtype != Subtype::ComplexMaterial)
     }
 
     /// Coverage preservation: on for `cutout` and `cutout_blend` unless `mips.coverage = off` (DECISIONS Note E).

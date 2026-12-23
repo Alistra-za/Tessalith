@@ -1,8 +1,8 @@
-//! Track C Task 9 (DECISIONS Note CL40): an explicit `mips.normal = renormalize_bake` on a set's `normal` bakes its
-//! footprint variance into the set's complex material `_m` gloss (G); off by default, the `_n` itself unchanged.
+//! Track C Task 9 (DECISIONS Notes CL40, PU): `mips.variance_bake = true` on a complex material `_m` bakes the footprint
+//! variance of its set's `normal` into its gloss (G); off by default, the `_n` itself unchanged.
 use engine::api::*;
 use engine::codes::Code;
-use engine::config::{NormalMips, Subtype, Target};
+use engine::config::{Subtype, Target};
 use engine::events::*;
 use engine::image::Rgba32F;
 use engine::manifest::profile_sha256;
@@ -14,8 +14,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 const CM: &str = "file:**/wall_m.png.subtype=complex_material";
-const OPT_IN: &str = "file:**/wall_n.png.mips.normal=renormalize_bake";
-const OPT_OUT: &str = "file:**/wall_n.png.mips.normal=renormalize";
+const OPT_IN: &str = "file:**/wall_m.png.mips.variance_bake=true";
+const OPT_OUT: &str = "file:**/wall_m.png.mips.variance_bake=false";
 /// Keeps the 1024² encodes of the size-mismatch case quick; applies to every run compared.
 const FAST: &str = "encoder.effort=ultrafast";
 /// G of the `_m`: 0.8.
@@ -138,10 +138,6 @@ fn opting_in_lowers_gloss_where_the_normal_is_bumpy_and_keeps_it_where_flat() {
     let m = job(&p, "wall_m.png");
     let b = m.bake.as_ref().expect("the _m bakes its set's _n");
     assert!(b.normal.ends_with("wall_n.png") && b.shift == 0);
-    // The `_n` keeps the user's value and provenance (nothing is rewritten as `set`).
-    let n = job(&p, "wall_n.png");
-    assert_eq!(n.profile.mips.normal, NormalMips::RenormalizeBake);
-    assert_ne!(n.provenance.get("mips.normal"), Some(&Provenance::Set));
     let baked = chain(&p, "wall_m.png");
     assert_eq!(baked.len(), plain.len());
     let mean_g = |l: &Rgba32F, xs: std::ops::Range<u32>| {
@@ -223,11 +219,11 @@ fn keep_gloss_bakes_only_angular_variance() {
         req.output_root = d.path().join(format!("{base}-{}", mode == OPT_IN));
         req.on_existing = OnExisting::IfChanged;
         let p = plan(req.clone());
+        let m = job(&p, "wall_m.png");
         assert_eq!(
-            job(&p, "wall_n.png").provenance.get("mips.normal"),
+            m.provenance.get("mips.variance_bake"),
             Some(&Provenance::User)
         );
-        let m = job(&p, "wall_m.png");
         assert_eq!(m.bake.is_some(), mode == OPT_IN);
         let path = m.output.clone();
         let rep = Reporter::new(Arc::new(NullSink), "gloss");
@@ -308,6 +304,50 @@ fn the_normal_itself_is_unchanged_by_the_opt_in() {
     assert!(out(a.path(), "wall_m.dds") != out(b.path(), "wall_m.dds"));
 }
 
+/// Note PU: an `_m` that is switched on in a set with no `_n`, or with one whose type is not decided, bakes nothing, says
+/// nothing (the switch's row does), and is written once.
+#[test]
+fn an_m_switched_on_without_a_decided_normal_bakes_nothing() {
+    for undecided in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        put(d.path(), "wall_m.png", material(64, 64));
+        if undecided {
+            put(d.path(), "wall_normal.png", normal(64, 64, |_| true));
+        }
+        let run = |sets: &[&str]| {
+            let mut req = request(d.path(), Target::Vanilla, sets, &[]);
+            req.accept = AcceptSuggestions::None;
+            req.on_existing = OnExisting::IfChanged;
+            let p = plan(req);
+            if undecided {
+                let n = job(&p, "wall_normal.png");
+                assert!(
+                    matches!(n.status, engine::policy::JobStatus::Unresolved { .. }),
+                    "{:?}",
+                    n.status
+                );
+            }
+            let m = job(&p, "wall_m.png");
+            assert!(m.profile.bakes_variance() == (sets.len() > 1) && m.bake.is_none());
+            assert!(
+                m.warnings
+                    .iter()
+                    .all(|w| !w.code.as_str().starts_with("SET-")),
+                "{:?}",
+                m.warnings
+            );
+            let rep = Reporter::new(Arc::new(NullSink), "gloss");
+            let s = Engine::new()
+                .unwrap()
+                .run(p, &rep, &CancelToken::default())
+                .unwrap();
+            (s.converted, s.up_to_date)
+        };
+        let on = "file:**/wall_m.png.mips.variance_bake=true";
+        assert_eq!([run(&[CM]), run(&[CM, on])], [(1, 0), (0, 1)]);
+    }
+}
+
 #[test]
 fn a_size_mismatch_fits_and_bakes() {
     let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -352,8 +392,6 @@ fn a_pbr_set_still_bakes_roughness_only() {
     let p = plan(request(d.path(), Target::Cs, &[], &[]));
     let n = job(&p, "iron_n.png");
     assert_eq!(n.profile.subtype, Subtype::PbrNormal);
-    assert_eq!(n.profile.mips.normal, NormalMips::RenormalizeBake);
-    assert_eq!(n.provenance.get("mips.normal"), Some(&Provenance::Set));
     assert!(job(&p, "iron_rmaos.png").bake.is_some());
     for j in p
         .jobs
@@ -364,10 +402,9 @@ fn a_pbr_set_still_bakes_roughness_only() {
     }
 }
 
-/// N-12 (Note JS2): the bake's own `renormalize_bake` (provenance `set`) on a plain normal in a baking cs set never
-/// opts the set's complex `_m` into CL40's gloss bake.
+/// The roughness and the gloss bake of one set, from one plain normal, are switched apart (N-12, Note PU).
 #[test]
-fn the_bakes_own_renormalize_bake_never_opts_into_the_gloss_bake() {
+fn the_roughness_and_the_gloss_bake_of_a_set_are_independent() {
     let d = tempfile::tempdir().unwrap();
     wall_set(d.path(), |_| true);
     put(
@@ -377,26 +414,25 @@ fn the_bakes_own_renormalize_bake_never_opts_into_the_gloss_bake() {
             Rgb([(x * 4) as u8, 0, 255])
         })),
     );
-    let p = plan(request(
-        d.path(),
-        Target::Cs,
-        &[
+    let off = "file:**/wall_rmaos.png.mips.variance_bake=false";
+    for (sets, want) in [
+        (&[][..], (true, false)),
+        (&[OPT_IN], (true, true)),
+        (&[off], (false, false)),
+        (&[off, OPT_IN], (false, true)),
+    ] {
+        let mut all = vec![
             CM,
             "file:**/wall_n.png.subtype=normal",
             "file:**/wall_rmaos.png.subtype=rmaos",
-        ],
-        &[],
-    ));
-    assert_eq!(
-        job(&p, "wall_m.png").profile.subtype,
-        Subtype::ComplexMaterial
-    );
-    assert!(
-        job(&p, "wall_rmaos.png").bake.is_some(),
-        "the set bakes from the plain normal"
-    );
-    assert!(
-        job(&p, "wall_m.png").bake.is_none(),
-        "no gloss bake without the user's opt-in"
-    );
+        ];
+        all.extend(sets);
+        let p = plan(request(d.path(), Target::Cs, &all, &[]));
+        let bakes = |name| job(&p, name).bake.is_some();
+        assert_eq!(
+            (bakes("wall_rmaos.png"), bakes("wall_m.png")),
+            want,
+            "{sets:?}"
+        );
+    }
 }

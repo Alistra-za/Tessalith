@@ -13,7 +13,7 @@ use support::*;
 
 const KEY: &str = "landscape/rock01.png";
 
-const COMBOS: [&str; 17] = [
+const COMBOS: [&str; 16] = [
     "Texture type",
     "Input content",
     "DDS tag",
@@ -22,7 +22,6 @@ const COMBOS: [&str; 17] = [
     "Levels",
     "Filter",
     "Edge",
-    "Normal handling",
     "Normal base level",
     "Resize",
     "Relative to",
@@ -104,8 +103,8 @@ fn open_combo(h: &mut Harness<'static, AppModel>, name: &str) {
 }
 
 #[test]
-fn the_tag_and_normal_entries_read_plainly() {
-    use sdc_gui::model::labels::{RENORM_BAKE_HOVER, RENORM_BAKE_LABEL, UNORM_HOVER, UNORM_LABEL};
+fn the_tag_entries_read_plainly() {
+    use sdc_gui::model::labels::{UNORM_HOVER, UNORM_LABEL};
     let d = tempfile::tempdir().unwrap();
     let mut h = harness(model(d.path()), 1280.0);
     instant_tips(&h.ctx); // the file's harness keeps egui's tooltip delay
@@ -118,41 +117,6 @@ fn the_tag_and_normal_entries_read_plainly() {
     h.run();
     assert!(h.query_by_label(UNORM_HOVER).is_some());
     assert!(h.query_by_label_contains("UNORM (linear)").is_none());
-    // a PBR normal shows Normal handling
-    let d = tempfile::tempdir().unwrap();
-    let mut m = pbr_opened(d.path());
-    m.select_item("landscape/rock01_normal.png");
-    let mut h = harness(m, 1280.0);
-    instant_tips(&h.ctx);
-    let closed = control(&h, Role::ComboBox, "Normal handling", centre(&h));
-    open_combo(&mut h, "Normal handling");
-    // The set may already have chosen the bake, so the label can also be the combo's shown text: the popup's entry
-    // is the match that is not the closed combo.
-    h.query_all_by_label(RENORM_BAKE_LABEL)
-        .find(|n| n.rect() != closed)
-        .expect("the popup's entry")
-        .hover();
-    h.run();
-    assert!(h.query_by_label(RENORM_BAKE_HOVER).is_some());
-}
-
-#[test]
-fn the_variance_bake_provenance_explains_itself() {
-    let d = tempfile::tempdir().unwrap();
-    let mut m = pbr_opened(d.path());
-    m.select_item("landscape/rock01_normal.png");
-    let mut h = harness(m, 1280.0);
-    instant_tips(&h.ctx);
-    h.run();
-    let c = centre(&h);
-    h.query_all(by().role(Role::ComboBox).label("Normal handling"))
-        .find(|n| c.contains_rect(n.rect()))
-        .expect("normal handling on this normal")
-        .hover();
-    h.run();
-    assert!(h
-        .query_by_label_contains(sdc_gui::model::labels::VARIANCE_BAKE_HOVER)
-        .is_some());
 }
 
 #[test]
@@ -203,6 +167,28 @@ fn every_dropdown_has_the_same_width() {
             r.width()
         );
     }
+}
+
+/// Note PU: the Variance bake combo keeps the panel's one control column and width. The diffuse the tests above select
+/// has no such row.
+#[test]
+fn the_variance_bake_combo_lines_up_with_texture_type() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path());
+    m.set_field(KEY, "subtype", serde_json::json!(Subtype::Rmaos));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let h = sized_harness(m, 1280.0, 1600.0);
+    let c = centre(&h);
+    let sub = control(&h, Role::ComboBox, "Texture type", c);
+    let switch = control(&h, Role::ComboBox, "Variance bake", c);
+    assert!(
+        (switch.min.x - sub.min.x).abs() <= 1.0,
+        "{switch:?}, Type {sub:?}"
+    );
+    assert!(
+        (switch.width() - sub.width()).abs() <= 1.0,
+        "{switch:?}, Type {sub:?}"
+    );
 }
 
 #[test]
@@ -582,32 +568,23 @@ fn alpha_row_shows_the_proposal() {
 }
 
 /// egui 0.37 (`response.rs:799-815`): a hover added after a control is linked to its row label does not name it.
-/// The Normal handling combo of a complex-material set's normal carries the CL40 hover; it stays named by its row.
+/// The Variance bake combo carries its row's help as a hover; it stays named by its row.
 #[test]
 fn a_linked_control_keeps_its_label_under_a_hover() {
-    const NORMAL: &str = "landscape/rock01_normal.png";
-    const HOVER: &str = sdc_gui::model::labels::RENORM_BAKE_HOVER;
+    let hover = sdc_gui::model::labels::variance_bake_help(false);
     let d = tempfile::tempdir().unwrap();
-    let mut m = opened(d.path());
-    m.decide(KEY, Answer::Subtype(Subtype::Diffuse));
-    m.decide(NORMAL, Answer::Subtype(Subtype::Normal));
-    assert!(m.wait_idle(Duration::from_secs(60)));
-    complex_material(&mut m, "landscape/rock01");
-    m.select_item(NORMAL);
+    let mut m = pbr_opened(d.path());
+    m.select_item("landscape/rock01_rmaos");
     let mut h = harness(m, 1600.0);
-    let combo = widget(&h, Role::ComboBox, "Normal handling").rect();
-    // The CL40 branch is the one drawn: its hover shows on the combo.
+    let combo = widget(&h, Role::ComboBox, "Variance bake").rect();
     h.hover_at(combo.center());
     h.run();
     assert!(
-        h.query_all_by_label_contains("smaller mips of the _m green channel")
-            .next()
-            .is_some()
-            || h.query_all_by_value(HOVER).next().is_some(),
-        "the CL40 hover shows"
+        h.query_all_by_value(hover).next().is_some(),
+        "the hover shows"
     );
     assert_eq!(
-        h.query_all_by_role_and_label(Role::ComboBox, "Normal handling")
+        h.query_all_by_role_and_label(Role::ComboBox, "Variance bake")
             .count(),
         1
     );
@@ -615,7 +592,7 @@ fn a_linked_control_keeps_its_label_under_a_hover() {
     let named_by_hover: Vec<String> = h
         .query_all_by_role(Role::ComboBox)
         .filter_map(|n| n.accesskit_node().label())
-        .filter(|l| l.contains("_m green channel"))
+        .filter(|l| l.contains("distant bumps"))
         .collect();
     assert!(
         named_by_hover.is_empty(),
@@ -623,85 +600,10 @@ fn a_linked_control_keeps_its_label_under_a_hover() {
     );
 }
 
-/// The explicit choice of the bake on a plain normal in a complex material set says what it does to the _m gloss, and
-/// the active bake also says what it does to the average length of the smaller mips (Table B).
+/// The "?" of Normal base level holds its whole help; its combo has no hover of its own.
 #[test]
-fn the_explicit_bake_on_a_complex_material_normal_explains_itself() {
-    use sdc_gui::model::labels::VARIANCE_BAKE_HOVER;
+fn the_normal_base_level_help_shows_on_its_mark() {
     const NORMAL: &str = "landscape/rock01_normal.png";
-    let d = tempfile::tempdir().unwrap();
-    let mut m = opened(d.path());
-    m.decide(KEY, Answer::Subtype(Subtype::Diffuse));
-    m.decide(NORMAL, Answer::Subtype(Subtype::Normal));
-    assert!(m.wait_idle(Duration::from_secs(60)));
-    complex_material(&mut m, "landscape/rock01");
-    m.set_field(NORMAL, "mips.normal", serde_json::json!("renormalize_bake"));
-    assert!(m.wait_idle(Duration::from_secs(60)));
-    m.select_item(NORMAL);
-    let mut h = harness(m, 1600.0);
-    instant_tips(&h.ctx);
-    h.run();
-    let c = centre(&h);
-    let at = control(&h, Role::ComboBox, "Normal handling", c);
-    h.hover_at(at.center());
-    h.run();
-    assert!(
-        h.query_all_by_label_contains("smaller mips of the _m green channel")
-            .next()
-            .is_some(),
-        "the gloss sentence"
-    );
-    // The active bake adds the variance line: preserved average length and unit bake directions.
-    assert!(h.query_by_label_contains(VARIANCE_BAKE_HOVER).is_some());
-}
-
-/// The bake and variance explanations belong to the active bake only: not to a CM normal that has not chosen it, not
-/// to a normal kept as authored under the plain renormalise, and not to another field of a set-decided normal.
-#[test]
-fn the_bake_hover_shows_only_for_the_active_bake() {
-    use sdc_gui::model::labels::{RENORM_BAKE_HOVER, VARIANCE_BAKE_HOVER};
-    const NORMAL: &str = "landscape/rock01_normal.png";
-    let hovered = |h: &mut Harness<'static, AppModel>, name: &str| {
-        let c = centre(h);
-        let at = control(h, Role::ComboBox, name, c);
-        h.hover_at(at.center());
-        h.run();
-    };
-    // A complex material normal that has not chosen the bake: the opt-in hover, never the variance line.
-    let d = tempfile::tempdir().unwrap();
-    let mut m = opened(d.path());
-    m.decide(KEY, Answer::Subtype(Subtype::Diffuse));
-    m.decide(NORMAL, Answer::Subtype(Subtype::Normal));
-    assert!(m.wait_idle(Duration::from_secs(60)));
-    complex_material(&mut m, "landscape/rock01");
-    m.select_item(NORMAL);
-    let mut h = harness(m, 1600.0);
-    instant_tips(&h.ctx);
-    h.run();
-    hovered(&mut h, "Normal handling");
-    assert!(h.query_by_label_contains(RENORM_BAKE_HOVER).is_some());
-    assert!(h.query_by_label_contains(VARIANCE_BAKE_HOVER).is_none());
-    // Keep as authored under the plain renormalise in the same set: no bake, so no variance line. The opt-in hover
-    // shows on the combo (the anchor that a tooltip appeared).
-    let d = tempfile::tempdir().unwrap();
-    let mut m = opened(d.path());
-    m.decide(KEY, Answer::Subtype(Subtype::Diffuse));
-    m.decide(NORMAL, Answer::Subtype(Subtype::Normal));
-    assert!(m.wait_idle(Duration::from_secs(60)));
-    complex_material(&mut m, "landscape/rock01");
-    m.set_field(NORMAL, "mips.normal", serde_json::json!("renormalize"));
-    m.set_field(NORMAL, "mips.normal_base", serde_json::json!("keep"));
-    assert!(m.wait_idle(Duration::from_secs(60)));
-    m.select_item(NORMAL);
-    let mut h = harness(m, 1600.0);
-    instant_tips(&h.ctx);
-    h.run();
-    hovered(&mut h, "Normal handling");
-    assert!(h.query_by_label_contains(RENORM_BAKE_HOVER).is_some());
-    assert!(h.query_by_label_contains(VARIANCE_BAKE_HOVER).is_none());
-    // A normal whose bake the set chose ("set" provenance on Normal handling; the engine gives no other field that
-    // provenance, `bake/plan.rs` inserts it for `mips.normal` only): its other rows carry neither explanation. The
-    // "?" of Normal base level is the anchor that tooltips show in this harness.
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     m.select_item(NORMAL);
@@ -719,9 +621,12 @@ fn the_bake_hover_shows_only_for_the_active_bake() {
             "Community Shaders renormalises tangent-space normals before lighting"
         )
         .is_some());
-    hovered(&mut h, "Normal base level");
-    assert!(h.query_by_label_contains("average length").is_none());
-    assert!(h.query_by_label_contains("unit directions").is_none());
+    let at = control(&h, Role::ComboBox, "Normal base level", centre(&h));
+    h.hover_at(at.center());
+    h.run();
+    assert!(h
+        .query_by_label_contains("Renormalise to unit length is the default")
+        .is_none());
 }
 
 /// Note HI14: the proposal is display only.

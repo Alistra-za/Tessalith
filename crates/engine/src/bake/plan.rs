@@ -1,11 +1,11 @@
-//! Set-level variance bake decisions and companion warnings (R6–R10, LE). The engine plans the bake after packing
+//! Set-level variance bake decisions and companion warnings (R7–R10, LE, PU). The engine plans the bake after packing
 //! so packed and pre-packed roughness jobs participate, and reports the decision on both the set and its files.
 use super::{bake_shift, BakeJob};
 use crate::codes::{Code, Warning};
-use crate::config::{ChannelKind, ColorContent, NormalMips, Profile, RawMap, Subtype, Target};
+use crate::config::{ChannelKind, ColorContent, Profile, RawMap, Subtype, Target};
 use crate::discover::{InputFile, InputKind, IMAGE_EXTS};
 use crate::group::{split_suffix_with, TextureSet};
-use crate::policy::{JobStatus, Provenance, ResolvedJob};
+use crate::policy::{JobStatus, ResolvedJob};
 use crate::resize::target_dims;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -157,7 +157,7 @@ impl Outside {
 fn missing_normal(cx: &BakeCtx, set: &TextureSet, outside: &Outside, j: &mut ResolvedJob) {
     if let Some(f) = member_file(cx, set, InputKind::Image, is_normal_suffix) {
         let msg = format!(
-            "the set's _n ({}) has no normal job that bakes (it failed, was cancelled, is a duplicate, or its type does not bake under this shader): the roughness is written without the variance bake",
+            "Variance bake has no normal map to read: the set's _n ({}) has no normal job that bakes (it failed, was cancelled, is a duplicate, or its type does not bake under this shader)",
             f.path.display()
         );
         note(j, Code::SetMissingCompanion, msg, Some(&f.path));
@@ -165,7 +165,7 @@ fn missing_normal(cx: &BakeCtx, set: &TextureSet, outside: &Outside, j: &mut Res
     }
     if let Some(f) = member_file(cx, set, InputKind::Dds, is_normal_suffix) {
         let msg = format!(
-            "the set's _n is only a DDS ({}): DDS members do not bake, so the roughness is written without the variance bake",
+            "Variance bake has no normal map to read: the set's _n is only a DDS ({}), and a DDS normal can't supply the bake to another texture",
             f.path.display()
         );
         note(j, Code::SetCompanionDds, msg, Some(&f.path));
@@ -174,7 +174,7 @@ fn missing_normal(cx: &BakeCtx, set: &TextureSet, outside: &Outside, j: &mut Res
     match sibling_outside(&j.input, is_normal_suffix, outside, cx.aliases) {
         Some((p, true)) => {
             let msg = format!(
-                "the set's _n is only a DDS ({}) and is not in this batch: the roughness is written without the variance bake",
+                "Variance bake has no normal map to read: the set's _n is only a DDS ({}) and is not in this batch",
                 p.display()
             );
             note(j, Code::SetCompanionDds, msg, Some(&p));
@@ -186,8 +186,7 @@ fn missing_normal(cx: &BakeCtx, set: &TextureSet, outside: &Outside, j: &mut Res
 }
 
 /// `SET-MISSING-COMPANION`'s text for a roughness member with no `_n` at all.
-pub const NO_NORMAL: &str =
-    "no _n in this PBR set: the roughness is written without the variance bake";
+pub const NO_NORMAL: &str = "Variance bake has no normal map to read: no _n in this set";
 
 /// Why a roughness member whose set borrows the `_n` of set `owner` has nothing to bake from (DECISIONS Note R
 /// M4-final-1): the owner has no usable normal job.
@@ -196,10 +195,10 @@ fn missing_borrowed_normal(cx: &BakeCtx, owner: &TextureSet, j: &mut ResolvedJob
         .or_else(|| member_file(cx, owner, InputKind::Dds, is_normal_suffix));
     let msg = match file {
         Some(f) => format!(
-            "the set's borrowed _n ({}) has no usable normal job: the roughness is written without the variance bake",
+            "Variance bake has no normal map to read: the set's borrowed _n ({}) has no usable normal job",
             f.path.to_string_lossy().replace('\\', "/")
         ),
-        None => "the set's _n is borrowed from a set with no usable _n: the roughness is written without the variance bake".into(),
+        None => "Variance bake has no normal map to read: the set's _n is borrowed from a set with no usable _n".into(),
     };
     note(
         j,
@@ -242,16 +241,29 @@ fn missing_roughness(cx: &BakeCtx, set: &TextureSet, outside: &Outside, j: &mut 
 /// extension. A packed job starts from the common canvas its sources are enlarged to (Note FM30, FO5), as the run
 /// does. `None` when the size cannot be read.
 fn post_resize_dims(j: &ResolvedJob) -> Option<(u32, u32)> {
+    #[cfg(feature = "test-hooks")]
+    BAKE_HEADER_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let own = crate::load::image_size(&j.input).ok();
     crate::api::job_dims(j, own).map(|d| target_dims(d, &j.profile))
 }
 
-/// Bake every member from the `_n` at `n`. Returns whether any member bakes.
+#[cfg(feature = "test-hooks")]
+static BAKE_HEADER_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Test hook (`test-hooks` feature only): how many image headers bake planning has read in this process.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn bake_header_reads() -> u64 {
+    BAKE_HEADER_READS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Bake every member from the `_n` at `n`; the caller passes only members whose switch is on. Returns whether any member
+/// bakes.
 fn bake_set(jobs: &mut [ResolvedJob], n: usize, members: &[usize]) -> bool {
     if !decided(&jobs[n]) {
         let p = jobs[n].input.clone();
         let msg = format!(
-            "the set's _n ({}) is not decided yet: no variance bake until it is",
+            "Variance bake has no normal map to read: the set's _n ({}) is not decided yet",
             p.display()
         );
         for &m in members {
@@ -264,20 +276,7 @@ fn bake_set(jobs: &mut [ResolvedJob], n: usize, members: &[usize]) -> bool {
         }
         return false;
     }
-    // DECISIONS R6: an explicit `mips.normal = renormalize` on the `_n` (any layer but the built-in default) opts out.
-    let nj = &jobs[n];
-    let opted_out = nj.profile.mips.normal == NormalMips::Renormalize
-        && nj
-            .provenance
-            .get("mips.normal")
-            .is_some_and(|p| *p != Provenance::Builtin);
-    let any = attach(jobs, n, members, opted_out);
-    if any && mark_normal_baking(&mut jobs[n].profile) {
-        jobs[n]
-            .provenance
-            .insert("mips.normal".into(), Provenance::Set);
-    }
-    any
+    attach(jobs, n, members)
 }
 
 /// How one roughness member bakes its set's `_n` (spec §6.2–6.3), from the post-resize sizes.
@@ -285,23 +284,18 @@ fn bake_set(jobs: &mut [ResolvedJob], n: usize, members: &[usize]) -> bool {
 pub enum BakeDecision {
     /// Bake with this level shift ([`bake_shift`]).
     Bake { shift: i32 },
-    /// Never, silently: the `_n` opted out (DECISIONS R6) or the member is sRGB (R10).
+    /// Never, silently: the member is sRGB (R10).
     Never,
     /// The sizes do not pair: bake from the `_n` fitted to the member's size (Note HD2).
     Fit,
 }
 
-/// The bake rule for one roughness `member`: `normal_opted_out` is `bake_set`'s R6 check (false in memory, which has
-/// no provenance); `ndims`/`mdims` are the `_n`'s and the member's post-resize sizes.
-pub fn decide_bake(
-    normal_opted_out: bool,
-    ndims: (u32, u32),
-    member: &Profile,
-    mdims: (u32, u32),
-) -> BakeDecision {
+/// The bake rule for one `member` whose switch is on ([`Profile::bakes_variance`]); `ndims`/`mdims` are the `_n`'s and
+/// the member's post-resize sizes.
+pub fn decide_bake(ndims: (u32, u32), member: &Profile, mdims: (u32, u32)) -> BakeDecision {
     // DECISIONS R10: an sRGB member never bakes. `check_profile` raised TAG-CONTENT-MISMATCH for a roughness
     // member; an sRGB complex `_m` (Note CL40) is skipped with no code.
-    if normal_opted_out || member.color.content == ColorContent::Srgb {
+    if member.color.content == ColorContent::Srgb {
         return BakeDecision::Never;
     }
     match bake_shift(ndims, mdims) {
@@ -310,17 +304,10 @@ pub fn decide_bake(
     }
 }
 
-/// The `_n` profile change a baking set makes (`mips.normal = renormalize_bake`); true when it changed. Recording
-/// provenance `set` stays `bake_set`'s job.
-pub fn mark_normal_baking(p: &mut Profile) -> bool {
-    let changed = p.mips.normal != NormalMips::RenormalizeBake;
-    p.mips.normal = NormalMips::RenormalizeBake;
-    changed
-}
-
 /// Attach a `BakeJob` from the `_n` at `n` to every member, fitted to the member's size when it does not pair.
-/// Returns whether any member bakes.
-fn attach(jobs: &mut [ResolvedJob], n: usize, members: &[usize], opted_out: bool) -> bool {
+/// Returns whether any member bakes. It reads an image header for the `_n` and for each member, so the caller passes only
+/// members whose switch is on, and at least one.
+fn attach(jobs: &mut [ResolvedJob], n: usize, members: &[usize]) -> bool {
     let nj = &jobs[n];
     // S-mips-7: both sizes are the post-resize ones Preprocess writes, and the fit takes the member's.
     let Some(ndims) = post_resize_dims(nj) else {
@@ -336,7 +323,7 @@ fn attach(jobs: &mut [ResolvedJob], n: usize, members: &[usize], opted_out: bool
         if crate::mips::level_count(mdims.0, mdims.1, &jobs[m].profile.mips.levels) == 1 {
             continue;
         }
-        let (shift, fit) = match decide_bake(opted_out, ndims, &jobs[m].profile, mdims) {
+        let (shift, fit) = match decide_bake(ndims, &jobs[m].profile, mdims) {
             BakeDecision::Never => continue,
             BakeDecision::Bake { shift } => (shift, None),
             BakeDecision::Fit => (0, Some(mdims)),
@@ -390,23 +377,36 @@ fn first_of(jobs: &[ResolvedJob], idx: &[usize], st: Subtype) -> Option<usize> {
         .min_by(|&a, &b| jobs[a].input.cmp(&jobs[b].input))
 }
 
-/// The set's packed roughness outputs (`_rmaos`, `_rfaos`; Note PR4) that are (or will be) written.
-fn roughness_members(jobs: &[ResolvedJob], idx: &[usize]) -> Vec<usize> {
-    idx.iter()
-        .copied()
-        .filter(|&i| {
-            !is_dds(&jobs[i]) && jobs[i].profile.subtype.packs_roughness() && writable(&jobs[i])
-        })
-        .collect()
+/// A packed roughness output (`_rmaos`, `_rfaos`; Note PR4) that is (or will be) written, whatever its switch: also
+/// one that is off is its `_n`'s companion.
+fn is_roughness_member(j: &ResolvedJob) -> bool {
+    !is_dds(j) && j.profile.subtype.packs_roughness() && writable(j)
+}
+
+/// Why a shared roughness has no `_n` to bake from. The text is built only for a note, so an off producer builds none.
+enum NoSharedNormal<'a> {
+    Unverified(&'a str),
+    Different,
+    NoUsers,
+}
+
+impl NoSharedNormal<'_> {
+    fn text(&self) -> String {
+        match self {
+            Self::Unverified(user) => format!("The shared roughness skips the variance bake because {user} has no verified normal map for it."),
+            Self::Different => "The shared roughness skips the variance bake because its sets use different normal maps.".into(),
+            Self::NoUsers => "The shared roughness has no verified normal map for the variance bake.".into(),
+        }
+    }
 }
 
 /// Verify the effective slot image against the planner's normal priority for each receiving shader (JS2).
-fn shared_normal(
-    group: &crate::api::SharedRoughness,
+fn shared_normal<'a>(
+    group: &'a crate::api::SharedRoughness,
     root: &Path,
     jobs: &[ResolvedJob],
     by_set: &BTreeMap<String, Vec<usize>>,
-) -> Result<usize, String> {
+) -> Result<usize, NoSharedNormal<'a>> {
     let of = |id: &str| {
         by_set
             .get(&crate::sets::set_key(root, id))
@@ -419,21 +419,19 @@ fn shared_normal(
             (decided(&jobs[n]) && jobs[n].input == *path).then_some(n)
         });
         let Some(n) = normal else {
-            return Err(format!("The shared roughness skips the variance bake because {user} has no verified normal map for it."));
+            return Err(NoSharedNormal::Unverified(user));
         };
         if common.is_some_and(|first| first != n) {
-            return Err("The shared roughness skips the variance bake because its sets use different normal maps.".into());
+            return Err(NoSharedNormal::Different);
         }
         common = Some(n);
     }
-    common.ok_or_else(|| {
-        "The shared roughness has no verified normal map for the variance bake.".into()
-    })
+    common.ok_or(NoSharedNormal::NoUsers)
 }
 
-/// Decide every set's bake (spec §6.2–6.3). Attaches `ResolvedJob::bake` to each baking roughness member, records
-/// the `_n`'s `mips.normal = renormalize_bake` with provenance `set`, and appends the `SET-*` codes to the jobs they
-/// concern. Returns the keys of the sets that bake (`set_resolved.bake`).
+/// Decide every set's bake (spec §6.2–6.3). Attaches `ResolvedJob::bake` to each roughness member whose switch is on
+/// (Note PU) and that has a normal to bake, and appends the `SET-*` codes to the jobs they concern. Returns the keys of
+/// the sets that bake (`set_resolved.bake`).
 pub fn plan_bakes(cx: &BakeCtx, jobs: &mut [ResolvedJob]) -> BTreeSet<String> {
     plan_bakes_in(cx, jobs, &jobs_by_set(jobs))
 }
@@ -475,7 +473,7 @@ pub(crate) fn plan_bakes_in(
     let mut lent: BTreeSet<usize> = cx
         .borrowed
         .iter()
-        .filter(|(b, _)| !roughness_members(jobs, of(b)).is_empty())
+        .filter(|(b, _)| of(b).iter().any(|&i| is_roughness_member(&jobs[i])))
         .filter_map(|(b, o)| own_normal(jobs, of(o), of(b)))
         .collect();
     // A shared output has only one DDS mip chain. Decide it once on its producer (Note LE).
@@ -504,14 +502,22 @@ pub(crate) fn plan_bakes_in(
         {
             continue;
         }
+        let on = jobs[m].profile.bakes_variance();
         match shared_normal(group, cx.output_root, jobs, by_set) {
             Ok(n) => {
+                // Lent whether the producer bakes or not: a lender reached only here would be told it has no roughness.
                 lent.insert(n);
-                if bake_set(jobs, n, &[m]) {
+                if on && bake_set(jobs, n, &[m]) {
                     baking.insert(producer);
                 }
             }
-            Err(reason) => note(&mut jobs[m], Code::SetSharedRoughnessNormal, reason, None),
+            Err(why) if on => note(
+                &mut jobs[m],
+                Code::SetSharedRoughnessNormal,
+                why.text(),
+                None,
+            ),
+            Err(_) => {}
         }
     }
     for set in cx.sets {
@@ -550,12 +556,19 @@ pub(crate) fn plan_bakes_in(
         // A borrowed Normal slot (GUI) stands in for the set's own `_n` (DECISIONS Note R M4-final-1).
         let owner = cx.borrowed.get(&set.key);
         let normal = own_normal(jobs, owner.map_or(idx, |o| of(o)), idx);
-        let members = roughness_members(jobs, idx);
-        match (normal, members.is_empty()) {
-            (None, true) => {}
+        let mut members: Vec<usize> = idx
+            .iter()
+            .copied()
+            .filter(|&i| is_roughness_member(&jobs[i]))
+            .collect();
+        let companion = !members.is_empty();
+        members.retain(|&i| jobs[i].profile.bakes_variance());
+        match (normal, companion) {
+            (None, false) => {}
             // Shared slots were handled once on their producer (Note LE).
             _ if shared => {}
-            (None, false) => match owner.and_then(|o| cx.sets.iter().find(|s| &s.key == o)) {
+            (_, true) if members.is_empty() => {}
+            (None, true) => match owner.and_then(|o| cx.sets.iter().find(|s| &s.key == o)) {
                 Some(os) => {
                     for &m in &members {
                         missing_borrowed_normal(cx, os, &mut jobs[m]);
@@ -567,12 +580,12 @@ pub(crate) fn plan_bakes_in(
                     }
                 }
             },
-            (Some(n), true) => {
+            (Some(n), false) => {
                 if owner.is_none() && !lent.contains(&n) {
                     missing_roughness(cx, set, &outside, &mut jobs[n]);
                 }
             }
-            (Some(n), false) => {
+            (Some(n), true) => {
                 if bake_set(jobs, n, &members) {
                     baking.insert(set.key.clone());
                 }
@@ -582,20 +595,9 @@ pub(crate) fn plan_bakes_in(
     baking
 }
 
-/// CL40's opt-in test on a set's `_n` job: an explicit (not built-in) `mips.normal = renormalize_bake`. Also read by
-/// the Also export report (TA26, P22). Note JS2 (N-12): the bake's own `set` provenance is no opt-in.
-pub(crate) fn gloss_bake_opted(nj: &ResolvedJob) -> bool {
-    nj.profile.mips.normal == NormalMips::RenormalizeBake
-        && nj
-            .provenance
-            .get("mips.normal")
-            .is_some_and(|p| !matches!(p, Provenance::Builtin | Provenance::Set))
-}
-
-/// Opt-in gloss bake (DECISIONS Note CL40, superseding R6 for this case only), any target: a set whose `normal` has
-/// an explicit `mips.normal = renormalize_bake` (provenance not built-in) bakes that `_n`'s footprint variance into
-/// the gloss (G) of each writable, non-DDS `complex_material` job of the set, a packed one included. Sizes follow
-/// `bake_shift`, or a fit to the `_m`'s size when they do not pair (as `bake_set`). The `_n`'s profile is left as the user set it. An
+/// The gloss bake (DECISIONS Note CL40), any target: the footprint variance of the set's `normal` goes into the gloss (G)
+/// of each writable, non-DDS `complex_material` job of the set whose switch is on (Note PU; off by default), a packed one
+/// included. Sizes follow `bake_shift`, or a fit to the `_m`'s size when they do not pair (as `bake_set`). An
 /// undecided `_n` bakes nothing, silently; a derived CM `_m` (Track A) has no `_n` in its plan, so it never bakes.
 /// A borrowed Normal slot is not followed. Returns the keys of the sets that bake (`set_resolved.bake`).
 pub fn plan_gloss_bakes(cx: &BakeCtx, jobs: &mut [ResolvedJob]) -> BTreeSet<String> {
@@ -616,8 +618,7 @@ pub(crate) fn plan_gloss_bakes_in(
         let Some(n) = first_of(jobs, idx, Subtype::Normal) else {
             continue;
         };
-        let nj = &jobs[n];
-        if !gloss_bake_opted(nj) || !decided(nj) {
+        if !decided(&jobs[n]) {
             continue;
         }
         let members: Vec<usize> = idx
@@ -631,9 +632,10 @@ pub(crate) fn plan_gloss_bakes_in(
                         .channel_of(ChannelKind::Glossiness)
                         .is_some()
                     && writable(&jobs[i])
+                    && jobs[i].profile.bakes_variance()
             })
             .collect();
-        if !members.is_empty() && attach(jobs, n, &members, false) {
+        if !members.is_empty() && attach(jobs, n, &members) {
             baking.insert(set.key.clone());
         }
     }

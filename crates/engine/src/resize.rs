@@ -47,10 +47,15 @@ pub fn pot_exempt(p: &Profile) -> bool {
 /// reference's longer side after the same power-of-two step and `shrink`; `[0, 0]` (no single map in the slot)
 /// falls back to the map's own size, as `self` (ruling T28B-f).
 pub fn target_dims(dims: (u32, u32), p: &Profile) -> (u32, u32) {
+    target_dims_with(dims, p, pot_exempt(p))
+}
+
+/// [`target_dims`] with `exempt` in place of the profile's own [`pot_exempt`].
+pub(crate) fn target_dims_with(dims: (u32, u32), p: &Profile, exempt: bool) -> (u32, u32) {
     if p.subtype == Subtype::Cubemap {
         return dims;
     }
-    let pot = |d| if pot_exempt(p) { d } else { pot_dims(d) };
+    let pot = |d| if exempt { d } else { pot_dims(d) };
     let (mut w, mut h) = pot(dims);
     match p.resize_reference {
         None | Some((0, _) | (_, 0)) => shrink((w, h), p.resize, p.resize_floor),

@@ -1,9 +1,8 @@
 //! Item 22 (DECISIONS AG118-AG120): the size of the DDS a job writes, from the engine's own size rules
 //! (`resize::target_dims`, `mips::level_count`, `DdsPixelFormat::level_size`, `resolve_header`). A compressed
 //! size is also its video memory, so the totals are labelled "≈ VRAM".
-use super::shared_alpha::{input_matches, InputMatch};
-use crate::model::items::{virtual_key, ItemKind};
-use crate::model::{AppModel, RowOwn};
+use super::file_tables::FileTables;
+use crate::model::AppModel;
 use crate::project::ProjectDoc;
 use engine::config::{Format, Profile, ResizeMode, ResizeRelativeTo};
 use engine::dds::{resolve_header, ResolvedHeader};
@@ -258,69 +257,12 @@ fn beats_pick(doc: &ProjectDoc, table: &str) -> bool {
             .is_some_and(|v| v != serde_json::json!(ResizeRelativeTo::Own))
 }
 
-/// `AppModel::input_matches`, read on first use.
-type Inputs = std::cell::OnceCell<HashMap<String, InputMatch>>;
-
-/// `AppModel::row_owns` by item, at one items and `sdc.toml` revision.
-#[derive(Default)]
-pub(super) struct OwnCache {
-    pub rev: (u64, u64),
-    pub rows: HashMap<String, RowOwn>,
-    pub inputs: Inputs,
-}
-
-/// The `[files]` tables a texture's size is read from and written to (Note PA4).
-pub(super) struct SizeTables {
-    /// Those that match this texture alone.
-    pub own: Vec<String>,
-    /// The one a pick writes, in its exact spelling, or why there is none.
-    pub write: Result<String, &'static str>,
+/// The table a size pick writes in `doc`, or why there is none.
+pub(super) fn size_write(doc: &ProjectDoc, t: &FileTables) -> Result<String, &'static str> {
+    t.write(|k| beats_pick(doc, k), SIZE_NO_NAME, SIZE_SHARED)
 }
 
 impl AppModel {
-    /// The one answer a size pick, its reset and `row_owns` share. The engine applies every table that matches a texture
-    /// in key order, so the last one decides; a packed output also matches by its virtual file name. A pick writes the
-    /// last table that is the texture's own, else a new one.
-    pub(super) fn size_tables(&self, item: &str, inputs: &Inputs) -> SizeTables {
-        let mut out = SizeTables {
-            own: vec![],
-            write: Err(SIZE_NO_NAME),
-        };
-        let (Some(doc), Some(i)) = (&self.project, self.item(item)) else {
-            return out;
-        };
-        let full = match &i.job {
-            Some(j) if i.kind == ItemKind::Packed => virtual_key(&i.key, j),
-            _ => i.key.clone(),
-        };
-        let mut all = doc.matching_file_keys(&full);
-        all.sort();
-        let alone = |k: &String| {
-            let inputs = inputs.get_or_init(|| input_matches(self, &self.cube_face_keys()));
-            matches!(
-                inputs.get(&k.to_lowercase()),
-                Some(InputMatch::Full(_) | InputMatch::Stem)
-            )
-        };
-        out.own = all.iter().filter(|k| alone(k)).cloned().collect();
-        let new = || [i.key.clone(), full.clone()].into_iter().find(&alone);
-        out.write = out
-            .own
-            .last()
-            .cloned()
-            .or_else(new)
-            .ok_or(SIZE_NO_NAME)
-            .and_then(|w| {
-                let lost = all.iter().any(|k| *k > w && beats_pick(doc, k));
-                if lost {
-                    Err(SIZE_SHARED)
-                } else {
-                    Ok(w)
-                }
-            });
-        out
-    }
-
     /// Note PA4: the size item `key` would be written at with `resize = mode` measured from its own size, and the rest of
     /// its settings as planned; `None` while its source size is unread or not known. It reads no file and clones the profile: for an open list,
     /// not for a row.

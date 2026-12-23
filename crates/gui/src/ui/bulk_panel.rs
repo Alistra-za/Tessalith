@@ -4,12 +4,14 @@ use super::columns::AMBER;
 use super::group::{collapsing_group, GroupHead};
 use super::settings_panel::{
     editor, field_label, likely_buttons, offered_groups, own_name_after_link, reach_combo,
-    set_group_open, subtype_label, waiting_button, RowEdit,
+    reset_button, reset_name, set_group_open, subtype_label, switch_hover, waiting_button, RowEdit,
 };
 use crate::look::Combo036 as _;
-use crate::model::bulk::{is_value_dependent, BulkField, BulkOp, GreenReach, EFFORT_RUNGS};
-use crate::model::fields::{effort_field, field_help, FieldView, EFFORT_FIELDS};
-use crate::model::labels::{type_hover, GREEN_TO_DIRECTX, GREEN_TO_OPENGL};
+use crate::model::bulk::{
+    is_value_dependent, BulkField, BulkOp, BulkView, GreenReach, EFFORT_RUNGS,
+};
+use crate::model::fields::{effort_field, field_help, FieldView, EFFORT_FIELDS, VARIANCE_BAKE};
+use crate::model::labels::{type_hover, variance_bake_help, GREEN_TO_DIRECTX, GREEN_TO_OPENGL};
 use crate::model::panel_groups::{self, PanelGroup};
 use crate::model::sets::SlotKind;
 use crate::model::AppModel;
@@ -272,15 +274,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
                 } else {
                     target
                 };
-                let hover = |rung: &str| {
-                    EFFORT_RUNGS
-                        .iter()
-                        .position(|r| *r == rung)
-                        .and_then(|i| view.effort_hover.get(i))
-                        .cloned()
-                        .unwrap_or_default()
-                };
-                match row(ui, &id, job, target, busy, r, &hover) {
+                match row(ui, &id, job, target, busy, r, &view) {
                     Some(RowEdit::Set(v)) if r.formats_differ => {
                         acts.push(Act::Effort(v.as_str().unwrap_or_default().to_string()));
                     }
@@ -388,10 +382,23 @@ fn row(
     target: Target,
     busy: bool,
     r: &BulkField,
-    rung_hover: &dyn Fn(&str) -> String,
+    bulk: &BulkView,
 ) -> Option<RowEdit> {
     let mut edit = None;
-    let label = field_label(ui, false, r.label, field_help(r.field));
+    let rung_hover = |rung: &str| {
+        EFFORT_RUNGS
+            .iter()
+            .position(|r| *r == rung)
+            .and_then(|i| bulk.effort_hover.get(i))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let help = if r.field == VARIANCE_BAKE {
+        Some(variance_bake_help(bulk.coats_only))
+    } else {
+        field_help(r.field)
+    };
+    let label = field_label(ui, false, r.label, help);
     {
         let view = FieldView {
             field: r.field,
@@ -413,7 +420,7 @@ fn row(
                         &view.value,
                         &r.option_reach,
                         r.total,
-                        (mixed, busy, Some(rung_hover)),
+                        (mixed, busy, Some(&rung_hover)),
                     );
                 }
                 // E14: a value-dependent row lists every option with how many textures a pick reaches.
@@ -438,7 +445,8 @@ fn row(
             .inner;
         // Review finding 16: a combo's text is its value, so the control takes the row's label as its name; the
         // threshold slider keeps its own (E28).
-        own_name_after_link(control.labelled_by(label.id), r.field);
+        let control = own_name_after_link(control.labelled_by(label.id), r.field);
+        switch_hover(control, r.field, help);
         if let Some(v) = set {
             edit = Some(RowEdit::Set(v));
         }
@@ -456,8 +464,7 @@ fn row(
             .on_disabled_hover_text(r.hover.as_str());
     }
     if r.edited > 0
-        && ui
-            .small_button("↺")
+        && reset_button(ui, reset_name(r.field))
             .on_hover_text("Use the inherited value on every selected texture")
             .clicked()
     {
