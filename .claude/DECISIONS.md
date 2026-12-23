@@ -19,10 +19,10 @@ A new note goes at the end of this file and adds its letter to the index line of
 - Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX, NB, NF, NC, LY, NH, LP, NG, NI, NK, NO, NQ, NR, NS, NU, NW, NX, PP, PQ, PR, PT, PU
 - Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV, NB, NC, LY, NH, LP, NG, NI, NK, NM, NL, IP, NN, NO, NP, IR, NQ, NR, NS, NU, NW, NY, NZ, PB, PC, PE, PO, PP, PQ, PR, PS, PU, PX
 - Exports (PGPatcher, CS PBR, CM, XPMF, Also): P, V, AA, AB, AC, AD, AF, AG, AN, AT, BO, BR, BV, BY, CN, CO, CV, GE, GI, FM, FN, FO, FP, FT, FW, FV, HB, GV, GW, HL, HQ, HF, HJ, HT, HS, JH, JI, JN, JR, JS, JY, LB, LJ, NA, LY, NK, IO, NR, NS, NW, NX, PB, PC, PP, PQ, IZ, PT, PX
-- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX
+- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB
 - GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC, LY, NH, LP, NK, NP, NR, NS, NU, NW, NX, NZ, PA, PB, PJ, PM, PN, PP, PQ, PR, PT, PU, PX
 - GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM, PN, PP, PQ, IZ, PS, PU
-- GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN, IY
+- GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN, IY, KB
 - GUI Preview and 3D: N, IW, AG, AQ, AU, BS, CE, CJ, CL, CM, DT, FA, GD, GG, GH, GJ, GK, GL, GM, FM, FO, GQ, FS, FT, FY, FZ, GR, GT, GU, GX, GZ, IB, HS, HX, IH, JH, JI, JJ, JL, JO, JR, JT, JV, JY, LQ, NC, NL, IO, NW, NX, PA, PB, PC, IX, PP, PQ, PR
 - GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO, NP, IQ, NQ, NS, NW, NX, IV, PB, PJ, PN, PP, PX
 - GUI Archives: IL, IM, IN, IQ, IS, IW, NS, NW, PB, PH, IY
@@ -30,7 +30,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, IW, PH, IX, IY, PO
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG
-- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA
+- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB
 - render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX
 - pgpsim: AU, CM, GE, IG, IO, IX
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN
@@ -3795,3 +3795,25 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
   - A flow map the JSON can't name is told by the finisher, not at the start, because a normal still packed on disk gets its JSON.
   - With an unreadable manifest each expected JSON is failed. When none was expected, one outcome names the manifest, since a JSON that only the manifest knows can't be named.
 - **PX15 Not listed, because the window says nothing after the export either:** an entry whose `match` fits nothing (a question before the export), an Advanced Skin set without a diffuse of its own, and keys left out for their type. A CS skin JSON written without one of its textures has only its note.
+
+## Note KB - NIF commands: info, check, diff, set (owner, 2026-12-23)
+
+The owner asked for the NIF work the GUI can do as commands, run by the hidden `tessalith.exe` that `sdc.exe` starts. Built so far: the functions in `gui::nif_cmd`. Nothing calls them yet; they are connected once `sdc export` runs through the hidden program.
+
+- **KB1 One set of names.** What `info` prints as name and value is what `set` takes as `name=value` (`nif::edit::assign`).
+  - Slots count from 1 (`slot1` to `slot9`). Names, flag names, type names and on/off are read in any case.
+  - A float is printed in the shortest form that reads back to the same bits, so a printed value given back changes nothing.
+  - `info` also shows what `set` refuses: a number that is not finite, `texture_wrap` above 3, shader type 20 and up, slot 10 and up.
+  - A ref to a block of another type shows no values.
+- **KB2 Which shapes.** Without shape names every shape is meant: one that lacks the field is skipped and listed, and the file fails only when no shape has it. With names (exact, case kept) only those shapes are meant, and a name or field that is missing fails the file. Two shapes of one name are both changed.
+- **KB3 A file is changed whole or not at all.** Assignments run in the order given, each on the bytes the last one made. Any refusal or conflict of the editor's operations fails the file. A shader or alpha that a shape outside the choice also uses is refused, naming that shape.
+- **KB4 An error the change adds stops the file** unless `allow_errors`. New means that the source has no such error at the same place. `validate::new_errors` is not used, because it also blocks on some errors the source has.
+- **KB5 No input is ever written.** Refused before the first write: an output folder that is an input folder or below one (links resolved), an output that is an input, two inputs for one output (case ignored), an output that is a file, a bad or missing assignment.
+- **KB6 What stays at the output.** An existing file without `overwrite`, even with equal bytes. With or without it: a link, anything behind a linked folder below the output folder, and a NIF that has an export record (`.sdc/nif-edits`) in any folder above it.
+  - The output is looked at before the edit and handed to `publish`, so a file that appears or changes meanwhile is kept.
+- **KB7 `check`** gives the editor's warnings, and an error for each part of the file that doesn't read. Whether textures exist is not looked at, because no load order is read.
+  - A fix is given as `set` takes it where that has a name for it, else in words.
+  - A particle controller (`...Ctlr`), which nothing here reads, ends a controller chain without a problem. Before, 4,990 readable real meshes had an error for it.
+- **KB8 Exit codes:** 0 done; 1 a file failed, was refused or kept, or the run was cancelled; 2 nothing was started; 4 `check` found an error and nothing gave 1.
+- **KB9 The walk** takes `.nif` in any case and doesn't enter linked folders below an input. A folder that can't be read is a failed row. A panic in the reader is that file's error.
+- Tests: `nif_cmd::*`, `nif` tests `assign`, `diff`, `ctrl`. `nif_cmd_corpus` (ignored) runs all but `diff` over a mod folder, read-only, `set` as a dry run.
