@@ -925,6 +925,50 @@ fn a_resized_pair_bakes_from_the_resized_normal() {
     assert!(got > 102.0, "the bake adds roughness: {got}");
 }
 
+/// Note PU: `mips.levels = "none"` on the `_n` stops its power-of-two resize, so the roughness baked from it is written
+/// again under `if-changed`, also when it still fits the `_n` to the same size. The columns lean right, left, right:
+/// 48 to 32 texels gives every texel one direction before the directions are normalised, so nothing is baked; the direct
+/// fit averages unit directions, so the variance stays.
+#[test]
+fn a_normal_that_stops_resizing_bakes_again() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("in/textures/pbr");
+    std::fs::create_dir_all(&dir).unwrap();
+    ImageBuffer::from_fn(48, 48, |x, _| {
+        Rgb([if x % 3 == 1 { 13u8 } else { 242 }, 128, 183])
+    })
+    .save(dir.join("iron_n.png"))
+    .unwrap();
+    ImageBuffer::from_pixel(32, 16, Rgba([100u8, 0, 255, 255]))
+        .save(dir.join("iron_rmaos.png"))
+        .unwrap();
+    let export = |out: &str, levels: &str| {
+        let out = d.path().join(out);
+        let mut req = BatchRequest::new(vec![d.path().join("in")], out.clone(), Target::Cs);
+        req.recursive = true;
+        req.accept = AcceptSuggestions::High;
+        req.on_existing = OnExisting::IfChanged;
+        let set = format!("file:**/iron_n.png.mips.levels={levels}");
+        req.overrides = vec![engine::overrides::parse_set(&set).unwrap()];
+        let rep = Reporter::new(Arc::new(NullSink), "exempt");
+        let p = Engine::new()
+            .unwrap()
+            .plan(req, &rep, &CancelToken::default())
+            .unwrap();
+        let is_rough = |j: &&ResolvedJob| j.profile.subtype == Subtype::Rmaos;
+        let bake = p.jobs.iter().find(is_rough).unwrap().bake.as_ref();
+        assert_eq!(bake.unwrap().fit, Some((32, 16)), "{levels}");
+        assert_eq!(run(p).0.failed, 0);
+        std::fs::read(out.join("textures/pbr/iron_rmaos.dds")).unwrap()
+    };
+    let full = export("out", "full");
+    let again = export("out", "none");
+    let fresh = export("fresh", "none");
+    assert!(full != fresh, "the resize reaches the bake");
+    assert!(again == fresh, "the second export equals a fresh one");
+    assert!(export("out", "full") == full, "and back");
+}
+
 /// Pin (Note GW3): a bake with no RNM layer hashes as it did before `rnm` left the tuple, so no such bake re-exports.
 /// `bake/mod.rs::a_bake_identity_follows_fit` pins the same hash.
 #[test]

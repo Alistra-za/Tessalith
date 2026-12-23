@@ -214,8 +214,9 @@ impl BakeJob {
     /// `_n`'s path and its own output settings (format, effort) are not part of it.
     /// The `_n`'s `resize` is part of it, with its `resize_floor` when that is not the default (so existing
     /// identities hold, Note FM29). The `_n`'s other resize inputs (`mips.filter`, `mips.kaiser_width`, `mips.edge`,
-    /// `edge_evidence`, `resize_reference`) join it the same way, each only when not the default (Note NS17). The
-    /// tuple keeps a null where the removed RNM settings were (Note GW3), so no existing bake's identity moved.
+    /// `edge_evidence`, `resize_reference`) join it the same way, each only when not the default (Note NS17), and
+    /// so does its power-of-two exemption, only where that changes the size that is fitted (Note PU). The tuple keeps a
+    /// null where the removed RNM settings were (Note GW3), so no existing bake's identity moved.
     pub fn identity_sha256(&self) -> String {
         let np = &self.normal_profile;
         let mut shaping = serde_json::Map::new();
@@ -237,6 +238,9 @@ impl BakeJob {
         if let Some(r) = np.resize_reference {
             shaping.insert("resize_reference".into(), serde_json::json!(r));
         }
+        if self.fits_an_unresized_normal() {
+            shaping.insert("pot_exempt".into(), serde_json::json!(true));
+        }
         let resize = if !shaping.is_empty() {
             serde_json::json!([np.resize, np.resize_floor, shaping])
         } else if np.resize_floor == crate::config::DEFAULT_RESIZE_FLOOR {
@@ -257,6 +261,20 @@ impl BakeJob {
             Some(fit) => crate::manifest::sha256_json(&(base, fit)),
         }
         .expect("a tuple of plain config values serialises")
+    }
+
+    /// Whether the `_n`'s `mips.levels = "none"` changes the size that is fitted. Without a fit the shift already tells
+    /// the sizes apart. Cost: one header read, only for a fitted `_n` that is exempt.
+    fn fits_an_unresized_normal(&self) -> bool {
+        use crate::resize::{pot_exempt, target_dims};
+        let np = &self.normal_profile;
+        self.fit.is_some()
+            && pot_exempt(np)
+            && crate::load::image_size(&self.normal).is_ok_and(|dims| {
+                let mut resized = np.clone();
+                resized.mips.levels = MipLevels::Keyword(MipKeyword::Full);
+                target_dims(dims, np) != target_dims(dims, &resized)
+            })
     }
 
     /// Decode the `_n` as its own job does and keep the footprint lengths of its unit directions (DECISIONS LA3).
@@ -827,6 +845,36 @@ mod tests {
         let mut resized = b.clone();
         resized.normal_profile.resize = crate::config::ResizeMode::Half;
         assert_ne!(resized.identity_sha256(), b.identity_sha256());
+    }
+
+    /// Note PU: `mips.levels = "none"` on the `_n` joins the identity only where it changes the size that is fitted.
+    /// Every other identity stays what it was, so no such bake is written again.
+    #[test]
+    fn identity_follows_a_power_of_two_exemption_that_changes_the_fit() {
+        const FITTED: &str = "a8f75ce5d4024ed5297af5d159994fdf05fecf36675879305f38c587abbeafed";
+        const PAIRED: &str = "4601ca0e9449fc8e6ae19ec9f0eb557b7c2532c4d9488821f460039552018b7b";
+        let d = tempfile::tempdir().unwrap();
+        let id = |size: u32, exempt: bool, fit| {
+            let normal = d.path().join(format!("{size}_n.png"));
+            image::RgbImage::new(size, size).save(&normal).unwrap();
+            let mut normal_profile = profile(Subtype::PbrNormal);
+            if exempt {
+                normal_profile.mips.levels = MipLevels::Keyword(MipKeyword::None);
+            }
+            BakeJob {
+                normal,
+                normal_profile,
+                shift: 0,
+                stamp: None,
+                fit,
+            }
+            .identity_sha256()
+        };
+        let fit = Some((32, 16));
+        assert_eq!(id(48, false, fit), FITTED);
+        assert_eq!(id(64, true, fit), FITTED, "a power of two is not resized");
+        assert_eq!(id(48, true, None), PAIRED, "nothing is fitted");
+        assert_ne!(id(48, true, fit), FITTED);
     }
 
     /// Branch review C2 (Note NS17): each of the `_n`'s other resize inputs moves the identity on its own.
