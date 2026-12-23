@@ -152,7 +152,7 @@
     "subtype": "pbr_albedo"
   },
   "textures/pbr/rock_n.dds": {
-    "sha256": "63bf55cc5df8c82800c3979b06a80224daba74f30cfa2b9fc0946097af14e341",
+    "sha256": "f16e7b3da069ed90da241713799ba4ca15c6920b747d0f9e4f76d9b6c8372d62",
     "subtype": "pbr_normal"
   },
   "textures/pbr/rock_rmaos.dds": {
@@ -164,7 +164,7 @@
     "subtype": "pbr_albedo"
   },
   "textures/rnm/iron_n.dds": {
-    "sha256": "92b8e16930475cb7a145a51d34a7e8b344066ad735a7b2a5308d293377edf808",
+    "sha256": "2cd53b31c1c383eec3558cdf110bc70382c3cfc9e5b514d71203b9f225611d05",
     "subtype": "pbr_normal"
   },
   "textures/rnm/iron_rmaos.dds": {
