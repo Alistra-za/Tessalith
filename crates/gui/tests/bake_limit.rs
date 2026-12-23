@@ -1484,6 +1484,132 @@ fn a_packed_textures_full_name_table_is_read_written_and_reset() {
     assert_eq!(packed_bakes(m), [true, false], "reset");
 }
 
+/// A packed output's type is its recipe's, whatever its entry says. Catches a copy that judges the switch by the copied
+/// type: an `_rmaos`' switch and type written onto a packed `_p`, and a diffuse's switch refused by a packed `_rmaos`.
+#[test]
+fn a_copy_onto_a_packed_texture_judges_it_by_its_recipe() {
+    const TYPE: &str = "Texture type: written to 0 of 1; locked on 1 of 1: the type comes from what is packed into this texture";
+    for (from, to, own, written) in [
+        (RMAOS, "pbr/rock_p", true, None),
+        (WALL, ROCK, false, Some(json!(false))),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        for (key, st) in [(RMAOS, "rmaos"), (WALL, "diffuse")] {
+            std::fs::create_dir_all(root.join(key).parent().unwrap()).unwrap();
+            ImageBuffer::from_pixel(16, 16, Rgb([0u8, 90, 200]))
+                .save(root.join(key))
+                .unwrap();
+            let line = format!("[files.\"{key}\"]\nsubtype = \"{st}\"\n");
+            std::fs::write(d.path().join(st), line).unwrap();
+        }
+        ImageBuffer::from_fn(16, 16, |x, _| image::Luma([(x * 16) as u8]))
+            .save({
+                std::fs::create_dir_all(root.join("pbr")).unwrap();
+                root.join("pbr/rock_height.png")
+            })
+            .unwrap();
+        let more = ["rmaos", "diffuse"].map(|f| std::fs::read_to_string(d.path().join(f)).unwrap());
+        let mut m = two_packed(d.path(), &more.concat());
+        let recipe = job(&m, to).profile.subtype;
+        assert!(job(&m, to).pack.is_some(), "premise: {to}");
+        m.set_field(from, SWITCH, json!(own));
+        idle(&mut m);
+        for fields in [["subtype", SWITCH], [SWITCH, "subtype"]] {
+            m.apply_copy_settings(from, &[to.to_string()], &fields.map(str::to_string));
+            idle(&mut m);
+            let report = m.bulk.report.clone().unwrap();
+            assert!(report.contains(TYPE), "{to}: {report}");
+            assert_eq!(
+                report.contains(NOT_A_RECEIVER),
+                written.is_none(),
+                "{report}"
+            );
+            let p = m.project.as_ref().unwrap();
+            assert_eq!(p.file_value(to, SWITCH), written, "{to}");
+            assert_eq!(p.file_value(to, "subtype"), None, "{to}");
+            assert_eq!(job(&m, to).profile.subtype, recipe);
+        }
+    }
+}
+
+/// An entry's Texture type does nothing on a packed output, so it never makes the bake rows wait. Catches a comparison of
+/// that dead type with the recipe's.
+#[test]
+fn a_dead_type_on_a_packed_texture_does_not_make_it_wait() {
+    let d = tempfile::tempdir().unwrap();
+    let more = format!("[files.\"{ROCK}\"]\nsubtype = \"diffuse\"\n");
+    let mut m = two_packed(d.path(), &more);
+    let _held = held_edit(&mut m, |m| m.set_field(ROCK, "mips.levels", json!(3)));
+    let keys = [ROCK.to_string()];
+    let plan = plan_bulk_edit(&m, &keys, SWITCH, &BulkOp::Set(json!(false)));
+    assert_eq!(plan[0].1, Change::Write);
+    let plan = plan_bulk_edit(&m, &keys, "subtype", &BulkOp::Clear);
+    assert_eq!(plan[0].1, Change::Write, "the dead type can be cleared");
+}
+
+/// Catches a single panel that takes a pick or a reset after a failed plan, judged by the type before it, and one that
+/// stays off once the plan ran again.
+#[test]
+fn the_single_panel_waits_for_the_plan_to_run_again_too() {
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    for (to, receives) in [("diffuse", false), ("rmaos", true)] {
+        let d = tempfile::tempdir().unwrap();
+        let own_both = "mips = { variance_bake = false, bake_clamp = 0.4 }";
+        let mut m = project(d.path(), &[M], &[(M, own_both)]);
+        m.select_item(M);
+        let mut h = harness(m);
+        let controls = |h: &App| {
+            [
+                (Role::ComboBox, "Variance bake"),
+                (Role::SpinButton, "Bake limit"),
+            ]
+            .map(|(r, n)| {
+                let node = h.query_by_role_and_label(r, n)?;
+                Some(!node.accesskit_node().is_disabled())
+            })
+        };
+        let resets = |h: &App| {
+            ["Reset Variance bake", "Reset Bake limit"].map(|n| h.query_all_by_label(n).count())
+        };
+        assert_eq!(
+            (controls(&h), resets(&h)),
+            ([Some(true); 2], [1; 2]),
+            "premise"
+        );
+        let m = h.state_mut();
+        m.hold_plan_results = true;
+        m.set_field(M, "subtype", json!(to));
+        m.handle_held(WorkerMsg::Planned {
+            generation: m.generation(),
+            result: Err(PlanFailure {
+                message: "the input folder is gone".into(),
+                config: false,
+            }),
+        });
+        m.dialog = None;
+        assert!(m.fix_off().is_none(), "premise: nothing is running");
+        h.run();
+        assert_eq!(
+            (controls(&h), resets(&h)),
+            ([Some(false); 2], [0; 2]),
+            "{to}"
+        );
+        assert_eq!(hint(&h), "The plan must run again first.", "{to}");
+        let m = h.state_mut();
+        m.hold_plan_results = false;
+        m.replan();
+        idle(m);
+        h.run();
+        let want = if receives {
+            ([Some(true); 2], [1; 2])
+        } else {
+            ([None; 2], [0; 2])
+        };
+        assert_eq!((controls(&h), resets(&h)), want, "{to}: planned again");
+    }
+}
+
 /// `Big_rmaos.png` and an aliased `big_rmaos.tga` share the table `pbr/big_rmaos`. Catches a pick or a reset that changes
 /// the shared table, a reset offered for it, and a pick that a later shared table would override without a word.
 #[test]

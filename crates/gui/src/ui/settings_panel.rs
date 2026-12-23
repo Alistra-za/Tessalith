@@ -2139,8 +2139,11 @@ fn panel_cache(
         })
         .collect();
     // After the summaries, which leave a locked row out: the bake still runs.
+    let wait = model.type_wait(&model.dirty_folded(), key);
     for v in views.iter_mut().filter(bake) {
-        v.lock = model.bake_table(key, v.field).err();
+        v.lock = wait.or_else(|| model.bake_table(key, v.field).err());
+        // A locked row keeps its ↺, which would edit by the old type too.
+        v.edited &= wait.is_none();
     }
     let cache = Arc::new(PanelCache { views, summaries });
     let slot = Arc::new(PanelSlot {

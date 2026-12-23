@@ -549,6 +549,8 @@ impl AppModel {
 pub const NO_SETTINGS: &str = "has no settings of its own (packed, skipped or failed)";
 const INVALID: &str = "not a valid value for this setting";
 const NOT_ALLOWED: &str = "not valid for this map";
+/// Note PU: why a packed output takes no Texture type: its recipe decides it, and the engine never reads the entry's.
+const PACKED_TYPE: &str = "the type comes from what is packed into this texture";
 /// Notes NF4, NH7: why a copied Texture type defers settings that depend on the new type's format.
 const TYPE_COPIED: &str = "Texture type is copied too";
 /// Note NF4: why Copy settings writes no BC1/BC3 weighting while the source's or the destination's plan is behind its
@@ -628,6 +630,9 @@ fn skip_of(
     };
     if let Some(why) = packed_lock(job, field) {
         return Some(why.into());
+    }
+    if field == "subtype" && job.pack.is_some() && op != Some(&BulkOp::Clear) {
+        return Some(PACKED_TYPE.into());
     }
     // Note JI4: a format no encoder search reads skips every Effort field with the Effort row's own reason.
     let no_search = EFFORT_FIELDS.contains(&field) && effort_field(&job.profile).is_none();
@@ -1742,10 +1747,11 @@ impl AppModel {
     }
 
     /// Why texture `k`'s landed type is not to be used: the document gives it another type of its own, or none any more,
-    /// and the plan that shows it is still out, or failed. `dirty` is `dirty_folded()`.
+    /// and the plan that shows it is still out, or failed. Never on a packed output, whose recipe decides its type.
+    /// `dirty` is `dirty_folded()`.
     // shortcut: a type inherited from `[defaults]` or a rule is not compared; upgrade if the GUI ever edits one.
-    fn type_wait(&self, dirty: &HashSet<String>, k: &str) -> Option<&'static str> {
-        let job = self.item(k).and_then(|i| i.job.as_ref())?;
+    pub(crate) fn type_wait(&self, dirty: &HashSet<String>, k: &str) -> Option<&'static str> {
+        let job = self.item(k)?.job.as_ref().filter(|j| j.pack.is_none())?;
         let changed = match self.own_type(k) {
             Some(t) => t != job.profile.subtype,
             None => job.provenance.get("subtype") == Some(&Provenance::ProjectFile),
