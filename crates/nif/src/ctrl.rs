@@ -111,28 +111,38 @@ pub fn read_ctrl(h: &Header, b: &[u8], block: usize) -> Result<TimeCtrl, NifErro
     })
 }
 
-/// Block ids of the controller chain starting at `first`, following `next`. A particle controller (`NiPSys…Ctlr`),
-/// which nothing here reads, ends the chain; that is no problem of the file.
+/// Block ids of the controller chain starting at `first`, following `next`. The ids end at a particle controller
+/// (`…Ctlr`), which nothing here reads; that is no problem of the file. What follows it is only checked.
 pub fn chain(h: &Header, b: &[u8], first: i32, problems: &mut Vec<String>) -> Vec<u32> {
     let mut ids: Vec<u32> = vec![];
+    // The blocks from the first particle controller on.
+    let mut past: Vec<u32> = vec![];
     let mut at = first;
     while at != -1 {
-        if ids.contains(&(at as u32)) {
+        if ids.contains(&(at as u32)) || past.contains(&(at as u32)) {
             problems.push(format!("controller chain loops at block {at}"));
             break;
         }
-        if ids.len() >= 256 {
+        if ids.len() + past.len() >= 256 {
             problems.push("controller chain longer than 256".into());
             break;
         }
         let kind = usize::try_from(at).ok().filter(|&i| i < h.sizes.len());
-        if kind.is_some_and(|i| h.kind(i).ends_with(b"Ctlr")) {
-            break;
-        }
-        match read_ctrl(h, b, at as usize) {
-            Ok(c) => {
-                ids.push(at as u32);
-                at = c.next;
+        let particle = kind.is_some_and(|i| h.kind(i).ends_with(b"Ctlr"));
+        let next = match particle {
+            true => body(h, b, at as usize).and_then(|d| match d.len() < BASE_LEN {
+                true => Err(geo(at as usize, "controller shorter than NiTimeController")),
+                false => Ok(u32_at(d, 0) as i32),
+            }),
+            false => read_ctrl(h, b, at as usize).map(|c| c.next),
+        };
+        match next {
+            Ok(next) => {
+                match particle || !past.is_empty() {
+                    true => past.push(at as u32),
+                    false => ids.push(at as u32),
+                }
+                at = next;
             }
             Err(e) => {
                 problems.push(format!("controller chain stops at block {at}: {e}"));

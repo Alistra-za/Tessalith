@@ -2,7 +2,7 @@
 use super::rows::*;
 use crate::model::meshes::nif_edit::op_label;
 use nif::diff::{Change, NifDiff};
-use nif::edit::assign::shape_fields;
+use nif::edit::assign::{parse, shape_fields};
 use nif::edit::validate::{ctrl_title, Level, Target, Warning};
 use nif::edit::{apply, Op, Outcome};
 use nif::extra::{Extra, ExtraValue, BSX_NAMES};
@@ -201,7 +201,8 @@ fn fix_text(b: &[u8], m: &NifModel, op: &Op) -> String {
             let now = |v: Option<String>| v.unwrap_or_else(|| "off".into());
             parts.extend(f.into_iter().map(|(n, _, v)| format!("{n}={}", now(v))));
         }
-        (!parts.is_empty()).then(|| parts.join("; "))
+        let taken = !parts.is_empty() && parts.iter().all(|p| parse(p).is_ok());
+        taken.then(|| parts.join("; "))
     });
     named.unwrap_or_else(|| op_label(op, m))
 }

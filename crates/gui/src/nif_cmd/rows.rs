@@ -99,7 +99,7 @@ pub struct ShapeInfo {
     pub triangles: Option<u32>,
     /// The shader block's type.
     pub shader: Option<String>,
-    /// Each can be given back to `set` as `name=value`.
+    /// Each can be given back to `set` as `name=value`, except a stored value the editor refuses (Note KB1).
     pub fields: Vec<Named>,
     pub extra: Vec<ExtraInfo>,
     pub controllers: Vec<String>,

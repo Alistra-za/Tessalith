@@ -48,13 +48,13 @@ pub fn check(
 
 /// One [`Row::Diff`]. Differences are no failure.
 pub fn diff(old: &Path, new: &Path, row: &mut dyn FnMut(Row)) -> Result<Done, Usage> {
-    let (files, _) = collect(&[old.to_path_buf(), new.to_path_buf()], false)?;
-    let [a, b] = files.as_slice() else {
+    if let Some(dir) = [old, new].into_iter().find(|p| p.is_dir()) {
         return Err(Usage {
-            text: "name two .nif files".into(),
+            text: format!("{}: a folder; name two .nif files", dir.display()),
             ..Usage::default()
         });
-    };
+    }
+    collect(&[old.to_path_buf(), new.to_path_buf()], false)?;
     let shown = |p: &Path| p.display().to_string();
     let read = |p: &Path| {
         let b = std::fs::read(p).map_err(|e| e.to_string())?;
@@ -66,12 +66,12 @@ pub fn diff(old: &Path, new: &Path, row: &mut dyn FnMut(Row)) -> Result<Done, Us
         path: shown(p),
         why,
     };
-    let out = match (read(&a.path), read(&b.path)) {
-        (Err(why), _) => failed(&a.path, why),
-        (_, Err(why)) => failed(&b.path, why),
+    let out = match (read(old), read(new)) {
+        (Err(why), _) => failed(old, why),
+        (_, Err(why)) => failed(new, why),
         (Ok(x), Ok(y)) => match guarded(|| nif::diff::diff(&x, &y).map_err(|e| e.to_string())) {
-            Ok(d) => read::diff(shown(&a.path), shown(&b.path), d),
-            Err(why) => failed(&b.path, why),
+            Ok(d) => read::diff(shown(old), shown(new), d),
+            Err(why) => failed(new, why),
         },
     };
     let mut tally = Tally::default();

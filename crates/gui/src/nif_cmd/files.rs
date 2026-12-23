@@ -66,14 +66,14 @@ fn below(dir: &Path, rel: &Path, recursive: bool, files: &mut Vec<Input>, failed
     };
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut dirs = vec![];
-    // `DirEntry::metadata` doesn't follow a link, so a link to a folder is neither a file nor walked.
+    // `DirEntry::metadata` doesn't follow a link, so `is_dir` is false for a link to a folder.
     for (name, m) in entries {
         let path = dir.join(&name);
         if m.is_dir() {
             if recursive && !is_reparse_point(&m) {
                 dirs.push(name);
             }
-        } else if is_nif(&path) {
+        } else if is_nif(&path) && !path.is_dir() {
             let rel = rel.join(&name);
             files.push(Input { path, rel });
         }
@@ -83,7 +83,8 @@ fn below(dir: &Path, rel: &Path, recursive: bool, files: &mut Vec<Input>, failed
     }
 }
 
-/// `p` as an absolute path with the links of its existing part resolved; the rest needn't exist.
+/// `p` as an absolute path with the links of its existing part resolved; the rest needn't exist. A link that leads
+/// nowhere is an error: nobody can tell what would be written there.
 pub(super) fn resolved(p: &Path) -> std::io::Result<PathBuf> {
     let full = std::path::absolute(p)?;
     for a in full.ancestors() {
@@ -94,6 +95,10 @@ pub(super) fn resolved(p: &Path) -> std::io::Result<PathBuf> {
                 true => real,
                 false => real.join(rest),
             });
+        }
+        if link_at(a).is_ok_and(|l| l) {
+            let text = format!("the link {} leads nowhere", a.display());
+            return Err(std::io::Error::other(text));
         }
     }
     Ok(full)

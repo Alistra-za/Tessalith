@@ -295,26 +295,43 @@ fn an_le_mesh_is_read_and_named_as_one() {
 #[test]
 fn a_fix_is_given_as_set_takes_it() {
     let d = tempfile::tempdir().unwrap();
-    let mut seen = 0;
+    let plain = scenes::lsp_shape(0, &[]);
     let odd = [
-        with(&scenes::lsp_shape(0, &[]), "flag.FaceGen_RGB_Tint=on"),
-        with(&scenes::lsp_shape(0, &[]), "specular_strength=0"),
-        with(&scenes::lsp_shape(0, &[]), "emissive_multiple=0"),
+        with(&plain, "flag.FaceGen_RGB_Tint=on"),
         scenes::one_shape_set(&["Data\\textures\\a.dds", "textures\\a_n.dds"]),
     ];
-    for b in odd {
-        let p = put(d.path(), "a.nif", &b);
+    for (i, b) in odd.iter().enumerate() {
+        let p = put(d.path(), &format!("in\\{i}.nif"), b);
         let Row::Check { findings, .. } = run(check, &[&p], false).1.remove(0) else {
             panic!();
         };
-        for fix in findings.iter().filter_map(|f| f.fix.as_deref()) {
-            for part in fix.split("; ").filter(|s| s.contains('=')) {
-                assert!(assign::parse(part).is_ok(), "{part}");
-                seen += 1;
-            }
-        }
+        let f = findings.iter().find(|f| f.fix.is_some()).expect("no fix");
+        let parts: Vec<&str> = f.fix.as_deref().unwrap().split("; ").collect();
+        let out = d.path().join("fixed");
+        assert_eq!(
+            run_set(&asked(&p, &out, &parts)).0.exit_code,
+            0,
+            "{parts:?}"
+        );
+        let fixed = out.join(format!("{i}.nif"));
+        let Row::Check { findings, .. } = run(check, &[&fixed], false).1.remove(0) else {
+            panic!();
+        };
+        assert!(
+            findings.iter().all(|now| now.text != f.text),
+            "{findings:?}"
+        );
     }
-    assert!(seen > 0, "no finding here has a fix with a name");
+    // `set` has no slot 10.
+    let mut slots = ["textures\\a.dds"; 10];
+    slots[9] = "Data\\textures\\a.dds";
+    let p = put(d.path(), "ten.nif", &scenes::one_shape_set(&slots));
+    let Row::Check { findings, .. } = run(check, &[&p], false).1.remove(0) else {
+        panic!();
+    };
+    let fixes: Vec<_> = findings.iter().filter_map(|f| f.fix.as_deref()).collect();
+    assert_eq!(fixes.len(), 1, "{findings:?}");
+    assert!(!fixes[0].starts_with("slot10="), "{fixes:?}");
     // The root's BSXFlags have no name in `set`.
     let b = with(
         &scenes::emit_scene("BSX", 0x83, true),
@@ -858,4 +875,83 @@ fn a_cancelled_set_leaves_whole_files() {
         files.keys()
     );
     assert_eq!(files[&shown(&out.join("a.nif"))], with(&b, "glossiness=5"));
+}
+
+#[test]
+fn diff_takes_two_files_and_no_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let b = scenes::lsp_shape(0, &[]);
+    let p = put(d.path(), "two\\a.nif", &b);
+    put(d.path(), "two\\b.nif", &b);
+    put(d.path(), "one\\a.nif", &b);
+    std::fs::create_dir(d.path().join("none")).unwrap();
+    let (two, one, none) = (
+        d.path().join("two"),
+        d.path().join("one"),
+        d.path().join("none"),
+    );
+    for (x, y) in [(&two, &none), (&one, &p), (&p, &one), (&one, &one)] {
+        assert!(diff(x, y, &mut |r| panic!("{r:?}")).is_err(), "{x:?} {y:?}");
+    }
+}
+
+#[test]
+fn an_output_folder_whose_link_leads_nowhere_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let p = put(d.path(), "in\\a.nif", &scenes::lsp_shape(0, &[]));
+    let (gone, link) = (d.path().join("gone"), d.path().join("link"));
+    std::fs::create_dir(&gone).unwrap();
+    if !junction(&link, &gone) {
+        eprintln!("skipped: no junction could be made here");
+        return;
+    }
+    std::fs::remove_dir(&gone).unwrap();
+    for out in [link.clone(), link.join("sub")] {
+        let mut req = asked(&p, &out, &["glossiness=5"]);
+        req.dry_run = true;
+        let e = set(&req, &CancelToken::default(), &mut |r| panic!("{r:?}")).unwrap_err();
+        assert!(e.text.contains("link"), "{}", e.text);
+    }
+}
+
+#[test]
+fn a_linked_file_is_kept_and_a_linked_input_is_no_output() {
+    let d = tempfile::tempdir().unwrap();
+    let b = scenes::lsp_shape(0, &[]);
+    let p = put(d.path(), "in\\a.nif", &b);
+    let other = put(d.path(), "in\\b.nif", &b);
+    let real = put(d.path(), "real\\x.nif", &b);
+    let out = d.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let link = out.join("a.nif");
+    if std::os::windows::fs::symlink_file(&real, &link).is_err() {
+        eprintln!("skipped: no file link could be made here");
+        return;
+    }
+    let mut req = asked(&p, &out, &["glossiness=5"]);
+    req.overwrite = true;
+    for dry_run in [true, false] {
+        req.dry_run = dry_run;
+        let (done, rows) = run_set(&req);
+        assert_eq!((done.exit_code, done.kept), (1, 1), "{rows:?}");
+    }
+    assert_eq!(std::fs::read(&real).unwrap(), b);
+    // The link is an input now, and so would be its own output.
+    req.inputs = vec![link, other];
+    assert!(set(&req, &CancelToken::default(), &mut |r| panic!("{r:?}")).is_err());
+    assert!(!out.join("b.nif").exists());
+}
+
+#[test]
+fn a_folder_link_named_like_a_mesh_is_no_mesh() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "in\\a.nif", &scenes::lsp_shape(0, &[]));
+    let other = d.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    if !junction(&d.path().join("in\\b.nif"), &other) {
+        eprintln!("skipped: no junction could be made here");
+        return;
+    }
+    let (done, rows) = run(info, &[&d.path().join("in")], true);
+    assert_eq!((done.exit_code, rows.len()), (0, 1), "{rows:?}");
 }
