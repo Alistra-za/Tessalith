@@ -1405,9 +1405,9 @@ fn convert_help_lists_canonical_effort_values() {
     }
 }
 
-/// Note PS4: no flag of its own, so `--set`'s help is where the limit is found.
+/// Notes PS4, PU: no flags of their own, so `--set`'s help is where the limit and the switch are found.
 #[test]
-fn convert_help_names_the_bake_limit() {
+fn convert_help_names_the_bake_limit_and_its_switch() {
     let o = Fx::new()
         .sdc()
         .args(["convert", "--help"])
@@ -1419,6 +1419,7 @@ fn convert_help_names_the_bake_limit() {
     for part in [
         "--set subtype:rmaos.mips.bake_clamp=0.4",
         "(above 0, up to 1; default 0.25)",
+        "--set subtype:rmaos.mips.variance_bake=false` turns that bake off",
     ] {
         assert!(help.contains(part), "{part}: {help}");
     }

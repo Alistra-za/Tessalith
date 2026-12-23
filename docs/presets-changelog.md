@@ -9,6 +9,8 @@ profile and its encode version.
 - New sub-type in `sdc-base`: `hair_normal_flow` (BC7, alpha `data`, `alpha.exr_straight = true`,
   `encoder.bc7_flat_tolerance = "data"`), a hair normal with its flow in blue and alpha.
 - `cs-compact` and `vanilla-compact` halve `hair_normal_flow` like `normal`, with `resize_relative_to = "slot1"`.
+- `sdc-base`: `coat_normal` loses its `mips.normal` line, because that key is ignored. A `_cnr` still bakes by default
+  (`mips.variance_bake`), and every preset resolves to the same bytes.
 
 ## 2026-12-12 - sdc 3.5.0 (presets stay at their versions)
 

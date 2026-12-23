@@ -289,7 +289,8 @@ pub struct BatchArgs {
     /// `--set encoder.bc1_search=default` (fast, default),
     /// `--set encoder.bc45_search_radius=max` (fast, default, max).
     /// `--set subtype:rmaos.mips.bake_clamp=0.4` sets how strongly the normal bake can raise roughness (above 0, up to
-    /// 1; default 0.25).
+    /// 1; default 0.25), and `--set subtype:rmaos.mips.variance_bake=false` turns that bake off (rmaos, skin_rfaos,
+    /// coat_normal; for complex_material it is off, and `true` turns it on).
     #[arg(long = "set")]
     pub set: Vec<String>,
     #[arg(long, value_enum, default_value = "none")]
