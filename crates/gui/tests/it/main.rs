@@ -200,6 +200,8 @@ mod mo2_button;
 mod model;
 #[path = "../msn_source.rs"]
 mod msn_source;
+#[path = "../nif_cmd.rs"]
+mod nif_cmd;
 #[path = "../no_codes.rs"]
 mod no_codes;
 #[path = "../no_rnm_ui.rs"]

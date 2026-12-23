@@ -164,6 +164,13 @@ fn a_new_type_brings_its_flags() {
         "{f:?}"
     );
     assert!(f.iter().all(|(n, _)| n != "flag.FaceGen_RGB_Tint"), "{f:?}");
+    let face = set(&scenes::lsp_shape(0, &[]), 0, "shader_type=4");
+    let (h, m) = open(&face);
+    let f = shape_fields(&h, &face, &m, 0);
+    assert!(
+        f.contains(&("flag.Facegen_Detail_Map".into(), "on".into())),
+        "{f:?}"
+    );
     // The other flag word too: a leftover multi-layer parallax flag crashes an Environment Map shader (Note DJ).
     let layers = scenes::lsp_shape(11, &trailer(5));
     let layers = set(&layers, 0, "flag.Multi_Layer_Parallax=on");
@@ -208,7 +215,8 @@ fn bad_values_are_refused() {
         "alpha.threshold=256",
         "alpha.flags=65536",
         "texture_wrap=4",
-        "shader_type=21",
+        "shader_type=20",
+        "shader_type=FO4 Dismemberment",
         "flag.Own_Emit=yes",
     ] {
         let e = parse(t).expect_err(t);
@@ -217,7 +225,10 @@ fn bad_values_are_refused() {
             "{t}: {}",
             e.text
         );
-        assert!(e.word.is_empty(), "{t}: the name was right");
+        assert!(
+            e.word.is_empty() || t.contains("FO4"),
+            "{t}: the name was right"
+        );
     }
     for (t, word, known) in [
         ("glosiness=1", "glosiness", "glossiness"),

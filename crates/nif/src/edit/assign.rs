@@ -58,6 +58,8 @@ const FLAG: &str = "flag.";
 /// nif.xml calls SLSF2 bit 23 unused; it is the TruePBR marker.
 const TRUE_PBR: (usize, &str) = (23, "TruePBR");
 const SLOTS: u32 = 9;
+/// The editor refuses a change to type 20 and up.
+const TYPES: usize = 20;
 
 /// One named field: its components in value order.
 struct Plain {
@@ -162,16 +164,19 @@ pub fn parse(text: &str) -> Result<Assignment, BadAssignment> {
             plain(a) == plain(value)
         };
         let t = match value.parse::<usize>() {
-            Ok(n) => (n < SHADER_TYPES.len()).then_some(n),
-            Err(_) => SHADER_TYPES.iter().position(|n| same(n)),
+            Ok(n) => (n < TYPES).then_some(n),
+            Err(_) => SHADER_TYPES[..TYPES].iter().position(|n| same(n)),
         };
         return match t {
             Some(t) => done(SHADER_TYPE, What::ShaderType(t as u32)),
             None => {
-                let mut e = bad("a number from 0 to 20 or a shader type's name");
+                let mut e = bad("a number from 0 to 19 or a shader type's name");
                 if !value.is_empty() && !value.starts_with(|c: char| c.is_ascii_digit()) {
                     e.word = value.to_string();
-                    e.known = SHADER_TYPES.map(String::from).to_vec();
+                    e.known = SHADER_TYPES[..TYPES]
+                        .iter()
+                        .map(|n| n.to_string())
+                        .collect();
                 }
                 Err(e)
             }
@@ -265,13 +270,17 @@ fn shown(v: Value) -> String {
     }
 }
 
-/// The fields of a lighting shader, texture set or alpha block, by the names [`parse`] takes; flags only when on.
+/// The fields of a lighting shader, texture set or alpha block, by the names [`parse`] takes; flags only when on. A
+/// value [`parse`] refuses (not finite, a slot past 9) is shown as it is.
 /// Empty for any other block, and without the fields a cut-off block lacks.
 pub fn block_fields(h: &Header, b: &[u8], m: &NifModel, block: u32) -> Vec<(String, String)> {
     let mut v = vec![];
     if let Some(set) = m.texsets.get(&block) {
-        let slots = set.raw.slots.iter().take(SLOTS as usize);
-        v.extend((0..).zip(slots).map(|(i, s)| (slot_name(i), lossy(s))));
+        v.extend(
+            (0..)
+                .zip(&set.raw.slots)
+                .map(|(i, s)| (slot_name(i), lossy(s))),
+        );
     }
     let read = |f: Field| locate(h, b, block as usize, f).ok().map(|r| r.1);
     let plain = |owner: Owner, v: &mut Vec<(String, String)>| {
