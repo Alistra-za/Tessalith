@@ -127,7 +127,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - `src/model/cs_skin_json.rs` - CS Advanced Skin `.csskin.json` plan and write; `skin_json_plan`, `SkinMaterial`, `material_text`, `PendingCsSkin`, `CsSkinFile`.
 - `src/model/cube_cross.rs` - cubemap as horizontal-cross image for screenshots; `cross_image`, `face_cap`.
 - `src/model/encoding_follow.rs` - "encoding follows type": fixes format and tag a sub-type does not allow on the settled plan; `Verdict`, `verdict`.
-- `src/model/export.rs` - export report rows and summary; `Row`, `RowState`, `RowKind`, `ExportSummary`, `NotWrittenRow`.
+- `src/model/export.rs` - export report rows and summary; `Row`, `RowState`, `RowKind`, `ExportSummary`, `ExportDetail`, `NotWrittenRow`.
 - `src/model/export_scope.rs` - export scope (Export set, group, N sets), `write_only`, untouched-file check, orphan reports; `ExportScope`, `export_scope`, `export_sets`, `export_group`.
 - `src/model/fields.rs` - pure settings-panel field logic: labels, options, locks, hidden reasons, provenance; `field_views`, `field_lock`, `hides_format`, `texture_encodings`, `format_choices`, `encoding_options`, `weighting_*`, `effort_view`, `cube_views`.
 - `src/model/format_rule.rs` - the hard rule for grey maps (BC4 or R8) and allowed formats per sub-type; `allowed`, `best`, `preset_write_ok`, `fix_preset`.

@@ -2790,6 +2790,71 @@ fn an_unfinished_export_notes_no_unwritten_file() {
     );
 }
 
+/// Note PX: a cancel while the folders are walked ends the walk at the next entry, and a walk cut short adds no note,
+/// not even for the folder it had finished.
+#[test]
+fn a_cancel_stops_the_walk() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (_d, m, loc) = project(steel);
+    let cancel = CancelToken::default();
+    let run = start_also(
+        &Engine::new().unwrap(),
+        &engine::session::AnalysisCache::default(),
+        request(&m, &loc),
+        &spec(&loc, BOTH),
+        Arc::new(VecSink::default()),
+        &cancel,
+    )
+    .unwrap();
+    let before = run.summary.notes.clone();
+    std::fs::write(loc.join("Mod PBR/mine.txt"), b"mine").unwrap();
+    let van = loc.join("Mod Vanilla");
+    let seen: [Arc<AtomicBool>; 2] = Default::default();
+    // `read_dir` promises no order: whichever of the two comes first cancels, and the other is never looked at.
+    let _hooks = [0, 1].map(|i| {
+        let file = van.join(format!("mine{i}.txt"));
+        std::fs::write(&file, b"mine").unwrap();
+        let (seen, cancel) = (seen[i].clone(), cancel.clone());
+        engine::publish::on_walk_entry(&file, move || {
+            seen.store(true, Ordering::SeqCst);
+            cancel.cancel();
+        })
+    });
+    let s = finish_also(run, &[], &cancel);
+    let looked = seen.iter().filter(|s| s.load(Ordering::SeqCst)).count();
+    assert_eq!(looked, 1, "the walk stops at the entry after the cancel");
+    assert_eq!(s.notes, before);
+}
+
+/// Note PX: an export refused after its PBR plan says what it did not make; one refused before it has nothing to list.
+#[test]
+fn a_refused_start_lists_what_it_did_not_make() {
+    let (_d, m, loc) = project(cup);
+    let start = |req: BatchRequest| {
+        let stopped = start_also_listed(
+            &Engine::new().unwrap(),
+            &engine::session::AnalysisCache::default(),
+            req,
+            &spec(&loc, BOTH),
+            Arc::new(VecSink::default()),
+            &CancelToken::default(),
+        )
+        .err()
+        .expect("refused");
+        let mut files: Vec<String> = (stopped.unmade.iter())
+            .filter_map(|u| u.input.as_ref()?.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        (stopped.error.exit_code(), files)
+    };
+    let mut req = request(&m, &loc);
+    req.target = Some(Target::Vanilla);
+    assert_eq!(start(req), (2, vec!["cup.png".into(), "cup_n.png".into()]));
+    let mut req = request(&m, &loc);
+    req.overrides.push(parse_set("format=bc6h_uf16").unwrap());
+    assert_eq!(start(req), (2, vec![]), "its Vanilla preflight");
+}
 /// A dry run writes nothing and notes nothing.
 #[test]
 fn a_dry_run_writes_no_folder_and_notes_nothing() {

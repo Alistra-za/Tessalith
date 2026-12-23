@@ -3,10 +3,12 @@ use super::bottom::open_export_warnings;
 use super::export_scope::ExportScope;
 use super::review::JsonKind;
 use super::AppModel;
-use engine::api::{BatchSummary, CancelToken, CHECKED_IN_PLACE, CHECKED_IN_PLACE_FAILED};
+use engine::also::AlsoSummary;
+use engine::api::{BatchSummary, CancelToken, Stopped, CHECKED_IN_PLACE, CHECKED_IN_PLACE_FAILED};
 use engine::codes::{Code, Warning};
 use engine::events::{EngineEvent, EventKind, SkipKind};
 use engine::publish::NotWritten;
+use engine::unmade::Unmade;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -392,6 +394,64 @@ pub fn result_line(result: &ExportResult) -> String {
     line
 }
 
+/// What a run that gave a summary holds, as the engine gave it.
+#[derive(Debug)]
+pub enum RunDetail {
+    Plain {
+        summary: BatchSummary,
+        /// The lines `convert` prints for the plan (`Session::export_listed`).
+        lines: Vec<String>,
+    },
+    /// An error of one of its folders, the PBR folder's included, is in `AlsoSummary::error`.
+    Also(AlsoSummary),
+}
+
+/// The error that ended an export: an engine error that left no summary, or a panic of its worker.
+#[derive(Debug)]
+pub struct RunFailure {
+    pub exit_code: i32,
+    pub message: String,
+    pub unmade: Vec<Unmade>,
+}
+
+impl From<Stopped> for RunFailure {
+    fn from(s: Stopped) -> Self {
+        Self {
+            exit_code: s.error.exit_code(),
+            message: s.error.to_string(),
+            unmade: s.unmade,
+        }
+    }
+}
+
+/// Note PX: the export worker's whole answer. Both are `Some` when a panic ended an Also export after its folders.
+#[derive(Debug, Default)]
+pub struct ExportDetail {
+    pub run: Option<RunDetail>,
+    pub failed: Option<RunFailure>,
+}
+
+impl From<RunDetail> for ExportDetail {
+    fn from(run: RunDetail) -> Self {
+        Self {
+            run: Some(run),
+            failed: None,
+        }
+    }
+}
+
+impl ExportDetail {
+    /// The exit code `convert` would end with. The JSON files, and a cancel after the last folder, do not count here.
+    pub fn exit_code(&self) -> i32 {
+        match (&self.failed, &self.run) {
+            (Some(f), _) => f.exit_code,
+            (None, Some(RunDetail::Also(s))) => s.exit_code(),
+            (None, Some(RunDetail::Plain { summary, .. })) => summary.exit_code(),
+            (None, None) => 3, // no answer is no success
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct ExportModel {
     pub running: Option<CancelToken>,
@@ -401,6 +461,9 @@ pub struct ExportModel {
     pub events: Vec<EngineEvent>,
     pub summary: Option<BatchSummary>,
     pub result: Option<ExportResult>,
+    /// Note PX: what the worker said when its run ended, an Also export's walk notes added when they come. `None` while
+    /// the engine runs.
+    pub detail: Option<ExportDetail>,
     /// Reviewed keys plus terminal keys reported by the primary writer.
     pub(super) primary_keys: HashMap<String, Option<Terminal>>,
     pub(super) primary_finished: usize,

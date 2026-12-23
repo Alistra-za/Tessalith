@@ -1435,6 +1435,7 @@ fn a_failed_replan_drops_the_approval_from_both_previews() {
             result: Err(PlanFailure {
                 message: "boom".into(),
                 config: false,
+                exit_code: 3,
             }),
         })
         .unwrap();

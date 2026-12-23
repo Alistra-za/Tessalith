@@ -1527,6 +1527,9 @@ pub struct AppModel {
     /// Ruling 3b-F21: the last full plan failed for good (no retry runs), so the items are still the plan before it;
     /// set by `plan_failed`, cleared when the next plan starts. A From another set pick waits (`pick_waits`).
     plan_failed: bool,
+    /// Note PX: that failure's exit code, until the next plan starts. A rejected `sdc.toml` is planned again without the
+    /// file, so its code is the project's load error (`ProjectDoc::read_only`), not this.
+    pub plan_exit_code: Option<i32>,
     /// Fast re-plan (R2 §5): bumped by every `replan`; its partial and its full plan carry this value.
     pub edit_seq: u64,
     /// The `edit_seq` of the newest partial or full plan that landed: an older partial is dropped.
@@ -1872,6 +1875,7 @@ impl AppModel {
             generation: 0,
             planning: None,
             plan_failed: false,
+            plan_exit_code: None,
             edit_seq: 0,
             applied_seq: 0,
             dirty_keys: Default::default(),
@@ -2457,6 +2461,7 @@ impl AppModel {
             c.cancel();
         }
         self.plan_failed = false;
+        self.plan_exit_code = None;
         self.pending_slot_paths = slot_paths;
         self.generation += 1;
         self.invalidate_currency();
@@ -2924,7 +2929,17 @@ impl AppModel {
                         // Final review I2: the worker is gone; nothing waits for the JSON and no `AlsoWalked` comes.
                         self.also_reply = None;
                         self.also_tail = None;
-                        self.export_ended(Err(format!("internal error: {message}")));
+                        let error = format!("internal error: {message}");
+                        // The summary of an Also export whose walk panicked stays beside it.
+                        self.export
+                            .detail
+                            .get_or_insert_with(Default::default)
+                            .failed = Some(export::RunFailure {
+                            exit_code: 3,
+                            message: error.clone(),
+                            unmade: vec![],
+                        });
+                        self.export_ended(Err(error));
                         if self.dialog.is_some() {
                             return;
                         }
@@ -2999,6 +3014,7 @@ impl AppModel {
             }
         }
         self.plan_failed = true;
+        self.plan_exit_code = Some(f.exit_code);
         self.forget_new_sets();
         self.status_line = format!("Planning failed: {}", f.message);
         self.raise_error(f.message);
@@ -3019,6 +3035,7 @@ impl AppModel {
                 self.also_finished(*s)
             }
             WorkerMsg::AlsoWalked(s) => self.also_walked(*s),
+            WorkerMsg::ExportDetail(d) => self.export.detail = Some(*d),
             WorkerMsg::ExportDone(result) => self.export_ended(result),
             WorkerMsg::Source { token, result } => self.on_source(token, result),
             WorkerMsg::Encoded { token, result } => self.on_encoded(token, result),
@@ -8128,6 +8145,7 @@ mod tests {
             result: Err(PlanFailure {
                 message: "failed".into(),
                 config: false,
+                exit_code: 3,
             }),
         });
         assert!(!m.inputs_unsettled() && !m.full_plan_pending());

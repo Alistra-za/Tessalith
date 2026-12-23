@@ -663,8 +663,12 @@ impl EventSink for Recorder {
 pub const NOT_WRITTEN: &str = "not written by this export; kept as it is";
 
 /// Every file under `folder` but `_sdc` folders and leftover `.sdc-*.tmp` files (08d-3), and the first path that could
-/// not be read, with why. Such a path is left out and the walk goes on (Note NW4); one that is gone is no failure.
-fn folder_files(folder: &Path) -> (Vec<PathBuf>, Option<(PathBuf, std::io::Error)>) {
+/// not be read, with why. Such a path is left out and the walk goes on (Note NW4); one that is gone is no failure. A
+/// `cancel` ends the walk at the next entry (Note PX), and the list is then not whole.
+fn folder_files(
+    folder: &Path,
+    cancel: &CancelToken,
+) -> (Vec<PathBuf>, Option<(PathBuf, std::io::Error)>) {
     let mut unread = None;
     let mut failed = |p: &Path, e: std::io::Error| {
         if e.kind() != std::io::ErrorKind::NotFound && unread.is_none() {
@@ -679,7 +683,7 @@ fn folder_files(folder: &Path) -> (Vec<PathBuf>, Option<(PathBuf, std::io::Error
         Ok(_) => todo.push(folder.to_path_buf()),
         Err(e) => failed(folder, e),
     }
-    while let Some(d) = todo.pop() {
+    'walk: while let Some(d) = todo.pop() {
         let entries = match std::fs::read_dir(&d) {
             Ok(entries) => entries,
             Err(e) => {
@@ -688,6 +692,9 @@ fn folder_files(folder: &Path) -> (Vec<PathBuf>, Option<(PathBuf, std::io::Error
             }
         };
         for e in entries {
+            if cancel.is_cancelled() {
+                break 'walk;
+            }
             let p = match e {
                 Ok(e) => e.path(),
                 Err(e) => {
@@ -695,6 +702,7 @@ fn folder_files(folder: &Path) -> (Vec<PathBuf>, Option<(PathBuf, std::io::Error
                     continue;
                 }
             };
+            crate::publish::walk_entry(&p);
             let meta = match std::fs::symlink_metadata(&p) {
                 Ok(m) => m,
                 Err(e) => {
@@ -749,13 +757,18 @@ fn folder_name(folder: &Path) -> String {
 }
 
 /// Final review I3: in each folder that ran, every file this run did not write or find up to date (`keys`) is kept
-/// and gets a `NOT_WRITTEN` note. Files the walk could not see get one note for the folder.
-fn note_unwritten_files(s: &mut AlsoSummary, keys: &[BTreeSet<String>; 3]) {
+/// and gets a `NOT_WRITTEN` note. Files the walk could not see get one note for the folder. A walk
+/// `cancel` cut short adds no note, not even for the folders before the cut (Note PX).
+fn note_unwritten_files(s: &mut AlsoSummary, keys: &[BTreeSet<String>; 3], cancel: &CancelToken) {
+    let mut notes = vec![];
     let ran: Vec<usize> = s.phases.iter().map(|(p, _)| *p as usize).collect();
     for i in ran {
         let folder = s.folders[i].clone();
         let name = folder_name(&folder);
-        let (files, unread) = folder_files(&folder);
+        let (files, unread) = folder_files(&folder, cancel);
+        if cancel.is_cancelled() {
+            return;
+        }
         let mut left: Vec<_> = files
             .into_iter()
             .filter(|f| !keys[i].contains(&output_key(&folder, f)))
@@ -763,15 +776,16 @@ fn note_unwritten_files(s: &mut AlsoSummary, keys: &[BTreeSet<String>; 3]) {
         left.sort();
         for f in left {
             let rel = slash(f.strip_prefix(&folder).unwrap_or(&f));
-            s.notes.push(format!("{name}/{rel}: {NOT_WRITTEN}"));
+            notes.push(format!("{name}/{rel}: {NOT_WRITTEN}"));
         }
         if let Some((p, e)) = unread {
-            s.notes.push(format!(
+            notes.push(format!(
                 "{name}: some files could not be listed ({}: {e}); they are kept as they are",
                 p.display()
             ));
         }
     }
+    s.notes.append(&mut notes);
 }
 
 /// Buffers a phase's planning events until the plan is filtered, then forwards the kept ones and everything after.
@@ -1079,7 +1093,7 @@ pub fn run_also_listed(
     sink: Arc<dyn EventSink>,
     cancel: &CancelToken,
 ) -> Result<AlsoSummary, Stopped> {
-    let run = start_listed(engine, cache, base, spec, sink, cancel)?;
+    let run = start_also_listed(engine, cache, base, spec, sink, cancel)?;
     Ok(finish_also(run, &[], cancel))
 }
 
@@ -1101,10 +1115,11 @@ pub fn start_also(
     sink: Arc<dyn EventSink>,
     cancel: &CancelToken,
 ) -> Result<AlsoRun, EngineError> {
-    start_listed(engine, cache, base, spec, sink, cancel).map_err(|s| s.error)
+    start_also_listed(engine, cache, base, spec, sink, cancel).map_err(|s| s.error)
 }
 
-fn start_listed(
+/// [`start_also`] that also gives what an export refused after its PBR plan did not make (Note PT).
+pub fn start_also_listed(
     engine: &Engine,
     cache: &AnalysisCache,
     base: BatchRequest,
@@ -1168,7 +1183,7 @@ pub fn finish_also(run: AlsoRun, extra: &[PathBuf], cancel: &CancelToken) -> Als
         }
     }
     if finished {
-        note_unwritten_files(&mut s, &keys);
+        note_unwritten_files(&mut s, &keys, cancel);
     }
     s
 }
@@ -1609,7 +1624,7 @@ fn run_phases(
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::folder_files;
+    use super::{folder_files, CancelToken};
     use std::path::Path;
 
     /// The junction, or why `mklink /J` was refused (the test prints that and returns).
@@ -1626,7 +1641,7 @@ mod tests {
     }
 
     fn walked(folder: &Path) -> Vec<String> {
-        let (files, unread) = folder_files(folder);
+        let (files, unread) = folder_files(folder, &CancelToken::default());
         assert!(unread.is_none(), "{unread:?}");
         let mut v: Vec<String> = files
             .iter()
@@ -1692,7 +1707,7 @@ mod tests {
             unmade: vec![],
             not_run: vec![],
         };
-        super::note_unwritten_files(&mut s, &Default::default());
+        super::note_unwritten_files(&mut s, &Default::default(), &CancelToken::default());
         s.notes
     }
 

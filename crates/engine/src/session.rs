@@ -3,7 +3,10 @@
 //! changed.
 use crate::analyse::{code8, AnalyseHints, Analysis};
 use crate::analysis_store::AnalysisStore;
-use crate::api::{lock, BatchRequest, BatchSummary, CancelToken, Engine, EngineError, Plan};
+use crate::api::{
+    lock, unmatched_key_line, BatchRequest, BatchSummary, CancelToken, Engine, EngineError, Plan,
+    Stopped,
+};
 use crate::codes::Warning;
 use crate::config::{Category, Format, NormalFamily, Profile, RawMap};
 use crate::dds::{dds_bytes, read_dds};
@@ -586,10 +589,23 @@ impl Session {
     /// the run; a write error goes to stderr and the run's result is returned unchanged.
     pub fn export(
         &self,
-        mut req: BatchRequest,
+        req: BatchRequest,
         rep: &Reporter,
         cancel: &CancelToken,
     ) -> Result<BatchSummary, EngineError> {
+        self.export_listed(req, rep, cancel)
+            .map(|(summary, _)| summary)
+            .map_err(|s| s.error)
+    }
+
+    /// [`Self::export`] that also gives the lines `convert` prints for the plan (the helpers' skipped fills, the keys
+    /// that match nothing, the notices) and, for a run that stopped, what it did not make (Note PX).
+    pub fn export_listed(
+        &self,
+        mut req: BatchRequest,
+        rep: &Reporter,
+        cancel: &CancelToken,
+    ) -> Result<(BatchSummary, Vec<String>), Stopped> {
         let profiled = self.profile_out.as_deref().map(|dir| {
             let rec = crate::profile::Recorder::new();
             req.profile = Some(rec.clone());
@@ -597,7 +613,13 @@ impl Session {
         });
         let result = self
             .plan(req, rep, cancel)
-            .and_then(|p| self.run(p, rep, cancel));
+            .map_err(Stopped::from)
+            .and_then(|p| {
+                let mut lines = crate::helper::report::skipped_lines(&p.helpers);
+                lines.extend(p.unmatched_keys.iter().map(|k| unmatched_key_line(k)));
+                lines.extend(p.notices.iter().cloned());
+                Ok((self.engine.run_listed(p, rep, cancel)?, lines))
+            });
         if let Some((dir, rec)) = profiled {
             rec.write_and_note(dir, &rep.batch, false);
         }

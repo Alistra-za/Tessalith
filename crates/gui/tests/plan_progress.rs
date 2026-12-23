@@ -202,6 +202,7 @@ fn cancel_with_a_previous_folder_keeps_it() {
             result: Err(PlanFailure {
                 message: "stale".into(),
                 config: false,
+                exit_code: 3,
             }),
         })
         .unwrap();

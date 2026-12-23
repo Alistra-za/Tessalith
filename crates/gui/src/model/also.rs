@@ -463,6 +463,10 @@ impl AppModel {
             self.abandon_nif_export();
         }
         self.export.notes.extend(s.notes.iter().cloned());
+        let run = self.export.detail.as_mut().and_then(|d| d.run.as_mut());
+        if let Some(super::export::RunDetail::Also(all)) = run {
+            all.notes.extend(s.notes);
+        }
         self.after_export(failure);
     }
 }

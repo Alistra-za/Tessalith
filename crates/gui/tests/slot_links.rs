@@ -4305,6 +4305,7 @@ fn the_settled_check_is_built_again_after_each_change_of_its_key() {
         result: Err(PlanFailure {
             message: "the plan failed".into(),
             config: false,
+            exit_code: 3,
         }),
     });
     m.dialog = None;
@@ -4704,6 +4705,7 @@ fn a_fresh_scoped_export_after_a_terminal_remap_failure_is_refused() {
         result: Err(PlanFailure {
             message: "remap failed".into(),
             config: false,
+            exit_code: 3,
         }),
     });
     m.dialog = None;
@@ -4862,6 +4864,7 @@ fn a_member_pick_after_a_failed_replan_is_refused() {
         result: Err(PlanFailure {
             message: "the plan failed".into(),
             config: false,
+            exit_code: 3,
         }),
     });
     // The user closes the error.
