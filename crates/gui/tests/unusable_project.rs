@@ -93,10 +93,7 @@ fn an_unusable_project_plans_nothing() {
     for (bad, why) in [
         ("target = [\n", "TOML parse error"),
         ("schema_version = 9\n", "schema_version 9"),
-        (
-            "[files.\"landscape/rock01.png\"]\nbogus_field = 1\n",
-            "bogus_field",
-        ),
+        ("schema_version = 0\nbogus = 1\n", "schema_version"),
     ] {
         let d = tempfile::tempdir().unwrap();
         let (mut m, toml) = open(d.path(), bad);
@@ -268,10 +265,16 @@ fn a_fatal_recovery_is_never_saved() {
     exports(&mut m);
 }
 
+/// The document as a newer build writes it, as one edit.
+fn spoil(p: &mut sdc_gui::project::ProjectDoc) {
+    let text = format!("schema_version = 9\n{}", p.text());
+    p.restore(&text);
+}
+
 /// Catches a document emptied by its fault, a plan of the earlier edit that lands over the stopped one, and a step
 /// renamed by the refusal.
 #[test]
-fn an_edit_to_a_refused_value_is_undone() {
+fn an_edit_that_spoils_the_document_is_undone() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, toml) = open(d.path(), GOOD);
     let (shown, rev) = (m.items.len(), m.items_rev());
@@ -280,9 +283,7 @@ fn an_edit_to_a_refused_value_is_undone() {
     let edited = text(&m);
     let (partial, full) = held_plans(&mut m);
     // The first edit's plan is still out.
-    m.edit_docs("Set format", None, true, |p, _| {
-        p.set_file_value(ROCK, "format", &json!("bc9"))
-    });
+    m.edit_docs("Set format", None, true, |p, _| spoil(p));
     assert!(!m.full_plan_pending(), "the running plan is given up");
     m.hold_plan_results = false;
     for late in [partial, full] {
@@ -292,12 +293,12 @@ fn an_edit_to_a_refused_value_is_undone() {
     idle(&mut m);
     assert!(read_only(&m));
     assert_eq!((m.items.len(), m.items_rev()), (shown, rev), "still shown");
-    assert!(text(&m).contains("bc9"), "the text stays in place");
+    assert!(text(&m).ends_with(&edited), "the text stays in place");
     assert!(m.unsaved());
     assert_eq!(m.dialog, None);
     let banner = m.banner.clone().expect("a banner");
     assert!(
-        banner.contains("bc9") && banner.contains("Undo"),
+        banner.contains("schema_version 9") && banner.contains("Undo"),
         "{banner}"
     );
     let before = text(&m);
@@ -322,7 +323,7 @@ fn a_refused_edit_keeps_the_export_table() {
     let export = "[export]\nskip = [\"a/b\"]\nnames.pbr = \"Mine\"\n";
     let (mut m, _) = open(d.path(), export);
     m.edit_docs("Two writes", None, true, |p, _| {
-        p.set_file_value(ROCK, "format", &json!("bc9"));
+        spoil(p);
         p.set_skip_also("landscape/rock01", true);
     });
     assert!(read_only(&m));
@@ -341,9 +342,7 @@ fn an_export_waiting_for_the_plan_is_dropped() {
     m.set_field(ROCK, "alpha.threshold", json!(90));
     m.export_clicked();
     assert!(m.export_queued(), "premise: the click waits");
-    m.edit_docs("Set format", None, true, |p, _| {
-        p.set_file_value(ROCK, "format", &json!("bc9"))
-    });
+    m.edit_docs("Set format", None, true, |p, _| spoil(p));
     assert!(!m.export_queued());
     m.undo();
     idle(&mut m);
@@ -351,18 +350,18 @@ fn an_export_waiting_for_the_plan_is_dropped() {
     assert!(!d.path().join("export").exists());
 }
 
-/// A document can take a value the engine refuses before any plan looks at it. Catches a Save that trusts the last check.
+/// Catches a Save that only the model's own check stops, and an Overwrite that goes through.
 #[test]
-fn a_refused_value_is_not_saved_before_a_plan() {
+fn a_refused_document_is_not_saved_before_a_plan() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, toml) = open(d.path(), GOOD);
     let p = m.project.as_mut().unwrap();
-    p.set_file_value(ROCK, "format", &json!("bc9"));
+    spoil(p);
     for force in [false, true] {
         assert_eq!(p.save(force), Err(sdc_gui::project::SaveError::ReadOnly));
         assert_eq!(std::fs::read_to_string(&toml).unwrap(), GOOD);
     }
-    assert!(p.text().contains("bc9") && p.is_dirty());
+    assert!(p.text().ends_with(GOOD) && p.is_dirty());
 }
 
 /// Catches a second reading for `[export]`, for the check or for either plan.

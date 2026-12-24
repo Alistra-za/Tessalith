@@ -32,6 +32,15 @@ impl AppModel {
             self.status_line = why;
             return;
         }
+        let off = |k: &String| on.then(|| self.row_off(k, REENCODE_FIELD)).flatten();
+        let blocked = keys.iter().find_map(|k| Some((k, off(k)?)));
+        let keys: Vec<String> = keys.iter().filter(|k| off(k).is_none()).cloned().collect();
+        if let Some((k, why)) = blocked {
+            self.refuse(k, REENCODE_FIELD, why);
+            if keys.is_empty() {
+                return;
+            }
+        }
         let n = keys.len();
         let s = if n == 1 { "" } else { "s" };
         let label = if on {
@@ -42,7 +51,6 @@ impl AppModel {
         if self.project.as_ref().is_none_or(|p| p.read_only()) {
             return;
         }
-        let keys = keys.to_vec();
         // The settled plan's FC1 recording (the new jobs' sub-types) joins this step, as a Format reset's follow
         // does: one Undo takes back the re-encode and what it caused.
         let merge = format!("reencode-{}", self.history.pushes);
@@ -63,7 +71,7 @@ impl AppModel {
     pub fn reencode_on(&self, key: &str) -> bool {
         self.project
             .as_ref()
-            .and_then(|p| p.file_value(key, REENCODE_FIELD))
+            .and_then(|p| p.effective_value(key, REENCODE_FIELD))
             .is_some_and(|v| v == json!(true))
     }
 

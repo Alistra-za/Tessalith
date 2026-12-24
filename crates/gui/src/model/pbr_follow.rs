@@ -152,7 +152,7 @@ impl AppModel {
         self.batch_edit(label, |m| {
             m.edit(label, |p| match new {
                 Some(st) => tables.set(p, "subtype", &json!(st)),
-                None => tables.clear(p, &["subtype"]),
+                None => tables.reset(p, "subtype", &[]),
             });
             // The pick may have created the table another member would now use as its stem.
             m.follow_subtype_pick(label, key, new);

@@ -3185,6 +3185,23 @@ fn a_share_writes_no_data_into_an_extensionless_table() {
     assert!(auto_data(&m).is_empty());
 }
 
+/// Note PV: text in the normal's entry that can't be used keeps the share's `data` out of it, and out of the list.
+#[test]
+fn a_share_writes_no_data_beside_unusable_text() {
+    for bad in ["", "alpha = 5\n", "alpha.policy = \"dta\"\n", "formt = 1\n"] {
+        let d = tempfile::tempdir().unwrap();
+        open_slot_files(d.path());
+        let text = format!("[files.\"{IRON_N}\"]\nsubtype = \"pbr_normal\"\n{bad}");
+        std::fs::write(d.path().join("textures/sdc.toml"), text).unwrap();
+        let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+        share(&mut m, IRON_N, "armor/steel");
+        let text = m.project.as_ref().unwrap().text();
+        let wrote = (text.contains("\"data\""), !auto_data(&m).is_empty());
+        assert_eq!(wrote, (bad.is_empty(), bad.is_empty()), "{text}");
+        assert!(text.contains(bad), "{text}");
+    }
+}
+
 /// N8-a (finding 1): a listed key whose own `[files]` table is gone, with the user's `data` under the extension-less
 /// spelling. `file_value` falls back to that table, but it is not the one the share step writes: ending the share
 /// leaves the user's `data`.

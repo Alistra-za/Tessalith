@@ -755,6 +755,22 @@ fn preset_of(m: &AppModel) -> Option<String> {
         .map(|v| v.trim_matches('"').to_string())
 }
 
+/// Note PV: a preset switch pins nothing in an entry with text that can't be used, and says nothing about it.
+#[test]
+fn a_preset_switch_pins_nothing_beside_unusable_text() {
+    for (bad, pinned) in [("", true), ("formt = 1 # mine\n", false)] {
+        let d = tempfile::tempdir().unwrap();
+        let text = format!("preset = \"cs-compact\"\n\n[files.\"{LO}\"]\nsubtype = \"diffuse\"\n");
+        let mut m = project(d.path(), Some(&format!("{text}{bad}")), &[("hdr", HDR)]);
+        assert_eq!(pair(&m, LO), (Format::Bc1, ColorTag::Unorm), "premise");
+        m.set_preset(Some("hdr".into()));
+        idle(&mut m);
+        assert_eq!(own(&m, LO, "format").is_some(), pinned, "{bad:?}");
+        assert_eq!(!notes(&m).is_empty(), pinned, "{bad:?}: {:?}", notes(&m));
+        assert!(m.project.as_ref().unwrap().text().contains(bad));
+    }
+}
+
 /// Note NW8: a reload keeps the queued pin of a preset switch that was saved before it (the reloaded document holds
 /// the switch), so the 8-bit file keeps its format under the new preset.
 #[test]

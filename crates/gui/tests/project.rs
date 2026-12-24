@@ -189,47 +189,234 @@ fn an_external_change_needs_force_and_an_invalid_file_is_read_only() {
     assert_eq!(bad.save(true), Err(SaveError::ReadOnly));
 }
 
-/// A type Tessalith doesn't know makes the file read-only with the engine's error, and the file keeps its bytes.
+/// Note PV: a file with settings Tessalith can't use opens, takes an edit and is saved with that text as it was. Catches a
+/// refusal, and a Save of the cleaned config.
 #[test]
-fn an_unknown_type_opens_read_only_and_keeps_the_file() {
-    let text = "[subtypes.rfaos]\nformat = \"bc7\"\n";
-    let (d, mut doc) = doc_with(text);
-    assert!(doc.read_only());
-    let e = doc.error().unwrap();
-    assert!(e.contains("unknown variant `rfaos`"), "{e}");
-    doc.set_target(Target::Cs);
-    assert!(!doc.is_dirty());
-    assert_eq!(doc.save(true), Err(SaveError::ReadOnly));
-    assert_eq!(
-        std::fs::read_to_string(d.path().join("sdc.toml")).unwrap(),
-        text
-    );
-}
-
-/// A project with keys that a past version read opens read-only, with the engine's plain error for the first of them.
-#[test]
-fn a_1x_project_opens_read_only_with_the_first_unknown_key() {
-    let (_d, doc) = doc_with(
+fn a_file_with_unusable_settings_opens_editable_and_keeps_them() {
+    for text in [
+        "[subtypes.rfaos]\nformat = \"bc7\"\n",
         "[files.\"a.png\"]\ndrop_top_mip = true\n[files.\"b.png\"]\ndrop_top_mip = true\nresize = \"pot-down\"\n",
-    );
-    assert!(doc.read_only());
-    let e = doc.error().unwrap();
-    assert!(
-        e.ends_with("[files.\"a.png\"]: unknown field 'drop_top_mip'"),
-        "{e}"
-    );
+        "[defaults.packing.fill]\nao = 10\n",
+        "files = 5\n",
+        "[files]\n\"a.png\" = 5\n",
+        "[files.\"a.png\"]\nsubtype = { a = 1 }\nalpha = 5\n",
+        "[files.\"a.png\"]\n\"alpha.policy\" = \"data\"\nallow = [\"NOPE\", 3]\n",
+        "[files.\"a.png\"]\nalpha.threshold = 300 # out of range\n",
+    ] {
+        let (d, mut doc) = doc_with(text);
+        assert!(!doc.read_only(), "{text}: {:?}", doc.error());
+        assert!(!doc.is_dirty(), "{text}");
+        doc.set_target(Target::Vanilla);
+        doc.save(false).unwrap();
+        let saved = std::fs::read_to_string(d.path().join("sdc.toml")).unwrap();
+        assert_eq!(saved, format!("target = \"vanilla\"\n{text}").replace(
+            "target = \"vanilla\"\nfiles = 5\n",
+            "files = 5\ntarget = \"vanilla\"\n",
+        ));
+        assert!(!ProjectDoc::open(d.path()).read_only(), "{text}");
+    }
 }
 
-/// Note FM16: a project-wide `[defaults]` fill makes the file read-only; the hint says to delete the line by hand.
+/// Note PV: what can't be used reads as absent, the usable rest of the entry as before. Catches a raw read.
 #[test]
-fn a_project_wide_fill_opens_read_only_with_the_hint() {
-    let (_d, doc) = doc_with("[defaults.packing.fill]\nao = 10\n");
-    assert!(doc.read_only());
-    let e = doc.error().unwrap();
-    assert!(
-        e.contains("defaults.packing.fill") && e.contains("per set"),
-        "{e}"
+fn a_value_that_cannot_be_used_reads_as_absent() {
+    let (_d, doc) = doc_with(
+        "[files.\"a.png\"]\nformat = \"bc9\"\nalpha.policy = \"blend\"\nalpha.threshold = 300\nmips = 5\nallow = [\"NOPE\", \"DIM-NPOT\"]\n",
     );
+    for f in ["format", "alpha.threshold", "mips", "mips.levels"] {
+        assert_eq!(doc.file_value("a.png", f), None, "{f}");
+    }
+    assert_eq!(
+        doc.file_value("a.png", "alpha.policy"),
+        Some(json!("blend"))
+    );
+    assert_eq!(doc.file_value("a.png", "allow"), Some(json!(["DIM-NPOT"])));
+    let fields: Vec<_> = doc.entry_fields("a.png").into_keys().collect();
+    assert_eq!(fields, ["allow", "alpha.policy"]);
+}
+
+/// Note PV: `file_value`, `effective_value` and `written` against the engine's own reading, over the kinds of fault in
+/// `engine/tests/config_clean.rs`. Catches a question that reads the text, and one that reads the wrong table.
+#[test]
+fn the_three_questions_agree_with_the_engine() {
+    use engine::overrides::FIELD_PATHS;
+    use serde_json::Value;
+    let at = |v: &Value, field: &str| v.pointer(&format!("/{}", field.replace('.', "/"))).cloned();
+    for lines in [
+        "mips.levels = 2\nmips.bake_clmp = 0.3",
+        "mips = { levels = 2, filter = \"boxy\" }",
+        "mips.levels = 2\nmips.bake_clamp = inf",
+        "mips = 5\nformat = \"bc7\"",
+        "format = \"bc7\"\nalpha.threshold = 300",
+        "formt = 1\nalpha.policy = \"data\"\n\"alpha.policy\" = \"cutout\"",
+        "alpha.exact_opaque = \"yes\"\nencoder.channel_guard.r = true",
+        "resize = \"half\"\nformat = \"bc9\"",
+        "format = \"bc7\"\nreencode = \"yes\"",
+        "format = \"bc7\"\nsubtype = \"nrmal\"",
+        "format = \"bc7\"\nsubtype = { a = 1 }",
+        "format = \"bc7\"\nallow = \"DIM-NPOT\"",
+        "format = \"bc7\"\nallow = [\"DIM-NPOT\", \"DIM-SMAL\"]",
+        "format = \"bc7\"\nallow = [3]",
+        "validation = 5\nhelper.fills = [\"rmaos.r\", \"nope\"]\nhelper.role = \"opacity\"",
+        "helper = 5\npacking.fill.ao = 3",
+    ] {
+        let (_d, doc) = doc_with(&format!("[files.\"a/b.png\"]\n{lines}\n"));
+        assert!(!doc.skipped().is_empty(), "guard: {lines}");
+        let read = doc.config().unwrap().files["a/b.png"].clone();
+        for f in FIELD_PATHS.iter().copied().chain(["allow"]) {
+            let own = doc.file_value("a/b.png", f);
+            assert_eq!(own, at(&read, f), "{lines}: {f}");
+            assert_eq!(doc.effective_value("A/B.PNG", f), own, "{lines}: {f}");
+            assert!(own.is_none() || doc.written("a/b.png", f), "{lines}: {f}");
+        }
+    }
+    let (_d, doc) = doc_with("[files.\"a.png\"]\nmips = 5\nsubtype = { a = 1 }\n");
+    for (f, there) in [("mips.levels", true), ("subtype", true), ("format", false)] {
+        assert_eq!(doc.written("a.png", f), there, "{f}");
+    }
+
+    // The engine finds nothing in the exact entry and reads on; an edit still goes there.
+    let (_d, mut doc) = doc_with("[files.\"a.png\"]\nformt = 1\n[files.\"a\"]\nformat = \"bc7\"\n");
+    assert_eq!(doc.file_value("a.png", "format"), None);
+    assert_eq!(doc.effective_value("a.png", "format"), Some(json!("bc7")));
+    doc.set_file_value("a.png", "mips.levels", &json!(2));
+    assert_eq!(doc.effective_value("a.png", "format"), None);
+    assert!(doc
+        .text()
+        .starts_with("[files.\"a.png\"]\nformt = 1\nmips.levels = 2\n"));
+
+    assert!(doc.has_skipped(&["files"]) && doc.has_skipped(&["files", "a.png", "formt", "x"]));
+    assert!(!doc.has_skipped(&["files", "a"]) && !doc.has_skipped(&["export"]));
+}
+
+/// Note PV: each write changes the setting it is for and nothing beside it, byte for byte.
+#[test]
+fn a_write_leaves_the_text_beside_it_alone() {
+    use engine::presets::AlsoTarget;
+    type Edit = fn(&mut ProjectDoc);
+    const EXPORT: &str = "[export] # mine\n# why\nalso = [\"vanila\"] # typo\nskip = [\"g/a\", 3] # which\n\n[export.names]\npbr = \"Mine\" # shelf\nvanila = \"V\"\n\n[export.legacy]\nbrightnes = 1 # ?\nbrightness = 0.65 # mine\n";
+    const ALLOW: &str =
+        "[files.\"a.png\"]\nallow = [\n  \"DIM-NPOT\", # ok\n  \"NOPE\", # mine\n  3,\n]\n";
+    // One name to TOML, so a setting of its own beside the real one. The first of these files is refused as it stands, the
+    // second loads.
+    const QUOTED: &str = "[files.\"a.png\"]\nformt = 1\nalpha.policy = \"data\"\n\"alpha.policy\" = \"cutout\" # q\nformat = \"bc7\"\n";
+    const LOADS: &str =
+        "[files.\"a.png\"]\nalpha.policy = \"data\"\n\"alpha.policy\" = \"cutout\" # q\n";
+    let set: Edit = |p| p.set_file_value("a.png", "alpha.policy", &json!("remove"));
+    let clear: Edit = |p| p.clear_file_value("a.png", "alpha.policy");
+    let cases: [(&str, Edit, String); 14] = [
+        (QUOTED, set, QUOTED.replace("\"data\"", "\"remove\"")),
+        (LOADS, set, LOADS.replace("\"data\"", "\"remove\"")),
+        (
+            QUOTED,
+            clear,
+            QUOTED.replace("\nalpha.policy = \"data\"", ""),
+        ),
+        (LOADS, clear, LOADS.replace("\nalpha.policy = \"data\"", "")),
+        (
+            QUOTED,
+            |p| p.remove_written(&["files".into(), "a.png".into(), "alpha.policy".into()]),
+            QUOTED.replace("\"alpha.policy\" = \"cutout\" # q", "# q"),
+        ),
+        // Catches a table written again from the parsed config.
+        (
+            EXPORT,
+            |p| {
+                let mut c = p.export_config();
+                c.names.cm = Some("C".into());
+                p.set_export_config(&c);
+            },
+            EXPORT.replace("vanila = \"V\"\n", "vanila = \"V\"\ncm = \"C\"\n"),
+        ),
+        (
+            EXPORT,
+            |p| {
+                let mut c = p.export_config();
+                c.also = vec![AlsoTarget::Vanilla];
+                p.set_export_config(&c);
+            },
+            EXPORT.replace("vanila\"] # typo", "vanilla\"] # typo"),
+        ),
+        (
+            EXPORT,
+            |p| {
+                let mut c = p.export_config();
+                c.names.pbr = None;
+                p.set_export_config(&c);
+            },
+            EXPORT.replace("pbr = \"Mine\" # shelf\n", "# shelf\n"),
+        ),
+        // A pick may replace the text of that very setting, a value where the table belongs too.
+        (
+            "export = 3 # mine\n",
+            |p| {
+                let mut c = p.export_config();
+                c.also = vec![AlsoTarget::Cm];
+                p.set_export_config(&c);
+            },
+            "# mine\n[export]\nalso = [\"cm\"]\n".into(),
+        ),
+        (EXPORT, |p| p.rename_skip_also("g/a", "g/b"), EXPORT.into()),
+        // Catches a list written again from the codes Tessalith knows.
+        (
+            ALLOW,
+            |p| {
+                let mut c = p.allow("a.png");
+                c.insert(Code::DimSmall);
+                p.set_allow("a.png", &c);
+            },
+            ALLOW.replace("# ok\n", "# ok\n  \"DIM-SMALL\",\n"),
+        ),
+        (
+            ALLOW,
+            |p| p.set_allow("a.png", &Default::default()),
+            ALLOW.replace("[\n  \"DIM-NPOT\", # ok\n", "[ # ok\n"),
+        ),
+        // Catches a cleared field that takes the comments of its line and the table of its neighbour.
+        (
+            "[files.\"a.png\"]\n# why\nformat = \"bc7\" # beside\nformt = \"bc1\"\n",
+            |p| p.clear_file_value("a.png", "format"),
+            "[files.\"a.png\"]\n# why\n# beside\nformt = \"bc1\"\n".into(),
+        ),
+        (
+            "# above\npreset = \"cs-quality\" # beside\ntargt = \"cs\"\n",
+            |p| p.set_preset(None),
+            "# above\n# beside\ntargt = \"cs\"\n".into(),
+        ),
+    ];
+    for (text, edit, want) in cases {
+        let (_d, mut doc) = doc_with(text);
+        edit(&mut doc);
+        assert_eq!(doc.text(), want, "from\n{text}");
+        // Read back from text, as Undo, Redo and a reopened file do.
+        doc.restore(text);
+        assert_eq!(doc.text(), text);
+        doc.restore(&want);
+        assert_eq!(doc.text(), want);
+    }
+}
+
+/// Note PV: an edit of one face goes to the others field by field and code by code, and never to a face with text that
+/// can't be used. Catches a list copied whole, and a write into such a face.
+#[test]
+fn a_face_copy_moves_single_changes_and_spares_unusable_text() {
+    let own = "[files.\"nx.png\"]\nallow = [\"DIM-SMALL\"] # own\n";
+    let bad = "[files.\"py.png\"]\nmips.levels = 2\nallow = [\"NOPE\"] # mine\n";
+    let (_d, mut doc) = doc_with(&format!(
+        "[files.\"px.png\"]\nallow = [\"DIM-NPOT\"]\nmips.levels = 3\n{own}{bad}"
+    ));
+    let before = doc.entry_fields("px.png");
+    doc.set_allow("px.png", &[Code::FmtBc5Normal].into_iter().collect());
+    doc.clear_file_value("px.png", "mips.levels");
+    doc.set_file_value("px.png", "format", &json!("bc7"));
+    let faces = ["nx.png", "py.png"].map(String::from);
+    doc.copy_entry_changes("px.png", &before, &faces);
+    let text = doc.text();
+    assert!(text.ends_with(bad), "{text}");
+    assert_eq!(doc.file_value("nx.png", "format"), Some(json!("bc7")));
+    let codes = doc.allow("nx.png");
+    assert_eq!(codes, [Code::DimSmall, Code::FmtBc5Normal].into(), "{text}");
+    assert!(text.contains("# own"), "{text}");
 }
 
 /// Spec C12, review C5: Save is bound to the hash of the text it loaded, so an edit that keeps the file's size and

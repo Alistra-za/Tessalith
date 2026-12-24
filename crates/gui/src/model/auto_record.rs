@@ -449,6 +449,7 @@ impl AppModel {
         let mut promote = vec![];
         let listing = std::cell::OnceCell::new();
         let mut into_pbr = HashSet::new();
+        let spared = super::file_tables::spared(self);
         // shortcut: an automatic pick leaving PBR never reverts its own PBR normal (itself PBR evidence).
         // Revisit if a set stays in PBR after its other PBR maps are removed.
         if let Some(s) = sets.filter(|_| self.target == Target::Cs) {
@@ -461,6 +462,7 @@ impl AppModel {
                     continue;
                 };
                 if locked.contains_key(k)
+                    || spared(k)
                     || self.item(k).is_none_or(|i| i.kept_dds())
                     || !super::normal_follow::free_alpha_holders(
                         tables.alpha(k).into_iter(),
@@ -499,7 +501,7 @@ impl AppModel {
         for i in &self.items {
             let own = matches!(i.kind, ItemKind::Image | ItemKind::Dds)
                 && !matches!(i.status, ItemStatus::PackedInto(_) | ItemStatus::Skipped(_));
-            let Some(j) = i.job.as_ref().filter(|_| own) else {
+            let Some(j) = i.job.as_ref().filter(|_| own && !spared(&i.key)) else {
                 continue;
             };
             // Branch review #1: a Set pick's re-type is recorded too (the CLI never reads the pick), when it is the
@@ -575,7 +577,7 @@ impl AppModel {
                 });
             }
         }
-        drop(safe);
+        drop((safe, spared));
         // Note FI3: after a re-encode step still on top, the recording joins it (`set_reencode`).
         let mut join = self
             .reencode_follow

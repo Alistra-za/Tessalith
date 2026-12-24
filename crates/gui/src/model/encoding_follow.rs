@@ -128,12 +128,13 @@ impl AppModel {
         let fixed: HashMap<String, &Fixed> =
             fixed.iter().map(|f| (f.key.to_lowercase(), f)).collect();
         let mut out = vec![];
+        let spared = super::file_tables::spared(self);
         for i in &self.items {
             let Some(j) = &i.job else { continue };
             let st = j.profile.subtype;
             let e = requested_pair(&j.profile);
             let list = lists.entry(st).or_insert_with(|| allowed(st, self.target));
-            if list.is_empty() || list.contains(&e) {
+            if list.is_empty() || list.contains(&e) || spared(&i.key) {
                 continue;
             }
             let judged = (i.key.to_lowercase(), st, e);

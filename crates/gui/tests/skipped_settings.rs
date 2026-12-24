@@ -635,3 +635,685 @@ fn each_warning_row_is_marked_by_itself() {
     idle(&mut m);
     assert_eq!(m.export.summary.as_ref().unwrap().exit_code(), 0);
 }
+
+/// Types written by hand, so that opening records nothing.
+const TYPED: &str =
+    "[files.\"g/a.png\"]\nsubtype = \"diffuse\"\n\n[files.\"g/a_n.png\"]\nsubtype = \"normal\"\n";
+
+fn text_of(m: &AppModel) -> String {
+    m.project.as_ref().unwrap().text()
+}
+
+/// The clean project `g/a` opened again with `text` as its `sdc.toml`, which opening leaves as it is.
+#[track_caller]
+fn project(dir: &Path, text: &str) -> AppModel {
+    let mut m = ready_project(dir, &["a"]);
+    project_text(&mut m, dir, text);
+    assert_eq!(text_of(&m), text, "opening writes nothing");
+    assert!(!m.toml_unusable(), "{text}: {:?}", m.banner);
+    m
+}
+
+/// One blocker row for each kind of project setting that needs a choice, no route that writes with it open, and its
+/// button. Catches a file refused whole, a row lost or doubled, and a button that finds no text to remove.
+#[test]
+fn a_project_with_unusable_settings_opens_editable() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    let rule = "[[rules]]\nmatch.glob = \"zzz\"\noverrides.format = \"bc7\"\n\n";
+    for (bad, path) in [
+        ("target = \"skyrim\"\n", "target"),
+        ("targt = \"vanilla\"\n", "targt"),
+        ("preset = 3\n", "preset"),
+        ("prest = \"x\"\n", "prest"),
+        ("export = 3\n", "export"),
+        ("[exprt]\nalso = [\"cm\"]\n\n", "exprt"),
+        ("[export]\nalso = [\"cm\", \"vanila\"]\n\n", "export/also"),
+        ("[export]\nbogus = 1\n\n", "export/bogus"),
+        ("[export]\nskip = [\"a\", 3]\n\n", "export/skip"),
+        ("[export]\nnames = \"x\"\n\n", "export/names"),
+        ("[export.names]\npbr = 1\n\n", "export/names/pbr"),
+        ("inputs = 3\n", "inputs"),
+        ("[input.\"g/a.png\"]\nas = \"g/b.png\"\n\n", "input"),
+        ("[inputs]\n\"g/a.png\" = \"g/b.png\"\n\n", "inputs/g/a.png"),
+        ("[inputs.\"g/a.png\"]\nas = 3\n\n", "inputs/g/a.png"),
+        (
+            "[defaults]\nvalidation.mips = \"none\"\n\n",
+            "defaults/validation/mips",
+        ),
+        (
+            "[defaults]\n\"validation.mips\" = \"all\"\n\n",
+            "defaults/validation.mips",
+        ),
+        (
+            "[subtypes.glow]\nhelper.fills = []\n\n",
+            "subtypes/glow/helper",
+        ),
+        ("[files.\"g/z.png\"]\nhelper = 5\n\n", "files/g/z.png/helper"),
+        (
+            "[[rules]]\nmatch.glob = \"[\"\noverrides.validation.mips = \"all\"\n\n",
+            "rules/0",
+        ),
+        (
+            &format!("{rule}[[rules]]\nmatch.glob = \"zz\"\noverrides.format = \"bc7\"\noverrides.validation.mips = 1\n\n"),
+            "rules/1/overrides/validation/mips",
+        ),
+    ] {
+        let text = format!("{bad}{TYPED}");
+        project_text(&mut m, d.path(), &text);
+        assert!(!m.toml_unusable(), "{bad}: {:?}", m.banner);
+        assert_eq!(text_of(&m), text);
+        let rows = blocks(&m);
+        assert_eq!(rows.len(), 1, "{bad}: {rows:#?}");
+        let fixes = [&rows[0].fix, &rows[0].second_fix];
+        let button = fixes.into_iter().flatten().find_map(|f| match f {
+            Fix::UseDefault(p) => Some(p.clone()),
+            _ => None,
+        });
+        let button = button.unwrap_or_else(|| panic!("{bad}: no button"));
+        assert_eq!(button.join("/"), path, "{bad}");
+        assert_eq!(skipped_rows(&m).len(), 0, "{bad}: one row, not two");
+
+        support::export_through(&mut m);
+        idle(&mut m);
+        m.export_from_review();
+        idle(&mut m);
+        m.close_review();
+        assert!(m.review_gate().is_err(), "{bad}");
+        assert_eq!(support::dds_under(d.path()), 0, "{bad}");
+
+        let steps = m.history.undo.len();
+        m.use_default(&button);
+        idle(&mut m);
+        assert_eq!(m.history.undo.len(), steps + 1, "{bad}");
+        assert!(blocks(&m).is_empty(), "{bad}: {:#?}", blocks(&m));
+        assert!(m.review_gate().is_ok(), "{bad}: {:?}", m.review_gate());
+        assert!(text_of(&m).ends_with(TYPED), "{}", text_of(&m));
+        if bad.starts_with(rule) {
+            assert!(text_of(&m).starts_with(rule), "{}", text_of(&m));
+        }
+        m.undo();
+        idle(&mut m);
+        assert_eq!(text_of(&m), text, "{bad}");
+        assert_eq!(blocks(&m).len(), 1, "{bad}");
+    }
+}
+
+/// The user's own pick or reset of a setting settles its row, and a value the engine can't use is never the edit's doing.
+#[test]
+fn picking_or_resetting_clears_the_row() {
+    type Edit = fn(&mut AppModel);
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    let own = |line: &str| {
+        TYPED.replace(
+            "subtype = \"diffuse\"\n",
+            &format!("subtype = \"diffuse\"\n{line}\n"),
+        )
+    };
+    let cases: [(String, Edit, &str); 7] = [
+        (
+            format!("target = \"vanila\"\n{TYPED}"),
+            |m| m.set_target(engine::config::Target::Cs),
+            "target = \"cs\"\n",
+        ),
+        (
+            format!("preset = 3 # mine\n{TYPED}"),
+            |m| m.set_preset(None),
+            "# mine\n[files",
+        ),
+        (
+            format!("[export]\nalso = [\"vanila\"] # why\n\n{TYPED}"),
+            |m| m.set_also_tick(AlsoTarget::Vanilla, true),
+            "also = [\"vanilla\"] # why\n",
+        ),
+        (
+            own("format = \"bc9\" # why"),
+            |m| m.set_field("g/a.png", "format", serde_json::json!("bc1")),
+            "format = \"bc1\" # why\n",
+        ),
+        (
+            own("format = \"bc9\" # why"),
+            |m| m.clear_field("g/a.png", "format"),
+            "# why\n",
+        ),
+        (
+            own("alpha.exact_opaque = true\nencoder.channel_guard.a = false"),
+            |m| m.clear_field("g/a.png", "encoder.channel_guard"),
+            "subtype = \"diffuse\"\n\n",
+        ),
+        (
+            TYPED.replace("\"diffuse\"", "\"difuse\" # why"),
+            |m| m.set_field("g/a.png", "subtype", serde_json::json!("diffuse")),
+            "subtype = \"diffuse\" # why\n",
+        ),
+    ];
+    for (text, edit, want) in cases {
+        project_text(&mut m, d.path(), &text);
+        assert_eq!(text_of(&m), text, "opening writes nothing");
+        let rows = blocks(&m).len() + skipped_rows(&m).len();
+        assert_eq!(rows, 1, "{text}");
+        edit(&mut m);
+        idle(&mut m);
+        let now = text_of(&m);
+        assert!(now.contains(want), "{now}");
+        assert_eq!(skipped_rows(&m).len() + blocks(&m).len(), 0, "{now}");
+        m.undo();
+        idle(&mut m);
+        assert_eq!(text_of(&m), text);
+        assert_eq!(skipped_rows(&m).len() + blocks(&m).len(), 1, "{text}");
+    }
+}
+
+/// Catches a row that waits for the full plan, and one that goes before the user's edit is planned at all.
+#[test]
+fn a_fixed_text_drops_its_row_at_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(
+        d.path(),
+        &TYPED.replace("\"diffuse\"\n", "\"diffuse\"\nalpha.threshold = 300\n"),
+    );
+    assert_eq!(skipped_rows(&m).len(), 1);
+    m.hold_plan_results = true;
+    m.set_field("g/a.png", "alpha.threshold", serde_json::json!(90));
+    assert!(skipped_rows(&m).is_empty(), "{:#?}", skipped_rows(&m));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        m.poll();
+        let held = m.take_held();
+        let mut partials = held
+            .into_iter()
+            .filter(|x| matches!(x, sdc_gui::worker::WorkerMsg::Partial { .. }));
+        if let Some(partial) = partials.next() {
+            m.handle_held(partial);
+            break;
+        }
+        assert!(std::time::Instant::now() < end, "no partial plan");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(skipped_rows(&m).is_empty());
+    let job = m.item("g/a.png").unwrap().job.as_ref().unwrap();
+    assert_eq!(job.profile.alpha.threshold, 90, "the partial landed");
+}
+
+/// Undo, Redo and the crash recovery bring the text back with its row. Catches a list that outlives the text it was
+/// made from.
+#[test]
+fn undo_redo_and_recovery_bring_it_back() {
+    let d = tempfile::tempdir().unwrap();
+    let line = "targt = \"vanilla\" # mine\n";
+    let text = format!("{line}{TYPED}");
+    let mut m = project(d.path(), &text);
+    let row = |m: &AppModel| (blocks(m).len(), m.review_gate().is_err());
+    assert_eq!(row(&m), (1, true));
+    m.use_default(&["targt".into()]);
+    idle(&mut m);
+    assert_eq!(row(&m), (0, false));
+    let without = text_of(&m);
+    assert_eq!(without, format!("# mine\n{TYPED}"));
+    m.undo();
+    idle(&mut m);
+    assert_eq!((text_of(&m), row(&m)), (text.clone(), (1, true)));
+    m.redo();
+    idle(&mut m);
+    assert_eq!((text_of(&m), row(&m)), (without.clone(), (0, false)));
+    m.save().unwrap();
+
+    let toml = d.path().join("textures/sdc.toml");
+    std::fs::File::options()
+        .write(true)
+        .open(&toml)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400))
+        .unwrap();
+    sdc_gui::crash_log::write_recovery_one(&toml, &text).unwrap();
+    let mut m = support::opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    idle(&mut m);
+    assert_eq!((text_of(&m), row(&m)), (text, (1, true)));
+    m.undo();
+    idle(&mut m);
+    assert_eq!((text_of(&m), row(&m)), (without, (0, false)));
+}
+
+/// No edit of another setting touches the text: through Save, Undo, Redo and a reopened file. `NOTE` stands for the
+/// comment beside each.
+#[test]
+fn skipped_text_survives_the_edits_beside_it() {
+    use engine::config::{ColorTag, Format, ResizeMode};
+    type Edit = fn(&mut AppModel);
+    const A: &str = "g/a.png";
+    let cases: [(&str, Edit); 9] = [
+        ("color.tag = \"sgrb\" # NOTE", |m| {
+            m.set_format(A, Format::Bc3, ColorTag::Unorm)
+        }),
+        ("format = \"bc7\"\ncolor.tag = \"sgrb\" # NOTE", |m| {
+            m.clear_field(A, "format")
+        }),
+        ("encoder.bc7_weights = \"alfa\" # NOTE", |m| {
+            m.set_format(A, Format::Bc3, ColorTag::Unorm)
+        }),
+        (
+            "encoder.channel_guard.r = true\nencoder.channel_guard.x = 1 # NOTE",
+            |m| m.clear_field(A, "encoder.channel_guard"),
+        ),
+        (
+            "encoder.bc7_weights = \"linear\"\nencoder.perceptual = \"yes\" # NOTE",
+            |m| m.clear_field(A, "encoder.bc7_weights"),
+        ),
+        ("resize_relative_to = \"slot9\" # NOTE", |m| {
+            m.set_own_size(A, ResizeMode::Half)
+        }),
+        ("resize = \"half\"\nformt = \"bc1\" # NOTE", |m| {
+            m.reset_all_settings(&[A.into()])
+        }),
+        ("allow = [\"NOPE\"] # NOTE", |m| {
+            m.decide(
+                A,
+                sdc_gui::model::Answer::Acknowledge(engine::codes::Code::DimSmall),
+            )
+        }),
+        ("mips.bake_clmp = 0.3 # NOTE", |m| {
+            m.set_field(A, "mips.levels", serde_json::json!(2))
+        }),
+    ];
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    for (lines, edit) in cases {
+        let text = TYPED.replace("\"diffuse\"\n", &format!("\"diffuse\"\n{lines}\n"));
+        project_text(&mut m, d.path(), &text);
+        assert_eq!(text_of(&m), text, "opening writes nothing");
+        let bad = lines.lines().last().unwrap();
+        let kept = |t: &str| {
+            let code = bad.split_once(" = ").unwrap().1;
+            t.matches("NOTE").count() == 1
+                && (t.contains(bad)
+                    || (bad.starts_with("allow") && t.contains("\"NOPE\"") && !code.is_empty()))
+        };
+        edit(&mut m);
+        idle(&mut m);
+        let after = text_of(&m);
+        assert_ne!(after, text, "{lines}: the edit did nothing");
+        assert!(kept(&after), "{lines}:\n{after}");
+        m.undo();
+        idle(&mut m);
+        assert_eq!(text_of(&m), text, "{lines}: Undo");
+        m.redo();
+        idle(&mut m);
+        assert_eq!(text_of(&m), after, "{lines}: Redo");
+        m.save().unwrap();
+        let file = d.path().join("textures/sdc.toml");
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap(),
+            after,
+            "{lines}: Save"
+        );
+        m.reload_documents();
+        idle(&mut m);
+        assert_eq!(text_of(&m), after, "{lines}: reopened");
+    }
+}
+
+/// Six cube files with codes and comments of their own. Catches a face's text lost to a copy from the first, and **Use the
+/// default** repeated on the others.
+#[test]
+fn cube_faces_keep_their_own_text() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("textures/g");
+    std::fs::create_dir_all(&dir).unwrap();
+    let faces = ["px", "nx", "py", "ny", "pz", "nz"];
+    let mut entries = vec![];
+    for (i, f) in faces.iter().enumerate() {
+        image::RgbImage::from_pixel(16, 16, image::Rgb([30 + 40 * i as u8, 20, 10]))
+            .save(dir.join(format!("chrome_e_{f}.png")))
+            .unwrap();
+        entries.push(format!(
+            "[files.\"g/chrome_e_{f}.png\"]\nsubtype = \"cubemap\"\nformt = {i} # of {f}\nallow = [\"DIM-SMALL\", \"NOPE\"]\n\n"
+        ));
+    }
+    let text = entries.concat();
+    std::fs::write(d.path().join("textures/sdc.toml"), &text).unwrap();
+    let mut m = support::opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    idle(&mut m);
+    assert_eq!(text_of(&m), text, "opening writes nothing");
+    let key = "g/chrome_e_px.png";
+    assert!(m.item(key).unwrap().job.as_ref().unwrap().cube.is_some());
+    m.set_field(key, "cubemap.yaw", serde_json::json!(90));
+    idle(&mut m);
+    let (first, rest) = text.split_once("\n\n").unwrap();
+    let now = text_of(&m);
+    assert!(now.starts_with(first) && now.ends_with(rest), "{now}");
+    m.undo();
+    idle(&mut m);
+    m.use_default(&["files".into(), key.into(), "formt".into()]);
+    idle(&mut m);
+    assert_eq!(
+        text_of(&m),
+        text.replace("formt = 0 # of px\n", "# of px\n")
+    );
+}
+
+/// An automatic write that the text stops must not start a plan that wants to write it again.
+#[test]
+fn planning_settles_over_unusable_text() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    support::colour(&d.path().join("textures/g/a_rmaos.png"), 120);
+    let normal = "[files.\"g/a_n.png\"]\n";
+    let pbr = "[files.\"g/a.png\"]\nsubtype = \"pbr_albedo\"\n\n[files.\"g/a_rmaos.png\"]\nsubtype = \"rmaos\"\n\n";
+    for text in [
+        "files = 5\n".to_string(),
+        "[files]\n\"g/a.png\" = 5\n\"g/a_n.png\" = 5\n\"g/a_rmaos.png\" = 5\n".into(),
+        format!("{pbr}{normal}subtype = {{ a = 1 }}\n"),
+        format!("{pbr}{normal}subtype = \"nrmal\"\n"),
+        // The normal of a PBR set, which the recorder would write as `pbr_normal`.
+        format!("{pbr}{normal}formt = \"bc7\"\n"),
+        format!("{pbr}{normal}alpha = 5\n"),
+    ] {
+        std::fs::write(d.path().join("textures/sdc.toml"), &text).unwrap();
+        let plans = m.generation();
+        m.reload_documents();
+        idle(&mut m);
+        assert!(!m.toml_unusable(), "{text}: {:?}", m.banner);
+        assert!(
+            m.generation() - plans <= 2,
+            "{text}: {}",
+            m.generation() - plans
+        );
+        assert_eq!(text_of(&m), text, "nothing is written");
+        assert!(!m.is_dirty(), "{text}");
+        let listed = m.sets_doc.as_ref().unwrap().text();
+        assert!(!listed.contains("pbr_normal"), "{text}: {listed}");
+        let (plans, rev) = (m.generation(), m.project.as_ref().unwrap().rev());
+        m.replan();
+        idle(&mut m);
+        assert_eq!(m.generation() - plans, 1, "{text}");
+        assert_eq!(m.project.as_ref().unwrap().rev(), rev, "{text}");
+    }
+    project_text(&mut m, d.path(), pbr);
+    assert!(text_of(&m).contains("pbr_normal"), "guard: {}", text_of(&m));
+}
+
+/// Note PV: the clean-up of a format the type doesn't allow leaves an entry with text that can't be used alone.
+#[test]
+fn a_format_is_not_cleaned_up_beside_unusable_text() {
+    for (bad, cleaned) in [("", true), ("formt = 1 # mine\n", false)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = ready_project(d.path(), &["a"]);
+        // PBR albedo is sRGB only.
+        let typed = "[files.\"g/a.png\"]\nsubtype = \"pbr_albedo\"\nformat = \"bc7\"\ncolor.tag = \"unorm\"\n";
+        project_text(&mut m, d.path(), &format!("{typed}{bad}"));
+        assert_eq!(!text_of(&m).contains("bc7"), cleaned, "{}", text_of(&m));
+        assert!(text_of(&m).contains(bad));
+    }
+}
+
+/// An automatic type written once the user removed the text must not go into, or be listed for, the Undo state that
+/// still has it.
+#[test]
+fn undo_past_an_automatic_type_brings_the_text_back() {
+    let key = "g/a_n.png";
+    let diffuse = "[files.\"g/a.png\"]\nsubtype = \"diffuse\"\n";
+    let field = TYPED.replace("\"normal\"\n", "{ a = 1 } # mine\n");
+    let entry = format!("[files]\n\"{key}\" = 5 # mine\n\n{diffuse}");
+    for (text, path) in [
+        (field, &["files", key, "subtype"][..]),
+        (entry, &["files", key]),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = ready_project(d.path(), &["a"]);
+        std::fs::write(d.path().join("textures/sdc-project.toml"), "[project]\n").unwrap();
+        project_text(&mut m, d.path(), &text);
+        let listed = |m: &AppModel| m.sets_doc.as_ref().unwrap().text().contains(key);
+        assert_eq!((text_of(&m), listed(&m)), (text.clone(), false), "guard");
+        let path: Vec<String> = path.iter().map(|s| s.to_string()).collect();
+        m.use_default(&path);
+        idle(&mut m);
+        let typed = m.project.as_ref().unwrap().file_value(key, "subtype");
+        assert_eq!(typed, Some(serde_json::json!("normal")), "guard");
+        assert!(listed(&m), "guard");
+        m.undo();
+        // Before the plan too, which would prune the list: a Save can come first.
+        for planned in [false, true] {
+            if planned {
+                idle(&mut m);
+            }
+            assert_eq!(text_of(&m), text, "{planned}");
+            let sets = m.sets_doc.as_ref().unwrap().text();
+            assert!(!listed(&m), "{planned}: {sets}");
+        }
+    }
+}
+
+/// Catches a question inside the writes that reads the half-written text.
+#[test]
+fn a_batch_over_unusable_text_reads_the_file_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a", "u"]);
+    let text = format!("{TYPED}\n{}", TYPED.replace("g/a", "g/u"));
+    let bad = text.replace(
+        "\"diffuse\"\n",
+        "\"diffuse\"\nformt = 1\nmips.levels = \"x\"\n",
+    );
+    project_text(&mut m, d.path(), &bad);
+    let keys = ["g/a.png".to_string(), "g/u.png".into()];
+    let parses = sdc_gui::project::config_parses();
+    let op = sdc_gui::model::bulk::BulkOp::Set(serde_json::json!(3));
+    m.apply_bulk_edit(&keys, "mips.levels", op);
+    idle(&mut m);
+    assert_eq!(text_of(&m), bad.replace("\"x\"", "3"));
+    assert_eq!(sdc_gui::project::config_parses() - parses, 1);
+}
+
+/// Text where a table belongs leaves an edit no place, so the edit says why. Catches an edit that replaces the text, and
+/// one that is dropped in silence.
+#[test]
+fn an_edit_with_no_place_says_why() {
+    use engine::config::{ColorTag, Format, RdoLevel};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    type Edit = fn(&mut AppModel);
+    let format: Edit = |m| m.set_format("g/a.png", Format::Bc3, ColorTag::Unorm);
+    let levels: Edit = |m| m.set_field("g/a.png", "mips.levels", serde_json::json!(3));
+    let reencode: Edit = |m| m.set_reencode(&["g/a.png".to_string()], true);
+    let rdo: Edit = |m| m.set_rdo(RdoLevel::Light);
+    let entry = "[files]\n\"g/a.png\" = 5 # mine\n";
+    let field = "[files.\"g/a.png\"]\nsubtype = \"diffuse\"\nmips = 5 # mine\n";
+    let defaults = "[defaults]\nencoder = 5 # mine\n";
+    for (n, (text, edit)) in [
+        (entry, format),
+        (entry, levels),
+        (entry, reencode),
+        (field, levels),
+        (defaults, rdo),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        project_text(&mut m, d.path(), text);
+        let (before, steps) = (text_of(&m), m.history.undo.len());
+        assert!(before.contains("5 # mine"), "guard {n}: {before}");
+        m.status_line.clear();
+        m.messages.clear();
+        edit(&mut m);
+        let said: Vec<_> = m.messages.entries().map(|e| e.text.clone()).collect();
+        let said = format!("{}{}", m.status_line, said.concat());
+        assert!(said.contains("can't be used"), "{n}: {said}");
+        idle(&mut m);
+        assert_eq!((text_of(&m), m.history.undo.len()), (before, steps), "{n}");
+    }
+    // One file with no place doesn't stop the others.
+    project_text(&mut m, d.path(), entry);
+    m.set_reencode(&["g/a.png".to_string(), "g/a_n.png".into()], true);
+    assert!(text_of(&m).contains("\"g/a.png\" = 5 # mine\n"));
+    assert!(m.reencode_on("g/a_n.png") && !m.reencode_on("g/a.png"));
+}
+
+/// What the scanned meshes say is written into a file's entry, or else not used: `sdc convert` reads no scan. Catches a
+/// verdict sent for an entry the recorder leaves alone.
+#[test]
+fn a_mesh_verdict_that_cannot_be_written_is_not_planned() {
+    for (bad, used) in [("", true), ("formt = 1\n", false), ("alpha = 5\n", false)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = ready_project(d.path(), &["u"]);
+        support::half_alpha(&d.path().join("textures/g/a.png"));
+        let text = format!("[files.\"g/a.png\"]\nsubtype = \"diffuse\"\n{bad}");
+        std::fs::write(d.path().join("textures/sdc.toml"), &text).unwrap();
+        m.request_reload();
+        idle(&mut m);
+        let profile = |m: &AppModel| m.item("g/a.png").unwrap().job.clone().unwrap().profile;
+        let before = (profile(&m), text_of(&m));
+        let tested = engine::shader::MeshAlpha {
+            blend: false,
+            test: true,
+            threshold: 100,
+        };
+        m.mesh_alpha = [("textures/g/a".to_string(), vec![tested])].into();
+        m.scan_store_unsettled = true;
+        m.replan();
+        idle(&mut m);
+        let changed = (profile(&m) != before.0, text_of(&m) != before.1);
+        assert_eq!(changed, (used, used), "{bad:?}: {}", text_of(&m));
+    }
+}
+
+/// Catches a raw read of the text by a copy, a count or a reset arrow.
+#[test]
+fn a_skipped_value_is_not_copied_or_counted() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a", "u"]);
+    let types = format!("{TYPED}\n{}", TYPED.replace("g/a", "g/u"));
+    let bad = "\"diffuse\"\nformat = \"bc9\"\nalpha.threshold = 300\nmips.levels = 3\n";
+    project_text(&mut m, d.path(), &types.replacen("\"diffuse\"\n", bad, 1));
+    let before = text_of(&m);
+    let fields = ["format", "alpha.threshold", "mips.levels"].map(String::from);
+    m.apply_copy_settings("g/a.png", &["g/u.png".into()], &fields);
+    idle(&mut m);
+    let p = m.project.as_ref().unwrap();
+    let copied: Vec<_> = p.entry_fields("g/u.png").into_keys().collect();
+    assert_eq!(copied, ["mips.levels", "subtype"]);
+    assert!(text_of(&m).starts_with(before.split_once("\n\n").unwrap().0));
+    assert!(!m.row_owns("g/a.png").alpha);
+
+    // A type that can't be used is no answer yet: the suggestion fills it.
+    let text = types.replacen("\"diffuse\"", "\"difuse\"", 1);
+    let mut m = AppModel::new(m.settings.clone(), None, support::session());
+    std::fs::write(d.path().join("textures/sdc.toml"), &text).unwrap();
+    m.accept = engine::policy::AcceptSuggestions::None;
+    m.open_folder(d.path().join("textures"));
+    idle(&mut m);
+    assert_eq!(m.undecided(), 1);
+    m.accept_all_suggestions();
+    idle(&mut m);
+    assert_eq!(m.undecided(), 0);
+    assert_eq!(text_of(&m), types);
+}
+
+/// Ruling F: a bad project value that a rule of the user config hides. Catches a change of what is written.
+#[test]
+fn a_hidden_bad_value_changes_no_output() {
+    let user = "[[rules]]\nmatch = {}\noverrides.alpha.threshold = 90\n";
+    let hashes = |project: &str| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = with_user(d.path(), user);
+        project_text(&mut m, d.path(), project);
+        assert!(!m.toml_unusable(), "{:?}", m.banner);
+        let job = |k: &str| m.item(k).unwrap().job.clone().unwrap().profile;
+        let out = ["g/a.png", "g/a_n.png"].map(|k| serde_json::to_string(&job(k)).unwrap());
+        (out, skipped_rows(&m).len(), blocks(&m).len())
+    };
+    let (want, 0, 0) = hashes(TYPED) else {
+        panic!("premise")
+    };
+    let bad = format!("[defaults]\nalpha.threshold = 300\n\n{TYPED}");
+    assert_eq!(hashes(&bad), (want, 1, 0));
+}
+
+/// The three faults the panel used to show on a file (Note PV): each is a warning row, and the file is planned.
+#[test]
+fn a_bad_code_number_or_type_is_a_warning_row() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    let own = |line: &str| TYPED.replace("\"diffuse\"\n", &format!("\"diffuse\"\n{line}\n"));
+    for (text, says) in [
+        (
+            own("allow = [\"DIM-SMAL\"]"),
+            "\"allow = DIM-SMAL\": unknown code",
+        ),
+        (
+            format!("[defaults]\nalpha.threshold = 300\n\n{TYPED}"),
+            "\"alpha.threshold = 300\": not a value",
+        ),
+        (
+            TYPED.replace("\"normal\"", "\"nrmal\""),
+            "\"subtype = nrmal\": not a value",
+        ),
+    ] {
+        project_text(&mut m, d.path(), &text);
+        let rows = skipped_rows(&m);
+        assert_eq!(rows.len(), 1, "{text}: {rows:#?}");
+        assert!(rows[0].text.contains(says), "{}", rows[0].text);
+        assert!(m.items.iter().all(|i| i.job.is_some()));
+        assert!(m.review_gate().is_ok(), "a warning holds nothing back");
+        assert_eq!(text_of(&m), text);
+    }
+}
+
+/// A pin: it passes on the code before Note PV's project half too. Catches a list, a plan, an undo step, a reading of the
+/// file or a byte more than a usable project had.
+#[test]
+fn a_project_that_loads_is_as_it_was() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a", "u"]);
+    let text = "# My mod\npreset = \"cs-quality\"\ntarget = \"cs\" # shelf\n\n[defaults]\nmips.filter = \"box\"   # soft\n\n[export]\nnames.pbr = \"Mine\"\n\n[[rules]]\nmatch = { glob = \"**/u*\" }\noverrides = { mips = { levels = 3 } }\n\n# by hand\n[files.\"g/a.png\"]\nsubtype = \"diffuse\"\nformat = \"bc7\"\ncolor.tag = \"unorm\"\nallow = [\"DIM-NPOT\"]\n\n[files.\"G/A_N\"]\nsubtype = \"normal\" # stem\nalpha.policy = \"data\"\n\n[files.\"g/u.png\"]\nsubtype = \"diffuse\"\n\n[files.\"g/u_n.png\"]\nsubtype = \"normal\"\n";
+    let plans = m.generation();
+    project_text(&mut m, d.path(), text);
+    let opened = m.generation() - plans;
+    assert_eq!(text_of(&m), text);
+    assert!(m.skipped_settings().is_empty() && !m.has_problem_rows());
+
+    let strict = engine::presets::ConfigFile::parse(text, "sdc.toml").unwrap();
+    assert_eq!(m.request().unwrap().project_config_inline, Some(strict));
+
+    let parses = sdc_gui::project::config_parses();
+    let plans = m.generation();
+    let steps = m.history.undo.len();
+    m.set_field("g/a.png", "alpha.threshold", serde_json::json!(90));
+    idle(&mut m);
+    m.clear_field("g/a.png", "format");
+    idle(&mut m);
+    m.set_field("g/a_n.png", "mips.levels", serde_json::json!(4));
+    idle(&mut m);
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    idle(&mut m);
+    let after = text
+        .replace(
+            "format = \"bc7\"\ncolor.tag = \"unorm\"\nallow = [\"DIM-NPOT\"]\n",
+            "allow = [\"DIM-NPOT\"]\nalpha.threshold = 90\n",
+        )
+        .replace(
+            "alpha.policy = \"data\"\n",
+            "alpha.policy = \"data\"\nmips.levels = 4\n",
+        );
+    let outside_export = |t: &str| {
+        let at = t.find("[export").unwrap()..t.find("[[rules]]").unwrap();
+        (
+            t[..at.start].trim_end().to_string(),
+            t[at.end..].to_string(),
+        )
+    };
+    assert_eq!(outside_export(&text_of(&m)), outside_export(&after));
+    let written: toml::Table = text_of(&m).parse().unwrap();
+    let export = toml::toml! { also = ["vanilla"] names.pbr = "Mine" };
+    assert_eq!(written["export"], toml::Value::Table(export));
+    assert_eq!(m.history.undo.len() - steps, 4);
+    assert_eq!(
+        sdc_gui::project::config_parses() - parses,
+        4,
+        "one reading an edit"
+    );
+    eprintln!(
+        "plans: {opened} to open, {} for four edits",
+        m.generation() - plans
+    );
+    assert_eq!((opened, m.generation() - plans), (1, 4));
+}

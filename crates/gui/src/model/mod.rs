@@ -79,7 +79,7 @@ use engine::codes::Code;
 use engine::config::{
     AlphaPolicy, GreenConvention, RdoLevel, ResizeMode, ResizeRelativeTo, Subtype, Target,
 };
-use engine::config_clean::{ChoiceId, Skipped};
+use engine::config_clean::{ChoiceId, Origin, Skipped};
 use engine::outcome::{FileKind, Omission};
 use engine::policy::{AcceptSuggestions, SourceStamp};
 use engine::presets::{default_preset_for, ConfigFile, PresetRegistry};
@@ -134,12 +134,22 @@ pub fn counts_toward_badge(w: &engine::codes::Warning) -> bool {
 }
 
 /// What `AppModel::export_hold` reads.
-#[derive(PartialEq)]
 struct HoldKey {
     skipped: Arc<[Skipped]>,
     revision: u64,
     target: Target,
 }
+
+impl PartialEq for HoldKey {
+    fn eq(&self, o: &Self) -> bool {
+        // The list by its place: it can be long, and this is asked every frame.
+        Arc::ptr_eq(&self.skipped, &o.skipped)
+            && (self.revision, self.target) == (o.revision, o.target)
+    }
+}
+
+/// `AppModel::skipped_settings`, beside the plan's list and the document's that it joins.
+type JoinedSkips = [Arc<[Skipped]>; 3];
 
 /// Why a plan runs. An open starts with "Planning…" and then counts "Analysing n / m files…"; a re-plan after the
 /// user's edit says "Re-checking after your change"; every other re-plan, Undo and Redo included, says "Re-checking".
@@ -1452,6 +1462,7 @@ pub struct AppModel {
     pub(crate) fuzz_note: Option<auto_record::FuzzNote>,
     /// Note PV: `PlanView::skipped` of the last full plan.
     plan_skipped: Arc<[Skipped]>,
+    joined_skips: std::cell::RefCell<Option<JoinedSkips>>,
     hold_cache: std::cell::RefCell<Option<(HoldKey, Option<String>)>>,
     /// Export was clicked while sources had changed: it starts when the fresh plan arrives.
     export_after_plan: bool,
@@ -1898,6 +1909,7 @@ impl AppModel {
             fuzz_switch_checked: false,
             fuzz_note: None,
             plan_skipped: Default::default(),
+            joined_skips: Default::default(),
             hold_cache: Default::default(),
             last_inputs: None,
             landed_membership: Vec::new(),
@@ -2244,6 +2256,7 @@ impl AppModel {
         req.recursive = true;
         req.accept = self.accept;
         req.project_config_inline = Some(project.config().ok()?);
+        req.project_skips = project.skipped().to_vec();
         req.user_config.clone_from(&self.user_config);
         req.user_presets.clone_from(&self.user_presets);
         let (edits, paths) = sets::plan_outputs(self, &sets::views(self), game);
@@ -2390,10 +2403,27 @@ impl AppModel {
         &self,
     ) -> std::collections::BTreeMap<String, Vec<engine::shader::MeshAlpha>> {
         if self.recording_held() {
-            Default::default()
-        } else {
-            self.mesh_alpha.clone()
+            return Default::default();
         }
+        let mut sent = self.mesh_alpha.clone();
+        // Note PV: nor a verdict on a file whose entry the recorder leaves alone.
+        if self
+            .project
+            .as_ref()
+            .is_some_and(|p| p.has_skipped(&["files"]))
+        {
+            let spared = file_tables::spared(self);
+            for i in self.items.iter().filter(|i| spared(&i.key)) {
+                // As a diffuse, whatever its type is now: the key must not come and go with what it decides.
+                let key = i.job.as_ref().and_then(|j| {
+                    engine::shader::colour_mesh_key(&j.game_path, &j.output, Some(Subtype::Diffuse))
+                });
+                if let Some(k) = key {
+                    sent.remove(&k);
+                }
+            }
+        }
+        sent
     }
 
     /// Note NR9: the read evidence the request carries: only for keys the recorder could write, so the plan, like
@@ -5843,6 +5873,7 @@ impl AppModel {
             .as_ref()
             .filter(|_| listed)
             .map(|t| shared_alpha::listed_without_data(t, s));
+        p.freeze(true);
         f(p, s);
         let mut post = None;
         if let Some(h) = &held {
@@ -5855,6 +5886,9 @@ impl AppModel {
         if let Some(b) = start.as_ref().filter(|_| changed) {
             let t = post.unwrap_or_else(|| shared_alpha::Tables::of(p));
             self.follow_shared(b, &t);
+        }
+        if let Some(p) = self.project.as_mut() {
+            p.freeze(false);
         }
         if let Some(files_edit) = self.record_step(label, merge, before, dirty, previous_type_alpha)
         {
@@ -6019,11 +6053,13 @@ impl AppModel {
             inherited.encoder.perceptual |= held;
             let shown = (current && !hides).then_some(&inherited);
             let writes = fields::weighting_writes(row, &w, shown, own_p.as_ref(), own_w.as_ref());
-            for (f, v) in [("encoder.perceptual", writes.0), (row, writes.1)] {
-                match v {
-                    Some(v) => tables.set(p, f, &v),
-                    None => tables.clear(p, &[f]),
-                }
+            match writes.0 {
+                Some(v) => tables.set_beside(p, "encoder.perceptual", &v),
+                None => tables.clear(p, &["encoder.perceptual"]),
+            }
+            match writes.1 {
+                Some(v) => tables.set(p, row, &v),
+                None => tables.reset(p, row, &["encoder.perceptual"]),
             }
         });
     }
@@ -6121,7 +6157,8 @@ impl AppModel {
             match f {
                 history::Follow::FormatReset { key: k } => {
                     let left = profile_of(self, k)
-                        .is_some_and(|p| fields::field_hidden(&p, fields::BC1_WEIGHTING));
+                        .is_some_and(|p| fields::field_hidden(&p, fields::BC1_WEIGHTING))
+                        && !file_tables::spared(self)(k);
                     if left {
                         let l = label
                             .get_or_insert_with(|| field_step_label("Reset", "format"))
@@ -6137,6 +6174,7 @@ impl AppModel {
                         let Some(line) = self
                             .preset_pin_line(k, *f)
                             .filter(|_| self.format_write_ok(k, "format", &json!([f, t])))
+                            .filter(|_| !file_tables::spared(self)(k))
                         else {
                             continue;
                         };
@@ -6718,7 +6756,7 @@ impl AppModel {
         let tables = self.row_tables(item, "format");
         self.edit("Format", move |p| {
             tables.set(p, "format", &json!(f));
-            tables.set(p, "color.tag", &json!(tag));
+            tables.set_beside(p, "color.tag", &json!(tag));
             // Notes CP, NF4: a weighting row's weights mean nothing on a format it hides on, so they go with it.
             for row in [fields::WEIGHTING, fields::BC1_WEIGHTING] {
                 if !fields::weighting_applies(row, f) {
@@ -6758,7 +6796,7 @@ impl AppModel {
                 off: tables.off(doc, f),
             };
             own.format_off = tables.off(doc, "format");
-            own.ack_off = tables.acknowledge_off();
+            own.ack_off = tables.acknowledge_off(doc);
             own.parallax = state("alpha.parallax");
             own.fills = pack_fills::channel_roles(pack.kind)
                 .map(|r| r.map_or_else(Default::default, |r| state(&pack_fills::fill_field(r))));
@@ -6783,7 +6821,7 @@ impl AppModel {
             .is_some_and(|j| j.profile.resize_relative_to != ResizeRelativeTo::Own);
         self.edit(&field_step_label("Change", "resize"), move |d| {
             d.set_exact_file_value(&k, "resize", &json!(mode));
-            if relative {
+            if relative && !d.has_skipped(&file_tables::place(&k, "resize_relative_to")) {
                 d.set_exact_file_value(&k, "resize_relative_to", &json!(ResizeRelativeTo::Own));
             }
         });
@@ -6794,7 +6832,9 @@ impl AppModel {
     pub fn clear_own_size(&mut self, item: &str) {
         let own = self.file_tables(item).own;
         self.edit(&field_step_label("Reset", "resize"), move |d| {
-            file_tables::clear_own(d, &own, &out_size::SIZE_FIELDS)
+            let [size, relative] = out_size::SIZE_FIELDS;
+            own.iter().for_each(|t| d.clear_field_in(t, size));
+            file_tables::clear_own(d, &own, &[relative])
         });
     }
 
@@ -6813,7 +6853,7 @@ impl AppModel {
     /// Note JI5: the slot row's reset: drop the item's own `alpha.policy`, so the preset's or the proposal applies.
     pub fn clear_alpha(&mut self, item: &str) {
         let tables = self.row_tables(item, "alpha.policy");
-        self.edit("Alpha", move |d| tables.clear(d, &["alpha.policy"]));
+        self.edit("Alpha", move |d| tables.reset(d, "alpha.policy", &[]));
     }
 
     /// Note PP: whether a flow packed into `item` decides `field`, so no edit of its own entry reaches it.
@@ -6890,7 +6930,7 @@ impl AppModel {
             // Task 6g: the guard's A is one setting under two names; the entry keeps the one the row writes, so a
             // hand-written `encoder.channel_guard.a` there can never disagree with it (the engine refuses that).
             if field == "alpha.exact_opaque" {
-                tables.clear(p, &[fields::GUARD_A_ALIAS]);
+                tables.reset(p, fields::GUARD_A_ALIAS, &[]);
             }
         });
     }
@@ -6906,7 +6946,7 @@ impl AppModel {
         // Note JI4: the BC3 Effort row's ↺ clears both search fields, as one step.
         if field == fields::BC3_SEARCH {
             return self.edit("Reset Effort", move |p| {
-                tables.clear(p, file_tables::row_fields(&field))
+                tables.reset(p, fields::BC3_SEARCH, &[])
             });
         }
         // As `edit`: a read-only `sdc.toml` ignores it.
@@ -6929,18 +6969,10 @@ impl AppModel {
         }
         let label = field_step_label("Reset", field);
         let guard_a = !self.packed_field(item_key, "alpha.exact_opaque");
-        // Note PP: a packed flow decides the guard's A, which the whole `channel_guard` table holds too, by its alias.
-        const GUARD_A: [&str; 3] = [
-            fields::CHANNEL_GUARD,
-            "alpha.exact_opaque",
-            fields::GUARD_A_ALIAS,
-        ];
+        // Note PP: a packed flow decides the guard's A.
+        const GUARD_A: [&str; 2] = ["alpha.exact_opaque", fields::GUARD_A_ALIAS];
         self.edit_docs(&label, merge, true, move |p, _| {
-            for f in file_tables::row_fields(&field) {
-                if guard_a || !GUARD_A.contains(f) {
-                    tables.clear(p, &[f]);
-                }
-            }
+            tables.reset(p, field, if guard_a { &[] } else { &GUARD_A });
         });
     }
 
@@ -6959,7 +6991,8 @@ impl AppModel {
             Answer::Green(g) => ("channels.green_convention", json!(g)),
             Answer::Acknowledge(c) => {
                 let tables = self.row_tables(item_key, "allow");
-                if let Some(why) = tables.acknowledge_off() {
+                let doc = self.project.as_ref();
+                if let Some(why) = doc.and_then(|d| tables.acknowledge_off(d)) {
                     return self.refuse(item_key, "allow", why);
                 }
                 return self.edit("Decide", move |p| tables.acknowledge(p, c));
@@ -7071,17 +7104,32 @@ impl AppModel {
         self.project.as_ref()?.preset()
     }
 
-    /// Note PV: every setting Tessalith left out, for the rows and the export's gate. Read every frame: the list is
-    /// the last plan's own.
-    // The project's own entries join it when `ProjectDoc` reads a file that needs cleaning; until then such a file is
-    // refused whole.
+    /// Note PV: every setting Tessalith left out, for the rows and the export's gate: the project's as the document is
+    /// now, so a fixed one is gone at once, and the other files' of the last plan. Read every frame, joined once per change
+    /// of either.
     pub fn skipped_settings(&self) -> Arc<[Skipped]> {
-        self.plan_skipped.clone()
+        let own = self
+            .project
+            .as_ref()
+            .map(ProjectDoc::skipped)
+            .unwrap_or_default();
+        if own.is_empty() {
+            return self.plan_skipped.clone();
+        }
+        let mut joined = self.joined_skips.borrow_mut();
+        if let Some([plan, doc, all]) = &*joined {
+            if Arc::ptr_eq(plan, &self.plan_skipped) && Arc::ptr_eq(doc, &own) {
+                return all.clone();
+            }
+        }
+        let all: Arc<[Skipped]> = (own.iter().chain(&*self.plan_skipped)).cloned().collect();
+        *joined = Some([self.plan_skipped.clone(), own, all.clone()]);
+        all
     }
 
     /// A choice of kind `id` waits for the user, so a pick of the value shown is a decision too (Note PV).
     pub(crate) fn choice_open(&self, id: ChoiceId) -> bool {
-        self.plan_skipped
+        self.skipped_settings()
             .iter()
             .any(|s| s.is_open() && s.choice == Some(id))
     }
@@ -7091,8 +7139,9 @@ impl AppModel {
     /// project. Read every frame, built once per project revision, plan and mode.
     pub fn export_hold(&self) -> Option<String> {
         self.root.as_ref()?;
+        let skipped = self.skipped_settings();
         let key = HoldKey {
-            skipped: self.plan_skipped.clone(),
+            skipped: skipped.clone(),
             revision: self.project_revision(),
             target: self.target,
         };
@@ -7101,7 +7150,7 @@ impl AppModel {
                 return hold.clone();
             }
         }
-        let hold = match self.plan_skipped.iter().find(|s| s.is_open()) {
+        let hold = match skipped.iter().find(|s| s.is_open()) {
             Some(s) => Some(bottom::first_do(s)),
             None => self.check_also_names().err(),
         };
@@ -7145,7 +7194,8 @@ impl AppModel {
 
     /// Note PV, **Use the default**: take the text at `path` out of `sdc.toml`, one undo step.
     pub fn use_default(&mut self, path: &[String]) {
-        self.edit("Use the default", |p| p.remove_written(path));
+        // Not `edit`: the other faces of a cube have text of their own, which nobody asked to remove.
+        self.record_doc_edit("Use the default", None, true, |p, _| p.remove_written(path));
     }
 
     /// Pick the project's preset (`None`: the target's default), one undo step, re-planned. Note NC5 (P1): the step
@@ -7207,6 +7257,10 @@ impl AppModel {
         } else {
             Some(level)
         };
+        if project.blocked(&["defaults", "encoder", "rdo"]) {
+            self.status_line = file_tables::BLOCKED.into();
+            return;
+        }
         self.edit("Archive size", move |p| p.set_rdo_default(value));
     }
 
@@ -7220,7 +7274,11 @@ impl AppModel {
         project: &ProjectDoc,
     ) -> Option<(PresetRegistry, ConfigFile, Option<ConfigFile>)> {
         let user = match self.user_config.as_deref() {
-            Some(path) if path.try_exists().ok()? => Some(ConfigFile::load(path).ok()?),
+            Some(path) if path.try_exists().ok()? => {
+                let text = std::fs::read_to_string(path).ok()?;
+                let file = path.display().to_string();
+                Some(ConfigFile::read(&text, &file, Origin::User).ok()?.0)
+            }
             _ => None,
         };
         let mut registry = PresetRegistry::builtin().ok()?;

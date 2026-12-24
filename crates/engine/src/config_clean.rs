@@ -53,8 +53,6 @@ pub struct Choice {
     pub id: ChoiceId,
     /// Why it isn't skipped with only a warning.
     pub reason: &'static str,
-    /// What is used until the user decides.
-    pub meanwhile: &'static str,
     /// What to write, after the word "write".
     pub write: &'static str,
 }
@@ -63,67 +61,56 @@ pub static CHOICES: [Choice; 11] = [
     Choice {
         id: ChoiceId::Target,
         reason: "it decides which game the files are written for",
-        meanwhile: "the one set elsewhere, or the default",
         write: "target = \"cs\" or target = \"vanilla\"",
     },
     Choice {
         id: ChoiceId::Preset,
         reason: "it decides the settings of every file",
-        meanwhile: "the one set elsewhere, or the default",
         write: "preset = \"<preset id>\"",
     },
     Choice {
         id: ChoiceId::Also,
         reason: "it decides which folders are written",
-        meanwhile: "a plain export",
         write: "also = [\"vanilla\", \"cm\"] (or only one) in [export]",
     },
     Choice {
         id: ChoiceId::Skip,
         reason: "it decides which sets are written",
-        meanwhile: "no set is left out",
         write: "skip = [\"<set id>\"] in [export]",
     },
     Choice {
         id: ChoiceId::Names,
         reason: "it decides which folders are written",
-        meanwhile: "the default folder names",
         write: "pbr, vanilla or cm = \"<folder name>\" in [export.names]",
     },
     Choice {
         id: ChoiceId::Alias,
         reason: "it decides the name and folder a file is written to",
-        meanwhile: "the file's own name",
         write: "as = \"<path>\" in [inputs.\"<file>\"]",
     },
     Choice {
         id: ChoiceId::UserExport,
         reason: "it was meant to decide where files are written",
-        meanwhile: "it is ignored",
         write: "it in the project's sdc.toml instead",
     },
     Choice {
         id: ChoiceId::Checks,
         reason: "without it, less may be checked",
-        meanwhile: "the one set elsewhere, or the default",
         write: "validation.mips = \"all\" or validation.mips = \"smallest\"",
     },
     Choice {
         id: ChoiceId::Fills,
         reason: "it decides which channels of other files are filled",
-        meanwhile: "the suggested channels",
         write: "helper.fills = [\"<channel>\"] ([] for none)",
     },
     Choice {
         id: ChoiceId::PresetBase,
         reason: "without it, it is another preset",
-        meanwhile: "the preset isn't loaded",
         write: "base = \"<preset id>\", and target = \"cs\" or \"vanilla\" if it is for one game",
     },
     Choice {
         id: ChoiceId::Quoted,
         reason: "in quotes it can't be told which setting it is",
-        meanwhile: "it is ignored",
         write: "it without the quotes",
     },
 ];

@@ -1364,7 +1364,7 @@ fn each_choice_is_marked() {
     for c in &CHOICES {
         assert!(met.contains(&c.id), "{:?} was never marked", c.id);
         assert!(std::ptr::eq(c.id.row(), c));
-        assert!(![c.reason, c.meanwhile, c.write].contains(&""));
+        assert!(![c.reason, c.write].contains(&""));
     }
     assert!(met.iter().all(|id| CHOICES.iter().any(|c| c.id == *id)));
 

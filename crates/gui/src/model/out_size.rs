@@ -259,8 +259,11 @@ fn beats_pick(doc: &ProjectDoc, table: &str) -> bool {
 
 /// The table a size pick writes in `doc`, or why there is none.
 pub(super) fn size_write(doc: &ProjectDoc, t: &FileTables) -> Result<String, &'static str> {
-    t.write(|k| beats_pick(doc, k), SIZE_NO_NAME, SIZE_SHARED)
-        .cloned()
+    let table = t.write(|k| beats_pick(doc, k), SIZE_NO_NAME, SIZE_SHARED)?;
+    match super::file_tables::blocked(doc, table, "resize") {
+        Some(why) => Err(why),
+        None => Ok(table.clone()),
+    }
 }
 
 impl AppModel {

@@ -945,7 +945,12 @@ fn choice_text(m: &AppModel, s: &Skipped, id: ChoiceId) -> String {
             let mode = label.split_once(" (").map_or(label, |(name, _)| name);
             format!("pick a mode, Tessalith uses {mode}")
         }
-        ChoiceId::Preset => format!("pick a preset, Tessalith uses {}", m.batch_preset),
+        ChoiceId::Preset => {
+            // The first plan of a folder has not landed: it names none yet.
+            let planned = Some(m.batch_preset.as_str()).filter(|p| !p.is_empty());
+            let used = planned.unwrap_or_else(|| engine::presets::default_preset_for(m.target));
+            format!("pick a preset, Tessalith uses {used}")
+        }
         ChoiceId::Also => "fix it, Tessalith plans without Also export".into(),
         ChoiceId::Skip => "fix it, Tessalith leaves out no set".into(),
         ChoiceId::Names => "fix it, Tessalith uses the default folder names".into(),
@@ -1814,7 +1819,7 @@ fn still_pinned(
     key: &str,
     (format, tag): (engine::config::Format, engine::config::ColorTag),
 ) -> bool {
-    let own = |field| p.file_value(key, field);
+    let own = |field| p.effective_value(key, field);
     own("format").and_then(|v| serde_json::from_value(v).ok()) == Some(format)
         && own("color.tag").and_then(|v| serde_json::from_value(v).ok()) == Some(tag)
 }

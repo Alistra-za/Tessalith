@@ -624,7 +624,7 @@ pub(super) fn fix_click(
             let on = m
                 .project
                 .as_ref()
-                .and_then(|d| d.file_value(k, "channels.reconstruct_z"))
+                .and_then(|d| d.effective_value(k, "channels.reconstruct_z"))
                 == Some(json!(true));
             // DP7d: after Rebuild Z the exported file is still short until the next export.
             let done = on.then_some(crate::model::bottom::QUEUED_REBUILD_Z);

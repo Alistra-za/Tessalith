@@ -126,7 +126,7 @@ impl super::AppModel {
         let retyped = self
             .project
             .as_ref()
-            .and_then(|d| d.file_value(item, "subtype"))
+            .and_then(|d| d.effective_value(item, "subtype"))
             .is_some_and(|v| v != serde_json::json!(Subtype::Normal));
         !retyped && self.retype_for(item) == Retype::Yes
     }

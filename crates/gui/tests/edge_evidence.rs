@@ -199,6 +199,21 @@ fn no_scan_or_no_row_sends_and_writes_nothing() {
     assert!(!f.edge_row());
 }
 
+/// Note PV: text in the file's entry that can't be used keeps the recorder out, so the plan is the CLI's, which reads no
+/// scan. Catches a hint sent for an edge that is never written.
+#[test]
+fn an_entry_with_unusable_text_gets_no_edge() {
+    let text = format!("{AUTO}\n[files.\"a/wall.png\"]\nsubtype = \"diffuse\"\nformt = 1 # mine\n");
+    let mut f = open(&["a/wall.png"], &text);
+    scan(&f.db, &[(WALL, &[0, 0])]);
+    f.read_scan();
+    assert!(f.hints().is_empty(), "{:?}", f.hints());
+    assert_eq!(f.m.project.as_ref().unwrap().text(), text);
+    let job = f.m.item("a/wall.png").unwrap().job.clone().unwrap();
+    let cli = cli_job(&f.root, &text.replace("formt = 1 # mine\n", ""));
+    assert_eq!(job.profile, cli.profile);
+}
+
 #[test]
 fn evidence_a_project_cannot_say_is_not_sent_or_written() {
     // U clamps and V wraps, then the meshes disagree on both axes: neither fits one `mips.edge`.

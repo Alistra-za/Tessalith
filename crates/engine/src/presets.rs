@@ -381,8 +381,17 @@ impl ConfigFile {
         file: &str,
         origin: Origin,
     ) -> Result<(ConfigFile, Vec<Skipped>), PresetError> {
-        let judged = |c: ConfigFile| judge(&c, origin).map(|()| c);
-        match Self::parse(text, file).and_then(judged) {
+        Self::read_judged(text, file, origin, |c| judge(&c, origin).map(|()| c))
+    }
+
+    /// [`Self::read`] with `judged` in place of `judge`, for a caller that keeps what it judged before.
+    pub fn read_judged(
+        text: &str,
+        file: &str,
+        origin: Origin,
+        judged: impl Fn(ConfigFile) -> Result<ConfigFile, PresetError>,
+    ) -> Result<(ConfigFile, Vec<Skipped>), PresetError> {
+        match Self::parse(text, file).and_then(&judged) {
             Ok(c) => Ok((c, vec![])),
             Err(refusal) => typed_config(config_table(text, file)?, origin, file)
                 .and_then(|(c, skipped)| Ok((judged(c)?, skipped)))

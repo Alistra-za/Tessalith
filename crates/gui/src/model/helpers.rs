@@ -178,7 +178,7 @@ impl AppModel {
         let hand = self
             .project
             .as_ref()
-            .and_then(|p| p.file_value(key, FILLS_FIELD))
+            .and_then(|p| p.effective_value(key, FILLS_FIELD))
             .and_then(|v| engine::helper::fills_value(&v));
         match hand {
             Some(v) if h.fills_hand_set => v,
@@ -187,6 +187,10 @@ impl AppModel {
     }
 
     fn helper_edit(&mut self, label: &str, key: &str, field: &'static str, v: Option<Value>) {
+        let off = v.as_ref().and_then(|_| self.row_off(key, field));
+        if let Some(why) = off {
+            return self.refuse(key, field, why);
+        }
         let k = key.to_string();
         self.edit(label, move |p| match v {
             Some(v) => p.set_file_value(&k, field, &v),
@@ -198,6 +202,9 @@ impl AppModel {
     /// share no target, so a change to or from it clears `helper.fills` in the same step, in every table of this file
     /// alone.
     pub fn set_helper_role(&mut self, key: &str, role: Option<HelperRole>) {
+        if let Some(why) = role.and_then(|_| self.row_off(key, ROLE_FIELD)) {
+            return self.refuse(key, ROLE_FIELD, why);
+        }
         let k = key.to_string();
         // The engine applies every table that names the file in key order: the last one with the field decides.
         let tables = |p: &ProjectDoc, k: &str| {

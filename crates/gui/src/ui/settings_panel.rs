@@ -2914,7 +2914,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
             none: model
                 .project
                 .as_ref()
-                .and_then(|p| p.file_value(key, engine::helper::ROLE_FIELD))
+                .and_then(|p| p.effective_value(key, engine::helper::ROLE_FIELD))
                 .is_some_and(|v| v == json!("none")),
         }
     });

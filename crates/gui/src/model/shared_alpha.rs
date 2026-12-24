@@ -251,7 +251,8 @@ pub(super) fn rows(m: &AppModel, views: &[SetView]) -> Vec<(String, Result<Strin
                 .single_input_table(key, &inputs)
                 .and_then(|(table, _)| {
                     lock_refusal(owner, Some(SlotKind::Normal))?;
-                    Ok(table)
+                    let blocked = super::file_tables::blocked(p, &table, "alpha.policy");
+                    blocked.map_or(Ok(table), |why| Err(why.into()))
                 });
             Some((key.clone(), table))
         })
@@ -329,7 +330,11 @@ fn landed(m: &AppModel) -> Arc<Landed> {
 /// An automatic subtype edit uses the same one-input destination as Keep alpha.
 pub(super) fn safe_subtype_write(m: &AppModel) -> impl Fn(&str) -> bool + '_ {
     let landed = std::cell::LazyCell::new(|| landed(m));
+    let spared = super::file_tables::spared(m);
     move |key| {
+        if spared(key) {
+            return false;
+        }
         let Some(p) = &m.project else {
             return false;
         };
@@ -374,10 +379,11 @@ fn keep_table(key: &str, spelled: impl Fn(&str) -> Vec<String>) -> Result<String
 }
 
 /// The recorder also uses these tables to read the held subtype and alpha of each normal.
-pub(super) fn subtype_write_guard(
-    m: &AppModel,
-    tables: impl std::borrow::Borrow<Tables>,
-) -> impl Fn(&str) -> bool {
+pub(super) fn subtype_write_guard<'a>(
+    m: &'a AppModel,
+    tables: impl std::borrow::Borrow<Tables> + 'a,
+) -> impl Fn(&str) -> bool + 'a {
+    let spared = super::file_tables::spared(m);
     let cubes = m.cube_face_keys();
     let inputs = input_matches(m, &cubes);
     // edit_docs copies the primary face's edit to all five secondary tables in the same step.
@@ -391,7 +397,9 @@ pub(super) fn subtype_write_guard(
         .map(|(key, _)| key)
         .collect();
     move |key| {
-        !unsafe_cubes.contains(key) && tables.borrow().single_input_table(key, &inputs).is_ok()
+        !spared(key)
+            && !unsafe_cubes.contains(key)
+            && tables.borrow().single_input_table(key, &inputs).is_ok()
     }
 }
 
@@ -877,7 +885,7 @@ fn changes(
         if free && !already_data(&f, b.sub.get(k), tables, k) {
             // N9-m: a safe stem table is for Keep alpha; Share owns only full-name tables.
             if let Ok((t, InputMatch::Full(Some(st)))) = tables.single_input_table(k, &inputs) {
-                if tangent(st) {
+                if tangent(st) && !p.has_skipped(&["files", &t]) {
                     c.write.push(t);
                 }
             }
@@ -893,6 +901,7 @@ fn changes(
             && !names(k, &now_f)
             && !names(k, &unsure_f)
             && !sh.blind
+            && !p.has_skipped(&["files", k])
             && match inputs.get(&k.to_lowercase()) {
                 None => true,
                 Some(InputMatch::Full(Some(st))) => tangent(*st) && tables.typed_normal(k),

@@ -18,6 +18,8 @@ use std::collections::{BTreeMap, HashMap};
 
 /// Why an edit is off where a shared table would still decide the field after it.
 const SHARED: &str = "A [files] table in sdc.toml that also matches another texture decides this setting. Change it there.";
+/// Note PV: why an edit is off where a value stands in the place of the table it would write to.
+pub(super) const BLOCKED: &str = "sdc.toml has text that can't be used where this setting belongs. Fix or remove it there, then click Reload.";
 /// Why an edit is off where every name of the texture is another's too.
 const NO_NAME: &str = "sdc.toml has no name for this texture alone, so a setting made here would change another texture too.";
 
@@ -33,8 +35,7 @@ pub(crate) fn uses_applied(job: Option<&ResolvedJob>, field: &str) -> bool {
 
 /// The fields the row `field` stands for: its edits write some of them and its reset clears them all.
 pub(super) fn row_fields<'a>(field: &'a &'a str) -> &'a [&'a str] {
-    const GUARD: [&str; 6] = [
-        CHANNEL_GUARD,
+    const GUARD: [&str; 5] = [
         GUARD_FIELDS[0].0,
         GUARD_FIELDS[1].0,
         GUARD_FIELDS[2].0,
@@ -49,6 +50,44 @@ pub(super) fn row_fields<'a>(field: &'a &'a str) -> &'a [&'a str] {
         CHANNEL_GUARD => &GUARD,
         "alpha.exact_opaque" => &["alpha.exact_opaque", GUARD_A_ALIAS],
         _ => std::slice::from_ref(field),
+    }
+}
+
+/// Whether `f`, one of the row `field`'s fields, is another row's setting too, which this row's reset only takes along.
+fn paired(field: &str, f: &str) -> bool {
+    f != field && matches!(f, "color.tag" | "encoder.perceptual")
+}
+
+/// The place of `field` in the `[files]` table spelled `table`, as `ProjectDoc::blocked` takes it.
+pub(super) fn place<'a>(table: &'a str, field: &'a str) -> Vec<&'a str> {
+    let at = ["files", table].into_iter();
+    at.chain(field.split('.')).collect()
+}
+
+/// `BLOCKED` where an edit of `field` in the table spelled `table` has no place to write to.
+pub(super) fn blocked(doc: &ProjectDoc, table: &str, field: &str) -> Option<&'static str> {
+    doc.blocked(&place(table, field)).then_some(BLOCKED)
+}
+
+/// Note PV, the one rule for automatic writes: whether `key`'s entry, or one of a six-file cube's, holds text that can't be
+/// used. Such an entry is left alone, asked before anything is listed or noted.
+pub(super) fn spared(m: &AppModel) -> impl Fn(&str) -> bool + '_ {
+    let faces = std::cell::LazyCell::new(|| {
+        let cubes = m.cube_face_keys().into_iter();
+        cubes.collect::<HashMap<String, Vec<String>>>()
+    });
+    move |key| {
+        let Some(doc) = m.project.as_ref().filter(|d| d.has_skipped(&["files"])) else {
+            return false;
+        };
+        let own = match m.row_tables(key, "format") {
+            RowTables::Key(k) => doc.entry_has_skipped(&k),
+            RowTables::Own(t) => {
+                let mut all = t.own.iter().chain(&t.write);
+                all.any(|t| doc.has_skipped(&["files", t]))
+            }
+        };
+        own || (faces.get(key)).is_some_and(|f| f.iter().any(|f| doc.entry_has_skipped(f)))
     }
 }
 
@@ -109,7 +148,7 @@ pub(super) fn row_value(
     if uses_applied(job, f) {
         table_value(doc, job, item, f)
     } else {
-        doc.file_value(item, f)
+        doc.effective_value(item, f)
     }
 }
 
@@ -181,18 +220,24 @@ pub(crate) enum RowTables<'a> {
 impl RowTables<'_> {
     /// Why the row `field` takes no edit: there is no table of the texture's own, or a shared one would still decide.
     pub(crate) fn off(&self, doc: &ProjectDoc, field: &str) -> Option<&'static str> {
-        let RowTables::Own(t) = self else { return None };
-        let beats = |k: &str| {
-            let fields = row_fields(&field);
-            fields.iter().any(|f| exact(doc, k, f).is_some())
+        let fields = row_fields(&field);
+        let table = match self {
+            RowTables::Key(k) => doc.file_table_key(k).unwrap_or_else(|| k.to_string()),
+            RowTables::Own(t) => {
+                let beats = |k: &str| fields.iter().any(|f| exact(doc, k, f).is_some());
+                match t.write(beats, NO_NAME, SHARED) {
+                    Ok(w) => w.clone(),
+                    Err(why) => return Some(why),
+                }
+            }
         };
-        t.write(beats, NO_NAME, SHARED).err()
+        fields.iter().find_map(|f| blocked(doc, &table, f))
     }
 
     /// The value the engine takes for the field `f` from these tables.
     pub(super) fn value(&self, doc: &ProjectDoc, f: &str) -> Option<Value> {
         match self {
-            RowTables::Key(k) => doc.file_value(k, f),
+            RowTables::Key(k) => doc.effective_value(k, f),
             RowTables::Own(t) => last_value(doc, t.all.iter(), f),
         }
     }
@@ -230,10 +275,42 @@ impl RowTables<'_> {
         }
     }
 
+    /// `set` along with another edit: text there that can't be used stays (Note PV).
+    pub(super) fn set_beside(&self, doc: &mut ProjectDoc, f: &str, v: &Value) {
+        let table = match self {
+            RowTables::Key(k) => doc.file_table_key(k).unwrap_or_else(|| k.to_string()),
+            RowTables::Own(t) => t.write.clone().unwrap_or_default(),
+        };
+        if !doc.has_skipped(&place(&table, f)) {
+            self.set(doc, f, v);
+        }
+    }
+
+    /// Clears `fields` along with another edit: text there that can't be used stays (Note PV).
     pub(super) fn clear(&self, doc: &mut ProjectDoc, fields: &[&str]) {
         match self {
-            RowTables::Key(k) => fields.iter().for_each(|f| doc.clear_file_value(k, f)),
+            RowTables::Key(k) => {
+                for f in fields {
+                    if doc.file_value(k, f).is_some() {
+                        doc.clear_file_value(k, f);
+                    }
+                }
+            }
             RowTables::Own(t) => clear_own(doc, &t.own, fields),
+        }
+    }
+
+    /// The user's own reset of the row `field`, whose text goes whatever it is, all but `keep`'s.
+    pub(super) fn reset(&self, doc: &mut ProjectDoc, field: &str, keep: &[&str]) {
+        for f in row_fields(&field).iter().filter(|f| !keep.contains(f)) {
+            if paired(field, f) {
+                self.clear(doc, &[f]);
+                continue;
+            }
+            match self {
+                RowTables::Key(k) => doc.clear_file_value(k, f),
+                RowTables::Own(t) => t.own.iter().for_each(|t| doc.clear_field_in(t, f)),
+            }
         }
     }
 
@@ -256,8 +333,12 @@ impl RowTables<'_> {
     }
 
     /// Whether an acknowledgement has no table to go to, and why.
-    pub(crate) fn acknowledge_off(&self) -> Option<&'static str> {
-        matches!(self, RowTables::Own(t) if t.write.is_none()).then_some(NO_NAME)
+    pub(crate) fn acknowledge_off(&self, doc: &ProjectDoc) -> Option<&'static str> {
+        match self {
+            RowTables::Own(FileTables { write: None, .. }) => Some(NO_NAME),
+            RowTables::Own(FileTables { write: Some(w), .. }) => blocked(doc, w, "allow"),
+            RowTables::Key(_) => self.off(doc, "allow"),
+        }
     }
 
     /// Why `reset_all` has nothing to take from a texture that has settings: they are all in tables it shares. The names
