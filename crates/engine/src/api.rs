@@ -4923,8 +4923,8 @@ impl Engine {
                                 .map_or(String::new(), |(d, _)| format!("{d}/"));
                             // The output's file name too, in the first source's extension (`virtual_input_as`).
                             let ext = Path::new(&r).extension().and_then(|e| e.to_str());
+                            // `KeyForms` takes the extension off: the bare stem would lose what follows a dot in it.
                             rels.push(format!("{dir}{stem}.{}", ext.unwrap_or("png")));
-                            rels.push(format!("{dir}{stem}"));
                         }
                     }
                     None => rels.extend(rel_of_path(&j.input)),

@@ -692,3 +692,32 @@ fn a_channel_edit_keeps_the_list_of_a_helper_with_two_entries() {
     idle(&mut m);
     assert_eq!(both(&m), before);
 }
+
+/// A borrowed map feeds a channel on its suggestion, because its own list can't be used and its own set packs nothing.
+/// Catches another source, or none, picked over that list without a word.
+#[test]
+fn a_channel_edit_names_the_unusable_list_of_a_borrowed_map() {
+    const LENT: &str = "a/rock_roughness.png";
+    let d = tempfile::tempdir().unwrap();
+    let toml = format!("[files.\"a/rock_rmaos\"]\npacking.enabled = false\n[files.\"{LENT}\"]\nhelper.fills = [\"rmaos.r\", \"?\"] # mine\n");
+    let files = ["a/rock.png", LENT, "b/stone.png", "b/stone_ao.png"];
+    let mut m = support::textures_fixture(d.path(), &files, &toml);
+    m.edit_docs("t", None, true, |_, s| s.add_share("b/stone", LENT));
+    idle(&mut m);
+    let job = m.item("b/stone_rmaos").unwrap().job.as_ref().unwrap();
+    let from = &job.pack.as_ref().unwrap().channels[0];
+    assert!(
+        matches!(from, engine::pack::ChannelSource::Source { path, .. } if path.ends_with(LENT)),
+        "premise: {from:?}"
+    );
+    let before = both(&m);
+    for pick in [Some("b/stone_ao.png"), None] {
+        m.set_channel_helper("b/stone_rmaos", 0, pick);
+        assert_eq!(both(&m), before, "{pick:?}");
+        let said = last_message(&m);
+        assert!(
+            said.contains(&format!("files.{LENT}.helper.fills")),
+            "{said}"
+        );
+    }
+}

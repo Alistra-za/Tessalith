@@ -490,10 +490,10 @@ impl AppModel {
     /// set packs it, which can be the other output than this one. Nothing is written, and a message says why, where another
     /// helper's list can't be used or `helper`'s has no place to go to (Note PV).
     pub fn set_channel_helper(&mut self, packed_key: &str, channel: u8, helper: Option<&str>) {
-        let Some(kind) = self
+        let Some((kind, now)) = self
             .item(packed_key)
             .and_then(|i| i.job.as_ref()?.pack.as_ref())
-            .map(|p| p.kind)
+            .map(|p| (p.kind, p.channels.get(channel as usize).cloned()))
         else {
             return;
         };
@@ -503,6 +503,8 @@ impl AppModel {
         };
         let same = |t: &FillTarget| t.named_for(kind.suffix()) == target;
         let mut writes: Vec<(String, Vec<FillTarget>)> = vec![];
+        // The helper that feeds the channel without a list that says so: its own list may be the one that can't be used.
+        let mut unlisted = None;
         for (key, ..) in channel_helpers(self, packed_key) {
             let Some(h) = self.item(&key).and_then(|i| i.helper.clone()) else {
                 continue;
@@ -513,12 +515,15 @@ impl AppModel {
             if helper == Some(key.as_str()) {
                 list.push(target);
             } else if !held {
+                if matches!(&now, Some(ChannelSource::Source { path, .. }) if *path == h.path) {
+                    unlisted = Some(key);
+                }
                 continue;
             }
             writes.push((key, list));
         }
         let off = self.project.as_ref().and_then(|p| {
-            writes.iter().find_map(|(k, _)| {
+            let listed = writes.iter().find_map(|(k, _)| {
                 let tables = RowTables::Key(k.as_str().into());
                 let other = || {
                     let place = tables.skipped(p, FILLS_FIELD)?;
@@ -526,6 +531,11 @@ impl AppModel {
                 };
                 let why = tables.why(p, FILLS_FIELD).map(|w| w.to_string());
                 Some((k.clone(), why.or_else(other)?))
+            });
+            listed.or_else(|| {
+                let k = unlisted?;
+                let place = RowTables::Key(k.as_str().into()).skipped(p, FILLS_FIELD)?;
+                Some((k, unusable(&place)))
             })
         });
         if let Some((key, why)) = off {
