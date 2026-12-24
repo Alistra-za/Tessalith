@@ -1690,7 +1690,7 @@ fn check_standalone_backup(late_backup: bool) {
 
 mod about_tessalith {
     use super::*;
-    use sdc_gui::model::shell::{args, ShellRequest};
+    use sdc_gui::model::shell::{command_line, ShellRequest};
     use sdc_gui::model::Dialog;
     use sdc_gui::ui::about::{self, About};
 
@@ -1742,8 +1742,8 @@ mod about_tessalith {
     fn a_url_request_hands_explorer_the_url_alone() {
         let url = format!("{TREE}v3.4.0");
         assert_eq!(
-            args(&ShellRequest::Url(url.clone())),
-            vec![std::ffi::OsString::from(url)]
+            command_line(&ShellRequest::Url(url.clone())),
+            std::ffi::OsString::from(url)
         );
     }
 

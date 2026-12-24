@@ -1,18 +1,18 @@
 //! Explorer requests (Task 5, items 6 and 14; DECISIONS AG34): open a folder, or open a folder with a file selected.
 //! The model queues a [`ShellRequest`]; the app spawns it ([`spawn`]), so tests see the queue and never start
-//! Explorer. The arguments are built by pure functions with no shell involved.
+//! Explorer. The command line is built by a pure function with no shell involved.
 use super::export::Row;
 use super::AppModel;
 use std::ffi::OsString;
 use std::fs::FileType;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellRequest {
-    /// `explorer.exe <folder>`.
+    /// `explorer.exe "<folder>"`.
     Open(PathBuf),
-    /// `explorer.exe /select,<file>`.
+    /// `explorer.exe /select,"<file>"`.
     Reveal(PathBuf),
     /// `explorer.exe <url>`: Explorer hands it to the default browser. Only `ui::about` builds one, from its fixed
     /// GitHub address and a checked tag or commit, so no user text reaches the command line.
@@ -24,20 +24,36 @@ fn windows_path(p: &Path) -> PathBuf {
     p.components().collect()
 }
 
-/// The ONE argument that selects `file`: `/select,` and the path together. A path with spaces or commas stays inside
-/// it, so `Command::arg` quotes the whole argument and Explorer reads everything after the first comma as the path.
-pub fn select_arg(file: &Path) -> OsString {
-    let mut a = OsString::from("/select,");
-    a.push(windows_path(file));
-    a
+/// `path` in quotes, which no Windows path can hold.
+fn quoted(path: &Path) -> OsString {
+    let mut q = OsString::from("\"");
+    q.push(path);
+    q.push("\"");
+    q
 }
 
-/// The arguments `explorer.exe` gets for `req`.
-pub fn args(req: &ShellRequest) -> Vec<OsString> {
+/// What follows `explorer.exe` on its command line. Explorer splits that line itself, at commas too, and opens
+/// Documents for a quoted `"/select,<path>"`, which `Command::arg` makes of a path with a space. So only the path is
+/// quoted, and the line is handed over as it is.
+pub fn command_line(req: &ShellRequest) -> OsString {
     match req {
-        ShellRequest::Open(dir) => vec![windows_path(dir).into_os_string()],
-        ShellRequest::Reveal(file) => vec![select_arg(file)],
-        ShellRequest::Url(url) => vec![url.into()],
+        ShellRequest::Open(dir) => {
+            let dir = windows_path(dir);
+            // Only a root ends in a backslash here, which would escape the quote after it.
+            match (dir.parent(), dir.components().next()) {
+                (None, Some(Component::Prefix(p))) if matches!(p.kind(), Prefix::UNC(..)) => {
+                    quoted(Path::new(p.as_os_str()))
+                }
+                (None, _) => dir.into_os_string(),
+                _ => quoted(&dir),
+            }
+        }
+        ShellRequest::Reveal(file) => {
+            let mut line = OsString::from("/select,");
+            line.push(quoted(&windows_path(file)));
+            line
+        }
+        ShellRequest::Url(url) => url.into(),
     }
 }
 
@@ -45,8 +61,7 @@ pub fn args(req: &ShellRequest) -> Vec<OsString> {
 /// start is ignored: there is nothing the user could do with it.
 pub fn spawn(req: &ShellRequest) {
     let mut c = Command::new("explorer.exe");
-    c.args(args(req))
-        .stdin(Stdio::null())
+    c.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     #[cfg(windows)]
@@ -54,6 +69,7 @@ pub fn spawn(req: &ShellRequest) {
         use std::os::windows::process::CommandExt;
         // DETACHED_PROCESS
         c.creation_flags(0x0000_0008);
+        c.raw_arg(command_line(req));
     }
     let _ = c.spawn();
 }

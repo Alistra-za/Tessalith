@@ -8,47 +8,58 @@ use engine::events::{EngineEvent, EventKind, SkipKind, Stage, EVENT_SCHEMA};
 use engine::validate::ValidationSummary;
 use sdc_gui::model::bulk::MenuAction;
 use sdc_gui::model::export::*;
-use sdc_gui::model::shell::{args, select_arg, ShellRequest};
+use sdc_gui::model::shell::{command_line, ShellRequest};
 use sdc_gui::model::AppModel;
 use sdc_gui::settings::GuiSettings;
 use sdc_gui::ui::drawer::DrawerState;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use support::*;
 
-// ---- Show in Explorer: the argument ----
+// ---- Show in Explorer: the command line ----
 
+/// Explorer opens Documents for a quoted `"/select,<path>"`, so the quotes start after the comma.
 #[test]
-fn select_is_one_argument_with_backslashes() {
-    assert_eq!(
-        select_arg(Path::new("C:/Mods/rock01.dds")),
-        OsString::from(r"/select,C:\Mods\rock01.dds")
-    );
-    // Spaces and commas stay inside the one argument (Explorer reads everything after the first comma).
-    let p = Path::new(r"C:\My Mods\a,b\rock 01, copy.dds");
-    assert_eq!(
-        args(&ShellRequest::Reveal(p.into())),
-        vec![OsString::from(r"/select,C:\My Mods\a,b\rock 01, copy.dds")]
-    );
-    // Unicode survives.
-    assert_eq!(
-        select_arg(Path::new("D:/Textures/fée ünï/ロック.dds")),
-        OsString::from("/select,D:\\Textures\\fée ünï\\ロック.dds")
-    );
-    // Open takes the folder alone.
-    assert_eq!(
-        args(&ShellRequest::Open(PathBuf::from("C:/out dir/x"))),
-        vec![OsString::from(r"C:\out dir\x")]
-    );
+fn select_quotes_the_path_alone() {
+    for (file, line) in [
+        (r"C:\Mods\rock01.dds", r#"/select,"C:\Mods\rock01.dds""#),
+        (
+            r"G:\Rock Textures\x.dds",
+            r#"/select,"G:\Rock Textures\x.dds""#,
+        ),
+        (r"C:\a,b\c, d.dds", r#"/select,"C:\a,b\c, d.dds""#),
+        (
+            r"C:\50% off\%TEMP%.dds",
+            r#"/select,"C:\50% off\%TEMP%.dds""#,
+        ),
+        (r"C:\this & that\x.dds", r#"/select,"C:\this & that\x.dds""#),
+        ("C:/My Mods/sub/x.dds", r#"/select,"C:\My Mods\sub\x.dds""#),
+        (r"\\nas\my mods\x.dds", r#"/select,"\\nas\my mods\x.dds""#),
+        (
+            "D:/fée ünï/ロック.dds",
+            "/select,\"D:\\fée ünï\\ロック.dds\"",
+        ),
+    ] {
+        let got = command_line(&ShellRequest::Reveal(file.into()));
+        assert_eq!(got, OsString::from(line), "{file}");
+    }
 }
 
+/// A folder with a comma is one path only in quotes, and no quote follows a backslash.
 #[test]
-fn command_arg_keeps_the_select_prefix_and_path_together() {
-    let mut c = std::process::Command::new("explorer.exe");
-    c.args(args(&ShellRequest::Reveal(r"C:\a b\c,d.dds".into())));
-    let got: Vec<_> = c.get_args().collect();
-    assert_eq!(got, vec![OsString::from(r"/select,C:\a b\c,d.dds")]);
+fn open_quotes_the_folder() {
+    for (dir, line) in [
+        ("C:/out dir/x", r#""C:\out dir\x""#),
+        (r"C:\a,b", r#""C:\a,b""#),
+        (r"C:\out dir\", r#""C:\out dir""#),
+        (r"\\nas\mods\out dir\", r#""\\nas\mods\out dir""#),
+        (r"\\nas\my mods\", r#""\\nas\my mods""#),
+        (r"D:\", r"D:\"),
+    ] {
+        let got = command_line(&ShellRequest::Open(dir.into()));
+        assert_eq!(got, OsString::from(line), "{dir}");
+    }
 }
 
 // ---- The progress line ----
