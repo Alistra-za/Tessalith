@@ -212,6 +212,51 @@ fn one_argument_settles_one_choice() {
     assert!(!d.path().join("out").exists());
 }
 
+/// The right table loses its only key, or has the other setting only: what the misspelt one held is still asked for, and no
+/// folder gets a file.
+#[test]
+fn a_misspelt_table_stops_the_export_whatever_is_left_of_the_right_one() {
+    let entry = "[files.\"wall.png\"]\nsubtype = \"diffuse\"\n";
+    for (settings, table, write_this) in [
+        (
+            "[export]\nzip = true\n[exprt]\nalso = [\"vanilla\"]\n",
+            "exprt",
+            "also = [\"vanilla\", \"cm\"]",
+        ),
+        (
+            "[export.legacy]\nbrightnes = 1\n[exprt]\nalso = [\"vanilla\"]\n",
+            "exprt",
+            "also = [\"vanilla\", \"cm\"]",
+        ),
+        (
+            "preset = \"fast-preview\"\n[input.\"wall.png\"]\nas = \"stone.png\"\nvalidation.mips = \"all\"\n[inputs.\"wall.png\"]\nas = \"stone.png\"\n",
+            "input",
+            "validation.mips = \"all\"",
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        png(&d.path().join("in/wall.png"));
+        write(d.path(), &format!("{settings}{entry}"), "");
+        let o = run(d.path(), &["convert", "in", "-o", "out"], 2);
+        let e = text(&o.stderr);
+        let lead = format!("sdc: sdc.toml: skipped \"{table}\": unknown setting");
+        assert!(
+            e.lines().count() == 1 && e.starts_with(&lead) && e.contains(write_this),
+            "{e}"
+        );
+        let names = |dir: &Path| -> Vec<String> {
+            let entries = std::fs::read_dir(dir).unwrap();
+            let mut names: Vec<_> = entries
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(d.path()), ["appdata", "in"]);
+        assert_eq!(names(&d.path().join("in")), ["sdc.toml", "wall.png"]);
+    }
+}
+
 /// The timing report and its folder too are made only for a run that was accepted, which then can fail.
 #[test]
 fn only_an_accepted_run_makes_a_timing_report() {

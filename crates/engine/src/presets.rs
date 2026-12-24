@@ -923,6 +923,8 @@ pub struct RefusedPreset {
     error: String,
     /// The choices it waits for, as [`PresetError::NeedsChoice`] holds them.
     asks: Vec<(String, String)>,
+    /// The base that it waits for as well, or that is all it waits for.
+    needs: Option<String>,
     /// `file` is a preset file, not the folder.
     is_entry: bool,
     /// `None` when there was nothing to read.
@@ -937,6 +939,7 @@ impl RefusedPreset {
             reason: e.to_string(),
             error: e.to_string(),
             asks: vec![],
+            needs: None,
             is_entry,
             reading: None,
         }
@@ -954,15 +957,20 @@ impl RefusedPreset {
                 .join("\n"),
             _ => bare_reason(&file.display().to_string(), &error).to_string(),
         };
-        let id = reading.raw.get("id").and_then(toml::Value::as_str);
+        let text = |key: &str| reading.raw.get(key)?.as_str().map(str::to_string);
         RefusedPreset {
             file,
-            id: id.map(str::to_string),
+            id: text("id"),
             reason,
             error,
             asks: match e {
                 PresetError::NeedsChoice(asks) => asks.clone(),
                 _ => vec![],
+            },
+            needs: match e {
+                PresetError::Unknown(id) => Some(id.clone()),
+                PresetError::NeedsChoice(_) => text("base"),
+                _ => None,
             },
             is_entry: true,
             reading: Some(reading),
@@ -1307,20 +1315,37 @@ impl PresetRegistry {
         &self.refused
     }
 
-    /// `e` with the reason of the file, when it is about an id whose file was refused.
+    /// `e` with the reason of the file, when it is about an id whose file was refused: every choice that this file and the
+    /// refused bases below it wait for, or else its own reason.
     pub fn name_refused(&self, e: PresetError) -> PresetError {
-        match e {
-            PresetError::Unknown(id) => match self.refused_as(&id) {
-                Some(r) if !r.asks.is_empty() => PresetError::NeedsChoice(r.asks.clone()),
-                Some(r) => PresetError::Refused {
-                    file: r.file.clone(),
-                    reason: r.reason.clone(),
-                    id,
-                },
-                None => PresetError::Unknown(id),
+        let PresetError::Unknown(id) = e else {
+            return e;
+        };
+        let asks = self.asks_from(&id);
+        match self.refused_as(&id) {
+            _ if !asks.is_empty() => PresetError::NeedsChoice(asks),
+            Some(r) => PresetError::Refused {
+                file: r.file.clone(),
+                reason: r.reason.clone(),
+                id,
             },
-            e => e,
+            None => PresetError::Unknown(id),
         }
+    }
+
+    /// The choices of the refused files from the preset `id` down its bases.
+    fn asks_from(&self, id: &str) -> Vec<(String, String)> {
+        let (mut asks, mut met, mut next) = (vec![], BTreeSet::new(), Some(id));
+        // Refused presets can be based on each other.
+        while let Some(id) = next.and_then(|id| self.missing_from(id)) {
+            if !met.insert(id) {
+                break;
+            }
+            let refused = self.refused_as(id);
+            asks.extend(refused.into_iter().flat_map(|r| r.asks.iter().cloned()));
+            next = refused.and_then(|r| r.needs.as_deref());
+        }
+        asks
     }
 
     /// The refused file that `id` means, when no preset has that id: the first that declares it, or else the first that

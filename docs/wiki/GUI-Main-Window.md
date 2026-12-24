@@ -16,7 +16,7 @@ Every later re-plan counts its files too. After your own edit the status line re
 
 ### When `sdc.toml` is rejected
 
-An `sdc.toml` that isn't valid TOML, or that a newer version of Tessalith wrote, stops planning: a folder opens without textures, and an open one keeps those of its last plan. A banner shows the error, and the GUI stays read-only until you fix the file and press **Reload**; then the textures appear. When unsaved edits are the cause (yours, or ones restored after a crash), **Undo** takes them back, and until then nothing is saved or exported. <!-- D:PV10 --> A setting Tessalith can't use is no rejection: it is [skipped and listed](Project-Config.md#where-the-files-are). A number out of range is reported per file as `CFG-INVALID` ([Diagnostic codes](Diagnostic-Codes.md)).
+An `sdc.toml` that isn't valid TOML, or that has a newer schema version, stops planning: a folder opens without textures, and an open one keeps those of its last plan. A banner shows the error, and the GUI stays read-only until you fix the file and press **Reload**; then the textures appear. When unsaved edits are the cause (yours, or ones restored after a crash), **Undo** takes them back, and until then nothing is saved or exported. <!-- D:PV10 --> A setting Tessalith can't use is no rejection: it is [skipped and listed](Project-Config.md#where-the-files-are). A number out of range is reported per file as `CFG-INVALID` ([Diagnostic codes](Diagnostic-Codes.md)).
 
 ### When a setting needs your choice
 

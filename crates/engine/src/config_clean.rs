@@ -6,7 +6,7 @@ use crate::config::{Subtype, Target};
 use crate::derive::recipe::LegacyParams;
 use crate::nearest::{nearest, types};
 use crate::overrides::{
-    is_selector, path_key_matches, to_patch, Scope, CHANNEL_GUARD_A, EXACT_OPAQUE_FIELD,
+    forms_iter, is_selector, to_patch, KeyForms, Scope, CHANNEL_GUARD_A, EXACT_OPAQUE_FIELD,
     FIELD_PATHS, GUARD_CLASH, REENCODE_FIELD, SUBTYPE_FIELD,
 };
 use crate::presets::{
@@ -16,7 +16,7 @@ use crate::presets::{
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 use toml::{Table, Value};
 
@@ -474,26 +474,87 @@ fn holds_at_top(key: &str, v: &Value) -> Option<ChoiceId> {
     }
 }
 
-/// The choice that `lost`, tables that belong in `[export]`, is where `[export]` doesn't have the same setting.
-fn lost_export(lost: &Value, export: Option<&Table>) -> Option<ChoiceId> {
-    let written = |table: Option<&Table>| table.map(keys).unwrap_or_default();
+/// The settings among [`LISTED`] that `table` has under their right names.
+fn listed_in(table: &Table) -> Vec<ChoiceId> {
+    LISTED
+        .into_iter()
+        .filter(|(table_name, field, _)| {
+            table
+                .get(*table_name)
+                .is_some_and(|t| t.get(*field).is_some())
+        })
+        .map(|l| l.2)
+        .collect()
+}
+
+/// What a file has under the right names, usable or not, before anything is taken out. A misspelt table is compared with
+/// this: cleaning can empty the right one, and then it says nothing any more of what the file held.
+struct Held {
+    export: Vec<String>,
+    folder_names: Vec<String>,
+    defaults: Vec<ChoiceId>,
+    subtypes: HashMap<String, Vec<ChoiceId>>,
+    /// By lower-cased key, as the engine matches them: [`Self::of_file`].
+    files: HashMap<String, Vec<ChoiceId>>,
+    /// The entries with an `as`, by lower-cased key.
+    inputs: HashSet<String>,
+}
+
+impl Held {
+    fn of(file: &Table) -> Held {
+        let table = |key: &str| file.get(key).and_then(Value::as_table);
+        let listed = |v: &Value| v.as_table().map(listed_in).unwrap_or_default();
+        let export = table("export");
+        let names = export.and_then(|e| e.get("names")?.as_table());
+        let mut files: HashMap<String, Vec<ChoiceId>> = HashMap::new();
+        for (key, entry) in table("files").into_iter().flatten() {
+            let ids = files.entry(key.to_lowercase()).or_default();
+            ids.extend(listed(entry));
+        }
+        Held {
+            export: export.map(keys).unwrap_or_default(),
+            folder_names: names.map(keys).unwrap_or_default(),
+            defaults: table("defaults").map(listed_in).unwrap_or_default(),
+            subtypes: (table("subtypes").into_iter().flatten())
+                .map(|(id, t)| (id.clone(), listed(t)))
+                .collect(),
+            files,
+            inputs: (table("inputs").into_iter().flatten())
+                .filter(|(_, entry)| entry.get("as").is_some())
+                .map(|(key, _)| key.to_lowercase())
+                .collect(),
+        }
+    }
+
+    /// The listed settings in all the `[files]` entries that the engine applies to the file `name`.
+    fn of_file(&self, name: &str) -> Vec<ChoiceId> {
+        forms_iter(&KeyForms::of(name))
+            .filter_map(|form| self.files.get(form))
+            .flatten()
+            .copied()
+            .collect()
+    }
+
+    fn has_alias(&self, name: &str) -> bool {
+        forms_iter(&KeyForms::of(name)).any(|form| self.inputs.contains(form))
+    }
+}
+
+/// The choice that `lost`, tables that belong in `[export]`, is where the file's `[export]` doesn't have the same setting.
+fn lost_export(lost: &Table, held: &Held) -> Option<ChoiceId> {
     let at = ["export", "names"].map(str::to_string);
-    lost.as_table()?
-        .iter()
+    lost.iter()
         .find_map(|(key, v)| match (nearest(key, EXPORT_KEYS), v) {
             (Some("legacy"), _) => holds(v),
-            (Some("names"), Value::Table(lost)) => {
-                let names = written(export.and_then(|e| e.get("names")?.as_table()));
-                lost.iter().find_map(|(key, v)| {
-                    unknown_export_key(&at, key, v, &FOLDER_KEYS, &names).choice
-                })
-            }
-            _ => unknown_export_key(&at[..1], key, v, &EXPORT_KEYS, &written(export)).choice,
+            (Some("names"), Value::Table(lost)) => lost.iter().find_map(|(key, v)| {
+                unknown_export_key(&at, key, v, &FOLDER_KEYS, &held.folder_names).choice
+            }),
+            _ => unknown_export_key(&at[..1], key, v, &EXPORT_KEYS, &held.export).choice,
         })
 }
 
-/// The choice that `lost`, which belongs in the settings table `there`, is where `there` doesn't have the same setting.
-fn lost_settings(lost: &Value, there: Option<&Table>) -> Option<ChoiceId> {
+/// The choice that `lost`, which belongs in a settings table, is where that has only `there` of the listed settings.
+fn lost_settings(lost: &Value, there: &[ChoiceId]) -> Option<ChoiceId> {
     let mut leaves = vec![];
     leaves_of(lost, &mut vec![], &mut leaves);
     leaves.into_iter().fold(None, |found, (path, v)| {
@@ -506,21 +567,23 @@ fn lost_settings(lost: &Value, there: Option<&Table>) -> Option<ChoiceId> {
             let field = Place::File.meant(&at, key)?;
             Some(field.split('.').map(str::to_string).collect())
         });
-        let exists = LISTED.iter().any(|(table, field, listed)| {
-            *listed == id
-                && named
-                    .as_ref()
-                    .is_some_and(|n| n[0] == *table && n.get(1).is_none_or(|f| f == field))
-                && there.is_some_and(|t| lookup(t, &format!("{table}.{field}")).is_some())
-        });
+        let exists = there.contains(&id)
+            && LISTED.iter().any(|(table, field, listed)| {
+                *listed == id
+                    && named
+                        .as_ref()
+                        .is_some_and(|n| n[0] == *table && n.get(1).is_none_or(|f| f == field))
+            });
         stronger(found, (!exists).then_some(id))
     })
 }
 
 /// The choice that `key = v` below `[subtypes]` is, where the type that `key` means doesn't have the same setting there.
-fn lost_subtype(key: &str, v: &Value, there: Option<&Table>) -> Option<ChoiceId> {
+fn lost_subtype(key: &str, v: &Value, held: &Held) -> Option<ChoiceId> {
     match nearest(key, types()) {
-        Some(id) if v.is_table() => lost_settings(v, there.and_then(|t| t.get(id)?.as_table())),
+        Some(id) if v.is_table() => {
+            lost_settings(v, held.subtypes.get(id).map_or(&[], Vec::as_slice))
+        }
         _ => holds(&under(key, v)),
     }
 }
@@ -699,10 +762,14 @@ pub fn clean(table: &mut Table, origin: Origin, file: &str) -> Vec<Skipped> {
     let mut c = Cleaner {
         origin,
         file,
+        held: Held::of(table),
         checked: HashMap::new(),
         out: vec![],
     };
     for key in keys(table) {
+        if c.is_identity(&key) {
+            continue;
+        }
         // The names in these are the user's or a type's.
         let tables = CONFIG_KEYS.into_iter().chain(["suffix_aliases"]);
         let data = matches!(
@@ -793,12 +860,19 @@ const FOLDER_KEYS: [&str; 3] = ["pbr", "vanilla", "cm"];
 struct Cleaner<'a> {
     origin: Origin,
     file: &'a str,
+    held: Held,
     /// Whether a field takes a value, for each pair met so far.
     checked: HashMap<(String, String), bool>,
     out: Vec<Skipped>,
 }
 
 impl Cleaner<'_> {
+    /// Without a usable value of this top-level key the file can't be read at all, so nothing in it is touched.
+    fn is_identity(&self, key: &str) -> bool {
+        key == "schema_version"
+            || (self.origin == Origin::Preset && matches!(key, "id" | "version"))
+    }
+
     fn list(&mut self, path: Vec<String>, f: Fault) {
         self.out.push(Skipped {
             origin: self.origin,
@@ -899,7 +973,7 @@ impl Cleaner<'_> {
                 (!ok).then(|| Fault::value(path.clone(), value, NOT_A_VALUE, choice))
             };
             let fault = match (key.as_str(), self.origin) {
-                ("schema_version", _) | ("id" | "version", Origin::Preset) => None,
+                _ if self.is_identity(key) => None,
                 ("target", _) => wrong(takes::<Target>(value), self.listed("target")),
                 ("preset", Origin::Project | Origin::User) | ("base", Origin::Preset) => {
                     wrong(value.is_str(), self.listed(key))
@@ -957,7 +1031,7 @@ impl Cleaner<'_> {
                         .filter(|name| !written.iter().any(|k| k == name))
                         .and_then(|name| self.listed(name));
                     let reason = format!("{UNKNOWN}{}", hint(meant));
-                    let inside = self.lost_at_top(table, key, value);
+                    let inside = self.lost_at_top(key, value);
                     Some(Fault::key(path.clone(), reason, choice).holding(inside))
                 }
             };
@@ -977,29 +1051,27 @@ impl Cleaner<'_> {
         nearest(key, known.iter().copied())
     }
 
-    /// The choice that is lost with the unknown `key = v` at the top. A misspelt table beside the right one is compared
-    /// with it: a setting that is there too is no loss.
-    fn lost_at_top(&self, table: &Table, key: &str, v: &Value) -> Option<ChoiceId> {
-        let head = self.key_meant(key).unwrap_or_default();
-        let (Some(Value::Table(there)), Value::Table(lost)) = (table.get(head), v) else {
+    /// The choice that is lost with the unknown `key = v` at the top. A misspelt table is compared with what the file has
+    /// under the right name: a setting that is there too is no loss.
+    fn lost_at_top(&self, key: &str, v: &Value) -> Option<ChoiceId> {
+        let Value::Table(lost) = v else {
             return holds_at_top(key, v);
         };
+        let head = self.key_meant(key).unwrap_or_default();
         let choice = match head {
-            "export" => lost_export(v, Some(there)),
+            "export" => lost_export(lost, &self.held),
             "inputs" => {
-                let gone = |file: &String| !there.keys().any(|k| path_key_matches(k, file));
-                lost.keys().any(gone).then_some(ChoiceId::Alias)
+                let gone = lost.keys().any(|name| !self.held.has_alias(name));
+                // No entry of `[inputs]` holds a setting, so one in here is never there too.
+                gone.then_some(ChoiceId::Alias)
+                    .or_else(|| holds_at_top(key, v))
             }
-            "defaults" => lost_settings(v, Some(there)),
+            "defaults" => lost_settings(v, &self.held.defaults),
             "subtypes" => lost.iter().fold(None, |id, (key, v)| {
-                stronger(id, lost_subtype(key, v, Some(there)))
+                stronger(id, lost_subtype(key, v, &self.held))
             }),
             "files" => lost.iter().fold(None, |id, (name, v)| {
-                let same = there.iter().filter(|(k, _)| path_key_matches(k, name));
-                // Nothing is lost when one of the entries for that file has it all.
-                let left = same.map(|(_, entry)| lost_settings(v, entry.as_table()));
-                let left = left.reduce(Option::and);
-                stronger(id, left.unwrap_or_else(|| lost_settings(v, None)))
+                stronger(id, lost_settings(v, &self.held.of_file(name)))
             }),
             _ => holds_at_top(key, v),
         };
@@ -1031,7 +1103,7 @@ impl Cleaner<'_> {
                 });
             } else if let Some(v) = table.remove(&key) {
                 let reason = format!("unknown type{}", hint(nearest(&key, types())));
-                let choice = lost_subtype(&key, &v, Some(table));
+                let choice = lost_subtype(&key, &v, &self.held);
                 self.skip(Fault::key(child(at, &key), reason, choice));
             }
         }
@@ -1104,10 +1176,11 @@ impl Cleaner<'_> {
                 _ => {
                     let mut f = unknown_export_key(at, key, v, &EXPORT_KEYS, &written);
                     let beside = v.is_table()
-                        && table.get("names").is_some_and(Value::is_table)
+                        && written.iter().any(|k| k == "names")
                         && nearest(key, EXPORT_KEYS) == Some("names");
                     if beside {
-                        f.choice = lost_export(&under(key, v), Some(table));
+                        let lost = Table::from_iter([(key.clone(), v.clone())]);
+                        f.choice = lost_export(&lost, &self.held);
                     }
                     Some(f)
                 }
@@ -1211,7 +1284,8 @@ impl Cleaner<'_> {
                 if meant != Some("overrides") || !v.is_table() {
                     return holds(&under(&key, &v));
                 }
-                lost_settings(&v, table.get("overrides").and_then(Value::as_table))
+                let there = table.get("overrides").and_then(Value::as_table);
+                lost_settings(&v, &there.map(listed_in).unwrap_or_default())
             });
             let f = Fault::key(child(at, &key), reason, choice);
             match meant {
@@ -1270,12 +1344,7 @@ impl Cleaner<'_> {
 
     /// Cleans the settings table at `at`.
     fn settings(&mut self, table: &mut Table, at: &[String], place: Place) -> Vec<Fault> {
-        let set: Vec<ChoiceId> = LISTED
-            .into_iter()
-            .map(|(t, f, id)| (format!("{t}.{f}"), id))
-            .filter(|(path, _)| lookup(table, path).is_some())
-            .map(|(_, id)| id)
-            .collect();
+        let set = listed_in(table);
         let mut faults = vec![];
         self.fields(table, &set, at, &[], place, &mut faults);
         let guard = lookup(table, CHANNEL_GUARD_A);

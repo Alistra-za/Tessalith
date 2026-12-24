@@ -773,6 +773,70 @@ fn a_missing_base_does_not_hide_a_choice() {
     }
 }
 
+/// Presets of the folder that wait for each other: the message is the choice that all of them wait for, once, with its file
+/// and what to write, however far down it is and whether the preset is chosen or used for its alias.
+#[test]
+fn a_refused_base_does_not_hide_a_choice() {
+    let d = fixture();
+    let dir = d.path().join("presets");
+    let alias = "[suffix_aliases]\nzz9 = \"d\"\n";
+    let ground = put(
+        dir.join("ground.toml"),
+        &preset("ground", "cs-quality", "target = \"skyrim\"\n"),
+    );
+    put(dir.join("child.toml"), &preset("child", "ground", ""));
+    // Another fault, which is only listed.
+    let middle = preset("middle", "child", "bogus = 1\n");
+    put(dir.join("middle.toml"), &middle);
+    put(dir.join("a_last.toml"), &preset("last", "middle", ""));
+    let want = format!(
+        "{}: skipped \"target = skyrim\": not a value for this setting; write base = \"<preset id>\", and target = \"cs\" or \"vanilla\" if it is for one game, or remove it",
+        ground.display()
+    );
+    let mut r = req(d.path());
+    for id in ["ground", "child", "middle", "last"] {
+        r.preset = Some(id.into());
+        assert_eq!(says(r.clone()), want, "{id}");
+    }
+    // A given file on top of them, chosen and for its alias.
+    let given = put(d.path().join("given.toml"), &preset("given", "last", alias));
+    r.preset_files = vec![given];
+    for chosen in [None, Some("given")] {
+        r.preset = chosen.map(str::to_string);
+        assert_eq!(says(r.clone()), want, "{chosen:?}");
+    }
+    r.preset_files.clear();
+
+    // Each one's own choice, from the top down.
+    let own = preset("child", "ground", "[defaults]\nvalidation.mips = \"of\"\n");
+    let child = put(dir.join("child.toml"), &own);
+    r.preset = Some("last".into());
+    let both = says(r.clone());
+    let lines: Vec<&str> = both.lines().collect();
+    let lead = format!("{}: skipped \"validation.mips = of\"", child.display());
+    assert!(
+        lines.len() == 2 && lines[0].starts_with(&lead) && lines[1] == want,
+        "{both}"
+    );
+
+    // A base that is there and wrong in another way is no choice: the reason stays the preset's own.
+    put(ground.clone(), "id = \"ground\"\nversion = 1\n");
+    put(child.clone(), &preset("child", "ground", ""));
+    r.preset = Some("child".into());
+    let lead = format!("preset 'child' was skipped: {}: ", child.display());
+    assert_eq!(says(r.clone()), format!("{lead}unknown preset 'ground'"));
+
+    // Two that wait for each other, with a choice and without one.
+    for (rest, want) in [("target = \"skyrim\"\n", Some(want)), ("", None)] {
+        put(ground.clone(), &preset("ground", "child", rest));
+        let says = says(r.clone());
+        match want {
+            Some(want) => assert_eq!(says, want),
+            None => assert!(says.starts_with(&lead), "{says}"),
+        }
+    }
+}
+
 /// A preview stands in for a chosen preset that isn't there, not for the missing base of one that is.
 #[test]
 fn a_preview_stops_at_a_missing_base() {

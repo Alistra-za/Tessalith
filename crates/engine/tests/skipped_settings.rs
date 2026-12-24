@@ -819,6 +819,7 @@ fn a_config_read_by_itself_is_clean_or_refused() {
         "schema_version = 9\nbogus = 1\n",
         "schema_version = 0\n",
         "schema_version = \"1\"\n",
+        "[schema_version]\n\"bad.key\" = 1\n",
     ] {
         let strict = ConfigFile::parse(text, "c.toml").unwrap_err();
         assert_eq!(read(text, Origin::Project).unwrap_err(), strict);
