@@ -318,6 +318,8 @@ fn copy_settings(
     let mut rows: Vec<_> = fields
         .iter_mut()
         .filter_map(|(field, on)| {
+            // Note PU: the key of a source that is gone can read as another texture's.
+            source?;
             let value = crate::model::bulk::copy_value(project?, job, from, field)?;
             let value = match value {
                 serde_json::Value::String(s) => s,
@@ -331,6 +333,11 @@ fn copy_settings(
     // R18: Enter does nothing here, so neither button is the Default.
     let buttons = [("Cancel", Role::Plain, true), ("Apply", Role::Plain, any)];
     let (k, clicked) = dialog(ctx, "copy-settings", false, 420.0, &title, &buttons, |ui| {
+        if source.is_none() {
+            let gone = crate::model::bulk::GONE;
+            ui.label(format!("{name} is {gone}, so there is nothing to copy."));
+            return;
+        }
         ui.horizontal(|ui| {
             if ui.button("Check all").clicked() {
                 rows.iter_mut().for_each(|(_, on, _)| **on = true);

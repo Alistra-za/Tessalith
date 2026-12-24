@@ -63,6 +63,9 @@ impl AppModel {
 
     /// Change (`Some`) or reset (`None`) `key`'s sub-type, with the PBR follow-on for its set, as one step.
     pub(super) fn edit_subtype(&mut self, label: &str, key: &str, new: Option<Subtype>) {
+        if let Some(why) = self.type_change_off(key, new, &|| self.view_index()) {
+            return self.refuse(key, "subtype", why);
+        }
         // E8: a choice that takes may make a set; the settled plan says (`note_new_sets`). The listed cards are read
         // before the write and kept only once it took (a read-only, rejected or equal write queues nothing).
         let held = new
@@ -85,7 +88,7 @@ impl AppModel {
     fn edit_subtype_step(&mut self, label: &str, key: &str, new: Option<Subtype>) {
         // Owner 2026-10-27 (Note DQ): a diffuse made Advanced skin takes its set's packed `_rmaos` to `_rfaos`, and one
         // taken off it goes back, in the same step (`set_packing_recipe` keeps `_rmaos` when `_rfaos` cannot be built).
-        if let Some((packed, recipe)) = self.packed_recipe_follow(key, new) {
+        if let Some((packed, recipe)) = self.packed_recipe_follow(key, new, &|| self.view_index()) {
             self.batch_edit(label, |m| {
                 m.edit_subtype_alone(label, key, new);
                 m.set_packing_recipe(&packed, recipe);
@@ -95,6 +98,18 @@ impl AppModel {
         self.edit_subtype_alone(label, key, new);
     }
 
+    /// Why the texture `key` cannot take the type `new`: the packed output's recipe has to follow it and has no table to go
+    /// to (Note PU). `index` gives the `view_index`, which a caller with many keys builds once.
+    pub(super) fn type_change_off(
+        &self,
+        key: &str,
+        new: Option<Subtype>,
+        index: &dyn Fn() -> Arc<ViewIndex>,
+    ) -> Option<&'static str> {
+        let (packed, recipe) = self.packed_recipe_follow(key, new, index)?;
+        self.recipe_off(&packed, recipe)
+    }
+
     /// The set's packed output key and its new recipe when its Diffuse-slot member `key` moves onto `skin_albedo`
     /// (`_rmaos` to RFAOS) or off it to another sub-type (`_rfaos` to RMAOS). A reset (`None`) changes nothing: it
     /// falls back to the engine's suggestion, which is `skin_albedo` again while the set packs `_rfaos`.
@@ -102,6 +117,7 @@ impl AppModel {
         &self,
         key: &str,
         new: Option<Subtype>,
+        index: &dyn Fn() -> Arc<ViewIndex>,
     ) -> Option<(String, PackRecipe)> {
         let (was, new) = (self.item(key)?.job.as_ref()?.profile.subtype, new?);
         let (from, recipe) = match (was == Subtype::SkinAlbedo, new == Subtype::SkinAlbedo) {
@@ -109,10 +125,14 @@ impl AppModel {
             (true, false) => ("_rfaos", PackRecipe::Rmaos),
             _ => return None,
         };
-        let index = self.view_index();
-        let v = index.views.iter().find(|v| {
+        let index = index();
+        let leads = |v: &&SetView| {
+            #[cfg(feature = "test-hooks")]
+            super::hot(super::Hot::LeadVisits);
             matches!(v.slots.get(&SlotKind::Diffuse), Some(SlotFill::Own { item }) if item == key)
-        })?;
+        };
+        let of_key = index.by_member.get(key).map(|&i| &index.views[i]);
+        let v = of_key.filter(leads)?;
         match v.slots.get(&SlotKind::Rmaos) {
             Some(SlotFill::Own { item }) if item.ends_with(from) => Some((item.clone(), recipe)),
             _ => None,
@@ -227,7 +247,7 @@ impl AppModel {
     /// A batch keeps the index until it changes `sdc-project.toml`: each of its type changes asks (Note PB5). The other
     /// thing a batch writes, `[files]`, is in no view; `views` would parse all of `sdc.toml` after each write to learn
     /// that its export folder stayed.
-    fn view_index(&self) -> Arc<ViewIndex> {
+    pub(super) fn view_index(&self) -> Arc<ViewIndex> {
         let sets_rev = self
             .sets_doc
             .as_ref()
@@ -237,6 +257,8 @@ impl AppModel {
         if let Some(index) = held.filter(|i| i.sets_rev == sets_rev) {
             return index;
         }
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::ViewIndexes);
         let now = views(self);
         let mut by_member = HashMap::new();
         for (i, v) in now.iter().enumerate() {

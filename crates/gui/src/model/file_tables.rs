@@ -52,14 +52,18 @@ pub(super) fn row_fields<'a>(field: &'a &'a str) -> &'a [&'a str] {
     }
 }
 
-/// The tables that match texture `item`, whose job is `job`, in the order the engine applies them: the last one decides.
-/// A packed output's key has no extension and matches by its virtual file name, so a dot in the key is part of the name.
-fn tables_of(doc: &ProjectDoc, item: &str, job: Option<&ResolvedJob>) -> Vec<String> {
-    let packed = job.filter(|j| j.pack.is_some());
-    let mut all = match packed {
-        Some(j) => doc.matching_file_keys(&virtual_key(item, j)),
-        None => doc.matching_file_keys(item),
-    };
+/// The name the tables of texture `item`, whose job is `job`, match. A packed output's key has no extension and matches by
+/// its virtual file name, so a dot in the key is part of the name.
+fn match_name<'a>(item: &'a str, job: Option<&ResolvedJob>) -> Cow<'a, str> {
+    match job.filter(|j| j.pack.is_some()) {
+        Some(j) => virtual_key(item, j).into(),
+        None => item.into(),
+    }
+}
+
+/// The tables that match `name`, in the order the engine applies them: the last one decides.
+fn tables_of(doc: &ProjectDoc, name: &str) -> Vec<String> {
+    let mut all = doc.matching_file_keys(name);
     all.sort();
     all
 }
@@ -71,12 +75,18 @@ fn exact(doc: &ProjectDoc, table: &str, f: &str) -> Option<Value> {
         .flatten()
 }
 
+/// The guard's A is one setting under two names, which the engine joins in each table before the tables are merged, so a
+/// later table decides it under either.
 fn last_value<'t>(
     doc: &ProjectDoc,
     tables: impl DoubleEndedIterator<Item = &'t String>,
     f: &str,
 ) -> Option<Value> {
-    tables.rev().find_map(|t| exact(doc, t, f))
+    const A: [&str; 2] = [GUARD_FIELDS[3].0, GUARD_A_ALIAS];
+    let one = [f];
+    let names: &[&str] = if A.contains(&f) { &A } else { &one };
+    let held = |t: &'t String| names.iter().find_map(|f| exact(doc, t, f));
+    tables.rev().find_map(held)
 }
 
 /// The value texture `item` gets for the field `f` from the tables the engine applies.
@@ -86,7 +96,7 @@ pub(super) fn table_value(
     item: &str,
     f: &str,
 ) -> Option<Value> {
-    last_value(doc, tables_of(doc, item, job).iter(), f)
+    last_value(doc, tables_of(doc, &match_name(item, job)).iter(), f)
 }
 
 /// The value the row `f` of texture `item`, whose job is `job`, has in `[files]`, by the rule of `row_tables`.
@@ -114,12 +124,14 @@ pub(super) fn clear_own(doc: &mut ProjectDoc, own: &[String], fields: &[&str]) {
     }
 }
 
-/// `AppModel::row_owns` by item at one items and `sdc.toml` revision, and `input_matches` at that items revision.
+/// `AppModel::row_owns` by item at one items and `sdc.toml` revision, and `input_matches` and the raw maps of each set at
+/// that items revision.
 #[derive(Default)]
 pub(super) struct OwnCache {
     rev: (u64, u64),
     pub rows: HashMap<String, RowOwn>,
     inputs: std::cell::OnceCell<HashMap<String, InputMatch>>,
+    pub raws: std::cell::OnceCell<super::pack_fills::RawIndex>,
 }
 
 impl OwnCache {
@@ -248,6 +260,17 @@ impl RowTables<'_> {
         matches!(self, RowTables::Own(t) if t.write.is_none()).then_some(NO_NAME)
     }
 
+    /// Why `reset_all` has nothing to take from a texture that has settings: they are all in tables it shares. The names
+    /// in `keep` are no settings here.
+    pub(super) fn reset_off(&self, doc: &ProjectDoc, keep: &[&str]) -> Option<&'static str> {
+        let RowTables::Own(t) = self else { return None };
+        let holds = |k: &String| {
+            let fields = doc.entry_fields(k);
+            fields.keys().any(|f| !keep.contains(&f.as_str()))
+        };
+        (!t.own.iter().any(holds) && t.all.iter().any(holds)).then_some(SHARED)
+    }
+
     /// Clears every field but `keep`.
     pub(super) fn reset_all(&self, doc: &mut ProjectDoc, keep: &[&str]) {
         match self {
@@ -274,14 +297,19 @@ impl RowTables<'_> {
 impl AppModel {
     pub(super) fn file_tables(&self, item: &str) -> FileTables {
         match self.item(item) {
-            Some(i) => self.tables_named(&i.key, i.job.as_ref(), true),
+            Some(i) => self.tables_named(&i.key, &match_name(&i.key, i.job.as_ref()), |_| true),
             None => FileTables::default(),
         }
     }
 
-    /// The tables under the item key `key` of a texture whose job is `job`. `listed`: the landed plan has it, so one
-    /// input of a name is the texture itself; without it, any is another's.
-    fn tables_named(&self, key: &str, job: Option<&ResolvedJob>, listed: bool) -> FileTables {
+    /// The tables of the texture with the item key `key` that match `name`. `mine`: whether a table name one landed input
+    /// has is the texture's own; one that none has is, and one that two have is not.
+    pub(super) fn tables_named(
+        &self,
+        key: &str,
+        name: &str,
+        mine: impl Fn(&str) -> bool,
+    ) -> FileTables {
         let Some(doc) = &self.project else {
             return FileTables::default();
         };
@@ -291,21 +319,14 @@ impl AppModel {
             .inputs
             .get_or_init(|| input_matches(self, &self.cube_face_keys()));
         let alone = |k: &String| match inputs.get(&k.to_lowercase()) {
-            Some(InputMatch::Full(_) | InputMatch::Stem) => listed,
+            Some(InputMatch::Full(_) | InputMatch::Stem) => mine(k),
             Some(InputMatch::Multiple) => false,
-            None => !listed,
+            None => true,
         };
-        let all = tables_of(doc, key, job);
+        let all = tables_of(doc, name);
         let own: Vec<String> = all.iter().filter(|k| alone(k)).cloned().collect();
-        let write = own.last().cloned().or_else(|| {
-            let full = job
-                .filter(|j| j.pack.is_some())
-                .map(|j| virtual_key(key, j));
-            [Some(key.to_string()), full]
-                .into_iter()
-                .flatten()
-                .find(alone)
-        });
+        let new = || [key, name].map(String::from).into_iter().find(alone);
+        let write = own.last().cloned().or_else(new);
         FileTables { all, own, write }
     }
 
@@ -321,18 +342,6 @@ impl AppModel {
             RowTables::Own(self.file_tables(item))
         } else {
             RowTables::Key(item.into())
-        }
-    }
-
-    /// `row_tables` of the packed output that `key` names once the recipe is the other one, which no plan has yet:
-    /// `sibling` is the key of the one that is planned.
-    pub(super) fn recipe_tables(&self, key: String, sibling: &str) -> RowTables<'static> {
-        if self.packed_job(&key).is_some() {
-            return RowTables::Own(self.file_tables(&key));
-        }
-        match self.packed_job(sibling) {
-            Some(job) => RowTables::Own(self.tables_named(&key, Some(job), false)),
-            None => RowTables::Key(key.into()),
         }
     }
 

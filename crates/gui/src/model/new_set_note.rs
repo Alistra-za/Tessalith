@@ -41,8 +41,12 @@ fn probe() {
 }
 
 impl AppModel {
-    /// The item's own written `subtype`, if any.
+    /// The item's own written `subtype`, if any. A packed output has none: its recipe decides its type, and the engine never
+    /// reads one in its table (Note PU).
     pub(super) fn own_subtype(&self, key: &str) -> Option<Value> {
+        if self.packed_job(key).is_some() {
+            return None;
+        }
         let tables = self.row_tables(key, "subtype");
         tables.value(self.project.as_ref()?, "subtype")
     }

@@ -157,12 +157,8 @@ impl super::AppModel {
         // Note PP: the type a packed flow gives the normal wins over its entry's.
         let packed = (self.item(item).and_then(|i| i.job.as_ref()))
             .is_some_and(|j| super::helpers::packed_flow(j).is_some());
-        let own = self
-            .project
-            .as_ref()
-            .filter(|_| !packed)
-            .and_then(|d| self.row_tables(item, "subtype").value(d, "subtype"))
-            .and_then(|v| serde_json::from_value::<Subtype>(v).ok());
+        let own = (!packed).then(|| self.own_subtype(item)).flatten();
+        let own = own.and_then(|v| serde_json::from_value::<Subtype>(v).ok());
         let Some((i, job)) = self.item(item).and_then(|i| Some((i, i.job.as_ref()?))) else {
             // No plan: the format written, a pair's or a bare one, against the rule with no facts (P5).
             let format = serde_json::from_value::<(Format, ColorTag)>(value.clone())

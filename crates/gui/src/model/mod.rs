@@ -369,11 +369,17 @@ pub enum Hot {
     RunAsks,
     /// The earlier outcomes `ExportModel::take_in` indexes.
     OutcomesIndexed,
+    /// The sets a type change looks at to find the one its texture leads.
+    LeadVisits,
+    /// The set views indexed by member, once for a bulk edit.
+    ViewIndexes,
+    /// The refusals of a batch compared with, or looked up for, a planned write.
+    RefusalTests,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 14] = const { [const { std::cell::Cell::new(0) }; 14] };
+    static HOT: [std::cell::Cell<u64>; 17] = const { [const { std::cell::Cell::new(0) }; 17] };
 }
 
 #[cfg(feature = "test-hooks")]

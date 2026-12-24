@@ -5,11 +5,12 @@ use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;
 use engine::codes::Code;
-use engine::config::{AlphaPolicy, ColorTag, Format, GreenConvention, PackRecipe, RawMap};
+use engine::config::{AlphaPolicy, ColorTag, Format, GreenConvention, PackRecipe, RawMap, Subtype};
 use image::{GrayImage, Luma, Rgb, RgbImage, Rgba, RgbaImage};
 use sdc_gui::model::bulk::{bulk_fields, plan_bulk_edit, BulkOp, Change};
+use sdc_gui::model::items::{Decision, ItemStatus};
 use sdc_gui::model::pack_fills::{fill_rows, FillRow};
-use sdc_gui::model::{Answer, AppModel};
+use sdc_gui::model::{Answer, AppModel, Dialog};
 use sdc_gui::worker::WorkerMsg;
 use serde_json::{json, Value};
 use std::fmt::Write as _;
@@ -26,13 +27,18 @@ const WALL: &str = "pbr/wall.png";
 
 const EFFORT: &str = "encoder.effort";
 const WEIGHTS: &str = "encoder.bc7_weights";
-const ACK: Code = Code::PackSizeMismatch;
+const ACK: Code = Code::LossAlphaData;
 
 /// The packed sets `rock`, `rock_rmaos.v2`, `iron` and `tin` and a lone diffuse, with `more` in `sdc.toml`.
 fn project(dir: &Path, more: &str) -> AppModel {
+    project_as(dir, "bc7", more)
+}
+
+/// [`project`] with every `_rmaos` in the format `rmaos`.
+fn project_as(dir: &Path, rmaos: &str, more: &str) -> AppModel {
     let pbr = dir.join("textures/pbr");
     std::fs::create_dir_all(&pbr).unwrap();
-    let mut toml = String::from("[subtypes.rmaos]\nformat = \"bc7\"\n");
+    let mut toml = format!("[subtypes.rmaos]\nformat = \"{rmaos}\"\n");
     let mut colour = |n: &str, st: &str| {
         RgbImage::from_fn(16, 16, |x, _| Rgb([(x * 16) as u8, 90, 90]))
             .save(pbr.join(format!("{n}.png")))
@@ -79,8 +85,8 @@ fn planned(m: &AppModel, key: &str, field: &str) -> Value {
 
 type Edit = fn(&mut AppModel, &str);
 
-/// One row: its name, the field the plan is read by, the value of the other texture's table, the edit, the value it
-/// gives, the lines it writes into a new table, and the reset.
+/// One row: its name, the field the plan is read by, the value of the other texture's table (none: it does not set the
+/// field), the edit, the value it gives, the lines it writes into a new table, and the reset.
 struct Row {
     name: &'static str,
     field: &'static str,
@@ -154,10 +160,10 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "Channel guard",
-            field: "encoder.channel_guard.g",
-            other: json!(true),
+            field: "encoder.channel_guard.r",
+            other: Value::Null,
             edit: |m, k| m.set_field(k, "encoder.channel_guard.r", json!(true)),
-            want: Value::Null,
+            want: json!(true),
             lines: "encoder.channel_guard.r = true\n",
             reset: Some(|m, k| m.clear_field(k, "encoder.channel_guard")),
         },
@@ -252,13 +258,7 @@ fn an_edit_leaves_the_table_of_the_texture_before_the_dot_alone() {
         (r.edit)(&mut m, DOTTED);
         idle(&mut m);
         let after = format!("{before}\n[files.\"{DOTTED}\"]\n{}", r.lines);
-        // The guard row's tick is another channel than the one read.
-        let want = if r.want.is_null() {
-            &inherited
-        } else {
-            &r.want
-        };
-        check(&mut failed, &m, "edit", &after, want);
+        check(&mut failed, &m, "edit", &after, &r.want);
         if m.history.undo.len() != steps + 1 {
             failed.push(format!("{}: {} steps", r.name, m.history.undo.len()));
         }
@@ -267,6 +267,7 @@ fn an_edit_leaves_the_table_of_the_texture_before_the_dot_alone() {
         check(&mut failed, &m, "undo", &before, &inherited);
         m.redo();
         idle(&mut m);
+        check(&mut failed, &m, "redo", &after, &r.want);
         if let Some(reset) = r.reset {
             reset(&mut m, DOTTED);
             idle(&mut m);
@@ -321,7 +322,7 @@ fn an_edit_and_a_reset_reach_the_table_under_the_full_name() {
             failed.push(format!("{}: sdc.toml is\n{}", r.name, text(&m)));
         }
         let got = planned(&m, IRON, r.field);
-        if !r.want.is_null() && got != r.want {
+        if got != r.want {
             failed.push(format!("{}: planned {got}", r.name));
         }
         if m.history.undo.len() != steps + 1 {
@@ -353,35 +354,67 @@ fn an_edit_and_a_reset_reach_the_table_under_the_full_name() {
     none_failed(failed);
 }
 
-/// The engine allows a code any matching table lists, so an acknowledgement adds to the texture's own table alone.
+/// The engine allows a code any matching table lists, so an acknowledgement adds to the texture's own table alone, and
+/// ends the block of that texture alone.
 #[test]
 fn an_acknowledgement_is_written_to_the_textures_own_table() {
-    let other = "allow = [\"FMT-BC1-ALPHA\"]\n";
-    let line = format!("allow = [\"{}\"]\n", ACK.as_str());
-    let both = {
-        let mut l = ["FMT-BC1-ALPHA", ACK.as_str()];
-        l.sort_by_key(|c| Code::parse(c));
-        format!("allow = [\"{}\", \"{}\"]\n", l[0], l[1])
+    let other = "allow = [\"DIM-SMALL\"]\n";
+    // Both say BC1 has no room for the alpha, and each blocks alone.
+    let acks = [Code::FmtBc1Alpha, ACK];
+    let allow = |more: &[Code]| {
+        let mut l: Vec<Code> = acks.iter().chain(more).copied().collect();
+        l.sort();
+        let l: Vec<String> = l.iter().map(|c| format!("\"{}\"", c.as_str())).collect();
+        format!("allow = [{}]\n", l.join(", "))
     };
+    let asked = |m: &AppModel, key: &str| {
+        let i = m.item(key).expect("planned");
+        let acks = acks.map(|c| i.decisions.contains(&Decision::Acknowledge(c)));
+        (acks, i.status.clone())
+    };
+    let blocked = ([true, true], ItemStatus::NeedsDecision);
     for (table, key, want) in [
         (
             ROCK.to_string(),
             DOTTED,
-            format!("{other}\n[files.\"{DOTTED}\"]\n{line}"),
+            format!("{other}\n[files.\"{DOTTED}\"]\n{}", allow(&[])),
         ),
-        (format!("{IRON}.png"), IRON, both),
+        (format!("{IRON}.png"), IRON, allow(&[Code::DimSmall])),
     ] {
         let d = tempfile::tempdir().unwrap();
-        let mut m = project(d.path(), &format!("[files.\"{table}\"]\n{other}"));
+        let pbr = d.path().join("textures/pbr");
+        std::fs::create_dir_all(&pbr).unwrap();
+        // A specular map in the alpha, which BC1 does not store.
+        for base in ["rock", "rock_rmaos.v2", "iron"] {
+            grey(&pbr.join(format!("{base}_specular.png")));
+        }
+        let more = format!("[files.\"{table}\"]\n{other}");
+        let mut m = project_as(d.path(), "bc1", &more);
         let before = text(&m);
         let head = before.strip_suffix(other).expect("the last table");
-        m.decide(key, Answer::Acknowledge(ACK));
-        idle(&mut m);
+        let peer = if key == IRON { DOTTED } else { ROCK };
+        for k in [key, peer] {
+            assert_eq!(asked(&m, k), blocked, "premise: {k}");
+        }
+        for (n, c) in acks.into_iter().enumerate() {
+            m.decide(key, Answer::Acknowledge(c));
+            idle(&mut m);
+            assert_eq!(asked(&m, key).0, [false, n == 0], "{key}");
+        }
         assert_eq!(text(&m), format!("{head}{want}"), "{key}");
+        assert_eq!(asked(&m, key).1, ItemStatus::Ready);
+        assert_eq!(asked(&m, peer), blocked, "{peer}");
+        m.undo();
         m.undo();
         idle(&mut m);
         assert_eq!(text(&m), before, "{key}: undone");
+        assert_eq!(asked(&m, key), blocked);
     }
+}
+
+fn grey(path: &Path) {
+    let i = GrayImage::from_fn(16, 16, |x, _| Luma([(x * 9) as u8]));
+    i.save(path).unwrap();
 }
 
 /// Reset all settings keeps the acknowledgements and clears the texture's own tables, both spellings, and no other's.
@@ -625,6 +658,24 @@ fn the_format_cleanup_leaves_another_textures_format_alone() {
     assert_eq!(both(&m), [rock, [json!("bc1"), json!("unorm")]]);
 }
 
+/// Makes `edit` and lands its fast re-plan alone; the full plan's results stay held back until `hold_plan_results` goes.
+fn fast_only(m: &mut AppModel, edit: impl FnOnce(&mut AppModel)) {
+    m.hold_plan_results = true;
+    edit(m);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while m.plan_wait() {
+        assert!(std::time::Instant::now() < end, "no partial plan");
+        m.poll();
+        for x in m.take_held() {
+            if matches!(x, WorkerMsg::Partial { .. }) {
+                m.handle_held(x);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(m.full_plan_pending(), "premise: only the fast one landed");
+}
+
 /// The fast re-plan and the full plan each show the edit on the texture it was made for.
 #[test]
 fn both_plans_show_the_edit_on_its_texture() {
@@ -634,23 +685,8 @@ fn both_plans_show_the_edit_on_its_texture() {
         &format!("[files.\"{ROCK}\"]\nresize = \"half\"\n"),
     );
     let both = |m: &AppModel| [ROCK, DOTTED].map(|k| planned(m, k, "resize"));
-    m.hold_plan_results = true;
-    m.set_field(DOTTED, "resize", json!("quarter"));
+    fast_only(&mut m, |m| m.set_field(DOTTED, "resize", json!("quarter")));
     let want = [json!("half"), json!("quarter")];
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let mut full = vec![];
-    while m.plan_wait() {
-        assert!(std::time::Instant::now() < end, "no partial plan");
-        m.poll();
-        for x in m.take_held() {
-            match x {
-                WorkerMsg::Partial { .. } => m.handle_held(x),
-                x => full.push(x),
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(m.full_plan_pending(), "premise: only the fast one landed");
     assert_eq!(both(&m), want, "the fast re-plan");
     // The tables are read by what this plan holds too.
     m.clear_field(ROCK, "resize");
@@ -688,18 +724,32 @@ fn a_packed_texture_with_no_name_of_its_own_refuses_with_the_reason() {
     let before = text(&m);
     let steps = m.history.undo.len();
     for r in rows() {
+        m.bulk.report = None;
+        let logged = m.messages.entries().count();
         (r.edit)(&mut m, TIN);
         idle(&mut m);
         assert_eq!(text(&m), before, "{}", r.name);
+        let said: Vec<String> = (m.messages.entries().skip(logged))
+            .map(|e| e.text.clone())
+            .chain(m.bulk.report.clone())
+            .collect();
+        assert!(
+            said.iter().any(|s| s.contains(NO_NAME)),
+            "{}: {said:?}",
+            r.name
+        );
         if let Some(reset) = r.reset {
             reset(&mut m, TIN);
             idle(&mut m);
             assert_eq!(text(&m), before, "{}: reset", r.name);
         }
     }
+    let logged = m.messages.entries().count();
     m.decide(TIN, Answer::Acknowledge(ACK));
     idle(&mut m);
     assert_eq!(text(&m), before);
+    let said = m.messages.entries().nth(logged).map(|e| e.text.as_str());
+    assert_eq!(said, Some(NO_NAME));
     let why = m.set_packing_recipe(TIN, PackRecipe::Rmaos);
     assert_eq!(why.as_deref(), Some(NO_NAME));
     let keys = [TIN.to_string(), IRON.to_string()];
@@ -737,6 +787,492 @@ fn a_packed_texture_with_no_name_of_its_own_refuses_with_the_reason() {
     assert!(combo.accesskit_node().is_disabled());
 }
 
+/// `m` with `dialog` open while a reload runs that no longer finds the only source of [`DOTTED`], nor `wall.png`.
+fn gone_under(mut m: AppModel, dir: &Path, dialog: Dialog) -> App {
+    for f in ["rock_rmaos.v2_roughness.png", "wall.png"] {
+        std::fs::remove_file(dir.join("textures/pbr").join(f)).unwrap();
+    }
+    m.hold_plan_results = true;
+    m.reload_documents();
+    m.dialog = Some(dialog);
+    let mut h = harness(m);
+    let m = h.state_mut();
+    m.hold_plan_results = false;
+    for msg in m.take_held() {
+        m.handle_held(msg);
+    }
+    idle(m);
+    h.run();
+    let m = h.state();
+    assert!(m.item(DOTTED).is_none() && m.item(WALL).is_none());
+    assert!(m.dialog.is_some(), "premise: still open");
+    h
+}
+
+/// Ruling A: the question stays open while its texture leaves the plan. Catches a Reset that clears `rock_rmaos`, whose
+/// table the key of the one that is gone reads as, and one that says it reset a texture that is not there.
+#[test]
+fn reset_all_leaves_a_texture_that_is_gone_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let more = format!("[files.\"{ROCK}\"]\n{HELD}[files.\"{IRON}\"]\nresize = \"half\"\n");
+    let m = project(d.path(), &more);
+    let before = text(&m);
+    let keys = [DOTTED, WALL, IRON].map(String::from).to_vec();
+    let mut h = gone_under(m, d.path(), Dialog::ConfirmResetAll(keys));
+    h.get_by_role_and_label(Role::Button, "Reset").click();
+    h.run();
+    let m = h.state_mut();
+    let iron = format!("[files.\"{IRON}\"]\nresize = \"half\"\n");
+    assert_eq!(text(m), before.replace(&iron, ""));
+    assert_eq!(
+        m.bulk.report.as_deref(),
+        Some("Reset all settings on 1 texture; 2 no longer in the plan: rock_rmaos.v2_rmaos, wall.png")
+    );
+    let steps = m.history.undo.len();
+    m.reset_all_settings(&[DOTTED.to_string()]);
+    assert_eq!(m.history.undo.len(), steps, "no step");
+    let said = m.bulk.report.clone().unwrap();
+    assert!(
+        said.contains("1 no longer in the plan: rock_rmaos.v2_rmaos"),
+        "{said}"
+    );
+}
+
+/// Ruling A: Copy settings from and to a texture that has left the plan. Catches a checklist and an Apply that give the
+/// value of `rock_rmaos` for the source that is gone, and a write into the table its key reads as.
+#[test]
+fn copy_settings_leaves_a_texture_that_is_gone_alone() {
+    let more = format!(
+        "[files.\"{ROCK}\"]\nencoder.effort = \"max\"\n[files.\"{DOTTED}.png\"]\nencoder.effort = \"fast\"\n"
+    );
+    let fields = vec![(EFFORT.to_string(), true)];
+    let d = tempfile::tempdir().unwrap();
+    let m = project(d.path(), &more);
+    let before = text(&m);
+    let dialog = Dialog::CopySettings {
+        from: DOTTED.into(),
+        to: vec![IRON.into()],
+        fields: fields.clone(),
+    };
+    let mut h = gone_under(m, d.path(), dialog);
+    let apply = h.get_by_role_and_label(Role::Button, "Apply");
+    assert!(apply.accesskit_node().is_disabled());
+    assert!(h.query_by_label_contains("no longer in the plan").is_some());
+    for v in ["max", "fast"] {
+        assert!(h.query_by_label(&format!("Effort: {v}")).is_none(), "{v}");
+    }
+    let m = h.state_mut();
+    m.apply_copy_settings(DOTTED, &[IRON.into()], &[EFFORT.to_string()]);
+    assert_eq!(text(m), before);
+    let said = m.bulk.report.clone().unwrap_or_default();
+    assert!(said.contains("no longer in the plan"), "{said}");
+
+    let d = tempfile::tempdir().unwrap();
+    let m = project(d.path(), &more);
+    let dialog = Dialog::CopySettings {
+        from: ROCK.into(),
+        to: vec![DOTTED.into(), IRON.into()],
+        fields,
+    };
+    let mut h = gone_under(m, d.path(), dialog);
+    h.get_by_role_and_label(Role::Button, "Apply").click();
+    h.run();
+    let m = h.state();
+    let table = format!("\n[files.\"{IRON}\"]\nencoder.effort = \"max\"\n");
+    assert_eq!(text(m), format!("{before}{table}"));
+    let said = m.bulk.report.clone().unwrap();
+    assert!(said.contains("Effort: written to 1 of 1"), "{said}");
+    assert!(
+        said.contains("1 no longer in the plan: rock_rmaos.v2_rmaos"),
+        "{said}"
+    );
+}
+
+/// `zinc.png` with a roughness map, and a file whose own name is both names of the `_rfaos` the set would pack, read as
+/// another set's.
+fn zinc(dir: &Path) -> AppModel {
+    let pbr = dir.join("textures/pbr");
+    std::fs::create_dir_all(&pbr).unwrap();
+    let colour = RgbImage::from_pixel(16, 16, Rgb([120, 90, 90]));
+    colour.save(pbr.join("zinc.png")).unwrap();
+    colour.save(pbr.join("zinc_rfaos.png")).unwrap();
+    grey(&pbr.join("zinc_roughness.png"));
+    let m = project(
+        dir,
+        "[files.\"pbr/zinc.png\"]\nsubtype = \"pbr_albedo\"\n[inputs.\"pbr/zinc_rfaos.png\"]\nas = \"pbr/copper_rfaos.png\"\n",
+    );
+    let packed = m.item("pbr/zinc_rmaos").and_then(|i| i.job.as_ref());
+    assert!(
+        packed.is_some_and(|j| j.pack.is_some()),
+        "premise: _rmaos from roughness"
+    );
+    m
+}
+
+const ZINC: &str = "pbr/zinc.png";
+
+/// Ruling B: a type that takes the packed output to the other recipe, whose table cannot be written. Catches the type
+/// written without it, from the Texture type row, a shader pick, a bulk edit and a copy.
+#[test]
+fn a_type_change_whose_recipe_cannot_follow_is_refused_as_a_whole() {
+    let skin = json!(Subtype::SkinAlbedo);
+    let d = tempfile::tempdir().unwrap();
+    let mut m = zinc(d.path());
+    let both = |m: &AppModel| (text(m), m.sets_doc.as_ref().unwrap().text());
+    let before = both(&m);
+    let steps = m.history.undo.len();
+    let mut failed = vec![];
+    let logged = m.messages.entries().count();
+    m.set_field(ZINC, "subtype", skin.clone());
+    idle(&mut m);
+    let check = |m: &AppModel, failed: &mut Vec<String>, what: &str, logged: usize| {
+        if both(m) != before {
+            failed.push(format!("{what}: {:?}", both(m)));
+        }
+        let mut said = m.messages.entries().skip(logged);
+        if !said.any(|e| e.text == NO_NAME) {
+            failed.push(format!("{what}: no reason"));
+        }
+    };
+    check(&m, &mut failed, "the row", logged);
+    while m.history.undo.len() > steps {
+        m.undo();
+        idle(&mut m);
+    }
+
+    let logged = m.messages.entries().count();
+    m.decide(ZINC, Answer::Subtype(Subtype::SkinAlbedo));
+    idle(&mut m);
+    check(&m, &mut failed, "a decision", logged);
+    while m.history.undo.len() > steps {
+        m.undo();
+        idle(&mut m);
+    }
+
+    let set = {
+        let views = sdc_gui::model::sets::views(&m);
+        let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
+        v.expect("premise: a set").id.clone()
+    };
+    let logged = m.messages.entries().count();
+    m.set_shader(&set, Some(engine::shader::Shader::AdvancedSkin));
+    idle(&mut m);
+    check(&m, &mut failed, "the shader", logged);
+    while m.history.undo.len() > steps {
+        m.undo();
+        idle(&mut m);
+    }
+
+    let keys = [ZINC.to_string(), WALL.to_string()];
+    let skipped = [Change::Skip(NO_NAME.into()), Change::Write];
+    let plan = plan_bulk_edit(&m, &keys, "subtype", &BulkOp::Set(skin.clone()));
+    if plan.iter().map(|p| &p.1).ne(&skipped) {
+        failed.push(format!("the bulk plan: {plan:?}"));
+    }
+    let rows = bulk_fields(&m, &keys);
+    let row = rows.iter().find(|r| r.field == "subtype").unwrap();
+    let reach = row.option_reach.iter().find(|o| o.1 == skin).map(|o| o.2);
+    if reach.is_some_and(|n| n != 1) {
+        failed.push(format!("the bulk row: {reach:?}"));
+    }
+    let wall = "[files.\"pbr/wall.png\"]\nsubtype = \"diffuse\"\n";
+    let want = before
+        .0
+        .replace(wall, &wall.replace("diffuse", "skin_albedo"));
+    m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(skin));
+    idle(&mut m);
+    let said = m.bulk.report.clone().unwrap_or_default();
+    if text(&m) != want || !said.contains("written to 1 of 2") || !said.contains(NO_NAME) {
+        failed.push(format!("bulk: {said}\n{}", text(&m)));
+    }
+
+    m.bulk.report = None;
+    m.apply_copy_settings(WALL, &[ZINC.to_string()], &["subtype".to_string()]);
+    idle(&mut m);
+    let said = m.bulk.report.clone().unwrap_or_default();
+    if text(&m) != want || !said.contains(NO_NAME) {
+        failed.push(format!("copy: {said}\n{}", text(&m)));
+    }
+    none_failed(failed);
+}
+
+/// Operation counts of a bulk edit over many sets. Catches a search of every set for each texture, an index of the sets
+/// built for each, and a search of every refusal for each planned write.
+#[test]
+fn a_bulk_edit_looks_up_each_set_and_each_refusal_once() {
+    use sdc_gui::model::{hot_calls, Hot};
+    const N: usize = 120;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    std::fs::create_dir_all(root.join("pbr")).unwrap();
+    let mut toml = String::new();
+    let keys: Vec<String> = (0..N).map(|n| format!("pbr/s{n:03}.png")).collect();
+    for k in &keys {
+        support::flat(&root.join(k));
+        support::flat(&root.join(k.replace(".png", "_roughness.png")));
+        writeln!(toml, "[files.\"{k}\"]\nsubtype = \"pbr_albedo\"").unwrap();
+    }
+    std::fs::write(root.join("sdc.toml"), toml).unwrap();
+    let mut m = support::opened_as_the_app(root, d.path().join("export"));
+    let counts = || [Hot::LeadVisits, Hot::ViewIndexes, Hot::RefusalTests].map(hot_calls);
+    let n = N as u64;
+    let start = counts();
+    m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("skin_albedo")));
+    let [visits, indexes, _] = counts();
+    // The plan, the refusal and the write each look at the one set.
+    assert_eq!(visits - start[0], 3 * n);
+    assert_eq!(indexes - start[1], 2, "one for the plan, one for the batch");
+    idle(&mut m);
+    let recipes = text(&m).matches("packing.recipe = \"rfaos\"").count();
+    assert_eq!(recipes, N, "premise: each recipe followed");
+    // The landed type allows BC7; the one written since, which the guard reads, does not.
+    m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("gray")));
+    let start = counts()[2];
+    m.apply_bulk_edit(&keys, "format", BulkOp::Set(json!("bc7")));
+    let said = m.bulk.report.clone().unwrap();
+    assert!(said.contains(&format!("written to 0 of {N}")), "{said}");
+    assert_eq!(counts()[2] - start, n);
+}
+
+/// [`project`] with a `zinc.png` and a `zinc_<end>` for each of `ends`.
+fn zinc_of(dir: &Path, ends: &[&str], more: &str) -> AppModel {
+    let pbr = dir.join("textures/pbr");
+    std::fs::create_dir_all(&pbr).unwrap();
+    let colour = RgbImage::from_pixel(16, 16, Rgb([120, 90, 90]));
+    colour.save(pbr.join("zinc.png")).unwrap();
+    for end in ends {
+        grey(&pbr.join(format!("zinc_{end}")));
+    }
+    project(dir, more)
+}
+
+/// The recipe has a name of its own (`zinc_rfaos.png`), the fills of the output it packs have none: `zinc_rfaos.tga` is a
+/// file. Catches a switch that drops the fill it cannot take along.
+#[test]
+fn a_recipe_switch_that_cannot_take_a_fill_along_is_refused() {
+    let alias = "[inputs.\"pbr/zinc_rfaos.tga\"]\nas = \"pbr/copper_rfaos.tga\"\n";
+    let rmaos = "pbr/zinc_rmaos";
+    for (fill, want) in [
+        (
+            "[files.\"pbr/zinc_rmaos\"]\npacking.fill.specular = 40\n",
+            Some(NO_NAME),
+        ),
+        ("", None),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let more = format!("{fill}{alias}");
+        let mut m = zinc_of(d.path(), &["ao.tga", "metallic.png", "rfaos.tga"], &more);
+        let before = text(&m);
+        let why = m.set_packing_recipe(rmaos, PackRecipe::Rfaos);
+        idle(&mut m);
+        assert_eq!(why.as_deref(), want);
+        assert_eq!(text(&m) == before, want.is_some(), "{}", text(&m));
+        let own = "[files.\"pbr/zinc_rfaos.png\"]\npacking.recipe = \"rfaos\"\n";
+        assert_eq!(text(&m).contains(own), want.is_none(), "{}", text(&m));
+    }
+}
+
+/// Under a shader that does not read it, a fuzz map is no packing input. Catches a recipe looked up under its name.
+#[test]
+fn an_unread_fuzz_map_does_not_name_the_recipe() {
+    let d = tempfile::tempdir().unwrap();
+    let more = "[files.\"pbr/zinc.png\"]\nsubtype = \"diffuse\"\n[files.\"pbr/zinc_rfaos.png\"]\npacking.recipe = \"rmaos\"\n";
+    let mut m = zinc_of(d.path(), &["fuzz.tga", "metallic.png"], more);
+    let set = {
+        let views = sdc_gui::model::sets::views(&m);
+        let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
+        v.expect("premise: a set").id.clone()
+    };
+    m.set_shader(&set, Some(engine::shader::Shader::Default));
+    idle(&mut m);
+    let fuzz = m.item("pbr/zinc_fuzz.tga").and_then(|i| i.helper.clone());
+    let fuzz = fuzz.expect("premise: listed as a helper");
+    assert!(fuzz.outputs.is_empty(), "premise: unread");
+    assert!(m.recipe_written("pbr/zinc_rmaos"));
+}
+
+/// The engine reads the recipe under the name of the first source `auto` packs (the metallic `.png`), and the fills under
+/// that of the recipe that is packed (the AO `.tga`). Catches a recipe looked up under the landed output's name, and
+/// fills moved by a switch that does not land.
+#[test]
+fn a_recipe_is_found_under_the_name_the_engine_reads_it_by() {
+    let rmaos = "pbr/zinc_rmaos";
+    let rfaos = "pbr/zinc_rfaos";
+    let open = |dir: &Path, more: &str| zinc_of(dir, &["metallic.png", "ao.tga"], more);
+    let shown = |m: &AppModel| [rmaos, rfaos].map(|k| m.item(k).is_some_and(|i| i.job.is_some()));
+    let d = tempfile::tempdir().unwrap();
+    let recipe = format!("[files.\"{rfaos}.png\"]\npacking.recipe = \"rfaos\"\n");
+    let fills = format!("[files.\"{rfaos}.tga\"]\npacking.fill.roughness = 40\n");
+    let more = recipe + &fills;
+    let mut m = open(d.path(), &more);
+    assert_eq!(shown(&m), [false, true], "premise: the .png recipe decides");
+    let fill = |m: &AppModel, k: &str| planned(m, k, "packing.fill.roughness");
+    assert_eq!(fill(&m, rfaos), json!(40), "premise: the .tga fill");
+    assert_eq!(m.explicit_recipe(rfaos), PackRecipe::Rfaos);
+    assert!(m.recipe_written(rfaos));
+    let before = text(&m);
+    assert_eq!(m.set_packing_recipe(rfaos, PackRecipe::Rmaos), None);
+    idle(&mut m);
+    assert_eq!(shown(&m), [true, false], "{}", text(&m));
+    assert_eq!(fill(&m, rmaos), json!(40));
+    assert!(!text(&m).contains(rfaos), "{}", text(&m));
+    assert_eq!(m.set_packing_recipe(rmaos, PackRecipe::Rfaos), None);
+    idle(&mut m);
+    assert_eq!(shown(&m), [false, true], "{}", text(&m));
+    assert_eq!(fill(&m, rfaos), json!(40));
+    assert!(!text(&m).contains(rmaos), "{}", text(&m));
+    m.undo();
+    m.undo();
+    idle(&mut m);
+    assert_eq!(text(&m), before);
+    m.clear_packing_recipe(rfaos);
+    idle(&mut m);
+    assert_eq!(shown(&m), [true, false], "{}", text(&m));
+    // The raw maps are known from the fast re-plan alone too.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), &more);
+    fast_only(&mut m, |m| m.set_field(IRON, "resize", json!("half")));
+    assert!(m.recipe_written(rfaos));
+    assert_eq!(m.set_packing_recipe(rfaos, PackRecipe::Rmaos), None);
+    m.hold_plan_results = false;
+    m.replan();
+    idle(&mut m);
+    assert_eq!(shown(&m), [true, false], "{}", text(&m));
+    assert_eq!(fill(&m, rmaos), json!(40));
+}
+
+/// Its recipe decides a packed output's type and its table's `subtype` is never read. Catches a stale one that refuses
+/// a format the type allows.
+#[test]
+fn a_stale_subtype_in_a_packed_table_refuses_no_format() {
+    let d = tempfile::tempdir().unwrap();
+    let more = format!(
+        "[files.\"{IRON}.png\"]\nsubtype = \"gray\"\nformat = \"bc1\"\ncolor.tag = \"unorm\"\n"
+    );
+    let mut m = project(d.path(), &more);
+    assert_eq!(planned(&m, IRON, "format"), json!("bc1"), "premise");
+    let mut failed = vec![];
+    m.set_format(IRON, Format::Bc7, ColorTag::Unorm);
+    idle(&mut m);
+    if planned(&m, IRON, "format") != "bc7" {
+        failed.push(format!("one pick:\n{}", text(&m)));
+    }
+    let keys = [IRON.to_string(), ROCK.to_string()];
+    m.apply_bulk_edit(&keys, "format", BulkOp::Set(json!("rgba8")));
+    idle(&mut m);
+    let got = [IRON, ROCK].map(|k| planned(&m, k, "format"));
+    if got != [json!("rgba8"), json!("rgba8")] {
+        failed.push(format!("bulk: {got:?} {:?}", m.bulk.report));
+    }
+    none_failed(failed);
+}
+
+/// The settings of `tin_rmaos` are in the table of the file `tin_rmaos.png`. Catches a Reset all that says nothing, or
+/// counts the texture as reset.
+#[test]
+fn reset_all_says_when_the_settings_are_in_a_shared_table() {
+    const SHARED: &str = "A [files] table in sdc.toml that also matches another texture decides this setting. Change it there.";
+    let d = tempfile::tempdir().unwrap();
+    let more = format!(
+        "[files.\"{TIN}.png\"]\nresize = \"half\"\n[files.\"{IRON}\"]\nresize = \"half\"\n"
+    );
+    let mut m = project(d.path(), &more);
+    assert_eq!(planned(&m, TIN, "resize"), json!("half"), "premise");
+    let before = text(&m);
+    let steps = m.history.undo.len();
+    m.reset_all_settings(&[TIN.to_string()]);
+    assert_eq!((text(&m), m.history.undo.len()), (before.clone(), steps));
+    let said = m.bulk.report.take().unwrap_or_default();
+    let alone = said == format!("Reset all settings on 0 textures; locked on 1 of 1: {SHARED}");
+    m.reset_all_settings(&[TIN, IRON, ROCK].map(String::from));
+    idle(&mut m);
+    let iron = format!("[files.\"{IRON}\"]\nresize = \"half\"\n");
+    assert_eq!(text(&m), before.replace(&iron, ""));
+    let mixed = m.bulk.report.clone().unwrap_or_default();
+    // One with nothing to reset is no skipped one.
+    let want = format!("Reset all settings on 2 textures; locked on 1 of 3: {SHARED}");
+    assert!(alone && mixed == want, "{said}\n{mixed}");
+}
+
+/// The packed output of the set `rock_f.v2` has a key that reads as a file `rock_f`. Catches a PBR pick that takes it for
+/// the set's own `_f` and leaves the fuzz map untyped.
+#[test]
+fn a_shader_pick_does_not_read_a_packed_key_as_an_f_map() {
+    let d = tempfile::tempdir().unwrap();
+    let pbr = d.path().join("textures/pbr");
+    std::fs::create_dir_all(&pbr).unwrap();
+    let colour = RgbImage::from_pixel(16, 16, Rgb([120, 90, 90]));
+    colour.save(pbr.join("rock_f.v2.png")).unwrap();
+    for end in ["roughness", "fuzz"] {
+        grey(&pbr.join(format!("rock_f.v2_{end}.png")));
+    }
+    let mut m = project(
+        d.path(),
+        "[files.\"pbr/rock_f.v2.png\"]\nsubtype = \"pbr_albedo\"\n",
+    );
+    const FUZZ: &str = "pbr/rock_f.v2_fuzz.png";
+    let set = {
+        let views = sdc_gui::model::sets::views(&m);
+        let v = views.iter().find(|v| {
+            let packed = v.members.iter().any(|k| k.starts_with("pbr/rock_f.v2_r"));
+            packed && v.members.iter().any(|k| k == FUZZ)
+        });
+        v.expect("premise: the packed output and the map")
+            .id
+            .clone()
+    };
+    // The recorder may have typed it already; the pick is what this test asks.
+    m.clear_field(FUZZ, "subtype");
+    m.set_shader(&set, Some(engine::shader::Shader::Pbr));
+    let own = m.project.as_ref().unwrap().file_value(FUZZ, "subtype");
+    assert_eq!(own, Some(json!("pbr_fuzz")), "{}", text(&m));
+}
+
+/// `encoder.channel_guard.a` is another name of `alpha.exact_opaque`. Catches a copy that misses it, and one that takes
+/// an earlier table's value because a later one spells the field the other way.
+#[test]
+fn the_guards_a_is_one_setting_under_both_names() {
+    const A: &str = "alpha.exact_opaque";
+    let alias = "encoder.channel_guard.a";
+    let copied = |table: &str| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), table);
+        // The last clicked is the one copied from.
+        m.click_item(DOTTED, false, false);
+        m.click_item(IRON, true, false);
+        let landed = planned(&m, IRON, A);
+        m.open_copy_settings();
+        let offered = matches!(&m.dialog, Some(Dialog::CopySettings { fields, .. })
+            if fields.iter().any(|(f, _)| f == A));
+        m.apply_copy_settings(IRON, &[DOTTED.into()], &[A.to_string()]);
+        idle(&mut m);
+        let p = m.project.as_ref().unwrap();
+        let own = p.has_file_key(DOTTED).then(|| p.file_value(DOTTED, A));
+        (landed, offered, own.flatten())
+    };
+    let on = (json!(true), true, Some(json!(true)));
+    assert_eq!(
+        copied(&format!("[files.\"{IRON}.png\"]\n{alias} = true\n")),
+        on
+    );
+    for (first, last) in [(A, alias), (alias, A)] {
+        let table =
+            format!("[files.\"{IRON}\"]\n{first} = false\n[files.\"{IRON}.png\"]\n{last} = true\n");
+        assert_eq!(copied(&table), on, "{last} last");
+    }
+    // A removal takes the spelling that is there.
+    let d = tempfile::tempdir().unwrap();
+    let before = text(&project(d.path(), ""));
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(
+        d.path(),
+        &format!("[files.\"{IRON}\"]\n{A} = false\n[files.\"{IRON}.png\"]\n{alias} = true\n"),
+    );
+    m.clear_field(IRON, A);
+    idle(&mut m);
+    assert_eq!(text(&m), before);
+}
+
 /// Pins today's bytes (they hold on the code before the fix too) over every row, an acknowledgement and a copy: a loose
 /// texture's table gets the line and loses it, and a plain packed one gets a table under its key.
 #[test]
@@ -749,7 +1285,7 @@ fn every_edit_of_a_loose_or_plain_packed_texture_keeps_its_bytes() {
         other: Value::Null,
         edit: |m, k| m.decide(k, Answer::Acknowledge(ACK)),
         want: Value::Null,
-        lines: "allow = [\"PACK-SIZE-MISMATCH\"]\n",
+        lines: "allow = [\"LOSS-ALPHA-DATA\"]\n",
         reset: None,
     };
     let mut failed = vec![];

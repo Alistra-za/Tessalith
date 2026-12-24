@@ -119,6 +119,8 @@ pub struct BulkView {
 pub const SKIP_NOT_NORMAL: &str = "not a normal map";
 pub const SKIP_MSN: &str = "model-space normal (_msn): no green to flip";
 pub const SKIP_NO_PLAN: &str = "not planned yet";
+/// Said of a texture that left the plan while a dialog named it.
+pub const GONE: &str = "no longer in the plan";
 pub const SKIP_UNDECIDED: &str = "type not decided yet";
 pub const GREEN_NONE: &str = "No selected texture takes green.";
 /// Copy settings' green row: no field of `all_fields` or `panel_fields` (TPC-R2), written by `decide` (Note NS8).
@@ -719,8 +721,14 @@ fn skip_of(
 
 /// Note IP3: a write the guard refused inside the batch (`AppModel::batch_refused`) is reported as skipped, not written.
 fn refuse_refused(plan: &mut [(String, Change)], refused: &[(String, String)], field: &str) {
+    let refused: HashSet<&str> = (refused.iter())
+        .filter(|(_, f)| f == field)
+        .map(|(k, _)| k.as_str())
+        .collect();
     for (k, c) in plan.iter_mut().filter(|(_, c)| *c == Change::Write) {
-        if refused.iter().any(|(rk, rf)| rk == k && rf == field) {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::RefusalTests);
+        if refused.contains(k.as_str()) {
             *c = Change::Skip(NOT_ALLOWED.into());
         }
     }
@@ -861,6 +869,20 @@ fn table_off(
     })
 }
 
+/// `AppModel::type_change_off` of each key a write `op` of `field` reaches, over one index of the set views.
+fn type_change_offs<'a>(
+    m: &'a AppModel,
+    field: &str,
+    op: &BulkOp,
+) -> impl Fn(&str) -> Option<&'static str> + 'a {
+    let new = match op {
+        BulkOp::Set(v) if field == "subtype" => serde_json::from_value::<Subtype>(v.clone()).ok(),
+        _ => None,
+    };
+    let index = std::cell::OnceCell::new();
+    move |k| m.type_change_off(k, new, &|| index.get_or_init(|| m.view_index()).clone())
+}
+
 /// F3a D5: what a bulk edit of `field` does to each of `keys`, in order. Pure: the apply writes exactly this.
 pub fn plan_bulk_edit(
     m: &AppModel,
@@ -871,6 +893,7 @@ pub fn plan_bulk_edit(
     let locked = locked_items(m);
     let dirty = m.dirty_folded();
     let target = judged_by(m, field);
+    let type_off = type_change_offs(m, field, op);
     keys.iter()
         .map(|k| {
             let job = m.item(k).and_then(|i| i.job.as_ref());
@@ -893,6 +916,7 @@ pub fn plan_bulk_edit(
                 target,
                 facts_of(m, k),
             )
+            .or_else(|| type_off(k).map(String::from))
             .map_or(Change::Write, Change::Skip);
             (k.clone(), change)
         })
@@ -1507,6 +1531,19 @@ pub(super) fn report_with(label: &str, plan: &[(String, Change)], skip_word: &st
     s
 }
 
+/// What a report says of the textures `gone` that an open dialog named and the plan no longer has, by up to three names.
+fn gone_note(gone: &[&str]) -> Option<String> {
+    let names: Vec<&str> = (gone.iter().take(3))
+        .map(|k| super::items::key_file_name(k))
+        .collect();
+    let more = match gone.len().saturating_sub(3) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    let names = names.join(", ");
+    (!gone.is_empty()).then(|| format!("{} {GONE}: {names}{more}", gone.len()))
+}
+
 /// The keys of `keys` that `keep` accepts and that `current` holds, each once, in the order of `keys`.
 fn in_order_once(keys: &[String], current: &[String], keep: impl Fn(&str) -> bool) -> Vec<String> {
     let mut left = Remaining(current.iter().map(String::as_str).collect());
@@ -1530,6 +1567,15 @@ impl Remaining<'_> {
 impl AppModel {
     pub(super) fn toml_writable(&self) -> bool {
         self.project.as_ref().is_some_and(|p| !p.read_only())
+    }
+
+    /// `keys` as the textures the landed plan has and those it does not, whose keys are never looked up (Note PU).
+    fn split_gone<'a>(&self, keys: &'a [String]) -> (Vec<String>, Vec<&'a str>) {
+        let (here, gone): (Vec<_>, Vec<_>) = keys.iter().partition(|k| self.item(k).is_some());
+        (
+            here.into_iter().cloned().collect(),
+            gone.into_iter().map(String::as_str).collect(),
+        )
     }
 
     /// The selected textures that wait for a type (`subtype_question`: not an alpha or green question, and not the
@@ -1746,9 +1792,12 @@ impl AppModel {
         }
     }
 
-    /// The Texture type `[files]` gives texture `k` in the document.
+    /// The Texture type `[files]` gives texture `k` in the document; never a packed output's (`own_subtype`).
     fn own_type(&self, k: &str) -> Option<Subtype> {
         let job = self.item(k).and_then(|i| i.job.as_ref());
+        if job.is_some_and(|j| j.pack.is_some()) {
+            return None;
+        }
         serde_json::from_value(table_value(self.project.as_ref()?, job, k, "subtype")?).ok()
     }
 
@@ -1778,13 +1827,24 @@ impl AppModel {
         if !self.toml_writable() {
             return;
         }
+        // Note PU: a plan can land while the dialog is open, and the key of a texture that is gone can read as another's.
+        let Some(source) = self.item(from) else {
+            self.bulk.report = gone_note(&[from]).map(|n| format!("Copy settings: {n}"));
+            return;
+        };
+        let (kept, gone) = self.split_gone(to);
+        let to: &[String] = &kept;
+        if let (true, Some(n)) = (to.is_empty(), gone_note(&gone)) {
+            self.bulk.report = Some(format!("Copy settings: {n}"));
+            return;
+        }
         let Some(p) = self.project.as_ref() else {
             return;
         };
         // R13: the format goes with its tag, as a pair (the Format row's value), so `skip_of` checks it against
         // each target's sub-type and the write is `set_format`; the tag is then not copied on its own.
         // A source with a tag but no format of its own copies the tag alone (F3a ledger R15, DECISIONS AF5).
-        let from_job = self.item(from).and_then(|i| i.job.as_ref());
+        let from_job = source.job.as_ref();
         let of_source = |f: &str| row_value(p, from_job, from, f);
         let pair = fields.iter().any(|f| f == "format") && of_source("format").is_some();
         let green = fields.iter().any(|f| f == GREEN_FIELD).then(|| {
@@ -1815,8 +1875,18 @@ impl AppModel {
         // Note HS8: a skipped field is planned again against the target as the copy's written fields leave it.
         // A pass only flips Skip to Write, never back, so the loop ends. Note NC5: a field still skipped takes the
         // reason of that projection, so a format the copied type would take but the source cannot names the source.
-        // A row with no table of its own to write stays skipped (Note PU11); the bake rows are asked after the loop.
-        let no_table = |k: &str, f: &str| !is_bake(f) && self.row_off(k, f).is_some();
+        // A row with no table of its own to write stays skipped (Note PU11), and so does a type whose recipe cannot
+        // follow; the bake rows are asked after the loop.
+        let type_off: HashSet<&String> = (writes.iter().filter(|w| w.0 == "subtype"))
+            .flat_map(|(f, v, _)| {
+                let off = type_change_offs(self, f, &BulkOp::Set(v.clone()));
+                to.iter().filter(move |k| off(k).is_some())
+            })
+            .collect();
+        let no_table = |k: &String, f: &str| {
+            (!is_bake(f) && self.row_off(k, f).is_some())
+                || (f == "subtype" && type_off.contains(k))
+        };
         loop {
             let mut flipped = false;
             for (n, k) in to.iter().enumerate() {
@@ -1999,6 +2069,7 @@ impl AppModel {
             .map(|(f, _, plan)| report(field_label(f), plan))
             .collect();
         lines.extend(green_plan.map(|(_, plan)| report("Green", &plan)));
+        lines.extend(gone_note(&gone));
         self.bulk.report = Some(lines.join("\n"));
     }
 
@@ -2028,18 +2099,35 @@ impl AppModel {
         if !self.toml_writable() {
             return;
         }
+        // Note PU: a plan can land while the question is open, and the key of a texture that is gone can read as another's.
+        let (present, gone) = self.split_gone(keys);
+        let total = present.len();
         // Slot locks apply (field locks do not, R6): a texture filling a locked slot keeps its settings.
         let locked = locked_items(self);
-        let (skipped, keys): (Vec<&String>, Vec<&String>) =
-            keys.iter().partition(|k| locked.contains_key(*k));
+        let mut why: Vec<(&str, usize)> = vec![];
+        let mut keys: Vec<&String> = vec![];
+        for k in &present {
+            // A packed output's `subtype` is no setting: its recipe decides the type.
+            let shared = || {
+                let tables = self.row_tables(k, "");
+                tables.reset_off(self.project.as_ref()?, &["allow", "subtype"])
+            };
+            match locked.get(k).map(String::as_str).or_else(shared) {
+                Some(r) => match why.iter_mut().find(|e| e.0 == r) {
+                    Some(e) => e.1 += 1,
+                    None => why.push((r, 1)),
+                },
+                None => keys.push(k),
+            }
+        }
         let label = format!("Reset all settings on {}", textures(keys.len()));
         let changed = self.batch_edit(&label, |m| {
-            for k in &keys {
+            for k in keys {
                 // Note PP: what a packed flow decides is off in the panel, so this reset does not take it unseen.
                 let packed = (m.item(k).and_then(|i| i.job.as_ref()))
                     .is_some_and(|j| super::helpers::packed_flow(j).is_some());
                 let tables = m.row_tables(k, "");
-                let typed = (m.project.as_ref()).is_some_and(|p| tables.owns(p, "subtype"));
+                let typed = m.own_subtype(k).is_some();
                 if !packed && typed {
                     m.clear_field(k, "subtype");
                 }
@@ -2050,19 +2138,13 @@ impl AppModel {
                 });
             }
         });
-        let total = keys.len() + skipped.len();
-        let mut why: Vec<(&str, usize)> = vec![];
-        for k in &skipped {
-            let r = locked[*k].as_str();
-            match why.iter_mut().find(|e| e.0 == r) {
-                Some(e) => e.1 += 1,
-                None => why.push((r, 1)),
-            }
-        }
-        if changed || !why.is_empty() {
+        if changed || !why.is_empty() || !gone.is_empty() {
             let mut s = label;
             for (r, n) in why {
                 let _ = write!(s, "; locked on {n} of {total}: {r}");
+            }
+            if let Some(n) = gone_note(&gone) {
+                let _ = write!(s, "; {n}");
             }
             self.bulk.report = Some(s);
         }
