@@ -243,7 +243,7 @@ pub(crate) fn preset_write_ok(
 
 /// Note JG4: fix an editable preset draft whose sub-type row resolves to a pair `allowed` does not list: the draft's
 /// own format and tag are dropped, then, when the base still gives a disallowed pair, `best` is set. The lines it
-/// wrote, or `None`.
+/// wrote, or `None`. A type whose own format or tag can't be used is left to the user (Note PV).
 // shortcut: suffix branch rows are not fixed here (their combo and setter are guarded); upgrade if a user preset's
 // branch gives a grey type another format.
 pub(crate) fn fix_preset(pm: &mut super::presets::PresetsModel) -> Option<String> {
@@ -260,6 +260,12 @@ pub(crate) fn fix_preset(pm: &mut super::presets::PresetsModel) -> Option<String
     let mut lines = vec![];
     for st in Subtype::ALL {
         let Some(old) = bad(pm, st) else { continue };
+        let own = ["subtypes", st.id()];
+        if pm.is_unusable(&[&own[..], &["format"]].concat())
+            || pm.is_unusable(&[&own[..], &["color", "tag"]].concat())
+        {
+            continue;
+        }
         if pm.field(st, "format").is_some() || pm.field(st, "color.tag").is_some() {
             // Dropping the format drops its tag too (`drop_field`).
             pm.clear_field(st, "format");

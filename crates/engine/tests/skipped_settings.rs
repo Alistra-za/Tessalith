@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::TempDir;
 
+#[path = "old_files/mod.rs"]
+mod old_files;
+
 const SKIPPED: &str = "CFG-SKIPPED";
 
 fn put(path: &Path, text: &str) {
@@ -826,5 +829,46 @@ fn a_config_read_by_itself_is_clean_or_refused() {
             panic!("{text}");
         };
         assert_eq!(says, today);
+    }
+}
+
+/// Files written for an older version keep working: what is left of each is planned and written, and each setting that is
+/// gone has one entry.
+#[test]
+fn files_of_each_old_version_open() {
+    for old in &old_files::OLD {
+        let d = tempfile::tempdir().unwrap();
+        let g = d.path().join("in/g");
+        std::fs::create_dir_all(&g).unwrap();
+        let ramp = |x: u32, y: u32| (x * 5 + y * 3) as u8;
+        ImageBuffer::from_fn(32, 32, |x, y| Rgb([ramp(x, y), ramp(y, x), 40]))
+            .save(g.join("a.png"))
+            .unwrap();
+        ImageBuffer::from_fn(32, 32, |x, _| Rgb([120 + (x % 16) as u8, 128, 255]))
+            .save(g.join("a_n.png"))
+            .unwrap();
+        let (project, preset) = (
+            d.path().join("in/sdc.toml"),
+            d.path().join("presets/old.toml"),
+        );
+        put(&project, old.project);
+        put(&preset, old.preset);
+        let mut r = req(&d);
+        r.user_presets = Some(d.path().join("presets"));
+        let (ran, said) = run(r);
+        let file = preset
+            .components()
+            .collect::<PathBuf>()
+            .display()
+            .to_string();
+        let said: Vec<String> = said.iter().map(|s| s.replace(&file, "old.toml")).collect();
+        assert_eq!(said, old.skipped, "{}", old.version);
+        assert_eq!(
+            (ran.outputs.len(), ran.records.len()),
+            (2, 2),
+            "{}",
+            old.version
+        );
+        assert_eq!(std::fs::read_to_string(&project).unwrap(), old.project);
     }
 }

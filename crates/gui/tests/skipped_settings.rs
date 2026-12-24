@@ -10,6 +10,9 @@ use sdc_gui::model::AppModel;
 use std::path::Path;
 use support::{idle, ready_project, tree_hashes};
 
+#[path = "../../engine/tests/old_files/mod.rs"]
+mod old_files;
+
 const PICK_TARGET: &str = "Pick a mode first";
 const FOREIGN: &[u8] = b"not the DDS Tessalith wrote";
 
@@ -1318,4 +1321,47 @@ fn a_project_that_loads_is_as_it_was() {
         m.generation() - plans
     );
     assert_eq!((opened, m.generation() - plans), (1, 4));
+}
+
+/// The files of each older version open, plan and are saved with every line they had. Catches a write of its own that
+/// tidies them up, in the project and in the preset editor.
+#[test]
+fn files_of_each_old_version_open() {
+    for old in &old_files::OLD {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = ready_project(d.path(), &["a"]);
+        let presets = d.path().join("presets");
+        std::fs::create_dir_all(&presets).unwrap();
+        let preset = presets.join("old.toml");
+        std::fs::write(&preset, old.preset).unwrap();
+        m.user_presets = Some(presets);
+        project_text(&mut m, d.path(), old.project);
+        let v = old.version;
+        assert!(blocks(&m).is_empty(), "{v} {:?}", blocks(&m));
+        assert_eq!(m.export_files(), 2, "{v}");
+        let own = old.skipped.iter().filter(|s| s.starts_with("sdc.toml"));
+        assert_eq!(
+            m.project.as_ref().unwrap().skipped().len(),
+            own.count(),
+            "{v}"
+        );
+        let file = d.path().join("textures/sdc.toml");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old.project, "{v}");
+        m.set_field("g/a.png", "mips.levels", serde_json::json!(2));
+        idle(&mut m);
+        m.save().unwrap();
+        let now = std::fs::read_to_string(&file).unwrap();
+        assert_ne!(now, old.project, "{v}");
+        assert!(
+            crate::kept_text::keeps(old.project, &now, &["mips.levels"]),
+            "{v}\n{now}"
+        );
+
+        m.open_presets();
+        let pm = m.presets_model();
+        pm.select("old");
+        assert_eq!((pm.status(), pm.dirty()), (&Ok(()), false), "{v}");
+        pm.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&preset).unwrap(), old.preset, "{v}");
+    }
 }

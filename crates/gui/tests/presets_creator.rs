@@ -898,3 +898,198 @@ fn alias_removal_keeps_a_concurrent_edit() {
     assert!(e.contains("changed on disk"), "{e}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
 }
+
+/// A preset with a fault of every kind the editor meets: at the top, in the defaults, beside a type's own setting, an
+/// alias, a rule that goes whole between two branches, and a branch with nothing left.
+const FAULTY: &str = r#"# mine
+schema_version = 1
+id = "mine"
+version = "1.0.0"
+base = "cs-quality"
+shiny = 1 # kept 1
+
+[defaults]
+bogus = 2 # kept 2
+
+[subtypes.normal]
+resize = "half"
+frmt = "bc7" # kept 3
+
+[suffix_aliases]
+bumpy = "n"
+wrong = "nope" # kept 4
+
+[[rules]] # goes first
+match = { suffix = "n", subtypes = ["normal"] }
+overrides = { mips = { levels = 3 } }
+
+[[rules]] # kept 5
+match = { glub = "x" }
+overrides = { resize = "quarter" }
+
+[[rules]] # kept 6
+match = { suffix = "p", subtypes = ["height"] }
+overrides = { bogus = 1 }
+
+[[rules]] # stays
+match = { suffix = "d", subtypes = ["diffuse"] }
+overrides = { resize = "half", bogus = 1 }
+"#;
+
+fn opened(dir: &Path, text: &str) -> PresetsModel {
+    std::fs::write(dir.join("mine.toml"), text).unwrap();
+    let mut pm = PresetsModel::new(Some(dir.to_path_buf()), Target::Cs);
+    pm.select("mine");
+    assert_eq!(pm.id(), "mine", "{:?}", pm.skipped);
+    pm
+}
+
+fn kept(text: &str, range: std::ops::RangeInclusive<u32>) {
+    for n in range {
+        assert_eq!(
+            text.matches(&format!("# kept {n}\n")).count(),
+            1,
+            "{n}\n{text}"
+        );
+    }
+}
+
+/// Note PV: the rows show what a plan uses and Save writes the rest back. Catches a strict read in the rows or in Save,
+/// rules counted without the dropped one, and an entry taken for a new fault because its rule moved up.
+#[test]
+fn a_preset_with_unknown_keys_opens_and_keeps_them() {
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = opened(d.path(), FAULTY);
+    assert_eq!(pm.status(), &Ok(()));
+    assert!(!pm.dirty());
+    let resize = |pm: &PresetsModel, st| pm.row(st).unwrap().profile.as_ref().unwrap().resize;
+    assert_eq!(resize(&pm, Subtype::Normal), ResizeMode::Half);
+    let row = pm.row(Subtype::Diffuse).unwrap();
+    let d_branch = row.branches.iter().find(|b| b.suffix == "d").unwrap();
+    assert_eq!(d_branch.profile.as_ref().unwrap().resize, ResizeMode::Half);
+    assert_eq!(d_branch.overrides, 1, "the unknown one is not counted");
+    let row = pm.row(Subtype::Normal).unwrap();
+    assert!(row.branches.iter().any(|b| b.suffix == "bumpy"));
+    assert!(pm
+        .aliases_for(Subtype::Normal)
+        .iter()
+        .all(|(a, _)| a != "wrong"));
+
+    pm.set_field(Subtype::Diffuse, "mips.levels", json!(5));
+    pm.set_branch_field(Subtype::Diffuse, "d", "resize", json!("quarter"));
+    assert_eq!(pm.status(), &Ok(()));
+    let path = pm.save().expect("saved");
+    let text = std::fs::read_to_string(&path).unwrap();
+    kept(&text, 1..=6);
+    assert!(
+        text.contains("# stays") && text.contains("bogus = 1 }"),
+        "{text}"
+    );
+    assert_eq!(pm.status(), &Ok(()));
+
+    // The rules behind it have other numbers now.
+    pm.clear_branch_field(Subtype::Normal, "n", "mips.levels");
+    assert_eq!(pm.status(), &Ok(()));
+    pm.save().expect("saved without the first rule");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("# goes first"), "{text}");
+    kept(&text, 1..=6);
+    let row = pm.row(Subtype::Diffuse).unwrap();
+    let d_branch = row.branches.iter().find(|b| b.suffix == "d").unwrap();
+    assert_eq!(
+        d_branch.profile.as_ref().unwrap().resize,
+        ResizeMode::Quarter
+    );
+
+    // A copy holds the same text, so it can be saved as well.
+    pm.duplicate();
+    assert_eq!(pm.status(), &Ok(()));
+    let copy = std::fs::read_to_string(pm.save().expect("a saved copy")).unwrap();
+    assert!(
+        copy.contains("shiny = 1") && copy.contains("glub"),
+        "{copy}"
+    );
+}
+
+/// Reset preset drops the branches Tessalith shows; a rule it can't use is no such branch, whatever its shape.
+#[test]
+fn reset_all_keeps_a_rule_it_cannot_use() {
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = opened(d.path(), FAULTY);
+    let height = pm.row(Subtype::Height).unwrap();
+    assert!(
+        height.branches.iter().any(|b| b.suffix == "p"),
+        "guard: a branch's shape"
+    );
+    pm.reset_all();
+    assert_eq!(pm.status(), &Ok(()));
+    let text = std::fs::read_to_string(pm.save().expect("saved")).unwrap();
+    kept(&text, 1..=2);
+    kept(&text, 4..=6);
+    assert!(
+        !text.contains("# goes first") && !text.contains("# stays"),
+        "{text}"
+    );
+}
+
+/// Note JG4 corrects a pair the type does not allow, but not one it can't read. Catches a correction that drops the text.
+#[test]
+fn the_format_correction_leaves_a_skipped_tag() {
+    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n";
+    let grey = |tag: &str| format!("{head}[subtypes.height]\nformat = \"bc7\"\n{tag}");
+    for tag in ["color.tag = \"unrom\" # mine\n", "color = 5 # mine\n"] {
+        let d = tempfile::tempdir().unwrap();
+        let text = grey(tag);
+        let pm = opened(d.path(), &text);
+        assert_eq!(pm.status(), &Ok(()));
+        assert_eq!((pm.note(), pm.dirty()), (None, false), "{tag}");
+        assert_eq!(pm.toml_text(), text);
+    }
+    let d = tempfile::tempdir().unwrap();
+    let pm = opened(d.path(), &grey(""));
+    assert!(
+        pm.note().is_some() && pm.dirty(),
+        "a readable pair is corrected"
+    );
+}
+
+/// What the file had when it was opened is allowed, nothing else. Catches a Save that skips a fault the edit made.
+#[test]
+fn a_new_unusable_alias_or_value_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = opened(d.path(), FAULTY);
+    assert!(pm.add_alias("other", "nope").is_err());
+    assert!(pm.add_alias("rock", "nope").is_err());
+    assert!(!pm.dirty());
+    pm.set_field(Subtype::Diffuse, "resize", json!("tiny"));
+    let e = pm.status().clone().unwrap_err();
+    assert!(e.contains("resize = tiny"), "{e}");
+    assert!(pm.save().is_err());
+    let path = d.path().join("mine.toml");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), FAULTY);
+    // The pick of a usable value, and of a usable alias under the skipped one's name, repairs its own text.
+    pm.set_field(Subtype::Diffuse, "resize", json!("half"));
+    pm.add_alias("wrong", "n").expect("the name is free");
+    assert_eq!(pm.status(), &Ok(()));
+    let text = std::fs::read_to_string(pm.save().unwrap()).unwrap();
+    assert!(text.contains("wrong = \"n\""), "{text}");
+}
+
+/// A pick takes the place of text that stands where its table should be. Catches one that does nothing.
+#[test]
+fn a_pick_replaces_what_stands_in_its_place() {
+    let d = tempfile::tempdir().unwrap();
+    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
+    let mut pm = opened(
+        d.path(),
+        &format!("{head}rules = 5\n\n[subtypes.diffuse]\nmips = 5\n"),
+    );
+    assert_eq!(pm.field(Subtype::Diffuse, "mips"), None);
+    pm.set_field(Subtype::Diffuse, "mips.levels", json!(5));
+    pm.set_branch_field(Subtype::Diffuse, "d", "resize", json!("half"));
+    assert_eq!(pm.status(), &Ok(()));
+    pm.save().expect("saved");
+    assert_eq!(pm.field(Subtype::Diffuse, "mips.levels"), Some(json!(5)));
+    let own = pm.branch_field(Subtype::Diffuse, "d", "resize");
+    assert_eq!(own, Some(json!("half")));
+}

@@ -357,6 +357,32 @@ mod legacy_effort {
         }
     }
 
+    /// Note PV: a setting that is skipped changes nothing about whose file is whose: an output that 3.2.0 recorded, without
+    /// a hash, is kept, and replaced when its settings change.
+    #[test]
+    fn a_skipped_setting_leaves_the_files_of_an_old_record_ours() {
+        let old = &records()["records"]["bc7-normal-v320"];
+        let mut conversion = Conversion::seed(old);
+        assert!(conversion.original.get("output_sha256").is_none());
+        let config = conversion.req.inputs[0].with_file_name("sdc.toml");
+        std::fs::write(&config, "[defaults]\ndrop_top_mip = true\n").unwrap();
+        conversion.req.project_config = Some(config);
+        let run = |c: &Conversion| {
+            let engine = &c.engine;
+            let mut plan = engine.plan(c.req.clone(), &c.reporter, &c.cancel).unwrap();
+            let events = c.sink.take();
+            assert_eq!(warnings(&events, Code::CfgSkipped).len(), 1);
+            plan.jobs[0].profile = c.profile.clone();
+            plan.jobs[0].status = engine::policy::JobStatus::Ready;
+            c.run(plan).0
+        };
+        let kept = run(&conversion);
+        assert_eq!((kept.converted, kept.up_to_date), (0, 1), "{kept:?}");
+        conversion.profile.mips.levels = engine::config::MipLevels::Count(2);
+        let written = run(&conversion);
+        assert_eq!((written.converted, written.failed), (1, 0), "{written:?}");
+        assert!(written.not_written.is_empty(), "{written:?}");
+    }
     #[test]
     fn same_hash_fast_preview_uses_the_writers_numeric_age_and_format_scope() {
         let old = records();

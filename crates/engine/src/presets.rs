@@ -840,10 +840,7 @@ impl Cleaned {
         }
         let asks = skipped
             .iter()
-            .filter(|s| {
-                use ChoiceId::{Checks, PresetBase, Quoted};
-                matches!(s.choice, Some(PresetBase | Checks | Quoted))
-            })
+            .filter(|s| s.choice.is_some_and(ChoiceId::refuses_preset))
             .filter_map(|s| {
                 let nameless = Skipped {
                     file: String::new(),

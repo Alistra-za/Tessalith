@@ -8,6 +8,7 @@ use super::fields::{
 };
 use super::labels::{bc3_custom_label, effort_choice};
 use engine::config::{Category, MipFilter, Profile, Subtype, Target};
+use engine::config_clean::{clean, ChoiceId, Origin, Skipped};
 use engine::presets::{finish_profile, merge_json, PresetFile, PresetRegistry};
 use engine::publish::{
     publish, publish_new, remove_if, Claim, NewFile, NotWrittenReason, Outcome, Removed,
@@ -301,6 +302,9 @@ pub struct Draft {
     sha256: Option<String>,
     /// That file: Save writes it, even after a rescan no longer finds the preset there.
     file: Option<PathBuf>,
+    /// Note PV: what could not be used in the text the draft began with. `table` holds it, and Save writes it back; any
+    /// other fault is refused.
+    opened: Vec<Skipped>,
 }
 
 pub struct PresetsModel {
@@ -321,6 +325,8 @@ pub struct PresetsModel {
     /// The last Save was refused because the preset file changed on disk (audit item 4): the window asks
     /// Overwrite / Reload / Cancel. Cleared by the next change.
     pub changed_on_disk: bool,
+    /// Note PV: the settings of the draft that no row reads, since they can't be used.
+    unusable: Vec<Skipped>,
     /// `suffixes_of` for every sub-type under `.0` (thousands of `suggest` calls, so once per target).
     suffixes: (Option<Target>, Vec<Vec<&'static str>>),
     /// Note JG4: what loading the draft changed so no row keeps a format its type does not allow, until the next load.
@@ -331,12 +337,15 @@ fn json_of(v: &toml::Value) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
 }
 
-/// The table at `path` (created when `make`), or `None`.
+/// The table at `path`, or `None`. With `make` it is created, in the place of a value that stands there: no setting has one
+/// where others have a table.
+// shortcut: Note PV - what can't be used beside it in such a value, or in a table an edit empties, goes with the edit; upgrade
+// to the gate of `project.rs` if a preset author loses text that way.
 fn table_at<'a>(t: &'a mut toml::Table, path: &[&str], make: bool) -> Option<&'a mut toml::Table> {
     let Some((first, rest)) = path.split_first() else {
         return Some(t);
     };
-    if make && !t.contains_key(*first) {
+    if make && !t.get(*first).is_some_and(toml::Value::is_table) {
         t.insert((*first).into(), toml::Value::Table(toml::Table::new()));
     }
     table_at(t.get_mut(*first)?.as_table_mut()?, rest, make)
@@ -382,6 +391,7 @@ impl PresetsModel {
             target: fallback,
             error: None,
             changed_on_disk: false,
+            unusable: vec![],
             suffixes: (None, vec![]),
             note: None,
         };
@@ -446,12 +456,7 @@ impl PresetsModel {
         let read = file.and_then(|p| std::fs::read(p).ok());
         let sha256 = read.as_deref().map(engine::publish::sha256_hex);
         let source = read.and_then(|b| String::from_utf8(b).ok());
-        let loaded = source.as_deref().and_then(|text| {
-            let mut r = PresetRegistry::default();
-            (r.add_toml(text).ok()? == id)
-                .then(|| r.table(id).cloned())
-                .flatten()
-        });
+        let loaded = source.as_deref().and_then(|text| table_of(text, id));
         let sha256 = sha256.filter(|_| loaded.is_some());
         let t = loaded.unwrap_or(t);
         self.draft = Some(Draft {
@@ -463,7 +468,9 @@ impl PresetsModel {
             source,
             sha256,
             file: file.map(PathBuf::from),
+            opened: vec![],
         });
+        self.note_unusable();
         self.refresh();
         // Note JG4: a user preset never keeps a format its type does not allow; the draft is then unsaved.
         self.note = super::format_rule::fix_preset(self);
@@ -486,7 +493,7 @@ impl PresetsModel {
     /// original could not both load with them).
     pub fn duplicate(&mut self) {
         let Some(d) = &self.draft else { return };
-        let mut t = d.table.clone();
+        let (mut t, opened) = (d.table.clone(), d.opened.clone());
         let id = self.unique_id(t.get("id").and_then(|v| v.as_str()).unwrap_or("preset"));
         t.insert("id".into(), id.into());
         // The aliases go, and so do their branch and remap rules (a rule for an alias the copy lacks would be an
@@ -498,7 +505,7 @@ impl PresetsModel {
         for a in aliases {
             drop_alias_rules(&mut t, &a);
         }
-        self.begin_new_draft(t);
+        self.begin_new_draft(t, opened);
     }
 
     /// A new preset on the target's quality preset.
@@ -512,11 +519,11 @@ impl PresetsModel {
             engine::presets::default_preset_for(target).into(),
         );
         t.insert("target".into(), json_target(target).into());
-        self.begin_new_draft(t);
+        self.begin_new_draft(t, vec![]);
     }
 
     /// A draft of `table` that is a preset of its own: nothing saved, no file, no stamp and no hash to claim.
-    fn begin_new_draft(&mut self, table: toml::Table) {
+    fn begin_new_draft(&mut self, table: toml::Table, opened: Vec<Skipped>) {
         self.draft = Some(Draft {
             saved: toml::Table::new(),
             table,
@@ -526,6 +533,7 @@ impl PresetsModel {
             stamp: None,
             sha256: None,
             file: None,
+            opened,
         });
         self.refresh();
         self.note = super::format_rule::fix_preset(self);
@@ -598,7 +606,35 @@ impl PresetsModel {
 
     fn scoped_field(&self, st: Subtype, branch: Option<&str>, field: &str) -> Option<Value> {
         let path: Vec<&str> = field.split('.').collect();
-        get_at(self.scope(st, branch)?, &path).map(json_of)
+        let own = get_at(self.scope(st, branch)?, &path)?;
+        let rule = branch.and_then(|s| self.branch_index(st, s));
+        let rule = rule.map(|i| i.to_string());
+        let mut at = match &rule {
+            None => vec!["subtypes", st.id()],
+            Some(i) => vec!["rules", i, "overrides"],
+        };
+        at.extend(path);
+        (!self.is_unusable(&at)).then(|| json_of(own))
+    }
+
+    /// Note PV: whether something at, above or below `path` in the draft can't be used.
+    pub(super) fn is_unusable(&self, path: &[&str]) -> bool {
+        self.unusable
+            .iter()
+            .any(|s| s.path.iter().zip(path).all(|(a, b)| a == b))
+    }
+
+    /// Lists what can't be used in the draft just opened, when it doesn't load with it.
+    fn note_unusable(&mut self) {
+        let Some(d) = &self.draft else { return };
+        let strict = toml::to_string(&d.table).map_err(|e| e.to_string());
+        let opened = match strict.and_then(|text| self.loads(&text)) {
+            Err(_) if !d.read_only => clean(&mut d.table.clone(), Origin::Preset, ""),
+            _ => vec![],
+        };
+        if let Some(d) = &mut self.draft {
+            d.opened = opened;
+        }
     }
 
     /// The table edits of `st` land in: `[subtypes.<id>]`, or the branch rule's `overrides`.
@@ -676,9 +712,10 @@ impl PresetsModel {
             let rules = t
                 .entry("rules")
                 .or_insert_with(|| toml::Value::Array(vec![]));
-            let Some(a) = rules.as_array_mut() else {
-                return;
-            };
+            if !rules.is_array() {
+                *rules = toml::Value::Array(vec![]);
+            }
+            let a = rules.as_array_mut().expect("an array");
             let i = at.unwrap_or_else(|| {
                 a.insert(insert, rule);
                 insert
@@ -746,10 +783,23 @@ impl PresetsModel {
     }
 
     fn branch_index(&self, st: Subtype, suffix: &str) -> Option<usize> {
-        self.rules().iter().position(|r| {
+        let rules = self.rules();
+        let mut own = rules.iter().enumerate().filter(|(_, r)| {
             self.branch_key(r)
                 .is_some_and(|(s, x, _)| s == st && x == suffix)
-        })
+        });
+        // An edit of one that is left out as a whole would not show under another that is not.
+        let first = own.clone().next();
+        let used = own.find(|(i, _)| !self.is_left_out(*i));
+        used.or(first).map(|(i, _)| i)
+    }
+
+    /// Whether the whole rule `i` of the draft can't be used.
+    fn is_left_out(&self, i: usize) -> bool {
+        let i = i.to_string();
+        self.unusable
+            .iter()
+            .any(|s| s.path.len() == 2 && s.path[0] == "rules" && s.path[1] == i)
     }
 
     /// The draft's rules that are not branches, as TOML: kept as they are and shown read-only (AP4).
@@ -766,12 +816,12 @@ impl PresetsModel {
     }
 
     /// Reset preset (AM9, AP5): drop every sub-type override (`[subtypes]`) and every branch rule; names, aliases and
-    /// other rules stay.
+    /// other rules stay, and so does a rule that can't be used (Note PV).
     pub fn reset_all(&mut self) {
-        let keep: Vec<toml::Value> = self
-            .rules()
-            .into_iter()
-            .filter(|r| self.branch_key(r).is_none())
+        let rules = self.rules().into_iter().enumerate();
+        let keep: Vec<toml::Value> = rules
+            .filter(|(i, r)| self.branch_key(r).is_none() || self.is_left_out(*i))
+            .map(|(_, r)| r)
             .collect();
         self.edit(|t| {
             t.remove("subtypes");
@@ -810,6 +860,7 @@ impl PresetsModel {
             .collect()
     }
 
+    /// Without those that can't be used, whose names are free.
     fn aliases(&self) -> Vec<(String, String)> {
         self.draft
             .as_ref()
@@ -817,6 +868,7 @@ impl PresetsModel {
             .and_then(|v| v.as_table())
             .map(|t| {
                 t.iter()
+                    .filter(|(k, _)| !self.is_unusable(&["suffix_aliases", k]))
                     .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string()))
                     .collect()
             })
@@ -890,8 +942,8 @@ impl PresetsModel {
         self.rows.iter().find(|r| r.subtype == st)
     }
 
-    /// The draft through the engine loader: its id rule (AM6), then `add_toml` and `check_preset` into a copy of the
-    /// registry without the preset it edits.
+    /// The draft through the engine loader: its id rule (AM6), then [`Self::loads`], without what could not be used when it
+    /// was opened (Note PV).
     fn validate(&self) -> Result<String, String> {
         let d = self.draft.as_ref().ok_or("no preset")?;
         check_id(&self.id())?;
@@ -900,11 +952,32 @@ impl PresetsModel {
         if d.read_only {
             return Ok(text);
         }
+        let Err(e) = self.loads(&text) else {
+            return Ok(text);
+        };
+        if d.opened.is_empty() {
+            return Err(e);
+        }
+        let mut table = d.table.clone();
+        let now = clean(&mut table, Origin::Preset, "");
+        if let Some(new) = now
+            .iter()
+            .find(|n| !d.opened.iter().any(|o| same_fault(o, n)))
+        {
+            return Err(format!("{}: {}", new.written, new.reason));
+        }
+        self.loads(&toml::to_string(&table).map_err(|e| e.to_string())?)?;
+        Ok(text)
+    }
+
+    /// Whether the preset `text` loads, by `add_toml` and `check_preset`, in a copy of the registry without the preset the
+    /// draft edits.
+    fn loads(&self, text: &str) -> Result<(), String> {
         let mut r = self.registry.clone();
-        if let Some(o) = &d.orig {
+        if let Some(o) = self.draft.as_ref().and_then(|d| d.orig.as_deref()) {
             r.remove(o);
         }
-        let id = r.add_toml(&text).map_err(|e| e.to_string())?;
+        let id = r.add_toml(text).map_err(|e| e.to_string())?;
         r.check_preset(&id).map_err(|e| e.to_string())?;
         // #46: every other user preset must still load (one may build on this preset's old id).
         for (other, _) in r.user_presets() {
@@ -913,7 +986,7 @@ impl PresetsModel {
                     .map_err(|e| format!("preset '{other}' would no longer load: {e}"))?;
             }
         }
-        Ok(text)
+        Ok(())
     }
 
     fn refresh(&mut self) {
@@ -921,10 +994,18 @@ impl PresetsModel {
         self.changed_on_disk = false;
         let Some(d) = &self.draft else {
             self.rows.clear();
+            self.unusable.clear();
             self.status = Ok(());
             return;
         };
-        let parsed: Result<PresetFile, String> = toml::Value::Table(d.table.clone())
+        // Note PV: the rows read the draft as a plan does; one that opened with nothing left out, as it stands.
+        let mut table = d.table.clone();
+        self.unusable = if d.opened.is_empty() {
+            vec![]
+        } else {
+            clean(&mut table, Origin::Preset, "")
+        };
+        let parsed: Result<PresetFile, String> = toml::Value::Table(table.clone())
             .try_into()
             .map_err(|e: toml::de::Error| e.to_string());
         let base = self.base();
@@ -955,17 +1036,15 @@ impl PresetsModel {
             _ => vec![],
         };
         let aliases = self.aliases();
-        // Where the draft's rules start in `rules`: its `[[rules]]` parse one to one into `PresetFile::rules`.
+        // Where the draft's rules start in `rules`: those of `table` parse one to one into `PresetFile::rules`.
         let draft_start = match &parsed {
             Ok(p) => rules.len().saturating_sub(p.rules.len()),
             Err(_) => 0,
         };
         // The branch rules' overrides and their index in `rules`, read once (L59): `scope` would clone the rules and
         // re-key each per branch.
-        let branch_overrides: Vec<(Subtype, String, usize, &toml::Table)> = self
-            .draft
-            .as_ref()
-            .and_then(|d| d.table.get("rules"))
+        let branch_overrides: Vec<(Subtype, String, usize, &toml::Table)> = table
+            .get("rules")
             .and_then(toml::Value::as_array)
             .into_iter()
             .flatten()
@@ -1132,7 +1211,7 @@ impl PresetsModel {
                 Row {
                     subtype: st,
                     own_effort: OwnEffort::resolve(
-                        self.scope(st, None),
+                        get_at(&table, &["subtypes", st.id()]).and_then(toml::Value::as_table),
                         profile.as_ref().ok(),
                         base.as_ref(),
                         "base",
@@ -1344,6 +1423,39 @@ fn select_hook() {
             f();
         }
     });
+}
+
+/// The table of the preset file `text`, when a scan would load it as the preset `id`: as it is, or without what can't be
+/// used (Note PV).
+fn table_of(text: &str, id: &str) -> Option<toml::Table> {
+    let loads = |text: &str| {
+        let mut r = PresetRegistry::default();
+        (r.add_toml(text).ok()? == id)
+            .then(|| r.table(id).cloned())
+            .flatten()
+    };
+    if let Some(t) = loads(text) {
+        return Some(t);
+    }
+    let raw: toml::Table = toml::from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).ok()?;
+    let mut table = raw.clone();
+    let skipped = clean(&mut table, Origin::Preset, "");
+    let asks = skipped
+        .iter()
+        .any(|s| s.choice.is_some_and(ChoiceId::refuses_preset));
+    (!asks && loads(&toml::to_string(&table).ok()?).is_some()).then_some(raw)
+}
+
+/// Whether `now` is the fault `opened`, wherever the edits have moved its rule.
+fn same_fault(opened: &Skipped, now: &Skipped) -> bool {
+    let place = |s: &Skipped| {
+        let mut path = s.path.clone();
+        if let ["rules", _, ..] = path.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            path[1].clear();
+        }
+        path
+    };
+    (place(opened), &opened.written, &opened.reason) == (place(now), &now.written, &now.reason)
 }
 
 /// `e` naming `path` once: `publish_new` names it only in a staging error.
@@ -1907,6 +2019,7 @@ mod tests {
                 stamp,
                 sha256: Some("abc".into()),
                 file: Some(file.clone()),
+                opened: vec![],
             });
             m
         };

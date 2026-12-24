@@ -122,6 +122,14 @@ impl ChoiceId {
             .find(|c| c.id == self)
             .expect("every id has a row (tests/config_clean.rs)")
     }
+
+    /// A preset that lost it is another preset, or one that checks less, so it isn't loaded.
+    pub fn refuses_preset(self) -> bool {
+        matches!(
+            self,
+            ChoiceId::PresetBase | ChoiceId::Checks | ChoiceId::Quoted
+        )
+    }
 }
 
 /// One place taken out of a settings file.
