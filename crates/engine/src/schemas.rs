@@ -276,6 +276,19 @@ pub fn defaults_schema(gen: &mut schemars::SchemaGenerator) -> schemars::Schema 
     schemars::json_schema!({ "$ref": format!("{prefix}Defaults") })
 }
 
+/// A preset's `[defaults]`: as a config's, without `mips`, which a preset sets per category at most (Note RC).
+pub fn preset_defaults_schema(gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let prefix = defs_prefix(gen);
+    defaults_schema(gen);
+    let defs = gen.definitions_mut();
+    let mut def = defs.remove("Defaults").unwrap_or_default();
+    if let Some(Value::Object(props)) = def.get_mut("properties") {
+        props.remove("mips");
+    }
+    defs.insert("PresetDefaults".into(), def);
+    schemars::json_schema!({ "$ref": format!("{prefix}PresetDefaults") })
+}
+
 /// Points `props.mips` at `FileMipSpec`, a copy of `PartialMipSpec` without `alpha_filter` (Note NQ5): `[files]`
 /// entries and `[[rules]]` overrides refuse that key (it is no `FIELD_PATHS` entry), so their schemas do not offer it.
 fn without_alpha_filter(gen: &mut schemars::SchemaGenerator, props: &mut Map<String, Value>) {
@@ -311,8 +324,20 @@ pub fn rule_overrides_schema(gen: &mut schemars::SchemaGenerator) -> schemars::S
 
 /// `subtypes`: sub-type id → partial profile.
 pub fn subtypes_schema(gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    partial_profiles_by::<crate::config::Subtype>(gen)
+}
+
+/// `categories`: category id → partial profile.
+pub fn categories_schema(gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    partial_profiles_by::<crate::config::PresetCategory>(gen)
+}
+
+/// A table with a partial profile under each name of the unit enum `K`, and no other key.
+fn partial_profiles_by<K: schemars::JsonSchema>(
+    gen: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
     let partial = partial_profile_schema(gen);
-    let mut s = gen.subschema_for::<std::collections::BTreeMap<crate::config::Subtype, Value>>();
+    let mut s = gen.subschema_for::<std::collections::BTreeMap<K, Value>>();
     if let Some(Value::Object(props)) = s.ensure_object().get_mut("properties") {
         props
             .values_mut()

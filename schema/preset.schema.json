@@ -391,68 +391,6 @@
       },
       "type": "object"
     },
-    "Defaults": {
-      "additionalProperties": false,
-      "properties": {
-        "alpha": {
-          "$ref": "#/$defs/PartialAlphaSpec"
-        },
-        "category": {
-          "$ref": "#/$defs/Category"
-        },
-        "channels": {
-          "$ref": "#/$defs/PartialChannelSpec"
-        },
-        "color": {
-          "$ref": "#/$defs/PartialColorSpec"
-        },
-        "cubemap": {
-          "$ref": "#/$defs/PartialCubemapSpec",
-          "description": "Cubemap settings; read only by `Subtype::Cubemap`, reset for every other sub-type."
-        },
-        "encoder": {
-          "$ref": "#/$defs/PartialEncoderSpec"
-        },
-        "format": {
-          "$ref": "#/$defs/Format"
-        },
-        "header": {
-          "$ref": "#/$defs/HeaderForm"
-        },
-        "mips": {
-          "$ref": "#/$defs/PartialMipSpec"
-        },
-        "packing": {
-          "$ref": "#/$defs/DefaultsPackingSpec"
-        },
-        "resize": {
-          "$ref": "#/$defs/ResizeMode",
-          "description": "Preprocess step 6 (spec §5.4): `half`, `quarter` and `eighth` halve both sides up to 1, 2 or 3 times, each time\nonly while the longer side stays at or above `resize_floor`. The power-of-two step before it is automatic."
-        },
-        "resize_floor": {
-          "description": "The longer side `resize` never halves below, in pixels (Note FM29).",
-          "format": "uint32",
-          "maximum": 16384,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "resize_relative_to": {
-          "$ref": "#/$defs/ResizeRelativeTo",
-          "description": "What `resize` is measured from (Note FM44): `self`, the map's own size, or `slot1` … `slot8`, the source size\nof the set's map in that texture-set slot. The map is halved while its longer side is above that size halved\nby `resize`; it is never enlarged. Read only when `resize` is not `none`."
-        },
-        "subtype": {
-          "$ref": "#/$defs/Subtype"
-        },
-        "target": {
-          "$ref": "#/$defs/Target"
-        },
-        "validation": {
-          "$ref": "#/$defs/PartialValidationSpec",
-          "default": {}
-        }
-      },
-      "type": "object"
-    },
     "DefaultsPackingSpec": {
       "additionalProperties": false,
       "description": "Channel-packing settings (spec §3.2, §6.4). Fields of the packed output's profile, resolved like any other.",
@@ -1468,6 +1406,65 @@
       },
       "type": "object"
     },
+    "PresetDefaults": {
+      "additionalProperties": false,
+      "properties": {
+        "alpha": {
+          "$ref": "#/$defs/PartialAlphaSpec"
+        },
+        "category": {
+          "$ref": "#/$defs/Category"
+        },
+        "channels": {
+          "$ref": "#/$defs/PartialChannelSpec"
+        },
+        "color": {
+          "$ref": "#/$defs/PartialColorSpec"
+        },
+        "cubemap": {
+          "$ref": "#/$defs/PartialCubemapSpec",
+          "description": "Cubemap settings; read only by `Subtype::Cubemap`, reset for every other sub-type."
+        },
+        "encoder": {
+          "$ref": "#/$defs/PartialEncoderSpec"
+        },
+        "format": {
+          "$ref": "#/$defs/Format"
+        },
+        "header": {
+          "$ref": "#/$defs/HeaderForm"
+        },
+        "packing": {
+          "$ref": "#/$defs/DefaultsPackingSpec"
+        },
+        "resize": {
+          "$ref": "#/$defs/ResizeMode",
+          "description": "Preprocess step 6 (spec §5.4): `half`, `quarter` and `eighth` halve both sides up to 1, 2 or 3 times, each time\nonly while the longer side stays at or above `resize_floor`. The power-of-two step before it is automatic."
+        },
+        "resize_floor": {
+          "description": "The longer side `resize` never halves below, in pixels (Note FM29).",
+          "format": "uint32",
+          "maximum": 16384,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "resize_relative_to": {
+          "$ref": "#/$defs/ResizeRelativeTo",
+          "description": "What `resize` is measured from (Note FM44): `self`, the map's own size, or `slot1` … `slot8`, the source size\nof the set's map in that texture-set slot. The map is halved while its longer side is above that size halved\nby `resize`; it is never enlarged. Read only when `resize` is not `none`."
+        },
+        "subtype": {
+          "$ref": "#/$defs/Subtype"
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "validation": {
+          "$ref": "#/$defs/PartialValidationSpec",
+          "default": {}
+        }
+      },
+      "type": "object"
+    },
     "Profile": {
       "additionalProperties": false,
       "properties": {
@@ -1828,8 +1825,24 @@
         "null"
       ]
     },
+    "categories": {
+      "additionalProperties": false,
+      "description": "Settings for every type of a category, over all `[defaults]` and under all `[subtypes]` (Note RC): `color` (HDR\nskies and cubemaps too), `normal`, `data` (grey and packed maps).",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/PartialProfile"
+        },
+        "data": {
+          "$ref": "#/$defs/PartialProfile"
+        },
+        "normal": {
+          "$ref": "#/$defs/PartialProfile"
+        }
+      },
+      "type": "object"
+    },
     "defaults": {
-      "$ref": "#/$defs/Defaults",
+      "$ref": "#/$defs/PresetDefaults",
       "default": null
     },
     "description": {

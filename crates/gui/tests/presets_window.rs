@@ -998,24 +998,45 @@ overrides = { encoder = { effort = 'max' } }
     assert!(h.query_by_label_contains("Set here: Ultra fast").is_none());
 }
 
-/// Note NC9: `cs-max` sets Kaiser in `[defaults]`; a normal map cannot use it, so every Normal job falls back to box.
-/// The editor's Normal row says so on its Mip filter combo ("Kaiser (uses Box)"); the stored preset is unchanged.
+/// Notes NC9, RC: a normal map can't use Kaiser, so its jobs use box, whichever table or rule of the preset set it. The
+/// editor says so on the Mip filter combo ("Kaiser (uses Box)"); the stored preset is unchanged. `cs-max` names Kaiser
+/// for colour maps, so its Normal row has a plain Box.
 #[test]
-fn an_unscoped_filter_a_row_cannot_use_shows_its_fallback() {
+fn a_preset_filter_a_row_cannot_use_shows_its_fallback() {
     use engine::config::{MipFilter, Subtype};
     let mut m = AppModel::placeholder(GuiSettings::default());
     m.open_presets();
     m.presets_model().select("cs-max");
-    let before = m.presets_model().toml_text();
     let normal = m.presets_model().row(Subtype::Normal).unwrap();
-    assert_eq!(
-        normal.profile.as_ref().unwrap().mips.filter,
-        MipFilter::Kaiser,
-        "the stored value is shown as stored"
-    );
-    let (shown, mut h) = kaiser_combos(m, Subtype::Normal);
-    assert_eq!(shown, ["Kaiser (uses Box)"], "{shown:?}");
-    assert_eq!(h.state_mut().presets_model().toml_text(), before);
+    let filter = normal.profile.as_ref().unwrap().mips.filter;
+    assert_eq!((filter, normal.filter_fallback), (MipFilter::Box, None));
+    let (shown, _) = kaiser_combos(m, Subtype::Normal);
+    assert_eq!(shown, [""; 0]);
+
+    let kaiser = "mips = { filter = \"kaiser\" }";
+    for (tables, row, branch) in [
+        (format!("[categories.normal]\n{kaiser}\n"), true, true),
+        (format!("[subtypes.normal]\n{kaiser}\n"), true, true),
+        (
+            format!("[[rules]]\nmatch = {{ suffix = \"n\", subtypes = [\"normal\"] }}\noverrides = {{ {kaiser} }}\n"),
+            false,
+            true,
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\ntarget = \"cs\"\n";
+        std::fs::write(d.path().join("mine.toml"), format!("{head}{tables}")).unwrap();
+        let mut m = AppModel::placeholder(GuiSettings::default());
+        m.user_presets = Some(d.path().to_path_buf());
+        m.open_presets();
+        m.presets_model().select("mine");
+        assert_eq!(m.presets_model().status(), &Ok(()));
+        let before = m.presets_model().toml_text();
+        let (shown, mut h) = kaiser_combos_in(m, Subtype::Normal, Some("n"));
+        let want = usize::from(row) + usize::from(branch);
+        assert_eq!(shown, vec!["Kaiser (uses Box)"; want], "{tables}");
+        assert_eq!(h.state_mut().presets_model().toml_text(), before);
+    }
 }
 
 /// Note NC9: a copy of `cs-max` whose diffuse is `color.content = "linear"` shows the Diffuse row as linear BC7, which
@@ -1044,7 +1065,7 @@ fn an_unscoped_filter_fallback_a_source_rule_can_change_is_qualified() {
 }
 
 /// Note NC9: a suffix branch's preview cannot know a file's path, so a rule scoped by a glob may still reach its files.
-/// A `cs-quality`-based preset with Kaiser in `[defaults]`, linear BC7 on Diffuse, and BC6H for diffuse maps under
+/// A `cs-quality`-based preset with Kaiser for colour maps, linear BC7 on Diffuse, and BC6H for diffuse maps under
 /// `**/armor/**` shows the Diffuse row and its `_d` branch qualified: an armour `_d` file in BC6H keeps Kaiser.
 #[test]
 fn a_branch_qualifies_the_fallback_for_a_rule_on_a_path() {
@@ -1053,7 +1074,7 @@ fn a_branch_qualifies_the_fallback_for_a_rule_on_a_path() {
     std::fs::write(
         d.path().join("armor.toml"),
         "schema_version = 1\nid = \"armor\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\ntarget = \"cs\"\n\n\
-[defaults]\nmips = { filter = \"kaiser\" }\n\n[subtypes.diffuse]\ncolor = { content = \"linear\" }\n\n\
+[categories.color]\nmips = { filter = \"kaiser\" }\n\n[subtypes.diffuse]\ncolor = { content = \"linear\" }\n\n\
 [[rules]]\nmatch = { glob = \"**/armor/**\", subtypes = [\"diffuse\"] }\n\
 overrides = { format = \"bc6h_uf16\", color = { tag = \"n/a\" } }\n",
     )

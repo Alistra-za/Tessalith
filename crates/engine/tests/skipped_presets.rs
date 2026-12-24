@@ -608,12 +608,11 @@ fn a_base_whose_fault_is_hidden_keeps_its_hash() {
     assert!(said[0].1.contains("mine.toml"), "{said:?}");
 }
 
-/// Every setting that a profile has to have, for a preset without a base.
+/// Every setting that a profile has to have, for a preset without a base, but the mipmaps, which it gets (Note RC).
 const WHOLE: &str = r#"
 color = { content = "linear", tag = "unorm" }
 alpha = { policy = "remove", threshold = 127, compare = "gt", exact_opaque = false }
 channels = { flip_green = false, reconstruct_z = false, grayscale_source = "r" }
-mips = { levels = "full", filter = "box", normal = "renormalize", normal_base = "renormalize", bake_clamp = 0.25, coverage = "auto" }
 format = "bc7"
 header = "auto"
 encoder = { effort = "default", perceptual = false, bc45_search_radius = "default" }

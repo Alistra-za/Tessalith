@@ -1411,6 +1411,10 @@ pub fn provenance_text(p: &str) -> String {
         "mesh:alpha" => "from the meshes that use this texture".into(),
         _ => match p.split_once(':') {
             Some(("preset", id)) => format!("from preset {id}"),
+            Some(("category", named)) => match named.split_once(':') {
+                Some((category, id)) => format!("from preset {id} [categories.{category}]"),
+                None => p.to_string(),
+            },
             Some(("rule", r)) => format!("from rule {r}"),
             Some(("analysis", fact)) => format!("from the image analysis ({fact})"),
             Some(("suffix", term)) => format!("from the file name ({term})"),

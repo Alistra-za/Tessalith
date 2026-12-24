@@ -174,8 +174,8 @@ pub struct Row {
     pub profile: Result<Profile, String>,
     pub base: Option<Profile>,
     pub(crate) own_effort: Option<OwnEffort>,
-    /// Note NC9: `profile`'s `mips.filter` came from an unscoped layer (a `[defaults]` table) and `profile` may not use
-    /// it, so its jobs use another filter (`policy::unscoped_filter_fallback`). The stored value is unchanged.
+    /// Notes NC9, RC: `profile` may not use its `mips.filter`, so its jobs use another filter
+    /// (`policy::unscoped_filter_fallback`), whatever table of a preset set it. The stored value is unchanged.
     // shortcut: the editor does not read `mips.alpha_filter` (Note NQ5), so the Filter row's "Kaiser (uses Box)"
     // qualifier ignores it; upgrade if a preset author reports the row label wrong.
     pub filter_fallback: Option<FilterFallback>,
@@ -204,14 +204,13 @@ pub struct Branch {
     pub weighting_inherited: Option<Profile>,
     /// A rule on alpha content, the source's own alpha or its bit depth may also apply; it is left out of `profile`.
     pub by_alpha: bool,
-    /// [`Row::filter_fallback`] for `profile`: `None` when a rule this branch applies sets `mips.filter` (a rule is
-    /// scoped, so its filter is kept).
+    /// [`Row::filter_fallback`] for `profile`.
     pub filter_fallback: Option<FilterFallback>,
     /// The fields the branch sets (a format and its tag count once).
     pub overrides: usize,
 }
 
-/// The filter a row's or branch's jobs use in place of an unscoped `mips.filter` they may not use (Note NC9).
+/// The filter a row's or branch's jobs use in place of a `mips.filter` they may not use (Notes NC9, RC).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FilterFallback {
     pub to: MipFilter,
@@ -1033,9 +1032,8 @@ impl PresetsModel {
         } else {
             clean(&mut table, Origin::Preset, "")
         };
-        let parsed: Result<PresetFile, String> = toml::Value::Table(table.clone())
-            .try_into()
-            .map_err(|e: toml::de::Error| e.to_string());
+        // A built-in is shown read-only and none that can be shown has mipmaps in `[defaults]`.
+        let parsed = PresetFile::from_table(table.clone(), "preset").map_err(|e| e.to_string());
         let base = self.base();
         let chain = if base.is_empty() {
             Ok(vec![])
@@ -1085,21 +1083,14 @@ impl PresetsModel {
         let rows = Subtype::ALL
             .into_iter()
             .map(|st| {
-                // Whether the layer that set `mips.filter` last is a `[defaults]` table (Note NC9).
-                let mut filter_unscoped = false;
                 let mut weighting_doc = None;
                 let doc = match (&parsed, &chain) {
                     (Ok(p), Ok(c)) => {
                         let mut all = c.clone();
                         all.push(p);
                         let layers = PresetRegistry::layers_of(&all, st);
-                        // `layers_of` gives every non-null `defaults` table first, then the sub-type tables.
-                        let generic = all.iter().filter(|x| !x.defaults.is_null()).count();
                         let mut doc = Value::Object(Map::new());
-                        for (i, (_, patch)) in layers.iter().enumerate() {
-                            if patch.pointer("/mips/filter").is_some() {
-                                filter_unscoped = i < generic;
-                            }
+                        for (_, patch) in &layers {
                             merge_json(&mut doc, patch);
                         }
                         // Note NF4: the draft's own `[subtypes.<st>]` is the last layer; layered again without its two
@@ -1180,11 +1171,6 @@ impl PresetsModel {
                             .and_then(|(_, _, i, _)| {
                                 layered(true, Some(*i)).and_then(|(d, _)| finish(d)).ok()
                             });
-                        // A rule that sets the filter is scoped: its filter is kept, never replaced (S-mips-13).
-                        let rule_filter = rules.iter().any(|r| {
-                            facts.applies(r) == Some(true)
-                                && r.overrides.pointer("/mips/filter").is_some()
-                        });
                         // A rule this profile does not already hold may change the outcome for some files.
                         let unless_rule = rules.iter().any(|r| {
                             facts.applies(r) != Some(true) && may_change_filter(r, st, Some(&canon))
@@ -1193,7 +1179,6 @@ impl PresetsModel {
                         let filter_fallback = profile
                             .as_ref()
                             .ok()
-                            .filter(|_| filter_unscoped && !rule_filter)
                             .and_then(engine::policy::unscoped_filter_fallback)
                             .map(|(to, why)| FilterFallback {
                                 to,
@@ -1229,7 +1214,6 @@ impl PresetsModel {
                 let filter_fallback = profile
                     .as_ref()
                     .ok()
-                    .filter(|_| filter_unscoped)
                     .and_then(engine::policy::unscoped_filter_fallback)
                     .map(|(to, why)| FilterFallback {
                         to,

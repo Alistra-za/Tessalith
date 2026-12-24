@@ -641,7 +641,8 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
 /// How specifically a layer patch addresses this file, for `unscoped_filter_falls_back`.
 #[derive(Debug, Clone, Copy)]
 struct Reach {
-    /// 0 = every sub-type (`defaults` tables, unscoped `--set`), 1 = this sub-type, 2 = this file.
+    /// 0 = every sub-type (a config's `[defaults]`, unscoped `--set`) or any table or rule of a preset, which is
+    /// written for textures its author hasn't seen (Note RC); 1 = this sub-type, 2 = this file.
     level: u8,
 }
 
@@ -649,17 +650,50 @@ const GENERIC: Reach = Reach { level: 0 };
 const SUBTYPE_TABLE: Reach = Reach { level: 1 };
 const FILE: Reach = Reach { level: 2 };
 
-/// How specifically `mips.filter` was last set.
+/// The last write of `mips.filter` and of each `mips.alpha_filter` entry: the number of its layer, and its reach.
+#[derive(Debug, Default)]
+struct FilterWrites {
+    layer: u32,
+    filter: Option<(u32, Reach)>,
+    /// Indexed as [`ALPHA_FILTER_KEYS`].
+    alpha: [Option<(u32, Reach)>; 3],
+}
+
+impl FilterWrites {
+    /// The current layer sets `path`.
+    fn note(&mut self, path: &str, reach: Reach) {
+        let write = Some((self.layer, reach));
+        if path == FILTER_KEY {
+            self.filter = write;
+        } else if let Some(i) = ALPHA_FILTER_KEYS.iter().position(|k| *k == path) {
+            self.alpha[i] = write;
+        }
+    }
+
+    /// The key that decides the filter of a texture with `policy`, and its reach (Note NQ5): the entry for the policy,
+    /// unless a later layer set `mips.filter` (a tie goes to the entry).
+    fn winner(&self, policy: AlphaPolicy) -> Option<(&'static str, Reach)> {
+        let slot = match policy {
+            AlphaPolicy::Cutout => Some(0),
+            AlphaPolicy::Blend => Some(1),
+            AlphaPolicy::CutoutBlend => Some(2),
+            AlphaPolicy::Remove | AlphaPolicy::Data => None,
+        };
+        let entry = slot.and_then(|i| Some((self.alpha[i]?, ALPHA_FILTER_KEYS[i])));
+        let filter = self.filter.map(|write| (write, FILTER_KEY));
+        match (entry, filter) {
+            (Some(((at, _), _)), Some(((later, _), _))) if later > at => filter,
+            (Some(_), _) => entry,
+            (None, _) => filter,
+        }
+        .map(|((_, reach), key)| (key, reach))
+    }
+}
+
+/// Where the layers of a profile set what later steps ask about.
 #[derive(Debug, Default)]
 struct FormatSources {
-    filter: Option<Reach>,
-    /// Counts `apply` calls; orders the writes of `mips.filter` and `mips.alpha_filter.*` (Note NQ5).
-    layer: u32,
-    filter_layer: Option<u32>,
-    /// Layer and reach of each `mips.alpha_filter` entry, indexed as [`ALPHA_FILTER_KEYS`].
-    alpha_filter_at: [Option<(u32, Reach)>; 3],
-    /// The key `mips.filter` was set through when an alpha entry supplied it; `None` = `mips.filter` (Note NQ5).
-    filter_key: Option<&'static str>,
+    filter: FilterWrites,
     /// Note NC5 (P1): the layer `apply` is given is the file's preset chain (a preset's table or rule).
     preset_layer: bool,
     /// Note NC5 (P1): the last layer that set `format` was the preset chain's (`ResolvedJob::format_from_preset`).
@@ -677,21 +711,17 @@ fn apply(
     let mut paths = vec![];
     leaf_paths(patch, "", &mut paths);
     merge_json(doc, patch);
-    sources.layer += 1;
+    sources.filter.layer += 1;
     for p in paths {
-        if p == "mips.filter" {
-            sources.filter = Some(reach);
-            sources.filter_layer = Some(sources.layer);
-            sources.filter_key = None;
-        } else if let Some(i) = ALPHA_FILTER_KEYS.iter().position(|k| *k == p) {
-            sources.alpha_filter_at[i] = Some((sources.layer, reach));
-        }
+        sources.filter.note(&p, reach);
         if p == "format" {
             sources.format_from_preset = sources.preset_layer;
         }
         prov.insert(p, source.clone());
     }
 }
+
+const FILTER_KEY: &str = "mips.filter";
 
 /// The `mips.alpha_filter` keys: cutout, blend, cutout_blend.
 const ALPHA_FILTER_KEYS: [&str; 3] = [
@@ -700,37 +730,64 @@ const ALPHA_FILTER_KEYS: [&str; 3] = [
     "mips.alpha_filter.cutout_blend",
 ];
 
-/// Note NQ5: the `mips.alpha_filter` entry for the final alpha policy replaces `mips.filter` unless a later layer set
-/// `mips.filter` (a tie goes to the entry), then the key is cleared so profile hashes stay those of a project
-/// without it (the DS4 pattern). It sets `sources` as if the entry's layer had written `mips.filter`, so
-/// `unscoped_filter_falls_back` judges it at that layer's reach. Runs once per resolved job.
+/// Note NQ5: the `mips.alpha_filter` entry for the final alpha policy replaces `mips.filter` where it is the
+/// [`FilterWrites::winner`], then the key is cleared so profile hashes stay those of a project without it (the DS4
+/// pattern). Returns the key that supplied the filter and its layer's reach, by which `unscoped_filter_falls_back`
+/// judges it. Runs once per resolved job.
 fn alpha_filter_applies(
     p: &mut Profile,
     prov: &mut BTreeMap<String, Provenance>,
-    sources: &mut FormatSources,
-) {
-    let slot = match p.alpha.policy {
-        AlphaPolicy::Cutout => Some(0),
-        AlphaPolicy::Blend => Some(1),
-        AlphaPolicy::CutoutBlend => Some(2),
-        AlphaPolicy::Remove | AlphaPolicy::Data => None,
-    };
-    if let (Some(i), Some(f)) = (slot, p.mips.alpha_filter.get(p.alpha.policy)) {
-        if let Some((layer, reach)) = sources.alpha_filter_at[i] {
-            if layer >= sources.filter_layer.unwrap_or(0) {
-                let key = ALPHA_FILTER_KEYS[i];
-                p.mips.filter = f;
-                if let Some(from) = prov.get(key).cloned() {
-                    prov.insert("mips.filter".into(), from);
-                }
-                sources.filter = Some(reach);
-                sources.filter_key = Some(key);
-            }
+    writes: &FilterWrites,
+) -> Option<(&'static str, Reach)> {
+    let winner = writes.winner(p.alpha.policy);
+    if let Some((key, _)) = winner.filter(|(key, _)| *key != FILTER_KEY) {
+        if let Some(f) = p.mips.alpha_filter.get(p.alpha.policy) {
+            p.mips.filter = f;
+        }
+        if let Some(from) = prov.get(key).cloned() {
+            prov.insert(FILTER_KEY.into(), from);
         }
     }
     if !p.mips.alpha_filter.is_empty() {
         p.mips.alpha_filter = AlphaFilters::default();
         prov.retain(|k, _| !k.starts_with("mips.alpha_filter."));
+    }
+    winner
+}
+
+/// The mip filter a preset gives, for the preset editor ([`preset_filter`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PresetFilter {
+    /// The key that supplied it: `mips.filter`, or the `mips.alpha_filter` entry of the alpha policy.
+    pub key: &'static str,
+    /// As the preset has it.
+    pub filter: MipFilter,
+    /// What a texture with this profile uses in its place, and why ([`unscoped_filter_fallback`]).
+    pub fallback: Option<(MipFilter, &'static str)>,
+}
+
+/// The filter that a job with the profile `p` gets from `patches`, a preset's tables and rules in the order they apply,
+/// where nothing above the preset sets one. `p` holds the values they give and the texture's alpha policy.
+pub fn preset_filter<'a>(
+    p: &Profile,
+    patches: impl IntoIterator<Item = &'a Value>,
+) -> PresetFilter {
+    let mut writes = FilterWrites::default();
+    for patch in patches {
+        writes.layer += 1;
+        let mut paths = vec![];
+        leaf_paths(patch, "", &mut paths);
+        for path in paths {
+            writes.note(&path, GENERIC);
+        }
+    }
+    let mut p = p.clone();
+    let key = alpha_filter_applies(&mut p, &mut BTreeMap::new(), &writes)
+        .map_or(FILTER_KEY, |(key, _)| key);
+    PresetFilter {
+        key,
+        filter: p.mips.filter,
+        fallback: unscoped_filter_fallback(&p),
     }
 }
 
@@ -752,8 +809,9 @@ fn alpha_policy_explicit(ctx: &ResolveCtx, prov: &BTreeMap<String, Provenance>) 
 fn field_explicit(ctx: &ResolveCtx, prov: &BTreeMap<String, Provenance>, field: &str) -> bool {
     match prov.get(field) {
         None | Some(Provenance::Builtin) => false,
-        Some(Provenance::Preset(id)) => !ctx.registry.is_builtin(id),
-        Some(_) => true,
+        Some(from) => from
+            .preset_id()
+            .is_none_or(|id| !ctx.registry.is_builtin(id)),
     }
 }
 
@@ -948,25 +1006,22 @@ fn layered_profile_with(
         own = Some(of_type);
     }
     let own = own.as_ref();
-    // `layer_refs` returns every non-null `defaults` table of the chain first, then the `subtypes.<st>` tables.
-    let generic = chain.iter().filter(|p| !p.defaults.is_null()).count();
-    for (i, (source, patch)) in PresetRegistry::layer_refs(&chain, st)
-        .into_iter()
-        .enumerate()
-    {
-        let reach = if i < generic { GENERIC } else { SUBTYPE_TABLE };
+    for table in PresetRegistry::tables_of(&chain, st) {
+        let source = table.provenance();
         // Note NC5: a preset's own table, not the hidden base (`Builtin`).
-        sources.preset_layer = matches!(source, Provenance::Preset(_));
-        let foreign = own
-            .filter(|_| matches!(&source, Provenance::Preset(id) if !ctx.registry.is_builtin(id)));
+        sources.preset_layer = source.preset_id().is_some();
+        let foreign = own.filter(|_| {
+            let id = source.preset_id();
+            id.is_some_and(|id| !ctx.registry.is_builtin(id))
+        });
         let patch = without_refused(
             foreign,
             (ctx.target, st),
-            patch,
+            table.patch,
             &source,
             &mut dropped_inherited,
         );
-        apply(&mut doc, &mut prov, &mut sources, &patch, source, reach);
+        apply(&mut doc, &mut prov, &mut sources, &patch, source, GENERIC);
     }
     sources.preset_layer = false;
     for (cfg, source) in [
@@ -1034,6 +1089,7 @@ fn layered_profile_with(
     // source's name (a preset may be called `project` or `user`).
     for (n, (src, rules)) in rule_sources(ctx, &chain).into_iter().enumerate() {
         sources.preset_layer = n < chain.len();
+        let reach = if sources.preset_layer { GENERIC } else { FILE };
         for (i, r) in matching(rules, f, Some(st), rule_alpha) {
             let source = Provenance::Rule(format!("{src}#{i}"));
             let patch = without_refused(
@@ -1043,7 +1099,7 @@ fn layered_profile_with(
                 &source,
                 &mut dropped_inherited,
             );
-            apply(&mut doc, &mut prov, &mut sources, &patch, source, FILE);
+            apply(&mut doc, &mut prov, &mut sources, &patch, source, reach);
         }
     }
     sources.preset_layer = false;
@@ -1286,7 +1342,7 @@ fn layered_profile_with(
         profile.cubemap = CubemapSpec::default();
         prov.retain(|k, _| !k.starts_with("cubemap."));
     }
-    alpha_filter_applies(&mut profile, &mut prov, &mut sources);
+    let filter_from = alpha_filter_applies(&mut profile, &mut prov, &sources.filter);
     // Note NQ9: read from older projects and ignored; the provenance stays so the plan can name where it was set.
     if prov.contains_key("mips.anti_ringing") {
         profile.mips.anti_ringing = false;
@@ -1294,7 +1350,7 @@ fn layered_profile_with(
     // Note PU: retired the same way; every layer chain sets it.
     profile.mips.normal = NormalMips::Renormalize;
     // Last: `filter_allowed` reads the final format, content, category and alpha policy.
-    let dropped = unscoped_filter_falls_back(&mut profile, &mut prov, &sources);
+    let dropped = unscoped_filter_falls_back(&mut profile, &mut prov, filter_from);
     // Note LZ2: then the image, so an unscoped Kaiser the profile may use is judged too. A packed output's placeholder
     // facts are no image yet; its job is judged on the assembled image when `resolve_decided` runs again.
     let range = if ignore_alpha_rules {
@@ -1309,7 +1365,7 @@ fn layered_profile_with(
         range,
         sources.format_from_preset,
         bc1_alpha_before_storage,
-        sources.filter_key.unwrap_or("mips.filter"),
+        filter_from.map_or(FILTER_KEY, |(key, _)| key),
         dropped_inherited,
     ))
 }
@@ -1357,17 +1413,18 @@ fn cube_style_layer(
 }
 
 /// DECISIONS S-mips-13 (owner, 2026-10-11): a non-box `mips.filter` this profile may not use
-/// ([`crate::filter::filter_allowed`]) becomes box when the last layer that set it was unscoped (an unscoped `--set`,
-/// a preset or config `defaults` table); `resolve_decided` reports it as CFG-FILTER-IGNORED (Info). Set at sub-type
-/// or file scope (a `subtypes.<st>` table, a sub-type- or file-scoped `--set`, a rule, `[files]`) it is kept and
-/// `check_profile` reports CFG-INVALID. Returns the dropped filter and why.
+/// ([`crate::filter::filter_allowed`]) becomes box when the layer that supplied it (`from`) was unscoped (an unscoped
+/// `--set`, a config's `[defaults]`) or a preset's, whatever table or rule (Note RC); `resolve_decided` reports it as
+/// CFG-FILTER-IGNORED (Info). Set by the user at sub-type or file scope (a config's `[subtypes.<st>]`, a sub-type- or
+/// file-scoped `--set`, a config's rule, `[files]`) it is kept and `check_profile` reports CFG-INVALID. Returns the
+/// dropped filter and why.
 fn unscoped_filter_falls_back(
     p: &mut Profile,
     prov: &mut BTreeMap<String, Provenance>,
-    sources: &FormatSources,
+    from: Option<(&'static str, Reach)>,
 ) -> Option<(MipFilter, &'static str)> {
     let (to, why) = unscoped_filter_fallback(p)?;
-    if sources.filter?.level != GENERIC.level {
+    if from?.1.level != GENERIC.level {
         return None;
     }
     let dropped = p.mips.filter;
@@ -1376,9 +1433,10 @@ fn unscoped_filter_falls_back(
     Some((dropped, why))
 }
 
-/// The filter a profile uses in place of its `mips.filter` when an unscoped layer set it and the profile may not use
-/// it (S-mips-13), with why: box when [`crate::filter::filter_allowed`] refuses it, else `None`. It reads the
-/// profile alone (format, content, category, alpha policy), so the preset editor shows it without a file (Note NC9).
+/// The filter a profile uses in place of its `mips.filter` when an unscoped layer or a preset set it and the profile
+/// may not use it (S-mips-13, Note RC), with why: box when [`crate::filter::filter_allowed`] refuses it, else `None`.
+/// It reads the profile alone (format, content, category, alpha policy), so the preset editor shows it without a file
+/// (Note NC9).
 pub fn unscoped_filter_fallback(p: &Profile) -> Option<(MipFilter, &'static str)> {
     let why = crate::filter::filter_allowed(p).err()?;
     Some((MipFilter::Box, why))
@@ -1565,7 +1623,12 @@ pub(crate) fn layer_label(id: &str) -> String {
         "project_file" => "the texture's own [files] entry".to_string(),
         "user_config" => "your config.toml".to_string(),
         "user" => "the command line".to_string(),
-        other => other.replace(':', " "),
+        other => match other.parse() {
+            Ok(Provenance::PresetCategory(c, preset)) => {
+                format!("preset {preset} [categories.{}]", c.id())
+            }
+            _ => other.replace(':', " "),
+        },
     }
 }
 

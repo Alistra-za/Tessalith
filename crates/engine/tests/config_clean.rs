@@ -238,6 +238,31 @@ fn every_schema_field_has_its_scopes() {
     assert!(p.alpha.exact_opaque);
 }
 
+/// The same for a preset's own tables (Note RC): `[defaults]` takes no mipmap setting, a category all that a type
+/// takes.
+#[test]
+fn a_presets_tables_take_what_its_schema_offers() {
+    let schema: serde_json::Value = serde_json::from_str(&schema_json(SchemaKind::Preset)).unwrap();
+    for (head, name) in [
+        ("[defaults]\n", "PresetDefaults"),
+        ("[categories.data]\n", "PartialProfile"),
+    ] {
+        let offers = offered(&schema, name);
+        let mut mips = 0;
+        for (field, value) in VALID {
+            let (_, list) = cleaned(&format!("{head}{field} = {value}\n"), Origin::Preset);
+            let taken = offers.contains(field) && field != "subtype";
+            assert_eq!(list.is_empty(), taken, "{head}{field}: {list:#?}");
+            if head == "[defaults]\n" && field.starts_with("mips.") {
+                mips += 1;
+                assert_eq!(list[0].path, ["defaults", "mips"], "{field}");
+                assert_eq!((list.len(), list[0].choice), (1, None), "{field}");
+            }
+        }
+        assert_eq!(mips > 10, name == "PresetDefaults");
+    }
+}
+
 #[test]
 fn each_unusable_part_is_one_entry() {
     // Every kind of settings table, in the three ways to write one.
@@ -831,6 +856,23 @@ fn a_misspelt_table_beside_the_right_one_is_compared_by_its_settings() {
             "[subtypes.normal]\nformat = \"bc7\"\n",
             mips,
             "subtypes/nrmal",
+            Checks,
+        ),
+        // Another category's check is no cover for the one the name means.
+        (
+            Preset,
+            &format!("[categories.colr]\n{mips}"),
+            &format!("[categories.normal]\n{mips}[categories.color]\nformat = \"bc7\"\n"),
+            mips,
+            "categories/colr",
+            Checks,
+        ),
+        (
+            Preset,
+            &format!("[categoriez.color]\n{mips}"),
+            &format!("[categories.normal]\n{mips}"),
+            &format!("[categories.color]\n{mips}"),
+            "categoriez",
             Checks,
         ),
         (
