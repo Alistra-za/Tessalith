@@ -3350,6 +3350,9 @@ ARCHIVED (wording before the edit; superseded in part by Note NU, 2026-12-13)
 ARCHIVED (wording before the edit; superseded in part by Note PV, 2026-12-24)
 - **NQ9 `mips.anti_ringing` ignored (owner, 2026-12-10).** The field stays in `MipSpec` and `FIELD_PATHS` (`deny_unknown_fields` would refuse a removed key, and a `migrate::REMOVED` row would refuse the file), so old projects, user presets, `--set` and stored manifest profiles load. `layered_profile_with` resets it to `false` on every job, keeps its provenance entry, and a reset profile never serialises it, so profile hashes are a project's without the key. A full plan (not a partial re-plan) emits one run-level Info `CFG-KEY-IGNORED` when any job's provenance names the key, with `data = {"key": "mips.anti_ringing", "from": [..]}` (the setting layers, sorted, deduplicated) and a message that names those layers in the user's words. The GUI logs it as one row in **Messages** (not Problems), again only when the list changes, and clears the list on opening a project; its `code_sentence` stays empty so the row keeps the layer names. `sdc convert` prints it once (`HumanSink` lists the code and labels a run-level line without a path). The GUI never had a control for the key, and no test checks that (owner: "we don't need to test that").
 
+ARCHIVED (wording before the edit; superseded in part by Note RB, 2026-12-24)
+- **NQ6 GUI.** The Filter combo enables Kaiser on see-through textures and shows `KAISER_ALPHA_NOTE` as its hover text ("Sharper than Box on see-through colour. On alpha-tested cutouts the gain over Box is small, and Tent shimmers least in motion."); the filter help text agrees with the locks. The note shows only for Kaiser on a texture whose alpha weights the mips.
+
 ## Note NR — Encoder fixes for 3.5: weights, RDO, landscape, edges (owner and main team, 2026-12-12 and 2026-12-13)
 
 ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-13)

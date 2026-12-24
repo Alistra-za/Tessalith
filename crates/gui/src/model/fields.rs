@@ -1109,6 +1109,9 @@ pub const EXR_STRAIGHT_HOVER: &str =
 /// Help of the Helper tick row (Note HI9), which has no field of its own.
 pub const HELPER_HELP: &str = "A helper fills a channel of another texture, such as an AO map packed into an RMAOS or a mask into a diffuse's alpha. Tick it, then pick a role.";
 
+/// `field_help("mips.filter")` for several textures (Note RB5), whose list greys an entry only when none can use it.
+pub const BULK_FILTER_HELP: &str = "How each smaller mipmap is averaged. Box is the default. Kaiser keeps more detail. A filter none of the selected textures can use is greyed out, with the reason on hover.";
+
 /// Help of the basic Mipmaps tick row (Note HI9); the Levels row under it reads `field_help("mips.levels")`.
 pub const MIPMAPS_HELP: &str = "Mipmaps are the smaller copies the game shows at a distance. Off writes only the full-size level. The Levels row sets the count.";
 
@@ -1124,7 +1127,7 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         "alpha.compare" => "How the mesh tests alpha against the threshold: greater than, or greater than or equal.",
         "mips.coverage" => "Keeps a cutout from thinning out in smaller mipmaps. Applies to Cutout, Cutout + Blend, and Blend with BC1 1-bit alpha; Auto and On both turn it on there.",
         "mips.levels" => "How many mipmaps to write: the smaller copies the game shows at a distance.",
-        "mips.filter" => "How each smaller mipmap is averaged. Box is the default. Tent, Mitchell and Kaiser are for sRGB colour. BC6H and RGBA16F colour takes Tent, or Kaiser for an image whose values stay within 0 to 1 (Tent otherwise). With see-through alpha, sRGB colour takes Box, Tent or Kaiser, and RGBA16F takes Box only. Kaiser is always kept within the source's range; Mitchell never is.",
+        "mips.filter" => "How each smaller mipmap is averaged. Box is the default. Kaiser keeps more detail. A filter this texture can't use is greyed out, with the reason on hover.",
         "mips.edge" => "How Tent, Mitchell and Kaiser read past the texture's edge: Wrap for a tiling texture, Clamp for one that doesn't tile. Box ignores it.",
         VARIANCE_BAKE => super::labels::variance_bake_help(false),
         BAKE_LIMIT => "How strongly the normal bake can raise roughness in the smaller mipmaps. Lower keeps bumpy areas shinier, higher lets strong bumps get rougher. 0.25 is the default, 1 is no limit.",

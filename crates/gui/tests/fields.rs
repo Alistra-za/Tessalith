@@ -515,9 +515,8 @@ fn kaiser_carries_a_note_on_see_through_colour() {
     assert_eq!(filter_option_note(&p, Kaiser), None);
 }
 
-/// The Filter tooltip names what the picker leaves open under see-through alpha: Tent or Kaiser for sRGB colour,
-/// nothing but Box for RGBA16F (`filter_option_lock` bars both there). Catches a tooltip that offers Tent to a cutout
-/// RGBA16F job.
+/// The owner's Filter tooltip (Note RB5) leaves the rules to the greyed entries, so each filter a texture can't use
+/// has its reason: Tent stays open for see-through sRGB colour and is barred on RGBA16F.
 #[test]
 fn the_filter_help_agrees_with_the_locks_under_see_through_alpha() {
     use MipFilter::*;
@@ -526,15 +525,17 @@ fn the_filter_help_agrees_with_the_locks_under_see_through_alpha() {
     assert_eq!(filter_option_lock(&p, Tent), None);
     let mut r = p.clone();
     r.format = Format::Rgba16f;
-    assert!(filter_option_lock(&r, Tent).is_some());
+    for f in [Tent, Mitchell, Kaiser] {
+        assert!(
+            filter_option_lock(&r, f).is_some_and(|why| !why.is_empty()),
+            "{f:?}"
+        );
+    }
     assert_eq!(filter_option_lock(&r, Box), None);
-    let help = field_help("mips.filter").unwrap();
-    assert!(
-        help.contains("sRGB colour takes Box, Tent or Kaiser")
-            && help.contains("RGBA16F takes Box only"),
-        "{help}"
+    assert_eq!(
+        field_help("mips.filter").unwrap(),
+        "How each smaller mipmap is averaged. Box is the default. Kaiser keeps more detail. A filter this texture can't use is greyed out, with the reason on hover."
     );
-    assert!(!help.contains("the only other choice is Tent"), "{help}");
 }
 
 #[test]

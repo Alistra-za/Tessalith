@@ -10,7 +10,9 @@ use crate::look::Combo036 as _;
 use crate::model::bulk::{
     is_value_dependent, BulkField, BulkOp, BulkView, GreenReach, EFFORT_RUNGS,
 };
-use crate::model::fields::{effort_field, field_help, FieldView, EFFORT_FIELDS, VARIANCE_BAKE};
+use crate::model::fields::{
+    effort_field, field_help, FieldView, BULK_FILTER_HELP, EFFORT_FIELDS, VARIANCE_BAKE,
+};
 use crate::model::labels::{type_hover, variance_bake_help, GREEN_TO_DIRECTX, GREEN_TO_OPENGL};
 use crate::model::panel_groups::{self, PanelGroup};
 use crate::model::sets::SlotKind;
@@ -395,6 +397,8 @@ fn row(
     };
     let help = if r.field == VARIANCE_BAKE {
         Some(variance_bake_help(bulk.coats_only))
+    } else if r.field == "mips.filter" {
+        Some(BULK_FILTER_HELP)
     } else {
         field_help(r.field)
     };
