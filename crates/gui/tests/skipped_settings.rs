@@ -14,7 +14,7 @@ const PICK_TARGET: &str = "Pick a mode first";
 const FOREIGN: &[u8] = b"not the DDS Tessalith wrote";
 
 /// `text` becomes the user config of `m`, planned again.
-fn user_config(m: &mut AppModel, dir: &Path, text: &str) {
+pub(crate) fn user_config(m: &mut AppModel, dir: &Path, text: &str) {
     let path = dir.join("user.toml");
     std::fs::write(&path, text).unwrap();
     m.user_config = Some(path);
@@ -30,13 +30,13 @@ fn with_user(dir: &Path, text: &str) -> AppModel {
 }
 
 /// The project's `sdc.toml` becomes `text`, read and planned again.
-fn project_text(m: &mut AppModel, dir: &Path, text: &str) {
+pub(crate) fn project_text(m: &mut AppModel, dir: &Path, text: &str) {
     std::fs::write(dir.join("textures/sdc.toml"), text).unwrap();
     m.reload_documents();
     idle(m);
 }
 
-fn blocks(m: &AppModel) -> Vec<Problem> {
+pub(crate) fn blocks(m: &AppModel) -> Vec<Problem> {
     let rows = problems(m);
     rows.iter()
         .filter(|p| p.level == Level::Blocks)
@@ -52,7 +52,7 @@ fn skipped_rows(m: &AppModel) -> Vec<Problem> {
         .collect()
 }
 
-fn harness(m: AppModel) -> Harness<'static, AppModel> {
+pub(crate) fn harness(m: AppModel) -> Harness<'static, AppModel> {
     let mut h = Harness::builder()
         .with_context_setup(|ctx| {
             sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
@@ -637,16 +637,16 @@ fn each_warning_row_is_marked_by_itself() {
 }
 
 /// Types written by hand, so that opening records nothing.
-const TYPED: &str =
+pub(crate) const TYPED: &str =
     "[files.\"g/a.png\"]\nsubtype = \"diffuse\"\n\n[files.\"g/a_n.png\"]\nsubtype = \"normal\"\n";
 
-fn text_of(m: &AppModel) -> String {
+pub(crate) fn text_of(m: &AppModel) -> String {
     m.project.as_ref().unwrap().text()
 }
 
 /// The clean project `g/a` opened again with `text` as its `sdc.toml`, which opening leaves as it is.
 #[track_caller]
-fn project(dir: &Path, text: &str) -> AppModel {
+pub(crate) fn project(dir: &Path, text: &str) -> AppModel {
     let mut m = ready_project(dir, &["a"]);
     project_text(&mut m, dir, text);
     assert_eq!(text_of(&m), text, "opening writes nothing");
@@ -1055,9 +1055,11 @@ fn undo_past_an_automatic_type_brings_the_text_back() {
     let diffuse = "[files.\"g/a.png\"]\nsubtype = \"diffuse\"\n";
     let field = TYPED.replace("\"normal\"\n", "{ a = 1 } # mine\n");
     let entry = format!("[files]\n\"{key}\" = 5 # mine\n\n{diffuse}");
+    let beside = TYPED.replace("subtype = \"normal\"\n", "helper = 5 # mine\n");
     for (text, path) in [
         (field, &["files", key, "subtype"][..]),
         (entry, &["files", key]),
+        (beside, &["files", key, "helper"]),
     ] {
         let d = tempfile::tempdir().unwrap();
         let mut m = ready_project(d.path(), &["a"]);

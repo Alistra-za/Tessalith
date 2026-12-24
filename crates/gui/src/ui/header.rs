@@ -850,11 +850,16 @@ fn undo_redo(ui: &mut egui::Ui, model: &mut AppModel) {
     }
 }
 
-/// The project's preset, or the tagged target default when the project follows it.
+/// The project's preset, else the one the last plan took from the user config, else the tagged target default. A `preset`
+/// that can't be used says nothing of the preset until a plan has it.
 pub(super) fn preset_text(model: &AppModel) -> String {
-    model
-        .project_preset()
-        .unwrap_or_else(|| default_text(engine::presets::default_preset_for(model.target)))
+    let named = model.project_preset().or(model.inherited_preset.clone());
+    named.unwrap_or_else(|| {
+        if model.batch_preset.is_empty() && model.choice_open(ChoiceId::Preset) {
+            return "Pick a preset".into();
+        }
+        default_text(engine::presets::default_preset_for(model.target))
+    })
 }
 
 fn default_text(id: &str) -> String {

@@ -193,8 +193,8 @@ impl AppModel {
         }
         let k = key.to_string();
         self.edit(label, move |p| match v {
-            Some(v) => p.set_file_value(&k, field, &v),
-            None => p.clear_file_value(&k, field),
+            Some(v) => p.pick_file_value(&k, field, &v),
+            None => p.reset_file_value(&k, field),
         });
     }
 
@@ -228,8 +228,8 @@ impl AppModel {
             };
             let was_flow = is_flow(p);
             match role {
-                Some(r) => p.set_file_value(&k, ROLE_FIELD, &json!(r.id())),
-                None => p.clear_file_value(&k, ROLE_FIELD),
+                Some(r) => p.pick_file_value(&k, ROLE_FIELD, &json!(r.id())),
+                None => p.reset_file_value(&k, ROLE_FIELD),
             }
             if was_flow == is_flow(p) {
                 return;

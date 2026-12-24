@@ -170,6 +170,8 @@ mod inspector_section;
 mod json_errors;
 #[path = "../json_pending.rs"]
 mod json_pending;
+#[path = "../kept_text.rs"]
+mod kept_text;
 #[path = "../keyboard.rs"]
 mod keyboard;
 #[path = "../known_paths_txst.rs"]

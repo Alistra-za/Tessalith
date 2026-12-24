@@ -2,6 +2,7 @@
 //! of the files' own `[files]` entries in `sdc.toml` as one undo step, then plans again.
 use super::items::TextureItem;
 use super::AppModel;
+use crate::project::ProjectDoc;
 use engine::overrides::REENCODE_FIELD;
 use serde_json::json;
 use std::collections::HashMap;
@@ -25,8 +26,8 @@ impl AppModel {
         SPLITS.get()
     }
 
-    /// `on` writes `reencode = true`; off clears it (false is the default, never stored). One undo step; refused
-    /// (no step, the reason on the status line) while `sdc.toml` is read-only.
+    /// `on` writes `reencode = true`; off clears it, and writes false only over another entry that turns it on. One undo
+    /// step; refused (no step, the reason on the status line) while `sdc.toml` is read-only.
     pub fn set_reencode(&mut self, keys: &[String], on: bool) {
         if let Some(why) = self.toml_read_only_reason() {
             self.status_line = why;
@@ -55,15 +56,29 @@ impl AppModel {
         // does: one Undo takes back the re-encode and what it caused.
         let merge = format!("reencode-{}", self.history.pushes);
         let pushes = self.history.pushes;
-        self.edit_docs(&label, Some(merge.clone()), true, move |p, _| {
+        self.edit_docs(&label, Some(merge.clone()), true, |p, _| {
+            let still =
+                |p: &ProjectDoc, k: &str| p.effective_value(k, REENCODE_FIELD) == Some(json!(true));
             for k in &keys {
                 if on {
-                    p.set_file_value(k, REENCODE_FIELD, &json!(true));
-                } else {
-                    p.clear_file_value(k, REENCODE_FIELD);
+                    p.pick_file_value(k, REENCODE_FIELD, &json!(true));
+                    continue;
+                }
+                let own = p.file_table_key(k).filter(|t| t.len() == k.len());
+                p.clear_file_value(k, REENCODE_FIELD);
+                // Another entry that names the file, one without its extension, turns it on too, and can be another
+                // file's as well. The engine takes the last in key order, which the lower-case name is.
+                for name in [own.unwrap_or_else(|| k.clone()), k.to_lowercase()] {
+                    if still(p, k) {
+                        p.set_exact_file_value(&name, REENCODE_FIELD, &json!(false));
+                    }
                 }
             }
         });
+        let on_still = keys.iter().find(|k| !on && self.reencode_on(k)).cloned();
+        if let Some(k) = on_still {
+            self.refuse(&k, REENCODE_FIELD, super::file_tables::BLOCKED);
+        }
         self.reencode_follow = (on && self.history.pushes != pushes).then_some(merge);
     }
 

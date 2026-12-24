@@ -280,10 +280,12 @@ fn the_three_questions_agree_with_the_engine() {
     assert_eq!(doc.file_value("a.png", "format"), None);
     assert_eq!(doc.effective_value("a.png", "format"), Some(json!("bc7")));
     doc.set_file_value("a.png", "mips.levels", &json!(2));
-    assert_eq!(doc.effective_value("a.png", "format"), None);
     assert!(doc
         .text()
         .starts_with("[files.\"a.png\"]\nformt = 1\nmips.levels = 2\n"));
+    // Field by field: the last table that has it, in key order.
+    assert_eq!(doc.effective_value("a.png", "format"), Some(json!("bc7")));
+    assert_eq!(doc.effective_value("a.png", "mips.levels"), Some(json!(2)));
 
     assert!(doc.has_skipped(&["files"]) && doc.has_skipped(&["files", "a.png", "formt", "x"]));
     assert!(!doc.has_skipped(&["files", "a"]) && !doc.has_skipped(&["export"]));
@@ -304,7 +306,39 @@ fn a_write_leaves_the_text_beside_it_alone() {
         "[files.\"a.png\"]\nalpha.policy = \"data\"\n\"alpha.policy\" = \"cutout\" # q\n";
     let set: Edit = |p| p.set_file_value("a.png", "alpha.policy", &json!("remove"));
     let clear: Edit = |p| p.clear_file_value("a.png", "alpha.policy");
-    let cases: [(&str, Edit, String); 14] = [
+    const RULES: &str = "rules = [{ match = { glob = \"[\" }, overrides = { validation = { mips = \"all\" } } },\n  # Keep this rule for the armour textures\n  { match = {}, overrides = { format = \"bc7\" } }]\n";
+    const INNER: &str =
+        "[files.\"a.png\"]\nformat = \"bc7\"\ncolor.tag = { \"future.key\" = 1 } # mine\n";
+    let vanilla: Edit = |p| p.set_target(engine::config::Target::Vanilla);
+    let cases: [(&str, Edit, String); 20] = [
+        (
+            RULES,
+            |p| p.remove_written(&["rules".into(), "0".into()]),
+            RULES.replace("{ match = { glob = \"[\" }, overrides = { validation = { mips = \"all\" } } },", ""),
+        ),
+        // The comments of a table, of tables and inside a list, when one value takes their place.
+        (
+            "# Why this project needs its own mode\n[target] # Check with the author\nvalue = \"vanilla\" # old\n",
+            vanilla,
+            "# Why this project needs its own mode\n# Check with the author\n# old\ntarget = \"vanilla\"\n".into(),
+        ),
+        (
+            "[[target]] # one\na = 1\n# two\n[[target]]\n",
+            vanilla,
+            "# one\n# two\ntarget = \"vanilla\"\n".into(),
+        ),
+        (
+            "target = [ # which\n  \"vanilla\", # this\n] # beside\n",
+            vanilla,
+            "# which\n# this\ntarget = \"vanilla\" # beside\n".into(),
+        ),
+        (
+            "target = [ # which\n  \"vanilla\", # this\n] # beside\n",
+            |p| p.remove_written(&["target".into()]),
+            "# beside\n# which\n# this\n".into(),
+        ),
+        // Nobody asked for the setting with the quoted key to go.
+        (INNER, |p| p.clear_file_value("a.png", "color.tag"), INNER.into()),
         (QUOTED, set, QUOTED.replace("\"data\"", "\"remove\"")),
         (LOADS, set, LOADS.replace("\"data\"", "\"remove\"")),
         (

@@ -258,13 +258,14 @@ pub(super) fn listed_write(w: &crate::project::AutoWrite) -> Option<&str> {
 /// that the recorder owns in that state, keeping the corresponding ownership entry with its file write.
 pub(super) fn protected_normals(
     files: &str,
+    skipped: &crate::project::SkipPaths,
     sets: &str,
     writes: &[crate::project::AutoWrite],
     followed: &std::collections::HashSet<String>,
     promoted: &std::collections::HashSet<String>,
 ) -> std::collections::HashSet<String> {
     let snapshot = std::cell::LazyCell::new(|| {
-        let project = ProjectDoc::from_snapshot(files)?;
+        let project = ProjectDoc::from_state(files, skipped)?;
         Some((
             super::shared_alpha::Tables::of(&project),
             sets.parse::<toml_edit::DocumentMut>().ok()?,
@@ -278,8 +279,6 @@ pub(super) fn protected_normals(
             continue;
         };
         let held = tables.subtype(&w.key);
-        // Note PV: text with no value in it is the user's too.
-        let unread = |f: &str, held: bool| !held && project.written(&w.key, f);
         let ownership = || {
             settings
                 .get("project")
@@ -288,11 +287,7 @@ pub(super) fn protected_normals(
                 .and_then(|v| v.as_str())
         };
         let free = || {
-            let alpha = tables.alpha(&w.key);
-            if unread("alpha.policy", !alpha.is_empty()) {
-                return false;
-            }
-            free_alpha_holders(alpha.into_iter(), |key| {
+            free_alpha_holders(tables.alpha(&w.key).into_iter(), |key| {
                 settings
                     .get("project")
                     .and_then(|p| p.get("auto_data"))
@@ -301,7 +296,7 @@ pub(super) fn protected_normals(
             })
         };
         if held != w.only_if
-            || unread("subtype", held.is_some())
+            || project.entry_has_skipped(&w.key)
             || (followed.contains(&w.key)
                 && ownership() != w.only_if.as_ref().and_then(Value::as_str))
             || (promoted.contains(&w.key) && !free())

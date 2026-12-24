@@ -256,11 +256,42 @@ pub struct AutoWrite {
 
 /// Use the live editor's key matching, dotted fields and comment preservation on a history snapshot.
 pub fn apply_auto(text: &str, writes: &[AutoWrite]) -> String {
-    let Some(mut project) = ProjectDoc::from_snapshot(text) else {
+    apply_auto_beside(text, &Default::default(), writes)
+}
+
+/// [`apply_auto`] on a text whose places that can't be used are `skipped`: an entry with one is left alone (Note PV).
+pub(crate) fn apply_auto_beside(text: &str, skipped: &SkipPaths, writes: &[AutoWrite]) -> String {
+    let Some(mut project) = ProjectDoc::from_state(text, skipped) else {
         return text.to_owned();
     };
     project.apply_writes(writes);
     project.text()
+}
+
+/// `skipped`, the places of `text` that can't be used, and with them the entries of all six faces of each of `cubes` (a
+/// key, the other faces' keys) that has one: an automatic step leaves such a cube alone.
+pub(crate) fn with_faces(
+    text: &str,
+    skipped: &SkipPaths,
+    cubes: &[(String, Vec<String>)],
+) -> SkipPaths {
+    let mut all = skipped.clone();
+    if skipped.is_empty() || cubes.is_empty() {
+        return all;
+    }
+    let Some(doc) = ProjectDoc::from_state(text, skipped) else {
+        return all;
+    };
+    for (key, others) in cubes {
+        let faces = || std::iter::once(key).chain(others);
+        if faces().any(|f| doc.entry_has_skipped(f)) {
+            for f in faces() {
+                let table = doc.file_table_key(f).unwrap_or_else(|| f.clone());
+                Arc::make_mut(&mut all).insert(vec!["files".into(), table]);
+            }
+        }
+    }
+    all
 }
 
 /// The editor's spelling of a batch of new file entries. For simple snapshots the editor appends
@@ -394,6 +425,8 @@ pub struct ProjectDoc {
     /// in step, and whatever replaces `f.doc` drops it.
     key_index: std::cell::RefCell<Option<KeyIndex>>,
     skips: std::cell::RefCell<Skips>,
+    /// The places that can't be used in `f.saved_text`, and so in its baselines.
+    saved_skipped: SkipPaths,
 }
 
 /// What the engine makes of the text: the config, and the settings left out of it.
@@ -408,10 +441,13 @@ struct Skips {
     rev: Option<u64>,
     /// Inside an edit they stay as they were at its start, but for the places it writes: a parse would follow each write.
     frozen: bool,
-    /// An Undo state, which the engine never reads: nothing is known to be skipped in it.
+    /// An Undo state, which the engine never reads: its places are those it was recorded with.
     raw: bool,
-    paths: BTreeSet<Vec<String>>,
+    paths: SkipPaths,
 }
+
+/// The places of a text that can't be used (table keys and list positions from the top).
+pub type SkipPaths = Arc<BTreeSet<Vec<String>>>;
 
 impl Skips {
     /// Whether one of the places is `path` or holds it.
@@ -437,7 +473,7 @@ impl Skips {
         }
         let gone: Vec<_> = self.inside(path).cloned().collect();
         for p in gone {
-            self.paths.remove(&p);
+            Arc::make_mut(&mut self.paths).remove(&p);
         }
     }
 }
@@ -550,19 +586,49 @@ fn own_table<'a>(
 }
 
 /// Set `t[key] = v`, replacing an existing item in place so the key keeps its comments and position; a comment on
-/// the value's own line (its decor) is carried over (audit 19).
+/// the value's own line (its decor) is carried over (audit 19). One inside a list goes into the new list or above the key,
+/// and those of a table or of tables, above the key.
 pub(crate) fn set_value(t: &mut dyn TableLike, key: &str, mut v: Value) {
-    match t.get_mut(key) {
-        Some(slot) => {
-            if let Some(old) = slot.as_value() {
-                *v.decor_mut() = old.decor().clone();
+    let mut comments = String::new();
+    match t.get(key) {
+        Some(Item::Value(old)) => {
+            *v.decor_mut() = old.decor().clone();
+            inner_comments(old, &mut comments);
+            if let Some(list) = v.as_array_mut().filter(|_| !comments.is_empty()) {
+                list.set_trailing(format!(" {}", std::mem::take(&mut comments)));
             }
-            *slot = Item::Value(v);
         }
+        Some(Item::Table(_) | Item::ArrayOfTables(_)) => {
+            take_comments(t, key, &mut comments);
+            if let Some(mut k) = t.key_mut(key) {
+                k.leaf_decor_mut().clear();
+            }
+        }
+        Some(Item::None) | None => {}
+    }
+    match t.get_mut(key) {
+        Some(slot) => *slot = Item::Value(v),
         None => {
             t.insert(key, Item::Value(v));
         }
     }
+    // Between the braces of an inline table a comment would end the line.
+    if comments.is_empty() || is_inline(t) {
+        return;
+    }
+    if let Some(mut k) = t.key_mut(key) {
+        let above = k.leaf_decor().prefix().and_then(RawString::as_str);
+        let above = format!("{}{comments}", above.unwrap_or_default());
+        k.leaf_decor_mut().set_prefix(above);
+    }
+}
+
+/// An inline table turns a table put into it into an inline one.
+fn is_inline(t: &mut dyn TableLike) -> bool {
+    t.insert(MARK, Item::Table(Table::new()));
+    let inline = t.get(MARK).is_some_and(Item::is_value);
+    t.remove(MARK);
+    inline
 }
 
 fn built<'a>(index: &'a mut Option<KeyIndex>, files: &dyn TableLike) -> &'a KeyIndex {
@@ -597,6 +663,11 @@ fn indexed_file_key(
 
 impl ProjectDoc {
     pub(crate) fn from_snapshot(text: &str) -> Option<Self> {
+        Self::from_state(text, &Default::default())
+    }
+
+    /// The document of an Undo state whose places that can't be used are `skipped`.
+    pub(crate) fn from_state(text: &str, skipped: &SkipPaths) -> Option<Self> {
         Some(Self {
             f: TomlFile {
                 doc: text.parse().ok()?,
@@ -610,9 +681,22 @@ impl ProjectDoc {
             key_index: Default::default(),
             skips: std::cell::RefCell::new(Skips {
                 raw: true,
+                paths: skipped.clone(),
                 ..Default::default()
             }),
+            saved_skipped: Default::default(),
         })
+    }
+
+    /// The places of the document that can't be used, for the Undo state made of it.
+    pub(crate) fn skip_paths(&self) -> SkipPaths {
+        self.skips().paths.clone()
+    }
+
+    /// Those of the text last loaded or saved, with the faces of `cubes` they keep an automatic write out of.
+    pub(crate) fn baseline_skipped(&mut self, cubes: &[(String, Vec<String>)]) -> SkipPaths {
+        self.saved_skipped = with_faces(&self.f.baseline_text, &self.saved_skipped, cubes);
+        self.saved_skipped.clone()
     }
 
     pub(crate) fn baseline(&self) -> &str {
@@ -634,8 +718,10 @@ impl ProjectDoc {
             alias_cache: Default::default(),
             key_index: Default::default(),
             skips: Default::default(),
+            saved_skipped: Default::default(),
         };
         d.check();
+        d.saved_skipped = d.skip_paths();
         d
     }
 
@@ -645,6 +731,7 @@ impl ProjectDoc {
         self.f.reload();
         self.drop_key_index();
         self.check();
+        self.saved_skipped = self.skip_paths();
     }
 
     /// Take the document's reading as its error, or as none: a document the engine refuses is read-only until its text
@@ -696,14 +783,16 @@ impl ProjectDoc {
     fn apply_writes(&mut self, writes: &[AutoWrite]) -> bool {
         let mut changed = false;
         for w in writes {
-            // Raw, as an Undo state is: a value that can't be used is no absent one (Note PV).
+            if self.entry_has_skipped(&w.key) {
+                continue;
+            }
             let free = match &w.only_if {
                 None => !self.written(&w.key, w.field),
-                want => self.raw_value(&w.key, w.field) == *want,
+                want => self.file_value(&w.key, w.field) == *want,
             };
             if free {
                 changed |= if w.value.is_null() {
-                    self.remove_field(&w.key, w.field)
+                    self.remove_field(&w.key, w.field, false)
                 } else {
                     self.write_field(&w.key, w.field, &w.value, true)
                 };
@@ -714,7 +803,7 @@ impl ProjectDoc {
 
     pub(crate) fn touch_auto(&mut self, writes: &[AutoWrite], baseline: &[AutoWrite]) {
         if let Some(before) = &mut self.f.before_switch {
-            *before = apply_auto(before, baseline);
+            *before = apply_auto_beside(before, &self.saved_skipped, baseline);
         }
         self.record_baseline(writes, baseline);
     }
@@ -727,7 +816,8 @@ impl ProjectDoc {
     }
 
     fn record_baseline(&mut self, writes: &[AutoWrite], baseline: &[AutoWrite]) {
-        self.f.baseline_text = apply_auto(&self.f.baseline_text, baseline);
+        self.f.baseline_text =
+            apply_auto_beside(&self.f.baseline_text, &self.saved_skipped, baseline);
         self.record_writes(writes);
     }
 
@@ -854,10 +944,10 @@ impl ProjectDoc {
             !s.raw && s.rev != rev && (s.rev.is_none() || !s.frozen)
         };
         if old {
-            let paths = self.skipped().iter().map(|s| s.path.clone()).collect();
+            let paths: BTreeSet<_> = self.skipped().iter().map(|s| s.path.clone()).collect();
             let mut s = self.skips.borrow_mut();
             s.rev = rev;
-            s.paths = paths;
+            s.paths = Arc::new(paths);
         }
         self.skips.borrow()
     }
@@ -880,17 +970,23 @@ impl ProjectDoc {
 
     /// Note PV: whether a value stands where a table on the way to `path` belongs, so that an edit there has no place.
     pub fn blocked(&self, path: &[&str]) -> bool {
+        self.blocked_at(path).is_some()
+    }
+
+    /// The place of that value, as a dotted path.
+    pub(crate) fn blocked_at(&self, path: &[&str]) -> Option<String> {
         if self.skips().paths.is_empty() {
-            return false;
+            return None;
         }
         let mut item = self.f.doc.as_item();
-        for key in &path[..path.len() - 1] {
+        for (n, key) in path[..path.len() - 1].iter().enumerate() {
             match item.get(key) {
                 Some(i) if i.is_table_like() => item = i,
-                next => return next.is_some_and(|i| !i.is_none()),
+                Some(i) if !i.is_none() => return Some(path[..=n].join(".")),
+                _ => return None,
             }
         }
-        false
+        None
     }
 
     fn reading(&self) -> std::cell::Ref<'_, Read> {
@@ -955,30 +1051,41 @@ impl ProjectDoc {
         match id {
             Some(id) => set_value(self.f.doc.as_table_mut(), "preset", Value::from(id)),
             None => {
-                self.take_out(&["preset"], 0);
+                self.take_own(&["preset"], 0);
             }
         }
         self.touch();
     }
 
-    /// Remove the setting at `path` (table keys and list positions from the top), and each table that leaves empty.
+    /// Remove the setting at `path` (table keys and list positions from the top), and each table that leaves empty. For
+    /// the user's own removal of that very text.
     pub fn remove_written(&mut self, path: &[String]) {
         if self.read_only() {
             return;
         }
         let path: Vec<&str> = path.iter().map(String::as_str).collect();
-        if self.take_out(&path, 0) {
+        if self.take_own(&path, 0) {
             self.drop_key_index();
             self.touch();
         }
     }
 
-    /// Every removal of a setting goes through here: `path` (table keys and list positions from the top) goes, and each
-    /// table that leaves empty but the first `keep`. The user's comments above and beside them stay where they were in
-    /// the text, each on its own line. True when it was there.
-    // shortcut: a removal with comments copies and parses the whole document; upgrade to one pass for a bulk reset if
-    // thousands of commented settings are ever cleared at once.
+    /// Note PV, the gate of every removal that isn't the user's own of the very text at `path`: nothing goes where
+    /// something that can't be used stands at, above or below it. Else [`Self::take_own`].
     fn take_out(&mut self, path: &[&str], keep: usize) -> bool {
+        !self.has_skipped(path) && self.take_own(path, keep)
+    }
+
+    /// Every removal of a setting goes through here: `path` (table keys and list positions from the top) goes, and each
+    /// table that leaves empty but the first `keep`. The user's comments above, beside and in them stay where they were
+    /// in the text, each on its own line. True when it was there.
+    fn take_own(&mut self, path: &[&str], keep: usize) -> bool {
+        self.take_at(path, keep, true)
+    }
+
+    /// [`Self::take_own`]. `quick`: comments move in the document where what follows them is known; else, and there without
+    /// it, the whole text is written and parsed for them, which takes long for each of thousands of removals.
+    fn take_at(&mut self, path: &[&str], keep: usize, quick: bool) -> bool {
         let doc = self.f.doc.as_table_mut();
         let there = path
             .split_last()
@@ -994,7 +1101,16 @@ impl ProjectDoc {
         let (up, key) = (&path[..depth], path[depth]);
         // Tables can stand in the text in another order than in the document's tree, so the place is found in the text.
         let mut comments = String::new();
-        let marked = if node_at(doc, up).is_some_and(|n| n.commented(key)) {
+        let commented = node_at(doc, up).is_some_and(|n| n.commented(key));
+        let next = (commented && quick)
+            .then(|| follower(self.f.doc.as_table(), up, key))
+            .flatten();
+        let marked = if next.is_some() {
+            if let Some(n) = node_at(self.f.doc.as_table_mut(), up) {
+                n.take_comments(key, &mut comments);
+            }
+            None
+        } else if commented {
             let mut marked = self.f.doc.clone();
             if let Some(n) = node_at(marked.as_table_mut(), up) {
                 n.take_comments(key, &mut comments);
@@ -1013,7 +1129,33 @@ impl ProjectDoc {
                 }
             }
         }
-        if let Some(marked) = marked {
+        if let Some(next) = next {
+            let above = |raw: Option<&RawString>| {
+                let old = raw.and_then(RawString::as_str).unwrap_or_default();
+                format!("{comments}{old}")
+            };
+            let doc = self.f.doc.as_table_mut();
+            match next {
+                Follower::Key(k) => {
+                    if let Some(Node::Table(t)) = node_at(doc, up) {
+                        if let Some(mut k) = t.key_mut(&k) {
+                            let prefix = above(k.leaf_decor().prefix());
+                            k.leaf_decor_mut().set_prefix(prefix);
+                        }
+                    }
+                }
+                Follower::Table(at) => {
+                    if let Some(t) = table_mut_at(doc, at) {
+                        let prefix = above(t.decor().prefix());
+                        t.decor_mut().set_prefix(prefix);
+                    }
+                }
+                Follower::End => {
+                    let trailing = above(Some(self.f.doc.trailing()));
+                    self.f.doc.set_trailing(trailing);
+                }
+            }
+        } else if let Some(marked) = marked {
             let text = self.f.doc.to_string();
             let split = |at: usize| Some((text.get(..at)?, text.get(at..)?));
             let placed = (marked.to_string().find(MARK).and_then(split))
@@ -1064,7 +1206,7 @@ impl ProjectDoc {
                 }
             }
         } else {
-            self.take_out(&["defaults", "encoder", "rdo"], 0);
+            self.take_own(&["defaults", "encoder", "rdo"], 0);
         }
         self.touch();
     }
@@ -1152,7 +1294,7 @@ impl ProjectDoc {
         })
     }
 
-    /// Remove the entry for `key` (any spelling of it); true when one existed.
+    /// Remove the entry for `key` (any spelling of it) with all it holds; true when one existed.
     fn drop_entry(&mut self, key: &str) -> bool {
         let Some(name) = self.file_table_key(key) else {
             return false;
@@ -1160,7 +1302,7 @@ impl ProjectDoc {
         let typed = ["subtype", "alpha.policy"]
             .iter()
             .any(|f| self.written(&name, f));
-        let gone = self.take_out(&["files", &name], 1);
+        let gone = self.take_own(&["files", &name], 1);
         if gone && typed {
             self.mark_type_alpha_edit();
         }
@@ -1192,11 +1334,6 @@ impl ProjectDoc {
         true
     }
 
-    /// `field` as the text of the entry an edit of `key` would write has it, usable or not.
-    fn raw_value(&self, key: &str, field: &str) -> Option<Json> {
-        field_value(self.entry(key)?, field)
-    }
-
     /// The value of `field` in the entry an edit of `key` would write. What can't be used reads as absent (Note PV).
     pub fn file_value(&self, key: &str, field: &str) -> Option<Json> {
         let files = self.files()?;
@@ -1213,23 +1350,41 @@ impl ProjectDoc {
         usable(&skips, &path, v)
     }
 
-    /// Note PV: [`Self::file_value`] in the first entry that names `key` and has anything usable in it. For showing,
-    /// copying and counting: the engine reads on past an entry it can use nothing of, and an edit doesn't.
+    /// The value of `field` the engine takes for `key`: of all the entries that name it, the last in key order that has
+    /// the field. For showing, copying and counting; an edit writes one entry.
     pub fn effective_value(&self, key: &str, field: &str) -> Option<Json> {
-        if self.skips().paths.is_empty() {
+        let mut tables = self.matching_file_keys(key);
+        if tables.len() < 2 {
             return self.file_value(key, field);
         }
-        let exact = self.has_file_key(key).then(|| key.to_owned());
-        let mut tables = exact.into_iter().chain(self.matching_file_keys(key));
-        let table = tables.find(|t| {
-            !self.has_skipped(&["files", t])
-                || (!self.skips().at_or_above(&["files", t]) && !self.entry_fields(t).is_empty())
-        })?;
-        self.file_value(&table, field)
+        tables.sort_unstable();
+        tables.iter().rev().find_map(|t| self.file_value(t, field))
     }
 
+    /// Write `field` into the entry of `key`. Text there that can't be used stays, and the value isn't written (Note PV);
+    /// the user's own pick of `field` is [`Self::pick_file_value`].
     pub fn set_file_value(&mut self, key: &str, field: &str, value: &Json) {
+        let table = self.file_table_key(key);
+        if self.may_write(table.as_deref().unwrap_or(key), field) {
+            self.write_file_value(key, field, value, true);
+        }
+    }
+
+    /// [`Self::set_file_value`] over whatever text stands there.
+    pub(crate) fn pick_file_value(&mut self, key: &str, field: &str, value: &Json) {
         self.write_file_value(key, field, value, true);
+    }
+
+    /// Whether the entry spelled `table` has nothing at `field` that can't be used.
+    fn may_write(&self, table: &str, field: &str) -> bool {
+        if self.skips().paths.is_empty() {
+            return true;
+        }
+        let path: Vec<&str> = ["files", table]
+            .into_iter()
+            .chain(field.split('.'))
+            .collect();
+        !self.has_skipped(&path)
     }
 
     /// Note JS7 (N8-s): write `field` into the `[files]` table spelled byte for byte `key`, created under that spelling
@@ -1237,6 +1392,13 @@ impl ProjectDoc {
     /// key as the engine matches it). For a caller that has already chosen the table, as the shared-alpha step does
     /// from its index.
     pub fn set_exact_file_value(&mut self, key: &str, field: &str, value: &Json) {
+        if self.may_write(key, field) {
+            self.write_file_value(key, field, value, false);
+        }
+    }
+
+    /// [`Self::set_exact_file_value`] over whatever text stands there.
+    pub(crate) fn pick_exact_file_value(&mut self, key: &str, field: &str, value: &Json) {
         self.write_file_value(key, field, value, false);
     }
 
@@ -1286,26 +1448,40 @@ impl ProjectDoc {
         false
     }
 
+    /// Remove `field` from the entry of `key`. Text there that can't be used stays (Note PV); the user's own reset of
+    /// `field` is [`Self::reset_file_value`].
     pub fn clear_file_value(&mut self, key: &str, field: &str) {
-        if self.remove_field(key, field) {
+        if self.remove_field(key, field, false) {
             self.touch_field(field);
         }
     }
 
-    fn remove_field(&mut self, key: &str, field: &str) -> bool {
+    /// [`Self::clear_file_value`] of whatever text stands there.
+    pub(crate) fn reset_file_value(&mut self, key: &str, field: &str) {
+        if self.remove_field(key, field, true) {
+            self.touch_field(field);
+        }
+    }
+
+    fn remove_field(&mut self, key: &str, field: &str, own: bool) -> bool {
         let Some(table) = self.file_table_key(key).filter(|_| !self.read_only()) else {
             return false;
         };
-        self.remove_in(&table, field) || self.drop_empty(&table)
+        self.remove_in(&table, field, own) || self.drop_empty(&table)
     }
 
-    /// Remove `field` from the `[files]` table spelled byte for byte `table`, which goes when that leaves it empty.
-    fn remove_in(&mut self, table: &str, field: &str) -> bool {
+    /// Remove `field` from the `[files]` table spelled byte for byte `table`, which goes when that leaves it empty. `own`:
+    /// whatever its text is.
+    fn remove_in(&mut self, table: &str, field: &str, own: bool) -> bool {
         let path: Vec<&str> = ["files", table]
             .into_iter()
             .chain(field.split('.'))
             .collect();
-        self.take_out(&path, 1)
+        if own {
+            self.take_own(&path, 1)
+        } else {
+            self.take_out(&path, 1)
+        }
     }
 
     fn drop_empty(&mut self, table: &str) -> bool {
@@ -1314,7 +1490,7 @@ impl ProjectDoc {
 
     /// The user's own reset of `field` in the `[files]` table spelled byte for byte `table`, whatever its text is.
     pub(crate) fn clear_field_in(&mut self, table: &str, field: &str) {
-        if !self.read_only() && self.remove_in(table, field) {
+        if !self.read_only() && self.remove_in(table, field, true) {
             self.touch_field(field);
         }
     }
@@ -1331,7 +1507,7 @@ impl ProjectDoc {
             .files()
             .and_then(|files| files.get(key)?.as_table_like())
             .and_then(|entry| field_value(entry, field));
-        if held.as_ref() != Some(want) || !self.remove_in(key, field) {
+        if held.as_ref() != Some(want) || !self.remove_in(key, field, false) {
             return false;
         }
         self.touch_field(field);
@@ -1343,9 +1519,13 @@ impl ProjectDoc {
         self.files()?.get(key).map(|i| i.to_string())
     }
 
-    /// Every value in `key`'s entry by its dotted field name (`cubemap.yaw`), as `file_value` reads it.
+    /// Every value in `key`'s entry by its dotted field name (`cubemap.yaw`), as `file_value` reads it. A key with a dot in
+    /// it is no part of such a name.
     pub fn entry_fields(&self, key: &str) -> BTreeMap<String, Json> {
         fn walk(skips: &Skips, path: &mut Vec<String>, v: Json, out: &mut BTreeMap<String, Json>) {
+            if path.last().is_some_and(|k| k.contains('.')) {
+                return;
+            }
             if let Json::Object(o) = v {
                 for (k, v) in o {
                     path.push(k);
@@ -1417,15 +1597,23 @@ impl ProjectDoc {
         codes_of(self.file_value(key, "allow").as_ref())
     }
 
-    /// Make the usable codes of `key`'s `allow` be `codes`, one by one: an element that is no code stays (Note PV).
+    /// Whether the entry an edit of `key` would write has an `allow` that no code can be added to in place.
+    pub(crate) fn allow_is_no_list(&self, key: &str) -> bool {
+        let allow = self.entry(key).and_then(|t| t.get("allow"));
+        allow.is_some_and(|i| !i.is_array())
+    }
+
+    /// Make the usable codes of `key`'s `allow` be `codes`, one by one: an element that is no code stays, and so does an
+    /// `allow` that is no list (Note PV).
     pub fn set_allow(&mut self, key: &str, codes: &BTreeSet<Code>) {
         if self.read_only() {
             return;
         }
         let table = self.file_table_key(key).unwrap_or_else(|| key.to_owned());
         let path = ["files", table.as_str(), "allow"];
+        let no_list = self.allow_is_no_list(&table);
         let Some(Node::Array(list)) = node_at(self.f.doc.as_table_mut(), &path) else {
-            if !codes.is_empty() {
+            if !codes.is_empty() && !no_list {
                 let list: Vec<Json> = codes.iter().map(|c| Json::from(c.as_str())).collect();
                 self.set_file_value(key, "allow", &Json::Array(list));
             }
@@ -1459,7 +1647,8 @@ impl ProjectDoc {
             skips.forget(&path);
             for i in unusable {
                 let at = path.iter().map(|s| s.to_string());
-                skips.paths.insert(at.chain([i.to_string()]).collect());
+                let place = at.chain([i.to_string()]).collect();
+                Arc::make_mut(&mut skips.paths).insert(place);
             }
         }
         self.touch();
@@ -1577,8 +1766,14 @@ impl ProjectDoc {
                 if existing.is_empty() {
                     return;
                 }
+                // The alias alone: another key of the entry goes only with an entry that is then empty.
                 for (name, _) in &existing {
-                    self.take_out(&["inputs", name], 0);
+                    let entry = self.f.doc["inputs"].get(name.as_str());
+                    let whole = entry
+                        .and_then(Item::as_table_like)
+                        .is_none_or(TableLike::is_empty);
+                    let path = ["inputs", name, "as"];
+                    self.take_own(&path[..if whole { 2 } else { 3 }], 0);
                 }
             }
         }
@@ -1664,7 +1859,7 @@ impl ProjectDoc {
             let full: Vec<&str> = ["export"].iter().chain(path).copied().collect();
             let own = v.filter(|v| default.get(path) != Some(v));
             let Some(v) = own.and_then(|v| json_to_toml(v)) else {
-                self.take_out(&full, 0);
+                self.take_own(&full, 0);
                 continue;
             };
             let (key, tables) = path.split_last().expect("a leaf has a key");
@@ -1743,6 +1938,7 @@ impl ProjectDoc {
             return Err(SaveError::ReadOnly);
         }
         self.f.save(force)?;
+        self.saved_skipped = self.skip_paths();
         self.type_alpha_edit = None;
         Ok(())
     }
@@ -1808,7 +2004,7 @@ fn usable(skips: &Skips, path: &[&str], v: Json) -> Option<Json> {
         return None;
     }
     let Json::Array(mut list) = v else {
-        return Some(v);
+        return skips.inside(path).next().is_none().then_some(v);
     };
     let gone: Vec<usize> = skips
         .inside(path)
@@ -1882,7 +2078,11 @@ impl Node<'_> {
         fn under(t: &dyn TableLike, key: &str) -> bool {
             t.key(key).is_some_and(|k| beside(k.leaf_decor()))
                 || match t.get(key) {
-                    Some(Item::Value(v)) => beside(v.decor()),
+                    Some(Item::Value(v)) => {
+                        let mut inner = String::new();
+                        inner_comments(v, &mut inner);
+                        beside(v.decor()) || !inner.is_empty()
+                    }
                     Some(Item::Table(t)) => table(t),
                     Some(Item::ArrayOfTables(a)) => a.iter().any(table),
                     Some(Item::None) | None => false,
@@ -1931,13 +2131,20 @@ fn remove_element(list: &mut Array, i: usize) {
     let gone = list.remove(i);
     let text = |raw: Option<&RawString>| raw.and_then(RawString::as_str).unwrap_or("").to_owned();
     let before = text(gone.decor().prefix());
-    let beside = text(gone.decor().suffix());
+    let mut beside = text(gone.decor().suffix());
+    let mut inner = String::new();
+    inner_comments(&gone, &mut inner);
+    if !inner.is_empty() {
+        beside.push(' ');
+        beside.push_str(&inner);
+    }
     let kept = if before.contains('#') || beside.contains('#') {
         format!("{before}{beside}")
     } else if i == 0 && !before.contains('\n') {
-        // The next one is the first now, and stands where the first stood.
-        if let Some(next) = list.get_mut(0) {
-            next.decor_mut().set_prefix(before);
+        // The next one is the first now, and stands where the first stood, unless it has a line of its own.
+        let next = list.get_mut(0).map(Value::decor_mut);
+        if let Some(next) = next.filter(|d| !text(d.prefix()).contains('\n')) {
+            next.set_prefix(before);
         }
         return;
     } else {
@@ -1984,20 +2191,127 @@ fn insert_element(list: &mut Array, i: usize, mut v: Value) {
     list.insert_formatted(i, v);
 }
 
+/// What stands right after a setting in the text.
+enum Follower {
+    /// This key of the same table.
+    Key(String),
+    /// The header of the table at this position.
+    Table(isize),
+    End,
+}
+
+/// What follows the setting `key` of the table at `up` in the text of `root`, or `None` where it takes the text to tell: a
+/// dotted key beside it, a table in it, or a table added since the text was parsed.
+fn follower(root: &Table, up: &[&str], key: &str) -> Option<Follower> {
+    let dotted = |i: &Item| i.as_table().is_some_and(Table::is_dotted);
+    let mut table = root;
+    for k in up {
+        table = table.get(k)?.as_table()?;
+    }
+    let from = match table.get(key)? {
+        Item::Value(_) => {
+            if table.is_dotted() || table.iter().any(|(_, i)| dotted(i)) {
+                return None;
+            }
+            let mut rest = table.iter().skip_while(|(k, _)| *k != key).skip(1);
+            if let Some((k, _)) = rest.find(|(_, i)| i.is_value()) {
+                return Some(Follower::Key(k.to_owned()));
+            }
+            if up.is_empty() {
+                isize::MIN
+            } else {
+                table.position()?
+            }
+        }
+        Item::Table(t) => {
+            let plain = |i: &Item| match i {
+                Item::Table(t) => t.is_dotted(),
+                i => i.is_value(),
+            };
+            if t.is_dotted() || !t.iter().all(|(_, i)| plain(i)) {
+                return None;
+            }
+            t.position()?
+        }
+        _ => return None,
+    };
+    let mut next: Option<isize> = None;
+    let mut open = vec![root];
+    while let Some(t) = open.pop() {
+        for (_, i) in t {
+            match i {
+                Item::Table(t) => open.push(t),
+                Item::ArrayOfTables(a) => open.extend(a.iter()),
+                _ => {}
+            }
+        }
+        let shown = !t.is_dotted() && (!t.is_implicit() || t.iter().any(|(_, i)| i.is_value()));
+        if std::ptr::eq(t, root) || !shown {
+            continue;
+        }
+        let at = t.position()?;
+        if at > from {
+            next = Some(next.map_or(at, |n| n.min(at)));
+        }
+    }
+    Some(next.map_or(Follower::End, Follower::Table))
+}
+
+/// The table whose header stands at `position`.
+fn table_mut_at(t: &mut Table, position: isize) -> Option<&mut Table> {
+    if t.position() == Some(position) && !t.is_dotted() && !t.is_implicit() {
+        return Some(t);
+    }
+    t.iter_mut().find_map(|(_, i)| match i {
+        Item::Table(t) => table_mut_at(t, position),
+        Item::ArrayOfTables(a) => a.iter_mut().find_map(|t| table_mut_at(t, position)),
+        _ => None,
+    })
+}
+
 /// No TOML text holds a NUL.
 const MARK: &str = "\0";
 
 /// The comments above and beside `key` of `t` and all it holds, each on its own line; [`MARK`] takes the place of what
-/// stood above. A comment between the brackets of a value is the value's.
+/// stood above.
 fn take_comments(t: &mut dyn TableLike, key: &str, out: &mut String) {
     if let Some(mut k) = t.key_mut(key) {
         take_decor(k.leaf_decor_mut(), out);
     }
     match t.get_mut(key) {
-        Some(Item::Value(v)) => take_decor(v.decor_mut(), out),
+        Some(Item::Value(v)) => {
+            take_decor(v.decor_mut(), out);
+            inner_comments(v, out);
+        }
         Some(Item::Table(t)) => take_table_comments(t, out),
         Some(Item::ArrayOfTables(a)) => a.iter_mut().for_each(|t| take_table_comments(t, out)),
         Some(Item::None) | None => {}
+    }
+}
+
+/// The comments between the brackets of `v`, each on its own line.
+fn inner_comments(v: &Value, out: &mut String) {
+    let mut lines = |raw: Option<&RawString>| {
+        let text = raw.and_then(RawString::as_str).unwrap_or_default();
+        for line in text.lines().filter(|l| l.contains('#')) {
+            out.push_str(line.trim());
+            out.push('\n');
+        }
+    };
+    match v {
+        Value::Array(list) => {
+            for e in list {
+                lines(e.decor().prefix());
+                let mut inner = String::new();
+                inner_comments(e, &mut inner);
+                lines(Some(&RawString::from(inner)));
+                lines(e.decor().suffix());
+            }
+            lines(Some(list.trailing()));
+        }
+        // A comment in it stands inside a list.
+        Value::InlineTable(t) => t.iter().for_each(|(_, v)| inner_comments(v, out)),
+        _ => {}
     }
 }
 
@@ -2206,6 +2520,82 @@ mod tests {
             same_as_a_walk(&p, what);
         }
         assert_eq!(seen.len(), 8, "{seen:?}");
+    }
+
+    /// Moving the comments in the document gives the text that writing and parsing it gives, for each setting and table of
+    /// each of the engine's test texts, commented on every line.
+    #[test]
+    fn comments_move_as_the_text_says() {
+        let faults: Vec<String> =
+            serde_json::from_str(include_str!("../../engine/tests/config_faults.json")).unwrap();
+        let more = "a = 1\n# x\n[files.\"b\"]\nformat = \"bc7\"\n\n# y\n[z]\nq.a = 1\nr = 2\nq.b = 3\n[files.\"a\"]\nformat = \"bc1\"\nmips = { a = 1 }\n[files.\"a\".sub]\nk = 1\n";
+        let d = tempfile::tempdir().unwrap();
+        let mut quick = 0;
+        for text in faults.iter().map(String::as_str).chain([more]) {
+            let lines = text.lines().enumerate();
+            let text: Vec<String> = lines.map(|(n, l)| format!("{l} # n{n}\n")).collect();
+            let text = format!("# top\n{}# end\n", text.concat());
+            std::fs::write(d.path().join("sdc.toml"), &text).unwrap();
+            let mut paths = vec![];
+            let mut open: Vec<(Vec<String>, Item)> =
+                vec![(vec![], ProjectDoc::open(d.path()).f.doc.as_item().clone())];
+            while let Some((at, item)) = open.pop() {
+                for (k, i) in item.as_table_like().into_iter().flat_map(TableLike::iter) {
+                    let path: Vec<String> = at.iter().cloned().chain([k.to_string()]).collect();
+                    paths.push(path.clone());
+                    open.push((path, i.clone()));
+                }
+            }
+            for path in paths {
+                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                let taken = [true, false].map(|quick| {
+                    let mut p = ProjectDoc::open(d.path());
+                    assert!(p.take_at(&path, 0, quick), "{path:?}\n{text}");
+                    p.text()
+                });
+                assert_eq!(taken[0], taken[1], "{path:?} of\n{text}");
+                let doc = ProjectDoc::open(d.path()).f.doc;
+                let (key, up) = path.split_last().unwrap();
+                quick += usize::from(follower(doc.as_table(), up, key).is_some());
+            }
+        }
+
+        // One after the other in one document: the comments a removal moved are the next one's to move.
+        let entry = |i: usize| {
+            format!("# above {i}\n[files.\"{i}\"] # beside {i}\n# in {i}\nformat = \"bc7\" # value {i}\nmips.levels = 1\n\n")
+        };
+        let text: String = (0..12).map(entry).collect();
+        std::fs::write(d.path().join("sdc.toml"), format!("{text}# end\n")).unwrap();
+        for order in [[3, 4, 5, 2, 11, 10], [0, 1, 2, 11, 6, 5]] {
+            let [mut fast, mut slow] = [true, false].map(|_| ProjectDoc::open(d.path()));
+            for i in order.map(|i| i.to_string()) {
+                for path in [vec!["files", &i, "format"], vec!["files", &i]] {
+                    assert!(fast.take_at(&path, 0, true) && slow.take_at(&path, 0, false));
+                    assert_eq!(fast.text(), slow.text(), "{path:?} of {order:?}");
+                }
+            }
+            let left = fast.text();
+            assert_eq!(left.matches('#').count(), text.matches('#').count() + 1);
+        }
+        assert!(quick > 300, "{quick}");
+    }
+
+    /// A document can turn into one the engine refuses with no `check` since. Catches a Save, or an Overwrite, that trusts the
+    /// last one.
+    #[test]
+    fn a_save_checks_the_document_itself() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("sdc.toml");
+        for force in [false, true] {
+            std::fs::write(&file, "preset = \"cs-quality\"\n").unwrap();
+            let mut p = ProjectDoc::open(d.path());
+            p.f.doc = "schema_version = 9\n".parse().unwrap();
+            p.touch();
+            assert!(!p.read_only() && p.is_dirty(), "guard: unchecked");
+            assert_eq!(p.save(force), Err(SaveError::ReadOnly));
+            let kept = std::fs::read_to_string(&file).unwrap();
+            assert_eq!(kept, "preset = \"cs-quality\"\n");
+        }
     }
 
     /// Note PB5: a hold delays only the comparison with the saved text: each write still moves `rev`, which the caches

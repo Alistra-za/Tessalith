@@ -1275,6 +1275,8 @@ pub struct AppModel {
     pub ignored_keys: Vec<engine::codes::Warning>,
     /// The preset id the last plan resolved (empty before the first plan).
     pub batch_preset: String,
+    /// The preset of the last plan where the project names none and it isn't the mode's default: the user config's.
+    pub inherited_preset: Option<String>,
     /// While set, `edit_docs` changes the documents but neither records a step nor re-plans.
     batch: bool,
     /// What the batch read of the whole project at its start (Note PB5), from `begin_batch` to `release_batch`: longer
@@ -1463,6 +1465,7 @@ pub struct AppModel {
     /// Note PV: `PlanView::skipped` of the last full plan.
     plan_skipped: Arc<[Skipped]>,
     joined_skips: std::cell::RefCell<Option<JoinedSkips>>,
+    choice_rows: std::cell::RefCell<bottom::ChoiceRows>,
     hold_cache: std::cell::RefCell<Option<(HoldKey, Option<String>)>>,
     /// Export was clicked while sources had changed: it starts when the fresh plan arrives.
     export_after_plan: bool,
@@ -1770,6 +1773,7 @@ impl AppModel {
             unmatched_keys: vec![],
             ignored_keys: vec![],
             batch_preset: String::new(),
+            inherited_preset: None,
             batch: false,
             batch_once: None,
             batch_merge: None,
@@ -1910,6 +1914,7 @@ impl AppModel {
             fuzz_note: None,
             plan_skipped: Default::default(),
             joined_skips: Default::default(),
+            choice_rows: Default::default(),
             hold_cache: Default::default(),
             last_inputs: None,
             landed_membership: Vec::new(),
@@ -2069,6 +2074,7 @@ impl AppModel {
         self.plan_skipped = Default::default();
         self.unreadable.clear();
         self.batch_preset.clear();
+        self.inherited_preset = None;
         self.refresh_game_paths();
         self.inherited_rdo = None;
         self.selection = Selection::None;
@@ -4047,6 +4053,7 @@ impl AppModel {
     /// step. A texture without a suggestion stays listed and undecided; alpha and acknowledgements are
     /// never answered here.
     pub fn accept_all_suggestions(&mut self) {
+        use std::fmt::Write as _;
         let keys = self.undecided_keys();
         let mut picks: Vec<(String, Subtype)> = keys
             .into_iter()
@@ -4074,6 +4081,30 @@ impl AppModel {
                 }
             }
         });
+        let refused = std::mem::take(&mut self.batch_refused);
+        if refused.is_empty() {
+            return;
+        }
+        let doc = self.project.as_ref();
+        let places: Vec<String> = refused
+            .iter()
+            .filter_map(|(k, f)| {
+                let table = doc?.file_table_key(k).unwrap_or_else(|| k.clone());
+                doc?.blocked_at(&file_tables::place(&table, f))
+            })
+            .collect();
+        let (n, of) = (refused.len(), picks.len());
+        let mut text = format!("{n} of {of} suggestions not accepted.");
+        if let Some(place) = places.first() {
+            let _ = write!(
+                text,
+                " \"{place}\" in sdc.toml has a value that can't be used. Fix or remove it there, then click Reload."
+            );
+        }
+        if places.len() < n {
+            text.push_str(" Pick a type on each texture still listed to see why.");
+        }
+        self.messages.notify(messages::Severity::Warning, text);
     }
 
     /// A user edit recorded a step: re-plan as a change (`replan_changed`).
@@ -4989,6 +5020,8 @@ impl AppModel {
         }
         self.ignored_keys = view.ignored_keys;
         self.batch_preset = view.preset_id;
+        self.inherited_preset = Some(self.batch_preset.clone())
+            .filter(|p| self.project_preset().is_none() && p != default_preset_for(self.target));
         self.loaded_user_presets = view.user_presets;
         self.suffix_aliases = view.suffix_aliases;
         self.skipped_user_presets = view.skipped_user_presets;
@@ -5759,6 +5792,7 @@ impl AppModel {
         history::Snapshot {
             sdc_toml: p.map(ProjectDoc::text).unwrap_or_default(),
             project: s.map(crate::sets_doc::SetsDoc::text).unwrap_or_default(),
+            skipped: p.map(ProjectDoc::skip_paths).unwrap_or_default(),
         }
     }
 
@@ -6594,7 +6628,8 @@ impl AppModel {
         let mut restored = vec![];
         // Note JS7 (N8-h): the restore reinstates the list as the snapshot recorded it: no unlisting, no follow-on.
         self.automatic_step = Some(AutomaticStep::Recovery);
-        self.edit_docs(LABEL, None, false, |p, s| {
+        // Not `edit_docs`: the text comes back whole, so no face of a cube is copied to the others.
+        self.record_doc_edit(LABEL, None, false, |p, s| {
             if let Some((t, rec)) = project {
                 if p.restore_recovery(&t) {
                     restored.push(rec);
@@ -6820,8 +6855,8 @@ impl AppModel {
             .and_then(|i| i.job.as_ref())
             .is_some_and(|j| j.profile.resize_relative_to != ResizeRelativeTo::Own);
         self.edit(&field_step_label("Change", "resize"), move |d| {
-            d.set_exact_file_value(&k, "resize", &json!(mode));
-            if relative && !d.has_skipped(&file_tables::place(&k, "resize_relative_to")) {
+            d.pick_exact_file_value(&k, "resize", &json!(mode));
+            if relative {
                 d.set_exact_file_value(&k, "resize_relative_to", &json!(ResizeRelativeTo::Own));
             }
         });
@@ -8138,6 +8173,7 @@ mod tests {
             let protected = std::panic::catch_unwind(|| {
                 normal_follow::protected_normals(
                     files,
+                    &Default::default(),
                     sets,
                     std::slice::from_ref(&write),
                     &Default::default(),

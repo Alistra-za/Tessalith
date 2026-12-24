@@ -3,10 +3,19 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Eq)]
 pub struct Snapshot {
     pub sdc_toml: String,
     pub project: String,
+    /// The places of `sdc_toml` that can't be used: a replayed automatic write leaves their entries alone (Note PV).
+    pub skipped: crate::project::SkipPaths,
+}
+
+impl PartialEq for Snapshot {
+    /// By the texts: they say what `skipped` is.
+    fn eq(&self, o: &Self) -> bool {
+        (&self.sdc_toml, &self.project) == (&o.sdc_toml, &o.project)
+    }
 }
 
 /// A file a command created (Duplicate source, spec §3.4): its path, its source, and its SHA-256 when created.
@@ -145,19 +154,27 @@ impl History {
         }
     }
 
-    pub fn apply_auto(&mut self, writes: &[crate::project::AutoWrite]) {
-        self.apply_auto_in(writes, |state, _, apply| {
+    pub fn apply_auto(
+        &mut self,
+        writes: &[crate::project::AutoWrite],
+        cubes: &[(String, Vec<String>)],
+    ) {
+        self.apply_auto_in(writes, cubes, |state, _, _, apply| {
             apply(&mut state.sdc_toml);
             BTreeMap::new()
         });
     }
 
+    /// `adapt` gets each state, `writes` as new entries where they can all be appended to it, the places of it that keep
+    /// a write out (`project::with_faces`), and the replay itself.
     pub(super) fn apply_auto_in(
         &mut self,
         writes: &[crate::project::AutoWrite],
+        cubes: &[(String, Vec<String>)],
         mut adapt: impl FnMut(
             &mut Snapshot,
             Option<&crate::project::NewFileEntries>,
+            &crate::project::SkipPaths,
             &mut dyn FnMut(&mut String),
         ) -> BTreeMap<String, String>,
     ) {
@@ -179,8 +196,16 @@ impl History {
             text.clone_from(patched_text);
         };
         for command in self.undo.iter_mut().chain(&mut self.redo) {
-            let removed = [&mut command.before, &mut command.after]
-                .map(|state| adapt(state, entries.as_ref(), &mut apply));
+            let removed = [&mut command.before, &mut command.after].map(|state| {
+                if state.skipped.is_empty() {
+                    let none = Default::default();
+                    return adapt(state, entries.as_ref(), &none, &mut apply);
+                }
+                let skipped = crate::project::with_faces(&state.sdc_toml, &state.skipped, cubes);
+                adapt(state, None, &skipped, &mut |text: &mut String| {
+                    *text = crate::project::apply_auto_beside(text, &skipped, writes);
+                })
+            });
             for side in 0..2 {
                 for (key, word) in &removed[side] {
                     if removed[1 - side].get(key) != Some(word) {
@@ -562,6 +587,7 @@ mod tests {
         let absent = Snapshot {
             sdc_toml: String::new(),
             project: "untouched".into(),
+            ..Default::default()
         };
         let recorded = Snapshot {
             sdc_toml: "[files.\"A.PNG\"]\nsubtype = \"normal\"\n".into(),
@@ -595,10 +621,10 @@ mod tests {
             value: json!("normal"),
             only_if: None,
         };
-        history.apply_auto(std::slice::from_ref(&write));
+        history.apply_auto(std::slice::from_ref(&write), &[]);
         write.only_if = Some(json!("normal"));
         write.value = json!("diffuse");
-        history.apply_auto(&[write]);
+        history.apply_auto(&[write], &[]);
         for snapshot in [
             &history.undo[0].before,
             &history.undo[0].after,
@@ -639,10 +665,10 @@ mod tests {
             (false, "[files.\"a.png\"]\nformat = 'bc7'\n[other]\ntest = true\n[files.\"a.png\".alpha]\nthreshold = 128\n"),
         ] {
             let expected = crate::project::apply_auto(text, &writes);
-            let snapshot = Snapshot { sdc_toml: text.to_owned(), project: "same".into() };
+            let snapshot = Snapshot { sdc_toml: text.to_owned(), project: "same".into(), ..Default::default() };
             let mut history = History::default();
             history.push(Command { label: "edit".into(), before: snapshot.clone(), after: snapshot, merge: None, created_file: None, type_alpha: false, normal_prunes: Default::default(), follow: Vec::new(), auto_fixed: Vec::new() });
-            history.apply_auto(&writes);
+            history.apply_auto(&writes, &[]);
             assert_eq!(history.undo[0].before.sdc_toml, expected, "before {text:?}");
             assert_eq!(history.undo[0].after.sdc_toml, expected, "after {text:?}");
             assert_eq!(entries.appended(text).as_ref(), fast.then_some(&expected), "{text:?}");
@@ -678,7 +704,7 @@ mod tests {
             );
             let snapshot = Snapshot {
                 sdc_toml: text.into(),
-                project: String::new(),
+                ..Default::default()
             };
             let mut history = History::default();
             history.push(Command {
@@ -692,7 +718,7 @@ mod tests {
                 follow: Vec::new(),
                 auto_fixed: Vec::new(),
             });
-            history.apply_auto(std::slice::from_ref(&write));
+            history.apply_auto(std::slice::from_ref(&write), &[]);
             for side in [&history.undo[0].before, &history.undo[0].after] {
                 let doc: toml_edit::DocumentMut = side.sdc_toml.parse().unwrap();
                 assert_eq!(
@@ -829,7 +855,7 @@ mod tests {
         for i in 0..History::LIMIT {
             let before = Snapshot {
                 sdc_toml: text.clone(),
-                project: String::new(),
+                ..Default::default()
             };
             text = text.replacen("subtype = \"normal\"", "subtype = \"diffuse\"", 1);
             history.push(Command {
@@ -837,7 +863,7 @@ mod tests {
                 before,
                 after: Snapshot {
                     sdc_toml: text.clone(),
-                    project: String::new(),
+                    ..Default::default()
                 },
                 merge: None,
                 created_file: None,
@@ -854,7 +880,7 @@ mod tests {
             only_if: None,
         }];
         let start = std::time::Instant::now();
-        history.apply_auto(&writes);
+        history.apply_auto(&writes, &[]);
         let elapsed = start.elapsed();
         eprintln!("apply_auto took {elapsed:?}");
         assert!(history.undo.iter().all(|c| [&c.before, &c.after]

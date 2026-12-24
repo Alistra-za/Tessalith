@@ -14,6 +14,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use toml::Table;
 
+/// Every project text of these tests with something to take out.
+static FAULTS: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("config_faults.json")).expect("a list of texts")
+});
+
 fn table(text: &str) -> Table {
     toml::from_str(text).unwrap_or_else(|e| panic!("{text}: {e}"))
 }
@@ -22,6 +27,15 @@ fn table(text: &str) -> Table {
 fn cleaned(text: &str, origin: Origin) -> (Table, Vec<Skipped>) {
     let mut t = table(text);
     let list = clean(&mut t, origin, "sdc.toml");
+    // The GUI's `skipped_settings::every_edit_keeps_the_text_it_is_not_for` runs its edits over that file. A setting of
+    // the schema with a value no setting takes is one kind.
+    if origin == Origin::Project && !list.is_empty() && !text.ends_with(" = [\"?\"]\n") {
+        assert!(
+            FAULTS.contains(text),
+            "add it to config_faults.json: {}",
+            serde_json::to_string(text).unwrap()
+        );
+    }
     if origin != Origin::Preset {
         let c = ConfigFile::parse(&toml::to_string(&t).unwrap(), "sdc.toml")
             .and_then(|c| judge(&c, origin));

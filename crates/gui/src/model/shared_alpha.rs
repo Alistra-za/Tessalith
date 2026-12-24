@@ -1043,7 +1043,7 @@ impl AppModel {
             return Err(changed.into());
         }
         self.edit_docs("Keep alpha", None, true, |d, _| {
-            d.set_exact_file_value(table, "alpha.policy", &json!("data"));
+            d.pick_exact_file_value(table, "alpha.policy", &json!("data"));
         });
         Ok(())
     }
@@ -1094,7 +1094,7 @@ impl AppModel {
             };
             claims.picked.insert(table.clone());
             self.edit_docs(label, None, true, |p, _| {
-                p.set_exact_file_value(&table, "alpha.policy", &json!("data"));
+                p.pick_exact_file_value(&table, "alpha.policy", &json!("data"));
             });
             return true;
         }
@@ -1106,7 +1106,7 @@ impl AppModel {
             return false;
         };
         self.edit_docs(label, None, true, |p, s| {
-            p.set_exact_file_value(&table, "alpha.policy", &json!("data"));
+            p.pick_exact_file_value(&table, "alpha.policy", &json!("data"));
             if exact_alpha(p, &table) == Some(json!("data")) {
                 list.retain(|e| e != &table);
                 s.set_auto_data(&list);

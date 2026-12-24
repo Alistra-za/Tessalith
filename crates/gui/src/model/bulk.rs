@@ -2127,7 +2127,10 @@ impl AppModel {
                 let packed = (m.item(k).and_then(|i| i.job.as_ref()))
                     .is_some_and(|j| super::helpers::packed_flow(j).is_some());
                 let tables = m.row_tables(k, "");
-                let typed = m.own_subtype(k).is_some();
+                // A type this reset can take away: not a shared table's.
+                let typed = (m.project.as_ref())
+                    .is_some_and(|p| m.row_tables(k, "subtype").own_value(p, "subtype").is_some())
+                    && m.packed_job(k).is_none();
                 if !packed && typed {
                     m.clear_field(k, "subtype");
                 }

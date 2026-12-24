@@ -947,11 +947,16 @@ fn choice_text(m: &AppModel, s: &Skipped, id: ChoiceId) -> String {
         }
         ChoiceId::Preset => {
             // The first plan of a folder has not landed: it names none yet.
-            let planned = Some(m.batch_preset.as_str()).filter(|p| !p.is_empty());
-            let used = planned.unwrap_or_else(|| engine::presets::default_preset_for(m.target));
-            format!("pick a preset, Tessalith uses {used}")
+            match m.batch_preset.as_str() {
+                "" => "pick a preset, Tessalith uses the user config's or the mode's default".into(),
+                used => format!("pick a preset, Tessalith uses {used}"),
+            }
         }
-        ChoiceId::Also => "fix it, Tessalith plans without Also export".into(),
+        // The rest of [export] can hold a list that works.
+        ChoiceId::Also => match m.also_summary() {
+            ((false, false), _) => "fix it, Tessalith plans without Also export".into(),
+            _ => "fix or remove it, Tessalith ignores it".into(),
+        },
         ChoiceId::Skip => "fix it, Tessalith leaves out no set".into(),
         ChoiceId::Names => "fix it, Tessalith uses the default folder names".into(),
         ChoiceId::Alias => "fix it, Tessalith uses the file's own name".into(),
@@ -977,17 +982,60 @@ fn missing_preset(s: &Skipped) -> Option<String> {
     Some(format!("Preset {id} was skipped: {why}"))
 }
 
-/// Note PV: the blocker rows of the settings that need a choice, in Problems and in Review.
-pub fn choice_rows(m: &AppModel) -> Vec<Problem> {
+/// What `choice_rows` reads: the list by its place, the items by their revision, the mode, the last plan's preset and
+/// whether an Also export is ticked (a change of the project's text is a new list, unless it has none).
+type ChoiceKey = (usize, u64, engine::config::Target, String, (bool, bool));
+
+/// `choice_rows` as last built, with the list it keeps in place.
+pub(super) type ChoiceRows = Option<(
+    ChoiceKey,
+    std::sync::Arc<[Skipped]>,
+    std::sync::Arc<[Problem]>,
+)>;
+
+/// Note PV: the blocker rows of the settings that need a choice, in Problems and in Review, which asks every frame.
+pub fn choice_rows(m: &AppModel) -> std::sync::Arc<[Problem]> {
     let skipped = m.skipped_settings();
-    skipped
+    let place = std::sync::Arc::as_ptr(&skipped).cast::<()>() as usize;
+    let preset = m.batch_preset.clone();
+    let key = (place, m.items_rev(), m.target, preset, m.also_summary().0);
+    let mut kept = m.choice_rows.borrow_mut();
+    if let Some((k, _, rows)) = &*kept {
+        if *k == key {
+            return rows.clone();
+        }
+    }
+    let by_name = if skipped.iter().any(Skipped::is_open) {
+        names(m)
+    } else {
+        HashMap::new()
+    };
+    let rows: std::sync::Arc<[Problem]> = skipped
         .iter()
         .filter(|s| s.is_open())
-        .filter_map(|s| choice_row(m, s))
-        .collect()
+        .filter_map(|s| choice_row(m, s, &by_name))
+        .collect();
+    *kept = Some((key, skipped, rows.clone()));
+    rows
 }
 
-fn choice_row(m: &AppModel, s: &Skipped) -> Option<Problem> {
+/// The textures by each name a `[files]` or `[inputs]` entry can have for them: the full one, else the first without its
+/// extension.
+fn names(m: &AppModel) -> HashMap<String, &str> {
+    let mut by_name = HashMap::new();
+    for i in &m.items {
+        let lower = i.key.to_lowercase();
+        if let Some(stem) = crate::project::without_ext(&lower) {
+            by_name.entry(stem.to_string()).or_insert(i.key.as_str());
+        }
+    }
+    for i in &m.items {
+        by_name.insert(i.key.to_lowercase(), &i.key);
+    }
+    by_name
+}
+
+fn choice_row(m: &AppModel, s: &Skipped, by_name: &HashMap<String, &str>) -> Option<Problem> {
     let id = s.choice?;
     let project = s.origin == Origin::Project;
     let file = full_path(m, s);
@@ -998,9 +1046,9 @@ fn choice_row(m: &AppModel, s: &Skipped) -> Option<Problem> {
         let ["files" | "inputs", key, ..] = path[..] else {
             return None;
         };
-        let named = |i: &&items::TextureItem| engine::overrides::path_key_matches(key, &i.key);
-        let item = m.item(key).or_else(|| m.items.iter().find(named))?;
-        Some(At::Texture(item.key.clone()))
+        let found = m.item(key).map(|i| i.key.as_str());
+        let item = found.or_else(|| by_name.get(&key.to_lowercase()).copied())?;
+        Some(At::Texture(item.to_string()))
     };
     let (at, fix) = match id {
         ChoiceId::Preset => (None, Some(Fix::ChoosePreset)),
@@ -1065,7 +1113,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                 .then(|| row(Level::Info, at.clone(), note_sentence(w), Some(w.code)))
         };
     let mut out = vec![];
-    out.extend(choice_rows(m));
+    out.extend(choice_rows(m).iter().cloned());
     // Note FC10 (P8): an unreadable `sdc-project.toml` is a red row with Open in editor and Reload; sets stay
     // read-only until it is fixed. The row names the parser's first line; the hover has all of it.
     if let Some((path, e)) = m
@@ -2381,7 +2429,7 @@ mod tests {
                 choice: Some(id),
                 settled: false,
             };
-            let row = choice_row(&m, &s).unwrap();
+            let row = choice_row(&m, &s, &names(&m)).unwrap();
             let reset = Some(Fix::UseDefault(path.clone()));
             let want = match fix {
                 Some(_) => (fix, reset),

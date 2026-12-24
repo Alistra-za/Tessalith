@@ -7,6 +7,7 @@ fn snap(a: &str, b: &str) -> Snapshot {
     Snapshot {
         sdc_toml: a.into(),
         project: b.into(),
+        ..Default::default()
     }
 }
 

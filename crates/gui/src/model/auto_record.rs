@@ -642,10 +642,10 @@ impl AppModel {
                 }
             }
         }
-        for (key, faces) in cubes {
+        for (key, faces) in &cubes {
             let others: Vec<_> = writes
                 .iter()
-                .filter(|w| w.key == key)
+                .filter(|w| w.key == *key)
                 .flat_map(|w| {
                     faces.iter().map(|face| AutoWrite {
                         key: face.clone(),
@@ -677,8 +677,10 @@ impl AppModel {
             .collect();
         // Choose subtype destinations before alpha can create an extension-less sibling table.
         writes.sort_by_key(|w| w.field != "subtype");
+        let spared = p.baseline_skipped(&cubes);
         let protected = super::normal_follow::protected_normals(
             p.baseline(),
+            &spared,
             sets.baseline(),
             &writes,
             &followed,
@@ -714,43 +716,52 @@ impl AppModel {
                     .iter()
                     .any(|w| super::normal_follow::listed_write(w).is_some());
             if lists {
-                self.history.apply_auto_in(replay, |state, new, apply| {
-                    let protected =
-                        if new.is_some_and(|entries| entries.can_append(&state.sdc_toml)) {
-                            HashSet::new()
-                        } else {
-                            super::normal_follow::protected_normals(
+                self.history
+                    .apply_auto_in(replay, &cubes, |state, new, skipped, apply| {
+                        let protected =
+                            if new.is_some_and(|entries| entries.can_append(&state.sdc_toml)) {
+                                HashSet::new()
+                            } else {
+                                super::normal_follow::protected_normals(
+                                    &state.sdc_toml,
+                                    skipped,
+                                    &state.project,
+                                    replay,
+                                    &followed,
+                                    &promoted,
+                                )
+                            };
+                        if let Some(writes) =
+                            super::normal_follow::allowed_writes(replay, &protected)
+                        {
+                            state.sdc_toml = crate::project::apply_auto_beside(
                                 &state.sdc_toml,
-                                &state.project,
-                                replay,
-                                &followed,
-                                &promoted,
-                            )
-                        };
-                    if let Some(writes) = super::normal_follow::allowed_writes(replay, &protected) {
-                        state.sdc_toml = crate::project::apply_auto(&state.sdc_toml, &writes);
-                    } else {
-                        apply(&mut state.sdc_toml);
-                    }
-                    let allowed =
-                        super::normal_follow::allowed_listing(&old_listing, &prior, &protected);
-                    if old_listing != *allowed {
-                        let mut removed = crate::sets_doc::SetsDoc::apply_auto_normals(
-                            &mut state.project,
-                            Some(&state.sdc_toml),
-                            &old_listing,
-                            &allowed,
-                        );
-                        removed.retain(|key, word| baseline_pruned.get(key) == Some(word));
-                        removed
-                    } else {
-                        BTreeMap::new()
-                    }
-                });
+                                skipped,
+                                &writes,
+                            );
+                        } else {
+                            apply(&mut state.sdc_toml);
+                        }
+                        let allowed =
+                            super::normal_follow::allowed_listing(&old_listing, &prior, &protected);
+                        if old_listing != *allowed {
+                            let mut removed = crate::sets_doc::SetsDoc::apply_auto_normals(
+                                &mut state.project,
+                                Some(&state.sdc_toml),
+                                &old_listing,
+                                &allowed,
+                            );
+                            removed.retain(|key, word| baseline_pruned.get(key) == Some(word));
+                            removed
+                        } else {
+                            BTreeMap::new()
+                        }
+                    });
             } else if !replay.is_empty() {
-                self.history.apply_auto(replay);
+                self.history.apply_auto(replay, &cubes);
             }
             if let Some(before) = before_step.as_mut().filter(|_| !replay.is_empty()) {
+                // The document as it is now, whose spared entries are in none of these writes.
                 before.sdc_toml = crate::project::apply_auto(&before.sdc_toml, replay);
                 if lists {
                     let removed = crate::sets_doc::SetsDoc::apply_auto_normals(

@@ -1120,7 +1120,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
             for why in [also_row, name_row].into_iter().flatten() {
                 ui.add(egui::Label::new(egui::RichText::new(why).color(RED)).wrap());
             }
-            for p in &choices {
+            for p in choices.iter() {
                 ui.horizontal_wrapped(|ui| {
                     let l = ui.colored_label(RED, &p.text);
                     if let Some(h) = &p.detail {
