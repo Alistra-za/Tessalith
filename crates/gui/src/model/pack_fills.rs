@@ -11,11 +11,10 @@
 use super::file_tables::{table_value, RowTables};
 use super::AppModel;
 use crate::project::ProjectDoc;
-use engine::config::{PackRecipe, RawMap, Subtype, Target};
+use engine::config::{PackRecipe, RawMap, Target};
 use engine::helper::{fills_value, FillTarget, HelperRole, HelperSel, FILLS_FIELD, ROLE_FIELD};
 use engine::pack::{recipes_for_sel, ChannelSource, RawInput, RecipeKind};
 use engine::policy::ResolvedJob;
-use engine::presets::Provenance;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
@@ -387,20 +386,6 @@ impl AppModel {
         pair.any(|t| t.any_own(p, "packing.recipe", written))
     }
 
-    /// Whether the plan that shows the recipe written for `packed_key`'s set is still out. Not by `plan_behind`: the
-    /// recipe can be under the set's other name, which no item has yet.
-    pub(super) fn recipe_wait(&self, packed_key: &str) -> bool {
-        let Some(job) = self.packed_job(packed_key) else {
-            return false;
-        };
-        let changed = if self.recipe_written(packed_key) {
-            self.explicit_recipe(packed_key) != job.profile.packing.recipe
-        } else {
-            job.provenance.get("packing.recipe") == Some(&Provenance::ProjectFile)
-        };
-        changed && (self.plan_wait() || self.full_plan_pending())
-    }
-
     /// Owner A1-4, A1-8: take `packing.recipe` off both packed keys of the set that owns `packed_key` (`_rmaos` and
     /// `_rfaos`), as one undo step; the shader and the maps decide the recipe again. Fills stay where
     /// they are. Does nothing for a non-packed key, off the cs target or on a read-only `sdc.toml`.
@@ -418,18 +403,6 @@ impl AppModel {
             }
         });
         self.dropped_fills.clear();
-    }
-
-    /// Take back the recipe a diffuse's change to `st` (`packed_recipe_follow`) leaves for `packed_key`'s set; any other
-    /// is the user's.
-    pub(super) fn clear_followed_recipe(&mut self, packed_key: &str, st: Subtype) {
-        let left = match st {
-            Subtype::SkinAlbedo => PackRecipe::Rfaos,
-            _ => PackRecipe::Rmaos,
-        };
-        if self.recipe_written(packed_key) && self.explicit_recipe(packed_key) == left {
-            self.clear_packing_recipe(packed_key);
-        }
     }
 
     /// Choose `_rmaos` or `_rfaos` for the set that owns the packed output `packed_key`, as one undo step.

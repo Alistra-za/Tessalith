@@ -629,11 +629,11 @@ fn advanced_skin_then_pbr_gives_the_diffuse_pbr_albedo() {
     assert!(!auto_pbr(&m).contains(DIFFUSE));
 }
 
-/// Review t6 I2: the step's values are reverted on leaving PBR after the fuzz map left the set (Auto), and an
-/// explicit Glow then plans no PBR from the saved text.
+/// Review t6 I2: the step's values are reverted on leaving PBR after the fuzz map left the set, and an explicit Glow then
+/// plans no PBR from the saved text.
 #[test]
 fn leaving_pbr_after_the_fuzz_map_left_reverts_the_step() {
-    for leave in [None, Some(Shader::Glow)] {
+    for leave in [None, Some(Shader::Glow), Some(Shader::AdvancedSkin)] {
         let d = tempfile::tempdir().unwrap();
         let mut m = open_with(
             d.path(),
@@ -656,13 +656,30 @@ fn leaving_pbr_after_the_fuzz_map_left_reverts_the_step() {
             "{leave:?}"
         );
         assert!(!auto_pbr(&m).contains(DIFFUSE), "{leave:?}");
-        if leave.is_some() {
+        if leave == Some(Shader::Glow) {
             m.save().unwrap();
             let p = cli_plan(d.path(), &m.project.as_ref().unwrap().text());
             assert_eq!(cli_subtype(&p, "rock01.png"), Some(Subtype::Diffuse));
             assert_eq!(cli_subtype(&p, "rock01_g.png"), Some(Subtype::Glow));
         }
     }
+}
+
+/// Note JS6: the set's normal takes the same type from each pick with a fuzz map in the set as without one.
+#[test]
+fn a_fuzz_map_changes_nothing_for_the_normal() {
+    let types = |files: &[&str]| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = open_with(d.path(), files, "", AcceptSuggestions::High);
+        let picks = [Shader::Glow, Shader::Pbr, Shader::Eye, Shader::Glow];
+        picks.map(|s| {
+            m.set_shader("m/rock01", Some(s));
+            idle(&mut m);
+            subtype(&m, NORMAL)
+        })
+    };
+    let with = types(&["rock01_n.png", "rock01_fuzz.png"]);
+    assert_eq!(with, types(&["rock01_n.png"]));
 }
 
 /// Ruling R1 (review t6): a member in a locked slot keeps its type under the explicit PBR pick (as DW1 and
@@ -1219,8 +1236,8 @@ fn a_fuzz_recorded_skin_albedo_is_untouched() {
                 "{fuzz} {accept:?}"
             );
             assert!(!set_view(&m).skin, "{fuzz} {accept:?}");
-            // The clear is the pick's R5 step, not the PBR step's own write.
-            assert!(!auto_pbr(&m).contains(DIFFUSE), "{fuzz} {accept:?}");
+            // Listed as the PBR step's, for the leave step once the fuzz map is gone.
+            assert!(auto_pbr(&m).contains(DIFFUSE), "{fuzz} {accept:?}");
             // The GUI and `sdc convert` on the saved text plan the diffuse alike.
             m.save().unwrap();
             let p = cli_plan(d.path(), &m.project.as_ref().unwrap().text());

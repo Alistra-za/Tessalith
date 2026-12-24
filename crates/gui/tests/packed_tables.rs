@@ -993,6 +993,44 @@ fn a_type_change_whose_recipe_cannot_follow_is_refused_as_a_whole() {
     none_failed(failed);
 }
 
+/// Auto after Advanced Skin leaves the packed output as the Texture type row does on the same two types: the recipe and the
+/// fills follow the type (Notes DQ, PU). Catches a way back of its own.
+#[test]
+fn auto_moves_the_packing_as_the_type_row_does() {
+    use engine::shader::Shader;
+    let written = "[files.\"pbr/zinc_rfaos\"]\npacking.recipe = \"rfaos\"\npacking.fill.ao = 99\n";
+    let fill = "[files.\"pbr/zinc_fuzz.png\"]\nhelper.role = \"fuzz\"\n[files.\"pbr/zinc_rfaos\"]\npacking.fill.ao = 99\n";
+    let metallic = "[files.\"pbr/zinc_rmaos\"]\npacking.fill.ao = 99\npacking.fill.metallic = 40\n";
+    for more in [written, fill, metallic] {
+        let run = |picks: bool| {
+            let d = tempfile::tempdir().unwrap();
+            let ends = ["roughness.png", "fuzz.png"];
+            let ends = &ends[..if more == fill { 2 } else { 1 }];
+            let mut m = zinc_of(d.path(), ends, &typed("pbr_albedo", more));
+            let set = {
+                let views = sdc_gui::model::sets::views(&m);
+                let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
+                v.expect("premise: a set").id.clone()
+            };
+            for (s, st) in [
+                (Some(Shader::AdvancedSkin), Subtype::SkinAlbedo),
+                (None, Subtype::PbrAlbedo),
+            ] {
+                if picks {
+                    m.set_shader(&set, s);
+                } else {
+                    m.set_field(ZINC, "subtype", json!(st));
+                }
+                idle(&mut m);
+            }
+            (text(&m), code(&m, RMAOS, 2))
+        };
+        let by_picks = run(true);
+        assert_eq!(by_picks, run(false), "{more}");
+        assert_eq!(by_picks.1, Some(99), "{more}");
+    }
+}
+
 /// Two picks in a row give what the same picks give one by one: the second waits for the plan of the first, because which
 /// fill is in force is read from it. Catches a masked glossiness written as a roughness.
 #[test]

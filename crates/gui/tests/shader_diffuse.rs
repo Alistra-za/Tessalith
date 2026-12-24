@@ -4,11 +4,12 @@ use crate::support::{self, idle};
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use engine::codes::Code;
-use engine::config::{PackRecipe, Subtype, Target};
+use engine::config::{Subtype, Target};
 use engine::policy::AcceptSuggestions;
 use engine::shader::Shader;
 use image::{ImageBuffer, Rgb};
 use sdc_gui::model::bottom::{problems, Fix, Problem};
+use sdc_gui::model::fields::PLAN_WAIT;
 use sdc_gui::model::sets::{set_views, DropChoice, DropOutcome};
 use sdc_gui::model::AppModel;
 use sdc_gui::settings::GuiSettings;
@@ -172,18 +173,19 @@ fn expected(s: Shader) -> &'static str {
     }
 }
 
-/// The tables of `sdc.toml` as text and the packed outputs' keys: what Auto brings back. The tables are sorted, because
-/// under accept High the normal's own (Note JS) is taken off and recorded again, at the end.
-fn state(m: &AppModel) -> (Vec<String>, Vec<String>) {
+/// The tables of `sdc.toml` as text, the packed output's left out, and the diffuse's planned type: what Auto brings back.
+/// The tables are sorted, because under accept High the normal's own (Note JS) is taken off and recorded again, at the
+/// end.
+fn state(m: &AppModel) -> (Vec<String>, Subtype) {
     let text = texts(m).0;
-    let mut tables: Vec<_> = text.split("\n\n").map(|t| t.trim_end().into()).collect();
+    let tables = text.split("\n\n").map(|t| t.trim_end().to_string());
+    let mut tables: Vec<_> = tables.filter(|t| !t.contains("aos\"]")).collect();
     tables.sort();
-    let packed = m.items.iter().filter(|i| i.key.ends_with("aos"));
-    (tables, packed.map(|i| i.key.clone()).collect())
+    (tables, planned(m, DIFFUSE))
 }
 
 /// For every shader the written type is the same from every type before it ("" for none written) and after every other
-/// pick, in both accept modes, and Auto gives back `sdc.toml` and the packed outputs from before.
+/// pick, in both accept modes, and Auto gives back the type and the other tables of `sdc.toml`.
 #[test]
 fn the_shader_alone_decides_the_type_and_auto_gives_everything_back() {
     let starts = [
@@ -234,10 +236,10 @@ fn the_shader_alone_decides_the_type_and_auto_gives_everything_back() {
 
 enum Step {
     Pick(Option<Shader>),
-    /// Two picks, the second before the first one's plan landed.
+    /// Two picks, the second before the first one's plan landed: refused.
     Quick(Option<Shader>, Option<Shader>),
-    /// The packing card's recipe, then a pick before its plan landed.
-    Recipe(PackRecipe, Option<Shader>),
+    /// The same, and the second goes through.
+    Through(Option<Shader>, Option<Shader>),
     Pin(bool),
     /// Saved, edited outside the GUI (`old` to `new` in `sdc.toml`) and opened again.
     Reopen(&'static str, &'static str),
@@ -271,9 +273,9 @@ struct Row {
 const RMAOS_FILL: &str = "[files.\"m/rock_rmaos\"]\npacking.fill.ao = 99\n";
 const RFAOS_FILL: &str =
     "[files.\"m/rock_rfaos\"]\npacking = { recipe = \"rfaos\", fill = { ao = 99 } }\n";
-/// As it was: no recipe written.
+/// The recipe the way back wrote, as the Texture type row does.
 const RMAOS_KEPT: &[(&str, &str, Option<&str>)] = &[
-    ("rmaos", "packing.recipe", None),
+    ("rmaos", "packing.recipe", Some("\"rmaos\"")),
     ("rmaos", "packing.fill.ao", Some("99")),
     ("rfaos", "packing.recipe", None),
     ("rfaos", "packing.fill.ao", None),
@@ -460,29 +462,6 @@ const ROWS: &[Row] = &[
         packed: RMAOS_KEPT,
     },
     Row {
-        name: "a pick waits for the plan of a recipe change (N3)",
-        accept: Off,
-        files: ROUGH,
-        toml: ALBEDO,
-        sets: "",
-        steps: &[
-            (Recipe(PackRecipe::Rfaos, GLOW), "pbr_albedo"),
-            (Pick(GLOW), "diffuse"),
-            (Pick(AUTO), "pbr_albedo"),
-        ],
-        packed: &[],
-    },
-    Row {
-        // Known limit (Note PU): `_rfaos` has no metallic channel, so the type change drops that fill for good.
-        name: "a metallic fill",
-        accept: Off,
-        files: ROUGH,
-        toml: "[files.\"m/rock.png\"]\nsubtype = \"pbr_albedo\"\n[files.\"m/rock_rmaos\"]\npacking.fill.metallic = 40\n",
-        sets: "",
-        steps: &[(Pick(SKIN), "skin_albedo"), (Pick(AUTO), "pbr_albedo")],
-        packed: &[("rmaos", "packing.fill.metallic", None)],
-    },
-    Row {
         name: "Landscape and Advanced Skin again (N4)",
         accept: Off,
         files: ROUGH,
@@ -586,10 +565,66 @@ const ROWS: &[Row] = &[
         steps: &[
             (Pick(LAND), "landscape_diffuse"),
             (Pick(AUTO), ""),
-            (Quick(GLOW, Some(Shader::Default)), "diffuse"),
-            // Default went through, so its own pick is no edit and PBR's is the third.
-            (Pick(PBR), "pbr_albedo"),
+            (Through(GLOW, Some(Shader::Default)), "diffuse"),
         ],
+        packed: &[],
+    },
+    Row {
+        name: "Auto writes no type, so it does not wait (F6)",
+        accept: Off,
+        files: PLAIN,
+        toml: "[files.\"m/rock.png\"]\nsubtype = \"diffuse\"\n",
+        sets: "",
+        steps: &[
+            (Pick(PBR), "pbr_albedo"),
+            (Through(GLOW, AUTO), "diffuse"),
+        ],
+        packed: &[],
+    },
+    Row {
+        name: "an entry goes where the file left the Diffuse slot (F4)",
+        accept: Off,
+        files: &["m/rock.png", "m/rock_g.png"],
+        toml: ALBEDO,
+        sets: "",
+        steps: &[
+            (Pick(GLOW), "diffuse"),
+            (Reopen("\"diffuse\"", "\"height\""), "height"),
+            (Pick(Some(Shader::Default)), "height"),
+            (Reopen("\"height\"", "\"diffuse\""), "diffuse"),
+            (Pick(AUTO), "diffuse"),
+        ],
+        packed: &[],
+    },
+    Row {
+        name: "so does an older version's in auto_pbr (F4)",
+        accept: Off,
+        files: &["m/rock.png", "m/rock_g.png"],
+        toml: "[files.\"m/rock.png\"]\nsubtype = \"height\"\n",
+        sets: "[project]\nauto_pbr = [\"m/rock.png\"]\n[[sets]]\nid = \"m/rock\"\nshader = \"pbr\"\n",
+        steps: &[
+            (Pick(GLOW), "height"),
+            (Reopen("\"height\"", "\"pbr_albedo\""), "pbr_albedo"),
+            (Pick(AUTO), "pbr_albedo"),
+        ],
+        packed: &[],
+    },
+    Row {
+        name: "3.6 picked Advanced Skin after a Glow pick here (F5)",
+        accept: Off,
+        files: PLAIN,
+        toml: "[files.\"m/rock.png\"]\nsubtype = \"skin_albedo\"\n",
+        sets: "[project]\nauto_skin = { \"m/rock.png\" = \"diffuse\" }\nauto_type = { \"m/rock.png\" = { now = \"diffuse\", before = \"pbr_albedo\" } }\n[[sets]]\nid = \"m/rock\"\nshader = \"advanced_skin\"\n",
+        steps: &[(Pick(AUTO), "diffuse")],
+        packed: &[],
+    },
+    Row {
+        name: "3.6 picked Advanced Skin again after one here (F5)",
+        accept: Off,
+        files: PLAIN,
+        toml: "[files.\"m/rock.png\"]\nsubtype = \"skin_albedo\"\n",
+        sets: "[project]\nauto_skin = { \"m/rock.png\" = \"diffuse\" }\nauto_type = { \"m/rock.png\" = { now = \"skin_albedo\", before = \"pbr_albedo\" } }\n[[sets]]\nid = \"m/rock\"\nshader = \"advanced_skin\"\n",
+        steps: &[(Pick(AUTO), "diffuse")],
         packed: &[],
     },
     Row {
@@ -653,15 +688,20 @@ fn a_sequence_of_picks_keeps_the_type_from_before_the_first() {
         for (n, (step, want)) in r.steps.iter().enumerate() {
             match step {
                 Pick(s) => m.set_shader(set, *s),
-                Quick(a, b) => {
+                Quick(a, b) | Through(a, b) => {
                     m.set_shader(set, *a);
+                    let logged = m.messages.entries().count();
                     m.set_shader(set, *b);
-                }
-                Recipe(recipe, s) => {
-                    let packed = m.items.iter().find(|i| i.key.ends_with("aos"));
-                    let packed = packed.unwrap().key.clone();
-                    assert_eq!(m.set_packing_recipe(&packed, *recipe), None, "{}", r.name);
-                    m.set_shader(set, *s);
+                    let views = set_views(&m);
+                    let v = views.iter().find(|v| v.id == set).unwrap();
+                    let through = matches!(step, Through(..));
+                    let took = v.shader_choice == if through { *b } else { *a };
+                    let waits = m.messages.entries().skip(logged);
+                    let waits = waits.filter(|e| e.text == PLAN_WAIT).count();
+                    if !took || waits != usize::from(!through) {
+                        let has = v.shader_choice;
+                        failed.push(format!("{} [{n}]: {has:?}, {waits} refusals", r.name));
+                    }
                 }
                 Pin(on) => m.set_slot_lock(set, 1, *on).unwrap(),
                 Type(st) => m.set_field(key, "subtype", json!(st)),
@@ -733,8 +773,8 @@ fn a_pick_writes_no_type_it_cannot_take_back() {
     assert!(said.any(|e| e.text.contains("project in sdc-project.toml")));
 }
 
-/// The entry is a string an older Tessalith reads (the written type from before), its other facts are beside it, and
-/// entries of other textures stay as they are.
+/// Advanced Skin's entry has the string an older Tessalith reads (the written type from before), another shader's has none
+/// it could take for its own, and entries of other textures stay as they are.
 #[test]
 fn the_entry_stays_readable_for_an_older_version() {
     let d = tempfile::tempdir().unwrap();
@@ -750,7 +790,8 @@ fn the_entry_stays_readable_for_an_older_version() {
         idle(&mut m);
         let sets = texts(&m).1;
         assert!(sets.contains(others), "{sets}");
-        assert!(sets.contains("\"m/rock.png\" = \"pbr_albedo\""), "{sets}");
+        let string = sets.contains("\"m/rock.png\" = \"pbr_albedo\"");
+        assert_eq!(string, s == SKIN, "{sets}");
     }
     m.set_shader("m/rock", None);
     idle(&mut m);
