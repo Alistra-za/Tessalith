@@ -1505,8 +1505,8 @@ fn a_zero_reach_entry_keeps_its_reason_while_an_edit_is_in_flight() {
     }
 }
 
-/// Note RB5: over several textures the Filter list greys an entry only when none of them can use it, so the row's
-/// help says that, not the one-texture sentence.
+/// Note RB5: over several textures the Filter list counts the ones each filter reaches, so the row's help says that,
+/// not the one-texture sentence.
 #[test]
 fn the_bulk_filter_help_speaks_of_the_selected_textures() {
     use eframe::egui::accesskit::Role;
@@ -1520,7 +1520,7 @@ fn the_bulk_filter_help_speaks_of_the_selected_textures() {
     h.run_steps(4);
     h.get_by_role_and_label(Role::Label, "Help: Filter").hover();
     h.run_steps(4);
-    let help = "How each smaller mipmap is averaged. Box is the default. Kaiser keeps more detail. A filter none of the selected textures can use is greyed out, with the reason on hover.";
+    let help = "How each smaller mipmap is averaged. Box is the default. Kaiser keeps more detail. Each filter shows how many of the selected textures it applies to.";
     assert!(h.query_by_label(help).is_some(), "the row's help");
 }
 

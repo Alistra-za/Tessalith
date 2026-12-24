@@ -18198,19 +18198,13 @@ fn review_height(h: &AppH) -> f32 {
     support::panel(&h.ctx, "bottom").height()
 }
 
-/// Writes Review's panel rect, `review_h` px tall at the foot of a `w` x `hgt` window, as a drag of its edge would;
-/// returns that rect.
+/// Gives the panel the user's height `review_h` in a `w` x `hgt` window, as a drag of its edge would; returns its rect.
 fn set_review_rect(h: &AppH, (w, hgt): (f32, f32), review_h: f32) -> egui::Rect {
-    use egui::containers::panel::PanelState;
-    let r = egui::Rect::from_min_size(
+    sdc_gui::ui::bottom::restore_height(&h.ctx, review_h);
+    egui::Rect::from_min_size(
         egui::pos2(8.0, hgt - review_h),
         egui::vec2(w - 16.0, review_h),
-    );
-    let review_id =
-        sdc_gui::ui::panel_ids::panel_id(&h.ctx, "bottom").expect("the Review panel was built");
-    h.ctx
-        .data_mut(|d| d.insert_persisted(review_id, PanelState { outer_rect: r }));
-    r
+    )
 }
 
 /// Note RB: with a NIF open in Meshes the panel's top edge is the same on every tab, at the default height, after a drag
@@ -18303,6 +18297,95 @@ fn the_meshes_cap_keeps_the_users_review_height() {
     sdc_gui::ui::header::set_meshes_view(&h.ctx, false);
     h.run_steps(4);
     assert_eq!(review_height(&h), 600.0, "back in the Textures view");
+}
+
+/// Note RB1: two caps in a row, the second tighter, leave the user's height as it was, and so does a window too low for
+/// it. Catches a cap that is stored as the height the next one starts from.
+#[test]
+fn caps_in_a_row_keep_the_users_height() {
+    let size = egui::vec2(1536.0, 864.0);
+    app_data();
+    let t = tempfile::tempdir().unwrap();
+    let model = support::opened(&t.path().join("mod"));
+    let (_d, mut h) = in_the_meshes_view_sized(model, 1, size);
+    h.state_mut().model.open_review();
+    sdc_gui::ui::header::set_meshes_view(&h.ctx, false);
+    h.run_steps(4);
+    set_review_rect(&h, (size.x, size.y), 600.0);
+    h.run_steps(4);
+    assert_eq!(review_height(&h), 600.0, "guard: the user's height");
+    sdc_gui::ui::header::set_meshes_view(&h.ctx, true);
+    h.run_steps(4);
+    let first = review_height(&h);
+    h.set_size(egui::vec2(size.x, 720.0));
+    h.run_steps(4);
+    let second = review_height(&h);
+    assert!(second < first && first < 600.0, "{second} {first}");
+    h.set_size(size);
+    h.run_steps(4);
+    assert_eq!(review_height(&h), first, "the first cap again");
+    sdc_gui::ui::header::set_meshes_view(&h.ctx, false);
+    h.run_steps(4);
+    assert_eq!(review_height(&h), 600.0, "back in the Textures view");
+    h.set_size(egui::vec2(size.x, 500.0));
+    h.run_steps(4);
+    assert!(review_height(&h) < 600.0, "guard: the window is lower");
+    h.set_size(size);
+    h.run_steps(4);
+    assert_eq!(review_height(&h), 600.0, "after the low window");
+}
+
+/// Note RB2: under the lowest Meshes cap, 120 px, every tab's list ends inside the panel, Review's above its footer, and
+/// Review's sections and lists can be scrolled to.
+#[test]
+fn every_tab_stays_usable_under_the_lowest_meshes_cap() {
+    use sdc_gui::model::bottom::BottomTab;
+    app_data();
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("mod");
+    support::write_undecided_pngs(&root, 12);
+    let model = support::opened(&root);
+    let (_d, mut h) = in_the_meshes_view_sized(model, 1, egui::vec2(1536.0, 480.0));
+    for i in 0..30 {
+        let note = format!("note {i}");
+        (h.state_mut().model.messages).notify(sdc_gui::model::messages::Severity::Info, note);
+    }
+    h.state_mut().model.reencode_all = true;
+    h.state_mut().model.open_review();
+    for tab in [
+        BottomTab::Problems,
+        BottomTab::Messages,
+        BottomTab::Files,
+        BottomTab::Review,
+    ] {
+        h.state_mut().model.show_tab(tab);
+        h.run_steps(6);
+        let panel = support::panel(&h.ctx, "bottom");
+        assert!((panel.height() - 120.0).abs() <= 1.0, "{tab:?}: {panel:?}");
+        let floor = if tab == BottomTab::Review {
+            support::panel(&h.ctx, "review-footer").top()
+        } else {
+            panel.bottom()
+        };
+        let top = h.get_by_label("▼").rect().bottom();
+        let bars: Vec<_> = h
+            .query_all_by_role(AkRole::ScrollBar)
+            .map(|n| n.rect())
+            .filter(|r| r.top() >= top && r.top() < floor)
+            .collect();
+        assert!(tab == BottomTab::Files || !bars.is_empty(), "{tab:?}");
+        for r in bars {
+            assert!(r.bottom() <= floor + 1.0, "{tab:?}: {r:?} past {floor}");
+        }
+        if tab == BottomTab::Review {
+            let over = egui::pos2(60.0, (top + floor) / 2.0);
+            for name in ["Accept all suggestions", "What will be written"] {
+                support::wheel_to(&mut h, over, (top, floor), name, |h| {
+                    h.query_all_by_label(name).next().map(|n| n.rect())
+                });
+            }
+        }
+    }
 }
 
 /// UI-D final review Minor 8: a drag of Review's edge in the Meshes view that ends at the cap is the user's height

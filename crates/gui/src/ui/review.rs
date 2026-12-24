@@ -577,6 +577,8 @@ fn column(ui: &mut egui::Ui, key: &str, body: impl FnOnce(&mut egui::Ui)) {
     egui::ScrollArea::vertical()
         .id_salt(("review", key))
         .auto_shrink([false, true])
+        // Note RB2: a low panel has less room than egui's 64 px least scroll height.
+        .min_scrolled_height(0.0)
         .show(ui, body);
 }
 
@@ -867,128 +869,164 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     let mut presented = before;
     // Note FC14: the footer's lists share one scroll area of at most a third of the tab, so the columns keep room.
     let footer_cap = ui.available_height() / 3.0;
+    let row_h = ui.spacing().interact_size.y;
+    let stride = row_h + ui.spacing().item_spacing.y;
+    // Note RB2: too low for the columns above the lists. The sections and the lists then share one scroll area, and
+    // only the buttons stay pinned.
+    let low = ui.available_height() < 8.0 * stride;
+    let lists = |ui: &mut egui::Ui| {
+        // Note FC5: the NIF edits sit above the files rows; a blocked one is listed under its own heading.
+        let nif_written: Vec<_> = nif_rows.iter().filter(|r| r.blocked.is_none()).collect();
+        let mut list = vec![];
+        if !nif_written.is_empty() {
+            list.push(Footer::Heading(format!(
+                "NIF edits ({})",
+                nif_written.len()
+            )));
+            list.extend(nif_written.iter().map(|r| Footer::Nif(r)));
+        }
+        // Note FI7 (O5): the Blockers column already names the missing folder, so these are listed apart.
+        let nif_waiting: Vec<_> = nif_rows
+            .iter()
+            .filter(|r| r.blocked.as_deref() == Some(NO_EXPORT_FOLDER))
+            .collect();
+        if !nif_waiting.is_empty() {
+            list.push(Footer::Heading(format!(
+                "NIF edits skipped until an export folder is chosen ({})",
+                nif_waiting.len()
+            )));
+            list.extend(nif_waiting.iter().map(|r| Footer::NifWaiting(r)));
+        }
+        // A blocked NIF edit is skipped, never a gate: its reason is listed here.
+        if !nif_skipped.is_empty() {
+            list.push(Footer::Heading(format!(
+                "NIF edits skipped ({})",
+                nif_skipped.len()
+            )));
+            list.extend(nif_skipped.iter().map(|r| Footer::NifSkipped(r)));
+        }
+        list.push(Footer::Written(m.written_text()));
+        // The JSON rows follow `list` and come before E7's Also line; they are indexed in place, not copied into it
+        // (a project can write hundreds).
+        let also = !writes.also_updated.is_empty();
+        let lead = list.len() + json.len() + usize::from(also);
+        let paths = [
+            writes.outputs.len(),
+            writes.current.len(),
+            writes.kept.len(),
+            writes.protected.len() + writes.links.len(),
+        ]
+        .into_iter()
+        .filter(|&n| n > 0)
+        .map(|n| n + 1)
+        .sum::<usize>();
+        let rows = lead + paths;
+        let height = footer_cap.max(3.0 * stride).min(rows as f32 * stride);
+        ui.scope(|ui| {
+            ui.spacing_mut().scroll = crate::look::thin_scroll();
+            egui::ScrollArea::vertical()
+                .id_salt("review-footer-lists")
+                .min_scrolled_height(height)
+                .max_height(height)
+                .auto_shrink([false, true])
+                // Rule 9.2: only the rows on screen are laid out, each exactly `row_h` tall.
+                .show_rows(ui, row_h, rows, |ui, range| {
+                    for index in range {
+                        let size = egui::vec2(ui.available_width(), row_h);
+                        let layout = egui::Layout::left_to_right(egui::Align::Center);
+                        let extra;
+                        let row = if let Some(row) = list.get(index) {
+                            row
+                        } else if let Some(line) = json.get(index - list.len()) {
+                            extra = Footer::Json(line);
+                            &extra
+                        } else if also && index == list.len() + json.len() {
+                            extra = Footer::Also(&writes);
+                            &extra
+                        } else {
+                            extra = output_row(&writes, index - lead);
+                            &extra
+                        };
+                        ui.allocate_ui_with_layout(size, layout, |ui| match row {
+                            Footer::Heading(t) => {
+                                ui.strong(t);
+                            }
+                            Footer::Nif(r) => {
+                                let t = nif_row_text(r, nif_folder.as_deref());
+                                ui.add(egui::Label::new(&t).truncate())
+                                    .on_hover_text(format!("{}: {t}", r.path));
+                            }
+                            Footer::NifWaiting(r) => {
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(&r.path).weak())
+                                        .truncate(),
+                                )
+                                .on_hover_text(&r.path);
+                            }
+                            Footer::NifSkipped(r) => {
+                                let why = r.blocked.as_deref().unwrap_or_default();
+                                let t = format!("{}: {why}", r.path);
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(&t).color(AMBER))
+                                        .truncate(),
+                                )
+                                .on_hover_text(&t);
+                            }
+                            Footer::Written(text) => {
+                                ui.strong("What will be written");
+                                // Note JF1: with an Also tick the line is long; cut, it keeps its text on hover.
+                                ui.add(egui::Label::new(text).truncate());
+                            }
+                            Footer::File(path, marked) => {
+                                let shown = (!folder_chosen)
+                                    .then(|| m.export_root())
+                                    .and_then(|root| path.strip_prefix(root).ok())
+                                    .map_or_else(
+                                        || path.display().to_string(),
+                                        |p| format!("{NOT_CHOSEN_ROOT}\\{}", p.display()),
+                                    );
+                                let text = if *marked {
+                                    format!("{shown} (depends on this export)")
+                                } else {
+                                    shown
+                                };
+                                ui.add(egui::Label::new(text).truncate());
+                            }
+                            Footer::Link(path) => {
+                                ui.add(
+                                    egui::Label::new(format!(
+                                        "{}: {SIDECAR_LINK_TEXT}",
+                                        path.display()
+                                    ))
+                                    .truncate(),
+                                );
+                            }
+                            Footer::Json(l) => {
+                                let fallback = (!folder_chosen).then(|| m.export_root());
+                                ui.add(
+                                    egui::Label::new(json_line_text(l, fallback.as_deref()))
+                                        .truncate(),
+                                );
+                            }
+                            Footer::Also(w) => {
+                                also_updated_line(ui, w);
+                            }
+                        });
+                    }
+                });
+        });
+        if m.reencode_all {
+            ui.label(
+                "Re-encode every output is on: every file Tessalith recorded is written again.",
+            );
+        }
+    };
     // The footer first, pinned to the bottom, so the columns scroll above it and it is never clipped.
     super::panel_ids::bottom(ui, "review-footer")
         .resizable(false)
         .show(ui, |ui| {
-            // Note FC5: the NIF edits sit above the files rows; a blocked one is listed under its own heading.
-            let nif_written: Vec<_> = nif_rows.iter().filter(|r| r.blocked.is_none()).collect();
-            let mut list = vec![];
-            if !nif_written.is_empty() {
-                list.push(Footer::Heading(format!(
-                    "NIF edits ({})",
-                    nif_written.len()
-                )));
-                list.extend(nif_written.iter().map(|r| Footer::Nif(r)));
-            }
-            // Note FI7 (O5): the Blockers column already names the missing folder, so these are listed apart.
-            let nif_waiting: Vec<_> = nif_rows
-                .iter()
-                .filter(|r| r.blocked.as_deref() == Some(NO_EXPORT_FOLDER))
-                .collect();
-            if !nif_waiting.is_empty() {
-                list.push(Footer::Heading(format!(
-                    "NIF edits skipped until an export folder is chosen ({})",
-                    nif_waiting.len()
-                )));
-                list.extend(nif_waiting.iter().map(|r| Footer::NifWaiting(r)));
-            }
-            // A blocked NIF edit is skipped, never a gate: its reason is listed here.
-            if !nif_skipped.is_empty() {
-                list.push(Footer::Heading(format!(
-                    "NIF edits skipped ({})",
-                    nif_skipped.len()
-                )));
-                list.extend(nif_skipped.iter().map(|r| Footer::NifSkipped(r)));
-            }
-            list.push(Footer::Written(m.written_text()));
-            // The JSON rows follow `list` and come before E7's Also line; they are indexed in place, not copied into it
-            // (a project can write hundreds).
-            let also = !writes.also_updated.is_empty();
-            let lead = list.len() + json.len() + usize::from(also);
-            let paths = [writes.outputs.len(), writes.current.len(), writes.kept.len(), writes.protected.len() + writes.links.len()]
-                .into_iter().filter(|&n| n > 0).map(|n| n + 1).sum::<usize>();
-            let row_h = ui.spacing().interact_size.y;
-            let stride = row_h + ui.spacing().item_spacing.y;
-            let rows = lead + paths;
-            let height = footer_cap.max(3.0 * stride).min(rows as f32 * stride);
-            ui.scope(|ui| {
-                ui.spacing_mut().scroll = crate::look::thin_scroll();
-                egui::ScrollArea::vertical()
-                    .id_salt("review-footer-lists")
-                    .min_scrolled_height(height)
-                    .max_height(height)
-                    .auto_shrink([false, true])
-                    // Rule 9.2: only the rows on screen are laid out, each exactly `row_h` tall.
-                    .show_rows(ui, row_h, rows, |ui, range| {
-                        for index in range {
-                            let size = egui::vec2(ui.available_width(), row_h);
-                            let layout = egui::Layout::left_to_right(egui::Align::Center);
-                            let extra;
-                            let row = if let Some(row) = list.get(index) {
-                                row
-                            } else if let Some(line) = json.get(index - list.len()) {
-                                extra = Footer::Json(line);
-                                &extra
-                            } else if also && index == list.len() + json.len() {
-                                extra = Footer::Also(&writes);
-                                &extra
-                            } else {
-                                extra = output_row(&writes, index - lead);
-                                &extra
-                            };
-                            ui.allocate_ui_with_layout(size, layout, |ui| match row {
-                                Footer::Heading(t) => {
-                                    ui.strong(t);
-                                }
-                                Footer::Nif(r) => {
-                                    let t = nif_row_text(r, nif_folder.as_deref());
-                                    ui.add(egui::Label::new(&t).truncate())
-                                        .on_hover_text(format!("{}: {t}", r.path));
-                                }
-                                Footer::NifWaiting(r) => {
-                                    ui.add(
-                                        egui::Label::new(egui::RichText::new(&r.path).weak())
-                                            .truncate(),
-                                    )
-                                    .on_hover_text(&r.path);
-                                }
-                                Footer::NifSkipped(r) => {
-                                    let why = r.blocked.as_deref().unwrap_or_default();
-                                    let t = format!("{}: {why}", r.path);
-                                    ui.add(
-                                        egui::Label::new(egui::RichText::new(&t).color(AMBER))
-                                            .truncate(),
-                                    )
-                                    .on_hover_text(&t);
-                                }
-                                Footer::Written(text) => {
-                                    ui.strong("What will be written");
-                                    // Note JF1: with an Also tick the line is long; cut, it keeps its text on hover.
-                                    ui.add(egui::Label::new(text).truncate());
-                                }
-                                Footer::File(path, marked) => {
-                                    let shown = (!folder_chosen).then(|| m.export_root()).and_then(|root| path.strip_prefix(root).ok())
-                                        .map_or_else(|| path.display().to_string(), |p| format!("{NOT_CHOSEN_ROOT}\\{}", p.display()));
-                                    let text = if *marked { format!("{shown} (depends on this export)") } else { shown };
-                                    ui.add(egui::Label::new(text).truncate());
-                                }
-                                Footer::Link(path) => {
-                                    ui.add(egui::Label::new(format!("{}: {SIDECAR_LINK_TEXT}", path.display())).truncate());
-                                }
-                                Footer::Json(l) => {
-                                    let fallback = (!folder_chosen).then(|| m.export_root());
-                                    ui.add(egui::Label::new(json_line_text(l, fallback.as_deref())).truncate());
-                                }
-                                Footer::Also(w) => {
-                                    also_updated_line(ui, w);
-                                }
-                            });
-                        }
-                    });
-            });
-            if m.reencode_all {
-                ui.label("Re-encode every output is on: every file Tessalith recorded is written again.");
+            if !low {
+                lists(ui);
             }
             ui.horizontal(|ui| {
                 // Ruling 3c-43: with no project (a meshes-only Review) there is no key to set, so no box.
@@ -1225,22 +1263,34 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         }
     };
     // Note HF9: a scoped review says what it exports above the columns.
-    if let Some(s) = m.export_scope() {
-        ui.add(egui::Label::new(egui::RichText::new(&s.label).strong()).truncate());
+    let scope = |ui: &mut egui::Ui| {
+        if let Some(s) = m.export_scope() {
+            ui.add(egui::Label::new(egui::RichText::new(&s.label).strong()).truncate());
+        }
+    };
+    if !low {
+        scope(ui);
     }
-    if ui.ctx().content_rect().width() < STACK_BELOW {
+    if low || ui.ctx().content_rect().width() < STACK_BELOW {
         // Note FB10: one scrolling column, the sections one under another.
         ui.spacing_mut().scroll = crate::look::thin_scroll();
         egui::ScrollArea::vertical()
             .id_salt(("review", "stacked"))
             .auto_shrink([false, true])
+            .min_scrolled_height(0.0)
             .show(ui, |ui| {
+                if low {
+                    scope(ui);
+                }
                 for i in 0..n_cols {
                     if let Some(text) = heading(i).1 {
                         ui.strong(text);
                     }
                     body(ui, i);
                     ui.add_space(6.0);
+                }
+                if low {
+                    lists(ui);
                 }
             });
     } else {

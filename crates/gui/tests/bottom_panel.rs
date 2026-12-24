@@ -126,9 +126,15 @@ const TABS: [BottomTab; 4] = [
 ];
 
 /// An opened folder with Review open, no message and nothing exported, so Messages and Files hold less than the panel.
-fn one_height_harness(dir: &std::path::Path, size: egui::Vec2) -> Harness<'static, AppModel> {
+/// `first` is the tab of the first frame, the one that creates the panel.
+fn one_height_harness(
+    dir: &std::path::Path,
+    size: egui::Vec2,
+    first: BottomTab,
+) -> Harness<'static, AppModel> {
     let mut m = opened(dir);
     m.open_review();
+    m.show_tab(first);
     m.messages.clear();
     harness_at(m, size)
 }
@@ -177,7 +183,7 @@ fn every_tab_opens_the_panel_at_one_default_height() {
     let d = tempfile::tempdir().unwrap();
     for (height, want) in [(900.0, 300.0), (600.0, 240.0)] {
         for first in TABS {
-            let mut h = one_height_harness(d.path(), egui::vec2(1280.0, height));
+            let mut h = one_height_harness(d.path(), egui::vec2(1280.0, height), first);
             let edge = edge_on(&mut h, first);
             assert_one_edge(&mut h, &TABS, edge, &format!("{first:?} first at {height}"));
             let got = outer(&h, "bottom").height();
@@ -192,7 +198,7 @@ fn a_drag_on_one_tab_holds_on_every_tab() {
     let d = tempfile::tempdir().unwrap();
     for tab in [BottomTab::Review, BottomTab::Files] {
         for dy in [-120.0, 80.0] {
-            let mut h = one_height_harness(d.path(), egui::vec2(1280.0, 900.0));
+            let mut h = one_height_harness(d.path(), egui::vec2(1280.0, 900.0), tab);
             let before = edge_on(&mut h, tab);
             drag_edge(&mut h, tab, dy);
             let edge = h.get_by_label("▼").rect().top();
@@ -209,16 +215,18 @@ fn a_drag_on_one_tab_holds_on_every_tab() {
     }
 }
 
-/// Note RB: the lowest height a drag reaches is the same on every tab, and Review's footer still fits in it.
+/// Note RB: the lowest height a drag reaches is 160 px on every tab, and Review's footer still fits in it.
 #[test]
 fn the_lowest_height_is_the_same_on_every_tab() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = one_height_harness(d.path(), egui::vec2(1280.0, 800.0));
+    let mut h = one_height_harness(d.path(), egui::vec2(1280.0, 800.0), BottomTab::Problems);
     // The footer's one optional line, so it is at its tallest.
     h.state_mut().reencode_all = true;
     drag_edge(&mut h, BottomTab::Problems, 400.0);
     let edge = h.get_by_label("▼").rect().top();
     assert_one_edge(&mut h, &TABS, edge, "dragged to the bottom");
+    let height = outer(&h, "bottom").height();
+    assert!((height - 160.0).abs() <= 1.0, "{height}");
     edge_on(&mut h, BottomTab::Review);
     let text = h.state().review_button_text();
     let export = h
@@ -230,6 +238,100 @@ fn the_lowest_height_is_the_same_on_every_tab() {
         footer.top() > edge,
         "the footer {footer:?} is over the tabs"
     );
+}
+
+/// Note RB2: at the lowest height the Files tab scrolls to every control, the not-written list's buttons included.
+/// Catches a body that is cut at the panel's edge.
+#[test]
+fn files_reaches_its_buttons_at_the_lowest_height() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::export::NotWrittenRow;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    m.export.not_written = (0..12)
+        .map(|i| NotWrittenRow::nif(d.path().join(format!("m{i}.nif")), Some("1f".into())))
+        .collect();
+    m.export.not_written[0].selected = true;
+    m.show_tab(BottomTab::Files);
+    let mut h = harness_at(m, egui::vec2(1280.0, 800.0));
+    sdc_gui::ui::bottom::restore_height(&h.ctx, 160.0);
+    h.run_steps(6);
+    let panel = outer(&h, "bottom");
+    assert!((panel.height() - 160.0).abs() <= 1.0, "{panel:?}");
+    let room = (h.get_by_label("▼").rect().bottom(), panel.bottom());
+    for name in [
+        "Overwrite 1 selected file",
+        "Save report…",
+        "Failed only",
+        "Keep these 12 files",
+    ] {
+        // Back to the top: each control is reached from there.
+        h.state_mut().show_tab(BottomTab::Messages);
+        h.run_steps(2);
+        h.state_mut().show_tab(BottomTab::Files);
+        h.run_steps(2);
+        for _ in 0..40 {
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 40.0),
+                source: egui::MouseWheelSource::Wheel,
+                phase: egui::TouchPhase::Move,
+                modifiers: Default::default(),
+            });
+            h.run_steps(2);
+        }
+        support::wheel_to(&mut h, panel.center(), room, name, |h| {
+            h.query_all_by_label(name).next().map(|n| n.rect())
+        });
+    }
+    h.get_by_role_and_label(Role::Button, "Keep these 12 files")
+        .click();
+    h.run_steps(4);
+    assert!(h.state().export.not_written.is_empty(), "Keep was pressed");
+}
+
+/// Note RB2: at the lowest height nothing of Review's sections is drawn over its footer, side by side or stacked, and
+/// the sections and the lists of what will be written can be scrolled to. Catches egui's 64 px least scroll area.
+#[test]
+fn review_draws_nothing_over_its_footer_at_the_lowest_height() {
+    use egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    support::write_undecided_pngs(d.path(), 12);
+    for width in [1280.0, 1100.0] {
+        let mut h = one_height_harness(d.path(), egui::vec2(width, 800.0), BottomTab::Review);
+        h.state_mut().reencode_all = true;
+        for height in [160.0, 200.0, 240.0] {
+            sdc_gui::ui::bottom::restore_height(&h.ctx, height);
+            h.run_steps(6);
+            let at = format!("{width} wide, {height} tall");
+            let (panel, footer) = (outer(&h, "bottom"), outer(&h, "review-footer"));
+            assert!((panel.height() - height).abs() <= 1.0, "{at}: {panel:?}");
+            let top = h.get_by_label("▼").rect().bottom();
+            assert!(footer.top() >= top, "{at}: {footer:?} over the tabs");
+            let export = h.state().review_button_text();
+            for name in ["Close", export.as_str()] {
+                let r = h.get_by_role_and_label(Role::Button, name).rect();
+                assert!(footer.contains_rect(r), "{at}: {name} {r:?}");
+            }
+            for bar in h.query_all_by_role(Role::ScrollBar).map(|n| n.rect()) {
+                let above = bar.top() < footer.top() && bar.top() > panel.top();
+                assert!(
+                    !above || bar.bottom() <= footer.top() + 1.0,
+                    "{at}: a section's bar {bar:?} over {footer:?}"
+                );
+            }
+        }
+        sdc_gui::ui::bottom::restore_height(&h.ctx, 160.0);
+        h.run_steps(6);
+        let (panel, footer) = (outer(&h, "bottom"), outer(&h, "review-footer"));
+        let room = (h.get_by_label("▼").rect().bottom(), footer.top());
+        let over = egui::pos2(panel.left() + 60.0, (room.0 + room.1) / 2.0);
+        for name in ["Accept all suggestions", "What will be written"] {
+            support::wheel_to(&mut h, over, room, name, |h| {
+                h.query_all_by_label(name).next().map(|n| n.rect())
+            });
+        }
+    }
 }
 
 // ---- Task 1.6: the Problems tab, click-throughs and green dots ----

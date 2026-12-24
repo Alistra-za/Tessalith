@@ -534,7 +534,7 @@ fn the_filter_help_agrees_with_the_locks_under_see_through_alpha() {
     assert_eq!(filter_option_lock(&r, Box), None);
     assert_eq!(
         field_help("mips.filter").unwrap(),
-        "How each smaller mipmap is averaged. Box is the default. Kaiser keeps more detail. A filter this texture can't use is greyed out, with the reason on hover."
+        "How each smaller mipmap is averaged. Box is the default. Kaiser keeps more detail. Hover over a greyed-out filter to see why."
     );
 }
 

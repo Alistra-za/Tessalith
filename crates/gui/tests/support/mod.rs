@@ -562,6 +562,36 @@ pub fn write_auto_decidable(dir: &Path) {
     colour(&dir.join("textures/other_unknown.png"), 90);
 }
 
+/// Wheels down over `at`, a turn at a time, until `rect` lies between `top` and `bottom`: what a user can reach.
+#[track_caller]
+pub fn wheel_to<S>(
+    h: &mut egui_kittest::Harness<'_, S>,
+    at: eframe::egui::Pos2,
+    (top, bottom): (f32, f32),
+    what: &str,
+    rect: impl Fn(&egui_kittest::Harness<'_, S>) -> Option<eframe::egui::Rect>,
+) {
+    use eframe::egui;
+    h.hover_at(at);
+    h.run_steps(2);
+    let mut last = None;
+    for _ in 0..200 {
+        last = rect(h);
+        if last.is_some_and(|r| r.top() >= top - 0.5 && r.bottom() <= bottom + 0.5) {
+            return;
+        }
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -10.0),
+            source: egui::MouseWheelSource::Wheel,
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        });
+        h.run_steps(6);
+    }
+    panic!("{what} can't be brought between {top} and {bottom}: {last:?}");
+}
+
 pub fn write_undecided_pngs(dir: &Path, n: usize) {
     for i in 0..n {
         colour(&dir.join(format!("textures/mystery_{i}.png")), i as u8);

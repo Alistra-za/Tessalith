@@ -25,18 +25,31 @@ pub struct DrawerState {
     pub epoch: u64,
 }
 
-/// The Files tab: the toolbar, the two filters and the list of the last export's files.
+/// The Files tab: the toolbar, the two filters and the list of the last export's files. What is above the list can be
+/// taller than the panel, so the tab scrolls as a whole; the list takes the room left, at least four rows.
 pub fn files_tab(ui: &mut egui::Ui, model: &mut AppModel, state: &mut DrawerState) {
-    toolbar(ui, model, &mut state.stats);
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.toggle_value(&mut state.filter.failed_only, "Failed only")
-            .on_hover_text("Only files that failed or failed validation");
-        ui.toggle_value(&mut state.filter.has_warnings, "Has warnings")
-            .on_hover_text("Only files with warnings not marked as intended");
-    });
     let (mut picked, mut reveal) = (None, None);
-    files(ui, model, state, &mut picked, &mut reveal);
+    ui.spacing_mut().scroll = crate::look::thin_scroll();
+    egui::ScrollArea::vertical()
+        .id_salt("files-tab")
+        .auto_shrink([false, false])
+        .min_scrolled_height(0.0)
+        .show_viewport(ui, |ui, viewport| {
+            let top = ui.cursor().top();
+            toolbar(ui, model, &mut state.stats);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.toggle_value(&mut state.filter.failed_only, "Failed only")
+                    .on_hover_text("Only files that failed or failed validation");
+                ui.toggle_value(&mut state.filter.has_warnings, "Has warnings")
+                    .on_hover_text("Only files with warnings not marked as intended");
+            });
+            // 1 px less, so rounding never gives a tab that fits a scroll bar.
+            let left = viewport.height() - (ui.cursor().top() - top) - 1.0;
+            let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+            let height = left.max(4.0 * row);
+            files(ui, model, state, height, &mut picked, &mut reveal);
+        });
     if let Some(key) = picked {
         // Note IN12: from Archives the selected texture is shown in Textures, as a Problems file click does.
         super::navigate(ui.ctx(), model, move |ctx, m| {
@@ -438,6 +451,7 @@ fn files(
     ui: &mut egui::Ui,
     model: &AppModel,
     state: &mut DrawerState,
+    height: f32,
     picked: &mut Option<String>,
     reveal: &mut Option<std::path::PathBuf>,
 ) {
@@ -454,6 +468,8 @@ fn files(
     let row_h = ui.spacing().interact_size.y;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
+        .min_scrolled_height(height)
+        .max_height(height)
         .show_rows(ui, row_h, n, |ui, range| {
             for i in range {
                 let Some(r) = state.index.row(model, filter, i) else {

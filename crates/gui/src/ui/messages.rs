@@ -122,7 +122,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     ui.separator();
     let mut shown: Option<EntryAction> = None;
     let views = crate::model::sets::views(model);
-    egui::ScrollArea::vertical().show(ui, |ui| {
+    // Note RB2: a low panel has less room than egui's 64 px least scroll height.
+    let area = egui::ScrollArea::vertical().min_scrolled_height(0.0);
+    area.show(ui, |ui| {
         for e in model.messages.entries().rev() {
             ui.horizontal_wrapped(|ui| {
                 ui.weak(&e.time);

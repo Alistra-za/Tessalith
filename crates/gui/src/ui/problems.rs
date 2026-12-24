@@ -1261,7 +1261,10 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         id
     });
     let fix_focus = taken.and_then(|id| list.iter().position(|p| row_id(p) == id).map(|i| (id, i)));
-    let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    // Note RB2: a low panel has less room than egui's 64 px least scroll height.
+    let mut area = egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .min_scrolled_height(0.0);
     if let Some((_, i)) = fix_focus {
         let display_row = i + usize::from(heading.is_some_and(|h| h <= i));
         area =

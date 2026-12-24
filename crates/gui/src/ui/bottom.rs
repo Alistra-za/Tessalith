@@ -59,23 +59,22 @@ fn tab_buttons(ui: &mut egui::Ui, model: &mut AppModel) {
 /// The open panel's salt (`panel_ids`), the same on every tab.
 const PANEL: &str = "bottom";
 
-/// The lowest the user can drag the panel, in points: the tabs and Review's footer at its tallest fit (Note RB).
+/// The lowest the user can drag the panel, in points (Note RB3).
 const MIN_HEIGHT: f32 = 160.0;
 
 fn chosen_id() -> egui::Id {
     egui::Id::unique("bottom-chosen-height")
 }
 
-/// The height the user last dragged the panel to, this session or an earlier one; `None` before any drag. gui.toml
-/// saves this one: egui's own is also the default's, the Meshes cap's or a small window's.
+/// The height the user last dragged the panel to, this session or an earlier one; `None` before any drag. The one
+/// source of the panel's height (Note RB1), which gui.toml saves: egui's own is what it drew, a limit's height too.
 pub fn chosen_height(ctx: &egui::Context) -> Option<f32> {
     ctx.data(|d| d.get_temp(chosen_id()))
 }
 
-/// Gives the panel the saved `height` when it is first built.
+/// Makes `height` the user's, as a drag to it would.
 pub fn restore_height(ctx: &egui::Context, height: f32) {
     ctx.data_mut(|d| d.insert_temp(chosen_id(), height));
-    super::panel_ids::restore_size(ctx, PANEL, height);
 }
 
 /// `nif_preview`: the Meshes view with a NIF selected, whose 3D preview needs the room above the panel (Note FI18).
@@ -108,19 +107,23 @@ pub fn draw(
         });
         return;
     }
-    let height = (ui.ctx().content_rect().height() / 3.0).max(240.0);
+    let want = chosen_height(ui.ctx())
+        .unwrap_or_else(|| (ui.ctx().content_rect().height() / 3.0).max(240.0));
+    let available = ui.available_height();
     // Note FI18 (GH6/N6, ruling R3): room for the 3D frame's 160 px; the default height obeys it too.
-    let cap = nif_preview.then(|| (ui.available_height() - NIF_ROOM).max(120.0));
+    let max = if nif_preview {
+        (available - NIF_ROOM).max(120.0)
+    } else {
+        f32::INFINITY
+    };
+    // Note RB1: egui stores the height it drew, a limit's too, so the panel is given the wanted one every frame.
+    super::panel_ids::restore_size(ui.ctx(), PANEL, want);
     // Note RB: one id for every tab, so a tab switch never moves the panel's top edge.
-    let mut panel = super::panel_ids::bottom(ui, PANEL)
+    let panel = super::panel_ids::bottom(ui, PANEL)
         .resizable(true)
-        .default_size(cap.map_or(height, |c| height.min(c)))
-        .min_size(MIN_HEIGHT);
-    // After the build above, which records the panel's id that this reads.
-    keep_users_height(ui.ctx(), PANEL, cap);
-    if let Some(c) = cap {
-        panel = panel.max_size(c);
-    }
+        .min_size(MIN_HEIGHT)
+        .max_size(max);
+    let given = want.max(MIN_HEIGHT).min(max).min(available);
     let panel = panel.show(ui, |ui| {
         ui.horizontal(|ui| {
             tab_buttons(ui, model);
@@ -148,16 +151,14 @@ pub fn draw(
         }
         ui.advance_cursor_after_rect(room);
     });
-    let (dragged, released) = super::panel_ids::panel_id(ui.ctx(), PANEL)
+    let height = panel.response.rect.height();
+    // A drag that ends at a limit the panel already had is the user's height too. Any other height than the given one
+    // is a drag's or an AccessKit resize's.
+    let released = super::panel_ids::panel_id(ui.ctx(), PANEL)
         .and_then(|p| ui.read_response(super::panel_ids::resize_id(p)))
-        .map_or((false, false), |r| (r.dragged(), r.drag_stopped()));
-    if released {
-        let height = panel.response.rect.height();
-        ui.ctx().data_mut(|d| d.insert_temp(chosen_id(), height));
-    }
-    if cap.is_some() && (dragged || released) {
-        // Resized in the Meshes view, to the cap or below it: that is the user's height now.
-        ui.ctx().data_mut(|d| d.remove::<f32>(uncapped_key(PANEL)));
+        .is_some_and(|r| r.drag_stopped());
+    if released || (height - given).abs() > 1.0 {
+        restore_height(ui.ctx(), height);
     }
     let (pass, top) = (ui.ctx().cumulative_pass_nr(), panel.response.rect.top());
     ui.ctx()
@@ -167,39 +168,6 @@ pub fn draw(
 /// The Meshes view's 3D frame minimum (GH6's `PREVIEW_MIN_H`, private to ui/meshes.rs) plus the lines, bars and
 /// spacing around it down to the bottom panel, measured at 1536x864 (Note FI18, ruling R3).
 const NIF_ROOM: f32 = 160.0 + 211.0;
-
-/// Where the user's height of panel `salt` is kept aside while the Meshes cap holds it lower.
-fn uncapped_key(salt: &str) -> egui::Id {
-    egui::Id::unique(salt).with("uncapped")
-}
-
-/// Note FI18: the cap is the view's limit, not the user's height. A taller height is kept aside while capped and
-/// given back once the cap no longer applies (the panel itself stores the clamped height).
-fn keep_users_height(ctx: &egui::Context, salt: &str, cap: Option<f32>) {
-    use egui::containers::panel::PanelState;
-    let key = uncapped_key(salt);
-    let Some(id) = super::panel_ids::panel_id(ctx, salt) else {
-        return;
-    };
-    let Some(state) = PanelState::load(ctx, id) else {
-        return;
-    };
-    let rect = state.outer_rect;
-    match cap {
-        Some(c) if rect.height() > c + 0.5 => {
-            ctx.data_mut(|d| d.insert_persisted(key, rect.height()));
-        }
-        Some(_) => {}
-        None => {
-            if let Some(h) = ctx.data_mut(|d| d.get_persisted::<f32>(key)) {
-                ctx.data_mut(|d| d.remove::<f32>(key));
-                let outer_rect =
-                    egui::Rect::from_min_max(egui::pos2(rect.min.x, rect.max.y - h), rect.max);
-                ctx.data_mut(|d| d.insert_persisted(id, PanelState { outer_rect }));
-            }
-        }
-    }
-}
 
 fn open_top_id() -> egui::Id {
     egui::Id::unique("bottom-open-top")
