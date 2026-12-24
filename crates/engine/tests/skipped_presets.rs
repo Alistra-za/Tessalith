@@ -608,11 +608,12 @@ fn a_base_whose_fault_is_hidden_keeps_its_hash() {
     assert!(said[0].1.contains("mine.toml"), "{said:?}");
 }
 
-/// Every setting that a profile has to have, for a preset without a base, but the mipmaps, which it gets (Note RC).
+/// Every setting that a profile has to have, for a preset without a base. Its mipmaps are an older preset's (Note RC).
 const WHOLE: &str = r#"
 color = { content = "linear", tag = "unorm" }
 alpha = { policy = "remove", threshold = 127, compare = "gt", exact_opaque = false }
 channels = { flip_green = false, reconstruct_z = false, grayscale_source = "r" }
+mips = { levels = "full", filter = "box", normal = "renormalize", normal_base = "renormalize", bake_clamp = 0.25, coverage = "auto" }
 format = "bc7"
 header = "auto"
 encoder = { effort = "default", perceptual = false, bc45_search_radius = "default" }
@@ -637,21 +638,110 @@ fn a_shared_base_that_works_is_never_cleaned() {
     r.preset_files = vec![put(d.path().join("ground.toml"), &ground), file.clone()];
     let mine = |fault: &str| preset("mine", "ground", &format!("[defaults]{WHOLE}{fault}"));
     put(file.clone(), &mine(""));
-    let (by_hand, none) = run(r.clone());
-    assert_eq!(none, []);
+    let (by_hand, old) = run(r.clone());
+    assert_eq!(codes(&old), [SKIPPED], "{old:?}");
+    assert!(old[0].1.contains("skipped \"mips\""), "{old:?}");
     put(file, &mine("bogus = 1\n"));
     let (now, said) = run(r);
-    assert_eq!(codes(&said), [SKIPPED], "{said:?}");
-    assert!(said[0].1.contains("mine.toml"), "{said:?}");
-    let cup = now.1.keys().position(|key| key.contains("cup")).unwrap();
-    let f = engine::dds::read_dds(&now.2[cup]).unwrap();
+    assert_eq!(codes(&said), [SKIPPED; 2], "{said:?}");
+    assert!(said.iter().all(|s| s.1.contains("mine.toml")), "{said:?}");
+    assert!(is_blue(&now, "cup"));
+    assert_eq!(now, by_hand);
+}
+
+/// Whether the first pixel of `name`'s output is blue.
+fn is_blue(ran: &Ran, name: &str) -> bool {
+    let at = ran.1.keys().position(|key| key.contains(name)).unwrap();
+    let f = engine::dds::read_dds(&ran.2[at]).unwrap();
     let (w, h, level) = f.levels[0].clone();
     let px = engine::decode::decode_level(f.format, w, h, &f.data[level]).unwrap();
     let engine::decode::Decoded::Ldr(px) = px else {
         panic!("not 8 bit");
     };
-    assert!(px[0][0] < 8 && px[0][2] > 247, "{:?}", px[0]);
-    assert_eq!(now, by_hand);
+    px[0][0] < 8 && px[0][2] > 247
+}
+
+/// Note RC: only the mipmaps leave an older preset. The rest is read as it was, so channels written in order still swap
+/// red and blue, over a base and in a preset without one, which can't do without them.
+#[test]
+fn a_retired_mip_line_takes_nothing_else_with_it() {
+    let whole: String = (WHOLE.lines().filter(|l| !l.starts_with("channels")))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let in_order = SWAPPED.split_once('\n').unwrap().1;
+    let alone = format!("[defaults]\n{in_order}{whole}");
+    let based = format!("[defaults]\nmips.filter = \"box\"\n{SWAPPED}");
+    for (base, rest) in [("cs-quality", based), ("", alone)] {
+        let text = preset("mine", base, &rest).replace("base = \"\"\n", "");
+        for folder in ["presets", "given"] {
+            let d = fixture();
+            image::RgbImage::from_pixel(32, 32, Rgb([255, 0, 0]))
+                .save(d.path().join("in/armor/rock.png"))
+                .unwrap();
+            let file = put(d.path().join(folder).join("mine.toml"), &text);
+            let mut r = req(d.path());
+            r.preset = Some("mine".into());
+            r.preset_files = (folder == "given").then_some(file).into_iter().collect();
+            let (ran, said) = run(r);
+            assert_eq!(codes(&said), [SKIPPED], "{folder} {base}: {said:?}");
+            assert!(said[0].1.contains("skipped \"mips\""), "{said:?}");
+            assert!(is_blue(&ran, "rock"), "{folder} {base}");
+        }
+    }
+}
+
+/// A fault that only the use of an older preset finds is taken out as well.
+#[test]
+fn a_retired_mip_line_hides_no_other_fault() {
+    let rest = "[defaults]\nmips.filter = \"box\"\nformat = \"bc9\"\n";
+    for folder in ["presets", "given"] {
+        let d = fixture();
+        let file = put(
+            d.path().join(folder).join("mine.toml"),
+            &preset("mine", "cs-quality", rest),
+        );
+        let mut r = req(d.path());
+        r.preset = Some("mine".into());
+        r.preset_files = (folder == "given").then_some(file).into_iter().collect();
+        let (_, said) = run(r);
+        assert_eq!(codes(&said), [SKIPPED; 2], "{folder}: {said:?}");
+    }
+}
+
+/// A project and a preset that work apart and not together, with nothing to take out of either: the built-in base keeps
+/// its mipmaps, and the error is the one there was.
+#[test]
+fn a_failing_chain_leaves_the_built_in_base_alone() {
+    let d = fixture();
+    let project = "[subtypes.normal]\nchannels = [\"rgba\", false, false, \"r\"]\n";
+    let project = engine::presets::ConfigFile::parse(project, "sdc.toml").unwrap();
+    let mine = "[[rules]]\nmatch = {}\n[rules.overrides]\nchannels.flip_green = true\n";
+    let file = put(
+        d.path().join("mine.toml"),
+        &preset("mine", "cs-quality", mine),
+    );
+
+    let mut r = PresetRegistry::builtin().unwrap();
+    r.add_file(&file).unwrap();
+    let ids: Vec<String> = (r.chain("mine").unwrap().iter())
+        .map(|p| p.id.clone())
+        .collect();
+    let before: Vec<_> = ids.iter().map(|id| r.sha256(id)).collect();
+    let passes = |c: &[&PresetFile]| check_chain(c, &[&project], Target::Cs).is_ok();
+    assert!(!passes(&r.chain("mine").unwrap()));
+    assert!(!r.clean_failing(std::slice::from_ref(&ids), passes).unwrap());
+    let after: Vec<_> = ids.iter().map(|id| r.sha256(id)).collect();
+    assert_eq!(after, before);
+
+    let mut r = req(d.path());
+    r.preset = Some("mine".into());
+    r.preset_files = vec![file];
+    r.project_config_inline = Some(project);
+    let says = says(r);
+    assert!(
+        says.contains("normal") && says.contains("missing field `reconstruct_z`"),
+        "{says}"
+    );
 }
 
 /// The base works for its alias and not for the chosen preset, which has nothing to take out itself. Without what the base
@@ -671,8 +761,8 @@ fn a_preset_that_only_a_changed_working_base_would_save_stops() {
         put(d.path().join("ground.toml"), &ground),
         put(d.path().join("mine.toml"), &mine),
     ];
-    let (_, none) = run(r.clone());
-    assert_eq!(none, []);
+    let (_, old) = run(r.clone());
+    assert_eq!(codes(&old), [SKIPPED], "{old:?}");
     r.preset = Some("mine".into());
     let says = says(r);
     assert!(

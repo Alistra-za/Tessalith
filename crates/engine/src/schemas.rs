@@ -96,7 +96,7 @@ fn sorted(v: Value) -> Value {
 fn schema_value(kind: SchemaKind) -> Value {
     let schema = match kind {
         SchemaKind::Profile => serde_json::to_value(schemars::schema_for!(Profile)),
-        SchemaKind::Preset => serde_json::to_value(schemars::schema_for!(PresetFile)),
+        SchemaKind::Preset => serde_json::to_value(preset_schema()),
         SchemaKind::Config => serde_json::to_value(schemars::schema_for!(ConfigFile)),
         SchemaKind::Event => serde_json::to_value(schemars::schema_for!(EngineEvent)),
         SchemaKind::Manifest => serde_json::to_value(schemars::schema_for!(ManifestRecord)),
@@ -112,6 +112,20 @@ fn schema_value(kind: SchemaKind) -> Value {
         }
     };
     sorted(schema.expect("a schema is plain JSON"))
+}
+
+/// The preset schema. No settings table in it offers what the engine decides itself, which a preset is refused for.
+fn preset_schema() -> schemars::Schema {
+    let mut schema = schemars::schema_for!(PresetFile);
+    for name in ["PresetDefaults", "PartialProfile", "RuleOverrides"] {
+        let settings = schema.pointer_mut(&format!("/$defs/{name}/properties"));
+        let settings = settings.and_then(Value::as_object_mut);
+        let settings = settings.expect("a table of settings");
+        for key in ["target", "category", "subtype"] {
+            settings.remove(key);
+        }
+    }
+    schema
 }
 
 /// The schema as pretty-printed JSON with a trailing newline. `All` gives one object holding every schema by

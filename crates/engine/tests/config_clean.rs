@@ -239,20 +239,31 @@ fn every_schema_field_has_its_scopes() {
 }
 
 /// The same for a preset's own tables (Note RC): `[defaults]` takes no mipmap setting, a category all that a type
-/// takes.
+/// takes. What the planner writes itself is offered in none.
 #[test]
 fn a_presets_tables_take_what_its_schema_offers() {
     let schema: serde_json::Value = serde_json::from_str(&schema_json(SchemaKind::Preset)).unwrap();
     for (head, name) in [
         ("[defaults]\n", "PresetDefaults"),
         ("[categories.data]\n", "PartialProfile"),
+        (
+            "[[rules]]\nmatch = {}\n[rules.overrides]\n",
+            "RuleOverrides",
+        ),
     ] {
         let offers = offered(&schema, name);
+        let untested: Vec<_> = (offers.iter())
+            .filter(|f| !VALID.iter().any(|(field, _)| field == f))
+            .collect();
+        assert!(untested.is_empty(), "{name} offers {untested:?}");
         let mut mips = 0;
         for (field, value) in VALID {
             let (_, list) = cleaned(&format!("{head}{field} = {value}\n"), Origin::Preset);
-            let taken = offers.contains(field) && field != "subtype";
-            assert_eq!(list.is_empty(), taken, "{head}{field}: {list:#?}");
+            assert_eq!(
+                list.is_empty(),
+                offers.contains(field),
+                "{head}{field}: {list:#?}"
+            );
             if head == "[defaults]\n" && field.starts_with("mips.") {
                 mips += 1;
                 assert_eq!(list[0].path, ["defaults", "mips"], "{field}");

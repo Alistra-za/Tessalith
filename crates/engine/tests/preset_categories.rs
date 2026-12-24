@@ -311,11 +311,13 @@ fn a_presets_filter_falls_back_and_the_users_own_does_not() {
             "{tables}"
         );
         let notes = ignored(j);
-        assert_eq!(notes.len(), 1, "{tables}\n{notes:?}");
-        let lead = format!(
-            "mips.{key} = mitchell only affects colour maps; leaf.png uses box: alpha-tested"
-        );
-        assert!(notes[0].starts_with(&lead), "{tables}\n{notes:?}");
+        let why = "alpha-tested and blended colour takes box, tent or Kaiser; Mitchell rings at cutout edges";
+        let says =
+            format!("mips.{key} = mitchell only affects colour maps; leaf.png uses box: {why}");
+        assert_eq!(notes, [says], "{tables}");
+        let mut notes = j.warnings.iter();
+        let note = notes.find(|w| w.code == Code::CfgFilterIgnored).unwrap();
+        assert_eq!(note.data["reason"], why, "{tables}");
     }
 
     // Over a preset whose own filter would fall back, so its permission isn't handed on.
@@ -362,12 +364,18 @@ fn a_presets_filter_falls_back_and_the_users_own_does_not() {
 #[test]
 fn cs_max_blocks_no_colour_map_that_kaiser_does_not_fit() {
     let d = fixture();
-    for (name, st, sets) in [
-        ("rock", "diffuse", &["color.content=linear"][..]),
+    for (name, st, sets, why) in [
+        (
+            "rock",
+            "diffuse",
+            &["color.content=linear"][..],
+            "tent, Mitchell and Kaiser are for sRGB colour only; this texture uses box",
+        ),
         (
             "veil",
             "diffuse",
             &["format=rgba16f", "color.tag=n/a", "alpha.policy=blend"],
+            "HDR mips use box, tent or Kaiser, and tent or Kaiser only on colour or HDR maps without alpha weighting",
         ),
     ] {
         let sets = sets
@@ -391,9 +399,58 @@ fn cs_max_blocks_no_colour_map_that_kaiser_does_not_fit() {
         assert_eq!(notes[0].severity, Severity::Info);
         assert_eq!(notes[0].data["filter"], "kaiser");
         assert_eq!(notes[0].data["used"], "box");
-        let lead = format!("mips.filter = kaiser only affects colour maps; {name}.png uses box: ");
-        assert!(notes[0].message.starts_with(&lead), "{notes:?}");
+        assert_eq!(notes[0].data["reason"], why, "{name}");
+        let says =
+            format!("mips.filter = kaiser only affects colour maps; {name}.png uses box: {why}");
+        assert_eq!(notes[0].message, says);
     }
+}
+
+/// `mips.alpha_filter` written in order replaces the whole table, so what counts is who wrote that: the user's Mitchell
+/// stops the job though a preset had an entry there, and an entry that is gone decides nothing.
+#[test]
+fn a_replaced_alpha_filter_is_its_writers_own() {
+    let d = fixture();
+    let mine = |line: &str| {
+        preset(
+            "mine",
+            "cs-quality",
+            &format!("[subtypes.pbr_albedo]\n{line}"),
+        )
+    };
+    let project = |line: &str| {
+        let text = format!("[subtypes.pbr_albedo]\nalpha.policy = \"cutout\"\n{line}");
+        Some(ConfigFile::parse(&text, "sdc.toml").unwrap())
+    };
+
+    let mut r = request(
+        d.path(),
+        "mine",
+        &[mine("mips.alpha_filter.cutout = \"tent\"\n")],
+    );
+    r.project_config_inline = project("mips.alpha_filter = [\"mitchell\"]\n");
+    let (p, _) = plan(r);
+    let j = job(&p, "leaf");
+    let bad = j.warnings.iter().filter(|w| w.code == Code::CfgInvalid);
+    assert_eq!(bad.count(), 1, "{:?}", j.warnings);
+    assert_eq!(ignored(j), [""; 0]);
+    assert_eq!(
+        filter(&p, "leaf"),
+        (MipFilter::Mitchell, "project_config".to_string())
+    );
+
+    // The project empties what the user's config set for the type: the preset's filter decides, and falls back.
+    let mut r = request(d.path(), "mine", &[mine("mips.filter = \"mitchell\"\n")]);
+    r.user_config = Some(put(
+        d.path().join("config.toml"),
+        "[subtypes.pbr_albedo]\nmips.alpha_filter.cutout = \"mitchell\"\n",
+    ));
+    r.project_config_inline = project("mips.alpha_filter = []\n");
+    let (p, _) = plan(r);
+    let j = job(&p, "leaf");
+    assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
+    assert_eq!(filter(&p, "leaf"), (MipFilter::Box, "fallback".to_string()));
+    assert_eq!(ignored(j).len(), 1);
 }
 
 /// An older preset with mipmaps in `[defaults]` loads without them and says so once, from the folder and given by

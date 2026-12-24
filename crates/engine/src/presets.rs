@@ -1,7 +1,9 @@
 //! Presets (spec §3.5): versioned bundles of profile defaults plus ordered rules, with single inheritance.
 use crate::codes::{Code, Warning};
 use crate::config::*;
-use crate::config_clean::{judge, typed_config, typed_preset, ChoiceId, Origin, Skipped};
+use crate::config_clean::{
+    clean_retired, judge, typed_config, typed_preset, ChoiceId, Origin, Skipped,
+};
 use crate::group::SUFFIXES;
 use crate::overrides::{Scope, SetOverride};
 use schemars::JsonSchema;
@@ -908,10 +910,22 @@ impl Cleaned {
     fn of(raw: &toml::Table, file: &str) -> Option<Cleaned> {
         #[cfg(feature = "test-hooks")]
         CLEANED.with(|n| n.set(n.get() + 1));
-        let (preset, mut skipped) = typed_preset(raw.clone(), file).ok()?;
+        let (preset, skipped) = typed_preset(raw.clone(), file).ok()?;
+        (!skipped.is_empty()).then(|| Cleaned::without(preset, skipped, file))
+    }
+
+    /// `raw` read strictly without its retired mipmaps (Note RC). `None` when it has none, or that isn't enough.
+    fn retired(raw: &toml::Table, file: &str) -> Option<Cleaned> {
+        let mut table = raw.clone();
+        let skipped = clean_retired(&mut table, file);
         if skipped.is_empty() {
             return None;
         }
+        let preset = PresetFile::from_table(table, file).ok()?;
+        Some(Cleaned::without(preset, skipped, file))
+    }
+
+    fn without(preset: PresetFile, mut skipped: Vec<Skipped>, file: &str) -> Cleaned {
         let asks = skipped
             .iter()
             .filter(|s| s.choice.is_some_and(ChoiceId::refuses_preset))
@@ -926,11 +940,11 @@ impl Cleaned {
         for s in &mut skipped {
             s.settled = s.choice.is_some();
         }
-        Some(Cleaned {
+        Cleaned {
             preset,
             skipped,
             asks,
-        })
+        }
     }
 }
 
@@ -942,6 +956,7 @@ struct Reading {
     /// Empty when the file is no TOML.
     raw: toml::Table,
     strict: Result<PresetFile, PresetError>,
+    retired: OnceLock<Option<Cleaned>>,
     cleaned: OnceLock<Option<Cleaned>>,
 }
 
@@ -967,8 +982,14 @@ impl Reading {
             real,
             raw,
             strict,
+            retired: OnceLock::new(),
             cleaned: OnceLock::new(),
         }
+    }
+
+    fn retired(&self) -> Option<&Cleaned> {
+        let clean = || Cleaned::retired(&self.raw, &self.file.display().to_string());
+        self.retired.get_or_init(clean).as_ref()
     }
 
     fn cleaned(&self) -> Option<&Cleaned> {
@@ -1239,7 +1260,8 @@ impl PresetRegistry {
             }
             let r = Arc::new(Reading::of(f, real));
             // What the strict reading accepts asks only when it is used.
-            let cleaned = r.strict.is_err().then(|| r.cleaned()).flatten();
+            let least = || r.retired().or_else(|| r.cleaned());
+            let cleaned = r.strict.is_err().then(least).flatten();
             if let Some(c) = cleaned.filter(|c| !c.asks.is_empty()) {
                 asks.extend(c.asks.iter().cloned());
                 let e = PresetError::NeedsChoice(c.asks.clone());
@@ -1291,15 +1313,21 @@ impl PresetRegistry {
             };
         }
         let strict = self.register(r).and_then(|id| self.keep_checked(&id));
-        let Err(refusal) = strict else {
+        let Err(mut refusal) = strict else {
             return Ok(());
         };
-        let c = r.cleaned().ok_or(refusal)?;
-        if !c.asks.is_empty() {
-            return Err(PresetError::NeedsChoice(c.asks.clone()));
+        for reading in [Reading::retired, Reading::cleaned] {
+            let Some(c) = reading(r) else { continue };
+            if !c.asks.is_empty() {
+                return Err(PresetError::NeedsChoice(c.asks.clone()));
+            }
+            let loaded = self.register_cleaned(r, c);
+            match loaded.and_then(|id| self.keep_checked(&id)) {
+                Ok(()) => return Ok(()),
+                Err(e) => refusal = e,
+            }
         }
-        let id = self.register_cleaned(r, c)?;
-        self.keep_checked(&id)
+        Err(refusal)
     }
 
     fn keep_checked(&mut self, id: &str) -> Result<(), PresetError> {
@@ -1314,7 +1342,8 @@ impl PresetRegistry {
     /// all that the command uses, as it uses them (ids, root base first; of a chain with a base that isn't loaded, what
     /// there is). One that doesn't pass `passes` is read again without what can't be used: first its own preset, then base
     /// by base down to the root, until it passes. No preset of a chain that passes is touched, though another chain has
-    /// it too: it keeps its text and its hash. True when a preset was cleaned.
+    /// it too: it keeps its text and its hash. Nor is a built-in one, which the cleaner's rules aren't for. True when a
+    /// preset was cleaned.
     ///
     /// The error is every choice these presets need, and leaves the registry as it was.
     pub fn clean_failing(
@@ -1334,15 +1363,22 @@ impl PresetRegistry {
                 if works(&next, ids) {
                     break;
                 }
-                if kept.contains(id) || next.skipped.contains_key(id) {
+                if kept.contains(id) {
                     continue;
                 }
                 let (Some(raw), Some(source)) = (next.tables.get(id), next.sources.get(id)) else {
                     continue;
                 };
+                if *source == Source::Builtin {
+                    continue;
+                }
                 let Some(c) = Cleaned::of(raw, source.label()) else {
                     continue;
                 };
+                // It has lost all that already, not just its retired mipmaps.
+                if next.skipped.get(id) == Some(&c.skipped) {
+                    continue;
+                }
                 // Its id and its aliases passed the strict reading, so both stay.
                 next.presets.insert(id.clone(), c.preset);
                 next.skipped.insert(id.clone(), c.skipped);
@@ -1708,6 +1744,27 @@ impl PresetRegistry {
             .chain(chain.iter().filter_map(of(TablePlace::Defaults)))
             .chain(chain.iter().filter_map(of(TablePlace::Category(category))))
             .chain(chain.iter().filter_map(of(TablePlace::Subtype(subtype))))
+    }
+
+    /// [`Self::tables_of`] for a job. The built-in mipmaps under a chain that sets each of them itself change nothing, so
+    /// they are left out: a job copies every table it layers.
+    pub(crate) fn job_tables<'a: 'c, 'c>(
+        chain: &'c [&'a PresetFile],
+        subtype: Subtype,
+    ) -> impl Iterator<Item = PresetTable<'a>> + 'c {
+        let category = PresetCategory::of(subtype);
+        let sets = |key: &str| {
+            chain.iter().any(|p| {
+                let tables = [p.categories.get(&category), p.subtypes.get(&subtype)];
+                let mut values = tables.into_iter().flatten().map(|t| &t["mips"][key]);
+                values.any(|v| !v.is_null())
+            })
+        };
+        let spare = chain.first().is_some_and(|root| root.id != BASE_ID)
+            && builtin_mips()["mips"]
+                .as_object()
+                .is_some_and(|mips| mips.keys().all(|key| sets(key)));
+        Self::tables_of(chain, subtype).skip(usize::from(spare))
     }
 
     /// Profile from presets alone (no config, rules, analysis or overrides). Used by tests and `presets show`.

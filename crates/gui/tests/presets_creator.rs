@@ -1319,3 +1319,42 @@ fn the_left_out_mips_of_an_older_preset_are_named_and_kept() {
     let own = again.category_field(PresetCategory::Color, "mips.filter");
     assert_eq!(own, Some(json!("tent")));
 }
+
+/// Note RC: the editor reads an older preset as a run does, so channels written in order are in use and not left out.
+#[test]
+fn only_the_retired_mips_are_left_out() {
+    let d = tempfile::tempdir().unwrap();
+    let old = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n[defaults]\nmips.filter = \"box\"\n[subtypes.diffuse]\nchannels = [\"bgra\", false, false, \"r\"]\n";
+    let mut pm = opened(d.path(), old);
+    let paths = |pm: &PresetsModel| -> Vec<Vec<String>> {
+        pm.left_out().iter().map(|s| s.path.clone()).collect()
+    };
+    let mips = [["defaults", "mips"]];
+    assert_eq!(paths(&pm), mips);
+    let swizzle = |pm: &PresetsModel| {
+        let row = pm.row(Subtype::Diffuse).unwrap();
+        row.profile.as_ref().unwrap().channels.swizzle.clone()
+    };
+    assert!(swizzle(&pm).is_some());
+    pm.set_category_field(PresetCategory::Data, "mips.levels", json!(3));
+    assert_eq!(pm.status(), &Ok(()));
+    assert_eq!(paths(&pm), mips);
+    assert!(swizzle(&pm).is_some());
+}
+
+/// Note RC6: a category's row reads the category alone, whatever one of its types does with the same setting.
+#[test]
+fn a_types_own_alpha_filters_change_no_category_row() {
+    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n[categories.color]\nmips.alpha_filter.cutout = \"tent\"\n";
+    for of_type in ["[]", "[\"kaiser\", \"kaiser\"]"] {
+        let d = tempfile::tempdir().unwrap();
+        let text = format!("{head}[subtypes.diffuse]\nmips.alpha_filter = {of_type}\n");
+        let pm = opened(d.path(), &text);
+        assert_eq!(pm.status(), &Ok(()));
+        let row = |field| shown(&pm, PresetCategory::Color, field);
+        let cutout = row("mips.alpha_filter.cutout");
+        assert_eq!(cutout, (json!("tent"), json!(null)), "{of_type}");
+        let blend = row("mips.alpha_filter.blend");
+        assert_eq!(blend, (json!(null), json!(null)), "{of_type}");
+    }
+}

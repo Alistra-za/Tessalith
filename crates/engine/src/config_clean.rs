@@ -825,6 +825,37 @@ pub fn typed_preset(
     Ok((p, skipped))
 }
 
+/// Takes a preset's retired `[defaults] mips` (Note RC) out of `table` and nothing else, listed as [`clean`] lists it.
+pub fn clean_retired(table: &mut Table, file: &str) -> Vec<Skipped> {
+    let Some(Value::Table(defaults)) = table.get_mut("defaults") else {
+        return vec![];
+    };
+    let Some(mips) = defaults.remove("mips") else {
+        return vec![];
+    };
+    if defaults.is_empty() {
+        table.remove("defaults");
+    }
+    let mut alone = Table::from_iter([("defaults".to_string(), under("mips", &mips))]);
+    clean(&mut alone, Origin::Preset, file)
+}
+
+/// [`clean`] for a preset that `loads` refuses. One that loads without its retired mipmaps loses only those: the strict
+/// reading takes some spellings that the cleaner doesn't, such as `channels` written in order.
+pub fn clean_preset(
+    table: &mut Table,
+    file: &str,
+    loads: impl FnOnce(&Table) -> bool,
+) -> Vec<Skipped> {
+    let mut least = table.clone();
+    let skipped = clean_retired(&mut least, file);
+    if !skipped.is_empty() && loads(&least) {
+        *table = least;
+        return skipped;
+    }
+    clean(table, Origin::Preset, file)
+}
+
 /// Gives each rule behind a dropped one its number in the file.
 fn number_rules(rules: &mut [Rule], skipped: &[Skipped]) {
     let gone: BTreeSet<usize> = skipped

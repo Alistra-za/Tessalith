@@ -9,7 +9,7 @@ use super::fields::{
 };
 use super::labels::{bc3_custom_label, effort_choice};
 use engine::config::{AlphaPolicy, Category, MipFilter, PresetCategory, Profile, Subtype, Target};
-use engine::config_clean::{clean, ChoiceId, Origin, Skipped};
+use engine::config_clean::{clean, clean_preset, clean_retired, ChoiceId, Origin, Skipped};
 use engine::policy::preset_filter;
 use engine::presets::{
     finish_profile, leaf_paths, merge_json, PresetError, PresetFile, PresetRegistry, PresetTable,
@@ -273,12 +273,15 @@ fn category_value(patches: &[&Value], field: &str, probe: &Profile) -> Value {
         merge_json(&mut doc, patch);
     }
     if let Some((policy, _)) = ALPHA_FILTERS.iter().find(|(_, f)| *f == field) {
-        // Only the policy decides which key wins.
+        // `preset_filter` reads the policy and the entries, and those have to be the ones of `patches`.
         let mut p = probe.clone();
         p.alpha.policy = *policy;
-        if preset_filter(&p, patches.iter().copied()).key != field {
-            return Value::Null;
-        }
+        p.mips.alpha_filter = (doc.pointer("/mips/alpha_filter"))
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let decides = preset_filter(&p, patches.iter().copied()).key == field;
+        let entry = p.mips.alpha_filter.get(*policy).filter(|_| decides);
+        return serde_json::json!(entry);
     }
     doc.pointer(&format!("/{}", field.replace('.', "/")))
         .cloned()
@@ -831,12 +834,27 @@ impl PresetsModel {
         let Some(d) = &self.draft else { return };
         let strict = toml::to_string(&d.table).map_err(|e| e.to_string());
         let opened = match strict.and_then(|text| self.loads(&text)) {
-            Err(_) if !d.read_only => clean(&mut d.table.clone(), Origin::Preset, ""),
+            Err(_) if !d.read_only => clean_preset(&mut d.table.clone(), "", |t| {
+                toml::to_string(t).is_ok_and(|text| self.loads(&text).is_ok())
+            }),
             _ => vec![],
         };
         if let Some(d) = &mut self.draft {
             d.opened = opened;
         }
+    }
+
+    /// Takes out of `table`, the draft's, what a plan leaves out of it. A draft that opened without its retired mipmaps
+    /// alone loses nothing else (`config_clean::clean_preset`).
+    fn leave_out(&self, table: &mut toml::Table) -> Vec<Skipped> {
+        let mut least = table.clone();
+        let retired = clean_retired(&mut least, "");
+        let opened = self.draft.as_ref().map(|d| &d.opened);
+        if !retired.is_empty() && opened == Some(&retired) {
+            *table = least;
+            return retired;
+        }
+        clean(table, Origin::Preset, "")
     }
 
     /// The table edits of `st` land in: `[subtypes.<id>]`, or the branch rule's `overrides`.
@@ -1170,7 +1188,7 @@ impl PresetsModel {
             return Err(e);
         }
         let mut table = d.table.clone();
-        let now = clean(&mut table, Origin::Preset, "");
+        let now = self.leave_out(&mut table);
         if let Some(new) = now
             .iter()
             .find(|n| !d.opened.iter().any(|o| same_fault(o, n)))
@@ -1215,7 +1233,7 @@ impl PresetsModel {
         self.unusable = if d.opened.is_empty() {
             vec![]
         } else {
-            clean(&mut table, Origin::Preset, "")
+            self.leave_out(&mut table)
         };
         // A built-in is shown read-only and none that can be shown has mipmaps in `[defaults]`.
         let parsed = PresetFile::from_table(table.clone(), "preset").map_err(|e| e.to_string());
@@ -1678,7 +1696,8 @@ fn table_of(text: &str, id: &str) -> Option<toml::Table> {
     }
     let raw: toml::Table = toml::from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).ok()?;
     let mut table = raw.clone();
-    let skipped = clean(&mut table, Origin::Preset, "");
+    let least = |t: &toml::Table| toml::to_string(t).is_ok_and(|text| loads(&text).is_some());
+    let skipped = clean_preset(&mut table, "", least);
     let asks = skipped
         .iter()
         .any(|s| s.choice.is_some_and(ChoiceId::refuses_preset));

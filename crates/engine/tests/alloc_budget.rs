@@ -737,6 +737,46 @@ fn a_profile_layering_does_not_clone_the_config_tables() {
         with - bare
     );
 }
+
+/// Note RC: a preset without a base gets the built-in mipmaps where it has none. One whose own tables have them all pays
+/// nothing for that: the same preset without one of them costs a table more.
+#[test]
+fn a_complete_standalone_preset_layers_no_spare_mipmaps() {
+    use engine::policy::{layered_profile, FileFacts};
+    let _x = exclusive();
+    let (mut reg, _, input) = policy_ctx_fixture("format", "bc1", 1);
+    let whole = "color = { content = \"srgb\", tag = \"srgb\" }\nalpha = { policy = \"remove\", threshold = 127, compare = \"gt\", exact_opaque = false }\nchannels = { flip_green = false, reconstruct_z = false, grayscale_source = \"r\" }\nformat = \"bc7\"\nheader = \"auto\"\nencoder = { effort = \"default\", perceptual = false, bc45_search_radius = \"default\" }\npacking = { enabled = true, roughness_default = 0.5, prefer = \"prepacked\" }\n";
+    let mips = "levels = \"full\"\nfilter = \"box\"\nnormal = \"renormalize\"\nnormal_base = \"renormalize\"\nbake_clamp = 0.25\n";
+    for (id, last) in [("all", "coverage = \"auto\"\n"), ("most", "")] {
+        reg.add_toml(&format!("schema_version = 1\nid = \"{id}\"\nversion = \"1\"\n[defaults]\n{whole}[subtypes.diffuse.mips]\n{mips}{last}")).unwrap();
+    }
+    let allow = std::collections::BTreeSet::new();
+    let (info, analysis, set) = facts_parts();
+    let facts = FileFacts {
+        input: &input,
+        suffix: None,
+        alias: None,
+        set: &set,
+        analysis: &analysis,
+        info: &info,
+    };
+    let per_file = |preset: &'static str| {
+        let mut ctx = policy_ctx(&reg, &[], None, &allow);
+        ctx.preset = preset;
+        let layer = || layered_profile(&ctx, &facts, engine::config::Subtype::Diffuse).unwrap();
+        let first = layer().0;
+        (
+            first,
+            counted_here(|| (0..100).for_each(|_| drop(layer()))).1 / 100,
+        )
+    };
+    let ((of_all, all), (of_most, most)) = (per_file("all"), per_file("most"));
+    eprintln!("layered_profile of a standalone preset: {all} allocation calls a file with all its mipmaps, {most} without one");
+    assert_eq!(of_all.mips, of_most.mips);
+    assert!(all > 50, "the counter must see the layering: {all}");
+    assert!(most >= all + 10, "{all} and {most} allocation calls a file");
+}
+
 /// A file's glob rules share one fold of its paths, not one each (hot-path sweep E-H21). Over 100 distinct files, twenty
 /// rules whose globs miss cost each file the fold (a few calls), not three calls a rule; the same file again costs
 /// nothing.
