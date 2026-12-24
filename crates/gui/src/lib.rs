@@ -9,6 +9,7 @@ pub mod fonts;
 pub mod layout;
 pub mod look;
 pub mod model;
+pub mod nif_cmd;
 pub mod pgp;
 pub mod project;
 pub mod render;

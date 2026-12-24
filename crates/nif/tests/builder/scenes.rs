@@ -93,6 +93,8 @@ pub fn bstri_named(name: i32, shader: i32, alpha: i32) -> Vec<u8> {
         .u16(0)
         .u16(0)
         .u32(0)
+        // particle data size
+        .u32(0)
         .0
 }
 
@@ -1083,4 +1085,45 @@ pub fn two_animated() -> Vec<u8> {
         b.block("NiFloatData", float_data(1));
     }
     b.bytes()
+}
+
+/// A shape of LE or SE.
+pub fn shape(bsver: u32, name: i32, shader: i32, alpha: i32) -> (&'static str, Vec<u8>) {
+    match bsver {
+        100 => ("BSTriShape", bstri_named(name, shader, alpha)),
+        // data, skin, no materials, no active material, no update
+        _ => {
+            let w = avobj(net(name)).i32(-1).i32(-1).u32(0).i32(-1);
+            ("NiTriShape", w.u8(0).i32(shader).i32(alpha).0)
+        }
+    }
+}
+
+pub fn node(name: i32, extra: &[i32], children: &[i32]) -> Vec<u8> {
+    let mut w = W::default().i32(name).u32(extra.len() as u32);
+    for e in extra {
+        w = w.i32(*e);
+    }
+    w = avobj(w.i32(-1)).u32(children.len() as u32);
+    for c in children {
+        w = w.i32(*c);
+    }
+    w.u32(0).0
+}
+
+/// Root (0) with shapes "A" (1) and "B" (2); shaders 3 and 4 with texture sets 5 and 6; one alpha (7) for both.
+pub fn two(bsver: u32) -> Vec<u8> {
+    let mut n = Nif::new(bsver);
+    let (r, a, b) = (n.string("Root"), n.string("A"), n.string("B"));
+    n.block("NiNode", node(r, &[], &[1, 2]));
+    for (name, shader) in [(a, 3), (b, 4)] {
+        let (kind, body) = shape(bsver, name, shader, 7);
+        n.block(kind, body);
+    }
+    n.block("BSLightingShaderProperty", lsp(0, 5));
+    n.block("BSLightingShaderProperty", lsp(0, 6));
+    n.block("BSShaderTextureSet", texset(&["a.dds"]));
+    n.block("BSShaderTextureSet", texset(&["b.dds"]));
+    n.block("NiAlphaProperty", net(-1).u16(0xED).u8(128).0);
+    n.bytes()
 }
