@@ -1789,7 +1789,7 @@ impl AppModel {
     }
 
     /// The Texture type `[files]` gives texture `k` in the document; never a packed output's (`own_subtype`).
-    fn own_type(&self, k: &str) -> Option<Subtype> {
+    pub(crate) fn own_type(&self, k: &str) -> Option<Subtype> {
         let job = self.item(k).and_then(|i| i.job.as_ref());
         if job.is_some_and(|j| j.pack.is_some()) {
             return None;

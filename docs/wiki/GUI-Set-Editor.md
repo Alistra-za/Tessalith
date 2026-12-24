@@ -51,12 +51,14 @@ On an own or borrowed Diffuse or Normal row, **Match on this** is the link mark 
 
 Drop a file from Explorer on a row to fill it. It must be a texture of the open folder and fit the slot; files are never copied, and the row says why if it refuses. The **Shader** dropdown lists the Mode's shaders, **Auto** clears your pick, and how a shader is chosen is on [Set shaders](Set-Shaders.md#how-the-shader-is-picked).
 
+A pick also changes the type of the set's own diffuse, whatever it was and whoever set it, in the same undo step. The type is `skin_albedo` for **Advanced Skin**, `pbr_albedo` for the PBR shaders, `landscape_diffuse` for **Landscape**, `complex_grass` for **Complex grass** and `diffuse` for the others. **Auto** brings back the type from before your first pick, unless you changed the type since. The packed file (`_rmaos` or `_rfaos`) follows the type, as it does when you change it in the **Texture type** row. A pinned diffuse, one shared from another set, and one whose `[files]` entry also matches another texture stay. *Wait for the plan to finish* means the pick has to change the type, and the plan doesn't show the last one yet: pick again when it does. A PBR set with a regular shader leaves the PGPatcher JSON. <!-- D:PW1 -->
+
 `sdc.exe` doesn't read your shader pick. So when you pick **PBR**, **PBR grass** or **PBR Landscape** for a set with a `_fuzz` or `_sheen` map, Tessalith writes the types `sdc.exe` needs, in the same undo step:
 
 - `subtype = "pbr_fuzz"` on the fuzz map. It gets none when the set has its own `_f`, when you set its `helper.role`, or when it is a DDS kept as it is.
 - The PBR type (`pbr_albedo`, `pbr_normal`, `pbr_emissive`) on eligible members whose type Tessalith chose.
 
-Picking **Auto** or a shader outside the PBR family takes back what that pick wrote, unless you changed it since. A shader outside the PBR family, other than **Advanced Skin**, also restores `diffuse` and `glow` on colour and glow maps Tessalith typed while the set was PBR, so `sdc.exe` types those files the same way (the fuzz map is another matter: [Does the CLI use my GUI edits?](CLI-Reference.md#does-the-cli-use-my-gui-edits)). A file in a pinned slot keeps its type either way. <!-- D:JQ9,JQ16,JQ31,JQ54,JQ59 -->
+Picking **Auto** or a shader outside the PBR family takes back what that pick wrote on the other members, unless you changed it since. A shader outside the PBR family, other than **Advanced Skin**, also restores `glow` on glow maps Tessalith typed while the set was PBR, so `sdc.exe` types those files the same way (the fuzz map is another matter: [Does the CLI use my GUI edits?](CLI-Reference.md#does-the-cli-use-my-gui-edits)). A file in a pinned slot keeps its type either way. <!-- D:JQ9,JQ16,JQ31,JQ54,JQ59 -->
 
 [Picking a shader for a normal](Set-Shaders.md#picking-a-shader-for-a-normal) explains when the Normal slot follows your choice.
 

@@ -995,6 +995,111 @@ fn a_type_change_whose_recipe_cannot_follow_is_refused_as_a_whole() {
     none_failed(failed);
 }
 
+/// Auto after Advanced Skin leaves the packed output as the Texture type row does on the same two types: the recipe and the
+/// fills follow the type (Notes DQ, PU). Catches a way back of its own.
+#[test]
+fn auto_moves_the_packing_as_the_type_row_does() {
+    use engine::shader::Shader;
+    let written = "[files.\"pbr/zinc_rfaos\"]\npacking.recipe = \"rfaos\"\npacking.fill.ao = 99\n";
+    let fill = "[files.\"pbr/zinc_fuzz.png\"]\nhelper.role = \"fuzz\"\n[files.\"pbr/zinc_rfaos\"]\npacking.fill.ao = 99\n";
+    let metallic = "[files.\"pbr/zinc_rmaos\"]\npacking.fill.ao = 99\npacking.fill.metallic = 40\n";
+    for more in [written, fill, metallic] {
+        let run = |picks: bool| {
+            let d = tempfile::tempdir().unwrap();
+            let ends = ["roughness.png", "fuzz.png"];
+            let ends = &ends[..if more == fill { 2 } else { 1 }];
+            let mut m = zinc_of(d.path(), ends, &typed("pbr_albedo", more));
+            let set = {
+                let views = sdc_gui::model::sets::views(&m);
+                let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
+                v.expect("premise: a set").id.clone()
+            };
+            for (s, st) in [
+                (Some(Shader::AdvancedSkin), Subtype::SkinAlbedo),
+                (None, Subtype::PbrAlbedo),
+            ] {
+                if picks {
+                    m.set_shader(&set, s);
+                } else {
+                    m.set_field(ZINC, "subtype", json!(st));
+                }
+                idle(&mut m);
+            }
+            (text(&m), code(&m, RMAOS, 2))
+        };
+        let by_picks = run(true);
+        assert_eq!(by_picks, run(false), "{more}");
+        assert_eq!(by_picks.1, Some(99), "{more}");
+    }
+}
+
+/// Two picks in a row give what the same picks give one by one: the second waits for the plan of the first, because which
+/// fill is in force is read from it. Catches a masked glossiness written as a roughness.
+#[test]
+fn a_quick_second_pick_moves_no_masked_fill() {
+    use engine::shader::Shader;
+    let more = "[subtypes.skin_rfaos.packing.fill]\nroughness = 9\n[files.\"pbr/zinc_rfaos\"]\npacking.fill.glossiness = 51\n";
+    let run = |quick: bool| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = zinc_of(d.path(), &["ao.png"], &typed("pbr_albedo", more));
+        let set = {
+            let views = sdc_gui::model::sets::views(&m);
+            let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
+            v.expect("premise: a set").id.clone()
+        };
+        m.set_shader(&set, Some(Shader::AdvancedSkin));
+        if quick {
+            m.set_shader(&set, Some(Shader::Glow));
+        }
+        idle(&mut m);
+        m.set_shader(&set, Some(Shader::Glow));
+        idle(&mut m);
+        (
+            text(&m),
+            (0..4).map(|n| code(&m, RMAOS, n)).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(run(true), run(false));
+}
+
+/// The SHADER-EXTRA-MAP row of such a texture: its Change type button is off, with the reason of the Texture type row.
+#[test]
+fn change_type_is_off_where_the_recipe_cannot_follow() {
+    use sdc_gui::model::bottom::{problems, Fix, ProblemsFilter};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = zinc(d.path());
+    let set = {
+        let views = sdc_gui::model::sets::views(&m);
+        let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
+        v.expect("premise: a set").id.clone()
+    };
+    m.edit_docs("t", None, true, |p, s| {
+        p.set_file_value("pbr/zinc_rmaos", "packing.recipe", &json!("rmaos"));
+        s.set_shader(&set, Some(engine::shader::Shader::AdvancedSkin));
+    });
+    idle(&mut m);
+    let rows = problems(&m);
+    let named = rows.iter().find_map(|p| match &p.fix {
+        Some(Fix::ChangeType {
+            item, name, off, ..
+        }) if item == ZINC => Some((name, off.as_deref())),
+        _ => None,
+    });
+    let (name, off) = named.expect("the row");
+    assert_eq!(off, Some(NAME_TAKEN));
+    let name = name.clone();
+    m.open_problems(Some(ProblemsFilter::Set(set)));
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1400.0, 900.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+    h.run();
+    use egui_kittest::kittest::{NodeT, Queryable};
+    assert!(h.get_by_label(&name).accesskit_node().is_disabled());
+}
+
 /// Operation counts of a bulk edit over many sets. Catches a search of every set for each texture, an index of the sets
 /// built for each, and a search of every refusal for each planned write.
 #[test]

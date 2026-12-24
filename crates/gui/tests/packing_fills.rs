@@ -1188,13 +1188,13 @@ fn extra_row_clears(mut m: AppModel, id: &str, packed: &str, out: &str, after: &
 /// explicit Advanced Skin (DV3). Each keeps its written recipe and gets Clear recipe on the SHADER-EXTRA-MAP row.
 #[test]
 fn the_extra_packed_map_row_offers_clear_recipe_first() {
-    // P1c: roughness only, `rfaos` written, then PBR picked.
+    // P1c: roughness only, PBR picked, then `rfaos` written: the pick itself would take the recipe back (Note PW).
     let d = tempfile::tempdir().unwrap();
     let mut m = fixture(d.path());
-    m.set_packing_recipe(RMAOS, PackRecipe::Rfaos);
-    idle(&mut m);
     let id = set_id(&m);
     m.set_shader(&id, Some(Shader::Pbr));
+    idle(&mut m);
+    m.set_packing_recipe(RMAOS, PackRecipe::Rfaos);
     idle(&mut m);
     assert!(
         m.item(RFAOS).is_some(),
@@ -2032,6 +2032,9 @@ fn a_format_value_has_its_full_text_on_hover() {
     idle(&mut m);
     m.set_shader("m/rock01", Some(Shader::Pbr));
     m.set_slot_lock("m/rock01", 7, true).unwrap();
+    idle(&mut m);
+    // Half float is offered to a plain diffuse only, and the pick made this one an albedo (Note PW).
+    m.decide(DIFFUSE, sdc_gui::model::Answer::Subtype(Subtype::Diffuse));
     idle(&mut m);
     m.set_format(
         "m/rock01_p.png",

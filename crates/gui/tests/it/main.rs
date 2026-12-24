@@ -350,6 +350,8 @@ mod sets_model;
 mod settings;
 #[path = "../settings_tab.rs"]
 mod settings_tab;
+#[path = "../shader_diffuse.rs"]
+mod shader_diffuse;
 #[path = "../shown_text.rs"]
 mod shown_text;
 #[path = "../skin_card.rs"]

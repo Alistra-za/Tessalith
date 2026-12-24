@@ -48,6 +48,9 @@ fn a_shader_pick_keeps_the_second_normals_written_alpha() {
     );
     m.set_shader("test/wall", Some(Shader::Pbr));
     settle(&mut m);
+    // A plain diffuse again (the pick made it an albedo, Note PW), so the two names below stay in one folder.
+    m.decide("test/wall.png", Answer::Subtype(Subtype::Diffuse));
+    settle(&mut m);
     m.save().unwrap();
     let job = m.item(OTHER_WALL_N).unwrap().job.as_ref().unwrap();
     assert_eq!(
@@ -2020,13 +2023,15 @@ fn assert_plan_pending(m: &AppModel, id: &str, choice: Shader) {
 }
 
 /// B1 (N6-h): PBR, then Auto before the PBR plan lands: the Auto leg reads the live pick, so the key is cleared and
-/// unlisted, never held and listed `pbr_normal`.
+/// unlisted, never held and listed `pbr_normal`. The diffuse is pinned: Auto would wait to change its type (Note PW).
 #[test]
 fn auto_right_after_a_pbr_pick_clears_the_normal() {
     let d = tempfile::tempdir().unwrap();
     wall(d.path());
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
     assert_eq!(listed(&m, WALL_N).as_deref(), Some("normal"));
+    m.set_slot_lock("test/wall", 1, true).unwrap();
+    settle(&mut m);
     m.set_shader("test/wall", Some(Shader::Pbr));
     assert_plan_pending(&m, "test/wall", Shader::Pbr);
     m.set_shader("test/wall", None);

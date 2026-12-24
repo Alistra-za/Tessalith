@@ -1128,17 +1128,15 @@ fn a_borrowed_skin_sk_is_written_to_slot3() {
 }
 
 #[test]
-fn an_explicit_shader_does_not_change_which_sets_get_json() {
+fn an_explicit_shader_decides_which_sets_get_json() {
     use engine::shader::Shader;
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_ready(d.path());
     let before: Vec<String> = json_entries(&m).into_iter().map(|(v, _)| v.id).collect();
-    m.set_shader("landscape/rock01", Some(Shader::Glow));
     m.set_shader("landscape/leaf", Some(Shader::Pbr));
     idle(&mut m);
     let after: Vec<String> = json_entries(&m).into_iter().map(|(v, _)| v.id).collect();
-    // Note HL5: an explicit PBR pick on a set with no albedo adds that set's entry; the Glow pick on the albedo set
-    // changes nothing.
+    // Note HL5: an explicit PBR pick adds the set's entry.
     let mut want = before.clone();
     want.push("landscape/leaf".into());
     want.sort();
@@ -1146,6 +1144,17 @@ fn an_explicit_shader_does_not_change_which_sets_get_json() {
     got.sort();
     assert_eq!(want, got);
     assert!(after.contains(&"landscape/rock01".to_string()));
+    // Note PW: under Glow the albedo is a plain diffuse, so the set is no PBR set any more; Auto brings both back.
+    m.set_shader("landscape/rock01", Some(Shader::Glow));
+    idle(&mut m);
+    assert!(json_entries(&m)
+        .iter()
+        .all(|(v, _)| v.id != "landscape/rock01"));
+    m.set_shader("landscape/rock01", None);
+    idle(&mut m);
+    let mut again: Vec<String> = json_entries(&m).into_iter().map(|(v, _)| v.id).collect();
+    again.sort();
+    assert_eq!(again, want);
 }
 
 /// F1 spec §3.2 "No match", DECISIONS V4: the export still runs, asks first, and the entry stays out of the JSON

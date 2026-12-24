@@ -186,7 +186,7 @@ impl AppModel {
                 return;
             }
             // Note DU8: a sub-type the user chose is theirs: leaving Advanced Skin no longer reverts it.
-            s.edit_lists(|l| l.unlist_skin(&k));
+            s.edit_lists(|l| l.put_skin(&k, None));
             // Note JS5 (N-27): only the listed word itself takes the key off; another value is already the user's,
             // and the edit stays files-only.
             super::normal_follow::unlist_same(s, &k, new);
