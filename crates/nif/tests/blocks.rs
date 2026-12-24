@@ -495,41 +495,6 @@ fn a_loop_of_refs_ends() {
     assert_eq!(numbers(&remove(&b, 1).unwrap().removed), [1, 2]);
 }
 
-/// A `kind` block of zeros with no refs but `set`, and `list` refs in the array behind the count `count`.
-fn blank(kind: &str, set: &[(&str, i32)], list: Option<(&str, i32)>) -> Vec<u8> {
-    let one = |body: Vec<u8>| {
-        let mut n = Nif::new(100);
-        n.block(kind, body);
-        n.bytes()
-    };
-    let fits = |n: &usize| {
-        let b = one(vec![0; *n]);
-        links(&header(&b), &b, 0).is_ok()
-    };
-    let mut d = vec![0; (0..2000).find(fits).unwrap()];
-    if let Some((count, to)) = list {
-        let b = one(d.clone());
-        let v = nif::schema::read(&header(&b), &b, 0, 0).unwrap();
-        let at = v.iter().find(|n| n.name == count).unwrap().at;
-        d[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
-        d.splice(at + 4..at + 4, to.to_le_bytes());
-        // The new ref is past the end of a file of one block.
-        let b = one([&d[..at + 4], &[0; 4], &d[at + 8..]].concat());
-        for r in links(&header(&b), &b, 0).unwrap().refs {
-            if r.at != at + 4 {
-                d[r.at..r.at + 4].copy_from_slice(&(-1i32).to_le_bytes());
-            }
-        }
-        return d;
-    }
-    let b = one(d.clone());
-    for r in links(&header(&b), &b, 0).unwrap().refs {
-        let to = set.iter().find(|s| s.0 == r.path).map_or(-1, |s| s.1);
-        d[r.at..r.at + 4].copy_from_slice(&to.to_le_bytes());
-    }
-    d
-}
-
 /// Root (0) with "Door" (1) and "Wall" (2). Door has a collision (3) with a body (4), which is tied (5) to the body
 /// (7) of Wall's collision (6).
 fn tied() -> Vec<u8> {
@@ -549,19 +514,19 @@ fn tied() -> Vec<u8> {
     ];
     n.block(
         "bhkCollisionObject",
-        blank("bhkCollisionObject", &[("Target", 1), ("Body", 4)], None),
+        scenes::blank("bhkCollisionObject", &[("Target", 1), ("Body", 4)], None),
     );
     n.block(
         "bhkRigidBody",
-        blank("bhkRigidBody", &[], Some(("Num Constraints", 5))),
+        scenes::blank("bhkRigidBody", &[], Some(("Num Constraints", 5))),
     );
-    let tie = blank("bhkBallAndSocketConstraint", &ends, None);
+    let tie = scenes::blank("bhkBallAndSocketConstraint", &ends, None);
     n.block("bhkBallAndSocketConstraint", tie);
     n.block(
         "bhkCollisionObject",
-        blank("bhkCollisionObject", &[("Target", 2), ("Body", 7)], None),
+        scenes::blank("bhkCollisionObject", &[("Target", 2), ("Body", 7)], None),
     );
-    n.block("bhkRigidBody", blank("bhkRigidBody", &[], None));
+    n.block("bhkRigidBody", scenes::blank("bhkRigidBody", &[], None));
     n.bytes()
 }
 
@@ -598,7 +563,7 @@ fn what_works_on_a_block_is_not_copied_without_it() {
     n.block("NiNode", door);
     n.block(
         "bhkCollisionObject",
-        blank("bhkCollisionObject", &[("Target", 0)], None),
+        scenes::blank("bhkCollisionObject", &[("Target", 0)], None),
     );
     let a = n.bytes();
     let e = copy(&a, 1, &scenes::two(100), b"Root").unwrap_err();

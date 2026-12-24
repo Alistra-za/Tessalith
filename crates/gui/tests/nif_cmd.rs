@@ -156,12 +156,8 @@ fn info_shows_what_set_takes() {
     let has = |n: &str, v: &str| s.fields.iter().any(|f| f.name == n && f.value == v);
     assert!(has("env_map_scale", "0.75") && has("flag.Own_Emit", "on"));
     assert!(has("shader_type", "Environment Map"));
-    let h = nif::header::Header::parse(&b).unwrap();
-    let m = nif::model::read_model(&b).unwrap();
-    for f in &s.fields {
-        let a = assign::parse(&format!("{}={}", f.name, f.value)).unwrap();
-        assert_eq!(assign::ops(&h, &b, &m, 0, &a), Ok(vec![]));
-    }
+    let names: Vec<&str> = i.nodes.iter().map(|n| &*n.kind).collect();
+    assert_eq!(names, Vec::<&str>::new());
 }
 
 #[test]
@@ -407,6 +403,11 @@ fn every_row_makes_the_json_round_trip() {
     let two = put(d.path(), "two/a.nif", &scenes::two(100));
     let to = into(&d.path().join("out"));
     remove(&two, 1, &to, &mut |r| rows.push(r)).unwrap();
+    let two = std::fs::read(&two).unwrap();
+    let both = |r: &mut SetRequest| r.shapes = vec!["A".into(), "B".into()];
+    let named = set_one(&two, &["name=C"], both).1;
+    assert_eq!(notes(&named).len(), 1);
+    rows.push(named);
     assert!(rows.len() > 60);
     for r in rows {
         let text = serde_json::to_string(&r).unwrap();
@@ -456,7 +457,7 @@ fn state(r: &Row) -> &SetState {
 fn fields(b: &[u8], block: u32) -> Vec<(String, String)> {
     let h = nif::header::Header::parse(b).unwrap();
     let m = nif::model::read_model(b).unwrap();
-    assign::shape_fields(&h, b, &m, block)
+    assign::object_fields(&h, b, &m, block)
 }
 
 fn value(b: &[u8], block: u32, name: &str) -> Option<String> {
@@ -1411,4 +1412,396 @@ fn a_changed_file_keeps_to_the_rules_for_outputs() {
     let c = blocks_row(|r| remove(&p, 1, &to, r));
     assert_eq!(c.state, SetState::Written);
     assert_ne!(std::fs::read(&at).unwrap(), b"mine");
+}
+
+/// `info` of every file given back to `set`, shape by shape and node by node: nothing to write.
+#[test]
+fn what_info_prints_changes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("out");
+    let mut files = scenes::all();
+    files.extend([83, 100].map(|v| scenes::turned(&scenes::effects(v), 1, scenes::TILTED)));
+    files.push(scenes::turned(&scenes::two(100), 0, scenes::TILTED));
+    let (mut shapes, mut nodes) = (0, 0);
+    for b in files {
+        let p = put(d.path(), "a.nif", &b);
+        let Row::Info(i) = run(info, &[&p], false).1.remove(0) else {
+            panic!();
+        };
+        let of = |v: &[Named]| -> Vec<String> {
+            v.iter()
+                .map(|f| format!("{}={}", f.name, f.value))
+                .collect()
+        };
+        let one_name = |n: &str| {
+            i.shapes
+                .iter()
+                .filter(|s| s.name.as_deref() == Some(n))
+                .count()
+                == 1
+        };
+        for s in &i.shapes {
+            // A name twice sets both, a shape without one can't be named.
+            let Some(name) = s.name.clone().filter(|n| one_name(n)) else {
+                continue;
+            };
+            let mut req = asked(&p, &out, &[]);
+            req.assignments = of(&s.fields);
+            req.shapes = vec![name];
+            let (_, rows) = run_set(&req);
+            assert_eq!(*state(&rows[0]), SetState::Unchanged, "{rows:?}");
+            shapes += 1;
+        }
+        for n in &i.nodes {
+            let Some(name) = n.name.clone() else { continue };
+            let mut req = asked(&p, &out, &[]);
+            req.assignments = of(&n.fields);
+            req.nodes = vec![name];
+            assert_eq!(*state(&run_set(&req).1[0]), SetState::Unchanged);
+            nodes += 1;
+        }
+    }
+    assert!(shapes > 15 && nodes > 10, "{shapes} {nodes}");
+}
+
+/// One file set with `f` on the request: the row and the new file, when there is one.
+fn set_one(
+    b: &[u8],
+    assignments: &[&str],
+    f: impl Fn(&mut SetRequest),
+) -> (Done, Row, Option<Vec<u8>>) {
+    let d = tempfile::tempdir().unwrap();
+    let p = put(d.path(), "in/a.nif", b);
+    let mut req = asked(&p, &d.path().join("out"), assignments);
+    f(&mut req);
+    let (done, mut rows) = run_set(&req);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(std::fs::read(&p).unwrap(), b);
+    (
+        done,
+        rows.remove(0),
+        std::fs::read(d.path().join("out/a.nif")).ok(),
+    )
+}
+
+fn notes(r: &Row) -> &[String] {
+    match r {
+        Row::Set { notes, .. } => notes,
+        r => panic!("{r:?}"),
+    }
+}
+
+fn why(r: &Row) -> &str {
+    match r {
+        Row::Failed { why, .. } => why,
+        r => panic!("{r:?}"),
+    }
+}
+
+/// `block type: field was > now` of every change.
+fn changes(r: &Row) -> Vec<String> {
+    let Row::Set { changes, .. } = r else {
+        panic!("{r:?}");
+    };
+    let field = |f: &FieldRow| {
+        let text = |v: &Option<String>| v.clone().unwrap_or("-".into());
+        format!("{} {} > {}", f.name, text(&f.was), text(&f.now))
+    };
+    let row = |b: &BlockRow| match &b.change {
+        BlockChange::Fields(f) => f
+            .iter()
+            .map(|f| format!("{}: {}", b.block, field(f)))
+            .collect(),
+        c => vec![format!("{}: {c:?}", b.block)],
+    };
+    changes.iter().flat_map(row).collect()
+}
+
+#[test]
+fn one_flag_reaches_both_kinds_of_shader() {
+    let (done, row, out) = set_one(&scenes::effects(100), &["flag.Double_Sided=on"], |_| {});
+    assert_eq!(done.exit_code, 0, "{row:?}");
+    let on = "flag.Double_Sided - > on";
+    assert_eq!(changes(&row), [format!("3: {on}"), format!("5: {on}")]);
+    assert!(out.is_some());
+    // What only one of them has skips the others.
+    let (_, row, _) = set_one(&scenes::effects(100), &["base_color_scale=2"], |_| {});
+    assert_eq!(changes(&row), ["3: base_color_scale 1 > 2"]);
+    let Row::Set { skipped, .. } = &row else {
+        panic!()
+    };
+    assert_eq!(*skipped, ["C: has no base_color_scale"]);
+}
+
+#[test]
+fn a_shared_effect_shader_is_not_changed_for_one_shape() {
+    let b = scenes::effects(100);
+    let a = |r: &mut SetRequest| r.shapes = vec!["A".into()];
+    let (done, row, out) = set_one(&b, &["base_color_scale=2"], a);
+    assert_eq!((done.exit_code, out), (1, None));
+    assert!(why(&row).contains("B uses the same block"), "{}", why(&row));
+    let both = |r: &mut SetRequest| r.shapes = vec!["A".into(), "B".into()];
+    assert_eq!(set_one(&b, &["base_color_scale=2"], both).0.exit_code, 0);
+    // The shape itself is its own, whatever shader it shares; so with a lighting shader.
+    for b in [b, scenes::two_shapes_one_shader()] {
+        let name = nif::model::read_model(&b).unwrap().shapes[0]
+            .name
+            .clone()
+            .unwrap();
+        let one = |r: &mut SetRequest| r.shapes = vec![name.to_string()];
+        for set in ["translation=1,2,3", "name=New"] {
+            assert_eq!(set_one(&b, &[set], one).0.exit_code, 0, "{set}");
+        }
+    }
+}
+
+#[test]
+fn nodes_move_and_only_when_named() {
+    let b = scenes::two(100);
+    let (_, row, _) = set_one(&b, &["translation=1,2,3"], |_| {});
+    let moved = |b: u32| format!("{b}: translation 0,0,0 > 1,2,3");
+    assert_eq!(changes(&row), [moved(1), moved(2)]);
+    let root = |r: &mut SetRequest| r.nodes = vec!["Root".into()];
+    let (_, row, _) = set_one(&b, &["translation=1,2,3", "rotation=0,0,90"], root);
+    assert_eq!(
+        changes(&row),
+        [moved(0), "0: rotation 0,0,0 > 0,0,90".into()]
+    );
+    let and = |r: &mut SetRequest| (r.nodes, r.shapes) = (vec!["Root".into()], vec!["B".into()]);
+    assert_eq!(
+        changes(&set_one(&b, &["scale=2"], and).1),
+        ["0: scale 1 > 2", "2: scale 1 > 2"]
+    );
+    // A shape is no node, a node has no shader.
+    let e = |set: &str, node: &str| {
+        let (_, row, out) = set_one(&b, &[set], |r| r.nodes = vec![node.into()]);
+        assert_eq!(out, None);
+        why(&row).to_string()
+    };
+    assert!(e("scale=2", "A").contains("no node is named A"));
+    assert!(e("glossiness=2", "Root").contains("Root: has no glossiness"));
+    // A file without a shape.
+    let mut n = Nif::new(100);
+    let r = n.string("Root");
+    n.block("NiNode", scenes::node(r, &[], &[]));
+    assert_eq!(set_one(&n.bytes(), &["scale=2"], root).0.exit_code, 0);
+    assert!(why(&set_one(&n.bytes(), &["scale=2"], |_| {}).1).contains("no shapes"));
+}
+
+#[test]
+fn a_skinned_shape_says_that_it_stays() {
+    let mut n = Nif::new(100);
+    let (r, s) = (n.string("Root"), n.string("S"));
+    n.block("NiNode", scenes::node(r, &[], &[1]));
+    let mut shape = scenes::bstri_named(s, -1, -1);
+    let at = scenes::avobj(scenes::net(s)).0.len() + 16;
+    shape[at..at + 4].copy_from_slice(&2i32.to_le_bytes());
+    n.block("BSTriShape", shape);
+    n.block(
+        "NiSkinInstance",
+        W::default().i32(-1).i32(-1).i32(0).u32(0).0,
+    );
+    let (done, row, _) = set_one(&n.bytes(), &["translation=1,2,3", "scale=2"], |_| {});
+    assert_eq!(done.exit_code, 0);
+    assert!(
+        notes(&row).len() == 1 && notes(&row)[0].starts_with("S: "),
+        "{:?}",
+        notes(&row)
+    );
+    assert_eq!(
+        notes(&set_one(&scenes::two(100), &["scale=2"], |_| {}).1),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_new_name_goes_everywhere_and_other_values_with_it() {
+    // Its animations name the shape, which has no name of its own.
+    let clip = scenes::managed_clip();
+    let mut doc = nif::write::NifDoc::open(&clip).unwrap();
+    nif::schema::set(&mut doc, 5, "Name", "shape").unwrap();
+    let clip = doc.bytes();
+    let shape = |r: &mut SetRequest| r.shapes = vec!["shape".into()];
+    for sets in [["name=New", "glossiness=5"], ["glossiness=5", "name=New"]] {
+        let (done, row, out) = set_one(&clip, &sets, shape);
+        assert_eq!(done.exit_code, 0, "{row:?}");
+        let c = changes(&row);
+        assert!(c.contains(&"5: name shape > New".to_string()), "{c:?}");
+        assert!(c.iter().any(|c| c.starts_with("6: glossiness")), "{c:?}");
+        assert!(
+            c.contains(&"4: Objs[0].Name shape > New".to_string()),
+            "{c:?}"
+        );
+        assert!(
+            c.contains(&"3: Controlled Blocks[0].Node Name shape > New".to_string()),
+            "{c:?}"
+        );
+        let m = nif::model::read_model(&out.unwrap()).unwrap();
+        assert_eq!(m.shapes[0].name.as_deref(), Some("New"));
+        assert_eq!(m.problems, Vec::<String>::new());
+    }
+    // Two of one name, and a shape and a node, are renamed together.
+    let both =
+        |r: &mut SetRequest| (r.shapes, r.nodes) = (vec!["shape".into()], vec!["Root".into()]);
+    let (done, row, _) = set_one(&clip, &["name=New"], both);
+    assert_eq!(done.exit_code, 0, "{row:?}");
+    assert!(
+        notes(&row).iter().any(|n| n.starts_with("New: ")),
+        "{:?}",
+        notes(&row)
+    );
+}
+
+/// A value of a block by its path.
+#[test]
+fn any_value_of_a_block_is_set() {
+    let b = scenes::effects(100);
+    let at = |n: u32| move |r: &mut SetRequest| r.block = Some(n);
+    let sets = [
+        "Source Texture=a much longer path = with a sign.dds",
+        "falloff_start_angle=0.5",
+        "Shader Flags 1=0x1",
+    ];
+    let (done, row, out) = set_one(&b, &sets, at(3));
+    assert_eq!(done.exit_code, 0, "{row:?}");
+    let e = |b: &[u8]| {
+        nif::props::decode_effect(&nif::header::Header::parse(b).unwrap(), b, 3).unwrap()
+    };
+    let e = e(&out.unwrap());
+    assert_eq!((e.slsf1, e.params.falloff[0]), (1, 0.5));
+    assert!(changes(&row).contains(&"3: falloff_start_angle 1 > 0.5".to_string()));
+    let (_, row, _) = set_one(&b, &["Falloff Start Angle=1"], at(3));
+    assert_eq!(*state(&row), SetState::Unchanged);
+    // A value without a friendly name is listed by its path.
+    let (_, row, _) = set_one(&b, &["Env Map Min LOD=3", "Unused Byte=9"], at(3));
+    assert_eq!(changes(&row), ["3: env_map_min_lod 0 > 3"]);
+    let (_, row, _) = set_one(&b, &["Unused Byte=9"], at(3));
+    assert_eq!(changes(&row), ["3: Unused Byte 0 > 9"]);
+    for (set, says) in [
+        ("Base Colour=1", "it has"),
+        ("Base Colour=1", "Base Color"),
+        ("Base Color Scale=x", "a number"),
+        ("Source Texture.Length=2", "layout"),
+        ("Controller=1", "links to another block"),
+    ] {
+        let (done, row, out) = set_one(&b, &["Lighting Influence=9", set], at(3));
+        assert_eq!((done.exit_code, out), (1, None), "{set}");
+        assert!(why(&row).contains(says), "{set}: {}", why(&row));
+    }
+}
+
+#[test]
+fn a_command_that_can_not_be_meant_does_not_start() {
+    let d = tempfile::tempdir().unwrap();
+    let b = scenes::effects(100);
+    let p = put(d.path(), "in/a.nif", &b);
+    let q = put(d.path(), "in/b.nif", &b);
+    let before = tree(d.path());
+    let usage = |set: &str, f: &dyn Fn(&mut SetRequest)| {
+        let mut req = asked(&p, &d.path().join("out"), &[set]);
+        f(&mut req);
+        let e = set_err(&req);
+        assert_eq!(tree(d.path()), before, "{e}");
+        e
+    };
+    assert!(usage("name=New", &|_| {}).contains("name"));
+    usage("name=", &|r| r.shapes = vec!["A".into()]);
+    let block = |r: &mut SetRequest| r.block = Some(3);
+    usage("Base Color Scale", &block);
+    assert!(usage("Base Color Scale=1", &|r| r.block = Some(6)).contains("no block 6"));
+    usage("Base Color Scale=1", &|r| {
+        (r.block, r.shapes) = (Some(3), vec!["A".into()])
+    });
+    usage("Base Color Scale=1", &|r| {
+        (r.block, r.nodes) = (Some(3), vec!["Root".into()])
+    });
+    usage("Base Color Scale=1", &|r| {
+        (r.block, r.inputs) = (Some(3), vec![p.clone(), q.clone()])
+    });
+    usage("Base Color Scale=1", &|r| {
+        (r.block, r.inputs) = (Some(3), vec![d.path().join("in")])
+    });
+}
+
+fn set_err(req: &SetRequest) -> String {
+    set(req, &CancelToken::default(), &mut |r| panic!("{r:?}"))
+        .unwrap_err()
+        .text
+}
+
+/// A block nothing here reads was there before, so it stops nothing.
+#[test]
+fn an_unknown_block_stops_no_value_but_a_new_name() {
+    let mut n = Nif::new(100);
+    let (r, s) = (n.string("Root"), n.string("S"));
+    n.block("NiNode", scenes::node(r, &[], &[1]));
+    n.block("BSTriShape", scenes::bstri_named(s, 2, -1));
+    n.block("BSLightingShaderProperty", scenes::lsp(0, -1));
+    n.block("SomethingElse", vec![1]);
+    let b = n.bytes();
+    for set in ["glossiness=5", "scale=2"] {
+        assert_eq!(set_one(&b, &[set], |_| {}).0.exit_code, 0, "{set}");
+    }
+    let (_, row, _) = set_one(&b, &["name=New"], |r| r.shapes = vec!["S".into()]);
+    assert!(why(&row).contains("SomethingElse"), "{}", why(&row));
+}
+
+/// The block of a shared alpha or texture set, too, is refused with the name of the other shape.
+#[test]
+fn the_other_shape_is_named_whatever_is_shared() {
+    let shaders = scenes::two_shapes_one_shader();
+    for (b, set) in [
+        (scenes::two(100), "alpha.threshold=9"),
+        (shaders.clone(), "slot1=textures\\new.dds"),
+        (shaders, "glossiness=5"),
+    ] {
+        let m = nif::model::read_model(&b).unwrap();
+        let first = m.shapes[0].name.as_deref().unwrap().to_string();
+        let (_, row, out) = set_one(&b, &[set], |r| r.shapes = vec![first.clone()]);
+        assert_eq!(out, None);
+        let other = m.shapes[1].name.as_deref().unwrap();
+        assert!(
+            why(&row).contains(&format!("{other} uses the same block")),
+            "{set}: {}",
+            why(&row)
+        );
+    }
+}
+
+/// An empty name, as from a variable that isn't set, means nothing.
+#[test]
+fn an_empty_name_is_not_every_unnamed_shape() {
+    let mut n = Nif::new(100);
+    n.block("NiNode", scenes::node(-1, &[], &[1]));
+    n.block("BSTriShape", scenes::bstri(-1, -1));
+    let empty = n.string("");
+    n.block("BSTriShape", scenes::bstri_named(empty, -1, -1));
+    n.block("NiNode", scenes::node(empty, &[], &[]));
+    let b = n.bytes();
+    let shape = |r: &mut SetRequest| r.shapes = vec!["".into()];
+    let node = |r: &mut SetRequest| r.nodes = vec!["".into()];
+    for (_, row, out) in [
+        set_one(&b, &["scale=2"], shape),
+        set_one(&b, &["scale=2"], node),
+    ] {
+        assert_eq!(out, None);
+        assert!(why(&row).contains("is named"), "{}", why(&row));
+    }
+}
+
+/// The time must not grow with the square of the shapes.
+#[test]
+fn many_shapes_move_in_one_go() {
+    const N: i32 = 20_000;
+    let mut n = Nif::new(100);
+    n.block("NiNode", scenes::node(-1, &[], &[]));
+    for _ in 0..N {
+        n.block("BSTriShape", scenes::bstri(-1, -1));
+    }
+    let b = n.bytes();
+    let start = std::time::Instant::now();
+    let (done, row, _) = set_one(&b, &["scale=2", "translation=1,2,3"], |_| {});
+    assert!(start.elapsed().as_secs() < 40, "{:?}", start.elapsed());
+    assert_eq!(done.exit_code, 0);
+    assert_eq!(changes(&row).len(), 2 * N as usize);
 }

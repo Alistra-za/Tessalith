@@ -1,11 +1,12 @@
 //! Names and values of scripted edits (Note KB).
 mod builder;
 use builder::scenes;
-use nif::edit::assign::{names, ops, parse, shape_fields, Assignment, Lacks};
+use nif::edit::assign::{names, object_fields, ops, parse, step, Assignment, Lacks, Step};
 use nif::edit::{apply, Op, Outcome};
 use nif::fields::{locate, Field, Value};
 use nif::header::Header;
 use nif::model::{read_model, NifModel};
+use nif::write::NifDoc;
 
 fn open(b: &[u8]) -> (Header, NifModel) {
     (Header::parse(b).unwrap(), read_model(b).unwrap())
@@ -15,18 +16,30 @@ fn given(text: &str) -> Assignment {
     parse(text).unwrap_or_else(|e| panic!("{text}: {}", e.text))
 }
 
-/// `text` set on `shape`: the file afterwards.
-fn set(b: &[u8], shape: u32, text: &str) -> Vec<u8> {
+/// `text` set on a shape or node: the file afterwards.
+fn put(b: &[u8], object: u32, text: &str) -> Result<Vec<u8>, Lacks> {
     let (h, m) = open(b);
-    let ops = ops(&h, b, &m, shape, &given(text)).unwrap();
-    assert!(!ops.is_empty(), "{text} changes nothing");
-    let r = apply(b, &ops).unwrap();
-    assert!(
-        r.outcomes.iter().all(|o| *o == Outcome::Applied),
-        "{:?}",
-        r.outcomes
-    );
-    r.bytes
+    match step(&h, b, &m, object, &given(text))? {
+        Step::Ops(ops) => {
+            let r = apply(b, &ops).unwrap();
+            let fine = r.outcomes.iter().all(|o| *o == Outcome::Applied);
+            assert!(fine, "{:?}", r.outcomes);
+            Ok(r.bytes)
+        }
+        Step::Values(block, v) => {
+            let mut d = NifDoc::open(b).unwrap();
+            for (path, value) in v {
+                nif::schema::set(&mut d, block, path, &value).unwrap();
+            }
+            Ok(d.bytes())
+        }
+    }
+}
+
+fn set(b: &[u8], object: u32, text: &str) -> Vec<u8> {
+    let out = put(b, object, text).unwrap();
+    assert!(out != b, "{text} changes nothing");
+    out
 }
 
 fn changed(a: &[u8], b: &[u8]) -> Vec<usize> {
@@ -46,24 +59,30 @@ fn every_name_reads_back() {
     let mut files = scenes::all();
     files.extend(TRAILERS.map(|(t, n)| scenes::lsp_shape(t, &trailer(n))));
     files.push(scenes::one_shape_set(&["textures\\a=b.dds", "", "c"]));
+    files.extend([83, 100].map(scenes::effects));
+    files.push(scenes::turned(&scenes::two(100), 1, scenes::TILTED));
     let known = names();
-    assert_eq!(known.len(), 9 + 1 + 14 + 25 + 64);
+    assert_eq!(known.len(), 9 + 1 + 14 + 25 + 64 + 11 + 3 + 1);
+    let one_each: std::collections::BTreeSet<_> = known.iter().collect();
+    assert_eq!(one_each.len(), known.len());
     let mut seen = std::collections::BTreeSet::new();
     for b in &files {
         let (h, m) = open(b);
         for s in &m.shapes {
-            for (name, value) in shape_fields(&h, b, &m, s.block) {
+            for (name, value) in object_fields(&h, b, &m, s.block) {
                 assert!(known.contains(&name), "{name} is not in names()");
                 let a = given(&format!("{name}={value}"));
                 assert_eq!(a.name, name);
-                assert_eq!(ops(&h, b, &m, s.block, &a), Ok(vec![]), "{name}={value}");
+                let out = put(b, s.block, &format!("{name}={value}"));
+                assert!(out.unwrap() == *b, "{name}={value}");
                 seen.insert(name);
             }
         }
     }
     let missing: Vec<_> = known
         .iter()
-        .filter(|n| !n.starts_with("flag.") && !n.starts_with("slot") && !seen.contains(*n))
+        .filter(|n| !n.starts_with("flag.") && !n.starts_with("slot") && *n != "name")
+        .filter(|n| !seen.contains(*n))
         .collect();
     assert_eq!(missing, Vec::<&String>::new(), "names no fixture shows");
 }
@@ -77,10 +96,16 @@ fn every_name_changes_the_value_it_shows() {
     files.push(scenes::one_shape_set(&[
         "a", "b", "c", "d", "e", "f", "g", "h", "i",
     ]));
+    // An effect shader without a parent node, so that the shape is block 0.
+    let mut n = builder::Nif::new(100);
+    n.string("S");
+    n.block("BSTriShape", scenes::bstri_named(0, 1, -1));
+    n.block("BSEffectShaderProperty", scenes::effect("a.dds", "b.dds"));
+    files.push(n.bytes());
     let mut done = std::collections::BTreeSet::new();
     for b in &files {
         let (h, m) = open(b);
-        let before = shape_fields(&h, b, &m, 0);
+        let before = object_fields(&h, b, &m, 0);
         for (name, old) in &before {
             if name == "shader_type" || name.starts_with("flag.") {
                 continue;
@@ -89,6 +114,9 @@ fn every_name_changes_the_value_it_shows() {
                 n if n.starts_with("slot") => "textures\\new.dds".to_string(),
                 "texture_wrap" => "1".into(),
                 "alpha.flags" | "alpha.threshold" => "77".into(),
+                "lighting_influence" | "env_map_min_lod" => "77".into(),
+                "source_texture" | "greyscale_texture" => "textures\\a longer one.dds".into(),
+                "rotation" => "10,20,30".into(),
                 _ => old
                     .split(',')
                     .enumerate()
@@ -102,12 +130,12 @@ fn every_name_changes_the_value_it_shows() {
                 .iter()
                 .map(|(n, v)| (n.clone(), if n == name { new.clone() } else { v.clone() }))
                 .collect();
-            assert_eq!(shape_fields(&h2, &out, &m2, 0), want, "{name}");
+            assert_eq!(object_fields(&h2, &out, &m2, 0), want, "{name}");
             done.insert(name.clone());
         }
     }
     for n in names() {
-        if n != "shader_type" && !n.starts_with("flag.") {
+        if n != "shader_type" && n != "name" && !n.starts_with("flag.") {
             assert!(done.contains(&n), "{n} was not tried");
         }
     }
@@ -158,7 +186,7 @@ fn a_new_type_brings_its_flags() {
     let tint = set(&tint, 0, "flag.FaceGen_RGB_Tint=on");
     let out = set(&tint, 0, "shader_type=default");
     let (h, m) = open(&out);
-    let f = shape_fields(&h, &out, &m, 0);
+    let f = object_fields(&h, &out, &m, 0);
     assert!(
         f.contains(&("shader_type".into(), "Default".into())),
         "{f:?}"
@@ -166,7 +194,7 @@ fn a_new_type_brings_its_flags() {
     assert!(f.iter().all(|(n, _)| n != "flag.FaceGen_RGB_Tint"), "{f:?}");
     let face = set(&scenes::lsp_shape(0, &[]), 0, "shader_type=4");
     let (h, m) = open(&face);
-    let f = shape_fields(&h, &face, &m, 0);
+    let f = object_fields(&h, &face, &m, 0);
     assert!(
         f.contains(&("flag.Facegen_Detail_Map".into(), "on".into())),
         "{f:?}"
@@ -247,10 +275,7 @@ fn bad_values_are_refused() {
 
 #[test]
 fn what_is_not_there_is_named() {
-    let lacks = |b: &[u8], t: &str| {
-        let (h, m) = open(b);
-        ops(&h, b, &m, 0, &given(t)).unwrap_err()
-    };
+    let lacks = |b: &[u8], t: &str| put(b, 0, t).unwrap_err();
     let plain = scenes::lsp_shape(0, &[]);
     let field = |n: &str| Lacks::Field(n.into());
     assert_eq!(lacks(&plain, "env_map_scale=1"), field("env_map_scale"));
@@ -282,6 +307,286 @@ fn a_ref_to_the_wrong_type_shows_nothing() {
         [net.as_slice(), &[0xED, 0, 128]].concat()
     });
     let b = n.bytes();
+    let names: Vec<String> = fields(&b, 0).into_iter().map(|f| f.0).collect();
+    assert_eq!(names, ["translation", "rotation", "scale"]);
+}
+
+fn fields(b: &[u8], object: u32) -> Vec<(String, String)> {
+    let (h, m) = open(b);
+    object_fields(&h, b, &m, object)
+}
+
+fn shows(b: &[u8], object: u32, name: &str) -> Option<String> {
+    fields(b, object)
+        .into_iter()
+        .find(|f| f.0 == name)
+        .map(|f| f.1)
+}
+
+#[test]
+fn an_effect_shader_takes_its_own_names_and_the_shared_ones() {
+    for bsver in [83, 100] {
+        let b = scenes::effects(bsver);
+        let read = |b: &[u8]| nif::props::decode_effect(&Header::parse(b).unwrap(), b, 3).unwrap();
+        let was = read(&b);
+        let mut out = b.clone();
+        for text in [
+            "source_texture=textures\\another one.dds",
+            "uv_offset=0.5,0.25",
+            "uv_scale=2,3",
+            "texture_wrap=1",
+            "lighting_influence=7",
+            "env_map_min_lod=8",
+            "falloff_start_angle=0.9",
+            "falloff_stop_angle=0.8",
+            "falloff_start_opacity=0.7",
+            "falloff_stop_opacity=0.6",
+            "base_color=0.1,0.2,0.3,0.4",
+            "base_color_scale=1.5",
+            "soft_falloff_depth=9",
+            "flag.Double_Sided=on",
+            "flag.Own_Emit=on",
+            "flag.ZBuffer_Write=off",
+        ] {
+            out = set(&out, 1, text);
+        }
+        let now = read(&out);
+        let p = &now.params;
+        assert_eq!((p.uv_offset, p.uv_scale), ([0.5, 0.25], [2.0, 3.0]));
+        let bytes = (
+            p.texture_clamp_mode,
+            p.lighting_influence,
+            p.env_map_min_lod,
+        );
+        assert_eq!(bytes, (1, 7, 8));
+        assert_eq!(p.falloff, [0.9, 0.8, 0.7, 0.6]);
+        assert_eq!(
+            (p.base_color, p.base_color_scale),
+            ([0.1, 0.2, 0.3, 0.4], 1.5)
+        );
+        assert_eq!(p.soft_falloff_depth, 9.0);
+        assert_eq!(
+            (now.slsf1, now.slsf2),
+            (was.slsf1 | 1 << 22, was.slsf2 & !1 | 1 << 4)
+        );
+        assert_eq!(
+            shows(&out, 1, "source_texture").unwrap(),
+            "textures\\another one.dds"
+        );
+        assert_eq!(now.greyscale, was.greyscale);
+        // The other shape of the same shader shows it, the one with a lighting shader doesn't.
+        assert_eq!(shows(&out, 2, "base_color_scale").as_deref(), Some("1.5"));
+        assert_eq!(shows(&out, 4, "base_color_scale"), None);
+    }
+}
+
+#[test]
+fn a_shader_of_the_other_kind_lacks_it() {
+    let b = scenes::effects(100);
+    let lacks = |object, text: &str| put(&b, object, text).unwrap_err();
+    for text in [
+        "glossiness=5",
+        "shader_type=1",
+        "slot1=a.dds",
+        "env_map_scale=1",
+    ] {
+        let name = text.split('=').next().unwrap().to_string();
+        assert_eq!(lacks(1, text), Lacks::Field(name), "{text}");
+    }
+    assert_eq!(
+        lacks(4, "base_color=1,1,1,1"),
+        Lacks::Field("base_color".into())
+    );
+    assert_eq!(lacks(1, "alpha.flags=1"), Lacks::Alpha);
+    // A shape without any shader, and a node.
+    let bare = scenes::managed_clip_and_bare_shape();
+    let e = |text: &str| put(&bare, 12, text).unwrap_err();
+    assert_eq!(
+        (e("base_color_scale=1"), e("glossiness=1")),
+        (Lacks::Shader, Lacks::Shader)
+    );
+    assert_eq!(lacks(0, "glossiness=1"), Lacks::Field("glossiness".into()));
+    assert_eq!(
+        lacks(0, "flag.Own_Emit=on"),
+        Lacks::Field("flag.Own_Emit".into())
+    );
+    assert_eq!(lacks(3, "scale=1"), Lacks::Field("scale".into()));
+}
+
+#[test]
+fn shapes_and_nodes_have_a_transform() {
+    for bsver in [83, 100] {
+        let b = scenes::two(bsver);
+        for object in [0, 1] {
+            assert_eq!(shows(&b, object, "translation").as_deref(), Some("0,0,0"));
+            assert_eq!(shows(&b, object, "rotation").as_deref(), Some("0,0,0"));
+            assert_eq!(shows(&b, object, "scale").as_deref(), Some("1"));
+            let out = set(&b, object, "translation=1.5,-2,3");
+            let out = set(&out, object, "scale=0.5");
+            let out = set(&out, object, "rotation=0,0,90");
+            let h = Header::parse(&out).unwrap();
+            let at = h.offsets[object as usize] + 16;
+            let f: Vec<f32> = out[at..at + 52]
+                .chunks(4)
+                .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                .collect();
+            // Row by row, as NifSkope shows it: a turn about z.
+            let want = [
+                1.5, -2.0, 3.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5,
+            ];
+            assert_eq!(f, want);
+            assert_eq!(shows(&out, object, "rotation").as_deref(), Some("0,0,90"));
+            // Nothing else moved.
+            assert!(changed(&b, &out).iter().all(|i| (at..at + 52).contains(i)));
+        }
+    }
+}
+
+fn product(a: [f32; 9], b: [f32; 9]) -> [f32; 9] {
+    std::array::from_fn(|i| (0..3).map(|k| a[i / 3 * 3 + k] * b[k * 3 + i % 3]).sum())
+}
+
+/// The matrix of shape 1 after `rotation=<text>`.
+fn matrix(text: &str) -> [f32; 9] {
+    let out = put(
+        &scenes::turned(&scenes::two(100), 1, scenes::TILTED),
+        1,
+        &format!("rotation={text}"),
+    );
+    let out = out.unwrap();
+    let at = Header::parse(&out).unwrap().offsets[1] + 28;
+    std::array::from_fn(|i| f32::from_le_bytes(out[at + 4 * i..][..4].try_into().unwrap()))
+}
+
+fn near(a: [f32; 9], b: [f32; 9]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 2e-6)
+}
+
+/// Every matrix must come back from the angles that are shown for it, NifSkope's way round.
+#[test]
+fn a_rotation_comes_back_from_its_angles() {
+    assert!(near(matrix("10,20,30"), scenes::TILTED));
+    // About x, y and z, by a quarter.
+    let x = [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0];
+    let y = [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0];
+    let z = [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    assert_eq!(
+        (matrix("90,0,0"), matrix("0,90,0"), matrix("0,0,90")),
+        (x, y, z)
+    );
+    // All 24 quarter turns, and each a little off.
+    let mut all = vec![[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]];
+    let mut i = 0;
+    while i < all.len() {
+        for t in [x, y, z] {
+            // No -0, which would count as another one.
+            let m = product(all[i], t).map(|v| v + 0.0);
+            if !all.contains(&m) {
+                all.push(m);
+            }
+        }
+        i += 1;
+    }
+    assert_eq!(all.len(), 24);
+    let off = matrix("0.01,0.02,0.03");
+    let slightly: Vec<_> = all.iter().map(|m| product(*m, off)).collect();
+    // One step below 1, where NifSkope still takes the arc tangent of nothing.
+    let pole = [0.0, 0.0, 0.99999994, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    for m in all
+        .into_iter()
+        .chain(slightly)
+        .chain([scenes::TILTED, pole])
+    {
+        let b = scenes::turned(&scenes::two(100), 1, m);
+        let text = shows(&b, 1, "rotation").unwrap_or_else(|| panic!("{m:?}"));
+        assert!(
+            near(matrix(&text), m),
+            "{m:?} as {text}: {:?}",
+            matrix(&text)
+        );
+        // Given as shown it changes no bit.
+        assert!(put(&b, 1, &format!("rotation={text}")).unwrap() == b);
+    }
+}
+
+/// Rounding noise beside a quarter turn about y must not turn the angles by a quarter as well.
+#[test]
+fn a_noisy_quarter_turn_keeps_its_direction() {
+    for noise in [1e-5, -1e-5, 1e-4, 3e-6] {
+        for m in [
+            [0.0, 0.0, 1.0, 0.0, 1.0, noise, -1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0, 0.0, 1.0, noise, 1.0, 0.0, 0.0],
+            [0.0, -noise, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, noise],
+        ] {
+            let b = scenes::turned(&scenes::two(100), 1, m);
+            let text = shows(&b, 1, "rotation").unwrap();
+            let back = matrix(&text);
+            let off = m
+                .iter()
+                .zip(back)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            assert!(off <= 2.0 * noise.abs(), "{m:?} as {text}: {back:?}");
+        }
+    }
+}
+
+/// A block that can't be read fails, whichever value of it is asked for.
+#[test]
+fn a_turn_of_an_unreadable_block_is_no_lack() {
+    let b = scenes::two(100);
+    let mut d = NifDoc::open(&b).unwrap();
+    let longer = [d.block(1), &[0]].concat();
+    d.set_block(1, longer);
+    let b = d.bytes();
     let (h, m) = open(&b);
-    assert_eq!(shape_fields(&h, &b, &m, 0), []);
+    for text in ["rotation=0,0,90", "scale=2"] {
+        assert!(
+            matches!(step(&h, &b, &m, 1, &given(text)), Ok(Step::Values(1, _))),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn what_is_no_rotation_is_not_shown_as_one() {
+    let two = scenes::two(100);
+    for m in [
+        [2.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        // mirrored, skewed, nothing, no number
+        [-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        [1.0, 0.1, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        [0.0; 9],
+        [f32::NAN; 9],
+    ] {
+        let b = scenes::turned(&two, 1, m);
+        assert_eq!(shows(&b, 1, "rotation"), None, "{m:?}");
+        assert_eq!(shows(&b, 1, "scale").as_deref(), Some("1"));
+        // It can be replaced.
+        assert!(set(&b, 1, "rotation=0,0,0") == two);
+    }
+}
+
+#[test]
+fn new_values_are_checked_before_a_file_is_read() {
+    let bad = |text: &str| parse(text).unwrap_err().text;
+    for text in [
+        "translation=1,2",
+        "translation=1,2,x",
+        "rotation=1,2,NaN",
+        "scale=1,2",
+        "scale=inf",
+        "base_color=1,1,1",
+        "lighting_influence=256",
+        "env_map_min_lod=1.5",
+        "name=",
+    ] {
+        let name = text.split('=').next().unwrap();
+        assert!(
+            bad(text).contains(&format!("{name} takes")),
+            "{text}: {}",
+            bad(text)
+        );
+    }
+    assert_eq!(given("NAME= Two words").name, "name");
 }

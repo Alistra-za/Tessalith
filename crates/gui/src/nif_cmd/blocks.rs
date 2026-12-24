@@ -143,8 +143,12 @@ fn note(n: &Note) -> String {
         Note::Index3d { shape, was, now } => format!(
             "{shape}: its 3D index was {was} and is {now}; a plugin's alternate textures name a shape by it"
         ),
-        Note::NameTwice(name) => format!("{name}: more than one block has this name now"),
+        Note::NameTwice(name) => twice(name),
     }
+}
+
+pub(super) fn twice(name: &str) -> String {
+    format!("{name}: more than one block has this name now")
 }
 
 /// The first block of a changed file that can't be read. There is none unless this code has a bug.

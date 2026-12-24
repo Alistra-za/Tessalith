@@ -2,12 +2,13 @@
 use super::rows::*;
 use crate::model::meshes::nif_edit::op_label;
 use nif::diff::{Change, NifDiff};
-use nif::edit::assign::{parse, shape_fields};
+use nif::edit::assign::{object_fields, parse};
 use nif::edit::validate::{ctrl_title, Level, Target, Warning};
 use nif::edit::{apply, Op, Outcome};
 use nif::extra::{Extra, ExtraValue, BSX_NAMES};
 use nif::header::Header;
 use nif::model::{read_model, NifModel, ShapeModel};
+use nif::net::read_net;
 use nif::shape_head::decode_head;
 use nif::text::lossy;
 
@@ -28,6 +29,7 @@ pub(super) fn info(path: String, b: &[u8]) -> Result<InfoRow, String> {
         root: m.root_kind.clone(),
         blocks: h.sizes.len(),
         shapes,
+        nodes: super::nodes(&h).map(|i| node(&h, b, &m, i)).collect(),
         extra: extra.into_iter().flatten().map(extra_info).collect(),
         clips: m
             .sequences
@@ -64,15 +66,28 @@ fn shape(
         vertices: head.as_ref().and_then(|x| x.num_vertices),
         triangles: head.as_ref().and_then(|x| x.num_triangles),
         shader: s.shader.map(|x| lossy(h.kind(x as usize))),
-        fields: shape_fields(h, b, m, s.block)
-            .into_iter()
-            .map(|(name, value)| Named { name, value })
-            .collect(),
+        fields: named(h, b, m, s.block),
         extra: m.extras_of(&s.net).into_iter().map(extra_info).collect(),
         controllers: ctrls
             .filter_map(|c| m.ctrls.get(c))
             .map(|c| ctrl_title(c, slsf2))
             .collect(),
+    }
+}
+
+fn named(h: &Header, b: &[u8], m: &NifModel, object: u32) -> Vec<Named> {
+    let fields = object_fields(h, b, m, object).into_iter();
+    fields.map(|(name, value)| Named { name, value }).collect()
+}
+
+fn node(h: &Header, b: &[u8], m: &NifModel, block: u32) -> NodeInfo {
+    let name = read_net(h, b, block as usize).ok();
+    let name = name.and_then(|n| h.string(n.name)).map(lossy);
+    NodeInfo {
+        block,
+        name: name.filter(|n| !n.is_empty()),
+        kind: lossy(h.kind(block as usize)),
+        fields: named(h, b, m, block),
     }
 }
 

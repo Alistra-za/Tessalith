@@ -2,8 +2,14 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # test/*: an unfinished branch the owner lets us test here; deleted after the run.
+    branches: [main, 'test/**']
   pull_request:
+
+# A newer push of a test branch ends its older run. Every other run has a group of its own.
+concurrency:
+  group: ci-${{ startsWith(github.ref, 'refs/heads/test/') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/test/') }}
 
 permissions:
   contents: read
@@ -29,7 +35,10 @@ jobs:
       # Installs the channel, target and components pinned in rust-toolchain.toml (rustup 1.28+ no longer does this on `rustup show`).
       - name: Install toolchain
         run: rustup toolchain install
+      # A test branch reads main's cache and saves none, so it can't push main's out.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/test/') }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo clippy --workspace -- -D warnings

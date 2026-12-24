@@ -46,6 +46,8 @@ pub enum Row {
         changes: Vec<BlockRow>,
         /// What a shape lacks, when other shapes of the file have it.
         skipped: Vec<String>,
+        /// What the change can't take care of.
+        notes: Vec<String>,
         /// The errors the change adds.
         findings: Vec<Finding>,
     },
@@ -118,6 +120,8 @@ pub struct InfoRow {
     pub root: String,
     pub blocks: usize,
     pub shapes: Vec<ShapeInfo>,
+    /// The root and every other node.
+    pub nodes: Vec<NodeInfo>,
     /// The root's extra data.
     pub extra: Vec<ExtraInfo>,
     /// Names of the animation clips.
@@ -142,6 +146,15 @@ pub struct ShapeInfo {
     pub fields: Vec<Named>,
     pub extra: Vec<ExtraInfo>,
     pub controllers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeInfo {
+    pub block: u32,
+    pub name: Option<String>,
+    pub kind: String,
+    /// Like a shape's.
+    pub fields: Vec<Named>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

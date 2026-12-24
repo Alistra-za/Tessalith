@@ -33,17 +33,31 @@ fn folded(s: &str) -> String {
     out
 }
 
+fn changes_nothing(b: &[u8], s: &assign::Step) -> bool {
+    match s {
+        assign::Step::Ops(v) => v.is_empty(),
+        assign::Step::Values(_, v) if v.is_empty() => true,
+        assign::Step::Values(block, v) => {
+            let mut d = nif::write::NifDoc::open(b).unwrap();
+            let mut set =
+                |(path, value): &(&str, String)| nif::schema::set(&mut d, *block, path, value);
+            v.iter().all(|x| set(x) == Ok(false))
+        }
+    }
+}
+
 /// Every value `info` shows reads back to no change; one `set` refuses is counted.
 fn reads_back(b: &[u8], file: &Path, c: &mut Counts) {
     let (Ok(h), Ok(m)) = (nif::header::Header::parse(b), nif::model::read_model(b)) else {
         return;
     };
-    for s in &m.shapes {
-        for (name, value) in assign::shape_fields(&h, b, &m, s.block) {
+    for object in (0..h.sizes.len()).filter(|&i| nif::schema::is_a(h.kind(i), "NiAVObject")) {
+        let object = object as u32;
+        for (name, value) in assign::object_fields(&h, b, &m, object) {
             match assign::parse(&format!("{name}={value}")) {
                 Err(_) => count(c, format!("shown, refused by set: {name}={value}"), file),
-                Ok(a) => match assign::ops(&h, b, &m, s.block, &a) {
-                    Ok(v) if v.is_empty() => count(c, "value reads back".into(), file),
+                Ok(a) => match assign::step(&h, b, &m, object, &a) {
+                    Ok(s) if changes_nothing(b, &s) => count(c, "value reads back".into(), file),
                     r => count(c, format!("FAIL {name}={value}: {r:?}"), file),
                 },
             }
@@ -167,7 +181,7 @@ fn census(one: impl Fn(&Path, &Path, &mut Counts) + Sync) -> Option<Counts> {
 }
 
 fn failures(all: &Counts) -> Vec<&String> {
-    all.keys().filter(|k| k.starts_with("FAIL")).collect()
+    all.keys().filter(|k| k.contains("FAIL")).collect()
 }
 
 #[test]
@@ -310,6 +324,127 @@ fn blocks_are_removed_and_copied_on_real_meshes() {
             );
         }
         *last.lock().unwrap() = Some(b);
+    });
+    if let Some(all) = all {
+        assert_eq!(failures(&all), Vec::<&String>::new());
+    }
+}
+
+/// Note KD: every value given back as it is printed changes nothing, another value changes a block that still reads,
+/// and after a new name nothing goes by the old one. In memory.
+#[test]
+#[ignore = "reads the owner's meshes: set SDC_NIF_CORPUS to a folder"]
+fn values_and_names_are_set_on_real_meshes() {
+    use nif::schema::{self, SetError};
+    let all = census(|file, _, c| {
+        let Ok(b) = std::fs::read(file) else {
+            return;
+        };
+        let Ok(h) = nif::header::Header::parse(&b) else {
+            return;
+        };
+        if h.check_file_length(&b).is_err() {
+            return;
+        }
+        reads_back(&b, file, c);
+        let mut doc = nif::write::NifDoc::open(&b).unwrap();
+        for i in 0..h.sizes.len() {
+            let Ok(nodes) = schema::read(&h, &b, i, 4) else {
+                continue;
+            };
+            let kind = nif::text::lossy(h.kind(i));
+            let leaves = schema::leaves(&h.strings, &nodes);
+            // An empty text may be a name that isn't there.
+            for (path, text) in leaves.iter().filter(|x| !x.1.is_empty()) {
+                match schema::set(&mut doc, i as u32, path, text) {
+                    Ok(false) => count(c, "given back: the same".into(), file),
+                    Err(SetError::Link) => {}
+                    r => count(c, format!("FAIL {kind} {path}={text}: {r:?}"), file),
+                }
+            }
+            // Another value for one of them, a different one in each file.
+            let Some((path, text)) = leaves.get((i * 7 + b.len()) % leaves.len().max(1)) else {
+                continue;
+            };
+            let new = if text == "1" { "0" } else { "1" };
+            let mut doc = nif::write::NifDoc::open(&b).unwrap();
+            match schema::set(&mut doc, i as u32, path, new) {
+                Ok(_) => {
+                    let out = doc.bytes();
+                    let h = nif::header::Header::parse(&out).unwrap();
+                    match schema::links(&h, &out, i) {
+                        Ok(_) => count(c, "another value: set".into(), file),
+                        Err(e) => count(c, format!("FAIL {kind} {path}={new}: {e}"), file),
+                    }
+                }
+                Err(e) => count(
+                    c,
+                    format!("another value: {}", folded(&e.to_string())),
+                    file,
+                ),
+            }
+        }
+        for base in ["BSTriShape", "NiTriBasedGeom", "NiNode"] {
+            let object = (0..h.sizes.len())
+                .rev()
+                .find(|&i| nif::schema::is_a(h.kind(i), base));
+            let Some(i) = object else {
+                continue;
+            };
+            let net = nif::net::read_net(&h, &b, i).unwrap();
+            let old = h.string(net.name).unwrap_or_default().to_vec();
+            let twice = (0..h.sizes.len()).any(|k| {
+                let net = nif::net::read_net(&h, &b, k).ok();
+                let same = |n: nif::net::ObjectNet| h.string(n.name).unwrap_or_default() == old;
+                k != i && nif::schema::is_a(h.kind(k), "NiAVObject") && net.is_some_and(same)
+            });
+            match nif::rename::rename(&b, &[i as u32], "A new name") {
+                Ok(r) => {
+                    let h = nif::header::Header::parse(&r.bytes).unwrap();
+                    let left = (0..h.sizes.len()).any(|k| {
+                        let named = |t: &str| nif::schema::is_a(h.kind(k), t);
+                        if old.is_empty()
+                            || !(named("NiAVObject")
+                                || named("NiSequence")
+                                || named("BSBoneLODExtraData"))
+                        {
+                            return false;
+                        }
+                        let nodes = schema::read(&h, &r.bytes, k, usize::MAX).unwrap();
+                        let own = |p: &str| p == "Name" && named("NiSequence");
+                        let old = nif::text::lossy(&old);
+                        let mut v = schema::leaves(&h.strings, &nodes).into_iter();
+                        v.any(|(p, t)| t == old && p.ends_with("Name") && !own(&p))
+                    });
+                    let what = match (left, twice) {
+                        (false, _) => "renamed",
+                        (true, true) => "renamed; another shape or node has the old name",
+                        // Something goes by a name that nothing has now.
+                        (true, false) => "renamed: FAIL, the old name is still used",
+                    };
+                    count(c, format!("{base} {what}"), file);
+                    for n in r.notes {
+                        let n = format!("{n:?}");
+                        count(
+                            c,
+                            format!("note {}", n.split(['(', ' ']).next().unwrap()),
+                            file,
+                        );
+                    }
+                }
+                Err(e) => {
+                    let e = format!("{e:?}");
+                    count(
+                        c,
+                        format!(
+                            "{base} not renamed: {}",
+                            e.split(['(', ' ']).next().unwrap()
+                        ),
+                        file,
+                    );
+                }
+            }
+        }
     });
     if let Some(all) = all {
         assert_eq!(failures(&all), Vec::<&String>::new());

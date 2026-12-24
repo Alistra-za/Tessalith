@@ -10,6 +10,7 @@ use crate::NifError;
 
 pub mod assign;
 mod compact;
+mod euler;
 mod structural;
 pub use compact::compact;
 pub use structural::trailer_defaults;
