@@ -609,6 +609,27 @@ pub struct NifExportResult {
     pub error: Option<String>,
 }
 
+/// Note LY (C8): the not-written list's line once the project changed since the export (rule 7.2).
+const LIST_STALE: &str = "The project changed since this export; export again to choose";
+/// Note RD: the same while the export still runs. Its end makes the list over the project as it is then.
+const RUN_STALE: &str = "The project changed since this export started; choose when it has ended";
+
+/// Note RD: why a waiting Overwrite was dropped, as `AppModel::drop_queued_overwrite` says it.
+mod dropped {
+    pub(super) const CANCELLED: &str = "the export was cancelled";
+    pub(super) const FAILED: &str = "the export failed";
+    pub(super) const ALSO_FAILED: &str = "part of the export failed";
+    pub(super) const PROJECT: &str = "the project changed";
+    pub(super) const RELOADED: &str = "the project was reloaded";
+    pub(super) const FOLDER: &str = "another folder was opened";
+    pub(super) const EXPORT: &str = "another export was asked for";
+    pub(super) const CLOSING: &str =
+        "the window was asked to close; if you keep exporting, click Overwrite again";
+    pub(super) const QUESTION: &str = "a question was still open";
+    pub(super) const PLAN: &str = "a new plan is needed first";
+    pub(super) const STOPPED: &str = "the export could not start";
+}
+
 /// Note NW8: Review's Export was pressed over rows that have changed since.
 const PLAN_CHANGED: &str = "The plan changed. Check the list and press Export again.";
 
@@ -1978,6 +1999,7 @@ impl AppModel {
     }
 
     pub fn open_folder(&mut self, root: PathBuf) {
+        self.drop_queued_overwrite(dropped::FOLDER);
         self.next_step_pending = true;
         self.open_cancelled = false;
         // Whatever was pending for the previous folder no longer applies (spec §8).
@@ -2864,9 +2886,11 @@ impl AppModel {
             || self.currency.pending.is_some()
     }
 
-    /// The work `busy()` and `edit_busy()` share besides the plan: an export, the preview.
+    /// The work `busy()` and `edit_busy()` share besides the plan: an export, an Overwrite the next poll starts (Note
+    /// RD), the preview.
     fn non_plan_busy(&self) -> bool {
-        self.export.running.is_some() || self.preview.working()
+        let overwrite_due = self.export.queued.is_some() && !self.export.in_flight();
+        self.export.running.is_some() || overwrite_due || self.preview.working()
     }
 
     /// Note FL: a full plan runs behind a partial of the current edit, which the items show.
@@ -2975,6 +2999,7 @@ impl AppModel {
         if thumbs_landed {
             self.invalidate_views();
         }
+        self.start_queued_overwrite();
         // Note HF10: a queued scoped export that was dropped or cancelled above takes its scope with it.
         self.end_idle_scope();
         self.request_currency();
@@ -3185,6 +3210,7 @@ impl AppModel {
                 .flatten(),
         };
         let cancelled = cancelled || result.as_ref().is_ok_and(|s| !s.cancelled.is_empty());
+        self.export.cancelled |= cancelled;
         // Note HF9: on a partial or excluding run that ended cleanly, a row still queued is a texture the run left
         // out (an Also phase's own rows have keys of their own folder), not a failure.
         if !cancelled && why.is_none() && !self.export.outside_run.is_empty() {
@@ -3246,6 +3272,8 @@ impl AppModel {
         if let Some(t) = checks::checks_summary(self).filter(|_| completed) {
             self.messages.notify(messages::Severity::Info, t);
         }
+        // Note RD: the records made below are the export's own; an edit made before them still counts.
+        let unchanged = !self.project_changed_in_run();
         self.finish_json();
         let cs = self.pending_cs.take();
         self.finish_cs_pbr(cs);
@@ -3257,6 +3285,9 @@ impl AppModel {
         self.finish_guarded(skin);
         let hair = self.pending_hair.take();
         self.finish_guarded(hair);
+        if unchanged {
+            self.export.run_revision = Some(self.project_revision());
+        }
         // Final review I2: an Also export's walk of the folders runs now, on its worker, so it counts the JSON above as
         // this export's. The export stays running (Cancel reaches the walk); `also_walked` does the rest.
         let json = std::mem::take(&mut self.also_json);
@@ -3280,6 +3311,10 @@ impl AppModel {
 
     /// The end of an export: what was asked while it ran (close, or open another folder), else its error as a dialog.
     fn after_export(&mut self, failure: Option<String>) {
+        // `run_after_export` takes an unanswered close or open question away.
+        if self.dialog.is_some() {
+            self.drop_queued_overwrite(dropped::QUESTION);
+        }
         // Note HF9: an Export set / group ends with its run.
         self.set_scope(None);
         // Note FC5: the run has fully ended (with Also on, after its walk). Opening another folder below clears it.
@@ -3344,22 +3379,40 @@ impl AppModel {
         p.wrapping_add(s)
     }
 
-    /// Note LY: the project changed since the not-written list was made, so its rows no longer describe what an
-    /// export would do.
-    pub fn not_written_stale(&self) -> bool {
+    /// Note RD: something other than the running (or just ended) export's own records changed the project since it
+    /// started.
+    fn project_changed_in_run(&self) -> bool {
         self.export
-            .revision_at_end
+            .run_revision
             .is_some_and(|r| r != self.project_revision())
     }
 
-    /// Note LY: Overwrite on the not-written list: the same export again (its scope), approving each ticked row's file
-    /// while it still has the hash the row showed. Refused while an export runs, when no ticked row has a hash, and
-    /// when the project changed since the list was made. The export's own checks and Review run as for any export.
-    pub fn overwrite_not_written(&mut self) -> Result<(), String> {
-        if self.export.running.is_some() {
-            return Err("An export is running.".into());
+    /// Note LY: the project changed since the not-written list was made, so its rows no longer describe what an
+    /// export would do.
+    pub fn not_written_stale(&self) -> bool {
+        self.not_written_stale_text().is_some()
+    }
+
+    /// `not_written_stale` in the words of the section, which differ while the export runs (Note RD).
+    pub(crate) fn not_written_stale_text(&self) -> Option<&'static str> {
+        if self.export.in_flight() {
+            return self.project_changed_in_run().then_some(RUN_STALE);
         }
-        let selected = |r: &&export::NotWrittenRow| r.selected && r.approvable();
+        let made = self.export.revision_at_end?;
+        (made != self.project_revision()).then_some(LIST_STALE)
+    }
+
+    /// Note LY: Overwrite on the not-written list: the same export again (its scope), approving each ticked row's file
+    /// while it still has the hash the row showed. Refused when no ticked row has a hash, and when the project changed
+    /// since the list was made. The export's own checks and Review run as for any export. Note RD: while the export
+    /// runs, the approvals wait for its end (`start_queued_overwrite`), in place of any that wait already.
+    pub fn overwrite_not_written(&mut self) -> Result<(), String> {
+        let in_flight = self.export.in_flight();
+        let stopping = |c: &CancelToken| c.is_cancelled();
+        if self.export.running.as_ref().is_some_and(stopping) {
+            return Err("The export is being cancelled; choose again when it has ended.".into());
+        }
+        let selected = |r: &&export::NotWrittenRow| r.selected && r.tickable(in_flight);
         let sidecar = |r: &export::NotWrittenRow| matches!(r.kind, export::RowKind::Sidecar { .. });
         let approvals: BTreeMap<String, (PathBuf, String)> = self
             .export
@@ -3383,25 +3436,105 @@ impl AppModel {
         if approvals.is_empty() && sidecar_rows == 0 {
             return Err("Nothing that can be overwritten is selected.".into());
         }
-        if self.not_written_stale() {
-            return Err("The project changed since this export; export again to choose".into());
-        }
-        // The other rows go through an export, which asks for itself.
-        if let Some(why) = (sidecar_rows > 0).then(|| self.write_refused()).flatten() {
-            return Err(why);
-        }
-        self.overwrite_sidecar_rows();
-        if approvals.is_empty() {
-            return Ok(());
+        if let Some(why) = self.not_written_stale_text() {
+            return Err(why.into());
         }
         let intent = ExportIntent {
             approvals,
             scope: self.export.scope.clone(),
             revision: self.project_revision(),
         };
+        if in_flight {
+            self.export.queued = Some(intent);
+            return Ok(());
+        }
+        // The other rows go through an export, which asks for itself.
+        if let Some(why) = (sidecar_rows > 0).then(|| self.write_refused()).flatten() {
+            return Err(why);
+        }
+        self.overwrite_sidecar_rows();
+        if intent.approvals.is_empty() {
+            return Ok(());
+        }
         // A `Sidecar` row still on the list reaches the export's new list when it starts (`start_export_pass_with`).
-        self.export_go_with(Some(intent));
+        self.export_go_with(Some(ExportIntent {
+            // The sidecar's write moved it.
+            revision: self.project_revision(),
+            ..intent
+        }));
         Ok(())
+    }
+
+    /// Note RD: Undo beside the waiting Overwrite. The rows keep their ticks.
+    pub(crate) fn undo_queued_overwrite(&mut self) {
+        self.export.queued = None;
+    }
+
+    /// Note RD: the waiting Overwrite is void: it never starts, not as an ordinary export either, and Messages say why.
+    pub(crate) fn drop_queued_overwrite(&mut self, why: &str) {
+        if let Some(intent) = self.export.queued.take() {
+            self.say_overwrite_dropped(intent.approvals.len(), why);
+        }
+    }
+
+    fn say_overwrite_dropped(&mut self, files: usize, why: &str) {
+        let files = code_text::counted(files, "file", "files");
+        self.messages.notify(
+            messages::Severity::Warning,
+            format!("Not overwritten ({files}): {why}"),
+        );
+    }
+
+    /// Note RD: the one place a waiting Overwrite starts: the first poll after its export's last producer, as a click
+    /// then would, but only at once. It does not wait for a plan: what lands meanwhile could void it, and a void
+    /// approval would leave an ordinary export (`approved_scope`). An edit of the project voids it as soon as it is
+    /// made.
+    fn start_queued_overwrite(&mut self) {
+        if self.export.queued.is_none() {
+            return;
+        }
+        if self.project_changed_in_run() {
+            return self.drop_queued_overwrite(dropped::PROJECT);
+        }
+        if self.export.in_flight() {
+            return;
+        }
+        let void = if self.export.cancelled {
+            Some(dropped::CANCELLED)
+        } else if self.export.error.is_some() {
+            Some(dropped::FAILED)
+        } else if self.also_error.is_some() {
+            Some(dropped::ALSO_FAILED)
+        } else if self.dialog.is_some() {
+            Some(dropped::QUESTION)
+        } else if self.export_queued() {
+            // The user's own export waits for a plan; it stays.
+            Some(dropped::PLAN)
+        } else {
+            None
+        };
+        if let Some(why) = void {
+            return self.drop_queued_overwrite(why);
+        }
+        let Some(mut intent) = self.export.queued.take() else {
+            return;
+        };
+        let files = intent.approvals.len();
+        intent.revision = self.export.run_revision.unwrap_or(intent.revision);
+        self.export_go_with(Some(intent));
+        let in_review = (self.review.as_ref()).is_some_and(|r| r.intent.is_some());
+        if self.export.running.is_some() || in_review {
+            return;
+        }
+        // It was stopped, or it would wait: a plan is in flight, or a source or `sdc.toml` had changed.
+        let waits = std::mem::take(&mut self.export_after_plan);
+        self.queued_intent = None;
+        let why = if waits {
+            dropped::PLAN
+        } else {
+            dropped::STOPPED
+        };
+        self.say_overwrite_dropped(files, why);
     }
 
     /// Task 13: Overwrite on the selected `Sidecar` rows, each straight from its row (no export carries it). A row that
@@ -3465,8 +3598,10 @@ impl AppModel {
         self.export.revision_at_end = Some(self.project_revision());
     }
 
-    /// Note LY: Keep on the not-written list: the files stay as they are and the list is cleared, with a note.
+    /// Note LY: Keep on the not-written list: the files stay as they are and the list is cleared, with a note. Note RD:
+    /// so does an Overwrite that waits, whose files are among them.
     pub fn keep_not_written(&mut self) {
+        self.export.queued = None;
         let n = self.export.keep_not_written();
         if n > 0 {
             let note = format!(
@@ -3492,6 +3627,7 @@ impl AppModel {
     /// unchanged scope included), and the overwrite held by Review is dropped. FS-C122 F1: so are the approvals the
     /// NIF rows hold as answers, unless a running export still owes its NIF edits (its own answers, rule 7.4).
     fn drop_intents(&mut self) {
+        self.drop_queued_overwrite(dropped::EXPORT);
         self.export_after_plan = false;
         self.queued_intent = None;
         self.nif_approvals = None;
@@ -3536,7 +3672,7 @@ impl AppModel {
         // edits) count here, so the result line and the toast hold every refusal.
         let later = self
             .export
-            .pending_rows
+            .not_written
             .iter()
             .filter(|r| r.kind != export::RowKind::Dds)
             .count();
@@ -4548,6 +4684,8 @@ impl AppModel {
                 ..r.clone()
             })
             .collect();
+        // One still waits only when this export was asked for before it.
+        self.drop_queued_overwrite(dropped::EXPORT);
         self.export = export::ExportModel {
             primary_keys: self
                 .primary_items()
@@ -4558,7 +4696,8 @@ impl AppModel {
             outside_run,
             scope: self.export_scope.clone(),
             approvals,
-            pending_rows: sidecar_rows,
+            not_written: sidecar_rows,
+            run_revision: Some(self.project_revision()),
             ..Default::default()
         };
         self.export.take_in(export::Finishing {
@@ -4656,7 +4795,7 @@ impl AppModel {
                     p.path.display()
                 );
                 self.messages.notify(messages::Severity::Warning, t);
-                self.export.pending_rows.push(export::NotWrittenRow {
+                self.export.not_written.push(export::NotWrittenRow {
                     kind: export::RowKind::Json {
                         kind: review::JsonKind::PgPatcher,
                     },
@@ -4739,8 +4878,9 @@ impl AppModel {
         if !matches!(side, Ok(SideWrite::Written | SideWrite::Unchanged)) {
             return;
         }
+        self.export.list_changed();
         self.export
-            .pending_rows
+            .not_written
             .retain_mut(|row| match &mut row.kind {
                 export::RowKind::Sidecar { pending } => {
                     pending.forget(changes);
@@ -4815,7 +4955,8 @@ impl AppModel {
                     },
                     staged_left,
                 };
-                let rows = &mut self.export.pending_rows;
+                self.export.list_changed();
+                let rows = &mut self.export.not_written;
                 let mut pending = Some(pending);
                 for row in rows.iter_mut() {
                     if let export::RowKind::Sidecar { pending: held } = &mut row.kind {
@@ -4968,6 +5109,7 @@ impl AppModel {
     pub fn cancel_export(&mut self) {
         if let Some(c) = &self.export.running {
             c.cancel();
+            self.drop_queued_overwrite(dropped::CANCELLED);
         }
     }
 
@@ -7751,6 +7893,7 @@ impl AppModel {
     }
 
     pub fn reload_documents(&mut self) {
+        self.drop_queued_overwrite(dropped::RELOADED);
         self.dialog = None;
         // K4, K5: Review and an export queued behind a plan belong to the documents being dropped.
         self.close_review();
@@ -8010,7 +8153,14 @@ impl AppModel {
         self.open_folder(root);
     }
 
+    /// Note RD: the window was asked to close: nothing starts after the running export. Called before anything takes
+    /// that export's end.
+    pub(crate) fn closing(&mut self) {
+        self.drop_queued_overwrite(dropped::CLOSING);
+    }
+
     pub fn request_close(&mut self) -> bool {
+        self.closing();
         if self.export.running.is_some() {
             self.dialog = Some(Dialog::ExportRunning(AfterExport::Close));
             false
@@ -8916,7 +9066,7 @@ mod tests {
             .iter()
             .map(|(p, h)| (p.to_string(), Some(h.to_string())))
             .collect();
-        m.export.pending_rows.push(export::NotWrittenRow {
+        m.export.not_written.push(export::NotWrittenRow {
             kind: export::RowKind::Sidecar {
                 pending: SideChanges {
                     tables: [("cs_pbr_sha256".to_string(), table)].into(),
@@ -9157,6 +9307,34 @@ mod tests {
         });
         assert_eq!(m.dialog, Some(Dialog::Error("internal error: boom".into())));
         assert_eq!(m.export.error.as_deref(), Some("internal error: boom"));
+    }
+
+    /// Note RD: an Overwrite that would wait for a scan-finished database read is dropped whole: the read lands on
+    /// nothing, so no ordinary export follows it.
+    #[test]
+    fn an_overwrite_due_during_a_scan_read_leaves_nothing_queued() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = bare_model();
+        m.root = Some(d.path().into());
+        m.votes_pending = Some((m.votes_gen, false));
+        m.export.queued = Some(ExportIntent {
+            approvals: [("a".into(), (d.path().join("a.dds"), "ab".into()))].into(),
+            scope: None,
+            revision: m.project_revision(),
+        });
+        m.start_queued_overwrite();
+        assert!(!m.export_queued() && m.queued_intent.is_none());
+        assert!(m.export.queued.is_none() && m.nif_approvals.is_none());
+        let said: Vec<_> = m.messages.entries().map(|e| e.text.clone()).collect();
+        assert_eq!(
+            said,
+            ["Not overwritten (1 file): a new plan is needed first"]
+        );
+        m.handle(WorkerMsg::MeshVotes {
+            generation: m.votes_gen,
+            result: Ok(Default::default()),
+        });
+        assert!(m.export.running.is_none() && m.review.is_none());
     }
 
     /// Review m1: an export-thread panic never replaces a dialog that is open (here the banner's Reload question).

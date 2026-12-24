@@ -537,6 +537,7 @@ impl eframe::App for SdcApp {
         // next poll would replace the question it raised and swallow the close (Note IQ4). `ui` polls again on a drawn
         // frame, which takes only what arrived since.
         let running = self.jobs_running();
+        self.model.closing();
         self.poll_model();
         self.archives.poll();
         // A job this poll ended leaves work only `ui` does (Review's NIF writes, Open folder): the close waits for the

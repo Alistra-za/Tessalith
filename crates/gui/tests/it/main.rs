@@ -234,6 +234,8 @@ mod out_size;
 mod output_names;
 #[path = "../overlay.rs"]
 mod overlay;
+#[path = "../overwrite_early.rs"]
+mod overwrite_early;
 #[path = "../pack_dialog.rs"]
 mod pack_dialog;
 #[path = "../packed_tables.rs"]

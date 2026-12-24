@@ -79,7 +79,9 @@ fn skips(ev: &[EngineEvent], name: &str) -> Vec<(SkipKind, Option<Code>, String)
     ev.iter()
         .filter(|e| is_for(e, name))
         .filter_map(|e| match &e.kind {
-            EventKind::FileSkipped { kind, code, reason } => Some((*kind, *code, reason.clone())),
+            EventKind::FileSkipped {
+                kind, code, reason, ..
+            } => Some((*kind, *code, reason.clone())),
             _ => None,
         })
         .collect()

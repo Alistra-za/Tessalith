@@ -885,7 +885,12 @@ fn do_copies(
             Err(_) => (Presence::Unknown, None),
         };
         let skipped = |sum: &mut BatchSummary, kind: SkipKind, code, reason: String| {
-            emit(EventKind::FileSkipped { kind, code, reason });
+            emit(EventKind::FileSkipped {
+                kind,
+                code,
+                reason,
+                not_written: None,
+            });
             sum.skipped += 1;
         };
         let up_to_date = |sum: &mut BatchSummary| {
@@ -894,6 +899,7 @@ fn do_copies(
                 kind: SkipKind::UpToDate,
                 code: None,
                 reason: "up to date".into(),
+                not_written: None,
             });
         };
         let mut refresh = false;

@@ -193,54 +193,74 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel, stats: &mut StatCache) {
     }
 }
 
-/// Note LY (C8): the list's line once the project changed since the export (rule 7.2); both buttons say it too.
-const STALE: &str = "The project changed since this export; export again to choose";
 /// The hover of a row whose file could not be hashed, so no overwrite can be bound to its bytes.
 const UNREADABLE_HOVER: &str = "This file could not be read, so it cannot be overwritten from here";
 /// The hover of a row that is a link (FS-C6, FS-C58).
 const LINK_HOVER: &str = "Tessalith never replaces a link";
 const NO_TICK_HOVER: &str = "Tick the files to overwrite first";
+/// Note RD: the hover of `_sdc/generated.json`'s row while an export runs.
+const WAITS_HOVER: &str = "Available when the export ends";
 
 /// Note LY (spec C8): the files the last export did not write because they were not Tessalith's, with the one row
-/// that stands from the load on: a linked `_sdc/generated.json` (FS-C58). Drawn when no export runs and something is
-/// listed, above Export details. A row is ticked to approve the bytes it showed; **Overwrite** runs the same export
-/// again with those approvals, **Keep** clears the list. Enter presses neither (rule 5.2). Every frame while the
-/// drawer is open: the rows' texts are cached (`NotWrittenTexts`) and only the rows on screen are laid out (rule 9.2).
+/// that stands from the load on: a linked `_sdc/generated.json` (FS-C58). Drawn when something is listed, while the
+/// export runs too (Note RD), above Export details. A row is ticked to approve the bytes it showed; **Overwrite** runs
+/// the same export again with those approvals, after the running one, which **Undo** takes back; **Keep** clears the
+/// list. Enter presses neither (rule 5.2). Every frame while the drawer is open: the rows' texts are cached
+/// (`NotWrittenTexts`) and only the rows on screen are laid out (rule 9.2).
 pub fn not_written_section(ui: &mut egui::Ui, model: &mut AppModel) {
-    if model.export.running.is_some() {
-        return;
-    }
     let x = &mut model.export;
-    x.not_written_texts
-        .refresh(&x.not_written, x.revision, model.sets_doc.as_ref());
+    let in_flight = x.in_flight();
+    x.not_written_texts.refresh(
+        &x.not_written,
+        x.list_rev,
+        in_flight,
+        model.sets_doc.as_ref(),
+    );
     let listed = model.export.not_written.len();
-    let stale = listed > 0 && model.not_written_stale();
+    let stale = model.not_written_stale_text().filter(|_| listed > 0);
     // FS-C70: a stale list shows none of its rows, so its own row for a linked sidecar cannot stand in for this one.
-    let standing = model.export.not_written_texts.standing(!stale).is_some();
+    let standing = (model.export.not_written_texts)
+        .standing(stale.is_none())
+        .is_some();
     // The linked sidecar counts once, whether the list's row or the standing row stands for it.
     let n = model.export.not_written_texts.files(listed);
     if n == 0 {
         return;
     }
-    let (mut overwrite, mut keep) = (false, false);
+    let (mut overwrite, mut keep, mut undo) = (false, false, false);
     egui::CollapsingHeader::new(format!("Not written ({n})"))
         .id_salt("export_not_written")
         .default_open(true)
         .show(ui, |ui| {
-            if stale {
-                ui.label(STALE);
+            if let Some(why) = stale {
+                ui.label(why);
             } else if listed > 0 {
-                select_all(ui, &mut model.export);
+                select_all(ui, &mut model.export, in_flight);
             }
             // A stale list shows no rows to tick; the standing row is about the disk, not the export.
-            let rows = if stale { 0 } else { listed };
-            not_written_rows(ui, &mut model.export, rows, standing);
+            let rows = if stale.is_some() { 0 } else { listed };
+            not_written_rows(ui, &mut model.export, rows, standing, in_flight);
             if listed > 0 {
                 let (_, ticked) = model.export.not_written_texts.counts();
                 let archives = super::header::archives_view_active(ui.ctx());
                 (overwrite, keep) = not_written_buttons(ui, ticked, listed, stale, archives);
             }
+            // The next poll drops one the project's change made void.
+            let waiting = model.export.queued_overwrite().filter(|_| stale.is_none());
+            if let Some(n) = waiting {
+                ui.horizontal(|ui| {
+                    let files = counted(n, "file", "files");
+                    ui.label(format!("Overwrites {files} when this export ends"));
+                    undo = ui
+                        .button("Undo")
+                        .accessible_name("Undo overwrite")
+                        .clicked();
+                });
+            }
         });
+    if undo {
+        model.undo_queued_overwrite();
+    }
     if overwrite {
         if let Err(e) = model.overwrite_not_written() {
             model
@@ -253,18 +273,23 @@ pub fn not_written_section(ui: &mut egui::Ui, model: &mut AppModel) {
     }
 }
 
-/// "Select all": ticks every row that can be approved, or clears every tick once they all are; an unreadable row is
+/// "Select all": ticks every row whose box is on, or clears every tick once they all are; an unreadable row is
 /// never ticked. Reads the kept counts (FS-C72); only a click walks the rows, to set their ticks.
-fn select_all(ui: &mut egui::Ui, x: &mut crate::model::export::ExportModel) {
-    let (approvable, ticked) = x.not_written_texts.counts();
-    let mut all = approvable > 0 && ticked == approvable;
-    let r = ui.add_enabled(approvable > 0, egui::Checkbox::new(&mut all, "Select all"));
+fn select_all(ui: &mut egui::Ui, x: &mut crate::model::export::ExportModel, in_flight: bool) {
+    let (tickable, ticked) = x.not_written_texts.counts();
+    let mut all = tickable > 0 && ticked == tickable;
+    let r = ui.add_enabled(tickable > 0, egui::Checkbox::new(&mut all, "Select all"));
     let r = super::name_input(r, "Select all files not written");
-    if approvable == 0 {
-        super::disabled_reason(r, UNREADABLE_HOVER);
+    if tickable == 0 {
+        let why = if x.not_written_texts.any_waiting() {
+            WAITS_HOVER
+        } else {
+            UNREADABLE_HOVER
+        };
+        super::disabled_reason(r, why);
     } else if r.changed() {
         for row in x.not_written.iter_mut() {
-            row.selected = all && row.approvable();
+            row.selected = all && row.tickable(in_flight);
         }
         x.not_written_texts.tick_all(all);
     }
@@ -276,6 +301,7 @@ fn not_written_rows(
     x: &mut crate::model::export::ExportModel,
     listed: usize,
     standing: bool,
+    in_flight: bool,
 ) {
     let row_h = ui.spacing().interact_size.y;
     let total = listed + usize::from(standing);
@@ -299,10 +325,16 @@ fn not_written_rows(
                         let row = &mut x.not_written[i];
                         let hover = if row.entry.reason == engine::publish::NotWrittenReason::Link {
                             LINK_HOVER
+                        } else if row.approvable() {
+                            WAITS_HOVER
                         } else {
                             UNREADABLE_HOVER
                         };
-                        let enabled = if row.approvable() { Ok(()) } else { Err(hover) };
+                        let enabled = if row.tickable(in_flight) {
+                            Ok(())
+                        } else {
+                            Err(hover)
+                        };
                         let changed = ui
                             .allocate_ui_with_layout(size, layout, |ui| {
                                 not_written_row(ui, t, &mut row.selected, enabled)
@@ -370,7 +402,7 @@ fn not_written_buttons(
     ui: &mut egui::Ui,
     k: usize,
     n: usize,
-    stale: bool,
+    stale: Option<&str>,
     archives: bool,
 ) -> (bool, bool) {
     let mut out = (false, false);
@@ -381,14 +413,8 @@ fn not_written_buttons(
                 counted(k, "selected file", "selected files")
             );
             let b = egui::Button::new(text).stroke(egui::Stroke::new(1.5, super::status::RED));
-            let r = ui.add_enabled(!stale && k > 0, b);
-            let off = if stale {
-                Some(STALE)
-            } else if k == 0 {
-                Some(NO_TICK_HOVER)
-            } else {
-                None
-            };
+            let off = stale.or((k == 0).then_some(NO_TICK_HOVER));
+            let r = ui.add_enabled(off.is_none(), b);
             out.0 = pointer_click(ui, r, off);
         }
         let text = if n == 1 {
@@ -396,8 +422,8 @@ fn not_written_buttons(
         } else {
             format!("Keep these {n} files")
         };
-        let r = ui.add_enabled(!stale, egui::Button::new(text));
-        out.1 = pointer_click(ui, r, stale.then_some(STALE));
+        let r = ui.add_enabled(stale.is_none(), egui::Button::new(text));
+        out.1 = pointer_click(ui, r, stale);
     });
     out
 }

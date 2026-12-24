@@ -1638,7 +1638,7 @@ impl AppModel {
             self.messages.notify(sev, text);
         }
         if std::mem::take(&mut self.export.finish_after_nif) {
-            self.export.pending_rows.extend(result.refused);
+            self.export.not_written.extend(result.refused);
             self.finish_export_result();
         } else if !result.refused.is_empty() || !result.written_paths.is_empty() {
             let settled = |r: &super::export::NotWrittenRow| {
@@ -2006,6 +2006,7 @@ impl AppModel {
         // opened before this deferred handler ran), so a dropped press drops it too; a later Export carries one only
         // after a new Overwrite.
         let intent = self.review.as_mut().and_then(|r| r.intent.take());
+        self.drop_queued_overwrite(super::dropped::EXPORT);
         // FS-C33: any Review press cancels a continuation still queued (an earlier press's) and a queued approval,
         // before any early return, so a dropped press never leaves an older one to run.
         let queued = self

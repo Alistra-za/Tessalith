@@ -146,6 +146,12 @@ impl NotWrittenRow {
     pub fn approvable(&self) -> bool {
         self.entry.disk_sha256.is_some()
     }
+
+    /// Whether its box can be ticked now. Note RD: `_sdc/generated.json` is written outside the export its Overwrite
+    /// belongs to, so its row waits for the end of a running one (`in_flight`).
+    pub(crate) fn tickable(&self, in_flight: bool) -> bool {
+        self.approvable() && !(in_flight && matches!(self.kind, RowKind::Sidecar { .. }))
+    }
 }
 
 /// One row of the drawer's Not written section as drawn (Note LY, rule 9.1).
@@ -175,55 +181,69 @@ impl NotWrittenText {
     }
 }
 
-/// The texts of the Not written rows (rule 9.1): a row's are built the first time it is on screen after the list, the
-/// documents or the sidecar's link flag changed, never per frame (`bottom::not_written_rows_built` counts them).
+/// The texts of the Not written rows (rule 9.1): a row's are built the first time it is on screen after the list
+/// changed, never per frame (`bottom::not_written_rows_built` counts them). Note RD: rows appended while an export runs
+/// change nothing of the rows before them, so their texts and counts stay.
 #[derive(Debug, Default)]
 pub struct NotWrittenTexts {
-    /// The list's revision and length, the documents' revision and the link flag the texts were built for. The
-    /// length catches rows added without a new revision.
-    key: Option<(u64, usize, u64, bool)>,
+    /// The list's revision (`ExportModel::list_rev`) and whether an export ran, for `rows` and the counts.
+    key: Option<(u64, bool)>,
+    /// The documents' revision and the link flag, for `standing` and `link_listed`.
+    link_key: Option<(u64, bool)>,
     rows: Vec<Option<NotWrittenText>>,
     /// FS-C58: the linked `_sdc/generated.json`'s standing row.
     standing: Option<NotWrittenText>,
     /// A `Sidecar` row of the list names that file (FS-C70: the standing row stands aside while that row is shown).
     link_listed: bool,
-    /// FS-C72: the rows that can be approved, and those of them ticked, counted when the list changed and kept by the
+    /// FS-C72: the rows that can be ticked, and those of them ticked, counted as rows are appended and kept by the
     /// drawer's ticks (`tick`, `tick_all`), so no frame walks the list. Every other writer of the list or its ticks
-    /// gives it a new revision (`ExportModel::set_not_written`, `replace_not_written`, `keep_not_written`), which
-    /// counts again.
-    approvable: usize,
+    /// gives it a new revision (`ExportModel::list_changed`), which counts again.
+    tickable: usize,
     ticked: usize,
+    /// The rows whose boxes wait for the end of the export (`NotWrittenRow::tickable`).
+    waiting: usize,
 }
 
 impl NotWrittenTexts {
-    /// Start again when `rows`, the documents or the link flag changed since the last call (once per frame).
+    /// Take in what changed since the last call (once per frame): the rows appended, or every row when `revision` or
+    /// `in_flight` moved, and the standing row when the documents or the link flag did.
     pub(crate) fn refresh(
         &mut self,
         rows: &[NotWrittenRow],
         revision: u64,
+        in_flight: bool,
         doc: Option<&crate::sets_doc::SetsDoc>,
     ) {
+        let key = Some((revision, in_flight));
+        if self.key != key || rows.len() < self.rows.len() {
+            #[cfg(feature = "test-hooks")]
+            super::bottom::count_not_written_walk();
+            *self = Self {
+                key,
+                ..Self::default()
+            };
+        }
+        let mut sidecar = false;
+        for r in &rows[self.rows.len()..] {
+            if r.tickable(in_flight) {
+                self.tickable += 1;
+                self.ticked += usize::from(r.selected);
+            } else if r.approvable() {
+                self.waiting += 1;
+            }
+            sidecar |= matches!(r.kind, RowKind::Sidecar { .. });
+        }
+        self.rows.resize_with(rows.len(), || None);
         let link = doc.is_some_and(crate::sets_doc::SetsDoc::sidecar_is_link);
-        let key = (
-            revision,
-            rows.len(),
-            doc.map_or(0, crate::sets_doc::SetsDoc::rev),
-            link,
-        );
-        if self.key == Some(key) {
+        let link_key = Some((doc.map_or(0, crate::sets_doc::SetsDoc::rev), link));
+        if self.link_key == link_key && !sidecar {
             return;
         }
-        self.key = Some(key);
-        self.rows.clear();
-        self.rows.resize_with(rows.len(), || None);
-        #[cfg(feature = "test-hooks")]
-        super::bottom::count_not_written_walk();
-        (self.approvable, self.ticked) = rows
-            .iter()
-            .filter(|r| r.approvable())
-            .fold((0, 0), |(a, t), r| (a + 1, t + usize::from(r.selected)));
+        self.link_key = link_key;
         self.link_listed = false;
         self.standing = doc.filter(|_| link).map(|d| {
+            #[cfg(feature = "test-hooks")]
+            super::bottom::count_not_written_walk();
             let side = d.sidecar_path();
             self.link_listed = rows
                 .iter()
@@ -263,23 +283,28 @@ impl NotWrittenTexts {
         listed + usize::from(self.standing(true).is_some())
     }
 
-    /// FS-C72: (rows that can be approved, those of them ticked), as `refresh` counted them and the ticks since kept.
+    /// FS-C72: (rows that can be ticked, those of them ticked), as `refresh` counted them and the ticks since kept.
     pub(crate) fn counts(&self) -> (usize, usize) {
-        (self.approvable, self.ticked)
+        (self.tickable, self.ticked)
     }
 
-    /// The drawer ticked (`on`) or cleared one approvable row's box.
+    /// Whether some row's box waits for the end of the running export.
+    pub(crate) fn any_waiting(&self) -> bool {
+        self.waiting > 0
+    }
+
+    /// The drawer ticked (`on`) or cleared one tickable row's box.
     pub(crate) fn tick(&mut self, on: bool) {
         self.ticked = if on {
-            (self.ticked + 1).min(self.approvable)
+            (self.ticked + 1).min(self.tickable)
         } else {
             self.ticked.saturating_sub(1)
         };
     }
 
-    /// Select all ticked every approvable row (`all`) or cleared every tick.
+    /// Select all ticked every tickable row (`all`) or cleared every tick.
     pub(crate) fn tick_all(&mut self, all: bool) {
-        self.ticked = if all { self.approvable } else { 0 };
+        self.ticked = if all { self.tickable } else { 0 };
     }
 }
 
@@ -515,18 +540,28 @@ pub struct ExportModel {
     /// Note HF9: job keys (lower case) of textures outside this run. The plan still discovers them, but they get no
     /// row: the engine's `write_only` never runs them, so a row would end as "not run".
     pub(crate) outside_run: std::collections::HashSet<String>,
-    /// Note LY: the files this export did not write because they were not Tessalith's, sorted by path, and the `Sidecar`
-    /// rows carried from the list before it (FS-C57: they stay until resolved). Set once, when the last producer is
-    /// done (`AppModel::finish_export_result`); empty before. A NIF export that ends no texture export appends its
-    /// refusals (`AppModel::nif_export_result`).
+    /// Note LY: the files this export did not write because they were not Tessalith's, after the `Sidecar` rows carried
+    /// from the list before it (FS-C57: they stay until resolved). Note RD: each row is here once its producer reported
+    /// it, in that order; sorted by path when the last producer is done (`AppModel::finish_export_result`). A NIF export
+    /// that ends no texture export appends its refusals (`AppModel::nif_export_result`).
     pub not_written: Vec<NotWrittenRow>,
-    /// Note LY: the project revision when the list was made; a later edit makes the list stale (`not_written_stale`).
+    /// Changes with every change of `not_written` but an append (`NotWrittenTexts`).
+    pub(crate) list_rev: u64,
+    /// Note RD: the paths Keep dismissed while the export ran, which its summary names again.
+    pub(super) kept: HashSet<PathBuf>,
+    /// Note RD: the Overwrite clicked while the export runs, as it was at the click. It starts when the export has ended
+    /// (`AppModel::start_queued_overwrite`) or is dropped with a message (`AppModel::drop_queued_overwrite`); its
+    /// `revision` is `run_revision` when it starts.
+    pub(super) queued: Option<super::ExportIntent>,
+    /// Note RD: the project revision this export runs for: after its own save at the start, moved along with its own
+    /// record writes while nothing else changed the project.
+    pub(super) run_revision: Option<u64>,
+    /// The run was cancelled, by its token or as its summary says.
+    pub(super) cancelled: bool,
+    /// Note LY: the project revision when the list was final; a later edit makes the list stale (`not_written_stale`).
     pub revision_at_end: Option<u64>,
     /// Note LY: the Export set / group this export ran for, so an overwrite runs the same scope again.
     pub scope: Option<ExportScope>,
-    /// The rows the producers reported so far, after the `Sidecar` rows carried in when the export started (FS-C57);
-    /// they become `not_written` when the export is final.
-    pub(super) pending_rows: Vec<NotWrittenRow>,
     /// The export's result was made final (`finish_export_result` runs once per export).
     pub(super) finished: bool,
     /// The NIF edits run after this export: the result is made final when they report (`nif_export_result`).
@@ -555,10 +590,25 @@ fn same_path(a: &str, b: &str) -> bool {
 }
 
 impl ExportModel {
+    /// Note RD: from the start of the export to its last producer's end, the NIF edits Review queued included.
+    pub(crate) fn in_flight(&self) -> bool {
+        self.running.is_some() || self.finish_after_nif
+    }
+
+    /// Note RD: how many files the waiting Overwrite replaces, or `None` when none waits.
+    pub fn queued_overwrite(&self) -> Option<usize> {
+        self.queued.as_ref().map(|i| i.approvals.len())
+    }
+
+    /// `not_written` changed other than by an append.
+    pub(super) fn list_changed(&mut self) {
+        self.list_rev += 1;
+    }
+
     /// The one way into `files` and `omissions`: each file and each omission is there once, whatever its producers say.
     pub(super) fn take_in(&mut self, f: Finishing) {
         self.notes.extend(f.notes);
-        self.pending_rows.extend(f.refused);
+        self.not_written.extend(f.refused);
         self.add_files(f.files);
         self.add_omissions(f.omissions);
     }
@@ -609,37 +659,69 @@ impl ExportModel {
         self.omissions.extend(new);
     }
 
-    /// The engine's refusals as DDS rows, in the order it reported them; an Also export's summary holds every phase's.
-    pub(super) fn add_engine_rows(&mut self, rows: &[NotWritten]) {
-        self.pending_rows
-            .extend(rows.iter().map(|entry| NotWrittenRow {
-                kind: RowKind::Dds,
-                entry: entry.clone(),
-                selected: false,
-            }));
+    fn add_engine_row(&mut self, entry: NotWritten) {
+        self.not_written.push(NotWrittenRow {
+            kind: RowKind::Dds,
+            entry,
+            selected: false,
+        });
     }
 
-    /// The final list: every row reported, sorted by path. The Files list re-reads on the new revision.
+    /// The engine's refusals as its summary gives them (an Also export's holds every phase's), merged by path into the
+    /// rows its events made (Note RD): a tick holds for the hash it was given for, and a file Keep dismissed stays away.
+    pub(super) fn add_engine_rows(&mut self, rows: &[NotWritten]) {
+        let at: HashMap<PathBuf, usize> = self
+            .not_written
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.entry.path.clone(), i))
+            .collect();
+        for entry in rows {
+            if self.kept.contains(&entry.path) {
+                continue;
+            }
+            match at.get(&entry.path) {
+                Some(&i) => {
+                    let row = &mut self.not_written[i];
+                    row.selected &= row.entry.disk_sha256 == entry.disk_sha256;
+                    row.entry = entry.clone();
+                }
+                None => self.add_engine_row(entry.clone()),
+            }
+        }
+        self.list_changed();
+    }
+
+    /// The final list, sorted by path. The Files list re-reads on the new revision.
     pub(super) fn set_not_written(&mut self) {
-        let mut rows = std::mem::take(&mut self.pending_rows);
-        rows.sort_by(|a, b| a.entry.path.cmp(&b.entry.path));
-        self.not_written = rows;
-        self.revision = REV.fetch_add(1, Ordering::Relaxed);
+        let rows = std::mem::take(&mut self.not_written);
+        self.replace_not_written(rows);
     }
 
     /// The list as it is now, after an overwrite settled some rows without an export.
     pub(super) fn replace_not_written(&mut self, mut rows: Vec<NotWrittenRow>) {
         rows.sort_by(|a, b| a.entry.path.cmp(&b.entry.path));
         self.not_written = rows;
+        self.list_changed();
         self.revision = REV.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Keep: the list is cleared; returns how many rows it held.
     pub(super) fn keep_not_written(&mut self) -> usize {
-        let n = self.not_written.len();
-        if n > 0 {
-            self.not_written.clear();
-            self.revision = REV.fetch_add(1, Ordering::Relaxed);
+        let rows = std::mem::take(&mut self.not_written);
+        let n = rows.len();
+        if n == 0 {
+            return 0;
+        }
+        self.list_changed();
+        self.revision = REV.fetch_add(1, Ordering::Relaxed);
+        if self.in_flight() {
+            // The end counts the finishers' refusals from the list (`finish_export_result`): these are gone from it.
+            if let Some(result) = &mut self.result {
+                let later = rows.iter().filter(|r| r.kind != RowKind::Dds);
+                result.primary.not_written += later.count();
+            }
+            self.kept.extend(rows.into_iter().map(|r| r.entry.path));
         }
         n
     }
@@ -779,7 +861,12 @@ impl ExportModel {
     }
 
     /// [`Self::on_event`] with the clock given, so the pace can be tested.
-    pub fn on_event_at(&mut self, ev: EngineEvent, now: Instant) {
+    pub fn on_event_at(&mut self, mut ev: EngineEvent, now: Instant) {
+        if let EventKind::FileSkipped { not_written, .. } = &mut ev.kind {
+            if let Some(refused) = not_written.take() {
+                self.add_engine_row(*refused);
+            }
+        }
         // Progress and the like change no row; every other event may, and the Files list re-filters on a new revision.
         if !matches!(
             ev.kind,
@@ -1298,6 +1385,7 @@ mod tests {
             kind: SkipKind::UpToDate,
             code: None,
             reason,
+            not_written: None,
         };
         m.on_event(event(1, "a/x.dds", skip));
         m
@@ -1350,6 +1438,7 @@ mod tests {
                 kind: SkipKind::UpToDate,
                 code: None,
                 reason: format!("up to date; {CHECKED_IN_PLACE_FAILED}"),
+                not_written: None,
             },
         );
         skip.batch = "phase".into();

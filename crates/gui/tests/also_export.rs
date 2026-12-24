@@ -26,7 +26,7 @@ fn png(path: &Path, px: [u8; 4]) {
 
 /// `<tmp>/mods/Mod`: a PBR set `textures/pbr/arm/steel`, a plain set `textures/clutter/cup` and a complex-material
 /// candidate `textures/clutter/iron` (+ `_m`); exports go to `<tmp>/out`. Opened as the app opens a folder.
-fn project(d: &Path) -> AppModel {
+pub fn project(d: &Path) -> AppModel {
     let m = d.join("mods/Mod");
     let t = m.join("textures");
     png(&t.join("pbr/arm/steel.png"), [200, 200, 200, 255]);
