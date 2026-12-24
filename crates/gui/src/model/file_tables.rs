@@ -177,9 +177,9 @@ pub(super) fn row_value(
 
 /// Note PV, the question before every edit of a setting of the loose texture `key`: the `[files]` table that decides `field`
 /// for it once it is written there, or why there is none. That is the last of its own tables that has the field; else the
-/// one its key finds, or another of its own, that comes after the table that decides now; else a new one. `alone`: a table
-/// under the name without the extension, which can be another texture's too, is none of its own.
-pub(super) fn deciding(
+/// one its key finds, or another of its own, that comes after the table that decides now; else a new one. `alone`: only those
+/// under its full name are its own, and the edit takes the field out of the others of them, so none of them decides.
+pub(crate) fn deciding(
     doc: &ProjectDoc,
     key: &str,
     field: &str,
@@ -199,7 +199,9 @@ pub(super) fn deciding(
             return Ok(t.clone());
         }
     }
-    let last = (all.iter()).rfind(|t| doc.last_value(std::iter::once(*t), field).is_some());
+    let last = (all.iter())
+        .filter(|t| !(alone && own.contains(t)))
+        .rfind(|t| doc.last_value(std::iter::once(*t), field).is_some());
     let wins = |t: &String| last.is_none_or(|l| l <= t);
     let found = doc.file_table_key(key).filter(|t| own.contains(t));
     let mut there = (last.iter().copied().filter(|t| own.contains(t)))
@@ -222,7 +224,7 @@ pub(super) fn deciding(
 }
 
 /// Clears `fields` from the tables spelled exactly `own`.
-pub(super) fn clear_own(doc: &mut ProjectDoc, own: &[String], fields: &[&str]) {
+pub(crate) fn clear_own(doc: &mut ProjectDoc, own: &[String], fields: &[&str]) {
     for t in own {
         for f in fields {
             if let Some(v) = doc.exact_value(t, f) {

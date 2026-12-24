@@ -1,5 +1,6 @@
 //! `sdc.toml` as the GUI edits it (M3a spec §5.3–5.4): format-preserving (`toml_edit`), so comments, ordering and
 //! hand-written tables survive. The GUI owns only `target`, `preset`, `[defaults] encoder.rdo`, `[files.*]` and `[inputs]`.
+use crate::model::{clear_own, deciding};
 use engine::codes::Code;
 use engine::config::{RdoLevel, Target};
 use engine::config_clean::{judge, judge_files, Origin, Skipped};
@@ -671,6 +672,32 @@ fn is_inline(t: &mut dyn TableLike) -> bool {
     inline
 }
 
+/// `v` as written, without what stands around it.
+fn bare_text(v: &Value) -> String {
+    let mut v = v.clone();
+    v.decor_mut().clear();
+    v.to_string()
+}
+
+/// `items` as a list to write over the stored `old`, whose elements that `stays` names keep their place in it.
+pub(crate) fn list_beside(
+    old: Option<&Item>,
+    items: &[String],
+    stays: impl Fn(&Value) -> bool,
+) -> Array {
+    let mut new: Array = items.iter().map(String::as_str).collect();
+    let mut at = 0;
+    for v in old.and_then(Item::as_array).into_iter().flatten() {
+        if stays(v) {
+            new.insert(at, v.clone());
+            at += 1;
+        } else if let Some(i) = new.iter().position(|n| n.as_str() == v.as_str()) {
+            at = i + 1;
+        }
+    }
+    new
+}
+
 /// Makes `list` hold what `new` does, one element at a time: those in both stay where they are, with their comments.
 fn set_list(list: &mut Array, new: &Array) {
     let same = |a: Option<&Value>, b: Option<&Value>| match (a, b) {
@@ -682,7 +709,7 @@ fn set_list(list: &mut Array, new: &Array) {
                 v.decor_mut().clear();
                 toml_to_json(&Item::Value(v))
             };
-            json(a).is_some_and(|a| Some(a) == json(b))
+            json(a).is_some_and(|a| Some(a) == json(b)) || bare_text(a) == bare_text(b)
         }
         _ => false,
     };
@@ -1674,12 +1701,28 @@ impl ProjectDoc {
         out
     }
 
-    /// [`Self::entry_fields`] of all of the file `key`'s own tables: a field as the last of them has it, `allow` as they have
-    /// it together.
+    /// [`Self::entry_fields`] of all of the file `key`'s own tables.
     pub(crate) fn own_fields(&self, key: &str) -> BTreeMap<String, Json> {
+        self.fields_of(&self.own_tables(key))
+    }
+
+    /// What the engine reads for the file `key` in all the tables that match it.
+    pub(crate) fn applied_fields(&self, key: &str) -> BTreeMap<String, Json> {
+        self.fields_of(&self.applied_tables(key))
+    }
+
+    /// The tables that match the file `key`, in the order the engine applies them.
+    fn applied_tables(&self, key: &str) -> Vec<String> {
+        let mut all = self.matching_file_keys(key);
+        all.sort_unstable();
+        all
+    }
+
+    /// The fields of `tables`: one as the last of them has it, `allow` as they have it together.
+    fn fields_of(&self, tables: &[String]) -> BTreeMap<String, Json> {
         let mut out = BTreeMap::new();
-        for table in self.own_tables(key) {
-            for (f, v) in self.entry_fields(&table) {
+        for table in tables {
+            for (f, v) in self.entry_fields(table) {
                 match (out.get_mut(&f), &v) {
                     (Some(Json::Array(had)), Json::Array(more)) if f == "allow" => {
                         had.extend(more.iter().cloned());
@@ -1693,40 +1736,59 @@ impl ProjectDoc {
         out
     }
 
-    /// Repeat on each of `to` what changed in `from`'s tables since they read `before` (its `own_fields` then); in `allow`,
-    /// the codes that came and went. An entry with text that can't be used is left alone (Note PV).
+    /// Repeat on each of `to`, in the tables that decide there, what changed in what the engine reads for `from` since it was
+    /// `before` (its `applied_fields` then); in `allow`, the codes that came and went. A file with text that can't be used in
+    /// a table of its own is left alone (Note PV).
     pub fn copy_entry_changes(
         &mut self,
         from: &str,
         before: &BTreeMap<String, Json>,
         to: &[String],
     ) {
-        let after = self.own_fields(from);
+        let after = self.applied_fields(from);
         if after == *before {
             return;
         }
+        let changed: Vec<&str> = (before.keys())
+            .chain(after.keys().filter(|f| !before.contains_key(*f)))
+            .filter(|f| *f != "allow" && before.get(*f) != after.get(*f))
+            .map(String::as_str)
+            .collect();
+        let own = self.own_tables(from);
+        let set = |f: &&str| own.iter().any(|t| self.exact_value(t, f).is_some());
+        let gone: Vec<&str> = changed.iter().copied().filter(|f| !set(f)).collect();
         let codes = |of: &BTreeMap<String, Json>| codes_of(of.get("allow"));
         let (was, now) = (codes(before), codes(&after));
         for k in to {
-            if self.entry_has_skipped(k) {
+            let own = self.own_tables(k);
+            if own.iter().any(|t| self.has_skipped(&["files", t])) {
                 continue;
             }
-            let own = |f: &&String| *f != "allow";
-            for f in after.keys().filter(own) {
-                if before.get(f) != after.get(f) {
-                    self.set_file_value(k, f, &after[f]);
+            clear_own(self, &own, &gone);
+            for f in &changed {
+                let Some(v) = after.get(*f) else { continue };
+                let tables = self.applied_tables(k);
+                let there = tables.iter().rev().find_map(|t| self.exact_value(t, f));
+                if there.as_ref() == Some(v) {
+                    continue;
+                }
+                if let Ok(t) = deciding(self, k, f, false) {
+                    self.set_exact_file_value(&t, f, v);
                 }
             }
-            for f in before.keys().filter(own) {
-                if !after.contains_key(f) {
-                    self.clear_file_value(k, f);
-                }
+            let mut codes = self.allow(k);
+            let had = codes.len();
+            codes.extend(now.difference(&was));
+            if codes.len() != had {
+                self.set_allow(k, &codes);
             }
-            if was != now {
-                let mut own = self.allow(k);
-                own.retain(|c| now.contains(c) || !was.contains(c));
-                own.extend(now.difference(&was));
-                self.set_allow(k, &own);
+            for t in &own {
+                let mut codes = self.allow(t);
+                let had = codes.len();
+                codes.retain(|c| now.contains(c) || !was.contains(c));
+                if codes.len() != had {
+                    self.set_allow(t, &codes);
+                }
             }
         }
     }
@@ -2411,7 +2473,9 @@ fn move_element(list: &mut Array, from: usize, to: usize) {
     let here = text(list.get(to).and_then(|e| e.decor().prefix()));
     let (own, rest) = match here.split_once('\n') {
         Some((first, indent)) => {
-            let above = if lined.is_some() { above } else { indent };
+            // Without a line of its own it takes the indent there, not the comments above the one that stood there.
+            let line = indent.rsplit_once('\n').map_or(indent, |(_, line)| line);
+            let above = if lined.is_some() { above } else { line };
             (format!("{first}\n{above}"), format!("{beside}\n{indent}"))
         }
         None if above.contains('#') => (format!("{here}\n{above}"), format!("{beside}\n")),

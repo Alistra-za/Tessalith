@@ -854,7 +854,7 @@ impl PresetsModel {
     }
 
     pub fn dirty(&self) -> bool {
-        self.draft.as_ref().is_some_and(|d| d.table != d.saved)
+        (self.draft.as_ref()).is_some_and(|d| !same_table(&d.table, &d.saved))
     }
 
     /// The draft's aliases `(alias, canonical)` whose canonical suffix can name `st`.
@@ -1668,6 +1668,21 @@ fn count_fields(t: &toml::Table) -> usize {
     leaves(t) - usize::from(tag_with_format)
 }
 
+/// Whether `a` and `b` are written alike. `nan` is unequal to itself, and a value that seems to have changed is written anew.
+fn same(a: &toml::Value, b: &toml::Value) -> bool {
+    use toml::Value::{Array, Float, Table};
+    match (a, b) {
+        (Float(a), Float(b)) => a == b || (a.is_nan() && b.is_nan()),
+        (Array(a), Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
+        (Table(a), Table(b)) => same_table(a, b),
+        _ => a == b,
+    }
+}
+
+fn same_table(a: &toml::Table, b: &toml::Table) -> bool {
+    a.len() == b.len() && a.iter().all(|(k, a)| b.get(k).is_some_and(|b| same(a, b)))
+}
+
 /// The text Save writes: a user preset's own file edited in place (`toml_edit`, so its comments, key order and
 /// layout stay where the values did not change), else the table serialised (AM13).
 fn output(d: &Draft) -> Result<String, String> {
@@ -1697,7 +1712,7 @@ fn sync(
         doc.remove(&k);
     }
     for (k, v) in new {
-        if old.get(k) == Some(v) {
+        if old.get(k).is_some_and(|o| same(o, v)) {
             continue;
         }
         if let (Some(toml::Value::Table(o)), toml::Value::Table(n)) = (old.get(k), v) {
@@ -1735,13 +1750,14 @@ enum RuleArray<'a> {
 }
 
 impl RuleArray<'_> {
-    fn table(&mut self, i: usize) -> &mut dyn toml_edit::TableLike {
+    /// Rule `i`, unless it is no table: Tessalith keeps such a rule and uses none of it (Note PV).
+    fn table(&mut self, i: usize) -> Option<&mut dyn toml_edit::TableLike> {
         match self {
-            Self::Tables(tables) => tables.get_mut(i).expect("original rule"),
-            Self::Inline(array) => array
-                .get_mut(i)
-                .and_then(toml_edit::Value::as_inline_table_mut)
-                .expect("original inline rule"),
+            Self::Tables(tables) => tables.get_mut(i).map(|t| t as _),
+            Self::Inline(array) => {
+                let t = array.get_mut(i)?.as_inline_table_mut()?;
+                Some(t)
+            }
         }
     }
 
@@ -1903,7 +1919,15 @@ fn sync_rules(
     let mut destinations = vec![None; old.len()];
     for (i, rule) in new.iter().enumerate() {
         let same_rule = |other: &toml::Value| {
-            other.get("match") == rule.get("match") && other.get("subtype") == rule.get("subtype")
+            let of = |key| match (other.get(key), rule.get(key)) {
+                (Some(a), Some(b)) => same(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            };
+            if other.is_table() && rule.is_table() {
+                of("match") && of("subtype")
+            } else {
+                same(other, rule)
+            }
         };
         let mut matches = old
             .iter()
@@ -1934,10 +1958,11 @@ fn sync_rules(
         {
             let original = &old[pending[offset]];
             // When an edited rule moves later, leave the unchanged rule it crossed in place.
-            while offset > 0 && original == rule {
+            let unchanged = same(original, rule);
+            while offset > 0 && unchanged {
                 let first = pending[0];
                 let destination = destinations[first].expect("retained rule");
-                if old[first] == new[destination] {
+                if same(&old[first], &new[destination]) {
                     break;
                 }
                 let after = pending
@@ -1952,20 +1977,19 @@ fn sync_rules(
                 rules.move_to(i + offset, i);
             }
             pending.remove(offset);
-            if original != rule {
-                sync(
-                    rules.table(i),
-                    true,
-                    original.as_table().expect("original rule table"),
-                    rule.as_table().expect("edited rule table"),
-                )?;
+            if !unchanged {
+                // `same_rule` pairs a rule that is no table with one just like it.
+                let (Some(t), Some(from), Some(to)) =
+                    (rules.table(i), original.as_table(), rule.as_table())
+                else {
+                    return Err("a rule that is not a table".into());
+                };
+                sync(t, true, from, to)?;
             }
         } else {
-            let table = item_of("rule", rule)?
-                .into_table()
-                .expect("new rule table")
-                .into_inline_table();
-            rules.insert(i, table);
+            let table = item_of("rule", rule)?.into_table();
+            let table = table.map_err(|_| "a rule that is not a table".to_string())?;
+            rules.insert(i, table.into_inline_table());
         }
     }
     Ok(())

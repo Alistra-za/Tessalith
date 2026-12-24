@@ -2090,7 +2090,7 @@ impl AppModel {
 
     /// F3a D4 (Note Z6, R3): remove each texture's `[files]` settings as one step, keeping its `allow` (acknowledged
     /// warnings are decisions, not settings) and what a packed flow decides (Note PP). A `[files]` sub-type is cleared
-    /// first through `clear_field`, so PBR follow-on members revert as for a single reset.
+    /// first through `clear_type_along`, so PBR follow-on members revert as for a single reset.
     pub fn reset_all_settings(&mut self, keys: &[String]) {
         self.dialog = None;
         if !self.toml_writable() {
@@ -2129,7 +2129,7 @@ impl AppModel {
                     .is_some_and(|p| m.row_tables(k, "subtype").own_value(p, "subtype").is_some())
                     && m.packed_job(k).is_none();
                 if !packed && typed {
-                    m.clear_field(k, "subtype");
+                    m.clear_type_along("Reset all settings", k);
                 }
                 m.edit("Reset all settings", move |p| {
                     let flow = FLOW_FIELDS.into_iter().chain([GUARD_A_ALIAS]);

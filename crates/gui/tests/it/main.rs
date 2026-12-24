@@ -172,6 +172,8 @@ mod inspector_section;
 mod json_errors;
 #[path = "../json_pending.rs"]
 mod json_pending;
+#[path = "../kept_neighbours.rs"]
+mod kept_neighbours;
 #[path = "../kept_packing.rs"]
 mod kept_packing;
 #[path = "../kept_text.rs"]

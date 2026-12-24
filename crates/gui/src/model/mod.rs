@@ -18,8 +18,8 @@ pub mod export;
 pub mod export_scope;
 pub mod fields;
 mod file_tables;
-pub(crate) use file_tables::uses_applied;
 use file_tables::RowTables;
+pub(crate) use file_tables::{clear_own, deciding, uses_applied};
 pub mod format_rule;
 pub mod hair_json;
 pub mod heatmap;
@@ -4215,7 +4215,7 @@ impl AppModel {
     fn begin_batch(&mut self) {
         let cubes = self.cube_face_keys();
         let entries = self.project.as_ref().map_or_else(Vec::new, |p| {
-            cubes.iter().map(|(k, _)| p.own_fields(k)).collect()
+            cubes.iter().map(|(k, _)| p.applied_fields(k)).collect()
         });
         self.batch_once = Some(BatchOnce {
             cubes,
@@ -5856,7 +5856,7 @@ impl AppModel {
         // entry (its +X face) is repeated on the other five face entries, inside the same step.
         let cubes = self.cube_face_keys();
         self.record_doc_edit(label, merge, replan, move |p, s| {
-            let before: Vec<_> = cubes.iter().map(|(k, _)| p.own_fields(k)).collect();
+            let before: Vec<_> = cubes.iter().map(|(k, _)| p.applied_fields(k)).collect();
             f(p, s);
             for ((k, others), b) in cubes.iter().zip(&before) {
                 p.copy_entry_changes(k, b, others);

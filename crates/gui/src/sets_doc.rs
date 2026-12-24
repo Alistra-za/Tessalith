@@ -7,8 +7,8 @@ use crate::model::set_groups::{GroupTarget, SetGroup};
 use crate::model::sets::{slot_kind, SlotKind};
 use crate::pgp::settings::Settings;
 use crate::project::{
-    dotted_table, insert_element, item_json, json_to_toml, remove_element, remove_key, set_key,
-    set_value, sub_table, toml_to_json, SaveError, TomlFile,
+    dotted_table, insert_element, item_json, json_to_toml, list_beside, remove_element, remove_key,
+    set_key, set_value, sub_table, toml_to_json, SaveError, TomlFile,
 };
 use engine::config::Subtype;
 use engine::publish::{Claim, FileLock, NotWrittenReason, Observation, Outcome};
@@ -909,6 +909,11 @@ fn flatten(t: &dyn TableLike, prefix: &str, out: &mut Settings) {
             }
         }
     }
+}
+
+/// An element of a list of names that Tessalith can't read, and so leaves there (Note PV).
+fn no_text(v: &Value) -> bool {
+    !v.is_str()
 }
 
 fn strings(item: Option<&Item>) -> Vec<String> {
@@ -1812,10 +1817,8 @@ impl SetsDoc {
         strings(self.f.doc.get("project").and_then(|p| p.get("order")))
     }
     pub fn set_order(&mut self, ids: &[String]) {
-        let mut arr = Array::new();
-        for id in ids {
-            arr.push(id.as_str());
-        }
+        let old = self.f.doc.get("project").and_then(|p| p.get("order"));
+        let arr = list_beside(old, ids, no_text);
         self.set_project("order", Some(Value::Array(arr)));
     }
 
@@ -1854,45 +1857,83 @@ impl SetsDoc {
         out
     }
 
-    /// Note HF4: store `groups` as the `[[groups]]` tables (none left: the key goes). An unchanged list is no edit.
-    /// A group with no sets is dropped: a group goes with its last set. Writing also drops a repeated name (the
-    /// second table), so a hand-edited file with either is tidied by the next group edit.
+    /// Whether `groups` holds something else than `[[groups]]` tables, which a write would take the place of (Note PV).
+    pub fn groups_blocked(&self) -> bool {
+        let groups = self.f.doc.get(GROUPS);
+        groups.is_some_and(|g| !g.is_array_of_tables())
+    }
+
+    /// Note HF4: store `groups`, the ones `SetsDoc::groups` read with one edit made to them, as the `[[groups]]` tables (none
+    /// left: the key goes). A group goes with its last set. Only what the edit changed is written: a table that is not read
+    /// as a group, a set that is listed again and an element that is no text stay (Note PV).
     fn write_groups(&mut self, groups: &[SetGroup]) {
-        let groups: Vec<&SetGroup> = groups.iter().filter(|g| !g.sets.is_empty()).collect();
         let current = self.groups();
-        if self.read_only()
-            || (current.len() == groups.len() && current.iter().zip(&groups).all(|(a, b)| a == *b))
-        {
+        // Each group with its place in `current`: by its name, or by where it stands when it is renamed.
+        let place = |i: usize, g: &SetGroup| {
+            let same = current.iter().position(|c| same_id(&c.name, &g.name));
+            same.or_else(|| (current.len() == groups.len()).then_some(i))
+        };
+        let groups: Vec<(Option<usize>, &SetGroup)> = (groups.iter().enumerate())
+            .map(|(i, g)| (place(i, g), g))
+            .filter(|(at, g)| !g.sets.is_empty() || at.is_some_and(|c| current[c].sets.is_empty()))
+            .collect();
+        let equal =
+            groups.len() == current.len() && groups.iter().zip(&current).all(|((_, g), c)| *g == c);
+        if self.read_only() || self.groups_blocked() || equal {
             return;
         }
         let old = self.f.doc.get(GROUPS).and_then(Item::as_array_of_tables);
         let old: Vec<Table> = old.into_iter().flatten().cloned().collect();
-        let name = |t: &Table| t.get("name").and_then(Item::as_str).map(str::to_owned);
-        let mut tables = ArrayOfTables::new();
-        for (i, g) in groups.iter().enumerate() {
-            // The table there keeps its comments; a renamed group is in its place.
-            let same = |t: &&Table| name(t).is_some_and(|n| same_id(&n, &g.name));
-            let renamed = || old.get(i).filter(|_| old.len() == groups.len());
-            let mut t =
-                (old.iter().find(same).or_else(renamed)).map_or_else(Table::new, Table::clone);
-            if name(&t).as_ref() != Some(&g.name) {
+        let table = |c: &SetGroup| {
+            let named = |t: &Table| t.get("name")?.as_str().map(|n| same_id(n, &c.name));
+            old.iter().position(|t| named(t) == Some(true))
+        };
+        let tables: Vec<Option<usize>> = current.iter().map(table).collect();
+        let holds = |g: &SetGroup, s: &str| g.sets.iter().any(|x| same_id(x, s));
+        // Left where it is listed again, a set that is taken out of its group would be in that one.
+        let moved = |s: &str| {
+            let was = current.iter().position(|g| holds(g, s));
+            let now = groups.iter().find(|(_, g)| holds(g, s));
+            now.map(|(at, _)| *at) != was.map(Some)
+        };
+        let mut out: Vec<(Option<usize>, Table)> = vec![];
+        for (at, g) in &groups {
+            let was = at.map(|c| &current[c]);
+            let from = at.and_then(|c| tables[c]);
+            let mut t = from.map_or_else(Table::new, |i| old[i].clone());
+            if was.map(|c| &c.name) != Some(&g.name) {
                 set_value(&mut t, "name", Value::from(g.name.as_str()));
             }
-            let mut arr = Array::new();
-            for s in &g.sets {
-                arr.push(s.as_str());
+            let again = |s: &str| !holds(g, s);
+            let listed = strings(t.get("sets"));
+            if was.map(|c| &c.sets) != Some(&g.sets) || listed.iter().any(|s| again(s) && moved(s))
+            {
+                let stays = |v: &Value| v.as_str().is_none_or(|s| again(s) && !moved(s));
+                let sets = list_beside(t.get("sets"), &g.sets, stays);
+                set_value(&mut t, "sets", Value::Array(sets));
             }
-            set_value(&mut t, "sets", Value::Array(arr));
-            if g.excluded {
-                set_value(&mut t, "excluded", Value::from(true));
-            } else {
-                t.remove("excluded");
+            if was.is_some_and(|c| c.excluded) != g.excluded {
+                if g.excluded {
+                    set_value(&mut t, "excluded", Value::from(true));
+                } else {
+                    t.remove("excluded");
+                }
             }
-            tables.push(t);
+            out.push((from, t));
         }
-        if tables.is_empty() {
+        for (i, t) in old.iter().enumerate() {
+            if !tables.contains(&Some(i)) {
+                let before = out
+                    .iter()
+                    .rposition(|(from, _)| from.is_some_and(|f| f < i));
+                out.insert(before.map_or(0, |p| p + 1), (Some(i), t.clone()));
+            }
+        }
+        if out.is_empty() {
             self.f.doc.remove(GROUPS);
         } else {
+            let mut tables = ArrayOfTables::new();
+            out.into_iter().for_each(|(_, t)| tables.push(t));
             self.f.doc.insert(GROUPS, Item::ArrayOfTables(tables));
         }
         self.f.touch();
@@ -2003,11 +2044,9 @@ impl SetsDoc {
         } else if keys.len() == n {
             return;
         }
-        let mut arr = Array::new();
-        for k in &keys {
-            arr.push(k.as_str());
-        }
-        self.set_project("no_set", (!keys.is_empty()).then_some(Value::Array(arr)));
+        let old = self.f.doc.get("project").and_then(|p| p.get("no_set"));
+        let arr = list_beside(old, &keys, no_text);
+        self.set_project("no_set", (!arr.is_empty()).then_some(Value::Array(arr)));
     }
 
     /// Review E2: the readable marks of `[project] intended`, in the order they were made.
@@ -2770,13 +2809,10 @@ impl SetsDoc {
 
     fn set_list(&mut self, id: &str, key: &str, items: &[String]) {
         let t = self.table_mut(id);
-        if items.is_empty() {
+        let arr = list_beside(t.get(key), items, no_text);
+        if arr.is_empty() {
             t.remove(key);
         } else {
-            let mut arr = Array::new();
-            for f in items {
-                arr.push(f.as_str());
-            }
             set_value(t, key, Value::Array(arr));
         }
         self.f.touch();

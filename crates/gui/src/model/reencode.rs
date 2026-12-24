@@ -1,6 +1,6 @@
 //! Note FI3: re-encoding a DDS input from the texture or bulk panel. Each edit writes the S6 `reencode` selector
 //! of the files' own `[files]` entries in `sdc.toml` as one undo step, then plans again.
-use super::file_tables::{deciding, RowTables, BLOCKED};
+use super::file_tables::{clear_own, deciding, Off, RowTables};
 use super::items::TextureItem;
 use super::AppModel;
 use crate::project::ProjectDoc;
@@ -14,21 +14,41 @@ thread_local! {
     static BLOCKER_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Turns the re-encoding of the DDS `k` on or off in the entry that decides it, if one of its own can.
-fn switch_reencode(p: &mut ProjectDoc, k: &str, on: bool) {
-    let tables = RowTables::Key(k.into());
-    if !on {
-        tables.clear(p, &[REENCODE_FIELD]);
+/// Where Stop has to write false for the DDS `k`: nowhere, unless an entry that isn't its own turns the re-encoding on.
+fn stop_table(p: &ProjectDoc, k: &str) -> Result<Option<String>, Off> {
+    let own = p.own_tables(k);
+    let mut others = p.matching_file_keys(k);
+    others.retain(|t| !own.contains(t));
+    others.sort_unstable();
+    if p.last_value(others.iter(), REENCODE_FIELD) != Some(json!(true)) {
+        return Ok(None);
     }
-    if (p.effective_value(k, REENCODE_FIELD) == Some(json!(true))) == on {
+    deciding(p, k, REENCODE_FIELD, true).map(Some)
+}
+
+/// Turns the re-encoding of the DDS `k` on or off in the entry that decides it. The caller has asked `why` or `stop_table`.
+fn switch_reencode(p: &mut ProjectDoc, k: &str, on: bool) {
+    if on {
+        if !is_on(p, k) {
+            RowTables::Key(k.into()).set(p, REENCODE_FIELD, &json!(true));
+        }
         return;
     }
-    if on {
-        tables.set(p, REENCODE_FIELD, &json!(true));
-    } else if let Ok(t) = deciding(p, k, REENCODE_FIELD, true) {
-        p.set_exact_file_value(&t, REENCODE_FIELD, &json!(false));
+    let Ok(table) = stop_table(p, k) else { return };
+    let mut own = p.own_tables(k);
+    own.retain(|t| {
+        Some(t) != table.as_ref() && p.exact_value(t, REENCODE_FIELD) == Some(json!(true))
+    });
+    clear_own(p, &own, &[REENCODE_FIELD]);
+    if let Some(t) = table {
+        p.pick_exact_file_value(&t, REENCODE_FIELD, &json!(false));
     }
 }
+
+fn is_on(p: &ProjectDoc, k: &str) -> bool {
+    p.effective_value(k, REENCODE_FIELD) == Some(json!(true))
+}
+
 impl AppModel {
     /// Items `reencode_blocker` has looked at on this thread (tests: a settled frame reads the cached answer).
     #[cfg(feature = "test-hooks")]
@@ -49,7 +69,13 @@ impl AppModel {
             self.status_line = why;
             return;
         }
-        let off = |k: &String| on.then(|| self.row_off(k, REENCODE_FIELD)).flatten();
+        let off = |k: &String| {
+            if on {
+                return self.row_off(k, REENCODE_FIELD);
+            }
+            let why = stop_table(self.project.as_ref()?, k).err()?;
+            Some(why.to_string())
+        };
         let blocked = keys.iter().find_map(|k| Some((k, off(k)?)));
         let keys: Vec<String> = keys.iter().filter(|k| off(k).is_none()).cloned().collect();
         if let Some((k, why)) = blocked {
@@ -75,22 +101,12 @@ impl AppModel {
         self.edit_docs(&label, Some(merge.clone()), true, |p, _| {
             keys.iter().for_each(|k| switch_reencode(p, k, on))
         });
-        let not_done = keys.iter().find(|k| self.reencode_on(k) != on).cloned();
-        if let Some(k) = not_done {
-            let doc = self.project.as_ref();
-            let why = doc.and_then(|p| deciding(p, &k, REENCODE_FIELD, !on).err());
-            let why = why.map_or_else(|| BLOCKED.to_string(), |w| w.to_string());
-            self.refuse(&k, REENCODE_FIELD, &why);
-        }
         self.reencode_follow = (on && self.history.pushes != pushes).then_some(merge);
     }
 
     /// Whether `sdc.toml` sets `reencode = true` for `key`.
     pub fn reencode_on(&self, key: &str) -> bool {
-        self.project
-            .as_ref()
-            .and_then(|p| p.effective_value(key, REENCODE_FIELD))
-            .is_some_and(|v| v == json!(true))
+        self.project.as_ref().is_some_and(|p| is_on(p, key))
     }
 
     /// Why DDS `key` cannot be re-encoded: another input the plan keeps already writes its output, so both would be

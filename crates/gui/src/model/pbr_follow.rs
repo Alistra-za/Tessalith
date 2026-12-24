@@ -169,6 +169,15 @@ impl AppModel {
         });
     }
 
+    /// The type's part of Reset all settings, PBR follow-on included: its text that can't be used stays (Note PV).
+    pub(super) fn clear_type_along(&mut self, label: &str, key: &str) {
+        let tables = self.row_tables(key, "subtype");
+        self.batch_edit(label, |m| {
+            m.edit(label, |p| tables.clear(p, &["subtype"]));
+            m.follow_subtype_pick(label, key, None);
+        });
+    }
+
     fn follow_subtype_pick(&mut self, label: &str, key: &str, new: Option<Subtype>) {
         let follow = self.follow_of(key, new);
         // Recorded members whose file is gone leave the list with a batch's first type change: what the batch adds is a
