@@ -16,14 +16,15 @@ Every later re-plan counts its files too. After your own edit the status line re
 
 ### When `sdc.toml` is rejected
 
-An `sdc.toml` that can't be parsed, or that the engine refuses (an unknown field, an unknown type), stops planning: a folder opens without textures, and an open one keeps those of its last plan. A banner shows the error, and the GUI stays read-only until you fix the file and press **Reload**; then the textures appear. When unsaved edits are the cause (yours, or ones restored after a crash), **Undo** takes them back, and until then nothing is saved or exported. Most out-of-range values aren't a rejection: they are reported per file as `CFG-INVALID` ([Diagnostic codes](Diagnostic-Codes.md)).
+An `sdc.toml` that isn't valid TOML, or that a newer version of Tessalith wrote, stops planning: a folder opens without textures, and an open one keeps those of its last plan. A banner shows the error, and the GUI stays read-only until you fix the file and press **Reload**; then the textures appear. When unsaved edits are the cause (yours, or ones restored after a crash), **Undo** takes them back, and until then nothing is saved or exported. <!-- D:PV10 --> A setting Tessalith can't use is no rejection: it is [skipped and listed](Project-Config.md#where-the-files-are). A number out of range is reported per file as `CFG-INVALID` ([Diagnostic codes](Diagnostic-Codes.md)).
 
 ### When a setting needs your choice
 
-Every export waits, **Export this NIF** included, while the user config holds [one of these settings](CLI-Reference.md#settings-that-need-your-choice) that Tessalith can't use, or while the preset you chose isn't there. A `target` or `preset` the project names itself counts instead of the user config's, so then nothing waits for that one. You can still edit and **Save**. The row in Problems and Review says what to do; hover it for the file.
+Every export waits, **Export this NIF** included, while `sdc.toml` or the user config holds [one of these settings](CLI-Reference.md#settings-that-need-your-choice) that Tessalith can't use, or while the preset you chose isn't there. A `target` or `preset` the project names itself counts instead of the user config's, so then nothing waits for that one. You can still edit and **Save**. The row in Problems and Review says what to do; hover it for the file.
 
 - **Mode or preset:** pick one. Clicking the value already shown counts.
-- **Anything else:** click **Open in editor**, fix or remove the line, then **Reload**.
+- **Use the default:** takes that text out of `sdc.toml`, as one undo step. <!-- D:PV6 -->
+- **Anything else:** set it where the row's button leads, or click **Open in editor**, fix or remove the line, then **Reload**.
 
 ## Header
 

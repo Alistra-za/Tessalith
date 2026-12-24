@@ -40,6 +40,12 @@
 - With **Also export as Vanilla** or **Also export as Complex material** on, the target mod can't be one of the folders the export writes, sit inside one or hold one. Picking such a mod is refused, and an overlap that comes later blocks the export. The folder that holds your mods can still be the Also location.
 - **Cancel** also stops the last step of an export with Also folders, the search for files it did not write. The export notes then list none of those files.
 - `sdc convert` with Also export: Ctrl-C during that search stops it too, and no `not written by this export` line is printed.
+- Tessalith now skips settings it doesn't know or can't use, and lists them, instead of refusing the file. This holds for `sdc.toml`, the user config and presets, so a file from an older version opens and keeps its text. The new code is `CFG-SKIPPED`.
+  - A setting that decides what is written, where, or how much is checked needs your choice before an export, for example `target`, `preset` or `[export] also` ([the list](docs/wiki/CLI-Reference.md#settings-that-need-your-choice)). `sdc convert` then exits 2 and says what to write. The GUI shows a red row; **Use the default** takes the text out.
+  - **A script that relied on exit 2 for a misspelt setting must look for `CFG-SKIPPED`.** `--set`, `--allow` and the other arguments are as strict as before.
+  - An `sdc.toml` that isn't valid TOML, or that a newer version wrote, stops planning until it is repaired. The GUI used to plan the folder with default settings.
+  - A preset that was refused for such a setting now loads, and its suffix aliases count. Files with those suffixes can get another type and output name than before.
+  - An edit leaves other settings that can't be used as they are, with their comments, or says which one is in the way.
 
 ## 3.6.0
 

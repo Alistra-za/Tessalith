@@ -32,7 +32,7 @@ The Helpers row says "not used" with the reason (`PACK-UNUSED-INPUT`). Each reas
 
 ### The GUI is read-only
 
-`sdc.toml` failed to load or was rejected. The banner names the problem: fix the file in a text editor and press **Reload**. If `sdc-project.toml` failed, only sets and the JSON are read-only; its red Problems row names the line and has **Open in editor** and **Reload**. A save refused because the file has Windows' read-only flag leaves a row with **Clear read-only flag**.
+`sdc.toml` was [rejected](GUI-Main-Window.md#when-sdctoml-is-rejected). The banner names the problem: fix the file in a text editor and press **Reload**. If `sdc-project.toml` failed, only sets and the JSON are read-only; its red Problems row names the line and has **Open in editor** and **Reload**. A save refused because the file has Windows' read-only flag leaves a row with **Clear read-only flag**.
 
 ### Why are the previews off?
 

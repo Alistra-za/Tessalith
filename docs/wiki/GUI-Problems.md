@@ -62,9 +62,9 @@ A row you must act on has its fix as a button.
 | *No texture set of the latest scan uses this texture* (grey) | No button: the set still exports. |
 | *Replaces {file} of the target mod in the load order* (an output the target mod already ships) | No button: the set still exports. Rename its outputs to keep the target's file ([Renaming](GUI-Bulk-and-Rename.md#renaming)). <!-- D:HL6 --> |
 | *Preset {id} was skipped: it clashes with {other} on aliases* | **Remove aliases from {id}**: [Presets and targets](Presets-and-Targets.md#checking-and-installing). |
-| *Preset {id} is not installed…* (or *was skipped*), when `sdc.toml` or the user config names it | **Choose preset…**. In `sdc.toml` you can also click **Use the default**, which takes only that text out. |
-| *User config: "{setting}" can't be used. Until you…* | [Nothing is exported while it waits](GUI-Main-Window.md#when-a-setting-needs-your-choice). **Choose mode…** or **Choose preset…**; for any other setting, **Open in editor**, then **Reload**. |
-| *User config: skipped "{setting}": …* (or *Preset {id}*) | Tessalith left this setting out and exports without it. Fix it in the file (hover for its path), or [mark the row](#mark-as-intended). |
+| *Preset {id} is not installed…* (or *was skipped*), when `sdc.toml` or the user config names it | **Choose preset…**, or **Use the default** when `sdc.toml` names it. |
+| *sdc.toml: "{setting}" can't be used. Until you…* (or *User config*) | [Nothing is exported while it waits](GUI-Main-Window.md#when-a-setting-needs-your-choice). **Use the default**, or set it: **Choose mode…**, **Choose preset…**, **Also options…**, or **Open in editor**, then **Reload**. |
+| *sdc.toml: skipped "{setting}": …* (or *User config*, *Preset {id}*) | Tessalith left this setting out and exports without it. Fix it in the file (hover for its path), or [mark the row](#mark-as-intended). |
 | *{n} saved settings name no file in this mode ({mode})* (grey, on Project; hover lists them) | **Entries ▾** lists each `[files]` entry with its own **Remove**; **Remove all** deletes every one as one undo step. [Before you remove one](#unmatched-files-entries). <!-- D:JI6 --> |
 
 **Remove from set**, **Delete set**, **Remove match**, **Turn off {feature}**, **Turn parallax off**, **Clear read-only flag**, **Clear recipe**, **Use the default** and **Remove aliases from {id}** run on a mouse click only. Enter and Space do nothing on them, so a key press never takes a file out of a set or switches a feature off. <!-- D:JO16 -->
