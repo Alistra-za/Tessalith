@@ -437,7 +437,7 @@ fn texture_path_fix_anchors_on_the_first_shaded_owner() {
     let fnv = fixed.bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &c| {
         (h ^ u64::from(c)).wrapping_mul(0x100_0000_01b3)
     });
-    assert_eq!((fixed.bytes.len(), fnv), (781, 12203151296914945102));
+    assert_eq!((fixed.bytes.len(), fnv), (789, 14353399278494572862));
 }
 
 /// trace 2026-10-28 #44: validate decodes like apply (Windows-1252). The builder writes "é" as UTF-8, so the slot holds

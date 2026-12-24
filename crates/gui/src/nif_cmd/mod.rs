@@ -1,14 +1,20 @@
 //! The NIF commands (`sdc nif`, Note KB): each walks its inputs, hands out one row per file and ends with a [`Done`].
 //! No egui and no `AppModel`: the hidden program runs them without a project.
+mod blocks;
+mod dump;
 pub mod files;
+mod out;
 mod read;
 pub mod rows;
 mod set;
 
+pub use blocks::{copy, remove};
+pub use dump::dump;
 use engine::api::CancelToken;
 use files::collect;
 use nif::edit::validate::validate;
 use nif::model::read_model;
+pub use out::WriteTo;
 use rows::{Done, Row, SetState, Usage};
 pub use set::{set, SetRequest};
 use std::path::{Path, PathBuf};
@@ -48,12 +54,7 @@ pub fn check(
 
 /// One [`Row::Diff`]. Differences are no failure.
 pub fn diff(old: &Path, new: &Path, row: &mut dyn FnMut(Row)) -> Result<Done, Usage> {
-    if let Some(dir) = [old, new].into_iter().find(|p| p.is_dir()) {
-        return Err(Usage {
-            text: format!("{}: a folder; name two .nif files", dir.display()),
-            ..Usage::default()
-        });
-    }
+    named_files(&[old, new])?;
     collect(&[old.to_path_buf(), new.to_path_buf()], false)?;
     let shown = |p: &Path| p.display().to_string();
     let read = |p: &Path| {
@@ -81,6 +82,14 @@ pub fn diff(old: &Path, new: &Path, row: &mut dyn FnMut(Row)) -> Result<Done, Us
     Ok(tally.done())
 }
 
+/// For a command that takes files alone.
+fn named_files(paths: &[&Path]) -> Result<(), Usage> {
+    match paths.iter().find(|p| p.is_dir()) {
+        Some(dir) => out::usage(format!("{}: a folder; name a .nif file", dir.display())),
+        None => Ok(()),
+    }
+}
+
 struct Tally(Done);
 
 impl Default for Tally {
@@ -102,8 +111,16 @@ impl Tally {
                 state: SetState::Refused(_),
                 ..
             }
+            | Row::Blocks {
+                state: SetState::Refused(_),
+                ..
+            }
             | Row::Failed { .. } => self.0.failed += 1,
             Row::Set {
+                state: SetState::Kept(_),
+                ..
+            }
+            | Row::Blocks {
                 state: SetState::Kept(_),
                 ..
             } => self.0.kept += 1,
