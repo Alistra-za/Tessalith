@@ -83,7 +83,7 @@ impl From<WriteError> for Refused {
 }
 
 /// Every block's links, or the first block that can't be read.
-fn all_links(h: &Header, b: &[u8], into: bool) -> Result<Vec<Links>, Refused> {
+pub(crate) fn all_links(h: &Header, b: &[u8], into: bool) -> Result<Vec<Links>, Refused> {
     h.check_file_length(b)?;
     let one = |i| {
         links(h, b, i).map_err(|e| Refused::RawBlock {
@@ -134,7 +134,7 @@ fn can_be_empty(kind: &[u8], link: &Link) -> bool {
     link.owns && plain && field
 }
 
-fn name_of(h: &Header, b: &[u8], block: usize) -> Vec<u8> {
+pub(crate) fn name_of(h: &Header, b: &[u8], block: usize) -> Vec<u8> {
     let name = read_net(h, b, block).ok().and_then(|n| h.string(n.name));
     name.unwrap_or_default().to_vec()
 }

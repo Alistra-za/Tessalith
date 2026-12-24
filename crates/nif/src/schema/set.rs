@@ -73,6 +73,32 @@ pub fn text(strings: &[Vec<u8>], n: &Node) -> Option<String> {
     Some(all?.join(","))
 }
 
+/// `(path, value)` of every single value, as [`set`] takes them; a link by its block number.
+pub fn leaves(strings: &[Vec<u8>], v: &[Node]) -> Vec<(String, String)> {
+    fn add(strings: &[Vec<u8>], v: &[Node], up: &str, out: &mut Vec<(String, String)>) {
+        for (i, n) in v.iter().enumerate() {
+            let path = match (n.name, up) {
+                ("", _) => format!("{up}[{i}]"),
+                (name, "") => name.to_string(),
+                (name, up) => format!("{up}.{name}"),
+            };
+            match &n.value {
+                Value::Struct(v) if n.ty != TEXT => add(strings, v, &path, out),
+                Value::Array { items, .. } => add(strings, items, &path, out),
+                Value::Bitfield { members, .. } => out.extend(members.iter().map(|(name, v)| {
+                    let value = plain(strings, v).unwrap_or_default();
+                    (format!("{path}.{name}"), value)
+                })),
+                Value::Ref { to, .. } => out.push((path, to.to_string())),
+                _ => out.push((path, text(strings, n).unwrap_or_default())),
+            }
+        }
+    }
+    let mut out = vec![];
+    add(strings, v, "", &mut out);
+    out
+}
+
 /// The numbers of a struct or array, when it has nothing else, not too many, and no count among them.
 fn numbers(n: &Node) -> Option<Vec<&Node>> {
     let v = match &n.value {

@@ -113,3 +113,52 @@ fn a_file_that_does_not_read_is_an_error() {
     assert!(diff(&b, &b[..b.len() - 9]).is_err());
     assert!(diff(b"no nif", &b).is_err());
 }
+
+#[test]
+fn every_block_type_names_its_fields() {
+    let body = scenes::blank("bhkRigidBody", &[], None);
+    let mut n = builder::Nif::new(100);
+    n.string("x");
+    n.block("bhkRigidBody", body);
+    n.block("BSShaderTextureSet", scenes::texset(&["a"]));
+    let b = n.bytes();
+    let changed = |sets: &[(&str, &str)]| {
+        let mut d = NifDoc::open(&b).unwrap();
+        for (path, v) in sets {
+            assert_eq!(nif::schema::set(&mut d, 0, path, v), Ok(true));
+        }
+        only(diff(&b, &d.bytes()).unwrap()).change
+    };
+    let mass = "Rigid Body Info.Mass";
+    let want = Change::Fields(vec![field(mass, Some("0"), Some("5"))]);
+    assert_eq!(changed(&[(mass, "5")]), want);
+    // The effect shader and the transform by the names `set` has.
+    let fx = scenes::effects(100);
+    let mut d = NifDoc::open(&fx).unwrap();
+    nif::schema::set(&mut d, 3, "Base Color Scale", "2").unwrap();
+    nif::schema::set(&mut d, 0, "Name", "Top").unwrap();
+    let d = diff(&fx, &d.bytes()).unwrap();
+    let fields = |i: usize| d.blocks[i].change.clone();
+    assert_eq!(
+        fields(0),
+        Change::Fields(vec![field("name", Some("Root"), Some("Top"))])
+    );
+    let want = vec![field("base_color_scale", Some("1"), Some("2"))];
+    assert_eq!(fields(1), Change::Fields(want));
+}
+
+/// A rewritten list of numbers is no list of names to read.
+#[test]
+fn many_changes_stay_bytes() {
+    let ints = |v: i32| {
+        let mut w = builder::W::default().i32(-1).u32(40);
+        for _ in 0..40 {
+            w = w.i32(v);
+        }
+        let mut n = builder::Nif::new(100);
+        n.block("NiIntegersExtraData", w.0);
+        n.bytes()
+    };
+    let c = only(diff(&ints(1), &ints(2)).unwrap()).change;
+    assert_eq!(c, Change::Bytes { was: 168, now: 168 });
+}

@@ -13,17 +13,6 @@ fn one(kind: &str, bsver: u32, body: Vec<u8>) -> Vec<u8> {
     n.bytes()
 }
 
-fn effect(source: &str, greyscale: &str) -> Vec<u8> {
-    // flags, offset and scale, source, clamp mode and its three bytes, falloff, colour, scale, depth, greyscale
-    let w = W::default()
-        .raw(&scenes::net(0).0)
-        .u32(0x8000_0000)
-        .u32(0x21);
-    let w = w.fs(&[0.0, 0.0, 1.0, 1.0]).sized(source);
-    let w = w.u8(3).u8(255).u8(0).u8(0).fs(&[1.0, 1.0, 0.0, 0.0]);
-    w.fs(&[1.0; 4]).f(1.0).f(100.0).sized(greyscale).0
-}
-
 /// Two vertices with a position and a half-float UV, no triangles.
 fn vertices() -> Vec<u8> {
     let w = scenes::avobj(scenes::net(0))
@@ -40,7 +29,11 @@ fn vertices() -> Vec<u8> {
 /// `scenes::all()` and what it lacks: an effect shader, vertices, a body, a palette of two, bits that are no number.
 fn files() -> Vec<Vec<u8>> {
     let mut v = scenes::all();
-    v.push(one("BSEffectShaderProperty", 100, effect("a.dds", "")));
+    v.push(one(
+        "BSEffectShaderProperty",
+        100,
+        scenes::effect("a.dds", ""),
+    ));
     v.push(one("BSTriShape", 100, vertices()));
     v.push(one(
         "bhkRigidBody",
@@ -180,7 +173,11 @@ fn value(d: &NifDoc, path: &str) -> String {
 
 #[test]
 fn each_kind_of_value_is_taken() {
-    let b = one("BSEffectShaderProperty", 100, effect("a.dds", "g.dds"));
+    let b = one(
+        "BSEffectShaderProperty",
+        100,
+        scenes::effect("a.dds", "g.dds"),
+    );
     let mut d = NifDoc::open(&b).unwrap();
     let long = "textures\\".repeat(30) + "b.dds";
     for (path, new, field, now) in [
@@ -330,7 +327,7 @@ fn a_value_the_layout_depends_on_is_refused() {
         no("NiNode", scenes::node(0, &[], &[-1]), "Num Children", "0"),
         SetError::Layout
     );
-    let e = effect("a.dds", "");
+    let e = scenes::effect("a.dds", "");
     assert_eq!(
         no("BSEffectShaderProperty", e, "Source Texture.Length", "4"),
         SetError::Layout
@@ -339,7 +336,7 @@ fn a_value_the_layout_depends_on_is_refused() {
 
 #[test]
 fn what_is_no_single_value_is_refused() {
-    let fx = || effect("a.dds", "");
+    let fx = || scenes::effect("a.dds", "");
     let kind = "BSEffectShaderProperty";
     assert_eq!(no(kind, fx(), "Controller", "0"), SetError::Link);
     assert_eq!(
@@ -379,7 +376,7 @@ fn what_is_no_single_value_is_refused() {
 
 #[test]
 fn a_wrong_path_gives_the_names_there_are() {
-    let b = one("BSEffectShaderProperty", 100, effect("a.dds", ""));
+    let b = one("BSEffectShaderProperty", 100, scenes::effect("a.dds", ""));
     let mut d = NifDoc::open(&b).unwrap();
     let mut at = |path: &str| match set(&mut d, 0, path, "1").unwrap_err() {
         SetError::Path(p) => (p.at, p.known),
