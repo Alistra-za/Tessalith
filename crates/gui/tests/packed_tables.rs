@@ -30,7 +30,7 @@ const WEIGHTS: &str = "encoder.bc7_weights";
 const ACK: Code = Code::LossAlphaData;
 
 /// The packed sets `rock`, `rock_rmaos.v2`, `iron` and `tin` and a lone diffuse, with `more` in `sdc.toml`.
-fn project(dir: &Path, more: &str) -> AppModel {
+pub(crate) fn project(dir: &Path, more: &str) -> AppModel {
     project_as(dir, "bc7", more)
 }
 
@@ -599,7 +599,9 @@ fn a_recipe_in_a_shared_table_refuses_the_pick() {
     let before = text(&m);
     let why = m.set_packing_recipe(ZINC, PackRecipe::Rmaos);
     idle(&mut m);
-    assert!(why.is_some_and(|w| w.contains("also matches another texture")));
+    let named =
+        "The [files] table \"pbr/zinc_rfaos\" in sdc.toml that also matches another texture";
+    assert!(why.is_some_and(|w| w.contains(named)));
     assert_eq!(text(&m), before);
 }
 

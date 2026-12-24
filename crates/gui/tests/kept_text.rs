@@ -285,6 +285,15 @@ fn changed_at<'a>(text: &str, now: &str, paths: &'a [Vec<String>]) -> Vec<&'a Ve
     paths.iter().filter(|p| !same(p)).collect()
 }
 
+/// Whether `p` is one of the two names of the guard's A in a `text` that has both: each is a fault only beside the other.
+pub(crate) fn twin(text: &str, p: &[String]) -> bool {
+    let at = p.join(".");
+    let both = text.contains("exact_opaque") && text.contains("channel_guard");
+    both && ["alpha.exact_opaque", "encoder.channel_guard.a"]
+        .iter()
+        .any(|name| at.ends_with(name))
+}
+
 /// The table test's own check. Catches one that looks at the names and the comments alone.
 #[test]
 fn a_changed_value_that_cannot_be_used_is_seen() {
@@ -295,6 +304,15 @@ fn a_changed_value_that_cannot_be_used_is_seen() {
     let paths = [path];
     assert_eq!(changed_at(text, &now, &paths), [&paths[0]]);
     assert!(changed_at(text, text, &paths).is_empty());
+
+    let guard = |c: &str| {
+        let at = ["files", "g/a.png", "encoder", "channel_guard", c];
+        at.map(String::from).to_vec()
+    };
+    let text = "[files.\"g/a.png\"]\nalpha.exact_opaque = true\nencoder.channel_guard.a = false\n";
+    assert!(twin(text, &guard("a")));
+    assert!(!twin(text, &guard("r")), "R has one name");
+    assert!(!twin("encoder.channel_guard.a = [\"?\"]", &guard("a")));
 }
 
 /// Every kind of edit over every fault the engine's tests know, and over each setting with a value none takes. The lines
@@ -396,8 +414,7 @@ fn every_edit_keeps_the_text_it_is_not_for() {
             std::fs::write(file.join("sdc.toml"), &now).unwrap();
             let p = ProjectDoc::open(&file);
             let left: Vec<_> = p.skipped().iter().map(|s| s.path.clone()).collect();
-            // One of two spellings of one setting is a fault only beside the other.
-            let twin = |p: &[String]| p.concat().contains("channel_guard");
+            let twin = |p: &[String]| twin(&text, p);
             let field = match *what {
                 "pick" => "alpha.threshold",
                 "reset all" => "none",

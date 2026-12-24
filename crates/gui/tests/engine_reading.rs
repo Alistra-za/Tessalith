@@ -263,3 +263,159 @@ fn a_preset_row_indexes_no_texture() {
     let (rows, indexes) = calls(&mut m, &fills);
     assert!(rows == 1 && indexes <= 1, "{rows} {indexes}");
 }
+
+/// The entry in small letters decides the DDS, and it can be written. Catches a refusal for the text at the other name.
+#[test]
+fn re_encode_writes_the_entry_that_decides() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    let dds = "A.dds";
+    support::bc1_dds(&d.path().join("textures").join(dds));
+    let text = format!("[files]\n\"{dds}\" = 5\n\n[files.\"a.dds\"]\nreencode = false\n\n{TYPED}");
+    project_text(&mut m, d.path(), &text);
+    m.set_reencode(&[dds.to_string()], true);
+    idle(&mut m);
+    let now = text_of(&m);
+    assert!(m.reencode_on(dds), "{now}");
+    assert!(m.item(dds).unwrap().job.is_some(), "{now}");
+    assert_eq!(now, text.replace("reencode = false", "reencode = true"));
+}
+
+/// Catches a comment beside the last element that ends up beside the one added after it.
+#[test]
+fn an_added_element_takes_no_comment_of_another() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    let vanilla = "\"vanilla\", # Required by the Vanilla release\n";
+    let text = format!("[export]\nalso = [{vanilla}]\n\n{TYPED}");
+    project_text(&mut m, d.path(), &text);
+    m.set_also_tick(AlsoTarget::Cm, true);
+    m.save().unwrap();
+    let now = std::fs::read_to_string(d.path().join("textures/sdc.toml")).unwrap();
+    assert!(now.contains(&format!("also = [{vanilla}")), "{now}");
+    let p = ProjectDoc::open(&d.path().join("textures"));
+    let also = [AlsoTarget::Vanilla, AlsoTarget::Cm];
+    assert_eq!(p.export_config().also, also, "{now}");
+}
+
+/// Catches the comments of an inline table over several lines that go with it, in a replacement and in a removal.
+#[test]
+fn an_inline_table_over_lines_leaves_its_comments() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    let text = "[files.\"g/a.png\"]\nsubtype = \"diffuse\"\nformat = {\n  # Check the original export before changing this\n  name = \"bc7\", # beside\n  more = { x = 1, # deep\n  },\n  # last\n}\nencoder = {\n  # why\n  effort = \"max\",\n  bc7_weights = \"alpha4\", # kept\n}\n\n[files.\"g/a_n.png\"]\nsubtype = \"normal\"\n";
+    let notes = [
+        "# Check the original export before changing this",
+        "# beside",
+        "# deep",
+        "# last",
+    ];
+    type Edit = fn(&mut AppModel);
+    let edits: [(Edit, &[&str], Option<serde_json::Value>); 3] = [
+        (
+            |m| m.set_format("g/a.png", Format::Bc1, ColorTag::Unorm),
+            &notes,
+            Some(json!("bc1")),
+        ),
+        (|m| m.clear_field("g/a.png", "format"), &notes, None),
+        (
+            |m| m.clear_field("g/a.png", "encoder.effort"),
+            &["# why", "# kept"],
+            None,
+        ),
+    ];
+    for (n, (edit, notes, want)) in edits.into_iter().enumerate() {
+        project_text(&mut m, d.path(), text);
+        assert_eq!(text_of(&m), text, "guard");
+        edit(&mut m);
+        assert_ne!(text_of(&m), text, "guard: {n}");
+        m.save().unwrap();
+        let now = std::fs::read_to_string(d.path().join("textures/sdc.toml")).unwrap();
+        for note in notes {
+            let there = now.lines().any(|l| l.contains(note));
+            assert!(there, "{n}: {note}\n{now}");
+        }
+        let p = ProjectDoc::open(&d.path().join("textures"));
+        assert!(!p.read_only(), "{now}");
+        assert_eq!(p.file_value("g/a.png", "format"), want, "{now}");
+    }
+}
+
+/// The lists of `sdc-project.toml`, through Save. Catches one written anew, without the comments in it or with one beside
+/// another element.
+#[test]
+fn the_lists_of_the_sets_file_keep_their_comments() {
+    use sdc_gui::model::set_groups::GroupTarget;
+    use sdc_gui::sets_doc::SetsDoc;
+    let list = |key: &str| {
+        format!("{key} = [\n  \"landscape/leaf\", # Keep ahead of the rock overrides\n  # the rock\n  \"landscape/rock01\", # wet\n]\n")
+    };
+    let text = format!(
+        "[project]\n{}{}{}{}",
+        list("order"),
+        list("no_set"),
+        list("auto_pbr"),
+        list("auto_data")
+    ) + "\n# mine\n[[groups]]\nname = \"G\" # name\nsets = [\n  \"landscape/leaf\", # leaf\n  \"landscape/rock01\",\n]\n";
+    let ids = |l: &[&str]| -> Vec<String> { l.iter().map(|s| s.to_string()).collect() };
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("sdc-project.toml"), &text).unwrap();
+    let mut s = SetsDoc::open(d.path());
+    let turned = ids(&["landscape/rock01", "landscape/leaf"]);
+    s.set_order(&turned);
+    s.set_no_set("landscape/new", true);
+    s.set_auto_pbr(&ids(&[
+        "landscape/leaf",
+        "landscape/rock01",
+        "landscape/new",
+    ]));
+    s.set_auto_data(&ids(&["landscape/rock01"]));
+    let group = GroupTarget::Existing("G".into());
+    s.move_to_group(&ids(&["landscape/new"]), &group);
+    s.save(false).unwrap();
+    let now = std::fs::read_to_string(d.path().join("sdc-project.toml")).unwrap();
+    let s = SetsDoc::open(d.path());
+    assert_eq!(s.order(), turned, "{now}");
+    assert_eq!(s.no_set().len(), 3, "{now}");
+    assert_eq!(s.auto_pbr().len(), 3, "{now}");
+    assert_eq!(s.auto_data().len(), 1, "{now}");
+    let order = "order = [\n  # the rock\n  \"landscape/rock01\", # wet\n  \"landscape/leaf\", # Keep ahead of the rock overrides\n]\n";
+    assert!(now.contains(order), "{now}");
+    for key in ["no_set", "auto_pbr"] {
+        let old = list(key);
+        let grown = old.replace("\n]\n", "\n  \"landscape/new\"");
+        assert!(now.contains(&grown), "{key}: {now}");
+    }
+    let count = now.matches("# Keep ahead of the rock overrides").count();
+    assert_eq!(count, 4, "{now}");
+    for kept in [
+        "# mine\n[[groups]]",
+        "name = \"G\" # name",
+        "\"landscape/leaf\", # leaf",
+    ] {
+        assert!(now.contains(kept), "{kept}: {now}");
+    }
+    assert_eq!(s.groups()[0].sets.len(), 3, "{now}");
+}
+
+/// Catches the search for the project's preset choice made again on every frame.
+#[test]
+fn the_shown_preset_is_looked_up_once() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    project_text(
+        &mut m,
+        d.path(),
+        &format!("preset = \"ghost\"\n{TYPED}formt = 1\n"),
+    );
+    let shown = m.shown_preset();
+    let before = hot_calls(Hot::PresetScans);
+    for _ in 0..5 {
+        assert_eq!(m.shown_preset(), shown);
+    }
+    assert_eq!(hot_calls(Hot::PresetScans), before);
+    // A name the document gives now is the project's own, before any plan.
+    m.project.as_mut().unwrap().set_preset(Some("cs-compact"));
+    assert_eq!(m.shown_preset().as_deref(), Some("cs-compact"));
+}

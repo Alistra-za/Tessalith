@@ -151,6 +151,9 @@ impl PartialEq for HoldKey {
 /// `AppModel::skipped_settings`, beside the plan's list and the document's that it joins.
 type JoinedSkips = [Arc<[Skipped]>; 3];
 
+/// `AppModel::open_project_presets`, beside the list it is of.
+type OpenPresets = (Arc<[Skipped]>, Arc<[Skipped]>);
+
 /// Why a plan runs. An open starts with "Planning…" and then counts "Analysing n / m files…"; a re-plan after the
 /// user's edit says "Re-checking after your change"; every other re-plan, Undo and Redo included, says "Re-checking".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -405,11 +408,13 @@ pub enum Hot {
     RefusalTests,
     /// The index of every texture by its names, for the rows of settings that can't be used.
     NameIndexes,
+    /// The settings looked through for the project's preset choice.
+    PresetScans,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 18] = const { [const { std::cell::Cell::new(0) }; 18] };
+    static HOT: [std::cell::Cell<u64>; 19] = const { [const { std::cell::Cell::new(0) }; 19] };
 }
 
 #[cfg(feature = "test-hooks")]
@@ -1469,6 +1474,7 @@ pub struct AppModel {
     /// Note PV: `PlanView::skipped` of the last full plan.
     plan_skipped: Arc<[Skipped]>,
     joined_skips: std::cell::RefCell<Option<JoinedSkips>>,
+    open_presets: std::cell::RefCell<Option<OpenPresets>>,
     choice_rows: std::cell::RefCell<bottom::ChoiceRows>,
     hold_cache: std::cell::RefCell<Option<(HoldKey, Option<String>)>>,
     /// Export was clicked while sources had changed: it starts when the fresh plan arrives.
@@ -1919,6 +1925,7 @@ impl AppModel {
             fuzz_note: None,
             plan_skipped: Default::default(),
             joined_skips: Default::default(),
+            open_presets: Default::default(),
             choice_rows: Default::default(),
             hold_cache: Default::default(),
             last_inputs: None,
@@ -4080,7 +4087,7 @@ impl AppModel {
                 let written = m
                     .project
                     .as_ref()
-                    .is_some_and(|p| p.file_value(k, "subtype").is_some());
+                    .is_some_and(|p| p.effective_value(k, "subtype").is_some());
                 if !written {
                     m.decide(k, Answer::Subtype(*st));
                 }
@@ -4090,20 +4097,16 @@ impl AppModel {
         if refused.is_empty() {
             return;
         }
-        let doc = self.project.as_ref();
-        let places: Vec<String> = refused
+        let reasons: Vec<String> = refused
             .iter()
-            .filter_map(|(k, f)| {
-                let table = doc?.file_table_key(k).unwrap_or_else(|| k.clone());
-                doc?.blocked_at(&file_tables::place(&table, f))
-            })
+            .filter_map(|(k, f)| self.row_off(k, f))
             .collect();
         let (n, of) = (refused.len(), picks.len());
         let mut text = format!("{n} of {of} suggestions not accepted.");
-        if let Some(place) = places.first() {
-            let _ = write!(text, " {}", file_tables::unusable(place));
+        if let Some(why) = reasons.first() {
+            let _ = write!(text, " {why}");
         }
-        if places.len() < n {
+        if reasons.len() < n {
             text.push_str(" Pick a type on each texture still listed to see why.");
         }
         self.messages.notify(messages::Severity::Warning, text);
@@ -4212,7 +4215,7 @@ impl AppModel {
     fn begin_batch(&mut self) {
         let cubes = self.cube_face_keys();
         let entries = self.project.as_ref().map_or_else(Vec::new, |p| {
-            cubes.iter().map(|(k, _)| p.entry_fields(k)).collect()
+            cubes.iter().map(|(k, _)| p.own_fields(k)).collect()
         });
         self.batch_once = Some(BatchOnce {
             cubes,
@@ -5853,7 +5856,7 @@ impl AppModel {
         // entry (its +X face) is repeated on the other five face entries, inside the same step.
         let cubes = self.cube_face_keys();
         self.record_doc_edit(label, merge, replan, move |p, s| {
-            let before: Vec<_> = cubes.iter().map(|(k, _)| p.entry_fields(k)).collect();
+            let before: Vec<_> = cubes.iter().map(|(k, _)| p.own_fields(k)).collect();
             f(p, s);
             for ((k, others), b) in cubes.iter().zip(&before) {
                 p.copy_entry_changes(k, b, others);
@@ -6075,7 +6078,7 @@ impl AppModel {
                 .is_some_and(|p| !matches!(p, engine::policy::Provenance::Builtin));
         let current = !(changed || self.full_plan_pending() || self.plan_failed);
         if let Some(why) = self.row_off(item_key, row) {
-            return self.refuse(item_key, row, why);
+            return self.refuse(item_key, row, &why);
         }
         let tables = self.row_tables(item_key, row);
         let label = format!("Change {}", bulk::field_label(row));
@@ -6794,7 +6797,7 @@ impl AppModel {
             return;
         }
         if let Some(why) = self.row_off(item, "format") {
-            return self.refuse(item, "format", why);
+            return self.refuse(item, "format", &why);
         }
         let tables = self.row_tables(item, "format");
         self.edit("Format", move |p| {
@@ -6891,7 +6894,7 @@ impl AppModel {
     /// Note JI5: the diffuse slot row's alpha type, written to the item's own `alpha.policy` in one step.
     pub fn set_alpha(&mut self, item: &str, p: AlphaPolicy) {
         if let Some(why) = self.row_off(item, "alpha.policy") {
-            return self.refuse(item, "alpha.policy", why);
+            return self.refuse(item, "alpha.policy", &why);
         }
         if p == AlphaPolicy::Data && self.data_pick_unlists("Alpha", item) {
             return;
@@ -6937,7 +6940,7 @@ impl AppModel {
             }
         }
         if let Some(why) = self.row_off(item_key, field) {
-            return self.refuse(item_key, field, why);
+            return self.refuse(item_key, field, &why);
         }
         if !self.format_write_ok(item_key, field, &value) {
             self.note_refused(item_key, field);
@@ -7050,7 +7053,7 @@ impl AppModel {
             Answer::Subtype(_) => return,
         };
         if let Some(why) = self.row_off(item_key, field) {
-            return self.refuse(item_key, field, why);
+            return self.refuse(item_key, field, &why);
         }
         let tables = self.row_tables(item_key, field);
         self.edit("Decide", move |p| tables.set(p, field, &value));
@@ -7159,18 +7162,34 @@ impl AppModel {
     /// before the first. What a pick writes is told by `project_preset`.
     pub fn shown_preset(&self) -> Option<String> {
         let own = self.project_preset();
-        let unusable = self.skipped_settings().iter().any(|s| {
-            s.origin == Origin::Project
-                && s.choice == Some(ChoiceId::Preset)
-                && s.is_open()
-                // A plan's word on a preset the project no longer names is old.
-                && own.as_ref().is_none_or(|p| s.written.contains(p.as_str()))
-        });
+        // A plan's word on a preset the project no longer names is old.
+        let named = |s: &Skipped| own.as_ref().is_none_or(|p| s.written.contains(p.as_str()));
+        let unusable = self.open_project_presets().iter().any(named);
         if unusable {
             return Some(self.batch_preset.clone()).filter(|p| !p.is_empty());
         }
         own.or_else(|| self.inherited_preset.clone())
             .or_else(|| Some(default_preset_for(self.target).to_string()))
+    }
+
+    /// The open choices of `skipped_settings` that are the project's preset, looked for once per list: the header asks on
+    /// every frame.
+    fn open_project_presets(&self) -> Arc<[Skipped]> {
+        let list = self.skipped_settings();
+        let mut kept = self.open_presets.borrow_mut();
+        if let Some((of, open)) = &*kept {
+            if Arc::ptr_eq(of, &list) {
+                return open.clone();
+            }
+        }
+        #[cfg(feature = "test-hooks")]
+        hot(Hot::PresetScans);
+        let preset = |s: &&Skipped| {
+            s.origin == Origin::Project && s.choice == Some(ChoiceId::Preset) && s.is_open()
+        };
+        let open: Arc<[Skipped]> = list.iter().filter(preset).cloned().collect();
+        *kept = Some((list, open.clone()));
+        open
     }
 
     /// Note PV: every setting Tessalith left out, for the rows and the export's gate: the project's as the document is

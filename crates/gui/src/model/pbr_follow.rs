@@ -67,9 +67,7 @@ impl AppModel {
         if new.is_some() && self.packed_job(key).is_some() {
             return self.refuse(key, "subtype", PACKED_TYPE);
         }
-        // Before the step: a recipe that follows a type nobody could write would stay behind.
-        let off = new.and_then(|_| self.row_off(key, "subtype").map(String::from));
-        if let Some(why) = off.or_else(|| self.type_change_off(key, new, &|| self.view_index())) {
+        if let Some(why) = self.type_change_off(key, new, &|| self.view_index()) {
             return self.refuse(key, "subtype", &why);
         }
         // E8: a choice that takes may make a set; the settled plan says (`note_new_sets`). The listed cards are read
@@ -104,14 +102,19 @@ impl AppModel {
         self.edit_subtype_alone(label, key, new);
     }
 
-    /// Why the texture `key` cannot take the type `new`: the packed output's recipe has to follow it and has no table to go
-    /// to (Note PU). `index` gives the `view_index`, which a caller with many keys builds once.
+    /// Why the texture `key` cannot take the type `new`: no table of its own would decide it, or the packed output's recipe
+    /// has to follow it and has none to go to (Note PU). `index` gives the `view_index`, which a caller with many keys builds once.
     pub(super) fn type_change_off(
         &self,
         key: &str,
         new: Option<Subtype>,
         index: &dyn Fn() -> Arc<ViewIndex>,
     ) -> Option<String> {
+        if new.is_some() && self.packed_job(key).is_none() {
+            if let Some(why) = self.row_off(key, "subtype") {
+                return Some(why);
+            }
+        }
         let (packed, recipe) = self.packed_recipe_follow(key, new, index)?;
         self.recipe_off(&packed, recipe)
     }

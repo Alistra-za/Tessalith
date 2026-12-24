@@ -3891,6 +3891,8 @@ Part 3 of the NIF commands (Notes KB, KC), all of it in `set`. Functions only, l
 **Editing**
 
 - **PV9 One gate for every edit: it replaces only the text of its own setting.** Anything else that can't be used stays as it is, or the whole edit is refused and the message names the place. The user's own pick or reset of that very setting replaces it.
+  - The edit goes to the entry that decides (`file_tables::deciding`, asked before the edit and by it): the last of the texture's own entries that has the setting, else one the engine applies after it. Where another entry would still decide, or text that can't be used stands in the way, the whole edit is refused and the message names that entry. So a recipe never follows a type that has no effect, and a channel never loses its old source to one.
+  - One place replaces a value (`project::set_value_or`), in `sdc-project.toml` too: a list keeps the comments beside and above each element with it, also when the order changes, and the comments inside anything else go above the setting.
   - A write of Tessalith's own (recorded types, type follow, automatic Data, the format clean-up, a preset pin, mesh evidence) leaves the whole entry alone when it holds such text (`file_tables::spared`).
   - Within one undo step the list of what can't be used stays as it was at the start (`freeze`), so a bulk edit reads the file once.
   - `allow` and `[export]` are changed in place, with their comments and order. An `allow` that isn't a list of codes takes no acknowledgement. A cube's other faces take a single changed code, not the list.

@@ -1,7 +1,7 @@
 //! Item 22 (DECISIONS AG118-AG120): the size of the DDS a job writes, from the engine's own size rules
 //! (`resize::target_dims`, `mips::level_count`, `DdsPixelFormat::level_size`, `resolve_header`). A compressed
 //! size is also its video memory, so the totals are labelled "≈ VRAM".
-use super::file_tables::FileTables;
+use super::file_tables::{FileTables, Off};
 use crate::model::AppModel;
 use crate::project::ProjectDoc;
 use engine::config::{Format, Profile, ResizeMode, ResizeRelativeTo};
@@ -259,7 +259,10 @@ fn beats_pick(doc: &ProjectDoc, table: &str) -> bool {
 
 /// The table a size pick writes in `doc`, or why there is none.
 pub(super) fn size_write(doc: &ProjectDoc, t: &FileTables) -> Result<String, &'static str> {
-    let table = t.write(|k| beats_pick(doc, k), SIZE_NO_NAME, SIZE_SHARED)?;
+    let table = t.write(|k| beats_pick(doc, k)).map_err(|off| match off {
+        Off::NoName => SIZE_NO_NAME,
+        _ => SIZE_SHARED,
+    })?;
     match super::file_tables::blocked(doc, table, "resize") {
         Some(why) => Err(why),
         None => Ok(table.clone()),

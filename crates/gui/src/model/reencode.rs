@@ -1,5 +1,6 @@
 //! Note FI3: re-encoding a DDS input from the texture or bulk panel. Each edit writes the S6 `reencode` selector
 //! of the files' own `[files]` entries in `sdc.toml` as one undo step, then plans again.
+use super::file_tables::{deciding, RowTables, BLOCKED};
 use super::items::TextureItem;
 use super::AppModel;
 use crate::project::ProjectDoc;
@@ -15,35 +16,19 @@ thread_local! {
 
 /// Turns the re-encoding of the DDS `k` on or off in the entry that decides it, if one of its own can.
 fn switch_reencode(p: &mut ProjectDoc, k: &str, on: bool) {
-    let full = k.to_lowercase();
-    let own = |t: &String| t.to_lowercase() == full;
+    let tables = RowTables::Key(k.into());
     if !on {
-        p.clear_file_value(k, REENCODE_FIELD);
-        for t in p.matching_file_keys(k).iter().filter(|t| own(t)) {
-            if let Some(v) = p.exact_value(t, REENCODE_FIELD) {
-                p.clear_exact_file_value(t, REENCODE_FIELD, &v);
-            }
-        }
+        tables.clear(p, &[REENCODE_FIELD]);
     }
     if (p.effective_value(k, REENCODE_FIELD) == Some(json!(true))) == on {
         return;
     }
-    // Another entry that names the file, one without its extension, decides it too, and can be another file's as well. The
-    // engine takes the last in key order, which the lower-case name is.
-    let mut tables = p.matching_file_keys(k);
-    tables.sort_unstable();
-    let last = (tables.iter()).rfind(|t| p.exact_value(t, REENCODE_FIELD).is_some());
-    let found = p.file_table_key(k).filter(|t| on || own(t));
-    let found = found.unwrap_or_else(|| k.to_owned());
-    let wins = last.is_none_or(|l| *l <= found);
-    let at = if wins { found } else { full };
     if on {
-        p.pick_exact_file_value(&at, REENCODE_FIELD, &json!(true));
-    } else {
-        p.set_exact_file_value(&at, REENCODE_FIELD, &json!(false));
+        tables.set(p, REENCODE_FIELD, &json!(true));
+    } else if let Ok(t) = deciding(p, k, REENCODE_FIELD, true) {
+        p.set_exact_file_value(&t, REENCODE_FIELD, &json!(false));
     }
 }
-
 impl AppModel {
     /// Items `reencode_blocker` has looked at on this thread (tests: a settled frame reads the cached answer).
     #[cfg(feature = "test-hooks")]
@@ -68,7 +53,7 @@ impl AppModel {
         let blocked = keys.iter().find_map(|k| Some((k, off(k)?)));
         let keys: Vec<String> = keys.iter().filter(|k| off(k).is_none()).cloned().collect();
         if let Some((k, why)) = blocked {
-            self.refuse(k, REENCODE_FIELD, why);
+            self.refuse(k, REENCODE_FIELD, &why);
             if keys.is_empty() {
                 return;
             }
@@ -92,7 +77,10 @@ impl AppModel {
         });
         let not_done = keys.iter().find(|k| self.reencode_on(k) != on).cloned();
         if let Some(k) = not_done {
-            self.refuse(&k, REENCODE_FIELD, super::file_tables::BLOCKED);
+            let doc = self.project.as_ref();
+            let why = doc.and_then(|p| deciding(p, &k, REENCODE_FIELD, !on).err());
+            let why = why.map_or_else(|| BLOCKED.to_string(), |w| w.to_string());
+            self.refuse(&k, REENCODE_FIELD, &why);
         }
         self.reencode_follow = (on && self.history.pushes != pushes).then_some(merge);
     }

@@ -6,7 +6,8 @@ use crate::model::cs_pbr::{self, block_of, field, fields, CsBlock, Kind, Templat
 use crate::model::set_groups::{GroupTarget, SetGroup};
 use crate::pgp::settings::Settings;
 use crate::project::{
-    dotted_table, item_json, json_to_toml, set_value, sub_table, toml_to_json, SaveError, TomlFile,
+    dotted_table, insert_element, item_json, json_to_toml, remove_element, set_value, sub_table,
+    toml_to_json, SaveError, TomlFile,
 };
 use engine::publish::{Claim, FileLock, NotWrittenReason, Observation, Outcome};
 use engine::sets::{fold_id, same_id};
@@ -648,48 +649,15 @@ fn push_intended(arr: &mut Array, key: &IntendedKey) {
     t.insert("code", key.code.as_str().into());
     t.insert("subject", key.subject.as_str().into());
     t.insert("sentence", key.sentence.as_str().into());
-    // In a one-entry-per-line array the new entry takes its own line, indented as the last one; else it follows
-    // `, ` as `Array::push` would put it.
-    let line = arr
-        .iter()
-        .last()
-        .and_then(|v| v.decor().prefix()?.as_str())
-        .filter(|p| p.contains('\n'))
-        .map(str::to_string);
-    let mut v = Value::InlineTable(t);
-    if let Some(p) = line {
-        v.decor_mut().set_prefix(p);
-    } else if !arr.is_empty() {
-        v.decor_mut().set_prefix(" ");
-    }
-    arr.push_formatted(v);
+    insert_element(arr, arr.len(), Value::InlineTable(t));
 }
-
-/// Removes the entries `gone` matches. Only when the first one goes is the new first one tidied (`tidy_first`): a
-/// first entry that stays keeps its decor as written (final fix wave A5).
 fn remove_entries(arr: &mut Array, gone: impl Fn(&Value) -> bool) {
-    let first_gone = arr.get(0).is_some_and(&gone);
-    arr.retain(|v| !gone(v));
-    if first_gone {
-        tidy_first(arr);
-    }
-}
-
-/// After the first entry's removal: a new first item that had followed `, ` on the same line drops that space
-/// (`[{ … }]`, not `[ { … }]`); one on its own line keeps its newline and indent.
-fn tidy_first(arr: &mut Array) {
-    if let Some(v) = arr.get_mut(0) {
-        let own_line = v
-            .decor()
-            .prefix()
-            .and_then(|p| p.as_str())
-            .is_some_and(|p| p.contains('\n'));
-        if !own_line {
-            v.decor_mut().set_prefix("");
+    for i in (0..arr.len()).rev() {
+        if arr.get(i).is_some_and(&gone) {
+            remove_element(arr, i);
         }
     }
 }
-
 fn folded(k: &IntendedKey) -> IntendedKey {
     IntendedKey {
         subject: fold_subject(&k.subject),
@@ -1794,17 +1762,28 @@ impl SetsDoc {
         {
             return;
         }
+        let old = self.f.doc.get(GROUPS).and_then(Item::as_array_of_tables);
+        let old: Vec<Table> = old.into_iter().flatten().cloned().collect();
+        let name = |t: &Table| t.get("name").and_then(Item::as_str).map(str::to_owned);
         let mut tables = ArrayOfTables::new();
-        for g in groups {
-            let mut t = Table::new();
-            t.insert("name", toml_edit::value(g.name.as_str()));
+        for (i, g) in groups.iter().enumerate() {
+            // The table there keeps its comments; a renamed group is in its place.
+            let same = |t: &&Table| name(t).is_some_and(|n| same_id(&n, &g.name));
+            let renamed = || old.get(i).filter(|_| old.len() == groups.len());
+            let mut t =
+                (old.iter().find(same).or_else(renamed)).map_or_else(Table::new, Table::clone);
+            if name(&t).as_ref() != Some(&g.name) {
+                set_value(&mut t, "name", Value::from(g.name.as_str()));
+            }
             let mut arr = Array::new();
             for s in &g.sets {
                 arr.push(s.as_str());
             }
-            t.insert("sets", toml_edit::value(arr));
+            set_value(&mut t, "sets", Value::Array(arr));
             if g.excluded {
-                t.insert("excluded", toml_edit::value(true));
+                set_value(&mut t, "excluded", Value::from(true));
+            } else {
+                t.remove("excluded");
             }
             tables.push(t);
         }
@@ -2008,8 +1987,19 @@ impl SetsDoc {
             return;
         }
         let mut arr = self.intended_array().cloned().unwrap_or_default();
+        let before = arr.to_string();
         edit(&mut arr);
-        self.set_project("intended", (!arr.is_empty()).then_some(Value::Array(arr)));
+        let stored = self.f.doc.get_mut("project");
+        let stored = stored.and_then(|p| p.get_mut("intended")?.as_array_mut());
+        match stored.filter(|_| !arr.is_empty()) {
+            // The clone has the comments, each where the edit left it: `set_value` takes a new list.
+            Some(old) if arr.to_string() != before => {
+                *old = arr;
+                self.f.touch();
+            }
+            Some(_) => {}
+            None => self.set_project("intended", (!arr.is_empty()).then_some(Value::Array(arr))),
+        }
     }
 
     /// Review E2: the marks on set `id` go with it (`delete_set`).
@@ -2698,7 +2688,7 @@ impl SetsDoc {
             for f in items {
                 arr.push(f.as_str());
             }
-            t.insert(key, toml_edit::value(arr));
+            set_value(t, key, Value::Array(arr));
         }
         self.f.touch();
     }

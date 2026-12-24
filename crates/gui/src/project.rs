@@ -586,22 +586,18 @@ fn own_table<'a>(
 }
 
 /// Set `t[key] = v`, replacing an existing item in place so the key keeps its comments and position; a comment on
-/// the value's own line (its decor) is carried over (audit 19). A list in the place of a list is written as it is, with the
-/// comments and lines the caller took over. Else the comments inside a list, and those of a table or of tables, go above
-/// the key.
-pub(crate) fn set_value(t: &mut dyn TableLike, key: &str, mut v: Value) {
-    match (t.get_mut(key), &v) {
-        (Some(Item::Value(old @ Value::Array(_))), Value::Array(_)) => {
-            *v.decor_mut() = old.decor().clone();
-            *old = v;
-        }
-        _ => set_value_or(t, key, v, &mut String::new()),
+/// the value's own line (its decor) is carried over (audit 19), and those inside what it replaces as `set_value_or` does.
+pub(crate) fn set_value(t: &mut dyn TableLike, key: &str, v: Value) {
+    let mut homeless = String::new();
+    set_value_or(t, key, v, &mut homeless);
+    if !homeless.is_empty() {
+        // What `t` stands in is out of reach here: they take lines of their own between its braces.
+        add_above(t, key, &format!("\n{homeless}"));
     }
 }
-
-/// [`set_value`] for a new list without lines of its own: one over several lines is changed element by element
-/// (`set_list`). It adds the comments it had no line for to `homeless`: between the braces of an inline table a comment
-/// would end the line.
+/// Every write of a value goes through here (Note PV), and `v` is always a new one, without comments. A list over several
+/// lines is changed element by element (`set_list`); the comments inside anything else it replaces go above the key. It adds
+/// those it had no line for to `homeless`: `key` stands between the braces of an inline table.
 fn set_value_or(t: &mut dyn TableLike, key: &str, mut v: Value, homeless: &mut String) {
     let mut comments = String::new();
     if let (Some(Item::Value(Value::Array(old))), Value::Array(new)) = (t.get_mut(key), &v) {
@@ -707,7 +703,7 @@ fn set_list(list: &mut Array, new: &Array) {
     for i in wanted {
         let found = (i..list.len() - tail).find(|j| same(list.get(*j), new.get(i)));
         match (found, new.get(i)) {
-            (Some(j), _) => (i..j).for_each(|_| remove_element(list, i)),
+            (Some(j), _) if j > i => move_element(list, j, i),
             (None, Some(v)) => insert_element(list, i, v.clone()),
             _ => {}
         }
@@ -878,7 +874,7 @@ impl ProjectDoc {
             };
             if free {
                 changed |= if w.value.is_null() {
-                    self.remove_field(&w.key, w.field, false)
+                    self.remove_field(&w.key, w.field)
                 } else {
                     self.write_field(&w.key, w.field, &w.value, true)
                 };
@@ -1335,6 +1331,18 @@ impl ProjectDoc {
         keys
     }
 
+    /// The `[files]` tables that are the file `key`'s own, in the order the engine applies them: every spelling of its full
+    /// name, or, where there is none, of its name without the extension, which another file can have too.
+    pub(crate) fn own_tables(&self, key: &str) -> Vec<String> {
+        let lower = key.to_lowercase();
+        let mut own = self.spellings(&lower);
+        if own.is_empty() {
+            own = without_ext(&lower).map_or(own, |stem| self.spellings(stem));
+        }
+        own.sort_unstable();
+        own
+    }
+
     /// The entry for `key`, matched the way the engine matches (case-insensitively), as a table or inline table.
     fn entry(&self, key: &str) -> Option<&dyn TableLike> {
         let files = self.files()?;
@@ -1483,17 +1491,12 @@ impl ProjectDoc {
     }
 
     /// Write `field` into the entry of `key`. Text there that can't be used stays, and the value isn't written (Note PV);
-    /// the user's own pick of `field` is [`Self::pick_file_value`].
+    /// the user's own pick of `field` is `RowTables::set`.
     pub fn set_file_value(&mut self, key: &str, field: &str, value: &Json) {
         let table = self.file_table_key(key);
         if self.may_write(table.as_deref().unwrap_or(key), field) {
             self.write_file_value(key, field, value, true);
         }
-    }
-
-    /// [`Self::set_file_value`] over whatever text stands there.
-    pub(crate) fn pick_file_value(&mut self, key: &str, field: &str, value: &Json) {
-        self.write_file_value(key, field, value, true);
     }
 
     /// Whether the entry spelled `table` has nothing at `field` that can't be used.
@@ -1572,25 +1575,18 @@ impl ProjectDoc {
     }
 
     /// Remove `field` from the entry of `key`. Text there that can't be used stays (Note PV); the user's own reset of
-    /// `field` is [`Self::reset_file_value`].
+    /// `field` is `RowTables::reset`.
     pub fn clear_file_value(&mut self, key: &str, field: &str) {
-        if self.remove_field(key, field, false) {
+        if self.remove_field(key, field) {
             self.touch_field(field);
         }
     }
 
-    /// [`Self::clear_file_value`] of whatever text stands there.
-    pub(crate) fn reset_file_value(&mut self, key: &str, field: &str) {
-        if self.remove_field(key, field, true) {
-            self.touch_field(field);
-        }
-    }
-
-    fn remove_field(&mut self, key: &str, field: &str, own: bool) -> bool {
+    fn remove_field(&mut self, key: &str, field: &str) -> bool {
         let Some(table) = self.file_table_key(key).filter(|_| !self.read_only()) else {
             return false;
         };
-        self.remove_in(&table, field, own) || self.drop_empty(&table)
+        self.remove_in(&table, field, false) || self.drop_empty(&table)
     }
 
     /// Remove `field` from the `[files]` table spelled byte for byte `table`, which goes when that leaves it empty. `own`:
@@ -1613,7 +1609,7 @@ impl ProjectDoc {
 
     /// The user's own reset of `field` in the `[files]` table spelled byte for byte `table`, whatever its text is.
     pub(crate) fn clear_field_in(&mut self, table: &str, field: &str) {
-        if !self.read_only() && self.remove_in(table, field, true) {
+        if !self.read_only() && (self.remove_in(table, field, true) || self.drop_empty(table)) {
             self.touch_field(field);
         }
     }
@@ -1678,7 +1674,26 @@ impl ProjectDoc {
         out
     }
 
-    /// Repeat on each of `to` what changed in `from`'s entry since it read `before` (its `entry_fields` then); in `allow`,
+    /// [`Self::entry_fields`] of all of the file `key`'s own tables: a field as the last of them has it, `allow` as they have
+    /// it together.
+    pub(crate) fn own_fields(&self, key: &str) -> BTreeMap<String, Json> {
+        let mut out = BTreeMap::new();
+        for table in self.own_tables(key) {
+            for (f, v) in self.entry_fields(&table) {
+                match (out.get_mut(&f), &v) {
+                    (Some(Json::Array(had)), Json::Array(more)) if f == "allow" => {
+                        had.extend(more.iter().cloned());
+                    }
+                    _ => {
+                        out.insert(f, v);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Repeat on each of `to` what changed in `from`'s tables since they read `before` (its `own_fields` then); in `allow`,
     /// the codes that came and went. An entry with text that can't be used is left alone (Note PV).
     pub fn copy_entry_changes(
         &mut self,
@@ -1686,7 +1701,7 @@ impl ProjectDoc {
         before: &BTreeMap<String, Json>,
         to: &[String],
     ) {
-        let after = self.entry_fields(from);
+        let after = self.own_fields(from);
         if after == *before {
             return;
         }
@@ -2255,7 +2270,7 @@ impl Node<'_> {
 
 /// Element `i` goes. What stands before an element in the text holds the comment on the line of the one before it, so it
 /// stays, before the next.
-fn remove_element(list: &mut Array, i: usize) {
+pub(crate) fn remove_element(list: &mut Array, i: usize) {
     let gone = list.remove(i);
     let text = |raw: Option<&RawString>| raw.and_then(RawString::as_str).unwrap_or("").to_owned();
     let before = text(gone.decor().prefix());
@@ -2291,7 +2306,7 @@ fn remove_element(list: &mut Array, i: usize) {
 }
 
 /// `v` becomes element `i`, on a line of its own in a list written so. The comment beside the element before it stays there.
-fn insert_element(list: &mut Array, i: usize, mut v: Value) {
+pub(crate) fn insert_element(list: &mut Array, i: usize, mut v: Value) {
     let text = |raw: Option<&RawString>| raw.and_then(RawString::as_str).unwrap_or("").to_owned();
     let last = i == list.len();
     let after = match list.get(i) {
@@ -2303,7 +2318,8 @@ fn insert_element(list: &mut Array, i: usize, mut v: Value) {
         .filter_map(|p| p.rsplit_once('\n').map(|(_, indent)| indent.to_owned()))
         .next();
     let (own, rest) = match (after.split_once('\n'), indent) {
-        (Some((beside, rest)), Some(indent)) => {
+        (Some((beside, rest)), indent) if indent.is_some() || beside.contains('#') => {
+            let indent = indent.unwrap_or_default();
             (format!("{beside}\n{indent}"), format!("\n{rest}"))
         }
         _ if last => ((if i == 0 { "" } else { " " }).to_owned(), after),
@@ -2317,6 +2333,44 @@ fn insert_element(list: &mut Array, i: usize, mut v: Value) {
     }
     v.decor_mut().set_prefix(own);
     list.insert_formatted(i, v);
+}
+
+/// Element `from` becomes element `to`, before where it stood. The comments above and beside each element go or stay with
+/// it: the one beside an element stands in the text before the next.
+fn move_element(list: &mut Array, from: usize, to: usize) {
+    let text = |raw: Option<&RawString>| raw.and_then(RawString::as_str).unwrap_or("").to_owned();
+    let mut v = list.remove(from);
+    let before = text(v.decor().prefix());
+    let after = match list.get(from) {
+        Some(next) => text(next.decor().prefix()),
+        None => text(Some(list.trailing())),
+    };
+    let lined = before.split_once('\n');
+    let (left, above) = lined.unwrap_or(("", &before));
+    let (beside, closed) = match after.split_once('\n') {
+        Some((beside, rest)) => (beside, format!("{left}\n{rest}")),
+        None if left.contains('#') => ("", format!("{left}\n{after}")),
+        None => ("", after.clone()),
+    };
+    match list.get_mut(from) {
+        Some(next) => next.decor_mut().set_prefix(closed),
+        None => list.set_trailing(closed),
+    }
+    let here = text(list.get(to).and_then(|e| e.decor().prefix()));
+    let (own, rest) = match here.split_once('\n') {
+        Some((first, indent)) => {
+            let above = if lined.is_some() { above } else { indent };
+            (format!("{first}\n{above}"), format!("{beside}\n{indent}"))
+        }
+        None if above.contains('#') => (format!("{here}\n{above}"), format!("{beside}\n")),
+        None if beside.contains('#') => (here, format!("{beside}\n")),
+        None => (here, " ".to_owned()),
+    };
+    if let Some(next) = list.get_mut(to) {
+        next.decor_mut().set_prefix(rest);
+    }
+    v.decor_mut().set_prefix(own);
+    list.insert_formatted(to, v);
 }
 
 /// What stands right after a setting in the text.
@@ -2419,30 +2473,37 @@ fn take_comments(t: &mut dyn TableLike, key: &str, out: &mut String) {
 
 /// The comments between the brackets of `v`, each on its own line.
 fn inner_comments(v: &Value, out: &mut String) {
-    let mut lines = |raw: Option<&RawString>| {
+    fn lines(raw: Option<&RawString>, out: &mut String) {
         let text = raw.and_then(RawString::as_str).unwrap_or_default();
         for line in text.lines().filter(|l| l.contains('#')) {
             out.push_str(line.trim());
             out.push('\n');
         }
-    };
+    }
+    fn whole(v: &Value, out: &mut String) {
+        lines(v.decor().prefix(), out);
+        inner_comments(v, out);
+        lines(v.decor().suffix(), out);
+    }
     match v {
         Value::Array(list) => {
-            for e in list {
-                lines(e.decor().prefix());
-                let mut inner = String::new();
-                inner_comments(e, &mut inner);
-                lines(Some(&RawString::from(inner)));
-                lines(e.decor().suffix());
-            }
-            lines(Some(list.trailing()));
+            list.iter().for_each(|e| whole(e, out));
+            lines(Some(list.trailing()), out);
         }
-        // A comment in it stands inside a list.
-        Value::InlineTable(t) => t.iter().for_each(|(_, v)| inner_comments(v, out)),
+        Value::InlineTable(t) => {
+            for (key, v) in t {
+                let decors = t.key(key).map(|k| [k.dotted_decor(), k.leaf_decor()]);
+                for d in decors.into_iter().flatten() {
+                    lines(d.prefix(), out);
+                    lines(d.suffix(), out);
+                }
+                whole(v, out);
+            }
+            lines(Some(t.trailing()), out);
+        }
         _ => {}
     }
 }
-
 fn take_table_comments(t: &mut Table, out: &mut String) {
     take_decor(t.decor_mut(), out);
     let keys: Vec<String> = t.iter().map(|(k, _)| k.to_string()).collect();
@@ -2503,6 +2564,19 @@ pub(crate) fn write_error(path: &Path, e: std::io::Error) -> SaveError {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Catches a comment lost with a list that stands inside an inline table, where the caller can't place it.
+    #[test]
+    fn a_replaced_list_in_an_inline_table_leaves_its_comment() {
+        let mut doc: toml_edit::DocumentMut =
+            "a = { x = 1, b = [ # why\n  1 ] }\n".parse().unwrap();
+        let a = doc["a"].as_table_like_mut().unwrap();
+        set_value(a, "b", Value::from("new"));
+        let text = doc.to_string();
+        assert!(text.contains("# why\n"), "{text}");
+        let read: toml::Table = text.parse().unwrap();
+        assert_eq!(read["a"]["b"].as_str(), Some("new"), "{text}");
+    }
 
     const KEYS: [&str; 12] = [
         "a/rock.png",

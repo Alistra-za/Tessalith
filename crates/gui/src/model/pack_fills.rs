@@ -8,7 +8,7 @@
 //! Picking `_rfaos` also moves the set to Advanced skin, but only through the engine: with the recipe resolved to
 //! `rfaos` it suggests `skin_albedo` and `skin_sk` for the members whose sub-type is inferred, so nothing else is
 //! written and a member the user set stays put.
-use super::file_tables::{place, table_value, unusable, RowTables};
+use super::file_tables::{table_value, unusable, RowTables};
 use super::AppModel;
 use crate::project::ProjectDoc;
 use engine::config::{PackRecipe, RawMap, Target};
@@ -219,12 +219,12 @@ impl AppModel {
                 .then(|| other.shared_sets(p, "packing.recipe"))
                 .flatten()
         };
-        let unnamed = to.unnamed().then_some(NAME_TAKEN);
-        let off = unnamed
-            .or_else(|| to.off(p, "packing.recipe"))
-            .or_else(wins);
-        match off.or_else(|| fills.iter().find_map(|(_, f, _)| to.off(p, f))) {
-            Some(why) => Err(why.into()),
+        if to.unnamed() {
+            return Err(NAME_TAKEN.into());
+        }
+        let off = to.why(p, "packing.recipe").or_else(wins);
+        match off.or_else(|| fills.iter().find_map(|(_, f, _)| to.why(p, f))) {
+            Some(why) => Err(why.to_string()),
             None => Ok(Switch {
                 key: format!("{base}_{}", new.suffix()),
                 to,
@@ -283,7 +283,7 @@ impl AppModel {
         let field = fill_field(role);
         if value.is_some() {
             if let Some(why) = self.row_off(packed_key, &field) {
-                return self.refuse(packed_key, &field, why);
+                return self.refuse(packed_key, &field, &why);
             }
         }
         let tables = self.row_tables(packed_key, &field);
@@ -517,14 +517,13 @@ impl AppModel {
         }
         let off = self.project.as_ref().and_then(|p| {
             writes.iter().find_map(|(k, _)| {
-                let table = p.file_table_key(k).unwrap_or_else(|| k.clone());
-                let at = place(&table, FILLS_FIELD);
-                let place = if helper == Some(k.as_str()) {
-                    p.blocked_at(&at)
-                } else {
-                    p.skipped_at(&at)
+                let tables = RowTables::Key(k.as_str().into());
+                let other = || {
+                    let place = tables.skipped(p, FILLS_FIELD)?;
+                    (helper != Some(k.as_str())).then(|| unusable(&place))
                 };
-                Some((k.clone(), unusable(&place?)))
+                let why = tables.why(p, FILLS_FIELD).map(|w| w.to_string());
+                Some((k.clone(), why.or_else(other)?))
             })
         });
         if let Some((key, why)) = off {
@@ -534,10 +533,11 @@ impl AppModel {
         self.edit("Channel source", move |p| {
             for (k, list) in writes {
                 let ids = json!(list.iter().map(FillTarget::id).collect::<Vec<_>>());
+                let tables = RowTables::Key(k.as_str().into());
                 if helper.as_ref() == Some(&k) {
-                    p.pick_file_value(&k, FILLS_FIELD, &ids);
+                    tables.set(p, FILLS_FIELD, &ids);
                 } else {
-                    p.set_file_value(&k, FILLS_FIELD, &ids);
+                    tables.set_beside(p, FILLS_FIELD, &ids);
                 }
             }
         });

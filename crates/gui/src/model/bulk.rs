@@ -858,13 +858,15 @@ fn table_off(
     tables: &RowTables,
     field: &str,
     clear: bool,
-) -> Option<&'static str> {
-    wait.filter(|_| is_bake(field)).or_else(|| {
+) -> Option<String> {
+    let wait = wait.filter(|_| is_bake(field)).map(String::from);
+    wait.or_else(|| {
         let shown = hidden_reason(&job?.profile, field).is_none();
         // A packed output's Texture type has a reason of its own (`fields::PACKED_TYPE`).
         (shown && !clear && field != "subtype")
-            .then(|| tables.off(m.project.as_ref()?, field))
+            .then(|| tables.why(m.project.as_ref()?, field))
             .flatten()
+            .map(|w| w.to_string())
     })
 }
 
@@ -899,19 +901,13 @@ pub fn plan_bulk_edit(
             let view = job.and_then(|j| field_view(m.target, j, field));
             let wait = is_bake(field).then(|| m.type_wait(&dirty, k)).flatten();
             let tables = m.row_tables(k, field);
+            let off = table_off(m, wait, job, &tables, field, *op == BulkOp::Clear);
             let change = skip_of(
                 job,
                 view.as_ref(),
                 field,
                 Some(op),
-                locked.get(k).map(String::as_str).or(table_off(
-                    m,
-                    wait,
-                    job,
-                    &tables,
-                    field,
-                    *op == BulkOp::Clear,
-                )),
+                locked.get(k).or(off.as_ref()).map(String::as_str),
                 target,
                 facts_of(m, k),
             )
@@ -941,7 +937,7 @@ pub fn plan_bulk_effort(m: &AppModel, keys: &[String], rung: &str) -> Vec<(Strin
                 (Some(lock), _) => Some(lock.clone()),
                 (None, None) => Some(NO_SETTINGS.to_string()),
                 (None, Some(j)) => match effort_write(&j.profile, rung) {
-                    Ok((field, _)) => m.row_off(k, field).map(String::from),
+                    Ok((field, _)) => m.row_off(k, field),
                     Err(why) => Some(why),
                 },
             };
@@ -1232,7 +1228,8 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                 t => t,
             };
             let slot = locked.get(k).map(String::as_str);
-            let lock = slot.or_else(|| table_off(m, type_wait, job, tables, row.field, false));
+            let off = table_off(m, type_wait, job, tables, row.field, false);
+            let lock = slot.or(off.as_deref());
             // E14: the textures a write of each option reaches, by the rule the plan applies.
             for (_, v, reach) in &mut row.option_reach {
                 let write = BulkOp::Set(v.clone());
@@ -1956,9 +1953,10 @@ impl AppModel {
             for (f, _, plan) in writes.iter_mut().filter(|w| is_bake(&w.0)) {
                 let wait = (!retyped).then(|| self.type_wait(&dirty, k)).flatten();
                 let table = || self.row_off(k, f);
+                let wait = wait.map(String::from);
                 let off = wait.or_else(|| (plan[n].1 == Change::Write).then(table).flatten());
                 if let Some(why) = off {
-                    plan[n].1 = Change::Skip(why.to_string());
+                    plan[n].1 = Change::Skip(why);
                 }
             }
         }

@@ -607,6 +607,9 @@ impl PresetsModel {
     fn scoped_field(&self, st: Subtype, branch: Option<&str>, field: &str) -> Option<Value> {
         let path: Vec<&str> = field.split('.').collect();
         let own = get_at(self.scope(st, branch)?, &path)?;
+        if self.unusable.is_empty() {
+            return Some(json_of(own));
+        }
         let rule = branch.and_then(|s| self.branch_index(st, s));
         let rule = rule.map(|i| i.to_string());
         let mut at = match &rule {
@@ -788,6 +791,9 @@ impl PresetsModel {
             self.branch_key(r)
                 .is_some_and(|(s, x, _)| s == st && x == suffix)
         });
+        if self.unusable.is_empty() {
+            return own.next().map(|(i, _)| i);
+        }
         // An edit of one that is left out as a whole would not show under another that is not.
         let first = own.clone().next();
         let used = own.find(|(i, _)| !self.is_left_out(*i));

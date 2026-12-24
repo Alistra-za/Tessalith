@@ -1,6 +1,6 @@
 //! Note PV on a packed texture: its fills, its recipe and its channel sources take no text along that can't be used, and
 //! write over none but their own.
-use crate::kept_text::{keeps, noted, skipped_paths, spelled_in};
+use crate::kept_text::{keeps, noted, skipped_paths, spelled_in, twin};
 use crate::packed_tables::{retype, typed, zinc_of, RFAOS, RMAOS, WALL, ZINC};
 use crate::skipped_settings::text_of;
 use engine::config::{PackRecipe, RawMap, Subtype};
@@ -112,8 +112,125 @@ fn a_type_that_cannot_be_written_switches_no_recipe() {
     let mut m = zinc_of(d.path(), &["roughness.png"], &more);
     assert!(m.item(RMAOS).is_some(), "premise");
     let before = both(&m);
+    let place = format!("\"files.{ZINC}\"");
     retype(&mut m, Subtype::SkinAlbedo);
     assert_eq!(both(&m), before);
+    assert!(last_message(&m).contains(&place), "{}", last_message(&m));
+    let skin = json!(Subtype::SkinAlbedo);
+    m.apply_bulk_edit(&[ZINC.into()], "subtype", BulkOp::Set(skin.clone()));
+    let said = m.bulk.report.clone().unwrap_or_default();
+    assert!(said.contains(&place), "bulk: {said}");
+    m.set_field(WALL, "subtype", skin);
+    idle(&mut m);
+    let before = both(&m);
+    m.apply_copy_settings(WALL, &[ZINC.into()], &["subtype".into()]);
+    assert_eq!(both(&m), before);
+    let said = m.bulk.report.clone().unwrap_or_default();
+    assert!(said.contains(&place), "copy: {said}");
+}
+
+/// The set `zinc` with its colour as `zinc.PNG` and its AO as `zinc_ao.PNG`, so that an entry in small letters is applied
+/// after the one spelled as the file.
+fn upper(dir: &std::path::Path, more: &str) -> AppModel {
+    let pbr = dir.join("textures/pbr");
+    std::fs::create_dir_all(&pbr).unwrap();
+    image::RgbImage::from_pixel(16, 16, image::Rgb([120, 90, 90]))
+        .save(pbr.join("zinc.PNG"))
+        .unwrap();
+    for end in ["roughness.png", "ao.PNG"] {
+        image::GrayImage::from_fn(16, 16, |x, _| image::Luma([(x * 9) as u8]))
+            .save(pbr.join(format!("zinc_{end}")))
+            .unwrap();
+    }
+    crate::packed_tables::project(dir, more)
+}
+
+/// Two entries name the texture, and the engine takes the later one. Catches a type written where it loses, beside a recipe
+/// that switches all the same.
+#[test]
+fn a_type_goes_to_the_entry_that_decides_it() {
+    const KEY: &str = "pbr/zinc.PNG";
+    let d = tempfile::tempdir().unwrap();
+    let more = format!("[files.\"{KEY}\"]\nsubtype = \"pbr_albedo\"\n[files.\"{ZINC}\"]\nsubtype = \"pbr_albedo\"\n[files.\"{RMAOS}\"]\npacking.fill.specular = 40\n");
+    let mut m = upper(d.path(), &more);
+    assert!(m.item(RMAOS).is_some(), "premise");
+    let before = both(&m);
+    m.set_field(KEY, "subtype", json!(Subtype::SkinAlbedo));
+    idle(&mut m);
+    let planned = |m: &AppModel| m.item(KEY).unwrap().job.as_ref().unwrap().profile.subtype;
+    assert_eq!(planned(&m), Subtype::SkinAlbedo, "{}", text_of(&m));
+    assert!(m.item(RFAOS).is_some(), "{}", text_of(&m));
+    m.undo();
+    idle(&mut m);
+    assert_eq!(both(&m), before);
+
+    // The pick can be taken back where it was made.
+    m.set_field(KEY, "encoder.effort", json!("max"));
+    m.clear_field(KEY, "subtype");
+    idle(&mut m);
+    assert!(
+        !text_of(&m).contains(&format!("[files.\"{ZINC}\"]")),
+        "{}",
+        text_of(&m)
+    );
+}
+
+/// The same for a channel: the helper's list is read from one entry, so it is written to that one. Catches the old source
+/// taken away while the new one has no effect.
+#[test]
+fn a_channel_source_goes_to_the_entry_that_decides_it() {
+    const UPPER: &str = "pbr/zinc_ao.PNG";
+    let d = tempfile::tempdir().unwrap();
+    let more = typed("pbr_albedo", &format!("[files.\"{ROUGH}\"]\nhelper.fills = [\"rmaos.r\"]\n[files.\"{UPPER}\"]\nhelper.invert = false\n[files.\"{AO}\"]\nhelper.fills = [\"rmaos.b\"]\n"));
+    let mut m = upper(d.path(), &more);
+    assert!(m.item(RMAOS).is_some(), "premise");
+    let source = |m: &AppModel| {
+        let job = m.item(RMAOS).unwrap().job.as_ref().unwrap();
+        match &job.pack.as_ref().unwrap().channels[0] {
+            engine::pack::ChannelSource::Source { path, .. } => {
+                Some(path.file_name().unwrap().to_string_lossy().into_owned())
+            }
+            _ => None,
+        }
+    };
+    m.set_channel_helper(RMAOS, 0, Some(UPPER));
+    idle(&mut m);
+    assert_eq!(
+        source(&m).as_deref(),
+        Some("zinc_ao.PNG"),
+        "{}",
+        text_of(&m)
+    );
+    m.set_channel_helper(RMAOS, 0, None);
+    idle(&mut m);
+    assert_eq!(source(&m), None, "{}", text_of(&m));
+}
+
+/// The output's other name, with the extension of its first source, is the pick's own too. Catches an unusable recipe left
+/// there, in both directions.
+#[test]
+fn a_recipe_pick_leaves_no_unusable_recipe_under_another_name() {
+    for (st, from, new, own, to) in [
+        ("pbr_albedo", RMAOS, RFAOS, "", PackRecipe::Rfaos),
+        (
+            "skin_albedo",
+            RFAOS,
+            RMAOS,
+            "packing.recipe = \"rfaos\"\n",
+            PackRecipe::Rmaos,
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let more = format!("[files.\"{from}\"]\n{own}packing.fill.ao = 40\n[files.\"{new}.png\"]\npacking.recipe = \"rfoas\" # mine\n");
+        let mut m = zinc_of(d.path(), &ENDS[..1], &typed(st, &more));
+        assert!(m.item(from).is_some(), "premise: {from}");
+        assert_eq!(m.set_packing_recipe(from, to), None);
+        idle(&mut m);
+        let now = text_of(&m);
+        assert!(!now.contains("rfoas") && now.contains("# mine"), "{now}");
+        assert_eq!(m.explicit_recipe(from), to, "{now}");
+        assert!(skipped_paths(&m).is_empty(), "{now}");
+    }
 }
 
 /// The user's own pick of the recipe writes over an unusable recipe, under either name, and over nothing else.
@@ -338,7 +455,7 @@ fn every_packing_edit_keeps_the_text_it_is_not_for() {
             };
             let left = skipped_paths(&m);
             for p in bad.iter().filter(|p| !own(p)) {
-                let twin = p.concat().contains("channel_guard");
+                let twin = twin(&start[0], p);
                 assert!(
                     left.contains(p) || twin,
                     "{what} {p:?}\n{}\n{now}",

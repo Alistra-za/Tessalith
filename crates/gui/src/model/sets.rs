@@ -5193,9 +5193,8 @@ impl AppModel {
             } else {
                 m.edit_subtype("Shader", &item, Some(pbr_back.unwrap_or(back)));
                 if was.is_empty() && pbr_back.is_none() {
-                    m.edit_docs("Shader", None, true, |p, _| {
-                        p.clear_file_value(&item, "subtype")
-                    });
+                    let tables = m.row_tables(&item, "subtype");
+                    m.edit_docs("Shader", None, true, |p, _| tables.clear(p, &["subtype"]));
                 }
             }
             m.edit_docs("Shader", None, true, |_, s| {
@@ -5423,7 +5422,7 @@ impl AppModel {
         if locked_items(self).contains_key(item) {
             return None;
         }
-        let own = p.file_value(item, "subtype");
+        let own = self.row_tables(item, "subtype").own_value(p, "subtype");
         if shader == Some(Shader::AdvancedSkin) {
             if self.target != Target::Cs {
                 return None;
