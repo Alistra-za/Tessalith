@@ -274,18 +274,197 @@ fn a_second_overwrite_replaces_the_first() {
     until(&mut m, "both are listed", |m| {
         m.export.not_written.len() == 2
     });
-    let only = |m: &mut AppModel, p: &Path| {
-        for r in &mut m.export.not_written {
-            r.selected = r.entry.path == p;
-        }
-    };
-    only(&mut m, &a);
+    tick_only(&mut m, &a);
     m.overwrite_not_written().unwrap();
-    only(&mut m, &c);
+    tick_only(&mut m, &c);
     m.overwrite_not_written().unwrap();
     end(&mut m, held);
     assert!(is_dds(&c));
     assert!(read(&a) == FOREIGN, "the first choice was replaced");
+}
+
+/// Where the approval of an Overwrite waits once its export has ended.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Waits {
+    /// Review, opened by the Overwrite chosen during the run.
+    ReviewAfterTheRun,
+    /// Review, opened by an Overwrite clicked after the end.
+    Review,
+    /// Review's Export, pressed while a scan-database read is out.
+    PressedReview,
+    /// An Overwrite that needs no Review, clicked while such a read is out.
+    ClickedOverwrite,
+}
+
+/// The last word is Keep: whatever the approval of an earlier Overwrite waits in, the file stays, and an Export pressed
+/// in a Review that is still open does not replace it.
+#[test]
+fn keep_ends_an_overwrite_wherever_it_waits() {
+    use Waits::*;
+    let mut wrong = vec![];
+    for at in [ReviewAfterTheRun, Review, PressedReview, ClickedOverwrite] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, a) = if at == ReviewAfterTheRun {
+            let (mut m, a) = queued_in_the_nif_tail(d.path(), false);
+            assert!(m.take_nif_export_due(), "guard");
+            m.nif_export_result(NifExportResult::default());
+            idle_long(&mut m);
+            (m, a)
+        } else {
+            let (mut m, a, _) = one_foreign(d.path());
+            export_and_wait(&mut m);
+            tick_all(&mut m);
+            (m, a)
+        };
+        if matches!(at, Review | PressedReview) {
+            m.set_nif_review_rows(vec![nif_row(r"meshes\x.nif")]);
+            m.overwrite_not_written().unwrap();
+        }
+        if at != ClickedOverwrite {
+            assert!(previewed_written(&mut m, &a), "guard: {at:?}");
+            m.review.as_mut().unwrap().options_open = true;
+        }
+        let read_out = matches!(at, PressedReview | ClickedOverwrite)
+            .then(|| crate::support::scan_read_pending(&mut m));
+        match at {
+            PressedReview => m.export_from_review(),
+            ClickedOverwrite => m.overwrite_not_written().unwrap(),
+            _ => {}
+        }
+        assert_eq!(m.export_queued(), read_out.is_some(), "guard: {at:?}");
+        let starts = m.drawer_epoch;
+        m.keep_not_written();
+        idle_long(&mut m);
+        if m.drawer_epoch != starts {
+            wrong.push((at, "started an export"));
+        }
+        let stays = m.review.as_ref().map(|r| r.options_open);
+        if stays != (at != ClickedOverwrite).then_some(true) {
+            wrong.push((at, "Review did not stay as it was"));
+        }
+        if m.review.is_some() {
+            if previewed_written(&mut m, &a) {
+                wrong.push((at, "still previewed"));
+            }
+            let starts = m.drawer_epoch;
+            m.export_from_review();
+            idle_long(&mut m);
+            assert_eq!(m.drawer_epoch, starts + 1, "guard: {at:?}: it exported");
+        }
+        if read(&a) != FOREIGN {
+            wrong.push((at, "the kept file was replaced on disk"));
+        }
+    }
+    assert_eq!(wrong, []);
+}
+
+/// Sets `a`, `b` and `c`, with `a` and `c` not Tessalith's, up to where only the NIF result is missing; `a` was chosen
+/// for Overwrite during the run, and `c` is ticked in its place since.
+fn a_queued_then_c_ticked(dir: &Path) -> (AppModel, PathBuf, PathBuf) {
+    let mut m = ready_project(dir, &["a", "b", "c"]);
+    export_and_wait(&mut m);
+    let (a, b, c) = (output(&m, "a"), output(&m, "b"), output(&m, "c"));
+    for p in [&a, &c] {
+        std::fs::write(p, FOREIGN).unwrap();
+    }
+    change_b(&mut m, dir);
+    m.set_nif_review_rows(vec![nif_row(r"meshes\x.nif")]);
+    let held = hold(&b);
+    export_through(&mut m);
+    until(&mut m, "both are listed", |m| {
+        m.export.not_written.len() == 2
+    });
+    tick_only(&mut m, &a);
+    m.overwrite_not_written().unwrap();
+    end(&mut m, held);
+    tick_only(&mut m, &c);
+    assert!(m.take_nif_export_due(), "guard: the NIF edits are due");
+    (m, a, c)
+}
+
+fn tick_only(m: &mut AppModel, p: &Path) {
+    for r in &mut m.export.not_written {
+        r.selected = r.entry.path == p;
+    }
+}
+
+/// The frame between the NIF result and the poll that starts the waiting overwrite: an Overwrite there replaces it, in
+/// Review and without it.
+#[test]
+fn an_overwrite_just_before_the_start_replaces_the_waiting_one() {
+    for review in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, a, c) = a_queued_then_c_ticked(d.path());
+        m.nif_export_result(NifExportResult::default());
+        if !review {
+            m.set_nif_review_rows(vec![]);
+        }
+        m.overwrite_not_written().unwrap();
+        idle_long(&mut m);
+        assert_eq!(m.review.is_some(), review, "guard");
+        if review {
+            m.export_from_review();
+            idle_long(&mut m);
+        }
+        assert!(is_dds(&c), "{review}: the last choice is written");
+        assert!(read(&a) == FOREIGN, "{review}: the first one is not");
+        assert_eq!(dropped(&m), Vec::<String>::new(), "replaced, not dropped");
+    }
+}
+
+/// The same frame, with Keep.
+#[test]
+fn a_keep_just_before_the_start_ends_the_waiting_one() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, a, c) = a_queued_then_c_ticked(d.path());
+    let starts = m.drawer_epoch;
+    m.nif_export_result(NifExportResult::default());
+    m.keep_not_written();
+    idle_long(&mut m);
+    nothing_started(&m, &a, starts);
+    assert!(read(&c) == FOREIGN);
+}
+
+/// `σ` and `ς` are two files on NTFS and one approval key (`publish::path_key`): the first tick is taken, the second
+/// box is cleared with the reason on its row, and it can be overwritten on its own.
+#[test]
+fn two_ticked_names_with_one_key_are_overwritten_one_at_a_time() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = driven(d.path());
+    let (one, two) = (
+        d.path().join("out/\u{3c3}.dds"),
+        d.path().join("out/\u{3c2}.dds"),
+    );
+    send(&mut m, "one", kept(refusal(one.clone(), "11")));
+    send(&mut m, "two", kept(refusal(two.clone(), "22")));
+    tick_all(&mut m);
+    let mut h = drawer(m);
+    h.run_steps(3);
+    h.state_mut().0.overwrite_not_written().unwrap();
+    h.run_steps(3);
+    let label = |h: &Harness<'static, _>| overwrite_button(h).accesskit_node().label();
+    assert_eq!(label(&h).as_deref(), Some("Overwrite 1 selected file"));
+    h.get_by_label(
+        "Tessalith can't tell this name from another ticked file's; overwrite them one at a time",
+    );
+    let ticks =
+        |m: &AppModel| -> Vec<bool> { m.export.not_written.iter().map(|r| r.selected).collect() };
+    let m = &mut h.state_mut().0;
+    assert_eq!(ticks(m), [true, false]);
+    assert_eq!(m.export.queued_overwrite(), Some(1));
+    let said = |m: &AppModel| {
+        let lines = m.messages.entries();
+        lines.filter(|e| e.text.starts_with("Not ticked (")).count()
+    };
+    assert_eq!(said(m), 1);
+    tick_only(m, &two);
+    m.overwrite_not_written().unwrap();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label_contains("Tessalith can't tell this name")
+        .is_none());
+    let m = &h.state().0;
+    assert_eq!((ticks(m), said(m)), (vec![false, true], 1));
 }
 
 // ---- What drops it ----
@@ -373,28 +552,65 @@ fn idle_plan(m: &mut AppModel) {
     until(m, "the plan lands", |m| !m.full_plan_pending());
 }
 
-/// An edit of `[files]` (the fast re-plan) and one of the sets (the full plan) each drop it at once, and the section
-/// says why its buttons are off.
+/// An edit of `[files]` drops it, and so does one of the sets, and the section says why its buttons are off. Each plan
+/// lands alone with the export still running: the fast re-plan (`apply_partial`) while the full plan is out, then the
+/// full plan (`apply_plan`).
 #[test]
 fn a_project_edit_during_the_run_drops_the_overwrite() {
-    let edits: [fn(&mut AppModel); 2] = [
-        |m| m.set_field("g/a.png", "header", serde_json::json!("dx10")),
-        |m| {
+    type Edit = fn(&mut AppModel);
+    let edits: [(bool, Edit); 2] = [
+        (true, |m| {
+            m.set_field("g/a.png", "header", serde_json::json!("dx10"))
+        }),
+        (false, |m| {
             m.edit_docs("t", None, true, |_, s| {
                 s.create_set("g/new");
             });
-        },
+        }),
     ];
-    for edit in edits {
+    let gone = |m: &mut AppModel, why: &str| {
+        m.poll();
+        assert_eq!(dropped(m), because(CHANGED), "{why}");
+        assert!(m.export.queued_overwrite().is_none(), "{why}");
+        assert!(m.not_written_stale(), "{why}");
+        assert!(m.overwrite_not_written().is_err(), "{why}");
+    };
+    for (fast, edit) in edits {
         let d = tempfile::tempdir().unwrap();
         let (mut m, a, held) = queued(d.path());
         let starts = m.drawer_epoch;
+        m.hold_plan_results = true;
         edit(&mut m);
+        let (mut partial, mut full) = (vec![], vec![]);
+        let limit = Instant::now() + Duration::from_secs(60);
+        while full.is_empty() || (fast && partial.is_empty()) {
+            assert!(Instant::now() < limit, "the plans are not out");
+            m.poll();
+            for msg in m.take_held() {
+                match &msg {
+                    WorkerMsg::Partial { seq, result: Ok(_) } if *seq == m.edit_seq => {
+                        partial.push(msg)
+                    }
+                    WorkerMsg::Planned { .. } => full.push(msg),
+                    _ => {}
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(partial.len(), usize::from(fast), "guard");
+        gone(&mut m, "before any plan");
+        for msg in partial {
+            m.handle_held(msg);
+            assert_eq!(m.applied_seq, m.edit_seq, "guard: the partial landed");
+            assert!(m.full_plan_pending(), "guard: the full plan is out");
+            gone(&mut m, "after the partial");
+        }
+        for msg in full {
+            m.handle_held(msg);
+        }
+        m.hold_plan_results = false;
         idle_plan(&mut m);
-        m.poll();
-        assert_eq!(dropped(&m), because(CHANGED));
-        assert!(m.not_written_stale());
-        assert!(m.overwrite_not_written().is_err());
+        gone(&mut m, "after the full plan");
         let mut h = drawer(m);
         h.run_steps(3);
         h.get_by_label("The project changed since this export started; choose when it has ended");
@@ -666,6 +882,20 @@ fn a_dialog_opened_in_the_nif_tail_drops_the_overwrite() {
     idle_long(&mut m);
     assert_eq!(dropped(&m), because("a question was still open"));
     assert_eq!(m.messages.entries().count(), lines + 1);
+    nothing_started(&m, &a, starts);
+}
+
+/// A cancel after the engine's run, while the NIF result is still out.
+#[test]
+fn a_cancel_in_the_nif_tail_drops_the_overwrite() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, a) = queued_in_the_nif_tail(d.path(), false);
+    let starts = m.drawer_epoch;
+    m.cancel_export();
+    m.nif_export_result(NifExportResult::default());
+    m.set_nif_review_rows(vec![]);
+    idle_long(&mut m);
+    assert_eq!(dropped(&m), because("the export was cancelled"));
     nothing_started(&m, &a, starts);
 }
 

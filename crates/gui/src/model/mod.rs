@@ -3405,7 +3405,8 @@ impl AppModel {
     /// Note LY: Overwrite on the not-written list: the same export again (its scope), approving each ticked row's file
     /// while it still has the hash the row showed. Refused when no ticked row has a hash, and when the project changed
     /// since the list was made. The export's own checks and Review run as for any export. Note RD: while the export
-    /// runs, the approvals wait for its end (`start_queued_overwrite`), in place of any that wait already.
+    /// runs, the approvals wait for its end (`start_queued_overwrite`). A click taken here replaces any approval that
+    /// waits already (`end_overwrite`).
     pub fn overwrite_not_written(&mut self) -> Result<(), String> {
         let in_flight = self.export.in_flight();
         let stopping = |c: &CancelToken| c.is_cancelled();
@@ -3414,18 +3415,20 @@ impl AppModel {
         }
         let selected = |r: &&export::NotWrittenRow| r.selected && r.tickable(in_flight);
         let sidecar = |r: &export::NotWrittenRow| matches!(r.kind, export::RowKind::Sidecar { .. });
-        let approvals: BTreeMap<String, (PathBuf, String)> = self
-            .export
-            .not_written
-            .iter()
-            .filter(selected)
-            .filter(|r| !sidecar(r))
-            .filter_map(|r| {
-                let sha = r.entry.disk_sha256.clone()?;
-                let key = engine::publish::path_key(&r.entry.path);
-                Some((key, (r.entry.path.clone(), sha)))
-            })
-            .collect();
+        let mut approvals = Approvals::new();
+        let mut same_name = HashSet::new();
+        for r in self.export.not_written.iter().filter(selected) {
+            let Some(sha) = r.entry.disk_sha256.clone().filter(|_| !sidecar(r)) else {
+                continue;
+            };
+            let path = &r.entry.path;
+            let taken = approvals
+                .entry(engine::publish::path_key(path))
+                .or_insert_with(|| (path.clone(), sha));
+            if taken.0 != *path {
+                same_name.insert(path.clone());
+            }
+        }
         let sidecar_rows = self
             .export
             .not_written
@@ -3444,13 +3447,25 @@ impl AppModel {
             scope: self.export.scope.clone(),
             revision: self.project_revision(),
         };
-        if in_flight {
-            self.export.queued = Some(intent);
-            return Ok(());
-        }
         // The other rows go through an export, which asks for itself.
         if let Some(why) = (sidecar_rows > 0).then(|| self.write_refused()).flatten() {
             return Err(why);
+        }
+        self.end_overwrite();
+        if !same_name.is_empty() {
+            let files = code_text::counted(same_name.len(), "file", "files");
+            self.messages.notify(
+                messages::Severity::Warning,
+                format!(
+                    "Not ticked ({files}): Tessalith can't tell the name from another ticked file's; \
+                     overwrite them one at a time"
+                ),
+            );
+        }
+        self.export.leave_out(same_name);
+        if in_flight {
+            self.export.queued = Some(intent);
+            return Ok(());
         }
         self.overwrite_sidecar_rows();
         if intent.approvals.is_empty() {
@@ -3467,7 +3482,28 @@ impl AppModel {
 
     /// Note RD: Undo beside the waiting Overwrite. The rows keep their ticks.
     pub(crate) fn undo_queued_overwrite(&mut self) {
-        self.export.queued = None;
+        self.end_overwrite();
+    }
+
+    /// Note RD: the one way the user takes an Overwrite back (Keep, Undo, a new Overwrite, another Export click, a
+    /// cancel in flight): its approval ends in every place it can wait, so an older one never outlives the last click.
+    /// It waits on the running export, in a click that waits for a plan or a read, in an open Review, in Review's
+    /// pressed Export, and as the NIF answers made from it. An export that waited with it goes too: a void approval
+    /// never leaves an ordinary export. Review stays open with the user's own answers, and an export asked for without
+    /// an approval stays. So do the NIF answers of a run that still owes its NIF edits (rule 7.4). Returns how many
+    /// files the running export's one held, for a message.
+    fn end_overwrite(&mut self) -> Option<usize> {
+        let queued = self.export.queued.take();
+        if self.queued_intent.take().is_some() {
+            self.export_after_plan = false;
+        }
+        let held = (self.review.as_mut()).is_some_and(|r| r.intent.take().is_some());
+        let pressed = (self.continue_after_plan).take_if(|c| c.carries_intent());
+        self.nif_approvals = None;
+        self.nif_drop_approvals_request |=
+            self.nif_export_queued.is_none() && self.nif_export_due.is_none();
+        self.intent_dropped(held || pressed.is_some());
+        queued.map(|i| i.approvals.len())
     }
 
     /// Note RD: the waiting Overwrite is void: it never starts, not as an ordinary export either, and Messages say why.
@@ -3599,9 +3635,9 @@ impl AppModel {
     }
 
     /// Note LY: Keep on the not-written list: the files stay as they are and the list is cleared, with a note. Note RD:
-    /// so does an Overwrite that waits, whose files are among them.
+    /// an Overwrite clicked before it ends too.
     pub fn keep_not_written(&mut self) {
-        self.export.queued = None;
+        self.end_overwrite();
         let n = self.export.keep_not_written();
         if n > 0 {
             let note = format!(
@@ -3627,17 +3663,11 @@ impl AppModel {
     /// unchanged scope included), and the overwrite held by Review is dropped. FS-C122 F1: so are the approvals the
     /// NIF rows hold as answers, unless a running export still owes its NIF edits (its own answers, rule 7.4).
     fn drop_intents(&mut self) {
-        self.drop_queued_overwrite(dropped::EXPORT);
+        if let Some(files) = self.end_overwrite() {
+            self.say_overwrite_dropped(files, dropped::EXPORT);
+        }
         self.export_after_plan = false;
-        self.queued_intent = None;
-        self.nif_approvals = None;
-        self.nif_drop_approvals_request |= self.nif_export_queued.is_none();
-        let held = self
-            .review
-            .as_mut()
-            .is_some_and(|r| r.intent.take().is_some());
-        let pressed = self.continue_after_plan.take().is_some();
-        self.intent_dropped(held || pressed);
+        self.continue_after_plan = None;
     }
 
     /// Note LY: the overwrite Review's preview shows: the one Review holds, or the one its pressed Export carries
@@ -5109,7 +5139,12 @@ impl AppModel {
     pub fn cancel_export(&mut self) {
         if let Some(c) = &self.export.running {
             c.cancel();
-            self.drop_queued_overwrite(dropped::CANCELLED);
+        }
+        // Note RD: also between the engine's end and the NIF result, when no worker is left to cancel.
+        if self.export.in_flight() {
+            if let Some(files) = self.end_overwrite() {
+                self.say_overwrite_dropped(files, dropped::CANCELLED);
+            }
         }
     }
 
@@ -9307,6 +9342,64 @@ mod tests {
         });
         assert_eq!(m.dialog, Some(Dialog::Error("internal error: boom".into())));
         assert_eq!(m.export.error.as_deref(), Some("internal error: boom"));
+    }
+
+    /// Note RD: Keep, Undo and a cancel in flight each end an approval in every place it can wait, NIF answers made
+    /// from it included, and leave the user's own waiting export and the answers of a run that still owes its NIF edits.
+    #[test]
+    fn keep_undo_and_cancel_end_an_approval_everywhere() {
+        let routes: [fn(&mut AppModel); 3] = [
+            |m| m.keep_not_written(),
+            |m| m.undo_queued_overwrite(),
+            |m| m.cancel_export(),
+        ];
+        for (i, route) in routes.into_iter().enumerate() {
+            let intent = || {
+                Some(ExportIntent {
+                    approvals: [("a".into(), ("a.dds".into(), "ab".into()))].into(),
+                    scope: None,
+                    revision: 0,
+                })
+            };
+            let pressed = |intent| {
+                Some(Continue::Review {
+                    scope_rev: 0,
+                    rows: None,
+                    write_only: None,
+                    reencode_all: false,
+                    nif_paths: vec![],
+                    intent,
+                })
+            };
+            let mut m = bare_model();
+            m.export.finish_after_nif = true;
+            m.export.queued = intent();
+            m.export_after_plan = true;
+            m.queued_intent = intent();
+            m.open_review_with(intent());
+            m.continue_after_plan = pressed(intent());
+            route(&mut m);
+            assert!(
+                m.export.queued.is_none() && m.queued_intent.is_none(),
+                "{i}"
+            );
+            assert!(!m.export_queued(), "{i}: no ordinary export is left of it");
+            assert!(m.review.as_ref().is_some_and(|r| r.intent.is_none()), "{i}");
+            assert!(m.nif_approvals.is_none(), "{i}");
+            assert!(m.take_nif_drop_approvals(), "{i}: the NIF answers go");
+            m.export_after_plan = true;
+            m.continue_after_plan = pressed(None);
+            m.nif_export_due = Some(Default::default());
+            route(&mut m);
+            assert!(
+                m.export_after_plan && m.continue_after_plan.is_some(),
+                "{i}"
+            );
+            assert!(
+                !m.take_nif_drop_approvals(),
+                "{i}: the run's own answers stay"
+            );
+        }
     }
 
     /// Note RD: an Overwrite that would wait for a scan-finished database read is dropped whole: the read lands on

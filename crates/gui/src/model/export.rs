@@ -181,6 +181,10 @@ impl NotWrittenText {
     }
 }
 
+/// Note RD: why the last Overwrite cleared a row's box (`ExportModel::same_name`).
+const SAME_NAME: &str =
+    "Tessalith can't tell this name from another ticked file's; overwrite them one at a time";
+
 /// The texts of the Not written rows (rule 9.1): a row's are built the first time it is on screen after the list
 /// changed, never per frame (`bottom::not_written_rows_built` counts them). Note RD: rows appended while an export runs
 /// change nothing of the rows before them, so their texts and counts stay.
@@ -254,8 +258,14 @@ impl NotWrittenTexts {
         });
     }
 
-    /// The texts of row `i` of `rows` (the list `refresh` last saw), built on first use.
-    pub(crate) fn row(&mut self, i: usize, rows: &[NotWrittenRow]) -> Option<&NotWrittenText> {
+    /// The texts of row `i` of `rows` (the list `refresh` last saw), built on first use. A row of `same_name`
+    /// (`ExportModel::same_name`) says why its box was cleared; its hover keeps the refusal.
+    pub(crate) fn row(
+        &mut self,
+        i: usize,
+        rows: &[NotWrittenRow],
+        same_name: &HashSet<PathBuf>,
+    ) -> Option<&NotWrittenText> {
         let entry = &rows.get(i)?.entry;
         let slot = self.rows.get_mut(i)?;
         Some(slot.get_or_insert_with(|| {
@@ -264,6 +274,10 @@ impl NotWrittenTexts {
                 .strip_prefix(&format!("{}: ", entry.path.display()))
                 .unwrap_or(&whole)
                 .to_string();
+            if same_name.contains(&entry.path) {
+                let whole = format!("{whole}. {SAME_NAME}");
+                return NotWrittenText::new(&entry.path, SAME_NAME.into(), whole);
+            }
             NotWrittenText::new(&entry.path, reason, whole)
         }))
     }
@@ -549,6 +563,9 @@ pub struct ExportModel {
     pub(crate) list_rev: u64,
     /// Note RD: the paths Keep dismissed while the export ran, which its summary names again.
     pub(super) kept: HashSet<PathBuf>,
+    /// Note RD: the ticked files the last Overwrite left out, each under the key (`publish::path_key`) of one it took:
+    /// the approvals hold one file per key.
+    pub(crate) same_name: HashSet<PathBuf>,
     /// Note RD: the Overwrite clicked while the export runs, as it was at the click. It starts when the export has ended
     /// (`AppModel::start_queued_overwrite`) or is dropped with a message (`AppModel::drop_queued_overwrite`); its
     /// `revision` is `run_revision` when it starts.
@@ -598,6 +615,18 @@ impl ExportModel {
     /// Note RD: how many files the waiting Overwrite replaces, or `None` when none waits.
     pub fn queued_overwrite(&self) -> Option<usize> {
         self.queued.as_ref().map(|i| i.approvals.len())
+    }
+
+    /// Clear the boxes of `paths`, which the Overwrite clicked now left out; their rows say why (`same_name`).
+    pub(super) fn leave_out(&mut self, paths: HashSet<PathBuf>) {
+        if paths.is_empty() && self.same_name.is_empty() {
+            return;
+        }
+        for r in &mut self.not_written {
+            r.selected &= !paths.contains(&r.entry.path);
+        }
+        self.same_name = paths;
+        self.list_changed();
     }
 
     /// `not_written` changed other than by an append.

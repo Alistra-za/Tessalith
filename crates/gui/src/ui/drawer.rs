@@ -319,7 +319,8 @@ fn not_written_rows(
                     let size = egui::vec2(ui.available_width(), row_h);
                     let layout = egui::Layout::left_to_right(egui::Align::Center);
                     if i < listed {
-                        let Some(t) = x.not_written_texts.row(i, &x.not_written) else {
+                        let Some(t) = x.not_written_texts.row(i, &x.not_written, &x.same_name)
+                        else {
                             continue;
                         };
                         let row = &mut x.not_written[i];
