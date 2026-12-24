@@ -16,7 +16,7 @@ use nif::rename::{rename, NameNote};
 use nif::schema::{self, SetError};
 use nif::text::lossy;
 use nif::write::NifDoc;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
@@ -251,8 +251,9 @@ fn edit(
     let by_name = !req.shapes.is_empty() || !req.nodes.is_empty();
     let mut bytes = b.to_vec();
     let (mut skipped, mut notes) = (vec![], vec![]);
+    let mut noted = HashSet::new();
     let mut note = |n: String| {
-        if !notes.contains(&n) {
+        if noted.insert(n.clone()) {
             notes.push(n);
         }
     };
@@ -278,6 +279,11 @@ fn edit(
         let m = read_model(&bytes).map_err(|e| e.to_string())?;
         let mut doc = NifDoc::open(&bytes).map_err(|e| e.to_string())?;
         let mut any = false;
+        // Shader, and a shape that nobody chose and that uses it.
+        let not_chosen = m.shapes.iter().filter(|s| !is_chosen(&s.block));
+        let others: HashMap<u32, u32> = not_chosen
+            .filter_map(|s| Some((s.shader?, s.block)))
+            .collect();
         for &object in &objects {
             let name = label(&h, &bytes, object);
             let (block, values) = match assign::step(&h, &bytes, &m, object, a) {
@@ -300,9 +306,8 @@ fn edit(
                 continue;
             }
             any = true;
-            let uses = |s: &&ShapeModel| s.shader == Some(block) && !is_chosen(&s.block);
-            if let Some(other) = m.shapes.iter().find(|s| block != object && uses(s)) {
-                return Err(shared(&name, label(&h, &bytes, other.block)));
+            if let Some(other) = others.get(&block).filter(|_| block != object) {
+                return Err(shared(&name, label(&h, &bytes, *other)));
             }
             let moves = matches!(a.what, What::Object { .. } | What::Rotation(_));
             if moves && skinned(&h, &bytes, object) {

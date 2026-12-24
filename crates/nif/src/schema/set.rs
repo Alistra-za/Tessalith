@@ -136,7 +136,9 @@ pub(crate) fn changed(
                     go((old.0, x), (new.0, y), most, out)?;
                 }
                 // Equal numbers of the string table may be other texts.
-                (x, y) if x == y && !matches!(x, Value::Str(_)) => {}
+                (x, y) if x == y && !matches!(x, Value::Str(_) | Value::Float(_)) => {}
+                // 0 and -0 are equal, but not the same.
+                (Value::Float(x), Value::Float(y)) if x.to_bits() == y.to_bits() => {}
                 _ => {
                     let one = std::slice::from_ref;
                     let was = leaves(old.0, one(a));

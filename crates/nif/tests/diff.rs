@@ -184,3 +184,64 @@ fn a_change_beside_many_numbers_is_named() {
     let last = format!("Data[{}]", N - 1);
     assert_eq!(c, Change::Fields(vec![field(&last, Some("7"), Some("8"))]));
 }
+
+/// `values` as NiFloatsExtraData; `name` is string 0.
+fn floats(name: &str, values: &[f32]) -> Vec<u8> {
+    let mut n = builder::Nif::new(100);
+    let name = n.string(name);
+    let w = builder::W::default().i32(name).u32(values.len() as u32);
+    n.block("NiFloatsExtraData", w.fs(values).0);
+    n.bytes()
+}
+
+#[test]
+fn a_zero_that_changes_its_sign_is_named() {
+    let c = only(diff(&floats("a", &[-0.0, 1.0]), &floats("a", &[0.0, 1.0])).unwrap()).change;
+    assert_eq!(
+        c,
+        Change::Fields(vec![field("Data[0]", Some("-0"), Some("0"))])
+    );
+    let c = only(diff(&floats("a", &[-0.0, 1.0]), &floats("a", &[0.0, 2.0])).unwrap()).change;
+    assert!(matches!(c, Change::Fields(f) if f.len() == 2));
+}
+
+#[test]
+fn another_text_under_the_same_number_is_named() {
+    let c = only(diff(&floats("a", &[1.0]), &floats("b", &[2.0])).unwrap()).change;
+    let want = [
+        field("Name", Some("a"), Some("b")),
+        field("Data[0]", Some("1"), Some("2")),
+    ];
+    let Change::Fields(f) = c else {
+        panic!("{c:?}")
+    };
+    assert!(f.len() == 2 && want.iter().all(|w| f.contains(w)), "{f:?}");
+}
+
+#[test]
+fn a_longer_list_shows_what_is_new() {
+    let c = only(diff(&floats("a", &[1.0]), &floats("a", &[1.0, 2.0])).unwrap()).change;
+    let Change::Fields(f) = c else {
+        panic!("{c:?}")
+    };
+    assert!(
+        f.len() == 2 && f.contains(&field("Data[1]", None, Some("2"))),
+        "{f:?}"
+    );
+}
+
+/// 32 fields are listed, 33 are not, and a long list isn't put into words to find that out.
+#[test]
+fn more_than_32_fields_are_bytes() {
+    let of = |n: usize, len: usize| {
+        let mut v = vec![1.0; len];
+        v[..n].fill(2.0);
+        diff(&floats("a", &vec![1.0; len]), &floats("a", &v)).unwrap()
+    };
+    assert!(matches!(only(of(32, 40)).change, Change::Fields(f) if f.len() == 32));
+    assert!(matches!(only(of(33, 40)).change, Change::Bytes { .. }));
+    assert!(matches!(
+        only(of(250_000, 250_000)).change,
+        Change::Bytes { .. }
+    ));
+}
