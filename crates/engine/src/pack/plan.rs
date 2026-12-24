@@ -174,7 +174,7 @@ pub(crate) fn pack_key(job: &ResolvedJob) -> Option<String> {
     Some(crate::group::fold(&name_path(job).with_file_name(stem)))
 }
 
-/// The virtual file of a refused recipe's job (sources of different sizes), which has no `pack`; `None` for any other job.
+/// The virtual file of a refused recipe's job (sources of different sizes, or [`refuse_key`]), which has no `pack`; `None` for any other job.
 pub fn refused_name(job: &ResolvedJob) -> Option<PathBuf> {
     let refused = matches!(job.status, JobStatus::Error { .. })
         && job.pack.is_none()
@@ -245,21 +245,18 @@ fn joined_helper_names(
 
 /// Note HH2: the file as set `set` reads it. A recipe's output is built from its first source, so a shared helper
 /// stands in under the set's folder, base and game folder, as `joined_helper_names` does for a hand-set helper in
-/// the same folder. `path` has the set's folder too (Note PY7): no such file need exist.
-fn shared_stand_in(set: &TextureSet, files: &[InputFile], f: &InputFile) -> InputFile {
+/// the same folder. `path` has the set's folder too (Note PY7): no such file need exist. `None` in a set without a member.
+fn shared_stand_in(set: &TextureSet, files: &[InputFile], f: &InputFile) -> Option<InputFile> {
     let key_base = set
         .key
         .rsplit_once('/')
         .map_or(set.key.as_str(), |(_, b)| b);
     let mut members = set.members.iter().map(|&i| &files[i]);
-    let Some(anchor) = members
+    let anchor = members
         .clone()
         .find(|m| source_base(&m.rel).to_lowercase() == key_base)
         .or_else(|| members.clone().find(|m| m.kind == InputKind::Image))
-        .or_else(|| members.next())
-    else {
-        return f.clone();
-    };
+        .or_else(|| members.next())?;
     let stem = anchor.rel.file_stem().unwrap_or_default().to_string_lossy();
     let ext = f.rel.extension().unwrap_or_default().to_string_lossy();
     let file = format!("{stem}.{ext}");
@@ -272,7 +269,15 @@ fn shared_stand_in(set: &TextureSet, files: &[InputFile], f: &InputFile) -> Inpu
         Some((dir, _)) => format!("{dir}/{lower}"),
         None => lower,
     };
-    g
+    Some(g)
+}
+
+/// A raw input as its set reads it.
+struct Member<'a> {
+    file: Cow<'a, InputFile>,
+    /// Note PY7: `file` has the set's name in place of its own, so a packed output it is the first source of has too
+    /// (`ResolvedJob::named`). The paths can't tell: a shared file can lie in the folder of the set's diffuse.
+    by_set: bool,
 }
 
 /// Whether the set edits changed `set`: only such a set can hold a file from elsewhere. `before` holds the sets without
@@ -320,24 +325,35 @@ pub(crate) fn own_diffuses(
 }
 
 /// Note PY7: the first source `first` under the name of its set's diffuse, so that [`virtual_input`] names the output
-/// after that. `None` where `first` has the diffuse's folders and base already (then nothing about the output changes),
-/// or the set has no entry in `own_diffuses`. Two folders count: the one below the output root, which tells sets apart
+/// after that. Unchanged where `first` has the diffuse's folders and base already, or the set has no entry in
+/// `own_diffuses`. `shared`: `first` is a [`shared_stand_in`], which has the set's name either way. Two folders count: the one below the output root, which tells sets apart
 /// (`group_sets_with`; two mods in one project have the same game folders, and an explicit path has replaced `output`),
 /// and the real one, which the `[files]` key has where `[inputs]` reads a file elsewhere.
 /// The extension stays the source's, which globs and `[files]` keys read.
-fn placed(ctx: &ResolveCtx, set: &TextureSet, first: &InputFile) -> Option<InputFile> {
-    let d = ctx.files.own_diffuses.get(&set.key)?;
+fn placed<'a>(
+    ctx: &ResolveCtx,
+    set: &TextureSet,
+    first: &'a InputFile,
+    shared: bool,
+) -> Member<'a> {
+    let own = Member {
+        file: Cow::Borrowed(first),
+        by_set: shared,
+    };
+    let Some(d) = ctx.files.own_diffuses.get(&set.key) else {
+        return own;
+    };
     let folder = |p: &Path| p.parent().map(crate::group::fold);
     if folder(&first.rel) == folder(&d.rel)
         && folder(&first.path) == folder(&d.path)
         && source_base(&first.rel).to_lowercase() == source_base(&d.rel).to_lowercase()
     {
-        return None;
+        return own;
     }
     let stem = d.rel.file_stem().unwrap_or_default().to_string_lossy();
     let ext = first.rel.extension().unwrap_or_default().to_string_lossy();
     let file = format!("{stem}.{ext}");
-    Some(InputFile {
+    let file = InputFile {
         path: d.path.with_file_name(&file),
         rel: d.rel.with_file_name(&file),
         game_path: match d.game_path.rsplit_once('/') {
@@ -347,12 +363,17 @@ fn placed(ctx: &ResolveCtx, set: &TextureSet, first: &InputFile) -> Option<Input
         output: d.output.with_file_name(format!("{stem}.dds")),
         kind: InputKind::Image,
         real_rel: None,
-    })
+    };
+    Member {
+        file: Cow::Owned(file),
+        by_set: true,
+    }
 }
 
-/// Gives `job`, resolved from the virtual input `vin`, its real first source back; `vin`'s folders stay its names.
-fn with_source(mut job: ResolvedJob, vin: &InputFile, first: &Path) -> ResolvedJob {
-    if vin.path != first {
+/// Gives `job`, resolved from the virtual input `vin`, its real first source back; `vin`'s folders stay its names where
+/// the set gave them (`by_set`, [`Member`]).
+fn with_source(mut job: ResolvedJob, vin: &InputFile, by_set: bool, first: &Path) -> ResolvedJob {
+    if by_set {
         job.named = Some(PackedName {
             key: (vin.path).with_file_name(vin.rel.file_name().unwrap_or_default()),
             rel: vin.rel.clone(),
@@ -367,6 +388,8 @@ pub struct Candidate {
     pub set_key: String,
     pub kind: RecipeKind,
     pub virtual_input: InputFile,
+    /// [`Member::by_set`] of its first source.
+    by_set: bool,
     /// Carries `gray`, the `channels.grayscale_source` every later step uses (Note M6).
     pub job: PackJob,
     /// Channels that took a neutral default (index, slot): one `PACK-DEFAULTED` each.
@@ -401,21 +424,53 @@ pub struct PackPlan {
 /// One entry of [`PackPlan::skipped_targets`].
 type SkippedTargets = ((String, PathBuf), Vec<(crate::helper::FillTarget, String)>);
 
-/// Marks the report of `c` `Failed` with `reason`: pass 2 could not plan it (a load or assembly failure, a panic, or
-/// a cancel before its sources were loaded; DECISIONS Note M11), so `set_resolved` must not say it runs.
+/// Marks the report of the set's recipe for `output` `Failed` with `reason`: pass 2 could not plan it (a load or assembly
+/// failure, a panic, or a cancel before its sources were loaded; DECISIONS Note M11), or [`refuse_key`] refused it, so `set_resolved` must not say it runs.
 pub fn fail_report(
     reports: &mut BTreeMap<String, Vec<RecipeReport>>,
-    c: &Candidate,
+    set_key: &str,
+    output: &Path,
     reason: String,
 ) {
-    let output = slash(&c.virtual_input.output);
+    let output = slash(output);
     if let Some(r) = reports
-        .get_mut(&c.set_key)
+        .get_mut(set_key)
         .and_then(|v| v.iter_mut().find(|r| r.output == output))
     {
         r.status = RecipeStatus::Failed;
         r.reason = Some(reason);
     }
+}
+
+/// Note PY7: `job`, a packed output whose `[files]` key is also that of the output `other`, fails like a recipe that can't
+/// be built (`recipe_error_job`, Note HS6): both would take one entry's settings.
+pub(crate) fn refuse_key(
+    job: &mut ResolvedJob,
+    other: &Path,
+    reports: &mut BTreeMap<String, Vec<RecipeReport>>,
+) -> Option<FailedRecipe> {
+    let pack = job.pack.take()?;
+    let reason = format!(
+        "two packed files have one [files] key ({} and {}); change the [inputs] name of a set's diffuse or move a file",
+        slash(&job.output),
+        slash(other)
+    );
+    fail_report(reports, &job.set_key, &job.output, reason.clone());
+    let sources: Vec<PathBuf> = pack.sources.into_iter().map(|s| s.path).collect();
+    let data: Vec<_> = (sources.iter())
+        .map(|p| json!({ "path": slash(p) }))
+        .collect();
+    job.warnings =
+        vec![Warning::new(Code::InDuplicate, reason).with_data(json!({ "sources": data }))];
+    job.status = JobStatus::Error {
+        codes: vec![Code::InDuplicate],
+    };
+    Some(FailedRecipe {
+        set_key: job.set_key.clone(),
+        kind: pack.kind,
+        sources,
+        unnamed: None,
+    })
 }
 
 /// Backlog T17: a recipe that failed or was cancelled has no job, so its sources besides the one that carries the
@@ -523,7 +578,7 @@ fn prepacked_a<'a>(
     files: &'a [InputFile],
     flat_a: &BTreeSet<PathBuf>,
     raw: &mut Vec<RawInput>,
-    members: &mut BTreeMap<PathBuf, Cow<'a, InputFile>>,
+    members: &mut BTreeMap<PathBuf, Member<'a>>,
 ) {
     let stem = |p: &Path| {
         p.file_stem()
@@ -553,10 +608,7 @@ fn prepacked_a<'a>(
             path: img.path.clone(),
             role: RawMap::Rmaos,
         });
-        members.insert(
-            img.path.clone(),
-            placed(ctx, set, img).map_or(Cow::Borrowed(img), Cow::Owned),
-        );
+        members.insert(img.path.clone(), placed(ctx, set, img, false));
     }
 }
 
@@ -606,7 +658,7 @@ fn prepacked_b<'a>(
     files: &'a [InputFile],
     flat_b: &BTreeSet<PathBuf>,
     raw: &mut Vec<RawInput>,
-    members: &mut BTreeMap<PathBuf, Cow<'a, InputFile>>,
+    members: &mut BTreeMap<PathBuf, Member<'a>>,
     jobs: &mut Vec<ResolvedJob>,
     skipped: &mut Vec<SkippedFile>,
     out: &mut PackPlan,
@@ -633,7 +685,7 @@ fn prepacked_b<'a>(
         jobs.retain(|j| j.input != ao);
         skipped.push(SkippedFile {
             path: ao.clone(),
-            output: f.output.clone(),
+            output: f.file.output.clone(),
             set: Some(set.key.clone()),
             code: Some(Code::GenReplaced),
             reason: format!(
@@ -665,10 +717,7 @@ fn prepacked_b<'a>(
             path: img.path.clone(),
             role: RawMap::Rmaos,
         });
-        members.insert(
-            img.path.clone(),
-            placed(ctx, set, img).map_or(Cow::Borrowed(img), Cow::Owned),
-        );
+        members.insert(img.path.clone(), placed(ctx, set, img, false));
     }
 }
 
@@ -829,7 +878,13 @@ fn chosen_recipe(
     let mut note = None;
     let pick = if on_rfaos != PackRecipe::Auto {
         if on_rmaos != PackRecipe::Auto && on_rmaos != on_rfaos {
-            let key = |kind| slash(&virtual_input(&first, kind).rel.with_extension(""));
+            // As the entries are looked up: in the real folder, not the one `[inputs]` reads the file in.
+            let key = |kind| {
+                let vin = virtual_input(&first, kind);
+                let root = ctx.files.root.as_deref();
+                let rel = root.and_then(|r| crate::overrides::project_rel(r, &vin));
+                slash(&rel.map_or(vin.rel, PathBuf::from).with_extension(""))
+            };
             let (rfaos_key, rmaos_key) = (key(RecipeKind::Rfaos), key(RecipeKind::Rmaos));
             note = Some((Code::PackRecipeConflict, format!(
                 "packing.recipe disagrees: {rfaos_key} says {}, {rmaos_key} says {}; the _rfaos entry wins",
@@ -932,7 +987,7 @@ pub fn set_is_advanced_skin(ctx: &ResolveCtx, set: &TextureSet, this: &InputFile
             .map_or_else(|| "png".to_string(), |e| e.to_string_lossy().into_owned());
         let mut this = this.clone();
         this.rel = this.rel.with_file_name(format!("{base}_ao.{ext}"));
-        placed(ctx, set, &this).unwrap_or(this)
+        placed(ctx, set, &this, false).file.into_owned()
     };
     // Fuzz-5: the evidence that keeps a fuzz map the skin mask. Only in a set with a fuzz map, so no other set's
     // reading changes (a metallic-only set with a written `rfaos` stays `_rmaos`, DQ2).
@@ -1149,13 +1204,10 @@ pub fn plan_packing(
     let stand_ins: Vec<BTreeMap<PathBuf, InputFile>> = sets
         .iter()
         .map(|set| {
-            set.shares
-                .iter()
-                .map(|&i| {
-                    (
-                        files[i].path.clone(),
-                        shared_stand_in(set, files, &files[i]),
-                    )
+            (set.shares.iter())
+                .filter_map(|&i| {
+                    let g = shared_stand_in(set, files, &files[i])?;
+                    Some((files[i].path.clone(), g))
                 })
                 .collect()
         })
@@ -1172,7 +1224,7 @@ pub fn plan_packing(
         // cancelled before its Load. A raw map whose sub-type a rule or `--set` named is an ordinary file
         // (spec §4.4) and takes no part. A shared file (Note HH1) takes part as a member does.
         let mut raw = vec![];
-        let mut members: BTreeMap<PathBuf, Cow<InputFile>> = BTreeMap::new();
+        let mut members: BTreeMap<PathBuf, Member> = BTreeMap::new();
         let mut sel = BTreeMap::new();
         for &i in set.members.iter().chain(&set.shares) {
             let f = &files[i];
@@ -1285,10 +1337,9 @@ pub fn plan_packing(
                     role,
                 });
                 in_raw.insert(f.path.clone());
-                let named = stand_in.get(&f.path).or_else(|| renamed.get(&f.path));
-                let named = named.unwrap_or(f);
-                let named = placed(ctx, set, named).map_or(Cow::Borrowed(named), Cow::Owned);
-                members.insert(f.path.clone(), named);
+                let shared = stand_in.get(&f.path);
+                let named = shared.or_else(|| renamed.get(&f.path)).unwrap_or(f);
+                members.insert(f.path.clone(), placed(ctx, set, named, shared.is_some()));
                 // Note DY: its hand-set fills, read and invert.
                 let s = crate::policy::helper_requested(ctx, f);
                 if s != crate::helper::HelperSel::default() {
@@ -1313,8 +1364,13 @@ pub fn plan_packing(
         if raw.is_empty() {
             continue;
         }
-        let (choice, recipe_note) =
-            chosen_recipe(ctx, set, &|p| members[p].clone().into_owned(), &raw, &sel);
+        let (choice, recipe_note) = chosen_recipe(
+            ctx,
+            set,
+            &|p| members[p].file.clone().into_owned(),
+            &raw,
+            &sel,
+        );
         // Note AZ: a vanilla set whose shader pick is complex material packs the complex `_m`.
         let complex = ctx
             .shaders
@@ -1358,7 +1414,7 @@ pub fn plan_packing(
     for (set, members, _, recipes, _) in heads.iter().filter(|_| !packed_outputs.is_empty()) {
         for recipe in recipes {
             let sources: Vec<PathBuf> = recipe.sources().into_iter().map(|(p, _)| p).collect();
-            let mut vin = virtual_input(&members[&sources[0]], recipe.kind);
+            let mut vin = virtual_input(&members[&sources[0]].file, recipe.kind);
             let key = (set.key.clone(), recipe.kind.suffix().to_string());
             if let Some(p) = packed_outputs.get(&key) {
                 vin.output.clone_from(p);
@@ -1384,7 +1440,7 @@ pub fn plan_packing(
             let me = next;
             next += 1;
             let sources: Vec<PathBuf> = recipe.sources().into_iter().map(|(p, _)| p).collect();
-            let mut vin = virtual_input(&members[&sources[0]], recipe.kind);
+            let mut vin = virtual_input(&members[&sources[0]].file, recipe.kind);
             let mut explicit = false;
             if let Some(p) =
                 packed_outputs.get(&(set.key.clone(), recipe.kind.suffix().to_string()))
@@ -1593,7 +1649,8 @@ pub fn plan_packing(
                     recipe.kind.id(),
                     size_mismatch_warning(&vin.output, &found),
                 );
-                jobs.push(with_source(failed, &vin, &sources[0]));
+                let by_set = members[&sources[0]].by_set;
+                jobs.push(with_source(failed, &vin, by_set, &sources[0]));
                 out.failed_recipes.push(FailedRecipe {
                     set_key: set.key.clone(),
                     kind: recipe.kind,
@@ -1637,6 +1694,7 @@ pub fn plan_packing(
             out.candidates.push(Candidate {
                 set_key: set.key.clone(),
                 kind: recipe.kind,
+                by_set: members[&sources[0]].by_set,
                 virtual_input: vin,
                 job,
                 defaulted,
@@ -1746,7 +1804,7 @@ pub fn finish_recipe(
         waits: false,
     };
     let job = resolve_decided(ctx, &facts, decision);
-    let mut job = with_source(job, &c.virtual_input, &c.job.sources[0].path);
+    let mut job = with_source(job, &c.virtual_input, c.by_set, &c.job.sources[0].path);
     for (ch, src) in ["r", "g", "b", "a"].iter().zip(&c.job.channels) {
         if let Some(p) = src.provenance(c.job.gray) {
             job.provenance.insert(format!("pack.{ch}"), p);

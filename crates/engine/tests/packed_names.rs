@@ -524,41 +524,105 @@ fn inline(d: &TempDir, target: Target, edits: &[SetEdit], toml: &str) -> BatchRe
     r
 }
 
+/// The outputs refused for their key, and the reason.
+fn refused(d: &TempDir, p: &Plan) -> Vec<(String, String)> {
+    let clash = |j: &&ResolvedJob| matches!(&j.status, engine::policy::JobStatus::Error { codes } if *codes == [Code::InDuplicate]);
+    (p.jobs.iter().filter(clash))
+        .map(|j| {
+            let out = below(&d.path().join("out"), &j.output);
+            (out, j.warnings[0].message.clone())
+        })
+        .collect()
+}
+
 /// A diffuse read in another folder keeps its real folder in its key, where another set can have that name. Catches one
-/// entry that quietly sets both, and the ordinary set losing its own.
+/// entry that quietly sets both, also where the first map is shared from the diffuse's own folder, and the ordinary set
+/// losing its own. The refused recipe failed: its report, the run and the list of what was not made say so.
 #[test]
 fn two_outputs_with_one_key_are_refused() {
     use engine::session::{Partial, Session};
-    let files = [
-        ("src/rock.png", 10),
-        ("src/rock_roughness.png", 40),
-        ("src/other.png", 20),
-        ("maps/stone_roughness.png", 200),
-    ];
-    let d = project(&files, "");
-    let toml = "[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"src/rock_rmaos\"]\npacking.fill.ao = 11\n";
-    let edits = [moved("maps/stone_roughness.png", "b/rock")];
-    let r = inline(&d, Target::Cs, &edits, toml);
-    let rep = Reporter::new(std::sync::Arc::new(NullSink), "names");
-    let (session, cancel) = (Session::new().unwrap(), CancelToken::default());
-    let p = session.plan_and_keep(r.clone(), &rep, &cancel).unwrap();
-    let own = [
-        "src/rock_rmaos.dds",
-        "src/rock_rmaos",
-        "src/rock_roughness.png",
-    ];
-    assert_eq!(names(&d, &p), [own]);
-    let refused: Vec<_> = (p.skipped.iter())
-        .filter(|s| s.code == Some(Code::InDuplicate))
-        .collect();
-    assert_eq!(refused.len(), 1, "{:?}", p.skipped);
-    for part in ["b/rock_rmaos.dds", "src/rock_rmaos.dds", "[inputs]"] {
-        assert!(refused[0].reason.contains(part), "{}", refused[0].reason);
+    for (stone, edit) in [
+        ("maps/stone", moved as fn(&str, &str) -> SetEdit),
+        ("src/stone", shared),
+    ] {
+        let maps = ["ao", "roughness"].map(|r| format!("{stone}_{r}.png"));
+        let files = [
+            ("src/rock.png", 10),
+            ("src/rock_roughness.png", 40),
+            ("src/other.png", 20),
+            (maps[0].as_str(), 90),
+            (maps[1].as_str(), 200),
+        ];
+        let d = project(&files, "");
+        let toml = "[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"src/rock_rmaos\"]\npacking.fill.ao = 11\n";
+        let edits = maps.each_ref().map(|m| edit(m, "b/rock"));
+        let r = inline(&d, Target::Cs, &edits, toml);
+        let sink = std::sync::Arc::new(VecSink::default());
+        let rep = Reporter::new(sink.clone(), "names");
+        let (session, cancel) = (Session::new().unwrap(), CancelToken::default());
+        let p = session.plan_and_keep(r.clone(), &rep, &cancel).unwrap();
+        let own = [
+            "src/rock_rmaos.dds",
+            "src/rock_rmaos",
+            "src/rock_roughness.png",
+        ];
+        let got = names(&d, &p);
+        assert!(got.contains(&own.map(String::from)), "{stone}: {got:?}");
+        assert!(!got.iter().any(|g| g[0].starts_with("b/")), "{got:?}");
+        let clash = refused(&d, &p);
+        assert_eq!(clash.len(), 1, "{stone}: {clash:?}");
+        assert_eq!(clash[0].0, "b/rock_rmaos.dds");
+        let names_both = |why: &str| {
+            for part in ["b/rock_rmaos.dds", "src/rock_rmaos.dds", "[inputs]"] {
+                assert!(why.contains(part), "{stone}: {why}");
+            }
+        };
+        names_both(&clash[0].1);
+        let report = (sink.take().into_iter()).find_map(|e| match e.kind {
+            EventKind::SetResolved { recipes, .. } if e.set.as_ref()?.ends_with("b/rock") => {
+                recipes.into_iter().next()
+            }
+            _ => None,
+        });
+        let report = report.expect("the set's recipe");
+        assert_eq!(report.status, RecipeStatus::Failed);
+        names_both(&report.reason.unwrap());
+        // Each map of a refused recipe that nothing else reads is listed.
+        let unmade = p.not_run();
+        let failed = (unmade.iter()).find(|u| u.why == engine::unmade::Why::Failed);
+        names_both(&failed.expect("the refused output").reason);
+        let left = unmade.iter().any(|u| {
+            let input = u.input.as_ref();
+            u.why == engine::unmade::Why::LeftOut
+                && input.is_some_and(|i| maps.iter().any(|m| i.ends_with(m)))
+        });
+        assert_eq!(left, stone == "maps/stone", "{unmade:?}");
+        // The settings of the one that writes can take it out of the way, which only a full plan sees.
+        let (r, entry) = with_entry(&r, "src/rock_rmaos", "packing.enabled = false");
+        let partial = session.replan_sets(&r, &entry, &rep, &cancel);
+        assert!(matches!(partial, Err(Partial::NeedsFull(_))), "{stone}");
+        let sum = Engine::new().unwrap().run(p, &rep, &cancel).unwrap();
+        assert_eq!(sum.failed, 1, "{stone}: {sum:?}");
     }
-    // The settings of the one that writes can take it out of the way, which only a full plan sees.
-    let (r, edit) = with_entry(&r, "src/rock_rmaos", "packing.enabled = false");
-    let partial = session.replan_sets(&r, &edit, &rep, &cancel);
-    assert!(matches!(partial, Err(Partial::NeedsFull(_))));
+}
+
+/// The disagreement of two recipe entries names them as they are written: in the diffuse's real folder.
+#[test]
+fn a_recipe_conflict_names_the_entries_it_read() {
+    let toml = "[inputs.\"a/rock.png\"]\nas = \"b/rock.png\"\n\
+                [files.\"a/rock_rmaos\"]\npacking.recipe = \"rmaos\"\n[files.\"a/rock_rfaos\"]\npacking.recipe = \"rfaos\"\n";
+    let d = project(
+        &[("a/rock.png", 30), ("maps/stone_roughness.png", 60)],
+        toml,
+    );
+    let edits = [moved("maps/stone_roughness.png", "b/rock")];
+    let (p, _) = plan_events(request(&d, Target::Cs, &edits));
+    let j = packed(&p).next().expect("the packed output");
+    let w = (j.warnings.iter()).find(|w| w.code == Code::PackRecipeConflict);
+    let said = &w.expect("the notice").message;
+    for entry in ["a/rock_rfaos says rfaos", "a/rock_rmaos says rmaos"] {
+        assert!(said.contains(entry), "{said}");
+    }
 }
 
 /// The clash is one of keys: letters beyond ASCII and an explicit path on either output don't hide it.
@@ -605,26 +669,34 @@ fn a_key_clash_is_seen_under_any_letters_and_paths() {
 #[test]
 fn a_fast_replan_sees_a_new_key_clash() {
     use engine::session::{Partial, Session};
-    let files = [
-        ("src/rock.png", 10),
-        ("src/rock_metallic.png", 40),
-        ("src/other.png", 20),
-        ("maps/stone_metallic.png", 200),
-    ];
-    let d = project(&files, "");
-    let toml = "[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"maps/stone_metallic.png\"]\nsubtype = \"diffuse\"\n";
-    let edits = [moved("maps/stone_metallic.png", "b/rock")];
-    let rep = Reporter::new(std::sync::Arc::new(NullSink), "names");
-    let (session, cancel) = (Session::new().unwrap(), CancelToken::default());
-    let r = inline(&d, Target::Vanilla, &edits, toml);
-    let p = session.plan_and_keep(r.clone(), &rep, &cancel).unwrap();
-    assert_eq!(names(&d, &p).len(), 1, "premise");
-    assert!(p.skipped.is_empty(), "{:?}", p.skipped);
-    let (r, edit) = with_entry(&r, "maps/stone_metallic.png", "mips.filter = \"box\"");
-    match session.replan_sets(&r, &edit, &rep, &cancel) {
-        Err(Partial::NeedsFull(why)) => assert_eq!(why, "output writer clash"),
-        Err(Partial::Err(e)) => panic!("{e}"),
-        Ok(p) => panic!("scoped: {:?}", names(&d, &p.plan)),
+    for (stone, edit) in [
+        (
+            "maps/stone_metallic.png",
+            moved as fn(&str, &str) -> SetEdit,
+        ),
+        ("src/stone_metallic.png", shared),
+    ] {
+        let files = [
+            ("src/rock.png", 10),
+            ("src/rock_metallic.png", 40),
+            ("src/other.png", 20),
+            (stone, 200),
+        ];
+        let d = project(&files, "");
+        let toml = format!("[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"{stone}\"]\nsubtype = \"diffuse\"\n");
+        let edits = [edit(stone, "b/rock")];
+        let rep = Reporter::new(std::sync::Arc::new(NullSink), "names");
+        let (session, cancel) = (Session::new().unwrap(), CancelToken::default());
+        let r = inline(&d, Target::Vanilla, &edits, &toml);
+        let p = session.plan_and_keep(r.clone(), &rep, &cancel).unwrap();
+        assert_eq!(names(&d, &p).len(), 1, "premise");
+        assert!(p.skipped.is_empty(), "{:?}", p.skipped);
+        let (r, entry) = with_entry(&r, stone, "mips.filter = \"box\"");
+        match session.replan_sets(&r, &entry, &rep, &cancel) {
+            Err(Partial::NeedsFull(why)) => assert_eq!(why, "output writer clash"),
+            Err(Partial::Err(e)) => panic!("{e}"),
+            Ok(p) => panic!("scoped: {:?}", names(&d, &p.plan)),
+        }
     }
 }
 

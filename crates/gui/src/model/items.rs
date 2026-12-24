@@ -555,10 +555,12 @@ impl PlanView {
             });
         }
         // De-duplicate by key (a raw source can feed two recipes): keep the first. A failure item is also keyed by its
-        // set: a failed recipe whose first source is another set's helper must not be dropped for the helper (Note NW5).
+        // set: a failed recipe whose first source is another set's helper must not be dropped for the helper (Note NW5). The
+        // same for a refused one, whose job has its first source as input (Note PY7).
         let mut seen = std::collections::BTreeSet::new();
         items.retain(|i| {
-            let set = matches!(i.status, ItemStatus::Failed(_)).then(|| i.set_key.clone());
+            let failed = matches!(i.status, ItemStatus::Failed(_) | ItemStatus::Error(_));
+            let set = failed.then(|| i.set_key.clone());
             seen.insert((i.key.clone(), set))
         });
         items.sort_by_cached_key(|i| {

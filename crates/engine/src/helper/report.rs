@@ -154,10 +154,11 @@ pub fn reports(
             let sharing: &[&TextureSet] = sharers.get(&i).map_or(&[], Vec::as_slice);
             let shared_jobs: Vec<&ResolvedJob> =
                 sharing.iter().flat_map(|s| index.in_set(&s.key)).collect();
-            // A recipe's job has its first source as `input` (Note M8); it is not that source's own job.
+            // A recipe's job has its first source as `input` (Note M8); it is not that source's own job. A refused one has
+            // no `pack`, but is another set's where the source is shared.
             let own = index
                 .by_input(&f.path)
-                .find(|j| j.pack.is_none() && j.derive.is_none());
+                .find(|j| j.pack.is_none() && j.derive.is_none() && j.set_key == set.key);
             let packed_role = in_set.iter().chain(&shared_jobs).find_map(|j| {
                 let pack = j
                     .pack

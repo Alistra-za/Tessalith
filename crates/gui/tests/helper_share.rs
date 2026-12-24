@@ -1556,39 +1556,45 @@ fn the_ears_of_one_head_are_two_items() {
     assert_eq!(m.unmatched_keys, Vec::<String>::new());
 }
 
-/// Note PY7: the diffuse and the map are in one real folder, and `[inputs]` reads the diffuse in another. Catches the
-/// output name put on the folder of the map.
+/// Note PY7: the diffuse and the map are in one real folder, and `[inputs]` reads the diffuse in another. The map is
+/// moved in or shared. Catches the output name put on the folder of the map.
 #[test]
 fn an_output_name_stays_in_the_folder_the_diffuse_is_read_in() {
-    let d = tempfile::tempdir().unwrap();
-    let toml = "[inputs.\"a/rock.png\"]\nas = \"b/rock.png\"\n";
-    let files = ["a/rock.png", "a/rock_roughness.png"];
-    let mut m = support::textures_fixture(d.path(), &files, toml);
-    m.edit_docs("t", None, true, |_, s| {
-        s.add_member("b/rock", "a/rock_roughness.png");
-        s.set_shader("b/rock", Some(engine::shader::Shader::AdvancedSkin));
-        s.set_output_name("b/rock", Some("wall"));
-    });
-    idle(&mut m);
-    // Both below one root, in the folder the diffuse is read in.
-    let outputs = |m: &AppModel, base: &str| {
-        let of = |k: &str| {
-            let i = m.item(k).unwrap_or_else(|| panic!("no {k}"));
-            i.job.as_ref().unwrap().output.clone()
+    for shared in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let toml = "[inputs.\"a/rock.png\"]\nas = \"b/rock.png\"\n";
+        let files = ["a/rock.png", "a/rock_roughness.png"];
+        let mut m = support::textures_fixture(d.path(), &files, toml);
+        m.edit_docs("t", None, true, |_, s| {
+            if shared {
+                s.add_share("b/rock", "a/rock_roughness.png");
+            } else {
+                s.add_member("b/rock", "a/rock_roughness.png");
+            }
+            s.set_shader("b/rock", Some(engine::shader::Shader::AdvancedSkin));
+            s.set_output_name("b/rock", Some("wall"));
+        });
+        idle(&mut m);
+        // Both below one root, in the folder the diffuse is read in.
+        let outputs = |m: &AppModel, base: &str| {
+            let of = |k: &str| {
+                let i = m.item(k).unwrap_or_else(|| panic!("no {k}"));
+                i.job.as_ref().unwrap().output.clone()
+            };
+            let (diffuse, pack) = (of("a/rock.png"), of(&format!("a/{base}_rfaos")));
+            assert_eq!(pack, diffuse.with_file_name("wall_rfaos.dds"));
+            diffuse
         };
-        let (diffuse, pack) = (of("a/rock.png"), of(&format!("a/{base}_rfaos")));
-        assert_eq!(pack, diffuse.with_file_name("wall_rfaos.dds"));
-        diffuse
-    };
-    let first = outputs(&m, "rock");
-    assert!(first.ends_with("b/wall.dds"), "{first:?}");
+        let first = outputs(&m, "rock");
+        assert!(first.ends_with("b/wall.dds"), "{first:?}");
 
-    // A new alias after the plan has settled moves both.
-    m.set_input_name("b/rock", "textures/c/slab").unwrap();
-    idle(&mut m);
-    let second = outputs(&m, "slab");
-    let root = first.parent().unwrap().parent().unwrap();
-    assert_eq!(second, root.join("c/wall.dds"));
+        // A new alias after the plan has settled moves both.
+        m.set_input_name("b/rock", "textures/c/slab").unwrap();
+        idle(&mut m);
+        let second = outputs(&m, "slab");
+        let root = first.parent().unwrap().parent().unwrap();
+        assert_eq!(second, root.join("c/wall.dds"));
+    }
 }
 
 /// Note PY7: a pack refused for its sources' sizes keeps its entry; the one under the map's name is reported.
@@ -1609,4 +1615,51 @@ fn a_refused_packs_entry_is_not_unmatched() {
     idle(&mut m);
     assert!(m.item("a/rock_rmaos").is_none(), "premise: refused");
     assert_eq!(m.unmatched_keys, ["b/stone_rmaos"]);
+}
+
+/// Note PY7: two packed files with one `[files]` key. The one that is not written has one row that names both, and its set
+/// says that the recipe failed. The map is moved in from another folder, or shared from the folder of both diffuses.
+#[test]
+fn a_refused_key_is_one_problem_with_both_files() {
+    use engine::events::RecipeStatus;
+    use sdc_gui::model::bottom::problems;
+    for (stone, shared) in [
+        ("maps/stone_roughness.png", false),
+        ("src/stone_roughness.png", true),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let toml = "[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n";
+        let files = [
+            "src/rock.png",
+            "src/rock_roughness.png",
+            "src/other.png",
+            stone,
+        ];
+        let mut m = support::textures_fixture(d.path(), &files, toml);
+        m.edit_docs("t", None, true, |_, s| {
+            if shared {
+                s.add_share("b/rock", stone);
+            } else {
+                s.add_member("b/rock", stone);
+            }
+        });
+        idle(&mut m);
+        let rows: Vec<String> = (problems(&m).iter())
+            .filter(|p| p.text.contains("b/rock_rmaos.dds"))
+            .map(|p| p.text.clone())
+            .collect();
+        assert_eq!(rows.len(), 1, "{stone}: {rows:?}");
+        assert!(rows[0].contains("src/rock_rmaos.dds"), "{}", rows[0]);
+        let key = view(&m, "b/rock").key;
+        let set = m.sets.iter().find(|s| s.key == key).unwrap();
+        assert_eq!(set.recipes[0].status, RecipeStatus::Failed, "{stone}");
+        assert_eq!(m.unmatched_keys, Vec::<String>::new());
+        if shared {
+            // The set it comes from packs it as before.
+            let h = m.item(stone).and_then(|i| i.helper.clone());
+            let h = h.expect("the shared map is still a helper");
+            assert_eq!(h.set_key, view(&m, "src/stone").key);
+            assert!(!h.fills.is_empty(), "{h:?}");
+        }
+    }
 }

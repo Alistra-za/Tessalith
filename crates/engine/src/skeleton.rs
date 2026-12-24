@@ -3,8 +3,9 @@
 use crate::api::{
     check_file_overrides, drop_typed_roles, explicit_shaders, hand_role, is_typed, join_members,
     pre_edit_shaders, predict_suffixes, reencodes, set_is_pbr, skin_fuzz, waiting_images, Plan,
-    Prepared, BV2_REASON, KEY_REASON,
+    Prepared, BV2_REASON,
 };
+use crate::codes::Code;
 use crate::config::Target;
 use crate::cube::plan::face_tag;
 use crate::discover::{InputFile, InputKind};
@@ -181,11 +182,10 @@ impl Skeleton {
             }
         }
         // The refused output's key is not in `plan`, so every set that packs plans in full while there is such a clash.
-        let refused = (plan.skipped.iter()).filter(|s| s.reason.starts_with(KEY_REASON));
-        let refused: Vec<&String> = refused.filter_map(|s| s.set.as_ref()).collect();
-        if !refused.is_empty() {
-            let packs = plan.jobs.iter().filter(|j| j.pack.is_some());
-            clash_sets.extend(packs.map(|j| &j.set_key).chain(refused).cloned());
+        let refused = |j: &&ResolvedJob| matches!(&j.status, JobStatus::Error { codes } if codes.contains(&Code::InDuplicate));
+        if plan.jobs.iter().any(|j| refused(&j)) {
+            let packs = (plan.jobs.iter()).filter(|j| j.pack.is_some() || refused(j));
+            clash_sets.extend(packs.map(|j| j.set_key.clone()));
         }
         let mut pack_keys = HashMap::new();
         if !prepared.req.set_edits.is_empty() {

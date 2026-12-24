@@ -10,7 +10,7 @@ For modders whose sources come as separate maps (Substance or Blender exports): 
 
 ### The name of a packed file
 
-A packed file goes beside the set's diffuse, under its name: `armor/iron.png` gives `armor/iron_rmaos.dds`, wherever the raw maps come from. A set without a diffuse uses the name of its first raw map. Renaming the set in the GUI doesn't change it. If an `[inputs]` name gives two packed files one `[files]` name, one is refused with [`IN-DUPLICATE`](Diagnostic-Codes.md). <!-- D:PY7 -->
+A packed file goes beside the set's diffuse, under its name: `armor/iron.png` gives `armor/iron_rmaos.dds`, wherever the raw maps come from. A set without a diffuse uses the name of its first raw map. Renaming the set in the GUI doesn't change it. If an `[inputs]` name gives two packed files one `[files]` name, one fails with [`IN-DUPLICATE`](Diagnostic-Codes.md). <!-- D:PY7 -->
 
 ### Community Shaders
 

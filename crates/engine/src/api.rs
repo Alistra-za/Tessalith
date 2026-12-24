@@ -2641,8 +2641,6 @@ fn base_ctx<'a>(
 
 /// The head of the BV2 writer dedupe's IN-DUPLICATE reason, which the fast re-plan skeleton reads back.
 pub(crate) const BV2_REASON: &str = "two outputs map to one path ";
-/// Note PY7: the reason of a packed output whose `[files]` key is another one's.
-pub(crate) const KEY_REASON: &str = "two packed files have one [files] key ";
 
 /// A DDS input that `ctx` re-encodes (otherwise it is IN-DDS-SKIPPED).
 pub(crate) fn reencodes(ctx: &ResolveCtx, f: &InputFile) -> bool {
@@ -4253,7 +4251,12 @@ impl Engine {
             let output = c.virtual_input.output.clone();
             let Some(r) = r else {
                 // Cancelled before its sources were loaded: the recipe has no job (Note M11, ruling W7).
-                pack::plan::fail_report(&mut packed.reports, c, "cancelled".into());
+                pack::plan::fail_report(
+                    &mut packed.reports,
+                    &c.set_key,
+                    &output,
+                    "cancelled".into(),
+                );
                 packed.lost.extend(
                     c.job
                         .sources
@@ -4278,7 +4281,12 @@ impl Engine {
                 }
                 Err(f) => {
                     let (stage, error) = failure(&output, f);
-                    pack::plan::fail_report(&mut packed.reports, c, error.clone());
+                    pack::plan::fail_report(
+                        &mut packed.reports,
+                        &c.set_key,
+                        &output,
+                        error.clone(),
+                    );
                     packed.lost.extend(
                         c.job
                             .sources
@@ -4744,24 +4752,15 @@ impl Engine {
                     *k = mine;
                 }
             }
-            jobs.retain(|j| {
+            for j in &mut jobs {
                 let other = (j.named.as_ref().and_then(|_| key_of(j)))
                     .map(|key| &keepers[&key].1)
                     .filter(|o| **o != j.output);
-                let Some(other) = other else { return true };
-                skipped.push(SkippedFile {
-                    path: j.input.clone(),
-                    output: j.output.clone(),
-                    set: Some(j.set_key.clone()),
-                    code: Some(Code::InDuplicate),
-                    reason: format!(
-                        "{KEY_REASON}({} and {}); change the [inputs] name of a set's diffuse or move a file",
-                        slash(&j.output),
-                        slash(other)
-                    ),
-                });
-                false
-            });
+                if let Some(other) = other {
+                    let r = pack::plan::refuse_key(j, other, &mut packed.reports);
+                    packed.failed_recipes.extend(r);
+                }
+            }
         }
         // Note NS19: a kept colour `.dds` is read only for a set the reference reaches: a slot-1 relative resize of a
         // non-cube map, no slot-1 job, and one candidate (two leave no single map, so no size is consumed). It

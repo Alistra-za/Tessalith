@@ -437,11 +437,9 @@ fn derive_sets_naming(
             }
             // Note DY: a helper filling this job's alpha is a member too (derived jobs never take a fill).
             members.extend(j.fill.iter().map(|f| f.source.path.clone()));
-            // Note HS6: a size-mismatched job lists the sources it could not join; they are members too.
-            for w in j
-                .warnings
-                .iter()
-                .filter(|w| w.code == Code::PackSizeMismatch)
+            // Notes HS6, PY7: a refused recipe's job lists the sources it could not join; they are members too.
+            for w in (j.warnings.iter())
+                .filter(|w| matches!(w.code, Code::PackSizeMismatch | Code::InDuplicate))
             {
                 let found = w.data["sources"].as_array().into_iter().flatten();
                 members.extend(found.filter_map(|s| s["path"].as_str()).map(PathBuf::from));
