@@ -228,3 +228,90 @@ fn every_block_is_read_by_the_table() {
         .filter(|(_, (r, n))| *n >= 100 && r * 100 < n * 99);
     assert_eq!(poor.collect::<Vec<_>>(), []);
 }
+
+/// A changed file must read as well as its source: every block by the table, no new problem in the model.
+fn changed(
+    what: &str,
+    source: &[u8],
+    r: Result<nif::blocks::Changed, nif::blocks::Refused>,
+    file: &Path,
+    c: &mut Counts,
+) {
+    let bytes = match r {
+        Ok(r) => r.bytes,
+        Err(e) => {
+            return count(
+                c,
+                format!("{what} refused: {}", folded(&unquoted(&e))),
+                file,
+            )
+        }
+    };
+    let problems = |b: &[u8]| nif::model::read_model(b).map(|m| m.problems.len());
+    let h = nif::header::Header::parse(&bytes).unwrap();
+    let raw = (0..h.sizes.len()).find_map(|i| nif::schema::links(&h, &bytes, i).err());
+    match (raw, problems(source), problems(&bytes)) {
+        (None, Ok(a), Ok(b)) if b <= a => count(c, format!("{what} done"), file),
+        (raw, a, b) => count(c, format!("FAIL {what}: {raw:?} {a:?} {b:?}"), file),
+    }
+}
+
+/// The message without the names in it, so that equal reasons count as one.
+fn unquoted(e: &nif::blocks::Refused) -> String {
+    match e {
+        nif::blocks::Refused::Target { path, found, .. } => format!("{path}: {found} fit"),
+        e => e.to_string(),
+    }
+}
+
+/// Note KC: a shape, a node and a controller removed from each mesh, and a shape copied into the mesh before, in
+/// memory.
+#[test]
+#[ignore = "reads the owner's meshes: set SDC_NIF_CORPUS to a folder"]
+fn blocks_are_removed_and_copied_on_real_meshes() {
+    let last = std::sync::Mutex::new(None::<Vec<u8>>);
+    let all = census(|file, _, c| {
+        let Ok(b) = std::fs::read(file) else {
+            return;
+        };
+        let Ok(h) = nif::header::Header::parse(&b) else {
+            return;
+        };
+        let find = |base: &str, from: usize| {
+            (from..h.sizes.len()).find(|&i| nif::schema::is_a(h.kind(i), base))
+        };
+        let shape = find("BSTriShape", 1).or_else(|| find("NiTriBasedGeom", 1));
+        for (what, block) in [
+            ("remove shape", shape),
+            ("remove node", find("NiNode", 1)),
+            ("remove controller", find("NiTimeController", 1)),
+            ("remove collision", find("NiCollisionObject", 1)),
+            ("remove extra data", find("NiExtraData", 1)),
+        ] {
+            if let Some(i) = block {
+                changed(what, &b, nif::blocks::remove(&b, i as u32), file, c);
+            }
+        }
+        if let Some(i) = shape {
+            let into = last.lock().unwrap().clone().unwrap_or_else(|| b.clone());
+            changed(
+                "copy into another",
+                &into,
+                nif::blocks::copy(&b, i as u32, &into, b"#0"),
+                file,
+                c,
+            );
+            changed(
+                "copy into itself",
+                &b,
+                nif::blocks::copy(&b, i as u32, &b, b"#0"),
+                file,
+                c,
+            );
+        }
+        *last.lock().unwrap() = Some(b);
+    });
+    if let Some(all) = all {
+        assert_eq!(failures(&all), Vec::<&String>::new());
+    }
+}
