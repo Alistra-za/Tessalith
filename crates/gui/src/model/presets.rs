@@ -1270,8 +1270,9 @@ impl PresetsModel {
 
     /// The file the shown user preset was loaded from (what Delete removes).
     pub fn source_file(&self) -> Option<String> {
-        let orig = self.draft.as_ref()?.orig.as_deref()?;
-        self.registry.source(orig).map(str::to_string)
+        // Not the registry's: a rescan can find the same id in another file.
+        let draft = self.draft.as_ref().filter(|d| d.orig.is_some())?;
+        Some(draft.file.as_ref()?.display().to_string())
     }
 
     /// The presets folder, if there is one.
@@ -1279,40 +1280,29 @@ impl PresetsModel {
         self.dir.as_deref()
     }
 
-    /// What Delete's question holds when it opens (spec C12): the shown user preset's id and the hash of its file
-    /// now. Reads the file once, so it runs on the click that opens the question, never per frame.
+    /// What Delete's question holds when it opens (spec C12): the shown user preset's file and its hash now. Reads the
+    /// file once, so it runs on the click that opens the question, never per frame.
     pub fn delete_seen(&self) -> Result<(String, String), String> {
-        let orig = self
-            .draft
-            .as_ref()
-            .and_then(|d| d.orig.clone())
-            .ok_or("only a user preset can be deleted")?;
         let src = self
-            .registry
-            .source(&orig)
-            .ok_or("the preset is not loaded")?;
-        let bytes = std::fs::read(src).map_err(|e| format!("{src}: {e}"))?;
-        Ok((orig, engine::publish::sha256_hex(&bytes)))
+            .source_file()
+            .ok_or("only a user preset can be deleted")?;
+        let bytes = std::fs::read(&src).map_err(|e| format!("{src}: {e}"))?;
+        Ok((src, engine::publish::sha256_hex(&bytes)))
     }
 
-    /// Delete the shown user preset `orig`'s file while it still hashes to `seen_sha256`, the hash read when the
-    /// question opened ([`Self::delete_seen`]), then rescan. A file that changed since is kept (spec C12); the error
-    /// says where it is when its name was taken meanwhile.
-    pub fn delete(&mut self, orig: &str, seen_sha256: &str) -> Result<(), String> {
-        match self.draft.as_ref().and_then(|d| d.orig.as_deref()) {
+    /// Delete the file `src` while it is the shown user preset's own and still hashes to `seen_sha256`, both as when the
+    /// question opened ([`Self::delete_seen`]), then rescan. Else it is kept (spec C12), and so is the draft; the error
+    /// says where the file is when its name was taken meanwhile.
+    pub fn delete(&mut self, src: &str, seen_sha256: &str) -> Result<(), String> {
+        match self.source_file() {
             None => return Err("only a user preset can be deleted".into()),
-            Some(shown) if shown != orig => {
-                return Err(format!("preset {orig} is no longer shown; not deleted"))
+            Some(shown) if shown != src => {
+                return Err(format!("{src} is no longer the preset shown; not deleted"))
             }
             Some(_) => {}
         }
-        let src = self
-            .registry
-            .source(orig)
-            .ok_or("the preset is not loaded")?
-            .to_string();
         let changed = format!("{src} changed on disk since you chose to delete it; not deleted");
-        match remove_if(std::path::Path::new(&src), seen_sha256).map_err(|e| e.to_string())? {
+        match remove_if(std::path::Path::new(src), seen_sha256).map_err(|e| e.to_string())? {
             Removed::Removed => {}
             Removed::Absent => return Err(format!("{src} was not found; nothing was deleted")),
             Removed::Different => return Err(changed),

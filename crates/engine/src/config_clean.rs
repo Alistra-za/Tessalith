@@ -158,6 +158,11 @@ pub struct Skipped {
 impl Skipped {
     /// The one sentence every surface shows.
     pub fn text(&self) -> String {
+        self.text_in(&self.file)
+    }
+
+    /// [`Self::text`] with `file` as the file's name.
+    pub fn text_in(&self, file: &str) -> String {
         let path: Vec<&str> = self.path.iter().map(String::as_str).collect();
         let whole = match path[..] {
             ["rules", _] => "the whole rule: ",
@@ -171,8 +176,8 @@ impl Skipped {
         };
         let (table, _) = table_of(&self.path);
         one_line(&format!(
-            "{}{table}: skipped {whole}{what}{}",
-            self.file, self.reason
+            "{file}{table}: skipped {whole}{what}{}",
+            self.reason
         ))
     }
 

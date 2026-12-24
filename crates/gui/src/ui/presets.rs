@@ -44,7 +44,7 @@ enum Act {
     Reload,
     KeepEditing,
     Revert,
-    /// The preset and the hash its file had when the question opened (spec C12).
+    /// The file the question named, and its hash when the question opened (spec C12).
     Delete(String, String),
     /// The file could not be read when Delete… was pressed, so no question opened.
     DeleteUnread(String),
@@ -173,8 +173,8 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
                 pm.revert();
                 None
             }
-            Act::Delete(orig, seen) => {
-                if let Err(e) = pm.delete(&orig, &seen) {
+            Act::Delete(file, seen) => {
+                if let Err(e) = pm.delete(&file, &seen) {
                     pm.error = Some(e);
                 } else {
                     saved = true;
@@ -337,13 +337,12 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
         if pm.deletable() {
             // Trace #22: per preset, so picking another one never shows the question already asked.
             let id = ui.make_persistent_id(("presets-delete-ask", pm.id()));
-            // Spec C12: the question holds the hash the file had when it opened; Delete removes only those bytes.
+            // Spec C12: the question holds the file and its hash from when it opened; Delete removes only those bytes.
             let asking = ui.data(|d| d.get_temp::<(String, String)>(id));
-            if let Some((orig, seen)) = asking {
-                let file = pm.source_file().unwrap_or_else(|| pm.id());
+            if let Some((file, seen)) = asking {
                 ui.colored_label(RED, format!("Delete {file}?"));
                 if ui.button("Delete the file").clicked() {
-                    acts.push(Act::Delete(orig, seen));
+                    acts.push(Act::Delete(file, seen));
                     ui.data_mut(|d| d.remove::<(String, String)>(id));
                 }
                 if ui.button("Keep").clicked() {

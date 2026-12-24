@@ -811,7 +811,7 @@ impl ProjectDoc {
     }
 
     /// Remove the setting at `path` (table keys from the top), and each table that leaves empty. The user's comments
-    /// above and beside them stay: in front of the next entry, else at the end of the text.
+    /// above and beside them stay where they were in the text, each on its own line.
     pub fn remove_written(&mut self, path: &[String]) {
         if self.read_only() {
             return;
@@ -824,29 +824,25 @@ impl ProjectDoc {
         let Some(depth) = path.len().checked_sub(1 + kept) else {
             return;
         };
-        let mut comments = String::new();
-        if let Some(t) = table_in(doc, &path[..depth]) {
-            comments_of(t, path[depth], &mut comments);
+        // Tables can stand in the text in another order than in the document's tree, so the place is found in the text.
+        let (mut marked, mut comments) = (self.f.doc.clone(), String::new());
+        if let Some(t) = table_mut_in(marked.as_table_mut(), &path[..depth]) {
+            take_comments(t, path[depth], &mut comments);
         }
-        // Ordered from the removed key's own table outwards.
-        let next: Vec<(usize, String)> = (0..=depth)
-            .rev()
-            .flat_map(|d| {
-                let keys = table_in(doc, &path[..d]).into_iter().flat_map(|t| t.iter());
-                let after = keys.map(|(k, _)| k).skip_while(|k| *k != path[d]).skip(1);
-                after.map(|k| (d, k.to_string())).collect::<Vec<_>>()
-            })
-            .collect();
-        if !remove_field(doc, &path) {
+        if !remove_field(self.f.doc.as_table_mut(), &path) {
             return;
         }
-        let placed = comments.is_empty()
-            || next.iter().any(|(d, key)| {
-                table_mut_in(doc, &path[..*d]).is_some_and(|t| put_above(t, key, &comments))
-            });
-        if !placed {
-            comments.push_str(self.f.doc.trailing().as_str().unwrap_or_default());
-            self.f.doc.set_trailing(comments);
+        if !comments.is_empty() {
+            let text = self.f.doc.to_string();
+            let split = |at: usize| Some((text.get(..at)?, text.get(at..)?));
+            let placed = (marked.to_string().find(MARK).and_then(split))
+                .and_then(|(above, below)| format!("{above}{comments}{below}").parse().ok());
+            if let Some(doc) = placed {
+                self.f.doc = doc;
+            } else {
+                comments.push_str(self.f.doc.trailing().as_str().unwrap_or_default());
+                self.f.doc.set_trailing(comments);
+            }
         }
         self.drop_key_index();
         self.touch();
@@ -1612,10 +1608,13 @@ fn table_mut_in<'a>(t: &'a mut dyn TableLike, path: &[&str]) -> Option<&'a mut d
     }
 }
 
-/// The comments above and beside `key` of `t` and all it holds, each on its own line. A comment between the brackets of a
-/// value is the value's.
-fn comments_of(t: &dyn TableLike, key: &str, out: &mut String) {
-    let keep = |decor: &Decor, out: &mut String| {
+/// No TOML text holds a NUL.
+const MARK: &str = "\0";
+
+/// The comments above and beside `key` of `t` and all it holds, each on its own line; [`MARK`] takes the place of what
+/// stood above. A comment between the brackets of a value is the value's.
+fn take_comments(t: &mut dyn TableLike, key: &str, out: &mut String) {
+    let take = |decor: &mut Decor, out: &mut String| {
         let around = [decor.prefix(), decor.suffix()].into_iter().flatten();
         for text in around.filter_map(RawString::as_str) {
             if text.contains('#') {
@@ -1625,46 +1624,26 @@ fn comments_of(t: &dyn TableLike, key: &str, out: &mut String) {
                 }
             }
         }
+        decor.set_prefix(MARK);
     };
-    let (Some(k), Some(item)) = (t.key(key), t.get(key)) else {
-        return;
-    };
-    keep(k.leaf_decor(), out);
-    let tables: Vec<&Table> = match item {
-        Item::Value(v) => {
-            keep(v.decor(), out);
+    if let Some(mut k) = t.key_mut(key) {
+        take(k.leaf_decor_mut(), out);
+    }
+    let tables: Vec<&mut Table> = match t.get_mut(key) {
+        Some(Item::Value(v)) => {
+            take(v.decor_mut(), out);
             vec![]
         }
-        Item::Table(t) => vec![t],
-        Item::ArrayOfTables(a) => a.iter().collect(),
-        Item::None => vec![],
+        Some(Item::Table(t)) => vec![t],
+        Some(Item::ArrayOfTables(a)) => a.iter_mut().collect(),
+        Some(Item::None) | None => vec![],
     };
     for t in tables {
-        keep(t.decor(), out);
-        for (inner, _) in t.iter() {
-            comments_of(t, inner, out);
+        take(t.decor_mut(), out);
+        let keys: Vec<String> = t.iter().map(|(k, _)| k.to_string()).collect();
+        for inner in keys {
+            take_comments(t, &inner, out);
         }
-    }
-}
-
-/// Write `comments` in front of what `key` of `t` shows first; false when it shows nothing.
-fn put_above(t: &mut dyn TableLike, key: &str, comments: &str) -> bool {
-    let above = |decor: &mut Decor| {
-        let old = decor.prefix().and_then(RawString::as_str);
-        let text = format!("{comments}{}", old.unwrap_or_default());
-        decor.set_prefix(text);
-        true
-    };
-    match t.get_mut(key) {
-        Some(Item::Value(_)) => (t.key_mut(key)).is_some_and(|mut k| above(k.leaf_decor_mut())),
-        // Neither has a header of its own in the text.
-        Some(Item::Table(t)) if t.is_dotted() || t.is_implicit() => {
-            let keys: Vec<String> = t.iter().map(|(k, _)| k.to_string()).collect();
-            keys.iter().any(|k| put_above(t, k, comments))
-        }
-        Some(Item::Table(t)) => above(t.decor_mut()),
-        Some(Item::ArrayOfTables(a)) => a.iter_mut().next().is_some_and(|t| above(t.decor_mut())),
-        Some(Item::None) | None => false,
     }
 }
 

@@ -261,6 +261,7 @@ fn use_the_default_keeps_the_comments_around_it() {
     // Both types are written, so that opening adds nothing to the text.
     let files = "[files.\"g/a.png\"]\nsubtype = \"diffuse\"\n\n[files.\"g/a_n.png\"]\nsubtype = \"normal\"\n";
     let export = "[export] # side\n# above\nalso = [\"vanilla\"] # beside\n";
+    let names = "[export.names]\npbr = \"Custom\"\n\n[export]\nalso = [\"vanilla\"]\n\n";
     let kept = "# above\n# beside\n# below\n";
     let cases = [
         (
@@ -287,6 +288,12 @@ fn use_the_default_keeps_the_comments_around_it() {
             "export.also",
             format!("{files}\n# head\n{export}# below\n"),
             format!("{files}\n# head\n# side\n{kept}"),
+        ),
+        // The child table stands before its parent.
+        (
+            "preset",
+            format!("# above\npreset = \"ghost\" # beside\n\n# below\n{names}{files}"),
+            format!("# above\n# beside\n\n# below\n{names}{files}"),
         ),
     ];
     for (path, text, want) in cases {
@@ -343,6 +350,24 @@ fn a_row_says_what_is_wrong_and_what_to_do() {
             "[inputs.\"g/a.png\"]\nas = \"g/b.png\"\n",
             format!("User config: [inputs] {remove}"),
             "Remove [inputs] from the user config first".into(),
+        ),
+        (
+            "[files.\"g/a.png\"]\nhelper.fills = [\"n.ba\"]\n",
+            format!("User config: [files] {remove}"),
+            "Remove [files] from the user config first".into(),
+        ),
+        (
+            "[exprt]\nalso = [\"vanilla\"]\n",
+            "User config: \"exprt\" is an unknown setting. Remove it from the user config, then click Reload."
+                .into(),
+            "Remove \"exprt\" from the user config first".into(),
+        ),
+        (
+            "[defaults]\nhelper.fills = 3\n",
+            "User config: \"helper\" can't be used. Until you fix it, Tessalith fills the channels set elsewhere, or \
+             the suggested ones where none are set."
+                .into(),
+            "Fix defaults.helper in the user config first".into(),
         ),
         (
             "[defaults]\nvalidation.mips = \"al\"\n",
@@ -440,6 +465,82 @@ fn a_mark_holds_no_path_of_this_computer() {
     config(&mut m, "there", "renamed.toml");
     let rows = skipped_rows(&m);
     assert!(rows.iter().all(|r| r.intended), "{rows:#?}");
+}
+
+/// Catches a mark that takes two presets for one because their ids differ only in spaces.
+#[test]
+fn presets_whose_ids_differ_in_spaces_are_marked_one_by_one() {
+    let d = tempfile::tempdir().unwrap();
+    let presets = d.path().join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    for (file, id) in [("one.toml", "soft light"), ("two.toml", "soft  light")] {
+        let text = format!("schema_version = 1\nid = \"{id}\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\nnonsense = 1\n");
+        std::fs::write(presets.join(file), text).unwrap();
+    }
+    let mut m = ready_project(d.path(), &["a"]);
+    m.user_presets = Some(presets);
+    m.replan();
+    idle(&mut m);
+    let marked = |m: &AppModel| skipped_rows(m).iter().filter(|r| r.intended).count();
+    assert_eq!((skipped_rows(&m).len(), marked(&m)), (2, 0), "guard");
+    for done in 1..=2 {
+        let mut rows = skipped_rows(&m).into_iter();
+        let row = rows.find(|r| !r.intended).unwrap();
+        m.mark_intended(row.mark.unwrap(), true, &row.text);
+        idle(&mut m);
+        assert_eq!(marked(&m), done);
+    }
+}
+
+/// The question names one file. Catches a **Delete the file** that takes the file the id stands for now: an identical
+/// backup, once a new plan has read the folder again; and one that takes the file asked about although the creator shows
+/// another by now (`picked`).
+#[test]
+fn delete_hits_the_file_it_asked_about() {
+    for picked in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let presets = d.path().join("presets");
+        std::fs::create_dir_all(&presets).unwrap();
+        let [asked, backup] = ["a.toml", "z.toml"].map(|f| presets.join(f));
+        let text =
+            "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
+        std::fs::write(&asked, text).unwrap();
+        std::fs::write(&backup, text).unwrap();
+        let mut m = ready_project(d.path(), &["a"]);
+        m.user_presets = Some(presets);
+        project_text(&mut m, d.path(), "preset = \"mine\"\n");
+        m.open_presets();
+        let mut h = harness(m);
+        let question = format!("Delete {}?", asked.display());
+        click(&mut h, Role::Button, "Delete…");
+        assert!(h.query_by_label(&question).is_some(), "guard");
+
+        let mut kept = vec![backup];
+        if picked {
+            // The first file by name is the one that is loaded.
+            let first = asked.with_file_name("0.toml");
+            std::fs::write(&first, text).unwrap();
+            h.state_mut().presets_model().select("mine");
+            kept.extend([asked, first]);
+        } else {
+            std::fs::remove_file(&asked).unwrap();
+            h.state_mut().replan();
+            idle(h.state_mut());
+        }
+        h.run();
+        assert!(h.query_by_label(&question).is_some(), "{picked}");
+        click(&mut h, Role::Button, "Delete the file");
+        for file in kept {
+            assert_eq!(std::fs::read_to_string(file).unwrap(), text, "{picked}");
+        }
+        let creator = h.state_mut().presets_model();
+        assert!(creator.draft.is_some() && creator.id() == "mine");
+        let said = creator.error.clone().unwrap_or_default();
+        assert!(
+            said.contains("a.toml") && said.contains("deleted"),
+            "{said}"
+        );
+    }
 }
 
 /// Catches a menu that keeps offering a preset the plan no longer found, one whose refresh loses the creator's draft or

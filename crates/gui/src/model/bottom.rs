@@ -896,8 +896,11 @@ fn full_path(m: &AppModel, s: &Skipped) -> PathBuf {
     }
 }
 
-fn named(s: &Skipped, file: String) -> String {
-    Skipped { file, ..s.clone() }.text()
+/// The table that only a project may hold, taken whole out of the user config: its own name, not a misspelt one.
+fn project_table(s: &Skipped) -> Option<&str> {
+    let [table] = &s.path[..] else { return None };
+    let known = matches!(table.as_str(), "export" | "inputs" | "files");
+    (known && s.origin == Origin::User).then_some(table)
 }
 
 /// Note PV: what the export's gate says of the open choice `s`.
@@ -907,13 +910,16 @@ pub(super) fn first_do(s: &Skipped) -> String {
         Origin::Project => "sdc.toml",
         Origin::Preset => "the preset file",
     };
+    if let Some(table) = project_table(s) {
+        return format!("Remove [{table}] from {file} first");
+    }
     let place = s.path.join(".");
     match s.choice {
         Some(ChoiceId::Target) => "Pick a mode first".into(),
         Some(ChoiceId::Preset) => {
             missing_preset(s).unwrap_or_else(|| "Pick a preset first".to_string())
         }
-        Some(ChoiceId::UserExport) => format!("Remove [{place}] from {file} first"),
+        Some(ChoiceId::UserExport) => format!("Remove \"{place}\" from {file} first"),
         _ => format!("Fix {place} in {file} first"),
     }
 }
@@ -921,16 +927,18 @@ pub(super) fn first_do(s: &Skipped) -> String {
 /// Note PV: the row of the open choice `s`: what is wrong, what is used meanwhile and what to do.
 fn choice_text(m: &AppModel, s: &Skipped, id: ChoiceId) -> String {
     let name = short_name(m, s);
+    const REMOVE: &str = "Remove it from the user config, then click Reload.";
+    if let Some(table) = project_table(s) {
+        return format!("{name}: [{table}] works only in a project's sdc.toml. {REMOVE}");
+    }
     let what = missing_preset(s).unwrap_or_else(|| match s.written.as_str() {
         "" => format!("{name}: {}", s.reason),
         written => format!("{name}: \"{written}\" can't be used"),
     });
     let meanwhile = match id {
         ChoiceId::UserExport => {
-            return format!(
-                "{name}: [{}] works only in a project's sdc.toml. Remove it from the user config, then click Reload.",
-                s.path.join(".")
-            )
+            let place = s.path.join(".");
+            return format!("{name}: \"{place}\" is an unknown setting. {REMOVE}");
         }
         ChoiceId::Target => {
             let label = code_text::target_label(m.target);
@@ -945,7 +953,7 @@ fn choice_text(m: &AppModel, s: &Skipped, id: ChoiceId) -> String {
         ChoiceId::Checks => {
             "fix it, Tessalith uses the value set elsewhere, or the default".into()
         }
-        ChoiceId::Fills => "fix it, Tessalith fills the suggested channels".into(),
+        ChoiceId::Fills => "fix it, Tessalith fills the channels set elsewhere, or the suggested ones where none are set".into(),
         ChoiceId::PresetBase => "fix it, Tessalith doesn't load this preset".into(),
         ChoiceId::Quoted => "remove the quotes, Tessalith ignores it".to_string(),
     };
@@ -978,7 +986,7 @@ fn choice_row(m: &AppModel, s: &Skipped) -> Option<Problem> {
     let id = s.choice?;
     let project = s.origin == Origin::Project;
     let file = full_path(m, s);
-    let detail = named(s, file.display().to_string());
+    let detail = s.text_in(&file.display().to_string());
     let edit = Some(Fix::OpenInEditor(file));
     let path: Vec<&str> = s.path.iter().map(String::as_str).collect();
     let texture = || {
@@ -1459,16 +1467,17 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                 None => serde_json::json!(["preset file", file_name(s), s.path]),
             },
         };
-        let mark = intended_key(&At::Project, kind::CFG_SKIPPED, &place.to_string());
+        // Exact, not `intended_key`'s sentence: two preset ids can differ only in spaces.
+        let mark = IntendedKey {
+            code: kind::CFG_SKIPPED.into(),
+            subject: "project".into(),
+            sentence: place.to_string(),
+        };
+        let text = s.text_in(&short_name(m, s));
         out.push(Problem {
             mark: Some(mark),
             detail: Some(full_path(m, s).display().to_string()),
-            ..row(
-                Level::Warning,
-                At::Project,
-                named(s, short_name(m, s)),
-                None,
-            )
+            ..row(Level::Warning, At::Project, text, None)
         });
     }
     out.extend(nif_rows(NifLevel::Warning, Level::Warning));

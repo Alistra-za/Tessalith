@@ -16,13 +16,9 @@ fn files(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// What the Delete question holds (spec C12): the shown preset's id and the hash of its file when the question opened.
+/// What the Delete question holds (spec C12): the shown preset's file and its hash when the question opened.
 fn seen(pm: &PresetsModel) -> (String, String) {
-    let src = pm.source_file().expect("a user preset");
-    (
-        pm.id(),
-        engine::publish::sha256_hex(&std::fs::read(src).unwrap()),
-    )
+    pm.delete_seen().expect("a user preset")
 }
 
 fn copy_of_quality(dir: &Path) -> PresetsModel {
