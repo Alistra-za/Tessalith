@@ -150,6 +150,14 @@ fn a_controller_in_a_wrong_place_leaves_nothing_there() {
     let c = remove(&n.bytes(), 1).unwrap();
     assert_eq!(numbers(&c.removed), [1, 2]);
     assert_eq!(to(&c.bytes, 0, "Children[0]"), -1);
+    // Also when the next one stays, because the node has the chain as well.
+    let mut b = n.bytes();
+    let at = header(&b).offsets[0] + 8;
+    b[at..at + 4].copy_from_slice(&1i32.to_le_bytes());
+    let c = remove(&b, 1).unwrap();
+    assert_eq!(numbers(&c.removed), [1]);
+    assert_eq!(to(&c.bytes, 0, "Controller"), 1);
+    assert_eq!(to(&c.bytes, 0, "Children[0]"), -1);
 }
 
 fn still(b: &[u8], block: u32) -> (u32, String) {
