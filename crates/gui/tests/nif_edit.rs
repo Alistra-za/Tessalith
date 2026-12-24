@@ -17195,7 +17195,7 @@ fn exporting_the_last_nif_keeps_its_unseen_message_unread() {
 
 // ---- Note PV: a setting that needs a choice holds back both NIF routes ----
 
-const PICK_TARGET: &str = "Pick a value for target first";
+const PICK_TARGET: &str = "Pick a mode first";
 
 /// `review_app` with a user config that holds `text`, planned; `foreign`: another program's file is at the NIF's export
 /// path and Review's Overwrite is given for it.
@@ -17252,15 +17252,17 @@ fn a_user_config_that_went_bad_refuses_the_nif() {
         assert_eq!(nif_answer(&h), Some(GuardChoice::Overwrite), "guard");
         assert_eq!(h.state().meshes.quick_export_block(), None, "guard");
         if reviewed {
+            // The texture run ends well, so only the NIF's own check is left to refuse.
             h.state_mut().model.export_clicked();
             assert!(h.state().model.review.is_some());
+            h.state_mut().model.export_from_review();
+            let m = &mut h.state_mut().model;
+            assert!(m.wait_export_done_queued(Duration::from_secs(120)));
         } else {
             right_click_3d(&mut h);
         }
         std::fs::write(t.path().join("user.toml"), "target = \"vanila\"\n").unwrap();
-        if reviewed {
-            h.state_mut().model.export_from_review();
-        } else {
+        if !reviewed {
             h.get_by_role_and_label(AkRole::Button, EXPORT_THIS_NIF)
                 .click();
         }
@@ -17269,6 +17271,8 @@ fn a_user_config_that_went_bad_refuses_the_nif() {
         h.run_steps(6);
         support::idle(&mut h.state_mut().model);
         h.run_steps(2);
+        let made = h.state().model.export.summary.is_some();
+        assert_eq!(made, reviewed, "guard: the texture run was accepted");
         assert_eq!(std::fs::read(&out_path).unwrap(), b"theirs", "{reviewed}");
         assert_eq!(nif_answer(&h), None, "the approval is gone: {reviewed}");
         let rows = sdc_gui::model::bottom::problems(&h.state().model);
@@ -17277,6 +17281,88 @@ fn a_user_config_that_went_bad_refuses_the_nif() {
             "{reviewed}: {rows:#?}"
         );
     }
+}
+
+/// Catches a check of the whole configuration on the window's thread, and a complaint about NIF edits, for an export that
+/// has none.
+#[test]
+fn a_texture_export_from_review_asks_nothing_for_a_nif() {
+    let (t, _d, mut h) = user_config_app("", false);
+    h.state_mut().meshes.close_edit();
+    h.run_steps(4);
+    let m = &mut h.state_mut().model;
+    assert!(m.nif_review_rows().is_empty(), "guard");
+    m.open_review();
+    support::idle(m);
+    m.export_from_review();
+    assert!(m.wait_export_done_queued(Duration::from_secs(120)));
+    std::fs::write(t.path().join("user.toml"), "target = \"vanila\"\n").unwrap();
+    let checks = engine::api::up_front_checks();
+    h.run_steps(4);
+    let m = &h.state().model;
+    assert!(m.export.summary.is_some(), "guard: the run ended");
+    let said = |t: &str| m.messages.entries().any(|e| e.text.contains(t));
+    assert!(said("Export finished:"), "its result is final");
+    assert_eq!(engine::api::up_front_checks(), checks);
+    assert!(!said("NIF edits") && !said("vanila"));
+}
+
+/// What a quick export says and writes after a file took the backup name that an open Review showed, the user config
+/// having gone bad and good again before; `refuse`: a quick export met the bad one.
+fn review_backup_after(refuse: bool) -> (bool, bool, usize) {
+    let (t, _d, mut h) = user_config_app("", false);
+    let e = h.state().meshes.edit.as_ref().unwrap();
+    let rec = e.record_path.clone().unwrap();
+    let doc = with_value(e.doc.clone(), 17.5);
+    save(&rec, &doc).unwrap();
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    let aside = record_move_aside(&rec).unwrap();
+    let listed = |h: &AppH| {
+        let w = h.state().model.review_writes();
+        w.also_updated.iter().any(|w| w.path == aside)
+    };
+    assert!(listed(&h), "guard");
+    std::fs::write(t.path().join("user.toml"), "target = \"vanila\"\n").unwrap();
+    if refuse {
+        right_click_3d(&mut h);
+        h.get_by_role_and_label(AkRole::Button, EXPORT_THIS_NIF)
+            .click();
+    } else {
+        h.state_mut().model.replan();
+    }
+    h.run_steps(6);
+    support::idle(&mut h.state_mut().model);
+    h.run_steps(4);
+    std::fs::write(t.path().join("user.toml"), "").unwrap();
+    h.state_mut().model.replan();
+    support::idle(&mut h.state_mut().model);
+    h.run_steps(6);
+    assert!(h.state().model.review.is_some(), "guard: Review is open");
+    assert_eq!(h.state().meshes.quick_export_block(), None, "guard");
+    let still = listed(&h);
+    std::fs::write(&aside, b"occupied").unwrap();
+    let count = || std::fs::read_dir(rec.parent().unwrap()).unwrap().count();
+    let before = count();
+    right_click_3d(&mut h);
+    h.get_by_role_and_label(AkRole::Button, EXPORT_THIS_NIF)
+        .click();
+    h.run_steps(6);
+    let said = (h.state().model.messages.entries())
+        .any(|e| e.text.contains("changed since Review opened"));
+    (still, said, count() - before)
+}
+
+/// Catches a new plan that drops the backup names an open Review shows.
+#[test]
+fn a_new_plan_keeps_the_backup_names_review_shows() {
+    assert_eq!(review_backup_after(false), (true, true, 0));
+}
+
+/// Catches a refusal that drops them with the answers, so that the next export backs up under a name nobody saw.
+#[test]
+fn a_refused_quick_export_keeps_the_backup_names_review_shows() {
+    assert_eq!(review_backup_after(true), (true, true, 0));
 }
 
 /// The folder an absolute `names.pbr` names is outside the export folder.

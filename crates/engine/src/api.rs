@@ -1468,6 +1468,17 @@ pub fn chosen_preset(
         .map(str::to_owned)
 }
 
+/// The [`chosen_preset`] when it is loaded with all its bases, else `None`: the target's default stands in for it, not
+/// the next one named.
+pub fn usable_preset(
+    registry: &PresetRegistry,
+    req_preset: Option<&str>,
+    project: Option<&ConfigFile>,
+    user: Option<&ConfigFile>,
+) -> Option<String> {
+    chosen_preset(req_preset, project, user).filter(|id| registry.missing_from(id).is_none())
+}
+
 /// The batch target and where it came from: `--target`, the project config, the user config, the selected
 /// preset's chain (nearest preset first), else the built-in `cs`.
 fn resolve_target(
@@ -6543,7 +6554,7 @@ fn resolve_batch(
     sources: &[Option<ConfigSource>; 2],
 ) -> Result<(Target, Provenance, String), EngineError> {
     let [user, project] = sources.each_ref().map(|s| s.as_ref().map(|s| &s.config));
-    let chosen = chosen_of(req, sources).filter(|id| registry.missing_from(id).is_none());
+    let chosen = usable_preset(registry, req.preset.as_deref(), project, user);
     let chosen_chain = match &chosen {
         Some(id) => registry.chain(id).map_err(preset_err)?,
         None => vec![],

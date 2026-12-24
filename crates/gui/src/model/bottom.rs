@@ -865,9 +865,96 @@ fn row(level: Level, at: At, text: String, code: Option<Code>) -> Problem {
     }
 }
 
+/// The declared id of the preset that `s` was taken out of; `None` for another file, and for a preset not loaded.
+fn preset_of<'a>(m: &'a AppModel, s: &Skipped) -> Option<&'a str> {
+    let mut loaded = m.loaded_user_presets.iter();
+    let (id, _) = loaded.find(|(_, file)| s.origin == Origin::Preset && *file == s.file)?;
+    Some(id)
+}
+
+fn file_name(s: &Skipped) -> String {
+    let name = Path::new(&s.file).file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// Note PV: the file of `s` as a row names it. The whole path is the row's hover (`full_path`).
+fn short_name(m: &AppModel, s: &Skipped) -> String {
+    match s.origin {
+        Origin::User => "User config".into(),
+        Origin::Project => "sdc.toml".into(),
+        Origin::Preset => match preset_of(m, s) {
+            Some(id) => format!("Preset {id}"),
+            None => format!("Preset file {}", file_name(s)),
+        },
+    }
+}
+
+fn full_path(m: &AppModel, s: &Skipped) -> PathBuf {
+    match m.project.as_ref().filter(|_| s.origin == Origin::Project) {
+        Some(p) => p.path().to_path_buf(),
+        None => PathBuf::from(&s.file),
+    }
+}
+
+fn named(s: &Skipped, file: String) -> String {
+    Skipped { file, ..s.clone() }.text()
+}
+
+/// Note PV: what the export's gate says of the open choice `s`.
+pub(super) fn first_do(s: &Skipped) -> String {
+    let file = match s.origin {
+        Origin::User => "the user config",
+        Origin::Project => "sdc.toml",
+        Origin::Preset => "the preset file",
+    };
+    let place = s.path.join(".");
+    match s.choice {
+        Some(ChoiceId::Target) => "Pick a mode first".into(),
+        Some(ChoiceId::Preset) => {
+            missing_preset(s).unwrap_or_else(|| "Pick a preset first".to_string())
+        }
+        Some(ChoiceId::UserExport) => format!("Remove [{place}] from {file} first"),
+        _ => format!("Fix {place} in {file} first"),
+    }
+}
+
+/// Note PV: the row of the open choice `s`: what is wrong, what is used meanwhile and what to do.
+fn choice_text(m: &AppModel, s: &Skipped, id: ChoiceId) -> String {
+    let name = short_name(m, s);
+    let what = missing_preset(s).unwrap_or_else(|| match s.written.as_str() {
+        "" => format!("{name}: {}", s.reason),
+        written => format!("{name}: \"{written}\" can't be used"),
+    });
+    let meanwhile = match id {
+        ChoiceId::UserExport => {
+            return format!(
+                "{name}: [{}] works only in a project's sdc.toml. Remove it from the user config, then click Reload.",
+                s.path.join(".")
+            )
+        }
+        ChoiceId::Target => {
+            let label = code_text::target_label(m.target);
+            let mode = label.split_once(" (").map_or(label, |(name, _)| name);
+            format!("pick a mode, Tessalith uses {mode}")
+        }
+        ChoiceId::Preset => format!("pick a preset, Tessalith uses {}", m.batch_preset),
+        ChoiceId::Also => "fix it, Tessalith plans without Also export".into(),
+        ChoiceId::Skip => "fix it, Tessalith leaves out no set".into(),
+        ChoiceId::Names => "fix it, Tessalith uses the default folder names".into(),
+        ChoiceId::Alias => "fix it, Tessalith uses the file's own name".into(),
+        ChoiceId::Checks => {
+            "fix it, Tessalith uses the value set elsewhere, or the default".into()
+        }
+        ChoiceId::Fills => "fix it, Tessalith fills the suggested channels".into(),
+        ChoiceId::PresetBase => "fix it, Tessalith doesn't load this preset".into(),
+        ChoiceId::Quoted => "remove the quotes, Tessalith ignores it".to_string(),
+    };
+    format!("{what}. Until you {meanwhile}.")
+}
+
 /// Rulings FR-b, PV: what the row and the export's gate say of a chosen preset that isn't loaded; `None` for any other
 /// entry, a `preset` that is no text among them.
-pub(super) fn missing_preset(s: &Skipped) -> Option<String> {
+fn missing_preset(s: &Skipped) -> Option<String> {
     let id =
         (s.choice == Some(ChoiceId::Preset)).then(|| s.written.strip_prefix("preset = "))??;
     if s.reason == "the preset is not installed" {
@@ -890,10 +977,8 @@ pub fn choice_rows(m: &AppModel) -> Vec<Problem> {
 fn choice_row(m: &AppModel, s: &Skipped) -> Option<Problem> {
     let id = s.choice?;
     let project = s.origin == Origin::Project;
-    let file = match m.project.as_ref().filter(|_| project) {
-        Some(p) => p.path().to_path_buf(),
-        None => PathBuf::from(&s.file),
-    };
+    let file = full_path(m, s);
+    let detail = named(s, file.display().to_string());
     let edit = Some(Fix::OpenInEditor(file));
     let path: Vec<&str> = s.path.iter().map(String::as_str).collect();
     let texture = || {
@@ -925,14 +1010,7 @@ fn choice_row(m: &AppModel, s: &Skipped) -> Option<Problem> {
             (None, edit)
         }
     };
-    let text = missing_preset(s).unwrap_or_else(|| {
-        format!(
-            "{}: \"{}\" can't be used. Until you pick a value: {}.",
-            s.file,
-            s.written,
-            id.row().meanwhile
-        )
-    });
+    let text = choice_text(m, s, id);
     let reset = project.then(|| Fix::UseDefault(s.path.clone()));
     // `second_fix` only beside a `fix`.
     let (fix, second_fix) = match fix {
@@ -942,7 +1020,7 @@ fn choice_row(m: &AppModel, s: &Skipped) -> Option<Problem> {
     Some(Problem {
         fix,
         second_fix,
-        detail: Some(s.text()),
+        detail: Some(detail),
         ..row(Level::Blocks, at.unwrap_or(At::Project), text, None)
     })
 }
@@ -1371,12 +1449,26 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         out.push(kinded(p, skipped));
     }
     // Note PV: no code, since a coded row shows the code's sentence. Two of them can read alike, so the mark names the
-    // place, not the sentence.
+    // place, not the sentence, and by the kind of file, not its path: sdc-project.toml travels with the mod.
     for s in m.skipped_settings().iter().filter(|s| !s.is_open()) {
-        let place = serde_json::json!([s.file, s.path]).to_string();
+        let place = match s.origin {
+            Origin::User => serde_json::json!(["user config", s.path]),
+            Origin::Project => serde_json::json!(["project", s.path]),
+            Origin::Preset => match preset_of(m, s) {
+                Some(id) => serde_json::json!(["preset", id, s.path]),
+                None => serde_json::json!(["preset file", file_name(s), s.path]),
+            },
+        };
+        let mark = intended_key(&At::Project, kind::CFG_SKIPPED, &place.to_string());
         out.push(Problem {
-            mark: Some(intended_key(&At::Project, kind::CFG_SKIPPED, &place)),
-            ..row(Level::Warning, At::Project, s.text(), None)
+            mark: Some(mark),
+            detail: Some(full_path(m, s).display().to_string()),
+            ..row(
+                Level::Warning,
+                At::Project,
+                named(s, short_name(m, s)),
+                None,
+            )
         });
     }
     out.extend(nif_rows(NifLevel::Warning, Level::Warning));
@@ -2283,11 +2375,8 @@ mod tests {
             };
             assert_eq!((row.fix, row.second_fix), want, "{path:?}");
             assert_eq!((row.level, row.at), (Level::Blocks, at), "{path:?}");
-            let text = format!(
-                "sdc.toml: \"x = 1\" can't be used. Until you pick a value: {}.",
-                id.row().meanwhile
-            );
-            assert_eq!(row.text, text);
+            let start = "sdc.toml: \"x = 1\" can't be used. Until you ";
+            assert!(row.text.starts_with(start), "{}", row.text);
         }
     }
 

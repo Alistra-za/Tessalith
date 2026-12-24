@@ -428,7 +428,8 @@ fn a_deleted_preset_named_in_sdc_toml_falls_back_with_a_banner() {
     // The gate's own refusal is pinned in auto_accept.rs.
     use sdc_gui::model::bottom::{problems, Fix, Level};
     assert!(problems(&m).iter().any(|p| p.level == Level::Blocks
-        && p.text == "Preset gone is not installed"
+        && p.text
+            == "Preset gone is not installed. Until you pick a preset, Tessalith uses cs-quality."
         && p.fix == Some(Fix::ChoosePreset)));
     // sdc.toml keeps the name (the file may come back); picking another clears the block.
     assert_eq!(m.project_preset().as_deref(), Some("gone"));
@@ -478,12 +479,14 @@ fn a_skipped_user_preset_names_its_reason() {
         .iter()
         .find(|p| p.level == Level::Blocks && p.text.starts_with("Preset oldy was skipped: "))
         .unwrap_or_else(|| panic!("{rows:#?}"));
-    assert!(blocks.text.ends_with(why), "{}", blocks.text);
+    let gate = format!("Preset oldy was skipped: {why}");
+    let meanwhile = "Until you pick a preset, Tessalith uses cs-quality.";
+    assert_eq!(blocks.text, format!("{gate}. {meanwhile}"));
     assert!(
         !rows.iter().any(|p| p.text.contains("is not installed")),
         "{rows:#?}"
     );
-    assert_eq!(m.review_gate(), Err(blocks.text.clone()));
+    assert_eq!(m.review_gate(), Err(gate));
     let named = |p: &&sdc_gui::model::bottom::Problem| p.text.contains("oldy");
     assert_eq!(rows.iter().filter(named).count(), 1, "{rows:#?}");
 

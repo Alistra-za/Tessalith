@@ -407,6 +407,13 @@ impl PresetsModel {
         self.refresh();
     }
 
+    /// [`Self::rescan`] with no action of the user behind it: what the creator says or asks about the draft stays.
+    pub(super) fn follow_folder(&mut self) {
+        let said = (self.error.take(), self.changed_on_disk);
+        self.rescan();
+        (self.error, self.changed_on_disk) = said;
+    }
+
     pub fn registry(&self) -> &PresetRegistry {
         &self.registry
     }

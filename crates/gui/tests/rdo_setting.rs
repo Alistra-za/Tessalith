@@ -234,6 +234,26 @@ fn off_writes_off_when_the_user_config_picks_a_preset_that_sets_it() {
     assert_eq!(default_value(h.state()).as_deref(), Some("off"));
 }
 
+/// Note PV: the project's preset is chosen first, and one that isn't there falls back to the default, not to the user
+/// config's. Catches a row, and an **Off**, that go by the preset of a plan that never runs.
+#[test]
+fn the_user_configs_preset_does_not_stand_in_for_the_projects_missing_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = with_config(dir.path(), "preset = \"ghost\"\n");
+    user_preset(&mut m, dir.path());
+    user_config(&mut m, dir.path(), "preset = \"archive\"\n");
+    m.replan();
+    settle(&mut m);
+    assert_eq!(m.batch_preset, "cs-quality", "guard");
+    let mut h = settings(m);
+    let shown = |h: &H| archive_size(h).accesskit_node().value();
+    assert_eq!(shown(&h).as_deref(), Some("Off"));
+    assert!(h.query_by_label("from preset").is_none());
+    pick(&mut h, "Balanced");
+    pick(&mut h, "Off");
+    assert_eq!(default_value(h.state()), None);
+}
+
 /// Note PV: a preset with a setting that can't be used still says what the row inherits.
 #[test]
 fn the_row_inherits_from_a_user_preset_with_a_bad_setting() {

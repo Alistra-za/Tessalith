@@ -69,6 +69,64 @@ fn a_malformed_sidecar_is_listed_and_overwritten_from_its_row() {
     assert!(!m.not_written_stale(), "the write is not an edit");
 }
 
+/// Note PV: **Overwrite** on the sidecar's row writes at once, with no export that asks. Catches one that writes it while
+/// a setting needs a choice, with other rows ticked too, or because the last plan was clean, and one that loses the rows.
+#[test]
+fn a_setting_that_needs_a_choice_keeps_the_sidecar_and_its_row() {
+    use sdc_gui::model::export::RowKind;
+    for (mixed, planned) in [(false, true), (false, false), (true, true), (true, false)] {
+        let case = format!("mixed {mixed}, planned {planned}");
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened_plain(d.path());
+        let user = d.path().join("user.toml");
+        std::fs::write(&user, "").unwrap();
+        m.user_config = Some(user.clone());
+        m.replan();
+        idle_long(&mut m);
+        let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+        std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+        std::fs::write(&side, b"{not json").unwrap();
+        export_through(&mut m);
+        idle_long(&mut m);
+        let jobs = m.items.iter().filter_map(|i| i.job.as_ref());
+        let mut made = jobs.map(|j| j.output.clone()).filter(|p| p.is_file());
+        let foreign = made.next().expect("guard: a texture was written");
+        if mixed {
+            // The sidecar's row stays on the list of the next export.
+            std::fs::write(&foreign, b"theirs").unwrap();
+            export_through(&mut m);
+            idle_long(&mut m);
+        }
+        let rows = m.export.not_written.len();
+        assert_eq!(rows, 1 + usize::from(mixed), "guard: {case}");
+        for r in &mut m.export.not_written {
+            r.selected = true;
+        }
+        std::fs::write(&user, "target = \"vanila\"\n").unwrap();
+        if planned {
+            m.replan();
+            idle_long(&mut m);
+        }
+        assert!(m.overwrite_not_written().is_err(), "{case}");
+        idle_long(&mut m);
+        assert_eq!(std::fs::read(&side).unwrap(), b"{not json", "{case}");
+        assert!(!mixed || std::fs::read(&foreign).unwrap() == b"theirs");
+        assert_eq!(m.export.not_written.len(), rows, "{case}");
+        assert_eq!(m.review_gate(), Err("Pick a mode first".into()), "{case}");
+
+        std::fs::write(&user, "").unwrap();
+        m.replan();
+        idle_long(&mut m);
+        m.overwrite_not_written().unwrap();
+        idle_long(&mut m);
+        let left = &m.export.not_written;
+        let left = left
+            .iter()
+            .any(|r| matches!(r.kind, RowKind::Sidecar { .. }));
+        assert!(!left, "{case}: the row still works");
+    }
+}
+
 /// `_sdc` made a file, so `_sdc/generated.json` cannot be written while `sdc-project.toml` stays writable; returns it.
 fn block_sidecar(m: &AppModel) -> std::path::PathBuf {
     let doc = m.sets_doc.as_ref().unwrap();

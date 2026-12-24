@@ -5088,6 +5088,36 @@ fn a_changed_owner_lists_the_borrowed_copy_and_both_record_files() {
     }
 }
 
+/// Note PV, Ruling Z: a run that was accepted finishes with the configuration it was checked with. Catches a copy held
+/// back because the user config went bad while the textures were written.
+#[test]
+fn an_accepted_run_writes_its_copy_after_the_user_config_went_bad() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, copy) = vanilla_borrow(d.path());
+    let user = d.path().join("user.toml");
+    std::fs::write(&user, "").unwrap();
+    m.user_config = Some(user.clone());
+    m.replan();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let jobs = m.items.iter().filter_map(|i| i.job.as_ref());
+    let hooks: Vec<_> = jobs
+        .map(|job| {
+            let bad = user.clone();
+            engine::publish::on_after_publish(&job.output, move || {
+                std::fs::write(&bad, "[export]\nalso = [\"cm\"]\n").unwrap();
+            })
+        })
+        .collect();
+    support::export_through(&mut m);
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    drop(hooks);
+    let text = std::fs::read_to_string(&user).unwrap();
+    assert!(text.contains("[export]"), "guard: it went bad in the run");
+    let made = m.export.summary.as_ref().is_some_and(|s| s.failed == 0);
+    assert!(made, "guard: the run was accepted");
+    assert!(copy.is_file(), "{:?}", m.export.notes);
+}
+
 /// (3) A saved set edit changes the next PGPatcher JSON while the old file is Tessalith's: the JSON and
 /// `sdc-project.toml` (its new hash) are listed and change.
 #[test]

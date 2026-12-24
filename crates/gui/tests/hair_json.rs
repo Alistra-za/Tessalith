@@ -463,6 +463,26 @@ fn a_blocked_normal_keeps_its_old_pair() {
     check(&m, X_N, true, Some(PACKED));
 }
 
+/// Note PV: the user config went bad after the plan, so the run refuses it. Catches a hair JSON made again from the last
+/// export's manifest, as after a cancel (`a_cancel_after_the_normal_still_writes_it`).
+#[test]
+fn a_refused_configuration_writes_no_json() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), true);
+    let user = d.path().join("user.toml");
+    std::fs::write(&user, "").unwrap();
+    m.user_config = Some(user.clone());
+    m.replan();
+    export(&mut m);
+    let json = out(&m, X_N).with_extension("json");
+    std::fs::remove_file(&json).unwrap();
+    std::fs::write(&user, "target = \"vanila\"\n").unwrap();
+    export(&mut m);
+    let failed = m.export.detail.as_ref().unwrap().exit_code();
+    assert_eq!((failed, m.export.summary.is_some()), (2, false), "guard");
+    assert!(!json.exists(), "{}", notes(&m));
+}
+
 #[test]
 fn a_missing_json_is_written_again() {
     let d = tempfile::tempdir().unwrap();

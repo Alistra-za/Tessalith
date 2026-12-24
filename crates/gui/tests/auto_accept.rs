@@ -781,7 +781,10 @@ fn a_missing_preset_blocks_export_with_a_row() {
     let rows = problems(&m);
     let row = rows
         .iter()
-        .find(|p| p.text == "Preset ghost is not installed")
+        .find(|p| {
+            p.text
+                == "Preset ghost is not installed. Until you pick a preset, Tessalith uses cs-quality."
+        })
         .expect("the row");
     assert_eq!(
         (row.level, row.at.clone(), row.fix.clone()),

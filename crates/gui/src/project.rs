@@ -9,7 +9,7 @@ use engine::publish::{publish, Claim, NotWritten, NotWrittenReason, Outcome};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
+use toml_edit::{Array, Decor, DocumentMut, Item, RawString, Table, TableLike, Value};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SaveError {
@@ -810,16 +810,46 @@ impl ProjectDoc {
         self.touch();
     }
 
-    /// Remove the setting at `path` (table keys from the top), and each table that leaves empty.
+    /// Remove the setting at `path` (table keys from the top), and each table that leaves empty. The user's comments
+    /// above and beside them stay: in front of the next entry, else at the end of the text.
     pub fn remove_written(&mut self, path: &[String]) {
-        if self.read_only() || path.is_empty() {
+        if self.read_only() {
             return;
         }
         let path: Vec<&str> = path.iter().map(String::as_str).collect();
-        if remove_field(self.f.doc.as_table_mut(), &path) {
-            self.drop_key_index();
-            self.touch();
+        let doc = self.f.doc.as_table_mut();
+        // How deep the topmost removed key is: a table with nothing else in it goes too.
+        let only = |depth: &usize| table_in(doc, &path[..*depth]).is_some_and(|t| t.len() == 1);
+        let kept = (1..path.len()).rev().take_while(only).count();
+        let Some(depth) = path.len().checked_sub(1 + kept) else {
+            return;
+        };
+        let mut comments = String::new();
+        if let Some(t) = table_in(doc, &path[..depth]) {
+            comments_of(t, path[depth], &mut comments);
         }
+        // Ordered from the removed key's own table outwards.
+        let next: Vec<(usize, String)> = (0..=depth)
+            .rev()
+            .flat_map(|d| {
+                let keys = table_in(doc, &path[..d]).into_iter().flat_map(|t| t.iter());
+                let after = keys.map(|(k, _)| k).skip_while(|k| *k != path[d]).skip(1);
+                after.map(|k| (d, k.to_string())).collect::<Vec<_>>()
+            })
+            .collect();
+        if !remove_field(doc, &path) {
+            return;
+        }
+        let placed = comments.is_empty()
+            || next.iter().any(|(d, key)| {
+                table_mut_in(doc, &path[..*d]).is_some_and(|t| put_above(t, key, &comments))
+            });
+        if !placed {
+            comments.push_str(self.f.doc.trailing().as_str().unwrap_or_default());
+            self.f.doc.set_trailing(comments);
+        }
+        self.drop_key_index();
+        self.touch();
     }
 
     /// The project's Archive size setting, read directly from the editable document.
@@ -1568,6 +1598,74 @@ fn remove_field(t: &mut dyn TableLike, parts: &[&str]) -> bool {
         t.remove(parts[0]);
     }
     hit
+}
+
+fn table_in<'a>(t: &'a dyn TableLike, path: &[&str]) -> Option<&'a dyn TableLike> {
+    let mut parts = path.iter();
+    parts.try_fold(t, |t, key| t.get(key)?.as_table_like())
+}
+
+fn table_mut_in<'a>(t: &'a mut dyn TableLike, path: &[&str]) -> Option<&'a mut dyn TableLike> {
+    match path {
+        [] => Some(t),
+        [key, rest @ ..] => table_mut_in(t.get_mut(key)?.as_table_like_mut()?, rest),
+    }
+}
+
+/// The comments above and beside `key` of `t` and all it holds, each on its own line. A comment between the brackets of a
+/// value is the value's.
+fn comments_of(t: &dyn TableLike, key: &str, out: &mut String) {
+    let keep = |decor: &Decor, out: &mut String| {
+        let around = [decor.prefix(), decor.suffix()].into_iter().flatten();
+        for text in around.filter_map(RawString::as_str) {
+            if text.contains('#') {
+                out.push_str(text.trim_start_matches([' ', '\t']));
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+        }
+    };
+    let (Some(k), Some(item)) = (t.key(key), t.get(key)) else {
+        return;
+    };
+    keep(k.leaf_decor(), out);
+    let tables: Vec<&Table> = match item {
+        Item::Value(v) => {
+            keep(v.decor(), out);
+            vec![]
+        }
+        Item::Table(t) => vec![t],
+        Item::ArrayOfTables(a) => a.iter().collect(),
+        Item::None => vec![],
+    };
+    for t in tables {
+        keep(t.decor(), out);
+        for (inner, _) in t.iter() {
+            comments_of(t, inner, out);
+        }
+    }
+}
+
+/// Write `comments` in front of what `key` of `t` shows first; false when it shows nothing.
+fn put_above(t: &mut dyn TableLike, key: &str, comments: &str) -> bool {
+    let above = |decor: &mut Decor| {
+        let old = decor.prefix().and_then(RawString::as_str);
+        let text = format!("{comments}{}", old.unwrap_or_default());
+        decor.set_prefix(text);
+        true
+    };
+    match t.get_mut(key) {
+        Some(Item::Value(_)) => (t.key_mut(key)).is_some_and(|mut k| above(k.leaf_decor_mut())),
+        // Neither has a header of its own in the text.
+        Some(Item::Table(t)) if t.is_dotted() || t.is_implicit() => {
+            let keys: Vec<String> = t.iter().map(|(k, _)| k.to_string()).collect();
+            keys.iter().any(|k| put_above(t, k, comments))
+        }
+        Some(Item::Table(t)) => above(t.decor_mut()),
+        Some(Item::ArrayOfTables(a)) => a.iter_mut().next().is_some_and(|t| above(t.decor_mut())),
+        Some(Item::None) | None => false,
+    }
 }
 
 /// `key` without the extension of its file name (`a/b.png` → `a/b`), as the engine also matches keys.

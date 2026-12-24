@@ -4516,10 +4516,15 @@ impl MeshesModel {
     /// Note GD29: drops every Review answer, so each foreign row asks again. Review calls it when it closes and when
     /// the project changes (FC5); the edit's close and a folder change call it too.
     pub fn clear_nif_answers(&mut self) {
-        self.nif_answers.clear();
-        self.nif_approved.clear();
+        self.drop_nif_answers();
         self.move_aside_shown.clear();
         self.move_asides_frozen = false;
+    }
+
+    /// The answers alone: an open Review keeps the backup names it shows.
+    pub fn drop_nif_answers(&mut self) {
+        self.nif_answers.clear();
+        self.nif_approved.clear();
     }
 
     /// Note GD2: the block diff for the Review row's Diff…: the file on disk against what the

@@ -2,7 +2,7 @@
 use crate::support;
 use eframe::egui;
 use eframe::egui::accesskit::Role;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;
 use engine::presets::AlsoTarget;
 use sdc_gui::model::bottom::{problems, At, Fix, Level, Problem};
@@ -10,7 +10,7 @@ use sdc_gui::model::AppModel;
 use std::path::Path;
 use support::{idle, ready_project, tree_hashes};
 
-const PICK_TARGET: &str = "Pick a value for target first";
+const PICK_TARGET: &str = "Pick a mode first";
 const FOREIGN: &[u8] = b"not the DDS Tessalith wrote";
 
 /// `text` becomes the user config of `m`, planned again.
@@ -174,12 +174,11 @@ fn a_refused_preset_in_use_is_one_row() {
             .collect();
         assert_eq!(rows.len(), 1, "{by}: {rows:#?}");
         assert_eq!(rows[0].level, Level::Blocks, "{by}");
-        assert_eq!(
-            rows[0].text, "Preset oldy was skipped: unknown preset 'cs-qualty'",
-            "{by}"
-        );
+        let why = "Preset oldy was skipped: unknown preset 'cs-qualty'";
+        let meanwhile = "Until you pick a preset, Tessalith uses cs-quality.";
+        assert_eq!(rows[0].text, format!("{why}. {meanwhile}"), "{by}");
         assert_eq!(rows[0].fix, Some(Fix::ChoosePreset), "{by}");
-        assert_eq!(m.review_gate(), Err(rows[0].text.clone()), "{by}");
+        assert_eq!(m.review_gate(), Err(why.into()), "{by}");
     };
     project_text(&mut m, d.path(), "preset = \"oldy\"\n");
     one_row(&m, "the project");
@@ -255,6 +254,139 @@ fn use_the_default_removes_only_that_text() {
     assert_eq!(now(&h), before);
 }
 
+/// The user's comments above, beside and below a setting outlive it: on the next entry, else at the end. Catches a
+/// removal that takes them along, one that keeps only those above, and one that moves all of them to the end.
+#[test]
+fn use_the_default_keeps_the_comments_around_it() {
+    // Both types are written, so that opening adds nothing to the text.
+    let files = "[files.\"g/a.png\"]\nsubtype = \"diffuse\"\n\n[files.\"g/a_n.png\"]\nsubtype = \"normal\"\n";
+    let export = "[export] # side\n# above\nalso = [\"vanilla\"] # beside\n";
+    let kept = "# above\n# beside\n# below\n";
+    let cases = [
+        (
+            "preset",
+            format!("# above\npreset = \"ghost\" # beside\n# below\ntarget = \"cs\"\n{files}"),
+            format!("{kept}target = \"cs\"\n{files}"),
+        ),
+        (
+            "preset",
+            format!("target = \"cs\"\n# above\npreset = \"ghost\"\n\n# below\n{files}"),
+            format!("target = \"cs\"\n# above\n\n# below\n{files}"),
+        ),
+        (
+            "export.also",
+            format!("{export}# below\nskip = [\"x\"]\n{files}"),
+            format!("[export] # side\n{kept}skip = [\"x\"]\n{files}"),
+        ),
+        (
+            "export.also",
+            format!("# head\n{export}# below\n{files}"),
+            format!("# head\n# side\n{kept}{files}"),
+        ),
+        (
+            "export.also",
+            format!("{files}\n# head\n{export}# below\n"),
+            format!("{files}\n# head\n# side\n{kept}"),
+        ),
+    ];
+    for (path, text, want) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = ready_project(d.path(), &["a"]);
+        project_text(&mut m, d.path(), &text);
+        let now = |m: &AppModel| m.project.as_ref().unwrap().text();
+        let before = now(&m);
+        assert_eq!(before, text, "guard");
+        let path: Vec<String> = path.split('.').map(String::from).collect();
+        m.use_default(&path);
+        assert_eq!(now(&m), want);
+        idle(&mut m);
+        m.undo();
+        assert_eq!(now(&m), before, "one undo step");
+        m.redo();
+        idle(&mut m);
+        m.save().unwrap();
+        let saved = std::fs::read_to_string(d.path().join("textures/sdc.toml")).unwrap();
+        assert_eq!(saved.replace("\r\n", "\n"), want);
+    }
+}
+
+/// Ruling Y. Catches a row that starts with a long path, one that names no value it uses, and one that asks for a value
+/// where none can be right.
+#[test]
+fn a_row_says_what_is_wrong_and_what_to_do() {
+    let mode = "Until you pick a mode, Tessalith uses Community Shaders.";
+    let preset = "Until you pick a preset, Tessalith uses cs-quality.";
+    let remove =
+        "works only in a project's sdc.toml. Remove it from the user config, then click Reload.";
+    let cases = [
+        (
+            "target = \"vanila\"\n",
+            format!("User config: \"target = vanila\" can't be used. {mode}"),
+            PICK_TARGET.to_string(),
+        ),
+        (
+            "preset = 3\n",
+            format!("User config: \"preset = 3\" can't be used. {preset}"),
+            "Pick a preset first".into(),
+        ),
+        (
+            "preset = \"ghost\"\n",
+            format!("Preset ghost is not installed. {preset}"),
+            "Preset ghost is not installed".into(),
+        ),
+        (
+            "[export]\nalso = [\"vanilla\"]\n",
+            format!("User config: [export] {remove}"),
+            "Remove [export] from the user config first".into(),
+        ),
+        (
+            "[inputs.\"g/a.png\"]\nas = \"g/b.png\"\n",
+            format!("User config: [inputs] {remove}"),
+            "Remove [inputs] from the user config first".into(),
+        ),
+        (
+            "[defaults]\nvalidation.mips = \"al\"\n",
+            "User config: \"validation.mips = al\" can't be used. Until you fix it, Tessalith uses the value set \
+             elsewhere, or the default."
+                .into(),
+            "Fix defaults.validation.mips in the user config first".into(),
+        ),
+    ];
+    for (user, text, gate) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let m = with_user(d.path(), user);
+        let rows = blocks(&m);
+        assert_eq!(rows.len(), 1, "{user}: {rows:#?}");
+        assert_eq!(rows[0].text, text, "{user}");
+        assert_eq!(m.review_gate(), Err(gate), "{user}");
+        let file = d.path().join("user.toml").display().to_string();
+        let hover = rows[0].detail.clone().unwrap_or_default();
+        assert!(hover.contains(&file), "{user}: {hover}");
+    }
+}
+
+/// egui-ui-rules 3.4. Catches a path that left the row and is nowhere else, in a blocker and in a warning.
+#[test]
+fn the_full_path_is_on_hover() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_user(d.path(), "target = \"vanila\"\nnonsense = 1\n");
+    m.toggle_tab(sdc_gui::model::bottom::BottomTab::Problems);
+    let file = d.path().join("user.toml").display().to_string();
+    let mut h = harness(m);
+    let shown = |h: &Harness<'static, AppModel>| h.query_all_by_label_contains(&file).count();
+    assert_eq!(shown(&h), 0, "no row shows it");
+    for start in ["User config: \"target", "User config: skipped"] {
+        h.query_all_by_role(Role::Label)
+            .find(|n| n.value().is_some_and(|l| l.starts_with(start)))
+            .unwrap_or_else(|| panic!("no row {start}"))
+            .hover();
+        h.run_steps(5);
+        assert!(shown(&h) > 0, "{start}");
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run_steps(5);
+    }
+}
+
 #[test]
 fn the_user_config_row_has_no_reset() {
     let d = tempfile::tempdir().unwrap();
@@ -262,13 +394,6 @@ fn the_user_config_row_has_no_reset() {
     let file = d.path().join("user.toml");
     let rows = blocks(&m);
     assert_eq!(rows.len(), 1, "{rows:#?}");
-    let start = format!("{}: \"", file.display());
-    let end = "\" can't be used. Until you pick a value: it is ignored.";
-    assert!(
-        rows[0].text.starts_with(&start) && rows[0].text.ends_with(end),
-        "{}",
-        rows[0].text
-    );
     assert_eq!(rows[0].at, At::Project);
     assert_eq!(rows[0].fix, Some(Fix::OpenInEditor(file)));
     assert_eq!(rows[0].second_fix, None);
@@ -277,6 +402,94 @@ fn the_user_config_row_has_no_reset() {
     h.get_by_label("Blockers (1)");
     h.get_by_role_and_label(Role::Button, "Open in editor");
     assert!(h.query_by_label_contains("Use the default").is_none());
+}
+
+/// Ruling W: `sdc-project.toml` travels with the mod. Catches a mark that names a place on this computer, and one that a
+/// move of the user config or of the presets folder loses.
+#[test]
+fn a_mark_holds_no_path_of_this_computer() {
+    let d = tempfile::tempdir().unwrap();
+    let preset = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\nnonsense = 1\n";
+    let config = |m: &mut AppModel, at: &str, file: &str| {
+        let dir = d.path().join(at);
+        let presets = dir.join("presets");
+        std::fs::create_dir_all(&presets).unwrap();
+        std::fs::write(presets.join(file), preset).unwrap();
+        m.user_presets = Some(presets);
+        user_config(m, &dir, "nonsense = 1\n");
+        assert_eq!(skipped_rows(m).len(), 2, "{at}");
+    };
+    let mut m = ready_project(d.path(), &["a"]);
+    config(&mut m, "here", "mine.toml");
+    for row in skipped_rows(&m) {
+        m.mark_intended(row.mark.clone().unwrap(), true, &row.text);
+        idle(&mut m);
+    }
+    m.save().unwrap();
+    let doc = m.sets_doc.as_ref().unwrap().path().to_path_buf();
+    let text = std::fs::read_to_string(doc).unwrap();
+    // The chosen export folder stands in this file too, on its own line.
+    let marks = text.lines().find(|l| l.starts_with("intended")).unwrap();
+    assert_eq!(marks.matches("nonsense").count(), 2, "guard: {marks}");
+    for word in ["user.toml", "mine.toml", "here", "\\", ":"] {
+        assert!(!marks.contains(word), "{word}: {marks}");
+    }
+
+    let root = d.path().join("textures");
+    let mut m = support::opened_as_the_app(root, d.path().join("export"));
+    config(&mut m, "there", "renamed.toml");
+    let rows = skipped_rows(&m);
+    assert!(rows.iter().all(|r| r.intended), "{rows:#?}");
+}
+
+/// Catches a menu that keeps offering a preset the plan no longer found, one whose refresh loses the creator's draft or
+/// its question, and a pick of the preset already named that plans nothing.
+#[test]
+fn the_preset_menu_is_as_fresh_as_the_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let presets = d.path().join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    let file = presets.join("mine.toml");
+    let text = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
+    std::fs::write(&file, text).unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    m.user_presets = Some(presets);
+    project_text(&mut m, d.path(), "preset = \"mine\"\n");
+    let offered = |m: &mut AppModel| m.preset_choices().contains(&"mine".to_string());
+    assert!(offered(&mut m), "guard");
+    m.presets_model().select("mine");
+    m.presets_model().duplicate();
+    m.presets_model().set_id("draft");
+    m.presets_model().changed_on_disk = true;
+    m.presets_model().error = Some("said".into());
+
+    std::fs::remove_file(&file).unwrap();
+    m.replan();
+    idle(&mut m);
+    assert!(m.review_gate().is_err(), "guard");
+    assert!(!offered(&mut m));
+    let creator = m.presets_model();
+    assert_eq!((creator.id().as_str(), creator.dirty()), ("draft", true));
+    assert!(creator.changed_on_disk);
+    assert_eq!(creator.error.as_deref(), Some("said"));
+
+    std::fs::write(&file, text).unwrap();
+    m.open_presets();
+    assert!(offered(&mut m), "guard: the creator read the folder again");
+    let before = m.project.as_ref().unwrap().text();
+    m.presets_open = false;
+    m.choose_preset = Some(0);
+    let mut h = harness(m);
+    let entry = h
+        .query_all_by_role(Role::Button)
+        .find(|n| n.accesskit_node().label().as_deref() == Some("mine"));
+    entry.expect("the menu's entry").click();
+    h.run();
+    let m = h.state_mut();
+    idle(m);
+    assert!(m.review_gate().is_ok(), "{:?}", m.review_gate());
+    assert_eq!(m.batch_preset, "mine");
+    assert_eq!(m.project.as_ref().unwrap().text(), before);
 }
 
 /// Catches a mark kept by the row's sentence (two rows read alike) and one that takes the project's `sdc.toml` for a

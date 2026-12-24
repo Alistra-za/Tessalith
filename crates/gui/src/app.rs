@@ -511,8 +511,11 @@ impl SdcApp {
 
     /// Note PV: both NIF writers ask this right before they write. A refusal drops the answers given for the NIF.
     fn nif_export_refused(&mut self) -> Option<String> {
-        let why = self.model.nif_export_refused()?;
-        self.meshes.clear_nif_answers();
+        let why = self.model.write_refused()?;
+        match self.model.review.is_some() {
+            true => self.meshes.drop_nif_answers(),
+            false => self.meshes.clear_nif_answers(),
+        }
         Some(why)
     }
 
@@ -677,8 +680,10 @@ impl eframe::App for SdcApp {
         }
         let mut written = vec![];
         if let Some(approved) = self.model.take_reviewed_nif_export() {
-            // Pushed even when refused: the texture export's result waits for it.
-            written.push(match self.nif_export_refused() {
+            // Pushed even when refused: the texture export's result waits for it. With no NIF to write there is nothing
+            // to ask: the check reads the presets and the configs on this thread.
+            let due = !approved.paths.is_empty();
+            written.push(match due.then(|| self.nif_export_refused()).flatten() {
                 Some(why) => Err(why),
                 None => self.meshes.export_reviewed_nif_edits(Some(&approved)),
             });

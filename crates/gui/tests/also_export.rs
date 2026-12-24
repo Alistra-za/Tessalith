@@ -1823,7 +1823,16 @@ fn nif_export_is_due_once_after_an_also_run_ends() {
     let d = tempfile::tempdir().unwrap();
     let mut m = project(d.path());
     tick(&mut m, AlsoTarget::Vanilla);
-    m.set_nif_review_rows(vec![sdc_gui::model::meshes::NifReviewRow {
+    m.set_nif_review_rows(vec![nif_row()]);
+    export(&mut m);
+    assert!(m.export.summary.is_some(), "{}", m.status_line);
+    assert!(m.export.running.is_none());
+    assert!(m.take_nif_export_due(), "due after the run");
+    assert!(!m.take_nif_export_due(), "once");
+}
+
+fn nif_row() -> sdc_gui::model::meshes::NifReviewRow {
+    sdc_gui::model::meshes::NifReviewRow {
         path: r"meshes\x.nif".into(),
         mod_name: "Mod".into(),
         draft: Default::default(),
@@ -1839,12 +1848,38 @@ fn nif_export_is_due_once_after_an_also_run_ends() {
         foreign: None,
         answer: None,
         compaction: None,
-    }]);
+    }
+}
+
+/// Note PV, Ruling Z: the user config goes bad while the PBR folder is written, so the Vanilla phase refuses it. Catches a
+/// NIF still due with its old answers, a window that says nothing, a walk that never ends, and a PBR folder without its
+/// JSON.
+#[test]
+fn a_later_folder_that_refuses_the_configuration_drops_the_nif_and_plans_again() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path());
+    let user = d.path().join("user.toml");
+    std::fs::write(&user, "").unwrap();
+    m.user_config = Some(user.clone());
+    tick(&mut m, AlsoTarget::Vanilla);
+    m.set_nif_review_rows(vec![nif_row()]);
+    m.nif_clear_answers_request = false;
+    let [pbr, vanilla, _] = m.also_folders();
+    let steel = pbr.join("textures/pbr/arm/steel.dds");
+    let hook = engine::publish::on_after_publish(&steel, move || {
+        std::fs::write(&user, "[export]\nalso = [\"cm\"]\n").unwrap();
+    });
     export(&mut m);
-    assert!(m.export.summary.is_some(), "{}", m.status_line);
+    drop(hook);
+    assert_eq!(m.export.detail.as_ref().unwrap().exit_code(), 2, "guard");
+    assert!(m.export.summary.is_some(), "guard: the PBR folder is made");
+    assert!(steel.is_file() && !vanilla.exists(), "guard");
+    assert!(m.nif_clear_answers_request && !m.take_nif_export_due());
+    let gate = "Remove [export] from the user config first";
+    assert_eq!(m.review_gate(), Err(gate.into()));
     assert!(m.export.running.is_none());
-    assert!(m.take_nif_export_due(), "due after the run");
-    assert!(!m.take_nif_export_due(), "once");
+    let json = sdc_gui::model::pbr_export::prepare(&m).unwrap().path;
+    assert!(json.is_file(), "{:?}", m.export.notes);
 }
 
 /// Backlog T29 (Note FP1), E3: a tick leaves the header on Review and takes `export_is_clean` away (the

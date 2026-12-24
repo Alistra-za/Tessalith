@@ -3126,12 +3126,13 @@ impl AppModel {
         }
         // Note PV: the engine refused the configuration (exit 2): it changed since the plan on screen, so what was
         // approved over that plan goes, and a new plan shows why.
-        let refused = result.is_err()
-            && (self.export.detail.as_ref())
-                .and_then(|d| d.failed.as_ref())
-                .is_some_and(|f| f.exit_code == 2);
+        // A later folder of an Also export can be refused too (Ruling Z): the PBR folder is made, so its JSON stays due.
+        let refused = (self.export.detail.as_ref()).is_some_and(|d| d.exit_code() == 2);
         if refused {
             self.abandon_nif_export();
+            if result.is_err() {
+                self.pending_hair = None;
+            }
         }
         let mut failure = None;
         let mut completed = false;
@@ -3309,6 +3310,10 @@ impl AppModel {
         }
         if self.not_written_stale() {
             return Err("The project changed since this export; export again to choose".into());
+        }
+        // The other rows go through an export, which asks for itself.
+        if let Some(why) = (sidecar_rows > 0).then(|| self.write_refused()).flatten() {
+            return Err(why);
         }
         self.overwrite_sidecar_rows();
         if approvals.is_empty() {
@@ -4933,6 +4938,9 @@ impl AppModel {
         self.suffix_aliases = view.suffix_aliases;
         self.skipped_user_presets = view.skipped_user_presets;
         self.plan_skipped = view.skipped.into();
+        if let Some(presets) = self.presets.as_mut() {
+            presets.follow_folder();
+        }
         self.unreadable = view.unreadable;
         // Final fix I2: only the sets whose views changed are built again (the frame after a full plan must not
         // rebuild 3k views). The export blocks and asks are built again: they are checked on each full plan (FL7).
@@ -7061,10 +7069,7 @@ impl AppModel {
             }
         }
         let hold = match self.plan_skipped.iter().find(|s| s.is_open()) {
-            Some(s) => Some(bottom::missing_preset(s).unwrap_or_else(|| {
-                let place = s.path.join(".");
-                format!("Pick a value for {place} first")
-            })),
+            Some(s) => Some(bottom::first_do(s)),
             None => self.check_also_names().err(),
         };
         *self.hold_cache.borrow_mut() = Some((key, hold.clone()));
@@ -7077,9 +7082,10 @@ impl AppModel {
         self.export_hold().or_else(|| self.toml_read_only_reason())
     }
 
-    /// Note PV: why the NIF edit must not be written now, asked right before the write: the user config may have changed
-    /// since the plan. A refusal plans again, so its row shows. `None` with no project.
-    pub(crate) fn nif_export_refused(&mut self) -> Option<String> {
+    /// Note PV: why a write that no texture run checks (the NIF edit, the generated sidecar) must not happen now, asked
+    /// right before it: the user config may have changed since the plan. A refusal plans again, so its row shows. `None`
+    /// with no project.
+    pub(crate) fn write_refused(&mut self) -> Option<String> {
         self.root.as_ref()?;
         if let Some(why) = self.nif_export_hold() {
             return Some(why);
@@ -7145,6 +7151,10 @@ impl AppModel {
             // No step (the same preset): no plan settles to write these pins, and the earlier switch still stands.
             self.follow.retain(|(_, k)| *k != key);
             self.follow.extend(earlier);
+            // Its file can be back since the plan that missed it (Note PV).
+            if self.choice_open(ChoiceId::Preset) {
+                self.replan();
+            }
         } else {
             self.held_pins.extend(earlier);
         }
@@ -7180,17 +7190,14 @@ impl AppModel {
             Some(path) if path.try_exists().ok()? => Some(ConfigFile::load(path).ok()?),
             _ => None,
         };
-        let mut project = project.config().ok()?;
         let mut registry = PresetRegistry::builtin().ok()?;
         registry.add_user(self.user_presets.as_deref(), &[]).ok()?;
-        // The plan runs without a preset that isn't there (Note PV).
-        project.preset = project.preset.filter(|id| registry.get(id).is_some());
-        Some((registry, project, user))
+        Some((registry, project.config().ok()?, user))
     }
 
     fn read_inherited_rdo(&self) -> Option<InheritedRdo> {
         let (registry, project, user) = self.rdo_layers(self.project.as_ref()?)?;
-        let preset = engine::api::chosen_preset(None, Some(&project), user.as_ref());
+        let preset = engine::api::usable_preset(&registry, None, Some(&project), user.as_ref());
         let chain = registry
             .chain(
                 preset

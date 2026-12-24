@@ -1,6 +1,6 @@
 //! Measured RDO settings for resolved texture profiles (Note LP).
 
-use crate::api::chosen_preset;
+use crate::api::usable_preset;
 use crate::config::{AlphaPolicy, Bc7Weights, Format, Profile, RdoLevel, Subtype, Target};
 use crate::dds::{DdsDesc, DdsError};
 use crate::events::Stage;
@@ -288,7 +288,7 @@ pub fn set_below_project(
     project: Option<&ConfigFile>,
     user: Option<&ConfigFile>,
 ) -> Result<bool, PresetError> {
-    let chosen = chosen_preset(None, project, user);
+    let chosen = usable_preset(registry, None, project, user);
     let chain = registry.chain(
         chosen
             .as_deref()
@@ -526,6 +526,7 @@ pub mod probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::chosen_preset;
     use crate::config::{ColorTag, CoverageMode, HeaderForm, MipFilter};
     use crate::encode::{encode_level, EncodeCtx};
     use crate::pipeline::dds_desc;
@@ -867,6 +868,12 @@ mod tests {
         .unwrap());
         assert!(!set_below_project(&registry, Target::Cs, Some(&project), Some(&user)).unwrap());
         assert!(!set_below_project(&registry, Target::Cs, None, None).unwrap());
+        // One that isn't there falls back to the target's default, not to the next one named.
+        let ghost = ConfigFile {
+            preset: Some("ghost".into()),
+            ..ConfigFile::default()
+        };
+        assert!(!set_below_project(&registry, Target::Cs, Some(&ghost), Some(&user)).unwrap());
     }
 
     #[test]
