@@ -5113,6 +5113,8 @@ impl AppModel {
         if self.project.as_ref().is_some_and(|p| p.read_only()) {
             return self.edit_docs("Shader", None, true, move |_, d| d.set_shader(&id, shader));
         }
+        // Before anything is planned: a claim on a type the user changed since must clear nothing.
+        let stale = self.stale_claims(set);
         // Note JS6: the pick's writes for the set's tangent-space normals are resolved once (`normal_plan`), so each key
         // gets one final value; R5's other entries stand.
         let super::normal_follow::NormalPlan {
@@ -5120,14 +5122,15 @@ impl AppModel {
             writes: normals,
             off_auto_pbr,
             marker_off,
-        } = self.normal_plan(set, shader, self.untouched_for_shader(set, shader));
-        let follow = self.diffuse_follow(set, shader);
+        } = self.normal_plan(
+            set,
+            shader,
+            self.untouched_for_shader(set, shader, &stale.1),
+        );
+        let follow = self.diffuse_follow(set, shader, &stale.1);
         if let Some((item, why)) = follow.as_ref().and_then(|f| Some((f.item.clone(), f.off?))) {
             return self.refuse(&item, "subtype", why);
         }
-        let view = self.view_of(set);
-        let members = view.iter().flat_map(|v| &v.members);
-        let held: Vec<_> = members.map(|k| (k.clone(), self.own_type(k))).collect();
         // Note FC1 R5: a sub-type the plan recorded on its own and nobody changed takes the chosen shader's type in
         // this step (the CLI never reads the set's shader, so `sdc.toml` must name it). Back to Auto it goes, and the
         // next settled plan records what the plan picks then.
@@ -5136,17 +5139,9 @@ impl AppModel {
         }
         let pick = move |p: &mut crate::project::ProjectDoc, d: &mut crate::sets_doc::SetsDoc| {
             d.set_shader(&id, shader);
-            // What the lists say of a type `[files]` no longer holds goes, whatever slot the file fills now.
-            let skin = d.auto_skin();
             d.edit_lists(|l| {
-                for (k, st) in &held {
-                    if skin.get(k).is_some_and(|r| Some(r.now) != *st) {
-                        l.put_skin(k, None);
-                    }
-                    if !st.is_some_and(|st| st.is_pbr_color() || st == Subtype::PbrNormal) {
-                        l.put_pbr(k, false);
-                    }
-                }
+                stale.0.iter().for_each(|k| l.put_skin(k, None));
+                stale.1.iter().for_each(|k| l.put_pbr(k, false));
             });
             let before = d.auto_pbr();
             let mut auto = before.clone();
@@ -5203,6 +5198,34 @@ impl AppModel {
         });
     }
 
+    /// The members of set `set` whose entry of a shader pick (`auto_skin`), and whose claim in `auto_pbr`, no longer
+    /// counts, whatever slot the file fills now: `[files]` holds another type than the pick wrote, or one no automatic
+    /// step writes there. `pbr_albedo` is a PBR pick's alone, so its claim ends with that pick.
+    fn stale_claims(&self, set: &str) -> (Vec<String>, Vec<String>) {
+        let (Some(v), Some(s)) = (self.view_of(set), self.sets_doc.as_ref()) else {
+            return Default::default();
+        };
+        let (skin, listed) = (s.auto_skin(), s.auto_pbr());
+        let pbr_pick = super::normal_follow::explicit_pick(&v).is_some_and(Shader::is_pbr_family);
+        let mut stale = (vec![], vec![]);
+        for k in &v.members {
+            let held = self.own_type(k);
+            let changed = skin.get(k).is_some_and(|r| Some(r.now) != held);
+            let writes = match held {
+                Some(Subtype::PbrAlbedo) => pbr_pick,
+                Some(Subtype::PbrFuzz) => self.fuzz_file(k),
+                st => matches!(st, Some(Subtype::PbrNormal | Subtype::PbrEmissive)),
+            };
+            if changed {
+                stale.0.push(k.clone());
+            }
+            if (changed || !writes) && listed.contains(k) {
+                stale.1.push(k.clone());
+            }
+        }
+        stale
+    }
+
     /// Whether set member `key` is a file. A packed output is none, so what follows a dot in its key is no extension and
     /// its name says nothing about a map.
     fn is_file(&self, key: &str) -> bool {
@@ -5221,11 +5244,12 @@ impl AppModel {
     /// under Advanced Skin, Note JE2: cleared), and whether it is the PBR step's own (Fuzz-9: it joins `auto_pbr`, or
     /// leaves it when cleared). In a set holding a fuzz map, an explicit PBR-family pick also types the fuzz map
     /// `pbr_fuzz` and the untouched members their PBR counterpart (`pbr_member_type`), and leaving that pick clears what
-    /// it wrote.
+    /// it wrote. `stale`: the keys in `auto_pbr` that no longer count (`stale_claims`).
     fn untouched_for_shader(
         &self,
         set: &str,
         shader: Option<Shader>,
+        stale: &[String],
     ) -> Vec<(String, Option<serde_json::Value>, bool)> {
         let views = views(self);
         let Some(v) = views.iter().find(|v| same_id(&v.id, set)) else {
@@ -5286,8 +5310,10 @@ impl AppModel {
         let auto_pbr: HashSet<String> = self
             .sets_doc
             .as_ref()
-            .map(|s| s.auto_pbr().into_iter().collect())
-            .unwrap_or_default();
+            .map(|s| s.auto_pbr().into_iter().filter(|k| !stale.contains(k)))
+            .into_iter()
+            .flatten()
+            .collect();
         let held_type =
             |k: &String| held(k).and_then(|v| serde_json::from_value::<Subtype>(v).ok());
         let pbr_fuzz = serde_json::json!(Subtype::PbrFuzz);
@@ -5377,8 +5403,13 @@ impl AppModel {
 
     /// Note PW: what choosing `shader` for set `set` does to its own diffuse: the type is the first one the shader's table
     /// reads, whatever is there. Auto (`None`) gives back what the entry in `auto_skin` holds; with none it touches
-    /// nothing. A borrowed, a pinned (DU11) and a shared-table diffuse stay.
-    fn diffuse_follow(&self, set: &str, shader: Option<Shader>) -> Option<DiffuseFollow> {
+    /// nothing. A borrowed, a pinned (DU11) and a shared-table diffuse stay. `stale` as in `untouched_for_shader`.
+    fn diffuse_follow(
+        &self,
+        set: &str,
+        shader: Option<Shader>,
+        stale: &[String],
+    ) -> Option<DiffuseFollow> {
         let views = views(self);
         let v = views.iter().find(|v| same_id(&v.id, set))?;
         let SlotFill::Own { item } = v.slots.get(&SlotKind::Diffuse)? else {
@@ -5395,7 +5426,8 @@ impl AppModel {
         let sets = self.sets_doc.as_ref()?;
         let mut listed = sets.auto_skin().remove(item);
         // Up to 3.6 a PBR pick beside a fuzz map listed the diffuse in `auto_pbr`, and Auto cleared it.
-        if listed.is_none() && held == Some(Subtype::PbrAlbedo) && sets.auto_pbr_has(item) {
+        let claimed = sets.auto_pbr_has(item) && !stale.contains(item);
+        if listed.is_none() && held == Some(Subtype::PbrAlbedo) && claimed {
             listed = Some(DiffuseRecord {
                 before: Subtype::Diffuse,
                 written: false,
