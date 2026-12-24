@@ -795,7 +795,8 @@ pub(crate) struct HeldLists {
     pbr_at: HashMap<String, usize>,
     data: HashSet<String>,
     normal_changed: bool,
-    skin_changed: bool,
+    /// By table: one that no edit changed is not written, whatever is there (Note PV).
+    skin_changed: [bool; 2],
     pbr_changed: bool,
     /// `flush_lists` drops the normals whose `[files]` value is no longer the listed word.
     prune: bool,
@@ -803,7 +804,7 @@ pub(crate) struct HeldLists {
 
 impl HeldLists {
     fn changed(&self) -> bool {
-        self.normal_changed || self.skin_changed || self.pbr_changed
+        self.normal_changed || self.skin_changed.contains(&true) || self.pbr_changed
     }
 
     fn fill_pbr(&mut self, keys: &[String]) {
@@ -841,8 +842,9 @@ impl HeldLists {
             Value::InlineTable(t)
         });
         let entries = [record.and_then(DiffuseRecord::string), facts];
-        for (t, v) in self.skin.iter_mut().zip(entries) {
-            self.skin_changed |= match v {
+        let tables = self.skin.iter_mut().zip(&mut self.skin_changed);
+        for ((t, changed), v) in tables.zip(entries) {
+            *changed |= match v {
                 Some(v) => {
                     set_key(t, key, v);
                     true
@@ -1468,7 +1470,7 @@ impl SetsDoc {
                 pbr_at: HashMap::new(),
                 data: self.auto_data().into_iter().collect(),
                 normal_changed: false,
-                skin_changed: false,
+                skin_changed: [false; 2],
                 pbr_changed: false,
                 prune: false,
             };
@@ -1504,10 +1506,9 @@ impl SetsDoc {
     }
 
     fn write_lists(&mut self, l: HeldLists) {
-        if l.skin_changed {
-            for (name, t) in SKIN_KEYS.into_iter().zip(l.skin) {
-                self.set_edited(name, (!t.is_empty()).then_some(Value::InlineTable(t)));
-            }
+        let tables = SKIN_KEYS.into_iter().zip(l.skin).zip(l.skin_changed);
+        for ((name, t), _) in tables.filter(|(_, changed)| *changed) {
+            self.set_edited(name, (!t.is_empty()).then_some(Value::InlineTable(t)));
         }
         if l.pbr_changed {
             let arr: Array = l.pbr.values().map(String::as_str).collect();
@@ -2206,6 +2207,15 @@ impl SetsDoc {
         let read = |k: &str| DiffuseRecord::read(stored[0].get(k), stored[1].get(k));
         keys.filter_map(|k| Some((k.to_string(), read(k)?)))
             .collect()
+    }
+
+    /// The first of the tables `record` needs an entry in that holds something else (Note PV).
+    pub(crate) fn record_blocked(&self, record: DiffuseRecord) -> Option<&'static str> {
+        let project = self.f.doc.get("project")?;
+        let needed = [record.string().is_some(), true];
+        let mut keys = SKIN_KEYS.into_iter().zip(needed);
+        let blocked = |k: &str| project.get(k).is_some_and(|t| !t.is_table_like());
+        Some(keys.find(|(k, needed)| *needed && blocked(k))?.0)
     }
 
     fn skin_tables(&self) -> [toml_edit::InlineTable; 2] {

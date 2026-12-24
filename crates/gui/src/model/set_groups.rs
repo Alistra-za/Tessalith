@@ -214,7 +214,10 @@ impl AppModel {
     /// The reason `sdc-project.toml` takes no group edit, or the edit's check result.
     fn group_edit(&self) -> Result<(), String> {
         if self.sets_doc.as_ref().is_some_and(|d| d.groups_blocked()) {
-            return Err("\"groups\" in sdc-project.toml has a value that can't be used. Fix or remove it there, then click Reload.".into());
+            return Err(super::file_tables::unusable_in(
+                "groups",
+                "sdc-project.toml",
+            ));
         }
         self.sets_read_only_reason().map_or(Ok(()), Err)
     }

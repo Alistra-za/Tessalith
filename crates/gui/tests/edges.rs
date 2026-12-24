@@ -243,6 +243,29 @@ fn a_newer_schema_is_refused_then_fixed() {
     assert_eq!(m.dialog, None);
 }
 
+/// Note PV: a `schema_version` that is a table says nothing of the version, whatever is in it. Catches a file taken for one
+/// with a setting to skip, which could then be saved.
+#[test]
+fn a_schema_version_that_is_a_table_opens_read_only() {
+    let bad = "[schema_version]\n\"bad.key\" = 1\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_toml(d.path(), bad);
+    let root = m.root.clone().unwrap();
+    assert!(m.project.as_ref().unwrap().read_only() && m.items.is_empty());
+    let banner = m.banner.clone().expect("a banner");
+    assert!(banner.contains("sdc.toml"), "{banner}");
+    m.set_field(
+        "landscape/rock01.png",
+        "alpha.threshold",
+        serde_json::json!(90),
+    );
+    m.set_shader("landscape/rock01", Some(engine::shader::Shader::Glow));
+    assert!(!m.is_dirty(), "edits are refused");
+    let _ = m.save();
+    assert_eq!(std::fs::read_to_string(root.join("sdc.toml")).unwrap(), bad);
+    assert!(!root.join("sdc-project.toml").exists());
+}
+
 /// A model whose export has been started but not polled, so it is still running.
 fn exporting(d: &std::path::Path) -> AppModel {
     let mut m = opened(d);

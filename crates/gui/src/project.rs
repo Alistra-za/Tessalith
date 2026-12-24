@@ -4,6 +4,7 @@ use crate::model::{clear_own, deciding};
 use engine::codes::Code;
 use engine::config::{RdoLevel, Target};
 use engine::config_clean::{judge, judge_files, Origin, Skipped};
+use engine::overrides::{CHANNEL_GUARD_A, EXACT_OPAQUE_FIELD};
 use engine::policy::SourceStamp;
 use engine::presets::{ConfigFile, ExportConfig};
 use engine::publish::{publish, Claim, NotWritten, NotWrittenReason, Outcome};
@@ -1494,7 +1495,6 @@ impl ProjectDoc {
         tables: impl DoubleEndedIterator<Item = &'t String>,
         field: &str,
     ) -> Option<Json> {
-        use engine::overrides::{CHANNEL_GUARD_A, EXACT_OPAQUE_FIELD};
         const A: [&str; 2] = [EXACT_OPAQUE_FIELD, CHANNEL_GUARD_A];
         let one = [field];
         let names: &[&str] = if A.contains(&field) { &A } else { &one };
@@ -1703,12 +1703,19 @@ impl ProjectDoc {
 
     /// [`Self::entry_fields`] of all of the file `key`'s own tables.
     pub(crate) fn own_fields(&self, key: &str) -> BTreeMap<String, Json> {
-        self.fields_of(&self.own_tables(key))
+        self.fields_of(&self.own_tables(key), |t| self.entry_fields(t))
     }
 
-    /// What the engine reads for the file `key` in all the tables that match it.
+    /// What the engine reads for the file `key` in all the tables that match it. The guard's A has one name here, as in
+    /// `last_value`.
     pub(crate) fn applied_fields(&self, key: &str) -> BTreeMap<String, Json> {
-        self.fields_of(&self.applied_tables(key))
+        self.fields_of(&self.applied_tables(key), |t| {
+            let mut fields = self.entry_fields(t);
+            if let Some(a) = fields.remove(CHANNEL_GUARD_A) {
+                fields.entry(EXACT_OPAQUE_FIELD.into()).or_insert(a);
+            }
+            fields
+        })
     }
 
     /// The tables that match the file `key`, in the order the engine applies them.
@@ -1718,11 +1725,15 @@ impl ProjectDoc {
         all
     }
 
-    /// The fields of `tables`: one as the last of them has it, `allow` as they have it together.
-    fn fields_of(&self, tables: &[String]) -> BTreeMap<String, Json> {
+    /// The fields of `tables`, as `read` gives them: one as the last of them has it, `allow` as they have it together.
+    fn fields_of(
+        &self,
+        tables: &[String],
+        read: impl Fn(&str) -> BTreeMap<String, Json>,
+    ) -> BTreeMap<String, Json> {
         let mut out = BTreeMap::new();
         for table in tables {
-            for (f, v) in self.entry_fields(table) {
+            for (f, v) in read(table) {
                 match (out.get_mut(&f), &v) {
                     (Some(Json::Array(had)), Json::Array(more)) if f == "allow" => {
                         had.extend(more.iter().cloned());
@@ -1755,8 +1766,11 @@ impl ProjectDoc {
             .map(String::as_str)
             .collect();
         let own = self.own_tables(from);
-        let set = |f: &&str| own.iter().any(|t| self.exact_value(t, f).is_some());
-        let gone: Vec<&str> = changed.iter().copied().filter(|f| !set(f)).collect();
+        let set = |f: &&str| self.last_value(own.iter(), f).is_some();
+        let mut gone: Vec<&str> = changed.iter().copied().filter(|f| !set(f)).collect();
+        if gone.contains(&EXACT_OPAQUE_FIELD) {
+            gone.push(CHANNEL_GUARD_A);
+        }
         let codes = |of: &BTreeMap<String, Json>| codes_of(of.get("allow"));
         let (was, now) = (codes(before), codes(&after));
         for k in to {
@@ -1768,12 +1782,15 @@ impl ProjectDoc {
             for f in &changed {
                 let Some(v) = after.get(*f) else { continue };
                 let tables = self.applied_tables(k);
-                let there = tables.iter().rev().find_map(|t| self.exact_value(t, f));
-                if there.as_ref() == Some(v) {
+                if self.last_value(tables.iter(), f).as_ref() == Some(v) {
                     continue;
                 }
                 if let Ok(t) = deciding(self, k, f, false) {
                     self.set_exact_file_value(&t, f, v);
+                    if *f == EXACT_OPAQUE_FIELD {
+                        // The engine refuses a table with two values for it.
+                        clear_own(self, &[t], &[CHANNEL_GUARD_A]);
+                    }
                 }
             }
             let mut codes = self.allow(k);
@@ -2366,15 +2383,25 @@ pub(crate) fn set_key(t: &mut InlineTable, key: &str, v: Value) {
 /// `key` goes from an inline table that is edited in place, and its comments stay as `remove_element` leaves them. True when
 /// it was there.
 pub(crate) fn remove_key(t: &mut InlineTable, key: &str) -> bool {
-    let next = t.iter().skip_while(|(k, _)| *k != key).nth(1);
-    let next = next.map(|(k, _)| k.to_owned());
-    let Some((k, gone)) = t.remove_entry(key) else {
+    let Some(gone) = t.get(key) else {
         return false;
     };
-    let before = k.leaf_decor().prefix().and_then(RawString::as_str);
-    let Some(kept) = left_by(&gone, before.unwrap_or_default()) else {
+    let before = t.key(key).and_then(|k| k.leaf_decor().prefix()?.as_str());
+    let kept = left_by(gone, before.unwrap_or_default());
+    let Some(kept) = kept else {
+        t.remove(key);
         return true;
     };
+    // A bulk edit comes here once per texture (Note PB5), so the table is walked only for comments that need a place.
+    let visit = |_: &(&str, &Value)| {
+        #[cfg(feature = "test-hooks")]
+        crate::model::hot(crate::model::Hot::RecordVisits);
+    };
+    let next = (t.iter().inspect(visit))
+        .skip_while(|(k, _)| *k != key)
+        .nth(1);
+    let next = next.map(|(k, _)| k.to_owned());
+    t.remove(key);
     match next.and_then(|n| t.key_mut(&n)) {
         Some(mut next) => {
             let after = next.leaf_decor().prefix().and_then(RawString::as_str);

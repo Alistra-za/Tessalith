@@ -1011,6 +1011,50 @@ fn a_preset_with_unknown_keys_opens_and_keeps_them() {
     );
 }
 
+/// Presets whose base waits for a choice: the list says which, in which file and what to write. Catches "unknown preset" for a
+/// file that is there, and a preset's own choice lost beside its base's.
+#[test]
+fn the_list_names_what_a_refused_base_waits_for() {
+    let d = tempfile::tempdir().unwrap();
+    let put = |id: &str, base: &str, rest: &str| {
+        let head =
+            format!("schema_version = 1\nid = \"{id}\"\nversion = \"1.0.0\"\nbase = \"{base}\"\n");
+        std::fs::write(d.path().join(format!("{id}.toml")), head + rest).unwrap();
+    };
+    put("ground", "cs-quality", "target = \"skyrim\"\n");
+    put("child", "ground", "");
+    put("last", "child", "");
+    put("own", "child", "[defaults]\nvalidation.mips = \"of\"\n");
+    put("lone", "nowhere", "");
+    let pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    let why = |id: &str| {
+        let file = d.path().join(format!("{id}.toml")).display().to_string();
+        let row = pm.skipped.iter().find(|(f, _)| *f == file);
+        row.unwrap_or_else(|| panic!("{id}: {:?}", pm.skipped))
+            .1
+            .clone()
+    };
+    let ground = why("ground");
+    assert!(
+        ground.starts_with("\"target = skyrim\"") && ground.contains("write "),
+        "{ground}"
+    );
+    let from_base = format!(
+        "{}: skipped {ground}",
+        d.path().join("ground.toml").display()
+    );
+    assert_eq!(why("child"), from_base);
+    assert_eq!(why("last"), from_base);
+    let own = why("own");
+    let lines: Vec<&str> = own.lines().collect();
+    assert!(
+        lines.len() == 2 && lines[0].starts_with("\"validation.mips = of\""),
+        "{own}"
+    );
+    assert_eq!(lines[1], from_base);
+    assert_eq!(why("lone"), "unknown preset 'nowhere'");
+}
+
 /// Reset preset drops the branches Tessalith shows; a rule it can't use is no such branch, whatever its shape.
 #[test]
 fn reset_all_keeps_a_rule_it_cannot_use() {

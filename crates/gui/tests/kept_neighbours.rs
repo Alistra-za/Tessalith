@@ -399,3 +399,125 @@ fn a_project_with_odd_values_can_be_edited() {
     }
     assert!(opened > 6, "premise: {opened} opened");
 }
+
+/// Guard A set in the first face's two entries, once under each name. Catches a snapshot that reads the names as two
+/// settings, so the other faces keep the old value or get both names.
+#[test]
+fn guard_a_reaches_the_other_faces_under_either_name() {
+    let head = "subtype = \"cubemap\"\nformat = \"bc7\"\ncolor.tag = \"unorm\"\n";
+    const A: &str = "alpha.exact_opaque";
+    const ALIAS: &str = "encoder.channel_guard.a";
+    for name in [A, ALIAS] {
+        let d = tempfile::tempdir().unwrap();
+        let rest = FACES[1..].iter();
+        let rest = rest.map(|f| {
+            format!("\n[files.\"g/chrome_e_{f}.png\"]\n{head}{name} = false\nmips.levels = 3\n")
+        });
+        let text = format!(
+            "[files.\"g/chrome_e_px\"]\n{A} = true\n\n[files.\"g/chrome_e_px.png\"]\n{head}{ALIAS} = false\nmips.levels = 3\n{}",
+            rest.collect::<String>()
+        );
+        let mut m = cube(d.path(), &text);
+        assert_eq!(on_faces(&m, A), vec![Some(json!(false)); 6], "premise");
+        m.set_field(PX, A, json!(true));
+        idle(&mut m);
+        assert_eq!(on_faces(&m, A), vec![Some(json!(true)); 6], "{name}");
+        let now = saved(&mut m, d.path());
+        assert!(!now.contains(ALIAS) && !m.toml_unusable(), "{now}");
+        assert!(is_cube(&m), "{now}");
+        m.clear_field(PX, A);
+        idle(&mut m);
+        // The entry without the extension decides for the first face again.
+        assert_eq!(on_faces(&m, A), vec![Some(json!(true)); 6], "{name}");
+        assert_eq!(text_of(&m).matches("mips.levels = 3").count(), 6);
+    }
+}
+
+fn rock(dir: &Path, sets: &str) -> AppModel {
+    let root = dir.join("textures");
+    std::fs::create_dir_all(root.join("m")).unwrap();
+    for (name, c) in [("rock", [120, 90, 90]), ("rock_n", [128, 128, 255])] {
+        image::RgbImage::from_pixel(16, 16, image::Rgb(c))
+            .save(root.join(format!("m/{name}.png")))
+            .unwrap();
+    }
+    let entry = |k: &str| format!("[files.\"m/{k}.png\"]\nsubtype = \"pbr_albedo\"\n");
+    let toml = format!("{}{}", entry("ROCK"), entry("Rock"));
+    std::fs::write(root.join("sdc.toml"), toml).unwrap();
+    std::fs::write(root.join("sdc-project.toml"), sets).unwrap();
+    let mut m = support::opened_as_the_app(root, dir.join("export"));
+    idle(&mut m);
+    m
+}
+
+/// The two tables of the types from before are apart. Catches a pick that takes out or writes over one that can't be used,
+/// and one that changes the shader or the type and has nowhere to keep the old one.
+#[test]
+fn a_shader_pick_leaves_a_record_table_it_cannot_read() {
+    use engine::shader::Shader;
+    let docs = |m: &AppModel| (text_of(m), m.sets_doc.as_ref().unwrap().text());
+    let refused = |m: &mut AppModel, s: Shader, key: &str| {
+        let before = docs(m);
+        let steps = m.history.undo.len();
+        m.messages.clear();
+        m.set_shader("m/rock", Some(s));
+        assert_eq!((docs(m), m.history.undo.len()), (before, steps), "{s:?}");
+        let said: String = m.messages.entries().map(|e| e.text.clone()).collect();
+        assert!(
+            said.contains(&format!("\"project.{key}\" in sdc-project.toml")),
+            "{said}"
+        );
+    };
+    let d = tempfile::tempdir().unwrap();
+    let theirs = "auto_skin = 7 # keep this\n";
+    let mut m = rock(d.path(), &format!("[project]\n{theirs}"));
+    refused(&mut m, Shader::AdvancedSkin, "auto_skin");
+    m.set_shader("m/rock", Some(Shader::Glow));
+    idle(&mut m);
+    m.save().unwrap();
+    let file = d.path().join("textures/sdc-project.toml");
+    let now = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        now.contains(theirs) && now.contains("auto_type = {"),
+        "{now}"
+    );
+    m.set_shader("m/rock", None);
+    idle(&mut m);
+    m.save().unwrap();
+    let now = std::fs::read_to_string(&file).unwrap();
+    assert!(now.contains(theirs) && !now.contains("auto_type"), "{now}");
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path(), "[project]\nauto_type = 7 # keep this\n");
+    refused(&mut m, Shader::Glow, "auto_type");
+    // No type to write, but an entry for it: what 3.6 listed is a record from now on.
+    let d = tempfile::tempdir().unwrap();
+    let sets = "[project]\nauto_type = 7 # keep this\nauto_pbr = [\"m/rock.png\"]\n[[sets]]\nid = \"m/rock\"\nshader = \"pbr\"\n";
+    let mut m = rock(d.path(), sets);
+    refused(&mut m, Shader::PbrGrass, "auto_type");
+}
+
+/// Catches a type change that looks through every record of a shader pick for a texture that has none.
+#[test]
+fn a_bulk_type_change_does_not_look_through_the_records() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a", "u"]);
+    let record = |i| format!("\"x/{i}.png\" = {{ now = \"diffuse\", before = \"pbr_albedo\" }}");
+    let records: Vec<_> = (0..5000).map(record).collect();
+    let sets = format!("[project]\nauto_type = {{ {} }}\n", records.join(", "));
+    std::fs::write(d.path().join("textures/sdc-project.toml"), sets).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    let keys = ["g/a.png".to_string(), "g/u.png".into()];
+    let before = hot_calls(Hot::RecordVisits);
+    m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("landscape_diffuse")));
+    assert_eq!(
+        text_of(&m).matches("landscape_diffuse").count(),
+        2,
+        "{}",
+        text_of(&m)
+    );
+    assert_eq!(hot_calls(Hot::RecordVisits) - before, 0);
+    assert_eq!(m.sets_doc.as_ref().unwrap().auto_skin().len(), 5000);
+}

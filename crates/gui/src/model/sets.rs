@@ -5476,6 +5476,12 @@ impl AppModel {
                 })
                 .or_else(|| self.type_change_off(item, to, &|| self.view_index()))
         });
+        // Asked also where the type stays: the pick can still have an entry to write.
+        let unstored = || {
+            let key = sets.record_blocked(record?)?;
+            let place = format!("project.{key}");
+            Some(super::file_tables::unusable_in(&place, "sdc-project.toml"))
+        };
         let fuzz = || v.members.iter().any(|k| self.fuzz_file(k));
         let pbr = shader.is_some_and(Shader::is_pbr_family);
         Some(DiffuseFollow {
@@ -5484,7 +5490,7 @@ impl AppModel {
             clear,
             record,
             fuzz_step: pbr && record.is_some() && fuzz(),
-            off: off.flatten(),
+            off: off.flatten().or_else(unstored),
         })
     }
 

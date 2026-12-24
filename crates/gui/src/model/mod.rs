@@ -410,11 +410,13 @@ pub enum Hot {
     NameIndexes,
     /// The settings looked through for the project's preset choice.
     PresetScans,
+    /// The records of shader picks looked through for the one behind a record that goes.
+    RecordVisits,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 19] = const { [const { std::cell::Cell::new(0) }; 19] };
+    static HOT: [std::cell::Cell<u64>; 20] = const { [const { std::cell::Cell::new(0) }; 20] };
 }
 
 #[cfg(feature = "test-hooks")]

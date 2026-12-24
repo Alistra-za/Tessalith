@@ -9,7 +9,9 @@ use super::fields::{
 use super::labels::{bc3_custom_label, effort_choice};
 use engine::config::{Category, MipFilter, Profile, Subtype, Target};
 use engine::config_clean::{clean, ChoiceId, Origin, Skipped};
-use engine::presets::{finish_profile, merge_json, PresetFile, PresetRegistry};
+use engine::presets::{
+    finish_profile, merge_json, PresetError, PresetFile, PresetRegistry, RefusedPreset,
+};
 use engine::publish::{
     publish, publish_new, remove_if, Claim, NewFile, NotWrittenReason, Outcome, Removed,
 };
@@ -378,6 +380,26 @@ fn get_at<'a>(t: &'a toml::Table, path: &[&str]) -> Option<&'a toml::Value> {
     cur.get(*last)
 }
 
+/// Why the file `r` isn't loaded, with the choices the refused bases below it wait for, each with its file: "unknown preset"
+/// alone doesn't say what to do.
+fn why_refused(registry: &PresetRegistry, r: &RefusedPreset) -> String {
+    let file = r.file.display().to_string();
+    let id = (r.id.as_deref()).filter(|id| {
+        // Another file can declare the same id, or a loaded preset have it.
+        (registry.refused_as(id)).is_some_and(|other| other.file == r.file)
+    });
+    let e = id.map(|id| registry.name_refused(PresetError::Unknown(id.into())));
+    let Some(PresetError::NeedsChoice(asks)) = e else {
+        return r.reason.clone();
+    };
+    let below = asks.iter().filter(|(f, _)| *f != file);
+    let mut why: Vec<String> = below.map(|(f, ask)| format!("{f}{ask}")).collect();
+    if why.len() < asks.len() || why.is_empty() {
+        why.insert(0, r.reason.clone());
+    }
+    why.join("\n")
+}
+
 impl PresetsModel {
     pub fn new(dir: Option<PathBuf>, fallback: Target) -> PresetsModel {
         let mut m = PresetsModel {
@@ -410,7 +432,7 @@ impl PresetsModel {
                 let _ = self.registry.add_user(Some(d), &[]);
                 let refused = self.registry.refused().iter();
                 refused
-                    .map(|r| (r.file.display().to_string(), r.reason.clone()))
+                    .map(|r| (r.file.display().to_string(), why_refused(&self.registry, r)))
                     .collect()
             })
             .unwrap_or_default();

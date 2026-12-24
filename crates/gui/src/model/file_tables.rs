@@ -105,7 +105,11 @@ pub(super) fn blocked(doc: &ProjectDoc, table: &str, field: &str) -> Option<&'st
 
 /// Note PV: why an edit that would take the text at `place` along, or write over it, is off.
 pub(super) fn unusable(place: &str) -> String {
-    format!("\"{place}\" in sdc.toml has a value that can't be used. Fix or remove it there, then click Reload.")
+    unusable_in(place, "sdc.toml")
+}
+
+pub(super) fn unusable_in(place: &str, file: &str) -> String {
+    format!("\"{place}\" in {file} has a value that can't be used. Fix or remove it there, then click Reload.")
 }
 
 /// Note PV, the one rule for automatic writes: whether `key`'s entry, or one of a six-file cube's, holds text that can't be
