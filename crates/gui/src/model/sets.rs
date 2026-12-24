@@ -5074,7 +5074,7 @@ impl AppModel {
             } else {
                 type_before(was)
             };
-            let why = self.type_change_off(item, Some(to), shader, &|| self.view_index())?;
+            let why = self.type_change_off(item, Some(to), &|| self.view_index())?;
             super::shared_alpha::safe_subtype_write(self)(item).then(|| (item.clone(), why))
         });
         if let Some((item, why)) = off {

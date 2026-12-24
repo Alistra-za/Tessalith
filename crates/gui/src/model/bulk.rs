@@ -879,11 +879,7 @@ fn type_change_offs<'a>(
         _ => None,
     };
     let index = std::cell::OnceCell::new();
-    move |k| {
-        m.type_change_off(k, new, None, &|| {
-            index.get_or_init(|| m.view_index()).clone()
-        })
-    }
+    move |k| m.type_change_off(k, new, &|| index.get_or_init(|| m.view_index()).clone())
 }
 
 /// F3a D5: what a bulk edit of `field` does to each of `keys`, in order. Pure: the apply writes exactly this.

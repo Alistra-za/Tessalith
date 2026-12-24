@@ -1036,6 +1036,39 @@ fn a_bulk_edit_looks_up_each_set_and_each_refusal_once() {
     assert_eq!(counts()[2] - start, n);
 }
 
+/// Sets only a fuzz map nobody assigned could switch. Catches a list or an index of the sets built, or the aliases walked,
+/// for each of them. A walk of the list there is has no count.
+#[test]
+fn a_bulk_edit_of_sets_with_a_fuzz_map_builds_no_list_of_sets_for_each() {
+    use sdc_gui::model::{hot_calls, sets::view_builds, Hot};
+    let run = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        std::fs::create_dir_all(root.join("pbr")).unwrap();
+        let mut toml = String::new();
+        let keys: Vec<String> = (0..n).map(|n| format!("pbr/s{n:03}.png")).collect();
+        for k in &keys {
+            support::flat(&root.join(k));
+            for end in ["_metallic.png", "_fuzz.png"] {
+                support::flat(&root.join(k.replace(".png", end)));
+            }
+            writeln!(toml, "[files.\"{k}\"]\nsubtype = \"pbr_albedo\"").unwrap();
+        }
+        std::fs::write(root.join("sdc.toml"), toml).unwrap();
+        let mut m = support::opened_as_the_app(root, d.path().join("export"));
+        let walks = || sdc_gui::project::alias_walks() as u64;
+        let counts = |m: &AppModel| [view_builds(m), hot_calls(Hot::ViewIndexes), walks()];
+        let start = counts(&m);
+        m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("skin_albedo")));
+        let end = counts(&m);
+        assert!(!text(&m).contains("packing"), "premise: no recipe followed");
+        [0, 1, 2].map(|i| end[i] - start[i])
+    };
+    let few = run(8);
+    assert_eq!(run(40), few);
+    assert_eq!(few[1], 2, "one for the plan, one for the batch");
+}
+
 /// [`project`] with a `zinc.png` and a `zinc_<end>` for each of `ends`.
 fn zinc_of(dir: &Path, ends: &[&str], more: &str) -> AppModel {
     let pbr = dir.join("textures/pbr");
@@ -1190,15 +1223,18 @@ fn a_type_change_leaves_the_fills_of_a_recipe_it_cannot_change() {
     }
 }
 
-/// A recipe only hand-set fills or an unlisted fuzz map can start. Catches a switch refused, and the fill left behind,
-/// because the landed channels alone would not start it.
+/// A recipe only hand-set fills or a fuzz map with a hand-set role can start. Catches a switch refused, and the fill left
+/// behind, because the landed channels alone would not start it.
 #[test]
 fn a_type_change_takes_the_fills_to_a_recipe_only_other_sources_start() {
     let hand = "[files.\"pbr/zinc_specular.png\"]\nhelper.fills = [\"rmaos.a\", \"rfaos.a\"]\n";
     let fill = "[files.\"pbr/zinc_rmaos\"]\npacking.fill.ao = 40\n";
     for (ends, more) in [
         (&["specular.png"][..], format!("{hand}{fill}")),
-        (&["metallic.png", "fuzz.png"][..], fill.to_string()),
+        (
+            &["metallic.png", "fuzz.png"][..],
+            format!("{fill}packing.recipe = \"rmaos\"\n[files.\"pbr/zinc_fuzz.png\"]\nhelper.role = \"fuzz\"\n"),
+        ),
     ] {
         let more = typed("pbr_albedo", &more);
         each_way(ends, &more, Subtype::SkinAlbedo, |m, way, _| {
@@ -1207,45 +1243,200 @@ fn a_type_change_takes_the_fills_to_a_recipe_only_other_sources_start() {
     }
 }
 
-/// An explicit shader that reads no fuzz map leaves it out of the packing. Catches the fill moved for a recipe that only
-/// the map would start, and one left behind by the pick that has it read.
+/// A set only a fuzz map nobody assigned could switch (Note PU11): its type changes alone, from every place that changes
+/// one. Catches a fill or a recipe moved on a guess whether the engine will count the map: it is typed by a rule, read
+/// under another name, left out by the set's shader, or typed by the same action. Where the engine builds no other
+/// output, the fill is still in force.
 #[test]
-fn an_explicit_shader_decides_whether_a_fuzz_map_starts_the_recipe() {
+fn a_fuzz_map_nobody_assigned_moves_no_recipe_and_no_fill() {
     use engine::shader::Shader;
-    let d = tempfile::tempdir().unwrap();
-    let more = typed(
-        "diffuse",
-        "[files.\"pbr/zinc_rmaos\"]\npacking.fill.ao = 40\n",
-    );
-    let mut m = zinc_of(d.path(), &["metallic.png", "fuzz.png"], &more);
-    let set = {
-        let views = sdc_gui::model::sets::views(&m);
-        let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
-        v.expect("premise: a set").id.clone()
+    const FUZZ: &str = "pbr/zinc_fuzz.png";
+    let skin = || BulkOp::Set(json!(Subtype::SkinAlbedo));
+    let bulk = |m: &mut AppModel, keys: [&str; 2]| {
+        m.apply_bulk_edit(&keys.map(String::from), "subtype", skin());
     };
-    m.set_shader(&set, Some(Shader::Default));
-    idle(&mut m);
-    retype(&mut m, Subtype::SkinAlbedo);
-    assert_eq!(code(&m, RMAOS, 2), Some(40), "{}", text(&m));
-    m.undo();
-    idle(&mut m);
-    m.set_shader(&set, Some(Shader::AdvancedSkin));
-    idle(&mut m);
-    assert_eq!(code(&m, RFAOS, 2), Some(40), "{}", text(&m));
+    let row: &dyn Fn(&mut AppModel, &str) =
+        &|m, _| m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo));
+    let two_sets = "[[sets]]\nid = \"{}\"\n[[sets]]\nid = \"{}\"\nshader = \"default\"\n";
+    let rule = "[[rules]]\nmatch = { glob = \"*_fuzz.png\" }\nsubtype = \"generic_data\"\n";
+    let alias = format!("[inputs.\"{FUZZ}\"]\nas = \"pbr/zinc_n.png\"\n");
+    let taken = "[inputs.\"pbr/zinc_rfaos.tga\"]\nas = \"pbr/copper_rfaos.tga\"\n";
+    // What, its lines, its sets, the action, and whether the `_rmaos` stays.
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a dyn Fn(&mut AppModel, &str),
+        bool,
+    );
+    let cases: [Case; 9] = [
+        ("a rule", rule, "", row, true),
+        ("an alias", &alias, "", row, true),
+        ("a second entry", "", two_sets, row, true),
+        ("bulk", "", "", &|m, _| bulk(m, [ZINC, FUZZ]), true),
+        (
+            "bulk, reversed",
+            "",
+            "",
+            &|m, _| bulk(m, [FUZZ, ZINC]),
+            true,
+        ),
+        ("the row", "", "", row, false),
+        (
+            "bulk, the diffuse",
+            "",
+            "",
+            &|m, _| bulk(m, [ZINC, WALL]),
+            false,
+        ),
+        (
+            "a copy",
+            "",
+            "",
+            &|m, _| m.apply_copy_settings(WALL, &[ZINC.to_string()], &["subtype".to_string()]),
+            false,
+        ),
+        (
+            "a shader pick",
+            taken,
+            "",
+            &|m, set| {
+                m.set_shader(set, Some(Shader::Pbr));
+                idle(m);
+                m.set_shader(set, Some(Shader::AdvancedSkin));
+            },
+            false,
+        ),
+    ];
+    let mut failed = vec![];
+    let mut set = String::new();
+    for (what, lines, sets, edit, stays) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        std::fs::create_dir_all(&root).unwrap();
+        if !sets.is_empty() {
+            let doc = sets.replace("{}", &set);
+            std::fs::write(root.join("sdc-project.toml"), doc).unwrap();
+        }
+        let more = format!("{lines}[files.\"{RMAOS}\"]\npacking.fill.ao = 40\n");
+        let mut ends = vec!["metallic.png", "fuzz.png"];
+        if lines == taken {
+            ends.push("rfaos.tga");
+        }
+        let mut m = zinc_of(d.path(), &ends, &typed("diffuse", &more));
+        m.accept = engine::policy::AcceptSuggestions::None;
+        // What the opening recorded is off again.
+        m.clear_field(FUZZ, "subtype");
+        m.replan();
+        idle(&mut m);
+        assert!(!text(&m).contains(&format!("[files.\"{FUZZ}\"]")));
+        m.set_field(WALL, "subtype", json!(Subtype::SkinAlbedo));
+        idle(&mut m);
+        assert_eq!(code(&m, RMAOS, 2), Some(40), "premise: {what}");
+        set = {
+            let views = sdc_gui::model::sets::views(&m);
+            let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
+            v.expect("premise: a set").id.clone()
+        };
+        let packing = |m: &AppModel| -> Vec<String> {
+            let t = text(m);
+            let at = t.lines().position(|l| l == format!("[files.\"{RMAOS}\"]"));
+            let lines = t.lines().filter(|l| l.starts_with("packing."));
+            (at.map(|_| RMAOS.to_string()).into_iter())
+                .chain(lines.map(String::from))
+                .collect()
+        };
+        let before = packing(&m);
+        edit(&mut m, &set);
+        idle(&mut m);
+        // Not the landed type, which an explicit Advanced Skin gives a `diffuse` too.
+        let written = m.project.as_ref().unwrap().file_value(ZINC, "subtype");
+        let retyped = written == Some(json!(Subtype::SkinAlbedo));
+        let refused = m.messages.entries().any(|e| e.text == NAME_TAKEN);
+        if packing(&m) != before || !retyped || refused {
+            failed.push(format!("{what}: {retyped} {refused}\n{}", text(&m)));
+        }
+        if stays && code(&m, RMAOS, 2) != Some(40) {
+            failed.push(format!("{what}: AO {:?}", code(&m, RMAOS, 2)));
+        }
+        if m.item(RMAOS).is_some() != stays {
+            failed.push(format!("{what}: _rmaos stays: {}", !stays));
+        }
+    }
+    none_failed(failed);
+}
 
-    // The pick is judged by the shader it sets, before anything is written.
+/// An inverse fill that a direct one from outside the tables masks: the channel holds the direct value. Catches the
+/// inverse turned into a direct fill, which would then decide, a row that offers to reset what is not in force, and a
+/// value in force that gives way to a masked one of the new output.
+#[test]
+fn a_masked_glossiness_never_becomes_the_roughness() {
+    let preset = |st: &str| format!("[subtypes.{st}.packing.fill]\nroughness = 9\n");
+    let both = preset("rmaos") + &preset("skin_rfaos");
+    let of = |key: &str, fill: &str| format!("[files.\"{key}\"]\npacking.fill.{fill}\n");
+    let own = of(RMAOS, "glossiness = 51");
+    let mut failed = vec![];
+    for (what, more, before, after, left) in [
+        ("both types", both.clone() + &own, Some(9), Some(9), 0),
+        ("the old type", preset("rmaos") + &own, Some(9), None, 0),
+        (
+            "the new type",
+            preset("skin_rfaos") + &own,
+            Some(204),
+            Some(204),
+            1,
+        ),
+        (
+            "waiting under the new name",
+            preset("skin_rfaos") + &of(&format!("{RFAOS}.tga"), "glossiness = 51"),
+            None,
+            Some(9),
+            1,
+        ),
+        (
+            "a value in force",
+            of(RMAOS, "roughness = 40") + &of(RFAOS, "glossiness = 51"),
+            Some(40),
+            Some(40),
+            1,
+        ),
+    ] {
+        for (way, change) in TYPE_PATHS {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = zinc_of(d.path(), &["ao.png"], &typed("pbr_albedo", &more));
+            assert_eq!(code(&m, RMAOS, 0), before, "premise: {what}");
+            change(&mut m, Subtype::SkinAlbedo);
+            let got = code(&m, RFAOS, 0);
+            let fills = text(&m).matches("\npacking.fill").count();
+            if (got, fills) != (after, left) {
+                failed.push(format!(
+                    "{what}, {way}: {got:?}, {fills} left\n{}",
+                    text(&m)
+                ));
+            }
+            let masked = before == Some(9);
+            let said = m.dropped_fills.get(RFAOS).cloned().unwrap_or_default();
+            if said.contains("glossiness fill removed") != masked {
+                failed.push(format!("{what}, {way}: said {said:?}"));
+            }
+        }
+    }
     let d = tempfile::tempdir().unwrap();
-    let alias = "[inputs.\"pbr/zinc_rfaos.tga\"]\nas = \"pbr/copper_rfaos.tga\"\n";
-    let ends = ["metallic.png", "fuzz.png", "rfaos.tga"];
-    let mut m = zinc_of(d.path(), &ends, &(more + alias));
-    m.set_shader(&set, Some(Shader::Default));
+    let mut m = zinc_of(d.path(), &["ao.png"], &(both + &own));
+    let row = |m: &AppModel| match fill_rows(m, RMAOS).swap_remove(0) {
+        FillRow::Value { shown, own_key, .. } => (shown, own_key),
+        r => panic!("{r:?}"),
+    };
+    if row(&m) != (9, false) {
+        failed.push(format!("the row: {:?}", row(&m)));
+    }
+    m.set_pack_fill(RMAOS, RawMap::Roughness, Some(7));
     idle(&mut m);
-    let both = |m: &AppModel| (text(m), m.sets_doc.as_ref().unwrap().text());
-    let before = both(&m);
-    m.set_shader(&set, Some(Shader::AdvancedSkin));
+    assert_eq!(row(&m), (7, true));
+    m.set_pack_fill(RMAOS, RawMap::Roughness, None);
     idle(&mut m);
-    assert_eq!(both(&m), before);
-    assert!(m.messages.entries().any(|e| e.text == NAME_TAKEN));
+    assert_eq!(row(&m), (9, false));
+    none_failed(failed);
 }
 
 /// The roughness channel under its other name, `glossiness`, which the engine inverts, alone or beside a direct value,

@@ -6733,8 +6733,8 @@ impl AppModel {
                 .owns(doc, "alpha.policy"),
             ..Default::default()
         };
-        let pack = self.packed_job(item).and_then(|j| j.pack.as_ref());
-        if let Some(pack) = pack {
+        let job = self.packed_job(item);
+        if let Some((job, pack)) = job.and_then(|j| Some((j, j.pack.as_ref()?))) {
             let tables = RowTables::Own(tables);
             let state = |f: &str| TableState {
                 own: tables.owns(doc, f),
@@ -6746,7 +6746,8 @@ impl AppModel {
             let fill = |r| {
                 let mut names = pack_fills::fill_fields(r);
                 let mut own = names.next().map_or_else(Default::default, |f| state(&f));
-                own.own |= names.any(|f| tables.owns(doc, &f));
+                own.own |=
+                    !pack_fills::has_direct_fill(job, r) && names.any(|f| tables.owns(doc, &f));
                 own
             };
             own.fills =

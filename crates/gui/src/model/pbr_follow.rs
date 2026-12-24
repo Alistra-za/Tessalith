@@ -67,7 +67,7 @@ impl AppModel {
         if new.is_some() && self.packed_job(key).is_some() {
             return self.refuse(key, "subtype", PACKED_TYPE);
         }
-        if let Some(why) = self.type_change_off(key, new, None, &|| self.view_index()) {
+        if let Some(why) = self.type_change_off(key, new, &|| self.view_index()) {
             return self.refuse(key, "subtype", why);
         }
         // E8: a choice that takes may make a set; the settled plan says (`note_new_sets`). The listed cards are read
@@ -103,17 +103,15 @@ impl AppModel {
     }
 
     /// Why the texture `key` cannot take the type `new`: the packed output's recipe has to follow it and has no table to go
-    /// to (Note PU). `pick`: the shader the set gets in the same step. `index` gives the `view_index`, which a caller with
-    /// many keys builds once.
+    /// to (Note PU). `index` gives the `view_index`, which a caller with many keys builds once.
     pub(super) fn type_change_off(
         &self,
         key: &str,
         new: Option<Subtype>,
-        pick: Option<Shader>,
         index: &dyn Fn() -> Arc<ViewIndex>,
     ) -> Option<&'static str> {
         let (packed, recipe) = self.packed_recipe_follow(key, new, index)?;
-        self.recipe_off(&packed, recipe, pick)
+        self.recipe_off(&packed, recipe)
     }
 
     /// The set's packed output key and its new recipe when its Diffuse-slot member `key` moves onto `skin_albedo`
