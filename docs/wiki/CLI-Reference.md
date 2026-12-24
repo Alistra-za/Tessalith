@@ -948,7 +948,7 @@ It has these four fields and no others. <!-- D:PT7 --> A run in which only some 
 | `unknown preset '<id>'` | A preset id that isn't loaded. `sdc presets list` shows the ids. |
 | `preset '<id>' was skipped: <file>: <reason>` | The run uses a user preset whose file can't be used. Fix the file, or pick another preset. |
 | `preset inheritance cycle at '<id>'` | Presets whose `base` chain loops. |
-| `<file>: config schema_version N is newer than this sdc supports (1)` | The file was written by a newer version. A preset gives `preset schema_version N is newer …`. |
+| `<file>: config schema_version N is newer than this sdc supports (1)` | The file has a newer schema version. A preset gives `preset schema_version N is newer …`. |
 | `<file>: skipped "<setting>": …; write …, or remove it` | A setting that [needs your choice](#settings-that-need-your-choice). |
 
 ### Settings `sdc` can't use
@@ -963,8 +963,8 @@ warning CFG-SKIPPED (2): Tessalith skipped a setting it can't use.
 
 - **A rule** goes whole when its `match` or `subtype` can't be used, because without them it would reach other files.
 - **`[files]` in the user config** is skipped too: it belongs to one project.
-- **A preset** that needs this loads after the ones that don't, so those keep their ids and suffix aliases. Without a usable `base`, `target` or `validation.mips`, or with a [quoted setting](#settings-that-need-your-choice), it isn't loaded at all (`CFG-PRESET-SKIPPED`), which stops a run that uses it.
-- **A settings file that isn't TOML**, or that a newer version wrote, stops the run with exit 2.
+- **A preset** that needs this loads after the ones that don't, so those keep their ids and suffix aliases. Without a usable `base`, `target` or `validation.mips`, or with a [quoted setting](#settings-that-need-your-choice), it isn't loaded at all. One in the presets folder is then listed (`CFG-PRESET-SKIPPED`) and stops only a run that uses it, itself or as a base. In a `--preset-file`, an unusable `base` or `target` stops the run even when nothing uses the preset.
+- **A settings file that isn't TOML**, or that has a newer schema version, stops the run with exit 2.
 
 ### Settings that need your choice
 

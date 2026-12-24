@@ -367,7 +367,7 @@ impl FileScopes {
 }
 
 /// The lower-cased forms a key is compared with (`KeyForms::matches`).
-fn forms_iter(forms: &KeyForms) -> impl Iterator<Item = &str> {
+pub(crate) fn forms_iter(forms: &KeyForms) -> impl Iterator<Item = &str> {
     std::iter::once(forms.full.as_str()).chain(forms.stem.as_deref())
 }
 

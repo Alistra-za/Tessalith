@@ -552,9 +552,25 @@ fn a_version_or_a_preset_without_its_id_is_not_cleaned() {
         "schema_version = 9\nbogus = 1\n",
         "schema_version = 0\n",
         "schema_version = \"1\"\n",
+        // A quoted key is taken out everywhere else.
+        "[schema_version]\n\"bad.key\" = 1\n",
+        "[[schema_version]]\n\"bad.key\" = 1\n",
     ] {
-        assert!(typed_config(table(text), Origin::Project, "sdc.toml").is_err());
+        for origin in [Origin::Project, Origin::User] {
+            assert!(typed_config(table(text), origin, "sdc.toml").is_err());
+            assert!(
+                ConfigFile::read(text, "sdc.toml", origin).is_err(),
+                "{text}"
+            );
+        }
+        let mut left = table(text);
+        clean(&mut left, Origin::Project, "sdc.toml");
+        assert_eq!(left["schema_version"], table(text)["schema_version"]);
     }
+    let preset = "[schema_version]\n\"a.b\" = 1\n[id]\n\"a.b\" = 1\n[version]\n\"a.b\" = 1\n";
+    let mut left = table(preset);
+    assert_eq!(clean(&mut left, Origin::Preset, "p.toml"), []);
+    assert_eq!(left, table(preset));
     for text in [
         "id = \"x\"\nversion = \"1\"\n",
         "schema_version = 1\nid = 3\nversion = \"1\"\n",
@@ -885,6 +901,157 @@ fn a_misspelt_table_beside_the_right_one_is_compared_by_its_settings() {
         choices("exprt = 3\n[export]\nalso = []\n", Project),
         [("exprt".to_string(), None)]
     );
+}
+
+/// A misspelt name is judged by what the file held under the right one, not by what cleaning left of it. The file names in
+/// `[files]` and `[inputs]` count over every entry that the engine applies to the file.
+#[test]
+fn a_misspelt_table_is_judged_by_what_the_file_held() {
+    use ChoiceId::*;
+    use Origin::{Preset as InPreset, Project, User};
+    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1\"\n";
+    let mips = "validation.mips = \"all\"\n";
+    let mut wrong = vec![];
+    let mut check = |origin: Origin, text: &str, want: &[(&str, Option<ChoiceId>)]| {
+        let text = match origin {
+            InPreset => format!("{head}{text}"),
+            _ => text.to_string(),
+        };
+        let got = choices(&text, origin);
+        let got: Vec<_> = got.iter().map(|(at, id)| (at.as_str(), *id)).collect();
+        if got != want {
+            wrong.push(format!("{origin:?}\n{text}got  {got:?}\nwant {want:?}\n"));
+        }
+    };
+    // The right table is emptied with only warnings.
+    for (emptied, gone) in [
+        ("[export]\nzip = true\n", "export/zip"),
+        (
+            "[export.legacy]\nbrightnes = 1\n",
+            "export/legacy/brightnes",
+        ),
+    ] {
+        for (lost, id) in [
+            ("[exprt]\nalso = [\"cm\"]\n", Also),
+            ("[exprt]\nskip = [\"a\"]\n", Skip),
+            ("[exprt.names]\ncm = \"x\"\n", Names),
+        ] {
+            check(
+                Project,
+                &format!("{emptied}{lost}"),
+                &[(gone, None), ("exprt", Some(id))],
+            );
+        }
+    }
+    for (table, right) in [
+        ("defaultz", "defaults"),
+        ("subtypez.normal", "subtypes.normal"),
+        ("filez.\"a.png\"", "files.\"a.png\""),
+    ] {
+        let gone = format!(
+            "{}/format",
+            right.replace('.', "/").replace("\"a/png\"", "a.png")
+        );
+        let key = table.split('.').next().unwrap();
+        for (setting, id) in [(mips, Checks), ("helper.fills = []\n", Fills)] {
+            check(
+                Project,
+                &format!("[{right}]\nformat = \"bc9\"\n[{table}]\n{setting}"),
+                &[(&gone, None), (key, Some(id))],
+            );
+        }
+    }
+    check(
+        InPreset,
+        &format!("[defaults]\nformat = \"bc9\"\n[defaultz]\n{mips}"),
+        &[("defaults/format", None), ("defaultz", Some(Checks))],
+    );
+    check(
+        Project,
+        &format!("[[rules]]\nmatch = {{}}\nsubtype = \"glow\"\noverides.{mips}overrides.format = \"bc9\"\n"),
+        &[
+            ("rules/0/overides", Some(Checks)),
+            ("rules/0/overrides/format", None),
+        ],
+    );
+    // The right one is a choice itself, so the run stops there; the misspelt one asks for what the right one never held.
+    check(
+        Project,
+        "[inputs.\"c.png\"]\nsa = \"d\"\n[inputz.\"a.png\"]\nas = \"b\"\n",
+        &[("inputs/c.png", Some(Alias)), ("inputz", Some(Alias))],
+    );
+    check(
+        Project,
+        "[export]\nnames = { pbrr = \"y\" }\nnmes = { cm = \"x\" }\n",
+        &[
+            ("export/names/pbrr", Some(Names)),
+            ("export/nmes", Some(Names)),
+        ],
+    );
+    check(
+        Project,
+        "[export]\nalso = 3\n[exprt]\nskip = [\"a\"]\n",
+        &[("export/also", Some(Also)), ("exprt", Some(Skip))],
+    );
+    // It held the setting, though not a usable one: that text is the choice.
+    check(
+        Project,
+        "[export]\nalso = 3\n[exprt]\nalso = [\"cm\"]\n",
+        &[("export/also", Some(Also)), ("exprt", None)],
+    );
+    check(
+        Project,
+        &format!("[defaults]\nvalidation.mips = \"al\"\n[defaultz]\n{mips}"),
+        &[
+            ("defaults/validation/mips", Some(Checks)),
+            ("defaultz", None),
+        ],
+    );
+    for origin in [Project, User] {
+        check(
+            origin,
+            "target = \"skyrim\"\ntargt = \"cs\"\n",
+            &[("target", Some(Target)), ("targt", None)],
+        );
+        check(
+            origin,
+            "preset = 3\nprezet = \"x\"\n",
+            &[("preset", Some(Preset)), ("prezet", None)],
+        );
+    }
+    check(
+        InPreset,
+        "base = 3\nbse = \"cs-quality\"\n",
+        &[("base", Some(PresetBase)), ("bse", None)],
+    );
+    // The names are all there; what else the entry held isn't, and an alias entry never holds it.
+    for (setting, id) in [(mips, Checks), ("helper.fills = []\n", Fills)] {
+        check(
+            Project,
+            &format!("[input.\"a.png\"]\nas = \"b\"\n{setting}[inputs.\"a.png\"]\nas = \"b\"\n"),
+            &[("input", Some(id))],
+        );
+    }
+    // Two entries for one file have a setting each. One for another file has nothing to say.
+    let fills = "helper.fills = []\n";
+    let lost = format!("[filez.\"wall.png\"]\n{mips}{fills}");
+    let there = format!("[files.WALL]\n{mips}");
+    check(
+        Project,
+        &format!("{there}[files.\"wall.png\"]\n{fills}{lost}"),
+        &[("filez", None)],
+    );
+    check(
+        Project,
+        &format!("{there}[files.\"door.png\"]\n{fills}{lost}"),
+        &[("filez", Some(Fills))],
+    );
+    check(
+        Project,
+        &format!("[files.\"wall.png\"]\n{mips}{fills}[filez.wall]\n{mips}"),
+        &[("filez", Some(Checks))],
+    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// What stands where an alias belongs can hold the checks of the whole preset.
