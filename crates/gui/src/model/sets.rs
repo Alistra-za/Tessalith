@@ -1400,7 +1400,12 @@ fn vanilla_member_type(st: Subtype, diffuse_slot: bool) -> Option<Subtype> {
     }
 }
 
-/// Fuzz-9: member `key` is a fuzz map by its file name (`_fuzz`, `_sheen`).
+/// The type a diffuse goes back to when its set leaves Advanced Skin: the one written before (DU7), else `diffuse`.
+fn type_before(was: &str) -> Subtype {
+    serde_json::from_value(serde_json::json!(was)).unwrap_or(Subtype::Diffuse)
+}
+
+/// Fuzz-9: `key` is a fuzz map by its file name (`_fuzz`, `_sheen`). Asked through `AppModel::fuzz_file`.
 fn is_fuzz_member(key: &str) -> bool {
     engine::group::is_fuzz_stem(
         &Path::new(key)
@@ -4882,7 +4887,7 @@ impl AppModel {
         let handed = h.clone();
         // Final review B-M7: the `pbr_fuzz` an explicit PBR pick wrote on the fuzz map, and its `auto_pbr` key, go
         // with it in this step: the pick was this set's (a value changed since is the user's and stays).
-        let fuzz_step = is_fuzz_member(item) && super::shared_alpha::safe_subtype_write(self)(item);
+        let fuzz_step = self.fuzz_file(item) && super::shared_alpha::safe_subtype_write(self)(item);
         self.edit_docs(&format!("Remove from {i}"), None, true, move |p, s| {
             let mut auto = s.auto_pbr();
             if fuzz_step && auto.contains(&it) {
@@ -5072,6 +5077,20 @@ impl AppModel {
         {
             return;
         }
+        let follow = self.skin_follow(set, shader);
+        // Note PU: a pick whose follow-up cannot take the packed recipe along is refused as a whole.
+        let off = follow.as_ref().and_then(|(item, was, on)| {
+            let to = if *on {
+                Subtype::SkinAlbedo
+            } else {
+                type_before(was)
+            };
+            let why = self.type_change_off(item, Some(to), &|| self.view_index())?;
+            super::shared_alpha::safe_subtype_write(self)(item).then(|| (item.clone(), why))
+        });
+        if let Some((item, why)) = off {
+            return self.refuse(&item, "subtype", why);
+        }
         let id = set.to_string();
         // Note JS6: the pick's writes for the set's tangent-space normals are resolved once (`normal_plan`), so each key
         // gets one final value; R5's other entries stand.
@@ -5125,7 +5144,7 @@ impl AppModel {
             }
             super::normal_follow::relist(p, d, &normals);
         };
-        let Some((item, was, on)) = self.skin_follow(set, shader) else {
+        let Some((item, was, on)) = follow else {
             self.edit_docs("Shader", None, true, pick);
             return;
         };
@@ -5140,13 +5159,12 @@ impl AppModel {
         // an explicit PBR-family pick in a set holding a fuzz map, a `was` Tessalith recorded (`recorded` below) is
         // mapped by `pbr_member_type` (`diffuse` to `pbr_albedo`) as the step's own, listed in `auto_pbr` so leaving
         // PBR reverts it; a hand-written `was` is restored as it is.
-        let back: Subtype =
-            serde_json::from_value(serde_json::json!(was)).unwrap_or(Subtype::Diffuse);
+        let back = type_before(&was);
         let pbr_step = !on
             && shader.is_some_and(Shader::is_pbr_family)
             && self
                 .view_of(set)
-                .is_some_and(|v| v.members.iter().any(|k| is_fuzz_member(k)));
+                .is_some_and(|v| v.members.iter().any(|k| self.fuzz_file(k)));
         // Only a value Tessalith recorded is mapped (re-review t6-r1 N1). DU7's `was` counts as recorded when it is
         // non-empty, the recorder is on (`auto_pick` gives a value), and `was` is what the recorder writes on a colour
         // member: the current pick itself, or `diffuse`/`pbr_albedo` while the current plan suggests `skin_albedo`
@@ -5198,6 +5216,17 @@ impl AppModel {
         });
     }
 
+    /// Whether set member `key` is a file. A packed output is none, so what follows a dot in its key is no extension and
+    /// its name says nothing about a map.
+    fn is_file(&self, key: &str) -> bool {
+        self.packed_job(key).is_none()
+    }
+
+    /// Fuzz-9: member `key` is the set's fuzz map.
+    fn fuzz_file(&self, key: &str) -> bool {
+        self.is_file(key) && is_fuzz_member(key)
+    }
+
     /// Note FC1 R5: set `set`'s members whose recorded sub-type is untouched under the shader being left and whose
     /// pick under `shader` differs (`None`, Auto: the pick without a shader; the plan re-applies an automatic one);
     /// a locked slot's member too, as the engine's shader re-type ignored locks before FC1 (the lock guards its
@@ -5245,7 +5274,7 @@ impl AppModel {
                 .to_string_lossy()
                 .into_owned()
         };
-        let fuzz_map = |k: &String| is_fuzz_member(k);
+        let fuzz_map = |k: &String| self.fuzz_file(k);
         // Fuzz-9: only a set holding a fuzz map takes the PBR step; one with its own `_f` keeps the fuzz map
         // untyped (Fuzz-4 lists it unused).
         let has_fuzz = v.members.iter().any(fuzz_map);
@@ -5253,7 +5282,7 @@ impl AppModel {
         // that is or holds the opened folder (HQ3, HQ5) and writes a CS PBR set under `textures\pbr\` (P14), so a kept
         // `x_f.dds` here is hand-made or an in-place `sdc convert`'s; the map is listed unused, as `sdc convert` into the
         // same export folder does. Pinned by `fuzz_follow::a_kept_f_beside_the_fuzz_map_is_the_sets_f_in_the_gui_and_the_cli`.
-        let has_f = v.members.iter().any(|k| {
+        let has_f = v.members.iter().filter(|k| self.is_file(k)).any(|k| {
             engine::group::split_suffix_with(&stem(k), &self.suffix_aliases)
                 .suffix
                 .as_deref()

@@ -167,14 +167,16 @@ fn fix_buttons_on(
                     }
                 }
                 Decision::Acknowledge(code) => {
+                    let ack_off = model.ack_off(item);
+                    let label = if surface == "Review" {
+                        ack_label_for_texture(*code)
+                    } else {
+                        ack_label(*code).to_string()
+                    };
                     if ui
-                        .button(if surface == "Review" {
-                            ack_label_for_texture(*code)
-                        } else {
-                            ack_label(*code).to_string()
-                        })
+                        .add_enabled(ack_off.is_none(), egui::Button::new(label))
                         .on_hover_text(code_line(*code))
-                        .on_disabled_hover_text(why)
+                        .on_disabled_hover_text(off.or(ack_off).unwrap_or_default())
                         .clicked()
                     {
                         pick = Some(RowPick::Answer(key.to_string(), Answer::Acknowledge(*code)));

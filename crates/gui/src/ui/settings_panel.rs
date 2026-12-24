@@ -1204,6 +1204,8 @@ pub struct Ctx<'a> {
     pub retype: Retype,
     /// The output's level count, as the size line shows it; `None` in the strip and while the size is not known.
     pub mips: Option<u32>,
+    /// Why an acknowledgement has no table to go to (`AppModel::ack_off`).
+    pub ack_off: Option<&'static str>,
 }
 
 /// What a field row asks of the model.
@@ -1412,7 +1414,7 @@ fn guard_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Actio
                         ui.label(hover);
                         if let Some(flow) = flow {
                             ui.label(packed_hover(flow));
-                        } else if let Some(why) = lock.or(cx.edit_off.as_deref()) {
+                        } else if let Some(why) = lock.or(f.lock).or(cx.edit_off.as_deref()) {
                             ui.label(why);
                         }
                     })
@@ -1653,14 +1655,15 @@ fn mips_tick_and_levels(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mu
     // Note HI1: "Mipmaps" in the label column, the tick in the control column, named for the tests and a screen reader.
     let help = Some(crate::model::fields::MIPMAPS_HELP);
     let (_, ticked) = control_cell(ui, cx, "Mipmaps", help, |ui| {
-        let r = ui.add_enabled(cx.edit_off.is_none(), egui::Checkbox::new(&mut on, ""));
+        let live = cx.edit_off.is_none() && f.lock.is_none();
+        let r = ui.add_enabled(live, egui::Checkbox::new(&mut on, ""));
         let on = on;
         r.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::CheckBox, r.enabled(), on, "Mipmaps")
         });
         (None, r)
     });
-    let ticked = match &cx.edit_off {
+    let ticked = match f.lock.or(cx.edit_off.as_deref()) {
         Some(why) => super::disabled_reason(ticked, why),
         None => ticked,
     };
@@ -1692,6 +1695,9 @@ fn filter_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Acti
     let mut picked = None;
     let help = crate::model::fields::field_help(f.field);
     let (_, r) = control_cell(ui, cx, f.label, help, |ui| {
+        if f.lock.is_some() {
+            ui.disable();
+        }
         let r = egui::ComboBox::from_id_salt((cx.key, f.field))
             .selected_text(OPTIONS.iter().find(|o| o.0 == current).map_or("", |o| o.1))
             .show_ui_036(ui, |ui| {
@@ -1733,7 +1739,7 @@ fn filter_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Acti
         Some(why) => r.on_hover_text(why),
         None => r,
     };
-    if let Some(why) = &cx.edit_off {
+    if let Some(why) = f.lock.or(cx.edit_off.as_deref()) {
         r.on_disabled_hover_text(why);
     }
     if let Some(m) = picked {
@@ -1745,6 +1751,8 @@ fn filter_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Acti
         } else if current == MipFilter::Tent && f.provenance == "fallback" {
             // Tent as a fallback is the range rule (Note LZ2): a static text, nothing built per frame.
             hint_label(ui, crate::model::fields::FILTER_RANGE_TEXT);
+        } else if let Some(reason) = f.lock {
+            hint_label(ui, reason);
         } else {
             hint_label(ui, &provenance_text(&f.provenance));
         }
@@ -2113,10 +2121,14 @@ fn panel_cache(
         }
     }
     let mut views = panel_groups::panel_views(model.target, job);
-    let bake = |v: &&mut FieldView| matches!(v.field, VARIANCE_BAKE | BAKE_LIMIT);
+    let bake = |f: &str| matches!(f, VARIANCE_BAKE | BAKE_LIMIT);
     // Note PU: the landed provenance also names a table the texture shares with another, which these rows leave alone.
-    for v in views.iter_mut().filter(bake) {
-        v.edited = model.owns_bake(key, v.field);
+    let own = |v: &&mut FieldView| crate::model::uses_applied(Some(job), v.field);
+    let doc = model.project.as_ref();
+    // One answer for all of these rows: they read the same tables.
+    let tables = std::cell::LazyCell::new(|| model.row_tables(key, VARIANCE_BAKE));
+    for v in views.iter_mut().filter(own) {
+        v.edited = doc.is_some_and(|p| tables.owns(p, v.field));
     }
     // The Channels lines are read-only text no field carries: one per packed channel, from `pack.r` .. `pack.a`.
     let lines = ["r", "g", "b", "a"].map(|ch| {
@@ -2140,10 +2152,12 @@ fn panel_cache(
         .collect();
     // After the summaries, which leave a locked row out: the bake still runs.
     let wait = model.type_wait(&model.dirty_folded(), key);
-    for v in views.iter_mut().filter(bake) {
-        v.lock = wait.or_else(|| model.bake_table(key, v.field).err());
+    for v in views.iter_mut().filter(own) {
+        let bake = bake(v.field);
+        let lock = if bake { wait } else { v.lock };
+        v.lock = lock.or_else(|| tables.off(doc?, v.field));
         // A locked row keeps its ↺, which would edit by the old type too.
-        v.edited &= wait.is_none();
+        v.edited &= !bake || wait.is_none();
     }
     let cache = Arc::new(PanelCache { views, summaries });
     let slot = Arc::new(PanelSlot {
@@ -2386,9 +2400,11 @@ fn decision_box(
                             if let Some(m) = message_of(warnings, *code) {
                                 ui.label(m);
                             }
+                            let label = crate::model::code_text::ack_label_for_texture(*code);
                             if ui
-                                .button(crate::model::code_text::ack_label_for_texture(*code))
+                                .add_enabled(cx.ack_off.is_none(), egui::Button::new(label))
                                 .on_hover_text(code_line(*code))
+                                .on_disabled_hover_text(cx.ack_off.unwrap_or_default())
                                 .clicked()
                             {
                                 actions.push(Action::Decide(Answer::Acknowledge(*code)));
@@ -3002,6 +3018,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                 analysis: model.item(key).and_then(|i| i.analysis.as_deref()),
                 retype: model.retype_for(key),
                 mips: size.flatten().map(|s| s.mips),
+                ack_off: model.item(key).and_then(|i| model.ack_off(i)),
             };
             match &status {
                 ItemStatus::Skipped(r) => {

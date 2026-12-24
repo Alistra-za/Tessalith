@@ -41,9 +41,14 @@ fn probe() {
 }
 
 impl AppModel {
-    /// The item's own written `subtype`, if any.
+    /// The item's own written `subtype`, if any. A packed output has none: its recipe decides its type, and the engine never
+    /// reads one in its table (Note PU).
     pub(super) fn own_subtype(&self, key: &str) -> Option<Value> {
-        self.project.as_ref()?.file_value(key, "subtype")
+        if self.packed_job(key).is_some() {
+            return None;
+        }
+        let tables = self.row_tables(key, "subtype");
+        tables.value(self.project.as_ref()?, "subtype")
     }
 
     /// Every card ID listed now, document-only cards included, filtered or not (`sets::views`).

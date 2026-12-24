@@ -18,6 +18,8 @@ pub mod export;
 pub mod export_scope;
 pub mod fields;
 mod file_tables;
+pub(crate) use file_tables::uses_applied;
+use file_tables::RowTables;
 pub mod format_rule;
 pub mod hair_json;
 pub mod heatmap;
@@ -385,11 +387,17 @@ pub enum Hot {
     RunAsks,
     /// The earlier outcomes `ExportModel::take_in` indexes.
     OutcomesIndexed,
+    /// The sets a type change looks at to find the one its texture leads.
+    LeadVisits,
+    /// The set views indexed by member, once for a bulk edit.
+    ViewIndexes,
+    /// The refusals of a batch compared with, or looked up for, a planned write.
+    RefusalTests,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 14] = const { [const { std::cell::Cell::new(0) }; 14] };
+    static HOT: [std::cell::Cell<u64>; 17] = const { [const { std::cell::Cell::new(0) }; 17] };
 }
 
 #[cfg(feature = "test-hooks")]
@@ -871,6 +879,20 @@ pub struct RowOwn {
     /// Why a size pick is off (`out_size::size_write`).
     pub size_off: Option<&'static str>,
     pub alpha: bool,
+    /// The rows below are answered for a packed output alone.
+    pub format_off: Option<&'static str>,
+    /// Why an acknowledgement has no table to go to.
+    pub ack_off: Option<&'static str>,
+    pub parallax: TableState,
+    /// Its fill values, by channel (R to A).
+    pub fills: [TableState; 4],
+}
+
+/// Whether a row's reset has something to clear, and why its edit is off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TableState {
+    pub own: bool,
+    pub off: Option<&'static str>,
 }
 
 /// Ruling 3b-F24: everything the From another set rows' settled check (`AppModel::settled_wait`) reads, so a cached
@@ -2819,8 +2841,11 @@ impl AppModel {
     /// the textures asked about.
     pub(crate) fn plan_behind(&self, dirty: &HashSet<String>, key: &str) -> bool {
         // An entry names its texture as `engine::overrides::path_key_matches` tells: any case (Note BF), and also
-        // without the extension.
-        let full = key.to_lowercase();
+        // without the extension. A packed output's is in its virtual name alone.
+        let full = match self.packed_job(key) {
+            Some(j) => items::virtual_key(key, j).to_lowercase(),
+            None => key.to_lowercase(),
+        };
         let stem = crate::project::without_ext(&full);
         let same = |d: &str| {
             let d = d.to_lowercase();
@@ -5973,11 +5998,14 @@ impl AppModel {
                 .get("encoder.perceptual")
                 .is_some_and(|p| !matches!(p, engine::policy::Provenance::Builtin));
         let current = !(changed || self.full_plan_pending() || self.plan_failed);
-        let k = item_key.to_string();
+        if let Some(why) = self.row_off(item_key, row) {
+            return self.refuse(item_key, row, why);
+        }
+        let tables = self.row_tables(item_key, row);
         let label = format!("Change {}", bulk::field_label(row));
         self.edit(&label, move |p| {
-            let own_p = p.file_value(&k, "encoder.perceptual");
-            let own_w = p.file_value(&k, row);
+            let own_p = tables.value(p, "encoder.perceptual");
+            let own_w = tables.value(p, row);
             // The weighting the texture already has, with no Perceptual over it: an equal pick is no edit.
             if current
                 && !profile.encoder.perceptual
@@ -5993,8 +6021,8 @@ impl AppModel {
             let writes = fields::weighting_writes(row, &w, shown, own_p.as_ref(), own_w.as_ref());
             for (f, v) in [("encoder.perceptual", writes.0), (row, writes.1)] {
                 match v {
-                    Some(v) => p.set_file_value(&k, f, &v),
-                    None => p.clear_file_value(&k, f),
+                    Some(v) => tables.set(p, f, &v),
+                    None => tables.clear(p, &[f]),
                 }
             }
         });
@@ -6098,9 +6126,9 @@ impl AppModel {
                         let l = label
                             .get_or_insert_with(|| field_step_label("Reset", "format"))
                             .clone();
-                        let k = k.clone();
+                        let tables = self.row_tables(k, fields::BC1_WEIGHTING);
                         self.edit_docs(&l, None, false, move |p, _| {
-                            p.clear_file_value(&k, fields::BC1_WEIGHTING)
+                            tables.clear(p, &[fields::BC1_WEIGHTING])
                         });
                     }
                 }
@@ -6656,6 +6684,14 @@ impl AppModel {
         }
     }
 
+    /// An edit with no table to go to (`RowTables::off`): a bulk edit reports it, a single one says why at once.
+    fn refuse(&mut self, item: &str, field: &str, why: &str) {
+        self.note_refused(item, field);
+        if !self.batch {
+            self.messages.notify(messages::Severity::Info, why);
+        }
+    }
+
     /// The slot card's preset dropdown: format and tag together, one undo step (M3b §4.1).
     pub fn set_format(
         &mut self,
@@ -6676,14 +6712,17 @@ impl AppModel {
             });
             return;
         }
-        let k = item.to_string();
+        if let Some(why) = self.row_off(item, "format") {
+            return self.refuse(item, "format", why);
+        }
+        let tables = self.row_tables(item, "format");
         self.edit("Format", move |p| {
-            p.set_file_value(&k, "format", &json!(f));
-            p.set_file_value(&k, "color.tag", &json!(tag));
+            tables.set(p, "format", &json!(f));
+            tables.set(p, "color.tag", &json!(tag));
             // Notes CP, NF4: a weighting row's weights mean nothing on a format it hides on, so they go with it.
             for row in [fields::WEIGHTING, fields::BC1_WEIGHTING] {
                 if !fields::weighting_applies(row, f) {
-                    p.clear_file_value(&k, row);
+                    tables.clear(p, &[row]);
                 }
             }
         });
@@ -6703,11 +6742,27 @@ impl AppModel {
             }
         }
         let tables = self.file_tables(item);
-        let own = RowOwn {
+        let mut own = RowOwn {
             resize: tables.own.iter().any(|t| out_size::sizes(doc, t)),
             size_off: out_size::size_write(doc, &tables).err(),
-            alpha: doc.file_value(item, "alpha.policy").is_some(),
+            alpha: self
+                .row_tables(item, "alpha.policy")
+                .owns(doc, "alpha.policy"),
+            ..Default::default()
         };
+        let pack = self.packed_job(item).and_then(|j| j.pack.as_ref());
+        if let Some(pack) = pack {
+            let tables = RowTables::Own(tables);
+            let state = |f: &str| TableState {
+                own: tables.owns(doc, f),
+                off: tables.off(doc, f),
+            };
+            own.format_off = tables.off(doc, "format");
+            own.ack_off = tables.acknowledge_off();
+            own.parallax = state("alpha.parallax");
+            own.fills = pack_fills::channel_roles(pack.kind)
+                .map(|r| r.map_or_else(Default::default, |r| state(&pack_fills::fill_field(r))));
+        }
         let mut cache = self.own_cache.borrow_mut();
         cache.rows.insert(item.to_string(), own);
         own
@@ -6745,19 +6800,20 @@ impl AppModel {
 
     /// Note JI5: the diffuse slot row's alpha type, written to the item's own `alpha.policy` in one step.
     pub fn set_alpha(&mut self, item: &str, p: AlphaPolicy) {
+        if let Some(why) = self.row_off(item, "alpha.policy") {
+            return self.refuse(item, "alpha.policy", why);
+        }
         if p == AlphaPolicy::Data && self.data_pick_unlists("Alpha", item) {
             return;
         }
-        let k = item.to_string();
-        self.edit("Alpha", move |d| {
-            d.set_file_value(&k, "alpha.policy", &json!(p))
-        });
+        let tables = self.row_tables(item, "alpha.policy");
+        self.edit("Alpha", move |d| tables.set(d, "alpha.policy", &json!(p)));
     }
 
     /// Note JI5: the slot row's reset: drop the item's own `alpha.policy`, so the preset's or the proposal applies.
     pub fn clear_alpha(&mut self, item: &str) {
-        let k = item.to_string();
-        self.edit("Alpha", move |d| d.clear_file_value(&k, "alpha.policy"));
+        let tables = self.row_tables(item, "alpha.policy");
+        self.edit("Alpha", move |d| tables.clear(d, &["alpha.policy"]));
     }
 
     /// Note PP: whether a flow packed into `item` decides `field`, so no edit of its own entry reaches it.
@@ -6790,14 +6846,8 @@ impl AppModel {
                 return self.edit_subtype("Change type", item_key, Some(st));
             }
         }
-        if file_tables::is_bake(field) {
-            let Ok(table) = self.bake_table(item_key, field) else {
-                return self.note_refused(item_key, field);
-            };
-            let f = field.to_string();
-            return self.edit(&field_step_label("Change", field), move |p| {
-                p.set_exact_file_value(&table, &f, &value)
-            });
+        if let Some(why) = self.row_off(item_key, field) {
+            return self.refuse(item_key, field, why);
         }
         if !self.format_write_ok(item_key, field, &value) {
             self.note_refused(item_key, field);
@@ -6817,10 +6867,10 @@ impl AppModel {
             else {
                 return;
             };
-            let k = item_key.to_string();
+            let tables = self.row_tables(item_key, field);
             return self.edit("Change Effort", move |p| {
-                p.set_file_value(&k, "encoder.bc1_search", &json!(bc1));
-                p.set_file_value(&k, "encoder.bc45_search_radius", &json!(radius));
+                tables.set(p, "encoder.bc1_search", &json!(bc1));
+                tables.set(p, "encoder.bc45_search_radius", &json!(radius));
             });
         }
         // Notes CP, NF4: a weighting row writes two fields.
@@ -6834,14 +6884,13 @@ impl AppModel {
         {
             return;
         }
-        let k = item_key.to_string();
-        let f = field.to_string();
+        let tables = self.row_tables(item_key, field);
         self.edit(&field_step_label("Change", field), move |p| {
-            p.set_file_value(&k, &f, &value);
+            tables.set(p, field, &value);
             // Task 6g: the guard's A is one setting under two names; the entry keeps the one the row writes, so a
             // hand-written `encoder.channel_guard.a` there can never disagree with it (the engine refuses that).
-            if f == "alpha.exact_opaque" {
-                p.clear_file_value(&k, fields::GUARD_A_ALIAS);
+            if field == "alpha.exact_opaque" {
+                tables.clear(p, &[fields::GUARD_A_ALIAS]);
             }
         });
     }
@@ -6853,19 +6902,11 @@ impl AppModel {
         if field == "subtype" {
             return self.edit_subtype("Reset type", item_key, None);
         }
-        if file_tables::is_bake(field) {
-            let own = self.file_tables(item_key).own;
-            let f = field.to_string();
-            return self.edit(&field_step_label("Reset", field), move |p| {
-                file_tables::clear_own(p, &own, &[f.as_str()])
-            });
-        }
+        let tables = self.row_tables(item_key, field);
         // Note JI4: the BC3 Effort row's ↺ clears both search fields, as one step.
         if field == fields::BC3_SEARCH {
-            let k = item_key.to_string();
             return self.edit("Reset Effort", move |p| {
-                p.clear_file_value(&k, "encoder.bc1_search");
-                p.clear_file_value(&k, "encoder.bc45_search_radius");
+                tables.clear(p, file_tables::row_fields(&field))
             });
         }
         // As `edit`: a read-only `sdc.toml` ignores it.
@@ -6874,7 +6915,7 @@ impl AppModel {
         };
         // Note NF4: the inherited format is known once the reset's plan settles; off BC1 and BC3 the own channel pick
         // then goes, in this step or the batch's (`run_follow_ups`). Queued before the write, so the step records it.
-        let own = |f| project.file_value(item_key, f).is_some();
+        let own = |f| tables.own_value(project, f).is_some();
         let resets = field == "format" && own("format") && own(fields::BC1_WEIGHTING);
         let merge = resets.then(|| {
             let own = self.follow_id("format-reset");
@@ -6886,33 +6927,19 @@ impl AppModel {
             };
             self.follow.push((reset, merge.clone()));
         }
-        let k = item_key.to_string();
-        let f = field.to_string();
         let label = field_step_label("Reset", field);
         let guard_a = !self.packed_field(item_key, "alpha.exact_opaque");
+        // Note PP: a packed flow decides the guard's A, which the whole `channel_guard` table holds too, by its alias.
+        const GUARD_A: [&str; 3] = [
+            fields::CHANNEL_GUARD,
+            "alpha.exact_opaque",
+            fields::GUARD_A_ALIAS,
+        ];
         self.edit_docs(&label, merge, true, move |p, _| {
-            // Note PP: the whole `channel_guard` table holds the A's alias too.
-            if guard_a || f != fields::CHANNEL_GUARD {
-                p.clear_file_value(&k, &f);
-            }
-            // The Format row writes the tag with the format (`set_format`), so its reset clears both.
-            if f == "format" {
-                p.clear_file_value(&k, "color.tag");
-            }
-            // A weighting row stands for both of its fields (Notes CP, NF4).
-            if fields::is_weighting(&f) {
-                p.clear_file_value(&k, "encoder.perceptual");
-            }
-            // Task 6g: the Channel guard row stands for its four fields, and the guard's A for its alias too.
-            if f == fields::CHANNEL_GUARD {
-                for (g, _) in fields::GUARD_FIELDS {
-                    if guard_a || g != "alpha.exact_opaque" {
-                        p.clear_file_value(&k, g);
-                    }
+            for f in file_tables::row_fields(&field) {
+                if guard_a || !GUARD_A.contains(f) {
+                    tables.clear(p, &[f]);
                 }
-            }
-            if guard_a && (f == fields::CHANNEL_GUARD || f == "alpha.exact_opaque") {
-                p.clear_file_value(&k, fields::GUARD_A_ALIAS);
             }
         });
     }
@@ -6927,17 +6954,23 @@ impl AppModel {
             }
             return self.edit_subtype("Decide", item_key, Some(st));
         }
-        let k = item_key.to_string();
-        self.edit("Decide", move |p| match answer {
-            Answer::Subtype(_) => {}
-            Answer::Alpha(a) => p.set_file_value(&k, "alpha.policy", &json!(a)),
-            Answer::Green(g) => p.set_file_value(&k, "channels.green_convention", &json!(g)),
+        let (field, value) = match answer {
+            Answer::Alpha(a) => ("alpha.policy", json!(a)),
+            Answer::Green(g) => ("channels.green_convention", json!(g)),
             Answer::Acknowledge(c) => {
-                let mut codes = p.allow(&k);
-                codes.insert(c);
-                p.set_allow(&k, &codes);
+                let tables = self.row_tables(item_key, "allow");
+                if let Some(why) = tables.acknowledge_off() {
+                    return self.refuse(item_key, "allow", why);
+                }
+                return self.edit("Decide", move |p| tables.acknowledge(p, c));
             }
-        });
+            Answer::Subtype(_) => return,
+        };
+        if let Some(why) = self.row_off(item_key, field) {
+            return self.refuse(item_key, field, why);
+        }
+        let tables = self.row_tables(item_key, field);
+        self.edit("Decide", move |p| tables.set(p, field, &value));
     }
 
     /// `decide`, then the selection moves to the next undecided texture in view (the single card's Confirm). The next
