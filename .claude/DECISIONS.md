@@ -3832,6 +3832,7 @@ Part 2 of the NIF commands (Note KB): every block type can be read, so a block c
   - An extra data entry is taken out of its list; children and effects get -1. A removed controller leaves its place to the next one. Blocks nothing reached before stay, with what they use.
 - **KC5 `copy`** brings a node, shape or extra data block with all it owns, under a node given by name or `#number`. LE and SE don't mix.
   - A pointer out of the copy goes to the root for the root, else to the one block of the same name and a fitting type. None or several stops the copy.
+  - The target of a controller, a collision object or a particle modifier must be in the copy: a block of the same name doesn't have it.
 - **KC6 Told, not refused:** a shape whose 3D index moves (a plugin's alternate textures name it by that), and a name the file has twice now.
 - **KC7 A new error stops the file** unless `allow_errors`. Block numbers move, so errors are compared by text without digits and by how often they occur, not by place as in KB4.
 - **KC8 Outputs** follow KB5 and KB6 through the same code (`nif_cmd::out`); `copy` protects both of its files. A block number the file doesn't have is a usage error.

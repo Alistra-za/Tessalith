@@ -65,25 +65,26 @@ fn change(
     };
     let dest = out.join(&files[last].rel);
     // Looked at before the files are read, so that one that appears or changes meanwhile is kept.
-    let kept = match kept(&out, &dest, to.overwrite) {
-        Ok(k) => k,
-        Err(why) => return end(failed(inputs[last], why)),
-    };
+    let kept = kept(&out, &dest, to.overwrite);
     let mut bytes = vec![];
-    for p in inputs {
-        let read = guarded(|| {
-            let b = std::fs::read(p).map_err(|e| e.to_string())?;
-            read_model(&b).map_err(|e| e.to_string())?;
+    for (i, p) in inputs.iter().enumerate() {
+        let b = std::fs::read(p).map_err(|e| e.to_string());
+        if let (0, Ok(Ok(h))) = (i, b.as_ref().map(|b| Header::parse(b))) {
+            in_range(p, &h, block)?;
+        }
+        let good = b.and_then(|b| {
+            guarded(|| read_model(&b).map_err(|e| e.to_string()))?;
             Ok(b)
         });
-        match read {
+        match good {
             Ok(b) => bytes.push(b),
             Err(why) => return end(failed(p, why)),
         }
     }
-    if let Ok(h) = Header::parse(&bytes[0]) {
-        in_range(inputs[0], &h, block)?;
-    }
+    let kept = match kept {
+        Ok(k) => k,
+        Err(why) => return end(failed(inputs[last], why)),
+    };
     let result = guarded(|| {
         let (c, refused) = match f(&bytes) {
             Ok(c) => (c, None),

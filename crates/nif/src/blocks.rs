@@ -63,6 +63,12 @@ pub enum Refused {
         name: String,
         found: usize,
     },
+    #[error("block {block} ({kind}) works on block {target}, which would not be copied")]
+    Outside {
+        block: u32,
+        kind: String,
+        target: u32,
+    },
     #[error("{0}")]
     Limit(String),
 }
@@ -98,7 +104,7 @@ fn block_at(to: i32) -> Option<usize> {
 fn reached(
     all: &[Links],
     from: impl IntoIterator<Item = usize>,
-    turn: impl Fn(i32) -> i32,
+    turn: impl Fn(&Link) -> i32,
 ) -> Vec<bool> {
     let mut seen = vec![false; all.len()];
     let mut todo: Vec<usize> = from.into_iter().filter(|&i| i < all.len()).collect();
@@ -107,7 +113,7 @@ fn reached(
             let owned = all[i].refs.iter().filter(|r| r.owns);
             todo.extend(
                 owned
-                    .filter_map(|r| block_at(turn(r.to)))
+                    .filter_map(|r| block_at(turn(r)))
                     .filter(|&i| i < all.len()),
             );
         }
@@ -177,11 +183,15 @@ pub fn remove(b: &[u8], block: u32) -> Result<Changed, Refused> {
     let next = all[n].refs.iter().find(|r| r.path == "Next Controller");
     let next = next.map_or(-1, |r| r.to);
     let next = if next == block as i32 { -1 } else { next };
-    let turn = |to: i32| if to == block as i32 { next } else { to };
+    let turn = |r: &Link| match (r.to == block as i32, r.field) {
+        (false, _) => r.to,
+        (true, "Controller" | "Next Controller") => next,
+        (true, _) => -1,
+    };
 
     let root_blocks = || roots.iter().filter_map(|&r| block_at(r));
-    let before = reached(&all, root_blocks(), |to| to);
-    let below = reached(&all, [n], |to| to);
+    let before = reached(&all, root_blocks(), |r| r.to);
+    let below = reached(&all, [n], |r| r.to);
     // What nothing reached before stays, with what it uses.
     let orphans = (0..all.len()).filter(|&i| !before[i] && !below[i]);
     let keep = reached(&all, root_blocks().chain(orphans), turn);
@@ -213,7 +223,7 @@ pub fn remove(b: &[u8], block: u32) -> Result<Changed, Refused> {
                     add(&mut d, l.count_at, -1);
                     doc.set_block(i as u32, d);
                 }
-                None => doc.patch(i as u32, r.at, &next.to_le_bytes())?,
+                None => doc.patch(i as u32, r.at, &turn(r).to_le_bytes())?,
             }
         }
     }
@@ -368,7 +378,7 @@ pub fn copy(from: &[u8], block: u32, to: &[u8], under: &[u8]) -> Result<Changed,
     let list = list.ok_or_else(|| Refused::Under(lossy(under)))?;
 
     // In the order of `from`: collision blocks come before the ones that use them.
-    let set = reached(&la, [n], |to| to);
+    let set = reached(&la, [n], |r| r.to);
     let set: Vec<usize> = (0..la.len()).filter(|&i| set[i]).collect();
     let number: BTreeMap<usize, u32> = set.iter().copied().zip(hb.sizes.len() as u32..).collect();
     let root =
@@ -378,9 +388,18 @@ pub fn copy(from: &[u8], block: u32, to: &[u8], under: &[u8]) -> Result<Changed,
         root(&hb, to)?.filter(|&r| r < hb.sizes.len()),
     );
     let is_av = |h: &Header, i: usize| is_a(h.kind(i), "NiAVObject");
-    let place_of = |r: &Link, t: usize| -> Result<i32, Refused> {
+    let place_of = |i: usize, r: &Link, t: usize| -> Result<i32, Refused> {
         if let Some(i) = number.get(&t) {
             return Ok(*i as i32);
+        }
+        // These name the block that has them, which a block of the same name does not.
+        let works_on = ["NiTimeController", "NiCollisionObject", "NiPSysModifier"];
+        if r.path == "Target" && works_on.iter().any(|k| is_a(ha.kind(i), k)) {
+            return Err(Refused::Outside {
+                block: i as u32,
+                kind: lossy(ha.kind(i)),
+                target: t as u32,
+            });
         }
         let same_root = root_b.filter(|&b| root_a == Some(t) && is_a(hb.kind(b), r.wants));
         if let Some(b) = same_root {
@@ -414,7 +433,7 @@ pub fn copy(from: &[u8], block: u32, to: &[u8], under: &[u8]) -> Result<Changed,
         let mut d = from[at..at + ha.sizes[i] as usize].to_vec();
         for r in &la[i].refs {
             if let Some(t) = block_at(r.to) {
-                d[r.at..r.at + 4].copy_from_slice(&place_of(r, t)?.to_le_bytes());
+                d[r.at..r.at + 4].copy_from_slice(&place_of(i, r, t)?.to_le_bytes());
             }
         }
         for &s in &la[i].strings {

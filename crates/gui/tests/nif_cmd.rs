@@ -1038,6 +1038,8 @@ fn a_dumped_value_says_what_it_means() {
     assert_eq!(value(1, "Translation.x"), some("0"));
     // An enum by its name, flags by what is set, a bit field by its parts.
     assert_eq!(value(3, "Shader Type"), some("0 (Default)"));
+    let flags = Some("33 (ZBuffer_Write, Vertex_Colors)".to_string());
+    assert_eq!(value(3, "Shader Flags 2"), flags);
     let bits = field(dumped(&rows[7]).3, "Flags");
     assert_eq!(bits.value, some("237"));
     let on = field(&bits.fields, "Alpha Blend");
@@ -1338,6 +1340,31 @@ fn an_error_that_comes_with_the_copy_stops_it() {
 }
 
 #[test]
+fn an_old_error_that_names_a_block_stops_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut n = Nif::new(100);
+    n.block("NiNode", scenes::node(-1, &[], &[1, 2]));
+    n.block("BSTriShape", scenes::bstri(-1, -1));
+    // Its alpha is a shader.
+    n.block("BSTriShape", scenes::bstri(3, 3));
+    n.block("BSLightingShaderProperty", scenes::lsp(0, -1));
+    let p = put(d.path(), "a.nif", &n.bytes());
+    let texts = |p: &Path| match run(check, &[p], false).1.remove(0) {
+        Row::Check { findings, .. } => findings
+            .into_iter()
+            .filter(|f| f.error)
+            .map(|f| f.text)
+            .collect(),
+        r => panic!("{r:?}"),
+    };
+    let was: Vec<String> = texts(&p);
+    let c = blocks_row(|r| remove(&p, 1, &into(&d.path().join("out")), r));
+    assert_eq!(c.state, SetState::Written, "{:?}", c.row);
+    let now = texts(&d.path().join("out\\a.nif"));
+    assert!(!was.is_empty() && was != now, "{was:?}");
+}
+
+#[test]
 fn a_changed_file_keeps_to_the_rules_for_outputs() {
     let d = tempfile::tempdir().unwrap();
     let b = scenes::two(100);
@@ -1359,6 +1386,15 @@ fn a_changed_file_keeps_to_the_rules_for_outputs() {
     assert!(e.contains("input"), "{e}");
     std::fs::remove_dir_all(same.parent().unwrap()).unwrap();
     assert!(usage(remove(&p, 8, &to, &mut { no_row })).contains("no block 8"));
+    // Also when something else is wrong: a folder at the output, or a second file that doesn't read.
+    let folder = put(&d.path().join("taken"), "a.nif\\x", b"x");
+    let taken = into(folder.parent().unwrap().parent().unwrap());
+    assert!(usage(remove(&p, 8, &taken, &mut { no_row })).contains("no block 8"));
+    std::fs::remove_dir_all(&taken.out).unwrap();
+    let bad = put(d.path(), "bad.nif", b"no nif");
+    let e = usage(copy(&p, 8, &bad, "Root", &to, &mut { no_row }));
+    assert!(e.contains("no block 8"), "{e}");
+    std::fs::remove_file(bad).unwrap();
     assert!(usage(copy(&p, 8, &other, "Root", &to, &mut { no_row })).contains("no block 8"));
     usage(remove(p.parent().unwrap(), 1, &to, &mut { no_row }));
     usage(copy(&p, 1, other.parent().unwrap(), "Root", &to, &mut {

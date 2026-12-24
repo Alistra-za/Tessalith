@@ -107,7 +107,7 @@ fn chain(n: i32) -> Vec<u8> {
     f.block("BSLightingShaderProperty", scenes::lsp_body(0, &[], 2, &[]));
     for i in 0..n {
         let next = if i + 1 < n { i + 3 } else { -1 };
-        let tail = W::default().i32(-1).u32(9);
+        let tail = W::default().i32(-1).u32(9 + i as u32);
         let ctrl = scenes::ctrl_body(next, 0x48, 1, tail);
         f.block("BSLightingShaderPropertyFloatController", ctrl);
     }
@@ -117,12 +117,15 @@ fn chain(n: i32) -> Vec<u8> {
 #[test]
 fn the_controllers_behind_a_removed_one_stay() {
     let b = chain(3);
-    for (gone, first, next) in [(2, 2, [3, -1]), (3, 2, [3, -1]), (4, 2, [3, -1])] {
+    for (gone, left) in [(2, [10, 11]), (3, [9, 11]), (4, [9, 10])] {
         let c = removed(&b, gone);
         assert_eq!(numbers(&c.removed), [gone]);
-        assert_eq!(to(&c.bytes, 1, "Controller"), first);
-        let got = [2, 3].map(|i| to(&c.bytes, i, "Next Controller"));
-        assert_eq!(got, next, "{gone}");
+        assert_eq!(to(&c.bytes, 1, "Controller"), 2);
+        let next = [2, 3].map(|i| to(&c.bytes, i, "Next Controller"));
+        assert_eq!(next, [3, -1], "{gone}");
+        // The variable is the last field.
+        let vars = [2, 3].map(|i| body(&c.bytes, i)[30..].to_vec());
+        assert_eq!(vars, left.map(|v: u32| v.to_le_bytes().to_vec()), "{gone}");
     }
     let c = removed(&chain(1), 2);
     assert_eq!(to(&c.bytes, 1, "Controller"), -1);
@@ -132,6 +135,21 @@ fn the_controllers_behind_a_removed_one_stay() {
     b[at..at + 4].copy_from_slice(&2i32.to_le_bytes());
     let c = remove(&b, 2).unwrap();
     assert_eq!(to(&c.bytes, 1, "Controller"), -1);
+}
+
+/// The next controller goes to the place of a controller, not into a list of children that named one by mistake.
+#[test]
+fn a_controller_in_a_wrong_place_leaves_nothing_there() {
+    let mut n = Nif::new(100);
+    n.block("NiNode", scenes::node(-1, &[], &[1]));
+    for next in [2, -1] {
+        let tail = W::default().i32(-1).u32(9);
+        let ctrl = scenes::ctrl_body(next, 0x48, 0, tail);
+        n.block("BSLightingShaderPropertyFloatController", ctrl);
+    }
+    let c = remove(&n.bytes(), 1).unwrap();
+    assert_eq!(numbers(&c.removed), [1, 2]);
+    assert_eq!(to(&c.bytes, 0, "Children[0]"), -1);
 }
 
 fn still(b: &[u8], block: u32) -> (u32, String) {
@@ -223,9 +241,10 @@ fn a_file_that_can_not_be_changed_safely_is_refused() {
 fn an_extra_data_entry_is_taken_out() {
     let mut n = Nif::new(100);
     let (r, x) = (n.string("Root"), n.string("BSX"));
-    n.block("NiNode", scenes::node(r, &[1, 2, -1], &[]));
+    n.block("NiNode", scenes::node(r, &[1, 2, -1], &[3]));
     n.block("BSXFlags", W::default().i32(x).u32(1).0);
     n.block("BSXFlags", W::default().i32(x).u32(2).0);
+    n.block("BSTriShape", scenes::bstri(-1, -1));
     let b = n.bytes();
     let c = removed(&b, 1);
     let list: Vec<i32> = refs(&c.bytes, 0)
@@ -234,6 +253,7 @@ fn an_extra_data_entry_is_taken_out() {
         .map(|r| r.1)
         .collect();
     assert_eq!(list, [1, -1]);
+    assert_eq!(to(&c.bytes, 0, "Children[0]"), 2);
     assert_eq!(body(&c.bytes, 1), body(&b, 2));
 }
 
@@ -465,4 +485,163 @@ fn a_loop_of_refs_ends() {
         [8, 9]
     );
     assert_eq!(numbers(&remove(&b, 1).unwrap().removed), [1, 2]);
+}
+
+/// A `kind` block of zeros with no refs but `set`, and `list` refs in the array behind the count `count`.
+fn blank(kind: &str, set: &[(&str, i32)], list: Option<(&str, i32)>) -> Vec<u8> {
+    let one = |body: Vec<u8>| {
+        let mut n = Nif::new(100);
+        n.block(kind, body);
+        n.bytes()
+    };
+    let fits = |n: &usize| {
+        let b = one(vec![0; *n]);
+        links(&header(&b), &b, 0).is_ok()
+    };
+    let mut d = vec![0; (0..2000).find(fits).unwrap()];
+    if let Some((count, to)) = list {
+        let b = one(d.clone());
+        let v = nif::schema::read(&header(&b), &b, 0, 0).unwrap();
+        let at = v.iter().find(|n| n.name == count).unwrap().at;
+        d[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
+        d.splice(at + 4..at + 4, to.to_le_bytes());
+        // The new ref is past the end of a file of one block.
+        let b = one([&d[..at + 4], &[0; 4], &d[at + 8..]].concat());
+        for r in links(&header(&b), &b, 0).unwrap().refs {
+            if r.at != at + 4 {
+                d[r.at..r.at + 4].copy_from_slice(&(-1i32).to_le_bytes());
+            }
+        }
+        return d;
+    }
+    let b = one(d.clone());
+    for r in links(&header(&b), &b, 0).unwrap().refs {
+        let to = set.iter().find(|s| s.0 == r.path).map_or(-1, |s| s.1);
+        d[r.at..r.at + 4].copy_from_slice(&to.to_le_bytes());
+    }
+    d
+}
+
+/// Root (0) with "Door" (1) and "Wall" (2). Door has a collision (3) with a body (4), which is tied (5) to the body
+/// (7) of Wall's collision (6).
+fn tied() -> Vec<u8> {
+    let mut n = Nif::new(100);
+    let names = ["Root", "Door", "Wall"].map(|s| n.string(s));
+    n.block("NiNode", scenes::node(names[0], &[], &[1, 2]));
+    for (name, collision) in [(names[1], 3), (names[2], 6)] {
+        let mut d = scenes::node(name, &[], &[]);
+        // The collision is the last field before the counts of the two lists.
+        let at = d.len() - 12;
+        d[at..at + 4].copy_from_slice(&i32::to_le_bytes(collision));
+        n.block("NiNode", d);
+    }
+    let ends = [
+        ("Constraint Info.Entity A", 4),
+        ("Constraint Info.Entity B", 7),
+    ];
+    n.block(
+        "bhkCollisionObject",
+        blank("bhkCollisionObject", &[("Target", 1), ("Body", 4)], None),
+    );
+    n.block(
+        "bhkRigidBody",
+        blank("bhkRigidBody", &[], Some(("Num Constraints", 5))),
+    );
+    let tie = blank("bhkBallAndSocketConstraint", &ends, None);
+    n.block("bhkBallAndSocketConstraint", tie);
+    n.block(
+        "bhkCollisionObject",
+        blank("bhkCollisionObject", &[("Target", 2), ("Body", 7)], None),
+    );
+    n.block("bhkRigidBody", blank("bhkRigidBody", &[], None));
+    n.bytes()
+}
+
+#[test]
+fn a_body_tied_to_another_is_not_copied_without_it() {
+    let a = tied();
+    let ends = [
+        ("Constraint Info.Entity A", 4),
+        ("Constraint Info.Entity B", 7),
+    ];
+    for (path, at) in ends {
+        assert_eq!(to(&a, 5, path), at);
+    }
+    let e = target(copy(&a, 1, &scenes::two(100), b"Root").unwrap_err());
+    assert_eq!(e, ("Constraint Info.Entity B".into(), String::new(), 0));
+    // With both of them it goes, and so does the one that nothing is tied to from inside.
+    copied(&a, 0, &scenes::two(100), "Root");
+    let c = copied(&a, 2, &scenes::two(100), "Root");
+    assert_eq!(to(&c.bytes, 9, "Target"), 8);
+    assert_eq!(still(&a, 6), (5, "Constraint Info.Entity B".into()));
+}
+
+/// A controller, a collision or a particle modifier works on the block that has it. Another block of that name in the
+/// other file doesn't have it.
+#[test]
+fn what_works_on_a_block_is_not_copied_without_it() {
+    // Root (0) -> "Door" (1) with a collision (2) that says it is Root's.
+    let mut n = Nif::new(100);
+    let (r, d) = (n.string("Root"), n.string("Door"));
+    n.block("NiNode", scenes::node(r, &[], &[1]));
+    let mut door = scenes::node(d, &[], &[]);
+    let at = door.len() - 12;
+    door[at..at + 4].copy_from_slice(&2i32.to_le_bytes());
+    n.block("NiNode", door);
+    n.block(
+        "bhkCollisionObject",
+        blank("bhkCollisionObject", &[("Target", 0)], None),
+    );
+    let a = n.bytes();
+    let e = copy(&a, 1, &scenes::two(100), b"Root").unwrap_err();
+    let kind = "bhkCollisionObject".to_string();
+    assert_eq!(
+        e,
+        Refused::Outside {
+            block: 2,
+            kind,
+            target: 0
+        }
+    );
+
+    // "Mgr" (1) has a manager (3) whose sequence (4) drives the controller (5) of "Door" (2).
+    let mut n = Nif::new(100);
+    let (r, m, d) = (n.string("Root"), n.string("Mgr"), n.string("Door"));
+    n.block("NiNode", scenes::node(r, &[], &[1, 2]));
+    for (name, ctrl) in [(m, 3), (d, 5)] {
+        let mut b = scenes::node(name, &[], &[]);
+        b[8..12].copy_from_slice(&i32::to_le_bytes(ctrl));
+        n.block("NiNode", b);
+    }
+    let tail = W::default().u8(0).u32(1).i32(4).i32(-1);
+    n.block("NiControllerManager", scenes::ctrl_body(-1, 0x48, 1, tail));
+    let w = W::default().i32(-1).u32(1).u32(0).i32(-1).i32(5).u8(0);
+    let w = w.i32(-1).i32(-1).i32(-1).i32(-1).i32(-1);
+    let w = w
+        .f(1.0)
+        .i32(-1)
+        .u32(0)
+        .fs(&[1.0, 0.0, 1.0])
+        .i32(3)
+        .i32(-1)
+        .u16(0);
+    n.block("NiControllerSequence", w.0);
+    let tail = W::default().i32(-1);
+    n.block(
+        "NiTransformController",
+        scenes::ctrl_body(-1, 0x48, 2, tail),
+    );
+    let a = n.bytes();
+    // The other file has a "Door" of its own.
+    let e = copy(&a, 1, &tied(), b"Root").unwrap_err();
+    let kind = "NiTransformController".to_string();
+    assert_eq!(
+        e,
+        Refused::Outside {
+            block: 5,
+            kind,
+            target: 2
+        }
+    );
+    assert_eq!(numbers(&copied(&a, 0, &tied(), "Root").added).len(), 6);
 }
