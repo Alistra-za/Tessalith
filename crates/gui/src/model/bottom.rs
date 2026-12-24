@@ -444,8 +444,15 @@ pub enum Fix {
     ParallaxOff(String),
     /// Review E10 (SHADER-EXTRA-MAP): take the member `item` (an item key) out of the set `set_id`.
     RemoveMember { set_id: String, item: String },
-    /// Note PW (SHADER-EXTRA-MAP): give this item the type the set's shader reads in its slot.
-    ChangeType(String, engine::config::Subtype),
+    /// Note PW (SHADER-EXTRA-MAP): give `item` the type the set's shader reads in its slot. The button's text and its
+    /// accessible name, and why this item can't take the type, are read once for the list.
+    ChangeType {
+        item: String,
+        to: engine::config::Subtype,
+        text: String,
+        name: String,
+        off: Option<&'static str>,
+    },
     /// Review E10 (SHADER-UNAVAILABLE, SHADER-MISSING-MAP, SHADER-EXTRA-MAP): pick another shader for the set (by id).
     ChangeShader(String),
     /// Review E10 (SUG-CONTRADICTION): the undecided rows' type picker, for this item.
@@ -1078,6 +1085,8 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         }
     }
     let unused = sets::borrowed_unused(m);
+    let index = std::cell::OnceCell::new();
+    let index = || index.get_or_init(|| m.view_index()).clone();
     for v in views.iter() {
         for w in sets::all_set_warnings(v, &unused).filter(|w| makes_a_row(w)) {
             let at = set_at(&v.key, &v.id);
@@ -1114,7 +1123,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                             match extra_member(m, v, w) {
                                 Some(item) => (
                                     Some(match sets::expected_type(m, v, &item) {
-                                        Some(st) => Fix::ChangeType(item.clone(), st),
+                                        Some(st) => change_type(m, &item, st, &index),
                                         None => Fix::RemoveMember {
                                             set_id: v.id.clone(),
                                             item: item.clone(),
@@ -1626,23 +1635,54 @@ fn still_pinned(
         && own("color.tag").and_then(|v| serde_json::from_value(v).ok()) == Some(tag)
 }
 
+/// Note PW: the `Fix::ChangeType` of `item`, named by its key: two sets can hold a file of the same name.
+fn change_type(
+    m: &AppModel,
+    item: &str,
+    to: engine::config::Subtype,
+    index: &dyn Fn() -> Arc<super::pbr_follow::ViewIndex>,
+) -> Fix {
+    let text = format!("Change type to {}", super::labels::subtype_name(to));
+    Fix::ChangeType {
+        name: format!("{text}: {item}"),
+        off: m.type_change_off(item, Some(to), index),
+        item: item.to_string(),
+        to,
+        text,
+    }
+}
+
 /// Review E10: the key of `v`'s member that a SHADER-EXTRA-MAP's `data.member` names.
 /// The engine writes the member's output file name (`engine::api` `shader_members`); a source file name is matched too.
+/// Of several members with that name, the one the shader doesn't read; `None` where that still leaves more than one.
 /// A packed output is skipped: it cannot leave its set (controller ruling, 2026-11-18).
 fn extra_member(m: &AppModel, v: &sets::SetView, w: &engine::codes::Warning) -> Option<String> {
     let name = w.data.get("member")?.as_str()?;
-    v.members
-        .iter()
-        .find(|k| {
-            m.item(k).is_some_and(|i| {
-                i.kind != items::ItemKind::Packed
-                    && (i.name == name
-                        || i.job
-                            .as_ref()
-                            .is_some_and(|j| j.output.file_name().is_some_and(|f| f == name)))
-            })
-        })
-        .cloned()
+    let output = |i: &items::TextureItem| {
+        let job = i.job.as_ref();
+        job.is_some_and(|j| j.output.file_name().is_some_and(|f| f == name))
+    };
+    let named = v.members.iter().filter_map(|k| m.item(k));
+    let mut named: Vec<_> = named
+        .filter(|i| i.kind != items::ItemKind::Packed && (i.name == name || output(i)))
+        .collect();
+    if named.len() > 1 {
+        let spec = v.shader.as_ref()?.shader.spec_for(m.target);
+        named.retain(|i| {
+            let stem = i.key.rsplit('/').next().unwrap_or(&i.key);
+            let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
+            let map = engine::shader::MemberMap {
+                name: String::new(),
+                suffix: engine::group::split_suffix_with(stem, &m.suffix_aliases).suffix,
+                subtype: i.job.as_ref().map(|j| j.profile.subtype),
+            };
+            engine::shader::assign(spec, &[map])[0].is_none()
+        });
+    }
+    match named.as_slice() {
+        [one] => Some(one.key.clone()),
+        _ => None,
+    }
 }
 
 /// Owner A1-7: the key of `v`'s packed output (the Rmaos slot's own item) whose output file name is `member`, with

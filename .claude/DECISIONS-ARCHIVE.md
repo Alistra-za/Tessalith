@@ -1867,6 +1867,22 @@ ARCHIVED (wording before the edit; superseded in part by Note PW, 2026-12-23)
 ARCHIVED (wording before the edit; superseded in part by Note PW, 2026-12-23)
   - Ruling (controller as the owner's delegate, 2026-11-18): Advanced Skin is left out of that pick, because DU6-DU7's `skin_follow` owns the diffuse there and stores the value it replaces.
 
+ARCHIVED (wording before the edit; superseded in part by Note PW, 2026-12-24)
+- **JQ58 PBR types for untouched members (planner's call).** `pbr_member_type` (`model/sets.rs`) gives an untouched `diffuse` on the Diffuse-slot member `pbr_albedo` (an `_i` elsewhere stays `diffuse`), an untouched `normal` `pbr_normal` and an untouched `glow` `pbr_emissive`, because `member_subtype` has no such arm under a PBR-family shader and changing it would re-type every explicit PBR pick, `--set` included (JQ16). It runs only for an explicit PBR-family pick in a set holding a fuzz map, and skips a member in a locked slot (JQ54). The leave step clears what it wrote only for a member not in a locked slot (JQ54, B-M1).
+  - shortcut: there is no `_s` arm, so an untouched `subsurface_tint` in a fuzz-map set stays under the PBR pick. The `_s` suggestion is Low confidence and the recorder writes High ones only (accept is `None` or `High`; there is no Low or Medium mode), so today this bites only a value written another way. Upgrade: add the arm with `engine::suggest`'s rule for `_s` (follow-up F13).
+
+ARCHIVED (wording before the edit; superseded in part by Note PW, 2026-12-24)
+  - Leaving a PBR-family pick, for Auto or any shader outside the PBR family, reverts when the set still holds a fuzz map, or when a member listed in `auto_pbr` still holds what only this step writes (`pbr_fuzz` on a fuzz map, `pbr_albedo` on the Diffuse-slot member). A value changed since (an edit takes its key off `auto_pbr`) stays.
+
+ARCHIVED (wording before the edit; superseded in part by Note PW, 2026-12-24)
+  - Known leftovers: the leave step cannot tell its own `pbr_normal`/`pbr_emissive` from `pbr_follow`'s Switch writes (a rare chain leaves a `pbr_normal` in a vanilla set). `auto_pbr` can list the Diffuse-slot key. A fuzz map taken out of its set still writes `<base>_f.dds` (the M7 item above). Explicit PBR then a vanilla shader in a set with no fuzz map keeps FC1's PBR types on members other than the Normal slot (follow-up F13, the general R5 gap; JQ59 covers fuzz-map sets only; the Normal slot: JS6).
+
+ARCHIVED (wording before the edit; superseded in part by Note PW, 2026-12-24)
+  - The controller's ruling: an explicit pick outside the PBR family from a set read PBR gives an untouched recorded member, not in a locked slot, its vanilla counterpart: `vanilla_member_type`, the inverse of `pbr_member_type` (Diffuse-slot `pbr_albedo` → `diffuse`, `pbr_normal` → `normal`, `pbr_emissive` → `glow`).
+
+ARCHIVED (wording before the edit; superseded in part by Note PW, 2026-12-24)
+  - Ruling (same): its way back (`vanilla_back` in `untouched_for_shader`). Auto after a chosen vanilla shader clears an untouched `diffuse`, `normal` or `glow` (not in a locked slot), so the next settled plan records what Auto reads (FC1 R5's Auto rule). Without it, Glow then Auto left the set read PBR with a written `diffuse` (the Glow → Auto row of the RED test failed).
+
 ## Note JS — A set's normal: the bake reads any tangent-space normal, a shared one keeps its alpha (owner, 2026-11-18)
 
 ARCHIVED (superseded by NF-13, 2026-11-19)

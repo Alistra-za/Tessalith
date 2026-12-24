@@ -116,14 +116,18 @@ impl AppModel {
 
     /// The set's packed output key and its new recipe when its Diffuse-slot member `key` moves onto `skin_albedo`
     /// (`_rmaos` to RFAOS) or off it to another sub-type (`_rfaos` to RMAOS). A reset (`None`) changes nothing: it
-    /// falls back to the engine's suggestion, which is `skin_albedo` again while the set packs `_rfaos`.
+    /// falls back to the engine's suggestion, which is `skin_albedo` again while the set packs `_rfaos`. A second change
+    /// can come before the first one's plan lands, so the type and the recipe in `[files]` decide where one is written.
     fn packed_recipe_follow(
         &self,
         key: &str,
         new: Option<Subtype>,
         index: &dyn Fn() -> Arc<ViewIndex>,
     ) -> Option<(String, PackRecipe)> {
-        let (was, new) = (self.item(key)?.job.as_ref()?.profile.subtype, new?);
+        let (landed, new) = (self.item(key)?.job.as_ref()?.profile.subtype, new?);
+        let written = self.project.as_ref()?.file_value(key, "subtype");
+        let was = written.and_then(|v| serde_json::from_value(v).ok());
+        let was: Subtype = was.unwrap_or(landed);
         let (from, recipe) = match (was == Subtype::SkinAlbedo, new == Subtype::SkinAlbedo) {
             (false, true) => ("_rmaos", PackRecipe::Rfaos),
             (true, false) => ("_rfaos", PackRecipe::Rmaos),
@@ -146,7 +150,8 @@ impl AppModel {
             .into_iter()
             .flatten()
             .any(|s| s.role == RawMap::Rmaos);
-        (item.ends_with(from) && !pre_packed).then(|| (item.clone(), recipe))
+        let packed = self.packed_key_now(item);
+        (packed.ends_with(from) && !pre_packed).then_some((packed, recipe))
     }
 
     fn edit_subtype_alone(&mut self, label: &str, key: &str, new: Option<Subtype>) {
@@ -186,7 +191,7 @@ impl AppModel {
                 return;
             }
             // Note DU8: a sub-type the user chose is theirs: leaving Advanced Skin no longer reverts it.
-            s.edit_lists(|l| l.unlist_skin(&k));
+            s.edit_lists(|l| l.unlist_skin(&k, new));
             // Note JS5 (N-27): only the listed word itself takes the key off; another value is already the user's,
             // and the edit stays files-only.
             super::normal_follow::unlist_same(s, &k, new);

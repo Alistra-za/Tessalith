@@ -259,6 +259,15 @@ impl AppModel {
             .map_or(PackRecipe::Auto, |j| j.profile.packing.recipe)
     }
 
+    /// The key the packed output `packed_key` has once the plan on its way lands: the one its recipe names by now.
+    pub(super) fn packed_key_now(&self, packed_key: &str) -> String {
+        let recipe = || kind_of(self.explicit_recipe(packed_key));
+        match split_packed_key(packed_key).zip(self.plan_wait().then(recipe).flatten()) {
+            Some(((base, _), kind)) => format!("{base}_{}", kind.suffix()),
+            None => packed_key.to_string(),
+        }
+    }
+
     /// Fill (`Some`) or reset (`None`) one channel of the packed output `packed_key`, as one undo step. It edits
     /// `sdc.toml` only, so it works while `sdc-project.toml` is read-only.
     pub fn set_pack_fill(&mut self, packed_key: &str, role: RawMap, value: Option<u8>) {

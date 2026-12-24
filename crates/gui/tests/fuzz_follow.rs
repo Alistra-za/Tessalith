@@ -615,8 +615,8 @@ fn advanced_skin_then_pbr_gives_the_diffuse_pbr_albedo() {
     idle(&mut m);
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")));
     assert_eq!(
-        m.sets_doc.as_ref().unwrap().auto_skin().get(DIFFUSE),
-        Some(&"diffuse".to_string()),
+        m.sets_doc.as_ref().unwrap().auto_skin()[DIFFUSE].before,
+        Subtype::Diffuse,
         "the type before both picks"
     );
     assert_eq!(gui_subtype(&m, DIFFUSE), Some(Subtype::PbrAlbedo));
@@ -838,14 +838,8 @@ fn explicit_pbr_rows_with_no_fuzz_map_and_with_an_empty_was() {
     m.set_shader("m/rock01", Some(Shader::AdvancedSkin));
     idle(&mut m);
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("skin_albedo")));
-    assert_eq!(
-        m.sets_doc
-            .as_ref()
-            .unwrap()
-            .auto_skin()
-            .get(DIFFUSE)
-            .map(String::as_str),
-        Some(""),
+    assert!(
+        !m.sets_doc.as_ref().unwrap().auto_skin()[DIFFUSE].written,
         "nothing was written before the skin pick"
     );
     m.set_shader("m/rock01", Some(Shader::Pbr));
@@ -858,7 +852,7 @@ fn explicit_pbr_rows_with_no_fuzz_map_and_with_an_empty_was() {
 }
 
 /// Final review B-M1 (ruling R1 on the leave arm): a member the PBR pick wrote and whose slot is pinned afterwards
-/// keeps its type on leaving PBR, and its key stays in `auto_pbr`.
+/// keeps its type on leaving PBR, and the record of its old type stays.
 #[test]
 fn leaving_pbr_keeps_a_value_whose_slot_was_pinned_after_the_pick() {
     let d = tempfile::tempdir().unwrap();
@@ -871,13 +865,15 @@ fn leaving_pbr_keeps_a_value_whose_slot_was_pinned_after_the_pick() {
     m.set_shader("m/rock01", Some(Shader::Pbr));
     idle(&mut m);
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")));
-    assert!(auto_pbr(&m).contains(DIFFUSE));
+    let record = |m: &AppModel| m.sets_doc.as_ref().unwrap().auto_skin().remove(DIFFUSE);
+    let was = record(&m);
+    assert!(was.is_some());
     m.set_slot_lock("m/rock01", 1, true).unwrap();
     idle(&mut m);
     m.set_shader("m/rock01", None);
     idle(&mut m);
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")));
-    assert!(auto_pbr(&m).contains(DIFFUSE));
+    assert_eq!(record(&m), was);
 }
 
 /// Final review B-M1, the fuzz arm's lock filter (ruling R1): an Auto-PBR set's fuzz map fills the Fuzz slot (7);

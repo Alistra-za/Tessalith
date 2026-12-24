@@ -993,6 +993,44 @@ fn a_type_change_whose_recipe_cannot_follow_is_refused_as_a_whole() {
     none_failed(failed);
 }
 
+/// The SHADER-EXTRA-MAP row of such a texture: its Change type button is off, with the reason of the Texture type row.
+#[test]
+fn change_type_is_off_where_the_recipe_cannot_follow() {
+    use sdc_gui::model::bottom::{problems, Fix, ProblemsFilter};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = zinc(d.path());
+    let set = {
+        let views = sdc_gui::model::sets::views(&m);
+        let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
+        v.expect("premise: a set").id.clone()
+    };
+    m.edit_docs("t", None, true, |p, s| {
+        p.set_file_value("pbr/zinc_rmaos", "packing.recipe", &json!("rmaos"));
+        s.set_shader(&set, Some(engine::shader::Shader::AdvancedSkin));
+    });
+    idle(&mut m);
+    let rows = problems(&m);
+    let named = rows.iter().find_map(|p| match &p.fix {
+        Some(Fix::ChangeType {
+            item, name, off, ..
+        }) if item == ZINC => Some((name, *off)),
+        _ => None,
+    });
+    let (name, off) = named.expect("the row");
+    assert_eq!(off, Some(NAME_TAKEN));
+    let name = name.clone();
+    m.open_problems(Some(ProblemsFilter::Set(set)));
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1400.0, 900.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+    h.run();
+    use egui_kittest::kittest::{NodeT, Queryable};
+    assert!(h.get_by_label(&name).accesskit_node().is_disabled());
+}
+
 /// Operation counts of a bulk edit over many sets. Catches a search of every set for each texture, an index of the sets
 /// built for each, and a search of every refusal for each planned write.
 #[test]

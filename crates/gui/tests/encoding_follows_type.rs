@@ -124,14 +124,15 @@ fn a_texture_in_a_locked_slot_is_reset_too() {
     let (mut m, set) = grass_with(d.path(), Some(LINEAR));
     assert_eq!(
         m.run_menu(MenuAction::SlotLock {
-            set: set.clone(),
+            set,
             n: 1,
             on: true
         }),
         None
     );
     idle(&mut m);
-    m.set_shader(&set, Some(Shader::Pbr));
+    // A pick leaves a pinned diffuse's type (Note PW); the Texture type row changes it.
+    m.set_field(KEY, "subtype", json!("pbr_albedo"));
     idle(&mut m);
     // Note JG3: a lock no longer keeps a pair the type does not allow.
     assert_eq!(file(&m, "format"), None);
