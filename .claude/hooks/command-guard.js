@@ -136,7 +136,7 @@ function exeIndex(toks) {
 
 // Parked worktrees the owner keeps: a path or branch that ends in one of these names.
 const KEEP = /(^|[\\/])(feat[\\/])?(plain-normal-pbr|review-e-problems)[\\/]?$/i;
-const PUSH_OK = /^(main|master|release\/.+|nif\/.+)$/;
+const PUSH_OK = /^(main|master|release\/.+|nif\/.+|test\/.+)$/;
 const TRIPLE = 'x86_64-pc-windows-msvc';
 
 // The checkout `dir` belongs to: the nearest folder at or above it holding `.git` (a folder, or a worktree's file).
