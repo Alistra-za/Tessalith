@@ -1314,6 +1314,9 @@ ARCHIVED (superseded by Note NU, 2026-12-13)
 ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
 - Encoding follows type; a format the type does not allow never stays (on open, after undo, past a lock), and a grey map is BC4 or R8 in the GUI. [Z11, JG]
 
+ARCHIVED (wording before the edit; superseded in part by Note RB, 2026-12-24)
+- Review opens at 40 % of the window height (`bottom-review`); under 1200 pt its sections stack in one scroll area. Headings carry counts (`Blockers (n)`, `Undecided (n)`; a missing export folder is a blocker). The footer's NIF and JSON lists share one scroll area of at most a third of the tab (`show_rows`). Also export as, folder names and Skip these sets are under Options. [FB10, FB4, FC14, JY5]
+
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
 ARCHIVED (superseded by Note GT, 2026-11-06)

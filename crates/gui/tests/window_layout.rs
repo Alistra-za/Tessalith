@@ -22,6 +22,7 @@ fn full() -> LayoutSettings {
             maximized: true,
         }),
         widths: [("textures".to_string(), 410.0), ("sets".to_string(), 275.5)].into(),
+        bottom_height: Some(333.0),
         meshes_view: true,
         filters: vec![
             "warnings".into(),
@@ -95,6 +96,7 @@ fn a_bad_value_is_ignored_on_its_own() {
         r#"
 live_encode = true
 [layout]
+bottom_height = 1.0e9
 meshes_view = true
 filters = ["warnings", "bogus", 7, "failed"]
 preview_channel = 99
@@ -133,6 +135,7 @@ radius = 0.0
         [("sets".to_string(), 300.0)].into(),
         "width < 200, text, unknown names and absurd widths are dropped"
     );
+    assert_eq!(l.bottom_height, None, "an absurd height is ignored");
     assert_eq!(l.window, None, "a window with a bad field is ignored");
     let look = l.look.clone().expect("the look table is read");
     assert_eq!(look.grey, None, "folded into bg on load");

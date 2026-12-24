@@ -327,7 +327,12 @@ pub const SCREENS: &[Screen] = &[
     Screen {
         name: "review tab with Options open",
         fixture: "demo",
-        open: |h| model(h).open_review(),
+        open: |h| {
+            // Dragged taller than the default, so the walk sees the Also folders controls without scrolling.
+            let height = h.ctx.content_rect().height() * 0.4;
+            sdc_gui::ui::bottom::restore_height(&h.ctx, height);
+            model(h).open_review()
+        },
         steps: &[r#"{"op":"click","at":{"starts":"Options","role":"DisclosureTriangle"}}"#],
         act: None,
         marker: &[has("What will be written"), has("Also export as")],

@@ -17772,7 +17772,7 @@ fn the_bottom_panel_is_capped_only_in_the_meshes_view_with_a_nif() {
     let frame = h
         .get_by_label(sdc_gui::model::viewport3d::FRAME_LABEL)
         .rect();
-    assert!(frame.height() >= 159.5, "40 % Review: preview {frame:?}");
+    assert!(frame.height() >= 159.5, "default height: preview {frame:?}");
     let tall = |h: &mut AppH| {
         set_review_rect(h, (w, hgt), 600.0);
         h.run_steps(8);
@@ -18195,7 +18195,7 @@ fn the_first_pass_puts_no_part_of_the_editor_under_the_footer() {
 }
 
 fn review_height(h: &AppH) -> f32 {
-    support::panel(&h.ctx, "bottom-review").height()
+    support::panel(&h.ctx, "bottom").height()
 }
 
 /// Writes Review's panel rect, `review_h` px tall at the foot of a `w` x `hgt` window, as a drag of its edge would;
@@ -18206,14 +18206,59 @@ fn set_review_rect(h: &AppH, (w, hgt): (f32, f32), review_h: f32) -> egui::Rect 
         egui::pos2(8.0, hgt - review_h),
         egui::vec2(w - 16.0, review_h),
     );
-    let review_id = sdc_gui::ui::panel_ids::panel_id(&h.ctx, "bottom-review")
-        .expect("the Review panel was built");
+    let review_id =
+        sdc_gui::ui::panel_ids::panel_id(&h.ctx, "bottom").expect("the Review panel was built");
     h.ctx
         .data_mut(|d| d.insert_persisted(review_id, PanelState { outer_rect: r }));
     r
 }
 
-/// Note FI18 (2): Review's 40 % default obeys the cap too. At 1536x600 the default (240) is over it.
+/// Note RB: with a NIF open in Meshes the panel's top edge is the same on every tab, at the default height, after a drag
+/// and at the cap, and a height under the cap is the same in Textures.
+#[test]
+fn every_tab_has_one_height_in_the_meshes_view_too() {
+    use sdc_gui::model::bottom::BottomTab;
+    let (w, hgt) = (1536.0, 864.0);
+    app_data();
+    let t = tempfile::tempdir().unwrap();
+    let mut model = support::opened(&t.path().join("mod"));
+    model.messages.clear();
+    let (_d, mut h) = in_the_meshes_view_sized(model, 1, egui::vec2(w, hgt));
+    h.state_mut().model.open_review();
+    let edges = |h: &mut AppH| {
+        [
+            BottomTab::Problems,
+            BottomTab::Review,
+            BottomTab::Messages,
+            BottomTab::Files,
+        ]
+        .map(|tab| {
+            h.state_mut().model.messages.clear();
+            h.state_mut().model.show_tab(tab);
+            h.run_steps(4);
+            h.get_by_label("▼").rect().top()
+        })
+    };
+    let same = |e: [f32; 4]| e.iter().all(|x| (x - e[0]).abs() <= 1.0);
+    let fresh = edges(&mut h);
+    assert!(same(fresh), "at the default height: {fresh:?}");
+    for height in [200.0, 600.0] {
+        set_review_rect(&h, (w, hgt), height);
+        let meshes = edges(&mut h);
+        assert!(same(meshes), "{height} px in Meshes: {meshes:?}");
+        sdc_gui::ui::header::set_meshes_view(&h.ctx, false);
+        let textures = edges(&mut h);
+        assert!(same(textures), "{height} px in Textures: {textures:?}");
+        assert_eq!(review_height(&h), height, "in Textures");
+        if height == 200.0 {
+            assert!(same([meshes[0], textures[0], meshes[0], meshes[0]]));
+        }
+        sdc_gui::ui::header::set_meshes_view(&h.ctx, true);
+        h.run_steps(4);
+    }
+}
+
+/// Note FI18 (2): the default height obeys the cap too. At 1536x600 the default (240) is over it.
 #[test]
 fn reviews_default_height_obeys_the_meshes_cap() {
     app_data();

@@ -51,6 +51,8 @@ fn reviewing(d: &Path) -> Harness<'static, AppModel> {
         })
         .with_size(egui::vec2(1100.0, 900.0))
         .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+    // Tall enough to hold the inner list's first row under its label after the outer area scrolled back.
+    sdc_gui::ui::bottom::restore_height(&h.ctx, 360.0);
     h.run();
     assert!(h.state_mut().wait_idle(WAIT));
     h.run();

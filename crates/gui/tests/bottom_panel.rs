@@ -116,6 +116,122 @@ fn at_1280x800_with_the_panel_open_the_columns_keep_their_minimums() {
     );
 }
 
+// ---- Note RB: one height for every tab ----
+
+const TABS: [BottomTab; 4] = [
+    BottomTab::Problems,
+    BottomTab::Review,
+    BottomTab::Messages,
+    BottomTab::Files,
+];
+
+/// An opened folder with Review open, no message and nothing exported, so Messages and Files hold less than the panel.
+fn one_height_harness(dir: &std::path::Path, size: egui::Vec2) -> Harness<'static, AppModel> {
+    let mut m = opened(dir);
+    m.open_review();
+    m.messages.clear();
+    harness_at(m, size)
+}
+
+/// The top of the open panel's ▼, which sits at the same distance from the panel's top edge on every tab.
+fn edge_on(h: &mut Harness<'static, AppModel>, tab: BottomTab) -> f32 {
+    h.state_mut().show_tab(tab);
+    h.run_steps(4);
+    h.get_by_label("▼").rect().top()
+}
+
+#[track_caller]
+fn assert_one_edge(h: &mut Harness<'static, AppModel>, tabs: &[BottomTab], want: f32, when: &str) {
+    let got: Vec<_> = tabs.iter().map(|&t| (t, edge_on(h, t))).collect();
+    assert!(
+        got.iter().all(|(_, e)| (e - want).abs() <= 1.0),
+        "{when}: want {want}, got {got:?}"
+    );
+}
+
+/// Drags the top edge of the panel, open on `tab`, by `dy` (down is positive).
+fn drag_edge(h: &mut Harness<'static, AppModel>, tab: BottomTab, dy: f32) {
+    edge_on(h, BottomTab::Files);
+    let lead = h.get_by_label("▼").rect().top() - outer(h, "bottom").top();
+    let from = egui::pos2(600.0, edge_on(h, tab) - lead);
+    let to = from + egui::vec2(0.0, dy);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(2);
+    h.event(button(from, true));
+    h.run_steps(2);
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(2);
+    h.event(button(to, false));
+    h.run_steps(4);
+}
+
+/// Note RB: before any drag every tab opens at a third of the window's height, at least 240 px, whichever tab is first.
+#[test]
+fn every_tab_opens_the_panel_at_one_default_height() {
+    let d = tempfile::tempdir().unwrap();
+    for (height, want) in [(900.0, 300.0), (600.0, 240.0)] {
+        for first in TABS {
+            let mut h = one_height_harness(d.path(), egui::vec2(1280.0, height));
+            let edge = edge_on(&mut h, first);
+            assert_one_edge(&mut h, &TABS, edge, &format!("{first:?} first at {height}"));
+            let got = outer(&h, "bottom").height();
+            assert!((got - want).abs() <= 1.0, "{first:?} at {height}: {got}");
+        }
+    }
+}
+
+/// Note RB: a drag on one tab, either way, holds on every tab, after Review closes and after the panel was collapsed.
+#[test]
+fn a_drag_on_one_tab_holds_on_every_tab() {
+    let d = tempfile::tempdir().unwrap();
+    for tab in [BottomTab::Review, BottomTab::Files] {
+        for dy in [-120.0, 80.0] {
+            let mut h = one_height_harness(d.path(), egui::vec2(1280.0, 900.0));
+            let before = edge_on(&mut h, tab);
+            drag_edge(&mut h, tab, dy);
+            let edge = h.get_by_label("▼").rect().top();
+            assert!((edge - before - dy).abs() <= 2.0, "{before} -> {edge}");
+            assert_one_edge(&mut h, &TABS, edge, &format!("{tab:?} dragged by {dy}"));
+            h.state_mut().close_review();
+            let left = [BottomTab::Problems, BottomTab::Messages, BottomTab::Files];
+            assert_one_edge(&mut h, &left, edge, "after closing Review");
+            h.state_mut().collapse_bottom();
+            h.run_steps(4);
+            assert!(h.query_by_label("▼").is_none(), "collapsed");
+            assert_one_edge(&mut h, &left, edge, "opened again");
+        }
+    }
+}
+
+/// Note RB: the lowest height a drag reaches is the same on every tab, and Review's footer still fits in it.
+#[test]
+fn the_lowest_height_is_the_same_on_every_tab() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = one_height_harness(d.path(), egui::vec2(1280.0, 800.0));
+    // The footer's one optional line, so it is at its tallest.
+    h.state_mut().reencode_all = true;
+    drag_edge(&mut h, BottomTab::Problems, 400.0);
+    let edge = h.get_by_label("▼").rect().top();
+    assert_one_edge(&mut h, &TABS, edge, "dragged to the bottom");
+    edge_on(&mut h, BottomTab::Review);
+    let text = h.state().review_button_text();
+    let export = h
+        .get_by_role_and_label(egui::accesskit::Role::Button, &text)
+        .rect();
+    let (panel, footer) = (outer(&h, "bottom"), outer(&h, "review-footer"));
+    assert!(panel.contains_rect(export), "{export:?} in {panel:?}");
+    assert!(
+        footer.top() > edge,
+        "the footer {footer:?} is over the tabs"
+    );
+}
+
 // ---- Task 1.6: the Problems tab, click-throughs and green dots ----
 
 /// Every item of a PBR project carries exactly `ws` as its warnings (copy of set_editor_ui.rs, K16).

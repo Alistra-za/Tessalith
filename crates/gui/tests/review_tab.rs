@@ -612,7 +612,7 @@ fn the_edited_json_is_listed_without_a_question() {
 /// The clipped (clickable) rect of the widget labelled `label`, from the last pass.
 fn hit_rect(h: &Harness<'static, AppModel>, label: &str) -> egui::Rect {
     // The Files column lists the same names above the panel: take the one inside the Review panel.
-    let panel = support::panel(&h.ctx, "bottom-review");
+    let panel = support::panel(&h.ctx, "bottom");
     let rect = h
         .query_all_by_label(label)
         .map(|n| n.rect())
@@ -796,13 +796,43 @@ fn review_at(dir: &std::path::Path, size: egui::Vec2) -> Harness<'static, AppMod
     h
 }
 
-/// Note FB10: Review opens at 40 % of the window's height while the user has not resized it.
+/// Note RB: Review opens at the panel's one default, a third of the window's height, while the user has not resized it.
 #[test]
-fn review_opens_at_least_40_percent_tall() {
+fn review_opens_at_a_third_of_the_window() {
     let d = tempfile::tempdir().unwrap();
     let h = review_at(d.path(), egui::vec2(1400.0, 864.0));
-    let p = support::panel(&h.ctx, "bottom-review");
-    assert!(p.height() >= 0.4 * 864.0 - 1.0, "{p:?}");
+    let p = support::panel(&h.ctx, "bottom");
+    assert!((p.height() - 288.0).abs() <= 1.0, "{p:?}");
+}
+
+/// Note RB: at 1280x800 the default height keeps Review usable: every footer control is inside the panel, and a column
+/// longer than its room scrolls above the footer.
+#[test]
+fn review_is_usable_at_the_default_height_at_1280x800() {
+    let d = tempfile::tempdir().unwrap();
+    support::write_undecided_pngs(d.path(), 12);
+    let h = review_at(d.path(), egui::vec2(1280.0, 800.0));
+    assert!(h.state().undecided() >= 12, "premise: a long column");
+    let (panel, footer) = (
+        support::panel(&h.ctx, "bottom"),
+        support::panel(&h.ctx, "review-footer"),
+    );
+    let export = h.state().review_button_text();
+    for (role, name) in [
+        (Role::CheckBox, OPT_OUT_TICK),
+        (Role::Button, "Close"),
+        (Role::Button, export.as_str()),
+    ] {
+        let r = h.get_by_role_and_label(role, name).rect();
+        assert!(panel.contains_rect(r), "{name} {r:?} outside {panel:?}");
+    }
+    let undecided = h.get_by_label_contains("Undecided (").rect();
+    let bar = h
+        .query_all_by_role(Role::ScrollBar)
+        .map(|n| n.rect())
+        .find(|r| r.top() >= undecided.bottom() - 1.0 && r.bottom() <= footer.top() + 1.0)
+        .expect("the Undecided column's scroll bar, above the footer");
+    assert!(bar.height() >= 60.0, "room for three rows: {bar:?}");
 }
 
 /// Note FB10: under 1200 px the columns stack in one scroll area; wider, they sit side by side.
@@ -846,8 +876,8 @@ fn a_review_resize_sticks_across_a_tab_switch() {
     use egui::containers::panel::PanelState;
     let d = tempfile::tempdir().unwrap();
     let mut h = review_at(d.path(), egui::vec2(1400.0, 864.0));
-    let id = sdc_gui::ui::panel_ids::panel_id(&h.ctx, "bottom-review")
-        .expect("the Review panel was built");
+    let id =
+        sdc_gui::ui::panel_ids::panel_id(&h.ctx, "bottom").expect("the Review panel was built");
     let height =
         |h: &Harness<'static, AppModel>| PanelState::load(&h.ctx, id).unwrap().outer_rect.height();
     let before = height(&h);
@@ -905,7 +935,7 @@ fn reviews_opt_out_tick_sets_the_project_key() {
 fn reviews_opt_out_tick_sits_left_of_close_inside_the_footer() {
     let d = tempfile::tempdir().unwrap();
     let h = review_at(d.path(), egui::vec2(1100.0, 864.0));
-    let panel = support::panel(&h.ctx, "bottom-review");
+    let panel = support::panel(&h.ctx, "bottom");
     let tick = h.get_by_role_and_label(Role::CheckBox, OPT_OUT_TICK).rect();
     let close = h.get_by_role_and_label(Role::Button, "Close").rect();
     let export_text = h.state().review_button_text();

@@ -231,6 +231,7 @@ pub struct Probe {
     states: [Option<bool>; 3],
     ppp: Option<f32>,
     widths: [Option<f32>; WIDTH_IDS.len()],
+    bottom_height: Option<f32>,
     meshes_view: bool,
     filter: Filter,
     prefs: ColumnPrefs,
@@ -269,6 +270,7 @@ pub fn probe(
         states,
         ppp,
         widths: WIDTH_IDS.map(|n| panel_width(ctx, n)),
+        bottom_height: crate::ui::bottom::chosen_height(ctx),
         meshes_view: crate::ui::header::meshes_view_active(ctx),
         filter: filter.clone(),
         prefs: *prefs,
@@ -306,6 +308,7 @@ pub fn capture(
             l.widths.insert(name.to_string(), w);
         }
     }
+    l.bottom_height = crate::ui::bottom::chosen_height(ctx).or(prev.bottom_height);
     l.meshes_view = crate::ui::header::meshes_view_active(ctx);
     // Only hide-helpers is kept; the status pills start off after a restart (review E19).
     l.filters = if filter.hide_helpers {
@@ -429,7 +432,7 @@ fn window_now(ctx: &egui::Context, prev: Option<WindowSettings>) -> Option<Windo
     }
 }
 
-/// Puts the saved arrangement into egui before the first frame: the panel widths and the Textures | Meshes view.
+/// Puts the saved arrangement into egui before the first frame: the panel sizes and the Textures | Meshes view.
 pub fn restore_ctx(ctx: &egui::Context, l: &LayoutSettings, project_open: bool) {
     for (name, w) in &l.widths {
         if matches!(name.as_str(), "textures" | "sets") {
@@ -437,6 +440,9 @@ pub fn restore_ctx(ctx: &egui::Context, l: &LayoutSettings, project_open: bool) 
         } else {
             panel_ids::restore_size(ctx, name.as_str(), *w);
         }
+    }
+    if let Some(h) = l.bottom_height {
+        crate::ui::bottom::restore_height(ctx, h);
     }
     crate::ui::header::set_meshes_view(ctx, project_open && l.meshes_view);
     for n in DETAILS_NAMES {

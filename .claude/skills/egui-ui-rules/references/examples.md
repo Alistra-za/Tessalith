@@ -30,7 +30,15 @@ if !model.bottom.open {
     panel_ids::bottom(ui, "bottom-strip").show(ui, |ui| { ui.horizontal(|ui| tab_buttons(ui, model)); });
     return;
 }
-panel_ids::bottom(ui, "bottom").resizable(true).default_size(240.0).show(ui, |ui| { /* tabs + body */ });
+// One salt for every tab. The panel stores the height of what it holds, so the body draws in a child Ui and the panel
+// takes exactly the room it had: a short tab does not change the height the others share.
+panel_ids::bottom(ui, "bottom").resizable(true).default_size(height).show(ui, |ui| {
+    /* tabs */
+    let room = ui.available_rect_before_wrap();
+    let body = &mut ui.new_child(egui::UiBuilder::new().max_rect(room));
+    /* the open tab, in `body` */
+    ui.advance_cursor_after_rect(room);
+});
 ```
 
 ## 2. A resizable column: range, chosen width, truncation, blur on press

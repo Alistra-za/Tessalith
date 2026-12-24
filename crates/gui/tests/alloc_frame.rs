@@ -1427,6 +1427,8 @@ fn a_settled_review_over_many_json_files_copies_no_line() {
     m.open_review();
     assert!(m.review_json_shared().len() >= 100, "too few JSON lines");
     let mut h = app_harness::harness(m);
+    // The panel height the budget was measured at: a lower panel shows more of the tiles and set cards above it.
+    sdc_gui::ui::bottom::restore_height(&h.ctx, 360.0);
     app_harness::quiet(&mut h);
     let before = sdc_gui::model::hot_calls(sdc_gui::model::Hot::JsonCopies);
     let calls = five_frames(&mut h);

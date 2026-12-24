@@ -629,6 +629,71 @@ fn reopening_a_project_restores_the_saved_meshes_view() {
     h.get_by_label("Save");
 }
 
+/// Note RB: the height a drag gave the bottom panel is in gui.toml and comes back after a restart, on Review too. A
+/// height nobody dragged is not saved, so the next start works out its own default.
+#[test]
+fn a_dragged_bottom_panel_height_survives_a_restart() {
+    use sdc_gui::model::bottom::BottomTab;
+    use sdc_gui::settings::GuiSettings;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("gui.toml");
+    let project = d.path().join("mod");
+    let height = |h: &app_harness::H| support::panel(&h.ctx, "bottom").height();
+    let restarted = |old: &app_harness::H| {
+        old.state().model.settings.save(&file).unwrap();
+        let (saved, err) = GuiSettings::load(&file);
+        assert_eq!(err, None);
+        let mut m = support::opened(&project);
+        m.settings = saved;
+        m.open_review();
+        let mut h = app_harness::restored_harness(m);
+        app_harness::settle(&mut h, 3);
+        // Files is drawn by the one panel id whatever Review uses.
+        h.state_mut().model.show_tab(BottomTab::Files);
+        app_harness::settle(&mut h, 3);
+        h
+    };
+    let mut h = app_harness::plain_harness(support::opened(&project));
+    h.state_mut().model.show_tab(BottomTab::Files);
+    app_harness::settle(&mut h, 3);
+    let first = height(&h);
+    let fresh = restarted(&h);
+    assert!((height(&fresh) - first).abs() <= 1.0, "nothing dragged");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("bottom_height"), "not dragged: {text}");
+
+    let from = egui::pos2(700.0, support::panel(&h.ctx, "bottom").top());
+    let to = from - egui::vec2(0.0, 100.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    for e in [
+        egui::Event::PointerMoved(from),
+        button(from, true),
+        egui::Event::PointerMoved(to),
+        button(to, false),
+    ] {
+        h.event(e);
+        h.run_steps(2);
+    }
+    app_harness::settle(&mut h, 3);
+    let dragged = height(&h);
+    assert!(
+        (dragged - first - 100.0).abs() <= 2.0,
+        "premise: {first} -> {dragged}"
+    );
+    let again = restarted(&h);
+    assert!(
+        (height(&again) - dragged).abs() <= 1.0,
+        "dragged to {dragged}, {} after the restart",
+        height(&again)
+    );
+}
+
 #[test]
 fn the_meshes_view_with_no_project_keeps_its_list_and_a_banner() {
     use sdc_gui::model::picker::{PickerBackend, PickerSpec};
@@ -1534,13 +1599,13 @@ fn archives_draws_no_review_export() {
     let mut h = app_harness::plain_harness(m);
     app_harness::settle(&mut h, 3);
     assert!(
-        in_panel(&h, "bottom-review", &export),
+        in_panel(&h, "bottom", &export),
         "premise: Review draws {export}"
     );
     enter_archives(&mut h);
     app_harness::settle(&mut h, 3);
     assert!(
-        !in_panel(&h, "bottom-review", &export),
+        !in_panel(&h, "bottom", &export),
         "Review's Export is drawn in Archives"
     );
     assert!(h.state().model.export.running.is_none(), "nothing exports");
@@ -1734,7 +1799,7 @@ fn archives_keeps_the_review_footer_reason() {
     let mut h = app_harness::plain_harness(m);
     app_harness::settle(&mut h, 3);
     let shown = |h: &app_harness::H| {
-        let area = support::panel(&h.ctx, "bottom-review");
+        let area = support::panel(&h.ctx, "bottom");
         h.query_all_by_label(&why)
             .filter(|n| area.contains_rect(n.rect()))
             .count()

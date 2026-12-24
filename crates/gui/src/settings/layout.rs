@@ -166,6 +166,9 @@ pub struct LayoutSettings {
     /// Panel widths in points, by [`WIDTH_IDS`] name.
     #[serde(deserialize_with = "lenient_widths")]
     pub widths: BTreeMap<String, f32>,
+    /// The height in points the user dragged the bottom panel to (Note RB); none before any drag.
+    #[serde(deserialize_with = "lenient")]
+    pub bottom_height: Option<f32>,
     /// The Meshes view instead of the Textures view.
     #[serde(deserialize_with = "lenient")]
     pub meshes_view: bool,
@@ -222,6 +225,7 @@ impl Default for LayoutSettings {
         LayoutSettings {
             window: None,
             widths: BTreeMap::new(),
+            bottom_height: None,
             meshes_view: false,
             filters: vec![],
             filter_subtype: None,
@@ -255,6 +259,7 @@ impl LayoutSettings {
         self.widths.retain(|k, w| {
             WIDTH_IDS.contains(&k.as_str()) && sane(*w, WIDTH_RANGE.0, WIDTH_RANGE.1)
         });
+        self.bottom_height = self.bottom_height.filter(|h| sane(*h, 100.0, 8000.0));
         let mut seen: Vec<String> = vec![];
         self.filters.retain(|f| {
             let keep = FILTER_NAMES.contains(&f.as_str()) && !seen.contains(f);

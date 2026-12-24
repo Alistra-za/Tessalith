@@ -26,7 +26,7 @@ The line under the header is the [status line](GUI-Main-Window.md#status-line-an
 
 ## The bottom panel
 
-Click a tab to open the panel on it. Click the tab that is showing, or the **▼** at the right, to collapse it. Drag its top edge to resize.
+Click a tab to open the panel on it. Click the tab that is showing, or the **▼** at the right, to collapse it. Drag its top edge to resize: every tab has the same height, and Tessalith keeps it after a restart. <!-- D:RB1,RB4 -->
 
 ### Messages
 

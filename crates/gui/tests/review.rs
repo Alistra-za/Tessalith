@@ -651,7 +651,7 @@ fn review_has_no_pgpatcher_question() {
 /// The labels of the widgets Review draws, sorted: the tab's panel rect, every role that carries text. Paths under
 /// `skip` (the test's temp folder) show it as `<tmp>`.
 fn review_labels(h: &Harness<'static, AppModel>, skip: &str) -> Vec<String> {
-    let panel = support::panel(&h.ctx, "bottom-review");
+    let panel = support::panel(&h.ctx, "bottom");
     // The Sets list scrolls under this panel: a card or the drop hint scrolled out of view still has a box in the
     // panel's rect once the cards are tall enough (Note HP). Everything under the Sets column's own node is left out.
     let sets = support::panel(&h.ctx, "sets");
@@ -753,7 +753,8 @@ fn review_has_no_half_size_or_stale_group() {
         .with_context_setup(|ctx| {
             sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
         })
-        .with_size(egui::vec2(1500.0, 900.0))
+        // Tall, so the footer's list, at most a third of the tab, holds every row.
+        .with_size(egui::vec2(1500.0, 1080.0))
         .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
     h.run();
     let skip = d.path().to_string_lossy().into_owned();

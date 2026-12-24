@@ -48,6 +48,7 @@
   - An `sdc.toml` that isn't valid TOML, or that has a newer schema version, stops planning until it is repaired. The GUI used to plan the folder with default settings.
   - A preset that was refused for such a setting now loads, and its suffix aliases count. Files with those suffixes can get another type and output name than before.
   - An edit of a project leaves other settings that can't be used as they are, with their comments, or says which one is in the way.
+- The bottom panel has one height for all its tabs, so it no longer jumps when you switch between Problems, Review, Messages and Files. A height you drag it to is kept after a restart.
 
 ## 3.6.0
 

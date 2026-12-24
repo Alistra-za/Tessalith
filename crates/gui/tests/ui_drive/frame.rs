@@ -97,7 +97,7 @@ impl Snapshot {
 }
 
 /// The panels `Snapshot::panels` looks for (`ui::panel_ids` salts); "centre" is read from `ui::centre_rect`.
-const PANEL_NAMES: [&str; 24] = [
+const PANEL_NAMES: [&str; 23] = [
     "header",
     "status",
     "textures",
@@ -107,7 +107,6 @@ const PANEL_NAMES: [&str; 24] = [
     "sets-strip",
     "bottom",
     "bottom-strip",
-    "bottom-review",
     "review-footer",
     "preview-settings",
     "preview-settings-strip",
