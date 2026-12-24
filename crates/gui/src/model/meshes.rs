@@ -32,33 +32,9 @@ pub mod pg_entries;
 pub mod skin_preview;
 pub mod txst_preview;
 pub mod worklist;
+pub use nif::material::SHADER_TYPES;
 pub use nif_edit::NifReviewRow;
 pub use worklist::{NifLevel, NifProblem, NifTab};
-
-/// BSLightingShaderProperty shader type names, by number (`skyrim_conventions.md` §8, from nif.xml).
-pub const SHADER_TYPES: [&str; 21] = [
-    "Default",
-    "Environment Map",
-    "Glow Shader",
-    "Parallax",
-    "Face Tint",
-    "Skin Tint",
-    "Hair Tint",
-    "Parallax Occ",
-    "Multitexture Landscape",
-    "LOD Landscape",
-    "Snow",
-    "MultiLayer Parallax",
-    "Tree Anim",
-    "LOD Objects",
-    "Sparkle Snow",
-    "LOD Objects HD",
-    "Eye Envmap",
-    "Cloud",
-    "LOD Landscape Noise",
-    "Multitexture Landscape LOD Blend",
-    "FO4 Dismemberment",
-];
 
 /// `Environment Map`, without its number (the hover says it); an unknown number shows as `type N`.
 pub fn shader_type_name(t: u32) -> String {

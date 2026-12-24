@@ -347,3 +347,57 @@ fn text_keys_cannot_amplify_one_large_string() {
         .collect();
     assert_eq!(ptrs.len(), 1);
 }
+
+/// Particle controllers are ordinary blocks that nothing here reads: the chain ends there without a problem.
+#[test]
+fn a_particle_controller_ends_the_chain_without_a_problem() {
+    let file = |kind: &str| {
+        let mut n = builder::Nif::new(100);
+        n.block(
+            "BSLightingShaderPropertyFloatController",
+            scenes::ctrl_body(1, 0x48, -1, builder::W::default().i32(-1).u32(9)),
+        );
+        n.block(kind, scenes::ctrl_body(-1, 0x48, -1, builder::W::default()));
+        n.bytes()
+    };
+    for (kind, problems) in [("NiPSysUpdateCtlr", 0), ("NiNode", 1)] {
+        let b = file(kind);
+        let h = nif::header::Header::parse(&b).unwrap();
+        let mut p = vec![];
+        assert_eq!(nif::ctrl::chain(&h, &b, 0, &mut p), [0]);
+        assert_eq!(p.len(), problems, "{kind}: {p:?}");
+    }
+}
+
+#[test]
+fn a_broken_chain_behind_a_particle_controller_is_a_problem() {
+    let file = |next: i32, cut: bool| {
+        let mut n = builder::Nif::new(100);
+        n.block(
+            "BSLightingShaderPropertyFloatController",
+            scenes::ctrl_body(1, 0x48, -1, builder::W::default().i32(-1).u32(9)),
+        );
+        let mut body = scenes::ctrl_body(next, 0x48, -1, builder::W::default());
+        if cut {
+            body.truncate(4);
+        }
+        n.block("NiPSysUpdateCtlr", body);
+        n.block("NiNode", vec![0; 26]);
+        n.bytes()
+    };
+    // The end, a missing block, a block that is no controller, a loop, a cut block.
+    for (next, cut, problems) in [
+        (-1, false, 0),
+        (99, false, 1),
+        (-2, false, 1),
+        (2, false, 1),
+        (0, false, 1),
+        (-1, true, 1),
+    ] {
+        let b = file(next, cut);
+        let h = nif::header::Header::parse(&b).unwrap();
+        let mut p = vec![];
+        assert_eq!(nif::ctrl::chain(&h, &b, 0, &mut p), [0]);
+        assert_eq!(p.len(), problems, "{next} {cut}: {p:?}");
+    }
+}

@@ -1,0 +1,156 @@
+//! What the NIF commands answer with. Plain data that uses serde alone, so that `sdc`, which prints it, needs neither
+//! the `nif` crate nor this one (Note KB).
+use serde::{Deserialize, Serialize};
+
+/// The command can't start; nothing was written. `word` may be a misspelling of one of `known`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    pub text: String,
+    pub word: String,
+    pub known: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Done {
+    /// 0 done; 1 a file failed or was kept, or the command was cancelled; 4 `check` found an error.
+    pub exit_code: i32,
+    /// Files looked at, failed ones included.
+    pub files: usize,
+    /// Files that failed or were refused.
+    pub failed: usize,
+    /// Files left alone because one is at the output already.
+    pub kept: usize,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "row", rename_all = "snake_case")]
+pub enum Row {
+    Info(Box<InfoRow>),
+    Check {
+        path: String,
+        findings: Vec<Finding>,
+    },
+    Diff {
+        old: String,
+        new: String,
+        blocks: Vec<BlockRow>,
+        strings_added: Vec<String>,
+        strings_removed: Vec<String>,
+    },
+    Set {
+        path: String,
+        /// Where the changed file is, or would be.
+        out: String,
+        state: SetState,
+        changes: Vec<BlockRow>,
+        /// What a shape lacks, when other shapes of the file have it.
+        skipped: Vec<String>,
+        /// The errors the change adds.
+        findings: Vec<Finding>,
+    },
+    /// A file or folder that couldn't be done; the others go on.
+    Failed {
+        path: String,
+        why: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetState {
+    Written,
+    /// A dry run: the same run without it writes the file.
+    WouldWrite,
+    /// The file has every value already; nothing is written.
+    Unchanged,
+    /// What is at the output stays, and why.
+    Kept(String),
+    /// Not written, and why.
+    Refused(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InfoRow {
+    pub path: String,
+    /// A Skyrim LE mesh.
+    pub le: bool,
+    /// The root block's type; empty without a root.
+    pub root: String,
+    pub blocks: usize,
+    pub shapes: Vec<ShapeInfo>,
+    /// The root's extra data.
+    pub extra: Vec<ExtraInfo>,
+    /// Names of the animation clips.
+    pub clips: Vec<String>,
+    /// Parts of the file that could not be read.
+    pub problems: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShapeInfo {
+    pub block: u32,
+    /// PGPatcher's 3D index; none for a shape no node holds.
+    pub index3d: Option<u32>,
+    pub name: Option<String>,
+    pub kind: String,
+    pub skinned: bool,
+    pub vertices: Option<u32>,
+    pub triangles: Option<u32>,
+    /// The shader block's type.
+    pub shader: Option<String>,
+    /// Each can be given back to `set` as `name=value`, except a stored value the editor refuses (Note KB1).
+    pub fields: Vec<Named>,
+    pub extra: Vec<ExtraInfo>,
+    pub controllers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Named {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtraInfo {
+    pub kind: String,
+    pub name: String,
+    /// None for a type whose content isn't read.
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Finding {
+    pub error: bool,
+    /// None for a part of the file that couldn't be read; the text names it.
+    pub block: Option<u32>,
+    pub shape: Option<String>,
+    pub text: String,
+    /// `name=value` for `set` where it has a name for it, else in words.
+    pub fix: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BlockRow {
+    pub block: u32,
+    pub kind: String,
+    pub change: BlockChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockChange {
+    Added,
+    Removed,
+    Kind { was: String },
+    Fields(Vec<FieldRow>),
+    Bytes { was: u32, now: u32 },
+}
+
+/// None where the file doesn't have the field.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldRow {
+    pub name: String,
+    pub was: Option<String>,
+    pub now: Option<String>,
+}

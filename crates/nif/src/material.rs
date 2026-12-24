@@ -94,6 +94,31 @@ pub const SLSF2_NAMES: [&str; 32] = [
     "HD_LOD_Objects",
 ];
 
+/// BSLightingShaderProperty shader type names, by number (`skyrim_conventions.md` §8, from nif.xml).
+pub const SHADER_TYPES: [&str; 21] = [
+    "Default",
+    "Environment Map",
+    "Glow Shader",
+    "Parallax",
+    "Face Tint",
+    "Skin Tint",
+    "Hair Tint",
+    "Parallax Occ",
+    "Multitexture Landscape",
+    "LOD Landscape",
+    "Snow",
+    "MultiLayer Parallax",
+    "Tree Anim",
+    "LOD Objects",
+    "Sparkle Snow",
+    "LOD Objects HD",
+    "Eye Envmap",
+    "Cloud",
+    "LOD Landscape Noise",
+    "Multitexture Landscape LOD Blend",
+    "FO4 Dismemberment",
+];
+
 /// A shape's material after any PGPatcher simulation: what CS reads from the NIF at load.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MaterialState {
