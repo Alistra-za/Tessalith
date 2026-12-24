@@ -207,8 +207,8 @@ fn a_channel_source_writes_over_no_other_helpers_text() {
     assert_eq!(p.file_value(ROUGH, "helper.fills"), Some(json!([])));
 }
 
-/// `kept_text::every_edit_keeps_the_text_it_is_not_for` for the packing edits: one in eight of the faults the engine's
-/// tests know, and those of the packing and helper settings in each entry such an edit can reach.
+/// `kept_text::every_edit_keeps_the_text_it_is_not_for` for the packing edits: every fault the engine's tests know,
+/// and those of the packing and helper settings in each entry such an edit can reach.
 #[test]
 fn every_packing_edit_keeps_the_text_it_is_not_for() {
     /// The edit, the entries and the field that are its own, and the words its lines hold.
@@ -279,10 +279,8 @@ fn every_packing_edit_keeps_the_text_it_is_not_for() {
             &["fills", "helper"],
         ),
     ];
-    let known: Vec<String> =
+    let mut faults: Vec<String> =
         serde_json::from_str(include_str!("../../engine/tests/config_faults.json")).unwrap();
-    // `kept_text` runs them all; here each takes about a second.
-    let mut faults: Vec<String> = known.into_iter().step_by(8).collect();
     for key in [RMAOS, RFAOS, ROUGH, AO] {
         for fault in [
             "packing.recipe = [\"?\"]",
@@ -358,5 +356,5 @@ fn every_packing_edit_keeps_the_text_it_is_not_for() {
         }
     }
     let each = edits.iter().all(|e| changed.get(e.0) > Some(&9));
-    assert!(ran > 50 && each, "{ran} of {}: {changed:?}", faults.len());
+    assert!(ran > 150 && each, "{ran} of {}: {changed:?}", faults.len());
 }

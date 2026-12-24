@@ -586,17 +586,34 @@ fn own_table<'a>(
 }
 
 /// Set `t[key] = v`, replacing an existing item in place so the key keeps its comments and position; a comment on
-/// the value's own line (its decor) is carried over (audit 19). One inside a list goes into the new list or above the key,
-/// and those of a table or of tables, above the key.
+/// the value's own line (its decor) is carried over (audit 19). A list in the place of a list is written as it is, with the
+/// comments and lines the caller took over. Else the comments inside a list, and those of a table or of tables, go above
+/// the key.
 pub(crate) fn set_value(t: &mut dyn TableLike, key: &str, mut v: Value) {
+    match (t.get_mut(key), &v) {
+        (Some(Item::Value(old @ Value::Array(_))), Value::Array(_)) => {
+            *v.decor_mut() = old.decor().clone();
+            *old = v;
+        }
+        _ => set_value_or(t, key, v, &mut String::new()),
+    }
+}
+
+/// [`set_value`] for a new list without lines of its own: one over several lines is changed element by element
+/// (`set_list`). It adds the comments it had no line for to `homeless`: between the braces of an inline table a comment
+/// would end the line.
+fn set_value_or(t: &mut dyn TableLike, key: &str, mut v: Value, homeless: &mut String) {
     let mut comments = String::new();
+    if let (Some(Item::Value(Value::Array(old))), Value::Array(new)) = (t.get_mut(key), &v) {
+        // On one line with no comment it reads the same written anew, as the long lists Tessalith keeps do.
+        if old.to_string().contains(['#', '\n']) {
+            return set_list(old, new);
+        }
+    }
     match t.get(key) {
         Some(Item::Value(old)) => {
             *v.decor_mut() = old.decor().clone();
             inner_comments(old, &mut comments);
-            if let Some(list) = v.as_array_mut().filter(|_| !comments.is_empty()) {
-                list.set_trailing(format!(" {}", std::mem::take(&mut comments)));
-            }
         }
         Some(Item::Table(_) | Item::ArrayOfTables(_)) => {
             take_comments(t, key, &mut comments);
@@ -612,10 +629,17 @@ pub(crate) fn set_value(t: &mut dyn TableLike, key: &str, mut v: Value) {
             t.insert(key, Item::Value(v));
         }
     }
-    // Between the braces of an inline table a comment would end the line.
-    if comments.is_empty() || is_inline(t) {
+    if comments.is_empty() {
         return;
     }
+    if is_inline(t) {
+        homeless.push_str(&comments);
+    } else {
+        add_above(t, key, &comments);
+    }
+}
+
+fn add_above(t: &mut dyn TableLike, key: &str, comments: &str) {
     if let Some(mut k) = t.key_mut(key) {
         let above = k.leaf_decor().prefix().and_then(RawString::as_str);
         let above = format!("{}{comments}", above.unwrap_or_default());
@@ -623,12 +647,74 @@ pub(crate) fn set_value(t: &mut dyn TableLike, key: &str, mut v: Value) {
     }
 }
 
+/// Puts `comments` above the inline table that `path` leads into; false where it leads into none.
+fn above_inline(t: &mut dyn TableLike, path: &[&str], comments: &str) -> bool {
+    let Some((key, rest)) = path.split_first() else {
+        return false;
+    };
+    match t.get_mut(key) {
+        Some(Item::Table(inner)) => above_inline(inner, rest, comments),
+        Some(Item::Value(Value::InlineTable(_))) => {
+            add_above(t, key, comments);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// An inline table turns a table put into it into an inline one.
 fn is_inline(t: &mut dyn TableLike) -> bool {
-    t.insert(MARK, Item::Table(Table::new()));
-    let inline = t.get(MARK).is_some_and(Item::is_value);
-    t.remove(MARK);
+    // The user's key can be any text.
+    let mut probe = MARK.to_owned();
+    while t.contains_key(&probe) {
+        probe.push_str(MARK);
+    }
+    t.insert(&probe, Item::Table(Table::new()));
+    let inline = t.get(&probe).is_some_and(Item::is_value);
+    t.remove(&probe);
     inline
+}
+
+/// Makes `list` hold what `new` does, one element at a time: those in both stay where they are, with their comments.
+fn set_list(list: &mut Array, new: &Array) {
+    let same = |a: Option<&Value>, b: Option<&Value>| match (a, b) {
+        (Some(Value::String(a)), Some(Value::String(b))) => a.value() == b.value(),
+        (Some(a), Some(b)) => {
+            // What stands around it is no part of it, and a line break there can't be read.
+            let json = |v: &Value| {
+                let mut v = v.clone();
+                v.decor_mut().clear();
+                toml_to_json(&Item::Value(v))
+            };
+            json(a).is_some_and(|a| Some(a) == json(b))
+        }
+        _ => false,
+    };
+    let short = list.len().min(new.len());
+    let head = (0..short)
+        .take_while(|i| same(list.get(*i), new.get(*i)))
+        .count();
+    let end = |n: usize| n - 1;
+    let tail = (0..short - head)
+        .take_while(|i| same(list.get(end(list.len()) - i), new.get(end(new.len()) - i)))
+        .count();
+    let wanted = head..new.len() - tail;
+    for i in (head..list.len() - tail).rev() {
+        if !wanted.clone().any(|n| same(list.get(i), new.get(n))) {
+            remove_element(list, i);
+        }
+    }
+    for i in wanted {
+        let found = (i..list.len() - tail).find(|j| same(list.get(*j), new.get(i)));
+        match (found, new.get(i)) {
+            (Some(j), _) => (i..j).for_each(|_| remove_element(list, i)),
+            (None, Some(v)) => insert_element(list, i, v.clone()),
+            _ => {}
+        }
+    }
+    while list.len() > new.len() {
+        remove_element(list, new.len() - tail);
+    }
 }
 
 fn built<'a>(index: &'a mut Option<KeyIndex>, files: &dyn TableLike) -> &'a KeyIndex {
@@ -1170,7 +1256,7 @@ impl ProjectDoc {
             if let Some(doc) = placed {
                 self.f.doc = doc;
                 self.key_index.take();
-            } else {
+            } else if !above_inline(self.f.doc.as_table_mut(), up, &comments) {
                 comments.push_str(self.f.doc.trailing().as_str().unwrap_or_default());
                 self.f.doc.set_trailing(comments);
             }
@@ -1205,11 +1291,11 @@ impl ProjectDoc {
                     table.set_dotted(true);
                     Item::Table(table)
                 }) {
-                    set_value(
-                        encoder,
-                        "rdo",
-                        Value::from(crate::model::fields::rdo_id(level)),
-                    );
+                    let id = crate::model::fields::rdo_id(level);
+                    let mut homeless = String::new();
+                    set_value_or(encoder, "rdo", Value::from(id), &mut homeless);
+                    let at = ["defaults", "encoder", "rdo"];
+                    above_inline(self.f.doc.as_table_mut(), &at, &homeless);
                 }
             }
         } else {
@@ -1361,11 +1447,39 @@ impl ProjectDoc {
     /// the field. For showing, copying and counting; an edit writes one entry.
     pub fn effective_value(&self, key: &str, field: &str) -> Option<Json> {
         let mut tables = self.matching_file_keys(key);
-        if tables.len() < 2 {
-            return self.file_value(key, field);
-        }
         tables.sort_unstable();
-        tables.iter().rev().find_map(|t| self.file_value(t, field))
+        self.last_value(tables.iter(), field)
+    }
+
+    /// The value of `field` the engine takes from `tables`, which stand in the order it applies them. The guard's A is one
+    /// setting under two names, which the engine joins in each table before the tables are merged, so a later table decides
+    /// it under either.
+    pub(crate) fn last_value<'t>(
+        &self,
+        tables: impl DoubleEndedIterator<Item = &'t String>,
+        field: &str,
+    ) -> Option<Json> {
+        use engine::overrides::{CHANNEL_GUARD_A, EXACT_OPAQUE_FIELD};
+        const A: [&str; 2] = [EXACT_OPAQUE_FIELD, CHANNEL_GUARD_A];
+        let one = [field];
+        let names: &[&str] = if A.contains(&field) { &A } else { &one };
+        let held = |t: &'t String| names.iter().find_map(|f| self.exact_value(t, f));
+        tables.rev().find_map(held)
+    }
+
+    /// `field` in the table spelled exactly `table`; `file_value` would look on in another table where that one is gone. A
+    /// table with nothing in it sets nothing, so it is no value either.
+    pub(crate) fn exact_value(&self, table: &str, field: &str) -> Option<Json> {
+        fn sets(v: &Json) -> bool {
+            match v {
+                Json::Object(o) => o.values().any(sets),
+                v => !v.is_null(),
+            }
+        }
+        self.has_file_key(table)
+            .then(|| self.file_value(table, field))
+            .flatten()
+            .filter(sets)
     }
 
     /// Write `field` into the entry of `key`. Text there that can't be used stays, and the value isn't written (Note PV);
@@ -1424,19 +1538,21 @@ impl ProjectDoc {
         };
         let parts: Vec<&str> = field.split('.').collect();
         let (last, path) = parts.split_last().expect("split yields one part at least");
+        let mut homeless = String::new();
         let written = (|| {
             let mut t = self.entry_mut_as(key, resolve)?;
             for part in path {
                 t = sub_table(t, part, dotted_table)?;
             }
-            set_value(t, last, v);
+            set_value_or(t, last, v, &mut homeless);
             Some(())
         })();
         if written.is_some() {
-            if !self.skips.get_mut().paths.is_empty() {
+            if !self.skips.get_mut().paths.is_empty() || !homeless.is_empty() {
                 let found = resolve.then(|| self.file_table_key(key)).flatten();
                 let table = found.unwrap_or_else(|| key.to_owned());
                 let at: Vec<&str> = ["files", &table].into_iter().chain(parts).collect();
+                above_inline(self.f.doc.as_table_mut(), &at, &homeless);
                 self.skips.get_mut().forget(&at);
             }
             return true;
@@ -1767,7 +1883,10 @@ impl ProjectDoc {
                 let Some(entry) = own_table(inputs, name, || Item::Table(Table::new())) else {
                     return;
                 };
-                set_value(entry, "as", Value::from(a));
+                let mut homeless = String::new();
+                set_value_or(entry, "as", Value::from(a), &mut homeless);
+                let at = ["inputs", name, "as"];
+                above_inline(self.f.doc.as_table_mut(), &at, &homeless);
             }
             None => {
                 if existing.is_empty() {
@@ -1876,7 +1995,9 @@ impl ProjectDoc {
                 at = at.and_then(|a| own_table(a, t, table));
             }
             if let Some(at) = at {
-                set_value(at, key, v);
+                let mut homeless = String::new();
+                set_value_or(at, key, v, &mut homeless);
+                above_inline(self.f.doc.as_table_mut(), &full, &homeless);
                 self.skips.get_mut().forget(&full);
             }
         }

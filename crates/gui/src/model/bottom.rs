@@ -1005,15 +1005,12 @@ pub fn choice_rows(m: &AppModel) -> std::sync::Arc<[Problem]> {
             return rows.clone();
         }
     }
-    let by_name = if skipped.iter().any(Skipped::is_open) {
-        names(m)
-    } else {
-        HashMap::new()
-    };
+    let by_name = std::cell::OnceCell::new();
+    let find = |key: &str| by_name.get_or_init(|| names(m)).get(key).copied();
     let rows: std::sync::Arc<[Problem]> = skipped
         .iter()
         .filter(|s| s.is_open())
-        .filter_map(|s| choice_row(m, s, &by_name))
+        .filter_map(|s| choice_row(m, s, &find))
         .collect();
     *kept = Some((key, skipped, rows.clone()));
     rows
@@ -1022,6 +1019,8 @@ pub fn choice_rows(m: &AppModel) -> std::sync::Arc<[Problem]> {
 /// The textures by each name a `[files]` or `[inputs]` entry can have for them: the full one, else the first without its
 /// extension.
 fn names(m: &AppModel) -> HashMap<String, &str> {
+    #[cfg(feature = "test-hooks")]
+    super::hot(super::Hot::NameIndexes);
     let mut by_name = HashMap::new();
     for i in &m.items {
         let lower = i.key.to_lowercase();
@@ -1035,7 +1034,11 @@ fn names(m: &AppModel) -> HashMap<String, &str> {
     by_name
 }
 
-fn choice_row(m: &AppModel, s: &Skipped, by_name: &HashMap<String, &str>) -> Option<Problem> {
+fn choice_row<'m>(
+    m: &'m AppModel,
+    s: &Skipped,
+    find: &dyn Fn(&str) -> Option<&'m str>,
+) -> Option<Problem> {
     let id = s.choice?;
     let project = s.origin == Origin::Project;
     let file = full_path(m, s);
@@ -1047,7 +1050,7 @@ fn choice_row(m: &AppModel, s: &Skipped, by_name: &HashMap<String, &str>) -> Opt
             return None;
         };
         let found = m.item(key).map(|i| i.key.as_str());
-        let item = found.or_else(|| by_name.get(&key.to_lowercase()).copied())?;
+        let item = found.or_else(|| find(&key.to_lowercase()))?;
         Some(At::Texture(item.to_string()))
     };
     let (at, fix) = match id {
@@ -2429,7 +2432,7 @@ mod tests {
                 choice: Some(id),
                 settled: false,
             };
-            let row = choice_row(&m, &s, &names(&m)).unwrap();
+            let row = choice_row(&m, &s, &|k| names(&m).get(k).copied()).unwrap();
             let reset = Some(Fix::UseDefault(path.clone()));
             let want = match fix {
                 Some(_) => (fix, reset),

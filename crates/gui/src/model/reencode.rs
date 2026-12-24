@@ -13,6 +13,37 @@ thread_local! {
     static BLOCKER_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// Turns the re-encoding of the DDS `k` on or off in the entry that decides it, if one of its own can.
+fn switch_reencode(p: &mut ProjectDoc, k: &str, on: bool) {
+    let full = k.to_lowercase();
+    let own = |t: &String| t.to_lowercase() == full;
+    if !on {
+        p.clear_file_value(k, REENCODE_FIELD);
+        for t in p.matching_file_keys(k).iter().filter(|t| own(t)) {
+            if let Some(v) = p.exact_value(t, REENCODE_FIELD) {
+                p.clear_exact_file_value(t, REENCODE_FIELD, &v);
+            }
+        }
+    }
+    if (p.effective_value(k, REENCODE_FIELD) == Some(json!(true))) == on {
+        return;
+    }
+    // Another entry that names the file, one without its extension, decides it too, and can be another file's as well. The
+    // engine takes the last in key order, which the lower-case name is.
+    let mut tables = p.matching_file_keys(k);
+    tables.sort_unstable();
+    let last = (tables.iter()).rfind(|t| p.exact_value(t, REENCODE_FIELD).is_some());
+    let found = p.file_table_key(k).filter(|t| on || own(t));
+    let found = found.unwrap_or_else(|| k.to_owned());
+    let wins = last.is_none_or(|l| *l <= found);
+    let at = if wins { found } else { full };
+    if on {
+        p.pick_exact_file_value(&at, REENCODE_FIELD, &json!(true));
+    } else {
+        p.set_exact_file_value(&at, REENCODE_FIELD, &json!(false));
+    }
+}
+
 impl AppModel {
     /// Items `reencode_blocker` has looked at on this thread (tests: a settled frame reads the cached answer).
     #[cfg(feature = "test-hooks")]
@@ -57,26 +88,10 @@ impl AppModel {
         let merge = format!("reencode-{}", self.history.pushes);
         let pushes = self.history.pushes;
         self.edit_docs(&label, Some(merge.clone()), true, |p, _| {
-            let still =
-                |p: &ProjectDoc, k: &str| p.effective_value(k, REENCODE_FIELD) == Some(json!(true));
-            for k in &keys {
-                if on {
-                    p.pick_file_value(k, REENCODE_FIELD, &json!(true));
-                    continue;
-                }
-                let own = p.file_table_key(k).filter(|t| t.len() == k.len());
-                p.clear_file_value(k, REENCODE_FIELD);
-                // Another entry that names the file, one without its extension, turns it on too, and can be another
-                // file's as well. The engine takes the last in key order, which the lower-case name is.
-                for name in [own.unwrap_or_else(|| k.clone()), k.to_lowercase()] {
-                    if still(p, k) {
-                        p.set_exact_file_value(&name, REENCODE_FIELD, &json!(false));
-                    }
-                }
-            }
+            keys.iter().for_each(|k| switch_reencode(p, k, on))
         });
-        let on_still = keys.iter().find(|k| !on && self.reencode_on(k)).cloned();
-        if let Some(k) = on_still {
+        let not_done = keys.iter().find(|k| self.reencode_on(k) != on).cloned();
+        if let Some(k) = not_done {
             self.refuse(&k, REENCODE_FIELD, super::file_tables::BLOCKED);
         }
         self.reencode_follow = (on && self.history.pushes != pushes).then_some(merge);

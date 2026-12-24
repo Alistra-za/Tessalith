@@ -112,27 +112,6 @@ fn tables_of(doc: &ProjectDoc, name: &str) -> Vec<String> {
     all
 }
 
-/// `f` in the table spelled exactly `table`; a plain `file_value` would look on in another table where that one is gone.
-fn exact(doc: &ProjectDoc, table: &str, f: &str) -> Option<Value> {
-    doc.has_file_key(table)
-        .then(|| doc.file_value(table, f))
-        .flatten()
-}
-
-/// The guard's A is one setting under two names, which the engine joins in each table before the tables are merged, so a
-/// later table decides it under either.
-fn last_value<'t>(
-    doc: &ProjectDoc,
-    tables: impl DoubleEndedIterator<Item = &'t String>,
-    f: &str,
-) -> Option<Value> {
-    const A: [&str; 2] = [GUARD_FIELDS[3].0, GUARD_A_ALIAS];
-    let one = [f];
-    let names: &[&str] = if A.contains(&f) { &A } else { &one };
-    let held = |t: &'t String| names.iter().find_map(|f| exact(doc, t, f));
-    tables.rev().find_map(held)
-}
-
 /// The value texture `item` gets for the field `f` from the tables the engine applies.
 pub(super) fn table_value(
     doc: &ProjectDoc,
@@ -140,7 +119,7 @@ pub(super) fn table_value(
     item: &str,
     f: &str,
 ) -> Option<Value> {
-    last_value(doc, tables_of(doc, &match_name(item, job)).iter(), f)
+    doc.last_value(tables_of(doc, &match_name(item, job)).iter(), f)
 }
 
 /// The value the row `f` of texture `item`, whose job is `job`, has in `[files]`, by the rule of `row_tables`.
@@ -161,7 +140,7 @@ pub(super) fn row_value(
 pub(super) fn clear_own(doc: &mut ProjectDoc, own: &[String], fields: &[&str]) {
     for t in own {
         for f in fields {
-            if let Some(v) = exact(doc, t, f) {
+            if let Some(v) = doc.exact_value(t, f) {
                 doc.clear_exact_file_value(t, f, &v);
             }
         }
@@ -232,7 +211,7 @@ impl RowTables<'_> {
         let table = match self {
             RowTables::Key(k) => doc.file_table_key(k).unwrap_or_else(|| k.to_string()),
             RowTables::Own(t) => {
-                let beats = |k: &str| fields.iter().any(|f| exact(doc, k, f).is_some());
+                let beats = |k: &str| fields.iter().any(|f| doc.exact_value(k, f).is_some());
                 match t.write(beats, NO_NAME, SHARED) {
                     Ok(w) => w.clone(),
                     Err(why) => return Some(why),
@@ -260,7 +239,7 @@ impl RowTables<'_> {
     pub(super) fn value(&self, doc: &ProjectDoc, f: &str) -> Option<Value> {
         match self {
             RowTables::Key(k) => doc.effective_value(k, f),
-            RowTables::Own(t) => last_value(doc, t.all.iter(), f),
+            RowTables::Own(t) => doc.last_value(t.all.iter(), f),
         }
     }
 
@@ -268,7 +247,7 @@ impl RowTables<'_> {
     pub(super) fn own_value(&self, doc: &ProjectDoc, f: &str) -> Option<Value> {
         match self {
             RowTables::Key(k) => doc.file_value(k, f),
-            RowTables::Own(t) => last_value(doc, t.own.iter(), f),
+            RowTables::Own(t) => doc.last_value(t.own.iter(), f),
         }
     }
 
@@ -281,7 +260,7 @@ impl RowTables<'_> {
     ) -> bool {
         match self {
             RowTables::Key(k) => test(doc.file_value(k, f)),
-            RowTables::Own(t) => t.own.iter().any(|k| test(exact(doc, k, f))),
+            RowTables::Own(t) => t.own.iter().any(|k| test(doc.exact_value(k, f))),
         }
     }
 
@@ -289,7 +268,9 @@ impl RowTables<'_> {
     pub(super) fn shared_sets(&self, doc: &ProjectDoc, f: &str) -> Option<&'static str> {
         let RowTables::Own(t) = self else { return None };
         let mut shared = t.all.iter().filter(|k| !t.own.contains(k));
-        shared.any(|k| exact(doc, k, f).is_some()).then_some(SHARED)
+        shared
+            .any(|k| doc.exact_value(k, f).is_some())
+            .then_some(SHARED)
     }
 
     /// Whether the row `field`'s reset has something to clear.
@@ -330,7 +311,7 @@ impl RowTables<'_> {
                 .cloned()
                 .collect();
             clear_own(doc, &others, &[f]);
-            if (write.as_ref()).is_some_and(|w| exact(doc, w, f).as_ref() == Some(v)) {
+            if (write.as_ref()).is_some_and(|w| doc.exact_value(w, f).as_ref() == Some(v)) {
                 return;
             }
         }

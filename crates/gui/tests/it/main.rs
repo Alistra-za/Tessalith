@@ -114,6 +114,8 @@ mod effort_search;
 mod egui_gotchas;
 #[path = "../encoding_follows_type.rs"]
 mod encoding_follows_type;
+#[path = "../engine_reading.rs"]
+mod engine_reading;
 #[path = "../export.rs"]
 mod export;
 #[path = "../export_drawer.rs"]

@@ -279,6 +279,24 @@ pub(crate) fn spelled_in(text: &str, path: &[String]) -> Option<String> {
     at.map(toml::Value::to_string)
 }
 
+/// Those of `paths` whose value isn't the same in `now` as in `text`.
+fn changed_at<'a>(text: &str, now: &str, paths: &'a [Vec<String>]) -> Vec<&'a Vec<String>> {
+    let same = |p: &&Vec<String>| spelled_in(text, p) == spelled_in(now, p);
+    paths.iter().filter(|p| !same(p)).collect()
+}
+
+/// The table test's own check. Catches one that looks at the names and the comments alone.
+#[test]
+fn a_changed_value_that_cannot_be_used_is_seen() {
+    let text = "[files.\"g/a.png\"]\nformt = 1 # n1.\n";
+    let now = text.replace("= 1", "= 2");
+    assert!(keeps(text, &now, &["="]), "the comments are the same");
+    let path = ["files", "g/a.png", "formt"].map(String::from).to_vec();
+    let paths = [path];
+    assert_eq!(changed_at(text, &now, &paths), [&paths[0]]);
+    assert!(changed_at(text, text, &paths).is_empty());
+}
+
 /// Every kind of edit over every fault the engine's tests know, and over each setting with a value none takes. The lines
 /// the edit isn't for stay, in their order, with their comments; Undo, Redo and the recovery put the text back whole.
 #[test]
@@ -390,6 +408,8 @@ fn every_edit_keeps_the_text_it_is_not_for() {
                 bad.iter().all(|p| left.contains(p) || twin(p) || edited(p)),
                 "{what}\n{text}\n{now}"
             );
+            let changed = changed_at(&text, &now, &bad);
+            assert!(changed.iter().all(|p| twin(p) || edited(p)), "{changed:?}");
             if *what == "reset all" {
                 assert!(keeps(&text, &now, &["="]), "{what}\n{text}\n{now}");
             } else {

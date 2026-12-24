@@ -850,16 +850,16 @@ fn undo_redo(ui: &mut egui::Ui, model: &mut AppModel) {
     }
 }
 
-/// The project's preset, else the one the last plan took from the user config, else the tagged target default. A `preset`
-/// that can't be used says nothing of the preset until a plan has it.
+/// `AppModel::shown_preset`, tagged where it is the target's default and the project doesn't name it.
 pub(super) fn preset_text(model: &AppModel) -> String {
-    let named = model.project_preset().or(model.inherited_preset.clone());
-    named.unwrap_or_else(|| {
-        if model.batch_preset.is_empty() && model.choice_open(ChoiceId::Preset) {
-            return "Pick a preset".into();
+    let default = engine::presets::default_preset_for(model.target);
+    match model.shown_preset() {
+        None => "Pick a preset".into(),
+        Some(id) if id == default && model.project_preset().as_ref() != Some(&id) => {
+            default_text(default)
         }
-        default_text(engine::presets::default_preset_for(model.target))
-    })
+        Some(id) => id,
+    }
 }
 
 fn default_text(id: &str) -> String {
@@ -871,7 +871,7 @@ fn default_text(id: &str) -> String {
 /// the default, by `default_preset_pick`), only when it differs from the project's preset or settles a choice.
 pub(super) fn preset_entries(ui: &mut egui::Ui, model: &mut AppModel) -> Option<Option<String>> {
     let default = engine::presets::default_preset_for(model.target);
-    let cur = model.project_preset();
+    let (cur, shown) = (model.project_preset(), model.shown_preset());
     let choices = model.preset_choices();
     let mut picked = None;
     let off = match model.project {
@@ -886,13 +886,13 @@ pub(super) fn preset_entries(ui: &mut egui::Ui, model: &mut AppModel) -> Option<
         };
         if entry(
             ui,
-            cur.as_deref().is_none_or(|id| id == default),
+            shown.as_deref() == Some(default),
             &default_text(default),
         ) {
             picked = Some(model.default_preset_pick());
         }
         for id in choices.iter().filter(|id| *id != default) {
-            if entry(ui, cur.as_deref() == Some(id.as_str()), id) {
+            if entry(ui, shown.as_ref() == Some(id), id) {
                 picked = Some(Some(id.clone()));
             }
         }

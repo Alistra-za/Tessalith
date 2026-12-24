@@ -403,11 +403,13 @@ pub enum Hot {
     ViewIndexes,
     /// The refusals of a batch compared with, or looked up for, a planned write.
     RefusalTests,
+    /// The index of every texture by its names, for the rows of settings that can't be used.
+    NameIndexes,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 17] = const { [const { std::cell::Cell::new(0) }; 17] };
+    static HOT: [std::cell::Cell<u64>; 18] = const { [const { std::cell::Cell::new(0) }; 18] };
 }
 
 #[cfg(feature = "test-hooks")]
@@ -7150,6 +7152,25 @@ impl AppModel {
     /// `preset` in `sdc.toml`, if it names one.
     pub fn project_preset(&self) -> Option<String> {
         self.project.as_ref()?.preset()
+    }
+
+    /// Note PV: the preset Tessalith plans with, for every place that shows one: the project's, else the one the last plan
+    /// took from the user config, else the mode's default. Where the project's can't be used, the last plan's, and `None`
+    /// before the first. What a pick writes is told by `project_preset`.
+    pub fn shown_preset(&self) -> Option<String> {
+        let own = self.project_preset();
+        let unusable = self.skipped_settings().iter().any(|s| {
+            s.origin == Origin::Project
+                && s.choice == Some(ChoiceId::Preset)
+                && s.is_open()
+                // A plan's word on a preset the project no longer names is old.
+                && own.as_ref().is_none_or(|p| s.written.contains(p.as_str()))
+        });
+        if unusable {
+            return Some(self.batch_preset.clone()).filter(|p| !p.is_empty());
+        }
+        own.or_else(|| self.inherited_preset.clone())
+            .or_else(|| Some(default_preset_for(self.target).to_string()))
     }
 
     /// Note PV: every setting Tessalith left out, for the rows and the export's gate: the project's as the document is

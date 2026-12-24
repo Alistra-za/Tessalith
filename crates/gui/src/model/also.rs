@@ -126,11 +126,16 @@ impl AppModel {
             return;
         }
         self.edit_config("Also export as", |c| {
-            let was = c.also.clone();
-            c.also = [AlsoTarget::Vanilla, AlsoTarget::Cm]
-                .into_iter()
-                .filter(|x| if *x == t { on } else { was.contains(x) })
-                .collect();
+            // The other one stays where the user has it.
+            c.also.retain(|x| *x != t || on);
+            if on && !c.also.contains(&t) {
+                let at = if t == AlsoTarget::Vanilla {
+                    0
+                } else {
+                    c.also.len()
+                };
+                c.also.insert(at, t);
+            }
         });
     }
 

@@ -1274,6 +1274,17 @@ fn removing_the_first_mark_leaves_a_tidy_array() {
     );
 }
 
+/// A list that is written with its comments keeps them as they are. Catches one that stands there twice.
+#[test]
+fn a_mark_keeps_the_comments_of_the_others_once() {
+    let first = "  { code = \"C1\", subject = \"texture:landscape/rock01.png\", sentence = \"a\" }, # meant\n";
+    let (_d, mut doc) = doc_with(&format!("[project]\nintended = [\n{first}]\n"));
+    doc.set_intended(&key("C2", T, "b"), true);
+    let text = doc.text();
+    assert_eq!(text.matches("# meant").count(), 1, "{text}");
+    assert_eq!(doc.intended_keys().len(), 2);
+}
+
 /// Final fix wave A5: only a removed first entry tidies the new first one. A hand-written first entry keeps its
 /// leading space when a later mark goes.
 #[test]
