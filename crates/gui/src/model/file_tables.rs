@@ -547,6 +547,13 @@ impl AppModel {
         inputs.get(&k.to_lowercase()).copied()
     }
 
+    /// Whether the table an edit of the loose texture `key`'s `field` goes to is another texture's too. The caller asks `why`
+    /// where there is none.
+    pub(super) fn goes_to_shared(&self, key: &str, field: &str) -> bool {
+        let table = (self.project.as_ref()).and_then(|p| deciding(p, key, field, false).ok());
+        table.is_some_and(|t| matches!(self.input_match(&t), Some(InputMatch::Multiple)))
+    }
+
     /// The job of the packed output `item`.
     pub(super) fn packed_job(&self, item: &str) -> Option<&ResolvedJob> {
         let job = self.item(item)?.job.as_ref();

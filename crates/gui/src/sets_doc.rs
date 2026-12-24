@@ -7,8 +7,8 @@ use crate::model::set_groups::{GroupTarget, SetGroup};
 use crate::model::sets::{slot_kind, SlotKind};
 use crate::pgp::settings::Settings;
 use crate::project::{
-    dotted_table, insert_element, item_json, json_to_toml, remove_element, set_value, sub_table,
-    toml_to_json, SaveError, TomlFile,
+    dotted_table, insert_element, item_json, json_to_toml, remove_element, remove_key, set_key,
+    set_value, sub_table, toml_to_json, SaveError, TomlFile,
 };
 use engine::config::Subtype;
 use engine::publish::{Claim, FileLock, NotWrittenReason, Observation, Outcome};
@@ -842,14 +842,13 @@ impl HeldLists {
         });
         let entries = [record.and_then(DiffuseRecord::string), facts];
         for (t, v) in self.skin.iter_mut().zip(entries) {
-            let old = match v {
+            self.skin_changed |= match v {
                 Some(v) => {
-                    self.skin_changed = true;
-                    t.insert(key, v)
+                    set_key(t, key, v);
+                    true
                 }
-                None => t.remove(key),
+                None => remove_key(t, key),
             };
-            self.skin_changed |= old.is_some();
         }
     }
 
@@ -1502,7 +1501,7 @@ impl SetsDoc {
     fn write_lists(&mut self, l: HeldLists) {
         if l.skin_changed {
             for (name, t) in SKIN_KEYS.into_iter().zip(l.skin) {
-                self.set_project(name, (!t.is_empty()).then_some(Value::InlineTable(t)));
+                self.set_edited(name, (!t.is_empty()).then_some(Value::InlineTable(t)));
             }
         }
         if l.pbr_changed {
@@ -1601,6 +1600,24 @@ impl SetsDoc {
         }
         if put_project(&mut self.f.doc, key, v) {
             self.f.touch();
+        }
+    }
+
+    /// `set_project` of an edited clone of the stored value: it has the comments, each where the edit left it, and
+    /// `set_value` takes a new one.
+    fn set_edited(&mut self, key: &str, v: Option<Value>) {
+        if self.read_only() {
+            return;
+        }
+        let stored = self.f.doc.get_mut("project").and_then(|p| p.get_mut(key));
+        match (stored.and_then(Item::as_value_mut), v) {
+            (Some(old), Some(v)) if old.type_name() == v.type_name() => {
+                if old.to_string() != v.to_string() {
+                    *old = v;
+                    self.f.touch();
+                }
+            }
+            (_, v) => self.set_project(key, v),
         }
     }
 
@@ -2073,19 +2090,8 @@ impl SetsDoc {
             return;
         }
         let mut arr = self.intended_array().cloned().unwrap_or_default();
-        let before = arr.to_string();
         edit(&mut arr);
-        let stored = self.f.doc.get_mut("project");
-        let stored = stored.and_then(|p| p.get_mut("intended")?.as_array_mut());
-        match stored.filter(|_| !arr.is_empty()) {
-            // The clone has the comments, each where the edit left it: `set_value` takes a new list.
-            Some(old) if arr.to_string() != before => {
-                *old = arr;
-                self.f.touch();
-            }
-            Some(_) => {}
-            None => self.set_project("intended", (!arr.is_empty()).then_some(Value::Array(arr))),
-        }
+        self.set_edited("intended", (!arr.is_empty()).then_some(Value::Array(arr)));
     }
 
     /// Review E2: the marks on set `id` go with it (`delete_set`).

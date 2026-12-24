@@ -475,3 +475,142 @@ fn every_packing_edit_keeps_the_text_it_is_not_for() {
     let each = edits.iter().all(|e| changed.get(e.0) > Some(&9));
     assert!(ran > 150 && each, "{ran} of {}: {changed:?}", faults.len());
 }
+
+/// The set's own diffuse takes its type from a shader pick (Note PW). Catches a pick that writes over text of the type that
+/// can't be used, or writes the shader alone beside it, and a refusal for text the pick has nothing to do with.
+#[test]
+fn a_shader_pick_takes_no_unusable_type_along() {
+    use engine::shader::Shader;
+    let other = "[files.\"pbr/ZINC.png\"]\nsubtype = 5 # mine\n";
+    let good = typed("pbr_albedo", "");
+    for (more, place) in [
+        (
+            format!("[files.\"{ZINC}\"]\nsubtype = \"albedo\" # mine\n"),
+            format!("files.{ZINC}.subtype"),
+        ),
+        (
+            format!("[files]\n\"{ZINC}\" = 5 # mine\n"),
+            format!("files.{ZINC}"),
+        ),
+        (
+            format!("{good}{other}"),
+            "files.pbr/ZINC.png.subtype".into(),
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = zinc_of(d.path(), &ENDS, &more);
+        let set = set_of(&m);
+        let before = both(&m);
+        for s in [Shader::AdvancedSkin, Shader::Glow] {
+            m.set_shader(&set, Some(s));
+            assert_eq!(both(&m), before, "{s:?}: {more}");
+            let said = last_message(&m);
+            assert!(said.contains(&format!("\"{place}\"")), "{place}: {said}");
+        }
+    }
+
+    // Auto takes the type back, so it asks too.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = zinc_of(d.path(), &ENDS, &good);
+    let set = set_of(&m);
+    m.set_shader(&set, Some(Shader::Glow));
+    idle(&mut m);
+    m.save().unwrap();
+    let toml = d.path().join("textures/sdc.toml");
+    std::fs::write(&toml, text_of(&m) + "\n" + other).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    let before = both(&m);
+    m.set_shader(&set, None);
+    assert_eq!(both(&m), before);
+    assert!(last_message(&m).contains("files.pbr/ZINC.png.subtype"));
+
+    let d = tempfile::tempdir().unwrap();
+    let beside = "formt = 1 # mine\n";
+    let mut m = zinc_of(d.path(), &ENDS, &format!("{good}{beside}"));
+    let set = set_of(&m);
+    m.set_shader(&set, Some(Shader::AdvancedSkin));
+    idle(&mut m);
+    let now = text_of(&m);
+    assert!(
+        now.contains("subtype = \"skin_albedo\"\n") && now.contains(beside),
+        "{now}"
+    );
+}
+
+/// `m/rock` decides the type of `M/ROCK.PNG`, since the engine applies it after the full name. Catches a type written where
+/// it has no effect, over the old value there, by the Texture type row and by a shader pick, and an Auto that gives another
+/// type back.
+#[test]
+fn a_type_and_a_shader_pick_beat_the_entry_that_decides() {
+    use engine::shader::Shader;
+    const KEY: &str = "M/ROCK.PNG";
+    let full = format!("[files.\"{KEY}\"]\nsubtype = \"pbr_albedo\"\n");
+    let stem = "[files.\"m/rock\"]\nsubtype = \"landscape_diffuse\"\n";
+    for shader in [None, Some(Shader::Glow)] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        std::fs::create_dir_all(root.join("M")).unwrap();
+        image::RgbImage::from_pixel(16, 16, image::Rgb([120, 90, 90]))
+            .save(root.join(KEY))
+            .unwrap();
+        std::fs::write(root.join("sdc.toml"), format!("{full}{stem}")).unwrap();
+        let mut m = support::opened_as_the_app(root, d.path().join("export"));
+        let planned = |m: &AppModel| m.item(KEY).unwrap().job.as_ref().unwrap().profile.subtype;
+        assert_eq!(planned(&m), Subtype::LandscapeDiffuse, "premise");
+        let set = {
+            let views = sdc_gui::model::sets::views(&m);
+            let v = views.iter().find(|v| v.members.iter().any(|k| k == KEY));
+            v.expect("premise: a set").id.clone()
+        };
+        match shader {
+            Some(s) => m.set_shader(&set, Some(s)),
+            None => m.set_field(KEY, "subtype", json!(Subtype::Diffuse)),
+        }
+        idle(&mut m);
+        let now = text_of(&m);
+        assert_eq!(planned(&m), Subtype::Diffuse, "{shader:?}\n{now}");
+        assert!(
+            now.contains(&full) && now.contains(stem),
+            "{shader:?}\n{now}"
+        );
+        if shader.is_some() {
+            m.set_shader(&set, None);
+            idle(&mut m);
+            let now = text_of(&m);
+            assert_eq!(planned(&m), Subtype::LandscapeDiffuse, "{now}");
+            assert!(now.contains(&full) && now.contains(stem), "{now}");
+        }
+    }
+}
+
+/// What a pick stores of the types from before, through Save. Catches the comments in the two tables written twice, or gone
+/// with an entry that goes.
+#[test]
+fn the_types_from_before_keep_their_comments() {
+    use engine::shader::Shader;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    std::fs::create_dir_all(&root).unwrap();
+    let theirs = "  \"x/a.png\" = \"diffuse\", # theirs\n";
+    let sets = format!(
+        "[project]\nauto_skin = {{\n{theirs}  # about b\n  \"x/b.png\" = \"\", # b\n}}\nauto_type = {{\n  # why\n  \"{ZINC}\" = {{ now = \"skin_albedo\", before = \"pbr_albedo\" }}, # mine\n  \"x/c.png\" = {{ now = \"diffuse\", inferred = \"pbr_albedo\" }}, # c\n}}\n"
+    );
+    std::fs::write(root.join("sdc-project.toml"), &sets).unwrap();
+    let mut m = zinc_of(d.path(), &ENDS, &typed("pbr_albedo", ""));
+    let set = set_of(&m);
+    let notes = ["# theirs", "# about b", "# b\n", "# why", "# mine", "# c\n"];
+    for s in [Some(Shader::AdvancedSkin), Some(Shader::Glow), None] {
+        m.set_shader(&set, s);
+        idle(&mut m);
+        m.save().unwrap();
+        let now = std::fs::read_to_string(root.join("sdc-project.toml")).unwrap();
+        for note in notes {
+            assert_eq!(now.matches(note).count(), 1, "{s:?} {note}: {now}");
+        }
+        assert!(now.contains(theirs), "{s:?}: {now}");
+        let p = sdc_gui::sets_doc::SetsDoc::open(&root);
+        assert_eq!(p.auto_skin().contains_key(ZINC), s.is_some(), "{now}");
+        assert_eq!(p.auto_skin().len(), 3 + usize::from(s.is_some()), "{now}");
+    }
+}

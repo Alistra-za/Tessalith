@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use toml_edit::{
-    Array, ArrayOfTables, Decor, DocumentMut, Item, RawString, Table, TableLike, Value,
+    Array, ArrayOfTables, Decor, DocumentMut, InlineTable, Item, RawString, Table, TableLike, Value,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2268,21 +2268,73 @@ impl Node<'_> {
     }
 }
 
+/// What stays of `gone` in the text, where `before` stood before it: the comments above, in and beside it, if any.
+fn left_by(gone: &Value, before: &str) -> Option<String> {
+    let suffix = gone.decor().suffix().and_then(RawString::as_str);
+    let mut beside = suffix.unwrap_or_default().to_owned();
+    let mut inner = String::new();
+    inner_comments(gone, &mut inner);
+    if !inner.is_empty() {
+        beside.push(' ');
+        beside.push_str(&inner);
+    }
+    let any = before.contains('#') || beside.contains('#');
+    any.then(|| format!("{before}{beside}"))
+}
+
+/// [`set_value`] in an inline table that is edited in place. A new key gets a line of its own in a table written so, and the
+/// comment beside the last one stays there.
+pub(crate) fn set_key(t: &mut InlineTable, key: &str, v: Value) {
+    let new = !t.contains_key(key);
+    let prefix = |k: &toml_edit::Key| Some(k.leaf_decor().prefix()?.as_str()?.to_owned());
+    let first = t.iter().next().and_then(|(k, _)| prefix(t.key(k)?));
+    let indent = first.and_then(|p| Some(p.rsplit_once('\n')?.1.to_owned()));
+    set_value(t, key, v);
+    let after = t.trailing().as_str().unwrap_or_default().to_owned();
+    let Some((beside, rest)) = after.split_once('\n').filter(|_| new) else {
+        return;
+    };
+    if let Some(mut k) = t.key_mut(key) {
+        let indent = indent.unwrap_or_default();
+        k.leaf_decor_mut().set_prefix(format!("{beside}\n{indent}"));
+    }
+    t.set_trailing(format!("\n{rest}"));
+}
+
+/// `key` goes from an inline table that is edited in place, and its comments stay as `remove_element` leaves them. True when
+/// it was there.
+pub(crate) fn remove_key(t: &mut InlineTable, key: &str) -> bool {
+    let next = t.iter().skip_while(|(k, _)| *k != key).nth(1);
+    let next = next.map(|(k, _)| k.to_owned());
+    let Some((k, gone)) = t.remove_entry(key) else {
+        return false;
+    };
+    let before = k.leaf_decor().prefix().and_then(RawString::as_str);
+    let Some(kept) = left_by(&gone, before.unwrap_or_default()) else {
+        return true;
+    };
+    match next.and_then(|n| t.key_mut(&n)) {
+        Some(mut next) => {
+            let after = next.leaf_decor().prefix().and_then(RawString::as_str);
+            let after = kept + after.unwrap_or_default();
+            next.leaf_decor_mut().set_prefix(after);
+        }
+        None => {
+            let after = kept + t.trailing().as_str().unwrap_or_default();
+            t.set_trailing(after);
+        }
+    }
+    true
+}
+
 /// Element `i` goes. What stands before an element in the text holds the comment on the line of the one before it, so it
 /// stays, before the next.
 pub(crate) fn remove_element(list: &mut Array, i: usize) {
     let gone = list.remove(i);
     let text = |raw: Option<&RawString>| raw.and_then(RawString::as_str).unwrap_or("").to_owned();
     let before = text(gone.decor().prefix());
-    let mut beside = text(gone.decor().suffix());
-    let mut inner = String::new();
-    inner_comments(&gone, &mut inner);
-    if !inner.is_empty() {
-        beside.push(' ');
-        beside.push_str(&inner);
-    }
-    let kept = if before.contains('#') || beside.contains('#') {
-        format!("{before}{beside}")
+    let kept = if let Some(kept) = left_by(&gone, &before) {
+        kept
     } else if i == 0 && !before.contains('\n') {
         // The next one is the first now, and stands where the first stood, unless it has a line of its own.
         let next = list.get_mut(0).map(Value::decor_mut);

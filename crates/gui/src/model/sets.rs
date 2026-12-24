@@ -5413,7 +5413,8 @@ impl AppModel {
 
     /// Note PW: what choosing `shader` for set `set` does to its own diffuse: the type is the first one the shader's table
     /// reads, whatever is there. Auto (`None`) gives back what the entry in `auto_skin` holds; with none it touches
-    /// nothing. A borrowed, a pinned (DU11) and a shared-table diffuse stay. `stale` as in `untouched_for_shader`.
+    /// nothing. A borrowed, a pinned (DU11) and a shared-table diffuse stay. Text of its type that can't be used refuses the
+    /// pick (Note PV): the user picked a shader, not a type to put in its place. `stale` as in `untouched_for_shader`.
     fn diffuse_follow(
         &self,
         set: &str,
@@ -5427,7 +5428,7 @@ impl AppModel {
         };
         if shader.is_some_and(|s| !s.is_available(self.target))
             || locked_items(self).contains_key(item)
-            || !super::shared_alpha::safe_subtype_write(self)(item)
+            || self.goes_to_shared(item, "subtype")
         {
             return None;
         }
@@ -5468,6 +5469,11 @@ impl AppModel {
             self.type_wait(&self.dirty_folded(), item)
                 .or((!stored).then_some(NO_RECORD))
                 .map(String::from)
+                .or_else(|| {
+                    let tables = self.row_tables(item, "subtype");
+                    let place = tables.skipped(self.project.as_ref()?, "subtype")?;
+                    Some(super::file_tables::unusable(&place))
+                })
                 .or_else(|| self.type_change_off(item, to, &|| self.view_index()))
         });
         let fuzz = || v.members.iter().any(|k| self.fuzz_file(k));
