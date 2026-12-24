@@ -173,17 +173,32 @@ impl AppModel {
     }
 
     /// Note DY18b: a helper's current list. A hand-set list is its `sdc.toml` `helper.fills`, so a target that did not
-    /// land is not lost; otherwise the engine's reported fills.
+    /// land is not lost, read under the name of the output its own set packs (Note PY5); otherwise the engine's reported
+    /// fills.
     pub fn current_fills(&self, key: &str, h: &HelperReport) -> Vec<FillTarget> {
         let hand = self
             .project
             .as_ref()
             .and_then(|p| p.effective_value(key, FILLS_FIELD))
             .and_then(|v| engine::helper::fills_value(&v));
-        match hand {
-            Some(v) if h.fills_hand_set => v,
-            _ => h.fills.clone(),
+        let Some(stored) = hand.filter(|_| h.fills_hand_set) else {
+            return h.fills.clone();
+        };
+        let packs = h.options.iter().find_map(|t| match t {
+            FillTarget::Packed {
+                suffix: s @ ("rmaos" | "rfaos"),
+                ..
+            } => Some(*s),
+            _ => None,
+        });
+        let mut fills = Vec::with_capacity(stored.len());
+        for t in stored {
+            let t = packs.map_or(t, |s| t.named_for(s));
+            if !fills.contains(&t) {
+                fills.push(t);
+            }
         }
+        fills
     }
 
     fn helper_edit(&mut self, label: &str, key: &str, field: &'static str, v: Option<Value>) {

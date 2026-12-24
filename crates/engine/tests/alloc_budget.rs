@@ -111,6 +111,9 @@ const GLOB_RULES_EXTRA_CALLS_PER_FILE: u64 = 6;
 // Measured 2026-12-22 on the unmatched-globs test: 5 calls a file for 20 globs, the fold of its paths (5 * 1.10 = 6). A
 // `String` built for each glob would add 20.
 const UNMATCHED_GLOBS_CALLS_PER_FILE: u64 = 6;
+/// Extra calls a file for the first set edit: 13 measured, 12 of them in `apply_set_edits`. A look at every set's members
+/// for its diffuse makes it 38.
+const SET_EDIT_CALLS_PER_FILE: u64 = 15;
 
 fn reporter() -> Reporter {
     Reporter::new(Arc::new(VecSink::default()), "t")
@@ -930,4 +933,50 @@ fn a_bc7_call_of_up_to_64_blocks_allocates_nothing() {
         );
         assert!(out.iter().any(|&b| b != 0));
     }
+}
+
+/// One moved map costs its own sets and the index that finds it, not a second look at every file (Note PY7).
+#[test]
+fn one_set_edit_in_a_large_project_costs_its_set_alone() {
+    let _x = exclusive();
+    let d = tempfile::tempdir().unwrap();
+    let t = d.path().join("in/a");
+    std::fs::create_dir_all(&t).unwrap();
+    const SETS: usize = 400;
+    for n in 0..SETS {
+        for end in ["", "_roughness"] {
+            image::GrayImage::from_pixel(4, 4, image::Luma([90]))
+                .save(t.join(format!("s{n:03}{end}.png")))
+                .unwrap();
+        }
+    }
+    let mut req = BatchRequest::new(
+        vec![d.path().join("in")],
+        d.path().join("out"),
+        engine::config::Target::Cs,
+    );
+    req.recursive = true;
+    req.jobs = 1;
+    let session = Session::new().unwrap();
+    let calls = |edits: Vec<engine::sets::SetEdit>| {
+        let mut r = req.clone();
+        r.set_edits = edits;
+        let cancel = CancelToken::default();
+        session.plan(r.clone(), &reporter(), &cancel).unwrap();
+        let (plan, calls, _) = counted(|| session.plan(r, &reporter(), &cancel).unwrap());
+        assert!(plan.jobs.len() >= 2 * SETS - 2, "{}", plan.jobs.len());
+        calls
+    };
+    let one = engine::sets::SetEdit::Move {
+        file: "a/s000_roughness.png".into(),
+        to: "a/s001".into(),
+    };
+    let none = calls(vec![]);
+    let edit = calls(vec![one]);
+    let per_file = edit.saturating_sub(none) / (2 * SETS as u64);
+    eprintln!("one set edit: {none} -> {edit}, {per_file} calls a file");
+    assert!(
+        per_file <= SET_EDIT_CALLS_PER_FILE,
+        "{per_file} calls a file, budget {SET_EDIT_CALLS_PER_FILE}"
+    );
 }

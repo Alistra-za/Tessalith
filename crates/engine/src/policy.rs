@@ -1904,6 +1904,17 @@ pub enum JobStatus {
     },
 }
 
+/// Note PY7: what a packed output is called where its set's diffuse names it: `<base>_<suffix>` with the first source's
+/// extension. No such file need exist.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PackedName {
+    /// In the diffuse's real folder: what the `[files]` key is made of (F3b).
+    pub key: PathBuf,
+    /// Below the output root, in the folder the diffuse is read in: the default output but for its extension. An explicit
+    /// path or an output name moves neither.
+    pub rel: PathBuf,
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct ResolvedJob {
     pub input: PathBuf,
@@ -1946,6 +1957,10 @@ pub struct ResolvedJob {
     /// before analysis and again at load (`helper::apply_fill`); `None` for every other job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill: Option<crate::helper::FillJob>,
+    /// Note PY7: the names of a packed output that is not named after its first source (`pack::plan::placed`). Not
+    /// serialised: the JSON stays as it was.
+    #[serde(skip)]
+    pub named: Option<PackedName>,
     /// Note GY1: `SubtypeDecision::waits` as `resolve_decided` saw it. Not serialised: the JSON stays as it was.
     #[serde(skip)]
     pub unknown_suffix: bool,
@@ -2060,6 +2075,7 @@ impl ResolvedJob {
             derive: None,
             cube: None,
             fill: None,
+            named: None,
             unknown_suffix: false,
             format_from_preset: false,
             bc1_alpha_before_storage: None,

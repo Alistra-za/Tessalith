@@ -3,16 +3,16 @@
 use crate::api::{
     check_file_overrides, drop_typed_roles, explicit_shaders, hand_role, is_typed, join_members,
     pre_edit_shaders, predict_suffixes, reencodes, set_is_pbr, skin_fuzz, waiting_images, Plan,
-    Prepared, BV2_REASON,
+    Prepared, BV2_REASON, KEY_REASON,
 };
 use crate::config::Target;
 use crate::cube::plan::face_tag;
 use crate::discover::{InputFile, InputKind};
-use crate::group::{fold, TextureSet};
+use crate::group::{fold, split_suffix_with, TextureSet};
 use crate::manifest::output_key;
 use crate::overrides::{project_rel, KeyForms, Scope, SetOverride, SUBTYPE_FIELD};
-use crate::pack::plan::raw_role;
-use crate::policy::JobStatus;
+use crate::pack::plan::{pack_key, raw_role, set_edited};
+use crate::policy::{subtype_override, JobStatus, ResolveCtx, ResolvedJob};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -43,6 +43,8 @@ pub const DERIVE: &str = "derive request";
 pub const WRITER_CLASH: &str = "output writer clash";
 /// A `packing.recipe` edit renames a packed output (and the GUI's output paths follow the suffix).
 pub const RECIPE_CHANGE: &str = "packing.recipe change";
+/// Note PY7: a type that makes a member a set's diffuse, or no longer one, can rename the set's packed outputs.
+pub const DIFFUSE_CHANGE: &str = "diffuse type change";
 /// The partial plan was cancelled: some scope sets have no jobs.
 pub const CANCELLED: &str = "partial plan cancelled";
 
@@ -75,6 +77,8 @@ pub struct Skeleton {
     pub(crate) partners: Arc<Vec<BTreeSet<String>>>,
     /// Output key of each `Ready` job of the full plan → its set (index into `prepared.sets`).
     pub(crate) writers: Arc<HashMap<String, u32>>,
+    /// With set edits, by the folded `[files]` key of each packed output: its set, and whether the set's diffuse names it.
+    pack_keys: Arc<HashMap<String, (String, bool)>>,
     /// Keys of the sets in a BV2 writer collision of the full plan, winners and losers alike.
     pub(crate) clash_sets: Arc<BTreeSet<String>>,
     /// Two files fold to one output path: only then can which image writes nothing change a duplicate verdict.
@@ -131,8 +135,8 @@ impl Skeleton {
                     continue;
                 };
                 let virt = InputFile {
-                    path: j.input.clone(),
-                    rel: j.output.file_name().unwrap_or_default().into(),
+                    path: crate::pack::plan::name_path(j).to_path_buf(),
+                    rel: format!("{}.dds", crate::pack::plan::files_stem(j, pk.kind)).into(),
                     game_path: String::new(),
                     output: j.output.clone(),
                     kind: InputKind::Image,
@@ -176,6 +180,21 @@ impl Skeleton {
                 clash_sets.insert(prepared.sets[w as usize].key.clone());
             }
         }
+        // The refused output's key is not in `plan`, so every set that packs plans in full while there is such a clash.
+        let refused = (plan.skipped.iter()).filter(|s| s.reason.starts_with(KEY_REASON));
+        let refused: Vec<&String> = refused.filter_map(|s| s.set.as_ref()).collect();
+        if !refused.is_empty() {
+            let packs = plan.jobs.iter().filter(|j| j.pack.is_some());
+            clash_sets.extend(packs.map(|j| &j.set_key).chain(refused).cloned());
+        }
+        let mut pack_keys = HashMap::new();
+        if !prepared.req.set_edits.is_empty() {
+            for j in &plan.jobs {
+                if let Some(k) = pack_key(j) {
+                    pack_keys.insert(k, (j.set_key.clone(), j.named.is_some()));
+                }
+            }
+        }
         let mut outs = HashSet::new();
         let shared_output = !prepared.files.iter().all(|f| outs.insert(fold(&f.output)));
         Skeleton {
@@ -190,14 +209,29 @@ impl Skeleton {
             f_sets: Arc::new(f_sets),
             patched: false,
             writers: Arc::new(writers),
+            pack_keys: Arc::new(pack_keys),
             clash_sets: Arc::new(clash_sets),
         }
     }
 
     /// Whether `plan` (a partial over `scope`) writes an output another job writes in the next full plan: twice
-    /// itself, or one the last full plan wrote from a set outside the scope (BV2, which a partial does not run).
+    /// itself, or one the last full plan wrote from a set outside the scope (BV2, which a partial does not run). The same
+    /// for the `[files]` key of a packed output, where a set's diffuse names one of the two (Note PY7).
     pub(crate) fn writer_clash(&self, scope: &BTreeSet<String>, plan: &Plan) -> bool {
         let root = &self.prepared.req.output_root;
+        let mut keys: HashMap<String, bool> = HashMap::new();
+        let clash = |j: &ResolvedJob| {
+            let Some(k) = pack_key(j).filter(|_| !self.prepared.req.set_edits.is_empty()) else {
+                return false;
+            };
+            let named = j.named.is_some();
+            let outside = (self.pack_keys.get(&k))
+                .is_some_and(|(set, n)| (named || *n) && !scope.contains(set));
+            outside || keys.insert(k, named).is_some_and(|n| named || n)
+        };
+        if plan.jobs.iter().any(clash) {
+            return true;
+        }
         let mut seen = BTreeSet::new();
         plan.jobs
             .iter()
@@ -228,8 +262,9 @@ impl Skeleton {
     /// A clone with each `(key, entry)` set in its `[files]` layer (`None` removes the key), and the keys of the
     /// sets those keys hit. `NeedsFull` when an edit could change membership, outputs or duplicates (R2 §2).
     /// Checks, first hit wins: a patched skeleton; per key, a key that hits nothing, then a bad entry; per hit file, a
-    /// `reencode` change, then a `helper.role` change; the membership joins; a sub-type edit in a set with a fuzz map;
-    /// a sub-type edit on a PBR set's member; a hit set whose PBR status flips.
+    /// `reencode` change, then a `helper.role` change, then a diffuse type change in a set the set edits changed; the
+    /// membership joins; a sub-type edit in a set with a fuzz map; a sub-type edit on a PBR set's member; a hit set
+    /// whose PBR status flips.
     pub fn patch(
         &self,
         changed: &[(String, Option<toml::Table>)],
@@ -332,6 +367,19 @@ impl Skeleton {
                 let hand = hand_role(&new_ctx, f);
                 if hand != p.hand[i] {
                     return Err(NeedsFull(HELPER_ROLE_CHANGE));
+                }
+                let set = p.sets.get(self.set_of[i] as usize);
+                if set.is_some_and(|s| set_edited(s, &p.joined)) {
+                    let other = |ctx: &ResolveCtx| {
+                        subtype_override(ctx, f).is_some_and(|st| !st.is_diffuse())
+                    };
+                    let stem = f.rel.file_stem().unwrap_or_default().to_string_lossy();
+                    let split = split_suffix_with(&stem, p.registry.alias_table());
+                    if matches!(split.suffix.as_deref(), None | Some("d"))
+                        && other(&old_ctx) != other(&new_ctx)
+                    {
+                        return Err(NeedsFull(DIFFUSE_CHANGE));
+                    }
                 }
                 if is_typed(&new_ctx, f, hand) {
                     typed.insert(i);

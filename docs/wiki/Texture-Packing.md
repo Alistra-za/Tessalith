@@ -8,6 +8,10 @@ For modders whose sources come as separate maps (Substance or Blender exports): 
 - **A raw map is read from its red channel.** For a map that keeps its value elsewhere, set [`channels.grayscale_source`](Project-Config-Fields.md#channels).
 - **An `_orm`** gives the maps it contains.
 
+### The name of a packed file
+
+A packed file goes beside the set's diffuse, under its name: `armor/iron.png` gives `armor/iron_rmaos.dds`, wherever the raw maps come from. A set without a diffuse uses the name of its first raw map. Renaming the set in the GUI doesn't change it. If an `[inputs]` name gives two packed files one `[files]` name, one is refused with [`IN-DUPLICATE`](Diagnostic-Codes.md). <!-- D:PY7 -->
+
 ### Community Shaders
 
 `_rmaos` or `_rfaos` is built when the set has a roughness, glossiness, AO or metallic map:

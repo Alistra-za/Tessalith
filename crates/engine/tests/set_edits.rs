@@ -535,15 +535,38 @@ fn a_recipe_that_writes_nothing_is_not_a_duplicate_of_an_explicit_path() {
     }
 }
 
-/// Audits 08d-1 / 08e-3 (Note BV2): two recipes on one default packed path (a raw map moved to another set keeps
-/// its first source's name) never both write it: the second is IN-DUPLICATE.
+/// Note PY7: a raw map moved to another set packs under that set's name, so the set it left still writes its own file.
 #[test]
-fn two_recipes_on_one_default_packed_path_are_duplicates() {
+fn a_moved_raw_map_leaves_both_sets_their_own_packed_path() {
     let d = fixture();
     let mut r = req(&d);
     r.set_edits = vec![SetEdit::Move {
         file: "stone/stone_roughness.png".into(),
         to: "landscape/rock02".into(),
+    }];
+    let (p, _) = plan_events(r);
+    let packed = packed_outputs_of(&p);
+    for own in ["landscape/rock02_rmaos.dds", "stone/stone_rmaos.dds"] {
+        assert!(packed.iter().any(|o| o.ends_with(own)), "{packed:?}");
+    }
+    assert_eq!(packed.len(), 2, "{packed:?}");
+    assert!(!p.skipped.iter().any(|s| s.code == Some(Code::InDuplicate)));
+}
+
+/// Audits 08d-1 / 08e-3 (Note BV2): two recipes on one default packed path (a raw map moved to a set without a diffuse
+/// keeps its own name, Note PY7) never both write it: the second is IN-DUPLICATE.
+#[test]
+fn two_recipes_on_one_default_packed_path_are_duplicates() {
+    let d = fixture();
+    rgb(
+        &d.path().join("in"),
+        "landscape/rock03_n.png",
+        [128, 128, 255],
+    );
+    let mut r = req(&d);
+    r.set_edits = vec![SetEdit::Move {
+        file: "stone/stone_roughness.png".into(),
+        to: "landscape/rock03".into(),
     }];
     let (p, _) = plan_events(r);
     let packed = packed_outputs_of(&p);

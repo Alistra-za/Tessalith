@@ -130,7 +130,7 @@ overrides = { encoder = { effort = "max" } }
 
 ## [files]
 
-Each key is a path relative to the folder that holds `sdc.toml`, with forward slashes. Matching ignores case and works with or without the file extension. A packed output has no source file of its own, so it's keyed by its first source's folder and its own name, without an extension. An output path or a new output name doesn't change the key. A helper shared into another set keys that set's output in the helper's folder: `a/slab_rmaos` for set `c/slab`. <!-- D:HS2 -->
+Each key is a path relative to the folder that holds `sdc.toml`, with forward slashes. Matching ignores case and works with or without the file extension. A packed output has no source file of its own, so it's keyed by [its own name](Texture-Packing.md#the-name-of-a-packed-file), without an extension: `c/slab_rmaos` beside the diffuse `c/slab.png`. An output path or a new output name doesn't change the key. <!-- D:HS2 -->
 
 ```toml
 [files."landscape/rock01_rmaos"]
@@ -144,7 +144,7 @@ An entry takes any [field](Project-Config-Fields.md#fields), `subtype` included,
 | `allow` | Blocking codes to acknowledge for this file only: `allow = ["DIM-SMALL", "TAG-UNORM-PBR"]`. The command line [skips](CLI-Reference.md#settings-sdc-cant-use) an unknown code. |
 | `reencode` | `true` converts a DDS input instead of skipping it (`IN-DDS-SKIPPED`). Per file only. Re-encoding a DDS loses quality (`LOSS-REENCODE`). |
 | `helper.role` | For an image: what it is as a [helper texture](Texture-Packing.md#helper-textures). `"none"` (not a helper: convert it on its own), `"roughness"`, `"metallic"`, `"ao"`, `"specular"`, `"glossiness"`, `"height"`, `"opacity"`, `"fuzz"` (skin fuzz mask), `"orm"`, `"curves"`, `"cavity"`, `"fuzzweight"` (PBR `_f` weight), `"subsurfaceweight"` (PBR `_s` weight), `"hairflow"` ([a flow packed into its hair `_n`](Texture-Packing.md#pack-a-hair-flow-into-its-normal)). Overrides the name and any `subtype`. Ignored on a DDS. A role you set keeps its meaning under every shader: `"fuzz"` is the skin fuzz mask ([which sets it makes skin](Texture-Types.md#suffixes)). <!-- D:JQ25,JQ38 --> |
-| `helper.fills` | The channels the helper fills, replacing the suggestion. Alpha: `"diffuse.a"`, `"n.a"`, `"f.a"`, `"s.a"`, `"cnr.a"`. Packed: `"rmaos.r"` to `"rmaos.a"`, `"rfaos.r"` to `"rfaos.a"`, `"m.r"` to `"m.a"`, `"p.r"`. Hair flow only: `"n.ba"`, blue and alpha of the `_n`. `[]` = not used. |
+| `helper.fills` | The channels the helper fills, replacing the suggestion. Alpha: `"diffuse.a"`, `"n.a"`, `"f.a"`, `"s.a"`, `"cnr.a"`. Packed: `"rmaos.r"` to `"rmaos.a"`, `"rfaos.r"` to `"rfaos.a"`, `"m.r"` to `"m.a"`, `"p.r"`. Hair flow only: `"n.ba"`, blue and alpha of the `_n`. `[]` = not used. For R, B and A, `rmaos` and `rfaos` name the same target: it fills the one the set packs. <!-- D:PY1 --> |
 | `helper.read` | The helper's channel to read: `"r"`, `"g"`, `"b"`, `"a"` or `"luma"`. Unset reads R (or luminance where the recipe does). |
 | `helper.invert` | `true` flips what the helper feeds (one minus the value), for an inverted mask. It flips on top of the recipe's own reading, so leave it off for a [gloss map](Texture-Packing.md#helper-settings). `"hairflow"` ignores this key and `helper.read`. |
 

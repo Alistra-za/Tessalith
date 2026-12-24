@@ -150,6 +150,9 @@ pub struct FileScopes {
     /// once in `prepare`, like `skin_typed`; safe because a `helper.role` edit plans in full
     /// (`skeleton::HELPER_ROLE_CHANGE`).
     pub(crate) hand_fuzz: BTreeSet<usize>,
+    /// Note PY7: by set key, the diffuse the packed outputs of the set are named after, as `pack::plan::own_diffuses`
+    /// gives it. Only sets a `SetEdit` gave a file from elsewhere are in it.
+    pub(crate) own_diffuses: BTreeMap<String, InputFile>,
     /// `overrides` and `allow` by lower-cased key (`index`); `None` until built. Valid only while `overrides` and
     /// `allow` change through `index` or `set_entry`: staleness is detected by their lengths only, so any other
     /// in-place key change needs `index` again.
@@ -223,6 +226,7 @@ impl FileScopes {
         skin_pinned: BTreeSet::new(),
         skin_typed: BTreeSet::new(),
         hand_fuzz: BTreeSet::new(),
+        own_diffuses: BTreeMap::new(),
         keys: None,
         globs: None,
     };

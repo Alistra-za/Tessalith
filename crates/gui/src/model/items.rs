@@ -9,7 +9,7 @@ use engine::helper::report::HelperReport;
 use engine::helper::FillTarget;
 use engine::manifest::output_key;
 use engine::overrides::project_rel;
-use engine::pack::plan::files_stem;
+use engine::pack::plan::{files_stem, name_path, refused_name};
 use engine::pack::RecipeKind;
 use engine::policy::{
     availability, near_binary, Availability, JobStatus, Need, ResolvedJob, SourceStamp,
@@ -247,11 +247,11 @@ pub(crate) fn key_file_name(key: &str) -> &str {
     key.rsplit(['/', '\\']).next().unwrap_or(key)
 }
 
-/// A packed job's key: its first source's folder plus the stem of its own output name (`files_stem`, Note HS2),
+/// A packed job's key: the folder of its name (`name_path`) plus the stem of its own output name (`files_stem`, Note HS2),
 /// without extension (as the engine scopes `[files]`; an output path does not change it).
 fn packed_key(root: &Path, job: &ResolvedJob, kind: RecipeKind) -> String {
-    let src = key_of(root, &job.input);
-    let dir = src
+    let named = key_of(root, name_path(job));
+    let dir = named
         .rsplit_once('/')
         .map_or(String::new(), |(d, _)| format!("{d}/"));
     format!("{dir}{}", files_stem(job, kind))
@@ -646,6 +646,9 @@ impl PlanView {
                 .values()
                 .flatten()
                 .filter_map(|p| Some(p.virtual_key.as_ref()?.to_lowercase()))
+                .chain(plan.jobs.iter().filter_map(refused_name).flat_map(|p| {
+                    [p.with_extension(""), p].map(|p| key_of(root, &p).to_lowercase())
+                }))
                 .collect();
             unmatched.retain(|k| !names.contains(&k.to_lowercase()));
         }

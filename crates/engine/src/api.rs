@@ -2641,6 +2641,8 @@ fn base_ctx<'a>(
 
 /// The head of the BV2 writer dedupe's IN-DUPLICATE reason, which the fast re-plan skeleton reads back.
 pub(crate) const BV2_REASON: &str = "two outputs map to one path ";
+/// Note PY7: the reason of a packed output whose `[files]` key is another one's.
+pub(crate) const KEY_REASON: &str = "two packed files have one [files] key ";
 
 /// A DDS input that `ctx` re-encodes (otherwise it is IN-DDS-SKIPPED).
 pub(crate) fn reencodes(ctx: &ResolveCtx, f: &InputFile) -> bool {
@@ -3282,6 +3284,8 @@ impl Engine {
         // own that is dropped before the sets are stored. Each image's hand-set role is read here once (it reads
         // neither field).
         let hand: Vec<Option<crate::helper::HelperRole>>;
+        // Note PY7: the files whose table gives them a type that is no diffuse.
+        let mut typed_other: BTreeSet<usize> = BTreeSet::new();
         {
             let ctx = base_ctx(
                 req,
@@ -3297,7 +3301,11 @@ impl Engine {
             // revisit if a rule names a skin sub-type.
             file_scopes.skin_typed = (0..files.len())
                 .filter(|&i| {
-                    crate::policy::subtype_override(&ctx, &files[i]).is_some_and(Subtype::is_skin)
+                    let st = crate::policy::subtype_override(&ctx, &files[i]);
+                    if !req.set_edits.is_empty() && st.is_some_and(|st| !st.is_diffuse()) {
+                        typed_other.insert(i);
+                    }
+                    st.is_some_and(Subtype::is_skin)
                 })
                 .collect();
             file_scopes.hand_fuzz = (0..files.len())
@@ -3357,6 +3365,23 @@ impl Engine {
                 ),
             );
         }
+        // Note PY7: before the explicit paths, which move an output and not its name.
+        if !req.set_edits.is_empty() {
+            file_scopes.own_diffuses =
+                pack::plan::own_diffuses(&sets, &joined, &files, registry.alias_table(), |i| {
+                    hand[i].is_some_and(|r| r != crate::helper::HelperRole::NotHelper)
+                        || typed_other.contains(&i)
+                });
+        }
+        let ctx = base_ctx(
+            req,
+            target,
+            &registry,
+            &preset_id,
+            user_config.as_ref(),
+            project_config.as_ref(),
+            &file_scopes,
+        );
         // Note HQ1: explicit paths are under the export folder, which may hold the output root.
         let paths_root = req.export_root.as_deref().unwrap_or(&req.output_root);
         crate::sets::apply_output_paths(
@@ -3378,6 +3403,7 @@ impl Engine {
             registry.alias_table(),
             target,
             &packed_outputs,
+            &file_scopes.own_diffuses,
         ) {
             let set = sets
                 .iter_mut()
@@ -4108,7 +4134,8 @@ impl Engine {
         // DECISIONS DS8: six face files become one cube job, and one-file cubes get their layout.
         crate::cube::plan::plan_cubes(&cube_facts, &mut jobs, &mut skipped);
         // Note DY: helper alpha fills, decided before packing so a helper an alpha fill uses is not reported unused.
-        let fills = crate::helper::plan::plan_fills(&ctx, &sets, files, &mut jobs, &alpha_facts);
+        let mut fills =
+            crate::helper::plan::plan_fills(&ctx, &sets, files, &mut jobs, &alpha_facts);
         let mut packed = pack::plan::plan_packing(
             &ctx,
             &sets,
@@ -4124,6 +4151,9 @@ impl Engine {
             &fills,
             &req.output_root,
         );
+        for (at, why) in std::mem::take(&mut packed.skipped_targets) {
+            fills.skipped_targets.entry(at).or_default().extend(why);
+        }
         // As step 3b drops its losers, so later steps never read a replaced generated AO.
         for s in &mut sets {
             s.members
@@ -4688,6 +4718,51 @@ impl Engine {
             });
             false
         });
+        // Note PY7: a diffuse read in another folder (`[inputs]`) keeps its real one in the key, where another set's packed
+        // output can have the same name, and both would take one entry's settings. The output that is named after its own
+        // source keeps the key, else the first in plan order. Not run on a partial, as above.
+        if scope.is_none() && jobs.iter().any(|j| j.named.is_some()) {
+            // A key is only built where a renamed output has the same file name.
+            fn stem(j: &ResolvedJob) -> &str {
+                let file = j.game_path.rsplit('/').next().unwrap_or_default();
+                file.rsplit_once('.').map_or(file, |(s, _)| s)
+            }
+            let renamed: BTreeSet<String> = (jobs.iter())
+                .filter(|j| j.named.is_some())
+                .map(|j| stem(j).to_owned())
+                .collect();
+            let key_of = |j: &ResolvedJob| {
+                let mine = renamed.contains(stem(j)) && !no_set_sets.contains(&j.set_key);
+                mine.then(|| crate::pack::plan::pack_key(j)).flatten()
+            };
+            let mut keepers: BTreeMap<String, (bool, PathBuf)> = BTreeMap::new();
+            for j in &jobs {
+                let Some(key) = key_of(j) else { continue };
+                let mine = (j.named.is_some(), j.output.clone());
+                let k = keepers.entry(key).or_insert_with(|| mine.clone());
+                if k.0 && !mine.0 {
+                    *k = mine;
+                }
+            }
+            jobs.retain(|j| {
+                let other = (j.named.as_ref().and_then(|_| key_of(j)))
+                    .map(|key| &keepers[&key].1)
+                    .filter(|o| **o != j.output);
+                let Some(other) = other else { return true };
+                skipped.push(SkippedFile {
+                    path: j.input.clone(),
+                    output: j.output.clone(),
+                    set: Some(j.set_key.clone()),
+                    code: Some(Code::InDuplicate),
+                    reason: format!(
+                        "{KEY_REASON}({} and {}); change the [inputs] name of a set's diffuse or move a file",
+                        slash(&j.output),
+                        slash(other)
+                    ),
+                });
+                false
+            });
+        }
         // Note NS19: a kept colour `.dds` is read only for a set the reference reaches: a slot-1 relative resize of a
         // non-cube map, no slot-1 job, and one candidate (two leave no single map, so no size is consumed). It
         // counts when `read_dds_header` (`read_dds`'s checks on the header and the file length) parses it as decode
@@ -4838,12 +4913,12 @@ impl Engine {
                 project_rel(root, &f)
             };
             for j in &jobs {
-                // A packed output, or a derived `_m` (TA15, Note CN19): the folder of its first source plus its
+                // A packed output, or a derived `_m` (TA15, Note CN19): the folder of its name (`name_path`) plus its
                 // stem (e.g. `rock01_rmaos`; a packed output's own name, Note HS2, whatever output path it has),
                 // compared with the extension-less key. A packed output's raw sources count too.
                 match crate::pack::plan::matched_stem(j) {
                     Some(stem) => {
-                        if let Some(r) = rel_of_path(&j.input) {
+                        if let Some(r) = rel_of_path(crate::pack::plan::name_path(j)) {
                             let dir = r
                                 .rsplit_once('/')
                                 .map_or(String::new(), |(d, _)| format!("{d}/"));
@@ -4918,19 +4993,14 @@ impl Engine {
                 |j: &ResolvedJob| (j.derive.as_ref()).is_some_and(|d| d.kind.suffix() == Some("m"));
             left_out.extend(
                 jobs.iter()
-                    .filter(|j| {
-                        derived_m(j)
-                            || matches!(j.status, JobStatus::Error { .. })
-                                && j.pack.is_none()
-                                && j.derive.is_none()
-                                && matches!(
-                                    j.provenance.get("subtype"),
-                                    Some(Provenance::Recipe(_))
-                                )
+                    .filter_map(|j| {
+                        let named = || j.game_path.rsplit('/').next().unwrap_or_default();
+                        crate::pack::plan::refused_name(j)
+                            .or_else(|| derived_m(j).then(|| j.input.with_file_name(named())))
                     })
-                    .map(|j| InputFile {
-                        path: j.input.clone(),
-                        rel: PathBuf::from(j.game_path.rsplit('/').next().unwrap_or_default()),
+                    .map(|path| InputFile {
+                        rel: PathBuf::from(path.file_name().unwrap_or_default()),
+                        path,
                         game_path: String::new(),
                         output: PathBuf::new(),
                         kind: InputKind::Image,

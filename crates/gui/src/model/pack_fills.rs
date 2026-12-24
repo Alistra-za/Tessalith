@@ -486,8 +486,9 @@ impl AppModel {
     /// Note DY18: make `helper` (an item key; `None` = a value) the source of channel `channel` of the packed output
     /// `packed_key`, as one undo step. Every helper of the set whose current list (its hand-set `helper.fills`, else
     /// the engine's reported fills) holds the channel gets that list without it; `helper` gets its list plus the
-    /// channel. A helper not touched keeps no key, so its suggestion stays live. Nothing is written, and a message says why,
-    /// where another helper's list can't be used or `helper`'s has no place to go to (Note PV).
+    /// channel. A helper not touched keeps no key, so its suggestion stays live. Note PY5: its list is named as its own
+    /// set packs it, which can be the other output than this one. Nothing is written, and a message says why, where another
+    /// helper's list can't be used or `helper`'s has no place to go to (Note PV).
     pub fn set_channel_helper(&mut self, packed_key: &str, channel: u8, helper: Option<&str>) {
         let Some(kind) = self
             .item(packed_key)
@@ -500,14 +501,15 @@ impl AppModel {
             suffix: kind.suffix(),
             channel,
         };
+        let same = |t: &FillTarget| t.named_for(kind.suffix()) == target;
         let mut writes: Vec<(String, Vec<FillTarget>)> = vec![];
         for (key, ..) in channel_helpers(self, packed_key) {
             let Some(h) = self.item(&key).and_then(|i| i.helper.clone()) else {
                 continue;
             };
             let mut list = self.current_fills(&key, &h);
-            let held = list.contains(&target);
-            list.retain(|t| *t != target);
+            let held = list.iter().any(same);
+            list.retain(|t| !same(t));
             if helper == Some(key.as_str()) {
                 list.push(target);
             } else if !held {

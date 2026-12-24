@@ -7,7 +7,7 @@ use engine::codes::{Code, Severity, Warning};
 use engine::discover::{InputFile, InputKind};
 use engine::events::{EngineEvent, EventKind, EventSink, SkipKind};
 use engine::overrides::project_rel;
-use engine::pack::plan::key_stem;
+use engine::pack::plan::{key_stem, name_path};
 use engine::policy::ResolvedJob;
 use engine::sets::set_id;
 use engine::unmade::{cancelled_files, Unmade, Why};
@@ -62,8 +62,8 @@ struct Example {
     label: Label,
     /// Whole, as the event has it.
     name: String,
-    /// The stem of the `[files]` key the advice is about, where that is not the file's own.
-    key: Option<String>,
+    /// The path the `[files]` key the advice is about names, where that is not the file's own.
+    key: Option<PathBuf>,
     message: Option<String>,
 }
 
@@ -79,8 +79,8 @@ struct Counts {
     batch: Option<(String, usize)>,
     shaders: BTreeMap<&'static str, usize>,
     problems: BTreeMap<(Severity, Code), Problem>,
-    /// A planned job (`EngineEvent::job`) and its `key_stem`: the warnings that follow name only its input.
-    planned: Option<(String, String)>,
+    /// A planned job (`EngineEvent::job`) and the path its `key_stem` gives: the warnings that follow name only its input.
+    planned: Option<(String, PathBuf)>,
     /// Whether any job is planned: the plan sends them all at its end.
     any_planned: bool,
     /// The DDS files `inspect` has read, and all of them.
@@ -100,7 +100,8 @@ impl Counts {
             p.is_none_or(|p| p.examples.len() < EXAMPLES)
         };
         if (job.warnings.iter()).any(|w| shown(w) && open(w) && advises_config(w)) {
-            self.planned = ev.job.clone().zip(key_stem(job));
+            let path = key_stem(job).map(|s| name_path(job).with_file_name(s));
+            self.planned = ev.job.clone().zip(path);
         }
     }
 
@@ -130,7 +131,7 @@ impl Counts {
         };
         let key = (self.planned.as_ref())
             .filter(|(job, _)| ev.job.as_ref() == Some(job) && advises_config(w))
-            .map(|(_, stem)| stem);
+            .map(|(_, path)| path);
         let same = |e: &Example| e.label == label && e.name == name && e.key.as_ref() == key;
         if p.examples.iter().any(same) {
             return;
@@ -252,13 +253,13 @@ impl Summary {
         }
     }
 
-    /// [`Self::file`], and the `[files]` key where it is another name: the config is outside the input folder, or `stem`
+    /// [`Self::file`], and the `[files]` key where it is another name: the config is outside the input folder, or `named`
     /// is the key's own.
-    fn keyed(&self, p: &Path, stem: Option<&str>, end: &Outcome) -> String {
+    fn keyed(&self, p: &Path, named: Option<&Path>, end: &Outcome) -> String {
         let name = self.file(p);
         let file = InputFile {
-            path: p.to_path_buf(),
-            rel: stem.map_or(p, Path::new).to_path_buf(),
+            path: named.unwrap_or(p).to_path_buf(),
+            rel: named.unwrap_or(p).to_path_buf(),
             game_path: String::new(),
             output: PathBuf::new(),
             kind: InputKind::Image,
