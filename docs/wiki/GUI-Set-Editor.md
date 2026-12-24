@@ -51,6 +51,8 @@ On an own or borrowed Diffuse or Normal row, **Match on this** is the link mark 
 
 Drop a file from Explorer on a row to fill it. It must be a texture of the open folder and fit the slot; files are never copied, and the row says why if it refuses. The **Shader** dropdown lists the Mode's shaders, **Auto** clears your pick, and how a shader is chosen is on [Set shaders](Set-Shaders.md#how-the-shader-is-picked).
 
+A pick also changes the type of the set's own diffuse to the one the shader reads, whoever set it, in the same undo step: `skin_albedo` for **Advanced Skin**, `pbr_albedo` for **PBR** and **PBR grass**, `landscape_diffuse` for **Landscape**, `complex_grass` for **Complex grass**, `diffuse` for the others. The packed output follows (`_rmaos` or `_rfaos`). **Auto**, or a shader that reads the old type, brings the old type back. A pinned diffuse, one shared from another set, and a landscape or complex grass type you set by hand stay. **Landscape** and **PBR Landscape** also read a `diffuse`, so they leave it. A PBR set with a regular shader leaves the PGPatcher JSON. <!-- D:PW1 -->
+
 `sdc.exe` doesn't read your shader pick. So when you pick **PBR**, **PBR grass** or **PBR Landscape** for a set with a `_fuzz` or `_sheen` map, Tessalith writes the types `sdc.exe` needs, in the same undo step:
 
 - `subtype = "pbr_fuzz"` on the fuzz map. It gets none when the set has its own `_f`, when you set its `helper.role`, or when it is a DDS kept as it is.

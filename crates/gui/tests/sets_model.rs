@@ -5380,8 +5380,10 @@ fn a_sets_places_agree_on_its_slot_names() {
             "Subsurface",
         ),
     ] {
-        m.decide("landscape/rock01.png", Answer::Subtype(diffuse));
         m.set_shader("landscape/rock01", Some(shader));
+        idle(&mut m);
+        // After the pick, which gives the diffuse the shader's own type (Note PW).
+        m.decide("landscape/rock01.png", Answer::Subtype(diffuse));
         idle(&mut m);
         let v = views(&m)
             .iter()

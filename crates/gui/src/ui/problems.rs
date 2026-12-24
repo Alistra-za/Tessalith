@@ -715,6 +715,16 @@ fn fix_click(
                 off,
             )
         }
+        Fix::ChangeType(k, st) => {
+            let file = m.item(k).map_or(k.as_str(), |i| i.name.as_str());
+            let text = format!("Change type to {}", crate::model::labels::subtype_name(*st));
+            let b = ui.add_enabled(off.is_none(), egui::Button::new(&text));
+            let name = format!("{text}: {file}");
+            b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, off.is_none(), &name));
+            let tip =
+                "Give this texture the type the set's shader reads. Undo brings the old type back.";
+            super::off_or_tip(b, off, tip).clicked()
+        }
         Fix::RemoveMember { set_id, item } => {
             let file = m.item(item).map_or(item.as_str(), |i| i.name.as_str());
             // Off for `remove_member`'s own refusals only, the sets document's full reason first (as the other set
@@ -1393,6 +1403,7 @@ fn apply_fix(ctx: &egui::Context, model: &mut AppModel, fix: Fix, at: At) {
         }
         Fix::RemoveUnmatched(keys) => model.remove_unmatched_keys(&keys),
         Fix::ParallaxOff(k) => model.set_field(&k, "alpha.parallax", json!(false)),
+        Fix::ChangeType(k, st) => model.set_field(&k, "subtype", json!(st)),
         Fix::RemoveMember { set_id, item } => {
             if let Err(why) = model.remove_member(&set_id, &item) {
                 model.status_line = why;

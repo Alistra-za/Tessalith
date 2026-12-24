@@ -597,9 +597,8 @@ fn cli_subtype(p: &engine::api::Plan, file: &str) -> Option<Subtype> {
         .map(|j| j.profile.subtype)
 }
 
-/// Fuzz-9 with DU7 (review t6 I1): Advanced Skin then PBR under High. Leaving Advanced Skin writes back the recorded
-/// `diffuse`; the explicit PBR pick maps it to `pbr_albedo` as the step's own, so the GUI and `sdc convert` plan
-/// an albedo, and back on Auto it goes.
+/// Fuzz-9 with Note PW (review t6 I1): Advanced Skin then PBR under High. The PBR pick makes the diffuse `pbr_albedo`,
+/// so the GUI and `sdc convert` plan an albedo, and back on Auto it goes.
 #[test]
 fn advanced_skin_then_pbr_gives_the_diffuse_pbr_albedo() {
     let d = tempfile::tempdir().unwrap();
@@ -615,7 +614,11 @@ fn advanced_skin_then_pbr_gives_the_diffuse_pbr_albedo() {
     m.set_shader("m/rock01", Some(Shader::Pbr));
     idle(&mut m);
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")));
-    assert!(auto_pbr(&m).contains(DIFFUSE));
+    assert_eq!(
+        m.sets_doc.as_ref().unwrap().auto_skin().get(DIFFUSE),
+        Some(&"diffuse".to_string()),
+        "the type before both picks"
+    );
     assert_eq!(gui_subtype(&m, DIFFUSE), Some(Subtype::PbrAlbedo));
     m.save().unwrap();
     let p = cli_plan(d.path(), &m.project.as_ref().unwrap().text());
@@ -689,24 +692,11 @@ fn an_explicit_pbr_pick_leaves_a_pinned_diffuse_alone() {
     assert_eq!(cli_subtype(&p, "rock01_fuzz.png"), Some(Subtype::PbrFuzz));
 }
 
-/// Re-review t6-r1 N1 (a): a `diffuse` the user wrote is theirs. Advanced Skin then PBR then Auto keeps it under
-/// accept off. Under High a hand `diffuse` equal to the recorder's value is the recorder's (DU8): the PBR pick maps
-/// it to `pbr_albedo` as the step's own, leaving PBR clears it, and the next settled plan records `diffuse` again,
-/// so the written value ends as `diffuse` either way.
+/// Note PW: a `diffuse` the user wrote comes back on Auto, through Advanced Skin and PBR, in both accept modes.
 #[test]
 fn a_hand_diffuse_survives_advanced_skin_then_pbr_then_auto() {
-    for (row, accept, under_pbr) in [
-        (
-            "accept off: the user's diffuse",
-            AcceptSuggestions::None,
-            "diffuse",
-        ),
-        (
-            "High: a hand diffuse equal to the recorder's value (DU8)",
-            AcceptSuggestions::High,
-            "pbr_albedo",
-        ),
-    ] {
+    for accept in [AcceptSuggestions::None, AcceptSuggestions::High] {
+        let row = format!("{accept:?}");
         let d = tempfile::tempdir().unwrap();
         let mut m = open_with(
             d.path(),
@@ -719,12 +709,7 @@ fn a_hand_diffuse_survives_advanced_skin_then_pbr_then_auto() {
         assert_eq!(subtype(&m, DIFFUSE), Some(json!("skin_albedo")), "{row}");
         m.set_shader("m/rock01", Some(Shader::Pbr));
         idle(&mut m);
-        assert_eq!(subtype(&m, DIFFUSE), Some(json!(under_pbr)), "{row}");
-        assert_eq!(
-            auto_pbr(&m).contains(DIFFUSE),
-            under_pbr == "pbr_albedo",
-            "{row}"
-        );
+        assert_eq!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")), "{row}");
         m.set_shader("m/rock01", None);
         idle(&mut m);
         assert_eq!(subtype(&m, DIFFUSE), Some(json!("diffuse")), "{row}");
@@ -1111,7 +1096,7 @@ fn a_hand_picked_pbr_fuzz_survives_leaving_pbr() {
 }
 
 /// Known limit (Fuzz-24), pinned so it shows: an explicit Advanced Skin on a set whose diffuse holds a user-written
-/// type DU6 leaves alone writes nothing. The GUI plans the set skin (`chosen_skin`); `sdc convert` on the saved text
+/// type Note PW leaves alone writes nothing. The GUI plans the set skin (`chosen_skin`); `sdc convert` on the saved text
 /// sees no skin evidence and plans it PBR with `rock01_f.dds`. Upgrade with Fuzz-11 (an explicit pick in `sdc.toml`).
 #[test]
 fn an_explicit_advanced_skin_that_writes_nothing_splits_gui_and_cli() {
@@ -1119,15 +1104,15 @@ fn an_explicit_advanced_skin_that_writes_nothing_splits_gui_and_cli() {
     let mut m = open_with(
         d.path(),
         &["rock01_roughness.png", "rock01_fuzz.png"],
-        "[files.\"m/rock01.png\"]\nsubtype = \"pbr_albedo\"\n",
+        "[files.\"m/rock01.png\"]\nsubtype = \"landscape_diffuse\"\n",
         AcceptSuggestions::None,
     );
     m.set_shader("m/rock01", Some(Shader::AdvancedSkin));
     idle(&mut m);
     assert_eq!(
         subtype(&m, DIFFUSE),
-        Some(json!("pbr_albedo")),
-        "DU6 leaves a user-written type alone"
+        Some(json!("landscape_diffuse")),
+        "a landscape type set by hand stays"
     );
     assert!(m.item(RFAOS).is_some(), "the GUI plans the set skin");
     // The fuzz map is packed into the `_rfaos` G (not merely "no `_f.dds`", which no job at all would pass).
@@ -1293,18 +1278,16 @@ fn other_skin_evidence_keeps_the_recorded_skin_albedo() {
                 AcceptSuggestions::None,
             );
             assert!(!m.fuzz_recorded_skin(DIFFUSE), "{fuzz} {extra}");
-            // The user's value: an explicit PBR pick leaves it.
-            m.set_shader("m/rock01", Some(Shader::Pbr));
-            idle(&mut m);
-            assert_eq!(
-                subtype(&m, DIFFUSE),
-                Some(json!("skin_albedo")),
-                "{fuzz} {extra}"
-            );
+            // The user's value: an explicit PBR pick changes it (Note PW), and Auto brings it back.
+            for (pick, want) in [(Some(Shader::Pbr), "pbr_albedo"), (None, "skin_albedo")] {
+                m.set_shader("m/rock01", pick);
+                idle(&mut m);
+                assert_eq!(subtype(&m, DIFFUSE), Some(json!(want)), "{fuzz} {extra}");
+            }
         }
     }
-    // An explicit Advanced Skin pick keeps the value, in both accept modes. DU6 records nothing here: the diffuse
-    // already resolves `SkinAlbedo`, so `skin_follow` returns `None`. The predicate is then false through "shader
+    // An explicit Advanced Skin pick keeps the value, in both accept modes. Note PW records nothing here: the
+    // shader reads `skin_albedo`, so `diffuse_follow` returns `None`. The predicate is then false through "shader
     // origin not `Set`".
     for accept in [AcceptSuggestions::None, AcceptSuggestions::High] {
         let d = tempfile::tempdir().unwrap();

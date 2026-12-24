@@ -785,6 +785,12 @@ fn a_shader_pick_leaves_the_a1_route_and_the_member() {
     let first = enc.members[&SlotKind::Normal].state.shown().unwrap().id;
     m.set_shader(SET, Some(Shader::Landscape));
     assert!(!m.partial_pending, "a set edit sends no partial");
+    // The pick makes the diffuse `landscape_diffuse` (Note PW), which moves the set out of `textures\pbr`: the PBR type
+    // back by hand leaves the pick as the one change.
+    m.decide(
+        "landscape/rock01.png",
+        sdc_gui::model::Answer::Subtype(engine::config::Subtype::PbrAlbedo),
+    );
     assert!(m.wait_idle(Duration::from_secs(60)));
     let now = job(&m);
     assert_eq!(route(&now), Bc7Route::Nm, "the route reads no pick");

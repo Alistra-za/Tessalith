@@ -48,6 +48,9 @@ fn a_shader_pick_keeps_the_second_normals_written_alpha() {
     );
     m.set_shader("test/wall", Some(Shader::Pbr));
     settle(&mut m);
+    // A plain diffuse again (the pick made it an albedo, Note PW), so the two names below stay in one folder.
+    m.decide("test/wall.png", Answer::Subtype(Subtype::Diffuse));
+    settle(&mut m);
     m.save().unwrap();
     let job = m.item(OTHER_WALL_N).unwrap().job.as_ref().unwrap();
     assert_eq!(

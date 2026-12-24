@@ -1558,6 +1558,11 @@ fn a_linked_slot_6_row_is_named_by_its_source() {
         );
         m.set_shader(set, Some(shader));
         settle(&mut m);
+        // Links are PGPatcher's: the skin set keeps its entry with a PBR albedo only (the pick made it a skin one).
+        if shader == Shader::AdvancedSkin {
+            m.decide("arch/pelt.png", Answer::Subtype(Subtype::PbrAlbedo));
+            settle(&mut m);
+        }
         let view = |m: &AppModel| views(m).iter().find(|v| v.id == set).unwrap().clone();
         let before = view(&m);
         assert_eq!(before.slot_text(SlotKind::Rmaos), own, "premise: {set}");
@@ -5322,6 +5327,9 @@ fn a_typed_slot_3_path_in_a_skin_set_is_named_skin() {
     let d = tempfile::tempdir().unwrap();
     let mut m = no_albedo_pair_with(d.path(), &[("pelt.png", [90, 60, 30], Subtype::PbrAlbedo)]);
     m.set_shader(PELT, Some(Shader::AdvancedSkin));
+    settle(&mut m);
+    // Slot commands are PGPatcher's: the set keeps its entry with a PBR albedo only (the pick made it a skin one).
+    m.decide("arch/pelt.png", Answer::Subtype(Subtype::PbrAlbedo));
     settle(&mut m);
     m.set_slot_command(
         PELT,

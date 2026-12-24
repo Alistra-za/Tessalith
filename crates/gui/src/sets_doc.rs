@@ -2072,8 +2072,9 @@ impl SetsDoc {
         self.set_project("auto_pbr", (!keys.is_empty()).then_some(Value::Array(arr)));
     }
 
-    /// Note DU7: diffuses Tessalith made `skin_albedo` when their set's shader became Advanced Skin, each with its own
-    /// `[files]` sub-type from before ("" for none), so leaving the shader restores it. `[project] auto_skin`.
+    /// Notes DU7, PW: diffuses whose type a shader pick changed, each with its own `[files]` sub-type from before the
+    /// first such pick ("" for none), so Auto restores it. `[project] auto_skin`: the name is from when only Advanced
+    /// Skin did this.
     pub fn auto_skin(&self) -> BTreeMap<String, String> {
         list_read();
         if let Some(l) = &self.lists {

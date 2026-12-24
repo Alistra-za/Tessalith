@@ -1113,6 +1113,46 @@ pub fn usable_slots(s: Shader) -> BTreeSet<SlotKind> {
         .collect()
 }
 
+/// Note PW: the types shader `s` reads from the file in `slot`, by its own table, the one it is made for first (`PBR
+/// Landscape` lists `pbr_albedo` before the plain diffuse it also takes). A role that asks for a suffix names no type.
+fn types_read(s: Shader, target: Target, slot: SlotKind) -> impl Iterator<Item = Subtype> {
+    let spec = s.spec_for(target);
+    let roles = spec.required.iter().chain(spec.optional);
+    roles
+        .filter(|r| r.suffixes.is_empty())
+        .flat_map(|r| r.subtypes.iter().copied())
+        .filter(move |st| slot_kind(*st) == Some(slot))
+}
+
+/// Note PW: the one type the set's shader reads where its own file `item` sits, when `item` holds another. `None` where
+/// the shader reads the file, reads nothing in that slot or takes one of several types, and for a file whose type is
+/// not its entry's to set (a packed output, a kept DDS, a normal with a packed flow).
+pub(crate) fn expected_type(m: &AppModel, v: &SetView, item: &str) -> Option<Subtype> {
+    let shader = v.shader.as_ref()?.shader;
+    let own = |f: &SlotFill| matches!(f, SlotFill::Own { item: k } if k == item);
+    let slot = *v.slots.iter().find(|(_, f)| own(f))?.0;
+    let i = m.item(item).filter(|i| !i.kept_dds())?;
+    let job = i.job.as_ref().filter(|j| j.pack.is_none())?;
+    if super::helpers::packed_flow(job).is_some() {
+        return None;
+    }
+    let mut types = types_read(shader, m.target, slot);
+    let one = types.next()?;
+    (types.next().is_none() && one != job.profile.subtype).then_some(one)
+}
+
+/// What a shader pick does to the set's own diffuse (Note PW, `AppModel::diffuse_follow`).
+struct DiffuseFollow {
+    item: String,
+    /// The type to write.
+    to: Subtype,
+    /// The `[files]` sub-type from before the first pick that changed it ("" for none), kept in `auto_skin`. `None`: `to`
+    /// is that type, put back.
+    was: Option<String>,
+    /// Nothing was written before: `to` only takes the packed recipe back, then goes.
+    clear: bool,
+}
+
 /// One slot card of the set editor (F1 spec §5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotCell {
@@ -1400,7 +1440,8 @@ fn vanilla_member_type(st: Subtype, diffuse_slot: bool) -> Option<Subtype> {
     }
 }
 
-/// The type a diffuse goes back to when its set leaves Advanced Skin: the one written before (DU7), else `diffuse`.
+/// The type a diffuse goes back to when a shader pick no longer changes it: the one written before (DU7), else
+/// `diffuse`.
 fn type_before(was: &str) -> Subtype {
     serde_json::from_value(serde_json::json!(was)).unwrap_or(Subtype::Diffuse)
 }
@@ -5066,20 +5107,6 @@ impl AppModel {
         {
             return;
         }
-        let follow = self.skin_follow(set, shader);
-        // Note PU: a pick whose follow-up cannot take the packed recipe along is refused as a whole.
-        let off = follow.as_ref().and_then(|(item, was, on)| {
-            let to = if *on {
-                Subtype::SkinAlbedo
-            } else {
-                type_before(was)
-            };
-            let why = self.type_change_off(item, Some(to), &|| self.view_index())?;
-            super::shared_alpha::safe_subtype_write(self)(item).then(|| (item.clone(), why))
-        });
-        if let Some((item, why)) = off {
-            return self.refuse(&item, "subtype", why);
-        }
         let id = set.to_string();
         // Note JS6: the pick's writes for the set's tangent-space normals are resolved once (`normal_plan`), so each key
         // gets one final value; R5's other entries stand.
@@ -5089,18 +5116,21 @@ impl AppModel {
             off_auto_pbr,
             marker_off,
         } = self.normal_plan(set, shader, self.untouched_for_shader(set, shader));
+        let follow = self.diffuse_follow(set, shader, &retype);
+        // Note PU: a pick whose follow-up cannot take the packed recipe along is refused as a whole.
+        let off = follow.as_ref().and_then(|f| {
+            let why = self.type_change_off(&f.item, Some(f.to), &|| self.view_index())?;
+            super::shared_alpha::safe_subtype_write(self)(&f.item).then(|| (f.item.clone(), why))
+        });
+        if let Some((item, why)) = off {
+            return self.refuse(&item, "subtype", why);
+        }
         // Note FC1 R5: a sub-type the plan recorded on its own and nobody changed takes the chosen shader's type in
         // this step (the CLI never reads the set's shader, so `sdc.toml` must name it). Back to Auto it goes, and the
         // next settled plan records what the plan picks then.
         for k in &marker_off {
             self.history.normal_followed.remove(k);
         }
-        // Fuzz-9: a value the PBR step clears in this pick was its own, never the user's.
-        let step_cleared: HashSet<String> = retype
-            .iter()
-            .filter(|(_, new, step)| *step && new.is_none())
-            .map(|(k, _, _)| k.clone())
-            .collect();
         let pick = move |p: &mut crate::project::ProjectDoc, d: &mut crate::sets_doc::SetsDoc| {
             d.set_shader(&id, shader);
             let before = d.auto_pbr();
@@ -5133,73 +5163,26 @@ impl AppModel {
             }
             super::normal_follow::relist(p, d, &normals);
         };
-        let Some((item, was, on)) = follow else {
+        let Some(f) = follow else {
             self.edit_docs("Shader", None, true, pick);
             return;
         };
-        // Leaving Advanced Skin later (DU7) writes back `was`: not the PBR step's `pbr_albedo` this pick clears.
-        let was = if on && step_cleared.contains(&item) {
-            String::new()
-        } else {
-            was
-        };
-        // The sub-type written before (DQ3 takes the packed output back to `_rmaos`); none was written: the explicit
-        // `diffuse` moves the recipe back, then goes, so the sub-type is inferred again. Fuzz-9 (review t6 I1): under
-        // an explicit PBR-family pick in a set holding a fuzz map, a `was` Tessalith recorded (`recorded` below) is
-        // mapped by `pbr_member_type` (`diffuse` to `pbr_albedo`) as the step's own, listed in `auto_pbr` so leaving
-        // PBR reverts it; a hand-written `was` is restored as it is.
-        let back = type_before(&was);
-        let pbr_step = !on
-            && shader.is_some_and(Shader::is_pbr_family)
-            && self
-                .view_of(set)
-                .is_some_and(|v| v.members.iter().any(|k| self.fuzz_file(k)));
-        // Only a value Tessalith recorded is mapped (re-review t6-r1 N1). DU7's `was` counts as recorded when it is
-        // non-empty, the recorder is on (`auto_pick` gives a value), and `was` is what the recorder writes on a colour
-        // member: the current pick itself, or `diffuse`/`pbr_albedo` while the current plan suggests `skin_albedo`
-        // (the suggestion an explicit Advanced Skin puts on the diffuse). A hand-written value equal to the
-        // recorder's is the recorder's (DU8). Under accept off DU7 restores the user's value or clears it, and the
-        // engine infers `pbr_albedo` from the written `pbr_fuzz`.
-        // The `skin_albedo` ↔ `diffuse`/`pbr_albedo` pair is the colour-member arm of the engine's `suggest.rs`
-        // (`Some("d") | None`: skin set, PBR set, else); change it here if that arm changes.
-        // shortcut: under High, a hand-written `diffuse` on a diffuse the recorder would have typed `pbr_albedo`
-        // before the skin pick is treated as recorded and mapped; upgrade when DU6 stores whether the value it
-        // replaced was untouched.
-        let picked = self.auto_pick(&item, None);
-        let recorded = !was.is_empty()
-            && (picked == Some(back)
-                || (picked == Some(Subtype::SkinAlbedo)
-                    && matches!(back, Subtype::Diffuse | Subtype::PbrAlbedo)));
-        let pbr_back = pbr_member_type(back, true).filter(|_| pbr_step && recorded);
-        // Note DU6-DU7: the shader and the diffuse's sub-type (with Note DQ's recipe follow) are one step.
+        // The shader and the diffuse's sub-type (with Note DQ's recipe follow) are one step.
         self.batch_edit("Shader", |m| {
             m.edit_docs("Shader", None, true, pick);
-            if !super::shared_alpha::safe_subtype_write(m)(&item) {
+            if !super::shared_alpha::safe_subtype_write(m)(&f.item) {
                 return;
             }
-            if on {
-                m.edit_subtype("Shader", &item, Some(Subtype::SkinAlbedo));
-            } else {
-                m.edit_subtype("Shader", &item, Some(pbr_back.unwrap_or(back)));
-                if was.is_empty() && pbr_back.is_none() {
-                    m.edit_docs("Shader", None, true, |p, _| {
-                        p.clear_file_value(&item, "subtype")
-                    });
+            m.edit_subtype("Shader", &f.item, Some(f.to));
+            m.edit_docs("Shader", None, true, |p, s| {
+                if f.clear {
+                    p.clear_file_value(&f.item, "subtype");
                 }
-            }
-            m.edit_docs("Shader", None, true, |_, s| {
-                let mut skin = s.auto_skin();
-                if on {
-                    skin.insert(item.clone(), was.clone());
-                } else {
-                    skin.remove(&item);
-                }
-                s.set_auto_skin(&skin);
-                // After `edit_subtype_alone` took the key off the list (it reads every edit as the user's).
-                let mut auto = s.auto_pbr();
-                if pbr_back.is_some() && !auto.contains(&item) {
-                    auto.push(item.clone());
-                    s.set_auto_pbr(&auto);
+                // `edit_subtype` took the key off the list: it reads every edit as the user's (DU8).
+                if let Some(was) = &f.was {
+                    let mut listed = s.auto_skin();
+                    listed.insert(f.item.clone(), was.clone());
+                    s.set_auto_skin(&listed);
                 }
             });
         });
@@ -5279,7 +5262,7 @@ impl AppModel {
         });
         let pbr_pick = has_fuzz && shader.is_some_and(Shader::is_pbr_family);
         // Final review B-I2: an explicit pick outside the PBR family, from a set read PBR (by Auto or a pick).
-        // Advanced Skin keeps its own diffuse step (`skin_follow`, DU6-DU7).
+        // Advanced Skin keeps its own diffuse step (`diffuse_follow`, Note PW).
         let vanilla = |s: Shader| !s.is_pbr_family() && s != Shader::AdvancedSkin;
         let vanilla_pick =
             has_fuzz && now.is_some_and(Shader::is_pbr_family) && shader.is_some_and(vanilla);
@@ -5396,11 +5379,16 @@ impl AppModel {
             .collect()
     }
 
-    /// Note DU6-DU9: what choosing `shader` for set `set` does to its own diffuse: `(item, its own [files] sub-type
-    /// before, true)` to make it `skin_albedo` (Advanced Skin, on cs, a free diffuse whose sub-type is inferred, a
-    /// plain `diffuse` or an untouched recorded one), or `(item, the recorded sub-type, false)` to revert one Tessalith made `skin_albedo` and the
-    /// user has not changed since. `None`: the shader alone.
-    fn skin_follow(&self, set: &str, shader: Option<Shader>) -> Option<(String, String, bool)> {
+    /// Note PW: what choosing `shader` for set `set` does to its own diffuse. A type the shader doesn't read becomes the
+    /// one it does, whoever wrote it and in every accept mode; where the shader reads the type from before the first such
+    /// pick, and under Auto, that one comes back. A landscape or complex-grass type set by hand stays, and so do a
+    /// borrowed diffuse and a pinned one, both ways (DU11). `retype` is what the pick writes to untouched members.
+    fn diffuse_follow(
+        &self,
+        set: &str,
+        shader: Option<Shader>,
+        retype: &[(String, Option<Value>, bool)],
+    ) -> Option<DiffuseFollow> {
         let views = views(self);
         let v = views.iter().find(|v| same_id(&v.id, set))?;
         let SlotFill::Own { item } = v.slots.get(&SlotKind::Diffuse)? else {
@@ -5408,29 +5396,86 @@ impl AppModel {
         };
         let p = self.project.as_ref().filter(|p| !p.read_only())?;
         let s = self.sets_doc.as_ref()?;
-        // F3a Task 8: a pinned diffuse keeps its sub-type both ways (review issue 2).
-        if locked_items(self).contains_key(item) {
+        if shader.is_some_and(|s| !s.is_available(self.target))
+            || locked_items(self).contains_key(item)
+        {
             return None;
         }
+        let read = |s: Shader| types_read(s, self.target, SlotKind::Diffuse);
+        let typed = |v: Value| serde_json::from_value::<Subtype>(v).ok();
         let own = p.file_value(item, "subtype");
-        if shader == Some(Shader::AdvancedSkin) {
-            if self.target != Target::Cs {
-                return None;
-            }
-            let job = self.item(item)?.job.as_ref()?;
-            let inferred = job.provenance.get("subtype") == Some(&Provenance::Suggestion);
-            let plain = job.profile.subtype == Subtype::Diffuse;
-            // Note FC1 R5: a sub-type the plan recorded on its own (`pbr_albedo`) and nobody changed counts as
-            // inferred; `was` keeps it, so leaving Advanced Skin writes it back (DU7).
-            let untouched = self.untouched_subtype(item, v.shader.as_ref().map(|p| p.shader));
-            if job.profile.subtype == Subtype::SkinAlbedo || !(inferred || plain || untouched) {
-                return None;
-            }
-            let was = own.as_ref().and_then(|v| v.as_str()).unwrap_or("");
-            return Some((item.clone(), was.to_string(), true));
+        let held = own.clone().and_then(typed);
+        // `skin_albedo` too: a pin can hold it through later picks (DU11).
+        let by_pick = held.is_some()
+            && (held == Some(Subtype::SkinAlbedo)
+                || held == v.shader_choice.and_then(|s| read(s).next()));
+        let listed = s.auto_skin().get(item).filter(|_| by_pick).cloned();
+        let step = retype.iter().find(|(k, _, _)| k == item);
+        let back = listed.as_ref().map(|was| DiffuseFollow {
+            item: item.clone(),
+            to: type_before(was),
+            was: None,
+            clear: was.is_empty(),
+        });
+        let Some(shader) = shader else {
+            return back;
+        };
+        // What the pick leaves there is another step's own clear, which the plan then reads by the maps.
+        let cleared = matches!(step, Some((_, None, _)));
+        if cleared && shader != Shader::AdvancedSkin {
+            return None;
         }
-        let was = s.auto_skin().get(item)?.clone();
-        (own == Some(serde_json::json!(Subtype::SkinAlbedo))).then(|| (item.clone(), was, false))
+        let mut was = match &listed {
+            Some(was) => was.clone(),
+            None => own.as_ref().and_then(Value::as_str).unwrap_or("").into(),
+        };
+        // Fuzz-9: a value the PBR step clears in this pick was its own, never the user's.
+        if matches!(step, Some((_, None, true))) {
+            was.clear();
+        }
+        // Fuzz-9: with nothing written on the diffuse, the `pbr_fuzz` this pick writes makes the plan read it as PBR.
+        let by_fuzz = was.is_empty()
+            && retype
+                .iter()
+                .any(|(_, v, _)| *v == Some(serde_json::json!(Subtype::PbrFuzz)));
+        let base = if by_fuzz {
+            Some(Subtype::PbrAlbedo)
+        } else if listed.is_some() {
+            typed(serde_json::json!(was))
+        } else if let Some((_, Some(new), _)) = step {
+            typed(new.clone())
+        } else {
+            let job = self.item(item)?.job.as_ref()?;
+            let inferred = held.is_none()
+                && matches!(
+                    job.provenance.get("subtype"),
+                    Some(Provenance::Suggestion | Provenance::Shader(_))
+                );
+            let suggested = job.suggestions.first().filter(|_| inferred);
+            let st = held
+                .or(suggested.map(|s| s.subtype))
+                .unwrap_or(job.profile.subtype);
+            let now = v.shader.as_ref().map(|p| p.shader);
+            let plain = matches!(
+                st,
+                Subtype::Diffuse | Subtype::PbrAlbedo | Subtype::SkinAlbedo
+            );
+            if !(plain || inferred || self.untouched_subtype(item, now)) {
+                return None;
+            }
+            // Nothing written: the engine types it by the shader itself.
+            let by_shader = engine::shader::member_subtype(shader, st).filter(|_| inferred);
+            Some(by_shader.map_or(st, |(st, _)| st))
+        };
+        if base.is_some_and(|st| read(shader).any(|r| r == st)) {
+            return back;
+        }
+        Some(DiffuseFollow {
+            item: item.clone(),
+            to: read(shader).next()?,
+            was: Some(was),
+            clear: false,
+        })
     }
 
     /// F3b D2/D3: rename set `set`'s outputs to `name` (`None` restores the names that mirror the sources). Only a

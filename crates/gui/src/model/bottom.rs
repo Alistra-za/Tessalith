@@ -444,6 +444,8 @@ pub enum Fix {
     ParallaxOff(String),
     /// Review E10 (SHADER-EXTRA-MAP): take the member `item` (an item key) out of the set `set_id`.
     RemoveMember { set_id: String, item: String },
+    /// Note PW (SHADER-EXTRA-MAP): give this item the type the set's shader reads in its slot.
+    ChangeType(String, engine::config::Subtype),
     /// Review E10 (SHADER-UNAVAILABLE, SHADER-MISSING-MAP, SHADER-EXTRA-MAP): pick another shader for the set (by id).
     ChangeShader(String),
     /// Review E10 (SUG-CONTRADICTION): the undecided rows' type picker, for this item.
@@ -1093,8 +1095,9 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                 continue;
             }
             let shader = || Some(Fix::ChangeShader(v.id.clone()));
-            // Review E2: SHADER-EXTRA-MAP arrives here. Review E10: Remove from set for the member the warning
-            // names, then Change shader…; with no such member, Change shader… alone.
+            // Review E2: SHADER-EXTRA-MAP arrives here. Note PW: for the member the warning names, the type the shader
+            // reads there, or Remove from set where it names none, then Change shader…; with no such member, Change
+            // shader… alone.
             if let Some(p) = note_row(&at, None, w) {
                 // Go to set outlines the member's row (review E10).
                 let (fix, second_fix, target) = match w.code {
@@ -1110,9 +1113,12 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                         } else {
                             match extra_member(m, v, w) {
                                 Some(item) => (
-                                    Some(Fix::RemoveMember {
-                                        set_id: v.id.clone(),
-                                        item: item.clone(),
+                                    Some(match sets::expected_type(m, v, &item) {
+                                        Some(st) => Fix::ChangeType(item.clone(), st),
+                                        None => Fix::RemoveMember {
+                                            set_id: v.id.clone(),
+                                            item: item.clone(),
+                                        },
                                     }),
                                     shader(),
                                     Some(SlotTarget::Item(item)),
