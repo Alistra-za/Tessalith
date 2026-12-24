@@ -206,8 +206,6 @@
   "[input.\"a.png\"]\nas = \"b.png\"\n[inputs.\"c.png\"]\nas = \"d.png\"\n",
   "[input.\"a.png\"]\nas = \"b\"\n[inputs.\"c.png\"]\nas = \"d\"\n",
   "[input.\"a.png\"]\nas = \"b\"\n[inputs.\"c.png\"]\nas = \"d\"\n[inputs.\"a.png\"]\nas = \"e\"\n",
-  "[input.\"WALL.png\"]\nas = \"b\"\n[inputs.\"wall2.png\"]\nas = \"d\"\n",
-  "[input.\"WALL.png\"]\nas = \"b\"\n[inputs.\"wall2.png\"]\nas = \"d\"\n[inputs.wall]\nas = \"e\"\n",
   "[input.WALL]\nas = \"b\"\n[inputs.\"wall.png\"]\nas = \"d\"\n",
   "[input.WALL]\nas = \"b\"\n[inputs.\"wall.png\"]\nas = \"d\"\n[inputs.wall]\nas = \"e\"\n",
   "[inputs.\"a.png\"]\n\"a.s\" = \"c.png\"\n",
@@ -322,7 +320,10 @@
   "preset = 3\nprezet = \"x\"\n",
   "[input.\"a.png\"]\nas = \"b\"\nvalidation.mips = \"all\"\n[inputs.\"a.png\"]\nas = \"b\"\n",
   "[input.\"a.png\"]\nas = \"b\"\nhelper.fills = []\n[inputs.\"a.png\"]\nas = \"b\"\n",
-  "[files.WALL]\nvalidation.mips = \"all\"\n[files.\"wall.png\"]\nhelper.fills = []\n[filez.\"wall.png\"]\nvalidation.mips = \"all\"\nhelper.fills = []\n",
-  "[files.WALL]\nvalidation.mips = \"all\"\n[files.\"door.png\"]\nhelper.fills = []\n[filez.\"wall.png\"]\nvalidation.mips = \"all\"\nhelper.fills = []\n",
-  "[files.\"wall.png\"]\nvalidation.mips = \"all\"\nhelper.fills = []\n[filez.wall]\nvalidation.mips = \"all\"\n"
+  "[files.\"wall.png\"]\nvalidation.mips = \"all\"\nhelper.fills = []\n[filez.wall]\nvalidation.mips = \"all\"\n",
+  "[files.wall]\nvalidation.mips = \"all\"\n[files.\"wall.png\"]\nhelper.fills = []\n[filez.\"wall.png\"]\nvalidation.mips = \"all\"\nhelper.fills = []\n",
+  "[files.wall]\nhelper.fills = []\n[files.\"wall.png\"]\nvalidation.mips = \"all\"\n[filez.\"wall.png\"]\nvalidation.mips = \"all\"\nhelper.fills = []\n",
+  "[files.\"WALL.png\"]\nvalidation.mips = \"all\"\n[files.\"wall.PNG\"]\nhelper.fills = []\n[filez.\"wall.png\"]\nvalidation.mips = \"all\"\nhelper.fills = []\n",
+  "[input.\"WALL.png\"]\nas = \"b\"\n[inputs.wall]\nas = \"d\"\n",
+  "[input.\"WALL.png\"]\nas = \"b\"\n[inputs.wall]\nas = \"d\"\n[inputs.\"wall.PNG\"]\nas = \"e\"\n"
 ]

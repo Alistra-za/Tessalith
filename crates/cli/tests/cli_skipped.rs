@@ -257,6 +257,31 @@ fn a_misspelt_table_stops_the_export_whatever_is_left_of_the_right_one() {
     }
 }
 
+/// `wall` looks like the name of `wall.v2_opacity` without its extension and is another file's: its `helper.fills` says
+/// nothing of the opacity map, which would fill the diffuse's alpha.
+#[test]
+fn a_fill_of_another_file_does_not_cover_a_lost_one() {
+    let d = tempfile::tempdir().unwrap();
+    png(&d.path().join("in/wall.v2.png"));
+    image::GrayImage::from_fn(16, 16, |x, y| image::Luma([(x * 9 + y * 7) as u8]))
+        .save(d.path().join("in/wall.v2_opacity.png"))
+        .unwrap();
+    let settings =
+        "[files.\"wall.v2\"]\nsubtype = \"diffuse\"\nalpha.policy = \"blend\"\nformat = \"bc7\"\n\
+         [files.wall]\nhelper.fills = []\n\
+         [files.\"wall.v2_opacity\"]\nhelper.role = \"opacity\"\nvalidation.mips = \"all\"\n\
+         [filez.\"wall.v2_opacity\"]\nhelper.fills = []\nvalidation.mips = \"all\"\n";
+    write(d.path(), settings, "");
+    let e = text(&run(d.path(), &["convert", "in", "-o", "out"], 2).stderr);
+    assert!(
+        e.lines().count() == 1
+            && e.starts_with("sdc: sdc.toml: skipped \"filez\": unknown setting")
+            && e.contains("Write helper.fills = "),
+        "{e}"
+    );
+    assert!(!d.path().join("out").exists());
+}
+
 /// The timing report and its folder too are made only for a run that was accepted, which then can fail.
 #[test]
 fn only_an_accepted_run_makes_a_timing_report() {

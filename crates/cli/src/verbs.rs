@@ -1063,7 +1063,7 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
     } = &args.cmd
     {
         if let Some(lost) = reg.missing_from(id) {
-            warnings = reg.warnings_without(Some(lost));
+            warnings = reg.warnings_without(&reg.said_of(lost));
         } else if let (Ok(chain), Ok(types)) = (reg.chain(id), shown_types(subtype.as_deref())) {
             // A `--preset-file` with a fault that only its use finds, as `convert` reads it.
             let target = shown_target(*target, &chain);

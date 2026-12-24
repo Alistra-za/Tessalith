@@ -3022,7 +3022,8 @@ impl Engine {
             return Err(preset_err(registry.name_refused(unknown)));
         }
         let (target, target_src, preset_id) = checked?;
-        let mut warnings = registry.warnings_without(lost);
+        let said = lost.and_then(|id| registry.refused_as(id));
+        let mut warnings = registry.warnings_without(said.as_slice());
         let missing = lost.and_then(|id| missing_preset(req, &registry, &sources, id));
         let theirs = req.project_config_inline.is_some();
         warnings.extend(

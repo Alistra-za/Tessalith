@@ -1292,13 +1292,13 @@ impl PresetRegistry {
     /// One CFG-PRESET-SKIPPED for each file that isn't loaded, then one CFG-SKIPPED for each setting that was taken out of
     /// a loaded preset.
     pub fn user_warnings(&self) -> Vec<Warning> {
-        self.warnings_without(None)
+        self.warnings_without(&[])
     }
 
-    /// [`Self::user_warnings`] without the refused file that `id` means: what is said of the id says why.
-    pub fn warnings_without(&self, id: Option<&str>) -> Vec<Warning> {
-        let said = id.and_then(|id| Some(&self.refused_as(id)?.file));
-        let refused = self.refused.iter().filter(|r| Some(&r.file) != said);
+    /// [`Self::user_warnings`] without the refused files in `said`, for a caller that says why itself.
+    pub fn warnings_without(&self, said: &[&RefusedPreset]) -> Vec<Warning> {
+        let is_said = |r: &&RefusedPreset| said.iter().any(|s| s.file == r.file);
+        let refused = self.refused.iter().filter(|r| !is_said(r));
         refused
             .map(RefusedPreset::warning)
             .chain(self.skipped().map(Skipped::warning))
@@ -1321,8 +1321,9 @@ impl PresetRegistry {
         let PresetError::Unknown(id) = e else {
             return e;
         };
-        let asks = self.asks_from(&id);
-        match self.refused_as(&id) {
+        let said = self.said_of(&id);
+        let asks: Vec<_> = said.iter().flat_map(|r| r.asks.iter().cloned()).collect();
+        match said.first() {
             _ if !asks.is_empty() => PresetError::NeedsChoice(asks),
             Some(r) => PresetError::Refused {
                 file: r.file.clone(),
@@ -1333,19 +1334,20 @@ impl PresetRegistry {
         }
     }
 
-    /// The choices of the refused files from the preset `id` down its bases.
-    fn asks_from(&self, id: &str) -> Vec<(String, String)> {
-        let (mut asks, mut met, mut next) = (vec![], BTreeSet::new(), Some(id));
+    /// The refused files that [`Self::name_refused`] speaks of for the missing preset `id`: its own, and each one with a
+    /// choice down its bases.
+    pub fn said_of(&self, id: &str) -> Vec<&RefusedPreset> {
+        let (mut said, mut met, mut next) = (vec![], BTreeSet::new(), Some(id));
         // Refused presets can be based on each other.
         while let Some(id) = next.and_then(|id| self.missing_from(id)) {
             if !met.insert(id) {
                 break;
             }
             let refused = self.refused_as(id);
-            asks.extend(refused.into_iter().flat_map(|r| r.asks.iter().cloned()));
+            said.extend(refused.filter(|r| said.is_empty() || !r.asks.is_empty()));
             next = refused.and_then(|r| r.needs.as_deref());
         }
-        asks
+        said
     }
 
     /// The refused file that `id` means, when no preset has that id: the first that declares it, or else the first that

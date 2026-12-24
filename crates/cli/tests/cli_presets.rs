@@ -428,6 +428,40 @@ fn show_names_the_file_of_a_refused_preset() {
     assert!(err.contains("broken.toml"), "{err}");
 }
 
+/// The choice of a refused base is the error of `show`, so it is no warning too. A base refused for another reason isn't in
+/// the error, and keeps its warning.
+#[test]
+fn show_says_the_choice_of_a_base_once() {
+    let d = appdata_with_mine();
+    let folder = d.path().join("sdc/presets");
+    let child = |id: &str, base: &str| {
+        let text = MINE.replace("\"mine\"", &format!("\"{id}\""));
+        let text = text.replace("cs-quality", base);
+        std::fs::write(folder.join(format!("{id}.toml")), text).unwrap();
+    };
+    let ground = |fault: &str| {
+        let text = MINE.replace("\"mine\"", "\"ground\"");
+        std::fs::write(folder.join("ground.toml"), format!("{fault}{text}")).unwrap();
+    };
+    child("child", "ground");
+    child("top", "child");
+    ground("target = \"skyrim\"\n");
+    for id in ["ground", "child", "top"] {
+        let (code, _, err) = sdc_in(d.path(), &["presets", "show", id]);
+        assert_eq!(code, 2);
+        let lines: Vec<&str> = err.lines().filter(|l| l.contains("skyrim")).collect();
+        assert_eq!(lines.len(), 1, "{id}: {err}");
+        assert!(lines[0].starts_with("sdc: "), "{id}: {err}");
+        assert!(err.contains("broken.toml"), "{id}: {err}");
+    }
+    ground("base = \"nope\"\nsuffix = [\n");
+    let (code, _, err) = sdc_in(d.path(), &["presets", "show", "child"]);
+    assert_eq!(code, 2);
+    let warned = |l: &str| l.starts_with("CFG-PRESET-SKIPPED") && l.contains("ground.toml");
+    assert!(err.lines().any(warned), "{err}");
+    assert!(err.contains("unknown preset 'ground'"), "{err}");
+}
+
 /// A choice in the `--preset` file doesn't hide the project's, and the file still settles the project's own `preset`.
 #[test]
 fn a_preset_file_and_the_project_ask_together() {
