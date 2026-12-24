@@ -6,8 +6,8 @@ use crate::config::{Subtype, Target};
 use crate::derive::recipe::LegacyParams;
 use crate::nearest::{nearest, types};
 use crate::overrides::{
-    forms_iter, is_selector, to_patch, KeyForms, Scope, CHANNEL_GUARD_A, EXACT_OPAQUE_FIELD,
-    FIELD_PATHS, GUARD_CLASH, REENCODE_FIELD, SUBTYPE_FIELD,
+    is_selector, to_patch, Scope, CHANNEL_GUARD_A, EXACT_OPAQUE_FIELD, FIELD_PATHS, GUARD_CLASH,
+    REENCODE_FIELD, SUBTYPE_FIELD,
 };
 use crate::presets::{
     alias_fault, chain_doc, check_chain, embedded, finish_profile, merge_json, AlsoTarget,
@@ -474,17 +474,14 @@ fn holds_at_top(key: &str, v: &Value) -> Option<ChoiceId> {
     }
 }
 
+/// Which of [`LISTED`] are there.
+type Listed = [Option<ChoiceId>; LISTED.len()];
+
 /// The settings among [`LISTED`] that `table` has under their right names.
-fn listed_in(table: &Table) -> Vec<ChoiceId> {
-    LISTED
-        .into_iter()
-        .filter(|(table_name, field, _)| {
-            table
-                .get(*table_name)
-                .is_some_and(|t| t.get(*field).is_some())
-        })
-        .map(|l| l.2)
-        .collect()
+fn listed_in(table: &Table) -> Listed {
+    #[cfg(test)]
+    LISTINGS.set(LISTINGS.get() + 1);
+    LISTED.map(|(name, field, id)| table.get(name)?.get(field).map(|_| id))
 }
 
 /// What a file has under the right names, usable or not, before anything is taken out. A misspelt table is compared with
@@ -492,24 +489,37 @@ fn listed_in(table: &Table) -> Vec<ChoiceId> {
 struct Held {
     export: Vec<String>,
     folder_names: Vec<String>,
-    defaults: Vec<ChoiceId>,
-    subtypes: HashMap<String, Vec<ChoiceId>>,
-    /// By lower-cased key, as the engine matches them: [`Self::of_file`].
-    files: HashMap<String, Vec<ChoiceId>>,
+    defaults: Listed,
+    subtypes: HashMap<String, Listed>,
+    /// By lower-cased key, as the engine folds it. Only the entry of the same name covers a lost setting: whether another
+    /// one is for the same file can't be told from the names.
+    files: HashMap<String, Listed>,
     /// The entries with an `as`, by lower-cased key.
     inputs: HashSet<String>,
 }
 
 impl Held {
-    fn of(file: &Table) -> Held {
+    fn of(file: &Table, origin: Origin) -> Held {
         let table = |key: &str| file.get(key).and_then(Value::as_table);
         let listed = |v: &Value| v.as_table().map(listed_in).unwrap_or_default();
         let export = table("export");
         let names = export.and_then(|e| e.get("names")?.as_table());
-        let mut files: HashMap<String, Vec<ChoiceId>> = HashMap::new();
-        for (key, entry) in table("files").into_iter().flatten() {
-            let ids = files.entry(key.to_lowercase()).or_default();
-            ids.extend(listed(entry));
+        // These two can hold thousands of entries, and only a misspelt table asks for them.
+        let compared = |head: &str| {
+            let mut others = file.keys().filter(|key| *key != head);
+            let misspelt = others.any(|key| key_meant(origin, key) == Some(head));
+            misspelt
+                .then(|| table(head))
+                .flatten()
+                .into_iter()
+                .flatten()
+        };
+        let mut files: HashMap<String, Listed> = HashMap::new();
+        for (key, entry) in compared("files") {
+            let there = files.entry(key.to_lowercase()).or_default();
+            for (have, id) in there.iter_mut().zip(listed(entry)) {
+                *have = have.or(id);
+            }
         }
         Held {
             export: export.map(keys).unwrap_or_default(),
@@ -519,24 +529,11 @@ impl Held {
                 .map(|(id, t)| (id.clone(), listed(t)))
                 .collect(),
             files,
-            inputs: (table("inputs").into_iter().flatten())
+            inputs: compared("inputs")
                 .filter(|(_, entry)| entry.get("as").is_some())
                 .map(|(key, _)| key.to_lowercase())
                 .collect(),
         }
-    }
-
-    /// The listed settings in all the `[files]` entries that the engine applies to the file `name`.
-    fn of_file(&self, name: &str) -> Vec<ChoiceId> {
-        forms_iter(&KeyForms::of(name))
-            .filter_map(|form| self.files.get(form))
-            .flatten()
-            .copied()
-            .collect()
-    }
-
-    fn has_alias(&self, name: &str) -> bool {
-        forms_iter(&KeyForms::of(name)).any(|form| self.inputs.contains(form))
     }
 }
 
@@ -554,7 +551,7 @@ fn lost_export(lost: &Table, held: &Held) -> Option<ChoiceId> {
 }
 
 /// The choice that `lost`, which belongs in a settings table, is where that has only `there` of the listed settings.
-fn lost_settings(lost: &Value, there: &[ChoiceId]) -> Option<ChoiceId> {
+fn lost_settings(lost: &Value, there: Listed) -> Option<ChoiceId> {
     let mut leaves = vec![];
     leaves_of(lost, &mut vec![], &mut leaves);
     leaves.into_iter().fold(None, |found, (path, v)| {
@@ -567,7 +564,7 @@ fn lost_settings(lost: &Value, there: &[ChoiceId]) -> Option<ChoiceId> {
             let field = Place::File.meant(&at, key)?;
             Some(field.split('.').map(str::to_string).collect())
         });
-        let exists = there.contains(&id)
+        let exists = there.contains(&Some(id))
             && LISTED.iter().any(|(table, field, listed)| {
                 *listed == id
                     && named
@@ -582,7 +579,7 @@ fn lost_settings(lost: &Value, there: &[ChoiceId]) -> Option<ChoiceId> {
 fn lost_subtype(key: &str, v: &Value, held: &Held) -> Option<ChoiceId> {
     match nearest(key, types()) {
         Some(id) if v.is_table() => {
-            lost_settings(v, held.subtypes.get(id).map_or(&[], Vec::as_slice))
+            lost_settings(v, held.subtypes.get(id).copied().unwrap_or_default())
         }
         _ => holds(&under(key, v)),
     }
@@ -762,7 +759,7 @@ pub fn clean(table: &mut Table, origin: Origin, file: &str) -> Vec<Skipped> {
     let mut c = Cleaner {
         origin,
         file,
-        held: Held::of(table),
+        held: Held::of(table, origin),
         checked: HashMap::new(),
         out: vec![],
     };
@@ -856,6 +853,15 @@ const MATCH_KEYS: [&str; 7] = [
 ];
 const EXPORT_KEYS: [&str; 4] = ["also", "skip", "names", "legacy"];
 const FOLDER_KEYS: [&str; 3] = ["pbr", "vanilla", "cm"];
+
+/// The top-level key of a file of `origin` that `key` means.
+fn key_meant(origin: Origin, key: &str) -> Option<&'static str> {
+    let known: &[&str] = match origin {
+        Origin::Preset => &PRESET_KEYS,
+        Origin::Project | Origin::User => &CONFIG_KEYS,
+    };
+    nearest(key, known.iter().copied())
+}
 
 struct Cleaner<'a> {
     origin: Origin,
@@ -1026,7 +1032,7 @@ impl Cleaner<'_> {
                     continue;
                 }
                 _ => {
-                    let meant = self.key_meant(key);
+                    let meant = key_meant(self.origin, key);
                     let choice = meant
                         .filter(|name| !written.iter().any(|k| k == name))
                         .and_then(|name| self.listed(name));
@@ -1042,36 +1048,29 @@ impl Cleaner<'_> {
         }
     }
 
-    /// The key of this file that `key` means.
-    fn key_meant(&self, key: &str) -> Option<&'static str> {
-        let known: &[&str] = match self.origin {
-            Origin::Preset => &PRESET_KEYS,
-            Origin::Project | Origin::User => &CONFIG_KEYS,
-        };
-        nearest(key, known.iter().copied())
-    }
-
     /// The choice that is lost with the unknown `key = v` at the top. A misspelt table is compared with what the file has
     /// under the right name: a setting that is there too is no loss.
     fn lost_at_top(&self, key: &str, v: &Value) -> Option<ChoiceId> {
         let Value::Table(lost) = v else {
             return holds_at_top(key, v);
         };
-        let head = self.key_meant(key).unwrap_or_default();
+        let head = key_meant(self.origin, key).unwrap_or_default();
         let choice = match head {
             "export" => lost_export(lost, &self.held),
             "inputs" => {
-                let gone = lost.keys().any(|name| !self.held.has_alias(name));
+                let there = |name: &String| self.held.inputs.contains(&name.to_lowercase());
+                let gone = !lost.keys().all(there);
                 // No entry of `[inputs]` holds a setting, so one in here is never there too.
                 gone.then_some(ChoiceId::Alias)
                     .or_else(|| holds_at_top(key, v))
             }
-            "defaults" => lost_settings(v, &self.held.defaults),
+            "defaults" => lost_settings(v, self.held.defaults),
             "subtypes" => lost.iter().fold(None, |id, (key, v)| {
                 stronger(id, lost_subtype(key, v, &self.held))
             }),
             "files" => lost.iter().fold(None, |id, (name, v)| {
-                stronger(id, lost_settings(v, &self.held.of_file(name)))
+                let there = self.held.files.get(&name.to_lowercase());
+                stronger(id, lost_settings(v, there.copied().unwrap_or_default()))
             }),
             _ => holds_at_top(key, v),
         };
@@ -1285,7 +1284,7 @@ impl Cleaner<'_> {
                     return holds(&under(&key, &v));
                 }
                 let there = table.get("overrides").and_then(Value::as_table);
-                lost_settings(&v, &there.map(listed_in).unwrap_or_default())
+                lost_settings(&v, there.map(listed_in).unwrap_or_default())
             });
             let f = Fault::key(child(at, &key), reason, choice);
             match meant {
@@ -1346,7 +1345,7 @@ impl Cleaner<'_> {
     fn settings(&mut self, table: &mut Table, at: &[String], place: Place) -> Vec<Fault> {
         let set = listed_in(table);
         let mut faults = vec![];
-        self.fields(table, &set, at, &[], place, &mut faults);
+        self.fields(table, set, at, &[], place, &mut faults);
         let guard = lookup(table, CHANNEL_GUARD_A);
         if guard.is_some_and(|a| lookup(table, EXACT_OPAQUE_FIELD).is_some_and(|b| a != b)) {
             let path: Vec<&str> = CHANNEL_GUARD_A.split('.').collect();
@@ -1362,7 +1361,7 @@ impl Cleaner<'_> {
     fn fields(
         &mut self,
         table: &mut Table,
-        set: &[ChoiceId],
+        set: Listed,
         at: &[String],
         parent: &[String],
         place: Place,
@@ -1387,7 +1386,7 @@ impl Cleaner<'_> {
                 // the setting is inside.
                 let named = holds(&nested(&field, value))
                     .or_else(|| holds(&nested(meant.as_deref()?, value)))
-                    .filter(|id| elsewhere || !set.contains(id));
+                    .filter(|id| elsewhere || !set.contains(&Some(*id)));
                 Some(Fault::key(cause, reason, stronger(named, holds(value))))
             } else if field == ALLOW {
                 if codes(value, &cause, faults) {
@@ -1514,6 +1513,8 @@ fn codes(list: &mut Value, at: &[String], faults: &mut Vec<Fault>) -> bool {
 thread_local! {
     /// The values checked on this thread, the remembered ones left out.
     static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The tables looked through for the settings of [`LISTED`] on this thread.
+    static LISTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1532,5 +1533,38 @@ mod tests {
         CHECKS.set(0);
         let list = clean(&mut toml::from_str(&entries).unwrap(), Origin::Project, "f");
         assert_eq!((list.len(), CHECKS.get()), (2500, 4));
+    }
+
+    /// Each entry is looked through once to be cleaned, and once more only when a misspelt table is compared with it.
+    #[test]
+    fn a_misspelt_table_is_compared_without_a_scan_for_each_entry() {
+        const N: usize = 10_000;
+        // The capitals of one name, or as many names.
+        let folded = |i: usize| -> String {
+            let letter = |(n, c): (usize, char)| match i >> n & 1 {
+                1 => c.to_ascii_uppercase(),
+                _ => c,
+            };
+            "abcdefghijklmn".chars().enumerate().map(letter).collect()
+        };
+        let distinct = |i: usize| format!("{i}.png");
+        let entries = |table: &str, name: &dyn Fn(usize) -> String| -> String {
+            (0..N)
+                .map(|i| format!("[{table}.\"{}\"]\nvalidation.mips = \"all\"\n", name(i)))
+                .collect()
+        };
+        for name in [&distinct as &dyn Fn(usize) -> String, &folded] {
+            let files = entries("files", name);
+            for (more, listings) in [
+                (entries("filez", name), 2 * N),
+                ("bogus = 1\n[inputz]\n".into(), N),
+            ] {
+                let mut table: Table = toml::from_str(&format!("{more}{files}")).unwrap();
+                LISTINGS.set(0);
+                let list = clean(&mut table, Origin::Project, "f");
+                assert!(!list.is_empty() && list[0].choice.is_none(), "{list:?}");
+                assert_eq!(LISTINGS.get(), listings);
+            }
+        }
     }
 }

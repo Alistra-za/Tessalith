@@ -841,16 +841,15 @@ fn a_misspelt_table_beside_the_right_one_is_compared_by_its_settings() {
             "filez",
             Fills,
         ),
-        // Names are compared as the engine matches them: in any case, and a name without its extension names the file too.
+        // Only the same name in any case is the same entry: a name without its extension can name other files.
         (
             Project,
             "[input.\"WALL.png\"]\nas = \"b\"\n",
-            "[inputs.\"wall2.png\"]\nas = \"d\"\n",
-            "[inputs.wall]\nas = \"e\"\n",
+            "[inputs.wall]\nas = \"d\"\n",
+            "[inputs.\"wall.PNG\"]\nas = \"e\"\n",
             "input",
             Alias,
         ),
-        // The one with the extension names fewer files.
         (
             Project,
             "[input.WALL]\nas = \"b\"\n",
@@ -903,8 +902,8 @@ fn a_misspelt_table_beside_the_right_one_is_compared_by_its_settings() {
     );
 }
 
-/// A misspelt name is judged by what the file held under the right one, not by what cleaning left of it. The file names in
-/// `[files]` and `[inputs]` count over every entry that the engine applies to the file.
+/// A misspelt name is judged by what the file held under the right one, not by what cleaning left of it. In `[files]` and
+/// `[inputs]` that is the entry of the same name, in any case.
 #[test]
 fn a_misspelt_table_is_judged_by_what_the_file_held() {
     use ChoiceId::*;
@@ -1032,19 +1031,20 @@ fn a_misspelt_table_is_judged_by_what_the_file_held() {
             &[("input", Some(id))],
         );
     }
-    // Two entries for one file have a setting each. One for another file has nothing to say.
+    // Another entry that also names the file covers nothing: the name alone doesn't say which files it is for.
     let fills = "helper.fills = []\n";
     let lost = format!("[filez.\"wall.png\"]\n{mips}{fills}");
-    let there = format!("[files.WALL]\n{mips}");
+    for (stem, own, want) in [(mips, fills, Checks), (fills, mips, Fills)] {
+        check(
+            Project,
+            &format!("[files.wall]\n{stem}[files.\"wall.png\"]\n{own}{lost}"),
+            &[("filez", Some(want))],
+        );
+    }
     check(
         Project,
-        &format!("{there}[files.\"wall.png\"]\n{fills}{lost}"),
+        &format!("[files.\"WALL.png\"]\n{mips}[files.\"wall.PNG\"]\n{fills}{lost}"),
         &[("filez", None)],
-    );
-    check(
-        Project,
-        &format!("{there}[files.\"door.png\"]\n{fills}{lost}"),
-        &[("filez", Some(Fills))],
     );
     check(
         Project,

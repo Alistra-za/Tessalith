@@ -977,7 +977,7 @@ sdc: sdc.toml [export]: skipped "also = ["vanila"]": not a value for this settin
 - **`target` and `preset`:** `--target` and `--preset` settle them for one run. In the user config, the project's own `target` or `preset` does too.
 - **`[export]`**, except `[export.legacy]`, the key `zip`, and a misspelling of a setting that the file also has right (`alos` beside `also`). These are only skipped.
 - **`[inputs]`:** an entry without a usable `as`.
-- **`validation.mips` and `helper.fills`**, wherever they stand.
+- **`validation.mips` and `helper.fills`**, wherever they stand. `sdc` may ask even when another entry for the same file has the setting, for example `[files.wall]` beside `[files."wall.png"]`.
 - **`[export]` or `[inputs]` in the user config:** they belong in the project's `sdc.toml`.
 
 A setting written as one quoted key with a dot in it, such as `"export.skip" = ["iron"]`, needs your choice too: TOML reads it as one name, so `sdc` can't tell which setting it is. Write `export.skip` without the quotes. File names keep theirs: `[files."armor/iron.png"]`.
