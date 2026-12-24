@@ -121,9 +121,9 @@ fn counted<R>(f: impl FnOnce() -> R) -> (R, u64, u64) {
 // figures.
 const FRAME_CALLS: u64 = 3_100;
 
-// Measured 2026-12-15, 5 frames: 5195 calls in each, 290 of them the DDS tag row (Note NS11). Now and then a frame
-// makes 1 to 3 more, so the budget is the measured count plus a margin of 10 calls.
-const PRESET_FRAME_CALLS: u64 = 5_205;
+// Measured 2026-12-24, 5 frames: 4624 calls in each, with the category rows (Note RC6). Now and then a frame makes 1 to 3
+// more, so the budget is the measured count plus a margin of 10 calls.
+const PRESET_FRAME_CALLS: u64 = 4_634;
 
 /// The demo's BC7 colour map the panel frame selects.
 const PANEL_KEY: &str = "architecture/stone/stonewall.png";

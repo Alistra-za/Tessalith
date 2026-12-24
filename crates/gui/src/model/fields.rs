@@ -1254,6 +1254,7 @@ pub fn field_view(target: Target, job: &ResolvedJob, field: &str) -> Option<Fiel
 pub(crate) fn unset_default(field: &str) -> Value {
     match field {
         "mips.edge" => Value::from("wrap"),
+        "mips.kaiser_width" => Value::from(engine::config::DEFAULT_KAISER_WIDTH),
         "resize" => Value::from("none"),
         "resize_relative_to" => Value::from("self"),
         "resize_floor" => Value::from(DEFAULT_RESIZE_FLOOR),

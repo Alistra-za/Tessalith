@@ -76,7 +76,7 @@ as = "textures/armor/iron/iron_n.png"
 A texture's final settings (its profile) are built from layers. Later layers override earlier ones:
 
 1. Built-in defaults, from the hidden `sdc-base` preset.
-2. The selected preset and its base chain: all `[defaults]` tables from base to child, then all `[subtypes]` tables from base to child.
+2. The selected preset and its base chain: all `[defaults]` tables from base to child, then all [`[categories]`](Presets-and-Targets.md#writing-a-preset-by-hand) tables, then all `[subtypes]` tables, each from base to child.
 3. The user config: `[defaults]`, then `[subtypes.<id>]`.
 4. The project config: `[defaults]`, then `[subtypes.<id>]`.
 5. Rules: from the preset chain, then the user config, then the project config. In each source, every rule that matches the file applies, in file order: a later rule overrides only the fields it sets, and the earlier rules' other fields stay. A field's provenance names the rule that last set it.
