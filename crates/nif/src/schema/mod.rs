@@ -5,6 +5,7 @@ mod table;
 mod set;
 mod walk;
 
+pub(crate) use set::changed;
 pub use set::{leaves, plain, set, text, NoPath, SetError};
 pub use walk::{links, read, Link, Links, List, Node, Raw, Value};
 

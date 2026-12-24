@@ -2,7 +2,7 @@
 use crate::edit::assign::block_fields;
 use crate::header::Header;
 use crate::model::read_model;
-use crate::schema::{leaves, read};
+use crate::schema::{changed, leaves, read};
 use crate::text::lossy;
 use crate::NifError;
 use std::collections::{BTreeSet, HashMap};
@@ -73,12 +73,18 @@ pub fn diff(old: &[u8], new: &[u8]) -> Result<NifDiff, NifError> {
                     block_fields(&hn, new, &mn, i as u32),
                 );
                 let any = || {
-                    let all = |h: &Header, b: &[u8], n: u32| {
-                        // A block of vertices is no list to read.
-                        let v = (n <= WHOLE).then(|| read(h, b, i, usize::MAX))?.ok()?;
-                        Some(leaves(&h.strings, &v))
+                    let nodes = |h: &Header, b: &[u8], n: u32| {
+                        (n <= WHOLE).then(|| read(h, b, i, usize::MAX))?.ok()
                     };
-                    let f = field_changes(all(&ho, old, was)?, all(&hn, new, size)?);
+                    let (vo, vn) = (nodes(&ho, old, was)?, nodes(&hn, new, size)?);
+                    let (so, sn) = (&ho.strings[..], &hn.strings[..]);
+                    let f = match changed((so, &vo), (sn, &vn), MANY) {
+                        Some(v) => v
+                            .into_iter()
+                            .map(|(p, a, b)| (p, Some(a), Some(b)))
+                            .collect(),
+                        None => field_changes(leaves(so, &vo), leaves(sn, &vn)),
+                    };
                     (1..=MANY).contains(&f.len()).then_some(f)
                 };
                 let named = (!fields.is_empty()).then_some(fields).or_else(any);

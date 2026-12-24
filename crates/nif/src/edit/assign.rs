@@ -565,8 +565,8 @@ pub fn step(
     match &a.what {
         What::Object { path, value } if is_object => return one(object, path, value),
         What::Rotation(value) if is_object => {
-            let nodes = schema::read(h, b, object as usize, 9).map_err(|_| lacks())?;
-            // The nine numbers stay when the angles are the ones that are shown.
+            // The nine numbers stay when the angles are the ones that are shown. A block that can't be read fails later.
+            let nodes = schema::read(h, b, object as usize, 9).unwrap_or_default();
             if rotation(&nodes).is_some_and(|a| joined(&a) == *value) {
                 return Ok(Step::Values(object, vec![]));
             }

@@ -1,11 +1,11 @@
 //! Renames shapes and nodes together with what names them in the same file (Note KD).
 use crate::blocks::{all_links, name_of, Refused};
 use crate::header::Header;
-use crate::schema::{self, is_a, leaves, read, SetError};
-use crate::text::lossy;
+use crate::schema::{self, is_a, leaves, read, Node, SetError};
+use crate::text::{lossy, win1252};
 use crate::write::NifDoc;
 use crate::NifError;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Renamed {
@@ -88,7 +88,8 @@ pub fn rename(b: &[u8], blocks: &[u32], new: &str) -> Result<Renamed, NameRefuse
             notes: vec![],
         });
     }
-    let chosen = |i: usize| blocks.contains(&(i as u32));
+    let picked: BTreeSet<u32> = blocks.iter().copied().collect();
+    let chosen = |i: usize| picked.contains(&(i as u32));
     let old: BTreeSet<&String> = renamed
         .iter()
         .map(|x| &x.1)
@@ -99,57 +100,72 @@ pub fn rename(b: &[u8], blocks: &[u32], new: &str) -> Result<Renamed, NameRefuse
         .map(name)
         .collect();
 
-    let mut places: Vec<(usize, String)> =
-        renamed.iter().map(|x| (x.0, "Name".to_string())).collect();
+    let mut doc = NifDoc::open(b).map_err(nif)?;
+    let ansi = win1252(new)
+        .map_err(|_| SetError::Value("a text with Windows-1252 characters only".into()))?;
+    let index = doc.string(&ansi).map_err(SetError::from)?;
     for i in (0..links.len()).filter(|&i| GO_BY_NAME.iter().any(|k| is_a(h.kind(i), k))) {
-        let all = texts(i)?;
-        for (path, text) in all.iter().filter(|x| old.contains(&x.1)) {
-            let pointer = match path.rsplit('.').next() {
-                Some("Node Name" | "Accum Root Name" | "Bone Name") => None,
-                Some("Look At Name") => Some("Look At".to_string()),
-                Some("Name") if path.starts_with("Objs[") => {
-                    Some(path.replace(".Name", ".AV Object"))
-                }
-                // A sequence's own name, or a text of an animation.
-                _ => continue,
-            };
-            // A pointer says which block is meant, a name alone doesn't.
-            let to = pointer.and_then(|p| all.iter().find(|x| x.0 == p)?.1.parse().ok());
-            match to {
-                Some(to) if chosen(to) => {}
+        let nodes = read(&h, b, i, usize::MAX).map_err(SetError::from)?;
+        let mut places = vec![];
+        uses(&nodes, "", &mut places);
+        let body = doc.block(i as u32).to_vec();
+        // One pass over the block, however many places there are.
+        let (mut out, mut from) = (vec![], 0);
+        for p in places {
+            let text = schema::text(&h.strings, p.name).unwrap_or_default();
+            if !old.contains(&text) {
+                continue;
+            }
+            match p.block {
+                // Its pointer says which block is meant, a name alone doesn't.
+                Some(to) if usize::try_from(to).is_ok_and(chosen) => {}
                 Some(_) => continue,
-                None if stays.contains(text) => {
+                None if stays.contains(&text) => {
                     return Err(NameRefused::Shared {
                         by: i as u32,
-                        field: path.clone(),
-                        name: text.clone(),
+                        field: p.path,
+                        name: text,
                     })
                 }
                 None => {}
             }
-            places.push((i, path.clone()));
+            out.extend(&body[from..p.name.at]);
+            match p.name.value {
+                schema::Value::Str(_) => out.extend(index.to_le_bytes()),
+                _ => {
+                    out.extend((ansi.len() as u32).to_le_bytes());
+                    out.extend(&ansi);
+                }
+            }
+            from = p.name.at + p.name.len;
+        }
+        if from > 0 {
+            out.extend(&body[from..]);
+            doc.set_block(i as u32, out);
         }
     }
-    let mut doc = NifDoc::open(b).map_err(nif)?;
-    for (i, path) in places {
-        schema::set(&mut doc, i as u32, &path, new)?;
+    for (i, _) in &renamed {
+        schema::set(&mut doc, *i as u32, "Name", new)?;
     }
+    let bytes = doc.bytes();
+    all_links(&Header::parse(&bytes).map_err(nif)?, &bytes, false)?;
 
     let mut notes = vec![];
-    if stays.contains(new) || blocks.iter().collect::<BTreeSet<_>>().len() > 1 {
+    if stays.contains(new) || picked.len() > 1 {
         notes.push(NameNote::Twice(new.to_string()));
     }
     let mut bones = BTreeSet::new();
+    let by_block: BTreeMap<usize, &String> = renamed.iter().map(|x| (x.0, &x.1)).collect();
     for i in (0..links.len()).filter(|&i| is_a(h.kind(i), "NiSkinInstance")) {
         let named = links[i]
             .refs
             .iter()
             .filter(|r| r.field == "Bones" || r.field == "Skeleton Root");
         for r in named {
-            let hit = renamed.iter().find(|x| i32::try_from(x.0) == Ok(r.to));
+            let hit = usize::try_from(r.to).ok().and_then(|t| by_block.get(&t));
             bones.extend(
-                hit.filter(|x| !x.1.is_empty())
-                    .map(|x| (x.1.clone(), i as u32)),
+                hit.filter(|n| !n.is_empty())
+                    .map(|n| (n.to_string(), i as u32)),
             );
         }
     }
@@ -176,8 +192,51 @@ pub fn rename(b: &[u8], blocks: &[u32], new: &str) -> Result<Renamed, NameRefuse
             notes.push(NameNote::Outside(text));
         }
     }
-    Ok(Renamed {
-        bytes: doc.bytes(),
-        notes,
-    })
+    Ok(Renamed { bytes, notes })
+}
+
+/// A place that holds the name of a shape or node.
+struct Use<'a> {
+    name: &'a Node,
+    path: String,
+    /// The block its pointer names, where it has one.
+    block: Option<i32>,
+}
+
+/// In the order of the block.
+fn uses<'a>(v: &'a [Node], up: &str, out: &mut Vec<Use<'a>>) {
+    let pointer = |field: &str| {
+        let to = v.iter().find(|n| n.name == field).map(|n| &n.value);
+        match to {
+            Some(schema::Value::Ref { to, .. }) => Some(*to),
+            _ => None,
+        }
+    };
+    for (i, n) in v.iter().enumerate() {
+        let path = match (n.name, up) {
+            ("", _) => format!("{up}[{i}]"),
+            (name, "") => name.to_string(),
+            (name, up) => format!("{up}.{name}"),
+        };
+        let block = match n.name {
+            "Node Name" | "Accum Root Name" | "Bone Name" => None,
+            // Without a pointer it has the name alone.
+            "Look At Name" => pointer("Look At").filter(|t| *t >= 0),
+            // A palette's entry; a sequence's own name has no pointer beside it.
+            "Name" if n.ty == "SizedString" => pointer("AV Object"),
+            _ => {
+                match &n.value {
+                    schema::Value::Struct(v) => uses(v, &path, out),
+                    schema::Value::Array { items, .. } => uses(items, &path, out),
+                    _ => {}
+                }
+                continue;
+            }
+        };
+        out.push(Use {
+            name: n,
+            path,
+            block,
+        });
+    }
 }

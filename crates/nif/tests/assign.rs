@@ -509,6 +509,45 @@ fn a_rotation_comes_back_from_its_angles() {
     }
 }
 
+/// Rounding noise beside a quarter turn about y must not turn the angles by a quarter as well.
+#[test]
+fn a_noisy_quarter_turn_keeps_its_direction() {
+    for noise in [1e-5, -1e-5, 1e-4, 3e-6] {
+        for m in [
+            [0.0, 0.0, 1.0, 0.0, 1.0, noise, -1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0, 0.0, 1.0, noise, 1.0, 0.0, 0.0],
+            [0.0, -noise, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, noise],
+        ] {
+            let b = scenes::turned(&scenes::two(100), 1, m);
+            let text = shows(&b, 1, "rotation").unwrap();
+            let back = matrix(&text);
+            let off = m
+                .iter()
+                .zip(back)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            assert!(off <= 2.0 * noise.abs(), "{m:?} as {text}: {back:?}");
+        }
+    }
+}
+
+/// A block that can't be read fails, whichever value of it is asked for.
+#[test]
+fn a_turn_of_an_unreadable_block_is_no_lack() {
+    let b = scenes::two(100);
+    let mut d = NifDoc::open(&b).unwrap();
+    let longer = [d.block(1), &[0]].concat();
+    d.set_block(1, longer);
+    let b = d.bytes();
+    let (h, m) = open(&b);
+    for text in ["rotation=0,0,90", "scale=2"] {
+        assert!(
+            matches!(step(&h, &b, &m, 1, &given(text)), Ok(Step::Values(1, _))),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn what_is_no_rotation_is_not_shown_as_one() {
     let two = scenes::two(100);

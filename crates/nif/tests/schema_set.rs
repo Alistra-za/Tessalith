@@ -420,4 +420,9 @@ fn a_bool_is_a_byte() {
         assert_eq!(set(&mut d, 0, "Cumulative", v), Ok(true), "{v}");
         assert_eq!(value(&d, "Cumulative"), now);
     }
+    for v in ["2", "255", "-1", "yes", ""] {
+        let e = set(&mut d, 0, "Cumulative", v);
+        assert!(matches!(e, Err(SetError::Value(_))), "{v}: {e:?}");
+    }
+    assert_eq!(set(&mut d, 0, "Cumulative", "1"), Ok(true));
 }

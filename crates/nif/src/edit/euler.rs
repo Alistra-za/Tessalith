@@ -59,7 +59,12 @@ pub(super) fn angles(m: [f32; 9]) -> Option<[f32; 3]> {
     // At a pole x and z turn about the same axis, so x has it all. NifSkope has the wrong sign for y = -90.
     let xyz = match cy < 1e-6 {
         true => [(m[3] * m[2].signum()).atan2(m[4]), y, 0.0],
-        false => [(-m[5]).atan2(m[8]), y, (-m[1]).atan2(m[0])],
+        false => {
+            // z from what is left after x: near a pole x is mostly noise, and z has to make up for it.
+            let x = (-m[5]).atan2(m[8]);
+            let (s, c) = x.sin_cos();
+            [x, y, (c * m[3] + s * m[6]).atan2(c * m[4] + s * m[7])]
+        }
     };
     Some(xyz.map(|v| (v.to_degrees() + 0.0) as f32))
 }

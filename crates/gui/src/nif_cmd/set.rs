@@ -16,6 +16,7 @@ use nif::rename::{rename, NameNote};
 use nif::schema::{self, SetError};
 use nif::text::lossy;
 use nif::write::NifDoc;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
@@ -200,18 +201,21 @@ fn edit_block(b: &[u8], block: u32, values: &[(String, String)]) -> Result<Edite
 /// The shapes and nodes the request names; every shape when it names none.
 fn chosen(b: &[u8], source: &NifModel, req: &SetRequest) -> Result<Vec<u32>, String> {
     let h = Header::parse(b).map_err(|e| e.to_string())?;
-    let shapes: Vec<(u32, String)> = source
+    // None for a block without a name, which an empty name must not find.
+    type Object = (u32, Option<String>);
+    let shapes: Vec<Object> = source
         .shapes
         .iter()
-        .map(|s| (s.block, s.name.as_deref().unwrap_or_default().to_string()))
+        .map(|s| (s.block, s.name.as_deref().map(str::to_string)))
         .collect();
-    let nodes = nodes(&h).map(|i| {
-        let name = read_net(&h, b, i as usize)
-            .ok()
-            .and_then(|n| h.string(n.name));
-        (i, name.map(lossy).unwrap_or_default())
-    });
-    let nodes: Vec<(u32, String)> = nodes.collect();
+    let nodes: Vec<Object> = nodes(&h)
+        .map(|i| {
+            let name = read_net(&h, b, i as usize)
+                .ok()
+                .and_then(|n| h.string(n.name));
+            (i, name.map(lossy))
+        })
+        .collect();
     if req.shapes.is_empty() && req.nodes.is_empty() {
         return match shapes.is_empty() {
             true => Err("the file has no shapes".into()),
@@ -220,14 +224,16 @@ fn chosen(b: &[u8], source: &NifModel, req: &SetRequest) -> Result<Vec<u32>, Str
     }
     let mut out = vec![];
     for (kind, names, all) in [("shape", &req.shapes, shapes), ("node", &req.nodes, nodes)] {
-        if let Some(n) = names.iter().find(|n| all.iter().all(|x| x.1 != **n)) {
+        let all: Vec<Object> = all
+            .into_iter()
+            .filter(|x| x.1.as_deref() != Some(""))
+            .collect();
+        let has = |x: &Object, n: &String| x.1.as_ref() == Some(n);
+        if let Some(n) = names.iter().find(|n| !all.iter().any(|x| has(x, n))) {
             return Err(format!("no {kind} is named {n}"));
         }
-        out.extend(
-            all.into_iter()
-                .filter(|x| names.contains(&x.1))
-                .map(|x| x.0),
-        );
+        let named = all.iter().filter(|x| names.iter().any(|n| has(x, n)));
+        out.extend(named.map(|x| x.0));
     }
     Ok(out)
 }
@@ -241,6 +247,7 @@ fn edit(
     assignments: &[Assignment],
 ) -> Result<Edited, String> {
     let objects = chosen(b, source, req)?;
+    let chosen_set: HashSet<u32> = objects.iter().copied().collect();
     let by_name = !req.shapes.is_empty() || !req.nodes.is_empty();
     let mut bytes = b.to_vec();
     let (mut skipped, mut notes) = (vec![], vec![]);
@@ -257,66 +264,76 @@ fn edit(
             r.notes.iter().for_each(|n| note(name_note(n)));
             continue;
         }
+        let shared = |name: &str, other: String| {
+            format!(
+                "{name}: {other} uses the same block, so {} would change there too",
+                a.name
+            )
+        };
+        let is_chosen = |u: &u32| chosen_set.contains(u);
         let mut lacking = vec![];
+        // The shapes the editor's operations are for: these can add blocks, so each needs a fresh look at the file.
+        let mut by_ops = vec![];
+        let h = Header::parse(&bytes).map_err(|e| e.to_string())?;
+        let m = read_model(&bytes).map_err(|e| e.to_string())?;
+        let mut doc = NifDoc::open(&bytes).map_err(|e| e.to_string())?;
+        let mut any = false;
         for &object in &objects {
-            let h = Header::parse(&bytes).map_err(|e| e.to_string())?;
-            let m = read_model(&bytes).map_err(|e| e.to_string())?;
-            let label_of = |i: u32| label(&h, &bytes, i);
-            let name = label_of(object);
-            let step = match assign::step(&h, &bytes, &m, object, a) {
-                Ok(s) => s,
+            let name = label(&h, &bytes, object);
+            let (block, values) = match assign::step(&h, &bytes, &m, object, a) {
+                Ok(Step::Ops(_)) => {
+                    by_ops.push(object);
+                    continue;
+                }
+                Ok(Step::Values(block, values)) => (block, values),
                 Err(l) => {
                     lacking.push(format!("{name}: {}", lacks_text(&l)));
                     continue;
                 }
             };
-            let users = match &step {
-                Step::Ops(ops) if ops.is_empty() => continue,
-                Step::Ops(_) => users(&m, object, a),
-                Step::Values(block, _) if *block == object => vec![],
-                Step::Values(block, _) => {
-                    let of = m.shapes.iter().filter(|s| s.shader == Some(*block));
-                    of.map(|s| s.block).collect()
-                }
-            };
-            let edited = match step {
-                Step::Ops(ops) => {
-                    let r = apply(&bytes, &ops).map_err(|e| e.to_string())?;
-                    for o in &r.outcomes {
-                        if let Outcome::Conflict(why) | Outcome::Refused(why) = o {
-                            return Err(format!("{name}: {}: {why}", a.name));
-                        }
-                    }
-                    r.bytes
-                }
-                Step::Values(block, values) => {
-                    let mut doc = NifDoc::open(&bytes).map_err(|e| e.to_string())?;
-                    let mut any = false;
-                    for (path, value) in values {
-                        let set = schema::set(&mut doc, block, path, &value);
-                        any |= set.map_err(|e| format!("{name}: {}: {e}", a.name))?;
-                    }
-                    if !any {
-                        continue;
-                    }
-                    doc.bytes()
-                }
-            };
-            if let Some(other) = users.into_iter().find(|u| !objects.contains(u)) {
-                return Err(format!(
-                    "{name}: {} uses the same block, so {} would change there too",
-                    label_of(other),
-                    a.name
-                ));
+            let mut changes = false;
+            for (path, value) in values {
+                let set = schema::set(&mut doc, block, path, &value);
+                changes |= set.map_err(|e| format!("{name}: {}: {e}", a.name))?;
             }
-            if matches!(a.what, What::Object { .. } | What::Rotation(_))
-                && skinned(&h, &bytes, object)
-            {
+            if !changes {
+                continue;
+            }
+            any = true;
+            let uses = |s: &&ShapeModel| s.shader == Some(block) && !is_chosen(&s.block);
+            if let Some(other) = m.shapes.iter().find(|s| block != object && uses(s)) {
+                return Err(shared(&name, label(&h, &bytes, other.block)));
+            }
+            let moves = matches!(a.what, What::Object { .. } | What::Rotation(_));
+            if moves && skinned(&h, &bytes, object) {
                 note(format!(
                     "{name}: a skinned shape is placed by its bones, so its own place, rotation and scale do nothing"
                 ));
             }
-            bytes = edited;
+        }
+        let new = any.then(|| doc.bytes());
+        bytes = new.unwrap_or(bytes);
+        for object in by_ops {
+            let h = Header::parse(&bytes).map_err(|e| e.to_string())?;
+            let m = read_model(&bytes).map_err(|e| e.to_string())?;
+            let name = label(&h, &bytes, object);
+            let Ok(Step::Ops(ops)) = assign::step(&h, &bytes, &m, object, a) else {
+                return Err(format!("{name}: {} can't be set", a.name));
+            };
+            if ops.is_empty() {
+                continue;
+            }
+            // Before the editor's own refusal, which doesn't name the other shape.
+            if let Some(other) = users(&m, object, a).into_iter().find(|u| !is_chosen(u)) {
+                return Err(shared(&name, label(&h, &bytes, other)));
+            }
+            let r = apply(&bytes, &ops).map_err(|e| e.to_string())?;
+            for o in &r.outcomes {
+                if let Outcome::Conflict(why) | Outcome::Refused(why) = o {
+                    return Err(format!("{name}: {}: {why}", a.name));
+                }
+            }
+            bytes = r.bytes;
         }
         if lacking.len() == objects.len() || (by_name && !lacking.is_empty()) {
             return Err(lacking.swap_remove(0));

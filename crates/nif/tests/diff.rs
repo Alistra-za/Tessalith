@@ -162,3 +162,25 @@ fn many_changes_stay_bytes() {
     let c = only(diff(&ints(1), &ints(2)).unwrap()).change;
     assert_eq!(c, Change::Bytes { was: 168, now: 168 });
 }
+
+/// Before a long list and at its end.
+#[test]
+fn a_change_beside_many_numbers_is_named() {
+    const N: usize = 250_000;
+    let ints = |grow: i32, last: i32| {
+        let mut w = builder::W::default().i32(grow).u32(N as u32);
+        for _ in 1..N {
+            w = w.i32(7);
+        }
+        let mut n = builder::Nif::new(100);
+        n.string("a");
+        n.string("b");
+        n.block("NiIntegersExtraData", w.i32(last).0);
+        n.bytes()
+    };
+    let c = only(diff(&ints(0, 7), &ints(1, 7)).unwrap()).change;
+    assert_eq!(c, Change::Fields(vec![field("Name", Some("a"), Some("b"))]));
+    let c = only(diff(&ints(0, 7), &ints(0, 8)).unwrap()).change;
+    let last = format!("Data[{}]", N - 1);
+    assert_eq!(c, Change::Fields(vec![field(&last, Some("7"), Some("8"))]));
+}

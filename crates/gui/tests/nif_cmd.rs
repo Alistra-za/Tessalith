@@ -403,6 +403,11 @@ fn every_row_makes_the_json_round_trip() {
     let two = put(d.path(), "two/a.nif", &scenes::two(100));
     let to = into(&d.path().join("out"));
     remove(&two, 1, &to, &mut |r| rows.push(r)).unwrap();
+    let two = std::fs::read(&two).unwrap();
+    let both = |r: &mut SetRequest| r.shapes = vec!["A".into(), "B".into()];
+    let named = set_one(&two, &["name=C"], both).1;
+    assert_eq!(notes(&named).len(), 1);
+    rows.push(named);
     assert!(rows.len() > 60);
     for r in rows {
         let text = serde_json::to_string(&r).unwrap();
@@ -1739,4 +1744,64 @@ fn an_unknown_block_stops_no_value_but_a_new_name() {
     }
     let (_, row, _) = set_one(&b, &["name=New"], |r| r.shapes = vec!["S".into()]);
     assert!(why(&row).contains("SomethingElse"), "{}", why(&row));
+}
+
+/// The block of a shared alpha or texture set, too, is refused with the name of the other shape.
+#[test]
+fn the_other_shape_is_named_whatever_is_shared() {
+    let shaders = scenes::two_shapes_one_shader();
+    for (b, set) in [
+        (scenes::two(100), "alpha.threshold=9"),
+        (shaders.clone(), "slot1=textures\\new.dds"),
+        (shaders, "glossiness=5"),
+    ] {
+        let m = nif::model::read_model(&b).unwrap();
+        let first = m.shapes[0].name.as_deref().unwrap().to_string();
+        let (_, row, out) = set_one(&b, &[set], |r| r.shapes = vec![first.clone()]);
+        assert_eq!(out, None);
+        let other = m.shapes[1].name.as_deref().unwrap();
+        assert!(
+            why(&row).contains(&format!("{other} uses the same block")),
+            "{set}: {}",
+            why(&row)
+        );
+    }
+}
+
+/// An empty name, as from a variable that isn't set, means nothing.
+#[test]
+fn an_empty_name_is_not_every_unnamed_shape() {
+    let mut n = Nif::new(100);
+    n.block("NiNode", scenes::node(-1, &[], &[1]));
+    n.block("BSTriShape", scenes::bstri(-1, -1));
+    let empty = n.string("");
+    n.block("BSTriShape", scenes::bstri_named(empty, -1, -1));
+    n.block("NiNode", scenes::node(empty, &[], &[]));
+    let b = n.bytes();
+    let shape = |r: &mut SetRequest| r.shapes = vec!["".into()];
+    let node = |r: &mut SetRequest| r.nodes = vec!["".into()];
+    for (_, row, out) in [
+        set_one(&b, &["scale=2"], shape),
+        set_one(&b, &["scale=2"], node),
+    ] {
+        assert_eq!(out, None);
+        assert!(why(&row).contains("is named"), "{}", why(&row));
+    }
+}
+
+/// The time must not grow with the square of the shapes.
+#[test]
+fn many_shapes_move_in_one_go() {
+    const N: i32 = 20_000;
+    let mut n = Nif::new(100);
+    n.block("NiNode", scenes::node(-1, &[], &[]));
+    for _ in 0..N {
+        n.block("BSTriShape", scenes::bstri(-1, -1));
+    }
+    let b = n.bytes();
+    let start = std::time::Instant::now();
+    let (done, row, _) = set_one(&b, &["scale=2", "translation=1,2,3"], |_| {});
+    assert!(start.elapsed().as_secs() < 40, "{:?}", start.elapsed());
+    assert_eq!(done.exit_code, 0);
+    assert_eq!(changes(&row).len(), 2 * N as usize);
 }

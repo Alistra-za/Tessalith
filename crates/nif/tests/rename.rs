@@ -304,3 +304,51 @@ fn what_can_not_be_renamed_is_refused() {
         "{e:?}"
     );
 }
+
+/// An entry that points at nothing is about no block.
+#[test]
+fn a_palette_entry_without_a_block_is_left_alone() {
+    let mut n = Nif::new(100);
+    let (r, d) = (n.string("Root"), n.string("Door"));
+    n.block("NiNode", scenes::node(r, &[], &[1, 3]));
+    n.block("NiNode", scenes::node(d, &[], &[]));
+    let w = W::default()
+        .i32(0)
+        .u32(2)
+        .sized("Door")
+        .i32(-1)
+        .sized("Door")
+        .i32(1);
+    n.block("NiDefaultAVObjectPalette", w.0);
+    n.block("NiNode", scenes::node(d, &[], &[]));
+    let b = n.bytes();
+    let r = rename(&b, &[1], "Gate").unwrap();
+    assert_eq!(changed(&b, &r), ["1 Name", "2 Objs[1].Name"]);
+}
+
+/// 50,000 uses of one name: the time must not grow with the square of that.
+#[test]
+fn many_uses_of_a_name_are_changed_in_one_go() {
+    const N: usize = 50_000;
+    let mut n = Nif::new(100);
+    let d = n.string("Door");
+    n.block("NiNode", scenes::node(d, &[], &[]));
+    let mut palette = W::default().i32(0).u32(N as u32);
+    let mut bones = W::default().i32(-1).u32(N as u32);
+    for _ in 0..N {
+        palette = palette.sized("Door").i32(0);
+        bones = bones.u32(1).i32(d);
+    }
+    n.block("NiDefaultAVObjectPalette", palette.0);
+    n.block("BSBoneLODExtraData", bones.0);
+    let b = n.bytes();
+    let start = std::time::Instant::now();
+    let r = rename(&b, &[0], "A longer name").unwrap();
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    let h = Header::parse(&r.bytes).unwrap();
+    let (_, objs) = nif::clips::read_palette(&h, &r.bytes, 1).unwrap();
+    assert!(objs.len() == N && objs.iter().all(|o| o.0 == b"A longer name" && o.1 == 0));
+    let v = nif::schema::read(&h, &r.bytes, 2, usize::MAX).unwrap();
+    let names = nif::schema::leaves(&h.strings, &v);
+    assert_eq!(names.iter().filter(|x| x.1 == "A longer name").count(), N);
+}

@@ -99,6 +99,76 @@ pub fn leaves(strings: &[Vec<u8>], v: &[Node]) -> Vec<(String, String)> {
     out
 }
 
+/// `(path, old, new)` of the values that differ between two readings of a block, `most` + 1 of them at most. None when
+/// they don't have the same fields.
+pub(crate) fn changed(
+    old: (&[Vec<u8>], &[Node]),
+    new: (&[Vec<u8>], &[Node]),
+    most: usize,
+) -> Option<Vec<(String, String, String)>> {
+    let mut out = vec![];
+    // Few paths are ever needed, so they are put together on the way back.
+    fn go(
+        old: (&[Vec<u8>], &[Node]),
+        new: (&[Vec<u8>], &[Node]),
+        most: usize,
+        out: &mut Vec<(String, String, String)>,
+    ) -> Option<()> {
+        if old.1.len() != new.1.len() {
+            return None;
+        }
+        for (i, (a, b)) in old.1.iter().zip(new.1).enumerate() {
+            if out.len() > most {
+                return Some(());
+            }
+            if (a.name, a.ty) != (b.name, b.ty) {
+                return None;
+            }
+            let first = out.len();
+            match (&a.value, &b.value) {
+                (Value::Struct(x), Value::Struct(y)) if a.ty != TEXT => {
+                    go((old.0, x), (new.0, y), most, out)?;
+                }
+                (Value::Array { len: n, items: x }, Value::Array { len: m, items: y }) => {
+                    if n != m {
+                        return None;
+                    }
+                    go((old.0, x), (new.0, y), most, out)?;
+                }
+                // Equal numbers of the string table may be other texts.
+                (x, y) if x == y && !matches!(x, Value::Str(_)) => {}
+                _ => {
+                    let one = std::slice::from_ref;
+                    let was = leaves(old.0, one(a));
+                    let now = leaves(new.0, one(b));
+                    let differ = was.into_iter().zip(now).filter(|(x, y)| x.1 != y.1);
+                    out.extend(differ.map(|(x, y)| {
+                        // Without the block's own part, which comes below.
+                        let own = if a.name.is_empty() { "[0]" } else { a.name };
+                        let rest = x.0.strip_prefix(own).unwrap_or(&x.0).to_string();
+                        (rest, x.1, y.1)
+                    }));
+                }
+            }
+            let own = match a.name {
+                "" => format!("[{i}]"),
+                n => n.to_string(),
+            };
+            for x in &mut out[first..] {
+                let dot = if x.0.is_empty() || x.0.starts_with(['[', '.']) {
+                    ""
+                } else {
+                    "."
+                };
+                x.0 = format!("{own}{dot}{}", x.0);
+            }
+        }
+        Some(())
+    }
+    go(old, new, most, &mut out)?;
+    Some(out)
+}
+
 /// The numbers of a struct or array, when it has nothing else, not too many, and no count among them.
 fn numbers(n: &Node) -> Option<Vec<&Node>> {
     let v = match &n.value {
@@ -409,9 +479,9 @@ fn encode(ty: Ty, s: &str) -> Result<u64, String> {
             return half.map(|v| u64::from(v.to_bits())).ok_or(want.into());
         }
         Bool => match s.to_ascii_lowercase().as_str() {
-            "on" | "true" => return Ok(1),
-            "off" | "false" => return Ok(0),
-            _ => {}
+            "1" | "on" | "true" => return Ok(1),
+            "0" | "off" | "false" => return Ok(0),
+            _ => return Err("on or off".into()),
         },
         _ => {}
     }
