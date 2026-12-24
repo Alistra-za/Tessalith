@@ -1258,6 +1258,8 @@ pub struct AppModel {
     /// (texture, field) of each format or tag write the write guard refused inside a batch, so a bulk or copy report
     /// counts what landed (Note IP3).
     batch_refused: Vec<(String, String)>,
+    /// What `dropped_fills` becomes with the step a batch records: `None` when no recipe was switched in it.
+    batch_dropped: Option<std::collections::BTreeMap<String, String>>,
     /// Note PB5 (test hook): how many times the plan's items were scanned for six-file cubes.
     #[cfg(feature = "test-hooks")]
     cube_scans: std::cell::Cell<usize>,
@@ -1749,6 +1751,7 @@ impl AppModel {
             batch_once: None,
             batch_merge: None,
             batch_refused: vec![],
+            batch_dropped: None,
             #[cfg(feature = "test-hooks")]
             cube_scans: Default::default(),
             automatic_step: None,
@@ -4078,7 +4081,9 @@ impl AppModel {
         self.begin_batch();
         self.batch_merge = None;
         self.batch_refused.clear();
+        self.batch_dropped = None;
         f(self);
+        let dropped = self.batch_dropped.take();
         let merge = self.batch_merge.take();
         let post = self.end_writes(held.as_deref().unwrap_or_default());
         let after = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
@@ -4101,6 +4106,10 @@ impl AppModel {
             }
             return false;
         };
+        if let Some(dropped) = dropped {
+            self.dropped_fills = dropped;
+            self.dropped_fills_step = self.history.pushes;
+        }
         self.replan_after_edit(files_edit);
         true
     }
@@ -6734,8 +6743,14 @@ impl AppModel {
             own.format_off = tables.off(doc, "format");
             own.ack_off = tables.acknowledge_off();
             own.parallax = state("alpha.parallax");
-            own.fills = pack_fills::channel_roles(pack.kind)
-                .map(|r| r.map_or_else(Default::default, |r| state(&pack_fills::fill_field(r))));
+            let fill = |r| {
+                let mut names = pack_fills::fill_fields(r);
+                let mut own = names.next().map_or_else(Default::default, |f| state(&f));
+                own.own |= names.any(|f| tables.owns(doc, &f));
+                own
+            };
+            own.fills =
+                pack_fills::channel_roles(pack.kind).map(|r| r.map_or_else(Default::default, fill));
         }
         let mut cache = self.own_cache.borrow_mut();
         cache.rows.insert(item.to_string(), own);

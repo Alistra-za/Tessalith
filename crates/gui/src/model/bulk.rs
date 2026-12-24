@@ -551,8 +551,6 @@ impl AppModel {
 pub const NO_SETTINGS: &str = "has no settings of its own (packed, skipped or failed)";
 const INVALID: &str = "not a valid value for this setting";
 const NOT_ALLOWED: &str = "not valid for this map";
-/// Note PU: why a packed output takes no Texture type: its recipe decides it, and the engine never reads the entry's.
-const PACKED_TYPE: &str = "the type comes from what is packed into this texture";
 /// Notes NF4, NH7: why a copied Texture type defers settings that depend on the new type's format.
 const TYPE_COPIED: &str = "Texture type is copied too";
 /// Note NF4: why Copy settings writes no BC1/BC3 weighting while the source's or the destination's plan is behind its
@@ -632,9 +630,6 @@ fn skip_of(
     };
     if let Some(why) = packed_lock(job, field) {
         return Some(why.into());
-    }
-    if field == "subtype" && job.pack.is_some() && op != Some(&BulkOp::Clear) {
-        return Some(PACKED_TYPE.into());
     }
     // Note JI4: a format no encoder search reads skips every Effort field with the Effort row's own reason.
     let no_search = EFFORT_FIELDS.contains(&field) && effort_field(&job.profile).is_none();
@@ -766,6 +761,10 @@ pub(crate) fn copy_value(
         // Without its job a packed output's key reads as a file name, whose tables are another texture's (Note PU).
         job?;
     }
+    if f == "subtype" && job.is_some_and(|j| j.pack.is_some()) {
+        // The engine never reads it there, so it says nothing about the texture (Note PU11).
+        return None;
+    }
     if !is_weighting(f) {
         if f == "encoder.bc1_alpha" {
             job.filter(|j| hidden_reason(&j.profile, f).is_none())?;
@@ -862,7 +861,7 @@ fn table_off(
 ) -> Option<&'static str> {
     wait.filter(|_| is_bake(field)).or_else(|| {
         let shown = hidden_reason(&job?.profile, field).is_none();
-        // A packed output's Texture type has a reason of its own (`PACKED_TYPE`).
+        // A packed output's Texture type has a reason of its own (`fields::PACKED_TYPE`).
         (shown && !clear && field != "subtype")
             .then(|| tables.off(m.project.as_ref()?, field))
             .flatten()
@@ -880,7 +879,11 @@ fn type_change_offs<'a>(
         _ => None,
     };
     let index = std::cell::OnceCell::new();
-    move |k| m.type_change_off(k, new, &|| index.get_or_init(|| m.view_index()).clone())
+    move |k| {
+        m.type_change_off(k, new, None, &|| {
+            index.get_or_init(|| m.view_index()).clone()
+        })
+    }
 }
 
 /// F3a D5: what a bulk edit of `field` does to each of `keys`, in order. Pure: the apply writes exactly this.

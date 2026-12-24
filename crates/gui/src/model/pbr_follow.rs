@@ -6,6 +6,7 @@
 //! The switched members are recorded in `sdc-project.toml` (`[project] auto_pbr`), because `sdc.toml`'s
 //! `[files]` entries reject unknown keys. While `sdc-project.toml` is read-only (DECISIONS P8) the diffuse still
 //! changes but nothing propagates: there would be no way to find the members again to revert them.
+use super::fields::PACKED_TYPE;
 use super::items::Decision;
 use super::sets::{is_pbr_diffuse, locked_items, views, SetView, SlotFill, SlotKind};
 use super::AppModel;
@@ -63,7 +64,10 @@ impl AppModel {
 
     /// Change (`Some`) or reset (`None`) `key`'s sub-type, with the PBR follow-on for its set, as one step.
     pub(super) fn edit_subtype(&mut self, label: &str, key: &str, new: Option<Subtype>) {
-        if let Some(why) = self.type_change_off(key, new, &|| self.view_index()) {
+        if new.is_some() && self.packed_job(key).is_some() {
+            return self.refuse(key, "subtype", PACKED_TYPE);
+        }
+        if let Some(why) = self.type_change_off(key, new, None, &|| self.view_index()) {
             return self.refuse(key, "subtype", why);
         }
         // E8: a choice that takes may make a set; the settled plan says (`note_new_sets`). The listed cards are read
@@ -87,7 +91,7 @@ impl AppModel {
 
     fn edit_subtype_step(&mut self, label: &str, key: &str, new: Option<Subtype>) {
         // Owner 2026-10-27 (Note DQ): a diffuse made Advanced skin takes its set's packed `_rmaos` to `_rfaos`, and one
-        // taken off it goes back, in the same step (`set_packing_recipe` keeps `_rmaos` when `_rfaos` cannot be built).
+        // taken off it goes back, in the same step (`set_packing_recipe` keeps the recipe when the other cannot be built).
         if let Some((packed, recipe)) = self.packed_recipe_follow(key, new, &|| self.view_index()) {
             self.batch_edit(label, |m| {
                 m.edit_subtype_alone(label, key, new);
@@ -99,15 +103,17 @@ impl AppModel {
     }
 
     /// Why the texture `key` cannot take the type `new`: the packed output's recipe has to follow it and has no table to go
-    /// to (Note PU). `index` gives the `view_index`, which a caller with many keys builds once.
+    /// to (Note PU). `pick`: the shader the set gets in the same step. `index` gives the `view_index`, which a caller with
+    /// many keys builds once.
     pub(super) fn type_change_off(
         &self,
         key: &str,
         new: Option<Subtype>,
+        pick: Option<Shader>,
         index: &dyn Fn() -> Arc<ViewIndex>,
     ) -> Option<&'static str> {
         let (packed, recipe) = self.packed_recipe_follow(key, new, index)?;
-        self.recipe_off(&packed, recipe)
+        self.recipe_off(&packed, recipe, pick)
     }
 
     /// The set's packed output key and its new recipe when its Diffuse-slot member `key` moves onto `skin_albedo`

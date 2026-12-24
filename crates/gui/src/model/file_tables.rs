@@ -124,12 +124,15 @@ pub(super) fn clear_own(doc: &mut ProjectDoc, own: &[String], fields: &[&str]) {
     }
 }
 
-/// `AppModel::row_owns` by item at one items and `sdc.toml` revision, and `input_matches` at that items revision.
+/// `AppModel::row_owns` by item at one items and `sdc.toml` revision, and `input_matches` and the packing sources at that
+/// items revision.
 #[derive(Default)]
 pub(super) struct OwnCache {
     rev: (u64, u64),
     pub rows: HashMap<String, RowOwn>,
     inputs: std::cell::OnceCell<HashMap<String, InputMatch>>,
+    /// The items `pack_fills` reads as sources of each set, by set key (indices into `AppModel::items`).
+    pub sources: std::cell::OnceCell<HashMap<String, Vec<usize>>>,
 }
 
 impl OwnCache {
@@ -202,6 +205,19 @@ impl RowTables<'_> {
         match self {
             RowTables::Key(k) => doc.file_value(k, f),
             RowTables::Own(t) => last_value(doc, t.own.iter(), f),
+        }
+    }
+
+    /// Whether a value of `f` that a reset takes away passes `test`, one that another table's hides included.
+    pub(super) fn any_own(
+        &self,
+        doc: &ProjectDoc,
+        f: &str,
+        test: impl Fn(Option<Value>) -> bool,
+    ) -> bool {
+        match self {
+            RowTables::Key(k) => test(doc.file_value(k, f)),
+            RowTables::Own(t) => t.own.iter().any(|k| test(exact(doc, k, f))),
         }
     }
 

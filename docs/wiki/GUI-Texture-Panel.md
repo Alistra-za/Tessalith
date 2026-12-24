@@ -36,7 +36,7 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 
 - **Normal base level**: **Keep as authored** carries deliberately short normals into the smaller mips of an XYZ base or coat normal; other normal types: [Normal length by output](Project-Config-Fields.md#normal-length-by-output).
 - On a texture with **Variance bake**, the closed **Normal map** group reads "Variance bake on, Bake limit 0.25" or "Variance bake off". You can still edit **Bake limit** while the bake is off. <!-- D:PU7 -->
-- The **Texture type** picker is also what Problems' **Set type…** opens. Hover a type for the file ending that gives it. **Search types** matches name, description and id. Every type, with the name the window shows: [Texture types](Texture-Types.md#types-what-each-file-becomes). <!-- D:LM1 -->
+- The **Texture type** picker is also what Problems' **Set type…** opens. Hover a type for the file ending that gives it. **Search types** matches name, description and id. Every type, with the name the window shows: [Texture types](Texture-Types.md#types-what-each-file-becomes). On a packed output (`_rmaos` and the like) the row is off: what is packed decides the type. <!-- D:LM1,PU11 -->
 - An emissive's reason for BC6H or BC7 sRGB shows under Compression (`FMT-HDR-SOURCE`).
 - On a colour map, **Format** greys BC6H when the source can't take it ([the rule](Texture-Types.md#when-to-use-bc6h-for-colour)); the hover gives the source's depth or alpha, or says Tessalith hasn't read the file yet (`FMT-BC6H-SOURCE`). <!-- D:NC5 --> On a landscape diffuse with an alpha channel, BC1 is greyed or left out until you set Alpha to Remove, or to Data with an alpha that is all white. <!-- D:NR5 -->
 
