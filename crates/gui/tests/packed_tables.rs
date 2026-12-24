@@ -1375,6 +1375,9 @@ fn a_masked_glossiness_never_becomes_the_roughness() {
     let both = preset("rmaos") + &preset("skin_rfaos");
     let of = |key: &str, fill: &str| format!("[files.\"{key}\"]\npacking.fill.{fill}\n");
     let own = of(RMAOS, "glossiness = 51");
+    // The bit depth is known only once the output is packed, so the rule changes the profile, not the channel.
+    let late = "[[rules]]\nmatch = { suffix = \"rmaos\", min_bit_depth = 8 }\noverrides.packing.fill.roughness = 9\n";
+    let late = late.to_string() + &own;
     let mut failed = vec![];
     for (what, more, before, after, left) in [
         ("both types", both.clone() + &own, Some(9), Some(9), 0),
@@ -1400,6 +1403,14 @@ fn a_masked_glossiness_never_becomes_the_roughness() {
             Some(40),
             1,
         ),
+        ("a late rule", late.clone(), Some(204), Some(204), 1),
+        (
+            "never applied",
+            of(&format!("{RMAOS}.tga"), "roughness = 40") + &of(RFAOS, "glossiness = 51"),
+            None,
+            Some(204),
+            1,
+        ),
     ] {
         for (way, change) in TYPE_PATHS {
             let d = tempfile::tempdir().unwrap();
@@ -1416,7 +1427,8 @@ fn a_masked_glossiness_never_becomes_the_roughness() {
             }
             let masked = before == Some(9);
             let said = m.dropped_fills.get(RFAOS).cloned().unwrap_or_default();
-            if said.contains("glossiness fill removed") != masked {
+            let kept = said.contains("roughness fill 40 not moved") == (what == "never applied");
+            if said.contains("glossiness fill removed") != masked || !kept {
                 failed.push(format!("{what}, {way}: said {said:?}"));
             }
         }
@@ -1436,6 +1448,11 @@ fn a_masked_glossiness_never_becomes_the_roughness() {
     m.set_pack_fill(RMAOS, RawMap::Roughness, None);
     idle(&mut m);
     assert_eq!(row(&m), (9, false));
+    let d = tempfile::tempdir().unwrap();
+    let m = zinc_of(d.path(), &["ao.png"], &late);
+    if row(&m) != (204, true) {
+        failed.push(format!("the row, a late rule: {:?}", row(&m)));
+    }
     none_failed(failed);
 }
 

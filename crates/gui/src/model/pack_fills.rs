@@ -65,9 +65,17 @@ fn inverse_fill(p: &ProjectDoc, tables: &RowTables, role: RawMap) -> Option<(Str
 }
 
 /// Whether a direct fill decides the channel `role` of `job`, so that an inverse one, which the engine asks last, has no
-/// effect. It can come from a preset, `[subtypes]` or `[defaults]` as well as from the output's own tables.
+/// effect. It can come from a preset, `[subtypes]` or `[defaults]` as well as from the output's own tables. The landed
+/// channel says which fill won: the profile can hold one of a rule that matched only after the packing.
 pub(super) fn has_direct_fill(job: &ResolvedJob, role: RawMap) -> bool {
-    job.profile.packing.fill.get(role).is_some()
+    let landed = job.pack.as_ref().and_then(|p| {
+        let mut channels = channel_roles(p.kind).into_iter().zip(&p.channels);
+        channels.find(|(r, _)| *r == Some(role)).map(|(_, c)| c)
+    });
+    match landed {
+        Some(ChannelSource::Fill { role: won, .. }) => *won == role,
+        _ => job.profile.packing.fill.get(role).is_some(),
+    }
 }
 
 fn role_name(role: RawMap) -> String {
@@ -160,10 +168,14 @@ impl AppModel {
             let (role, field) = (role_name(r), fill_field(r));
             let masked = job.is_some_and(|j| has_direct_fill(j, r));
             let direct = |t: &RowTables| t.own_value(p, &field);
-            let moved = sources().find_map(|t| {
+            let held = |t: &RowTables| {
                 let inverted = || inverse_fill(p, t, r).filter(|_| !masked).map(|f| f.1);
                 direct(t).or_else(inverted)
-            });
+            };
+            let in_force = applied.as_ref().and_then(held);
+            // A fill that never applied gives way to any the new name holds.
+            let dormant = in_force.is_none();
+            let moved = in_force.or_else(|| held(&other));
             if moved.is_none() && sources().any(|t| inverse_fill(p, t, r).is_some()) {
                 let name = inverse(r).map_or_else(String::new, role_name);
                 notes.push(format!(
@@ -173,18 +185,17 @@ impl AppModel {
             // An inverse fill waiting under the new name keeps its spelling: what the new output inherits is not known
             // yet, and a direct fill there would mask it.
             let (there, waiting) = (direct(&to), inverse_fill(p, &to, r));
-            if let Some(a) = &moved {
+            let stays = there.is_some() || (dormant && waiting.is_some());
+            let had = there.as_ref().or(waiting.as_ref().map(|w| &w.1));
+            if let (Some(a), Some(b)) = (&moved, had.filter(|b| moved.as_ref() != Some(*b))) {
                 let entry = new.suffix();
-                match (&there, &waiting) {
-                    (Some(b), _) if a != b => notes.push(format!(
-                        "{role} fill {a} not moved: the _{entry} entry already had {b}"
-                    )),
-                    (None, Some((_, b))) if a != b => notes.push(format!(
-                        "{role} fill {a} replaced the {b} the _{entry} entry had"
-                    )),
-                    _ => {}
-                }
+                notes.push(if stays {
+                    format!("{role} fill {a} not moved: the _{entry} entry already had {b}")
+                } else {
+                    format!("{role} fill {a} replaced the {b} the _{entry} entry had")
+                });
             }
+            let moved = moved.filter(|_| !stays);
             let kept = (there.or(moved)).map(|v| (field.clone(), v)).or_else(|| {
                 let (f, _) = waiting?;
                 let v = to.own_value(p, &f)?;
