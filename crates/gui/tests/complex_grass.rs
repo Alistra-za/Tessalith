@@ -161,8 +161,8 @@ fn a_grass_set_shows_one_filled_card_under_the_complex_grass_shader() {
     assert!(row[0].usable && matches!(row[0].fill, SlotFill::Own { .. }));
 }
 
-/// 2026-10-13: the set shader drives the sub-type. complex_grass locks the member's Sub-type row; going back to
-/// auto returns the ordinary one.
+/// 2026-10-13: the set shader drives the sub-type. complex_grass with no written type (a project from before Note PW)
+/// locks the member's Sub-type row; another pick writes the type and frees the row, and Auto returns the ordinary one.
 #[test]
 fn the_set_shader_makes_the_member_complex_grass_and_locks_it() {
     use engine::shader::Shader;
@@ -189,7 +189,9 @@ fn the_set_shader_makes_the_member_complex_grass_and_locks_it() {
         (job.profile.subtype, v.lock)
     };
     assert_ne!(row(&m).0, Subtype::ComplexGrass);
-    m.set_shader(&set, Some(Shader::ComplexGrass));
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_shader(&set, Some(Shader::ComplexGrass))
+    });
     assert!(m.wait_idle(Duration::from_secs(60)));
     let (st, lock) = row(&m);
     assert_eq!(st, Subtype::ComplexGrass);

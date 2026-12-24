@@ -408,7 +408,8 @@ fn advanced_skin_packs_an_untouched_recorded_fuzz_into_rfaos() {
     assert_eq!(subtype(&m, "anna/body_f.png"), Some(json!("pbr_fuzz")));
 }
 
-/// Note JE3 and DW1: under accept High a type the user picked that differs from the auto pick stays, and a pinned
+/// Notes JE3, PW and DW1: under accept High a member's type the user picked that differs from the auto pick stays, except
+/// the diffuse's, and a pinned
 /// diffuse keeps the set from turning skin, so nothing is cleared or recorded again.
 #[test]
 fn advanced_skin_keeps_hand_types_and_a_pinned_diffuse() {
@@ -428,7 +429,7 @@ fn advanced_skin_keeps_hand_types_and_a_pinned_diffuse() {
     assert!(m.wait_idle(WAIT));
     assert_eq!(
         subtype(&m, "anna/body_albedo.png"),
-        Some(json!("landscape_diffuse"))
+        Some(json!("skin_albedo"))
     );
     assert_eq!(
         subtype(&m, "anna/body_f.png"),

@@ -493,9 +493,9 @@ fn advanced_skin_makes_the_diffuse_skin_albedo_in_one_step() {
     assert!(m.item(RMAOS).is_some());
 }
 
-/// DU7: leaving Advanced Skin reverts what it set: the sub-type goes back to inferred, the output to `_rmaos`.
+/// Note PW: from Advanced Skin to PBR the diffuse takes PBR's own type and the output goes back to `_rmaos`.
 #[test]
-fn leaving_advanced_skin_reverts_the_auto_sub_type() {
+fn leaving_advanced_skin_for_pbr_gives_the_pbr_type() {
     let d = tempfile::tempdir().unwrap();
     let mut m = skin_fixture(d.path());
     let was = resolved(&m);
@@ -504,7 +504,7 @@ fn leaving_advanced_skin_reverts_the_auto_sub_type() {
     let steps = m.history.undo.len();
     m.set_shader(SET, Some(Shader::Pbr));
     idle(&mut m);
-    assert_eq!(subtype(&m), None, "back to inferred");
+    assert_eq!(subtype(&m), Some(json!(Subtype::PbrAlbedo)));
     assert_eq!(resolved(&m), was);
     assert!(m.item(RMAOS).is_some(), "the packed output is _rmaos again");
     assert!(m.item(RFAOS).is_none());
@@ -558,14 +558,17 @@ fn a_pinned_diffuse_is_not_reverted() {
     assert!(m.item(RFAOS).is_some());
 }
 
-/// Note PW: a hand-set landscape type is no diffuse for a pick, so it stays.
+/// Note PW: a landscape type set by hand changes with a pick too, and Auto brings it back.
 #[test]
-fn a_hand_set_sub_type_is_kept() {
+fn a_hand_set_landscape_type_comes_back() {
     let d = tempfile::tempdir().unwrap();
     let mut m = skin_fixture(d.path());
     m.set_field(DIFFUSE, "subtype", json!(Subtype::LandscapeDiffuse));
     idle(&mut m);
     m.set_shader(SET, Some(Shader::AdvancedSkin));
+    idle(&mut m);
+    assert_eq!(subtype(&m), Some(json!(Subtype::SkinAlbedo)));
+    m.set_shader(SET, None);
     idle(&mut m);
     assert_eq!(subtype(&m), Some(json!(Subtype::LandscapeDiffuse)));
 }

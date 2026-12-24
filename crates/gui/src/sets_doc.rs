@@ -4,6 +4,7 @@
 use crate::model::cm_json::{block_of as cm_block_of, CmBlock};
 use crate::model::cs_pbr::{self, block_of, field, fields, CsBlock, Kind, Template};
 use crate::model::set_groups::{GroupTarget, SetGroup};
+use crate::model::sets::{slot_kind, SlotKind};
 use crate::pgp::settings::Settings;
 use crate::project::{
     dotted_table, item_json, json_to_toml, set_value, sub_table, toml_to_json, SaveError, TomlFile,
@@ -89,53 +90,46 @@ fn shas_value(shas: &BTreeMap<String, String>) -> Option<Value> {
     (!shas.is_empty()).then_some(Value::InlineTable(t))
 }
 
-/// The diffuse of a set whose type a shader pick decides (Note PW). It counts while `[files]` still holds `now`.
+/// Two `[project]` tables: the first is named for the one shader that had it up to 3.6, whose reader it still suits.
+const SKIN_KEYS: [&str; 2] = ["auto_skin", "auto_type"];
+
+/// What `[files]` held for a set's own diffuse before a shader pick changed it (Note PW). It counts while `[files]` still
+/// holds `now`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiffuseRecord {
-    /// The type it had before the first pick.
     pub before: Subtype,
-    /// `before` was written in `[files]`; else the plan inferred it.
+    /// `before` was written; else the texture resolved to it.
     pub written: bool,
-    /// The type the last pick wrote; `None` where it left the type to the plan.
-    pub now: Option<Subtype>,
+    /// The type the last pick wrote.
+    pub now: Subtype,
+    /// The set's `packing.recipe` was written too.
+    pub recipe: bool,
 }
 
 impl DiffuseRecord {
-    fn read(v: &Item) -> Option<DiffuseRecord> {
-        let typed = |v: &str| serde_json::from_value::<Subtype>(v.into()).ok();
-        if let Some(was) = v.as_str() {
-            return Some(DiffuseRecord {
-                before: typed(was).unwrap_or(Subtype::Diffuse),
-                written: !was.is_empty(),
-                now: Some(Subtype::SkinAlbedo),
-            });
-        }
-        let t = v.as_table_like()?;
+    /// `was` as versions up to 3.6 write it: the written type ("" for none) that Advanced Skin replaced. `facts` is the
+    /// texture's entry in `auto_type`, for the rest. `None` for anything that is no diffuse's type.
+    fn read(was: &Value, facts: Option<&Value>) -> Option<DiffuseRecord> {
+        let typed = |v: &str| {
+            let st = serde_json::from_value::<Subtype>(v.into()).ok()?;
+            (slot_kind(st) == Some(SlotKind::Diffuse)).then_some(st)
+        };
+        let fact = |k: &str| facts?.as_inline_table()?.get(k);
+        let type_of = |k: &str, or: Subtype| match fact(k) {
+            Some(v) => typed(v.as_str()?),
+            None => Some(or),
+        };
+        let was = was.as_str()?;
         Some(DiffuseRecord {
-            before: typed(t.get("before")?.as_str()?)?,
-            written: t.get("written")?.as_bool()?,
-            now: match t.get("now") {
-                Some(v) => Some(typed(v.as_str()?)?),
-                None => None,
+            before: match was {
+                "" => type_of("before", Subtype::Diffuse)?,
+                was => typed(was)?,
             },
+            written: !was.is_empty(),
+            now: type_of("now", Subtype::SkinAlbedo)?,
+            recipe: fact("recipe").and_then(Value::as_bool).unwrap_or(true),
         })
     }
-}
-
-/// `auto_skin` as the document stores it (`None`: an empty table is removed).
-fn skin_value(skin: &BTreeMap<String, DiffuseRecord>) -> Option<Value> {
-    let word = |st: Subtype| Value::from(serde_json::json!(st).as_str().unwrap_or_default());
-    let mut all = toml_edit::InlineTable::new();
-    for (k, r) in skin {
-        let mut t = toml_edit::InlineTable::new();
-        t.insert("before", word(r.before));
-        t.insert("written", r.written.into());
-        if let Some(st) = r.now {
-            t.insert("now", word(st));
-        }
-        all.insert(k, Value::InlineTable(t));
-    }
-    (!skin.is_empty()).then_some(Value::InlineTable(all))
 }
 
 /// A hash table of the document's `[project]` (`SetsDoc::doc_shas`, and Review's copy of it).
@@ -807,7 +801,8 @@ pub struct SetsDoc {
 /// the document gets the result once. The readers of the four lists answer from here meanwhile.
 pub(crate) struct HeldLists {
     normal: BTreeMap<String, String>,
-    skin: BTreeMap<String, DiffuseRecord>,
+    /// `auto_skin` and `auto_type` as stored, entries nothing reads included.
+    skin: [toml_edit::InlineTable; 2],
     /// The files of `auto_pbr` by their place in it.
     pbr: BTreeMap<usize, String>,
     pbr_at: HashMap<String, usize>,
@@ -847,21 +842,32 @@ impl HeldLists {
         }
     }
 
-    /// The user typed `key` as `new`: off `auto_skin`, except where its record no longer counts anyway, so such an edit
-    /// stays out of `sdc-project.toml`.
-    pub(crate) fn unlist_skin(&mut self, key: &str, new: Option<Subtype>) {
-        let counts = |r: &DiffuseRecord| new.is_none() || r.now == new;
-        if self.skin.get(key).is_some_and(counts) {
-            self.put_skin(key, None);
-        }
-    }
-
-    /// `key` on `auto_skin` with `record`, or off it.
+    /// `key` on `auto_skin` with `record`, or off it. The other entries stay as they are.
     pub(crate) fn put_skin(&mut self, key: &str, record: Option<DiffuseRecord>) {
-        self.skin_changed |= match record {
-            Some(r) => self.skin.insert(key.to_string(), r) != Some(r),
-            None => self.skin.remove(key).is_some(),
-        };
+        let word = |st: Subtype| Value::from(serde_json::json!(st).as_str().unwrap_or_default());
+        let entry = record.map(|r| {
+            let mut facts = toml_edit::InlineTable::new();
+            facts.insert("now", word(r.now));
+            if !r.written {
+                facts.insert("before", word(r.before));
+            }
+            facts.insert("recipe", r.recipe.into());
+            let was = if r.written { word(r.before) } else { "".into() };
+            [was, Value::InlineTable(facts)]
+        });
+        match entry {
+            Some(values) => {
+                for (t, v) in self.skin.iter_mut().zip(values) {
+                    t.insert(key, v);
+                }
+                self.skin_changed = true;
+            }
+            None => {
+                for t in &mut self.skin {
+                    self.skin_changed |= t.remove(key).is_some();
+                }
+            }
+        }
     }
 
     /// `key` on `auto_normal` with `word`, or off it.
@@ -1467,7 +1473,7 @@ impl SetsDoc {
         let mut lists = self.lists.take().unwrap_or_else(|| {
             let mut l = HeldLists {
                 normal: self.auto_normal(),
-                skin: self.auto_skin(),
+                skin: self.skin_tables(),
                 pbr: BTreeMap::new(),
                 pbr_at: HashMap::new(),
                 data: self.auto_data().into_iter().collect(),
@@ -1509,7 +1515,9 @@ impl SetsDoc {
 
     fn write_lists(&mut self, l: HeldLists) {
         if l.skin_changed {
-            self.set_project("auto_skin", skin_value(&l.skin));
+            for (name, t) in SKIN_KEYS.into_iter().zip(l.skin) {
+                self.set_project(name, (!t.is_empty()).then_some(Value::InlineTable(t)));
+            }
         }
         if l.pbr_changed {
             let arr: Array = l.pbr.values().map(String::as_str).collect();
@@ -2135,19 +2143,26 @@ impl SetsDoc {
         self.set_project("auto_pbr", (!keys.is_empty()).then_some(Value::Array(arr)));
     }
 
-    /// Notes DU7, PW: the diffuses whose type a shader pick decides. `[project] auto_skin`: the name is from when only
-    /// Advanced Skin did this, and an entry of that time is the written type alone ("" for none).
+    /// Notes DU7, PW: the diffuses whose type a shader pick changed.
     pub fn auto_skin(&self) -> BTreeMap<String, DiffuseRecord> {
+        let stored = match &self.lists {
+            Some(l) => l.skin.clone(),
+            None => self.skin_tables(),
+        };
+        let read = |(k, v): (&str, &Value)| {
+            Some((k.to_string(), DiffuseRecord::read(v, stored[1].get(k))?))
+        };
+        stored[0].iter().filter_map(read).collect()
+    }
+
+    fn skin_tables(&self) -> [toml_edit::InlineTable; 2] {
         list_read();
-        if let Some(l) = &self.lists {
-            return l.skin.clone();
-        }
-        let t = self.f.doc.get("project").and_then(|p| p.get("auto_skin"));
-        t.and_then(Item::as_table_like)
-            .into_iter()
-            .flat_map(|t| t.iter())
-            .filter_map(|(k, v)| Some((k.to_string(), DiffuseRecord::read(v)?)))
-            .collect()
+        SKIN_KEYS.map(|name| {
+            let t = self.f.doc.get("project").and_then(|p| p.get(name));
+            let v = t.cloned().and_then(|t| t.into_value().ok());
+            v.and_then(|v| v.as_inline_table().cloned())
+                .unwrap_or_default()
+        })
     }
 
     /// Note JS5 (N-17, N-27): the tangent-space normal sub-types Tessalith wrote, each with the word it wrote
@@ -3731,37 +3746,46 @@ mod tests {
         serde_json::from_slice(&std::fs::read(s.sidecar_path()).unwrap()).unwrap()
     }
 
-    /// `[project] auto_skin` is an inline table of the keys in map order, a quote and a backslash escaped in a key; an
-    /// empty one goes. An entry that is the old type alone means Advanced Skin wrote `skin_albedo`.
+    /// `[project] auto_skin` and `auto_type` are inline tables, a quote and a backslash escaped in a key; empty ones go. An
+    /// entry in `auto_skin` alone means Advanced Skin wrote `skin_albedo`; one that holds no diffuse's type is left out.
     #[test]
     fn auto_skin_reads_back_what_it_writes_and_the_older_form() {
         let d = tempfile::tempdir().unwrap();
         let mut s = SetsDoc::open(d.path());
         let (a, b) = ("a/first.png", r#"b/se"c\ond.png"#);
-        let record = |before, written, now| DiffuseRecord {
+        let record = |before, written, now, recipe| DiffuseRecord {
             before,
             written,
             now,
+            recipe,
         };
         let recs = [
-            (a, record(Subtype::PbrAlbedo, true, Some(Subtype::Diffuse))),
-            (b, record(Subtype::Diffuse, false, None)),
+            (a, record(Subtype::PbrAlbedo, true, Subtype::Diffuse, true)),
+            (
+                b,
+                record(Subtype::Diffuse, false, Subtype::PbrAlbedo, false),
+            ),
         ];
         s.edit_lists(|l| recs.iter().for_each(|(k, r)| l.put_skin(k, Some(*r))));
         assert_eq!(
             s.text(),
-            "[project]\nauto_skin = { \"a/first.png\" = { before = \"pbr_albedo\", written = true, now = \"diffuse\" }, 'b/se\"c\\ond.png' = { before = \"diffuse\", written = false } }\n"
+            "[project]\nauto_skin = { \"a/first.png\" = \"pbr_albedo\", 'b/se\"c\\ond.png' = \"\" }\nauto_type = { \"a/first.png\" = { now = \"diffuse\", recipe = true }, 'b/se\"c\\ond.png' = { now = \"pbr_albedo\", before = \"diffuse\", recipe = false } }\n"
         );
         assert_eq!(s.auto_skin(), recs.map(|(k, r)| (k.to_string(), r)).into());
         s.edit_lists(|l| recs.iter().for_each(|(k, _)| l.put_skin(k, None)));
-        assert!(!s.text().contains("auto_skin"), "{}", s.text());
+        assert!(!s.text().contains("auto_"), "{}", s.text());
 
-        let old = "[project]\nauto_skin = { a = \"diffuse\", b = \"\", c = 1 }\n";
+        let old = "[project]\nauto_skin = { a = \"diffuse\", b = \"\", c = 1, d = \"normal\", e = \"pbr_albedoo\" }\n";
         std::fs::write(d.path().join(FILE_NAME), old).unwrap();
-        let skin = Some(Subtype::SkinAlbedo);
         let want = [
-            ("a", record(Subtype::Diffuse, true, skin)),
-            ("b", record(Subtype::Diffuse, false, skin)),
+            (
+                "a",
+                record(Subtype::Diffuse, true, Subtype::SkinAlbedo, true),
+            ),
+            (
+                "b",
+                record(Subtype::Diffuse, false, Subtype::SkinAlbedo, true),
+            ),
         ];
         let read = SetsDoc::open(d.path()).auto_skin();
         assert_eq!(read, want.map(|(k, r)| (k.to_string(), r)).into());

@@ -5300,6 +5300,9 @@ fn a_linked_diffuse_row_is_named_complex_grass_by_its_source() {
         settle(&mut m);
         assert_eq!(title(&m), name, "after a full plan");
     }
+    // The type by hand ends the pick's entry, so the next edit leaves `sdc-project.toml` and gets a partial plan.
+    m.decide(TUFT, Answer::Subtype(Subtype::ComplexGrass));
+    settle(&mut m);
     let (partial, _) = held_edit(&mut m, |m| {
         m.decide(TUFT, Answer::Subtype(Subtype::Envmask))
     });

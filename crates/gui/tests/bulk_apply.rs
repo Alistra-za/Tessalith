@@ -321,7 +321,10 @@ fn the_shader_locked_sub_type_is_skipped_for_a_set_but_counted() {
         .find(|v| v.members.iter().any(|k| k == "plants/g.png"))
         .expect("the grass set")
         .id;
-    m.set_shader(&set, Some(Shader::ComplexGrass));
+    // As a project from before Note PW has it: the shader without a written type.
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_shader(&set, Some(Shader::ComplexGrass))
+    });
     idle_long(&mut m);
     let ks = strings(&["plants/g.png", "plants/h.png"]);
     m.apply_bulk_edit(&ks, "subtype", BulkOp::Set(json!("landscape_diffuse")));

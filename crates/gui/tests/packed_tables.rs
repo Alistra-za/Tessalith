@@ -993,6 +993,35 @@ fn a_type_change_whose_recipe_cannot_follow_is_refused_as_a_whole() {
     none_failed(failed);
 }
 
+/// Two picks in a row give what the same picks give one by one: the second waits for the plan of the first, because which
+/// fill is in force is read from it. Catches a masked glossiness written as a roughness.
+#[test]
+fn a_quick_second_pick_moves_no_masked_fill() {
+    use engine::shader::Shader;
+    let more = "[subtypes.skin_rfaos.packing.fill]\nroughness = 9\n[files.\"pbr/zinc_rfaos\"]\npacking.fill.glossiness = 51\n";
+    let run = |quick: bool| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = zinc_of(d.path(), &["ao.png"], &typed("pbr_albedo", more));
+        let set = {
+            let views = sdc_gui::model::sets::views(&m);
+            let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
+            v.expect("premise: a set").id.clone()
+        };
+        m.set_shader(&set, Some(Shader::AdvancedSkin));
+        if quick {
+            m.set_shader(&set, Some(Shader::Glow));
+        }
+        idle(&mut m);
+        m.set_shader(&set, Some(Shader::Glow));
+        idle(&mut m);
+        (
+            text(&m),
+            (0..4).map(|n| code(&m, RMAOS, n)).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(run(true), run(false));
+}
+
 /// The SHADER-EXTRA-MAP row of such a texture: its Change type button is off, with the reason of the Texture type row.
 #[test]
 fn change_type_is_off_where_the_recipe_cannot_follow() {

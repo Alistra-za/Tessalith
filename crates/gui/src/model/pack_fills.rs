@@ -11,10 +11,11 @@
 use super::file_tables::{table_value, RowTables};
 use super::AppModel;
 use crate::project::ProjectDoc;
-use engine::config::{PackRecipe, RawMap, Target};
+use engine::config::{PackRecipe, RawMap, Subtype, Target};
 use engine::helper::{fills_value, FillTarget, HelperRole, HelperSel, FILLS_FIELD, ROLE_FIELD};
 use engine::pack::{recipes_for_sel, ChannelSource, RawInput, RecipeKind};
 use engine::policy::ResolvedJob;
+use engine::presets::Provenance;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
@@ -259,15 +260,6 @@ impl AppModel {
             .map_or(PackRecipe::Auto, |j| j.profile.packing.recipe)
     }
 
-    /// The key the packed output `packed_key` has once the plan on its way lands: the one its recipe names by now.
-    pub(super) fn packed_key_now(&self, packed_key: &str) -> String {
-        let recipe = || kind_of(self.explicit_recipe(packed_key));
-        match split_packed_key(packed_key).zip(self.plan_wait().then(recipe).flatten()) {
-            Some(((base, _), kind)) => format!("{base}_{}", kind.suffix()),
-            None => packed_key.to_string(),
-        }
-    }
-
     /// Fill (`Some`) or reset (`None`) one channel of the packed output `packed_key`, as one undo step. It edits
     /// `sdc.toml` only, so it works while `sdc-project.toml` is read-only.
     pub fn set_pack_fill(&mut self, packed_key: &str, role: RawMap, value: Option<u8>) {
@@ -395,6 +387,20 @@ impl AppModel {
         pair.any(|t| t.any_own(p, "packing.recipe", written))
     }
 
+    /// Whether the plan that shows the recipe written for `packed_key`'s set is still out. Not by `plan_behind`: the
+    /// recipe can be under the set's other name, which no item has yet.
+    pub(super) fn recipe_wait(&self, packed_key: &str) -> bool {
+        let Some(job) = self.packed_job(packed_key) else {
+            return false;
+        };
+        let changed = if self.recipe_written(packed_key) {
+            self.explicit_recipe(packed_key) != job.profile.packing.recipe
+        } else {
+            job.provenance.get("packing.recipe") == Some(&Provenance::ProjectFile)
+        };
+        changed && (self.plan_wait() || self.full_plan_pending())
+    }
+
     /// Owner A1-4, A1-8: take `packing.recipe` off both packed keys of the set that owns `packed_key` (`_rmaos` and
     /// `_rfaos`), as one undo step; the shader and the maps decide the recipe again. Fills stay where
     /// they are. Does nothing for a non-packed key, off the cs target or on a read-only `sdc.toml`.
@@ -412,6 +418,18 @@ impl AppModel {
             }
         });
         self.dropped_fills.clear();
+    }
+
+    /// Take back the recipe a diffuse's change to `st` (`packed_recipe_follow`) leaves for `packed_key`'s set; any other
+    /// is the user's.
+    pub(super) fn clear_followed_recipe(&mut self, packed_key: &str, st: Subtype) {
+        let left = match st {
+            Subtype::SkinAlbedo => PackRecipe::Rfaos,
+            _ => PackRecipe::Rmaos,
+        };
+        if self.recipe_written(packed_key) && self.explicit_recipe(packed_key) == left {
+            self.clear_packing_recipe(packed_key);
+        }
     }
 
     /// Choose `_rmaos` or `_rfaos` for the set that owns the packed output `packed_key`, as one undo step.

@@ -1662,27 +1662,27 @@ fn extra_member(m: &AppModel, v: &sets::SetView, w: &engine::codes::Warning) -> 
         let job = i.job.as_ref();
         job.is_some_and(|j| j.output.file_name().is_some_and(|f| f == name))
     };
-    let named = v.members.iter().filter_map(|k| m.item(k));
-    let mut named: Vec<_> = named
-        .filter(|i| i.kind != items::ItemKind::Packed && (i.name == name || output(i)))
-        .collect();
-    if named.len() > 1 {
+    let named = || {
+        let items = v.members.iter().filter_map(|k| m.item(k));
+        items.filter(|i| i.kind != items::ItemKind::Packed && (i.name == name || output(i)))
+    };
+    only(named()).or_else(|| {
         let spec = v.shader.as_ref()?.shader.spec_for(m.target);
-        named.retain(|i| {
-            let stem = i.key.rsplit('/').next().unwrap_or(&i.key);
-            let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
+        only(named().filter(|i| {
             let map = engine::shader::MemberMap {
                 name: String::new(),
-                suffix: engine::group::split_suffix_with(stem, &m.suffix_aliases).suffix,
+                suffix: sets::read_suffix(m, &i.key),
                 subtype: i.job.as_ref().map(|j| j.profile.subtype),
             };
             engine::shader::assign(spec, &[map])[0].is_none()
-        });
-    }
-    match named.as_slice() {
-        [one] => Some(one.key.clone()),
-        _ => None,
-    }
+        }))
+    })
+}
+
+/// The key of the one item `found` gives.
+fn only<'a>(mut found: impl Iterator<Item = &'a items::TextureItem>) -> Option<String> {
+    let first = found.next()?;
+    found.next().is_none().then(|| first.key.clone())
 }
 
 /// Owner A1-7: the key of `v`'s packed output (the Rmaos slot's own item) whose output file name is `member`, with

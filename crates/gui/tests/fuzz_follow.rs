@@ -491,7 +491,7 @@ fn an_explicit_pbr_pick_writes_pbr_fuzz_and_the_cli_matches() {
     assert_ne!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")));
 }
 
-/// Fuzz-9 under accept off: only the fuzz map is written; the CLI still plans the members as PBR.
+/// Fuzz-9 under accept off: the fuzz map and the diffuse (Note PW) are written; the CLI plans the members as PBR.
 #[test]
 fn an_explicit_pbr_pick_with_accept_off_matches_the_cli() {
     let d = tempfile::tempdir().unwrap();
@@ -504,7 +504,7 @@ fn an_explicit_pbr_pick_with_accept_off_matches_the_cli() {
     m.set_shader("m/rock01", Some(Shader::Pbr));
     idle(&mut m);
     assert_eq!(subtype(&m, FUZZ), Some(json!("pbr_fuzz")));
-    assert_eq!(subtype(&m, DIFFUSE), None);
+    assert_eq!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")));
     m.save().unwrap();
     let p = cli_plan(d.path(), &m.project.as_ref().unwrap().text());
     let diffuse = p
@@ -1091,8 +1091,8 @@ fn a_hand_picked_pbr_fuzz_survives_leaving_pbr() {
     assert_eq!(subtype(&m, FUZZ), Some(json!("pbr_fuzz")));
 }
 
-/// Known limit (Fuzz-24), pinned so it shows: an explicit Advanced Skin on a set whose diffuse holds a user-written
-/// type Note PW leaves alone writes nothing. The GUI plans the set skin (`chosen_skin`); `sdc convert` on the saved text
+/// Known limit (Fuzz-24), pinned so it shows: an explicit Advanced Skin beside a diffuse of another written type, as a
+/// type edit after the pick leaves it. The GUI plans the set skin (`chosen_skin`); `sdc convert` on the saved text
 /// sees no skin evidence and plans it PBR with `rock01_f.dds`. Upgrade with Fuzz-11 (an explicit pick in `sdc.toml`).
 #[test]
 fn an_explicit_advanced_skin_that_writes_nothing_splits_gui_and_cli() {
@@ -1103,13 +1103,11 @@ fn an_explicit_advanced_skin_that_writes_nothing_splits_gui_and_cli() {
         "[files.\"m/rock01.png\"]\nsubtype = \"landscape_diffuse\"\n",
         AcceptSuggestions::None,
     );
-    m.set_shader("m/rock01", Some(Shader::AdvancedSkin));
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_shader("m/rock01", Some(Shader::AdvancedSkin))
+    });
     idle(&mut m);
-    assert_eq!(
-        subtype(&m, DIFFUSE),
-        Some(json!("landscape_diffuse")),
-        "a landscape type set by hand stays"
-    );
+    assert_eq!(subtype(&m, DIFFUSE), Some(json!("landscape_diffuse")));
     assert!(m.item(RFAOS).is_some(), "the GUI plans the set skin");
     // The fuzz map is packed into the `_rfaos` G (not merely "no `_f.dds`", which no job at all would pass).
     assert!(
