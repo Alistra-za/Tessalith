@@ -1127,3 +1127,46 @@ pub fn two(bsver: u32) -> Vec<u8> {
     n.block("NiAlphaProperty", net(-1).u16(0xED).u8(128).0);
     n.bytes()
 }
+
+/// A `kind` block of zeros with no refs but `set`, and `list` refs in the array behind the count `count`.
+pub fn blank(kind: &str, set: &[(&str, i32)], list: Option<(&str, i32)>) -> Vec<u8> {
+    let one = |body: Vec<u8>| {
+        let mut n = Nif::new(100);
+        // For a name, which is 0.
+        n.string("x");
+        n.block(kind, body);
+        n.bytes()
+    };
+    let fits = |n: &usize| {
+        let b = one(vec![0; *n]);
+        nif::schema::links(&Header::parse(&b).unwrap(), &b, 0).is_ok()
+    };
+    let mut d = vec![0; (0..2000).find(fits).unwrap()];
+    if let Some((count, to)) = list {
+        let b = one(d.clone());
+        let v = nif::schema::read(&Header::parse(&b).unwrap(), &b, 0, 0).unwrap();
+        let at = v.iter().find(|n| n.name == count).unwrap().at;
+        d[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
+        d.splice(at + 4..at + 4, to.to_le_bytes());
+        // The new ref is past the end of a file of one block.
+        let b = one([&d[..at + 4], &[0; 4], &d[at + 8..]].concat());
+        for r in nif::schema::links(&Header::parse(&b).unwrap(), &b, 0)
+            .unwrap()
+            .refs
+        {
+            if r.at != at + 4 {
+                d[r.at..r.at + 4].copy_from_slice(&(-1i32).to_le_bytes());
+            }
+        }
+        return d;
+    }
+    let b = one(d.clone());
+    for r in nif::schema::links(&Header::parse(&b).unwrap(), &b, 0)
+        .unwrap()
+        .refs
+    {
+        let to = set.iter().find(|s| s.0 == r.path).map_or(-1, |s| s.1);
+        d[r.at..r.at + 4].copy_from_slice(&to.to_le_bytes());
+    }
+    d
+}

@@ -109,25 +109,46 @@ fn walk(
     block: usize,
     tree: Option<usize>,
 ) -> Result<(Vec<Node>, Links), Raw> {
-    let up: Vec<&'static Object> = match block < h.sizes.len() {
-        true => chain(h.kind(block)).collect(),
-        false => vec![],
+    let size = h.sizes.get(block).ok_or(Raw::UnknownType)?;
+    let body = h.offsets[block]..h.offsets[block].saturating_add(*size as usize);
+    let from = File {
+        se: h.bsver == 100,
+        blocks: h.sizes.len(),
+        strings: h.strings.len(),
     };
+    let d = b.get(body).ok_or(Raw::Bad {
+        path: String::new(),
+        why: "the block runs past the file",
+    });
+    walk_body(h.kind(block), &from, d, tree)
+}
+
+/// What a block's layout and its refs depend on beside its own bytes.
+pub(super) struct File {
+    pub se: bool,
+    pub blocks: usize,
+    pub strings: usize,
+}
+
+pub(super) fn walk_body(
+    kind: &[u8],
+    from: &File,
+    d: Result<&[u8], Raw>,
+    tree: Option<usize>,
+) -> Result<(Vec<Node>, Links), Raw> {
+    let up: Vec<&'static Object> = chain(kind).collect();
     if up.is_empty() {
         return Err(Raw::UnknownType);
     }
-    let declared = h.sizes[block] as usize;
-    let body = h.offsets[block]..h.offsets[block].saturating_add(declared);
+    let d = d?;
+    let declared = d.len();
     let mut w = Walk {
-        d: b.get(body).ok_or(Raw::Bad {
-            path: String::new(),
-            why: "the block runs past the file",
-        })?,
+        d,
         at: 0,
-        se: h.bsver == 100,
+        se: from.se,
         up: &up,
-        blocks: h.sizes.len(),
-        strings: h.strings.len(),
+        blocks: from.blocks,
+        strings: from.strings,
         max: tree.unwrap_or(0),
         tree: tree.is_some(),
         path: vec![],
@@ -214,7 +235,7 @@ struct Walk<'a> {
     links: Links,
 }
 
-fn size(p: Prim) -> usize {
+pub(super) fn size(p: Prim) -> usize {
     match p {
         U8 | I8 | Char | Bool | Norm8 => 1,
         U16 | I16 | F16 => 2,
@@ -223,7 +244,7 @@ fn size(p: Prim) -> usize {
     }
 }
 
-fn type_name(ty: Ty) -> &'static str {
+pub(super) fn type_name(ty: Ty) -> &'static str {
     match ty {
         Ty::Struct(i) => STRUCTS[i as usize].name,
         Ty::Enum(i) => ENUMS[i as usize].name,

@@ -2,8 +2,10 @@
 //! `tools/nif-schema.py`; `walk.rs` reads a block with it.
 #[rustfmt::skip]
 mod table;
+mod set;
 mod walk;
 
+pub use set::{plain, set, text, NoPath, SetError};
 pub use walk::{links, read, Link, Links, List, Node, Raw, Value};
 
 /// A step of an expression in postfix order.
