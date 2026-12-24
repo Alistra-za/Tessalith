@@ -67,8 +67,10 @@ impl AppModel {
         if new.is_some() && self.packed_job(key).is_some() {
             return self.refuse(key, "subtype", PACKED_TYPE);
         }
-        if let Some(why) = self.type_change_off(key, new, &|| self.view_index()) {
-            return self.refuse(key, "subtype", why);
+        // Before the step: a recipe that follows a type nobody could write would stay behind.
+        let off = new.and_then(|_| self.row_off(key, "subtype").map(String::from));
+        if let Some(why) = off.or_else(|| self.type_change_off(key, new, &|| self.view_index())) {
+            return self.refuse(key, "subtype", &why);
         }
         // E8: a choice that takes may make a set; the settled plan says (`note_new_sets`). The listed cards are read
         // before the write and kept only once it took (a read-only, rejected or equal write queues nothing).
@@ -109,7 +111,7 @@ impl AppModel {
         key: &str,
         new: Option<Subtype>,
         index: &dyn Fn() -> Arc<ViewIndex>,
-    ) -> Option<&'static str> {
+    ) -> Option<String> {
         let (packed, recipe) = self.packed_recipe_follow(key, new, index)?;
         self.recipe_off(&packed, recipe)
     }
@@ -152,11 +154,6 @@ impl AppModel {
     fn edit_subtype_alone(&mut self, label: &str, key: &str, new: Option<Subtype>) {
         if self.project.as_ref().is_none_or(|p| p.read_only()) {
             return;
-        }
-        if new.is_some() {
-            if let Some(why) = self.row_off(key, "subtype") {
-                return self.refuse(key, "subtype", why);
-            }
         }
         let tables = self.row_tables(key, "subtype");
         self.batch_edit(label, |m| {

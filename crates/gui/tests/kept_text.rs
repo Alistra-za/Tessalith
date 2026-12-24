@@ -240,6 +240,45 @@ fn an_own_size_keeps_the_text_of_what_it_is_measured_from() {
     assert_eq!(text_of(&m), format!("{text}resize = \"half\"\n"));
 }
 
+/// Whether the lines of `text` without one of `names`, but headers, stand in `now` in their order, and all its comments.
+pub(crate) fn keeps(text: &str, now: &str, names: &[&str]) -> bool {
+    let own = |line: &str| {
+        let l = line.trim();
+        l.is_empty() || l.starts_with('[') || names.iter().any(|n| l.contains(n))
+    };
+    let mut lines = now.lines();
+    let kept = (text.lines().filter(|l| !own(l))).all(|l| lines.any(|n| n == l));
+    let mut notes = text.lines().filter_map(|l| l.rsplit_once(" # "));
+    kept && notes.all(|(_, note)| now.contains(&format!("# {note}")))
+}
+
+/// A fault of the engine's tests in the entry `key`, with a comment on every line.
+pub(crate) fn noted(text: &str, key: &str) -> String {
+    let text = ["\"a.png\"", "\"a/b.png\"", "\"wall.png\""]
+        .iter()
+        .fold(text.to_owned(), |t, k| t.replace(k, &format!("\"{key}\"")));
+    let lines: Vec<String> = (text.lines().enumerate())
+        .map(|(n, l)| format!("{l} # n{n}.\n"))
+        .collect();
+    lines.concat()
+}
+
+/// The places of the project file that can't be used.
+pub(crate) fn skipped_paths(m: &AppModel) -> Vec<Vec<String>> {
+    let p = m.project.as_ref().unwrap();
+    p.skipped().iter().map(|s| s.path.clone()).collect()
+}
+
+/// The value at `path` of `text`, as TOML spells it.
+pub(crate) fn spelled_in(text: &str, path: &[String]) -> Option<String> {
+    let table: toml::Value = toml::from_str(text).unwrap();
+    let at = path.iter().try_fold(&table, |v, k| match v {
+        toml::Value::Array(a) => a.get(k.parse::<usize>().ok()?),
+        v => v.get(k),
+    });
+    at.map(toml::Value::to_string)
+}
+
 /// Every kind of edit over every fault the engine's tests know, and over each setting with a value none takes. The lines
 /// the edit isn't for stay, in their order, with their comments; Undo, Redo and the recovery put the text back whole.
 #[test]
@@ -274,44 +313,19 @@ fn every_edit_keeps_the_text_it_is_not_for() {
             &["allow", "\"DIM-SMALL\""],
         ),
     ];
-    let own = |line: &str, names: &[&str]| {
-        let l = line.trim();
-        l.is_empty() || l.starts_with('[') || names.iter().any(|n| l.contains(n))
-    };
-    // Whether the lines of `text` that aren't the edit's stand in `now` in their order, and all its comments.
-    let keeps = |text: &str, now: &str, names: &[&str]| {
-        let mut lines = now.lines();
-        let kept = text
-            .lines()
-            .filter(|l| !own(l, names))
-            .all(|l| lines.any(|n| n == l));
-        let notes = text.lines().filter_map(|l| l.rsplit_once(" # "));
-        kept && notes
-            .into_iter()
-            .all(|(_, note)| now.contains(&format!("# {note}")))
-    };
     let mut faults: Vec<String> =
         serde_json::from_str(include_str!("../../engine/tests/config_faults.json")).unwrap();
     let known = faults.len();
     for field in engine::overrides::FIELD_PATHS.iter().chain(&["allow"]) {
         faults.push(format!("[files.\"a.png\"]\n{field} = [\"?\"]\n"));
     }
-    let noted = |text: &str| {
-        let text = ["\"a.png\"", "\"a/b.png\"", "\"wall.png\""]
-            .iter()
-            .fold(text.to_owned(), |t, k| t.replace(k, "\"g/a.png\""));
-        let lines: Vec<String> = (text.lines().enumerate())
-            .map(|(n, l)| format!("{l} # n{n}.\n"))
-            .collect();
-        lines.concat()
-    };
 
     let d = tempfile::tempdir().unwrap();
     let mut m = ready_project(d.path(), &["a"]);
     let toml = d.path().join("textures/sdc.toml");
     let mut loads = 0;
     for (n, fault) in faults.iter().enumerate() {
-        let text = noted(fault);
+        let text = noted(fault, A);
         assert!(text.parse::<toml::Table>().is_ok(), "{text}");
 
         // Another face's change, copied onto this entry.
@@ -335,11 +349,7 @@ fn every_edit_keeps_the_text_it_is_not_for() {
         m.reload_documents();
         idle(&mut m);
         let text = text_of(&m);
-        let list = |m: &AppModel| -> Vec<_> {
-            let p = m.project.as_ref().unwrap();
-            p.skipped().iter().map(|s| s.path.clone()).collect()
-        };
-        let bad = list(&m);
+        let bad = skipped_paths(&m);
         assert!(!m.toml_unusable(), "guard: {text}");
         if bad.is_empty() {
             // The cleaner knows it, but the file loads as it stands.

@@ -1,0 +1,362 @@
+//! Note PV on a packed texture: its fills, its recipe and its channel sources take no text along that can't be used, and
+//! write over none but their own.
+use crate::kept_text::{keeps, noted, skipped_paths, spelled_in};
+use crate::packed_tables::{retype, typed, zinc_of, RFAOS, RMAOS, WALL, ZINC};
+use crate::skipped_settings::text_of;
+use engine::config::{PackRecipe, RawMap, Subtype};
+use sdc_gui::model::bulk::BulkOp;
+use sdc_gui::model::AppModel;
+use serde_json::json;
+use support::idle;
+
+use crate::support;
+
+const ROUGH: &str = "pbr/zinc_roughness.png";
+const AO: &str = "pbr/zinc_ao.png";
+const ENDS: [&str; 2] = ["roughness.png", "ao.png"];
+
+type Edit = fn(&mut AppModel);
+
+/// Both project files.
+fn both(m: &AppModel) -> [String; 2] {
+    [text_of(m), m.sets_doc.as_ref().unwrap().text()]
+}
+
+fn last_message(m: &AppModel) -> String {
+    let last = m.messages.entries().last();
+    last.map(|e| e.text.clone()).unwrap_or_default()
+}
+
+fn set_of(m: &AppModel) -> String {
+    let views = sdc_gui::model::sets::views(m);
+    let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
+    v.expect("premise: a set").id.clone()
+}
+
+/// A type or a shader whose recipe would have to take unusable text along, or write over it. Catches the type without the
+/// recipe, the recipe without its fills, and a refusal that doesn't say where.
+#[test]
+fn a_type_change_takes_no_unusable_text_along() {
+    for (st, to, from, new, recipe) in [
+        ("pbr_albedo", Subtype::SkinAlbedo, RMAOS, RFAOS, ""),
+        (
+            "skin_albedo",
+            Subtype::PbrAlbedo,
+            RFAOS,
+            RMAOS,
+            "packing.recipe = \"rfaos\"\n",
+        ),
+    ] {
+        let good = format!("[files.\"{from}\"]\n{recipe}packing.fill.specular = 40\n");
+        let cases = [
+            (
+                format!("{good}packing.fill.ao = \"x\" # mine\n"),
+                format!("files.{from}.packing.fill.ao"),
+            ),
+            (
+                format!("{good}[files.\"{from}.png\"]\npacking.fill.ao = \"x\"\n"),
+                format!("files.{from}.png.packing.fill.ao"),
+            ),
+            (
+                format!("{good}[files.\"{new}\"]\npacking.fill.glossiness = \"x\"\n"),
+                format!("files.{new}.packing.fill.glossiness"),
+            ),
+            (
+                format!("{good}[files.\"{new}\"]\npacking.recipe = \"rfoas\"\n"),
+                format!("files.{new}.packing.recipe"),
+            ),
+            (
+                format!("{good}[files.\"{new}\"]\npacking = 5\n"),
+                format!("files.{new}.packing"),
+            ),
+            (
+                format!("{good}[files]\n\"{new}\" = 5\n"),
+                format!("files.{new}"),
+            ),
+        ];
+        for (more, place) in cases {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = zinc_of(d.path(), &ENDS, &typed(st, &more));
+            assert!(m.item(from).is_some(), "premise: {from}: {more}");
+            assert!(!skipped_paths(&m).is_empty(), "premise: {more}");
+            let before = both(&m);
+            retype(&mut m, to);
+            assert_eq!(both(&m), before, "{more}");
+            let said = last_message(&m);
+            assert!(said.contains(&format!("\"{place}\"")), "{place}: {said}");
+            m.apply_bulk_edit(&[ZINC.into()], "subtype", BulkOp::Set(json!(to)));
+            assert_eq!(both(&m), before, "bulk: {more}");
+            let said = m.bulk.report.clone().unwrap_or_default();
+            assert!(said.contains(&place), "bulk, {place}: {said}");
+            if to == Subtype::SkinAlbedo {
+                m.set_field(WALL, "subtype", json!(to));
+                idle(&mut m);
+                let before = both(&m);
+                m.apply_copy_settings(WALL, &[ZINC.into()], &["subtype".into()]);
+                assert_eq!(both(&m), before, "copy: {more}");
+                let said = m.bulk.report.clone().unwrap_or_default();
+                assert!(said.contains(&place), "copy, {place}: {said}");
+                m.set_shader(&set_of(&m), Some(engine::shader::Shader::AdvancedSkin));
+                assert_eq!(both(&m), before, "shader: {more}");
+                assert!(last_message(&m).contains(&place), "shader: {more}");
+            }
+        }
+    }
+}
+
+/// The type itself has no place to go to. Catches a recipe that switches without it.
+#[test]
+fn a_type_that_cannot_be_written_switches_no_recipe() {
+    let d = tempfile::tempdir().unwrap();
+    let more = format!("[files.\"{RMAOS}\"]\npacking.fill.ao = 40\n[files]\n\"{ZINC}\" = 5\n");
+    let mut m = zinc_of(d.path(), &["roughness.png"], &more);
+    assert!(m.item(RMAOS).is_some(), "premise");
+    let before = both(&m);
+    retype(&mut m, Subtype::SkinAlbedo);
+    assert_eq!(both(&m), before);
+}
+
+/// The user's own pick of the recipe writes over an unusable recipe, under either name, and over nothing else.
+#[test]
+fn a_recipe_pick_writes_over_an_unusable_recipe_only() {
+    let base = |t: &str| {
+        typed(
+            "pbr_albedo",
+            &format!("[files.\"{RMAOS}\"]\npacking.fill.ao = 40\n[files.\"{RFAOS}\"]\n{t}"),
+        )
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut m = zinc_of(
+        d.path(),
+        &ENDS[..1],
+        &base("packing.recipe = \"rfoas\" # mine\n"),
+    );
+    assert_eq!(m.set_packing_recipe(RMAOS, PackRecipe::Rfaos), None);
+    let now = text_of(&m);
+    assert!(now.contains("packing.recipe = \"rfaos\" # mine"), "{now}");
+    assert!(!now.contains(&format!("[files.\"{RMAOS}\"]")), "{now}");
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = zinc_of(d.path(), &ENDS[..1], &base("packing.fill.ao = \"x\"\n"));
+    let before = text_of(&m);
+    let why = m.set_packing_recipe(RMAOS, PackRecipe::Rfaos);
+    let place = format!("\"files.{RFAOS}.packing.fill.ao\"");
+    assert!(why.as_ref().is_some_and(|w| w.contains(&place)), "{why:?}");
+    assert_eq!(text_of(&m), before);
+}
+
+/// Clear recipe is the reset of the recipe under both names, and a fill's reset is that of its own field in each table.
+/// Catches a leftover that can't be used, and one of another field taken along.
+#[test]
+fn a_packing_reset_takes_its_own_text_whatever_it_is() {
+    let d = tempfile::tempdir().unwrap();
+    let more = format!(
+        "[files.\"{RMAOS}\"]\npacking.recipe = \"rmaos\"\npacking.fill.ao = \"x\"\npacking.fill.glossiness = \"y\" # mine\n[files.\"{RMAOS}.png\"]\npacking.fill.ao = 40\n[files.\"{RFAOS}\"]\npacking.recipe = 7\n"
+    );
+    let mut m = zinc_of(d.path(), &ENDS[..1], &typed("pbr_albedo", &more));
+    m.clear_packing_recipe(RMAOS);
+    idle(&mut m);
+    assert!(!text_of(&m).contains("packing.recipe"), "{}", text_of(&m));
+    m.set_pack_fill(RMAOS, RawMap::Ao, None);
+    idle(&mut m);
+    assert!(!text_of(&m).contains("fill.ao"), "{}", text_of(&m));
+    m.set_pack_fill(RMAOS, RawMap::Roughness, Some(9));
+    m.set_pack_fill(RMAOS, RawMap::Roughness, None);
+    let left = "packing.fill.glossiness = \"y\" # mine";
+    assert!(text_of(&m).contains(left), "{}", text_of(&m));
+}
+
+/// A channel goes from one helper to another in one step. Catches an unusable list of the other helper written over, a
+/// pick that lands on one of the two, and one that does nothing without a word.
+#[test]
+fn a_channel_source_writes_over_no_other_helpers_text() {
+    let list = |key: &str, v: &str| format!("[files.\"{key}\"]\nhelper.fills = {v}\n");
+    let good = list(ROUGH, "[\"rmaos.r\"]");
+    let ao = "[\"rmaos.b\"]";
+    let refused = [
+        (
+            list(ROUGH, "[\"rmaos.r\", \"nope\"]") + &list(AO, ao),
+            format!("files.{ROUGH}.helper.fills"),
+        ),
+        (
+            format!("{good}[files.\"{AO}\"]\nhelper = 5\n"),
+            format!("files.{AO}.helper"),
+        ),
+    ];
+    for (more, place) in refused {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = zinc_of(d.path(), &ENDS, &typed("pbr_albedo", &more));
+        assert!(m.item(RMAOS).is_some(), "premise: {more}");
+        let before = both(&m);
+        m.set_channel_helper(RMAOS, 0, Some(AO));
+        assert_eq!(both(&m), before, "{more}");
+        let said = last_message(&m);
+        assert!(said.contains(&format!("\"{place}\"")), "{place}: {said}");
+    }
+
+    // The list of the helper that is picked is the pick's own.
+    let d = tempfile::tempdir().unwrap();
+    let more = good + &list(AO, "\"nope\"");
+    let mut m = zinc_of(d.path(), &ENDS, &typed("pbr_albedo", &more));
+    m.set_channel_helper(RMAOS, 0, Some(AO));
+    let now = text_of(&m);
+    assert!(!now.contains("nope"), "{now}");
+    let p = m.project.as_ref().unwrap();
+    let fills = p.file_value(AO, "helper.fills").unwrap();
+    assert!(fills.to_string().contains("rmaos.r"), "{now}");
+    assert_eq!(p.file_value(ROUGH, "helper.fills"), Some(json!([])));
+}
+
+/// `kept_text::every_edit_keeps_the_text_it_is_not_for` for the packing edits: one in eight of the faults the engine's
+/// tests know, and those of the packing and helper settings in each entry such an edit can reach.
+#[test]
+fn every_packing_edit_keeps_the_text_it_is_not_for() {
+    /// The edit, the entries and the field that are its own, and the words its lines hold.
+    type Case = (
+        &'static str,
+        Edit,
+        &'static [&'static str],
+        &'static str,
+        &'static [&'static str],
+    );
+    let edits: [Case; 8] = [
+        (
+            "fill",
+            |m| m.set_pack_fill(RMAOS, RawMap::Ao, Some(9)),
+            &[RMAOS],
+            "packing.fill.ao",
+            &["ao", "fill"],
+        ),
+        (
+            "fill reset",
+            |m| m.set_pack_fill(RMAOS, RawMap::Ao, None),
+            &[RMAOS],
+            "packing.fill.ao",
+            &["ao", "fill"],
+        ),
+        (
+            "clear recipe",
+            |m| m.clear_packing_recipe(RMAOS),
+            &[RMAOS, RFAOS],
+            "packing.recipe",
+            &["recipe"],
+        ),
+        (
+            "recipe",
+            |m| {
+                m.set_packing_recipe(RMAOS, PackRecipe::Rfaos);
+            },
+            &[RMAOS, RFAOS],
+            "packing.recipe",
+            &["packing", "recipe", "fill", "ao"],
+        ),
+        (
+            "type",
+            |m| m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo)),
+            &[ZINC],
+            "subtype",
+            &["packing", "recipe", "fill", "ao", "subtype"],
+        ),
+        (
+            "shader",
+            |m| m.set_shader(&set_of(m), Some(engine::shader::Shader::AdvancedSkin)),
+            &[ZINC],
+            "subtype",
+            &["packing", "recipe", "fill", "ao", "subtype"],
+        ),
+        (
+            "source",
+            |m| m.set_channel_helper(RMAOS, 0, Some(AO)),
+            &[AO],
+            "helper.fills",
+            &["fills", "helper"],
+        ),
+        (
+            "no source",
+            |m| m.set_channel_helper(RMAOS, 0, None),
+            &[],
+            "",
+            &["fills", "helper"],
+        ),
+    ];
+    let known: Vec<String> =
+        serde_json::from_str(include_str!("../../engine/tests/config_faults.json")).unwrap();
+    // `kept_text` runs them all; here each takes about a second.
+    let mut faults: Vec<String> = known.into_iter().step_by(8).collect();
+    for key in [RMAOS, RFAOS, ROUGH, AO] {
+        for fault in [
+            "packing.recipe = [\"?\"]",
+            "packing.fill.ao = [\"?\"]\npacking.fill.specular = 40",
+            "packing.fill.glossiness = [\"?\"]\npacking.fill.roughness = 40",
+            "packing.fill.fuzz = [\"?\"]",
+            "packing.fil = 5",
+            "packing = 5",
+            "helper.fills = [\"rmaos.r\", \"?\"]",
+            "helper.fills = 5",
+            "helper.role = [\"?\"]",
+            "helper = 5",
+        ] {
+            faults.push(format!("[files.\"{key}\"]\n{fault}\n"));
+        }
+    }
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = zinc_of(d.path(), &ENDS, &typed("pbr_albedo", ""));
+    let toml = m.project.as_ref().unwrap().path().to_path_buf();
+    // Something for each reset, in a table no fault has.
+    let own =
+        format!("[files.\"{RMAOS}.png\"]\npacking.recipe = \"rmaos\"\npacking.fill.ao = 40\n");
+    let base = typed("pbr_albedo", &own);
+    let (mut ran, mut changed) = (0, std::collections::BTreeMap::new());
+    for fault in &faults {
+        let text = noted(fault, RMAOS) + &base;
+        if text.parse::<toml::Table>().is_err() {
+            // The fault stands where the base has its own table.
+            continue;
+        }
+        std::fs::write(&toml, &text).unwrap();
+        m.reload_documents();
+        idle(&mut m);
+        let start = both(&m);
+        let bad = skipped_paths(&m);
+        assert!(!m.toml_unusable(), "guard: {text}");
+        if bad.is_empty() || m.item(RMAOS).is_none() {
+            continue;
+        }
+        ran += 1;
+        for (what, edit, entries, field, names) in &edits {
+            let steps = m.history.undo.len();
+            edit(&mut m);
+            let now = text_of(&m);
+            if m.history.undo.len() == steps {
+                assert_eq!(both(&m), start, "{what}: no step");
+                continue;
+            }
+            *changed.entry(*what).or_insert(0) += 1;
+            let own = |p: &[String]| {
+                p.len() > 2
+                    && entries.iter().any(|e| p[1].starts_with(e))
+                    && p[2..].join(".").starts_with(field)
+            };
+            let left = skipped_paths(&m);
+            for p in bad.iter().filter(|p| !own(p)) {
+                let twin = p.concat().contains("channel_guard");
+                assert!(
+                    left.contains(p) || twin,
+                    "{what} {p:?}\n{}\n{now}",
+                    start[0]
+                );
+                let was = spelled_in(&start[0], p);
+                assert_eq!(spelled_in(&now, p), was, "{what} {p:?}\n{now}");
+            }
+            assert!(keeps(&start[0], &now, names), "{what}\n{}\n{now}", start[0]);
+            m.undo();
+            assert_eq!(both(&m), start, "Undo of {what}");
+            m.redo();
+            assert_eq!(text_of(&m), now, "Redo of {what}");
+            m.undo();
+        }
+    }
+    let each = edits.iter().all(|e| changed.get(e.0) > Some(&9));
+    assert!(ran > 50 && each, "{ran} of {}: {changed:?}", faults.len());
+}

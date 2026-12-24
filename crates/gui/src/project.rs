@@ -973,6 +973,13 @@ impl ProjectDoc {
         self.blocked_at(path).is_some()
     }
 
+    /// Note PV: `path`, or the part of it, whose text or a part of whose text can't be used, as a dotted path.
+    pub(crate) fn skipped_at(&self, path: &[&str]) -> Option<String> {
+        let above = (1..=path.len()).find(|n| self.skips().at_or_above(&path[..*n]));
+        let n = above.or_else(|| self.has_skipped(path).then_some(path.len()))?;
+        Some(path[..n].join("."))
+    }
+
     /// The place of that value, as a dotted path.
     pub(crate) fn blocked_at(&self, path: &[&str]) -> Option<String> {
         if self.skips().paths.is_empty() {

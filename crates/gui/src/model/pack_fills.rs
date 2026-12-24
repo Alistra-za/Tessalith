@@ -8,7 +8,7 @@
 //! Picking `_rfaos` also moves the set to Advanced skin, but only through the engine: with the recipe resolved to
 //! `rfaos` it suggests `skin_albedo` and `skin_sk` for the members whose sub-type is inferred, so nothing else is
 //! written and a member the user set stays put.
-use super::file_tables::{table_value, RowTables};
+use super::file_tables::{place, table_value, unusable, RowTables};
 use super::AppModel;
 use crate::project::ProjectDoc;
 use engine::config::{PackRecipe, RawMap, Target};
@@ -130,14 +130,15 @@ impl AppModel {
     }
 
     /// The switch of the set `base` from the recipe `current` to `new`, or why it cannot be made: its choice, or a fill it
-    /// takes along, has no table to go to, or a shared one would still decide.
+    /// takes along, has no table to go to, or a shared one would still decide, or a fill it would move, drop or write over
+    /// can't be used (Note PV).
     fn recipe_switch(
         &self,
         p: &ProjectDoc,
         base: &str,
         current: RecipeKind,
         new: RecipeKind,
-    ) -> Result<Switch, &'static str> {
+    ) -> Result<Switch, String> {
         let [rfaos, rmaos] = self.recipe_pair(base);
         let (to, other) = match new {
             RecipeKind::Rfaos => (rfaos, rmaos),
@@ -153,6 +154,15 @@ impl AppModel {
             .filter(|_| current != new)
             .collect();
         if current != new {
+            let held = |t: &RowTables, r: RawMap| t.skipped(p, &fill_field(r));
+            let mut from = RawMap::ALL.into_iter();
+            let mut into = roles.iter().flat_map(|r| [Some(*r), inverse(*r)]).flatten();
+            let place = from
+                .find_map(|r| sources().find_map(|t| held(t, r)))
+                .or_else(|| into.find_map(|r| held(&to, r)));
+            if let Some(place) = place {
+                return Err(unusable(&place));
+            }
             let recipe = new.suffix().to_uppercase();
             let kept = |r: RawMap| roles.contains(&r) || inverse(r).is_some();
             for r in RawMap::ALL.into_iter().filter(|r| !kept(*r)) {
@@ -214,7 +224,7 @@ impl AppModel {
             .or_else(|| to.off(p, "packing.recipe"))
             .or_else(wins);
         match off.or_else(|| fills.iter().find_map(|(_, f, _)| to.off(p, f))) {
-            Some(why) => Err(why),
+            Some(why) => Err(why.into()),
             None => Ok(Switch {
                 key: format!("{base}_{}", new.suffix()),
                 to,
@@ -225,9 +235,10 @@ impl AppModel {
         }
     }
 
-    /// Why `set_packing_recipe` has no table to make `choice` in for the packed output `packed_key`. Nothing for a choice
-    /// it makes no switch for: one the maps cannot build keeps the recipe there is.
-    pub(super) fn recipe_off(&self, packed_key: &str, choice: PackRecipe) -> Option<&'static str> {
+    /// Why the recipe of the packed output `packed_key` cannot follow another edit to `choice`: `set_packing_recipe` would
+    /// refuse, or write over a recipe that can't be used, which only the user's own pick of it does (Note PV). Nothing for
+    /// a choice it makes no switch for: one the maps cannot build keeps the recipe there is.
+    pub(super) fn recipe_off(&self, packed_key: &str, choice: PackRecipe) -> Option<String> {
         let (new, (base, current)) = (kind_of(choice)?, split_packed_key(packed_key)?);
         let p = self.project.as_ref()?;
         if self.target != Target::Cs
@@ -236,7 +247,11 @@ impl AppModel {
         {
             return None;
         }
-        self.recipe_switch(p, base, current, new).err()
+        self.recipe_switch(p, base, current, new).err().or_else(|| {
+            let mut pair = self.recipe_pair(base).into_iter();
+            let place = pair.find_map(|t| t.skipped(p, "packing.recipe"))?;
+            Some(unusable(&place))
+        })
     }
 
     /// The recipe a packed output was explicitly given: the `_rfaos` key wins, then the `_rmaos` key, then the
@@ -274,11 +289,12 @@ impl AppModel {
         let tables = self.row_tables(packed_key, &field);
         self.dropped_fills.remove(packed_key);
         self.edit_docs("Fill value", None, true, move |p, _| {
-            for f in fill_fields(role).skip(usize::from(value.is_some())) {
+            for f in fill_fields(role).skip(1) {
                 tables.clear(p, &[&f]);
             }
-            if let Some(v) = value {
-                tables.set(p, &field, &json!(v));
+            match value {
+                Some(v) => tables.set(p, &field, &json!(v)),
+                None => tables.reset(p, &field, &[]),
             }
         });
     }
@@ -392,7 +408,7 @@ impl AppModel {
         let pair = self.recipe_pair(base);
         self.edit_docs("Packing recipe", None, true, move |p, _| {
             for t in &pair {
-                t.clear(p, &["packing.recipe"]);
+                t.reset(p, "packing.recipe", &[]);
             }
         });
         self.dropped_fills.clear();
@@ -422,7 +438,7 @@ impl AppModel {
             notes,
         } = match self.recipe_switch(p, base, current, new) {
             Ok(s) => s,
-            Err(why) => return Some(why.to_string()),
+            Err(why) => return Some(why),
         };
         let moves = current != new;
         self.batch_edit("Packing recipe", |m| {
@@ -439,7 +455,7 @@ impl AppModel {
                     }
                 }
                 to.set_alone(p, "packing.recipe", &json!(choice));
-                other.clear(p, &["packing.recipe"]);
+                other.reset(p, "packing.recipe", &[]);
             });
             let dropped = m.batch_dropped.get_or_insert_default();
             if !notes.is_empty() {
@@ -470,7 +486,8 @@ impl AppModel {
     /// Note DY18: make `helper` (an item key; `None` = a value) the source of channel `channel` of the packed output
     /// `packed_key`, as one undo step. Every helper of the set whose current list (its hand-set `helper.fills`, else
     /// the engine's reported fills) holds the channel gets that list without it; `helper` gets its list plus the
-    /// channel. A helper not touched keeps no key, so its suggestion stays live.
+    /// channel. A helper not touched keeps no key, so its suggestion stays live. Nothing is written, and a message says why,
+    /// where another helper's list can't be used or `helper`'s has no place to go to (Note PV).
     pub fn set_channel_helper(&mut self, packed_key: &str, channel: u8, helper: Option<&str>) {
         let Some(kind) = self
             .item(packed_key)
@@ -498,10 +515,30 @@ impl AppModel {
             }
             writes.push((key, list));
         }
+        let off = self.project.as_ref().and_then(|p| {
+            writes.iter().find_map(|(k, _)| {
+                let table = p.file_table_key(k).unwrap_or_else(|| k.clone());
+                let at = place(&table, FILLS_FIELD);
+                let place = if helper == Some(k.as_str()) {
+                    p.blocked_at(&at)
+                } else {
+                    p.skipped_at(&at)
+                };
+                Some((k.clone(), unusable(&place?)))
+            })
+        });
+        if let Some((key, why)) = off {
+            return self.refuse(&key, FILLS_FIELD, &why);
+        }
+        let helper = helper.map(str::to_owned);
         self.edit("Channel source", move |p| {
             for (k, list) in writes {
-                let ids: Vec<String> = list.iter().map(FillTarget::id).collect();
-                p.set_file_value(&k, FILLS_FIELD, &json!(ids));
+                let ids = json!(list.iter().map(FillTarget::id).collect::<Vec<_>>());
+                if helper.as_ref() == Some(&k) {
+                    p.pick_file_value(&k, FILLS_FIELD, &ids);
+                } else {
+                    p.set_file_value(&k, FILLS_FIELD, &ids);
+                }
             }
         });
     }

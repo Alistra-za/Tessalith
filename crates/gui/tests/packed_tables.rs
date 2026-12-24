@@ -23,7 +23,7 @@ const DOTTED: &str = "pbr/rock_rmaos.v2_rmaos";
 const IRON: &str = "pbr/iron_rmaos";
 /// Packed under the name of a file that is there too, so no `[files]` name is its alone.
 const TIN: &str = "pbr/tin_rmaos";
-const WALL: &str = "pbr/wall.png";
+pub(crate) const WALL: &str = "pbr/wall.png";
 
 const EFFORT: &str = "encoder.effort";
 const WEIGHTS: &str = "encoder.bc7_weights";
@@ -912,7 +912,7 @@ fn zinc(dir: &Path) -> AppModel {
     m
 }
 
-const ZINC: &str = "pbr/zinc.png";
+pub(crate) const ZINC: &str = "pbr/zinc.png";
 
 /// Ruling B: a type that takes the packed output to the other recipe, whose table cannot be written. Catches the type
 /// written without it, from the Texture type row, a shader pick, a bulk edit and a copy.
@@ -1070,7 +1070,7 @@ fn a_bulk_edit_of_sets_with_a_fuzz_map_builds_no_list_of_sets_for_each() {
 }
 
 /// [`project`] with a `zinc.png` and a `zinc_<end>` for each of `ends`.
-fn zinc_of(dir: &Path, ends: &[&str], more: &str) -> AppModel {
+pub(crate) fn zinc_of(dir: &Path, ends: &[&str], more: &str) -> AppModel {
     let pbr = dir.join("textures/pbr");
     std::fs::create_dir_all(&pbr).unwrap();
     let colour = RgbImage::from_pixel(16, 16, Rgb([120, 90, 90]));
@@ -1081,8 +1081,8 @@ fn zinc_of(dir: &Path, ends: &[&str], more: &str) -> AppModel {
     project(dir, more)
 }
 
-const RMAOS: &str = "pbr/zinc_rmaos";
-const RFAOS: &str = "pbr/zinc_rfaos";
+pub(crate) const RMAOS: &str = "pbr/zinc_rmaos";
+pub(crate) const RFAOS: &str = "pbr/zinc_rfaos";
 
 /// `zinc_rfaos.tga` is a file, so `zinc_rfaos`, the name that fits any first source, is its too. Catches a switch that
 /// writes there, with a fill to take along or none.
@@ -1129,7 +1129,7 @@ fn landed(m: &AppModel, key: &str, role: &str) {
     assert_eq!(fill, json!(40), "{key}: {}", text(m));
 }
 
-fn retype(m: &mut AppModel, st: Subtype) {
+pub(crate) fn retype(m: &mut AppModel, st: Subtype) {
     m.set_field(ZINC, "subtype", json!(st));
     idle(m);
 }
@@ -1176,7 +1176,7 @@ fn each_way(ends: &[&str], more: &str, to: Subtype, check: impl Fn(&AppModel, &s
     }
 }
 
-fn typed(st: &str, more: &str) -> String {
+pub(crate) fn typed(st: &str, more: &str) -> String {
     format!("[files.\"pbr/zinc.png\"]\nsubtype = \"{st}\"\n{more}")
 }
 

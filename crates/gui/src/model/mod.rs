@@ -4099,10 +4099,7 @@ impl AppModel {
         let (n, of) = (refused.len(), picks.len());
         let mut text = format!("{n} of {of} suggestions not accepted.");
         if let Some(place) = places.first() {
-            let _ = write!(
-                text,
-                " \"{place}\" in sdc.toml has a value that can't be used. Fix or remove it there, then click Reload."
-            );
+            let _ = write!(text, " {}", file_tables::unusable(place));
         }
         if places.len() < n {
             text.push_str(" Pick a type on each texture still listed to see why.");

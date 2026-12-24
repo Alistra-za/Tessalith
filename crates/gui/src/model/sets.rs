@@ -5089,7 +5089,7 @@ impl AppModel {
             super::shared_alpha::safe_subtype_write(self)(item).then(|| (item.clone(), why))
         });
         if let Some((item, why)) = off {
-            return self.refuse(&item, "subtype", why);
+            return self.refuse(&item, "subtype", &why);
         }
         let id = set.to_string();
         // Note JS6: the pick's writes for the set's tangent-space normals are resolved once (`normal_plan`), so each key

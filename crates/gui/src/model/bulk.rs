@@ -873,7 +873,7 @@ fn type_change_offs<'a>(
     m: &'a AppModel,
     field: &str,
     op: &BulkOp,
-) -> impl Fn(&str) -> Option<&'static str> + 'a {
+) -> impl Fn(&str) -> Option<String> + 'a {
     let new = match op {
         BulkOp::Set(v) if field == "subtype" => serde_json::from_value::<Subtype>(v.clone()).ok(),
         _ => None,
@@ -915,7 +915,7 @@ pub fn plan_bulk_edit(
                 target,
                 facts_of(m, k),
             )
-            .or_else(|| type_off(k).map(String::from))
+            .or_else(|| type_off(k))
             .map_or(Change::Write, Change::Skip);
             (k.clone(), change)
         })

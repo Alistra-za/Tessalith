@@ -69,6 +69,11 @@ pub(super) fn blocked(doc: &ProjectDoc, table: &str, field: &str) -> Option<&'st
     doc.blocked(&place(table, field)).then_some(BLOCKED)
 }
 
+/// Note PV: why an edit that would take the text at `place` along, or write over it, is off.
+pub(super) fn unusable(place: &str) -> String {
+    format!("\"{place}\" in sdc.toml has a value that can't be used. Fix or remove it there, then click Reload.")
+}
+
 /// Note PV, the one rule for automatic writes: whether `key`'s entry, or one of a six-file cube's, holds text that can't be
 /// used. Such an entry is left alone, asked before anything is listed or noted.
 pub(super) fn spared(m: &AppModel) -> impl Fn(&str) -> bool + '_ {
@@ -235,6 +240,15 @@ impl RowTables<'_> {
             }
         };
         fields.iter().find_map(|f| blocked(doc, &table, f))
+    }
+
+    /// Note PV: the place of text of the field `f` that can't be used, in the texture's own tables.
+    pub(super) fn skipped(&self, doc: &ProjectDoc, f: &str) -> Option<String> {
+        let at = |t: &str| doc.skipped_at(&place(t, f));
+        match self {
+            RowTables::Key(k) => at(&doc.file_table_key(k).unwrap_or_else(|| k.to_string())),
+            RowTables::Own(t) => t.own.iter().chain(&t.write).find_map(|t| at(t)),
+        }
     }
 
     /// Whether every name of the texture is another's too, so no edit has a table to write.
