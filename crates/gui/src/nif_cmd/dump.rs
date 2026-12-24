@@ -5,7 +5,7 @@ use super::rows::{Done, DumpField, Row, Usage};
 use super::{guarded, named_files, Tally};
 use engine::api::CancelToken;
 use nif::header::Header;
-use nif::schema::{read, Node, Value};
+use nif::schema::{self, read, Node, Value};
 use nif::text::lossy;
 use std::path::Path;
 
@@ -100,21 +100,11 @@ fn field(h: &Header, n: Node) -> DumpField {
 }
 
 fn plain(h: &Header, v: &Value) -> Option<String> {
-    Some(match v {
-        Value::Int(v) => v.to_string(),
-        Value::Uint(v) => v.to_string(),
-        Value::Float(v) => v.to_string(),
+    match v {
         Value::Ref { to, .. } => {
             let to = usize::try_from(*to).ok()?;
-            format!("{to} ({})", lossy(h.kind(to)))
+            Some(format!("{to} ({})", lossy(h.kind(to))))
         }
-        Value::Str(i) => lossy(h.string(*i)?),
-        Value::Named { raw, names } => match names.is_empty() {
-            true => raw.to_string(),
-            false => format!("{raw} ({})", names.join(", ")),
-        },
-        Value::Bytes(_) | Value::Bitfield { .. } | Value::Struct(_) | Value::Array { .. } => {
-            return None
-        }
-    })
+        v => schema::plain(&h.strings, v),
+    }
 }

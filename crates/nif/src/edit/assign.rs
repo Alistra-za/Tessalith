@@ -1,12 +1,13 @@
-//! Names and values for scripted edits: `name=value` in, editor operations out (Note KB). The names [`shape_fields`]
+//! Names and values for scripted edits: `name=value` in, a [`Step`] out (Notes KB, KD). The names [`object_fields`]
 //! prints are the names [`parse`] takes.
 use super::validate::{type_flag_errors, type_slsf2_fix};
-use super::{anchor_role, Op, Owner, Role};
+use super::{anchor_role, euler, Op, Owner, Role};
 use crate::fields::{locate, Field, Value};
 use crate::header::Header;
 use crate::material::{SHADER_TYPES, SLSF1_NAMES, SLSF2_NAMES};
 use crate::model::NifModel;
-use crate::props::LightingTrailer;
+use crate::props::{decode_effect, LightingTrailer};
+use crate::schema::{self, is_a};
 use crate::text::lossy;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +35,20 @@ pub enum What {
         slot: u32,
         path: String,
     },
+    /// A value only an effect shader has, by its path in the block.
+    Effect {
+        path: &'static str,
+        value: String,
+    },
+    /// A value every shape and node has.
+    Object {
+        path: &'static str,
+        value: String,
+    },
+    /// Three angles in degrees.
+    Rotation(String),
+    /// Not for [`step`]: a new name also changes what names the block.
+    Name(String),
 }
 
 /// Why a `name=value` was refused. `word` is what to look for in `known` when the name may be misspelt; both are
@@ -60,6 +75,69 @@ const TRUE_PBR: (usize, &str) = (23, "TruePBR");
 const SLOTS: u32 = 9;
 /// The editor refuses a change to type 20 and up.
 const TYPES: usize = 20;
+
+/// What a value of [`OWN`] is.
+#[derive(Clone, Copy)]
+enum Takes {
+    Numbers(usize),
+    Byte,
+    Text,
+}
+
+/// (name, path in the block, on an effect shader or on a shape or node, what it takes)
+const OWN: [(&str, &str, bool, Takes); 13] = [
+    ("source_texture", "Source Texture", true, Takes::Text),
+    ("greyscale_texture", "Greyscale Texture", true, Takes::Text),
+    (
+        "lighting_influence",
+        "Lighting Influence",
+        true,
+        Takes::Byte,
+    ),
+    ("env_map_min_lod", "Env Map Min LOD", true, Takes::Byte),
+    (
+        "falloff_start_angle",
+        "Falloff Start Angle",
+        true,
+        Takes::Numbers(1),
+    ),
+    (
+        "falloff_stop_angle",
+        "Falloff Stop Angle",
+        true,
+        Takes::Numbers(1),
+    ),
+    (
+        "falloff_start_opacity",
+        "Falloff Start Opacity",
+        true,
+        Takes::Numbers(1),
+    ),
+    (
+        "falloff_stop_opacity",
+        "Falloff Stop Opacity",
+        true,
+        Takes::Numbers(1),
+    ),
+    ("base_color", "Base Color", true, Takes::Numbers(4)),
+    (
+        "base_color_scale",
+        "Base Color Scale",
+        true,
+        Takes::Numbers(1),
+    ),
+    (
+        "soft_falloff_depth",
+        "Soft Falloff Depth",
+        true,
+        Takes::Numbers(1),
+    ),
+    ("translation", "Translation", false, Takes::Numbers(3)),
+    ("scale", "Scale", false, Takes::Numbers(1)),
+];
+const ROTATION: &str = "rotation";
+const NAME: &str = "name";
+const EFFECT: &str = "BSEffectShaderProperty";
 
 /// One named field: its components in value order.
 struct Plain {
@@ -157,7 +235,49 @@ pub fn parse(text: &str) -> Result<Assignment, BadAssignment> {
         let path = value.to_string();
         return done(&slot_name(slot), What::Slot { slot, path });
     }
+    if is(NAME) {
+        return match value {
+            "" => Err(bad("a name")),
+            v => done(NAME, What::Name(v.to_string())),
+        };
+    }
+    let own = OWN.iter().find(|o| is(o.0));
+    if let Some((name, path, true, Takes::Text)) = own {
+        let value = value.to_string();
+        return done(name, What::Effect { path, value });
+    }
     let value = value.trim();
+    let numbers = |n: usize| {
+        let good = value
+            .split(',')
+            .filter(|s| float(s.trim()).is_some())
+            .count();
+        good == n && value.split(',').count() == n
+    };
+    if is(ROTATION) {
+        return match numbers(3) {
+            true => done(ROTATION, What::Rotation(value.to_string())),
+            false => Err(bad("three angles in degrees, x,y,z")),
+        };
+    }
+    if let Some((name, path, effect, takes)) = own {
+        let (good, want) = match takes {
+            Takes::Numbers(1) => (numbers(1), "a number"),
+            Takes::Numbers(4) => (numbers(4), "four numbers, r,g,b,a"),
+            Takes::Numbers(n) => (numbers(*n), "three numbers, x,y,z"),
+            Takes::Byte => (value.parse::<u8>().is_ok(), "a whole number from 0 to 255"),
+            Takes::Text => (true, ""),
+        };
+        if !good {
+            return Err(bad(want));
+        }
+        let value = value.to_string();
+        let what = match effect {
+            true => What::Effect { path, value },
+            false => What::Object { path, value },
+        };
+        return done(name, what);
+    }
     if is(SHADER_TYPE) {
         let same = |a: &str| {
             let plain = |s: &str| s.replace([' ', '_'], "").to_ascii_lowercase();
@@ -257,6 +377,8 @@ pub fn names() -> Vec<String> {
     v.push(SHADER_TYPE.into());
     v.extend(PLAIN.iter().map(|p| p.name.to_string()));
     v.extend(trailers().map(slug));
+    v.extend(OWN.iter().map(|o| o.0.to_string()));
+    v.extend([ROTATION, NAME].map(String::from));
     v.extend(flags().map(|(_, _, n)| format!("{FLAG}{n}")));
     v
 }
@@ -270,8 +392,8 @@ fn shown(v: Value) -> String {
     }
 }
 
-/// The fields of a lighting shader, texture set or alpha block, by the names [`parse`] takes; flags only when on. A
-/// value [`parse`] refuses (not finite, a slot past 9) is shown as it is.
+/// The fields of a shader, texture set, alpha, shape or node block, by the names [`parse`] takes; flags only when on. A
+/// value [`parse`] refuses (not finite, a slot past 9) is shown as it is, and a rotation that is none isn't shown.
 /// Empty for any other block, and without the fields a cut-off block lacks.
 pub fn block_fields(h: &Header, b: &[u8], m: &NifModel, block: u32) -> Vec<(String, String)> {
     let mut v = vec![];
@@ -313,29 +435,190 @@ pub fn block_fields(h: &Header, b: &[u8], m: &NifModel, block: u32) -> Vec<(Stri
     if m.alphas.contains_key(&block) {
         plain(Owner::Alpha, &mut v);
     }
+    v.extend(table_fields(h, b, block));
     v
 }
 
-/// The fields of the shape's shader, texture set and alpha, in that order.
-pub fn shape_fields(h: &Header, b: &[u8], m: &NifModel, shape: u32) -> Vec<(String, String)> {
-    let Some(s) = m.shape(shape) else {
+/// The part of [`block_fields`] that the layout table reads: effect shaders, shapes and nodes.
+fn table_fields(h: &Header, b: &[u8], block: u32) -> Vec<(String, String)> {
+    let kind = match (block as usize) < h.sizes.len() {
+        true => h.kind(block as usize),
+        false => return vec![],
+    };
+    let effect = kind == EFFECT.as_bytes();
+    if !effect && !is_a(kind, "NiAVObject") {
+        return vec![];
+    }
+    let Ok(nodes) = schema::read(h, b, block as usize, 9) else {
         return vec![];
     };
-    // A broken file can have a ref to a block of another type.
-    let shader = s.shader.filter(|b| m.lighting.contains_key(b));
-    let set = shader
-        .and_then(|l| m.lighting[&l].texture_set)
-        .filter(|b| m.texsets.contains_key(b));
-    let alpha = s.alpha.filter(|b| m.alphas.contains_key(b));
-    let blocks = [shader, set, alpha];
-    blocks
-        .into_iter()
-        .flatten()
-        .flat_map(|x| block_fields(h, b, m, x))
-        .collect()
+    let at = |path: &str| nodes.iter().find(|n| n.name == path);
+    let text = |path: &str| at(path).and_then(|n| schema::text(&h.strings, n));
+    let raw = |path: &str| match at(path).map(|n| &n.value) {
+        Some(schema::Value::Named { raw, .. }) => *raw,
+        _ => 0,
+    };
+    let mut v = vec![];
+    let mut push = |name: &str, x: Option<String>| v.extend(x.map(|x| (name.to_string(), x)));
+    if effect {
+        push("uv_offset", text("UV Offset"));
+        push("uv_scale", text("UV Scale"));
+        push("texture_wrap", Some(raw(WRAP).to_string()));
+    } else {
+        push(NAME, text("Name"));
+    }
+    for (name, path, on_effect, _) in OWN {
+        if on_effect == effect {
+            push(name, text(path));
+        }
+        if name == "translation" && !effect {
+            push(ROTATION, rotation(&nodes).map(|a| joined(&a)));
+        }
+    }
+    if effect {
+        for (field, bit, n) in flags() {
+            if raw(flag_path(field)) >> bit & 1 == 1 {
+                push(&format!("{FLAG}{n}"), Some("on".into()));
+            }
+        }
+    }
+    v
 }
 
-/// The operations that give `shape` the value; none when it has it already.
+const WRAP: &str = "Texture Clamp Mode";
+
+fn flag_path(field: Field) -> &'static str {
+    match field {
+        Field::Slsf1 => "Shader Flags 1",
+        _ => "Shader Flags 2",
+    }
+}
+
+fn joined(v: &[f32]) -> String {
+    let v: Vec<String> = v.iter().map(f32::to_string).collect();
+    v.join(",")
+}
+
+/// The angles of a shape's or node's rotation.
+fn rotation(nodes: &[schema::Node]) -> Option<[f32; 3]> {
+    let n = nodes.iter().find(|n| n.name == "Rotation")?;
+    let schema::Value::Struct(v) = &n.value else {
+        return None;
+    };
+    let mut m = [0.0; 9];
+    for (m, n) in m.iter_mut().zip(v) {
+        let schema::Value::Float(f) = n.value else {
+            return None;
+        };
+        *m = f;
+    }
+    euler::angles(m)
+}
+
+/// The fields of a shape's shader, texture set and alpha and its transform, in that order; of a node its transform.
+/// Without the name, which the caller has.
+pub fn object_fields(h: &Header, b: &[u8], m: &NifModel, object: u32) -> Vec<(String, String)> {
+    let s = m.shape(object);
+    // A broken file can have a ref to a block of another type.
+    let lighting = s
+        .and_then(|s| s.shader)
+        .filter(|b| m.lighting.contains_key(b));
+    let set = lighting
+        .and_then(|l| m.lighting[&l].texture_set)
+        .filter(|b| m.texsets.contains_key(b));
+    let alpha = s.and_then(|s| s.alpha).filter(|b| m.alphas.contains_key(b));
+    let shader = lighting.or_else(|| effect_of(h, m, object));
+    let blocks = [shader, set, alpha, Some(object)].into_iter().flatten();
+    let mut v: Vec<_> = blocks.flat_map(|x| block_fields(h, b, m, x)).collect();
+    v.retain(|f| f.0 != NAME);
+    v
+}
+
+/// The effect shader of a shape.
+fn effect_of(h: &Header, m: &NifModel, shape: u32) -> Option<u32> {
+    let shader = m.shape(shape)?.shader?;
+    let i = shader as usize;
+    (i < h.sizes.len() && h.kind(i) == EFFECT.as_bytes()).then_some(shader)
+}
+
+/// What gives a shape or node a value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    /// The editor's operations.
+    Ops(Vec<Op>),
+    /// Values of one block for [`schema::set`], by their paths.
+    Values(u32, Vec<(&'static str, String)>),
+}
+
+/// How `object`, a shape or node, gets the value; nothing in it when it has it already.
+pub fn step(
+    h: &Header,
+    b: &[u8],
+    m: &NifModel,
+    object: u32,
+    a: &Assignment,
+) -> Result<Step, Lacks> {
+    let lacks = || Lacks::Field(a.name.clone());
+    let is_object =
+        (object as usize) < h.sizes.len() && is_a(h.kind(object as usize), "NiAVObject");
+    let one = |block, path, value: &String| Ok(Step::Values(block, vec![(path, value.clone())]));
+    match &a.what {
+        What::Object { path, value } if is_object => return one(object, path, value),
+        What::Rotation(value) if is_object => {
+            // The nine numbers stay when the angles are the ones that are shown. A block that can't be read fails later.
+            let nodes = schema::read(h, b, object as usize, 9).unwrap_or_default();
+            if rotation(&nodes).is_some_and(|a| joined(&a) == *value) {
+                return Ok(Step::Values(object, vec![]));
+            }
+            let mut angles = value.split(',').map(|s| float(s.trim()));
+            let angles = [(); 3].map(|()| angles.next().flatten().unwrap_or(0.0));
+            return one(object, "Rotation", &joined(&euler::matrix(angles)));
+        }
+        What::Object { .. } | What::Rotation(_) | What::Name(_) => return Err(lacks()),
+        _ => {}
+    }
+    let Some(shape) = m.shape(object) else {
+        return Err(lacks());
+    };
+    let Some(effect) = effect_of(h, m, object) else {
+        return match (&a.what, shape.shader) {
+            (What::Effect { .. }, Some(_)) => Err(lacks()),
+            (What::Effect { .. }, None) => Err(Lacks::Shader),
+            _ => ops(h, b, m, object, a).map(Step::Ops),
+        };
+    };
+    match &a.what {
+        What::Effect { path, value } => one(effect, path, value),
+        What::Fields(Owner::Alpha, _) => ops(h, b, m, object, a).map(Step::Ops),
+        What::Fields(Owner::Shader, fields) => {
+            let on_effect = |f: &Field| {
+                Some(match f {
+                    Field::UvOffset(0) => "UV Offset.u",
+                    Field::UvOffset(_) => "UV Offset.v",
+                    Field::UvScale(0) => "UV Scale.u",
+                    Field::UvScale(_) => "UV Scale.v",
+                    Field::ClampMode => WRAP,
+                    _ => return None,
+                })
+            };
+            let values = fields.iter().map(|(f, v)| Some((on_effect(f)?, shown(*v))));
+            let values: Option<Vec<_>> = values.collect();
+            values.map(|v| Step::Values(effect, v)).ok_or_else(lacks)
+        }
+        What::Flag { field, bit, on } => {
+            let e = decode_effect(h, b, effect as usize).map_err(|_| lacks())?;
+            let word = match field {
+                Field::Slsf1 => e.slsf1,
+                _ => e.slsf2,
+            };
+            let new = word & !(1 << bit) | u32::from(*on) << bit;
+            one(effect, flag_path(*field), &new.to_string())
+        }
+        _ => Err(lacks()),
+    }
+}
+
+/// The operations that give `shape` a value of its lighting shader or alpha; none when it has it already.
 pub fn ops(
     h: &Header,
     b: &[u8],
@@ -370,6 +653,9 @@ pub fn ops(
         }
         return Ok(v);
     }
+    if let What::Effect { .. } | What::Object { .. } | What::Rotation(_) | What::Name(_) = a.what {
+        return Err(lacks());
+    }
     let at = anchor(Role::Shader).ok_or(Lacks::Shader)?;
     let l = &m.lighting[&at.block];
     let bits = |field: Field, mask: u32, value: u32| Op::SetBits {
@@ -383,7 +669,11 @@ pub fn ops(
         },
     };
     Ok(match &a.what {
-        What::Fields(..) => unreachable!("handled above"),
+        What::Fields(..)
+        | What::Effect { .. }
+        | What::Object { .. }
+        | What::Rotation(_)
+        | What::Name(_) => unreachable!("handled above"),
         What::Flag { field, bit, on } => {
             let mask = 1 << bit;
             let word = match field {

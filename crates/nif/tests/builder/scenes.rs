@@ -1127,3 +1127,98 @@ pub fn two(bsver: u32) -> Vec<u8> {
     n.block("NiAlphaProperty", net(-1).u16(0xED).u8(128).0);
     n.bytes()
 }
+
+/// A `kind` block of zeros with no refs but `set`, and `list` refs in the array behind the count `count`.
+pub fn blank(kind: &str, set: &[(&str, i32)], list: Option<(&str, i32)>) -> Vec<u8> {
+    let one = |body: Vec<u8>| {
+        let mut n = Nif::new(100);
+        // For a name, which is 0.
+        n.string("x");
+        n.block(kind, body);
+        n.bytes()
+    };
+    let fits = |n: &usize| {
+        let b = one(vec![0; *n]);
+        nif::schema::links(&Header::parse(&b).unwrap(), &b, 0).is_ok()
+    };
+    let mut d = vec![0; (0..2000).find(fits).unwrap()];
+    if let Some((count, to)) = list {
+        let b = one(d.clone());
+        let v = nif::schema::read(&Header::parse(&b).unwrap(), &b, 0, 0).unwrap();
+        let at = v.iter().find(|n| n.name == count).unwrap().at;
+        d[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
+        d.splice(at + 4..at + 4, to.to_le_bytes());
+        // The new ref is past the end of a file of one block.
+        let b = one([&d[..at + 4], &[0; 4], &d[at + 8..]].concat());
+        for r in nif::schema::links(&Header::parse(&b).unwrap(), &b, 0)
+            .unwrap()
+            .refs
+        {
+            if r.at != at + 4 {
+                d[r.at..r.at + 4].copy_from_slice(&(-1i32).to_le_bytes());
+            }
+        }
+        return d;
+    }
+    let b = one(d.clone());
+    for r in nif::schema::links(&Header::parse(&b).unwrap(), &b, 0)
+        .unwrap()
+        .refs
+    {
+        let to = set.iter().find(|s| s.0 == r.path).map_or(-1, |s| s.1);
+        d[r.at..r.at + 4].copy_from_slice(&to.to_le_bytes());
+    }
+    d
+}
+
+/// A `BSEffectShaderProperty` with the first string as its name.
+pub fn effect(source: &str, greyscale: &str) -> Vec<u8> {
+    // flags, offset and scale, source, clamp mode and its three bytes, falloff, colour, scale, depth, greyscale
+    let w = W::default().raw(&net(0).0).u32(0x8000_0000).u32(0x21);
+    let w = w.fs(&[0.0, 0.0, 1.0, 1.0]).sized(source);
+    let w = w.u8(3).u8(255).u8(0).u8(0).fs(&[1.0, 1.0, 0.0, 0.0]);
+    w.fs(&[1.0; 4]).f(1.0).f(100.0).sized(greyscale).0
+}
+
+/// Root (0) with "A" (1) and "B" (2), which share one effect shader (3), and "C" (4) with a lighting shader (5).
+pub fn effects(bsver: u32) -> Vec<u8> {
+    let mut n = Nif::new(bsver);
+    let names = ["", "Root", "A", "B", "C"].map(|s| n.string(s));
+    n.block("NiNode", node(names[1], &[], &[1, 2, 4]));
+    for name in [names[2], names[3]] {
+        let (kind, body) = shape(bsver, name, 3, -1);
+        n.block(kind, body);
+    }
+    let fx = effect("textures\\fx.dds", "textures\\grey.dds");
+    n.block("BSEffectShaderProperty", fx);
+    let (kind, body) = shape(bsver, names[4], 5, -1);
+    n.block(kind, body);
+    n.block("BSLightingShaderProperty", lsp(0, -1));
+    n.bytes()
+}
+
+/// A rotation about (10, 20, 30) degrees.
+pub const TILTED: [f32; 9] = [
+    0.813_797_7,
+    -0.469_846_3,
+    0.342_020_1,
+    0.543_838_1,
+    0.823_172_9,
+    -0.163_175_9,
+    -0.204_874_1,
+    0.318_795_8,
+    0.925_416_6,
+];
+
+/// `b` with the transform of the shape or node `block` turned by `m`, row by row.
+pub fn turned(b: &[u8], block: usize, m: [f32; 9]) -> Vec<u8> {
+    let mut b = b.to_vec();
+    let h = Header::parse(&b).unwrap();
+    // name, no extra data, controller, flags, translation
+    let at = h.offsets[block] + 16 + 12;
+    assert_eq!(b[h.offsets[block] + 4..][..4], [0; 4]);
+    for (i, v) in m.iter().enumerate() {
+        b[at + 4 * i..][..4].copy_from_slice(&v.to_le_bytes());
+    }
+    b
+}

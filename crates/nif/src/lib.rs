@@ -19,6 +19,7 @@ pub mod model;
 pub mod net;
 pub mod path;
 pub mod props;
+pub mod rename;
 pub mod scan;
 pub mod schema;
 pub mod shape_head;

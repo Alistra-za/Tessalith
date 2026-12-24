@@ -82,6 +82,12 @@ pub fn diff(old: &Path, new: &Path, row: &mut dyn FnMut(Row)) -> Result<Done, Us
     Ok(tally.done())
 }
 
+/// The nodes of a file.
+fn nodes(h: &nif::header::Header) -> impl Iterator<Item = u32> + '_ {
+    let node = |i: &usize| nif::schema::is_a(h.kind(*i), "NiNode");
+    (0..h.sizes.len()).filter(node).map(|i| i as u32)
+}
+
 /// For a command that takes files alone.
 fn named_files(paths: &[&Path]) -> Result<(), Usage> {
     match paths.iter().find(|p| p.is_dir()) {
