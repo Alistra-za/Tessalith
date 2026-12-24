@@ -93,6 +93,8 @@ pub fn bstri_named(name: i32, shader: i32, alpha: i32) -> Vec<u8> {
         .u16(0)
         .u16(0)
         .u32(0)
+        // particle data size
+        .u32(0)
         .0
 }
 

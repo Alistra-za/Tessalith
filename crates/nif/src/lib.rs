@@ -19,6 +19,7 @@ pub mod net;
 pub mod path;
 pub mod props;
 pub mod scan;
+pub mod schema;
 pub mod shape_head;
 pub mod text;
 pub mod write;

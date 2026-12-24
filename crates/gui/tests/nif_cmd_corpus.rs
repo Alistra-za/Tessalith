@@ -112,12 +112,11 @@ fn one(file: &Path, out: &Path, c: &mut Counts) {
     would_set(file, out, c);
 }
 
-#[test]
-#[ignore = "reads the owner's meshes: set SDC_NIF_CORPUS to a folder"]
-fn every_mesh_is_read_without_a_panic_and_its_values_read_back() {
+/// `one` on the meshes, on 8 threads until the time is up. None without a folder.
+fn census(one: impl Fn(&Path, &Path, &mut Counts) + Sync) -> Option<Counts> {
     let Some(root) = std::env::var_os("SDC_NIF_CORPUS").map(PathBuf::from) else {
         eprintln!("skipped: SDC_NIF_CORPUS is not set");
-        return;
+        return None;
     };
     let secs = std::env::var("SDC_NIF_CORPUS_SECS").ok();
     let secs: u64 = secs.and_then(|s| s.parse().ok()).unwrap_or(60);
@@ -162,8 +161,70 @@ fn every_mesh_is_read_without_a_panic_and_its_values_read_back() {
     }
     std::fs::write(dir.join("nif-corpus.txt"), &text).unwrap();
     println!("report: {}", dir.join("nif-corpus.txt").display());
-    let failed: Vec<_> = all.keys().filter(|k| k.starts_with("FAIL")).collect();
     assert!(done > 0, "no file was read");
     assert!(!out.exists(), "a dry run wrote");
-    assert_eq!(failed, Vec::<&String>::new());
+    Some(all)
+}
+
+fn failures(all: &Counts) -> Vec<&String> {
+    all.keys().filter(|k| k.starts_with("FAIL")).collect()
+}
+
+#[test]
+#[ignore = "reads the owner's meshes: set SDC_NIF_CORPUS to a folder"]
+fn every_mesh_is_read_without_a_panic_and_its_values_read_back() {
+    if let Some(all) = census(one) {
+        assert_eq!(failures(&all), Vec::<&String>::new());
+    }
+}
+
+/// Note KC: which block types the layout table reads to the last byte.
+#[test]
+#[ignore = "reads the owner's meshes: set SDC_NIF_CORPUS to a folder"]
+fn every_block_is_read_by_the_table() {
+    let Some(all) = census(|file, _, c| {
+        let Ok(b) = std::fs::read(file) else {
+            return count(c, "no file".into(), file);
+        };
+        let h = match nif::header::Header::parse(&b)
+            .and_then(|h| h.check_file_length(&b).map(|()| h))
+        {
+            Ok(h) => h,
+            Err(e) => return count(c, format!("no NIF: {}", folded(&e.to_string())), file),
+        };
+        for i in 0..h.sizes.len() {
+            let kind = nif::text::lossy(h.kind(i));
+            let links = nif::schema::links(&h, &b, i);
+            let nodes = nif::schema::read(&h, &b, i, 4);
+            if links.is_ok() != nodes.is_ok() {
+                count(
+                    c,
+                    format!("FAIL {kind}: {nodes:?}, links {:?}", links.is_ok()),
+                    file,
+                );
+            }
+            match links {
+                Ok(_) => count(c, format!("read\t{kind}"), file),
+                Err(e) => count(c, format!("raw\t{kind}\t{}", folded(&e.to_string())), file),
+            }
+        }
+    }) else {
+        return println!("skipped: no folder");
+    };
+    assert_eq!(failures(&all), Vec::<&String>::new());
+    let mut kinds: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for (k, (n, _)) in &all {
+        let mut p = k.split('\t');
+        if let (Some(what @ ("read" | "raw")), Some(kind)) = (p.next(), p.next()) {
+            let e = kinds.entry(kind).or_default();
+            e.0 += if what == "read" { *n } else { 0 };
+            e.1 += n;
+        }
+    }
+    let (read, blocks) = kinds.values().fold((0, 0), |a, k| (a.0 + k.0, a.1 + k.1));
+    println!("{read} of {blocks} blocks, {} types", kinds.len());
+    let poor = kinds
+        .iter()
+        .filter(|(_, (r, n))| *n >= 100 && r * 100 < n * 99);
+    assert_eq!(poor.collect::<Vec<_>>(), []);
 }
