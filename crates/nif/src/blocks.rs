@@ -9,7 +9,7 @@ use crate::write::{NifDoc, WriteError};
 use crate::NifError;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Changed {
     pub bytes: Vec<u8>,
     /// Block numbers of the source, and types.

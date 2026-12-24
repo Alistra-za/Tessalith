@@ -55,55 +55,10 @@ fn numbers(c: &[(u32, String)]) -> Vec<u32> {
     c.iter().map(|x| x.0).collect()
 }
 
-/// A shape of LE or SE.
-fn shape(bsver: u32, name: i32, shader: i32, alpha: i32) -> (&'static str, Vec<u8>) {
-    match bsver {
-        100 => ("BSTriShape", scenes::bstri_named(name, shader, alpha)),
-        // data, skin, no materials, no active material, no update
-        _ => {
-            let w = scenes::avobj(scenes::net(name))
-                .i32(-1)
-                .i32(-1)
-                .u32(0)
-                .i32(-1);
-            ("NiTriShape", w.u8(0).i32(shader).i32(alpha).0)
-        }
-    }
-}
-
-fn node(name: i32, extra: &[i32], children: &[i32]) -> Vec<u8> {
-    let mut w = W::default().i32(name).u32(extra.len() as u32);
-    for e in extra {
-        w = w.i32(*e);
-    }
-    w = scenes::avobj(w.i32(-1)).u32(children.len() as u32);
-    for c in children {
-        w = w.i32(*c);
-    }
-    w.u32(0).0
-}
-
-/// Root (0) with shapes "A" (1) and "B" (2); shaders 3 and 4 with texture sets 5 and 6; one alpha (7) for both.
-fn two(bsver: u32) -> Vec<u8> {
-    let mut n = Nif::new(bsver);
-    let (r, a, b) = (n.string("Root"), n.string("A"), n.string("B"));
-    n.block("NiNode", node(r, &[], &[1, 2]));
-    for (name, shader) in [(a, 3), (b, 4)] {
-        let (kind, body) = shape(bsver, name, shader, 7);
-        n.block(kind, body);
-    }
-    n.block("BSLightingShaderProperty", scenes::lsp(0, 5));
-    n.block("BSLightingShaderProperty", scenes::lsp(0, 6));
-    n.block("BSShaderTextureSet", scenes::texset(&["a.dds"]));
-    n.block("BSShaderTextureSet", scenes::texset(&["b.dds"]));
-    n.block("NiAlphaProperty", scenes::net(-1).u16(0xED).u8(128).0);
-    n.bytes()
-}
-
 #[test]
 fn a_shape_goes_with_what_only_it_used() {
     for bsver in [83, 100] {
-        let b = two(bsver);
+        let b = scenes::two(bsver);
         let c = removed(&b, 1);
         assert_eq!(numbers(&c.removed), [1, 3, 5]);
         let shape = kinds(&b)[1].clone();
@@ -199,7 +154,7 @@ fn what_another_block_needs_is_refused() {
         by == 2 && field.starts_with("Controlled Blocks[0]"),
         "{by} {field}"
     );
-    assert_eq!(still(&two(100), 5), (3, "Texture Set".into()));
+    assert_eq!(still(&scenes::two(100), 5), (3, "Texture Set".into()));
     // A bone, and the skin of a shape that stays.
     let s = skinned(&["Bone"], "Bone");
     assert_eq!(still(&s, 1), (3, "Bones[0]".into()));
@@ -216,8 +171,8 @@ fn skinned(more: &[&str], bone: &str) -> Vec<u8> {
         .into_iter()
         .chain((0..more.len() as i32).map(|i| 5 + i))
         .collect();
-    n.block("NiNode", node(r, &[], &kids));
-    n.block("NiNode", node(b, &[], &[]));
+    n.block("NiNode", scenes::node(r, &[], &kids));
+    n.block("NiNode", scenes::node(b, &[], &[]));
     let mut shape = scenes::bstri_named(s, -1, -1);
     // The skin is the first ref after the bounding sphere.
     let at = scenes::avobj(scenes::net(s)).0.len() + 16;
@@ -235,19 +190,19 @@ fn skinned(more: &[&str], bone: &str) -> Vec<u8> {
     n.block("NiSkinData", W::default().fs(&identity).u32(0).u8(0).0);
     for m in more {
         let m = n.string(m);
-        n.block("NiNode", node(m, &[], &[]));
+        n.block("NiNode", scenes::node(m, &[], &[]));
     }
     n.bytes()
 }
 
 #[test]
 fn a_file_that_can_not_be_changed_safely_is_refused() {
-    let b = two(100);
+    let b = scenes::two(100);
     assert_eq!(remove(&b, 0).unwrap_err(), Refused::Root(0));
     assert_eq!(remove(&b, 8).unwrap_err(), Refused::NoBlock(8));
     assert!(matches!(remove(b"no nif", 0).unwrap_err(), Refused::Nif(_)));
     let mut n = Nif::new(100);
-    n.block("NiNode", node(-1, &[], &[1]));
+    n.block("NiNode", scenes::node(-1, &[], &[1]));
     n.block("BSTriShape", scenes::bstri(-1, -1));
     n.block("SomethingElse", vec![1, 0, 0, 0]);
     let e = remove(&n.bytes(), 1).unwrap_err();
@@ -268,7 +223,7 @@ fn a_file_that_can_not_be_changed_safely_is_refused() {
 fn an_extra_data_entry_is_taken_out() {
     let mut n = Nif::new(100);
     let (r, x) = (n.string("Root"), n.string("BSX"));
-    n.block("NiNode", node(r, &[1, 2, -1], &[]));
+    n.block("NiNode", scenes::node(r, &[1, 2, -1], &[]));
     n.block("BSXFlags", W::default().i32(x).u32(1).0);
     n.block("BSXFlags", W::default().i32(x).u32(2).0);
     let b = n.bytes();
@@ -288,7 +243,7 @@ fn blocks_nothing_reaches_stay() {
     // Root (0) -> A (1) -> shader (2); an orphan B (3) with the same shader and an own alpha (4).
     let mut n = Nif::new(100);
     let (r, a, b) = (n.string("Root"), n.string("A"), n.string("B"));
-    n.block("NiNode", node(r, &[], &[1]));
+    n.block("NiNode", scenes::node(r, &[], &[1]));
     n.block("BSTriShape", scenes::bstri_named(a, 2, -1));
     n.block("BSLightingShaderProperty", scenes::lsp(0, -1));
     n.block("BSTriShape", scenes::bstri_named(b, 2, 4));
@@ -314,7 +269,7 @@ fn copied(from: &[u8], block: u32, into: &[u8], under: &str) -> Changed {
 #[test]
 fn a_shape_is_copied_with_all_it_uses() {
     for bsver in [83, 100] {
-        let (a, b) = (two(bsver), two(bsver));
+        let (a, b) = (scenes::two(bsver), scenes::two(bsver));
         let c = copied(&a, 2, &b, "Root");
         assert_eq!(numbers(&c.added), [8, 9, 10, 11]);
         let want = [
@@ -352,11 +307,11 @@ fn a_shape_is_copied_with_all_it_uses() {
 fn strings_go_by_their_text() {
     let mut n = Nif::new(100);
     let (x, r) = (n.string("Only in this file"), n.string("Root"));
-    n.block("NiNode", node(r, &[], &[1, 2]));
+    n.block("NiNode", scenes::node(r, &[], &[1, 2]));
     n.block("BSTriShape", scenes::bstri_named(x, -1, -1));
     n.block("BSTriShape", scenes::bstri_named(-1, -1, -1));
     let a = n.bytes();
-    let b = two(100);
+    let b = scenes::two(100);
     let c = copied(&a, 1, &b, "Root");
     let m = read_model(&c.bytes).unwrap();
     assert_eq!(
@@ -372,7 +327,7 @@ fn strings_go_by_their_text() {
 fn a_controller_inside_follows_the_copy() {
     let mut n = Nif::new(100);
     let r = n.string("Root");
-    n.block("NiNode", node(r, &[], &[]));
+    n.block("NiNode", scenes::node(r, &[], &[]));
     let b = n.bytes();
     let c = copied(&chain(2), 0, &b, "Root");
     assert_eq!(numbers(&c.added), [1, 2, 3, 4]);
@@ -407,7 +362,7 @@ fn a_skin_finds_its_bones_by_name() {
     // A shape of that name is no bone.
     let mut n = Nif::new(100);
     let (r, h) = (n.string("Root"), n.string("Hand"));
-    n.block("NiNode", node(r, &[], &[1]));
+    n.block("NiNode", scenes::node(r, &[], &[1]));
     n.block("BSTriShape", scenes::bstri_named(h, -1, -1));
     assert_eq!(e(&n.bytes()), hand(0));
 }
@@ -419,8 +374,8 @@ fn an_odd_root_is_no_panic() {
     let mut n = Nif::new(100);
     let (s, r, h) = (n.string("S"), n.string("Top"), n.string("Hand"));
     n.block("BSTriShape", scenes::bstri_named(s, -1, -1));
-    n.block("NiNode", node(r, &[], &[2]));
-    n.block("NiNode", node(h, &[], &[]));
+    n.block("NiNode", scenes::node(r, &[], &[2]));
+    n.block("NiNode", scenes::node(h, &[], &[]));
     for roots in [vec![0], vec![], vec![-1]] {
         n.roots = roots;
         let e = target(copy(&a, 2, &n.bytes(), b"Top").unwrap_err());
@@ -441,12 +396,12 @@ fn extra_data_goes_into_its_own_list() {
 fn the_place_is_a_node_by_name_or_number() {
     let mut n = Nif::new(100);
     let (r, i, s) = (n.string("Root"), n.string("Inner"), n.string("S"));
-    n.block("NiNode", node(r, &[], &[1, 2, 3]));
-    n.block("NiNode", node(i, &[], &[]));
+    n.block("NiNode", scenes::node(r, &[], &[1, 2, 3]));
+    n.block("NiNode", scenes::node(i, &[], &[]));
     n.block("BSTriShape", scenes::bstri_named(s, -1, -1));
-    n.block("NiNode", node(s, &[], &[]));
+    n.block("NiNode", scenes::node(s, &[], &[]));
     let b = n.bytes();
-    let a = two(100);
+    let a = scenes::two(100);
     // Under a node before S, so S gets another index.
     let c = copied(&a, 1, &b, "Inner");
     assert_eq!(to(&c.bytes, 1, "Children[0]"), 4);
@@ -466,14 +421,14 @@ fn the_place_is_a_node_by_name_or_number() {
         let e = copy(&a, 1, &b, bad.as_bytes()).unwrap_err();
         assert_eq!(e, Refused::Under(bad.into()));
     }
-    n.block("NiNode", node(i, &[], &[]));
+    n.block("NiNode", scenes::node(i, &[], &[]));
     let e = copy(&a, 1, &n.bytes(), b"Inner").unwrap_err();
     assert_eq!(target(e).2, 2);
 }
 
 #[test]
 fn what_can_not_be_copied_is_refused() {
-    let (le, se) = (two(83), two(100));
+    let (le, se) = (scenes::two(83), scenes::two(100));
     let e = |r: Result<Changed, Refused>| r.unwrap_err();
     assert_eq!(e(copy(&le, 1, &se, b"Root")), Refused::Versions);
     assert_eq!(
@@ -483,7 +438,7 @@ fn what_can_not_be_copied_is_refused() {
     assert_eq!(e(copy(&se, 8, &se, b"Root")), Refused::NoBlock(8));
     let mut n = Nif::new(100);
     let r = n.string("Root");
-    n.block("NiNode", node(r, &[], &[]));
+    n.block("NiNode", scenes::node(r, &[], &[]));
     n.block("SomethingElse", vec![]);
     let raw = n.bytes();
     assert!(matches!(
@@ -501,12 +456,12 @@ fn what_can_not_be_copied_is_refused() {
 fn a_loop_of_refs_ends() {
     let mut n = Nif::new(100);
     let (r, x, y) = (n.string("Root"), n.string("X"), n.string("Y"));
-    n.block("NiNode", node(r, &[], &[1]));
-    n.block("NiNode", node(x, &[], &[2]));
-    n.block("NiNode", node(y, &[], &[1]));
+    n.block("NiNode", scenes::node(r, &[], &[1]));
+    n.block("NiNode", scenes::node(x, &[], &[2]));
+    n.block("NiNode", scenes::node(y, &[], &[1]));
     let b = n.bytes();
     assert_eq!(
-        numbers(&copy(&b, 1, &two(100), b"Root").unwrap().added),
+        numbers(&copy(&b, 1, &scenes::two(100), b"Root").unwrap().added),
         [8, 9]
     );
     assert_eq!(numbers(&remove(&b, 1).unwrap().removed), [1, 2]);

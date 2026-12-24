@@ -49,6 +49,30 @@ pub enum Row {
         /// The errors the change adds.
         findings: Vec<Finding>,
     },
+    /// One block of `dump`.
+    Block {
+        path: String,
+        block: u32,
+        kind: String,
+        /// Why the block can't be read field by field; `fields` is empty then.
+        raw: Option<String>,
+        fields: Vec<DumpField>,
+    },
+    /// Blocks removed or copied.
+    Blocks {
+        path: String,
+        /// Where the changed file is, or would be.
+        out: String,
+        state: SetState,
+        /// Numbers in the file as it was, and types.
+        removed: Vec<(u32, String)>,
+        /// Numbers in the changed file, and types.
+        added: Vec<(u32, String)>,
+        /// What a plugin or an animation may trip over.
+        notes: Vec<String>,
+        /// The errors the change adds.
+        findings: Vec<Finding>,
+    },
     /// A file or folder that couldn't be done; the others go on.
     Failed {
         path: String,
@@ -68,6 +92,21 @@ pub enum SetState {
     Kept(String),
     /// Not written, and why.
     Refused(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DumpField {
+    /// Empty for an element of an array.
+    pub name: String,
+    /// The type as nif.xml calls it; empty for a part of a bit field.
+    pub kind: String,
+    /// Offset in the block.
+    pub at: u32,
+    /// None for a struct, an array, and a link or string that names nothing.
+    pub value: Option<String>,
+    /// Elements of an array, of which `fields` may hold the first only.
+    pub len: Option<u32>,
+    pub fields: Vec<DumpField>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

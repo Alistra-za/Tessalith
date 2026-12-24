@@ -99,8 +99,9 @@ pub fn links(h: &Header, b: &[u8], block: usize) -> Result<Links, Raw> {
     walk(h, b, block, None).map(|(_, links)| links)
 }
 
-/// Structs in structs; `BoundingVolume` can contain itself without end.
-const MAX_DEPTH: usize = 64;
+/// Structs in structs; `BoundingVolume` can contain itself without end. Low enough that a dumped block stays below the
+/// 128 levels serde_json reads.
+const MAX_DEPTH: usize = 24;
 
 fn walk(
     h: &Header,

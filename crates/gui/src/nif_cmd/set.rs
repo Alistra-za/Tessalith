@@ -1,17 +1,15 @@
 //! `set`: scripted edits of many NIFs into another folder. No input is ever written, and a file is changed whole or
 //! not at all.
-use super::files::{collect, linked_below, record_of, resolved, Input};
+use super::files::{collect, Input};
+use super::out::{kept, no_clash, real_output, usage, write, WriteTo};
 use super::rows::{BlockRow, Done, Finding, Row, SetState, Usage};
 use super::{guarded, read, Tally};
-use crate::ui::header::display_path;
 use engine::api::CancelToken;
-use engine::publish::{link_at, observe, path_key, publish, Claim, Observation, Outcome};
 use nif::edit::assign::{self, Assignment, Lacks, What};
 use nif::edit::validate::{validate, Level};
-use nif::edit::{apply, Outcome as OpOutcome, Owner};
+use nif::edit::{apply, Outcome, Owner};
 use nif::header::Header;
 use nif::model::{read_model, NifModel};
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
@@ -30,13 +28,6 @@ pub struct SetRequest {
     pub allow_errors: bool,
 }
 
-fn usage<T>(text: String) -> Result<T, Usage> {
-    Err(Usage {
-        text,
-        ..Usage::default()
-    })
-}
-
 /// One [`Row::Set`] per file. Everything that can be refused for the whole command is refused before the first write.
 pub fn set(
     req: &SetRequest,
@@ -52,9 +43,15 @@ pub fn set(
         word: e.word,
         known: e.known,
     })?;
-    let out = real_output(req)?;
+    let out = real_output(&req.out, &req.inputs)?;
     let (files, failed) = collect(&req.inputs, req.recursive)?;
-    no_clash(req, &out, &files)?;
+    no_clash(&req.out, &out, &files, &files)?;
+    let to = WriteTo {
+        out: req.out.clone(),
+        dry_run: req.dry_run,
+        overwrite: req.overwrite,
+        allow_errors: req.allow_errors,
+    };
     let mut tally = Tally::default();
     for r in failed {
         tally.count(&r);
@@ -65,7 +62,7 @@ pub fn set(
             tally.0.cancelled = true;
             break;
         }
-        let r = guarded(|| one(req, &assignments, &out, &file)).unwrap_or_else(|why| {
+        let r = guarded(|| one(req, &to, &assignments, &out, &file)).unwrap_or_else(|why| {
             let path = file.path.display().to_string();
             Row::Failed { path, why }
         });
@@ -76,79 +73,16 @@ pub fn set(
     Ok(tally.done())
 }
 
-/// `-o` with its links resolved. Refused: a file, an input folder, and a folder below one, which the next run would
-/// take for input.
-fn real_output(req: &SetRequest) -> Result<PathBuf, Usage> {
-    let shown = req.out.display();
-    if req.out.as_os_str().is_empty() {
-        return usage("name the output folder".into());
-    }
-    let out = resolved(&req.out).map_err(|e| Usage {
-        text: format!("{shown}: {e}"),
-        ..Usage::default()
-    })?;
-    if std::fs::metadata(&out).is_ok_and(|m| !m.is_dir()) {
-        return usage(format!("{shown}: the output is a file, not a folder"));
-    }
-    let key = path_key(&out);
-    for input in req.inputs.iter().filter(|i| i.is_dir()) {
-        // An input that can't be resolved can't be read either: `collect` names it.
-        let Ok(real) = std::fs::canonicalize(input) else {
-            continue;
-        };
-        let input_key = path_key(&real);
-        let below = format!("{}/", input_key.trim_end_matches('/'));
-        if key == input_key || key.starts_with(&below) {
-            return usage(format!(
-                "{shown}: the output is in the input folder {}; choose a folder outside it",
-                input.display()
-            ));
-        }
-    }
-    Ok(out)
-}
-
-/// Refuses two files for one output, and an output that is an input. Names that differ in case only are one name.
-fn no_clash(req: &SetRequest, out: &Path, files: &[Input]) -> Result<(), Usage> {
-    // An input that is a link counts at its own place too.
-    let own = |f: &Input| {
-        let full = std::path::absolute(&f.path).ok()?;
-        Some(resolved(full.parent()?).ok()?.join(full.file_name()?))
-    };
-    let real = |f: &Input| std::fs::canonicalize(&f.path).ok();
-    let places = files.iter().flat_map(|f| [own(f), real(f)]).flatten();
-    let inputs: HashSet<String> = places.map(|p| path_key(&p)).collect();
-    let mut taken: HashMap<String, &Input> = HashMap::new();
-    for f in files {
-        let key = path_key(&out.join(&f.rel));
-        let to = req.out.join(&f.rel);
-        if inputs.contains(&key) {
-            return usage(format!(
-                "{}: the output is an input file; choose another output folder",
-                to.display()
-            ));
-        }
-        if let Some(first) = taken.insert(key, f) {
-            return usage(format!(
-                "{} and {} would both be written to {}",
-                first.path.display(),
-                f.path.display(),
-                to.display()
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn one(
     req: &SetRequest,
+    to: &WriteTo,
     assignments: &[Assignment],
     out: &Path,
     file: &Input,
 ) -> Result<Row, String> {
     let dest = out.join(&file.rel);
     // Looked at before the edit, so that a file that appears or changes meanwhile is kept.
-    let kept = kept(out, &dest, req.overwrite)?;
+    let kept = kept(out, &dest, to.overwrite)?;
     let b = std::fs::read(&file.path).map_err(|e| e.to_string())?;
     let source = read_model(&b).map_err(|e| e.to_string())?;
     let edited = edit(&b, &source, &req.shapes, assignments)?;
@@ -166,67 +100,8 @@ fn one(
     let d = nif::diff::diff(&b, &edited.bytes).map_err(|e| e.to_string())?;
     let changes: Vec<BlockRow> = read::block_rows(d.blocks);
     let findings = new_errors(&source, &edited.bytes)?;
-    if !findings.is_empty() && !req.allow_errors {
-        let state = SetState::Refused("the change adds an error the file didn't have".into());
-        return Ok(row(state, changes, findings));
-    }
-    let first = match kept {
-        Looked::Kept(why) => return Ok(row(SetState::Kept(why), changes, findings)),
-        Looked::Free(first) => first,
-    };
-    if req.dry_run {
-        return Ok(row(SetState::WouldWrite, changes, findings));
-    }
-    let claim = Claim {
-        any: req.overwrite,
-        no_clobber: !req.overwrite,
-        ..Claim::default()
-    };
-    let state = match publish(&dest, &edited.bytes, &claim, Some(first)) {
-        Ok(Outcome::Done { .. }) => SetState::Written,
-        Ok(Outcome::NotWritten(n)) => SetState::Kept(n.reason.to_string()),
-        Err(e) => return Err(e.to_string()),
-    };
+    let state = write(to, &dest, kept, &edited.bytes, !findings.is_empty())?;
     Ok(row(state, changes, findings))
-}
-
-enum Looked {
-    Kept(String),
-    Free(Observation),
-}
-
-/// A resolved path has Windows' `\\?\` prefix, which nobody typed.
-fn shown(p: &Path) -> String {
-    display_path(&p.display().to_string()).into_owned()
-}
-
-/// What is at the output, and whether it stays.
-fn kept(out: &Path, dest: &Path, overwrite: bool) -> Result<Looked, String> {
-    if let Some(link) = linked_below(out, dest) {
-        let why = format!("{} is a link; nothing is written through it", shown(&link));
-        return Ok(Looked::Kept(why));
-    }
-    if let Some(record) = record_of(dest) {
-        let why = format!(
-            "Tessalith exported this NIF from an edit ({}); change it in the GUI",
-            shown(&record)
-        );
-        return Ok(Looked::Kept(why));
-    }
-    if link_at(dest).is_ok_and(|l| l) {
-        return Ok(Looked::Kept(
-            "a link is there, which is never replaced".into(),
-        ));
-    }
-    if dest.is_dir() {
-        return Err(format!("{} is a folder", shown(dest)));
-    }
-    Ok(match observe(dest) {
-        Observation::Absent => Looked::Free(Observation::Absent),
-        Observation::Unreadable(e) => Looked::Kept(format!("what is there can't be read ({e})")),
-        seen if overwrite => Looked::Free(seen),
-        _ => Looked::Kept("a file is there already; --overwrite replaces it".into()),
-    })
 }
 
 struct Edited {
@@ -290,7 +165,7 @@ fn edit(
             }
             let r = apply(&bytes, &ops).map_err(|e| e.to_string())?;
             for o in &r.outcomes {
-                if let OpOutcome::Conflict(why) | OpOutcome::Refused(why) = o {
+                if let Outcome::Conflict(why) | Outcome::Refused(why) = o {
                     return Err(format!("{label}: {}: {why}", a.name));
                 }
             }

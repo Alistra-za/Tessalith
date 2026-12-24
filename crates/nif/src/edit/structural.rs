@@ -843,14 +843,6 @@ fn set_bsx_animated(doc: &mut NifDoc, m: &NifModel) -> Result<(), String> {
     }
 }
 
-fn win1252(s: &str) -> Result<Vec<u8>, String> {
-    let (b, _, bad) = encoding_rs::WINDOWS_1252.encode(s);
-    if bad {
-        return Err(format!("{s:?} cannot be written in Windows-1252"));
-    }
-    Ok(b.into_owned())
-}
-
 /// Re-emits `owner`'s NiObjectNET prefix with `extra` as its extra-data list.
 fn set_extra_list(
     doc: &mut NifDoc,
@@ -892,9 +884,9 @@ pub(crate) fn extra_op(
             if !EDITABLE.contains(&kind.as_str()) {
                 return Err(format!("{kind} extra data is read-only"));
             }
-            let nm = enc(doc.string(&win1252(name)?))?;
+            let nm = enc(doc.string(&crate::text::win1252(name)?))?;
             let si = match value {
-                ExtraValue::Str(s) => enc(doc.string(&win1252(s)?))?,
+                ExtraValue::Str(s) => enc(doc.string(&crate::text::win1252(s)?))?,
                 _ => -1,
             };
             let (k, body) = encode_extra(nm, value, si);
@@ -915,7 +907,7 @@ pub(crate) fn extra_op(
                 )));
             }
             let si = match value {
-                ExtraValue::Str(s) => enc(doc.string(&win1252(s)?))?,
+                ExtraValue::Str(s) => enc(doc.string(&crate::text::win1252(s)?))?,
                 _ => -1,
             };
             let (k, body) = encode_extra(-1, value, si);
@@ -990,7 +982,7 @@ pub(crate) fn texture_path_op(
         )));
     }
     let mut slots = set.raw.slots.clone();
-    slots[*slot as usize] = win1252(path)?;
+    slots[*slot as usize] = crate::text::win1252(path)?;
     let mut target = set.raw.block;
     if set.users.len() > 1 {
         target = copy(doc, target)?;
