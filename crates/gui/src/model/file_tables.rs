@@ -124,14 +124,12 @@ pub(super) fn clear_own(doc: &mut ProjectDoc, own: &[String], fields: &[&str]) {
     }
 }
 
-/// `AppModel::row_owns` by item at one items and `sdc.toml` revision, and `input_matches` and the raw maps of each set at
-/// that items revision.
+/// `AppModel::row_owns` by item at one items and `sdc.toml` revision, and `input_matches` at that items revision.
 #[derive(Default)]
 pub(super) struct OwnCache {
     rev: (u64, u64),
     pub rows: HashMap<String, RowOwn>,
     inputs: std::cell::OnceCell<HashMap<String, InputMatch>>,
-    pub raws: std::cell::OnceCell<super::pack_fills::RawIndex>,
 }
 
 impl OwnCache {
@@ -151,12 +149,13 @@ pub(crate) struct FileTables {
     all: Vec<String>,
     /// Those that match this texture alone.
     pub(super) own: Vec<String>,
-    /// The one an edit writes, in its exact spelling: the last that is the texture's own, else a new one.
+    /// The one an edit writes, in its exact spelling: the last that is the texture's own, else a new one. `packed_tables`
+    /// takes the name without an extension even where another sorts after it, so its edits go through `set_alone`.
     write: Option<String>,
 }
 
 impl FileTables {
-    /// The table to write, or `no_name` where there is none, or `shared` where a later table `beats` the edit.
+    /// The table to write, or `no_name` where there is none, or `shared` where a later shared table `beats` the edit.
     pub(super) fn write(
         &self,
         beats: impl Fn(&str) -> bool,
@@ -164,7 +163,8 @@ impl FileTables {
         shared: &'static str,
     ) -> Result<&String, &'static str> {
         let w = self.write.as_ref().ok_or(no_name)?;
-        if self.all.iter().any(|k| k > w && beats(k)) {
+        let mut later = (self.all.iter()).filter(|k| *k > w && !self.own.contains(k));
+        if later.any(|k| beats(k)) {
             return Err(shared);
         }
         Ok(w)
@@ -228,6 +228,21 @@ impl RowTables<'_> {
                 }
             }
         }
+    }
+
+    /// Writes the field `f` to the table an edit writes and clears it from the texture's other ones, any of which can be
+    /// applied after it.
+    pub(super) fn set_alone(&self, doc: &mut ProjectDoc, f: &str, v: &Value) {
+        if let RowTables::Own(FileTables { own, write, .. }) = self {
+            let others: Vec<String> = (own.iter().filter(|k| write.as_ref() != Some(k)))
+                .cloned()
+                .collect();
+            clear_own(doc, &others, &[f]);
+            if (write.as_ref()).is_some_and(|w| exact(doc, w, f).as_ref() == Some(v)) {
+                return;
+            }
+        }
+        self.set(doc, f, v);
     }
 
     pub(super) fn clear(&self, doc: &mut ProjectDoc, fields: &[&str]) {
@@ -296,38 +311,48 @@ impl RowTables<'_> {
 
 impl AppModel {
     pub(super) fn file_tables(&self, item: &str) -> FileTables {
-        match self.item(item) {
-            Some(i) => self.tables_named(&i.key, &match_name(&i.key, i.job.as_ref()), |_| true),
-            None => FileTables::default(),
-        }
-    }
-
-    /// The tables of the texture with the item key `key` that match `name`. `mine`: whether a table name one landed input
-    /// has is the texture's own; one that none has is, and one that two have is not.
-    pub(super) fn tables_named(
-        &self,
-        key: &str,
-        name: &str,
-        mine: impl Fn(&str) -> bool,
-    ) -> FileTables {
-        let Some(doc) = &self.project else {
+        let (Some(i), Some(doc)) = (self.item(item), &self.project) else {
             return FileTables::default();
         };
+        let name = match_name(&i.key, i.job.as_ref());
+        let all = tables_of(doc, &name);
+        let alone = |k: &String| !matches!(self.input_match(k), Some(InputMatch::Multiple));
+        let own: Vec<String> = all.iter().filter(|k| alone(k)).cloned().collect();
+        let new = || [&i.key, &*name].map(String::from).into_iter().find(alone);
+        let write = own.last().cloned().or_else(new);
+        FileTables { all, own, write }
+    }
+
+    /// The tables of the packed output `key`, planned or not, found by its name alone: its first source, whose extension
+    /// the engine puts behind the name, is known only once it is planned (Note PU11). So a table counts without an
+    /// extension or with that of any image, and an edit writes the one without, which the engine applies for each.
+    // shortcut: a first source in another folder (a shared helper) also moves the name to that folder; upgrade if a set
+    // that shares its maps loses a fill in a recipe switch.
+    pub(super) fn packed_tables(&self, key: &str) -> RowTables<'static> {
+        let Some(doc) = &self.project else {
+            return RowTables::Own(FileTables::default());
+        };
+        let bare = key.to_lowercase();
+        let mut all = doc.spellings(&bare);
+        for ext in engine::discover::IMAGE_EXTS {
+            all.extend(doc.spellings(&format!("{bare}.{ext}")));
+        }
+        all.sort();
+        let alone = |k: &String| matches!(self.input_match(k), None | Some(InputMatch::Packed));
+        let own: Vec<String> = all.iter().filter(|k| alone(k)).cloned().collect();
+        let there = own.iter().rfind(|k| k.to_lowercase() == bare).cloned();
+        let write = there.or_else(|| Some(key.to_string()).filter(alone));
+        RowTables::Own(FileTables { all, own, write })
+    }
+
+    /// What the landed plan has under the table name `k`.
+    fn input_match(&self, k: &str) -> Option<InputMatch> {
         let mut cache = self.own_cache.borrow_mut();
-        cache.sync(self.items_rev(), doc.rev());
+        cache.sync(self.items_rev(), self.project.as_ref()?.rev());
         let inputs = cache
             .inputs
             .get_or_init(|| input_matches(self, &self.cube_face_keys()));
-        let alone = |k: &String| match inputs.get(&k.to_lowercase()) {
-            Some(InputMatch::Full(_) | InputMatch::Stem) => mine(k),
-            Some(InputMatch::Multiple) => false,
-            None => true,
-        };
-        let all = tables_of(doc, name);
-        let own: Vec<String> = all.iter().filter(|k| alone(k)).cloned().collect();
-        let new = || [key, name].map(String::from).into_iter().find(alone);
-        let write = own.last().cloned().or_else(new);
-        FileTables { all, own, write }
+        inputs.get(&k.to_lowercase()).copied()
     }
 
     /// The job of the packed output `item`.

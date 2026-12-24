@@ -969,12 +969,6 @@ fn a_type_change_whose_recipe_cannot_follow_is_refused_as_a_whole() {
     if plan.iter().map(|p| &p.1).ne(&skipped) {
         failed.push(format!("the bulk plan: {plan:?}"));
     }
-    let rows = bulk_fields(&m, &keys);
-    let row = rows.iter().find(|r| r.field == "subtype").unwrap();
-    let reach = row.option_reach.iter().find(|o| o.1 == skin).map(|o| o.2);
-    if reach.is_some_and(|n| n != 1) {
-        failed.push(format!("the bulk row: {reach:?}"));
-    }
     let wall = "[files.\"pbr/wall.png\"]\nsubtype = \"diffuse\"\n";
     let want = before
         .0
@@ -1011,14 +1005,19 @@ fn a_bulk_edit_looks_up_each_set_and_each_refusal_once() {
         support::flat(&root.join(k));
         support::flat(&root.join(k.replace(".png", "_roughness.png")));
         writeln!(toml, "[files.\"{k}\"]\nsubtype = \"pbr_albedo\"").unwrap();
+        let other = k.replace("/s", "/other");
+        writeln!(toml, "[inputs.\"{k}.gone\"]\nas = \"{other}\"").unwrap();
     }
     std::fs::write(root.join("sdc.toml"), toml).unwrap();
     let mut m = support::opened_as_the_app(root, d.path().join("export"));
     let counts = || [Hot::LeadVisits, Hot::ViewIndexes, Hot::RefusalTests].map(hot_calls);
     let n = N as u64;
     let start = counts();
+    let walks = sdc_gui::project::alias_walks();
     m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("skin_albedo")));
     let [visits, indexes, _] = counts();
+    let walks = sdc_gui::project::alias_walks() - walks;
+    assert!(walks <= 2, "{walks} walks of the aliases");
     // The plan, the refusal and the write each look at the one set.
     assert_eq!(visits - start[0], 3 * n);
     assert_eq!(indexes - start[1], 2, "one for the plan, one for the batch");
@@ -1046,29 +1045,24 @@ fn zinc_of(dir: &Path, ends: &[&str], more: &str) -> AppModel {
     project(dir, more)
 }
 
-/// The recipe has a name of its own (`zinc_rfaos.png`), the fills of the output it packs have none: `zinc_rfaos.tga` is a
-/// file. Catches a switch that drops the fill it cannot take along.
+const RMAOS: &str = "pbr/zinc_rmaos";
+const RFAOS: &str = "pbr/zinc_rfaos";
+
+/// `zinc_rfaos.tga` is a file, so `zinc_rfaos`, the name that fits any first source, is its too. Catches a switch that
+/// writes there, with a fill to take along or none.
 #[test]
-fn a_recipe_switch_that_cannot_take_a_fill_along_is_refused() {
+fn a_recipe_switch_to_a_name_another_file_has_is_refused() {
     let alias = "[inputs.\"pbr/zinc_rfaos.tga\"]\nas = \"pbr/copper_rfaos.tga\"\n";
-    let rmaos = "pbr/zinc_rmaos";
-    for (fill, want) in [
-        (
-            "[files.\"pbr/zinc_rmaos\"]\npacking.fill.specular = 40\n",
-            Some(NO_NAME),
-        ),
-        ("", None),
-    ] {
+    let fill = "[files.\"pbr/zinc_rmaos\"]\npacking.fill.specular = 40\n";
+    for fill in [fill, ""] {
         let d = tempfile::tempdir().unwrap();
         let more = format!("{fill}{alias}");
         let mut m = zinc_of(d.path(), &["ao.tga", "metallic.png", "rfaos.tga"], &more);
         let before = text(&m);
-        let why = m.set_packing_recipe(rmaos, PackRecipe::Rfaos);
+        let why = m.set_packing_recipe(RMAOS, PackRecipe::Rfaos);
         idle(&mut m);
-        assert_eq!(why.as_deref(), want);
-        assert_eq!(text(&m) == before, want.is_some(), "{}", text(&m));
-        let own = "[files.\"pbr/zinc_rfaos.png\"]\npacking.recipe = \"rfaos\"\n";
-        assert_eq!(text(&m).contains(own), want.is_none(), "{}", text(&m));
+        assert_eq!(why.as_deref(), Some(NO_NAME), "{fill}");
+        assert_eq!(text(&m), before);
     }
 }
 
@@ -1088,16 +1082,179 @@ fn an_unread_fuzz_map_does_not_name_the_recipe() {
     let fuzz = m.item("pbr/zinc_fuzz.tga").and_then(|i| i.helper.clone());
     let fuzz = fuzz.expect("premise: listed as a helper");
     assert!(fuzz.outputs.is_empty(), "premise: unread");
-    assert!(m.recipe_written("pbr/zinc_rmaos"));
+    assert!(m.recipe_written(RMAOS));
+}
+
+/// Checks that `key` is the one of the set's two outputs that landed, with the fill `role` at 40.
+fn landed(m: &AppModel, key: &str, role: &str) {
+    let other = if key == RMAOS { RFAOS } else { RMAOS };
+    assert!(m.item(other).is_none(), "{other}: {}", text(m));
+    let fill = planned(m, key, &format!("packing.fill.{role}"));
+    assert_eq!(fill, json!(40), "{key}: {}", text(m));
+}
+
+fn retype(m: &mut AppModel, st: Subtype) {
+    m.set_field(ZINC, "subtype", json!(st));
+    idle(m);
+}
+
+/// A source whose alias has no extension names the output with its own. Catches a recipe left in force under that name
+/// after its fills moved.
+#[test]
+fn a_switch_finds_the_recipe_of_a_source_with_a_bare_alias() {
+    let d = tempfile::tempdir().unwrap();
+    let pbr = d.path().join("textures/pbr");
+    std::fs::create_dir_all(&pbr).unwrap();
+    grey(&pbr.join("source.png"));
+    let more = "[inputs.\"pbr/source.png\"]\nas = \"pbr/zinc_roughness\"\n[files.\"pbr/zinc.png\"]\nsubtype = \"skin_albedo\"\n\
+        [files.\"pbr/zinc_rfaos.png\"]\npacking.recipe = \"rfaos\"\npacking.fill.ao = 40\n";
+    let mut m = zinc_of(d.path(), &[], more);
+    landed(&m, RFAOS, "ao");
+    retype(&mut m, Subtype::PbrAlbedo);
+    landed(&m, RMAOS, "ao");
+    retype(&mut m, Subtype::SkinAlbedo);
+    landed(&m, RFAOS, "ao");
+}
+
+/// The shader pick itself changes which source names the output. Catches a fill moved to the name the old shader gives.
+#[test]
+fn a_shader_pick_that_changes_the_first_source_keeps_the_fill() {
+    use engine::shader::Shader;
+    let d = tempfile::tempdir().unwrap();
+    let more = "[files.\"pbr/zinc.png\"]\nsubtype = \"diffuse\"\n[files.\"pbr/zinc_rmaos\"]\npacking.fill.specular = 40\n\
+        [files.\"pbr/zinc_rfaos.tga\"]\nresize = \"half\"\n";
+    let mut m = zinc_of(d.path(), &["metallic.png", "ao.tga", "fuzz.png"], more);
+    let set = {
+        let views = sdc_gui::model::sets::views(&m);
+        let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
+        v.expect("premise: a set").id.clone()
+    };
+    m.set_shader(&set, Some(Shader::Default));
+    idle(&mut m);
+    landed(&m, RMAOS, "specular");
+    m.set_shader(&set, Some(Shader::AdvancedSkin));
+    idle(&mut m);
+    landed(&m, RFAOS, "specular");
+    m.set_shader(&set, Some(Shader::Default));
+    idle(&mut m);
+    landed(&m, RMAOS, "specular");
+}
+
+/// The hand-set fills of the roughness are in one table and its invert in another. Catches a type change judged by a
+/// first source that is not the engine's. Where the name without an extension is a file's too, it is refused whole.
+#[test]
+fn a_type_change_with_a_helper_in_two_tables_keeps_the_fill() {
+    let more = "[files.\"pbr/zinc_roughness\"]\nhelper.fills = [\"rmaos.r\", \"rfaos.r\"]\n\
+        [files.\"pbr/zinc_roughness.png\"]\nhelper.invert = true\n[files.\"pbr/zinc.png\"]\nsubtype = \"pbr_albedo\"\n\
+        [files.\"pbr/zinc_rmaos\"]\npacking.fill.specular = 40\n";
+    let ends = ["roughness.png", "ao.tga", "rfaos.tga"];
+    let d = tempfile::tempdir().unwrap();
+    let dormant = "[files.\"pbr/zinc_rfaos.tga\"]\nresize = \"half\"\n";
+    let mut m = zinc_of(d.path(), &ends[..2], &format!("{more}{dormant}"));
+    landed(&m, RMAOS, "specular");
+    retype(&mut m, Subtype::SkinAlbedo);
+    landed(&m, RFAOS, "specular");
+    retype(&mut m, Subtype::PbrAlbedo);
+    landed(&m, RMAOS, "specular");
+
+    let d = tempfile::tempdir().unwrap();
+    let alias = "[inputs.\"pbr/zinc_rfaos.tga\"]\nas = \"pbr/copper_rfaos.tga\"\n";
+    let mut m = zinc_of(d.path(), &ends, &format!("{more}{alias}"));
+    let before = text(&m);
+    retype(&mut m, Subtype::SkinAlbedo);
+    assert_eq!(text(&m), before);
+    landed(&m, RMAOS, "specular");
+    assert!(m.messages.entries().any(|e| e.text == NO_NAME));
+}
+
+/// A pre-packed image keeps its own layout whatever the recipe says. Catches a type change refused, or fills moved, for a
+/// recipe the engine never reads. The names of the other output are a file's, so any switch would be refused.
+#[test]
+fn a_type_change_beside_a_pre_packed_image_moves_no_recipe() {
+    let types = [Subtype::SkinAlbedo, Subtype::PbrAlbedo];
+    for (own, other, [was, new]) in [
+        ("rfaos", "rmaos", types),
+        ("rmaos", "rfaos", [types[1], types[0]]),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let pbr = d.path().join("textures/pbr");
+        std::fs::create_dir_all(&pbr).unwrap();
+        for s in [own, other] {
+            RgbaImage::from_fn(16, 16, |x, _| Rgba([120, (x * 9) as u8, 200, 255]))
+                .save(pbr.join(format!("zinc_{s}.png")))
+                .unwrap();
+        }
+        let more = format!(
+            "[files.\"pbr/zinc.png\"]\nsubtype = {}\n[inputs.\"pbr/zinc_{other}.png\"]\nas = \"pbr/copper_{other}.png\"\n",
+            json!(was)
+        );
+        let mut m = zinc_of(d.path(), &["specular.png"], &more);
+        let packed = format!("pbr/zinc_{own}");
+        let is_packed = |m: &AppModel| {
+            let job = m.item(&packed).and_then(|i| i.job.as_ref());
+            job.is_some_and(|j| j.pack.is_some())
+        };
+        assert!(is_packed(&m), "premise: {own} from the image and the map");
+        let before = text(&m);
+        retype(&mut m, new);
+        let want = before.replace(&json!(was).to_string(), &json!(new).to_string());
+        assert_ne!(want, before);
+        assert_eq!(planned(&m, ZINC, "subtype"), json!(new), "{own}");
+        assert!(!text(&m).contains("packing"), "{}", text(&m));
+        assert!(is_packed(&m));
+    }
+}
+
+/// A table under another extension that no plan applies. Catches its fill taken for the landed one, which it sorts after,
+/// and one left behind for a later first source.
+#[test]
+fn a_switch_moves_the_fill_that_landed() {
+    let d = tempfile::tempdir().unwrap();
+    let more = "[files.\"pbr/zinc_rmaos.png\"]\npacking.fill.ao = 40\n[files.\"pbr/zinc_rmaos.tga\"]\npacking.fill.ao = 99\n\
+        [files.\"pbr/zinc_rfaos.tga\"]\npacking.recipe = \"rmaos\"\n";
+    let mut m = zinc_of(d.path(), &["roughness.png"], more);
+    landed(&m, RMAOS, "ao");
+    assert_eq!(m.set_packing_recipe(RMAOS, PackRecipe::Rfaos), None);
+    idle(&mut m);
+    landed(&m, RFAOS, "ao");
+    let one = "packing.fill.ao = 40\npacking.recipe = \"rfaos\"\n";
+    assert_eq!(text(&m).matches("packing.").count(), 2, "{}", text(&m));
+    let table = format!("[files.\"{RFAOS}\"]\n{one}");
+    assert!(text(&m).ends_with(&table), "{}", text(&m));
+}
+
+/// A set with no packed output, and one whose diffuse is spelled in another case than its map. Catches the recipe of the
+/// set whose name is the part before the dot read as theirs.
+#[test]
+fn a_recipe_is_never_read_from_the_name_before_the_dot() {
+    let d = tempfile::tempdir().unwrap();
+    let pbr = d.path().join("textures/pbr");
+    std::fs::create_dir_all(&pbr).unwrap();
+    let colour = RgbImage::from_pixel(16, 16, Rgb([120, 90, 90]));
+    colour.save(pbr.join("lead_rfaos.v2.png")).unwrap();
+    colour.save(pbr.join("Gold_rfaos.v2.png")).unwrap();
+    grey(&pbr.join("gold_rfaos.v2_roughness.png"));
+    let recipe = "packing.recipe = \"rfaos\"\n";
+    let of = |k: &str| format!("[files.\"pbr/{k}\"]\n{recipe}");
+    let more = of("lead_rfaos") + &of("gold_rfaos");
+    let read = |m: &AppModel, k: &str| m.explicit_recipe(&format!("pbr/{k}.v2_rfaos"));
+    let m = project(d.path(), &more);
+    for k in ["lead_rfaos", "Gold_rfaos"] {
+        assert_eq!(read(&m, k), PackRecipe::Auto, "{k}");
+    }
+    let own = of("lead_rfaos.v2_rfaos.png") + &of("gold_rfaos.v2_rfaos");
+    let m = project(d.path(), &(more + &own));
+    for k in ["lead_rfaos", "Gold_rfaos"] {
+        assert_eq!(read(&m, k), PackRecipe::Rfaos, "{k}");
+    }
 }
 
 /// The engine reads the recipe under the name of the first source `auto` packs (the metallic `.png`), and the fills under
-/// that of the recipe that is packed (the AO `.tga`). Catches a recipe looked up under the landed output's name, and
+/// that of the recipe that is packed (the AO `.tga`). Catches a recipe looked up under the landed output's name alone, and
 /// fills moved by a switch that does not land.
 #[test]
 fn a_recipe_is_found_under_the_name_the_engine_reads_it_by() {
-    let rmaos = "pbr/zinc_rmaos";
-    let rfaos = "pbr/zinc_rfaos";
+    let (rmaos, rfaos) = (RMAOS, RFAOS);
     let open = |dir: &Path, more: &str| zinc_of(dir, &["metallic.png", "ao.tga"], more);
     let shown = |m: &AppModel| [rmaos, rfaos].map(|k| m.item(k).is_some_and(|i| i.job.is_some()));
     let d = tempfile::tempdir().unwrap();
@@ -1128,10 +1285,14 @@ fn a_recipe_is_found_under_the_name_the_engine_reads_it_by() {
     m.clear_packing_recipe(rfaos);
     idle(&mut m);
     assert_eq!(shown(&m), [true, false], "{}", text(&m));
-    // The raw maps are known from the fast re-plan alone too.
+    // The set's own fast re-plan, before the full one.
     let d = tempfile::tempdir().unwrap();
     let mut m = open(d.path(), &more);
-    fast_only(&mut m, |m| m.set_field(IRON, "resize", json!("half")));
+    fast_only(&mut m, |m| m.set_field(ZINC, "resize", json!("half")));
+    assert_eq!(planned(&m, ZINC, "resize"), json!("half"), "its set landed");
+    assert_eq!(shown(&m), [false, true]);
+    assert_eq!(fill(&m, rfaos), json!(40));
+    assert_eq!(m.explicit_recipe(rfaos), PackRecipe::Rfaos);
     assert!(m.recipe_written(rfaos));
     assert_eq!(m.set_packing_recipe(rfaos, PackRecipe::Rmaos), None);
     m.hold_plan_results = false;

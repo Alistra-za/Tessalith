@@ -9,7 +9,7 @@
 use super::items::Decision;
 use super::sets::{is_pbr_diffuse, locked_items, views, SetView, SlotFill, SlotKind};
 use super::AppModel;
-use engine::config::{PackRecipe, Subtype};
+use engine::config::{PackRecipe, RawMap, Subtype};
 use engine::presets::Provenance;
 use engine::shader::Shader;
 use serde_json::json;
@@ -133,10 +133,16 @@ impl AppModel {
         };
         let of_key = index.by_member.get(key).map(|&i| &index.views[i]);
         let v = of_key.filter(leads)?;
-        match v.slots.get(&SlotKind::Rmaos) {
-            Some(SlotFill::Own { item }) if item.ends_with(from) => Some((item.clone(), recipe)),
-            _ => None,
-        }
+        let Some(SlotFill::Own { item }) = v.slots.get(&SlotKind::Rmaos) else {
+            return None;
+        };
+        // A pre-packed image among the sources keeps its own layout: the engine reads no recipe then (CO109).
+        let sources = (self.packed_job(item).and_then(|j| j.pack.as_ref())).map(|p| &p.sources);
+        let pre_packed = sources
+            .into_iter()
+            .flatten()
+            .any(|s| s.role == RawMap::Rmaos);
+        (item.ends_with(from) && !pre_packed).then(|| (item.clone(), recipe))
     }
 
     fn edit_subtype_alone(&mut self, label: &str, key: &str, new: Option<Subtype>) {

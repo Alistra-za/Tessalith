@@ -262,6 +262,8 @@ pub(super) fn rows(m: &AppModel, views: &[SetView]) -> Vec<(String, Result<Strin
 pub(super) enum InputMatch {
     Full(Option<Subtype>),
     Stem,
+    /// Either name of a packed output. No packed type is a normal, the only sub-type the readers ask for.
+    Packed,
     Multiple,
 }
 
@@ -271,10 +273,11 @@ pub(super) fn input_matches(
     cubes: &[(String, Vec<String>)],
 ) -> HashMap<String, InputMatch> {
     let mut matches = HashMap::new();
-    let mut add = |key: &str, subtype| {
+    let mut add = |key: &str, full_kind, stem_kind| {
         let (full, stem) = forms(key);
-        for (form, kind) in std::iter::once((full, InputMatch::Full(subtype)))
-            .chain(stem.map(|s| (s, InputMatch::Stem)))
+        for (form, kind) in [(full, full_kind)]
+            .into_iter()
+            .chain(stem.map(|s| (s, stem_kind)))
         {
             matches
                 .entry(form)
@@ -284,21 +287,23 @@ pub(super) fn input_matches(
     };
     for item in &m.items {
         if item.kind != super::ItemKind::Packed {
-            add(&item.key, item.job.as_ref().map(|j| j.profile.subtype));
+            let subtype = item.job.as_ref().map(|j| j.profile.subtype);
+            add(&item.key, InputMatch::Full(subtype), InputMatch::Stem);
         }
     }
     // Packed outputs from the producers, not the items: two with one first source share an item key, and only one is an
-    // item. No packed type is a normal, the only sub-type the readers ask for.
+    // item.
     for p in m.producers.values().flatten() {
         if let Some(name) = &p.virtual_key {
-            add(name, None);
+            add(name, InputMatch::Packed, InputMatch::Packed);
         }
     }
     // A six-face cube has one item for all six physical inputs.
     for (_, faces) in cubes {
         for face in faces {
             if m.item(face).is_none() {
-                add(face, Some(Subtype::Cubemap));
+                let cube = InputMatch::Full(Some(Subtype::Cubemap));
+                add(face, cube, InputMatch::Stem);
             }
         }
     }
@@ -349,7 +354,7 @@ fn single_input(
 ) -> Result<(String, InputMatch), String> {
     let table = keep_table(key, spelled)?;
     match inputs.get(&table.to_lowercase()) {
-        Some(kind @ (InputMatch::Full(_) | InputMatch::Stem)) => Ok((table, *kind)),
+        Some(kind) if !matches!(kind, InputMatch::Multiple) => Ok((table, *kind)),
         _ => Err(format!(
             "The [files] key {table} in sdc.toml also matches another texture."
         )),
