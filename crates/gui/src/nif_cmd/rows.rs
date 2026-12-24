@@ -46,6 +46,32 @@ pub enum Row {
         changes: Vec<BlockRow>,
         /// What a shape lacks, when other shapes of the file have it.
         skipped: Vec<String>,
+        /// What the change can't take care of.
+        notes: Vec<String>,
+        /// The errors the change adds.
+        findings: Vec<Finding>,
+    },
+    /// One block of `dump`.
+    Block {
+        path: String,
+        block: u32,
+        kind: String,
+        /// Why the block can't be read field by field; `fields` is empty then.
+        raw: Option<String>,
+        fields: Vec<DumpField>,
+    },
+    /// Blocks removed or copied.
+    Blocks {
+        path: String,
+        /// Where the changed file is, or would be.
+        out: String,
+        state: SetState,
+        /// Numbers in the file as it was, and types.
+        removed: Vec<(u32, String)>,
+        /// Numbers in the changed file, and types.
+        added: Vec<(u32, String)>,
+        /// What a plugin or an animation may trip over.
+        notes: Vec<String>,
         /// The errors the change adds.
         findings: Vec<Finding>,
     },
@@ -71,6 +97,21 @@ pub enum SetState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DumpField {
+    /// Empty for an element of an array.
+    pub name: String,
+    /// The type as nif.xml calls it; empty for a part of a bit field.
+    pub kind: String,
+    /// Offset in the block.
+    pub at: u32,
+    /// None for a struct, an array, and a link or string that names nothing.
+    pub value: Option<String>,
+    /// Elements of an array, of which `fields` may hold the first only.
+    pub len: Option<u32>,
+    pub fields: Vec<DumpField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InfoRow {
     pub path: String,
     /// A Skyrim LE mesh.
@@ -79,6 +120,8 @@ pub struct InfoRow {
     pub root: String,
     pub blocks: usize,
     pub shapes: Vec<ShapeInfo>,
+    /// The root and every other node.
+    pub nodes: Vec<NodeInfo>,
     /// The root's extra data.
     pub extra: Vec<ExtraInfo>,
     /// Names of the animation clips.
@@ -103,6 +146,15 @@ pub struct ShapeInfo {
     pub fields: Vec<Named>,
     pub extra: Vec<ExtraInfo>,
     pub controllers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeInfo {
+    pub block: u32,
+    pub name: Option<String>,
+    pub kind: String,
+    /// Like a shape's.
+    pub fields: Vec<Named>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

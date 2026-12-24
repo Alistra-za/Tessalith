@@ -715,6 +715,9 @@ fn harness(m: AppModel) -> App {
 
 const NO_NAME: &str = "sdc.toml has no name for this texture alone, so a setting made here would change another texture too.";
 
+/// The reason where the recipe is what has no name to go to.
+const NAME_TAKEN: &str = "A packing recipe change is written under the texture's name without a file extension, and that name also belongs to another texture.";
+
 /// A packed texture whose only name is a file's too refuses every edit with the reason. Catches one that writes the
 /// file's table, and a click that does nothing without a word.
 #[test]
@@ -751,7 +754,7 @@ fn a_packed_texture_with_no_name_of_its_own_refuses_with_the_reason() {
     let said = m.messages.entries().nth(logged).map(|e| e.text.as_str());
     assert_eq!(said, Some(NO_NAME));
     let why = m.set_packing_recipe(TIN, PackRecipe::Rmaos);
-    assert_eq!(why.as_deref(), Some(NO_NAME));
+    assert_eq!(why.as_deref(), Some(NAME_TAKEN));
     let keys = [TIN.to_string(), IRON.to_string()];
     let plan = plan_bulk_edit(&m, &keys, EFFORT, &BulkOp::Set(json!("fast")));
     assert_eq!(
@@ -930,7 +933,7 @@ fn a_type_change_whose_recipe_cannot_follow_is_refused_as_a_whole() {
             failed.push(format!("{what}: {:?}", both(m)));
         }
         let mut said = m.messages.entries().skip(logged);
-        if !said.any(|e| e.text == NO_NAME) {
+        if !said.any(|e| e.text == NAME_TAKEN) {
             failed.push(format!("{what}: no reason"));
         }
     };
@@ -964,16 +967,10 @@ fn a_type_change_whose_recipe_cannot_follow_is_refused_as_a_whole() {
     }
 
     let keys = [ZINC.to_string(), WALL.to_string()];
-    let skipped = [Change::Skip(NO_NAME.into()), Change::Write];
+    let skipped = [Change::Skip(NAME_TAKEN.into()), Change::Write];
     let plan = plan_bulk_edit(&m, &keys, "subtype", &BulkOp::Set(skin.clone()));
     if plan.iter().map(|p| &p.1).ne(&skipped) {
         failed.push(format!("the bulk plan: {plan:?}"));
-    }
-    let rows = bulk_fields(&m, &keys);
-    let row = rows.iter().find(|r| r.field == "subtype").unwrap();
-    let reach = row.option_reach.iter().find(|o| o.1 == skin).map(|o| o.2);
-    if reach.is_some_and(|n| n != 1) {
-        failed.push(format!("the bulk row: {reach:?}"));
     }
     let wall = "[files.\"pbr/wall.png\"]\nsubtype = \"diffuse\"\n";
     let want = before
@@ -982,7 +979,7 @@ fn a_type_change_whose_recipe_cannot_follow_is_refused_as_a_whole() {
     m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(skin));
     idle(&mut m);
     let said = m.bulk.report.clone().unwrap_or_default();
-    if text(&m) != want || !said.contains("written to 1 of 2") || !said.contains(NO_NAME) {
+    if text(&m) != want || !said.contains("written to 1 of 2") || !said.contains(NAME_TAKEN) {
         failed.push(format!("bulk: {said}\n{}", text(&m)));
     }
 
@@ -990,7 +987,7 @@ fn a_type_change_whose_recipe_cannot_follow_is_refused_as_a_whole() {
     m.apply_copy_settings(WALL, &[ZINC.to_string()], &["subtype".to_string()]);
     idle(&mut m);
     let said = m.bulk.report.clone().unwrap_or_default();
-    if text(&m) != want || !said.contains(NO_NAME) {
+    if text(&m) != want || !said.contains(NAME_TAKEN) {
         failed.push(format!("copy: {said}\n{}", text(&m)));
     }
     none_failed(failed);
@@ -1011,14 +1008,19 @@ fn a_bulk_edit_looks_up_each_set_and_each_refusal_once() {
         support::flat(&root.join(k));
         support::flat(&root.join(k.replace(".png", "_roughness.png")));
         writeln!(toml, "[files.\"{k}\"]\nsubtype = \"pbr_albedo\"").unwrap();
+        let other = k.replace("/s", "/other");
+        writeln!(toml, "[inputs.\"{k}.gone\"]\nas = \"{other}\"").unwrap();
     }
     std::fs::write(root.join("sdc.toml"), toml).unwrap();
     let mut m = support::opened_as_the_app(root, d.path().join("export"));
     let counts = || [Hot::LeadVisits, Hot::ViewIndexes, Hot::RefusalTests].map(hot_calls);
     let n = N as u64;
     let start = counts();
+    let walks = sdc_gui::project::alias_walks();
     m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("skin_albedo")));
     let [visits, indexes, _] = counts();
+    let walks = sdc_gui::project::alias_walks() - walks;
+    assert!(walks <= 2, "{walks} walks of the aliases");
     // The plan, the refusal and the write each look at the one set.
     assert_eq!(visits - start[0], 3 * n);
     assert_eq!(indexes - start[1], 2, "one for the plan, one for the batch");
@@ -1034,6 +1036,39 @@ fn a_bulk_edit_looks_up_each_set_and_each_refusal_once() {
     assert_eq!(counts()[2] - start, n);
 }
 
+/// Sets only a fuzz map nobody assigned could switch. Catches a list or an index of the sets built, or the aliases walked,
+/// for each of them. A walk of the list there is has no count.
+#[test]
+fn a_bulk_edit_of_sets_with_a_fuzz_map_builds_no_list_of_sets_for_each() {
+    use sdc_gui::model::{hot_calls, sets::view_builds, Hot};
+    let run = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        std::fs::create_dir_all(root.join("pbr")).unwrap();
+        let mut toml = String::new();
+        let keys: Vec<String> = (0..n).map(|n| format!("pbr/s{n:03}.png")).collect();
+        for k in &keys {
+            support::flat(&root.join(k));
+            for end in ["_metallic.png", "_fuzz.png"] {
+                support::flat(&root.join(k.replace(".png", end)));
+            }
+            writeln!(toml, "[files.\"{k}\"]\nsubtype = \"pbr_albedo\"").unwrap();
+        }
+        std::fs::write(root.join("sdc.toml"), toml).unwrap();
+        let mut m = support::opened_as_the_app(root, d.path().join("export"));
+        let walks = || sdc_gui::project::alias_walks() as u64;
+        let counts = |m: &AppModel| [view_builds(m), hot_calls(Hot::ViewIndexes), walks()];
+        let start = counts(&m);
+        m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("skin_albedo")));
+        let end = counts(&m);
+        assert!(!text(&m).contains("packing"), "premise: no recipe followed");
+        [0, 1, 2].map(|i| end[i] - start[i])
+    };
+    let few = run(8);
+    assert_eq!(run(40), few);
+    assert_eq!(few[1], 2, "one for the plan, one for the batch");
+}
+
 /// [`project`] with a `zinc.png` and a `zinc_<end>` for each of `ends`.
 fn zinc_of(dir: &Path, ends: &[&str], more: &str) -> AppModel {
     let pbr = dir.join("textures/pbr");
@@ -1046,29 +1081,24 @@ fn zinc_of(dir: &Path, ends: &[&str], more: &str) -> AppModel {
     project(dir, more)
 }
 
-/// The recipe has a name of its own (`zinc_rfaos.png`), the fills of the output it packs have none: `zinc_rfaos.tga` is a
-/// file. Catches a switch that drops the fill it cannot take along.
+const RMAOS: &str = "pbr/zinc_rmaos";
+const RFAOS: &str = "pbr/zinc_rfaos";
+
+/// `zinc_rfaos.tga` is a file, so `zinc_rfaos`, the name that fits any first source, is its too. Catches a switch that
+/// writes there, with a fill to take along or none.
 #[test]
-fn a_recipe_switch_that_cannot_take_a_fill_along_is_refused() {
+fn a_recipe_switch_to_a_name_another_file_has_is_refused() {
     let alias = "[inputs.\"pbr/zinc_rfaos.tga\"]\nas = \"pbr/copper_rfaos.tga\"\n";
-    let rmaos = "pbr/zinc_rmaos";
-    for (fill, want) in [
-        (
-            "[files.\"pbr/zinc_rmaos\"]\npacking.fill.specular = 40\n",
-            Some(NO_NAME),
-        ),
-        ("", None),
-    ] {
+    let fill = "[files.\"pbr/zinc_rmaos\"]\npacking.fill.specular = 40\n";
+    for fill in [fill, ""] {
         let d = tempfile::tempdir().unwrap();
         let more = format!("{fill}{alias}");
         let mut m = zinc_of(d.path(), &["ao.tga", "metallic.png", "rfaos.tga"], &more);
         let before = text(&m);
-        let why = m.set_packing_recipe(rmaos, PackRecipe::Rfaos);
+        let why = m.set_packing_recipe(RMAOS, PackRecipe::Rfaos);
         idle(&mut m);
-        assert_eq!(why.as_deref(), want);
-        assert_eq!(text(&m) == before, want.is_some(), "{}", text(&m));
-        let own = "[files.\"pbr/zinc_rfaos.png\"]\npacking.recipe = \"rfaos\"\n";
-        assert_eq!(text(&m).contains(own), want.is_none(), "{}", text(&m));
+        assert_eq!(why.as_deref(), Some(NAME_TAKEN), "{fill}");
+        assert_eq!(text(&m), before);
     }
 }
 
@@ -1088,16 +1118,719 @@ fn an_unread_fuzz_map_does_not_name_the_recipe() {
     let fuzz = m.item("pbr/zinc_fuzz.tga").and_then(|i| i.helper.clone());
     let fuzz = fuzz.expect("premise: listed as a helper");
     assert!(fuzz.outputs.is_empty(), "premise: unread");
-    assert!(m.recipe_written("pbr/zinc_rmaos"));
+    assert!(m.recipe_written(RMAOS));
+}
+
+/// Checks that `key` is the one of the set's two outputs that landed, with the fill `role` at 40.
+fn landed(m: &AppModel, key: &str, role: &str) {
+    let other = if key == RMAOS { RFAOS } else { RMAOS };
+    assert!(m.item(other).is_none(), "{other}: {}", text(m));
+    let fill = planned(m, key, &format!("packing.fill.{role}"));
+    assert_eq!(fill, json!(40), "{key}: {}", text(m));
+}
+
+fn retype(m: &mut AppModel, st: Subtype) {
+    m.set_field(ZINC, "subtype", json!(st));
+    idle(m);
+}
+
+/// What the landed channel `ch` of the packed output `key` is filled with.
+fn code(m: &AppModel, key: &str, ch: usize) -> Option<u8> {
+    let job = m.item(key).and_then(|i| i.job.as_ref())?;
+    match job.pack.as_ref()?.channels[ch] {
+        engine::pack::ChannelSource::Fill { code, .. } => Some(code),
+        _ => None,
+    }
+}
+
+type Retype = fn(&mut AppModel, Subtype);
+
+/// The two ways a user changes the type of `zinc.png`.
+const TYPE_PATHS: [(&str, Retype); 2] = [
+    ("the row", retype),
+    ("bulk", |m, st| {
+        let keys = [ZINC.to_string(), WALL.to_string()];
+        m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!(st)));
+        idle(m);
+    }),
+];
+
+/// Runs `change` for each way, then Undo and Redo, on `more` and the maps `ends`: `check` holds after the change and the
+/// Redo, and the text is back after the Undo.
+fn each_way(ends: &[&str], more: &str, to: Subtype, check: impl Fn(&AppModel, &str, &str)) {
+    for (way, change) in TYPE_PATHS {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = zinc_of(d.path(), ends, more);
+        let before = text(&m);
+        change(&mut m, to);
+        let after = text(&m);
+        assert_eq!(planned(&m, ZINC, "subtype"), json!(to), "{way}: {after}");
+        check(&m, way, &before);
+        m.undo();
+        idle(&mut m);
+        assert_eq!(text(&m), before, "{way}: Undo");
+        m.redo();
+        idle(&mut m);
+        assert_eq!(text(&m), after, "{way}: Redo");
+        check(&m, way, &before);
+    }
+}
+
+fn typed(st: &str, more: &str) -> String {
+    format!("[files.\"pbr/zinc.png\"]\nsubtype = \"{st}\"\n{more}")
+}
+
+/// The requested fills of the set's helpers cannot start the other recipe, so the engine keeps the one there is. Catches
+/// fills moved to an output that is never built, in both directions, with the hand-set list in one table or two.
+#[test]
+fn a_type_change_leaves_the_fills_of_a_recipe_it_cannot_change() {
+    let two = "[files.\"pbr/zinc_roughness\"]\nhelper.fills = [\"rmaos.r\", \"rfaos.r\"]\n";
+    for (st, to, key, own, recipe) in [
+        ("pbr_albedo", Subtype::SkinAlbedo, RMAOS, "rmaos.r", ""),
+        (
+            "skin_albedo",
+            Subtype::PbrAlbedo,
+            RFAOS,
+            "rfaos.r",
+            "packing.recipe = \"rfaos\"\n",
+        ),
+    ] {
+        // The name the other recipe would be written under is a file's too: no reason to refuse a type that writes none.
+        let other = if key == RMAOS { "rfaos" } else { "rmaos" };
+        let taken = format!("[inputs.\"pbr/zinc_{other}.tga\"]\nas = \"pbr/copper_{other}.tga\"\n");
+        let file = format!("{other}.tga");
+        let fills = |table: &str| format!("[files.\"{table}\"]\nhelper.fills = [\"{own}\"]\n");
+        let full = fills("pbr/zinc_roughness.png");
+        let bare = fills("pbr/zinc_roughness")
+            + "[files.\"pbr/zinc_roughness.png\"]\nhelper.invert = true\n";
+        for (helper, ends) in [
+            (full.clone(), vec!["roughness.png"]),
+            (two.to_string() + &full, vec!["roughness.png"]),
+            (bare, vec!["roughness.png"]),
+            (taken + &full, vec!["roughness.png", &*file]),
+        ] {
+            let more = typed(
+                st,
+                &format!("{helper}[files.\"{key}.png\"]\n{recipe}packing.fill.ao = 40\n"),
+            );
+            each_way(&ends, &more, to, |m, way, before| {
+                assert_eq!(code(m, key, 2), Some(40), "{way} {key}: {}", text(m));
+                let settings = |t: &str| t.lines().filter(|l| l.contains("packing.")).count();
+                assert_eq!(settings(&text(m)), settings(before), "{way}");
+                assert!(m.dropped_fills.is_empty(), "{way}");
+            });
+        }
+    }
+}
+
+/// A recipe only hand-set fills or a fuzz map with a hand-set role can start. Catches a switch refused, and the fill left
+/// behind, because the landed channels alone would not start it.
+#[test]
+fn a_type_change_takes_the_fills_to_a_recipe_only_other_sources_start() {
+    let hand = "[files.\"pbr/zinc_specular.png\"]\nhelper.fills = [\"rmaos.a\", \"rfaos.a\"]\n";
+    let fill = "[files.\"pbr/zinc_rmaos\"]\npacking.fill.ao = 40\n";
+    for (ends, more) in [
+        (&["specular.png"][..], format!("{hand}{fill}")),
+        (
+            &["metallic.png", "fuzz.png"][..],
+            format!("{fill}packing.recipe = \"rmaos\"\n[files.\"pbr/zinc_fuzz.png\"]\nhelper.role = \"fuzz\"\n"),
+        ),
+    ] {
+        let more = typed("pbr_albedo", &more);
+        each_way(ends, &more, Subtype::SkinAlbedo, |m, way, _| {
+            assert_eq!(code(m, RFAOS, 2), Some(40), "{way} {ends:?}: {}", text(m));
+        });
+    }
+}
+
+/// A set only a fuzz map nobody assigned could switch (Note PU11): its type changes alone, from every place that changes
+/// one. Catches a fill or a recipe moved on a guess whether the engine will count the map: it is typed by a rule, read
+/// under another name, left out by the set's shader, or typed by the same action. Where the engine builds no other
+/// output, the fill is still in force.
+#[test]
+fn a_fuzz_map_nobody_assigned_moves_no_recipe_and_no_fill() {
+    use engine::shader::Shader;
+    const FUZZ: &str = "pbr/zinc_fuzz.png";
+    let skin = || BulkOp::Set(json!(Subtype::SkinAlbedo));
+    let bulk = |m: &mut AppModel, keys: [&str; 2]| {
+        m.apply_bulk_edit(&keys.map(String::from), "subtype", skin());
+    };
+    let row: &dyn Fn(&mut AppModel, &str) =
+        &|m, _| m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo));
+    let two_sets = "[[sets]]\nid = \"{}\"\n[[sets]]\nid = \"{}\"\nshader = \"default\"\n";
+    let rule = "[[rules]]\nmatch = { glob = \"*_fuzz.png\" }\nsubtype = \"generic_data\"\n";
+    let alias = format!("[inputs.\"{FUZZ}\"]\nas = \"pbr/zinc_n.png\"\n");
+    let taken = "[inputs.\"pbr/zinc_rfaos.tga\"]\nas = \"pbr/copper_rfaos.tga\"\n";
+    // What, its lines, its sets, the action, and whether the `_rmaos` stays.
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a dyn Fn(&mut AppModel, &str),
+        bool,
+    );
+    let cases: [Case; 9] = [
+        ("a rule", rule, "", row, true),
+        ("an alias", &alias, "", row, true),
+        ("a second entry", "", two_sets, row, true),
+        ("bulk", "", "", &|m, _| bulk(m, [ZINC, FUZZ]), true),
+        (
+            "bulk, reversed",
+            "",
+            "",
+            &|m, _| bulk(m, [FUZZ, ZINC]),
+            true,
+        ),
+        ("the row", "", "", row, false),
+        (
+            "bulk, the diffuse",
+            "",
+            "",
+            &|m, _| bulk(m, [ZINC, WALL]),
+            false,
+        ),
+        (
+            "a copy",
+            "",
+            "",
+            &|m, _| m.apply_copy_settings(WALL, &[ZINC.to_string()], &["subtype".to_string()]),
+            false,
+        ),
+        (
+            "a shader pick",
+            taken,
+            "",
+            &|m, set| {
+                m.set_shader(set, Some(Shader::Pbr));
+                idle(m);
+                m.set_shader(set, Some(Shader::AdvancedSkin));
+            },
+            false,
+        ),
+    ];
+    let mut failed = vec![];
+    let mut set = String::new();
+    for (what, lines, sets, edit, stays) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        std::fs::create_dir_all(&root).unwrap();
+        if !sets.is_empty() {
+            let doc = sets.replace("{}", &set);
+            std::fs::write(root.join("sdc-project.toml"), doc).unwrap();
+        }
+        let more = format!("{lines}[files.\"{RMAOS}\"]\npacking.fill.ao = 40\n");
+        let mut ends = vec!["metallic.png", "fuzz.png"];
+        if lines == taken {
+            ends.push("rfaos.tga");
+        }
+        let mut m = zinc_of(d.path(), &ends, &typed("diffuse", &more));
+        m.accept = engine::policy::AcceptSuggestions::None;
+        // What the opening recorded is off again.
+        m.clear_field(FUZZ, "subtype");
+        m.replan();
+        idle(&mut m);
+        assert!(!text(&m).contains(&format!("[files.\"{FUZZ}\"]")));
+        m.set_field(WALL, "subtype", json!(Subtype::SkinAlbedo));
+        idle(&mut m);
+        assert_eq!(code(&m, RMAOS, 2), Some(40), "premise: {what}");
+        set = {
+            let views = sdc_gui::model::sets::views(&m);
+            let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
+            v.expect("premise: a set").id.clone()
+        };
+        let packing = |m: &AppModel| -> Vec<String> {
+            let t = text(m);
+            let at = t.lines().position(|l| l == format!("[files.\"{RMAOS}\"]"));
+            let lines = t.lines().filter(|l| l.starts_with("packing."));
+            (at.map(|_| RMAOS.to_string()).into_iter())
+                .chain(lines.map(String::from))
+                .collect()
+        };
+        let before = packing(&m);
+        edit(&mut m, &set);
+        idle(&mut m);
+        // Not the landed type, which an explicit Advanced Skin gives a `diffuse` too.
+        let written = m.project.as_ref().unwrap().file_value(ZINC, "subtype");
+        let retyped = written == Some(json!(Subtype::SkinAlbedo));
+        let refused = m.messages.entries().any(|e| e.text == NAME_TAKEN);
+        if packing(&m) != before || !retyped || refused {
+            failed.push(format!("{what}: {retyped} {refused}\n{}", text(&m)));
+        }
+        if stays && code(&m, RMAOS, 2) != Some(40) {
+            failed.push(format!("{what}: AO {:?}", code(&m, RMAOS, 2)));
+        }
+        if m.item(RMAOS).is_some() != stays {
+            failed.push(format!("{what}: _rmaos stays: {}", !stays));
+        }
+    }
+    none_failed(failed);
+}
+
+/// An inverse fill that a direct one from outside the tables masks: the channel holds the direct value. Catches the
+/// inverse turned into a direct fill, which would then decide, a row that offers to reset what is not in force, and a
+/// value in force that gives way to a masked one of the new output.
+#[test]
+fn a_masked_glossiness_never_becomes_the_roughness() {
+    let preset = |st: &str| format!("[subtypes.{st}.packing.fill]\nroughness = 9\n");
+    let both = preset("rmaos") + &preset("skin_rfaos");
+    let of = |key: &str, fill: &str| format!("[files.\"{key}\"]\npacking.fill.{fill}\n");
+    let own = of(RMAOS, "glossiness = 51");
+    // The bit depth is known only once the output is packed, so the rule changes the profile, not the channel.
+    let late = "[[rules]]\nmatch = { suffix = \"rmaos\", min_bit_depth = 8 }\noverrides.packing.fill.roughness = 9\n";
+    let late = late.to_string() + &own;
+    let mut failed = vec![];
+    for (what, more, before, after, left) in [
+        ("both types", both.clone() + &own, Some(9), Some(9), 0),
+        ("the old type", preset("rmaos") + &own, Some(9), None, 0),
+        (
+            "the new type",
+            preset("skin_rfaos") + &own,
+            Some(204),
+            Some(204),
+            1,
+        ),
+        (
+            "waiting under the new name",
+            preset("skin_rfaos") + &of(&format!("{RFAOS}.tga"), "glossiness = 51"),
+            None,
+            Some(9),
+            1,
+        ),
+        (
+            "a value in force",
+            of(RMAOS, "roughness = 40") + &of(RFAOS, "glossiness = 51"),
+            Some(40),
+            Some(40),
+            1,
+        ),
+        ("a late rule", late.clone(), Some(204), Some(204), 1),
+        (
+            "never applied",
+            of(&format!("{RMAOS}.tga"), "roughness = 40") + &of(RFAOS, "glossiness = 51"),
+            None,
+            Some(204),
+            1,
+        ),
+    ] {
+        for (way, change) in TYPE_PATHS {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = zinc_of(d.path(), &["ao.png"], &typed("pbr_albedo", &more));
+            assert_eq!(code(&m, RMAOS, 0), before, "premise: {what}");
+            change(&mut m, Subtype::SkinAlbedo);
+            let got = code(&m, RFAOS, 0);
+            let fills = text(&m).matches("\npacking.fill").count();
+            if (got, fills) != (after, left) {
+                failed.push(format!(
+                    "{what}, {way}: {got:?}, {fills} left\n{}",
+                    text(&m)
+                ));
+            }
+            let masked = before == Some(9);
+            let said = m.dropped_fills.get(RFAOS).cloned().unwrap_or_default();
+            let kept = said.contains("roughness fill 40 not moved") == (what == "never applied");
+            if said.contains("glossiness fill removed") != masked || !kept {
+                failed.push(format!("{what}, {way}: said {said:?}"));
+            }
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let mut m = zinc_of(d.path(), &["ao.png"], &(both + &own));
+    let row = |m: &AppModel| match fill_rows(m, RMAOS).swap_remove(0) {
+        FillRow::Value { shown, own_key, .. } => (shown, own_key),
+        r => panic!("{r:?}"),
+    };
+    if row(&m) != (9, false) {
+        failed.push(format!("the row: {:?}", row(&m)));
+    }
+    m.set_pack_fill(RMAOS, RawMap::Roughness, Some(7));
+    idle(&mut m);
+    assert_eq!(row(&m), (7, true));
+    m.set_pack_fill(RMAOS, RawMap::Roughness, None);
+    idle(&mut m);
+    assert_eq!(row(&m), (9, false));
+    let d = tempfile::tempdir().unwrap();
+    let m = zinc_of(d.path(), &["ao.png"], &late);
+    if row(&m) != (204, true) {
+        failed.push(format!("the row, a late rule: {:?}", row(&m)));
+    }
+    none_failed(failed);
+}
+
+/// The roughness channel under its other name, `glossiness`, which the engine inverts, alone or beside a direct value,
+/// which wins. Catches the fill dropped by a switch, and both names left in the tables.
+#[test]
+fn a_switch_keeps_the_roughness_channel_under_either_name() {
+    for (fills, want) in [
+        ("packing.fill.glossiness = 51\n", 204),
+        (
+            "packing.fill.roughness = 9\npacking.fill.glossiness = 51\n",
+            9,
+        ),
+        ("packing.fill.roughness = 9\n", 9),
+    ] {
+        for (st, to, from, key, recipe) in [
+            ("pbr_albedo", Subtype::SkinAlbedo, RMAOS, RFAOS, ""),
+            (
+                "skin_albedo",
+                Subtype::PbrAlbedo,
+                RFAOS,
+                RMAOS,
+                "packing.recipe = \"rfaos\"\n",
+            ),
+        ] {
+            // On the output there is, and in a table the new one already has.
+            for table in ["", &*format!("[files.\"{key}.tga\"]\n")] {
+                let more =
+                    format!("[files.\"{from}.png\"]\nresize = \"half\"\n{recipe}{table}{fills}");
+                each_way(&["ao.png"], &typed(st, &more), to, |m, way, _| {
+                    assert_eq!(code(m, key, 0), Some(want), "{way} {key}: {}", text(m));
+                    assert_eq!(text(m).matches("packing.fill").count(), 1, "{}", text(m));
+                    assert!(m.dropped_fills.is_empty(), "{way}: {:?}", m.dropped_fills);
+                });
+            }
+        }
+    }
+}
+
+/// The roughness row of a channel filled by its other name. Catches one with no reset, one that shows the value before
+/// the engine inverts it, and a pick or a reset that leaves the other name.
+#[test]
+fn the_roughness_row_knows_both_names() {
+    let d = tempfile::tempdir().unwrap();
+    let more = format!("[files.\"{RMAOS}.png\"]\npacking.fill.glossiness = 51\n");
+    let mut m = zinc_of(d.path(), &["ao.png"], &more);
+    let row = |m: &AppModel| match fill_rows(m, RMAOS).swap_remove(0) {
+        FillRow::Value { shown, own_key, .. } => (shown, own_key),
+        r => panic!("{r:?}"),
+    };
+    assert_eq!((code(&m, RMAOS, 0), row(&m)), (Some(204), (204, true)));
+    m.set_pack_fill(RMAOS, RawMap::Roughness, Some(7));
+    idle(&mut m);
+    assert_eq!((code(&m, RMAOS, 0), row(&m)), (Some(7), (7, true)));
+    assert!(!text(&m).contains("glossiness"), "{}", text(&m));
+    m.undo();
+    idle(&mut m);
+    m.set_pack_fill(RMAOS, RawMap::Roughness, None);
+    idle(&mut m);
+    assert_eq!((code(&m, RMAOS, 0), row(&m).1), (None, false));
+    assert!(!text(&m).contains("packing.fill"), "{}", text(&m));
+}
+
+/// The new recipe's own channel, filled in a table under another extension. Catches one left where the engine never
+/// reads it, and a value of a second table left beside it.
+#[test]
+fn a_switch_collects_the_fill_of_the_channel_it_gains() {
+    for (st, to, key, role, recipe) in [
+        ("pbr_albedo", Subtype::SkinAlbedo, RFAOS, "fuzz", ""),
+        (
+            "skin_albedo",
+            Subtype::PbrAlbedo,
+            RMAOS,
+            "metallic",
+            "rfaos",
+        ),
+    ] {
+        let recipe = match recipe {
+            "" => String::new(),
+            r => format!("[files.\"{RFAOS}\"]\npacking.recipe = \"{r}\"\n"),
+        };
+        let more = typed(
+            st,
+            &format!(
+                "{recipe}[files.\"{key}.bmp\"]\npacking.fill.{role} = 5\n\
+                 [files.\"{key}.tga\"]\npacking.fill.{role} = 77\n"
+            ),
+        );
+        each_way(&["roughness.png"], &more, to, |m, way, _| {
+            assert_eq!(code(m, key, 1), Some(77), "{way} {key}: {}", text(m));
+            assert_eq!(text(m).matches("packing.fill").count(), 1, "{}", text(m));
+            assert!(m.dropped_fills.is_empty(), "{way}: {:?}", m.dropped_fills);
+        });
+    }
+}
+
+/// The recipe of a generated packed texture is its type. Catches a type written into its table, where the engine never
+/// reads it, from the panel or the model, and one that Copy settings carries to another texture.
+#[test]
+fn the_type_of_a_packed_texture_is_off_and_never_copied() {
+    const WHY: &str = "the type comes from what is packed into this texture";
+    let d = tempfile::tempdir().unwrap();
+    let stale = format!("[files.\"{IRON}.png\"]\nsubtype = \"gray\"\nresize = \"half\"\n");
+    let mut m = project(d.path(), &stale);
+    let before = text(&m);
+    for (what, edit) in [
+        (
+            "a pick",
+            (|m| m.set_field(IRON, "subtype", json!("height"))) as fn(&mut AppModel),
+        ),
+        ("a decision", |m| {
+            m.decide(IRON, Answer::Subtype(Subtype::Height))
+        }),
+    ] {
+        let logged = m.messages.entries().count();
+        edit(&mut m);
+        idle(&mut m);
+        assert_eq!(text(&m), before, "{what}");
+        let mut said = m.messages.entries().skip(logged);
+        assert!(said.any(|e| e.text == WHY), "{what}: no reason");
+    }
+    // The last clicked texture is the one the dialog copies from.
+    m.click_item(WALL, false, false);
+    m.click_item(IRON, true, false);
+    m.open_copy_settings();
+    let Some(Dialog::CopySettings { fields, .. }) = m.dialog.take() else {
+        panic!("premise: the resize is offered");
+    };
+    assert!(fields.iter().any(|f| f.0 == "resize"), "{fields:?}");
+    assert!(!fields.iter().any(|f| f.0 == "subtype"), "{fields:?}");
+    m.apply_copy_settings(IRON, &[WALL.to_string()], &["subtype".to_string()]);
+    idle(&mut m);
+    assert_eq!(text(&m), before, "the copy");
+    m.select_item(IRON);
+    let mut h = harness(m);
+    let row = h.get_by_role_and_label(Role::ComboBox, "Texture type");
+    assert!(row.accesskit_node().is_disabled(), "the row is off");
+    assert!(h.query_all_by_label(WHY).count() > 0, "the reason");
+    let at = row.rect().center().y;
+    let reset = h
+        .query_all_by_label("↺")
+        .find(|n| (n.rect().center().y - at).abs() < 8.0);
+    reset.expect("the row's reset").click();
+    h.run_steps(2);
+    let m = h.state_mut();
+    idle(m);
+    assert_eq!(
+        text(m),
+        before.replace("subtype = \"gray\"\n", ""),
+        "the reset"
+    );
+}
+
+/// Catches Clear recipe hidden by an `auto` in a table that sorts after the one with the recipe.
+#[test]
+fn an_auto_in_another_table_does_not_hide_clear_recipe() {
+    for name in [RMAOS, RFAOS] {
+        let d = tempfile::tempdir().unwrap();
+        let auto = format!("[files.\"{name}.tga\"]\npacking.recipe = \"auto\"\n");
+        let more = format!("[files.\"{name}\"]\npacking.recipe = \"rfaos\"\n{auto}");
+        let mut m = zinc_of(d.path(), &["metallic.png"], &more);
+        assert!(m.recipe_written(RMAOS), "{name}");
+        m.clear_packing_recipe(RMAOS);
+        idle(&mut m);
+        assert!(!text(&m).contains("packing.recipe"), "{}", text(&m));
+        let d = tempfile::tempdir().unwrap();
+        let m = zinc_of(d.path(), &["metallic.png"], &auto);
+        assert!(!m.recipe_written(RMAOS), "{name}: `auto` alone");
+    }
+}
+
+/// The notes of the fills a type change removed, one texture's or many. Catches **Undo this change** off right after the
+/// change, and one texture's note that erases another's.
+#[test]
+fn a_type_changes_removed_fills_are_listed_with_undo() {
+    use sdc_gui::model::bottom::{problems, Fix};
+    let rows = |m: &AppModel| -> Vec<(String, Option<Fix>)> {
+        let all = problems(m);
+        let of = all.iter().filter(|p| p.text.contains("fill removed"));
+        of.map(|p| (format!("{:?}: {}", p.at, p.text), p.fix.clone()))
+            .collect()
+    };
+    for bulk in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let fill = |k: &str| format!("[files.\"{k}\"]\npacking.fill.metallic = 9\n");
+        let more = typed("pbr_albedo", &(fill(RMAOS) + &fill(ROCK)));
+        let mut m = zinc_of(d.path(), &["roughness.png"], &more);
+        let before = text(&m);
+        // `iron` has no fill to lose and is written last.
+        let keys = if bulk {
+            vec![
+                ZINC.to_string(),
+                "pbr/rock.png".into(),
+                "pbr/iron.png".into(),
+            ]
+        } else {
+            vec![ZINC.to_string()]
+        };
+        if bulk {
+            let skin = json!(Subtype::SkinAlbedo);
+            m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(skin));
+            idle(&mut m);
+        } else {
+            retype(&mut m, Subtype::SkinAlbedo);
+        }
+        let got = rows(&m);
+        assert_eq!(got.len(), if bulk { 2 } else { 1 }, "{got:?}");
+        for (row, fix) in &got {
+            assert!(row.ends_with("metallic fill removed (RFAOS has no metallic channel)"));
+            assert_eq!(*fix, Some(Fix::UndoLast), "{row}");
+        }
+        let after = text(&m);
+        m.undo();
+        idle(&mut m);
+        assert_eq!((text(&m), rows(&m).len()), (before, 0));
+        m.redo();
+        idle(&mut m);
+        assert_eq!(text(&m), after);
+    }
+}
+
+/// A source whose alias has no extension names the output with its own. Catches a recipe left in force under that name
+/// after its fills moved.
+#[test]
+fn a_switch_finds_the_recipe_of_a_source_with_a_bare_alias() {
+    let d = tempfile::tempdir().unwrap();
+    let pbr = d.path().join("textures/pbr");
+    std::fs::create_dir_all(&pbr).unwrap();
+    grey(&pbr.join("source.png"));
+    let more = "[inputs.\"pbr/source.png\"]\nas = \"pbr/zinc_roughness\"\n[files.\"pbr/zinc.png\"]\nsubtype = \"skin_albedo\"\n\
+        [files.\"pbr/zinc_rfaos.png\"]\npacking.recipe = \"rfaos\"\npacking.fill.ao = 40\n";
+    let mut m = zinc_of(d.path(), &[], more);
+    landed(&m, RFAOS, "ao");
+    retype(&mut m, Subtype::PbrAlbedo);
+    landed(&m, RMAOS, "ao");
+    retype(&mut m, Subtype::SkinAlbedo);
+    landed(&m, RFAOS, "ao");
+}
+
+/// The shader pick itself changes which source names the output. Catches a fill moved to the name the old shader gives.
+#[test]
+fn a_shader_pick_that_changes_the_first_source_keeps_the_fill() {
+    use engine::shader::Shader;
+    let d = tempfile::tempdir().unwrap();
+    let more = "[files.\"pbr/zinc.png\"]\nsubtype = \"diffuse\"\n[files.\"pbr/zinc_rmaos\"]\npacking.fill.specular = 40\n\
+        [files.\"pbr/zinc_rfaos.tga\"]\nresize = \"half\"\n";
+    let mut m = zinc_of(d.path(), &["metallic.png", "ao.tga", "fuzz.png"], more);
+    let set = {
+        let views = sdc_gui::model::sets::views(&m);
+        let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
+        v.expect("premise: a set").id.clone()
+    };
+    m.set_shader(&set, Some(Shader::Default));
+    idle(&mut m);
+    landed(&m, RMAOS, "specular");
+    m.set_shader(&set, Some(Shader::AdvancedSkin));
+    idle(&mut m);
+    landed(&m, RFAOS, "specular");
+    m.set_shader(&set, Some(Shader::Default));
+    idle(&mut m);
+    landed(&m, RMAOS, "specular");
+}
+
+/// The hand-set fills of the roughness are in one table and its invert in another. Catches a type change judged by a
+/// first source that is not the engine's. Where the name without an extension is a file's too, it is refused whole.
+#[test]
+fn a_type_change_with_a_helper_in_two_tables_keeps_the_fill() {
+    let more = "[files.\"pbr/zinc_roughness\"]\nhelper.fills = [\"rmaos.r\", \"rfaos.r\"]\n\
+        [files.\"pbr/zinc_roughness.png\"]\nhelper.invert = true\n[files.\"pbr/zinc.png\"]\nsubtype = \"pbr_albedo\"\n\
+        [files.\"pbr/zinc_rmaos\"]\npacking.fill.specular = 40\n";
+    let ends = ["roughness.png", "ao.tga", "rfaos.tga"];
+    let d = tempfile::tempdir().unwrap();
+    let dormant = "[files.\"pbr/zinc_rfaos.tga\"]\nresize = \"half\"\n";
+    let mut m = zinc_of(d.path(), &ends[..2], &format!("{more}{dormant}"));
+    landed(&m, RMAOS, "specular");
+    retype(&mut m, Subtype::SkinAlbedo);
+    landed(&m, RFAOS, "specular");
+    retype(&mut m, Subtype::PbrAlbedo);
+    landed(&m, RMAOS, "specular");
+
+    let d = tempfile::tempdir().unwrap();
+    let alias = "[inputs.\"pbr/zinc_rfaos.tga\"]\nas = \"pbr/copper_rfaos.tga\"\n";
+    let mut m = zinc_of(d.path(), &ends, &format!("{more}{alias}"));
+    let before = text(&m);
+    retype(&mut m, Subtype::SkinAlbedo);
+    assert_eq!(text(&m), before);
+    landed(&m, RMAOS, "specular");
+    assert!(m.messages.entries().any(|e| e.text == NAME_TAKEN));
+}
+
+/// A pre-packed image keeps its own layout whatever the recipe says. Catches a type change refused, or fills moved, for a
+/// recipe the engine never reads. The names of the other output are a file's, so any switch would be refused.
+#[test]
+fn a_type_change_beside_a_pre_packed_image_moves_no_recipe() {
+    let types = [Subtype::SkinAlbedo, Subtype::PbrAlbedo];
+    for (own, other, [was, new]) in [
+        ("rfaos", "rmaos", types),
+        ("rmaos", "rfaos", [types[1], types[0]]),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let pbr = d.path().join("textures/pbr");
+        std::fs::create_dir_all(&pbr).unwrap();
+        for s in [own, other] {
+            RgbaImage::from_fn(16, 16, |x, _| Rgba([120, (x * 9) as u8, 200, 255]))
+                .save(pbr.join(format!("zinc_{s}.png")))
+                .unwrap();
+        }
+        let more = format!(
+            "[files.\"pbr/zinc.png\"]\nsubtype = {}\n[inputs.\"pbr/zinc_{other}.png\"]\nas = \"pbr/copper_{other}.png\"\n",
+            json!(was)
+        );
+        let mut m = zinc_of(d.path(), &["specular.png"], &more);
+        let packed = format!("pbr/zinc_{own}");
+        let is_packed = |m: &AppModel| {
+            let job = m.item(&packed).and_then(|i| i.job.as_ref());
+            job.is_some_and(|j| j.pack.is_some())
+        };
+        assert!(is_packed(&m), "premise: {own} from the image and the map");
+        let before = text(&m);
+        retype(&mut m, new);
+        let want = before.replace(&json!(was).to_string(), &json!(new).to_string());
+        assert_ne!(want, before);
+        assert_eq!(planned(&m, ZINC, "subtype"), json!(new), "{own}");
+        assert!(!text(&m).contains("packing"), "{}", text(&m));
+        assert!(is_packed(&m));
+    }
+}
+
+/// A table under another extension that no plan applies. Catches its fill taken for the landed one, which it sorts after,
+/// and one left behind for a later first source.
+#[test]
+fn a_switch_moves_the_fill_that_landed() {
+    let d = tempfile::tempdir().unwrap();
+    let more = "[files.\"pbr/zinc_rmaos.png\"]\npacking.fill.ao = 40\n[files.\"pbr/zinc_rmaos.tga\"]\npacking.fill.ao = 99\n\
+        [files.\"pbr/zinc_rfaos.tga\"]\npacking.recipe = \"rmaos\"\n";
+    let mut m = zinc_of(d.path(), &["roughness.png"], more);
+    landed(&m, RMAOS, "ao");
+    assert_eq!(m.set_packing_recipe(RMAOS, PackRecipe::Rfaos), None);
+    idle(&mut m);
+    landed(&m, RFAOS, "ao");
+    let one = "packing.fill.ao = 40\npacking.recipe = \"rfaos\"\n";
+    assert_eq!(text(&m).matches("packing.").count(), 2, "{}", text(&m));
+    let table = format!("[files.\"{RFAOS}\"]\n{one}");
+    assert!(text(&m).ends_with(&table), "{}", text(&m));
+}
+
+/// A set with no packed output, and one whose diffuse is spelled in another case than its map. Catches the recipe of the
+/// set whose name is the part before the dot read as theirs.
+#[test]
+fn a_recipe_is_never_read_from_the_name_before_the_dot() {
+    let d = tempfile::tempdir().unwrap();
+    let pbr = d.path().join("textures/pbr");
+    std::fs::create_dir_all(&pbr).unwrap();
+    let colour = RgbImage::from_pixel(16, 16, Rgb([120, 90, 90]));
+    colour.save(pbr.join("lead_rfaos.v2.png")).unwrap();
+    colour.save(pbr.join("Gold_rfaos.v2.png")).unwrap();
+    grey(&pbr.join("gold_rfaos.v2_roughness.png"));
+    let recipe = "packing.recipe = \"rfaos\"\n";
+    let of = |k: &str| format!("[files.\"pbr/{k}\"]\n{recipe}");
+    let more = of("lead_rfaos") + &of("gold_rfaos");
+    let read = |m: &AppModel, k: &str| m.explicit_recipe(&format!("pbr/{k}.v2_rfaos"));
+    let m = project(d.path(), &more);
+    for k in ["lead_rfaos", "Gold_rfaos"] {
+        assert_eq!(read(&m, k), PackRecipe::Auto, "{k}");
+    }
+    let own = of("lead_rfaos.v2_rfaos.png") + &of("gold_rfaos.v2_rfaos");
+    let m = project(d.path(), &(more + &own));
+    for k in ["lead_rfaos", "Gold_rfaos"] {
+        assert_eq!(read(&m, k), PackRecipe::Rfaos, "{k}");
+    }
 }
 
 /// The engine reads the recipe under the name of the first source `auto` packs (the metallic `.png`), and the fills under
-/// that of the recipe that is packed (the AO `.tga`). Catches a recipe looked up under the landed output's name, and
+/// that of the recipe that is packed (the AO `.tga`). Catches a recipe looked up under the landed output's name alone, and
 /// fills moved by a switch that does not land.
 #[test]
 fn a_recipe_is_found_under_the_name_the_engine_reads_it_by() {
-    let rmaos = "pbr/zinc_rmaos";
-    let rfaos = "pbr/zinc_rfaos";
+    let (rmaos, rfaos) = (RMAOS, RFAOS);
     let open = |dir: &Path, more: &str| zinc_of(dir, &["metallic.png", "ao.tga"], more);
     let shown = |m: &AppModel| [rmaos, rfaos].map(|k| m.item(k).is_some_and(|i| i.job.is_some()));
     let d = tempfile::tempdir().unwrap();
@@ -1128,10 +1861,14 @@ fn a_recipe_is_found_under_the_name_the_engine_reads_it_by() {
     m.clear_packing_recipe(rfaos);
     idle(&mut m);
     assert_eq!(shown(&m), [true, false], "{}", text(&m));
-    // The raw maps are known from the fast re-plan alone too.
+    // The set's own fast re-plan, before the full one.
     let d = tempfile::tempdir().unwrap();
     let mut m = open(d.path(), &more);
-    fast_only(&mut m, |m| m.set_field(IRON, "resize", json!("half")));
+    fast_only(&mut m, |m| m.set_field(ZINC, "resize", json!("half")));
+    assert_eq!(planned(&m, ZINC, "resize"), json!("half"), "its set landed");
+    assert_eq!(shown(&m), [false, true]);
+    assert_eq!(fill(&m, rfaos), json!(40));
+    assert_eq!(m.explicit_recipe(rfaos), PackRecipe::Rfaos);
     assert!(m.recipe_written(rfaos));
     assert_eq!(m.set_packing_recipe(rfaos, PackRecipe::Rmaos), None);
     m.hold_plan_results = false;

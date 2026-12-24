@@ -68,9 +68,9 @@ const WIDE_ROWS: f32 = 830.0;
 
 const THUMB: f32 = 56.0;
 /// Owner A1-5 (Note DQ2): the hover of the packed row's title on an Advanced Skin set that keeps `_rmaos` because
-/// it has no map `_rfaos` could be built from.
+/// `_rfaos` can't be built from its helpers.
 pub const KEEPS_RMAOS: &str =
-    "RMAOS, not RFAOS: RFAOS needs a roughness, glossiness or AO map, and this set has none.";
+    "RMAOS, not RFAOS: RFAOS can't be built with the helpers as they are assigned now.";
 
 /// The format combo (A5).
 pub(super) const COMBO_W: f32 = 96.0;

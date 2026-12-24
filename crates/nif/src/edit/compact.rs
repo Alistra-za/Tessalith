@@ -6,6 +6,7 @@
 //! interpolators, managers, sequences, palettes); their other fields only name source blocks. An appended block of
 //! a kind listed here is read whole; a reachable one of any other kind, a block that does not read, or a ref past
 //! the file stops the compaction (Err), and the caller exports the bytes as they are.
+use crate::blocks::{drop_blocks, i32_at};
 use crate::clips::read_text_keys;
 use crate::clips::{read_mttc, read_palette, read_sequence_out};
 use crate::ctrl::{
@@ -149,10 +150,6 @@ fn refs_of(h: &Header, b: &[u8], i: usize, root: Option<usize>) -> Result<Refs, 
     Ok(r)
 }
 
-fn i32_at(d: &[u8], at: usize) -> i32 {
-    i32::from_le_bytes(d[at..at + 4].try_into().unwrap())
-}
-
 /// `b` without the appended blocks (index >= `source_blocks`) that no kept block reaches, refs renumbered, unused
 /// block types dropped (leftover strings stay). Returns `b` unchanged when nothing is dropped. Err (the caller
 /// exports `b` as it is) when a block that must be scanned does not read or has a kind without a ref enumerator.
@@ -217,56 +214,5 @@ pub fn compact(b: &[u8], source_blocks: u32) -> Result<Vec<u8>, String> {
     if keep.iter().all(|&k| k) {
         return Ok(b.to_vec());
     }
-    // old index -> new index, kept blocks only
-    let mut new = vec![u32::MAX; n];
-    let mut next = 0u32;
-    for k in (0..n).filter(|&k| keep[k]) {
-        new[k] = next;
-        next += 1;
-    }
-    let renum = |r: i32| match usize::try_from(r) {
-        Ok(r) if r >= src => new[r] as i32,
-        _ => r,
-    };
-    // one pass over the kept blocks, one over the types (a hostile header lists up to 65535 types)
-    let mut used = vec![false; h.block_types.len()];
-    for k in (0..n).filter(|&k| keep[k]) {
-        used[h.type_index[k] as usize] = true;
-    }
-    let mut type_new = vec![0u16; used.len()];
-    let mut nt = 0u16;
-    for t in (0..used.len()).filter(|&t| used[t]) {
-        type_new[t] = nt;
-        nt += 1;
-    }
-    let strings_at =
-        h.prefix_end + 2 + h.block_types.iter().map(|t| 4 + t.len()).sum::<usize>() + 6 * n;
-    let mut out = b[..h.prefix_end].to_vec();
-    out[h.nblocks_at..h.nblocks_at + 4].copy_from_slice(&next.to_le_bytes());
-    out.extend(nt.to_le_bytes());
-    for t in (0..used.len()).filter(|&t| used[t]) {
-        out.extend((h.block_types[t].len() as u32).to_le_bytes());
-        out.extend(&h.block_types[t]);
-    }
-    for k in (0..n).filter(|&k| keep[k]) {
-        let raw = h.type_index_raw[k];
-        out.extend((type_new[(raw & 0x7FFF) as usize] | (raw & 0x8000)).to_le_bytes());
-    }
-    for k in (0..n).filter(|&k| keep[k]) {
-        out.extend(h.sizes[k].to_le_bytes());
-    }
-    out.extend_from_slice(&b[strings_at..h.data_start]);
-    for k in (0..n).filter(|&k| keep[k]) {
-        let mut d = b[h.offsets[k]..h.offsets[k] + h.sizes[k] as usize].to_vec();
-        for &at in &slots[k] {
-            let r = renum(i32_at(&d, at));
-            d[at..at + 4].copy_from_slice(&r.to_le_bytes());
-        }
-        out.extend(d);
-    }
-    out.extend((roots.len() as u32).to_le_bytes());
-    for r in &roots {
-        out.extend(renum(*r).to_le_bytes());
-    }
-    Ok(out)
+    Ok(drop_blocks(b, &h, &keep, &slots, &roots))
 }

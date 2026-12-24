@@ -217,7 +217,7 @@ impl AppModel {
         own.retain(|t| {
             matches!(
                 inputs.get(&t.to_lowercase()),
-                Some(InputMatch::Full(_) | InputMatch::Stem)
+                Some(InputMatch::Full(_) | InputMatch::Stem | InputMatch::Packed)
             )
         });
         self.edit("Helper role", move |p| {

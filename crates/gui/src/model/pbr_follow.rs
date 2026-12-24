@@ -6,10 +6,11 @@
 //! The switched members are recorded in `sdc-project.toml` (`[project] auto_pbr`), because `sdc.toml`'s
 //! `[files]` entries reject unknown keys. While `sdc-project.toml` is read-only (DECISIONS P8) the diffuse still
 //! changes but nothing propagates: there would be no way to find the members again to revert them.
+use super::fields::PACKED_TYPE;
 use super::items::Decision;
 use super::sets::{is_pbr_diffuse, locked_items, views, SetView, SlotFill, SlotKind};
 use super::AppModel;
-use engine::config::{PackRecipe, Subtype};
+use engine::config::{PackRecipe, RawMap, Subtype};
 use engine::presets::Provenance;
 use engine::shader::Shader;
 use serde_json::json;
@@ -63,6 +64,9 @@ impl AppModel {
 
     /// Change (`Some`) or reset (`None`) `key`'s sub-type, with the PBR follow-on for its set, as one step.
     pub(super) fn edit_subtype(&mut self, label: &str, key: &str, new: Option<Subtype>) {
+        if new.is_some() && self.packed_job(key).is_some() {
+            return self.refuse(key, "subtype", PACKED_TYPE);
+        }
         if let Some(why) = self.type_change_off(key, new, &|| self.view_index()) {
             return self.refuse(key, "subtype", why);
         }
@@ -87,7 +91,7 @@ impl AppModel {
 
     fn edit_subtype_step(&mut self, label: &str, key: &str, new: Option<Subtype>) {
         // Owner 2026-10-27 (Note DQ): a diffuse made Advanced skin takes its set's packed `_rmaos` to `_rfaos`, and one
-        // taken off it goes back, in the same step (`set_packing_recipe` keeps `_rmaos` when `_rfaos` cannot be built).
+        // taken off it goes back, in the same step (`set_packing_recipe` keeps the recipe when the other cannot be built).
         if let Some((packed, recipe)) = self.packed_recipe_follow(key, new, &|| self.view_index()) {
             self.batch_edit(label, |m| {
                 m.edit_subtype_alone(label, key, new);
@@ -133,10 +137,16 @@ impl AppModel {
         };
         let of_key = index.by_member.get(key).map(|&i| &index.views[i]);
         let v = of_key.filter(leads)?;
-        match v.slots.get(&SlotKind::Rmaos) {
-            Some(SlotFill::Own { item }) if item.ends_with(from) => Some((item.clone(), recipe)),
-            _ => None,
-        }
+        let Some(SlotFill::Own { item }) = v.slots.get(&SlotKind::Rmaos) else {
+            return None;
+        };
+        // A pre-packed image among the sources keeps its own layout: the engine reads no recipe then (CO109).
+        let sources = (self.packed_job(item).and_then(|j| j.pack.as_ref())).map(|p| &p.sources);
+        let pre_packed = sources
+            .into_iter()
+            .flatten()
+            .any(|s| s.role == RawMap::Rmaos);
+        (item.ends_with(from) && !pre_packed).then(|| (item.clone(), recipe))
     }
 
     fn edit_subtype_alone(&mut self, label: &str, key: &str, new: Option<Subtype>) {

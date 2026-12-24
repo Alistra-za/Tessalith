@@ -49,6 +49,15 @@ where
     out
 }
 
+/// `s` as a NIF stores it.
+pub fn win1252(s: &str) -> Result<Vec<u8>, String> {
+    let (b, _, bad) = encoding_rs::WINDOWS_1252.encode(s);
+    if bad {
+        return Err(format!("{s:?} cannot be written in Windows-1252"));
+    }
+    Ok(b.into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

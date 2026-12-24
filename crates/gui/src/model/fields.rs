@@ -1013,6 +1013,9 @@ pub const FLOW_FIELDS: [&str; 4] = [
 /// Why a packed normal's [`FLOW_FIELDS`] are off. The panel's hover names the file ([`packed_hover`]).
 pub const PACKED_LOCK: &str = "set by the flow packed into this texture";
 
+/// Note PU: why a packed output takes no Texture type: its recipe decides it, and the engine never reads the entry's.
+pub const PACKED_TYPE: &str = "the type comes from what is packed into this texture";
+
 /// Why a hand-picked Hair normal + flow's alpha fields are off.
 pub const FLOW_ALPHA_LOCK: &str = "blue and alpha hold the hair flow";
 
@@ -1294,6 +1297,7 @@ pub(crate) fn views_of(
             // The set's shader decided it: change the shader, not the row.
             let lock = flow_lock(job, field)
                 .or_else(|| field_lock(target, &job.profile, field))
+                .or((field == "subtype" && job.pack.is_some()).then_some(PACKED_TYPE))
                 .or((provenance == "shader:complex_grass" && field == "subtype")
                     .then_some("set by the set's Complex grass shader"))
                 .or((field == "alpha.parallax")

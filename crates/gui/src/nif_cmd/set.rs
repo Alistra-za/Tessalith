@@ -1,16 +1,21 @@
 //! `set`: scripted edits of many NIFs into another folder. No input is ever written, and a file is changed whole or
 //! not at all.
-use super::files::{collect, linked_below, record_of, resolved, Input};
+use super::blocks::{in_range, twice};
+use super::files::{collect, Input};
+use super::out::{kept, no_clash, real_output, usage, write, WriteTo};
 use super::rows::{BlockRow, Done, Finding, Row, SetState, Usage};
-use super::{guarded, read, Tally};
-use crate::ui::header::display_path;
+use super::{guarded, named_files, nodes, read, Tally};
 use engine::api::CancelToken;
-use engine::publish::{link_at, observe, path_key, publish, Claim, Observation, Outcome};
-use nif::edit::assign::{self, Assignment, Lacks, What};
+use nif::edit::assign::{self, Assignment, Lacks, Step, What};
 use nif::edit::validate::{validate, Level};
-use nif::edit::{apply, Outcome as OpOutcome, Owner};
+use nif::edit::{apply, Outcome, Owner};
 use nif::header::Header;
-use nif::model::{read_model, NifModel};
+use nif::model::{read_model, NifModel, ShapeModel};
+use nif::net::read_net;
+use nif::rename::{rename, NameNote};
+use nif::schema::{self, SetError};
+use nif::text::lossy;
+use nif::write::NifDoc;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -19,8 +24,12 @@ pub struct SetRequest {
     pub inputs: Vec<PathBuf>,
     pub recursive: bool,
     pub out: PathBuf,
-    /// Exact names; empty for every shape.
+    /// Exact names. Without these and `nodes` every shape is meant.
     pub shapes: Vec<String>,
+    /// Exact names.
+    pub nodes: Vec<String>,
+    /// One block of one file; the assignments are `path=value` then, by the paths `dump` shows.
+    pub block: Option<u32>,
     /// `name=value`, run in this order.
     pub assignments: Vec<String>,
     pub dry_run: bool,
@@ -28,13 +37,6 @@ pub struct SetRequest {
     pub overwrite: bool,
     /// Write a file although the change adds an error.
     pub allow_errors: bool,
-}
-
-fn usage<T>(text: String) -> Result<T, Usage> {
-    Err(Usage {
-        text,
-        ..Usage::default()
-    })
 }
 
 /// One [`Row::Set`] per file. Everything that can be refused for the whole command is refused before the first write.
@@ -46,15 +48,26 @@ pub fn set(
     if req.assignments.is_empty() {
         return usage("nothing to set: give at least one name=value".into());
     }
-    let parsed = req.assignments.iter().map(|a| assign::parse(a));
-    let assignments = parsed.collect::<Result<Vec<_>, _>>().map_err(|e| Usage {
-        text: e.text,
-        word: e.word,
-        known: e.known,
-    })?;
-    let out = real_output(req)?;
+    let what = match req.block {
+        Some(block) => Change::Block(block, paths(req)?),
+        None => Change::Named(named(req)?),
+    };
+    let out = real_output(&req.out, &req.inputs)?;
     let (files, failed) = collect(&req.inputs, req.recursive)?;
-    no_clash(req, &out, &files)?;
+    no_clash(&req.out, &out, &files, &files)?;
+    let to = WriteTo {
+        out: req.out.clone(),
+        dry_run: req.dry_run,
+        overwrite: req.overwrite,
+        allow_errors: req.allow_errors,
+    };
+    if let Some(block) = req.block {
+        // A file that doesn't read is a row like any other.
+        let h = std::fs::read(&files[0].path).ok();
+        if let Some(h) = h.and_then(|b| Header::parse(&b).ok()) {
+            in_range(&files[0].path, &h, block)?;
+        }
+    }
     let mut tally = Tally::default();
     for r in failed {
         tally.count(&r);
@@ -65,7 +78,7 @@ pub fn set(
             tally.0.cancelled = true;
             break;
         }
-        let r = guarded(|| one(req, &assignments, &out, &file)).unwrap_or_else(|why| {
+        let r = guarded(|| one(req, &to, &what, &out, &file)).unwrap_or_else(|why| {
             let path = file.path.display().to_string();
             Row::Failed { path, why }
         });
@@ -76,88 +89,65 @@ pub fn set(
     Ok(tally.done())
 }
 
-/// `-o` with its links resolved. Refused: a file, an input folder, and a folder below one, which the next run would
-/// take for input.
-fn real_output(req: &SetRequest) -> Result<PathBuf, Usage> {
-    let shown = req.out.display();
-    if req.out.as_os_str().is_empty() {
-        return usage("name the output folder".into());
-    }
-    let out = resolved(&req.out).map_err(|e| Usage {
-        text: format!("{shown}: {e}"),
-        ..Usage::default()
-    })?;
-    if std::fs::metadata(&out).is_ok_and(|m| !m.is_dir()) {
-        return usage(format!("{shown}: the output is a file, not a folder"));
-    }
-    let key = path_key(&out);
-    for input in req.inputs.iter().filter(|i| i.is_dir()) {
-        // An input that can't be resolved can't be read either: `collect` names it.
-        let Ok(real) = std::fs::canonicalize(input) else {
-            continue;
-        };
-        let input_key = path_key(&real);
-        let below = format!("{}/", input_key.trim_end_matches('/'));
-        if key == input_key || key.starts_with(&below) {
-            return usage(format!(
-                "{shown}: the output is in the input folder {}; choose a folder outside it",
-                input.display()
-            ));
-        }
-    }
-    Ok(out)
+/// What a request asks of a file.
+enum Change {
+    Named(Vec<Assignment>),
+    /// Path and value.
+    Block(u32, Vec<(String, String)>),
 }
 
-/// Refuses two files for one output, and an output that is an input. Names that differ in case only are one name.
-fn no_clash(req: &SetRequest, out: &Path, files: &[Input]) -> Result<(), Usage> {
-    // An input that is a link counts at its own place too.
-    let own = |f: &Input| {
-        let full = std::path::absolute(&f.path).ok()?;
-        Some(resolved(full.parent()?).ok()?.join(full.file_name()?))
-    };
-    let real = |f: &Input| std::fs::canonicalize(&f.path).ok();
-    let places = files.iter().flat_map(|f| [own(f), real(f)]).flatten();
-    let inputs: HashSet<String> = places.map(|p| path_key(&p)).collect();
-    let mut taken: HashMap<String, &Input> = HashMap::new();
-    for f in files {
-        let key = path_key(&out.join(&f.rel));
-        let to = req.out.join(&f.rel);
-        if inputs.contains(&key) {
-            return usage(format!(
-                "{}: the output is an input file; choose another output folder",
-                to.display()
-            ));
-        }
-        if let Some(first) = taken.insert(key, f) {
-            return usage(format!(
-                "{} and {} would both be written to {}",
-                first.path.display(),
-                f.path.display(),
-                to.display()
-            ));
-        }
+fn named(req: &SetRequest) -> Result<Vec<Assignment>, Usage> {
+    let parsed = req.assignments.iter().map(|a| assign::parse(a));
+    let v = parsed.collect::<Result<Vec<_>, _>>().map_err(|e| Usage {
+        text: e.text,
+        word: e.word,
+        known: e.known,
+    })?;
+    let renames = v.iter().any(|a| matches!(a.what, What::Name(_)));
+    if renames && req.shapes.is_empty() && req.nodes.is_empty() {
+        return usage("a new name needs the shape or node that gets it".into());
     }
-    Ok(())
+    Ok(v)
+}
+
+fn paths(req: &SetRequest) -> Result<Vec<(String, String)>, Usage> {
+    if !req.shapes.is_empty() || !req.nodes.is_empty() {
+        return usage("give a block, or shapes and nodes, not both".into());
+    }
+    let [file] = req.inputs.as_slice() else {
+        return usage("a block number is for one file; name one .nif file".into());
+    };
+    named_files(&[file])?;
+    let split = |a: &String| match a.split_once('=') {
+        Some((path, value)) => Ok((path.trim().to_string(), value.to_string())),
+        None => usage(format!("{a}: not of the form path=value")),
+    };
+    req.assignments.iter().map(split).collect()
 }
 
 fn one(
     req: &SetRequest,
-    assignments: &[Assignment],
+    to: &WriteTo,
+    what: &Change,
     out: &Path,
     file: &Input,
 ) -> Result<Row, String> {
     let dest = out.join(&file.rel);
     // Looked at before the edit, so that a file that appears or changes meanwhile is kept.
-    let kept = kept(out, &dest, req.overwrite)?;
+    let kept = kept(out, &dest, to.overwrite)?;
     let b = std::fs::read(&file.path).map_err(|e| e.to_string())?;
     let source = read_model(&b).map_err(|e| e.to_string())?;
-    let edited = edit(&b, &source, &req.shapes, assignments)?;
+    let edited = match what {
+        Change::Named(assignments) => edit(&b, &source, req, assignments)?,
+        Change::Block(block, values) => edit_block(&b, *block, values)?,
+    };
     let row = |state, changes, findings| Row::Set {
         path: file.path.display().to_string(),
         out: req.out.join(&file.rel).display().to_string(),
         state,
         changes,
         skipped: edited.skipped.clone(),
+        notes: edited.notes.clone(),
         findings,
     };
     if edited.bytes == b {
@@ -165,161 +155,249 @@ fn one(
     }
     let d = nif::diff::diff(&b, &edited.bytes).map_err(|e| e.to_string())?;
     let changes: Vec<BlockRow> = read::block_rows(d.blocks);
+    if let Some(why) = lost(&b, &edited.bytes)? {
+        return Ok(row(SetState::Refused(why), changes, vec![]));
+    }
     let findings = new_errors(&source, &edited.bytes)?;
-    if !findings.is_empty() && !req.allow_errors {
-        let state = SetState::Refused("the change adds an error the file didn't have".into());
-        return Ok(row(state, changes, findings));
-    }
-    let first = match kept {
-        Looked::Kept(why) => return Ok(row(SetState::Kept(why), changes, findings)),
-        Looked::Free(first) => first,
-    };
-    if req.dry_run {
-        return Ok(row(SetState::WouldWrite, changes, findings));
-    }
-    let claim = Claim {
-        any: req.overwrite,
-        no_clobber: !req.overwrite,
-        ..Claim::default()
-    };
-    let state = match publish(&dest, &edited.bytes, &claim, Some(first)) {
-        Ok(Outcome::Done { .. }) => SetState::Written,
-        Ok(Outcome::NotWritten(n)) => SetState::Kept(n.reason.to_string()),
-        Err(e) => return Err(e.to_string()),
-    };
+    let state = write(to, &dest, kept, &edited.bytes, !findings.is_empty())?;
     Ok(row(state, changes, findings))
 }
 
-enum Looked {
-    Kept(String),
-    Free(Observation),
-}
-
-/// A resolved path has Windows' `\\?\` prefix, which nobody typed.
-fn shown(p: &Path) -> String {
-    display_path(&p.display().to_string()).into_owned()
-}
-
-/// What is at the output, and whether it stays.
-fn kept(out: &Path, dest: &Path, overwrite: bool) -> Result<Looked, String> {
-    if let Some(link) = linked_below(out, dest) {
-        let why = format!("{} is a link; nothing is written through it", shown(&link));
-        return Ok(Looked::Kept(why));
-    }
-    if let Some(record) = record_of(dest) {
-        let why = format!(
-            "Tessalith exported this NIF from an edit ({}); change it in the GUI",
-            shown(&record)
-        );
-        return Ok(Looked::Kept(why));
-    }
-    if link_at(dest).is_ok_and(|l| l) {
-        return Ok(Looked::Kept(
-            "a link is there, which is never replaced".into(),
-        ));
-    }
-    if dest.is_dir() {
-        return Err(format!("{} is a folder", shown(dest)));
-    }
-    Ok(match observe(dest) {
-        Observation::Absent => Looked::Free(Observation::Absent),
-        Observation::Unreadable(e) => Looked::Kept(format!("what is there can't be read ({e})")),
-        seen if overwrite => Looked::Free(seen),
-        _ => Looked::Kept("a file is there already; --overwrite replaces it".into()),
-    })
-}
-
+#[derive(Default)]
 struct Edited {
     bytes: Vec<u8>,
     skipped: Vec<String>,
+    notes: Vec<String>,
 }
 
-fn shape_label(m: &NifModel, shape: u32) -> String {
-    match m.shape(shape).and_then(|s| s.name.as_deref()) {
-        Some(n) => n.to_string(),
-        None => format!("shape {shape}"),
+/// The name of a shape or node for a message.
+fn label(h: &Header, b: &[u8], block: u32) -> String {
+    let name = read_net(h, b, block as usize)
+        .ok()
+        .and_then(|n| h.string(n.name));
+    match name.map(lossy).filter(|n| !n.is_empty()) {
+        Some(n) => n,
+        None => format!("block {block}"),
     }
 }
 
-/// `assignments` on the shapes `names` (every shape when empty), each on the bytes the last one made. An `Err` leaves
-/// the whole file as it was.
+/// `values` of one block, by their paths.
+fn edit_block(b: &[u8], block: u32, values: &[(String, String)]) -> Result<Edited, String> {
+    let mut doc = NifDoc::open(b).map_err(|e| e.to_string())?;
+    for (path, value) in values {
+        schema::set(&mut doc, block, path, value).map_err(|e| match &e {
+            SetError::Path(p) if !p.known.is_empty() => {
+                format!("{path}: {e}; it has {}", p.known.join(", "))
+            }
+            _ => format!("{path}: {e}"),
+        })?;
+    }
+    Ok(Edited {
+        bytes: doc.bytes(),
+        ..Edited::default()
+    })
+}
+
+/// The shapes and nodes the request names; every shape when it names none.
+fn chosen(b: &[u8], source: &NifModel, req: &SetRequest) -> Result<Vec<u32>, String> {
+    let h = Header::parse(b).map_err(|e| e.to_string())?;
+    // None for a block without a name, which an empty name must not find.
+    type Object = (u32, Option<String>);
+    let shapes: Vec<Object> = source
+        .shapes
+        .iter()
+        .map(|s| (s.block, s.name.as_deref().map(str::to_string)))
+        .collect();
+    let nodes: Vec<Object> = nodes(&h)
+        .map(|i| {
+            let name = read_net(&h, b, i as usize)
+                .ok()
+                .and_then(|n| h.string(n.name));
+            (i, name.map(lossy))
+        })
+        .collect();
+    if req.shapes.is_empty() && req.nodes.is_empty() {
+        return match shapes.is_empty() {
+            true => Err("the file has no shapes".into()),
+            false => Ok(shapes.into_iter().map(|s| s.0).collect()),
+        };
+    }
+    let mut out = vec![];
+    for (kind, names, all) in [("shape", &req.shapes, shapes), ("node", &req.nodes, nodes)] {
+        let all: Vec<Object> = all
+            .into_iter()
+            .filter(|x| x.1.as_deref() != Some(""))
+            .collect();
+        let has = |x: &Object, n: &String| x.1.as_ref() == Some(n);
+        if let Some(n) = names.iter().find(|n| !all.iter().any(|x| has(x, n))) {
+            return Err(format!("no {kind} is named {n}"));
+        }
+        let named = all.iter().filter(|x| names.iter().any(|n| has(x, n)));
+        out.extend(named.map(|x| x.0));
+    }
+    Ok(out)
+}
+
+/// `assignments` on the shapes and nodes the request means, each on the bytes the last one made. An `Err` leaves the
+/// whole file as it was.
 fn edit(
     b: &[u8],
     source: &NifModel,
-    names: &[String],
+    req: &SetRequest,
     assignments: &[Assignment],
 ) -> Result<Edited, String> {
-    let has = |n: &String| source.shapes.iter().any(|s| s.name.as_deref() == Some(n));
-    if let Some(n) = names.iter().find(|n| !has(n)) {
-        return Err(format!("no shape is named {n}"));
-    }
-    let wanted = |n: Option<&str>| names.is_empty() || names.iter().any(|w| n == Some(w));
-    let shapes: Vec<u32> = source
-        .shapes
-        .iter()
-        .filter(|s| wanted(s.name.as_deref()))
-        .map(|s| s.block)
-        .collect();
-    if shapes.is_empty() {
-        return Err("the file has no shapes".into());
-    }
+    let objects = chosen(b, source, req)?;
+    let chosen_set: HashSet<u32> = objects.iter().copied().collect();
+    let by_name = !req.shapes.is_empty() || !req.nodes.is_empty();
     let mut bytes = b.to_vec();
-    let mut skipped = vec![];
+    let (mut skipped, mut notes) = (vec![], vec![]);
+    let mut noted = HashSet::new();
+    let mut note = |n: String| {
+        if noted.insert(n.clone()) {
+            notes.push(n);
+        }
+    };
     for a in assignments {
+        if let What::Name(new) = &a.what {
+            // All at once: one of two blocks with the same name can't be renamed alone.
+            let r = rename(&bytes, &objects, new).map_err(|e| format!("{}: {e}", a.name))?;
+            bytes = r.bytes;
+            r.notes.iter().for_each(|n| note(name_note(n)));
+            continue;
+        }
+        let shared = |name: &str, other: String| {
+            format!(
+                "{name}: {other} uses the same block, so {} would change there too",
+                a.name
+            )
+        };
+        let is_chosen = |u: &u32| chosen_set.contains(u);
         let mut lacking = vec![];
-        for &shape in &shapes {
-            let h = Header::parse(&bytes).map_err(|e| e.to_string())?;
-            let m = read_model(&bytes).map_err(|e| e.to_string())?;
-            let label = shape_label(&m, shape);
-            let ops = match assign::ops(&h, &bytes, &m, shape, a) {
-                Ok(ops) => ops,
-                Err(l) => {
-                    lacking.push(format!("{label}: {}", lacks_text(&l)));
+        // The shapes the editor's operations are for: these can add blocks, so each needs a fresh look at the file.
+        let mut by_ops = vec![];
+        let h = Header::parse(&bytes).map_err(|e| e.to_string())?;
+        let m = read_model(&bytes).map_err(|e| e.to_string())?;
+        let mut doc = NifDoc::open(&bytes).map_err(|e| e.to_string())?;
+        let mut any = false;
+        // Shader, and a shape that nobody chose and that uses it.
+        let not_chosen = m.shapes.iter().filter(|s| !is_chosen(&s.block));
+        let others: HashMap<u32, u32> = not_chosen
+            .filter_map(|s| Some((s.shader?, s.block)))
+            .collect();
+        for &object in &objects {
+            let name = label(&h, &bytes, object);
+            let (block, values) = match assign::step(&h, &bytes, &m, object, a) {
+                Ok(Step::Ops(_)) => {
+                    by_ops.push(object);
                     continue;
                 }
+                Ok(Step::Values(block, values)) => (block, values),
+                Err(l) => {
+                    lacking.push(format!("{name}: {}", lacks_text(&l)));
+                    continue;
+                }
+            };
+            let mut changes = false;
+            for (path, value) in values {
+                let set = schema::set(&mut doc, block, path, &value);
+                changes |= set.map_err(|e| format!("{name}: {}: {e}", a.name))?;
+            }
+            if !changes {
+                continue;
+            }
+            any = true;
+            if let Some(other) = others.get(&block).filter(|_| block != object) {
+                return Err(shared(&name, label(&h, &bytes, *other)));
+            }
+            let moves = matches!(a.what, What::Object { .. } | What::Rotation(_));
+            if moves && skinned(&h, &bytes, object) {
+                note(format!(
+                    "{name}: a skinned shape is placed by its bones, so its own place, rotation and scale do nothing"
+                ));
+            }
+        }
+        let new = any.then(|| doc.bytes());
+        bytes = new.unwrap_or(bytes);
+        for object in by_ops {
+            let h = Header::parse(&bytes).map_err(|e| e.to_string())?;
+            let m = read_model(&bytes).map_err(|e| e.to_string())?;
+            let name = label(&h, &bytes, object);
+            let Ok(Step::Ops(ops)) = assign::step(&h, &bytes, &m, object, a) else {
+                return Err(format!("{name}: {} can't be set", a.name));
             };
             if ops.is_empty() {
                 continue;
             }
-            if let Some(other) = other_user(&m, shape, &shapes, a) {
-                let other = shape_label(&m, other);
-                return Err(format!(
-                    "{label}: {other} uses the same block, so {} would change there too",
-                    a.name
-                ));
+            // Before the editor's own refusal, which doesn't name the other shape.
+            if let Some(other) = users(&m, object, a).into_iter().find(|u| !is_chosen(u)) {
+                return Err(shared(&name, label(&h, &bytes, other)));
             }
             let r = apply(&bytes, &ops).map_err(|e| e.to_string())?;
             for o in &r.outcomes {
-                if let OpOutcome::Conflict(why) | OpOutcome::Refused(why) = o {
-                    return Err(format!("{label}: {}: {why}", a.name));
+                if let Outcome::Conflict(why) | Outcome::Refused(why) = o {
+                    return Err(format!("{name}: {}: {why}", a.name));
                 }
             }
             bytes = r.bytes;
         }
-        if lacking.len() == shapes.len() || (!names.is_empty() && !lacking.is_empty()) {
+        if lacking.len() == objects.len() || (by_name && !lacking.is_empty()) {
             return Err(lacking.swap_remove(0));
         }
         skipped.extend(lacking);
     }
-    Ok(Edited { bytes, skipped })
+    Ok(Edited {
+        bytes,
+        skipped,
+        notes,
+    })
+}
+
+fn skinned(h: &Header, b: &[u8], shape: u32) -> bool {
+    let links = schema::links(h, b, shape as usize);
+    let skin = |l: &schema::Link| matches!(l.field, "Skin" | "Skin Instance") && l.to >= 0;
+    links.is_ok_and(|l| l.refs.iter().any(skin))
 }
 
 fn lacks_text(l: &Lacks) -> String {
     match l {
-        Lacks::Shader => "has no lighting shader".into(),
+        Lacks::Shader => "has no lighting or effect shader".into(),
         Lacks::Alpha => "has no alpha property".into(),
         Lacks::Field(n) => format!("has no {n}"),
     }
 }
 
-/// A shape outside `chosen` that uses the block `a` changes.
-fn other_user(m: &NifModel, shape: u32, chosen: &[u32], a: &Assignment) -> Option<u32> {
-    let s = m.shape(shape)?;
-    let users = match a.what {
-        What::Fields(Owner::Alpha, _) => &m.alphas.get(&s.alpha?)?.prop.users,
-        _ => &m.lighting.get(&s.shader?)?.prop.users,
+fn name_note(n: &NameNote) -> String {
+    match n {
+        NameNote::Twice(name) => twice(name),
+        NameNote::Bone { name, skin } => format!(
+            "{name}: the skin in block {skin} uses it; the game looks for a bone of that name in the skeleton"
+        ),
+        NameNote::Outside(text) => format!("{text}: may use the old name, and is not looked at"),
+    }
+}
+
+/// The shapes that use the block of a lighting shader or alpha that `a` changes.
+fn users(m: &NifModel, shape: u32, a: &Assignment) -> Vec<u32> {
+    let of = |s: &ShapeModel| match a.what {
+        What::Fields(Owner::Alpha, _) => Some(m.alphas.get(&s.alpha?)?.prop.users.clone()),
+        _ => Some(m.lighting.get(&s.shader?)?.prop.users.clone()),
     };
-    users.iter().copied().find(|u| !chosen.contains(u))
+    m.shape(shape).and_then(of).unwrap_or_default()
+}
+
+/// A block that could be read before and can't be now. There is none unless this code has a bug.
+fn lost(old: &[u8], new: &[u8]) -> Result<Option<String>, String> {
+    let head = |b: &[u8]| Header::parse(b).map_err(|e| e.to_string());
+    let (ho, hn) = (head(old)?, head(new)?);
+    for i in 0..hn.sizes.len() {
+        let readable = i >= ho.sizes.len() || schema::links(&ho, old, i).is_ok();
+        if let (true, Err(e)) = (readable, schema::links(&hn, new, i)) {
+            return Ok(Some(format!(
+                "block {i} of the changed file can't be read: {e}"
+            )));
+        }
+    }
+    Ok(None)
 }
 
 /// The errors of `edited` that `source` doesn't have at the same place. Not `validate::new_errors`, which also blocks

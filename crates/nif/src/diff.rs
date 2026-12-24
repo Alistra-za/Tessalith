@@ -2,9 +2,10 @@
 use crate::edit::assign::block_fields;
 use crate::header::Header;
 use crate::model::read_model;
+use crate::schema::{changed, leaves, read};
 use crate::text::lossy;
 use crate::NifError;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// A field with its old and new value; `None` where a file doesn't have it.
 pub type FieldChange = (String, Option<String>, Option<String>);
@@ -17,9 +18,10 @@ pub enum Change {
     Kind {
         was: String,
     },
-    /// The named fields that differ. Bytes without a name may differ too.
+    /// The fields that differ, by the names scripted edits have for them. Others may differ too. When none of those
+    /// does: by their paths in the block.
     Fields(Vec<FieldChange>),
-    /// The bytes differ and no named field does.
+    /// The bytes differ, and which fields do can't be said, or there are too many.
     Bytes {
         was: u32,
         now: u32,
@@ -40,6 +42,10 @@ pub struct NifDiff {
     pub strings_added: Vec<String>,
     pub strings_removed: Vec<String>,
 }
+
+/// Fields listed by path at most, and the size of a block that is looked at that way.
+const MANY: usize = 32;
+const WHOLE: u32 = 1 << 20;
 
 /// Compares two whole files.
 ///
@@ -66,10 +72,23 @@ pub fn diff(old: &[u8], new: &[u8]) -> Result<NifDiff, NifError> {
                     block_fields(&ho, old, &mo, i as u32),
                     block_fields(&hn, new, &mn, i as u32),
                 );
-                let change = match fields.is_empty() {
-                    true => Change::Bytes { was, now: size },
-                    false => Change::Fields(fields),
+                let any = || {
+                    let nodes = |h: &Header, b: &[u8], n: u32| {
+                        (n <= WHOLE).then(|| read(h, b, i, usize::MAX))?.ok()
+                    };
+                    let (vo, vn) = (nodes(&ho, old, was)?, nodes(&hn, new, size)?);
+                    let (so, sn) = (&ho.strings[..], &hn.strings[..]);
+                    let f = match changed((so, &vo), (sn, &vn), MANY) {
+                        Some(v) => v
+                            .into_iter()
+                            .map(|(p, a, b)| (p, Some(a), Some(b)))
+                            .collect(),
+                        None => field_changes(leaves(so, &vo), leaves(sn, &vn)),
+                    };
+                    (1..=MANY).contains(&f.len()).then_some(f)
                 };
+                let named = (!fields.is_empty()).then_some(fields).or_else(any);
+                let change = named.map_or(Change::Bytes { was, now: size }, Change::Fields);
                 (kind(&hn), change)
             }
         };
@@ -90,14 +109,15 @@ pub fn diff(old: &[u8], new: &[u8]) -> Result<NifDiff, NifError> {
 
 /// The old block's names in order, then the ones only the new block has.
 fn field_changes(old: Vec<(String, String)>, new: Vec<(String, String)>) -> Vec<FieldChange> {
-    let find = |v: &[(String, String)], n: &str| v.iter().find(|x| x.0 == n).map(|x| x.1.clone());
+    let index = |v: &[(String, String)]| -> HashMap<String, String> { v.iter().cloned().collect() };
+    let (by_old, by_new) = (index(&old), index(&new));
     let changed = old.iter().filter_map(|(n, was)| {
-        let now = find(&new, n);
+        let now = by_new.get(n).cloned();
         (now.as_ref() != Some(was)).then(|| (n.clone(), Some(was.clone()), now))
     });
     let added = new
         .iter()
-        .filter(|(n, _)| old.iter().all(|x| x.0 != *n))
+        .filter(|(n, _)| !by_old.contains_key(n))
         .map(|(n, now)| (n.clone(), None, Some(now.clone())));
     changed.chain(added).collect()
 }

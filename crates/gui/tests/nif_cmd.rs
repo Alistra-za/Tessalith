@@ -2,11 +2,11 @@
 #[path = "../../nif/tests/builder/mod.rs"]
 mod builder;
 
-use builder::scenes;
+use builder::{scenes, Nif, W};
 use engine::api::CancelToken;
 use nif::edit::assign;
 use sdc_gui::nif_cmd::rows::*;
-use sdc_gui::nif_cmd::{check, diff, info, set, SetRequest};
+use sdc_gui::nif_cmd::{check, copy, diff, dump, info, remove, set, SetRequest, WriteTo};
 use std::path::{Path, PathBuf};
 
 /// `b` with `text` set on its first shape.
@@ -26,6 +26,7 @@ fn put(dir: &Path, rel: &str, b: &[u8]) -> PathBuf {
     p
 }
 
+type Run<'a> = dyn Fn(&mut dyn FnMut(Row)) -> Result<Done, Usage> + 'a;
 type Command = fn(&[PathBuf], bool, &CancelToken, &mut dyn FnMut(Row)) -> Result<Done, Usage>;
 
 fn run(f: Command, inputs: &[&Path], recursive: bool) -> (Done, Vec<Row>) {
@@ -44,7 +45,9 @@ fn paths(rows: &[Row]) -> Vec<String> {
             Row::Info(i) => i.path.clone(),
             Row::Check { path, .. } | Row::Failed { path, .. } => path.clone(),
             Row::Diff { new, .. } => new.clone(),
-            Row::Set { path, .. } => path.clone(),
+            Row::Set { path, .. } | Row::Block { path, .. } | Row::Blocks { path, .. } => {
+                path.clone()
+            }
         })
         .collect()
 }
@@ -153,12 +156,8 @@ fn info_shows_what_set_takes() {
     let has = |n: &str, v: &str| s.fields.iter().any(|f| f.name == n && f.value == v);
     assert!(has("env_map_scale", "0.75") && has("flag.Own_Emit", "on"));
     assert!(has("shader_type", "Environment Map"));
-    let h = nif::header::Header::parse(&b).unwrap();
-    let m = nif::model::read_model(&b).unwrap();
-    for f in &s.fields {
-        let a = assign::parse(&format!("{}={}", f.name, f.value)).unwrap();
-        assert_eq!(assign::ops(&h, &b, &m, 0, &a), Ok(vec![]));
-    }
+    let names: Vec<&str> = i.nodes.iter().map(|n| &*n.kind).collect();
+    assert_eq!(names, Vec::<&str>::new());
 }
 
 #[test]
@@ -400,6 +399,15 @@ fn every_row_makes_the_json_round_trip() {
     rows.extend(run(check, &[d.path()], false).1);
     let (a, b) = (d.path().join("00.nif"), d.path().join("04.nif"));
     diff(&a, &b, &mut |r| rows.push(r)).unwrap();
+    rows.extend(run_dump(&b, None, false).1);
+    let two = put(d.path(), "two/a.nif", &scenes::two(100));
+    let to = into(&d.path().join("out"));
+    remove(&two, 1, &to, &mut |r| rows.push(r)).unwrap();
+    let two = std::fs::read(&two).unwrap();
+    let both = |r: &mut SetRequest| r.shapes = vec!["A".into(), "B".into()];
+    let named = set_one(&two, &["name=C"], both).1;
+    assert_eq!(notes(&named).len(), 1);
+    rows.push(named);
     assert!(rows.len() > 60);
     for r in rows {
         let text = serde_json::to_string(&r).unwrap();
@@ -449,7 +457,7 @@ fn state(r: &Row) -> &SetState {
 fn fields(b: &[u8], block: u32) -> Vec<(String, String)> {
     let h = nif::header::Header::parse(b).unwrap();
     let m = nif::model::read_model(b).unwrap();
-    assign::shape_fields(&h, b, &m, block)
+    assign::object_fields(&h, b, &m, block)
 }
 
 fn value(b: &[u8], block: u32, name: &str) -> Option<String> {
@@ -954,4 +962,846 @@ fn a_folder_link_named_like_a_mesh_is_no_mesh() {
     }
     let (done, rows) = run(info, &[&d.path().join("in")], true);
     assert_eq!((done.exit_code, rows.len()), (0, 1), "{rows:?}");
+}
+
+fn run_dump(file: &Path, block: Option<u32>, full: bool) -> (Done, Vec<Row>) {
+    let mut rows = vec![];
+    let done = dump(file, block, full, &CancelToken::default(), &mut |r| {
+        rows.push(r)
+    })
+    .unwrap();
+    (done, rows)
+}
+
+/// `(number, type, reason, fields)` of a dumped block.
+fn dumped(r: &Row) -> (u32, &str, Option<&str>, &[DumpField]) {
+    match r {
+        Row::Block {
+            block,
+            kind,
+            raw,
+            fields,
+            ..
+        } => (*block, kind, raw.as_deref(), fields),
+        r => panic!("{r:?}"),
+    }
+}
+
+/// The field `path` (`Name`, or `Name.Name`) of a dumped block.
+fn field<'a>(v: &'a [DumpField], path: &str) -> &'a DumpField {
+    let (first, rest) = path
+        .split_once('.')
+        .map_or((path, None), |(a, b)| (a, Some(b)));
+    let f = v
+        .iter()
+        .find(|f| f.name == first)
+        .unwrap_or_else(|| panic!("no {path} in {v:?}"));
+    rest.map_or(f, |r| field(&f.fields, r))
+}
+
+#[test]
+fn dump_gives_every_block_and_field() {
+    let d = tempfile::tempdir().unwrap();
+    for b in scenes::all() {
+        let p = put(d.path(), "a.nif", &b);
+        let h = nif::header::Header::parse(&b).unwrap();
+        let (done, rows) = run_dump(&p, None, true);
+        assert_eq!(
+            (done.exit_code, done.files, rows.len()),
+            (0, 1, h.sizes.len())
+        );
+        for (i, r) in rows.iter().enumerate() {
+            let (block, kind, raw, fields) = dumped(r);
+            assert_eq!((block as usize, kind.as_bytes(), raw), (i, h.kind(i), None));
+            let read = nif::schema::read(&h, &b, i, usize::MAX).unwrap();
+            let names: Vec<_> = read.iter().map(|n| (n.name, n.ty, n.at as u32)).collect();
+            let got: Vec<_> = fields.iter().map(|f| (&*f.name, &*f.kind, f.at)).collect();
+            assert_eq!(got, names);
+        }
+    }
+}
+
+#[test]
+fn a_dumped_value_says_what_it_means() {
+    let d = tempfile::tempdir().unwrap();
+    let p = put(d.path(), "a.nif", &scenes::two(100));
+    let (_, rows) = run_dump(&p, None, false);
+    let value = |b: usize, f: &str| field(dumped(&rows[b]).3, f).value.clone();
+    let some = |s: &str| Some(s.to_string());
+    assert_eq!(value(1, "Name"), some("A"));
+    assert_eq!(
+        value(1, "Shader Property"),
+        some("3 (BSLightingShaderProperty)")
+    );
+    assert_eq!(value(1, "Controller"), None);
+    assert_eq!(value(1, "Scale"), some("1"));
+    assert_eq!(value(1, "Translation"), None);
+    assert_eq!(value(1, "Translation.x"), some("0"));
+    // An enum by its name, flags by what is set, a bit field by its parts.
+    assert_eq!(value(3, "Shader Type"), some("0 (Default)"));
+    let flags = Some("33 (ZBuffer_Write, Vertex_Colors)".to_string());
+    assert_eq!(value(3, "Shader Flags 2"), flags);
+    let bits = field(dumped(&rows[7]).3, "Flags");
+    assert_eq!(bits.value, some("237"));
+    let on = field(&bits.fields, "Alpha Blend");
+    assert_eq!((on.value.as_deref(), &*on.kind), (Some("1"), ""));
+    let kids = field(dumped(&rows[0]).3, "Children");
+    assert_eq!(
+        (kids.len, kids.fields.len(), &kids.value),
+        (Some(2), 2, &None)
+    );
+    assert_eq!(kids.fields[1].value, some("2 (BSTriShape)"));
+    let set = field(dumped(&rows[5]).3, "Textures");
+    assert_eq!(field(&set.fields[0].fields, "Value").value, some("a.dds"));
+}
+
+#[test]
+fn a_long_list_is_cut_unless_full_is_asked_for() {
+    let d = tempfile::tempdir().unwrap();
+    let mut n = Nif::new(100);
+    n.block("NiNode", scenes::node(-1, &[], &[-1; 40]));
+    let p = put(d.path(), "a.nif", &n.bytes());
+    for (full, shown) in [(false, 32), (true, 40)] {
+        let (_, rows) = run_dump(&p, None, full);
+        let kids = field(dumped(&rows[0]).3, "Children");
+        assert_eq!((kids.len, kids.fields.len()), (Some(40), shown));
+    }
+}
+
+#[test]
+fn dump_says_why_a_block_is_raw_and_takes_one_block() {
+    let d = tempfile::tempdir().unwrap();
+    let mut n = Nif::new(100);
+    n.block("NiNode", scenes::node(-1, &[], &[]));
+    n.block("SomethingElse", vec![1, 2]);
+    let p = put(d.path(), "a.nif", &n.bytes());
+    let (done, rows) = run_dump(&p, None, false);
+    assert_eq!((done.exit_code, rows.len()), (0, 2));
+    let (_, kind, raw, fields) = dumped(&rows[1]);
+    assert!(kind == "SomethingElse" && raw.is_some() && fields.is_empty());
+    let (_, rows) = run_dump(&p, Some(1), false);
+    assert_eq!((rows.len(), dumped(&rows[0]).0), (1, 1));
+
+    let refused = |file: &Path, block| {
+        let c = CancelToken::default();
+        dump(file, block, false, &c, &mut |r| panic!("{r:?}"))
+            .unwrap_err()
+            .text
+    };
+    assert!(refused(&p, Some(2)).contains("no block 2"));
+    refused(d.path(), None);
+    refused(&d.path().join("gone.nif"), None);
+
+    let bad = put(d.path(), "bad.nif", b"no nif");
+    let (done, rows) = run_dump(&bad, Some(9), false);
+    assert_eq!((done.exit_code, done.failed), (1, 1));
+    assert!(matches!(&rows[..], [Row::Failed { .. }]));
+
+    let c = CancelToken::default();
+    let mut rows = 0;
+    let done = dump(&p, None, false, &c, &mut |_| {
+        rows += 1;
+        c.cancel();
+    });
+    assert_eq!(
+        (rows, done.unwrap()),
+        (
+            1,
+            Done {
+                exit_code: 1,
+                files: 1,
+                failed: 0,
+                kept: 0,
+                cancelled: true
+            }
+        )
+    );
+}
+
+/// `sdc` reads the rows with serde_json, which stops at 128 levels.
+#[test]
+fn the_deepest_block_makes_the_json_round_trip() {
+    let d = tempfile::tempdir().unwrap();
+    let mut deepest = 0;
+    for n in 0..80 {
+        // target, modes, use; unions of one, then a sphere
+        let mut w = W::default().i32(-1).u32(0).u32(0).u8(1);
+        for _ in 0..n {
+            w = w.u32(4).u32(1);
+        }
+        let mut f = Nif::new(100);
+        f.block("NiCollisionData", w.u32(0).fs(&[0.0; 4]).0);
+        let p = put(d.path(), "a.nif", &f.bytes());
+        let (_, rows) = run_dump(&p, None, true);
+        if dumped(&rows[0]).2.is_none() {
+            deepest = n;
+        }
+        // In an answer in a message, as it is sent.
+        let sent = serde_json::json!({"message": {"answer": {"rows": rows}}}).to_string();
+        let mut got: serde_json::Value = serde_json::from_str(&sent).unwrap();
+        let got = got["message"]["answer"]["rows"].take();
+        assert_eq!(serde_json::from_value::<Vec<Row>>(got).unwrap(), rows);
+    }
+    assert!(deepest >= 5, "{deepest}");
+}
+
+fn into(out: &Path) -> WriteTo {
+    WriteTo {
+        out: out.to_path_buf(),
+        ..WriteTo::default()
+    }
+}
+
+struct Changed {
+    done: Done,
+    state: SetState,
+    row: Row,
+}
+
+fn blocks_row(f: impl FnOnce(&mut dyn FnMut(Row)) -> Result<Done, Usage>) -> Changed {
+    let mut rows = vec![];
+    let done = f(&mut |r| rows.push(r)).unwrap();
+    assert_eq!((rows.len(), done.files), (1, 1));
+    let row = rows.remove(0);
+    let Row::Blocks { state, .. } = &row else {
+        panic!("{row:?}");
+    };
+    Changed {
+        done,
+        state: state.clone(),
+        row,
+    }
+}
+
+#[test]
+fn a_block_is_removed_into_another_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let b = scenes::two(100);
+    let p = put(d.path(), "in/a.nif", &b);
+    let out = d.path().join("out");
+    let c = blocks_row(|r| remove(&p, 1, &into(&out), r));
+    assert_eq!((c.done.exit_code, &c.state), (0, &SetState::Written));
+    let Row::Blocks {
+        path,
+        out: at,
+        removed,
+        added,
+        notes,
+        findings,
+        ..
+    } = c.row
+    else {
+        unreachable!()
+    };
+    assert_eq!((path, at), (shown(&p), shown(&out.join("a.nif"))));
+    let gone = [
+        (1, "BSTriShape"),
+        (3, "BSLightingShaderProperty"),
+        (5, "BSShaderTextureSet"),
+    ];
+    assert_eq!(removed, gone.map(|(n, k)| (n, k.to_string())));
+    assert!(added.is_empty() && findings.is_empty());
+    assert!(notes.len() == 1 && notes[0].starts_with("B: "), "{notes:?}");
+    let want = nif::blocks::remove(&b, 1).unwrap().bytes;
+    assert_eq!(std::fs::read(out.join("a.nif")).unwrap(), want);
+    assert_eq!(std::fs::read(&p).unwrap(), b);
+}
+
+#[test]
+fn a_block_is_copied_into_the_other_file_s_name() {
+    let d = tempfile::tempdir().unwrap();
+    let (a, b) = (scenes::two(100), scenes::managed_clip());
+    let from = put(d.path(), "from/x.nif", &a);
+    let to = put(d.path(), "to/y.nif", &b);
+    let out = d.path().join("out");
+    let c = blocks_row(|r| copy(&from, 1, &to, "Root", &into(&out), r));
+    assert_eq!((c.done.exit_code, &c.state), (0, &SetState::Written));
+    let Row::Blocks { path, added, .. } = c.row else {
+        unreachable!()
+    };
+    assert_eq!((path, added.len()), (shown(&to), 4));
+    let want = nif::blocks::copy(&a, 1, &b, b"Root").unwrap().bytes;
+    assert_eq!(std::fs::read(out.join("y.nif")).unwrap(), want);
+    assert!(!out.join("x.nif").exists());
+    assert_eq!(
+        (std::fs::read(&from).unwrap(), std::fs::read(&to).unwrap()),
+        (a, b)
+    );
+    // Into the file itself is fine, one name twice or not.
+    let c = blocks_row(|r| copy(&from, 1, &from, "Root", &into(&out), r));
+    assert_eq!(c.state, SetState::Written);
+}
+
+/// A name is written in the file as Windows-1252.
+#[test]
+fn a_node_with_an_accent_is_found() {
+    let d = tempfile::tempdir().unwrap();
+    let mut n = Nif::new(100);
+    n.string("1p2e");
+    n.block("NiNode", scenes::node(0, &[], &[]));
+    let mut b = n.bytes();
+    let at = b.windows(4).position(|w| w == b"1p2e").unwrap();
+    b[at..at + 4].copy_from_slice(b"\xc9p\xe9e");
+    let to = put(d.path(), "to.nif", &b);
+    let from = put(d.path(), "from.nif", &scenes::two(100));
+    let c = blocks_row(|r| {
+        copy(
+            &from,
+            1,
+            &to,
+            "\u{c9}p\u{e9}e",
+            &into(&d.path().join("out")),
+            r,
+        )
+    });
+    assert_eq!(c.state, SetState::Written);
+}
+
+fn refused(c: &Changed) -> &str {
+    match &c.state {
+        SetState::Refused(why) if c.done.exit_code == 1 && c.done.failed == 1 => why,
+        s => panic!("{s:?} {:?}", c.done),
+    }
+}
+
+#[test]
+fn a_change_that_would_break_the_mesh_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let p = put(d.path(), "a.nif", &scenes::managed_clip());
+    let out = into(&d.path().join("out"));
+    let c = blocks_row(|r| remove(&p, 5, &out, r));
+    assert!(
+        refused(&c).contains("NiDefaultAVObjectPalette"),
+        "{}",
+        refused(&c)
+    );
+    let le = put(d.path(), "le.nif", &scenes::two(83));
+    let c = blocks_row(|r| copy(&le, 1, &p, "Root", &out, r));
+    assert!(refused(&c).contains("LE"));
+    let c = blocks_row(|r| copy(&p, 6, &p, "Root", &out, r));
+    refused(&c);
+    let c = blocks_row(|r| copy(&p, 5, &p, "Nowhere", &out, r));
+    assert!(refused(&c).contains("Nowhere"));
+    // The file with the unknown block is named.
+    let mut n = Nif::new(100);
+    n.block("NiNode", scenes::node(-1, &[], &[]));
+    n.block("SomethingElse", vec![1]);
+    let raw = put(d.path(), "raw.nif", &n.bytes());
+    let c = blocks_row(|r| copy(&p, 5, &raw, "#0", &out, r));
+    assert!(refused(&c).contains("raw.nif"), "{}", refused(&c));
+    let c = blocks_row(|r| copy(&raw, 0, &p, "Root", &out, r));
+    assert!(refused(&c).contains("raw.nif"));
+    assert!(!out.out.exists());
+}
+
+#[test]
+fn a_file_that_does_not_read_is_named() {
+    let d = tempfile::tempdir().unwrap();
+    let good = put(d.path(), "a.nif", &scenes::two(100));
+    let bad = put(d.path(), "bad.nif", b"no nif");
+    let out = into(&d.path().join("out"));
+    let named = |f: &Run| {
+        let mut rows = vec![];
+        let done = f(&mut |r| rows.push(r)).unwrap();
+        assert_eq!((done.exit_code, done.files, done.failed), (1, 1, 1));
+        assert!(
+            matches!(&rows[..], [Row::Failed { path, .. }] if *path == shown(&bad)),
+            "{rows:?}"
+        );
+    };
+    named(&|r| remove(&bad, 1, &out, r));
+    named(&|r| copy(&bad, 1, &good, "Root", &out, r));
+    named(&|r| copy(&good, 1, &bad, "Root", &out, r));
+}
+
+#[test]
+fn an_error_that_comes_with_the_copy_stops_it() {
+    let d = tempfile::tempdir().unwrap();
+    // "A" has a skin tint flag that its type has no use for.
+    let bad = with(&scenes::two(100), "flag.FaceGen_RGB_Tint=on");
+    let from = put(d.path(), "from.nif", &bad);
+    assert_eq!(run(check, &[&from], false).0.exit_code, 4);
+    let clean = put(d.path(), "clean.nif", &scenes::two(100));
+    let mut out = into(&d.path().join("out"));
+    // The second case has the error once already.
+    for to in [&clean, &from] {
+        let c = blocks_row(|r| copy(&from, 1, to, "Root", &out, r));
+        refused(&c);
+        assert!(matches!(&c.row, Row::Blocks { findings, .. } if !findings.is_empty()));
+        assert!(!out.out.exists());
+    }
+    // An error that was there before stops nothing, though its block has another number now.
+    let c = blocks_row(|r| remove(&from, 2, &out, r));
+    assert_eq!(c.state, SetState::Written);
+    let c = blocks_row(|r| copy(&clean, 2, &from, "Root", &out, r));
+    assert!(matches!(c.state, SetState::Kept(_)));
+    out.allow_errors = true;
+    let c = blocks_row(|r| copy(&from, 1, &clean, "Root", &out, r));
+    assert_eq!(c.state, SetState::Written);
+}
+
+#[test]
+fn an_old_error_that_names_a_block_stops_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut n = Nif::new(100);
+    n.block("NiNode", scenes::node(-1, &[], &[1, 2]));
+    n.block("BSTriShape", scenes::bstri(-1, -1));
+    // Its alpha is a shader.
+    n.block("BSTriShape", scenes::bstri(3, 3));
+    n.block("BSLightingShaderProperty", scenes::lsp(0, -1));
+    let p = put(d.path(), "a.nif", &n.bytes());
+    let texts = |p: &Path| match run(check, &[p], false).1.remove(0) {
+        Row::Check { findings, .. } => findings
+            .into_iter()
+            .filter(|f| f.error)
+            .map(|f| f.text)
+            .collect(),
+        r => panic!("{r:?}"),
+    };
+    let was: Vec<String> = texts(&p);
+    let c = blocks_row(|r| remove(&p, 1, &into(&d.path().join("out")), r));
+    assert_eq!(c.state, SetState::Written, "{:?}", c.row);
+    let now = texts(&d.path().join("out\\a.nif"));
+    assert!(!was.is_empty() && was != now, "{was:?}");
+}
+
+#[test]
+fn a_changed_file_keeps_to_the_rules_for_outputs() {
+    let d = tempfile::tempdir().unwrap();
+    let b = scenes::two(100);
+    let p = put(d.path(), "in/a.nif", &b);
+    let other = put(d.path(), "other/b.nif", &b);
+    let mut to = into(&d.path().join("out"));
+    to.dry_run = true;
+    let before = tree(d.path());
+    let c = blocks_row(|r| remove(&p, 1, &to, r));
+    assert_eq!((c.done.exit_code, c.state), (0, SetState::WouldWrite));
+    let usage = |r: Result<Done, Usage>| r.unwrap_err().text;
+    let no_row = |r: Row| panic!("{r:?}");
+    to.dry_run = false;
+    // Over an input: the file changed, and the one copied from.
+    let own = into(&d.path().join("in"));
+    assert!(usage(remove(&p, 1, &own, &mut { no_row })).contains("input"));
+    let same = put(d.path(), "same/a.nif", &b);
+    let e = usage(copy(&p, 1, &same, "Root", &own, &mut { no_row }));
+    assert!(e.contains("input"), "{e}");
+    std::fs::remove_dir_all(same.parent().unwrap()).unwrap();
+    assert!(usage(remove(&p, 8, &to, &mut { no_row })).contains("no block 8"));
+    // Also when something else is wrong: a folder at the output, or a second file that doesn't read.
+    let folder = put(&d.path().join("taken"), "a.nif\\x", b"x");
+    let taken = into(folder.parent().unwrap().parent().unwrap());
+    assert!(usage(remove(&p, 8, &taken, &mut { no_row })).contains("no block 8"));
+    std::fs::remove_dir_all(&taken.out).unwrap();
+    let bad = put(d.path(), "bad.nif", b"no nif");
+    let e = usage(copy(&p, 8, &bad, "Root", &to, &mut { no_row }));
+    assert!(e.contains("no block 8"), "{e}");
+    std::fs::remove_file(bad).unwrap();
+    assert!(usage(copy(&p, 8, &other, "Root", &to, &mut { no_row })).contains("no block 8"));
+    usage(remove(p.parent().unwrap(), 1, &to, &mut { no_row }));
+    usage(copy(&p, 1, other.parent().unwrap(), "Root", &to, &mut {
+        no_row
+    }));
+    usage(remove(&p, 1, &WriteTo::default(), &mut { no_row }));
+    assert_eq!(tree(d.path()), before);
+
+    let at = put(&to.out, "a.nif", b"mine");
+    let c = blocks_row(|r| remove(&p, 1, &to, r));
+    assert_eq!((c.done.exit_code, c.done.kept), (1, 1));
+    assert_eq!(std::fs::read(&at).unwrap(), b"mine");
+    to.overwrite = true;
+    let c = blocks_row(|r| remove(&p, 1, &to, r));
+    assert_eq!(c.state, SetState::Written);
+    assert_ne!(std::fs::read(&at).unwrap(), b"mine");
+}
+
+/// `info` of every file given back to `set`, shape by shape and node by node: nothing to write.
+#[test]
+fn what_info_prints_changes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("out");
+    let mut files = scenes::all();
+    files.extend([83, 100].map(|v| scenes::turned(&scenes::effects(v), 1, scenes::TILTED)));
+    files.push(scenes::turned(&scenes::two(100), 0, scenes::TILTED));
+    let (mut shapes, mut nodes) = (0, 0);
+    for b in files {
+        let p = put(d.path(), "a.nif", &b);
+        let Row::Info(i) = run(info, &[&p], false).1.remove(0) else {
+            panic!();
+        };
+        let of = |v: &[Named]| -> Vec<String> {
+            v.iter()
+                .map(|f| format!("{}={}", f.name, f.value))
+                .collect()
+        };
+        let one_name = |n: &str| {
+            i.shapes
+                .iter()
+                .filter(|s| s.name.as_deref() == Some(n))
+                .count()
+                == 1
+        };
+        for s in &i.shapes {
+            // A name twice sets both, a shape without one can't be named.
+            let Some(name) = s.name.clone().filter(|n| one_name(n)) else {
+                continue;
+            };
+            let mut req = asked(&p, &out, &[]);
+            req.assignments = of(&s.fields);
+            req.shapes = vec![name];
+            let (_, rows) = run_set(&req);
+            assert_eq!(*state(&rows[0]), SetState::Unchanged, "{rows:?}");
+            shapes += 1;
+        }
+        for n in &i.nodes {
+            let Some(name) = n.name.clone() else { continue };
+            let mut req = asked(&p, &out, &[]);
+            req.assignments = of(&n.fields);
+            req.nodes = vec![name];
+            assert_eq!(*state(&run_set(&req).1[0]), SetState::Unchanged);
+            nodes += 1;
+        }
+    }
+    assert!(shapes > 15 && nodes > 10, "{shapes} {nodes}");
+}
+
+/// One file set with `f` on the request: the row and the new file, when there is one.
+fn set_one(
+    b: &[u8],
+    assignments: &[&str],
+    f: impl Fn(&mut SetRequest),
+) -> (Done, Row, Option<Vec<u8>>) {
+    let d = tempfile::tempdir().unwrap();
+    let p = put(d.path(), "in/a.nif", b);
+    let mut req = asked(&p, &d.path().join("out"), assignments);
+    f(&mut req);
+    let (done, mut rows) = run_set(&req);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(std::fs::read(&p).unwrap(), b);
+    (
+        done,
+        rows.remove(0),
+        std::fs::read(d.path().join("out/a.nif")).ok(),
+    )
+}
+
+fn notes(r: &Row) -> &[String] {
+    match r {
+        Row::Set { notes, .. } => notes,
+        r => panic!("{r:?}"),
+    }
+}
+
+fn why(r: &Row) -> &str {
+    match r {
+        Row::Failed { why, .. } => why,
+        r => panic!("{r:?}"),
+    }
+}
+
+/// `block type: field was > now` of every change.
+fn changes(r: &Row) -> Vec<String> {
+    let Row::Set { changes, .. } = r else {
+        panic!("{r:?}");
+    };
+    let field = |f: &FieldRow| {
+        let text = |v: &Option<String>| v.clone().unwrap_or("-".into());
+        format!("{} {} > {}", f.name, text(&f.was), text(&f.now))
+    };
+    let row = |b: &BlockRow| match &b.change {
+        BlockChange::Fields(f) => f
+            .iter()
+            .map(|f| format!("{}: {}", b.block, field(f)))
+            .collect(),
+        c => vec![format!("{}: {c:?}", b.block)],
+    };
+    changes.iter().flat_map(row).collect()
+}
+
+#[test]
+fn one_flag_reaches_both_kinds_of_shader() {
+    let (done, row, out) = set_one(&scenes::effects(100), &["flag.Double_Sided=on"], |_| {});
+    assert_eq!(done.exit_code, 0, "{row:?}");
+    let on = "flag.Double_Sided - > on";
+    assert_eq!(changes(&row), [format!("3: {on}"), format!("5: {on}")]);
+    assert!(out.is_some());
+    // What only one of them has skips the others.
+    let (_, row, _) = set_one(&scenes::effects(100), &["base_color_scale=2"], |_| {});
+    assert_eq!(changes(&row), ["3: base_color_scale 1 > 2"]);
+    let Row::Set { skipped, .. } = &row else {
+        panic!()
+    };
+    assert_eq!(*skipped, ["C: has no base_color_scale"]);
+}
+
+#[test]
+fn a_shared_effect_shader_is_not_changed_for_one_shape() {
+    let b = scenes::effects(100);
+    let a = |r: &mut SetRequest| r.shapes = vec!["A".into()];
+    let (done, row, out) = set_one(&b, &["base_color_scale=2"], a);
+    assert_eq!((done.exit_code, out), (1, None));
+    assert!(why(&row).contains("B uses the same block"), "{}", why(&row));
+    let both = |r: &mut SetRequest| r.shapes = vec!["A".into(), "B".into()];
+    assert_eq!(set_one(&b, &["base_color_scale=2"], both).0.exit_code, 0);
+    // The shape itself is its own, whatever shader it shares; so with a lighting shader.
+    for b in [b, scenes::two_shapes_one_shader()] {
+        let name = nif::model::read_model(&b).unwrap().shapes[0]
+            .name
+            .clone()
+            .unwrap();
+        let one = |r: &mut SetRequest| r.shapes = vec![name.to_string()];
+        for set in ["translation=1,2,3", "name=New"] {
+            assert_eq!(set_one(&b, &[set], one).0.exit_code, 0, "{set}");
+        }
+    }
+}
+
+#[test]
+fn nodes_move_and_only_when_named() {
+    let b = scenes::two(100);
+    let (_, row, _) = set_one(&b, &["translation=1,2,3"], |_| {});
+    let moved = |b: u32| format!("{b}: translation 0,0,0 > 1,2,3");
+    assert_eq!(changes(&row), [moved(1), moved(2)]);
+    let root = |r: &mut SetRequest| r.nodes = vec!["Root".into()];
+    let (_, row, _) = set_one(&b, &["translation=1,2,3", "rotation=0,0,90"], root);
+    assert_eq!(
+        changes(&row),
+        [moved(0), "0: rotation 0,0,0 > 0,0,90".into()]
+    );
+    let and = |r: &mut SetRequest| (r.nodes, r.shapes) = (vec!["Root".into()], vec!["B".into()]);
+    assert_eq!(
+        changes(&set_one(&b, &["scale=2"], and).1),
+        ["0: scale 1 > 2", "2: scale 1 > 2"]
+    );
+    // A shape is no node, a node has no shader.
+    let e = |set: &str, node: &str| {
+        let (_, row, out) = set_one(&b, &[set], |r| r.nodes = vec![node.into()]);
+        assert_eq!(out, None);
+        why(&row).to_string()
+    };
+    assert!(e("scale=2", "A").contains("no node is named A"));
+    assert!(e("glossiness=2", "Root").contains("Root: has no glossiness"));
+    // A file without a shape.
+    let mut n = Nif::new(100);
+    let r = n.string("Root");
+    n.block("NiNode", scenes::node(r, &[], &[]));
+    assert_eq!(set_one(&n.bytes(), &["scale=2"], root).0.exit_code, 0);
+    assert!(why(&set_one(&n.bytes(), &["scale=2"], |_| {}).1).contains("no shapes"));
+}
+
+#[test]
+fn a_skinned_shape_says_that_it_stays() {
+    let mut n = Nif::new(100);
+    let (r, s) = (n.string("Root"), n.string("S"));
+    n.block("NiNode", scenes::node(r, &[], &[1]));
+    let mut shape = scenes::bstri_named(s, -1, -1);
+    let at = scenes::avobj(scenes::net(s)).0.len() + 16;
+    shape[at..at + 4].copy_from_slice(&2i32.to_le_bytes());
+    n.block("BSTriShape", shape);
+    n.block(
+        "NiSkinInstance",
+        W::default().i32(-1).i32(-1).i32(0).u32(0).0,
+    );
+    let (done, row, _) = set_one(&n.bytes(), &["translation=1,2,3", "scale=2"], |_| {});
+    assert_eq!(done.exit_code, 0);
+    assert!(
+        notes(&row).len() == 1 && notes(&row)[0].starts_with("S: "),
+        "{:?}",
+        notes(&row)
+    );
+    assert_eq!(
+        notes(&set_one(&scenes::two(100), &["scale=2"], |_| {}).1),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_new_name_goes_everywhere_and_other_values_with_it() {
+    // Its animations name the shape, which has no name of its own.
+    let clip = scenes::managed_clip();
+    let mut doc = nif::write::NifDoc::open(&clip).unwrap();
+    nif::schema::set(&mut doc, 5, "Name", "shape").unwrap();
+    let clip = doc.bytes();
+    let shape = |r: &mut SetRequest| r.shapes = vec!["shape".into()];
+    for sets in [["name=New", "glossiness=5"], ["glossiness=5", "name=New"]] {
+        let (done, row, out) = set_one(&clip, &sets, shape);
+        assert_eq!(done.exit_code, 0, "{row:?}");
+        let c = changes(&row);
+        assert!(c.contains(&"5: name shape > New".to_string()), "{c:?}");
+        assert!(c.iter().any(|c| c.starts_with("6: glossiness")), "{c:?}");
+        assert!(
+            c.contains(&"4: Objs[0].Name shape > New".to_string()),
+            "{c:?}"
+        );
+        assert!(
+            c.contains(&"3: Controlled Blocks[0].Node Name shape > New".to_string()),
+            "{c:?}"
+        );
+        let m = nif::model::read_model(&out.unwrap()).unwrap();
+        assert_eq!(m.shapes[0].name.as_deref(), Some("New"));
+        assert_eq!(m.problems, Vec::<String>::new());
+    }
+    // Two of one name, and a shape and a node, are renamed together.
+    let both =
+        |r: &mut SetRequest| (r.shapes, r.nodes) = (vec!["shape".into()], vec!["Root".into()]);
+    let (done, row, _) = set_one(&clip, &["name=New"], both);
+    assert_eq!(done.exit_code, 0, "{row:?}");
+    assert!(
+        notes(&row).iter().any(|n| n.starts_with("New: ")),
+        "{:?}",
+        notes(&row)
+    );
+}
+
+/// A value of a block by its path.
+#[test]
+fn any_value_of_a_block_is_set() {
+    let b = scenes::effects(100);
+    let at = |n: u32| move |r: &mut SetRequest| r.block = Some(n);
+    let sets = [
+        "Source Texture=a much longer path = with a sign.dds",
+        "falloff_start_angle=0.5",
+        "Shader Flags 1=0x1",
+    ];
+    let (done, row, out) = set_one(&b, &sets, at(3));
+    assert_eq!(done.exit_code, 0, "{row:?}");
+    let e = |b: &[u8]| {
+        nif::props::decode_effect(&nif::header::Header::parse(b).unwrap(), b, 3).unwrap()
+    };
+    let e = e(&out.unwrap());
+    assert_eq!((e.slsf1, e.params.falloff[0]), (1, 0.5));
+    assert!(changes(&row).contains(&"3: falloff_start_angle 1 > 0.5".to_string()));
+    let (_, row, _) = set_one(&b, &["Falloff Start Angle=1"], at(3));
+    assert_eq!(*state(&row), SetState::Unchanged);
+    // A value without a friendly name is listed by its path.
+    let (_, row, _) = set_one(&b, &["Env Map Min LOD=3", "Unused Byte=9"], at(3));
+    assert_eq!(changes(&row), ["3: env_map_min_lod 0 > 3"]);
+    let (_, row, _) = set_one(&b, &["Unused Byte=9"], at(3));
+    assert_eq!(changes(&row), ["3: Unused Byte 0 > 9"]);
+    for (set, says) in [
+        ("Base Colour=1", "it has"),
+        ("Base Colour=1", "Base Color"),
+        ("Base Color Scale=x", "a number"),
+        ("Source Texture.Length=2", "layout"),
+        ("Controller=1", "links to another block"),
+    ] {
+        let (done, row, out) = set_one(&b, &["Lighting Influence=9", set], at(3));
+        assert_eq!((done.exit_code, out), (1, None), "{set}");
+        assert!(why(&row).contains(says), "{set}: {}", why(&row));
+    }
+}
+
+#[test]
+fn a_command_that_can_not_be_meant_does_not_start() {
+    let d = tempfile::tempdir().unwrap();
+    let b = scenes::effects(100);
+    let p = put(d.path(), "in/a.nif", &b);
+    let q = put(d.path(), "in/b.nif", &b);
+    let before = tree(d.path());
+    let usage = |set: &str, f: &dyn Fn(&mut SetRequest)| {
+        let mut req = asked(&p, &d.path().join("out"), &[set]);
+        f(&mut req);
+        let e = set_err(&req);
+        assert_eq!(tree(d.path()), before, "{e}");
+        e
+    };
+    assert!(usage("name=New", &|_| {}).contains("name"));
+    usage("name=", &|r| r.shapes = vec!["A".into()]);
+    let block = |r: &mut SetRequest| r.block = Some(3);
+    usage("Base Color Scale", &block);
+    assert!(usage("Base Color Scale=1", &|r| r.block = Some(6)).contains("no block 6"));
+    usage("Base Color Scale=1", &|r| {
+        (r.block, r.shapes) = (Some(3), vec!["A".into()])
+    });
+    usage("Base Color Scale=1", &|r| {
+        (r.block, r.nodes) = (Some(3), vec!["Root".into()])
+    });
+    usage("Base Color Scale=1", &|r| {
+        (r.block, r.inputs) = (Some(3), vec![p.clone(), q.clone()])
+    });
+    usage("Base Color Scale=1", &|r| {
+        (r.block, r.inputs) = (Some(3), vec![d.path().join("in")])
+    });
+}
+
+fn set_err(req: &SetRequest) -> String {
+    set(req, &CancelToken::default(), &mut |r| panic!("{r:?}"))
+        .unwrap_err()
+        .text
+}
+
+/// A block nothing here reads was there before, so it stops nothing.
+#[test]
+fn an_unknown_block_stops_no_value_but_a_new_name() {
+    let mut n = Nif::new(100);
+    let (r, s) = (n.string("Root"), n.string("S"));
+    n.block("NiNode", scenes::node(r, &[], &[1]));
+    n.block("BSTriShape", scenes::bstri_named(s, 2, -1));
+    n.block("BSLightingShaderProperty", scenes::lsp(0, -1));
+    n.block("SomethingElse", vec![1]);
+    let b = n.bytes();
+    for set in ["glossiness=5", "scale=2"] {
+        assert_eq!(set_one(&b, &[set], |_| {}).0.exit_code, 0, "{set}");
+    }
+    let (_, row, _) = set_one(&b, &["name=New"], |r| r.shapes = vec!["S".into()]);
+    assert!(why(&row).contains("SomethingElse"), "{}", why(&row));
+}
+
+/// The block of a shared alpha or texture set, too, is refused with the name of the other shape.
+#[test]
+fn the_other_shape_is_named_whatever_is_shared() {
+    let shaders = scenes::two_shapes_one_shader();
+    for (b, set) in [
+        (scenes::two(100), "alpha.threshold=9"),
+        (shaders.clone(), "slot1=textures\\new.dds"),
+        (shaders, "glossiness=5"),
+    ] {
+        let m = nif::model::read_model(&b).unwrap();
+        let first = m.shapes[0].name.as_deref().unwrap().to_string();
+        let (_, row, out) = set_one(&b, &[set], |r| r.shapes = vec![first.clone()]);
+        assert_eq!(out, None);
+        let other = m.shapes[1].name.as_deref().unwrap();
+        assert!(
+            why(&row).contains(&format!("{other} uses the same block")),
+            "{set}: {}",
+            why(&row)
+        );
+    }
+}
+
+/// An empty name, as from a variable that isn't set, means nothing.
+#[test]
+fn an_empty_name_is_not_every_unnamed_shape() {
+    let mut n = Nif::new(100);
+    n.block("NiNode", scenes::node(-1, &[], &[1]));
+    n.block("BSTriShape", scenes::bstri(-1, -1));
+    let empty = n.string("");
+    n.block("BSTriShape", scenes::bstri_named(empty, -1, -1));
+    n.block("NiNode", scenes::node(empty, &[], &[]));
+    let b = n.bytes();
+    let shape = |r: &mut SetRequest| r.shapes = vec!["".into()];
+    let node = |r: &mut SetRequest| r.nodes = vec!["".into()];
+    for (_, row, out) in [
+        set_one(&b, &["scale=2"], shape),
+        set_one(&b, &["scale=2"], node),
+    ] {
+        assert_eq!(out, None);
+        assert!(why(&row).contains("is named"), "{}", why(&row));
+    }
+}
+
+/// The time must not grow with the square of the shapes.
+#[test]
+fn many_shapes_move_in_one_go() {
+    const N: i32 = 20_000;
+    let mut n = Nif::new(100);
+    n.block("NiNode", scenes::node(-1, &[], &[]));
+    for _ in 0..N {
+        n.block("BSTriShape", scenes::bstri(-1, -1));
+    }
+    let b = n.bytes();
+    let start = std::time::Instant::now();
+    let (done, row, _) = set_one(&b, &["scale=2", "translation=1,2,3"], |_| {});
+    assert!(start.elapsed().as_secs() < 40, "{:?}", start.elapsed());
+    assert_eq!(done.exit_code, 0);
+    assert_eq!(changes(&row).len(), 2 * N as usize);
 }

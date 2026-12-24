@@ -8,19 +8,15 @@
 //! Picking `_rfaos` also moves the set to Advanced skin, but only through the engine: with the recipe resolved to
 //! `rfaos` it suggests `skin_albedo` and `skin_sk` for the members whose sub-type is inferred, so nothing else is
 //! written and a member the user set stays put.
-use super::file_tables::RowTables;
-use super::items::{key_file_name, key_of, virtual_key, SetItem};
+use super::file_tables::{table_value, RowTables};
 use super::AppModel;
 use crate::project::ProjectDoc;
 use engine::config::{PackRecipe, RawMap, Target};
-use engine::helper::{FillTarget, HelperRole, HelperSel, FILLS_FIELD};
-use engine::pack::{
-    recipes_for_sel, recipes_for_with, ChannelSource, RawInput, Recipe, RecipeKind,
-};
-use engine::shader::Shader;
-use serde_json::json;
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use engine::helper::{fills_value, FillTarget, HelperRole, HelperSel, FILLS_FIELD, ROLE_FIELD};
+use engine::pack::{recipes_for_sel, ChannelSource, RawInput, RecipeKind};
+use engine::policy::ResolvedJob;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
 
 /// The role each channel of a packed output holds, R to A, where a fill can stand in for a missing source.
 /// `ChannelSource::Default` carries no role, so this table names it. The env-mask `_m` and the parallax map have
@@ -38,14 +34,55 @@ pub fn channel_roles(kind: RecipeKind) -> [Option<RawMap>; 4] {
 /// The engine's reason (`PACK-RECIPE-UNBUILDABLE`) shown when RFAOS cannot be built.
 pub const RFAOS_UNBUILDABLE: &str = "RFAOS needs a roughness, glossiness or AO source";
 
-/// The roles both `_rmaos` and `_rfaos` have, which follow the output across a recipe switch.
-const SHARED_FILLS: [RawMap; 3] = [RawMap::Roughness, RawMap::Ao, RawMap::Specular];
+/// The same for RMAOS, which the engine leaves unbuilt without a word.
+const RMAOS_UNBUILDABLE: &str = "RMAOS needs a roughness, glossiness, AO or metallic source";
+
+/// Why a recipe change is off where the one name every first source gives the output is another texture's too (Note PU11).
+const NAME_TAKEN: &str = "A packing recipe change is written under the texture's name without a file extension, and that name also belongs to another texture.";
+
+/// The role whose fill the engine inverts for a channel of `role` that has no fill of its own.
+fn inverse(role: RawMap) -> Option<RawMap> {
+    match role {
+        RawMap::Roughness => Some(RawMap::Glossiness),
+        RawMap::Glossiness => Some(RawMap::Roughness),
+        _ => None,
+    }
+}
+
+/// The fields a fill of the channel `role` can stand in: its own, which wins, then the inverse one.
+pub(super) fn fill_fields(role: RawMap) -> impl Iterator<Item = String> {
+    [Some(role), inverse(role)]
+        .into_iter()
+        .flatten()
+        .map(fill_field)
+}
+
+/// The inverse fill `tables` hold for the channel `role`: its field and the value it gives the channel.
+fn inverse_fill(p: &ProjectDoc, tables: &RowTables, role: RawMap) -> Option<(String, Value)> {
+    let field = fill_field(inverse(role)?);
+    let v = tables.own_value(p, &field)?.as_u64()?;
+    Some((field, json!(255u64.checked_sub(v)?)))
+}
+
+/// Whether a direct fill decides the channel `role` of `job`, so that an inverse one, which the engine asks last, has no
+/// effect. It can come from a preset, `[subtypes]` or `[defaults]` as well as from the output's own tables. The landed
+/// channel says which fill won: the profile can hold one of a rule that matched only after the packing.
+pub(super) fn has_direct_fill(job: &ResolvedJob, role: RawMap) -> bool {
+    let landed = job.pack.as_ref().and_then(|p| {
+        let mut channels = channel_roles(p.kind).into_iter().zip(&p.channels);
+        channels.find(|(r, _)| *r == Some(role)).map(|(_, c)| c)
+    });
+    match landed {
+        Some(ChannelSource::Fill { role: won, .. }) => *won == role,
+        _ => job.profile.packing.fill.get(role).is_some(),
+    }
+}
 
 fn role_name(role: RawMap) -> String {
     role.id().to_owned()
 }
 
-pub(super) fn fill_field(role: RawMap) -> String {
+fn fill_field(role: RawMap) -> String {
     format!("packing.fill.{}", role.id())
 }
 
@@ -74,191 +111,117 @@ fn written_recipe(value: Option<serde_json::Value>) -> PackRecipe {
         .unwrap_or(PackRecipe::Auto)
 }
 
-/// The landed plan's raw maps by the key of a set that has or shares them (indices into `AppModel::items`), and the sets
-/// it gave the Advanced Skin shader.
-pub(super) struct RawIndex {
-    items: HashMap<String, Vec<usize>>,
-    skin: HashSet<String>,
-}
-
-impl RawIndex {
-    fn of(m: &AppModel) -> Self {
-        let mut items: HashMap<String, Vec<usize>> = HashMap::new();
-        for (n, i) in m.items.iter().enumerate() {
-            for set in i
-                .helper
-                .iter()
-                .flat_map(|h| [&h.set_key].into_iter().chain(&h.shared_with))
-            {
-                items.entry(set.clone()).or_default().push(n);
-            }
-        }
-        let skin =
-            |s: &&SetItem| (s.shader.as_ref()).is_some_and(|p| p.shader == Shader::AdvancedSkin);
-        Self {
-            items,
-            skin: m.sets.iter().filter(skin).map(|s| s.key.clone()).collect(),
-        }
-    }
-}
-
-/// The first source, in channel order, of the `_rmaos` or `_rfaos` that `choice` builds from `raw`, and which it is.
-fn first_source(
-    raw: &[RawInput],
-    sel: &BTreeMap<PathBuf, HelperSel>,
-    choice: PackRecipe,
-) -> Option<(RecipeKind, PathBuf)> {
-    let (recipes, _) = recipes_for_sel(Target::Cs, raw, choice, false, sel);
-    let cs = |r: &&Recipe| matches!(r.kind, RecipeKind::Rfaos | RecipeKind::Rmaos);
-    let r = recipes.iter().find(cs)?;
-    Some((r.kind, r.sources().swap_remove(0).0))
-}
-
-/// One of the two outputs a set can pack, planned or not: its item key, the tables that choose the recipe under its name,
-/// and those of its fills. The engine reads a recipe before it knows which one it packs, so the two names can differ in
-/// folder and extension.
-struct RecipeTables {
+/// A switch to another recipe that can be made.
+struct Switch {
+    /// The key of the output it packs, and the tables of that output and of the other one.
     key: String,
-    recipe: RowTables<'static>,
-    fills: RowTables<'static>,
+    to: RowTables<'static>,
+    other: RowTables<'static>,
+    /// The one fill each channel of the new recipe keeps, by its field.
+    fills: Vec<(RawMap, String, Value)>,
+    /// The fills the switch removes or replaces, for the card.
+    notes: Vec<String>,
 }
 
 impl AppModel {
-    /// The raw maps the engine packs the set of `packed_key` from, used or not, with what is hand-set on each.
-    fn raw_maps(&self, packed_key: &str) -> (Vec<RawInput>, BTreeMap<PathBuf, HelperSel>) {
-        let (mut raw, mut sel) = (vec![], BTreeMap::new());
-        let (Some(item), Some(doc)) = (self.item(packed_key), &self.project) else {
-            return (raw, sel);
-        };
-        let mut cache = self.own_cache.borrow_mut();
-        cache.sync(self.items_rev(), doc.rev());
-        let index = cache.raws.get_or_init(|| RawIndex::of(self));
-        let set = item.set_key.as_deref().unwrap_or_default();
-        let sources = (item.job.iter())
-            .flat_map(|j| &j.pack)
-            .flat_map(|p| &p.sources);
-        // A fuzz map is a packing input only where the set reads it as the skin mask (Fuzz-1, Fuzz-2).
-        let skin = index.skin.contains(set) || sources.into_iter().any(|s| s.role == RawMap::Fuzz);
-        for i in index.items.get(set).into_iter().flatten() {
-            let i = &self.items[*i];
-            let Some(h) = &i.helper else { continue };
-            let HelperRole::Raw(role) = h.role else {
-                continue;
-            };
-            if role == RawMap::Fuzz && !skin && !h.role_hand_set {
-                continue;
-            }
-            raw.push(RawInput {
-                path: h.path.clone(),
-                role,
-            });
-            let hand = HelperSel {
-                role: h.role_hand_set.then_some(h.role),
-                fills: h.fills_hand_set.then(|| self.current_fills(&i.key, h)),
-                read: h.read,
-                invert: h.invert,
-            };
-            sel.insert(h.path.clone(), hand);
-        }
-        (raw, sel)
+    /// The tables of the `_rfaos` and the `_rmaos` output of the set `base`.
+    fn recipe_pair(&self, base: &str) -> [RowTables<'static>; 2] {
+        ["rfaos", "rmaos"].map(|s| self.packed_tables(&format!("{base}_{s}")))
     }
 
-    /// The `_rfaos` and the `_rmaos` output of the set `base`, of which at most one is planned.
-    fn recipe_pair(&self, base: &str) -> [RecipeTables; 2] {
-        let kinds = [
-            (RecipeKind::Rfaos, PackRecipe::Rfaos),
-            (RecipeKind::Rmaos, PackRecipe::Rmaos),
-        ];
-        let key = |kind: RecipeKind| format!("{base}_{}", kind.suffix());
-        let planned = |(kind, _)| Some((key(kind), self.packed_job(&key(kind))?));
-        let Some((landed, job)) = kinds.into_iter().find_map(planned) else {
-            return kinds.map(|(kind, _)| {
-                let table = || RowTables::Key(key(kind).into());
-                RecipeTables {
-                    key: key(kind),
-                    recipe: table(),
-                    fills: table(),
-                }
-            });
-        };
-        let (raw, sel) = self.raw_maps(&landed);
-        let first = |choice| first_source(&raw, &sel, choice);
-        // The order the engine tries them in to name the output it reads the recipe under (`pack::plan::chosen_recipe`).
-        let probes = [PackRecipe::Auto, PackRecipe::Rfaos, PackRecipe::Rmaos];
-        let probe = probes.into_iter().find_map(first).map(|f| f.1);
-        let full = virtual_key(&landed, job);
-        let own = [landed.to_lowercase(), full.to_lowercase()];
-        let ext = full.rsplit_once('.').map_or("", |f| f.1);
-        let stem = key_file_name(base);
-        // The item key and the file name of the output `kind` when `source` is its first source.
-        let named = |kind: RecipeKind, source: Option<PathBuf>| {
-            let source = source.and_then(|s| Some(key_of(self.root.as_ref()?, &s)));
-            let Some(source) = source else {
-                return (key(kind), format!("{}.{ext}", key(kind)));
-            };
-            let read = self.read_as_of(&source).unwrap_or_else(|| source.clone());
-            let ext = Path::new(&read).extension().unwrap_or_default();
-            let ext = ext.to_string_lossy().to_lowercase();
-            let dir = &source[..source.len() - key_file_name(&source).len()];
-            let key = format!("{dir}{stem}_{}", kind.suffix());
-            let name = format!("{key}.{ext}");
-            (key, name)
-        };
-        let tables = |(key, name): &(String, String)| {
-            let mine = |k: &str| own.contains(&k.to_lowercase());
-            RowTables::Own(self.tables_named(key, name, mine))
-        };
-        kinds.map(|(kind, choice)| {
-            let built = if key(kind) == landed {
-                (landed.clone(), full.clone())
-            } else {
-                let source = first(choice).filter(|f| f.0 == kind);
-                named(kind, source.map(|f| f.1))
-            };
-            RecipeTables {
-                recipe: tables(&named(kind, probe.clone())),
-                fills: tables(&built),
-                key: built.0,
-            }
-        })
-    }
-
-    /// The tables a switch of the set `base` from the recipe `current` to `new` moves the fills and the choice to and
-    /// from, or why it cannot be made: its choice, or a fill it takes along, has no table to go to, or a shared one would
-    /// still decide.
+    /// The switch of the set `base` from the recipe `current` to `new`, or why it cannot be made: its choice, or a fill it
+    /// takes along, has no table to go to, or a shared one would still decide.
     fn recipe_switch(
         &self,
+        p: &ProjectDoc,
         base: &str,
         current: RecipeKind,
         new: RecipeKind,
-    ) -> Result<(RecipeTables, RecipeTables), &'static str> {
+    ) -> Result<Switch, &'static str> {
         let [rfaos, rmaos] = self.recipe_pair(base);
         let (to, other) = match new {
             RecipeKind::Rfaos => (rfaos, rmaos),
             _ => (rmaos, rfaos),
         };
-        let Some(p) = &self.project else {
-            return Ok((to, other));
-        };
+        let from = format!("{base}_{}", current.suffix());
+        let job = self.packed_job(&from);
+        // The fill in force: a table under another extension can hold one that sorts after it and never applied.
+        let applied = job.map(|_| RowTables::Own(self.file_tables(&from)));
+        let sources = || applied.iter().chain([&other]);
+        let (mut fills, mut notes) = (vec![], vec![]);
+        let roles: Vec<RawMap> = (channel_roles(new).into_iter().flatten())
+            .filter(|_| current != new)
+            .collect();
+        if current != new {
+            let recipe = new.suffix().to_uppercase();
+            let kept = |r: RawMap| roles.contains(&r) || inverse(r).is_some();
+            for r in RawMap::ALL.into_iter().filter(|r| !kept(*r)) {
+                if other.own_value(p, &fill_field(r)).is_some() {
+                    let role = role_name(r);
+                    notes.push(format!(
+                        "{role} fill removed ({recipe} has no {role} channel)"
+                    ));
+                }
+            }
+        }
+        for r in roles {
+            let (role, field) = (role_name(r), fill_field(r));
+            let masked = job.is_some_and(|j| has_direct_fill(j, r));
+            let direct = |t: &RowTables| t.own_value(p, &field);
+            let held = |t: &RowTables| {
+                let inverted = || inverse_fill(p, t, r).filter(|_| !masked).map(|f| f.1);
+                direct(t).or_else(inverted)
+            };
+            let in_force = applied.as_ref().and_then(held);
+            // A fill that never applied gives way to any the new name holds.
+            let dormant = in_force.is_none();
+            let moved = in_force.or_else(|| held(&other));
+            if moved.is_none() && sources().any(|t| inverse_fill(p, t, r).is_some()) {
+                let name = inverse(r).map_or_else(String::new, role_name);
+                notes.push(format!(
+                    "{name} fill removed (a {role} fill from outside the file's entry was in force)"
+                ));
+            }
+            // An inverse fill waiting under the new name keeps its spelling: what the new output inherits is not known
+            // yet, and a direct fill there would mask it.
+            let (there, waiting) = (direct(&to), inverse_fill(p, &to, r));
+            let stays = there.is_some() || (dormant && waiting.is_some());
+            let had = there.as_ref().or(waiting.as_ref().map(|w| &w.1));
+            if let (Some(a), Some(b)) = (&moved, had.filter(|b| moved.as_ref() != Some(*b))) {
+                let entry = new.suffix();
+                notes.push(if stays {
+                    format!("{role} fill {a} not moved: the _{entry} entry already had {b}")
+                } else {
+                    format!("{role} fill {a} replaced the {b} the _{entry} entry had")
+                });
+            }
+            let moved = moved.filter(|_| !stays);
+            let kept = (there.or(moved)).map(|v| (field.clone(), v)).or_else(|| {
+                let (f, _) = waiting?;
+                let v = to.own_value(p, &f)?;
+                Some((f, v))
+            });
+            fills.extend(kept.map(|(f, v)| (r, f, v)));
+        }
         // The `_rfaos` table wins over the `_rmaos` one, so one another texture shares would still decide.
         let wins = || {
             (new == RecipeKind::Rmaos)
-                .then(|| other.recipe.shared_sets(p, "packing.recipe"))
+                .then(|| other.shared_sets(p, "packing.recipe"))
                 .flatten()
         };
-        let fill = |r: RawMap| {
-            let f = fill_field(r);
-            let moves = other.fills.own_value(p, &f).is_some() && to.fills.value(p, &f).is_none();
-            moves.then(|| to.fills.off(p, &f)).flatten()
-        };
-        let fills = || {
-            let mut moved = SHARED_FILLS.into_iter().filter(|_| current != new);
-            moved.find_map(fill)
-        };
-        let off = to.recipe.off(p, "packing.recipe").or_else(wins);
-        match off.or_else(fills) {
+        let unnamed = to.unnamed().then_some(NAME_TAKEN);
+        let off = unnamed
+            .or_else(|| to.off(p, "packing.recipe"))
+            .or_else(wins);
+        match off.or_else(|| fills.iter().find_map(|(_, f, _)| to.off(p, f))) {
             Some(why) => Err(why),
-            None => Ok((to, other)),
+            None => Ok(Switch {
+                key: format!("{base}_{}", new.suffix()),
+                to,
+                other,
+                fills,
+                notes,
+            }),
         }
     }
 
@@ -266,13 +229,14 @@ impl AppModel {
     /// it makes no switch for: one the maps cannot build keeps the recipe there is.
     pub(super) fn recipe_off(&self, packed_key: &str, choice: PackRecipe) -> Option<&'static str> {
         let (new, (base, current)) = (kind_of(choice)?, split_packed_key(packed_key)?);
+        let p = self.project.as_ref()?;
         if self.target != Target::Cs
-            || self.project.as_ref().is_none_or(ProjectDoc::read_only)
-            || (new == RecipeKind::Rfaos && self.rfaos_unbuildable(packed_key).is_some())
+            || p.read_only()
+            || self.recipe_unbuildable(packed_key, new).is_some()
         {
             return None;
         }
-        self.recipe_switch(base, current, new).err()
+        self.recipe_switch(p, base, current, new).err()
     }
 
     /// The recipe a packed output was explicitly given: the `_rfaos` key wins, then the `_rmaos` key, then the
@@ -283,7 +247,7 @@ impl AppModel {
             return PackRecipe::Auto;
         };
         let [on_rfaos, on_rmaos] =
-            (self.recipe_pair(base)).map(|t| written_recipe(t.recipe.value(p, "packing.recipe")));
+            (self.recipe_pair(base)).map(|t| written_recipe(t.own_value(p, "packing.recipe")));
         if on_rfaos != PackRecipe::Auto {
             return on_rfaos;
         }
@@ -309,37 +273,93 @@ impl AppModel {
         }
         let tables = self.row_tables(packed_key, &field);
         self.dropped_fills.remove(packed_key);
-        self.edit_docs("Fill value", None, true, move |p, _| match value {
-            Some(v) => tables.set(p, &field, &json!(v)),
-            None => tables.clear(p, &[&field]),
+        self.edit_docs("Fill value", None, true, move |p, _| {
+            for f in fill_fields(role).skip(usize::from(value.is_some())) {
+                tables.clear(p, &[&f]);
+            }
+            if let Some(v) = value {
+                tables.set(p, &field, &json!(v));
+            }
         });
     }
 
-    /// Why the set of the cs packed output `packed_key` cannot build `_rfaos`, if it cannot (final review I2): the
-    /// engine's rule (`recipes_for_with` with `rfaos`) on the sources the output is planned from. `_rfaos` has no
-    /// metallic channel, so a metallic-only set gets `PACK-RECIPE-UNBUILDABLE` and keeps `_rmaos`. `None` when
+    /// Why the set of the cs packed output `packed_key` cannot build `_rfaos`, if it cannot (final review I2). `_rfaos`
+    /// has no metallic channel, so a metallic-only set gets `PACK-RECIPE-UNBUILDABLE` and keeps `_rmaos`. `None` when
     /// there is nothing to judge (no planned packed job).
     pub fn rfaos_unbuildable(&self, packed_key: &str) -> Option<&'static str> {
-        let pk = self.item(packed_key)?.job.as_ref()?.pack.as_ref()?;
-        if pk.kind == RecipeKind::Rfaos {
+        self.recipe_unbuildable(packed_key, RecipeKind::Rfaos)
+    }
+
+    /// Why a written recipe `new` would not give the set of `packed_key` that output: the engine's rule
+    /// (`recipes_for_sel`) on the set's raw maps and what `sdc.toml` requests of each.
+    fn recipe_unbuildable(&self, packed_key: &str, new: RecipeKind) -> Option<&'static str> {
+        let item = self.item(packed_key)?;
+        if item.job.as_ref()?.pack.as_ref()?.kind == new {
             return None;
         }
-        let raw: Vec<RawInput> = pk
-            .channels
-            .iter()
-            .filter_map(|c| match c {
-                ChannelSource::Source { path, role, .. } => Some(RawInput {
-                    path: path.clone(),
-                    role: *role,
-                }),
-                _ => None,
-            })
-            .collect();
-        let built = recipes_for_with(Target::Cs, &raw, PackRecipe::Rfaos, false)
-            .0
-            .iter()
-            .any(|r| r.kind == RecipeKind::Rfaos);
-        (!built).then_some(RFAOS_UNBUILDABLE)
+        // The engine falls back to `auto` for an `rfaos` it cannot start, never for an `rmaos` (`chosen_recipe`).
+        let (picks, why) = match new {
+            RecipeKind::Rfaos => (
+                &[PackRecipe::Rfaos, PackRecipe::Auto][..],
+                RFAOS_UNBUILDABLE,
+            ),
+            _ => (&[PackRecipe::Rmaos][..], RMAOS_UNBUILDABLE),
+        };
+        let (raw, sel) = self.raw_maps(item.set_key.as_deref()?);
+        let built = picks.iter().any(|pick| {
+            let recipes = recipes_for_sel(Target::Cs, &raw, *pick, false, &sel).0;
+            recipes.iter().any(|r| r.kind == new)
+        });
+        (!built).then_some(why)
+    }
+
+    /// The raw maps the set `set` can pack from, with what `sdc.toml` requests of each. A fuzz map counts only with a role
+    /// set by hand: whether the engine counts another depends on what the edit itself changes (Note PU11).
+    fn raw_maps(&self, set: &str) -> (Vec<RawInput>, BTreeMap<std::path::PathBuf, HelperSel>) {
+        let (mut raw, mut sel) = (vec![], BTreeMap::new());
+        let Some(doc) = &self.project else {
+            return (raw, sel);
+        };
+        let mut cache = self.own_cache.borrow_mut();
+        cache.sync(self.items_rev(), doc.rev());
+        let sources = cache.sources.get_or_init(|| self.packing_sources());
+        for i in sources.get(set).into_iter().flatten() {
+            let i = &self.items[*i];
+            let Some(h) = &i.helper else { continue };
+            let asked = |f: &str| table_value(doc, i.job.as_ref(), &i.key, f);
+            let hand = (asked(ROLE_FIELD).as_ref())
+                .and_then(Value::as_str)
+                .and_then(HelperRole::parse);
+            let HelperRole::Raw(role) = hand.unwrap_or(h.role) else {
+                continue;
+            };
+            if hand.is_none() && role == RawMap::Fuzz {
+                continue;
+            }
+            raw.push(RawInput {
+                path: i.input.clone(),
+                role,
+            });
+            let asked = HelperSel {
+                role: hand,
+                fills: asked(FILLS_FIELD).as_ref().and_then(fills_value),
+                ..HelperSel::default()
+            };
+            sel.insert(i.input.clone(), asked);
+        }
+        (raw, sel)
+    }
+
+    /// The helpers of each set, those it shares included, by its key.
+    fn packing_sources(&self) -> HashMap<String, Vec<usize>> {
+        let mut sources: HashMap<String, Vec<usize>> = HashMap::new();
+        for (n, i) in self.items.iter().enumerate() {
+            let helper = i.helper.iter();
+            for set in helper.flat_map(|h| std::iter::once(&h.set_key).chain(&h.shared_with)) {
+                sources.entry(set.clone()).or_default().push(n);
+            }
+        }
+        sources
     }
 
     /// Task 5a review F1: a recipe is written on either `[files]` entry of the set that owns the cs packed output
@@ -356,7 +376,7 @@ impl AppModel {
         }
         let written = |value| written_recipe(value) != PackRecipe::Auto;
         let mut pair = self.recipe_pair(base).into_iter();
-        pair.any(|t| written(t.recipe.own_value(p, "packing.recipe")))
+        pair.any(|t| t.any_own(p, "packing.recipe", written))
     }
 
     /// Owner A1-4, A1-8: take `packing.recipe` off both packed keys of the set that owns `packed_key` (`_rmaos` and
@@ -372,16 +392,16 @@ impl AppModel {
         let pair = self.recipe_pair(base);
         self.edit_docs("Packing recipe", None, true, move |p, _| {
             for t in &pair {
-                t.recipe.clear(p, &["packing.recipe"]);
+                t.clear(p, &["packing.recipe"]);
             }
         });
         self.dropped_fills.clear();
     }
 
     /// Choose `_rmaos` or `_rfaos` for the set that owns the packed output `packed_key`, as one undo step.
-    /// `Auto` is not a choice the card offers. RFAOS on a set that cannot build it changes nothing and returns
-    /// the reason: the fills never move to a key whose output is not planned (final review I2), so the key a note
-    /// goes on (`to`) is always the key of the card shown after the re-plan.
+    /// `Auto` is not a choice the card offers. A recipe the set cannot build changes nothing and returns the reason: the
+    /// fills never move to a key whose output is not planned (final review I2), so the key a note goes on (`to`) is
+    /// always the key of the card shown after the re-plan.
     pub fn set_packing_recipe(&mut self, packed_key: &str, choice: PackRecipe) -> Option<String> {
         let (Some(new), Some((base, current))) = (kind_of(choice), split_packed_key(packed_key))
         else {
@@ -390,71 +410,42 @@ impl AppModel {
         if self.target != Target::Cs || self.project.as_ref().is_none_or(ProjectDoc::read_only) {
             return None;
         }
-        if new == RecipeKind::Rfaos {
-            if let Some(why) = self.rfaos_unbuildable(packed_key) {
-                return Some(why.to_string());
-            }
+        if let Some(why) = self.recipe_unbuildable(packed_key, new) {
+            return Some(why.to_string());
         }
-        let (to, other) = match self.recipe_switch(base, current, new) {
-            Ok(t) => t,
+        let p = self.project.as_ref()?;
+        let Switch {
+            key: note_key,
+            to,
+            other,
+            fills,
+            notes,
+        } = match self.recipe_switch(p, base, current, new) {
+            Ok(s) => s,
             Err(why) => return Some(why.to_string()),
         };
-        let note_key = to.key.clone();
-        let p = self.project.as_ref()?;
         let moves = current != new;
-        // A fill with no channel in the new recipe is removed; the card says so.
-        let mut notes: Vec<String> = vec![];
-        if moves {
-            let dropped: Vec<String> = RawMap::ALL
-                .into_iter()
-                .filter(|r| !SHARED_FILLS.contains(r))
-                .filter(|r| other.fills.own_value(p, &fill_field(*r)).is_some())
-                .map(role_name)
-                .collect();
-            if !dropped.is_empty() {
-                let why = if new == RecipeKind::Rfaos {
-                    "RFAOS has no metallic channel"
-                } else {
-                    "RMAOS has no fuzz channel"
-                };
-                notes.push(format!("{} fill removed ({why})", dropped.join(", ")));
-            }
-            for r in SHARED_FILLS {
-                let f = fill_field(r);
-                if let (Some(a), Some(b)) = (other.fills.own_value(p, &f), to.fills.value(p, &f)) {
-                    if a != b {
-                        notes.push(format!(
-                            "{} fill {a} not moved: the _{} entry already had {b}",
-                            role_name(r),
-                            new.suffix()
-                        ));
+        self.batch_edit("Packing recipe", |m| {
+            m.edit_docs("Packing recipe", None, true, move |p, _| {
+                for (role, field, v) in &fills {
+                    to.set_alone(p, field, v);
+                    for f in fill_fields(*role).filter(|f| f != field) {
+                        to.clear(p, &[&f]);
                     }
                 }
-            }
-        }
-        self.edit_docs("Packing recipe", None, true, move |p, _| {
-            if moves {
-                // The fills follow the output from the other recipe's key; one with no channel here is dropped.
-                for role in RawMap::ALL {
-                    let field = fill_field(role);
-                    let held = other.fills.own_value(p, &field);
-                    if SHARED_FILLS.contains(&role) && to.fills.value(p, &field).is_none() {
-                        if let Some(v) = &held {
-                            to.fills.set(p, &field, v);
-                        }
+                if moves {
+                    for role in RawMap::ALL {
+                        other.clear(p, &[&fill_field(role)]);
                     }
-                    other.fills.clear(p, &[&field]);
                 }
+                to.set_alone(p, "packing.recipe", &json!(choice));
+                other.clear(p, &["packing.recipe"]);
+            });
+            let dropped = m.batch_dropped.get_or_insert_default();
+            if !notes.is_empty() {
+                dropped.insert(note_key, notes.join("; "));
             }
-            to.recipe.set(p, "packing.recipe", &json!(choice));
-            other.recipe.clear(p, &["packing.recipe"]);
         });
-        // Only the latest switch's notes show.
-        self.dropped_fills.clear();
-        if !notes.is_empty() {
-            self.dropped_fills.insert(note_key, notes.join("; "));
-            self.dropped_fills_step = self.history.pushes;
-        }
         None
     }
 }
@@ -574,10 +565,9 @@ pub fn fill_rows(model: &AppModel, key: &str) -> Vec<FillRow> {
                         key,
                     }
                 }
-                ChannelSource::Fill { role: r, code } => FillRow::Value {
+                ChannelSource::Fill { code, .. } => FillRow::Value {
                     role,
-                    // An inverted fill (glossiness for a roughness channel) is stored as 255 - fill.
-                    shown: if *r == role { *code } else { 255 - *code },
+                    shown: *code,
                     own_key: own.own,
                     off: own.off,
                 },

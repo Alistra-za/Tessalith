@@ -133,6 +133,11 @@ impl<'a> NifDoc<'a> {
         Ok(self.strings.len() as i32 - 1)
     }
 
+    /// The string table as it is now.
+    pub fn strings(&self) -> &[Vec<u8>] {
+        &self.strings
+    }
+
     pub fn rebuild_header(&mut self) {
         self.structural = true;
     }
