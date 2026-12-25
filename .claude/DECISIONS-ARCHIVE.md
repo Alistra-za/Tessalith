@@ -1320,6 +1320,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RB, 2026-12-24)
 ARCHIVED (wording before the edit; superseded in part by Note RH, 2026-12-25)
 - Enter in the command palette runs a result only after the user typed a query or moved the highlight. [FI8]
 
+ARCHIVED (wording before the edit; superseded in part by Note RH, 2026-12-25)
+- Sets show order numbers; with a Sets filter on, Move to… works by real index while drag and Move up / down are off ("Clear the filter to reorder sets"). [CF4, CF5, CF6, CD15]
+
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
 ARCHIVED (superseded by Note GT, 2026-11-06)
