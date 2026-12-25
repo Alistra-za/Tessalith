@@ -139,10 +139,15 @@ struct Cols {
 }
 
 impl Cols {
-    fn new(total: f32, gap: f32) -> Cols {
+    /// Note RJ5: with no note in any row, `note` is 0 and the names get its width.
+    fn new(total: f32, gap: f32, notes: bool) -> Cols {
         let (tick, kind) = (22.0, 130.0);
         let rest = (total - tick - kind - 4.0 * gap).max(120.0);
-        let (old, output) = (rest * 0.32, rest * 0.36);
+        let (old, output) = if notes {
+            (rest * 0.32, rest * 0.36)
+        } else {
+            (rest * 0.48, rest * 0.52)
+        };
         Cols {
             tick,
             old,
@@ -195,7 +200,7 @@ fn rows_table(ui: &mut egui::Ui, plan: &RenamePlan, d: &mut RenameDialog) {
         let height = ui.spacing().interact_size.y;
         // 8 px of margin: a row exactly as wide as its column would flip the scroll bar on and off (ui-rules 3.7).
         let total = ui.available_width() - ui.spacing().scroll.allocated_width() - 8.0;
-        let cols = Cols::new(total, gap);
+        let cols = Cols::new(total, gap, plan.has_notes);
         // shortcut: no New column (CG2): in this fixed-size dialog it repeated Output and was clipped too narrow to
         // read, so one row is renamed by unticking the others; bring per-row typing back once the dialog is
         // resizable (Note FC8).
@@ -272,11 +277,17 @@ fn row(
     let mut old = |ui: &mut egui::Ui| cell(ui, text(&r.old));
     let mut kind_cell = |ui: &mut egui::Ui| cell(ui, text(&kind));
     let mut output = |ui: &mut egui::Ui| cell(ui, text(&r.output));
-    let mut note = |ui: &mut egui::Ui| match (&r.skipped, &r.problem, &r.warning) {
-        (Some(s), _, _) => cell(ui, egui::RichText::new(s).weak()),
-        (_, Some(p), _) if r.included => cell(ui, egui::RichText::new(p).color(RED)),
-        (_, _, Some(w)) if r.included => cell(ui, egui::RichText::new(w).color(AMBER)),
-        _ => {}
+    let mut note = |ui: &mut egui::Ui| {
+        let Some(note) = r.note() else { return };
+        let t = egui::RichText::new(note);
+        let t = if r.skipped.is_some() {
+            t.weak()
+        } else if r.problem.is_some() {
+            t.color(RED)
+        } else {
+            t.color(AMBER)
+        };
+        cell(ui, t);
     };
     table_row(
         ui,

@@ -363,6 +363,73 @@ fn cant_read(ui: &egui::Ui, box_: egui::Rect) {
     );
 }
 
+/// `name` as it is when `fits` takes it, else cut in the middle: its start, `…`, then its last `_part` (at most 12
+/// characters; else the last 8) and the extension, or the extension alone when there is no room for more. A name with
+/// no room for even that comes back whole.
+fn cut_name(name: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(name) {
+        return name.to_string();
+    }
+    let dot = name.rfind('.').unwrap_or(name.len());
+    let back = |n: usize| name[..dot].char_indices().rev().nth(n - 1).map(|(i, _)| i);
+    let part = name[..dot]
+        .rfind('_')
+        .filter(|&i| back(12).is_none_or(|far| i >= far))
+        .or_else(|| back(8))
+        .unwrap_or(dot);
+    for tail in [part, dot] {
+        let cuts = name[..tail].char_indices().skip(1).map(|(i, _)| i);
+        let fit = cuts
+            .map(|i| format!("{}…{}", &name[..i], &name[tail..]))
+            .take_while(|s| fits(s))
+            .last();
+        if let Some(s) = fit {
+            return s;
+        }
+    }
+    name.to_string()
+}
+
+/// The fitted tile names of one tile width, font and pixel scale; cleared when one of them moves or at `NAMES_MAX`.
+#[derive(Clone, Default)]
+struct FittedNames {
+    stamp: Option<(u32, egui::FontId, u32, u64)>,
+    names: std::collections::HashMap<String, Arc<str>>,
+}
+
+/// More than the tiles of a screen.
+const NAMES_MAX: usize = 2048;
+
+/// Note RJ5: `cut_name` to `width` in the tile's small font, kept, so a settled frame lays out no candidate.
+fn fit_name(ui: &egui::Ui, name: &str, width: f32) -> Arc<str> {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let stamp = (
+        width.to_bits(),
+        font.clone(),
+        ui.pixels_per_point().to_bits(),
+        crate::fonts::generation(ui.ctx()),
+    );
+    let id = egui::Id::unique("fitted-tile-names");
+    let kept = ui.data_mut(|d| {
+        let c = d.get_temp_mut_or_insert_with(id, FittedNames::default);
+        if c.stamp.as_ref() != Some(&stamp) || c.names.len() >= NAMES_MAX {
+            c.names.clear();
+            c.stamp = Some(stamp);
+        }
+        c.names.get(name).cloned()
+    });
+    // Outside the data lock: the layout takes the context's own.
+    kept.unwrap_or_else(|| {
+        let fit: Arc<str> = cut_name(name, |s| super::text_width(ui, s, &font) <= width).into();
+        ui.data_mut(|d| {
+            d.get_temp_mut_or_insert_with(id, FittedNames::default)
+                .names
+                .insert(name.to_owned(), fit.clone());
+        });
+        fit
+    })
+}
+
 fn tile(
     ui: &mut egui::Ui,
     model: &mut AppModel,
@@ -415,7 +482,9 @@ fn tile(
                         }
                     }
                 }
-                ui.add(egui::Label::new(egui::RichText::new(&item.name).small()).truncate());
+                let shown = fit_name(ui, &item.name, size);
+                ui.add(egui::Label::new(egui::RichText::new(&*shown).small()).truncate())
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &item.name));
                 let mut badges = vec![];
                 if no_set {
                     badges.push("No set".to_string());

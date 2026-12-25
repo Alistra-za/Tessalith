@@ -121,3 +121,36 @@ fn an_unreadable_file_is_not_also_a_missing_map() {
         assert!(own[0].level == Level::Blocks && own[0].text.starts_with("Failed: "));
     }
 }
+
+/// Note RJ5: a name wider than its tile is cut in the middle, so its suffix and extension show; the whole name stays
+/// the label's name. Catches a cut at the end, and a cut that drops the start.
+#[test]
+fn a_long_name_keeps_its_suffix_and_extension_on_the_tile() {
+    let d = tempfile::tempdir().unwrap();
+    let (a, b) = (
+        "scan_0001_baked_from_highpoly_zbrush_export.png",
+        "scan_0001_baked_from_highpoly_zbrush_export_n.png",
+    );
+    let mut h = harness(folder(d.path(), &[a, b, "wall.png"], &[]));
+    for (name, end) in [(a, "port.png"), (b, "_n.png")] {
+        let r = h.get_by_label(name).rect();
+        let text = painted_in(&h, r);
+        assert!(
+            text.starts_with("scan") && text.contains('…') && text.ends_with(end),
+            "{name}: {text:?}"
+        );
+        assert!(r.width() <= h.state().prefs.tile + 0.5, "{r:?}");
+    }
+    assert_eq!(
+        painted_in(&h, h.get_by_label("wall.png").rect()),
+        "wall.png"
+    );
+    h.get_by_label(b).hover();
+    h.run_steps(4);
+    assert!(
+        h.query_all_by_label_contains(&format!("clutter/{b}"))
+            .next()
+            .is_some(),
+        "the hover has the whole name"
+    );
+}
