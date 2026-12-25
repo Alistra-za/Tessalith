@@ -43,8 +43,7 @@ pub(super) struct Facts {
 
 pub(super) fn facts(m: &AppModel) -> Facts {
     // N-40 (review 5 Minor 1): view members come from the last landed plan, so while a plan is out a set it does not
-    // know yet (New set, Duplicate into, a rename's new id) has none either; nothing counts as empty then, and such
-    // sets stay `unsure`.
+    // know yet (New set, Duplicate into) has none either; nothing counts as empty then, and such sets stay `unsure`.
     let mut f = Facts {
         plan_out: m.full_plan_pending(),
         ..Facts::default()
@@ -105,10 +104,10 @@ pub(super) struct Share {
 /// The owner normals a regular set shares, with the borrows and chosen shaders of `s` as they are now (a chosen shader
 /// wins over `f`'s automatic one), and the owner normals of the pairs where a set has no shader yet (`unsure`, review 4
 /// Important 1). A borrower in `gone` (a set whose files are all gone) reads no texture and shares nothing. N8-b: a set
-/// with no files that is not gone (New set, Duplicate into, a rename's new id: the plan has not given it its files) is
+/// with no files that is not gone (New set, Duplicate into: the plan has not given it its files) is
 /// not known in the step: as a borrower its pair is `unsure`; on the way to the owner it makes the step `blind`. So does
 /// a borrow target with no view while a plan is out, or one the step itself named (`targets` holds the borrow targets
-/// the step started from): an automatic rename's new id has no entry and no view until its plan lands. A target with
+/// the step started from): a rename's new id has no view until its plan lands. A target with
 /// no view that the step started from, read while no plan is out, is gone: the borrow line fills nothing.
 // shortcut: a set with no shader until the next plan (New set, Duplicate into, a rename's `retarget_auto`, a set sent
 // back to Auto, a set with no card) makes its pairs `unsure` (spec limit 4): that owner normal is neither written nor

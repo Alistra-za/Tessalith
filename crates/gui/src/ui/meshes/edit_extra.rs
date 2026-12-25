@@ -3,7 +3,6 @@
 use super::edit_fields::{row_label, set_name, warnings, Act};
 use crate::look::Combo036 as _;
 use crate::model::meshes::nif_edit::{heel_z_of, sdta_npc_z, sdta_with_npc_z, NifEdit, Selection};
-use crate::ui::status::AMBER;
 use eframe::egui;
 use nif::edit::validate::{Target, HEEL_EARLIER_WINS, HEEL_NOT_ON_SHAPE};
 use nif::edit::{anchor_role, anchor_shape, merge_key, Anchor, Op, Role};
@@ -746,7 +745,7 @@ fn heel_row(
         ui.weak("A negative height lowers the actor.");
     }
     if blocked {
-        ui.colored_label(AMBER, HEEL_HH_UNSET);
+        ui.colored_label(ui.visuals().warn_fg_color, HEEL_HH_UNSET);
     }
     if sdta.is_none() {
         ui.checkbox(&mut st.sdta, "Also write SDTA (OStim and others read it)");
@@ -761,7 +760,7 @@ fn heel_row(
         .any(|s| e.model.extras_of(&s.net).into_iter().any(is_heel));
     // A shape with heel data of its own already shows this under that row (validate).
     if earlier && !have.iter().any(|x| is_heel(x)) {
-        ui.colored_label(AMBER, HEEL_EARLIER_WINS);
+        ui.colored_label(ui.visuals().warn_fg_color, HEEL_EARLIER_WINS);
     }
     if let Some(sib) = &e.weight_sibling {
         let sib = sib.replace('/', "\\");

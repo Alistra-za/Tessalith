@@ -1343,18 +1343,6 @@ pub const ALLOWED: &[Allowed] = &[
     },
     Allowed {
         screen: "json editor",
-        invariant: "window_edge",
-        size: (1100.0, 800.0),
-        what: "derived from the set",
-        ordinal: 1,
-        count: 1,
-        px: 107.3,
-        members: &[],
-        reason:
-            "the second row's derived-path tag ends past the right edge (x 1091.2..1207.3, y 507.2)",
-    },
-    Allowed {
-        screen: "json editor",
         invariant: "clipped_text",
         size: (1100.0, 800.0),
         what: "derived from the set",
@@ -1363,17 +1351,6 @@ pub const ALLOWED: &[Allowed] = &[
         px: 99.7,
         members: &[],
         reason: "the first row's tag sticks out of its clip",
-    },
-    Allowed {
-        screen: "json editor",
-        invariant: "clipped_text",
-        size: (1100.0, 800.0),
-        what: "derived from the set",
-        ordinal: 1,
-        count: 1,
-        px: 115.3,
-        members: &[],
-        reason: "the second row's tag sticks out of its clip",
     },
     // The nine below are not faults: an ellipsis the author wrote in the middle of a text (a shortcut after it, a word in
     // parentheses, a list that goes on), which the walk cannot tell from a hand-cut middle ("C:\…\export" named by

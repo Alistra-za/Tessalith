@@ -3041,3 +3041,47 @@ fn a_reader_opens_each_archive_once() {
     assert!(r.read(&bsa("meshes/b.nif")).is_err());
     assert_eq!(r.archives(), 1);
 }
+
+/// Note KH1: every problem line and the software renderer's note are readable in both themes.
+#[test]
+fn the_3d_views_lines_are_readable_in_both_themes() {
+    for theme in [eframe::egui::Theme::Dark, eframe::egui::Theme::Light] {
+        let mut v = Viewport3d::with_state(V3State::Error("no adapter".into()));
+        v.notice = Some("The renderer was restarted".into());
+        v.render_error = Some("device lost".into());
+        v.adapter = Some(("Basic Render Driver".into(), true));
+        v.report = Some(render3d::LoadReport {
+            shapes: 1,
+            missing_textures: vec!["textures/a/b.dds".into()],
+            compile_errors: vec!["Body: ps: X3000".into()],
+            errors: vec!["bad block".into()],
+            ..Default::default()
+        });
+        let mut h = harness(v);
+        h.ctx.set_theme(theme);
+        h.run_steps(4);
+        for line in [
+            "The renderer was restarted",
+            "no adapter",
+            "Render error: device lost",
+            "Compile error: Body: ps: X3000",
+            "Error: bad block",
+            "Missing texture: textures/a/b.dds",
+        ] {
+            h.get_by_label(line);
+        }
+        h.get_by_label_contains("(software renderer)");
+        crate::support::readable::assert_readable(&h, 8, &format!("{theme:?}"));
+        // Alone, so that the list's height does not hide it.
+        let v = h.state_mut();
+        v.render_error = None;
+        v.report = Some(render3d::LoadReport {
+            shapes: 1,
+            missing_textures: vec!["textures/a/b.dds".into()],
+            ..Default::default()
+        });
+        h.run_steps(4);
+        h.get_by_label("Missing texture: textures/a/b.dds");
+        crate::support::readable::assert_readable(&h, 5, &format!("{theme:?}, missing"));
+    }
+}

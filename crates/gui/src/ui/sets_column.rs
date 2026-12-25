@@ -81,6 +81,15 @@ impl Dropped {
 #[derive(Debug, Clone)]
 pub struct DragSet(pub String);
 
+/// End a drag that holds a set id.
+pub(super) fn end_id_drag(ctx: &egui::Context) {
+    if egui::DragAndDrop::has_payload_of_type::<DragSet>(ctx)
+        || egui::DragAndDrop::has_payload_of_type::<DragBorrow>(ctx)
+    {
+        egui::DragAndDrop::clear_payload(ctx);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pending {
     Choice {
@@ -351,7 +360,7 @@ enum Act {
     Shader(String, Option<Shader>),
     /// A pill click with its modifiers (F3a D1).
     Click(String, bool, bool),
-    /// The card menu's Edit match…: select the set and open its Matching group on the first match.
+    /// The card menu's Edit match…: select the set and focus the first match of its Match row.
     EditMatch(String),
     RightClick(String),
     Bulk(MenuAction),
@@ -1592,8 +1601,8 @@ struct Editing<'a> {
     why: &'a str,
     /// Editable and no filter on: sets can be reordered (R17).
     reorder: bool,
-    /// An export runs: Export set / group are off (Note HF10).
-    exporting: bool,
+    /// Why Export set / group are off: an export runs (Note HF10), or a set's new id waits for its plan.
+    export_off: Option<&'static str>,
 }
 
 /// Why the ≡ handle and Move up / Move down are off while the Sets filter is on.
@@ -2137,9 +2146,7 @@ fn group_menu(ui: &mut egui::Ui, h: &Head, editing: &Editing, acts: &mut Vec<Act
     // Note HF9: exports only this group's sets (and the sets they borrow from), even when it is excluded.
     if export_button(
         ui,
-        editing
-            .exporting
-            .then_some(crate::model::also::EXPORT_RUNNING),
+        editing.export_off,
         "Export group",
         "Export only this group's sets; the rest of the export folder stays as it is",
     )
@@ -2215,7 +2222,9 @@ pub fn draw(
         on: editable,
         why: &why,
         reorder: editable && !filtering,
-        exporting: model.export.running.is_some(),
+        export_off: (model.export.running.is_some())
+            .then_some(crate::model::also::EXPORT_RUNNING)
+            .or(model.renaming()),
     };
     let views = crate::model::sets::views(model);
     let revisions = model.set_content_revisions();
@@ -2609,13 +2618,13 @@ pub fn draw(
                 after_card_commit(&ctx, model, id, move |m, t| {
                     m.select_target(t);
                     let v = m.resolved_selection().view().cloned();
-                    // The field's commit may have left the set without a Matching group: nothing to ask for then.
+                    // The field's commit may have left the set without a Match row: nothing to ask for then.
                     if let Some(v) = v.filter(|v| shows_json_panel(v, m.target)) {
                         super::set_editor::focus_set_field(
                             &c,
                             m,
                             &v.id,
-                            &crate::model::sets::edit_match_field(&v),
+                            &crate::model::sets::edit_match_field(m, &v),
                         );
                     }
                 });
@@ -2802,7 +2811,8 @@ pub fn draw(
             }
             Act::ExportGroup(name) => model.export_group(&name),
             Act::ExportSet(key, id) => {
-                model.export_sets([key].into(), format!("Export set {id}"));
+                let label = crate::model::export_scope::one_set_label(&id);
+                model.export_sets([key].into(), label);
             }
         }
     }
@@ -3947,9 +3957,7 @@ fn menu(
     let off = if v.key.is_empty() {
         Some("This set has no files to export")
     } else {
-        editing
-            .exporting
-            .then_some(crate::model::also::EXPORT_RUNNING)
+        editing.export_off
     };
     let export = export_button(
         ui,
@@ -3980,7 +3988,7 @@ fn menu(
         }
     });
     tip(rename.response);
-    // Off on a set the editor draws no Matching group for; the reason sits on the disabled entry.
+    // Off on a set the editor draws no Match row for; the reason sits on the disabled entry.
     let on = shows_json_panel(v, model.target);
     let r = ui.add_enabled(on, egui::Button::new("Edit match…"));
     let r = if on {
@@ -5283,7 +5291,7 @@ mod tests {
             on: false,
             why: "read-only because of the file",
             reorder: false,
-            exporting: false,
+            export_off: None,
         };
         let mut acts = vec![];
         let mut h = egui_kittest::Harness::builder()
@@ -5342,7 +5350,7 @@ mod tests {
             on: true,
             why: "",
             reorder: false,
-            exporting: false,
+            export_off: None,
         };
         let mut thumbs = ThumbCache::default();
         let mut h = egui_kittest::Harness::builder()
@@ -5389,7 +5397,7 @@ mod tests {
             on: true,
             why: "",
             reorder: false,
-            exporting: false,
+            export_off: None,
         };
         let drawn = std::rc::Rc::new(std::cell::Cell::new(0));
         let out = drawn.clone();

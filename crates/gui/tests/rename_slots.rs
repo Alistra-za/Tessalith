@@ -254,7 +254,7 @@ fn settings(m: &AppModel) -> sdc_gui::pgp::settings::Settings {
         .settings
 }
 
-/// The set editor's Match on this (normal card) is on offer on a renamed set and adds `match2`.
+/// The set editor's + offers Normal on a renamed set and adds `match2`.
 #[test]
 fn the_set_editor_adds_a_match_to_a_renamed_set() {
     let d = tempfile::tempdir().unwrap();
@@ -275,17 +275,9 @@ fn the_set_editor_adds_a_match_to_a_renamed_set() {
         .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
     let mut h = h;
     h.run();
-    let toggle = || {
-        h.query_all_by_label_contains("Match on this")
-            .nth(1)
-            .unwrap()
-    };
-    toggle().scroll_to_me();
+    h.get_by_label("Add a match").click();
     h.run();
-    h.query_all_by_label_contains("Match on this")
-        .nth(1)
-        .unwrap()
-        .click();
+    h.get_by_label("2 · Normal").click();
     h.run();
     assert_eq!(
         settings(h.state()).get("match2"),
@@ -1007,15 +999,6 @@ fn matching_shots() {
                 (m, sdc_gui::ui::State::default()),
             );
         h.run_steps(10);
-        if !json {
-            if let Some(n) = h
-                .query_all_by_label_contains("The entry applies when any of these matches")
-                .next()
-            {
-                n.scroll_to_me();
-            }
-            h.run_steps(5);
-        }
         let img = h.render().expect("render");
         let name = if json { "json-editor" } else { "set-editor" };
         img.save(std::path::Path::new(&out).join(format!("{name}-1280.png")))
@@ -1049,6 +1032,10 @@ fn the_json_editor_adds_a_match_to_a_renamed_set() {
             .count()
     };
     let before = pills(&h);
+    let stored = |h: &Harness<'static, (AppModel, sdc_gui::ui::State)>| {
+        h.state().0.sets_doc.as_ref().unwrap().text()
+    };
+    let text = stored(&h);
     h.query_all_by_label("+ key").next().unwrap().click();
     h.run();
     h.query_all_by_label_contains("Match")
@@ -1056,17 +1043,18 @@ fn the_json_editor_adds_a_match_to_a_renamed_set() {
         .unwrap()
         .click();
     h.run();
-    h.query_all_by_label("Match: exact, slot 2 (normal)")
+    h.query_all_by_label("Match: exact, slot 2 (Normal)")
         .last()
         .unwrap()
         .click();
     h.run();
     h.run();
     assert_eq!(pills(&h), before + 1, "no pending pill for slot 2");
+    assert_eq!(stored(&h), text, "a pending pill is stored");
 }
 
 /// At 1280 px the JSON editor's match2 pill stays inside the window (it wraps to a new row), and the set editor's
-/// Matching path field is wide enough to read (final review 13).
+/// path box is wide enough to read (final review 13).
 #[test]
 fn the_match_fields_fit_at_1280() {
     use eframe::egui::accesskit::Role;
@@ -1096,15 +1084,6 @@ fn the_match_fields_fit_at_1280() {
                 (m, sdc_gui::ui::State::default()),
             );
         h.run_steps(5);
-        if !json {
-            if let Some(n) = h
-                .query_all_by_label_contains("The entry applies when any of these matches")
-                .next()
-            {
-                n.scroll_to_me();
-            }
-            h.run_steps(5);
-        }
         let fields: Vec<eframe::egui::Rect> = h
             .query_all_by_role(Role::TextInput)
             .filter(|n| {

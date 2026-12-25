@@ -4,7 +4,7 @@ For anyone filling a material set's slots, wiring packed channels, or pointing a
 
 ## The set editor
 
-Select a set to open its editor. The centre column shows [readiness](#is-the-set-ready), the [input name box](GUI-Bulk-and-Rename.md#input-name-box), **Match** on TruePBR sets, and [**2D | 3D**](Previews.md). In 2D, [Output files](#output-files) and slot rows precede two tabs. **Material** (**Set** without PGPatcher JSON) holds [PGPatcher settings](GUI-PGPatcher-JSON.md#whats-on-the-material-tab) or an [Advanced skin](PBR-Landscape.md#advanced-skin) or [PBR Landscape](PBR-Landscape.md) card. [**Also export**](#also-export-tab) holds Vanilla and CM settings.
+Select a set to open its editor. The centre column shows [readiness](#is-the-set-ready), the [input name box](GUI-Bulk-and-Rename.md#input-name-box), the **Match** menu, **+** and the [Match row](GUI-PGPatcher-JSON.md#matching) on TruePBR sets, and [**2D | 3D**](Previews.md). In 2D, [Output files](#output-files) and slot rows precede two tabs. **Material** (**Set** without PGPatcher JSON) holds [PGPatcher settings](GUI-PGPatcher-JSON.md#whats-on-the-material-tab) or an [Advanced skin](PBR-Landscape.md#advanced-skin) or [PBR Landscape](PBR-Landscape.md) card. [**Also export**](#also-export-tab) holds Vanilla and CM settings.
 
 ![The set editor.](../img/gui/GUI-Set-Editor/set-editor.png)
 
@@ -13,6 +13,7 @@ Select a set to open its editor. The centre column shows [readiness](#is-the-set
 Readiness stays above the slot rows as you scroll. See [what counts against Ready](GUI-Sets-Column.md#reading-a-set-card). <!-- D:JO7 -->
 
 - "Ready: nothing in this set needs you." with a green dot.
+- "Ready: left out of the PGPatcher JSON, as intended." for a set that [matches nothing](GUI-PGPatcher-JSON.md#matching) and that you marked.
 - "Not ready:" with an amber dot, up to three reasons as buttons, then "+k more in Problems" for the rest.
 - A red dot instead means the set blocks the export, as on its card. <!-- D:JO7 -->
 - "Not ready: this set has no files yet." with no reason buttons, for a set you created that has nothing in it yet. A set whose entries match no file lists what is wrong instead, such as "No file matches …". <!-- D:JO7 -->
@@ -46,8 +47,6 @@ Remove the share or the own file, or drop the borrow. If a mesh or another mod u
 - An empty slot 3 reads **Emissive** in a PBR set and **Skin** in an Advanced Skin set; either kind can be dropped on it. <!-- D:NZ5 -->
 - Slot 8 of a PBR set reads **Subsurface / Coat diffuse**. A `_coat` in it reads **Coat colour + strength**. <!-- D:NZ6 -->
 - A complex `_m` has no row. Its **Enable parallax** box is under the rows ([Texture settings](GUI-Texture-Panel.md#changing-a-setting)).
-
-On an own or borrowed Diffuse or Normal row, **Match on this** is the link mark right of the slot's name while the JSON panel shows. It matches meshes with that exact texture. For a linked row use [Matching](GUI-PGPatcher-JSON.md#matching) on the Material tab. <!-- D:JR1,NZ3 -->
 
 Drop a file from Explorer on a row to fill it. It must be a texture of the open folder and fit the slot; files are never copied, and the row says why if it refuses. The **Shader** dropdown lists the Mode's shaders, **Auto** clears your pick, and how a shader is chosen is on [Set shaders](Set-Shaders.md#how-the-shader-is-picked).
 

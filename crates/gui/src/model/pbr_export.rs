@@ -601,7 +601,7 @@ fn set_blocks(m: &AppModel, v: &SetView) -> Vec<ExportIssue> {
     // to focus, else it keeps Go to set.
     let fix_path = |e: &str| {
         let field = e.split_once(':').map_or(e, |(f, _)| f);
-        // `rename` has its box in the Advanced group, `match1`-`match8` theirs in the main panel's Matching group.
+        // `rename` has its box in the Advanced group, `match1`-`match8` theirs in the Match row.
         crate::pgp::prefix::is_path_key(field)
             .then(|| Fix::FixPath(SetTarget::view(v), field.to_string()))
     };
@@ -628,14 +628,79 @@ fn path_lower(p: &std::path::Path) -> String {
     p.to_string_lossy().replace('\\', "/").to_lowercase()
 }
 
+/// Every explicit output path: (owner, key, path). Note HG: a record path replaces any other path for its key, and off cs
+/// only record paths are explicit.
+fn explicit_outputs(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey, PathBuf)> {
+    let record = record_entries(m, views);
+    let mut out = if m.target == Target::Cs {
+        output_candidates(m, views)
+    } else {
+        vec![]
+    };
+    out.retain(|(_, k, _)| !record.iter().any(|(_, r, _)| r == k));
+    out.extend(record);
+    out
+}
+
+/// The items that will write a file and have no path in `explicit`, each with where it goes (`AppModel::export_key`).
+fn mirrored_outputs<'a>(
+    m: &'a AppModel,
+    views: &[SetView],
+    explicit: &[(String, OutputKey, PathBuf)],
+) -> Vec<(&'a TextureItem, String)> {
+    let owned: BTreeSet<&OutputKey> = explicit.iter().map(|(_, k, _)| k).collect();
+    let owners = packed_owners(views);
+    m.items
+        .iter()
+        .filter(|it| it.job.is_some() && !it.job_key.is_empty())
+        .filter(|it| !item_output_key_in(&owners, it).is_some_and(|k| owned.contains(&k)))
+        .map(|it| (it, m.export_key(&it.job_key)))
+        .collect()
+}
+
+/// Who writes to each path: the set or the texture without a path of its own, and the output.
+fn writers(m: &AppModel, views: &[SetView]) -> BTreeMap<String, Vec<(String, OutputKey)>> {
+    let explicit = explicit_outputs(m, views);
+    let mirrored = mirrored_outputs(m, views, &explicit);
+    let mut out: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (owner, k, p) in explicit {
+        out.entry(path_lower(&p)).or_default().push((owner, k));
+    }
+    for (it, at) in mirrored {
+        let k = OutputKey::File(it.key.clone());
+        out.entry(at).or_default().push((it.key.clone(), k));
+    }
+    out
+}
+
+/// Why `then`, the views as an edit of set `id` would leave them, can't be: two outputs would share a path they don't
+/// share today. An output of `id` that follows a file's name is `plan_rename`'s to check.
+// shortcut: a pack of a set that writes no PGPatcher prefix has no explicit output, so its new name is not checked; name
+// it as the engine would if a refusal is missed there (Export still blocks the clash).
+pub(super) fn new_collision(m: &AppModel, id: &str, then: &[SetView]) -> Option<String> {
+    let now = writers(m, &set_views(m));
+    let own = then.iter().find(|v| v.id == id).map(|v| &v.members);
+    writers(m, then).into_iter().find_map(|(path, mut w)| {
+        w.retain(|(who, _)| !own.is_some_and(|own| own.contains(who)));
+        let old = now.get(&path).map_or(&[][..], Vec::as_slice);
+        if w.len() < 2 || w.iter().all(|(_, k)| old.iter().any(|(_, o)| o == k)) {
+            return None;
+        }
+        let there = w.iter().find(|x| x.0 != id && old.contains(x));
+        Some(match there {
+            Some((who, _)) => format!("{who} already writes {path}"),
+            None => format!("{} and {} would both write {path}", w[0].0, w[1].0),
+        })
+    })
+}
+
 /// Two outputs on one path. Owned outputs are compared before `engine_inputs` drops the second, so the engine never
 /// sees the collision (Review focus 2). An owned output is also compared with the mirrored path of every output that
 /// has no explicit path: the engine does not re-check those (Task 10 review, Minor 8).
 pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
     let views = set_views(m);
-    // Note HG: record paths collide on every target; off cs only they are compared.
-    let record = record_entries(m, &views);
-    if m.target != Target::Cs && record.is_empty() {
+    let candidates = explicit_outputs(m, &views);
+    if candidates.is_empty() {
         return vec![];
     }
     let name = |k: &OutputKey| match k {
@@ -649,14 +714,6 @@ pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
             .map(|v| v.key.clone())
             .unwrap_or_default()
     };
-    // Note HG: a record path replaces any other path for its key.
-    let mut candidates = if m.target == Target::Cs {
-        output_candidates(m, &views)
-    } else {
-        vec![]
-    };
-    candidates.retain(|(_, k, _)| !record.iter().any(|(_, r, _)| r == k));
-    candidates.extend(record);
     let mut seen: BTreeMap<String, (String, OutputKey)> = BTreeMap::new();
     let mut out = vec![];
     for (owner, k, p) in &candidates {
@@ -677,17 +734,7 @@ pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
             }
         }
     }
-    // Mirrored outputs: items that will write a file but have no explicit path.
-    let owned: BTreeSet<&OutputKey> = candidates.iter().map(|(_, k, _)| k).collect();
-    let owners = packed_owners(&views);
-    for it in &m.items {
-        if it.job.is_none() || it.job_key.is_empty() {
-            continue;
-        }
-        if item_output_key_in(&owners, it).is_some_and(|k| owned.contains(&k)) {
-            continue;
-        }
-        let at = m.export_key(&it.job_key);
+    for (it, at) in mirrored_outputs(m, &views, &candidates) {
         if let Some((owner, k)) = seen.get(&at) {
             out.push(ExportIssue {
                 set_id: owner.clone(),

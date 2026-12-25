@@ -4,6 +4,8 @@
 )]
 //! A folder like a small mod: a diffuse with varying alpha (needs an alpha decision), a normal with no stated green
 //! convention, a 3 px diffuse (blocked by DIM-SMALL), a plain diffuse, and roughness + AO that pack `_rmaos`.
+pub mod readable;
+
 use eframe::egui;
 use engine::codes::Code;
 use engine::config::{AlphaPolicy, GreenConvention, Subtype};
@@ -716,6 +718,24 @@ pub fn pbr_opened(dir: &Path) -> AppModel {
     m
 }
 
+/// Reads `files` under other names, as Rename inputs does. Its plan is left out.
+pub fn rename_inputs(m: &mut AppModel, files: &[(&str, &str)]) -> bool {
+    use sdc_gui::model::rename::{RenameDialog, RenameMode};
+    use sdc_gui::model::Dialog;
+    m.dialog = Some(Dialog::Rename(RenameDialog {
+        mode: RenameMode::Inputs,
+        keys: files.iter().map(|(k, _)| k.to_string()).collect(),
+        typed: files
+            .iter()
+            .map(|(k, to)| (k.to_string(), to.to_string()))
+            .collect(),
+        ..RenameDialog::default()
+    }));
+    let applied = m.apply_rename();
+    m.dialog = None;
+    applied
+}
+
 pub fn key_less_json_sets(dir: &Path) -> AppModel {
     use sdc_gui::model::sets::{views, SlotFill, SlotKind};
     let mut m = pbr_opened(dir);
@@ -764,7 +784,7 @@ pub fn opened_as_the_app(root: PathBuf, export: PathBuf) -> AppModel {
     m
 }
 
-fn flat_png(dir: &Path, name: &str, rgb: [u8; 3]) {
+pub fn flat_png(dir: &Path, name: &str, rgb: [u8; 3]) {
     ImageBuffer::from_fn(64, 64, |_, _| Rgb(rgb))
         .save(dir.join(name))
         .unwrap();
@@ -1439,7 +1459,7 @@ pub fn pgp_json_path(m: &AppModel) -> PathBuf {
         .join(format!("{}.json", sdc_gui::model::pbr_export::json_name(m)))
 }
 
-/// Layout v2 K5: a slot row's label, the leftmost match (the Matching header repeats "Diffuse" and "Normal").
+/// Layout v2 K5: a slot row's label, the leftmost match (the Match row repeats "Diffuse" and "Normal").
 pub fn slot_rect<S>(h: &egui_kittest::Harness<'_, S>, label: &str) -> eframe::egui::Rect {
     use egui_kittest::kittest::Queryable;
     h.query_all_by_label(label)

@@ -1511,7 +1511,8 @@ fn the_meshes_header_never_overlaps() {
 /// The 3D view's height under this row (at least 72 % of the centre at 1024×768) is checked by
 /// `set_preview_layout::in_3d_the_viewport_takes_most_of_the_centre`.
 /// Note AO: the set header's input name box and its ▾ never overlap each other or run off the window, and the box keeps
-/// at least 160 pt (Note FI17: the box holds the whole path; there is no locked folder label).
+/// at least 160 pt (Note FI17: the box holds the whole path; there is no locked folder label). The Match menu and +
+/// share its row, also beside a 200-character name with one slot left to add.
 #[test]
 fn the_set_header_input_name_box_never_overlaps() {
     let d = tempfile::tempdir().unwrap();
@@ -1543,6 +1544,74 @@ fn the_set_header_input_name_box_never_overlaps() {
             }
         }
         assert!(edit.width() >= 160.0 - 1.0, "at {w} the box is {edit:?}");
+    }
+    for w in [1600.0, 1280.0, 1024.0, 800.0, 640.0] {
+        const SET: &str = "landscape/rock01";
+        let mut m = pbr_opened(&d.path().join(format!("long{w}")));
+        for n in 2..=7 {
+            m.set_json_value(SET, &format!("match{n}"), Some(serde_json::json!("a")));
+        }
+        let name = format!("textures/landscape/{}", "n".repeat(181));
+        assert_eq!(name.len(), 200);
+        idle(&mut m);
+        m.set_input_name(SET, &name).unwrap();
+        idle(&mut m);
+        let key = sdc_gui::model::sets::views(&m)
+            .iter()
+            .find(|v| v.id.ends_with("nnn"))
+            .expect("the renamed set")
+            .key
+            .clone();
+        m.select_set(&key);
+        let mut h = harness(m, w, false);
+        let all = [
+            (sdc_gui::ui::input_name::HINT, Role::TextInput),
+            ("Match slot", Role::ComboBox),
+            (sdc_gui::ui::input_name::DROPDOWN, Role::Button),
+            ("Add a match", Role::Button),
+        ]
+        .map(|(name, role)| (name, h.get_by_role_and_label(role, name).rect()));
+        let centre = sdc_gui::ui::centre_rect(&h.ctx)
+            .unwrap()
+            .intersect(h.ctx.content_rect());
+        for (i, (name, a)) in all.iter().enumerate() {
+            assert!(
+                centre.expand(0.5).contains_rect(*a),
+                "{name} at {w}: {a:?} is outside {centre:?}"
+            );
+            assert!(
+                all[0].1.expand(2.0).y_range().contains(a.center().y),
+                "{name} at {w} left the box's row: {all:?}"
+            );
+            for (other, b) in &all[i + 1..] {
+                assert!(
+                    !a.shrink(0.5).intersects(b.shrink(0.5)),
+                    "at {w}: {name} {a:?} overlaps {other} {b:?}"
+                );
+            }
+        }
+        for (control, shows) in [
+            ("Match slot", "Match 1 · Diffuse"),
+            (
+                sdc_gui::ui::input_name::DROPDOWN,
+                sdc_gui::ui::input_name::ALL_SLOTS,
+            ),
+            ("Add a match", "8 · Subsurface / Coat diffuse"),
+        ] {
+            h.get_by_label(control).click();
+            h.run_steps(3);
+            assert!(h.query_by_label(shows).is_some(), "{control} at {w}");
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+        }
+        h.get_by_role_and_label(Role::TextInput, sdc_gui::ui::input_name::HINT)
+            .click();
+        h.run_steps(3);
+        assert!(
+            h.get_by_role_and_label(Role::TextInput, sdc_gui::ui::input_name::HINT)
+                .is_focused(),
+            "the box at {w}"
+        );
     }
 }
 

@@ -2915,8 +2915,6 @@ fn a_typed_path_chip_says_it_is_set_by_path() {
 
 // ---- Edit match... (Note LJ2) ----
 
-const NOTE: &str = "The entry applies when any of these matches.";
-
 /// The card title node of set `id` in the Sets column (the leftmost label of that name).
 fn card_title<'a>(h: &'a Harness<'static, AppModel>, id: &'a str) -> egui_kittest::Node<'a> {
     h.query_all_by_label(id)
@@ -2942,19 +2940,15 @@ fn rock_pbr(dir: &std::path::Path) -> AppModel {
     m
 }
 
-/// Collapse Matching and switch the set editor to Also export, so Edit match... has both to undo.
-fn collapse_matching_and_leave_the_tab(h: &mut Harness<'static, AppModel>) {
-    h.get_by_label("Matching").scroll_to_me();
-    h.run();
-    h.get_by_label("Matching").click();
-    h.run();
+/// Opens the Also export tab, scrolled to it, so Edit match… has both to undo.
+fn leave_the_tab(h: &mut Harness<'static, AppModel>) {
     h.get_by_label("Also export").scroll_to_me();
     h.run();
     h.get_by_label("Also export").click();
     h.run();
     assert!(
-        h.query_by_label(NOTE).is_none(),
-        "premise: Matching is out of view"
+        h.query_by_label("Advanced TruePBR settings").is_none(),
+        "premise: the Material tab is left"
     );
 }
 
@@ -2964,52 +2958,54 @@ fn focused_input<'a>(h: &'a Harness<'static, AppModel>) -> Option<egui_kittest::
 }
 
 #[test]
-fn edit_match_opens_matching_and_focuses_the_first_match() {
+fn edit_match_focuses_the_first_match_on_the_material_tab() {
     let d = tempfile::tempdir().unwrap();
     let mut h = harness(rock_pbr(d.path()));
     h.run();
-    collapse_matching_and_leave_the_tab(&mut h);
+    leave_the_tab(&mut h);
     open_card_menu(&mut h, ROCK);
     h.get_by_label("Edit match…").click();
     for _ in 0..4 {
         h.run();
     }
-    h.get_by_label(NOTE);
+    h.get_by_label("Advanced TruePBR settings");
     let n = focused_input(&h).expect("a focused text field");
-    let label = n.accesskit_node().label().unwrap_or_default();
-    assert!(label.ends_with(" match path"), "{label}");
+    assert_eq!(
+        n.accesskit_node().label().as_deref(),
+        Some("Diffuse match path")
+    );
 }
 
 #[test]
-fn edit_match_with_no_match_row_opens_the_group_in_view() {
+fn edit_match_without_a_match_brings_plus_into_view() {
     let d = tempfile::tempdir().unwrap();
     let mut m = rock_pbr(d.path());
     m.set_json_value(ROCK, "match1", Some(serde_json::json!("")));
     idle(&mut m);
     let mut h = harness(m);
     h.run();
-    collapse_matching_and_leave_the_tab(&mut h);
+    leave_the_tab(&mut h);
     open_card_menu(&mut h, ROCK);
     h.get_by_label("Edit match…").click();
     for _ in 0..4 {
         h.run();
     }
-    h.get_by_label(NOTE);
-    let head = h.get_by_label("Matching").rect();
+    let plus = h.get_by_label("Add a match");
+    assert!(plus.accesskit_node().is_focused());
+    let plus = plus.rect();
     let seen = h.ctx.viewport(|v| {
         v.this_pass
             .widgets
             .layers()
             .flat_map(|(_, ws)| ws)
-            .find(|w| w.rect == head)
+            .find(|w| w.rect == plus)
             .map(|w| w.interact_rect)
     });
-    let seen = seen.expect("the Matching header is a widget this pass");
+    let seen = seen.expect("+ is a widget this pass");
     assert!(
-        seen.width() > 0.0 && seen.height() >= head.height() - 1.0,
-        "Matching header {head:?} is clipped away ({seen:?})"
+        seen.width() > 0.0 && seen.height() >= plus.height() - 1.0,
+        "+ {plus:?} is clipped away ({seen:?})"
     );
-    assert!(focused_input(&h).is_none(), "no field to focus");
 }
 
 #[test]
@@ -3088,7 +3084,6 @@ fn edit_match_waits_for_a_focused_field_and_uses_the_view_after_it() {
     for _ in 0..4 {
         h.run();
     }
-    h.get_by_label(NOTE);
     let n = focused_input(&h).expect("a focused text field");
     let label = n.accesskit_node().label().unwrap_or_default();
     assert!(label.ends_with(" match path"), "{label}");

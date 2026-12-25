@@ -17,6 +17,11 @@ pub struct ExportScope {
     requested: BTreeSet<String>,
 }
 
+/// What Review calls an export of set `id` alone.
+pub fn one_set_label(id: &str) -> String {
+    format!("Export set {id}")
+}
+
 impl AppModel {
     /// `in_run` for set id `id`.
     pub(super) fn in_run_id(&self, id: &str) -> bool {
@@ -69,19 +74,30 @@ impl AppModel {
     /// Note HS1: a plan under a new output root moves the scope's keys to it (a key holds its root, HF9).
     pub(super) fn rekey_scope(&mut self, old_root: Option<&Path>) {
         let new = self.sets_root();
-        let (Some(old), Some(scope)) = (old_root, &self.export_scope) else {
+        let Some(old) = old_root else {
             return;
         };
         if old == new.as_path() {
             return;
         }
-        let keys = scope
-            .requested
-            .iter()
-            .map(|k| set_key(&new, &set_id(old, k)))
-            .collect();
-        let label = scope.label.clone();
-        self.begin_scope(keys, label);
+        let old = old.to_path_buf();
+        self.map_scope(|k| set_key(&new, &set_id(&old, k)));
+    }
+
+    /// The scope's sets under the keys `to` gives them, and the name of a scope of one set with its new id.
+    pub(super) fn map_scope(&mut self, to: impl Fn(&String) -> String) {
+        let Some(scope) = &self.export_scope else {
+            return;
+        };
+        let keys: BTreeSet<String> = scope.requested.iter().map(to).collect();
+        if keys != scope.requested {
+            let root = self.sets_root();
+            let label = |k: Option<&String>| Some(one_set_label(&set_id(&root, k?)));
+            let is_one = label(scope.requested.first()).as_ref() == Some(&scope.label);
+            let label = label(keys.first()).filter(|_| is_one);
+            let label = label.unwrap_or_else(|| scope.label.clone());
+            self.begin_scope(keys, label);
+        }
     }
 
     /// For Selection and the Problems filter (`Set`, `SetNotes`, `SetChecks`), a key under the old root
@@ -160,6 +176,11 @@ impl AppModel {
         }
         // Note HF10: the menus are off while an export runs; changing the scope then would recount its lists.
         if self.export.running.is_some() {
+            return;
+        }
+        // A key names the set that has the id on screen, and the plan gives that id to another.
+        if let Some(why) = self.renaming() {
+            self.status_line = why.into();
             return;
         }
         self.begin_scope(keys, label);

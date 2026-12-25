@@ -9,7 +9,7 @@ use engine::policy::SourceStamp;
 use engine::presets::{ConfigFile, ExportConfig};
 use engine::publish::{publish, Claim, NotWritten, NotWrittenReason, Outcome};
 use serde_json::Value as Json;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use toml_edit::{
@@ -83,6 +83,15 @@ impl TomlFile {
         };
         f.reload();
         f
+    }
+
+    /// `doc` to try an edit on: nothing asks whether it is saved, so its edits compare no text.
+    pub(crate) fn trial(doc: DocumentMut) -> TomlFile {
+        TomlFile {
+            doc,
+            held: true,
+            ..Default::default()
+        }
     }
 
     /// Re-read the file, dropping unsaved edits.
@@ -197,6 +206,18 @@ impl TomlFile {
         SourceStamp::of(&self.path) != self.disk
     }
 
+    /// Why a save can't replace the file, as far as that shows without writing.
+    pub(crate) fn write_off(&self) -> Option<SaveError> {
+        if engine::publish::link_at(&self.path).is_ok_and(|link| link) {
+            let (path, why) = (self.path.display(), NotWrittenReason::Link);
+            return Some(SaveError::Io(format!("{path} {why}")));
+        }
+        match std::fs::OpenOptions::new().write(true).open(&self.path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Some(write_error(&self.path, e)),
+            _ => None,
+        }
+    }
+
     /// Write the document (atomically: a temporary file, then rename).
     pub(crate) fn save(&mut self, force: bool) -> Result<(), SaveError> {
         if self.read_only() {
@@ -245,6 +266,14 @@ impl TomlFile {
         self.disk_sha256 = Some(sha256);
         Ok(())
     }
+}
+
+/// The `[files]` entry spelled `from` goes to the key `to`; with `copy` it stays too, for the texture on disk it names.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntryMove {
+    pub from: String,
+    pub to: String,
+    pub copy: bool,
 }
 
 /// A planner decision may fill an absent field or replace a particular previously recorded value.
@@ -657,6 +686,24 @@ fn above_inline(t: &mut dyn TableLike, path: &[&str], comments: &str) -> bool {
             true
         }
         _ => false,
+    }
+}
+
+/// Puts `comments` above the header of `t`, or above its first setting where it is written without one.
+fn above_table(t: &mut Table, comments: &str) {
+    let first = t.iter().next().map(|(k, _)| k.to_owned());
+    match first.filter(|_| t.is_dotted()) {
+        Some(first) => match t.get_mut(&first) {
+            Some(Item::Table(inner)) => above_table(inner, comments),
+            _ => add_above(t, &first, comments),
+        },
+        None => {
+            let above = t.decor().prefix().and_then(RawString::as_str);
+            let above = format!("{}{comments}", above.unwrap_or("\n"));
+            t.decor_mut().set_prefix(above);
+            // One that only its inner tables imply has no header to stand above.
+            t.set_implicit(false);
+        }
     }
 }
 
@@ -1729,13 +1776,16 @@ impl ProjectDoc {
     /// What the engine reads for the file `key` in all the tables that match it. The guard's A has one name here, as in
     /// `last_value`.
     pub(crate) fn applied_fields(&self, key: &str) -> BTreeMap<String, Json> {
-        self.fields_of(&self.applied_tables(key), |t| {
-            let mut fields = self.entry_fields(t);
-            if let Some(a) = fields.remove(CHANNEL_GUARD_A) {
-                fields.entry(EXACT_OPAQUE_FIELD.into()).or_insert(a);
-            }
-            fields
-        })
+        self.fields_of(&self.applied_tables(key), |t| self.named_fields(t))
+    }
+
+    /// [`Self::entry_fields`] with one name for the guard's A.
+    pub(crate) fn named_fields(&self, key: &str) -> BTreeMap<String, Json> {
+        let mut fields = self.entry_fields(key);
+        if let Some(a) = fields.remove(CHANNEL_GUARD_A) {
+            fields.entry(EXACT_OPAQUE_FIELD.into()).or_insert(a);
+        }
+        fields
     }
 
     /// The tables that match the file `key`, in the order the engine applies them.
@@ -1952,6 +2002,24 @@ impl ProjectDoc {
         Some(used.unwrap_or(first).clone())
     }
 
+    /// The `[inputs]` alone, to try names on.
+    pub(crate) fn inputs_copy(&self) -> ProjectDoc {
+        let mut doc = DocumentMut::new();
+        if let Some(inputs) = self.f.doc.get("inputs") {
+            doc.insert("inputs", inputs.clone());
+        }
+        let mut p = Self::from_snapshot("").expect("no text is TOML");
+        p.f = TomlFile::trial(doc);
+        p
+    }
+
+    /// Whether the part of a rename that is in this file differs from what the file has: the `[inputs]` names, and the
+    /// set ids of the Also export opt-outs.
+    pub(crate) fn names_unsaved(&self) -> bool {
+        let names = |p: &Self| (p.read_as_all(), p.with_export_config(|c| c.skip.clone()));
+        Self::from_snapshot(&self.f.saved_text).is_none_or(|saved| names(&saved) != names(self))
+    }
+
     /// Every `[inputs]` alias, by the key as written: the table the engine validates all at once.
     pub fn read_as_all(&self) -> BTreeMap<String, engine::presets::ReadAs> {
         let Some(t) = self.f.doc.get("inputs").and_then(Item::as_table_like) else {
@@ -2030,6 +2098,68 @@ impl ProjectDoc {
     /// Whether `[files]` has an entry spelled exactly `key` (as `file_keys` lists it), without copying the keys.
     pub fn has_file_key(&self, key: &str) -> bool {
         self.files().is_some_and(|t| t.contains_key(key))
+    }
+
+    /// All of `moves` at once, so two entries can swap keys. Each stays as it is written, with its comments. Those with
+    /// one new key become one entry, with the fields and the comments of all; the caller has seen to it that no two of
+    /// them set a field differently (`pack_fills::clash`).
+    // shortcut: an entry that is an inline table goes to the end of `[files]`; rebuild the table in order if that bothers
+    // someone.
+    pub(crate) fn move_file_entries(&mut self, moves: &[EntryMove]) {
+        if self.read_only() || moves.is_empty() {
+            return;
+        }
+        let mut keys = HashSet::new();
+        let (moves, more): (Vec<_>, Vec<_>) = moves.iter().partition(|m| keys.insert(&m.to));
+        let more: Vec<_> = (more.into_iter())
+            .map(|m| (m, self.named_fields(&m.from)))
+            .collect();
+        let files = self.f.doc.get_mut("files");
+        let Some(files) = files.and_then(Item::as_table_like_mut) else {
+            return;
+        };
+        let mut comments = vec![];
+        for (m, _) in more.iter().filter(|(m, _)| !m.copy) {
+            let mut lines = String::new();
+            take_comments(files, &m.from, &mut lines);
+            files.remove(&m.from);
+            comments.push((&m.to, lines));
+        }
+        let mut taken = vec![];
+        for m in moves {
+            let key = files.key(&m.from).cloned();
+            let item = if m.copy {
+                files.get(&m.from).cloned()
+            } else {
+                files.remove(&m.from)
+            };
+            taken.extend(key.zip(item).map(|entry| (entry, &m.to)));
+        }
+        for ((key, item), to) in taken {
+            files.insert(to, item);
+            if let Some(mut k) = files.key_mut(to) {
+                k.leaf_decor_mut().clone_from(key.leaf_decor());
+                k.dotted_decor_mut().clone_from(key.dotted_decor());
+            }
+        }
+        self.drop_key_index();
+        for (m, fields) in more {
+            let has = self.named_fields(&m.to);
+            for (f, v) in fields.iter().filter(|(f, _)| !has.contains_key(*f)) {
+                self.write_field(&m.to, f, v, false);
+            }
+        }
+        for (key, lines) in comments.iter().filter(|(_, lines)| !lines.is_empty()) {
+            let doc = self.f.doc.as_table_mut();
+            if above_inline(doc, &["files", key], lines) {
+                continue;
+            }
+            let entry = doc.get_mut("files").and_then(|f| f.get_mut(key));
+            if let Some(t) = entry.and_then(Item::as_table_mut) {
+                above_table(t, lines);
+            }
+        }
+        self.touch();
     }
 
     pub fn remove_file_entry(&mut self, key: &str) {

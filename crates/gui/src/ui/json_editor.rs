@@ -10,7 +10,7 @@ use super::pgp_fields::{
 use crate::look::Combo036 as _;
 use crate::model::pbr_export::{json_issues, json_name, written_json_entries, JsonIssues};
 use crate::model::sections::{delete_hits, not_written_reason, DeleteHit};
-use crate::model::sets::{slot_matches, SetView};
+use crate::model::sets::{free_slots, SetView};
 use crate::model::{AppModel, SetTarget};
 use crate::pgp::prefix::{active_matches, match_toggle, stored_set_match};
 use crate::pgp::schema::{grass_ignores, spec, KeyKind, KeySpec, NumRange, KEYS};
@@ -28,7 +28,7 @@ use std::sync::Arc;
 pub const WINDOW_TITLE: &str = "PGPatcher JSON";
 const ENTRY_RADIUS: u8 = 12;
 const PILL_RADIUS: u8 = 10;
-/// The slot names of `match1`–`match8`.
+/// The slot names of `match1`–`match8` in a delete section, which has no set to name them (`SetView::slot_name`).
 pub(crate) const SLOT_NAMES: [&str; 8] = [
     "diffuse",
     "normal",
@@ -71,9 +71,13 @@ impl Mode {
         }
     }
 
-    fn label(self) -> String {
+    /// `set`: the set whose entry this is; `None` in a delete section.
+    fn label(self, set: Option<&SetView>) -> String {
         match self {
-            Mode::Exact(n) => format!("Match: exact, slot {n} ({})", SLOT_NAMES[n as usize - 1]),
+            Mode::Exact(n) => {
+                let name = set.map_or(SLOT_NAMES[n as usize - 1], |v| v.slot_name(n));
+                format!("Match: exact, slot {n} ({name})")
+            }
             Mode::Contains => "path contains".into(),
         }
     }
@@ -438,11 +442,12 @@ fn unstore(owner: &Owner, mode: Mode) -> (String, Option<Value>) {
 /// known paths for that kind of match, and ×.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the Ui and the model it reads, then the owner, mode, path and derived text of one pill, the modes already taken, and the act queue it pushes to; they come from the row loop's own locals, so a struct would be built per pill only to be taken apart here"
+    reason = "the Ui and the model it reads, then the set and owner, mode, path and derived text of one pill, the modes already taken, and the act queue it pushes to; they come from the row loop's own locals, so a struct would be built per pill only to be taken apart here"
 )]
 fn match_pill(
     ui: &mut egui::Ui,
     model: &AppModel,
+    set: Option<&SetView>,
     owner: &Owner,
     mode: Mode,
     path: &str,
@@ -453,7 +458,7 @@ fn match_pill(
     pill(ui, |ui| {
         let mut picked_mode = mode;
         let r = egui::ComboBox::from_id_salt(("json-mode", owner.salt(), mode.key()))
-            .selected_text(egui::RichText::new(mode.label()).small())
+            .selected_text(egui::RichText::new(mode.label(set)).small())
             .show_ui_036(ui, |ui| {
                 // PGPatcher deprecates `path_contains`; a set keeps one it already has, and a delete section still
                 // needs it to catch a whole folder (Note IZ2).
@@ -462,7 +467,7 @@ fn match_pill(
                 for m in (1..=8u8).map(Mode::Exact).chain(contains) {
                     let free = m == mode || !taken.contains(&m);
                     ui.add_enabled_ui(free, |ui| {
-                        ui.selectable_value(&mut picked_mode, m, m.label());
+                        ui.selectable_value(&mut picked_mode, m, m.label(set));
                     });
                 }
             })
@@ -730,6 +735,7 @@ fn set_entry(
                 match_pill(
                     ui,
                     model,
+                    Some(v),
                     &owner,
                     Mode::Exact(*n),
                     path,
@@ -746,6 +752,7 @@ fn set_entry(
                 match_pill(
                     ui,
                     model,
+                    Some(v),
                     &owner,
                     Mode::Exact(n),
                     "",
@@ -759,6 +766,7 @@ fn set_entry(
                 match_pill(
                     ui,
                     model,
+                    Some(v),
                     &owner,
                     Mode::Contains,
                     &p,
@@ -825,24 +833,20 @@ fn add_set_key_menu(
     waiting: &[String],
     acts: &mut Vec<Act>,
 ) {
-    let derived = v.derived_match.clone().unwrap_or_default();
     crate::look::menu_button_036(ui, "+ key", |ui| {
         crate::look::menu_button_036(ui, "Match", |ui| {
-            let (_, addable) = slot_matches(v);
+            let addable = free_slots(v);
             for n in 1..=8u8 {
                 if taken.contains(&Mode::Exact(n)) {
                     continue;
                 }
-                if ui.button(Mode::Exact(n).label()).clicked() {
-                    let path = if n == 1 {
-                        derived.clone()
-                    } else {
-                        addable
-                            .iter()
-                            .find(|a| a.n == n)
-                            .map(|a| a.path.clone())
-                            .unwrap_or_default()
-                    };
+                if ui.button(Mode::Exact(n).label(Some(v))).clicked() {
+                    // Slot 2 always waits for a typed path here, though + starts it from the set's.
+                    let path = addable
+                        .iter()
+                        .find(|a| a.n == n && n != 2)
+                        .map(|a| a.path.clone())
+                        .unwrap_or_default();
                     if n != 1 && path.is_empty() {
                         add_pending(ui, owner, waiting, &format!("match{n}"));
                     } else {
@@ -942,7 +946,7 @@ fn section_entry(
         ui.horizontal_wrapped(|ui| {
             for m in taken.clone() {
                 let p = text_of(s, &m.key()).unwrap_or("").to_string();
-                match_pill(ui, model, &owner, m, &p, "", &taken, acts);
+                match_pill(ui, model, None, &owner, m, &p, "", &taken, acts);
             }
             for key in waiting
                 .iter()
@@ -954,7 +958,7 @@ fn section_entry(
                     Mode::Exact(key[5..].parse().unwrap_or(1))
                 };
                 if !taken.contains(&m) {
-                    match_pill(ui, model, &owner, m, "", "", &taken, acts);
+                    match_pill(ui, model, None, &owner, m, "", "", &taken, acts);
                 }
             }
             let nif = text_of(s, "nif_filter").map(str::to_string);
@@ -968,7 +972,7 @@ fn section_entry(
             crate::look::menu_button_036(ui, "+ key", |ui| {
                 for n in 1..=8u8 {
                     if !taken.contains(&Mode::Exact(n))
-                        && ui.button(Mode::Exact(n).label()).clicked()
+                        && ui.button(Mode::Exact(n).label(None)).clicked()
                     {
                         add_pending(ui, &owner, &waiting, &format!("match{n}"));
                         ui.close();

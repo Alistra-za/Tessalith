@@ -2349,17 +2349,6 @@ fn blocked_with_reason(m: AppModel, control: &str, reason: &str) {
     assert!(h.query_by_label_contains(reason).is_some(), "{reason}");
 }
 
-#[test]
-fn a_read_only_sets_document_explains_the_refused_match_toggle() {
-    let d = tempfile::tempdir().unwrap();
-    let mut m = no_albedo_pair(d.path());
-    select_set(&mut m, "arch/wall");
-    std::fs::write(d.path().join("sdc-project.toml"), "[").unwrap();
-    m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(d.path()));
-    let reason = m.sets_read_only_reason().expect("read-only document");
-    blocked_with_reason(m, "Match on this (Diffuse)", &reason);
-}
-
 /// Whether the selected set's `control` is greyed.
 fn greyed(m: AppModel, control: &str) -> (AppModel, bool) {
     use egui_kittest::kittest::NodeT;

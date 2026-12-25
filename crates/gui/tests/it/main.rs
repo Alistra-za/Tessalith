@@ -196,6 +196,8 @@ mod look_036;
 mod m3b_flow;
 #[path = "../match_mode_undo.rs"]
 mod match_mode_undo;
+#[path = "../match_row.rs"]
+mod match_row;
 #[path = "../meshes_skin_preview.rs"]
 mod meshes_skin_preview;
 #[path = "../meshes_txst_preview.rs"]
@@ -334,6 +336,8 @@ mod set_groups;
 mod set_groups_ui;
 #[path = "../set_json_copy.rs"]
 mod set_json_copy;
+#[path = "../set_moves.rs"]
+mod set_moves;
 #[path = "../set_order.rs"]
 mod set_order;
 #[path = "../set_panel.rs"]

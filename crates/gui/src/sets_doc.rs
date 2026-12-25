@@ -1062,8 +1062,20 @@ fn list_read() {
 
 impl SetsDoc {
     pub fn open(root: &Path) -> SetsDoc {
-        let mut d = SetsDoc {
-            f: TomlFile::open(root.join(FILE_NAME)),
+        let mut d = Self::of(TomlFile::open(root.join(FILE_NAME)));
+        d.load_sidecar();
+        d.drop_removed_keys();
+        d
+    }
+
+    /// The sets and their settings, to try an edit on.
+    pub(crate) fn copy(&self) -> SetsDoc {
+        Self::of(TomlFile::trial(self.f.doc.clone()))
+    }
+
+    fn of(f: TomlFile) -> SetsDoc {
+        SetsDoc {
+            f,
             entries_cache: RefCell::default(),
             no_set_cache: RefCell::default(),
             no_set_lower_cache: RefCell::default(),
@@ -1075,10 +1087,7 @@ impl SetsDoc {
             dropped_keys: Vec::new(),
             keys_unsaved: false,
             lists: None,
-        };
-        d.load_sidecar();
-        d.drop_removed_keys();
-        d
+        }
     }
 
     pub fn reload(&mut self) {
@@ -1405,6 +1414,21 @@ impl SetsDoc {
     pub(crate) fn needs_save(&self) -> bool {
         !self.read_only()
             && (self.is_dirty() || self.sidecar_pending_save || self.text() != self.saved_text())
+    }
+    /// Whether what `rename_refs` and `retarget_autos` can change differs from what the file has: the sets, the groups,
+    /// their order and the intended marks. The other settings of `[project]` hold no set id.
+    pub(crate) fn sets_unsaved(&self) -> bool {
+        let sets = |text: &str| {
+            let mut all: toml::Table = toml::from_str(text).ok()?;
+            let project = all.remove("project");
+            let of = |key| project.as_ref()?.get(key).cloned();
+            Some((all, of("order"), of("intended")))
+        };
+        sets(self.saved_text()) != sets(&self.text())
+    }
+    /// `TomlFile::write_off`.
+    pub(crate) fn write_off(&self) -> Option<crate::project::SaveError> {
+        self.f.write_off()
     }
     /// A save-if-clean site may persist a pending automatic normal listing. Other pending writes still wait for Save.
     pub fn defer_record_save(&self) -> bool {
@@ -2517,7 +2541,8 @@ impl SetsDoc {
         tables.iter().find(|t| is_id(t, &lower))
     }
 
-    /// The table of set `id`, created at the end when missing (ids compare case-insensitively).
+    /// The table of set `id`, created at the end when missing (ids compare case-insensitively). An edit that only takes
+    /// something off a set asks `table` first, so a set without an entry gets none.
     fn table_mut(&mut self, id: &str) -> &mut Table {
         let lower = fold_id(id);
         let tables = self.tables_mut();
@@ -2810,7 +2835,7 @@ impl SetsDoc {
     }
 
     fn list_edit(&mut self, id: &str, key: &str, file: &str, add: bool) {
-        if self.read_only() {
+        if self.read_only() || (!add && self.table(id).is_none()) {
             return;
         }
         let mut items = strings(self.table_mut(id).get(key));
@@ -2907,7 +2932,7 @@ impl SetsDoc {
     /// Note HH: set `id` stops reading `file`; an emptied list goes. A line goes when it names the file the way the set
     /// view matches it (`path_key_matches`: any case, or without the extension), so the row's ✕ always takes it.
     pub fn remove_share(&mut self, id: &str, file: &str) {
-        if self.read_only() {
+        if self.read_only() || self.table(id).is_none() {
             return;
         }
         let mut items = strings(self.table_mut(id).get("share"));
@@ -2981,8 +3006,7 @@ impl SetsDoc {
                     && e.file_name().to_string_lossy().to_lowercase() != name
                     // Only what the engine reads as an input (images and DDS): a `.txt` beside it is no sibling.
                     && p.extension().is_some_and(|x| {
-                        let x = x.to_string_lossy().to_lowercase();
-                        x == "dds" || engine::discover::IMAGE_EXTS.contains(&x.as_str())
+                        engine::discover::is_input_ext(&x.to_string_lossy().to_lowercase())
                     })
             })
             .map(|e| format!("{prefix}{}", e.file_name().to_string_lossy()))
@@ -2992,7 +3016,7 @@ impl SetsDoc {
     }
 
     pub fn set_borrow(&mut self, id: &str, slot: u8, from: Option<&str>) {
-        if self.read_only() {
+        if self.read_only() || (from.is_none() && self.table(id).is_none()) {
             return;
         }
         let t = self.table_mut(id);
@@ -3134,7 +3158,7 @@ impl SetsDoc {
     /// Set (or with `None` remove) JSON setting `key` (a dotted schema path) of set `id`. On a set with a texture-set
     /// block a mapped key lands in the block (design §5.1: one source, so the two files cannot drift).
     pub fn set_value(&mut self, id: &str, key: &str, v: Option<Json>) {
-        if self.read_only() {
+        if self.read_only() || (v.is_none() && self.table(id).is_none()) {
             return;
         }
         let t = self.table_mut(id);
@@ -3188,7 +3212,7 @@ impl SetsDoc {
     /// Design §3: set (or with `None` remove) key `key` (dotted, `glintParameters.enabled`) of set `id`'s `kind`
     /// block, creating the block (`[sets.cs_txst]`) when missing.
     pub fn set_cs_value(&mut self, id: &str, kind: Kind, key: &str, v: Option<Json>) {
-        if self.read_only() {
+        if self.read_only() || (v.is_none() && self.table(id).is_none()) {
             return;
         }
         // A new block takes over the set's mapped flat keys (and marks the document dirty), as `add_cs_block` does.
@@ -3330,7 +3354,7 @@ impl SetsDoc {
     }
 
     pub fn remove_cs_block(&mut self, id: &str, kind: Kind) {
-        if self.read_only() {
+        if self.read_only() || self.table(id).is_none() {
             return;
         }
         // Mirrors `add_cs_block`: the PGPatcher values the block took over move back to the set (design §5.1).

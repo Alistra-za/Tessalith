@@ -100,8 +100,14 @@ fn the_rename_dialog_shows_a_collision_and_renames_on_a_free_name() {
     assert!(h
         .query_by_role_and_label(Role::TextInput, "New set name")
         .is_none());
-    let after: Vec<String> = set_views(&h.state().0).into_iter().map(|v| v.id).collect();
+    let shown = |h: &Harness<'static, (AppModel, State)>| -> Vec<String> {
+        set_views(&h.state().0).into_iter().map(|v| v.id).collect()
+    };
+    assert_eq!(shown(&h), ids, "one card for the set until the plan lands");
+    idle(&mut h.state_mut().0);
+    let after = shown(&h);
     assert!(after.contains(&"renamed-set".to_string()), "{after:?}");
+    assert!(!after.contains(&ids[0]), "{after:?}");
 }
 
 #[test]
@@ -133,7 +139,7 @@ fn the_set_editor_shows_slot_rows_alpha_and_slot_commands() {
         "Subsurface / Coat diffuse (slot 8)",
         "Coat normal / Fuzz (slot 7)",
     ] {
-        // The Matching header repeats the Diffuse/Normal slot names as its row labels.
+        // The Match row repeats the Diffuse/Normal slot names as its row labels.
         assert!(h.query_all_by_label(label).next().is_some(), "{label}");
     }
     assert!(
@@ -925,7 +931,7 @@ fn the_header_has_the_json_editor_and_the_also_export_tab_has_no_pgpatcher_keys(
 }
 
 /// F1 spec §4, §6 "Layout": nif_filter, rename and the locks are under "Advanced TruePBR settings", collapsed by
-/// default; match1–match8 are only in the Matching header. PGPatcher deprecates `path_contains`, so it is offered
+/// default; match1–match8 are only in the Match row. PGPatcher deprecates `path_contains`, so it is offered
 /// only on a set that already has one (Note IZ2).
 #[test]
 fn advanced_truepbr_settings_are_collapsed_and_hold_the_advanced_keys() {
@@ -1205,14 +1211,15 @@ fn text_inputs(h: &Harness<'static, AppModel>) -> Vec<String> {
         .collect()
 }
 
-/// F1 spec §3.2: the Matching header lists the default match1 and says how the rows combine.
+/// F1 spec §3.2: the Match row lists the default match1.
 #[test]
-fn the_matching_header_lists_the_default_match1() {
+fn the_match_row_lists_the_default_match1() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = panel_harness(pbr_opened(d.path()));
+    let mut m = pbr_opened(d.path());
+    rock_selected(&mut m);
+    let mut h = harness(m);
     h.run();
-    h.get_by_label("Matching");
-    h.get_by_label("The entry applies when any of these matches.");
+    h.get_by_label("Match");
     assert!(
         text_inputs(&h).contains(&r"landscape\rock01".to_string()),
         "{:?}",
@@ -1221,74 +1228,59 @@ fn the_matching_header_lists_the_default_match1() {
     assert!(h.query_by_label_contains("matches nothing").is_none());
 }
 
-fn match_toggles(h: &Harness<'static, AppModel>) -> Vec<bool> {
-    use eframe::egui::accesskit::Toggled;
-    h.query_all_by_label_contains("Match on this")
-        .map(|n| n.accesskit_node().toggled() == Some(Toggled::True))
-        .collect()
+fn click(h: &mut Harness<'static, AppModel>, label: &str) {
+    h.get_by_label(label).click();
+    h.step();
+    assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+    h.run();
 }
 
-/// F1 spec §3.2, §6 "Toggles": the diffuse card is on by default and the normal card off. Removing the match1 row
-/// turns the diffuse toggle off and warns; the normal toggle adds match2.
+fn add_match(h: &mut Harness<'static, AppModel>, entry: &str) {
+    h.get_by_label("Add a match").click();
+    h.run();
+    click(h, entry);
+}
+
+/// F1 spec §3.2, §6: × on the diffuse turns it off and the set warns; + adds the normal and brings the derived
+/// diffuse back.
 #[test]
-fn the_card_toggles_mirror_the_matching_rows() {
+fn a_removed_match_warns_and_plus_brings_it_back() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     rock_selected(&mut m);
     let mut h = harness(m);
     h.run();
-    assert_eq!(match_toggles(&h), vec![true, false], "diffuse, normal");
-    // The Matching header sits below the visual groups: bring it into view before a pointer click.
-    h.get_by_label("×").scroll_to_me();
-    h.run();
-    h.get_by_label("×").click();
-    h.run();
+    click(&mut h, "Stop matching on Diffuse");
     assert_eq!(rock_settings(&h)["match1"], serde_json::json!(""));
-    assert_eq!(match_toggles(&h), vec![false, false]);
-    // Review E4: the row is also a reason on the set editor's status line; the warning is the other node.
+    // Review E4: the row is also a reason on the set editor's status line, and in the name of the button that marks it;
+    // the warning is the other node.
+    let of_status_line =
+        |l: String| l.ends_with(" — go to the fix") || l.starts_with("That's intended: ");
     assert_eq!(
         h.query_all_by_label_contains("this entry matches nothing")
-            .filter(|n| !n
-                .accesskit_node()
-                .label()
-                .is_some_and(|l| l.ends_with(" — go to the fix")))
+            .filter(|n| !n.accesskit_node().label().is_some_and(of_status_line))
             .count(),
         1
     );
-    h.query_all_by_label_contains("Match on this")
-        .nth(1)
-        .unwrap()
-        .scroll_to_me();
-    h.run();
-    h.query_all_by_label_contains("Match on this")
-        .nth(1)
-        .unwrap()
-        .click();
-    h.run();
+    add_match(&mut h, "2 · Normal");
     assert_eq!(
         rock_settings(&h)["match2"],
         serde_json::json!(r"landscape\rock01_n")
     );
     assert!(text_inputs(&h).contains(&r"landscape\rock01_n".to_string()));
-    h.query_all_by_label_contains("Match on this")
-        .next()
-        .unwrap()
-        .scroll_to_me();
-    h.run();
-    h.query_all_by_label_contains("Match on this")
-        .next()
-        .unwrap()
-        .click();
-    h.run();
+    assert!(h
+        .query_by_label_contains("this entry matches nothing")
+        .is_none());
+    add_match(&mut h, "1 · Diffuse");
     assert!(
         !rock_settings(&h).contains_key("match1"),
         "back to the derived default"
     );
-    assert_eq!(match_toggles(&h), vec![true, true]);
+    assert!(text_inputs(&h).contains(&r"landscape\rock01".to_string()));
 }
 
-/// Final wave Group 4 (Important 5): Match on this is a discrete toggle, so each click is its own Undo step and one
-/// Undo takes back the last click only.
+/// Final wave Group 4 (Important 5): each click on a match is its own Undo step and one Undo takes back the last click
+/// only.
 #[test]
 fn each_match_click_is_one_undo_step() {
     let d = tempfile::tempdir().unwrap();
@@ -1296,31 +1288,17 @@ fn each_match_click_is_one_undo_step() {
     rock_selected(&mut m);
     let mut h = harness(m);
     h.run();
-    let click_normal = |h: &mut Harness<'static, AppModel>| {
-        h.query_all_by_label_contains("Match on this")
-            .nth(1)
-            .unwrap()
-            .scroll_to_me();
-        h.run();
-        h.query_all_by_label_contains("Match on this")
-            .nth(1)
-            .unwrap()
-            .click();
-        h.step();
-        assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
-        h.run();
-    };
     let steps = h.state().history.undo.len();
-    click_normal(&mut h);
+    add_match(&mut h, "2 · Normal");
     assert_eq!(
         rock_settings(&h)["match2"],
         serde_json::json!(r"landscape\rock01_n"),
-        "premise: the first click turns the normal's match on"
+        "premise: + turns the normal's match on"
     );
-    click_normal(&mut h);
+    click(&mut h, "Stop matching on Normal");
     assert!(
         !rock_settings(&h).contains_key("match2"),
-        "premise: the second click turns it off"
+        "premise: × turns it off"
     );
     assert_eq!(
         h.state().history.undo.len(),
@@ -1337,16 +1315,18 @@ fn each_match_click_is_one_undo_step() {
     );
 }
 
-/// Owner, 2026-10-12: + offers slots 3–8. A slot the set fills starts from the set's path for it; an empty slot adds
-/// an empty row that warns until a path is typed.
+/// The + menu offers every slot without a row. A slot the set fills starts from the set's path for it; an empty slot
+/// adds an empty row that warns until a path is typed.
 #[test]
-fn the_plus_menu_offers_slots_3_to_8_and_an_empty_slot_adds_an_empty_row() {
+fn the_plus_menu_offers_the_free_slots_and_an_empty_slot_adds_an_empty_row() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = panel_harness(pbr_opened(d.path()));
+    let mut m = pbr_opened(d.path());
+    rock_selected(&mut m);
+    let mut h = harness(m);
     h.run();
-    h.get_by_label("+").click();
+    h.get_by_label("Add a match").click();
     h.run();
-    for n in 3..=8 {
+    for n in 2..=8 {
         h.get_by_label_contains(&format!("{n} · "));
     }
     h.get_by_label("6 · RMAOS").click();
@@ -1356,10 +1336,10 @@ fn the_plus_menu_offers_slots_3_to_8_and_an_empty_slot_adds_an_empty_row() {
         serde_json::json!(r"landscape\rock01_rmaos")
     );
     assert!(h.query_by_label_contains(EMPTY_ROW).is_none());
-    h.get_by_label("+").click();
+    h.get_by_label("Add a match").click();
     h.run();
     assert!(h.query_by_label_contains("6 · ").is_none(), "already a row");
-    h.get_by_label("3 · Slot 3").click();
+    h.get_by_label("3 · Emissive").click();
     h.run();
     assert_eq!(rock_settings(&h)["match3"], serde_json::json!(""));
     h.get_by_label_contains(EMPTY_ROW);
@@ -1372,14 +1352,15 @@ fn the_plus_menu_offers_slots_3_to_8_and_an_empty_slot_adds_an_empty_row() {
 
 const EMPTY_ROW: &str = "this row matches nothing until a path is entered";
 
-/// Final review Minor 8: typing into a Matching row. Clearing match1 turns the diffuse match off (`""`), pasting the
-/// path back with `.dds` stores it without, and pasting the derived default (with `.dds`) is no edit.
+/// Final review Minor 8: typing into a path box of the Match row. Clearing match1 turns the diffuse match off (`""`),
+/// pasting the path back with `.dds` stores it without, and pasting the derived default (with `.dds`) is no edit.
 #[test]
 fn typing_into_the_match1_row_clears_and_pastes() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     m.save().unwrap();
-    let mut h = panel_harness(m);
+    rock_selected(&mut m);
+    let mut h = harness(m);
     h.run();
     let type_into = |h: &mut Harness<'static, AppModel>, from: &str, to: &str| {
         h.query_all_by_role(eframe::egui::accesskit::Role::TextInput)
@@ -1410,17 +1391,18 @@ fn typing_into_the_match1_row_clears_and_pastes() {
     );
     type_into(&mut h, r"landscape\other", "");
     assert_eq!(rock_settings(&h)["match1"], serde_json::json!(""));
-    h.get_by_label_contains("this entry matches nothing");
+    h.get_by_label("this entry matches nothing");
 }
 
 /// F1 Review Focus 4 (plan): leaving a row unchanged writes nothing: the default match1 does not become a key, and
 /// the project stays clean.
 #[test]
-fn leaving_a_matching_row_unchanged_writes_nothing() {
+fn leaving_a_match_unchanged_writes_nothing() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     m.save().unwrap();
-    let mut h = panel_harness(m);
+    rock_selected(&mut m);
+    let mut h = harness(m);
     h.run();
     h.query_all_by_role(eframe::egui::accesskit::Role::TextInput)
         .find(|n| n.value().as_deref() == Some(r"landscape\rock01"))

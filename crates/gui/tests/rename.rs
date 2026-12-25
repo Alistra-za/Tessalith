@@ -1724,6 +1724,26 @@ fn a_reverse_chain_and_a_swap_move_both_sets_at_once() {
     }
 }
 
+/// Two sets that swap ids swap their Match menus' slots, and Undo swaps them back.
+#[test]
+fn a_swap_moves_both_match_menus() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = read_as_a_and_b(d.path());
+    let menus = |a, b| {
+        [
+            ("landscape/a".to_string(), a),
+            ("landscape/b".to_string(), b),
+        ]
+        .into()
+    };
+    m.match_menu = menus(4, 6);
+    rename_both(&mut m, "landscape/b.png", "landscape/a.png");
+    assert_eq!(m.match_menu, menus(6, 4));
+    m.undo();
+    idle_long(&mut m);
+    assert_eq!(m.match_menu, menus(4, 6));
+}
+
 /// Note NW2: an entry already at the chain's end keeps the second set where it is, so its id stays taken and the
 /// first set stays too, each with its settings, references and opt-out, and a warning names both. With no entry of its
 /// own the first set still never mixes its references into the kept one's.

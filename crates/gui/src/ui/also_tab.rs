@@ -62,7 +62,8 @@ fn this_set(ui: &mut egui::Ui, model: &AppModel, v: &SetView, acts: &mut Vec<Act
     }
     let off = (!model.also_on())
         .then(|| SKIP_OFF.to_string())
-        .or_else(|| edit_off(model));
+        .or_else(|| edit_off(model))
+        .or_else(|| model.renaming().map(String::from));
     let mut now = model.also_skipped(&v.id);
     let r = ui
         .add_enabled(

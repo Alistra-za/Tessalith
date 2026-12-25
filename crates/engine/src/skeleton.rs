@@ -1,19 +1,24 @@
 //! Fast re-plan (R2 §1, §2): the global half of the last full plan (`Prepared`), kept per session and patched for
 //! changed `[files]` keys. A patch either names the sets those keys hit or says why a full plan is needed.
 use crate::api::{
-    check_file_overrides, drop_typed_roles, explicit_shaders, hand_role, is_typed, join_members,
-    pre_edit_shaders, predict_suffixes, reencodes, set_is_pbr, skin_fuzz, waiting_images, Plan,
-    Prepared, BV2_REASON,
+    check_file_overrides, drop_typed_roles, explicit_shaders, group_files, hand_role, is_typed,
+    join_members, pre_edit_shaders, predict_suffixes, reencodes, set_is_pbr, skin_fuzz,
+    waiting_images, EngineError, GroupInputs, Plan, Prepared, BV2_REASON,
 };
 use crate::config::Target;
 use crate::cube::plan::face_tag;
-use crate::discover::{InputFile, InputKind};
+use crate::discover::{apply_read_as, canonicalise_outputs, InputFile, InputKind};
 use crate::group::{fold, split_suffix_with, TextureSet};
 use crate::manifest::output_key;
-use crate::overrides::{project_rel, KeyForms, Scope, SetOverride, RECIPE_FIELD, SUBTYPE_FIELD};
-use crate::pack::plan::{key_clashes, key_refused, pack_keys, raw_role, set_edited};
+use crate::overrides::{
+    project_rel, FileScopes, KeyForms, Scope, SetOverride, RECIPE_FIELD, SUBTYPE_FIELD,
+};
+use crate::pack::plan::{key_clashes, key_refused, pack_keys, raw_role, set_edited, source_base};
 use crate::policy::{subtype_override, JobStatus, ResolveCtx};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use crate::presets::ReadAs;
+use crate::sets::{set_id, SetEdit};
+use crate::shader::Shader;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 /// Why an edit cannot be patched in: the caller plans in full.
@@ -54,7 +59,41 @@ pub const ENABLED_CHANGE: &str = "packing.enabled change";
 const ENABLED_FIELD: &str = "packing.enabled";
 
 /// The packed-output suffixes a `[files]` key can name (`RecipeKind::suffix`).
-const PACKED_SUFFIXES: [&str; 4] = ["rmaos", "rfaos", "p", "m"];
+pub const PACKED_SUFFIXES: [&str; 4] = ["rmaos", "rfaos", "p", "m"];
+
+/// What [`Skeleton::regroup`] finds. The members of its sets are places in `files`, which are the same in every one
+/// that comes from one skeleton.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Regrouped {
+    /// The project-relative path of each file, as on disk.
+    pub files: Vec<String>,
+    /// The `[files]` key, without its suffix, of a packed output that is named after each file.
+    pub bases: Vec<String>,
+    /// The same for a set that names its packed outputs after its own diffuse (Note PY7), by id.
+    pub own: BTreeMap<String, String>,
+    /// The automatic sets by id, before any set edit.
+    pub auto: Vec<(String, TextureSet)>,
+    /// The sets by id.
+    pub sets: Vec<(String, TextureSet)>,
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static GROUPINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The times this thread grouped every file for [`Skeleton::regroup`].
+#[cfg(feature = "test-hooks")]
+pub fn groupings() -> usize {
+    GROUPINGS.get()
+}
+
+impl Regrouped {
+    /// The `[files]` key, without its suffix, of the packed output of set `id` whose first source is `file`.
+    pub fn packed_base(&self, id: &str, file: usize) -> &str {
+        self.own.get(id).unwrap_or(&self.bases[file])
+    }
+}
 
 #[derive(Clone)]
 pub struct Skeleton {
@@ -491,6 +530,81 @@ impl Skeleton {
         Ok((next, keys))
     }
 
+    /// The sets a full plan would make of this skeleton's files with `inputs`, `set_edits` and `set_shaders` in place of
+    /// its request's. It reads no disk, and groups nothing when they are its request's.
+    pub fn regroup(
+        &self,
+        inputs: &BTreeMap<String, ReadAs>,
+        set_edits: Vec<SetEdit>,
+        set_shaders: BTreeMap<String, Shader>,
+    ) -> Result<Regrouped, EngineError> {
+        let p = &self.prepared;
+        let own = p.project_config.as_ref().map(|c| &c.inputs);
+        if own.map_or(inputs.is_empty(), |own| own == inputs)
+            && p.req.set_edits == set_edits
+            && p.req.set_shaders == set_shaders
+        {
+            let (joined, made) = (p.joined.to_vec(), p.made.to_vec());
+            return Ok(self.regrouped(&p.files, joined, made, &p.file_scopes));
+        }
+        #[cfg(feature = "test-hooks")]
+        GROUPINGS.set(GROUPINGS.get() + 1);
+        let mut req = p.req.clone();
+        req.set_edits = set_edits;
+        req.set_shaders = set_shaders;
+        let aliases = p.registry.alias_table();
+        let root = p.file_scopes.root.as_deref();
+        let mut files: Vec<InputFile> = p
+            .files
+            .iter()
+            .map(|f| f.as_found(&req.output_root))
+            .collect();
+        if let Some(root) = root {
+            apply_read_as(&mut files, root, &req.output_root, inputs);
+        }
+        canonicalise_outputs(&mut files, aliases);
+        let g = group_files(
+            &GroupInputs {
+                req: &req,
+                target: p.target,
+                registry: &p.registry,
+                preset_id: &p.preset_id,
+                user_config: p.user_config.as_deref(),
+                project_config: p.project_config.as_ref(),
+                scope_root: root,
+            },
+            &files,
+        )?;
+        Ok(self.regrouped(&files, g.joined, g.sets, &g.file_scopes))
+    }
+
+    fn regrouped(
+        &self,
+        files: &[InputFile],
+        joined: Vec<TextureSet>,
+        sets: Vec<TextureSet>,
+        scopes: &FileScopes,
+    ) -> Regrouped {
+        let root = scopes.root.as_deref();
+        let id = |key: &str| set_id(&self.prepared.req.output_root, key);
+        let named = |sets: Vec<TextureSet>| sets.into_iter().map(|s| (id(&s.key), s)).collect();
+        let rel = |f| root.and_then(|r| project_rel(r, f)).unwrap_or_default();
+        // As `virtual_input` names an output: the folder on disk, and the base of the name the file is read under.
+        let base = |rel: &str, f: &InputFile| {
+            let dir = &rel[..rel.rfind('/').map_or(0, |i| i + 1)];
+            format!("{dir}{}", source_base(&f.rel))
+        };
+        let rels: Vec<String> = files.iter().map(rel).collect();
+        let own = scopes.own_diffuses.iter();
+        Regrouped {
+            bases: rels.iter().zip(files).map(|(r, f)| base(r, f)).collect(),
+            own: own.map(|(key, f)| (id(key), base(&rel(f), f))).collect(),
+            files: rels,
+            auto: named(joined),
+            sets: named(sets),
+        }
+    }
+
     /// `hit` closed under the partners of R2 §2, repeated until nothing new is added: the sets of one cube (and a
     /// set writing the merged cube's output, `plan_cubes`' clash check), a borrowed normal's owner and every borrower,
     /// and the shared-roughness sets. The `_wet` and helper joins are not partners: `patch` refuses a membership change.
@@ -662,6 +776,98 @@ mod tests {
                 &p.req.project_config_inline,
             )
         )
+    }
+
+    /// `s` regrouped as `req` asks is what a plan of `req` makes: the same automatic sets, and the same sets less the
+    /// generated maps that lose to a real one, which leave theirs after the edits.
+    fn regroups_as(s: &Skeleton, req: &BatchRequest) -> Regrouped {
+        let inputs = &req.project_config_inline.as_ref().unwrap().inputs;
+        let ask = |s: &Skeleton| s.regroup(inputs, req.set_edits.clone(), req.set_shaders.clone());
+        let before = groupings();
+        let got = ask(s).unwrap();
+        let grouped = groupings() - before;
+        // The plan of `req` has them already, a generated map that loses included.
+        assert_eq!(ask(&skeleton(req)).unwrap(), got);
+        assert_eq!(groupings() - before, grouped, "nothing is grouped again");
+        let p = prepare(req);
+        let root = p.file_scopes.root.as_deref().unwrap();
+        let rels: Vec<_> = p
+            .files
+            .iter()
+            .map(|f| project_rel(root, f).unwrap())
+            .collect();
+        assert_eq!(got.files, rels);
+        let named = |sets: &[TextureSet]| -> Vec<_> {
+            let id = |s: &TextureSet| set_id(&req.output_root, &s.key);
+            sets.iter().map(|s| (id(s), s.clone())).collect()
+        };
+        assert_eq!(got.auto, named(&p.joined));
+        let lost = |i: &usize| p.gen_replaced.iter().any(|g| g.path == p.files[*i].path);
+        let members = |sets: &[(String, TextureSet)]| -> Vec<_> {
+            let kept = |s: &TextureSet| s.members.iter().copied().filter(|i| !lost(i)).collect();
+            sets.iter()
+                .map(|(id, s)| (id.clone(), kept(s), s.shares.clone()))
+                .collect::<Vec<(String, Vec<usize>, Vec<usize>)>>()
+        };
+        assert_eq!(members(&got.sets), members(&named(&p.sets)));
+        got
+    }
+
+    #[test]
+    fn regroup_makes_the_sets_of_a_plan() {
+        let fx = fast_fixture();
+        // A generated map that loses to a real one: it leaves its set after the grouping.
+        let at = fx.req.inputs[0].join("dir");
+        for name in ["a_p.png", "a_p_generated.png"] {
+            std::fs::copy(at.join("a.png"), at.join(name)).unwrap();
+        }
+        assert_eq!(prepare(&fx.req).gen_replaced.len(), 1, "premise");
+        let read_as = |req: &mut BatchRequest, key: &str, path: &str| {
+            let config = req.project_config_inline.as_mut().unwrap();
+            config
+                .inputs
+                .insert(key.into(), ReadAs { path: path.into() });
+        };
+        // The plan's own names and paths: what `prepare` wrote into the files must not be read again.
+        let mut req = fx.req.clone();
+        read_as(&mut req, "dir/d.png", "dir/moved.png");
+        read_as(&mut req, "dir/d_n", "dir/moved_n");
+        let explicit = crate::sets::OutputKey::File("dir/a.png".into());
+        req.output_paths.insert(explicit, "elsewhere/x.dds".into());
+        let s = skeleton(&req);
+        let same = regroups_as(&s, &req);
+        assert!(same.auto.iter().any(|(id, _)| id == "dir/moved"), "premise");
+        let d = same.files.iter().position(|f| f == "dir/d_n.png");
+        assert_eq!(same.packed_base("dir/moved", d.unwrap()), "dir/moved");
+
+        // Other ones: an alias gone, `x_detail` beside set `b`, a landscape path, and an edit and a shader for ids that
+        // only the new names make.
+        let mut next = fx.req.clone();
+        read_as(&mut next, "dir/a.png", "dir/b_detail.png");
+        read_as(&mut next, "dir/q.png", "textures/landscape/o_detail.png");
+        for f in ["", "_sk", "_wet"] {
+            read_as(
+                &mut next,
+                &format!("dir/h{f}.png"),
+                &format!("dir/cave{f}.png"),
+            );
+        }
+        next.set_edits.push(SetEdit::Rename {
+            from: "dir/cave".into(),
+            to: "dir/grotto".into(),
+        });
+        next.set_shaders
+            .insert("dir/grotto".into(), Shader::AdvancedSkin);
+        let other = regroups_as(&s, &next);
+        let set = |id: &str| {
+            let at = other.sets.iter().find(|(i, _)| i == id);
+            let set = &at.unwrap_or_else(|| panic!("{id}")).1;
+            let name = |i: &usize| other.files[*i].clone();
+            set.members.iter().map(name).collect::<Vec<_>>()
+        };
+        assert!(set("dir/b").contains(&"dir/a.png".into()));
+        assert_eq!(set("textures/landscape/o"), ["dir/q.png"]);
+        assert!(set("dir/grotto").contains(&"dir/h_sk.png".into()));
     }
 
     #[test]

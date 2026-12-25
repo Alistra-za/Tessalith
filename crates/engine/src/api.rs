@@ -2682,6 +2682,8 @@ pub(crate) struct Prepared {
     pub(crate) grouped: Arc<Vec<TextureSet>>,
     /// The sets after [`join_members`], before set edits.
     pub(crate) joined: Arc<Vec<TextureSet>>,
+    /// The sets of [`group_files`], before a generated map that loses to a real one leaves its set.
+    pub(crate) made: Arc<Vec<TextureSet>>,
     /// Final membership, before the predicted packing suffixes. Sorted by key: `set_by_key` and the joins search it,
     /// so every producer (grouping, set edits, scope filters) must keep that order.
     pub(crate) sets: Arc<Vec<TextureSet>>,
@@ -2710,6 +2712,185 @@ impl Prepared {
             &self.file_scopes,
         )
     }
+}
+
+/// What [`group_files`] reads beside the files.
+pub(crate) struct GroupInputs<'a> {
+    pub(crate) req: &'a BatchRequest,
+    pub(crate) target: Target,
+    pub(crate) registry: &'a PresetRegistry,
+    pub(crate) preset_id: &'a str,
+    pub(crate) user_config: Option<&'a ConfigFile>,
+    pub(crate) project_config: Option<&'a ConfigFile>,
+    pub(crate) scope_root: Option<&'a Path>,
+}
+
+/// The sets of a plan's files, and what making them worked out.
+pub(crate) struct Grouping {
+    pub(crate) file_scopes: FileScopes,
+    pub(crate) hand: Vec<Option<crate::helper::HelperRole>>,
+    pub(crate) typed: BTreeSet<usize>,
+    pub(crate) grouped: Vec<TextureSet>,
+    pub(crate) joined: Vec<TextureSet>,
+    pub(crate) sets: Vec<TextureSet>,
+    pub(crate) explicit: BTreeMap<String, Shader>,
+    pub(crate) stale: Vec<crate::sets::StaleEdit>,
+}
+
+/// Steps 2 and 3 of `prepare`'s planning sequence, on files that have their `[inputs]` and canonical output names. It
+/// reads no disk, so `Skeleton::regroup` asks it what other names would give.
+pub(crate) fn group_files(
+    inputs: &GroupInputs,
+    files: &[InputFile],
+) -> Result<Grouping, EngineError> {
+    let &GroupInputs {
+        req,
+        target,
+        registry,
+        preset_id,
+        user_config,
+        project_config,
+        scope_root,
+    } = inputs;
+    let mut sets = group_only_with(files, registry.alias_table());
+    let (file_overrides, mut file_allow) = match project_config {
+        Some(c) => c.file_entries().map_err(config_err)?,
+        None => (vec![], BTreeMap::new()),
+    };
+    for (k, codes) in &req.file_allow {
+        file_allow
+            .entry(k.clone())
+            .or_default()
+            .extend(codes.iter().copied());
+    }
+    // Note DW: the pinned files that are a set's diffuse member (no suffix, or `_d`).
+    let skin_pinned = match scope_root {
+        Some(root) if !req.pinned_files.is_empty() => {
+            let index = crate::overrides::KeyIndex::new(root, files);
+            req.pinned_files
+                .iter()
+                .flat_map(|k| index.hits(k).iter().copied())
+                .filter(|&i| {
+                    let stem = files[i].rel.file_stem().unwrap_or_default();
+                    matches!(
+                        crate::group::split_suffix_with(
+                            &stem.to_string_lossy(),
+                            registry.alias_table()
+                        )
+                        .suffix
+                        .as_deref(),
+                        None | Some("d")
+                    )
+                })
+                .collect()
+        }
+        _ => BTreeSet::new(),
+    };
+    let mut file_scopes = FileScopes {
+        root: scope_root.map(Path::to_path_buf),
+        overrides: file_overrides,
+        allow: file_allow,
+        skin_pinned,
+        globs: GlobHits::of(&req.overrides),
+        ..FileScopes::default()
+    };
+    file_scopes.index(files);
+    // Note PT: a file a glob names counts even when it gets no settings (a skipped DDS, an unread image).
+    if file_scopes.globs.is_some() {
+        for f in files {
+            file_scopes.note_globs(f);
+        }
+    }
+    // Fuzz-5, Fuzz-22: the skin evidence a set with a fuzz map reads (`set_is_advanced_skin`), from a ctx of its
+    // own that is dropped before the sets are stored. Each image's hand-set role is read here once (it reads
+    // neither field).
+    let hand: Vec<Option<crate::helper::HelperRole>>;
+    // Note PY7: the files whose table gives them a type that is no diffuse.
+    let mut typed_other: BTreeSet<usize> = BTreeSet::new();
+    {
+        let ctx = base_ctx(
+            req,
+            target,
+            registry,
+            preset_id,
+            user_config,
+            project_config,
+            &file_scopes,
+        );
+        hand = files.iter().map(|f| hand_role(&ctx, f)).collect();
+        // shortcut: a sub-type a `[[rules]]` entry names is not seen (rules need the analysis), as in `is_typed`;
+        // revisit if a rule names a skin sub-type.
+        file_scopes.skin_typed = (0..files.len())
+            .filter(|&i| {
+                let st = crate::policy::subtype_override(&ctx, &files[i]);
+                if !req.set_edits.is_empty() && st.is_some_and(|st| !st.is_diffuse()) {
+                    typed_other.insert(i);
+                }
+                st.is_some_and(Subtype::is_skin)
+            })
+            .collect();
+        file_scopes.hand_fuzz = (0..files.len())
+            .filter(|&i| hand[i] == Some(crate::helper::HelperRole::Raw(RawMap::Fuzz)))
+            .collect();
+    }
+    let ctx = base_ctx(
+        req,
+        target,
+        registry,
+        preset_id,
+        user_config,
+        project_config,
+        &file_scopes,
+    );
+    let typed: BTreeSet<usize> = (0..files.len())
+        .filter(|&i| is_typed(&ctx, &files[i], hand[i]))
+        .collect();
+    // The skeleton keeps the grouping before the joins, so a patch can rerun them (fast re-plan).
+    let grouped = sets.clone();
+    drop_typed_roles(&mut sets, files, &typed);
+    let explicit = pre_edit_shaders(req, &sets);
+    join_members(
+        &mut sets,
+        files,
+        registry.alias_table(),
+        &ctx,
+        &hand,
+        &explicit,
+    );
+    let joined = sets.clone();
+    let stale = crate::sets::apply_set_edits(
+        &mut sets,
+        files,
+        scope_root,
+        &req.output_root,
+        registry.alias_table(),
+        &req.set_edits,
+    );
+    // A touched set's suffixes were rebuilt from its members' names.
+    drop_typed_roles(&mut sets, files, &typed);
+    // Note HG2: decided on the edited sets, so a created or renamed set is shared by the same rule.
+    let (explicit, _) = explicit_shaders(req, &sets);
+    if target == Target::Cs {
+        crate::group::mark_shared_skin(&mut sets, files, registry.alias_table(), &explicit);
+    }
+    // Note PY7: before the explicit paths, which move an output and not its name.
+    if !req.set_edits.is_empty() {
+        file_scopes.own_diffuses =
+            pack::plan::own_diffuses(&sets, &joined, files, registry.alias_table(), |i| {
+                hand[i].is_some_and(|r| r != crate::helper::HelperRole::NotHelper)
+                    || typed_other.contains(&i)
+            });
+    }
+    Ok(Grouping {
+        hand,
+        typed,
+        grouped,
+        joined,
+        sets,
+        explicit,
+        stale,
+        file_scopes,
+    })
 }
 
 /// The pass-1 `ResolveCtx` (no shader picks). `prepare` and `plan_sets` both build theirs here, so the two cannot
@@ -3329,127 +3510,28 @@ impl Engine {
         //     members against a clone holding `f`, and its `set_resolved` reads a copy with `f`.
         let scope_root =
             project_root(req).or_else(|| req.inputs.first().filter(|p| p.is_dir()).cloned());
-        let mut sets = group_only_with(&files, registry.alias_table());
-        let (file_overrides, mut file_allow) = match &project_config {
-            Some(c) => c.file_entries().map_err(config_err)?,
-            None => (vec![], BTreeMap::new()),
-        };
-        for (k, codes) in &req.file_allow {
-            file_allow
-                .entry(k.clone())
-                .or_default()
-                .extend(codes.iter().copied());
-        }
-        // Note DW: the pinned files that are a set's diffuse member (no suffix, or `_d`).
-        let skin_pinned = match &scope_root {
-            Some(root) if !req.pinned_files.is_empty() => {
-                let index = crate::overrides::KeyIndex::new(root, &files);
-                req.pinned_files
-                    .iter()
-                    .flat_map(|k| index.hits(k).iter().copied())
-                    .filter(|&i| {
-                        let stem = files[i].rel.file_stem().unwrap_or_default();
-                        matches!(
-                            crate::group::split_suffix_with(
-                                &stem.to_string_lossy(),
-                                registry.alias_table()
-                            )
-                            .suffix
-                            .as_deref(),
-                            None | Some("d")
-                        )
-                    })
-                    .collect()
-            }
-            _ => BTreeSet::new(),
-        };
-        let mut file_scopes = FileScopes {
-            root: scope_root.clone(),
-            overrides: file_overrides,
-            allow: file_allow,
-            skin_pinned,
-            globs: GlobHits::of(&req.overrides),
-            ..FileScopes::default()
-        };
-        file_scopes.index(&files);
-        // Note PT: a file a glob names counts even when it gets no settings (a skipped DDS, an unread image).
-        if file_scopes.globs.is_some() {
-            for f in &files {
-                file_scopes.note_globs(f);
-            }
-        }
-        // Fuzz-5, Fuzz-22: the skin evidence a set with a fuzz map reads (`set_is_advanced_skin`), from a ctx of its
-        // own that is dropped before the sets are stored. Each image's hand-set role is read here once (it reads
-        // neither field).
-        let hand: Vec<Option<crate::helper::HelperRole>>;
-        // Note PY7: the files whose table gives them a type that is no diffuse.
-        let mut typed_other: BTreeSet<usize> = BTreeSet::new();
-        {
-            let ctx = base_ctx(
+        let Grouping {
+            file_scopes,
+            hand,
+            typed,
+            grouped,
+            joined,
+            mut sets,
+            explicit,
+            stale,
+        } = group_files(
+            &GroupInputs {
                 req,
                 target,
-                &registry,
-                &preset_id,
-                user_config.as_ref(),
-                project_config.as_ref(),
-                &file_scopes,
-            );
-            hand = files.iter().map(|f| hand_role(&ctx, f)).collect();
-            // shortcut: a sub-type a `[[rules]]` entry names is not seen (rules need the analysis), as in `is_typed`;
-            // revisit if a rule names a skin sub-type.
-            file_scopes.skin_typed = (0..files.len())
-                .filter(|&i| {
-                    let st = crate::policy::subtype_override(&ctx, &files[i]);
-                    if !req.set_edits.is_empty() && st.is_some_and(|st| !st.is_diffuse()) {
-                        typed_other.insert(i);
-                    }
-                    st.is_some_and(Subtype::is_skin)
-                })
-                .collect();
-            file_scopes.hand_fuzz = (0..files.len())
-                .filter(|&i| hand[i] == Some(crate::helper::HelperRole::Raw(RawMap::Fuzz)))
-                .collect();
-        }
-        let ctx = base_ctx(
-            req,
-            target,
-            &registry,
-            &preset_id,
-            user_config.as_ref(),
-            project_config.as_ref(),
-            &file_scopes,
-        );
-        let typed: BTreeSet<usize> = (0..files.len())
-            .filter(|&i| is_typed(&ctx, &files[i], hand[i]))
-            .collect();
-        // The skeleton keeps the grouping before the joins, so a patch can rerun them (fast re-plan).
-        let grouped = sets.clone();
-        drop_typed_roles(&mut sets, &files, &typed);
-        let explicit = pre_edit_shaders(req, &sets);
-        join_members(
-            &mut sets,
+                registry: &registry,
+                preset_id: &preset_id,
+                user_config: user_config.as_ref(),
+                project_config: project_config.as_ref(),
+                scope_root: scope_root.as_deref(),
+            },
             &files,
-            registry.alias_table(),
-            &ctx,
-            &hand,
-            &explicit,
-        );
-        let joined = sets.clone();
-        let stale = crate::sets::apply_set_edits(
-            &mut sets,
-            &files,
-            scope_root.as_deref(),
-            &req.output_root,
-            registry.alias_table(),
-            &req.set_edits,
-        );
-        // A touched set's suffixes were rebuilt from its members' names.
-        drop_typed_roles(&mut sets, &files, &typed);
-        // Note HG2: decided on the edited sets, so a created or renamed set is shared by the same rule.
-        let (explicit, _) = explicit_shaders(req, &sets);
-        if target == Target::Cs {
-            crate::group::mark_shared_skin(&mut sets, &files, registry.alias_table(), &explicit);
-        }
+        )?;
+        let made = sets.clone();
         for s in &stale {
             rep.emit(
                 None,
@@ -3462,14 +3544,6 @@ impl Engine {
                     .with_data(serde_json::json!({ "edit": s.edit, "reason": s.reason })),
                 ),
             );
-        }
-        // Note PY7: before the explicit paths, which move an output and not its name.
-        if !req.set_edits.is_empty() {
-            file_scopes.own_diffuses =
-                pack::plan::own_diffuses(&sets, &joined, &files, registry.alias_table(), |i| {
-                    hand[i].is_some_and(|r| r != crate::helper::HelperRole::NotHelper)
-                        || typed_other.contains(&i)
-                });
         }
         let ctx = base_ctx(
             req,
@@ -3586,6 +3660,7 @@ impl Engine {
             files: Arc::new(files),
             grouped: Arc::new(grouped),
             joined: Arc::new(joined),
+            made: Arc::new(made),
             sets: Arc::new(sets),
             file_scopes,
             hand: Arc::new(hand),

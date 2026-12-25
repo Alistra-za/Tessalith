@@ -160,16 +160,28 @@ fn text<'a>(s: &'a Settings, k: &str) -> Option<&'a str> {
         .filter(|v| !v.trim().is_empty())
 }
 
-fn strip_slot_suffix(v: &str, n: u8) -> String {
+/// `v` without the suffix of slot `n` that ends it.
+fn before_slot_suffix(v: &str, n: u8) -> Option<&str> {
     // ASCII-only comparison on bytes: `to_lowercase` can change a string's length (the Kelvin sign).
-    for suf in slot_suffixes(n) {
-        let cut = v.len().checked_sub(suf.len());
-        if let Some(c) = cut.filter(|&c| v.is_char_boundary(c) && v[c..].eq_ignore_ascii_case(suf))
-        {
-            return v[..c].to_string();
-        }
-    }
-    v.to_string()
+    slot_suffixes(n).iter().find_map(|suf| {
+        let c = v.len().checked_sub(suf.len())?;
+        (v.is_char_boundary(c) && v[c..].eq_ignore_ascii_case(suf)).then(|| &v[..c])
+    })
+}
+
+fn strip_slot_suffix(v: &str, n: u8) -> &str {
+    before_slot_suffix(v, n).unwrap_or(v)
+}
+
+/// The name a texture of slot `n` gives a set: `path` without `.dds` and without the slot's suffix. `None` when no suffix
+/// of the slot ends it, when nothing is left of the file name, and for the cubemap, which many sets share.
+pub fn name_without_suffix(path: &str, n: u8) -> Option<&str> {
+    let path = if has_dds(path) {
+        &path[..path.len() - 4]
+    } else {
+        path
+    };
+    before_slot_suffix(path, n).filter(|p| n != 5 && !p.is_empty() && !p.ends_with(['/', '\\']))
 }
 
 /// `matchN` as the JSON writes it (DECISIONS V2): no leading `textures\` (PGPatcher prepends one only when the value
@@ -189,13 +201,19 @@ fn has_dds(v: &str) -> bool {
             .is_some_and(|e| e.eq_ignore_ascii_case(".dds"))
 }
 
+/// The key of each slot match, slot 1 first.
+pub const MATCH_KEYS: [&str; 8] = [
+    "match1", "match2", "match3", "match4", "match5", "match6", "match7", "match8",
+];
+
 /// The active slot matches of a set, stored form (no `.dds`), N ascending (F1 spec §3.1, DECISIONS V2). `match1` is
 /// the derived diffuse path while the set has no `match1` key; `match1 = ""` is the diffuse toggle turned off.
 /// `match_diffuse` and `match_normal` are ignored (spec §3.3).
 pub fn active_matches(s: &Settings, derived: &str) -> Vec<(u8, String)> {
     (1..=8u8)
-        .filter_map(|n| {
-            let v = match s.get(&format!("match{n}")) {
+        .zip(MATCH_KEYS)
+        .filter_map(|(n, key)| {
+            let v = match s.get(key) {
                 None if n == 1 => derived,
                 Some(Value::String(v)) => v.as_str(),
                 _ => return None,
@@ -292,7 +310,12 @@ pub fn pgp_locked(s: &Settings, n: u8) -> bool {
 
 /// No active `matchN` and no `path_contains`: PGPatcher would never apply the entry (DECISIONS V4).
 pub fn matches_nothing(s: &Settings, derived: &str) -> bool {
-    active_matches(s, derived).is_empty() && text(s, "path_contains").is_none()
+    active_matches(s, derived).is_empty() && !matches_paths(s)
+}
+
+/// `path_contains` is set, so the entry applies with no active `matchN` too.
+pub fn matches_paths(s: &Settings) -> bool {
+    text(s, "path_contains").is_some()
 }
 
 /// The output prefix (backslashes, no extension) of a set with settings `s` and derived diffuse path `derived`
@@ -348,7 +371,7 @@ fn matched_prefix(s: &Settings, derived: &str) -> Result<String, PrefixError> {
 /// The prefix PGPatcher derives when `matchN = v` is the match that hits.
 fn match_prefix(n: u8, v: &str) -> String {
     let full = match_value(v);
-    under_pbr(&strip_slot_suffix(&full[..full.len() - 4], n))
+    under_pbr(strip_slot_suffix(&full[..full.len() - 4], n))
 }
 
 /// The colour keys of `s` the writer leaves out because they are not three numbers (NW10); the export names them.

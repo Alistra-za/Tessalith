@@ -18,7 +18,8 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
         Dialog::OpenUnsaved(root) => open_unsaved(ctx, model, root),
         Dialog::ReloadUnsaved => reload_unsaved(ctx, model),
         Dialog::ExportRunning(action) => export_running(ctx, model, action),
-        Dialog::ExternalChange(which) => external_change(ctx, model, which),
+        Dialog::ExternalChange(which) => external_change(ctx, model, Some(which)),
+        Dialog::RenameConflict => external_change(ctx, model, None),
         Dialog::Error(msg) => error(ctx, model, &msg),
         Dialog::FolderFault(p, fault) => folder_fault(ctx, model, &p, &fault),
         Dialog::CopySettings { from, to, fields } => copy_settings(ctx, model, &from, &to, fields),
@@ -571,11 +572,17 @@ fn reload_unsaved(ctx: &egui::Context, model: &mut AppModel) {
     }
 }
 
-fn external_change(ctx: &egui::Context, model: &mut AppModel, which: DocKind) {
-    let title = format!("{} changed on disk", which.file());
+/// `which`: the file that changed; none where the question is about both (`Dialog::RenameConflict`).
+fn external_change(ctx: &egui::Context, model: &mut AppModel, which: Option<DocKind>) {
+    let file = which.map_or("A project file", DocKind::file);
+    let title = format!("{file} changed on disk");
+    let (reload, overwrite) = match which {
+        Some(_) => ("Reload from disk", "Overwrite with my changes"),
+        None => ("Reload both files", "Overwrite both files"),
+    };
     let buttons = [
-        ("Reload from disk", Role::Plain, true),
-        ("Overwrite with my changes", Role::Destructive, true),
+        (reload, Role::Plain, true),
+        (overwrite, Role::Destructive, true),
         ("Cancel", Role::Default, true),
     ];
     let (k, clicked) = dialog(
@@ -586,13 +593,21 @@ fn external_change(ctx: &egui::Context, model: &mut AppModel, which: DocKind) {
         &title,
         &buttons,
         |ui| {
-            ui.label("Another program changed the file after it was opened.");
+            if which.is_some() {
+                ui.label("Another program changed the file after it was opened.");
+                return;
+            }
+            ui.label("Another program changed sdc.toml or sdc-project.toml after it was opened.");
+            ui.label(
+                "Your unsaved changes in the two files can belong together, so this is for both. Reload drops all of \
+                 them, and Undo.",
+            );
         },
     );
     // Enter keeps the edits in memory and the file on disk as they are; it is never Overwrite (AG11).
-    match clicked {
-        Some(0) => model.resolve_external_change(which, false),
-        Some(1) => model.resolve_external_change(which, true),
+    match (clicked, which) {
+        (Some(n @ (0 | 1)), Some(which)) => model.resolve_external_change(which, n == 1),
+        (Some(n @ (0 | 1)), None) => model.resolve_rename_conflict(n == 1),
         _ if clicked.is_some() || k.cancel || k.enter => model.dialog = None,
         _ => {}
     }

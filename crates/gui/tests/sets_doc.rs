@@ -823,3 +823,40 @@ fn xpmf_null_is_dropped_and_nested_objects_round_trip() {
     ));
     assert_eq!(s2.entries()[0].xpmf.as_ref(), Some(&want));
 }
+
+/// Taking something off a set that has no entry leaves the document as it is: no entry, no new revision.
+#[test]
+fn a_removal_from_a_set_without_an_entry_writes_nothing() {
+    use sdc_gui::model::cs_pbr::Kind;
+    type Removal = (&'static str, fn(&mut SetsDoc));
+    let removals: [Removal; 14] = [
+        ("set_value", |s| s.set_value("a/x", "match2", None)),
+        ("set_shader", |s| s.set_shader("a/x", None)),
+        ("set_output_name", |s| s.set_output_name("a/x", None)),
+        ("set_borrow", |s| s.set_borrow("a/x", 1, None)),
+        ("set_lock", |s| s.set_lock("a/x", 1, false)),
+        ("set_no_fill", |s| s.set_no_fill("a/x", 1, false)),
+        ("set_txst", |s| s.set_txst("a/x", None)),
+        ("remove_share", |s| s.remove_share("a/x", "a/x_n.png")),
+        ("set_cs_value", |s| {
+            s.set_cs_value("a/x", Kind::Txst, "glint", None)
+        }),
+        ("set_cm_value", |s| s.set_cm_value("a/x", "export", None)),
+        ("set_xpmf", |s| s.set_xpmf("a/x", None)),
+        ("remove_cs_block", |s| s.remove_cs_block("a/x", Kind::Txst)),
+        ("retain_skin", |s| s.retain_skin("a/x", |_| false)),
+        ("drop_entry", |s| {
+            s.drop_entry("a/x", "a/x_n.png");
+        }),
+    ];
+    let mut wrote = vec![];
+    for (name, remove) in removals {
+        let (_d, mut s) = doc(None);
+        let (text, rev) = (s.text(), s.rev());
+        remove(&mut s);
+        if s.text() != text || s.rev() != rev || s.is_dirty() {
+            wrote.push(name);
+        }
+    }
+    assert!(wrote.is_empty(), "{wrote:?}");
+}

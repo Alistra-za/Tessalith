@@ -3001,42 +3001,55 @@ fn a_set_with_no_files_does_not_hold_back_a_clear() {
     assert_eq!(held(&m, IRON_N, "alpha.policy"), None);
 }
 
+/// Renames set `from`. `listed`: in the document alone, so that the new id has a view with no files until the plan lands,
+/// as a new set has; else as the card's Rename does, with no view under the new id.
+fn rename_now(m: &mut AppModel, from: &str, to: &str, listed: bool) {
+    if listed {
+        m.edit_docs("rename", None, true, |_, s| s.rename_set(from, to));
+    } else {
+        m.rename_set(from, to).unwrap();
+    }
+}
+
 /// N-40 (review 5 Minor 1): while a plan is out, a set it does not know yet (here a rename's new id) has no files in
 /// its view, but it is not gone: a second user step made before that plan lands keeps the listed `data` that the set's
 /// pair holds back.
 #[test]
 fn a_set_the_running_plan_does_not_know_is_not_gone() {
-    let d = tempfile::tempdir().unwrap();
-    let mut m = two_sets(d.path());
-    share(&mut m, IRON_N, "armor/steel");
-    assert_eq!(
-        held(&m, IRON_N, "alpha.policy"),
-        Some(json!("data")),
-        "precondition: the share wrote it"
-    );
-    m.rename_set("armor/steel", "armor/plate").unwrap();
-    assert!(
-        m.full_plan_pending(),
-        "precondition: the rename's plan is still out"
-    );
-    assert!(
-        sdc_gui::model::sets::views(&m)
-            .iter()
-            .any(|v| v.id == "armor/plate" && v.members.is_empty()),
-        "precondition: the new id has no files until the plan lands"
-    );
-    assert_eq!(
-        held(&m, IRON_N, "alpha.policy"),
-        Some(json!("data")),
-        "precondition: the rename's own step holds it back"
-    );
-    m.set_shader("pbr/iron", Some(Shader::Pbr));
-    assert_eq!(
-        held(&m, IRON_N, "alpha.policy"),
-        Some(json!("data")),
-        "a set the running plan does not know yet is not gone"
-    );
-    settle(&mut m);
+    for listed in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = two_sets(d.path());
+        share(&mut m, IRON_N, "armor/steel");
+        assert_eq!(
+            held(&m, IRON_N, "alpha.policy"),
+            Some(json!("data")),
+            "precondition: the share wrote it"
+        );
+        rename_now(&mut m, "armor/steel", "armor/plate", listed);
+        assert!(
+            m.full_plan_pending(),
+            "precondition: the rename's plan is still out"
+        );
+        let views = sdc_gui::model::sets::views(&m);
+        let ahead = views.iter().find(|v| v.id == "armor/plate");
+        assert_eq!(ahead.is_some(), listed, "precondition");
+        assert!(
+            ahead.is_none_or(|v| v.members.is_empty()),
+            "precondition: the new id has no files until the plan lands"
+        );
+        assert_eq!(
+            held(&m, IRON_N, "alpha.policy"),
+            Some(json!("data")),
+            "precondition: the rename's own step holds it back"
+        );
+        m.set_shader("pbr/iron", Some(Shader::Pbr));
+        assert_eq!(
+            held(&m, IRON_N, "alpha.policy"),
+            Some(json!("data")),
+            "a set the running plan does not know yet is not gone"
+        );
+        settle(&mut m);
+    }
 }
 
 /// N-39: a shared owner normal whose analysis is known and whose alpha does not vary has no specular to keep: the
@@ -3307,48 +3320,51 @@ fn a_lenders_borrow_first_chain_writes_the_file_the_regular_set_reads() {
 /// the rename's step and the plan that lands after it.
 #[test]
 fn renaming_the_lender_keeps_the_shared_normals_data() {
-    let d = tempfile::tempdir().unwrap();
-    let mut m = two_sets(d.path());
-    share(&mut m, IRON_N, "armor/steel");
-    assert_eq!(
-        held(&m, IRON_N, "alpha.policy"),
-        Some(json!("data")),
-        "precondition: the share wrote it"
-    );
-    m.rename_set("pbr/iron", "pbr/plate").unwrap();
-    assert!(
-        m.full_plan_pending(),
-        "precondition: the rename's plan is still out"
-    );
-    assert!(
-        sdc_gui::model::sets::views(&m)
-            .iter()
-            .any(|v| v.id == "pbr/plate" && v.members.is_empty()),
-        "precondition: the new id has no files until the plan lands"
-    );
-    assert!(
-        m.sets_doc
-            .as_ref()
-            .unwrap()
-            .entries()
-            .iter()
-            .any(|e| e.id == "armor/steel"
-                && e.borrow.get(&2).map(String::as_str) == Some("pbr/plate")),
-        "precondition: the borrow follows the rename"
-    );
-    assert_eq!(
-        held(&m, IRON_N, "alpha.policy"),
-        Some(json!("data")),
-        "the rename's step keeps it"
-    );
-    assert_eq!(auto_data(&m), vec![IRON_N.to_string()], "and its entry");
-    settle(&mut m);
-    assert_eq!(
-        held(&m, IRON_N, "alpha.policy"),
-        Some(json!("data")),
-        "after the plan lands"
-    );
-    assert_eq!(auto_data(&m), vec![IRON_N.to_string()]);
+    for listed in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = two_sets(d.path());
+        share(&mut m, IRON_N, "armor/steel");
+        assert_eq!(
+            held(&m, IRON_N, "alpha.policy"),
+            Some(json!("data")),
+            "precondition: the share wrote it"
+        );
+        rename_now(&mut m, "pbr/iron", "pbr/plate", listed);
+        assert!(
+            m.full_plan_pending(),
+            "precondition: the rename's plan is still out"
+        );
+        let views = sdc_gui::model::sets::views(&m);
+        let ahead = views.iter().find(|v| v.id == "pbr/plate");
+        assert_eq!(ahead.is_some(), listed, "precondition");
+        assert!(
+            ahead.is_none_or(|v| v.members.is_empty()),
+            "precondition: the new id has no files until the plan lands"
+        );
+        assert!(
+            m.sets_doc
+                .as_ref()
+                .unwrap()
+                .entries()
+                .iter()
+                .any(|e| e.id == "armor/steel"
+                    && e.borrow.get(&2).map(String::as_str) == Some("pbr/plate")),
+            "precondition: the borrow follows the rename"
+        );
+        assert_eq!(
+            held(&m, IRON_N, "alpha.policy"),
+            Some(json!("data")),
+            "the rename's step keeps it"
+        );
+        assert_eq!(auto_data(&m), vec![IRON_N.to_string()], "and its entry");
+        settle(&mut m);
+        assert_eq!(
+            held(&m, IRON_N, "alpha.policy"),
+            Some(json!("data")),
+            "after the plan lands"
+        );
+        assert_eq!(auto_data(&m), vec![IRON_N.to_string()]);
+    }
 }
 
 /// N8-b (finding 3, the automatic rename): a new input name renames the lender's automatic set. `retarget_auto` moves

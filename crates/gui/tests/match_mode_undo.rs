@@ -25,17 +25,17 @@ fn editor(m: AppModel) -> H {
     h
 }
 
-/// Open a slot 1 pill's mode drop-down (the last one when `last`, else the first).
+/// Open the slot 1 pill's mode drop-down: the delete section's when `last`, else the set's.
 fn open_mode(h: &mut H, last: bool) {
-    {
-        let mut combos = h.query_all(
-            egui_kittest::kittest::by()
-                .role(egui::accesskit::Role::ComboBox)
-                .value("Match: exact, slot 1 (diffuse)"),
-        );
-        let c = if last { combos.last() } else { combos.next() };
-        c.expect("the mode drop-down").click();
-    }
+    let mode = if last {
+        "Match: exact, slot 1 (diffuse)"
+    } else {
+        "Match: exact, slot 1 (Diffuse)"
+    };
+    h.query_all_by_value(mode)
+        .next()
+        .expect("the mode drop-down")
+        .click();
     h.run();
 }
 
@@ -90,7 +90,7 @@ fn set_mode_switch_is_one_undo_step() {
     let mut h = editor(m);
     h.run();
     open_mode(&mut h, false);
-    h.query_all_by_label("Match: exact, slot 2 (normal)")
+    h.query_all_by_label("Match: exact, slot 2 (Normal)")
         .last()
         .expect("the option")
         .click();

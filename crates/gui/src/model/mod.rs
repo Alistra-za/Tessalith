@@ -546,6 +546,8 @@ impl DocKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dialog {
     ExternalChange(DocKind),
+    /// [`Self::ExternalChange`] of either project file while an unsaved rename is in both (Note PZ9).
+    RenameConflict,
     CloseUnsaved,
     /// Opening this folder would drop unsaved edits to the current `sdc.toml`.
     OpenUnsaved(PathBuf),
@@ -760,12 +762,14 @@ fn read_only_banner(project: &ProjectDoc, planned: bool) -> Option<String> {
 /// `(evidence_rev, project.rev(), export.revision, export running, history.pushes, scan_stamp)`.
 type ProblemsKey = (u64, u64, u64, bool, u64, cs_pbr::Stamp);
 
-/// `ViewCache::set_reasons`: (the `problems` build, the set key, the hidden kinds, the reasons).
+/// `ViewCache::set_reasons`: (the `problems` build, the set id, the hidden kinds, the reasons, the row that says the set
+/// matches nothing).
 pub(crate) type CachedReasons = (
     Arc<Vec<bottom::Problem>>,
     String,
     Vec<engine::codes::Code>,
     Arc<Vec<bottom::Reason>>,
+    Option<Arc<bottom::Problem>>,
 );
 
 type RootInputs = (Option<(u64, bool)>, Option<bool>, Option<PathBuf>);
@@ -1451,6 +1455,21 @@ pub struct AppModel {
     /// The Copy JSON settings clipboard (SM-R1): kept across opening another project, never saved.
     pub json_clip: Option<set_json_copy::JsonClip>,
     pub expanded: Option<String>,
+    /// The slot each set's Match menu shows, by set id. Never saved: a slot the user chose is in
+    /// `GuiSettings::match_slots` too (Note FC12).
+    pub match_menu: BTreeMap<String, u8>,
+    /// The ids of the sets whose Diffuse match row has no path yet. Never saved: with no derived path no `match1` key
+    /// means "derived" and `match1 = ""` means off, so the documents can't hold that row.
+    pub pending_diffuse: BTreeSet<String>,
+    /// The ids of the sets whose **All slots** tick is on.
+    pub all_slots: BTreeSet<String>,
+    /// The sets whose ids the documents changed since the last landed plan: the folded id on screen, and the
+    /// documents' own (`doc_id`).
+    set_moves: HashMap<String, String>,
+    /// A set's new id waits for the plan (`renaming`). It outlives `set_moves` when the documents are read again.
+    ids_wait: bool,
+    /// Moves when the sets on screen change ids: what holds one is dropped.
+    pub ids_epoch: u64,
     pub export: export::ExportModel,
     /// Note JA11: **Re-encode every output** in the Tools menu. Off at start and never saved: the next export
     /// encodes every output that has a record again (`OnExisting::Reencode`), and clears it as it starts (JA12).
@@ -1906,6 +1925,12 @@ impl AppModel {
             last_recipe: Default::default(),
             json_clip: None,
             expanded: None,
+            match_menu: Default::default(),
+            pending_diffuse: Default::default(),
+            all_slots: Default::default(),
+            set_moves: Default::default(),
+            ids_wait: false,
+            ids_epoch: 0,
             export: export::ExportModel::default(),
             reencode_all: false,
             preview,
@@ -2152,6 +2177,11 @@ impl AppModel {
         self.reset_multi();
         self.bulk = Default::default();
         self.expanded = None;
+        self.match_menu.clear();
+        self.pending_diffuse.clear();
+        self.set_moves.clear();
+        self.ids_wait = false;
+        self.all_slots.clear();
         self.preview_close();
         // The drawer shows the folder it ran on; another folder starts with an empty one.
         if !same_folder && self.export.running.is_none() {
@@ -2278,7 +2308,7 @@ impl AppModel {
             self.status_line = EXPORT_WITHOUT_REVIEW_WAIT.into();
             return;
         }
-        if !self.sets_editable() {
+        if !self.project_editable() {
             return;
         }
         let Some(d) = self.sets_doc.as_mut() else {
@@ -2603,6 +2633,7 @@ impl AppModel {
     /// `replan`; `files_edit`: the edit being planned left the sets document as it was, so it may also send a
     /// partial plan first (`send_partial`). `cause` words the status line; an open in progress always wins.
     fn replan_with(&mut self, files_edit: bool, cause: PlanCause) {
+        self.end_match_state();
         self.take_shown_next_step();
         if let Some(p) = self.project.as_mut() {
             p.check();
@@ -3192,6 +3223,7 @@ impl AppModel {
 
     /// A plan failed: a dialog. It is never about `sdc.toml`, which is checked before a plan starts.
     fn plan_failed(&mut self, f: PlanFailure) {
+        self.name_sets_as_documents();
         self.no_plan_lands();
         self.plan_exit_code = Some(f.exit_code);
         self.status_line = format!("Planning failed: {}", f.message);
@@ -3657,7 +3689,7 @@ impl AppModel {
                 }
                 // The answer to the dialog, Reload or Overwrite, moves the revision, so the row asks for a new export.
                 Err(_) if d.changed_on_disk() => {
-                    self.dialog = Some(Dialog::ExternalChange(DocKind::Project));
+                    self.save_failed(DocKind::Project, &SaveError::ChangedOnDisk);
                     list.push(row);
                 }
                 Err(e) => {
@@ -4667,6 +4699,7 @@ impl AppModel {
             self.reset_type_follow();
             self.drop_follow_ups();
             self.drop_undo_note();
+            self.forget_set_moves();
             match &self.project {
                 Some(p) if was_unusable => self.history.clear_onto(&p.text()),
                 _ => self.history.clear(),
@@ -5296,6 +5329,8 @@ impl AppModel {
         self.producers = self.project_producers(view.producers);
         self.rekey_scope(old_root.as_deref());
         self.rekey_selected_and_filtered_sets(old_root.as_deref(), filter_names_an_id);
+        // Before anything reads the views, which take the settings of a moving set from its new id.
+        self.land_set_moves();
         // Note HQ6: after the output root lands, since the game paths are read under it.
         self.refresh_game_paths();
         self.unmatched_keys = view.unmatched;
@@ -5325,6 +5360,8 @@ impl AppModel {
                 self.carry_views(carried, &old_key, &scope, false);
             }
         }
+        // A set of files goes with the plan, not with the edit.
+        self.end_match_state();
         // Fast re-plan: this plan ran on every edit so far.
         self.dirty_keys.clear();
         // The undo note stays through the plan the undo started, and goes with the next one.
@@ -6266,6 +6303,7 @@ impl AppModel {
             normal_prunes: Default::default(),
             follow,
             auto_fixed: Vec::new(),
+            set_moves: Vec::new(),
         });
         self.auto_replans = 0;
         self.doc_edits += 1;
@@ -6672,6 +6710,11 @@ impl AppModel {
             }
             d.restore_keeping_json_sha(&s.project);
         }
+        self.move_sets(if redo {
+            command.set_moves.clone()
+        } else {
+            input_name::reversed(&command.set_moves)
+        });
         // An undo or redo changes the project like an edit (AF11), without the edit's type-follow bookkeeping.
         self.replan_changed(files_edit, PlanCause::Other);
     }
@@ -7817,6 +7860,7 @@ impl AppModel {
     /// Raise the dialog for a failed save of `kind`; the error text names the file.
     fn save_failed(&mut self, kind: DocKind, e: &SaveError) {
         self.dialog = Some(match e {
+            SaveError::ChangedOnDisk if self.rename_unsaved() => Dialog::RenameConflict,
             SaveError::ChangedOnDisk => Dialog::ExternalChange(kind),
             // Note FC10 (item 27): a Problems row with `Clear read-only flag`, not a dead-end dialog.
             SaveError::ReadOnlyFlag => {
@@ -8026,6 +8070,11 @@ impl AppModel {
     }
 
     pub fn reload_documents(&mut self) {
+        self.reload_both(true);
+    }
+
+    /// `restore`: bring back crash edits, as an open does. Each file has its own, and one older than its file stays out.
+    fn reload_both(&mut self, restore: bool) {
         self.drop_queued_overwrite(dropped::RELOADED);
         self.dialog = None;
         // K4, K5: Review and an export queued behind a plan belong to the documents being dropped.
@@ -8046,10 +8095,13 @@ impl AppModel {
         }
         self.drop_follow_ups();
         self.drop_undo_note();
+        self.forget_set_moves();
         self.history.clear();
         // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
         self.reset_fuzz_switch();
-        self.apply_recovery();
+        if restore {
+            self.apply_recovery();
+        }
         self.say_dropped_pgp_keys();
         self.refresh_banner();
         self.replan();
@@ -8088,10 +8140,47 @@ impl AppModel {
         }
     }
 
+    /// Whether both project files hold a part of an unsaved rename: the input names and the Also export opt-outs are in
+    /// `sdc.toml`, and the ids that go with them in `sdc-project.toml`.
+    // shortcut: a change of the one beside any change of the sets counts, made by a rename or not; compare the ids if the
+    // question for both files comes up too often.
+    fn rename_unsaved(&self) -> bool {
+        self.project.as_ref().is_some_and(ProjectDoc::names_unsaved)
+            && (self.sets_doc.as_ref()).is_some_and(crate::sets_doc::SetsDoc::sets_unsaved)
+    }
+
+    /// What keeps a save of such a rename from writing both files, asked before it writes one (Note PZ9).
+    fn rename_stopped(&self, overwrite: bool) -> Option<SaveError> {
+        let (p, s) = (self.project.as_ref()?, self.sets_doc.as_ref()?);
+        let changed = !overwrite && (p.changed_on_disk() || s.changed_on_disk());
+        let e = match changed {
+            true => SaveError::ChangedOnDisk,
+            // `sdc.toml` is written first, so it stops the save itself.
+            false => s.write_off()?,
+        };
+        self.rename_unsaved().then_some(e)
+    }
+
     /// Save pending edits to `sdc.toml`, then persist any pending sets text, including an automatic listing.
     /// Return the first write error and show its dialog. With an unusable `sdc.toml` neither is written, nor a crash
     /// recovery dropped (Note PV).
     pub fn save(&mut self) -> Result<(), SaveError> {
+        self.save_over(false)
+    }
+
+    /// The answer to `Dialog::RenameConflict`, for both files.
+    pub fn resolve_rename_conflict(&mut self, overwrite: bool) {
+        if overwrite {
+            self.dialog = None;
+            let _ = self.save_over(true);
+        } else {
+            // The crash edits of one file alone would part the names and the ids again.
+            self.reload_both(false);
+        }
+    }
+
+    /// [`Self::save`]. `overwrite`: also over what another program wrote to the files.
+    fn save_over(&mut self, overwrite: bool) -> Result<(), SaveError> {
         let pending = self.project.as_ref().is_some_and(ProjectDoc::needs_save)
             || self
                 .sets_doc
@@ -8099,12 +8188,16 @@ impl AppModel {
                 .is_some_and(crate::sets_doc::SetsDoc::needs_save);
         if pending {
             self.refuse_unusable_save()?;
+            if let Some(e) = self.rename_stopped(overwrite) {
+                self.save_failed(DocKind::Project, &e);
+                return Err(e);
+            }
         }
         let user_save = self.unsaved();
         let type_alpha = self.project.as_ref().and_then(|p| p.type_alpha_edit);
         let mut wrote = false;
         if let Some(p) = self.project.as_mut().filter(|p| p.needs_save()) {
-            if let Err(e) = p.save(false) {
+            if let Err(e) = p.save(overwrite) {
                 self.save_failed(DocKind::SdcToml, &e);
                 return Err(e);
             }
@@ -8114,7 +8207,7 @@ impl AppModel {
             wrote = true;
         }
         if let Some(s) = self.sets_doc.as_mut().filter(|s| s.needs_save()) {
-            if let Err(e) = s.save(false) {
+            if let Err(e) = s.save(overwrite) {
                 if let Some(p) = self.project.as_mut() {
                     p.type_alpha_edit = type_alpha;
                 }
@@ -8126,6 +8219,7 @@ impl AppModel {
             wrote = true;
         }
         if wrote {
+            self.saved_set_moves();
             self.refresh_banner();
             if user_save {
                 self.messages.notify(messages::Severity::Info, "Saved");
@@ -8190,6 +8284,7 @@ impl AppModel {
                     self.reset_type_follow();
                     self.drop_follow_ups();
                     self.drop_undo_note();
+                    self.forget_set_moves();
                     self.history.clear();
                     // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
                     self.reset_fuzz_switch();
@@ -8206,6 +8301,7 @@ impl AppModel {
                         Ok(()) => {
                             let path = s.path().to_path_buf();
                             self.discard_saved_recovery(&path);
+                            self.saved_set_moves();
                         }
                         Err(e) => self.save_failed(which, &e),
                     }
@@ -8214,6 +8310,7 @@ impl AppModel {
                     self.reset_cleanup();
                     self.say_dropped_pgp_keys();
                     self.drop_undo_note();
+                    self.forget_set_moves();
                     self.history.clear_keeping_switch();
                     self.refresh_banner();
                     self.replan();

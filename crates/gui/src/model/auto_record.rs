@@ -791,6 +791,7 @@ impl AppModel {
                 normal_prunes: [BTreeMap::new(), baseline_pruned],
                 follow: Vec::new(),
                 auto_fixed: Vec::new(),
+                set_moves: Vec::new(),
             });
         }
         if let Some(k) = join {

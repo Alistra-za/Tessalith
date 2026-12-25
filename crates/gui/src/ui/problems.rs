@@ -52,7 +52,7 @@ pub fn row_id(p: &Problem) -> egui::Id {
 }
 
 /// A row's accessible name: where, then what (Note FB9).
-fn row_name(p: &Problem) -> String {
+pub(super) fn row_name(p: &Problem) -> String {
     format!("{}: {}", row_subject(p), p.shown())
 }
 

@@ -1337,18 +1337,23 @@ fn a_diffuse_no_mesh_uses_still_writes_the_entry() {
 
 /// Colours of the text sections of every painted galley that starts with `start`.
 fn text_colours(h: &Harness<'static, AppModel>, start: &str) -> Vec<egui::Color32> {
-    fn walk(s: &egui::Shape, start: &str, out: &mut Vec<egui::Color32>) {
+    colours_of(h, &|t| t.starts_with(start))
+}
+
+/// Colours of the text sections of every painted galley whose text is `wanted`.
+fn colours_of(h: &Harness<'static, AppModel>, wanted: &dyn Fn(&str) -> bool) -> Vec<egui::Color32> {
+    fn walk(s: &egui::Shape, wanted: &dyn Fn(&str) -> bool, out: &mut Vec<egui::Color32>) {
         match s {
-            egui::Shape::Text(t) if t.galley.job.text.starts_with(start) => {
+            egui::Shape::Text(t) if wanted(&t.galley.job.text) => {
                 out.extend(t.galley.job.sections.iter().map(|s| s.format.color));
             }
-            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, start, out)),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, wanted, out)),
             _ => {}
         }
     }
     let mut out = vec![];
     for s in &h.output().shapes {
-        walk(&s.shape, start, &mut out);
+        walk(&s.shape, wanted, &mut out);
     }
     out
 }
@@ -1401,18 +1406,17 @@ fn a_typed_match_that_matches_nothing_stays_amber() {
     assert!(sdc_gui::model::pbr_export::json_entries(&m)
         .iter()
         .all(|(v, _)| v.id != ROCK));
+    m.select_target(sdc_gui::model::SetTarget::view(&v));
     let mut h = Harness::builder()
         .with_context_setup(|ctx| {
             sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
         })
-        .with_size(egui::vec2(700.0, 900.0))
-        .build_ui_state(
-            |ui, m: &mut AppModel| sdc_gui::ui::pgp_fields::panel(ui, m, ROCK),
-            m,
-        );
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
     h.run();
-    let c = text_colours(&h, "matches nothing");
-    assert!(!c.is_empty(), "the Matching header says so");
+    // By the whole text: the status line's button starts with the same words.
+    let c = colours_of(&h, &|t| t == sdc_gui::pgp::prefix::NO_MATCH);
+    assert!(!c.is_empty(), "the Match row says so");
     assert!(c.iter().all(|c| *c == sdc_gui::ui::status::AMBER), "{c:?}");
 }
 

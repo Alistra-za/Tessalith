@@ -6,12 +6,13 @@ use crate::model::picker::{self, PickerPurpose};
 use crate::model::viewport3d::{
     off_line, BgMode, Clock, Look, V3State, Viewport3d, DEFERRED_LABEL, FEATURES_LABEL, FRAME_LABEL,
 };
-use crate::ui::status::{AMBER, RED};
 use eframe::egui;
 use render3d::ShapeStatus;
 
 /// A missing texture's colour, as the frame shows it (AU3).
 const MAGENTA: egui::Color32 = egui::Color32::from_rgb(255, 0, 255);
+/// `MAGENTA` as text on the light window: 2.9:1 as it is, 6.6:1 like this (Note KH1).
+const MAGENTA_LIGHT: egui::Color32 = egui::Color32::from_rgb(160, 0, 160);
 /// The tallest the problem list above the frame gets; it scrolls past that.
 const PROBLEMS_MAX: f32 = 100.0;
 /// The View menu's width.
@@ -160,7 +161,7 @@ pub const VIEW_MENU: &str = "View ▾";
 pub fn warnings(ui: &mut egui::Ui, v: &mut Viewport3d) {
     if let Some(n) = v.notice.clone() {
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(AMBER, n);
+            ui.colored_label(ui.visuals().warn_fg_color, n);
             if ui.small_button("Dismiss").clicked() {
                 v.notice = None;
             }
@@ -168,12 +169,12 @@ pub fn warnings(ui: &mut egui::Ui, v: &mut Viewport3d) {
     }
     match v.state.clone() {
         V3State::Error(e) => {
-            ui.colored_label(RED, e);
+            ui.colored_label(ui.visuals().error_fg_color, e);
         }
         V3State::Ready | V3State::Rendering => {}
     }
     if le_mesh(v) {
-        ui.colored_label(AMBER, LE_WARNING);
+        ui.colored_label(ui.visuals().warn_fg_color, LE_WARNING);
     }
     problems(ui, v);
 }
@@ -436,7 +437,7 @@ pub fn image(ui: &mut egui::Ui, v: &mut Viewport3d) -> egui::Response {
 fn problems(ui: &mut egui::Ui, v: &mut Viewport3d) {
     let Some(r) = &v.report else {
         if let Some(e) = &v.render_error {
-            ui.colored_label(RED, format!("Render error: {e}"));
+            ui.colored_label(ui.visuals().error_fg_color, format!("Render error: {e}"));
         }
         return;
     };
@@ -447,13 +448,13 @@ fn problems(ui: &mut egui::Ui, v: &mut Viewport3d) {
         .auto_shrink([false, true])
         .show(ui, |ui| {
             if let Some(e) = &v.render_error {
-                ui.colored_label(RED, format!("Render error: {e}"));
+                ui.colored_label(ui.visuals().error_fg_color, format!("Render error: {e}"));
             }
             for e in r.compile_errors.iter().take(MAX_LISTED) {
-                ui.colored_label(RED, format!("Compile error: {e}"));
+                ui.colored_label(ui.visuals().error_fg_color, format!("Compile error: {e}"));
             }
             for e in r.errors.iter().take(MAX_LISTED) {
-                ui.colored_label(RED, format!("Error: {e}"));
+                ui.colored_label(ui.visuals().error_fg_color, format!("Error: {e}"));
             }
             // A recompile after a toggle can fail on a loaded mesh; the old look stays, so say why.
             for i in v.shapes.iter().filter(|_| v.is_mesh() || v.nif_view) {
@@ -469,12 +470,19 @@ fn problems(ui: &mut egui::Ui, v: &mut Viewport3d) {
                     } else {
                         ""
                     };
-                    ui.colored_label(RED, format!("{}: shader failed: {error}{kept}", i.name));
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        format!("{}: shader failed: {error}{kept}", i.name),
+                    );
                 }
             }
             for (i, t) in r.missing_textures.iter().take(MAX_LISTED).enumerate() {
                 ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(MAGENTA, format!("Missing texture: {t}"));
+                    let ink = match ui.visuals().dark_mode {
+                        true => MAGENTA,
+                        false => MAGENTA_LIGHT,
+                    };
+                    ui.colored_label(ink, format!("Missing texture: {t}"));
                     if let Some(Some(k)) = v.missing_items.get(i) {
                         if ui
                             .small_button("Open in Textures")
@@ -510,7 +518,10 @@ fn footer(ui: &mut egui::Ui, v: &Viewport3d) {
     ui.horizontal_wrapped(|ui| {
         if let Some((name, warp)) = &v.adapter {
             if *warp {
-                ui.colored_label(AMBER, format!("· {name} (software renderer)"));
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("· {name} (software renderer)"),
+                );
             } else {
                 ui.weak(format!("· {name}"));
             }

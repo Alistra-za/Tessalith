@@ -5,7 +5,7 @@ This page is for mod authors making a PBR mod that PGPatcher patches: how to set
 ## Before you start
 
 - The set needs the **PBR** shader and the project needs `cs` mode. The JSON is written in `cs` mode only.
-- Open the set and go to the set editor's **Material** tab. Everything below lives there or in the [JSON editor](#the-json-editor), and both edit the same values: a change in one shows in the other at once, and undo is shared. Each on or off click is an undo step of its own. <!-- D:PB9 -->
+- Open the set and go to the set editor's **Material** tab. Everything below lives there, in the [Match row](#matching) or in the [JSON editor](#the-json-editor), and they edit the same values: a change in one shows in the other at once, and undo is shared. Each on or off click is an undo step of its own. <!-- D:PB9 -->
 
 ![The PGPatcher settings of a set.](../img/gui/GUI-PGPatcher-JSON/pgp-material.png)
 
@@ -19,11 +19,10 @@ This page is for mod authors making a PBR mod that PGPatcher patches: how to set
 | Subsurface | **Off / Standard / Foliage**, then colour and opacity. |
 | Emissive, Glint, Fuzz settings | Their own values. Shown while the feature is on. |
 | NiAlphaProperty | The `alphaprop_*` keys ([below](#nialphaproperty)). |
-| Matching | The texture paths the entry matches (`match1` to `match8`). |
 | CS PBR records | Community Shaders' records ([PBR Landscape](PBR-Landscape.md#cs-pbr-records)). |
 | Advanced TruePBR settings | Mesh path contains, [Rename](#rename), UV, vertex colours and depth, texture locks. Path contains shows only on a set that already has one: PGPatcher deprecates it, and `match1` to `match8` name a set's textures exactly. <!-- D:IZ2 --> |
 
-A feature's state shows once. Coat, Emissive, Glint and Fuzz have no on or off word of their own in their header: the **Features** tick says it. Subsurface shows its mode, like "Standard", in its header while the group is closed. A feature that is on but blocked gives the reason in amber, like "on, blocked by hair". <!-- D:JR6 --> Matching shows its count, like "2 matches", or an amber "matches nothing". Hover a plain-named key ("SSS width") to see its JSON key.
+A feature's state shows once. Coat, Emissive, Glint and Fuzz have no on or off word of their own in their header: the **Features** tick says it. Subsurface shows its mode, like "Standard", in its header while the group is closed. A feature that is on but blocked gives the reason in amber, like "on, blocked by hair". <!-- D:JR6 --> Hover a plain-named key ("SSS width") to see its JSON key.
 
 ## Your textures turn features on
 
@@ -79,10 +78,12 @@ A set with PBR maps (a lone `_f`, an `_rmaos`) but no `pbr_albedo` diffuse still
 
 ## Matching
 
-The entry applies when any of its paths matches. The set's diffuse path is on by default.
+The entry applies when any of its matches fits. The **Match** row, under the set's name box in the 2D view, has a path box for each matched slot. The set's diffuse path is on by default and follows the set's name. <!-- D:PZ1 -->
 
-- **+** adds a path for slot 3 to 8, and **×** removes one. A row with no path matches nothing and isn't written.
-- **IMPORTANT** A set that matches nothing is left out of the JSON. Export asks first, but check the Matching header for an amber "matches nothing" before you ship.
+- **+**, beside the name box, adds a match on any slot that has none. A row with no path matches nothing and isn't written. <!-- D:PZ2 -->
+- **▾** lists the textures your scan found in that slot. A pick or a typed path here never renames the set. To name the set after the texture too, pick it in the [name box's list](GUI-Bulk-and-Rename.md#input-name-box).
+- **×** stops matching on that slot.
+- **IMPORTANT** A set that matches nothing is left out of the JSON. The line at the top of the editor says so, and Export asks first. If you want it left out, click **That's intended**: the set reads ready, and **Undo mark** takes it back. <!-- D:PZ7 -->
 
 ## Rename
 

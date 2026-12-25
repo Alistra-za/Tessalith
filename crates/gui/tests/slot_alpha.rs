@@ -348,15 +348,6 @@ fn alpha_reads_in_full(set: &str, m: AppModel, want: &str, w: f32) {
             (head.min.x - c.min.x).abs() <= 1.0,
             "{set} {w} frame {frame}: the heading {head:?} starts at the combo {c:?}"
         );
-        // Note NZ3: the Match toggles (a JSON set) are in the Slot column, left of the thumbnail.
-        let thumb = h.get_by_role_and_label(Role::Image, "Diffuse thumbnail");
-        for t in h.query_all_by_label_contains("Match on this") {
-            let t = t.rect();
-            assert!(
-                t.max.x <= thumb.rect().min.x,
-                "{set} {w}: the Match toggle {t:?} is in the Slot column"
-            );
-        }
         h.step();
     }
 }
@@ -373,7 +364,7 @@ fn the_alpha_value_reads_in_full_at_1280_and_1600() {
     }
 }
 
-/// The same on a JSON set, whose diffuse row has a Match toggle.
+/// The same on a JSON set.
 #[test]
 fn the_alpha_value_reads_in_full_on_a_json_set() {
     for w in [1280.0, 1600.0] {
@@ -390,49 +381,5 @@ fn the_alpha_value_reads_in_full_on_a_json_set() {
                 .policy,
         );
         alpha_reads_in_full("rock", m, want, w);
-    }
-}
-
-/// The link mark's rings (two 1.5 px circles) painted inside `r`.
-fn rings(h: &Harness<'static, AppModel>, r: egui::Rect) -> usize {
-    fn count(s: &egui::Shape, r: egui::Rect) -> usize {
-        match s {
-            egui::Shape::Vec(v) => v.iter().map(|s| count(s, r)).sum(),
-            egui::Shape::Circle(c) if c.stroke.width == 1.5 && r.contains(c.center) => 1,
-            _ => 0,
-        }
-    }
-    h.output().shapes.iter().map(|c| count(&c.shape, r)).sum()
-}
-
-const MATCH_HOVER: &str =
-    "Match on this. PGPatcher applies the entry to meshes with this exact texture in this slot";
-
-/// E17: the Match toggle is the painted link mark alone, at the floor and at a wide window: no text and no emoji
-/// glyph in it, its name and its hover in full.
-#[test]
-fn the_match_toggle_is_the_painted_mark() {
-    for w in [1280.0f32, 1600.0] {
-        let d = tempfile::tempdir().unwrap();
-        let mut h = harness_at(rock(d.path()), w); // a PBR JSON set: Match on slots 1 and 2
-        h.ctx.global_style_mut(|s| {
-            s.interaction.tooltip_delay = 0.0;
-            s.interaction.show_tooltips_only_when_still = false;
-        });
-        h.run_steps(4);
-        let n = h
-            .query_all_by_label_contains("Match on this")
-            .next()
-            .unwrap_or_else(|| panic!("{w}: Match on this"));
-        let r = n.rect();
-        let shown = painted_in(&h, r);
-        assert!(
-            !shown.contains("Match") && !shown.contains('\u{1F517}') && shown.trim().is_empty(),
-            "{w}: no text, no glyph: {shown:?}"
-        );
-        assert_eq!(rings(&h, r), 2, "{w}: the mark's two rings are painted");
-        h.hover_at(r.center());
-        h.run();
-        h.get_by_label(MATCH_HOVER);
     }
 }

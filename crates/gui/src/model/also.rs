@@ -146,6 +146,10 @@ impl AppModel {
 
     /// C2: leave a set out of Vanilla and CM (TA9 `[export] skip`), one undo step.
     pub fn set_skip_also(&mut self, set_id: &str, on: bool) {
+        if let Some(why) = self.renaming() {
+            self.status_line = why.into();
+            return;
+        }
         let id = set_id.to_string();
         self.edit_export("Skip vanilla/CM for this set", move |p| {
             p.set_skip_also(&id, on)

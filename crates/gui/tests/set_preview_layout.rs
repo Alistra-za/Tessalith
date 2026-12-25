@@ -430,7 +430,7 @@ fn check(w: f32, collapsed: bool) {
     );
     // The set editor's header row stays above it; its slot cards are gone.
     h.get_by_label("2D");
-    assert!(h.query_by_label_contains("Match on this").is_none());
+    assert!(h.query_by_label("Diffuse thumbnail").is_none());
 }
 
 #[test]
@@ -452,7 +452,7 @@ fn narrow_window_collapsed_columns() {
 fn in_2d_the_centre_is_the_set_editor_and_no_3d_view_exists() {
     let d = tempfile::tempdir().unwrap();
     let h = harness(d.path(), false, 1280.0, false);
-    assert!(h.query_all_by_label_contains("Match on this").count() >= 1);
+    h.get_by_label("Diffuse thumbnail");
     assert!(h.query_by_label(FRAME_LABEL).is_none());
     assert!(!panel_never_built(&h.ctx, "header"));
     assert!(panel_never_built(&h.ctx, "set-3d"));
@@ -718,7 +718,7 @@ fn a_saved_window_size_reopens_at_the_same_size() {
     }
 }
 
-/// Note FM31 with an excess: a saved width a few points under what the window's content needs (262.1 here) is drawn
+/// Note FM31 with an excess: a saved width a few points under what the window's content needs (253.2 here) is drawn
 /// at that width. The excess comes off what is saved, so the same narrow size is saved again and the next start draws
 /// the same rect; an excess past `FIT_MAX_EXTRA` (16 points), here a saved width far under the content's, takes
 /// nothing off.
@@ -737,7 +737,7 @@ fn a_saved_size_under_the_content_width_takes_the_excess_off() {
         let r = sdc_gui::layout::settings_window_now(&h.ctx).expect("the size has settled");
         (drawn, [r.min.x, r.min.y, r.width(), r.height()])
     };
-    let asked = [200.0, 100.0, 255.0, 500.0];
+    let asked = [200.0, 100.0, 246.0, 500.0];
     let (drawn, saved) = open(asked);
     let extra = drawn.width() - asked[2];
     assert!(
@@ -749,7 +749,7 @@ fn a_saved_size_under_the_content_width_takes_the_excess_off() {
     assert_eq!(again, drawn, "the next start draws the same rect");
     assert_eq!(saved_again, asked, "and saves the same size");
 
-    // 62 points past a 200-point width (the content's minimum): over `FIT_MAX_EXTRA`, saved as drawn.
+    // 53 points past a 200-point width (the content's minimum): over `FIT_MAX_EXTRA`, saved as drawn.
     let (wide, saved) = open([200.0, 100.0, 200.0, 500.0]);
     assert!(wide.width() - 200.0 > 16.0, "{wide:?}");
     assert_eq!(

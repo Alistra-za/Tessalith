@@ -20,6 +20,7 @@ pub mod input_name;
 mod inspector_section;
 pub mod json_editor;
 pub mod marker_dialog;
+mod match_row;
 pub mod meshes;
 pub mod messages;
 pub mod motion;
@@ -125,6 +126,8 @@ pub struct State {
     pub set3d: crate::model::set_preview::SetPreview,
     /// The `model.folder_epoch` `drops` and `slot_cmds` belong to; `None` until the first frame adopts it.
     pub folder_epoch: Option<u64>,
+    /// The `model.ids_epoch` the ids `drops` and `slot_cmds` hold belong to; `None` until the first frame adopts it.
+    pub ids_epoch: Option<u64>,
 }
 
 thread_local! {
@@ -213,6 +216,17 @@ pub fn draw_with_scan(
         ui.ctx().cumulative_pass_nr() > r.pass + crate::model::nav::REVEAL_FIELD_PASSES
     }) {
         model.nav.reveal_field = None;
+    }
+    // Likewise for a set that got another id; a refusal holds none.
+    if state
+        .ids_epoch
+        .replace(model.ids_epoch)
+        .is_some_and(|e| e != model.ids_epoch)
+    {
+        let refused = |p: &sets_column::Pending| matches!(p, sets_column::Pending::Refused(_));
+        state.drops.pending = state.drops.pending.take().filter(refused);
+        state.slot_cmds = Default::default();
+        sets_column::end_id_drag(ui.ctx());
     }
     // Trace-debug #52: a modal or Slot commands left open would act on the new folder's set of the same id.
     if state
@@ -381,18 +395,15 @@ pub(crate) fn after_commit(
     ctx.request_repaint();
 }
 
-/// Let the docked tool draw its focused field once more before another panel navigates away.
+/// `after_commit` for a click that replaces what the centre shows: the focused field, the set editor's or the docked
+/// tool's, draws once more and commits first.
 pub(super) fn navigate(
     ctx: &egui::Context,
     model: &mut AppModel,
     f: impl FnOnce(&egui::Context, &mut AppModel) + 'static,
 ) {
-    if model.centre_over_meshes {
-        let nav_ctx = ctx.clone();
-        after_commit(ctx, model, move |m| f(&nav_ctx, m));
-    } else {
-        f(ctx, model);
-    }
+    let nav_ctx = ctx.clone();
+    after_commit(ctx, model, move |m| f(&nav_ctx, m));
 }
 
 /// Note FC8: a button that saves (Save, Export, Review's Export) blurs a focused text field on the press, so the

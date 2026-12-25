@@ -11,6 +11,11 @@ pub const IMAGE_EXTS: [&str; 14] = [
     "ora",
 ];
 
+/// Whether a file with the lower-case extension `ext` is an input: an image or a DDS.
+pub fn is_input_ext(ext: &str) -> bool {
+    ext == "dds" || IMAGE_EXTS.contains(&ext)
+}
+
 /// Folder the engine writes provenance to; never treated as input.
 const SDC_DIR: &str = "_sdc";
 
@@ -181,6 +186,14 @@ fn make(path: PathBuf, rel: PathBuf, output_root: &Path) -> InputFile {
     }
 }
 
+impl InputFile {
+    /// The file as discovery made it, before any `[inputs]` alias, canonical name or output path.
+    pub(crate) fn as_found(&self, output_root: &Path) -> InputFile {
+        let rel = self.real_rel.as_ref().unwrap_or(&self.rel);
+        make(self.path.clone(), rel.clone(), output_root)
+    }
+}
+
 /// Finds inputs. Folders are walked one level deep unless `recursive`; `_sdc` folders and
 /// anything under an `output_root` strictly inside the folder are skipped (an output root equal to the folder, in
 /// place, or above it skips nothing: Note BC), and unknown extensions inside folders are ignored.
@@ -323,7 +336,7 @@ pub(crate) fn find(
                     continue;
                 }
                 let ext = ext_lower(p);
-                if (ext == "dds" || IMAGE_EXTS.contains(&ext.as_str())) && first_sight(p) {
+                if is_input_ext(&ext) && first_sight(p) {
                     let rel = p
                         .strip_prefix(input)
                         .map_err(std::io::Error::other)?
@@ -384,15 +397,10 @@ pub fn apply_read_as(
         .collect();
     // Every real path is taken, and so is every alias once applied: two files never share a name.
     let mut taken: BTreeSet<String> = rels.iter().flatten().map(|r| r.to_lowercase()).collect();
+    let index = crate::overrides::KeyIndex::of(rels.iter().map(Option::as_deref));
     let mut warnings = vec![];
     for (key, read_as) in inputs {
-        let hits: Vec<usize> = (0..files.len())
-            .filter(|&i| {
-                rels[i]
-                    .as_deref()
-                    .is_some_and(|r| crate::overrides::path_key_matches(key, r))
-            })
-            .collect();
+        let hits = index.hits(key);
         if hits.is_empty() {
             warnings.push(
                 Warning::new(
@@ -403,7 +411,7 @@ pub fn apply_read_as(
             );
             continue;
         }
-        for i in hits {
+        for &i in hits {
             let own = rels[i].as_deref().unwrap_or_default().to_lowercase();
             let applied = if files[i].real_rel.is_some() {
                 Err("another [inputs] key already renames this file".to_string())
@@ -454,8 +462,14 @@ struct ReadAsTarget {
 /// Whether the engine refuses `alias` for the file at project-relative path `rel` whatever the other files are named:
 /// the part of `read_as_target` that needs no folder. The GUI uses it to find the alias in use (Note NW3).
 pub fn read_as_refused(alias: &str, rel: &str) -> bool {
+    read_as_name(alias, rel).is_err()
+}
+
+/// The name `alias` gives the file at project-relative path `rel`, with the file's own extension, which the alias may leave
+/// out; or why it gives none ([`read_as_refused`]).
+pub fn read_as_name(alias: &str, rel: &str) -> Result<String, String> {
     let ext = Path::new(rel).extension().unwrap_or_default();
-    read_as_path(alias, &ext.to_string_lossy()).is_err()
+    read_as_path(alias, &ext.to_string_lossy())
 }
 
 /// `alias` as a '/'-separated path with the file's own extension `real_ext`, or why it names no place for the file.
@@ -479,7 +493,7 @@ fn read_as_path(alias: &str, real_ext: &str) -> Result<String, String> {
     let typed_ext = ext_lower(as_path);
     if typed_ext == real_ext.to_ascii_lowercase() {
         Ok(alias.to_string())
-    } else if typed_ext == "dds" || IMAGE_EXTS.contains(&typed_ext.as_str()) {
+    } else if is_input_ext(&typed_ext) {
         Err(format!(
             "an alias keeps the file's own extension (.{real_ext}, not .{typed_ext})"
         ))

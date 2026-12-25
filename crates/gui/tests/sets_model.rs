@@ -3475,6 +3475,8 @@ fn sharing_a_displaced_normal_is_refused() {
 }
 
 const STILL_PLANNING: &str = "Tessalith is still planning. Try again in a moment.";
+/// The refusal while a set's new id waits for the plan.
+const RENAMING: &str = "Tessalith is still renaming this set. One moment.";
 
 /// An edit that takes file `file` out of set `set`: why it was refused, or `None` when it ran.
 type TakeOut = fn(&mut sdc_gui::model::AppModel, &str, &str) -> Option<String>;
@@ -3500,10 +3502,18 @@ fn waits_then_runs(
     m: &mut sdc_gui::model::AppModel,
     edit: impl Fn(&mut sdc_gui::model::AppModel) -> Option<String>,
 ) -> bool {
+    waits_saying(m, STILL_PLANNING, edit)
+}
+
+/// `waits_then_runs` for an edit refused with `why`.
+fn waits_saying(
+    m: &mut sdc_gui::model::AppModel,
+    why: &str,
+    edit: impl Fn(&mut sdc_gui::model::AppModel) -> Option<String>,
+) -> bool {
     assert!(m.full_plan_pending(), "premise: no plan in between");
     let before = m.sets_doc.as_ref().unwrap().text();
-    let refused =
-        edit(m).as_deref() == Some(STILL_PLANNING) && m.sets_doc.as_ref().unwrap().text() == before;
+    let refused = edit(m).as_deref() == Some(why) && m.sets_doc.as_ref().unwrap().text() == before;
     if !refused {
         return false;
     }
@@ -4630,14 +4640,15 @@ fn a_renamed_set_still_matches_its_source_path() {
     );
 }
 
-/// F1 spec §3.2, owner 2026-10-12: the Matching rows are the active matches and the empty + rows; the + menu offers
-/// slots 3–8 without a row, a filled slot starting from the set's path and any other empty.
+/// F1 spec §3.2: the match rows are the active matches and the empty + rows; the + menu offers every slot without a
+/// row by its name in the set, a filled slot starting from the set's path and any other empty.
 #[test]
-fn the_matching_rows_and_the_plus_menu_follow_the_filled_slots() {
+fn the_match_rows_and_the_plus_menu_follow_the_filled_slots() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     idle(&mut m);
-    let (active, add) = slot_matches(view(&set_views(&m), "landscape/rock01"));
+    let v = view(&set_views(&m), "landscape/rock01").clone();
+    let (active, add) = (slot_matches(&v), free_slots(&v));
     assert_eq!(
         active,
         vec![SlotMatch {
@@ -4654,12 +4665,13 @@ fn the_matching_rows_and_the_plus_menu_follow_the_filled_slots() {
     assert_eq!(
         add,
         vec![
-            slot(3, "Slot 3", ""),
-            slot(4, "Slot 4", ""),
-            slot(5, "Slot 5", ""),
+            slot(2, "Normal", r"landscape\rock01_n"),
+            slot(3, "Emissive", ""),
+            slot(4, "Height", ""),
+            slot(5, "Cubemap", ""),
             slot(6, "RMAOS", r"landscape\rock01_rmaos"),
-            slot(7, "Slot 7", ""),
-            slot(8, "Slot 8", ""),
+            slot(7, "Coat normal / Fuzz", ""),
+            slot(8, "Subsurface / Coat diffuse", ""),
         ]
     );
     m.set_json_value(
@@ -4670,19 +4682,21 @@ fn the_matching_rows_and_the_plus_menu_follow_the_filled_slots() {
     m.set_json_value("landscape/rock01", "match3", Some(json!("")));
     m.set_json_value("landscape/rock01", "match1", Some(json!("")));
     idle(&mut m);
-    let (active, add) = slot_matches(view(&set_views(&m), "landscape/rock01"));
+    let v = view(&set_views(&m), "landscape/rock01").clone();
+    let (active, add) = (slot_matches(&v), free_slots(&v));
     assert_eq!(
         active,
         vec![
-            slot(3, "Slot 3", ""),
+            slot(3, "Emissive", ""),
             slot(6, "RMAOS", r"landscape\rock01_rmaos")
         ],
         "an empty + row stays a row; match1 = \"\" (diffuse off) is not one"
     );
     assert_eq!(
         add.iter().map(|a| a.n).collect::<Vec<_>>(),
-        vec![4, 5, 7, 8]
+        vec![1, 2, 4, 5, 7, 8]
     );
+    assert_eq!(add[0], slot(1, "Diffuse", r"landscape\rock01"));
 }
 
 /// F1 spec §5, DECISIONS V8: a PBR set's cards are the PBR slots in PGPatcher order 1–8, empty or not.
@@ -4794,8 +4808,9 @@ fn the_plus_menu_prefills_only_suffixes_pgpatcher_strips() {
             },
         );
     }
-    let (_, add) = slot_matches(&v);
+    let add = free_slots(&v);
     let path = |n: u8| add.iter().find(|a| a.n == n).map(|a| a.path.clone());
+    assert_eq!(path(2), Some(r"landscape\rock01_n".into()));
     assert_eq!(path(4), Some(r"landscape\rock01_p".into()));
     assert_eq!(path(6), Some(r"landscape\rock01_rmaos".into()));
     assert_eq!(path(8), Some(String::new()), "slot 8 does not strip _s");
@@ -5970,7 +5985,7 @@ fn a_new_set_from_a_renamed_lender_waits() {
     idle(&mut m);
     m.rename_set("landscape/rock01", "landscape/lender")
         .unwrap();
-    let waited = waits_then_runs(&mut m, |m| m.drop_new_set(&normal).err());
+    let waited = waits_saying(&mut m, RENAMING, |m| m.drop_new_set(&normal).err());
     for id in ["landscape/leaf", "landscape/odd"] {
         assert_eq!(normal_of(&m, id).as_ref(), Some(&normal), "{id}");
     }
@@ -6046,7 +6061,7 @@ fn a_returned_member_a_handed_file_and_a_cleared_alias_wait() {
     select(&mut m);
     let aliased = m.aliased_selection();
     assert!(m.clear_input_alias(&aliased));
-    if waits_then_runs(&mut m, |m| to_odd(m, "", &normal)) {
+    if waits_saying(&mut m, RENAMING, |m| to_odd(m, "", &normal)) {
         assert_eq!(
             normal_of(&m, "landscape/leaf"),
             Some(normal),
