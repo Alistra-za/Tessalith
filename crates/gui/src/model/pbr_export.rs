@@ -1,6 +1,7 @@
 //! Export of PBR sets (M3b spec §6): the checks that block or ask, and the JSON entries. No egui types.
 use super::bottom::Fix;
 use super::export::{Finishing, Row, RowState};
+use super::items::TextureItem;
 use super::sets::{
     engine_inputs, feature_slots, has_slot_clear, has_slot_link, item_output_key,
     item_output_key_in, json_files, json_keeps_fill, output_candidates, packed_owners,
@@ -599,7 +600,7 @@ fn set_blocks(m: &AppModel, v: &SetView) -> Vec<ExportIssue> {
     // to focus, else it keeps Go to set.
     let fix_path = |e: &str| {
         let field = e.split_once(':').map_or(e, |(f, _)| f);
-        // `rename` has its box in the Advanced group, `match1`-`match8` theirs in the main panel's Matching group.
+        // `rename` has its box in the Advanced group, `match1`-`match8` theirs in the Match row.
         crate::pgp::prefix::is_path_key(field)
             .then(|| Fix::FixPath(SetTarget::view(v), field.to_string()))
     };
@@ -626,14 +627,77 @@ fn path_lower(p: &std::path::Path) -> String {
     p.to_string_lossy().replace('\\', "/").to_lowercase()
 }
 
+/// Every explicit output path: (owner, key, path). Note HG: a record path replaces any other path for its key, and off cs
+/// only record paths are explicit.
+fn explicit_outputs(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey, PathBuf)> {
+    let record = record_entries(m, views);
+    let mut out = if m.target == Target::Cs {
+        output_candidates(m, views)
+    } else {
+        vec![]
+    };
+    out.retain(|(_, k, _)| !record.iter().any(|(_, r, _)| r == k));
+    out.extend(record);
+    out
+}
+
+/// The items that will write a file and have no path in `explicit`, each with where it goes (`AppModel::export_key`).
+fn mirrored_outputs<'a>(
+    m: &'a AppModel,
+    views: &[SetView],
+    explicit: &[(String, OutputKey, PathBuf)],
+) -> Vec<(&'a TextureItem, String)> {
+    let owned: BTreeSet<&OutputKey> = explicit.iter().map(|(_, k, _)| k).collect();
+    let owners = packed_owners(views);
+    m.items
+        .iter()
+        .filter(|it| it.job.is_some() && !it.job_key.is_empty())
+        .filter(|it| !item_output_key_in(&owners, it).is_some_and(|k| owned.contains(&k)))
+        .map(|it| (it, m.export_key(&it.job_key)))
+        .collect()
+}
+
+/// Why `proposed`, a set as an edit would make it, can't be: another set or texture already writes one of its explicit
+/// outputs. A path the set shares today doesn't count, and an output that follows a file's name is `plan_rename`'s to
+/// check.
+// shortcut: a pack of a set that writes no PGPatcher prefix has no explicit output, so its new name is not checked; name
+// it as the engine would if a refusal is missed there (Export still blocks the clash).
+pub(super) fn new_collision(m: &AppModel, proposed: &SetView) -> Option<String> {
+    let now = set_views(m);
+    let then: Vec<SetView> = now
+        .iter()
+        .map(|v| if v.id == proposed.id { proposed } else { v }.clone())
+        .collect();
+    let explicit = explicit_outputs(m, &now);
+    let mut held = BTreeSet::new();
+    let mut taken: BTreeMap<String, &str> = BTreeMap::new();
+    for (owner, _, p) in &explicit {
+        if *owner == proposed.id {
+            held.insert(path_lower(p));
+        } else {
+            taken.entry(path_lower(p)).or_insert(owner);
+        }
+    }
+    for (it, at) in mirrored_outputs(m, &now, &explicit) {
+        if !proposed.members.contains(&it.key) {
+            taken.entry(at).or_insert(&it.key);
+        }
+    }
+    let later = explicit_outputs(m, &then);
+    let named = later.iter().filter(|(owner, ..)| *owner == proposed.id);
+    named
+        .map(|(_, _, p)| path_lower(p))
+        .filter(|p| !held.contains(p))
+        .find_map(|p| Some(format!("{} already writes {p}", taken.get(&p)?)))
+}
+
 /// Two outputs on one path. Owned outputs are compared before `engine_inputs` drops the second, so the engine never
 /// sees the collision (Review focus 2). An owned output is also compared with the mirrored path of every output that
 /// has no explicit path: the engine does not re-check those (Task 10 review, Minor 8).
 pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
     let views = set_views(m);
-    // Note HG: record paths collide on every target; off cs only they are compared.
-    let record = record_entries(m, &views);
-    if m.target != Target::Cs && record.is_empty() {
+    let candidates = explicit_outputs(m, &views);
+    if candidates.is_empty() {
         return vec![];
     }
     let name = |k: &OutputKey| match k {
@@ -647,14 +711,6 @@ pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
             .map(|v| v.key.clone())
             .unwrap_or_default()
     };
-    // Note HG: a record path replaces any other path for its key.
-    let mut candidates = if m.target == Target::Cs {
-        output_candidates(m, &views)
-    } else {
-        vec![]
-    };
-    candidates.retain(|(_, k, _)| !record.iter().any(|(_, r, _)| r == k));
-    candidates.extend(record);
     let mut seen: BTreeMap<String, (String, OutputKey)> = BTreeMap::new();
     let mut out = vec![];
     for (owner, k, p) in &candidates {
@@ -675,17 +731,7 @@ pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
             }
         }
     }
-    // Mirrored outputs: items that will write a file but have no explicit path.
-    let owned: BTreeSet<&OutputKey> = candidates.iter().map(|(_, k, _)| k).collect();
-    let owners = packed_owners(&views);
-    for it in &m.items {
-        if it.job.is_none() || it.job_key.is_empty() {
-            continue;
-        }
-        if item_output_key_in(&owners, it).is_some_and(|k| owned.contains(&k)) {
-            continue;
-        }
-        let at = m.export_key(&it.job_key);
+    for (it, at) in mirrored_outputs(m, &views, &candidates) {
         if let Some((owner, k)) = seen.get(&at) {
             out.push(ExportIssue {
                 set_id: owner.clone(),

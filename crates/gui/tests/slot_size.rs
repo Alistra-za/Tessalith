@@ -952,8 +952,8 @@ fn fullest(dir: &Path) -> AppModel {
     m
 }
 
-/// Slot (its Match toggle at the right end, in no column of its own), thumbnail, File, Size, Alpha, Format, Status, under
-/// their headings, at every width and with a long file name; no control of a row overlaps another or the status dot.
+/// Slot, thumbnail, File, Size, Alpha, Format, Status, under their headings, at every width and with a long file name; no
+/// control of a row overlaps another or the status dot.
 #[test]
 fn the_columns_stand_in_order_and_clear_of_each_other() {
     // 1520: the rows are just wide enough for one-line titles (`WIDE_ROWS`).
@@ -972,7 +972,6 @@ fn the_columns_stand_in_order_and_clear_of_each_other() {
         let one = |role, l: &str| h.get_by_role_and_label(role, l).rect();
         let diffuse = [
             slot_rect(&h, "Diffuse"),
-            one(Role::Button, "Match on this (Diffuse)"),
             one(Role::Image, "Diffuse thumbnail"),
             one(Role::ComboBox, "Diffuse size"),
             slot_alpha(&h),
@@ -981,18 +980,14 @@ fn the_columns_stand_in_order_and_clear_of_each_other() {
         use sdc_gui::ui::set_editor::{SIZE_MIN, SIZE_W};
         let size_w = if w >= 1520.0 { SIZE_W } else { SIZE_MIN };
         assert!(
-            (diffuse[3].width() - size_w).abs() <= 0.5,
+            (diffuse[2].width() - size_w).abs() <= 0.5,
             "{w}: {diffuse:?}"
         );
         for p in diffuse.windows(2) {
             assert!(p[0].max.x <= p[1].min.x, "{w}: {p:?} in order");
         }
-        // The toggle ends the Slot column: it sits at the thumbnail, below the longest title and no wider.
-        let thumb = diffuse[2];
-        assert!(
-            (thumb.min.x - diffuse[1].max.x - 4.0).abs() <= 1.0,
-            "{w}: {diffuse:?}"
-        );
+        // The Slot column is as wide as its longest title.
+        let thumb = diffuse[1];
         let longest = [
             "Emissive (slot 3)",
             "Coat normal / Fuzz (slot 7)",
@@ -1002,15 +997,14 @@ fn the_columns_stand_in_order_and_clear_of_each_other() {
         .into_iter()
         .fold(0.0, f32::max);
         assert!(
-            (longest - diffuse[1].max.x).abs() <= 1.0,
-            "{w}: the widest title ends at {longest}, the toggle {:?}",
-            diffuse[1]
+            (thumb.min.x - longest - 4.0).abs() <= 1.0,
+            "{w}: the widest title ends at {longest}, the thumbnail {thumb:?}"
         );
         // Headings over their columns.
         for (l, r) in [
-            ("Size", diffuse[3]),
-            ("Alpha", diffuse[4]),
-            ("Format", diffuse[5]),
+            ("Size", diffuse[2]),
+            ("Alpha", diffuse[3]),
+            ("Format", diffuse[4]),
         ] {
             let head = h.query_all_by_label(l).map(|n| n.rect()).find(|q| {
                 centre.contains_rect(*q) && q.max.y <= r.min.y && (q.min.x - r.min.x).abs() <= 1.0
@@ -1030,7 +1024,7 @@ fn the_columns_stand_in_order_and_clear_of_each_other() {
         }
         assert!(all.len() > 12, "{w}: {all:?}");
         // The packed row's channel names, which stand in the Alpha column.
-        let alpha = diffuse[4];
+        let alpha = diffuse[3];
         for name in ["roughness", "metallic", "AO", "specular"] {
             let r = h.get_by_role_and_label(Role::Label, name).rect();
             assert!(
@@ -1065,8 +1059,8 @@ fn the_columns_stand_in_order_and_clear_of_each_other() {
     }
 }
 
-/// In a window that gives the centre exactly `ROWS_MIN`, the fullest rows (a fill's ↺, the alpha combo, a PBR JSON set's
-/// toggles) leave the File cell about 145 px: the Format cell is as wide as its fill lines, whose names take no room in it.
+/// In a window that gives the centre exactly `ROWS_MIN`, the fullest rows (a fill's ↺, the alpha combo) leave the
+/// File cell about 145 px: the Format cell is as wide as its fill lines, whose names take no room in it.
 #[test]
 fn rows_min_leaves_room_for_the_file_names() {
     let d = tempfile::tempdir().unwrap();

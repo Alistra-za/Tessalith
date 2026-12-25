@@ -4,12 +4,23 @@
 //! settings, locks and borrows stay with it. One undo step and one plan.
 use super::items::ItemKind;
 use super::rename::{
-    input_output, lower, plan_rename, split_ext, split_path, RenameDialog, RenameMode, RenameRow,
+    input_file, lower, plan_rename, split_ext, split_path, RenameDialog, RenameMode, RenameRow,
 };
-use super::sets::{member_tail, views, SetView, SlotFill, SlotKind};
-use super::AppModel;
-use engine::sets::{fold_id, same_id};
+use super::sets::{
+    entry_of, free_slots, has_match_row, member_tail, proposed_view, slot_matches, views, SetView,
+    SlotFill, SlotKind, SlotMatch, PLAN_AGAIN,
+};
+use super::{AppModel, Dialog, Selection};
+use crate::pgp::prefix::{
+    active_matches, match_toggle, name_without_suffix, slot_suffixes, stored_set_match,
+};
+use engine::sets::{fold_id, same_id, set_id, set_key};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+
+/// Why nothing of a set is edited while its new id waits for the plan (`AppModel::renaming`).
+const RENAMING: &str = "Tessalith is still renaming this set. One moment.";
 
 /// What picking a name does: the rows that change, and the set entry's (old, new) automatic id when it moves.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +59,48 @@ pub fn bare_name(p: &str) -> bool {
         .is_some_and(|h| h.replace('\\', "/").eq_ignore_ascii_case("textures/"))
 }
 
+/// Why a set can't take a name.
+enum NameRefusal {
+    /// It has the name already.
+    Same,
+    Refused(String),
+}
+
+impl From<&str> for NameRefusal {
+    fn from(why: &str) -> Self {
+        Self::Refused(why.into())
+    }
+}
+
+impl From<NameRefusal> for String {
+    fn from(why: NameRefusal) -> Self {
+        match why {
+            NameRefusal::Same => "the set already has this name".into(),
+            NameRefusal::Refused(why) => why,
+        }
+    }
+}
+
+/// What picking a texture for one of the matches 2 to 8 does (`AppModel::match_pick`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum MatchPick {
+    /// It sets the match and names the set `name`; `plan` is `None` when the set has that name.
+    Names {
+        name: String,
+        plan: Option<InputNamePlan>,
+    },
+    /// It sets the match alone.
+    MatchOnly { why: String },
+    /// It changes nothing.
+    Refused { why: String },
+}
+
+/// The pick `path` as match `n` stores it.
+fn picked_match(v: &SetView, n: u8, path: &str) -> Option<Value> {
+    let derived = v.derived_match.as_deref().unwrap_or("");
+    stored_set_match(n, &path.replace('/', "\\"), derived)
+}
+
 impl AppModel {
     /// Note FC12 (supersedes DO4's "Match 1" default and DO6): where set `v`'s Match selector starts: the match the user
     /// chose for it (`gui.toml`), else the set's lowest unused match (1 when all eight are used).
@@ -60,7 +113,7 @@ impl AppModel {
             .filter(|n| (1..=8).contains(n));
         stored.unwrap_or_else(|| {
             let derived = v.derived_match.as_deref().unwrap_or("");
-            let used = crate::pgp::prefix::active_matches(&v.settings, derived);
+            let used = active_matches(&v.settings, derived);
             (1..=8u8)
                 .find(|n| used.iter().all(|(u, _)| u != n))
                 .unwrap_or(1)
@@ -76,6 +129,357 @@ impl AppModel {
         if self.settings.match_slots.insert(key, n) != Some(n) {
             self.save_settings();
         }
+    }
+
+    /// End a pending Diffuse match whose set is gone or has a stored path, and the Match menu's slot of a set that is
+    /// gone. Every change of the documents that can bring this about plans again (delete, rename, undo, redo, reload, a
+    /// `match1`), so `replan_with` asks, and `apply_plan` for the sets that only the plan names. An id is free for
+    /// another set only after one of the two.
+    pub(super) fn end_match_state(&mut self) {
+        if self.pending_diffuse.is_empty() && self.match_menu.is_empty() {
+            return;
+        }
+        let Some(doc) = self.sets_doc.as_ref() else {
+            return;
+        };
+        let entries = doc.entries();
+        // A pending row's set has no file that names it, so only its entry holds it.
+        let moves = &self.set_moves;
+        self.pending_diffuse.retain(|id| {
+            let now = moves.get(&fold_id(id)).unwrap_or(id);
+            entries
+                .iter()
+                .find(|e| same_id(&e.id, now))
+                .is_some_and(|e| active_matches(&e.settings, "").iter().all(|(n, _)| *n != 1))
+        });
+        let mut planned = self.planned_ids();
+        planned.extend(entries.iter().map(|e| fold_id(&e.id)));
+        self.match_menu
+            .retain(|id, _| planned.contains(&fold_id(id)));
+    }
+
+    /// The id the documents have now for the set the landed plan calls `id`: another one while a rename (or its Undo or
+    /// Redo) waits for its plan. For what is shown meanwhile; no edit is made then (`renaming`).
+    pub(super) fn doc_id<'a>(&'a self, id: &'a str) -> &'a str {
+        if self.set_moves.is_empty() {
+            return id;
+        }
+        self.set_moves.get(&fold_id(id)).map_or(id, String::as_str)
+    }
+
+    /// Why no set is edited now: a set's new id waits for its plan, so a card's id can name another set in the
+    /// documents. Part of `sets_editable`; an edit by set id that does not ask that one asks this.
+    pub(crate) fn renaming(&self) -> Option<&'static str> {
+        self.ids_wait.then_some(if self.plan_failed {
+            PLAN_AGAIN
+        } else {
+            RENAMING
+        })
+    }
+
+    /// The folded ids of the landed plan's sets.
+    fn planned_ids(&self) -> HashSet<String> {
+        let root = self.sets_root();
+        let ids = self.sets.iter().map(|s| fold_id(&set_id(&root, &s.key)));
+        ids.collect()
+    }
+
+    /// `edit`, whose documents give each set of `moves` its new id, as one undo step and one plan (`batch_edit`, not
+    /// inside another batch): the selection and the view state follow, on Undo and Redo too. True when it changed
+    /// anything.
+    pub(super) fn rename_edit(
+        &mut self,
+        label: &str,
+        moves: SetMoves,
+        edit: impl FnOnce(&mut Self),
+    ) -> bool {
+        let recorded = self.batch_edit(label, |m| {
+            edit(m);
+            // Before the plan starts, which asks where the sets went (`end_match_state`).
+            m.move_sets(moves.clone());
+        });
+        if !recorded {
+            self.move_sets(reversed(&moves));
+        } else if let Some(step) = self.history.undo.last_mut() {
+            step.set_moves = moves;
+        }
+        recorded
+    }
+
+    /// The documents give each set of `moves` its new id. A set the landed plan has keeps its old id on screen until the
+    /// next plan lands (`land_set_moves`); one that only the documents name has the new id at once.
+    pub(super) fn move_sets(&mut self, moves: SetMoves) {
+        if moves.is_empty() {
+            return;
+        }
+        let planned = self.planned_ids();
+        let waiting: HashMap<String, String> = self
+            .set_moves
+            .iter()
+            .map(|(from, to)| (fold_id(to), from.clone()))
+            .collect();
+        let mut now = vec![];
+        let mut next = vec![];
+        for (from, to) in moves {
+            let id = fold_id(&from);
+            if let Some(first) = waiting.get(&id) {
+                next.push((first.clone(), to));
+            } else if planned.contains(&id) && !self.set_moves.contains_key(&id) {
+                next.push((id, to));
+            } else {
+                now.push((from, to));
+            }
+        }
+        self.set_moves.extend(next);
+        // Undo can take a set back to the id on screen: then nothing waits.
+        self.set_moves.retain(|from, to| *from != fold_id(to));
+        self.ids_wait = !self.set_moves.is_empty();
+        self.move_view_state(&now);
+    }
+
+    /// The documents were read again, so the waiting moves are not theirs. The sets still wait for the plan of what was
+    /// read: a rename that was saved is in it.
+    pub(super) fn forget_set_moves(&mut self) {
+        self.set_moves.clear();
+        self.invalidate_views();
+    }
+
+    /// A plan landed, with the sets under the ids of `set_moves`.
+    pub(super) fn land_set_moves(&mut self) {
+        let waited = std::mem::take(&mut self.ids_wait);
+        let moves = std::mem::take(&mut self.set_moves);
+        if moves.is_empty() {
+            // After a reload no move is known, and an id can still be another set's now.
+            if waited {
+                self.drop_held_ids();
+            }
+            return;
+        }
+        let planned = self.planned_ids();
+        let entries = self
+            .sets_doc
+            .as_ref()
+            .map(|d| d.entries())
+            .unwrap_or_default();
+        let named: HashSet<String> = entries.iter().map(|e| fold_id(&e.id)).collect();
+        // The engine can refuse a rename: a set that kept its id moves nothing.
+        let landed: SetMoves = moves
+            .into_iter()
+            .filter_map(|(from, to)| {
+                let id = fold_id(&to);
+                if planned.contains(&id) {
+                    return Some((from, id));
+                }
+                (named.contains(&id) && !planned.contains(&from)).then_some((from, to))
+            })
+            .collect();
+        self.move_view_state(&landed);
+    }
+
+    /// The plan that would have named the sets anew failed, and none runs: the sets on screen take the documents' ids,
+    /// so an edit reaches the set it shows. One whose new id another set has keeps its own. After a reload no move is
+    /// known, so the sets wait on, for a plan that lands.
+    pub(super) fn name_sets_as_documents(&mut self) {
+        let moves = std::mem::take(&mut self.set_moves);
+        if moves.is_empty() {
+            return;
+        }
+        self.ids_wait = false;
+        let (root, planned) = (self.sets_root(), self.planned_ids());
+        let free = |to: &String| {
+            let id = fold_id(to);
+            !planned.contains(&id) || moves.contains_key(&id)
+        };
+        let moves: SetMoves = moves
+            .iter()
+            .filter(|(_, to)| free(to))
+            .map(|(from, to)| (from.clone(), fold_id(to)))
+            .collect();
+        let keys: HashMap<String, String> = moves
+            .iter()
+            .map(|(from, to)| (set_key(&root, from), set_key(&root, to)))
+            .collect();
+        let sets = self.sets.iter_mut().map(|s| &mut s.key);
+        let items = self.items.iter_mut().filter_map(|i| i.set_key.as_mut());
+        for key in sets.chain(items) {
+            if let Some(to) = keys.get(key) {
+                key.clone_from(to);
+            }
+        }
+        self.invalidate_views();
+        self.move_view_state(&moves);
+    }
+
+    /// The sets on screen changed ids: a dialog that holds one ends, and the UI drops its own (`ids_epoch`).
+    fn drop_held_ids(&mut self) {
+        self.ids_epoch += 1;
+        let by_id = match &self.dialog {
+            Some(Dialog::CopySetJson { .. }) => true,
+            Some(Dialog::Rename(d)) => d.mode == RenameMode::Outputs,
+            _ => false,
+        };
+        if by_id {
+            self.dialog = None;
+        }
+    }
+
+    /// What is held by set id goes along with `moves`: the selection, the export's sets, the Match menu's slot and the
+    /// pending Diffuse match. A dialog that holds an old id, and the **All slots** tick, end.
+    fn move_view_state(&mut self, moves: &[(String, String)]) {
+        if moves.is_empty() {
+            return;
+        }
+        self.drop_held_ids();
+        let root = self.sets_root();
+        let to: HashMap<String, &str> = moves
+            .iter()
+            .map(|(from, to)| (fold_id(from), to.as_str()))
+            .collect();
+        let to_of = |id: &str| to.get(&fold_id(id)).copied();
+        let selected = match &self.selection {
+            Selection::Set(k) => to_of(&set_id(&root, k)),
+            Selection::SetId(id) => to_of(id),
+            _ => None,
+        };
+        if let Some(to) = selected {
+            let key = set_key(&root, to);
+            self.selection = if self.sets.iter().any(|s| s.key == key) {
+                Selection::Set(key)
+            } else {
+                Selection::SetId(to.to_string())
+            };
+        }
+        let move_key = |k: &String| {
+            let to = to_of(&set_id(&root, k));
+            to.map_or_else(|| k.clone(), |to| set_key(&root, to))
+        };
+        if self.multi.sets {
+            for k in &mut self.multi.keys {
+                *k = move_key(k);
+            }
+        }
+        self.map_scope(move_key);
+        self.pending_diffuse = std::mem::take(&mut self.pending_diffuse)
+            .into_iter()
+            .map(|id| to_of(&id).map_or(id, str::to_string))
+            .collect();
+        let ends: HashSet<String> = moves.iter().map(|(_, to)| fold_id(to)).collect();
+        self.all_slots
+            .retain(|id| to_of(id).is_none() && !ends.contains(&fold_id(id)));
+
+        // A set that has the new id already keeps its own slot; one that leaves it in the same edit makes room, so two
+        // sets can swap.
+        let folder = self.root.clone().unwrap_or_default();
+        let saved = &mut self.settings.match_slots;
+        let menu = std::mem::take(&mut self.match_menu);
+        let shown: HashSet<String> = menu.keys().map(|id| fold_id(id)).collect();
+        let has_slot = |id: &str| {
+            to_of(id).is_none()
+                && (shown.contains(&fold_id(id)) || saved.contains_key(&match_key(&folder, id)))
+        };
+        self.match_menu = menu
+            .into_iter()
+            .map(|(id, n)| match to_of(&id).filter(|to| !has_slot(to)) {
+                Some(to) => (to.to_string(), n),
+                None => (id, n),
+            })
+            .collect();
+        // The choice in `gui.toml` is copied: the project can still be closed without the rename.
+        let copies: Vec<(String, u8)> = moves
+            .iter()
+            .filter_map(|(from, to)| {
+                let n = *saved.get(&match_key(&folder, from))?;
+                let key = match_key(&folder, to);
+                (!saved.contains_key(&key)).then_some((key, n))
+            })
+            .collect();
+        if !copies.is_empty() {
+            saved.extend(copies);
+            self.save_settings();
+        }
+    }
+
+    /// The sets whose visible id changes when the engine's automatic ids move by `retargets`, each with its id before and
+    /// after. A created set and one the user named keep theirs.
+    pub(super) fn id_moves(&self, retargets: &[(String, String)]) -> SetMoves {
+        let Some(doc) = self.sets_doc.as_ref() else {
+            return vec![];
+        };
+        let entries = doc.entries();
+        let named = |auto: &str| {
+            entries.iter().find(|e| {
+                let from = e.renamed_from.as_deref().filter(|_| !e.created);
+                from.is_some_and(|f| same_id(f, auto))
+            })
+        };
+        retargets
+            .iter()
+            .filter_map(|(from, to)| {
+                let own = entries.iter().find(|e| same_id(&e.id, from));
+                if named(from).is_some()
+                    || own.is_some_and(|e| e.created || e.renamed_from.is_some())
+                {
+                    return None;
+                }
+                // The user's name for the new automatic id, unless its set leaves that id in the same edit.
+                let taken = named(to).filter(|_| !retargets.iter().any(|(f, _)| same_id(f, to)));
+                let to = taken.map_or(to, |e| &e.id);
+                Some((from.clone(), to.clone()))
+            })
+            .collect()
+    }
+
+    /// Whether `v` shows an empty Diffuse match row that only `pending_diffuse` holds.
+    fn diffuse_pends(&self, v: &SetView) -> bool {
+        self.pending_diffuse.contains(&v.id)
+            && !has_match_row(v, 1)
+            && v.derived_match.as_deref().unwrap_or("").is_empty()
+    }
+
+    /// Whether + has a slot left to offer on `v` (asked each frame, so it allocates nothing).
+    pub fn can_add_match(&self, v: &SetView) -> bool {
+        (1..=8).any(|n| !has_match_row(v, n) && !(n == 1 && self.diffuse_pends(v)))
+    }
+
+    /// The rows of `v`'s Match row: `slot_matches`, after the pending Diffuse row.
+    pub fn match_rows(&self, v: &SetView) -> Vec<SlotMatch> {
+        let mut rows = slot_matches(v);
+        if self.diffuse_pends(v) {
+            rows.insert(
+                0,
+                SlotMatch {
+                    n: 1,
+                    slot: v.slot_name(1).to_string(),
+                    path: String::new(),
+                },
+            );
+        }
+        rows
+    }
+
+    /// What + offers for `v`: `free_slots`, without the Diffuse while it pends.
+    pub fn free_matches(&self, v: &SetView) -> Vec<SlotMatch> {
+        let mut free = free_slots(v);
+        if self.diffuse_pends(v) {
+            free.retain(|a| a.n != 1);
+        }
+        free
+    }
+
+    /// A pick in the + menu: slot `a` of `v` gets a match, and the Match menu goes to it. One undo step; Diffuse
+    /// without a derived path has nothing to store and only pends.
+    pub fn add_match(&mut self, v: &SetView, a: &SlotMatch) {
+        if !self.sets_editable() {
+            return;
+        }
+        if a.n == 1 && a.path.is_empty() {
+            self.pending_diffuse.insert(v.id.clone());
+        } else {
+            let (key, value) = match_toggle(a.n, true, &a.path);
+            self.toggle_match(&v.id, &key, value);
+        }
+        self.match_menu.insert(v.id.clone(), a.n);
+        self.set_match_slot(&v.id, a.n);
     }
 
     /// Note AO: what the input name box offers (its ▾ rows and gray completion): the known diffuse paths, without
@@ -141,6 +545,10 @@ impl AppModel {
         v: &SetView,
         chosen: &str,
     ) -> Result<InputNamePlan, String> {
+        self.plan_name(v, chosen).map_err(String::from)
+    }
+
+    fn plan_name(&self, v: &SetView, chosen: &str) -> Result<InputNamePlan, NameRefusal> {
         let Some(SlotFill::Own { item: diffuse }) = v.slots.get(&SlotKind::Diffuse) else {
             return Err("the set has no diffuse of its own to name it by".into());
         };
@@ -179,12 +587,12 @@ impl AppModel {
         }
         // T35: the set's own name in another case would only write a case-only alias.
         if format!("{chosen}{tail}") == game {
-            return Err("the set already has this name".into());
+            return Err(NameRefusal::Same);
         }
         let Some(new_base) = chosen.strip_prefix(prefix.as_str()) else {
-            return Err(format!(
+            return Err(NameRefusal::Refused(format!(
                 "pick a path under {prefix}: the project folder is read from there"
-            ));
+            )));
         };
         let mut d = RenameDialog {
             mode: RenameMode::Inputs,
@@ -204,27 +612,25 @@ impl AppModel {
         }
         let plan = plan_rename(self, &d);
         if let Some(r) = plan.rows.iter().find(|r| r.skipped.is_some()) {
-            return Err(format!(
+            return Err(NameRefusal::Refused(format!(
                 "{}: {}",
                 r.key,
                 r.skipped.clone().unwrap_or_default()
-            ));
+            )));
         }
         if let Some(r) = plan.rows.iter().find(|r| r.problem.is_some()) {
-            return Err(format!(
+            return Err(NameRefusal::Refused(format!(
                 "{}: {}",
                 r.key,
                 r.problem.clone().unwrap_or_default()
-            ));
+            )));
         }
         let rows: Vec<RenameRow> = plan.rows.into_iter().filter(RenameRow::writes).collect();
         if rows.is_empty() {
-            return Err("the set already has this name".into());
+            return Err(NameRefusal::Same);
         }
-        let retarget = rows
-            .iter()
-            .find(|r| r.key == *diffuse)
-            .and_then(|r| self.auto_retarget(&v.key, diffuse, &r.new));
+        let names = rows.iter().map(|r| (r.key.as_str(), r.new.as_str()));
+        let retarget = self.auto_retarget(v, &names.collect());
         Ok(InputNamePlan { rows, retarget })
     }
 
@@ -271,61 +677,216 @@ impl AppModel {
         moving
     }
 
-    /// The automatic set id follows the diffuse's output (when the id is that output under the export folder): the
-    /// (old, new) id of set `set_key` when its own diffuse `diffuse` is read as `new` instead of its current name.
+    /// The automatic set id of each of `names`, the names files are read under: the engine's own grouping of them.
+    // shortcut: only these files are grouped, so an `x_detail` that joins a set none of them is in keeps its own id;
+    // group every file when a set of details alone is renamed that way.
+    fn auto_ids(&self, names: &[String]) -> Vec<String> {
+        let mut files: Vec<_> = names.iter().map(|n| input_file(n)).collect();
+        engine::discover::canonicalise_outputs(&mut files, &self.suffix_aliases);
+        let mut ids = vec![String::new(); names.len()];
+        for set in engine::group::group_sets_with(&files, &self.suffix_aliases).0 {
+            for i in set.members {
+                ids[i] = fold_id(&set.key);
+            }
+        }
+        ids
+    }
+
+    /// The (old, new) automatic id of set `v` once the files of `names` (item key, new name) are read under those names.
+    /// The set goes where its own diffuse does; with a diffuse moved in by hand, where the files that make the set go,
+    /// and nowhere while one of them stays. `None` too for a set without a diffuse of its own and a created set, whose
+    /// id is the user's.
     pub(crate) fn auto_retarget(
         &self,
-        set_key: &str,
-        diffuse: &str,
-        new: &str,
+        v: &SetView,
+        names: &HashMap<&str, &str>,
     ) -> Option<(String, String)> {
-        let cur = self
-            .read_as_of(diffuse)
-            .map_or_else(|| diffuse.to_string(), |a| a.replace('\\', "/"));
-        let old_out = lower(no_ext(&input_output(&cur, &self.suffix_aliases)));
-        let new_out = lower(no_ext(&input_output(new, &self.suffix_aliases)));
-        let mut old_auto = fold_id(&engine::sets::set_id(&self.sets_root(), set_key));
+        let Some(SlotFill::Own { item: diffuse }) = v.slots.get(&SlotKind::Diffuse) else {
+            return None;
+        };
+        if v.created || !v.members.iter().any(|k| names.contains_key(k.as_str())) {
+            return None;
+        }
         // A renamed set's automatic id is its `renamed_from`, not the user's name (Note FO1).
         let renamed = self.sets_doc.as_ref().and_then(|d| {
-            d.entries()
-                .iter()
-                .find(|e| !e.created && same_id(&e.id, &old_auto))
-                .and_then(|e| e.renamed_from.clone())
+            let entries = d.entries();
+            let own = entries.iter().find(|e| same_id(&e.id, &v.id))?;
+            own.renamed_from.clone()
         });
-        if let Some(r) = renamed {
-            old_auto = fold_id(&r);
+        let old = fold_id(renamed.as_deref().unwrap_or(&v.id));
+        let files: Vec<&String> = v.members.iter().filter(|k| !self.is_packed(k)).collect();
+        let now: Vec<String> = files
+            .iter()
+            .map(|k| {
+                self.read_as_of(k)
+                    .map_or_else(|| k.to_string(), |a| a.replace('\\', "/"))
+            })
+            .collect();
+        let then: Vec<String> = files
+            .iter()
+            .zip(&now)
+            .map(|(k, now)| {
+                names
+                    .get(k.as_str())
+                    .map_or_else(|| now.clone(), |n| n.to_string())
+            })
+            .collect();
+        let (now, then) = (self.auto_ids(&now), self.auto_ids(&then));
+        let mut to = None;
+        for ((k, now), then) in files.iter().zip(&now).zip(&then) {
+            if *now != old {
+                continue;
+            }
+            if *k == diffuse {
+                to = Some(then);
+                break;
+            }
+            if *then == old {
+                to = Some(then);
+            } else {
+                to = to.or(Some(then));
+            }
         }
-        let head = old_auto.strip_suffix(&old_out)?;
-        let new_auto = format!("{head}{new_out}");
-        (new_auto != old_auto).then_some((old_auto, new_auto))
+        to.filter(|to| **to != old).map(|to| (old, to.clone()))
+    }
+
+    /// Why the set names can't change: they follow the aliases (AB1), so either file read-only refuses (#33).
+    fn name_off(&self) -> Result<(), String> {
+        if self.project.as_ref().is_some_and(|p| p.read_only()) {
+            return Err("sdc.toml is read-only".into());
+        }
+        if self.sets_doc.as_ref().is_some_and(|d| d.read_only()) {
+            return Err("sdc-project.toml is read-only".into());
+        }
+        self.renaming().map_or(Ok(()), |why| Err(why.into()))
     }
 
     /// Give set `set_id` the input name `chosen` (see `input_name_plan`): one undo step and one plan.
     pub fn set_input_name(&mut self, set_id: &str, chosen: &str) -> Result<(), String> {
-        if self.project.as_ref().is_some_and(|p| p.read_only()) {
-            return Err("sdc.toml is read-only".into());
-        }
-        // #33: the set entry must follow the aliases (AB1), so a read-only sdc-project.toml refuses too.
-        if self.sets_doc.as_ref().is_some_and(|d| d.read_only()) {
-            return Err("sdc-project.toml is read-only".into());
-        }
+        self.name_off()?;
         let plan = self.input_name_plan(set_id, chosen)?;
-        let label = format!("Input name of {set_id}");
+        self.name_set(&format!("Input name of {set_id}"), &plan, |_| {});
+        Ok(())
+    }
+
+    /// Carry out `plan` in one step named `label`, with `first` made before it: it still finds the set under its old id.
+    fn name_set(&mut self, label: &str, plan: &InputNamePlan, first: impl FnOnce(&mut Self)) {
         self.note_kept_entries(plan.retarget.as_slice());
-        self.batch_edit(&label, |m| {
+        let moves = self.id_moves(plan.retarget.as_slice());
+        self.rename_edit(label, moves, |m| {
+            first(m);
             for r in &plan.rows {
                 let alias = (r.new != r.key).then_some(r.new.as_str());
-                m.set_input_alias(&label, &r.key, alias);
+                m.set_input_alias(label, &r.key, alias);
             }
             if let Some((from, to)) = &plan.retarget {
-                m.edit_docs(&label, None, true, |p, d| {
+                m.edit_docs(label, None, true, |p, d| {
                     // T34: the Also export opt-out follows the automatic id, as `rename_set` does.
                     p.rename_skips_also(&d.retarget_auto(from, to));
                 });
             }
         });
+    }
+
+    /// What picking the known texture `path` for match `n` (2 to 8) of set `v` does. It writes nothing.
+    pub fn match_pick(&self, v: &SetView, n: u8, path: &str) -> MatchPick {
+        let Some(name) = name_without_suffix(path, n) else {
+            let why = if n == 5 {
+                "a cubemap doesn't name a set".into()
+            } else {
+                let (last, rest) = slot_suffixes(n).split_last().unwrap_or((&"", &[]));
+                let or = if rest.is_empty() { "" } else { " or " };
+                format!("its name doesn't end in {}{or}{last}", rest.join(", "))
+            };
+            return MatchPick::MatchOnly { why };
+        };
+        let current = self.input_name_parts_of(v).map(|(name, _)| name);
+        let name = in_form_of(vec![name.into()], &current.unwrap_or_default()).remove(0);
+        let plan = match self.plan_name(v, &name) {
+            Ok(plan) => plan,
+            Err(NameRefusal::Same) => return MatchPick::Names { name, plan: None },
+            Err(NameRefusal::Refused(why)) => return MatchPick::Refused { why },
+        };
+        let taken = self
+            .new_id_taken(v, &plan)
+            .or_else(|| self.output_taken(v, n, path, &plan));
+        match taken {
+            Some(why) => MatchPick::Refused { why },
+            None => MatchPick::Names {
+                name,
+                plan: Some(plan),
+            },
+        }
+    }
+
+    /// Why the new automatic id of `plan` is not free for set `v`: the engine would put both sets' files in one, or the set
+    /// would take another's settings.
+    fn new_id_taken(&self, v: &SetView, plan: &InputNamePlan) -> Option<String> {
+        let (_, to) = plan.retarget.as_ref()?;
+        let entries = self
+            .sets_doc
+            .as_ref()
+            .map(|d| d.entries())
+            .unwrap_or_default();
+        let stands = views(self).iter().any(|w| {
+            // A set the user named stands under the automatic id its files make.
+            let entry = entry_of(&entries, &w.id).filter(|e| !e.created);
+            let auto = entry.and_then(|e| e.renamed_from.as_deref());
+            w.id != v.id && !w.members.is_empty() && same_id(auto.unwrap_or(&w.id), to)
+        });
+        if stands {
+            return Some(format!("{to} is another set already"));
+        }
+        let holds = |id: &str| same_id(id, to);
+        entries
+            .iter()
+            .filter(|e| !same_id(&e.id, &v.id))
+            .any(|e| holds(&e.id) || e.renamed_from.as_deref().is_some_and(holds))
+            .then(|| format!("{to} already has settings of its own"))
+    }
+
+    /// The output of set `v` that `plan`, with `path` picked for match `n`, would put where another set writes.
+    fn output_taken(&self, v: &SetView, n: u8, path: &str, plan: &InputNamePlan) -> Option<String> {
+        let diffuse = v.slots.get(&SlotKind::Diffuse).and_then(SlotFill::item)?;
+        let read = plan.rows.iter().find(|r| r.key == diffuse)?;
+        let value = picked_match(v, n, path);
+        let proposed = proposed_view(v, &format!("match{n}"), value, &read.new);
+        super::pbr_export::new_collision(self, &proposed)
+    }
+
+    /// Pick the known texture `path` for match `n` (2 to 8) of set `set_id`, as `match_pick` says: one undo step, or the
+    /// reason and no change.
+    pub fn pick_match(&mut self, set_id: &str, n: u8, path: &str) -> Result<(), String> {
+        self.name_off()?;
+        let v = self
+            .view_of(set_id)
+            .ok_or("the set is no longer in the plan")?;
+        let (key, value) = (format!("match{n}"), picked_match(&v, n, path));
+        match self.match_pick(&v, n, path) {
+            MatchPick::Refused { why } => return Err(why),
+            MatchPick::Names {
+                plan: Some(plan), ..
+            } => {
+                let label = format!("Match {n} of {}", v.id);
+                self.name_set(&label, &plan, |m| m.set_json_value(&v.id, &key, value));
+            }
+            MatchPick::Names { plan: None, .. } | MatchPick::MatchOnly { .. } => {
+                self.toggle_match(&v.id, &key, value);
+            }
+        }
         Ok(())
     }
+}
+
+/// Pairs of a set's id before and after a rename. The pairs of one edit happen at once (a chain, a swap).
+pub(super) type SetMoves = Vec<(String, String)>;
+
+/// `moves` taken back.
+pub(super) fn reversed(moves: &[(String, String)]) -> SetMoves {
+    moves
+        .iter()
+        .map(|(from, to)| (to.clone(), from.clone()))
+        .collect()
 }
 
 /// Note AO: the paths of `paths` that start with `typed` (case-insensitive, `\` read as `/`), in list order.

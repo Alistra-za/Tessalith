@@ -288,6 +288,7 @@ impl AppModel {
                 normal_prunes: Default::default(),
                 follow,
                 auto_fixed: judged,
+                set_moves: Vec::new(),
             }),
         }
         pending.step = self.history.pushes;

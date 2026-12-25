@@ -9,10 +9,8 @@ use crate::model::input_name::{
     segment_at, segment_choices, segment_index, segment_start, snap_to_segments, tab_part, Choice,
 };
 use crate::model::known_paths::strip_dds;
-use crate::model::sets::is_json_set;
-use crate::model::sets::SetView;
+use crate::model::sets::{is_json_set, shows_json_panel, SetView};
 use crate::model::AppModel;
-use crate::pgp::prefix::stored_set_match;
 use eframe::egui::{self, text::CCursor, text::CCursorRange, Event, Key, Modifiers};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -29,6 +27,11 @@ pub const ALL_SLOTS: &str = "All slots";
 const MIN_W: f32 = 160.0;
 /// What the box needs besides its text: its margins, the ▾ and the spacing between them.
 const CHROME: f32 = 44.0;
+/// The room the Match menu and + take after the box, each with the spacing before it.
+const MENU_W: f32 = 82.0;
+const ADD_W: f32 = 26.0;
+/// The name of the + that adds a match.
+const ADD_MATCH: &str = "Add a match";
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
@@ -218,9 +221,54 @@ fn plan_error(
     e
 }
 
+/// Whether the 2D editor draws + for `v`: asked once per frame, for the box's width and for the button.
+pub(super) fn offers_add(model: &AppModel, v: &SetView) -> bool {
+    shows_json_panel(v, model.target) && model.can_add_match(v)
+}
+
+/// The textures known in lighting slot `slot` (0-based; `None` for any), as the ▾ lists of matches offer them: without
+/// PGPatcher's own outputs, which are never a match (AO8).
+pub(super) fn match_textures(model: &AppModel, slot: Option<u8>) -> Vec<String> {
+    let mut l = model.known_textures(slot);
+    l.retain(|p| {
+        !p.get(..13)
+            .is_some_and(|h| h.eq_ignore_ascii_case("textures/pbr/"))
+    });
+    l
+}
+
+/// The + after the ▾ list, where `offers_add`: a menu of the slots that have no match. A pick adds the match and puts the
+/// Match menu on it.
+pub fn add_match(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView) {
+    let off = model.sets_read_only_reason();
+    let mut pick = None;
+    ui.add_enabled_ui(off.is_none(), |ui| {
+        let r = crate::look::menu_button_036(ui, "+", |ui| {
+            for a in model.free_matches(v) {
+                if ui.button(format!("{} · {}", a.n, a.slot)).clicked() {
+                    pick = Some(a);
+                    ui.close();
+                }
+            }
+        })
+        .response;
+        // Edit match… on a set without a match.
+        super::pgp_fields::take_focus(ui, &r, &v.id, "match");
+        super::off_or_tip(
+            super::name_input(r, ADD_MATCH),
+            off.as_deref(),
+            "Match on another slot too. This renames nothing.",
+        );
+    });
+    if let Some(a) = pick {
+        model.add_match(v, &a);
+    }
+}
+
 /// The set's input name box, which also names the set (Note BH1); a set without an own diffuse shows its path.
-/// `matching`: draw the Note DO match selector (a JSON set's 2D view; the 3D view's header row has no room).
-pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bool) {
+/// `matching`: draw the Note DO match selector (a JSON set's 2D view; the 3D view's header row has no room). `plus`:
+/// `add_match` follows in the row.
+pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bool, plus: bool) {
     let Some((current, tail)) = model.input_name_parts_of(v) else {
         ui.heading(&v.id);
         return;
@@ -257,9 +305,11 @@ pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bo
             .size()
             .x
     };
+    let json = matching && is_json_set(v, model.target);
+    let chrome = CHROME + if json { MENU_W } else { 0.0 } + if plus { ADD_W } else { 0.0 };
     // Note BH1: the box alone names the set (no heading beside it). With too little room left in the row it starts
     // the next one (decided here: the enabled scope below is one block). AO5.
-    if ui.available_size_before_wrap().x < MIN_W + CHROME {
+    if ui.available_size_before_wrap().x < MIN_W + chrome {
         ui.end_row();
     }
     // Note FI17 (rule 14): the known paths, folded, for the amber "no known texture" check (built once per list).
@@ -465,8 +515,8 @@ pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bo
         }
         let err = plan_error(ui, model, v, id, &text, &current);
         // The box is at least 160 pt and grows with its text and ghost, up to the room left in the row and 480 pt (AO5).
-        // `room` leaves the margins and the ▾.
-        let room = ui.available_size_before_wrap().x - CHROME;
+        // `room` leaves the margins, the Match menu, the ▾ and +.
+        let room = ui.available_size_before_wrap().x - chrome;
         let want = width(&text) + ghost.as_deref().map_or(0.0, width) + 24.0;
         let box_w = want.min(room).clamp(MIN_W, 480.0);
         let mut commit = None;
@@ -710,23 +760,18 @@ pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bo
         // Note DO: on a TruePBR JSON set, the slot the ▾ list picks for. Slot 1 names the set (the rename below);
         // slots 2–8 set that slot's match. Note FC12: it starts from the user's choice or the set's lowest unused
         // match, and only the user moves it (a pick from All slots goes to it).
-        let json = matching && is_json_set(v, model.target);
-        // Per project too: another folder's set with the same id starts from its own gui.toml value.
-        let slot_id = id.with(("match-slot", model.root.as_deref()));
-        let all_id = id.with(("all-slots", model.root.as_deref()));
-        let mut slot: u8 = if json {
-            ui.data(|d| d.get_temp(slot_id))
-                .unwrap_or_else(|| model.match_slot_start(v))
-        } else {
-            1
+        let shown = model.match_menu.get(&v.id).copied().filter(|_| json);
+        let mut slot = match shown {
+            Some(n) => n,
+            None if json => model.match_slot_start(v),
+            None => 1,
         };
         let chosen = slot;
-        let mut all = json && ui.data(|d| d.get_temp(all_id)).unwrap_or(false);
-        let names = v.slot_names();
-        let name = |n: u8| format!("Match {n} · {}", crate::model::sets::slot_name(Some(names), n));
-        // (The Match menu is TruePBR-only, so the PBR names.)
+        let ticked = model.all_slots.contains(&v.id);
+        let mut all = json && ticked;
+        let name = |n: u8| format!("Match {n} · {}", v.slot_name(n));
         if json {
-            let r = egui::ComboBox::from_id_salt(slot_id)
+            let r = egui::ComboBox::from_id_salt(id.with("match-slot"))
                 // Short in the header row, so it does not wrap a narrow 3D view's header; the list names the slots.
                 .selected_text(format!("Match {slot}"))
                 .width(64.0)
@@ -744,15 +789,10 @@ pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bo
                      match in the PGPatcher JSON.",
                 );
         }
-        let derived = v.derived_match.clone().unwrap_or_default();
         let menu = path_picker::menu(ui, DROPDOWN, |ui| {
             if json {
-                let r = ui
-                    .checkbox(&mut all, ALL_SLOTS)
+                ui.checkbox(&mut all, ALL_SLOTS)
                     .on_hover_text("List textures used in any slot. A pick goes to the match selected beside the box.");
-                if r.changed() {
-                    ui.data_mut(|d| d.insert_temp(all_id, all));
-                }
             }
             if slot == 1 && !all {
                 ui.label(egui::RichText::new(HEADING).strong());
@@ -793,19 +833,14 @@ pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bo
                 ui.label(egui::RichText::new(format!("Textures used in {what}")).strong());
                 let list_key = (key.0, cache_key((key.1, slot, all)));
                 let list = path_picker::cached(ui, "input-name-slot", list_key, || {
-                    let mut l = model.known_textures((!all).then_some(slot - 1));
-                    // AO8: PGPatcher's own outputs are never a match.
-                    l.retain(|p| !p.get(..13).is_some_and(|h| h.eq_ignore_ascii_case("textures/pbr/")));
-                    l
+                    match_textures(model, (!all).then_some(slot - 1))
                 });
                 if let Some(p) = path_picker::list(ui, ("input-name-slot", &v.id, slot, all), &list, false) {
                     let done = if slot == 1 {
                         let p = in_form_of(vec![p], &current).remove(0);
                         model.set_input_name(&v.id, &p)
                     } else {
-                        let value = stored_set_match(slot, &p.replace('/', "\\"), &derived);
-                        model.set_json_value(&v.id, &format!("match{slot}"), value);
-                        Ok(())
+                        model.pick_match(&v.id, slot, &p)
                     };
                     match done {
                         Ok(()) => {
@@ -822,7 +857,16 @@ pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bo
                 ui.colored_label(RED, e);
             }
         });
-        ui.data_mut(|d| d.insert_temp(slot_id, slot));
+        if json && all != ticked {
+            if all {
+                model.all_slots.insert(v.id.clone());
+            } else {
+                model.all_slots.remove(&v.id);
+            }
+        }
+        if json && shown != Some(slot) {
+            model.match_menu.insert(v.id.clone(), slot);
+        }
         if slot != chosen {
             model.set_match_slot(&v.id, slot);
         }

@@ -213,7 +213,6 @@ fn the_material_groups_are_framed_in_order_with_values() {
         "Features",
         "Subsurface",
         "NiAlphaProperty",
-        "Matching",
         "CS PBR records",
         "Advanced TruePBR settings",
     ]
@@ -224,7 +223,6 @@ fn the_material_groups_are_framed_in_order_with_values() {
     assert!(h.query_all_by_label("Coat").next().is_none());
     // Subsurface has no Features tick: closed at Off, its header says the mode.
     assert_eq!(header_value(&h, "Subsurface"), "Off");
-    assert_eq!(header_value(&h, "Matching"), "1 match");
     assert_eq!(header_value(&h, "NiAlphaProperty"), "off");
     assert_eq!(header_value(&h, "CS PBR records"), "0 records");
 }
@@ -452,12 +450,7 @@ fn header_values_stay_inside_the_panel_with_coat_on() {
     h.run();
     let p = centre(&h);
     // C14: Coat and Emissive settings have no header value; Subsurface is closed at Off here, so it says its mode.
-    for t in [
-        "Subsurface",
-        "NiAlphaProperty",
-        "Matching",
-        "CS PBR records",
-    ] {
+    for t in ["Subsurface", "NiAlphaProperty", "CS PBR records"] {
         let r = title(&h, t).rect();
         let v = h
             .query_all_by_role(Role::Label)

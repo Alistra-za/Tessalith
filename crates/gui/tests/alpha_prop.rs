@@ -500,24 +500,22 @@ fn no_sorter_is_last_says_it_has_no_effect_and_round_trips() {
     assert_eq!(stored(h.state(), "alphaprop_flags"), Some(json!(0x32ED)));
 }
 
-/// Trace-debug #57: Esc leaves a TruePBR text box (rename, a match) and a JSON editor box (a match, the JSON name)
+/// Trace-debug #57: Esc leaves a TruePBR text box (rename) and a JSON editor box (a match, the JSON name)
 /// without writing what was typed (AG10/AG11).
 #[test]
-fn esc_cancels_truepbr_rename_and_match_edits() {
+fn esc_cancels_truepbr_rename_and_json_editor_edits() {
     let esc = eframe::egui::Key::Escape;
     let d = tempfile::tempdir().unwrap();
     let mut m = rock(d.path());
     m.set_json_value(SET, "rename", Some(json!("old_name")));
     let mut h = panel(m);
     h.run();
-    // Rename and Matching are under the advanced header.
+    // Rename is under the advanced header.
     h.get_by_label("Advanced TruePBR settings").click();
     h.run();
     type_raw(&mut h, "old_name", "new_name", esc);
     assert_eq!(stored(h.state(), "rename"), Some(json!("old_name")));
     assert!(raw_box_shows(&h, "old_name"), "the box reverts");
-    type_raw(&mut h, DERIVED, r"landscape\other", esc);
-    assert_eq!(stored(h.state(), "match1"), None);
     let mut m = h.into_state();
     m.add_section("aaa_one");
     m.set_json_name("mine");

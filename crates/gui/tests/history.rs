@@ -22,6 +22,7 @@ fn cmd(label: &str, before: Snapshot, after: Snapshot, merge: Option<&str>) -> C
         normal_prunes: Default::default(),
         follow: Vec::new(),
         auto_fixed: Vec::new(),
+        set_moves: Vec::new(),
     }
 }
 

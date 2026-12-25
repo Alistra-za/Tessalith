@@ -2632,6 +2632,7 @@ impl AppModel {
             ),
             disabled: toml
                 .clone()
+                .or_else(|| self.renaming().map(String::from))
                 .or_else(|| (ni == 0).then(|| "nothing to rename".into())),
         };
         // Note HJ1: absent, not greyed, when no selected set is a PGPatcher PBR set. A mixed selection counts only
@@ -2648,7 +2649,7 @@ impl AppModel {
                 },
                 if sets { f2.as_str() } else { "" }
             ),
-            disabled: project,
+            disabled: project.or_else(|| self.renaming().map(String::from)),
         });
         // Note LJ3: the Sets view renames outputs only; Rename inputs is a Textures-view command.
         let mut v = if sets {
@@ -2702,7 +2703,9 @@ impl AppModel {
                 .export
                 .running
                 .is_some()
-                .then(|| super::also::EXPORT_RUNNING.to_string()),
+                .then_some(super::also::EXPORT_RUNNING)
+                .or(self.renaming())
+                .map(String::from),
         });
         v.extend(kind_chips(self, &sets).into_iter().map(|c| MenuEntry {
             action: MenuAction::SelectMembersOfKind(c.kind),

@@ -1439,6 +1439,21 @@ pub struct AppModel {
     /// The Copy JSON settings clipboard (SM-R1): kept across opening another project, never saved.
     pub json_clip: Option<set_json_copy::JsonClip>,
     pub expanded: Option<String>,
+    /// The slot each set's Match menu shows, by set id. Never saved: a slot the user chose is in
+    /// `GuiSettings::match_slots` too (Note FC12).
+    pub match_menu: BTreeMap<String, u8>,
+    /// The ids of the sets whose Diffuse match row has no path yet. Never saved: with no derived path no `match1` key
+    /// means "derived" and `match1 = ""` means off, so the documents can't hold that row.
+    pub pending_diffuse: BTreeSet<String>,
+    /// The ids of the sets whose **All slots** tick is on.
+    pub all_slots: BTreeSet<String>,
+    /// The sets whose ids the documents changed since the last landed plan: the folded id on screen, and the
+    /// documents' own (`doc_id`).
+    set_moves: HashMap<String, String>,
+    /// A set's new id waits for the plan (`renaming`). It outlives `set_moves` when the documents are read again.
+    ids_wait: bool,
+    /// Moves when the sets on screen change ids: what holds one is dropped.
+    pub ids_epoch: u64,
     pub export: export::ExportModel,
     /// Note JA11: **Re-encode every output** in the Tools menu. Off at start and never saved: the next export
     /// encodes every output that has a record again (`OnExisting::Reencode`), and clears it as it starts (JA12).
@@ -1889,6 +1904,12 @@ impl AppModel {
             last_recipe: Default::default(),
             json_clip: None,
             expanded: None,
+            match_menu: Default::default(),
+            pending_diffuse: Default::default(),
+            all_slots: Default::default(),
+            set_moves: Default::default(),
+            ids_wait: false,
+            ids_epoch: 0,
             export: export::ExportModel::default(),
             reencode_all: false,
             preview,
@@ -2126,6 +2147,11 @@ impl AppModel {
         self.reset_multi();
         self.bulk = Default::default();
         self.expanded = None;
+        self.match_menu.clear();
+        self.pending_diffuse.clear();
+        self.set_moves.clear();
+        self.ids_wait = false;
+        self.all_slots.clear();
         self.preview_close();
         // The drawer shows the folder it ran on; another folder starts with an empty one.
         if !same_folder && self.export.running.is_none() {
@@ -2252,7 +2278,7 @@ impl AppModel {
             self.status_line = EXPORT_WITHOUT_REVIEW_WAIT.into();
             return;
         }
-        if !self.sets_editable() {
+        if !self.project_editable() {
             return;
         }
         let Some(d) = self.sets_doc.as_mut() else {
@@ -2577,6 +2603,7 @@ impl AppModel {
     /// `replan`; `files_edit`: the edit being planned left the sets document as it was, so it may also send a
     /// partial plan first (`send_partial`). `cause` words the status line; an open in progress always wins.
     fn replan_with(&mut self, files_edit: bool, cause: PlanCause) {
+        self.end_match_state();
         self.take_shown_next_step();
         if let Some(p) = self.project.as_mut() {
             p.check();
@@ -3165,6 +3192,7 @@ impl AppModel {
 
     /// A plan failed: a dialog. It is never about `sdc.toml`, which is checked before a plan starts.
     fn plan_failed(&mut self, f: PlanFailure) {
+        self.name_sets_as_documents();
         self.no_plan_lands();
         self.plan_exit_code = Some(f.exit_code);
         self.status_line = format!("Planning failed: {}", f.message);
@@ -4635,6 +4663,7 @@ impl AppModel {
             self.reset_type_follow();
             self.drop_follow_ups();
             self.drop_undo_note();
+            self.forget_set_moves();
             match &self.project {
                 Some(p) if was_unusable => self.history.clear_onto(&p.text()),
                 _ => self.history.clear(),
@@ -5264,6 +5293,8 @@ impl AppModel {
         self.producers = self.project_producers(view.producers);
         self.rekey_scope(old_root.as_deref());
         self.rekey_selected_and_filtered_sets(old_root.as_deref(), filter_names_an_id);
+        // Before anything reads the views, which take the settings of a moving set from its new id.
+        self.land_set_moves();
         // Note HQ6: after the output root lands, since the game paths are read under it.
         self.refresh_game_paths();
         self.unmatched_keys = view.unmatched;
@@ -5293,6 +5324,8 @@ impl AppModel {
                 self.carry_views(carried, &old_key, &scope, false);
             }
         }
+        // A set of files goes with the plan, not with the edit.
+        self.end_match_state();
         // Fast re-plan: this plan ran on every edit so far.
         self.dirty_keys.clear();
         // The undo note stays through the plan the undo started, and goes with the next one.
@@ -6234,6 +6267,7 @@ impl AppModel {
             normal_prunes: Default::default(),
             follow,
             auto_fixed: Vec::new(),
+            set_moves: Vec::new(),
         });
         self.auto_replans = 0;
         self.doc_edits += 1;
@@ -6640,6 +6674,11 @@ impl AppModel {
             }
             d.restore_keeping_json_sha(&s.project);
         }
+        self.move_sets(if redo {
+            command.set_moves.clone()
+        } else {
+            input_name::reversed(&command.set_moves)
+        });
         // An undo or redo changes the project like an edit (AF11), without the edit's type-follow bookkeeping.
         self.replan_changed(files_edit, PlanCause::Other);
     }
@@ -8014,6 +8053,7 @@ impl AppModel {
         }
         self.drop_follow_ups();
         self.drop_undo_note();
+        self.forget_set_moves();
         self.history.clear();
         // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
         self.reset_fuzz_switch();
@@ -8158,6 +8198,7 @@ impl AppModel {
                     self.reset_type_follow();
                     self.drop_follow_ups();
                     self.drop_undo_note();
+                    self.forget_set_moves();
                     self.history.clear();
                     // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
                     self.reset_fuzz_switch();
@@ -8182,6 +8223,7 @@ impl AppModel {
                     self.reset_cleanup();
                     self.say_dropped_pgp_keys();
                     self.drop_undo_note();
+                    self.forget_set_moves();
                     self.history.clear_keeping_switch();
                     self.refresh_banner();
                     self.replan();

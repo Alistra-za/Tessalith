@@ -2513,7 +2513,8 @@ impl SetsDoc {
         tables.iter().find(|t| is_id(t, &lower))
     }
 
-    /// The table of set `id`, created at the end when missing (ids compare case-insensitively).
+    /// The table of set `id`, created at the end when missing (ids compare case-insensitively). An edit that only takes
+    /// something off a set asks `table` first, so a set without an entry gets none.
     fn table_mut(&mut self, id: &str) -> &mut Table {
         let lower = fold_id(id);
         let tables = self.tables_mut();
@@ -2806,7 +2807,7 @@ impl SetsDoc {
     }
 
     fn list_edit(&mut self, id: &str, key: &str, file: &str, add: bool) {
-        if self.read_only() {
+        if self.read_only() || (!add && self.table(id).is_none()) {
             return;
         }
         let mut items = strings(self.table_mut(id).get(key));
@@ -2903,7 +2904,7 @@ impl SetsDoc {
     /// Note HH: set `id` stops reading `file`; an emptied list goes. A line goes when it names the file the way the set
     /// view matches it (`path_key_matches`: any case, or without the extension), so the row's ✕ always takes it.
     pub fn remove_share(&mut self, id: &str, file: &str) {
-        if self.read_only() {
+        if self.read_only() || self.table(id).is_none() {
             return;
         }
         let mut items = strings(self.table_mut(id).get("share"));
@@ -2988,7 +2989,7 @@ impl SetsDoc {
     }
 
     pub fn set_borrow(&mut self, id: &str, slot: u8, from: Option<&str>) {
-        if self.read_only() {
+        if self.read_only() || (from.is_none() && self.table(id).is_none()) {
             return;
         }
         let t = self.table_mut(id);
@@ -3130,7 +3131,7 @@ impl SetsDoc {
     /// Set (or with `None` remove) JSON setting `key` (a dotted schema path) of set `id`. On a set with a texture-set
     /// block a mapped key lands in the block (design §5.1: one source, so the two files cannot drift).
     pub fn set_value(&mut self, id: &str, key: &str, v: Option<Json>) {
-        if self.read_only() {
+        if self.read_only() || (v.is_none() && self.table(id).is_none()) {
             return;
         }
         let t = self.table_mut(id);
@@ -3184,7 +3185,7 @@ impl SetsDoc {
     /// Design §3: set (or with `None` remove) key `key` (dotted, `glintParameters.enabled`) of set `id`'s `kind`
     /// block, creating the block (`[sets.cs_txst]`) when missing.
     pub fn set_cs_value(&mut self, id: &str, kind: Kind, key: &str, v: Option<Json>) {
-        if self.read_only() {
+        if self.read_only() || (v.is_none() && self.table(id).is_none()) {
             return;
         }
         // A new block takes over the set's mapped flat keys (and marks the document dirty), as `add_cs_block` does.
@@ -3326,7 +3327,7 @@ impl SetsDoc {
     }
 
     pub fn remove_cs_block(&mut self, id: &str, kind: Kind) {
-        if self.read_only() {
+        if self.read_only() || self.table(id).is_none() {
             return;
         }
         // Mirrors `add_cs_block`: the PGPatcher values the block took over move back to the set (design §5.1).

@@ -1,0 +1,634 @@
+//! While a set's new id waits for its plan the cards still show the old one: nothing of a set changes until the plan
+//! lands, and what is held by id then goes along.
+use crate::support;
+use engine::config::Subtype;
+use sdc_gui::model::rename::{RenameDialog, RenameMode};
+use sdc_gui::model::set_groups::GroupTarget;
+use sdc_gui::model::sets::{views, DropChoice, SetView, SlotCommand};
+use sdc_gui::model::{Answer, AppModel, Dialog, DocKind, Selection, SetTarget};
+use sdc_gui::sets_doc::{IntendedKey, SetEntry, SetsDoc, TxstMap};
+use sdc_gui::worker::{PlanFailure, WorkerMsg};
+use serde_json::json;
+use std::path::Path;
+use support::*;
+
+const ROCK: &str = "landscape/rock01.png";
+const LEAF: &str = "landscape/leaf.png";
+const A: &str = "landscape/a";
+const B: &str = "landscape/b";
+const WAIT: &str = "Tessalith is still renaming this set. One moment.";
+
+/// Rock's diffuse is read as `a` (level 0.5) and the leaf's as `b` (level 0.25), saved.
+fn a_and_b(dir: &Path) -> AppModel {
+    let mut m = pbr_opened(dir);
+    m.decide(LEAF, Answer::Subtype(Subtype::PbrAlbedo));
+    idle_long(&mut m);
+    m.edit_docs("aliases", None, true, |p, _| {
+        p.set_read_as(ROCK, Some("landscape/a.png"));
+        p.set_read_as(LEAF, Some("landscape/b.png"));
+    });
+    idle_long(&mut m);
+    for (id, level) in [(A, 0.5), (B, 0.25)] {
+        m.set_json_value(id, "specular_level", Some(json!(level)));
+    }
+    idle_long(&mut m);
+    m.save().unwrap();
+    assert_eq!((shown(&m, ROCK), shown(&m, LEAF)), (A.into(), B.into()));
+    m
+}
+
+/// The id of the card that holds `file`.
+fn shown(m: &AppModel, file: &str) -> String {
+    let all = views(m);
+    let v = all.iter().find(|v| v.members.iter().any(|k| k == file));
+    v.unwrap_or_else(|| panic!("no card holds {file}"))
+        .id
+        .clone()
+}
+
+fn view(m: &AppModel, id: &str) -> SetView {
+    let all = views(m);
+    all.iter().find(|v| v.id == id).expect(id).clone()
+}
+
+fn entry(m: &AppModel, id: &str) -> Option<SetEntry> {
+    let entries = m.sets_doc.as_ref().unwrap().entries();
+    entries.iter().find(|e| e.id == id).cloned()
+}
+
+fn level_in(entries: &[SetEntry], id: &str) -> Option<f64> {
+    let e = entries.iter().find(|e| e.id == id)?;
+    e.settings.get("specular_level")?.as_f64()
+}
+
+fn level(m: &AppModel, id: &str) -> Option<f64> {
+    level_in(&m.sets_doc.as_ref().unwrap().entries(), id)
+}
+
+fn texts(m: &AppModel) -> (String, String) {
+    (
+        m.project.as_ref().unwrap().text(),
+        m.sets_doc.as_ref().unwrap().text(),
+    )
+}
+
+/// Reads `files` under other names, as Rename inputs does. Its plan is left out.
+fn rename_inputs(m: &mut AppModel, files: &[(&str, &str)]) -> bool {
+    m.dialog = Some(Dialog::Rename(RenameDialog {
+        mode: RenameMode::Inputs,
+        keys: files.iter().map(|(k, _)| k.to_string()).collect(),
+        typed: files
+            .iter()
+            .map(|(k, to)| (k.to_string(), to.to_string()))
+            .collect(),
+        ..RenameDialog::default()
+    }));
+    let applied = m.apply_rename();
+    m.dialog = None;
+    applied
+}
+
+/// `a` and `b` swap ids; the plan is out and its result held back.
+fn swap_held(m: &mut AppModel) {
+    m.hold_plan_results = true;
+    let swap = [(ROCK, "landscape/b.png"), (LEAF, "landscape/a.png")];
+    assert!(rename_inputs(m, &swap));
+    assert_eq!(shown(m, ROCK), A, "premise: not landed");
+    assert_eq!(level(m, B), Some(0.5), "premise: the entries have moved");
+}
+
+fn land(m: &mut AppModel) {
+    m.hold_plan_results = false;
+    m.take_held();
+    m.replan();
+    idle_long(m);
+}
+
+fn wait_reason(m: &AppModel) -> Option<String> {
+    m.sets_read_only_reason()
+}
+
+#[test]
+fn a_delete_during_a_swap_never_takes_the_other_sets_settings() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    swap_held(&mut m);
+    m.delete_set_with_toast(A);
+    m.save().unwrap();
+    let saved = SetsDoc::open(m.root.as_ref().unwrap());
+    let entries = saved.entries();
+    assert_eq!(level_in(&entries, A), Some(0.25), "the leaf's: {entries:?}");
+    assert_eq!(level_in(&entries, B), Some(0.5), "the rock's: {entries:?}");
+    assert!(saved.no_set().is_empty(), "{:?}", saved.no_set());
+    assert!(
+        m.messages.entries().any(|r| r.text.contains(WAIT)),
+        "the menu that was open says why"
+    );
+}
+
+type Route = (&'static str, fn(&mut AppModel));
+
+/// Every kind of edit that names set `A`, or a file of it by its set.
+const ROUTES: [Route; 21] = [
+    ("Delete set", |m| {
+        m.delete_set(A);
+    }),
+    ("the shader", |m| {
+        m.set_shader(A, Some(engine::shader::Shader::ComplexMaterial))
+    }),
+    ("a material value", |m| {
+        m.set_json_value(A, "roughness_scale", Some(json!(0.3)))
+    }),
+    ("a match", |m| {
+        m.toggle_match(A, "match2", Some(json!(r"landscape\x_n")))
+    }),
+    ("a pick under a match", |m| {
+        let _ = m.pick_match(A, 2, "textures/landscape/x_n");
+    }),
+    ("a slot command", |m| {
+        let _ = m.set_slot_command(A, 2, SlotCommand::Clear);
+    }),
+    ("a slot pin", |m| {
+        let _ = m.set_slot_lock(A, 2, true);
+    }),
+    ("a PGPatcher lock", |m| {
+        let _ = m.set_pgp_lock(A, 2, true);
+    }),
+    ("Skip vanilla/CM", |m| m.set_skip_also(A, true)),
+    ("the card's Rename", |m| {
+        let _ = m.rename_set(A, "landscape/z");
+    }),
+    ("the name box", |m| {
+        let _ = m.set_input_name(A, "textures/landscape/q");
+    }),
+    ("Rename inputs", |m| {
+        rename_inputs(m, &[(ROCK, "landscape/q.png")]);
+    }),
+    ("Clear input alias", |m| {
+        m.clear_input_alias(&[ROCK.to_string()]);
+    }),
+    ("Rename outputs", |m| {
+        let _ = m.set_output_name(A, Some("z"));
+    }),
+    ("a group", |m| {
+        let _ = m.move_to_group(&[A.to_string()], GroupTarget::New("g".into()));
+    }),
+    ("the order", |m| {
+        m.reorder_set(A, 2);
+    }),
+    ("Mark as intended", |m| {
+        let key = IntendedKey {
+            code: "X".into(),
+            subject: format!("set:{A}"),
+            sentence: "s".into(),
+        };
+        m.mark_intended(key, true, "row");
+    }),
+    ("Remove from set", |m| {
+        let _ = m.remove_member(A, ROCK);
+    }),
+    ("a drop on the set", |m| {
+        m.drop_choice("landscape/rock01_normal.png", A, DropChoice::Move);
+    }),
+    ("a new set", |m| {
+        let _ = m.drop_new_set(ROCK);
+    }),
+    ("the target record", |m| {
+        let map = TxstMap {
+            plugin: "a.esp".into(),
+            formid: "000800".into(),
+            edid: "E".into(),
+            slots: [(1, "textures/landscape/z.dds".to_string())].into(),
+            base: None,
+        };
+        let _ = m.map_record(A, map);
+    }),
+];
+
+#[test]
+fn nothing_of_a_set_changes_while_a_swap_waits() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    for (name, edit) in ROUTES {
+        let before = texts(&m);
+        edit(&mut m);
+        assert_ne!(texts(&m), before, "premise: {name} writes when idle");
+        idle_long(&mut m);
+        m.undo();
+        idle_long(&mut m);
+    }
+    let tried = |m: &mut AppModel| -> Vec<&str> {
+        let mut changed = vec![];
+        for (name, edit) in ROUTES {
+            let (before, steps) = (texts(m), m.history.undo.len());
+            edit(m);
+            if texts(m) != before {
+                changed.push(name);
+            }
+            while m.history.undo.len() > steps {
+                m.undo();
+            }
+            m.dialog = None;
+        }
+        changed
+    };
+    swap_held(&mut m);
+    assert_eq!(tried(&mut m), Vec::<&str>::new(), "while the swap waits");
+    assert_eq!(wait_reason(&m).as_deref(), Some(WAIT));
+}
+
+#[test]
+fn what_is_kept_by_file_goes_on_while_a_swap_waits() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    swap_held(&mut m);
+    let target = SetTarget::view(&view(&m, B));
+    m.select_target(target.clone());
+    assert_eq!(m.selection.set_target(), Some(target));
+    let before = texts(&m).0;
+    m.set_field(LEAF, "mips.levels", json!(4));
+    assert_ne!(texts(&m).0, before, "a texture's setting");
+    assert_eq!(wait_reason(&m).as_deref(), Some(WAIT), "still waiting");
+    m.save().unwrap();
+    m.undo();
+    assert_eq!(texts(&m).0, before);
+    m.undo();
+    assert_eq!(level(&m, A), Some(0.5), "the swap is taken back");
+}
+
+/// An ordinary plan, with no id change, locks nothing.
+#[test]
+fn an_ordinary_plan_locks_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    m.hold_plan_results = true;
+    m.set_shader(A, Some(engine::shader::Shader::ComplexMaterial));
+    assert!(m.full_plan_pending(), "premise");
+    assert_eq!(wait_reason(&m), None);
+}
+
+fn fail_the_plan(m: &mut AppModel) {
+    m.handle_held(WorkerMsg::Planned {
+        generation: m.generation(),
+        result: Err(PlanFailure {
+            message: "the plan failed".into(),
+            exit_code: 2,
+        }),
+    });
+    m.dialog = None;
+}
+
+/// However the wait ends, it ends, and then an edit reaches the set its card shows.
+#[test]
+fn the_wait_always_ends() {
+    type End = fn(&mut AppModel);
+    let ends: [(&str, End); 5] = [
+        ("Undo", |m| m.undo()),
+        ("a failed plan", fail_the_plan),
+        ("Reload", |m| {
+            m.reload_documents();
+            land(m);
+        }),
+        ("a reload of sdc-project.toml", |m| {
+            m.save().unwrap();
+            m.resolve_external_change(DocKind::Project, false);
+            land(m);
+        }),
+        ("a repaired sdc.toml", |m| {
+            m.save().unwrap();
+            let p = m.project.as_ref().unwrap().path().to_path_buf();
+            let good = std::fs::read(&p).unwrap();
+            make_unusable(m);
+            m.replan();
+            assert!(wait_reason(m).unwrap().contains("sdc.toml"));
+            std::fs::write(&p, good).unwrap();
+            m.reload_documents();
+            land(m);
+        }),
+    ];
+    for (what, end) in ends {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = a_and_b(d.path());
+        swap_held(&mut m);
+        assert_eq!(wait_reason(&m).as_deref(), Some(WAIT), "{what}");
+        end(&mut m);
+        assert_eq!(wait_reason(&m), None, "{what}");
+        let rock = shown(&m, ROCK);
+        assert_eq!(level(&m, &rock), Some(0.5), "{what}: {rock}");
+        assert!(m.delete_set(&rock), "{what}");
+        let left = m.sets_doc.as_ref().unwrap().entries();
+        assert_eq!(level_in(&left, &rock), None, "{what}");
+        let leaf = shown(&m, LEAF);
+        assert_eq!(level_in(&left, &leaf), Some(0.25), "{what}: {left:?}");
+    }
+    // Another project.
+    let (d, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut m = a_and_b(d.path());
+    let next = a_and_b(other.path()).root.clone().unwrap();
+    swap_held(&mut m);
+    m.open_folder(next);
+    assert_eq!(wait_reason(&m), None, "another project");
+}
+
+/// The documents read again can hold either side of the rename, so the sets wait for the plan of what was read.
+#[test]
+fn a_reload_waits_for_its_own_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    swap_held(&mut m);
+    m.save().unwrap();
+    m.reload_documents();
+    assert_eq!(level(&m, B), Some(0.5), "premise: the rename was saved");
+    assert_eq!(shown(&m, ROCK), A, "premise: not landed");
+    assert!(!m.delete_set(A));
+    land(&mut m);
+    assert_eq!(wait_reason(&m), None);
+    assert_eq!(level(&m, &shown(&m, ROCK)), Some(0.5));
+}
+
+/// A saved rename is read again and its plan fails: the cards still show the ids from before it, so the sets wait for a
+/// plan that lands.
+#[test]
+fn a_failed_plan_after_a_reload_opens_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    swap_held(&mut m);
+    m.save().unwrap();
+    m.reload_documents();
+    fail_the_plan(&mut m);
+    assert_eq!(shown(&m, ROCK), A, "premise: not landed");
+    let before = texts(&m);
+    assert!(!m.delete_set(A));
+    assert_eq!(texts(&m), before);
+    let why = Some("The plan must run again first.");
+    assert_eq!(wait_reason(&m).as_deref(), why);
+    land(&mut m);
+    assert_eq!(wait_reason(&m), None);
+    assert_eq!(level(&m, &shown(&m, ROCK)), Some(0.5));
+}
+
+/// The plan of a reload can give an id to another set, as a rename does.
+#[test]
+fn what_holds_a_set_id_goes_when_a_reload_lands() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    m.select_target(SetTarget::view(&view(&m, A)));
+    m.open_rename(RenameMode::Outputs);
+    let dialog = m.dialog.take();
+    assert!(matches!(dialog, Some(Dialog::Rename(_))), "premise");
+    swap_held(&mut m);
+    m.dialog = dialog;
+    m.save().unwrap();
+    m.reload_documents();
+    let held = m.ids_epoch;
+    land(&mut m);
+    assert_eq!(shown(&m, LEAF), A, "premise: the id is another set's");
+    assert!(m.dialog.is_none(), "{:?}", m.dialog);
+    assert_ne!(m.ids_epoch, held, "Slot commands and the set dialogs");
+}
+
+#[test]
+fn a_second_rename_waits_for_the_first() {
+    const X: &str = "landscape/x";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    m.hold_plan_results = true;
+    m.rename_set(A, X).unwrap();
+    assert_eq!(m.rename_set(B, "landscape/X"), Err(WAIT.to_string()));
+    let ids: Vec<String> = {
+        let entries = m.sets_doc.as_ref().unwrap().entries();
+        entries.iter().map(|e| e.id.clone()).collect()
+    };
+    assert_eq!(ids, [X, B]);
+
+    // F2 on the texture, twice.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    m.hold_plan_results = true;
+    assert!(rename_inputs(&mut m, &[(ROCK, "landscape/x.png")]));
+    m.click_item(ROCK, false, false);
+    m.open_rename(RenameMode::Inputs);
+    assert!(m.dialog.is_none(), "F2");
+    assert_eq!(m.status_line, WAIT);
+    assert!(!rename_inputs(&mut m, &[(ROCK, "landscape/y.png")]));
+    land(&mut m);
+    assert_eq!(shown(&m, ROCK), X);
+    assert_eq!(level(&m, X), Some(0.5));
+}
+
+#[test]
+fn an_open_dialog_that_holds_a_set_id_goes_when_the_set_is_renamed() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    m.rename_set(A, "landscape/x").unwrap();
+    idle_long(&mut m);
+    m.select_target(SetTarget::view(&view(&m, "landscape/x")));
+    m.open_rename(RenameMode::Outputs);
+    assert!(matches!(m.dialog, Some(Dialog::Rename(_))), "premise");
+    m.undo();
+    idle_long(&mut m);
+    assert!(m.dialog.is_none(), "{:?}", m.dialog);
+}
+
+/// `my_rock` is made by its normal's name; its diffuse was moved in. The name box reads both under the new name, so the
+/// set is the new name's.
+#[test]
+fn a_set_goes_where_its_own_files_go() {
+    for (id, normal) in [("my_rock", "my_rock_n.png"), ("sub/rock", "sub/rock_n.png")] {
+        let d = tempfile::tempdir().unwrap();
+        let extra = [("rock.png", [120, 90, 60], Subtype::PbrAlbedo)];
+        let mut m = no_albedo_pair_at(d.path(), "arch", &extra);
+        let root = m.root.clone().unwrap();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::copy(root.join("wall_n.png"), root.join(normal)).unwrap();
+        m.replan();
+        idle_long(&mut m);
+        m.decide(normal, Answer::Subtype(Subtype::PbrNormal));
+        idle_long(&mut m);
+        m.edit_docs("t", None, true, |_, s| {
+            s.add_member(id, "rock.png");
+            s.set_value(id, "specular_level", Some(json!(0.5)));
+            s.set_borrow("leaf", 1, Some(id));
+        });
+        idle_long(&mut m);
+        assert_eq!(shown(&m, "rock.png"), id, "premise");
+        m.select_target(SetTarget::view(&view(&m, id)));
+        let before = texts(&m);
+        m.set_input_name(id, "textures/arch/new").unwrap();
+        idle_long(&mut m);
+        let v = view(&m, "new");
+        assert!(
+            ["rock.png", normal]
+                .iter()
+                .all(|f| v.members.iter().any(|k| k == f)),
+            "{id}: {:?}",
+            v.members
+        );
+        assert!(v.missing.is_empty(), "{id}: {:?}", v.missing);
+        assert_eq!(level(&m, "new"), Some(0.5), "{id}");
+        assert!(entry(&m, id).is_none(), "{id}: the old entry");
+        let leaf = entry(&m, "leaf").unwrap();
+        assert_eq!(leaf.borrow.get(&1).map(String::as_str), Some("new"), "{id}");
+        assert_eq!(m.selection, Selection::Set(v.key), "{id}");
+        m.undo();
+        idle_long(&mut m);
+        assert_eq!(texts(&m), before, "{id}");
+        assert_eq!(shown(&m, "rock.png"), id);
+    }
+}
+
+/// A set keeps its id while one of its own files does, whatever the file moved into it is called.
+#[test]
+fn a_set_stays_while_one_of_its_own_files_does() {
+    type Files = &'static [(&'static str, &'static str)];
+    let renames: [Files; 2] = [
+        &[("rock.png", "new.png")],
+        &[("rock.png", "new.png"), ("my_rock_n.png", "new_n.png")],
+    ];
+    for files in renames {
+        let d = tempfile::tempdir().unwrap();
+        let extra = [
+            ("rock.png", [120, 90, 60], Subtype::PbrAlbedo),
+            ("my_rock_n.png", [128, 128, 255], Subtype::PbrNormal),
+            ("my_rock_rmaos.png", [90, 20, 255], Subtype::Rmaos),
+        ];
+        let mut m = no_albedo_pair_at(d.path(), "arch", &extra);
+        m.edit_docs("t", None, true, |_, s| {
+            s.add_member("my_rock", "rock.png");
+            s.set_value("my_rock", "specular_level", Some(json!(0.5)));
+        });
+        idle_long(&mut m);
+        assert!(rename_inputs(&mut m, files));
+        idle_long(&mut m);
+        assert_eq!(shown(&m, "my_rock_rmaos.png"), "my_rock", "{files:?}");
+        assert_eq!(shown(&m, "rock.png"), "my_rock", "{files:?}");
+        assert_eq!(level(&m, "my_rock"), Some(0.5), "{files:?}");
+    }
+}
+
+/// While a swap waits, a set that borrows from one of the two shows that one's file.
+#[test]
+fn a_borrowed_slot_shows_its_lenders_file_while_a_swap_waits() {
+    use sdc_gui::model::sets::{SlotFill, SlotKind};
+    const C: &str = "landscape/c";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    m.edit_docs("t", None, true, |_, s| {
+        s.create_set(C);
+        s.set_borrow(C, 1, Some(A));
+    });
+    idle_long(&mut m);
+    let borrowed = |m: &AppModel| {
+        let v = view(m, C);
+        let fill = v.slots.get(&SlotKind::Diffuse);
+        fill.and_then(SlotFill::item).map(String::from)
+    };
+    assert_eq!(borrowed(&m).as_deref(), Some(ROCK), "premise");
+    swap_held(&mut m);
+    assert_eq!(borrowed(&m).as_deref(), Some(ROCK), "waiting");
+    land(&mut m);
+    assert_eq!(borrowed(&m).as_deref(), Some(ROCK), "landed");
+}
+
+/// The engine cuts the suffix before it folds the case, and a sigma folds by where it stands.
+#[test]
+fn a_final_sigma_names_the_set_as_the_engine_does() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    assert!(rename_inputs(&mut m, &[(ROCK, "landscape/ΟΣ.png")]));
+    idle_long(&mut m);
+    let id = shown(&m, ROCK);
+    assert_eq!(id, "landscape/ος");
+    assert_eq!(level(&m, &id), Some(0.5));
+    assert!(entry(&m, A).is_none());
+}
+
+/// Each id with the Match slot the user chose for it, from `gui.toml`'s keys.
+fn saved_slots(m: &AppModel) -> Vec<(String, u8)> {
+    let slots = m.settings.match_slots.iter();
+    slots
+        .map(|(k, n)| (k.rsplit('|').next().unwrap().to_string(), *n))
+        .collect()
+}
+
+#[test]
+fn a_set_that_is_there_keeps_its_own_match_choice() {
+    const C: &str = "landscape/c";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    m.edit_docs("t", None, true, |_, s| {
+        s.create_set(C);
+        s.set_value(C, "roughness_scale", Some(json!(0.5)));
+    });
+    idle_long(&mut m);
+    m.set_match_slot(A, 4);
+    m.set_match_slot(C, 6);
+    m.match_menu.insert(A.into(), 4);
+    let both = [(A.to_string(), 4), (C.to_string(), 6)];
+    let slot = |m: &AppModel, id: &str| {
+        let shown = m.match_menu.get(id).copied();
+        shown.unwrap_or_else(|| m.match_slot_start(&view(m, id)))
+    };
+    assert!(rename_inputs(&mut m, &[(ROCK, "landscape/c.png")]));
+    idle_long(&mut m);
+    assert_eq!(shown(&m, ROCK), C);
+    assert_eq!(slot(&m, C), 6);
+    assert_eq!(saved_slots(&m), both);
+    m.undo();
+    idle_long(&mut m);
+    assert_eq!((slot(&m, A), slot(&m, C)), (4, 6));
+    assert_eq!(saved_slots(&m), both);
+}
+
+/// The choice in `gui.toml` stays with the old id: the project can be left without saving the rename.
+#[test]
+fn a_rename_copies_the_saved_match_choice() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    m.set_match_slot(A, 4);
+    m.rename_set(A, "landscape/x").unwrap();
+    idle_long(&mut m);
+    let both = [(A.to_string(), 4), ("landscape/x".to_string(), 4)];
+    assert_eq!(saved_slots(&m), both);
+    let (root, settings) = (m.root.clone().unwrap(), m.settings.clone());
+    let mut m = AppModel::new(settings, None, session());
+    m.open_folder(root);
+    idle_long(&mut m);
+    assert_eq!(m.match_slot_start(&view(&m, A)), 4, "not saved: still a");
+}
+
+#[test]
+fn a_reload_drops_the_swap_it_discards() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    m.match_menu = [(A.to_string(), 4), (B.to_string(), 6)].into();
+    m.select_target(SetTarget::view(&view(&m, A)));
+    let (selection, menus) = (m.selection.clone(), m.match_menu.clone());
+    swap_held(&mut m);
+    m.reload_documents();
+    land(&mut m);
+    assert_eq!(shown(&m, ROCK), A, "premise: the saved names");
+    assert_eq!(m.selection, selection);
+    assert_eq!(m.match_menu, menus);
+}
+
+/// **Export set** names a set by its key: off while the set waits for its new one, and moved along by a rename.
+#[test]
+fn export_set_follows_the_set() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    let key = view(&m, A).key;
+    swap_held(&mut m);
+    m.export_sets([key.clone()].into(), "Export set landscape/a".into());
+    assert!(m.export_scope().is_none() && m.review.is_none());
+    assert_eq!(m.status_line, WAIT);
+    m.undo();
+    land(&mut m);
+    m.export_sets([key.clone()].into(), "Export set landscape/a".into());
+    let scope = |m: &AppModel| m.export_scope().map(|s| s.keys.clone());
+    assert_eq!(scope(&m), Some([key].into()), "premise: Review is open");
+    m.rename_set(A, "landscape/x").unwrap();
+    idle_long(&mut m);
+    let key = view(&m, "landscape/x").key;
+    assert_eq!(scope(&m), Some([key].into()));
+}

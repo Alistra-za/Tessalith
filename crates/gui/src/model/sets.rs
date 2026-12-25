@@ -6,7 +6,7 @@ use super::txst_map::{fill_from_records, link_slots, record_shared_sets};
 use super::AppModel;
 use crate::pgp::prefix::{
     active_matches, check_file_name, check_rel_path, derive_match_diffuse, is_path_key, output_rel,
-    prefix_of, slot_match_path, slot_suffixes, strip_lead,
+    prefix_of, slot_match_path, slot_suffixes, strip_lead, MATCH_KEYS,
 };
 use crate::pgp::settings::Settings;
 use crate::sets_doc::{DiffuseRecord, SetEntry, SetsDoc, TxstMap};
@@ -281,7 +281,7 @@ pub fn card_title(
     names.short(slot)
 }
 
-/// One row of the Matching header, or one choice of its + menu (F1 spec §3.2): slot number, slot name, path (stored
+/// One row of the Match row, or one choice of the + menu (F1 spec §3.2): slot number, slot name, path (stored
 /// form, no `.dds`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotMatch {
@@ -290,39 +290,36 @@ pub struct SlotMatch {
     pub path: String,
 }
 
-/// Why Edit match… is off on a set the editor shows no JSON panel for (no Matching group to open).
+/// Why Edit match… is off on a set the editor shows no JSON panel for (no Match row).
 pub const EDIT_MATCH_OFF: &str =
     "This set has no PGPatcher JSON settings, so it has no match rules";
 
-/// The field Edit match… focuses: the first Matching row (`match<N>`), else `match`, which no field answers to, so the
-/// group opens and nothing takes focus.
-pub fn edit_match_field(v: &SetView) -> String {
-    match slot_matches(v).0.first() {
+/// The field Edit match… focuses: the first match's path box (`match<N>`, a pending Diffuse included), else `match`, the
+/// + that adds one.
+pub fn edit_match_field(m: &AppModel, v: &SetView) -> String {
+    match m.match_rows(v).first() {
         Some(m) => format!("match{}", m.n),
         None => "match".to_string(),
     }
 }
 
-/// The Matching header of `v`: its active slot matches plus the empty rows (`matchN = ""`, N ≥ 2: added by + and not
-/// filled in yet; `match1 = ""` is the diffuse turned off), and the + menu, which offers slots 3–8 without a row. A
-/// slot the set fills starts from `slot_match_path` (DECISIONS V1); any other starts empty (owner, 2026-10-12).
-pub fn slot_matches(v: &SetView) -> (Vec<SlotMatch>, Vec<SlotMatch>) {
+/// Whether slot `n` (1 to 8) of `v` has a row in `slot_matches`. The set editor asks each frame, so it allocates nothing.
+pub(super) fn has_match_row(v: &SetView, n: u8) -> bool {
+    let filled = |s: &str| !s.trim().is_empty();
+    match v.settings.get(MATCH_KEYS[usize::from(n - 1)]) {
+        None => n == 1 && v.derived_match.as_deref().is_some_and(filled),
+        Some(Value::String(s)) => n != 1 || filled(s),
+        Some(_) => false,
+    }
+}
+
+/// The stored matches of `v`: its active slot matches plus the empty rows (`matchN = ""`, N ≥ 2: added by + and not
+/// filled in yet; `match1 = ""` is the diffuse turned off). `AppModel::match_rows` adds the pending Diffuse row.
+pub fn slot_matches(v: &SetView) -> Vec<SlotMatch> {
     let derived = v.derived_match.as_deref().unwrap_or("");
-    let filled: Vec<SlotKind> = v
-        .slots
-        .iter()
-        .filter(|(_, f)| f.is_filled())
-        .map(|(k, _)| *k)
-        .collect();
-    let name = |n: u8| match filled.iter().find(|k| k.slot_number() == Some(n)) {
-        Some(k) => v.slot_text(*k).to_string(),
-        None if n == 1 => SlotKind::Diffuse.label().to_string(),
-        None if n == 2 => SlotKind::Normal.label().to_string(),
-        None => format!("Slot {n}"),
-    };
     let empty = (2..=8u8).filter(|n| {
         v.settings
-            .get(&format!("match{n}"))
+            .get(MATCH_KEYS[usize::from(n - 1)])
             .and_then(Value::as_str)
             .is_some_and(|s| s.trim().is_empty())
     });
@@ -331,28 +328,43 @@ pub fn slot_matches(v: &SetView) -> (Vec<SlotMatch>, Vec<SlotMatch>) {
         .chain(empty.map(|n| (n, String::new())))
         .map(|(n, path)| SlotMatch {
             n,
-            slot: name(n),
+            slot: v.slot_name(n).to_string(),
             path,
         })
         .collect();
     active.sort_by_key(|a| a.n);
-    let add = (3..=8u8)
-        .filter(|n| !active.iter().any(|a| a.n == *n))
+    active
+}
+
+/// The slots 1 to 8 of `v` without a row in `slot_matches`, which + offers. The diffuse starts from the derived path,
+/// any other slot the set fills from `slot_match_path` (DECISIONS V1), the rest empty (owner, 2026-10-12).
+pub fn free_slots(v: &SetView) -> Vec<SlotMatch> {
+    let derived = v.derived_match.as_deref().unwrap_or("");
+    let filled: Vec<SlotKind> = v
+        .slots
+        .iter()
+        .filter(|(_, f)| f.is_filled())
+        .map(|(k, _)| *k)
+        .collect();
+    // Prefilled only when PGPatcher's slot-N list strips the suffix, so its prefix is sdc's (controller ruling): `_s` in
+    // slot 8 would split it, so that row starts empty.
+    let path = |n: u8| {
+        filled
+            .iter()
+            .find(|k| {
+                k.slot_number() == Some(n)
+                    && slot_suffixes(n).contains(&format!("_{}", k.suffix()).as_str())
+            })
+            .map_or_else(String::new, |k| slot_match_path(derived, k.suffix()))
+    };
+    (1..=8u8)
+        .filter(|n| !has_match_row(v, *n))
         .map(|n| SlotMatch {
             n,
-            slot: name(n),
-            // Prefilled only when PGPatcher's slot-N list strips the suffix, so its prefix is sdc's (controller
-            // ruling): `_s` in slot 8 would split it, so that row starts empty.
-            path: filled
-                .iter()
-                .find(|k| {
-                    k.slot_number() == Some(n)
-                        && slot_suffixes(n).contains(&format!("_{}", k.suffix()).as_str())
-                })
-                .map_or_else(String::new, |k| slot_match_path(derived, k.suffix())),
+            slot: v.slot_name(n).to_string(),
+            path: if n == 1 { derived.to_string() } else { path(n) },
         })
-        .collect();
-    (active, add)
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -884,7 +896,11 @@ impl SetView {
 
     /// [`slot_name`] for this set: the cards' names for a set that writes a PGPatcher entry. Advanced Skin names its
     /// slots 3 and 8 in a set that writes none too (Notes NZ5, NZ6), where the Meshes tab's names are another shader's.
+    /// Slot 6 holding an RFAOS pack is RFAOS in any set (Note HE1).
     pub fn slot_name(&self, n: u8) -> &'static str {
+        if n == 6 && self.rfaos {
+            return self.slot_text(SlotKind::Rmaos);
+        }
         let names = self.slot_names();
         let cards = self.json || (names == SlotNames::Skin && matches!(n, 3 | 8));
         slot_name(cards.then_some(names), n)
@@ -1668,7 +1684,8 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
     for (i, e) in entries.iter().enumerate() {
         first_of.entry(fold_id(&e.id)).or_insert(i);
     }
-    let first_entry = |id: &str| first_of.get(&fold_id(id)).map(|&i| &entries[i]);
+    // A set whose rename waits for its plan has its entry under the new id.
+    let first_entry = |id: &str| first_of.get(&fold_id(m.doc_id(id))).map(|&i| &entries[i]);
     let order = m.sets_doc.as_ref().map(|d| d.order()).unwrap_or_default();
 
     let (shown, hidden): (Vec<&SetItem>, Vec<&SetItem>) = m
@@ -1680,7 +1697,7 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
         .map(|s| fold_id(&set_id(&root, &s.key)))
         .collect();
     let mut views: Vec<SetView> = shown.iter().map(|s| base_view(m, &root, s)).collect();
-    let mut seen: HashSet<String> = views.iter().map(|v| fold_id(&v.id)).collect();
+    let mut seen: HashSet<String> = views.iter().map(|v| fold_id(m.doc_id(&v.id))).collect();
     // Created sets that have no members yet, and entries whose files have all gone (spec §7.1: shown as missing,
     // never silently dropped). Note GY5: an entry that says nothing about a hidden set is neither.
     for e in entries.iter() {
@@ -1703,7 +1720,7 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
     let own = |from: &str| {
         own_slots
             .iter()
-            .find(|(id, _)| same_id(id, from))
+            .find(|(id, _)| same_id(m.doc_id(id), from))
             .map(|(_, s)| s.clone())
     };
     let lender_borrow = |id: &str, n: u8| first_entry(id).and_then(|e| e.borrow.get(&n).cloned());
@@ -2154,6 +2171,21 @@ fn set_match(v: &mut SetView, diffuse: Option<&str>) {
     v.match_from = from;
 }
 
+/// `v` as the next plan gives it with the setting `key` at `value` and its own diffuse read as `read`: the settings, the
+/// derived match and the output prefix.
+pub(super) fn proposed_view(v: &SetView, key: &str, value: Option<Value>, read: &str) -> SetView {
+    let mut v = v.clone();
+    match value {
+        Some(value) => v.settings.insert(key.into(), value),
+        None => v.settings.remove(key),
+    };
+    set_match(&mut v, Some(read));
+    let prefix = prefix_of(&v.settings, v.derived_match.as_deref().unwrap_or(""));
+    v.prefix_error = prefix.as_ref().err().map(|e| e.0.clone());
+    v.prefix = prefix.ok();
+    v
+}
+
 /// PBR, derived match, prefix.
 fn finish_view(m: &AppModel, v: &mut SetView) {
     let diffuse = match v.slots.get(&SlotKind::Diffuse) {
@@ -2259,6 +2291,7 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
     // rebuilds every view too: a link reads another set's output path, and the splice does not know which sets it
     // reads; upgrade when a splice can name the sets a link reads.
     if card_moves
+        || m.renaming().is_some()
         || scope.len() > 32
         || entries
             .iter()
@@ -3559,9 +3592,14 @@ impl AppModel {
         self.set_of_item(item).map(|v| v.key)
     }
 
-    /// Whether the set edits and the project settings saved at once are taken: not while either project file is
-    /// read-only (Note PV: nothing is planned or saved while `sdc.toml` can't be used).
+    /// Whether the set edits are taken: `project_editable`, and no set's new id waits for its plan (`renaming`).
     pub(crate) fn sets_editable(&self) -> bool {
+        self.renaming().is_none() && self.project_editable()
+    }
+
+    /// Whether the project settings saved at once are taken: not while either project file is read-only (Note PV:
+    /// nothing is planned or saved while `sdc.toml` can't be used).
+    pub(super) fn project_editable(&self) -> bool {
         !self.toml_unusable() && self.sets_doc.as_ref().is_some_and(|d| !d.read_only())
     }
 
@@ -3978,7 +4016,7 @@ impl AppModel {
             .cloned()
     }
 
-    fn is_packed(&self, item: &str) -> bool {
+    pub(super) fn is_packed(&self, item: &str) -> bool {
         self.item(item).is_some_and(|i| i.kind == ItemKind::Packed)
     }
 
@@ -4750,10 +4788,13 @@ impl AppModel {
             ));
         }
         let (a, b) = (v.id, new_id);
-        // TA31: the Also export opt-out (`[export] skip`, set ids) follows, in the same step.
-        self.edit_docs(&format!("Rename {a}"), None, true, move |p, s| {
-            s.rename_set(&a, &b);
-            p.rename_skip_also(&a, &b);
+        let label = format!("Rename {a}");
+        self.rename_edit(&label, vec![(a.clone(), b.clone())], |m| {
+            // TA31: the Also export opt-out (`[export] skip`, set ids) follows, in the same step.
+            m.edit_docs(&label, None, true, |p, s| {
+                s.rename_set(&a, &b);
+                p.rename_skip_also(&a, &b);
+            });
         });
         Ok(())
     }
@@ -4782,6 +4823,10 @@ impl AppModel {
     /// there is no such set, the project file takes no edit, or the edit must wait for the plan (`share_wait`; a toast
     /// says so).
     fn delete_counted(&mut self, id: &str) -> Option<Deleted> {
+        if let Some(why) = self.renaming() {
+            self.messages.notify(super::messages::Severity::Info, why);
+            return None;
+        }
         if !self.sets_editable() {
             return None;
         }
@@ -5086,7 +5131,13 @@ impl AppModel {
     /// Why the sets take no edit, when they do not (the set edits' disabled reason): `None` exactly when
     /// `sets_editable()`. Every greyed set control shows this, never the banner (Note FN3).
     pub fn sets_read_only_reason(&self) -> Option<String> {
-        if self.sets_editable() {
+        self.project_read_only_reason()
+            .or_else(|| self.renaming().map(String::from))
+    }
+
+    /// Why the project settings saved at once take no edit: `None` exactly when `project_editable()`.
+    pub(crate) fn project_read_only_reason(&self) -> Option<String> {
+        if self.project_editable() {
             return None;
         }
         if let Some(why) = self.toml_read_only_reason() {
@@ -5100,6 +5151,9 @@ impl AppModel {
 
     /// The refusal of a set edit that finds `sets_editable()` false.
     pub(super) fn sets_refusal(&self) -> String {
+        if self.project_editable() {
+            return self.renaming().unwrap_or_default().into();
+        }
         self.toml_read_only_reason()
             .unwrap_or_else(|| READ_ONLY.into())
     }
@@ -5611,7 +5665,7 @@ impl AppModel {
         });
     }
 
-    /// A Match on this click (`matchN` of set `set`) as a step of its own (final wave Group 4): a discrete toggle never
+    /// A click that turns a match on or off (`matchN` of set `set`) as a step of its own (final wave Group 4): it never
     /// merges with the edit before it, as `set_json_value` does per set and key for typing, so one Undo takes back one
     /// click.
     pub fn toggle_match(&mut self, set: &str, key: &str, v: Option<Value>) {
@@ -5642,15 +5696,16 @@ impl AppModel {
         if slot.is_some_and(|n| self.slot_locked(set, n)) {
             return;
         }
+        let set = set.to_string();
         let replan = replans(key);
         let v = match v {
             Some(Value::String(t)) if is_path_key(key) => Some(Value::from(strip_lead(&t))),
             v => v,
         };
-        let (s_id, k) = (set.to_string(), key.to_string());
+        let k = key.to_string();
         let merge = super::history::merge_key(v.as_ref(), format!("{set}:{key}"));
         self.edit_docs(&format!("Change {key}"), merge, replan, move |_, d| {
-            d.set_value(&s_id, &k, v)
+            d.set_value(&set, &k, v)
         });
         if !replan {
             self.replan_shared_slot(slot);

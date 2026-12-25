@@ -471,7 +471,7 @@ fn fix_path_on_a_key_less_set_opens_that_set_and_its_field() {
 }
 
 #[test]
-fn fix_path_reopens_matching_inside_a_collapsed_landscape_panel() {
+fn fix_path_on_a_match_leaves_a_collapsed_landscape_panel_closed() {
     use sdc_gui::ui::cs_pbr::PGP_PANEL;
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_ready(d.path());
@@ -485,13 +485,13 @@ fn fix_path_reopens_matching_inside_a_collapsed_landscape_panel() {
     m.select_set(&key);
     let mut h = harness(m);
     h.run();
-    for heading in ["Matching", PGP_PANEL] {
-        h.get_by_label(heading).scroll_to_me();
-        h.run();
-        h.get_by_label(heading).click();
-        h.run();
-    }
-    assert!(h.query_by_label("Matching").is_none());
+    const INSIDE: &str = "Advanced TruePBR settings";
+    h.get_by_label(PGP_PANEL).scroll_to_me();
+    h.run();
+    h.get_by_label(INSIDE);
+    h.get_by_label(PGP_PANEL).click();
+    h.run();
+    assert!(h.query_by_label(INSIDE).is_none(), "premise: collapsed");
     h.get_by_label("Fix path").scroll_to_me();
     h.run();
     h.get_by_label("Fix path").click();
@@ -502,6 +502,7 @@ fn fix_path_reopens_matching_inside_a_collapsed_landscape_panel() {
         .query_all_by_role(egui::accesskit::Role::TextInput)
         .any(|n| n.accesskit_node().is_focused()
             && n.accesskit_node().value().as_deref() == Some(bad)));
+    assert!(h.query_by_label(INSIDE).is_none(), "the match is above it");
 }
 
 /// P13: a path that blocks goes to its set and focuses the field that holds it.

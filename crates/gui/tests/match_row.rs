@@ -1,0 +1,2449 @@
+//! The set editor's **+** beside the Match menu: which slots it offers, what a pick stores, and where the menu goes.
+use crate::support;
+use eframe::egui::{self, accesskit::Role, Key, Modifiers};
+use egui_kittest::kittest::{NodeT as _, Queryable};
+use egui_kittest::Harness;
+use engine::config::Subtype;
+use sdc_gui::model::input_name::MatchPick;
+use sdc_gui::model::pbr_export::json_entries;
+use sdc_gui::model::sets::{free_slots, views, DropChoice, DropOutcome, SetView};
+use sdc_gui::model::{AppModel, Selection, SetTarget};
+use sdc_gui::pgp::writer::{document, entry_node, to_text};
+use sdc_gui::sets_doc::TxstMap;
+use sdc_gui::ui::State;
+use serde_json::{json, Value};
+use std::path::Path;
+use support::*;
+
+type H = Harness<'static, (AppModel, State)>;
+
+const ROCK: &str = "landscape/rock01";
+const ADD: &str = "Add a match";
+const EMPTY_ROW: &str = "this row matches nothing until a path is entered";
+
+fn view(m: &AppModel, id: &str) -> SetView {
+    views(m)
+        .iter()
+        .find(|v| v.id == id)
+        .unwrap_or_else(|| panic!("no set {id}"))
+        .clone()
+}
+
+fn select(m: &mut AppModel, id: &str) {
+    let t = SetTarget::view(&view(m, id));
+    m.select_target(t);
+}
+
+/// The app on `m` with set `id` selected.
+fn harness(mut m: AppModel, id: &str) -> H {
+    select(&mut m, id);
+    harness_as_is(m)
+}
+
+fn harness_as_is(m: AppModel) -> H {
+    harness_in(m, State::default())
+}
+
+fn harness_in(m: AppModel, state: State) -> H {
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1600.0, 1400.0))
+        .build_ui_state(
+            |ui, (m, s): &mut (AppModel, State)| sdc_gui::ui::draw_with(ui, m, s),
+            (m, state),
+        );
+    h.run();
+    h
+}
+
+fn settle(h: &mut H) {
+    h.step();
+    idle(&mut h.state_mut().0);
+    h.run();
+}
+
+fn show(h: &mut H, id: &str) {
+    select(&mut h.state_mut().0, id);
+    h.run();
+}
+
+fn add_button(h: &H) -> Option<egui_kittest::Node<'_>> {
+    h.query_by_role_and_label(Role::Button, ADD)
+}
+
+fn open_add(h: &mut H) {
+    add_button(h).expect("the + button").click();
+    h.run();
+}
+
+/// What the open + menu offers.
+fn offered(h: &H) -> Vec<String> {
+    h.query_all_by_role(Role::Button)
+        .filter_map(|n| n.accesskit_node().label())
+        .filter(|l| l.as_bytes()[..].first().is_some_and(u8::is_ascii_digit) && l.contains(" · "))
+        .collect()
+}
+
+/// Opens +, reads what it offers and closes it.
+fn offers(h: &mut H) -> Vec<String> {
+    open_add(h);
+    let o = offered(h);
+    h.key_press(Key::Escape);
+    h.run();
+    o
+}
+
+fn pick(h: &mut H, entry: &str) {
+    open_add(h);
+    h.get_by_role_and_label(Role::Button, entry).click();
+    settle(h);
+}
+
+fn setting(h: &H, id: &str, key: &str) -> Option<Value> {
+    view(&h.state().0, id).settings.get(key).cloned()
+}
+
+fn steps(h: &H) -> usize {
+    h.state().0.history.undo.len()
+}
+
+/// Both project documents as text.
+fn documents(h: &H) -> (String, String) {
+    let m = &h.state().0;
+    (
+        m.project.as_ref().unwrap().text(),
+        m.sets_doc.as_ref().unwrap().text(),
+    )
+}
+
+/// The value of the row's path box for slot `slot`, `None` when there is no such row.
+fn path_box(h: &H, slot: &str) -> Option<String> {
+    h.query_by_role_and_label(Role::TextInput, &format!("{slot} match path"))
+        .map(|n| n.accesskit_node().value().unwrap_or_default())
+}
+
+#[test]
+fn plus_offers_one_to_eight_with_the_sets_names() {
+    let d = tempfile::tempdir().unwrap();
+    let m = pbr_opened_plain(d.path());
+    assert_eq!(
+        view(&m, ROCK).shader.as_ref().map(|p| p.shader),
+        Some(engine::shader::Shader::Pbr),
+        "premise"
+    );
+    let mut h = harness(m, ROCK);
+    assert_eq!(
+        offers(&mut h),
+        [
+            "2 · Normal",
+            "3 · Emissive",
+            "4 · Height",
+            "5 · Cubemap",
+            "6 · RMAOS",
+            "7 · Coat normal / Fuzz",
+            "8 · Subsurface / Coat diffuse",
+        ]
+    );
+    pick(&mut h, "2 · Normal");
+    assert_eq!(
+        setting(&h, ROCK, "match2"),
+        Some(json!(r"landscape\rock01_n")),
+        "a slot the set fills starts from its path"
+    );
+}
+
+/// The button's own check agrees with the menu: a string is a row in slots 2 to 8, blank or not; any other value and a
+/// blank `match1` are none.
+#[test]
+fn plus_shows_while_a_slot_has_no_row() {
+    let d = tempfile::tempdir().unwrap();
+    let m = pbr_opened_plain(d.path());
+    let mut h = harness(m, ROCK);
+    let set = |h: &mut H, key: &'static str, v: Option<Value>| {
+        h.state_mut()
+            .0
+            .edit_docs("t", None, true, |_, s| s.set_value(ROCK, key, v));
+        settle(h);
+    };
+    for (key, v) in [
+        ("match2", "a"),
+        ("match3", ""),
+        ("match4", "  "),
+        ("match5", "b"),
+        ("match6", "c"),
+        ("match7", "d"),
+    ] {
+        set(&mut h, key, Some(json!(v)));
+    }
+    assert_eq!(offers(&mut h), ["8 · Subsurface / Coat diffuse"]);
+    set(&mut h, "match8", Some(json!("e")));
+    assert!(add_button(&h).is_none(), "every slot has a row");
+    set(&mut h, "match1", Some(json!(" ")));
+    assert_eq!(offers(&mut h), ["1 · Diffuse"]);
+    set(&mut h, "match1", None);
+    assert!(add_button(&h).is_none(), "match1 is the derived path again");
+    set(&mut h, "match4", None);
+    assert_eq!(offers(&mut h), ["4 · Height"]);
+}
+
+#[test]
+fn a_removed_diffuse_match_can_be_added_again() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.set_json_value(ROCK, "match1", Some(json!("")));
+    idle(&mut m);
+    let mut h = harness(m, ROCK);
+    pick(&mut h, "1 · Diffuse");
+    assert_eq!(setting(&h, ROCK, "match1"), None, "derived, not stored");
+    let m = &mut h.state_mut().0;
+    m.set_input_name(ROCK, "textures/landscape/rock02").unwrap();
+    idle(m);
+    let (_, e) = json_entries(m)
+        .into_iter()
+        .find(|(v, _)| v.id == "landscape/rock02")
+        .expect("the renamed set's entry");
+    assert_eq!(
+        entry_node(&e).to_value()["match1"],
+        json!(r"landscape\rock02.dds"),
+        "the match follows the name"
+    );
+}
+
+#[test]
+fn plus_puts_the_menu_on_that_slot_and_renames_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    let saved = tempfile::tempdir().unwrap();
+    let gui_toml = saved.path().join("gui.toml");
+    m.settings_path = Some(gui_toml.clone());
+    let mut h = harness(m, ROCK);
+    h.get_by_value("Match 2");
+    let (toml, _) = documents(&h);
+    pick(&mut h, "6 · RMAOS");
+    h.get_by_value("Match 6");
+    assert_eq!(documents(&h).0, toml, "[inputs] and the rest of sdc.toml");
+    assert_eq!(
+        h.state().0.input_name_of(ROCK).as_deref(),
+        Some("textures/landscape/rock01")
+    );
+    // A new session on the same folder, with the settings file the first one wrote.
+    let mut m = pbr_opened_plain(d.path());
+    m.settings = sdc_gui::settings::GuiSettings::load(&gui_toml).0;
+    assert!(!view(&m, ROCK).settings.contains_key("match6"), "premise");
+    harness(m, ROCK).get_by_value("Match 6");
+}
+
+/// `m/rock01`, an Advanced Skin set with an RFAOS pack, and `m/lava`, a PBR set with an RMAOS one.
+fn skin_and_pbr(dir: &Path) -> AppModel {
+    let r = dir.join("m");
+    std::fs::create_dir_all(&r).unwrap();
+    for f in ["rock01", "rock01_rfaos", "rock01_wet", "rock01_detail_n"] {
+        colour(&r.join(format!("{f}.png")), 90);
+    }
+    for f in ["lava", "lava_n", "lava_rmaos"] {
+        colour(&r.join(format!("{f}.png")), 120);
+    }
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(dir.join("export")),
+        ..Default::default()
+    };
+    let mut m = AppModel::new(settings, None, session());
+    m.accept = engine::policy::AcceptSuggestions::None;
+    m.open_folder(dir.to_path_buf());
+    idle(&mut m);
+    m
+}
+
+const LAVA: &str = "m/lava";
+
+/// `skin_and_pbr` with `m/lava` borrowing the skin set's RFAOS pack.
+fn lava_with_an_rfaos(dir: &Path) -> AppModel {
+    let mut m = skin_and_pbr(dir);
+    let rfaos = "m/rock01_rfaos.png";
+    if let DropOutcome::AskReplace { kind, existing } =
+        m.drop_choice(rfaos, LAVA, DropChoice::Share)
+    {
+        m.drop_replace(rfaos, LAVA, DropChoice::Share, kind, &existing)
+            .unwrap();
+    }
+    // Without a pack of its own the set needs the pick to stay PBR.
+    m.set_shader(LAVA, Some(engine::shader::Shader::Pbr));
+    idle(&mut m);
+    let lava = view(&m, LAVA);
+    assert!(lava.json && lava.rfaos, "premise: {lava:?}");
+    m
+}
+
+#[test]
+fn an_rfaos_slot_6_has_one_name() {
+    const SKIN: &str = "m/rock01";
+    let d = tempfile::tempdir().unwrap();
+    let m = lava_with_an_rfaos(d.path());
+    let lava = view(&m, LAVA);
+    let six = |v: &SetView| free_slots(v).into_iter().find(|a| a.n == 6).map(|a| a.slot);
+    assert_eq!(six(&lava).as_deref(), Some("RFAOS"));
+    let skin = view(&m, SKIN);
+    assert!(skin.skin && !skin.json && skin.rfaos, "premise");
+    let mut h = harness(m, LAVA);
+    assert!(offers(&mut h).contains(&"6 · RFAOS".to_string()));
+    h.get_by_value("Match 2").click();
+    h.run();
+    h.get_by_label("Match 6 · RFAOS");
+    h.key_press(Key::Escape);
+    h.run();
+    show(&mut h, SKIN);
+    assert!(add_button(&h).is_none(), "a skin set writes no entry");
+    h.get_by_label("Slot commands…").click();
+    h.run();
+    h.get_by_label("Slot 6 (RFAOS)");
+    // Its own pack is an RMAOS.
+    let d = tempfile::tempdir().unwrap();
+    let rock = view(&pbr_opened_plain(d.path()), ROCK);
+    assert_eq!(rock.slot_name(6), "RMAOS");
+    assert_eq!(six(&rock).as_deref(), Some("RMAOS"));
+}
+
+#[test]
+fn a_slot_without_a_path_is_a_stored_empty_row() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(pbr_opened_plain(d.path()), ROCK);
+    let before = steps(&h);
+    pick(&mut h, "3 · Emissive");
+    assert_eq!(setting(&h, ROCK, "match3"), Some(json!("")));
+    assert_eq!(steps(&h), before + 1);
+    let m = &mut h.state_mut().0;
+    m.save().unwrap();
+    m.open_folder(m.root.clone().unwrap());
+    idle(m);
+    show(&mut h, ROCK);
+    assert_eq!(path_box(&h, "Emissive").as_deref(), Some(""));
+    assert!(!offers(&mut h).contains(&"3 · Emissive".to_string()));
+    h.state_mut().0.open_problems(None);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Remove match")
+        .click();
+    settle(&mut h);
+    assert_eq!(setting(&h, ROCK, "match3"), None);
+    assert!(offers(&mut h).contains(&"3 · Emissive".to_string()));
+}
+
+/// Created sets with no files and one JSON setting, so they show the JSON panel and have no derived diffuse path.
+fn with_empty_sets(dir: &Path, ids: &[&str]) -> AppModel {
+    let mut m = pbr_opened(dir);
+    for id in ids {
+        m.edit_docs("t", None, true, |_, s| {
+            s.create_set(id);
+            s.set_value(id, "roughness_scale", Some(json!(0.5)));
+        });
+    }
+    idle(&mut m);
+    for id in ids {
+        let v = view(&m, id);
+        assert!(v.derived_match.is_none() && !v.json, "premise: {v:?}");
+    }
+    m
+}
+
+#[test]
+fn diffuse_without_a_derived_path_is_pending() {
+    const A: &str = "landscape/a";
+    const B: &str = "landscape/b";
+    const DIFFUSE: &str = "1 · Diffuse";
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(with_empty_sets(d.path(), &[A, B]), A);
+    let count = |h: &mut H| offers(h).iter().filter(|o| *o == DIFFUSE).count();
+    assert_eq!(count(&mut h), 1);
+    assert_eq!(path_box(&h, "Diffuse"), None);
+    let (docs, before) = (documents(&h), steps(&h));
+
+    pick(&mut h, DIFFUSE);
+    assert_eq!(path_box(&h, "Diffuse").as_deref(), Some(""));
+    h.get_by_label(EMPTY_ROW);
+    assert_eq!(count(&mut h), 0, "it has its row");
+    show(&mut h, B);
+    assert_eq!(path_box(&h, "Diffuse"), None, "another set");
+    assert_eq!(count(&mut h), 1, "another set");
+    show(&mut h, A);
+    assert_eq!(path_box(&h, "Diffuse").as_deref(), Some(""));
+
+    stop(&mut h, "Diffuse");
+    assert_eq!(path_box(&h, "Diffuse"), None);
+    assert_eq!(count(&mut h), 1);
+    assert_eq!(documents(&h), docs, "neither + nor × writes");
+    assert_eq!(steps(&h), before);
+
+    pick(&mut h, DIFFUSE);
+    h.get_by_role_and_label(Role::TextInput, "Diffuse match path")
+        .focus();
+    h.run();
+    h.event(egui::Event::Text(r"landscape\typed.dds".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert_eq!(setting(&h, A, "match1"), Some(json!(r"landscape\typed")));
+    assert_eq!(steps(&h), before + 1);
+    h.state_mut().0.undo();
+    settle(&mut h);
+    assert_eq!(setting(&h, A, "match1"), None);
+    assert_eq!(
+        path_box(&h, "Diffuse"),
+        None,
+        "a stored row leaves nothing pending"
+    );
+
+    // Redo brings the path back past a new pending row, and ends it.
+    pick(&mut h, DIFFUSE);
+    h.state_mut().0.redo();
+    settle(&mut h);
+    assert_eq!(path_box(&h, "Diffuse").as_deref(), Some(r"landscape\typed"));
+    h.state_mut().0.undo();
+    settle(&mut h);
+    assert_eq!(path_box(&h, "Diffuse"), None, "Redo stored a path");
+
+    // Another project with a set of the same id.
+    pick(&mut h, DIFFUSE);
+    assert_eq!(path_box(&h, "Diffuse").as_deref(), Some(""));
+    let d2 = tempfile::tempdir().unwrap();
+    let mut other = with_empty_sets(d2.path(), &[A]);
+    other.save().unwrap();
+    let m = &mut h.state_mut().0;
+    m.open_folder(other.root.clone().unwrap());
+    idle(m);
+    show(&mut h, A);
+    assert_eq!(path_box(&h, "Diffuse"), None, "another project");
+    assert_eq!(count(&mut h), 1, "another project");
+}
+
+/// A pending row and the menu's slot belong to their set: another set that takes the id gets neither.
+#[test]
+fn a_deleted_set_takes_its_pending_match_and_its_menu_along() {
+    const A: &str = "landscape/a";
+    const B: &str = "landscape/b";
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(with_empty_sets(d.path(), &[A, B]), A);
+    pick(&mut h, "1 · Diffuse");
+    assert!(h.state().0.match_menu.contains_key(A), "premise");
+    let m = &mut h.state_mut().0;
+    assert!(m.delete_set(A));
+    // At once: the plan of the delete has not landed.
+    m.rename_set(B, A).unwrap();
+    idle(m);
+    assert!(!m.match_menu.contains_key(A));
+    show(&mut h, A);
+    assert_eq!(path_box(&h, "Diffuse"), None);
+    assert!(offers(&mut h).contains(&"1 · Diffuse".to_string()));
+
+    // A set of files, whose entry-less id goes with the plan. The other sets keep their slots.
+    show(&mut h, "landscape/a");
+    show(&mut h, ROCK);
+    assert!(h.state().0.match_menu.contains_key(ROCK), "premise");
+    let m = &mut h.state_mut().0;
+    m.set_json_value(A, "roughness_scale", Some(json!(0.25)));
+    idle(m);
+    assert!(
+        m.match_menu.contains_key(ROCK),
+        "an edit ends no live set's"
+    );
+    assert!(m.delete_set(ROCK));
+    idle(m);
+    assert!(!m.match_menu.contains_key(ROCK));
+}
+
+/// The fast re-plan and the full plan of an edit elsewhere each keep the pending row and the menus' slots.
+#[test]
+fn a_plan_of_another_edit_keeps_the_pending_match_and_the_menus() {
+    use sdc_gui::worker::WorkerMsg;
+    const A: &str = "landscape/a";
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(with_empty_sets(d.path(), &[A]), ROCK);
+    show(&mut h, A);
+    pick(&mut h, "1 · Diffuse");
+    let kept = |m: &AppModel| {
+        m.pending_diffuse.contains(A)
+            && m.match_menu.get(A) == Some(&1)
+            && m.match_menu.contains_key(ROCK)
+    };
+    let m = &mut h.state_mut().0;
+    assert!(kept(m), "premise");
+    m.hold_plan_results = true;
+    m.set_field("landscape/rock01.png", "mips.levels", json!(4));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut partials = 0;
+    while m.plan_wait() {
+        assert!(std::time::Instant::now() < end, "no partial plan");
+        m.poll();
+        for x in m.take_held() {
+            if matches!(x, WorkerMsg::Partial { .. }) {
+                m.handle_held(x);
+                partials += 1;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(partials > 0, "premise: a fast re-plan landed");
+    assert!(kept(m), "the fast re-plan");
+    m.hold_plan_results = false;
+    m.take_held();
+    m.replan();
+    idle(m);
+    assert!(kept(m), "the full plan");
+}
+
+#[test]
+fn a_reload_that_brings_a_path_ends_the_pending_match() {
+    const A: &str = "landscape/a";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_empty_sets(d.path(), &[A]);
+    m.save().unwrap();
+    let file = m.root.clone().unwrap().join("sdc-project.toml");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let mut h = harness(m, A);
+    pick(&mut h, "1 · Diffuse");
+    let reload = |h: &mut H, text: &str| {
+        std::fs::write(&file, text).unwrap();
+        h.state_mut().0.reload_documents();
+        settle(h);
+        show(h, A);
+    };
+    assert!(saved.contains("roughness_scale"), "premise: {saved}");
+    reload(&mut h, &saved);
+    assert_eq!(path_box(&h, "Diffuse").as_deref(), Some(""), "still open");
+    let line = "roughness_scale = 0.5";
+    reload(
+        &mut h,
+        &saved.replace(line, &format!("{line}\nmatch1 = 'landscape\\hand'")),
+    );
+    assert_eq!(path_box(&h, "Diffuse").as_deref(), Some(r"landscape\hand"));
+    reload(&mut h, &saved);
+    assert_eq!(path_box(&h, "Diffuse"), None);
+}
+
+/// A hand-written leading separator stays as it is until the path is edited.
+#[test]
+fn leaving_an_untouched_path_box_writes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_value(ROCK, "match2", Some(json!(r"\arch\eave_n")))
+    });
+    idle(&mut m);
+    let mut h = harness(m, ROCK);
+    assert_eq!(path_box(&h, "Normal").as_deref(), Some(r"\arch\eave_n"));
+    let (docs, before) = (documents(&h), steps(&h));
+    h.get_by_role_and_label(Role::TextInput, "Normal match path")
+        .focus();
+    h.run();
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert_eq!((documents(&h), steps(&h)), (docs, before));
+}
+
+/// The JSON editor names a set's slots as the set does; a delete section has no set and keeps the general names.
+#[test]
+fn the_json_editor_names_a_sets_slots_as_the_set_does() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = lava_with_an_rfaos(d.path());
+    m.set_json_value(LAVA, "match6", Some(json!(r"m\lava_rmaos")));
+    m.add_section("aaa_one");
+    m.open_json_editor();
+    idle(&mut m);
+    let mut h = harness_as_is(m);
+    let modes = |h: &H| -> Vec<String> {
+        h.query_all_by_role(Role::ComboBox)
+            .filter_map(|n| n.accesskit_node().value())
+            .filter(|v| v.starts_with("Match: "))
+            .collect()
+    };
+    assert_eq!(
+        modes(&h),
+        [
+            "Match: exact, slot 1 (Diffuse)",
+            "Match: exact, slot 6 (RFAOS)",
+            "Match: exact, slot 1 (diffuse)",
+        ]
+    );
+    h.query_all_by_label("+ key").next().unwrap().click();
+    h.run();
+    h.get_by_label("Match").click();
+    h.run();
+    h.get_by_label("Match: exact, slot 7 (Coat normal / Fuzz)");
+    h.key_press(Key::Escape);
+    h.run();
+    h.query_all_by_value("Match: exact, slot 1 (Diffuse)")
+        .next()
+        .unwrap()
+        .click();
+    h.run();
+    h.get_by_label("Match: exact, slot 3 (Emissive)");
+    h.key_press(Key::Escape);
+    h.run();
+    h.query_all_by_label("+ key").last().unwrap().click();
+    h.run();
+    h.get_by_label("Match: exact, slot 3 (glow)");
+}
+
+#[test]
+fn a_default_slot_is_never_saved() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(key_less_json_sets(d.path()), ROCK);
+    h.get_by_value("Match 2");
+    show(&mut h, "landscape/empty");
+    // Match 2 is in use now: the menu keeps what it showed.
+    let m = &mut h.state_mut().0;
+    m.set_json_value(ROCK, "match2", Some(json!(r"landscape\rock01_n")));
+    idle(m);
+    show(&mut h, ROCK);
+    h.get_by_value("Match 2");
+    assert!(h.state().0.settings.match_slots.is_empty());
+}
+
+#[test]
+fn plus_works_without_an_own_diffuse() {
+    const SET: &str = "landscape/empty";
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(key_less_json_sets(d.path()), SET);
+    assert!(
+        h.query_by_role_and_label(Role::TextInput, sdc_gui::ui::input_name::HINT)
+            .is_none(),
+        "premise: no name box"
+    );
+    let heading = outside_sets(&h, SET).rect();
+    let plus = add_button(&h).expect("the + button").rect();
+    assert!(
+        plus.left() >= heading.right() && heading.y_range().contains(plus.center().y),
+        "{plus:?} is not right of {heading:?}"
+    );
+    pick(&mut h, "4 · Height");
+    assert_eq!(setting(&h, SET, "match4"), Some(json!("")));
+}
+
+#[test]
+fn plus_is_off_while_a_document_is_read_only() {
+    for toml in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        if toml {
+            make_unusable(&mut m);
+        } else {
+            let root = m.root.clone().unwrap();
+            std::fs::write(root.join("sdc-project.toml"), "[").unwrap();
+            m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(&root));
+        }
+        let why = m.sets_read_only_reason().expect("read-only");
+        let mut h = harness(m, ROCK);
+        instant_tips(&h.ctx);
+        let said = |h: &H| h.query_all_by_label_contains(&why).count();
+        let (docs, before, quiet) = (documents(&h), steps(&h), said(&h));
+        let plus = add_button(&h).expect("the + button");
+        assert!(plus.accesskit_node().is_disabled(), "sdc.toml: {toml}");
+        plus.hover();
+        h.run();
+        h.run();
+        assert_eq!(said(&h), quiet + 1, "the reason on hover, sdc.toml: {toml}");
+        let at = add_button(&h).unwrap().rect().center();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        h.run();
+        assert!(offered(&h).is_empty(), "no menu, sdc.toml: {toml}");
+        assert_eq!((documents(&h), steps(&h)), (docs, before));
+        h.get_by_value("Match 2");
+    }
+}
+
+/// Types `to` over the whole path of the row's `slot`.
+fn type_path(h: &mut H, slot: &str, to: &str) {
+    draft_path(h, slot, to);
+    h.key_press(Key::Enter);
+    settle(h);
+}
+
+/// Types `to` in the path box of `slot`, which keeps the focus: nothing is committed.
+fn draft_path(h: &mut H, slot: &str, to: &str) {
+    let name = format!("{slot} match path");
+    let path = h.get_by_role_and_label(Role::TextInput, &name);
+    path.scroll_to_me();
+    path.focus();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.event(egui::Event::Text(to.into()));
+    h.run();
+}
+
+/// Clicks the × of the row's `slot`.
+fn stop(h: &mut H, slot: &str) {
+    h.get_by_role_and_label(Role::Button, &format!("Stop matching on {slot}"))
+        .click();
+    settle(h);
+}
+
+/// The settings of `id` whose key starts with "match".
+fn matches(h: &H, id: &str) -> Vec<(String, Value)> {
+    view(&h.state().0, id)
+        .settings
+        .into_iter()
+        .filter(|(k, _)| k.starts_with("match"))
+        .collect()
+}
+
+#[test]
+fn the_json_is_byte_equal() {
+    const WALL: &str = "arch/wall";
+    const LEAF: &str = "arch/leaf";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair(d.path());
+    m.set_json_value(WALL, "rename", Some(json!("kept")));
+    idle(&mut m);
+    let mut h = harness(m, WALL);
+    type_path(&mut h, "Diffuse", r"arch\brick");
+    pick(&mut h, "2 · Normal");
+    type_path(&mut h, "Normal", r"arch\brick_n.dds");
+    pick(&mut h, "5 · Cubemap");
+    type_path(&mut h, "Cubemap", r"textures\cubemaps\shiny_e");
+    pick(&mut h, "8 · Subsurface / Coat diffuse");
+    type_path(&mut h, "Subsurface / Coat diffuse", r"arch\brick_s");
+    pick(&mut h, "3 · Emissive");
+    show(&mut h, LEAF);
+    pick(&mut h, "2 · Normal");
+    stop(&mut h, "Diffuse");
+    let stored = |kv: &[(&str, &str)]| -> Vec<(String, Value)> {
+        kv.iter().map(|(k, v)| (k.to_string(), json!(v))).collect()
+    };
+    assert_eq!(
+        matches(&h, WALL),
+        stored(&[
+            ("match1", r"arch\brick"),
+            ("match2", r"arch\brick_n"),
+            ("match3", ""),
+            ("match5", r"textures\cubemaps\shiny_e"),
+            ("match8", r"arch\brick_s"),
+        ])
+    );
+    assert_eq!(setting(&h, WALL, "rename"), Some(json!("kept")));
+    assert_eq!(
+        matches(&h, LEAF),
+        stored(&[("match1", ""), ("match2", r"arch\leaf_n")])
+    );
+    let entries: Vec<_> = json_entries(&h.state().0)
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect();
+    // Recorded from the build before the Match row, where the Matching group and its + stored the same values.
+    assert_eq!(to_text(&document(&entries)), EXPORTED);
+}
+
+const EXPORTED: &str = r#"{
+  "$schema": "https://raw.githubusercontent.com/hakasapl/PGPatcher/main/schema/pbr.schema.json",
+  "default": {
+    "emissive": false,
+    "parallax": false,
+    "displacement_scale": 1.0,
+    "specular_level": 0.04,
+    "roughness_scale": 1.0,
+    "subsurface": false
+  },
+  "entries": [
+    {
+      "match2": "arch\\leaf_n.dds",
+      "slot1": "textures\\arch\\leaf.dds",
+      "slot2": "textures\\arch\\leaf_n.dds",
+      "slot6": "textures\\arch\\leaf_rmaos.dds"
+    },
+    {
+      "match1": "arch\\brick.dds",
+      "match2": "arch\\brick_n.dds",
+      "match5": "cubemaps\\shiny_e.dds",
+      "match8": "arch\\brick_s.dds",
+      "slot1": "textures\\pbr\\arch\\kept.dds",
+      "slot2": "textures\\pbr\\arch\\kept_n.dds",
+      "slot6": "textures\\pbr\\arch\\kept_rmaos.dds"
+    }
+  ]
+}
+"#;
+
+/// The Match row's path boxes: (accessible name, path), in reading order.
+fn boxes(h: &H) -> Vec<(String, String)> {
+    h.query_all_by_role(Role::TextInput)
+        .filter_map(|n| {
+            let n = n.accesskit_node();
+            let name = n.label().filter(|l| l.ends_with(" match path"))?;
+            Some((name, n.value().unwrap_or_default()))
+        })
+        .collect()
+}
+
+/// The scan's textures, each with its 0-based slot.
+fn known(m: &mut AppModel, textures: &[(&str, u16)]) {
+    m.set_known(sdc_gui::model::known_paths::KnownPaths {
+        textures: textures
+            .iter()
+            .map(|(p, slot)| (format!("{p}.dds"), 1 << slot))
+            .collect(),
+        ..Default::default()
+    });
+}
+
+/// What the ▾ of the row's `slot` lists; it stays open.
+fn open_textures(h: &mut H, slot: &str) -> Vec<String> {
+    h.get_by_role_and_label(Role::Button, &format!("Textures for {slot}"))
+        .click();
+    h.run();
+    h.query_all_by_role(Role::Button)
+        .filter_map(|n| n.accesskit_node().label())
+        .filter(|l| l.starts_with("textures/"))
+        .collect()
+}
+
+fn pick_texture(h: &mut H, slot: &str, path: &str) {
+    open_textures(h, slot);
+    h.get_by_role_and_label(Role::Button, path).click();
+    settle(h);
+}
+
+/// Types `name` in the set's name box, as the user renames a set.
+fn type_name(h: &mut H, name: &str) {
+    h.get_by_role_and_label(Role::TextInput, sdc_gui::ui::input_name::HINT)
+        .focus();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.event(egui::Event::Text(name.into()));
+    h.run();
+    h.key_press(Key::Enter);
+    settle(h);
+}
+
+#[test]
+fn the_match_row_lists_the_active_matches_with_their_names() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = lava_with_an_rfaos(d.path());
+    m.set_json_value(LAVA, "match2", Some(json!(r"m\lava_n")));
+    m.set_json_value(LAVA, "match6", Some(json!(r"m\lava_rfaos")));
+    idle(&mut m);
+    let mut h = harness(m, LAVA);
+    let row = |slot: &str, path: &str| (format!("{slot} match path"), path.to_string());
+    assert_eq!(
+        boxes(&h),
+        [
+            row("Diffuse", r"m\lava"),
+            row("Normal", r"m\lava_n"),
+            row("RFAOS", r"m\lava_rfaos"),
+        ],
+        "each once in the whole window"
+    );
+    for slot in ["Diffuse", "Normal", "RFAOS"] {
+        for name in [
+            format!("Textures for {slot}"),
+            format!("Stop matching on {slot}"),
+        ] {
+            h.get_by_role_and_label(Role::Button, &name);
+        }
+    }
+    assert!(h.query_by_label("Matching").is_none(), "the old group");
+    assert!(h.query_by_label_contains("Match on this").is_none());
+    instant_tips(&h.ctx);
+    h.get_by_label("Match").hover();
+    h.run();
+    h.run();
+    h.get_by_label("The entry applies when any of these matches.");
+}
+
+#[test]
+fn a_pick_in_the_match_row_never_renames() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.set_json_value(ROCK, "match2", Some(json!(r"landscape\rock01_n")));
+    idle(&mut m);
+    known(
+        &mut m,
+        &[
+            ("textures/landscape/rock02", 0),
+            ("textures/pbr/landscape/rock02", 0),
+            ("textures/landscape/rock02_n", 1),
+        ],
+    );
+    let mut h = harness(m, ROCK);
+    let (toml, before) = (documents(&h).0, steps(&h));
+
+    pick_texture(&mut h, "Normal", "textures/landscape/rock02_n");
+    assert_eq!(
+        setting(&h, ROCK, "match2"),
+        Some(json!(r"textures\landscape\rock02_n"))
+    );
+    assert_eq!(steps(&h), before + 1);
+    let exported = |h: &H| {
+        let all = json_entries(&h.state().0);
+        let (_, e) = all.into_iter().find(|(v, _)| v.id == ROCK).unwrap();
+        entry_node(&e).to_value()
+    };
+    assert_eq!(exported(&h)["match2"], json!(r"landscape\rock02_n.dds"));
+
+    let listed = open_textures(&mut h, "Diffuse");
+    assert!(
+        listed.contains(&"textures/landscape/rock02".to_string())
+            && !listed
+                .iter()
+                .any(|p| p.contains("pbr") || p.ends_with("_n")),
+        "{listed:?}"
+    );
+    h.key_press(Key::Escape);
+    h.run();
+    pick_texture(&mut h, "Diffuse", "textures/landscape/rock02");
+    assert_eq!(
+        setting(&h, ROCK, "match1"),
+        Some(json!(r"textures\landscape\rock02"))
+    );
+    assert_eq!(steps(&h), before + 2);
+    pick_texture(&mut h, "Diffuse", "textures/landscape/rock01");
+    assert_eq!(setting(&h, ROCK, "match1"), None, "the set's own again");
+    assert_eq!(steps(&h), before + 3);
+
+    assert_eq!(documents(&h).0, toml, "[inputs] and the rest of sdc.toml");
+    assert_eq!(
+        h.state().0.input_name_of(ROCK).as_deref(),
+        Some("textures/landscape/rock01")
+    );
+    h.state_mut().0.undo();
+    settle(&mut h);
+    assert_eq!(
+        setting(&h, ROCK, "match1"),
+        Some(json!(r"textures\landscape\rock02")),
+        "one pick, one step"
+    );
+}
+
+const ROCK02: &str = "landscape/rock02";
+
+#[test]
+fn typing_a_name_still_renames() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(pbr_opened_plain(d.path()), ROCK);
+    type_name(&mut h, "textures/landscape/rock02");
+    let m = &h.state().0;
+    assert_eq!(
+        m.input_name_of(ROCK02).as_deref(),
+        Some("textures/landscape/rock02")
+    );
+    assert!(views(m).iter().all(|v| v.id != ROCK));
+}
+
+#[test]
+fn an_unedited_diffuse_match_follows_the_name() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(pbr_opened_plain(d.path()), ROCK);
+    type_name(&mut h, "textures/landscape/rock02");
+    show(&mut h, ROCK02);
+    assert_eq!(
+        path_box(&h, "Diffuse").as_deref(),
+        Some(r"landscape\rock02")
+    );
+    assert_eq!(setting(&h, ROCK02, "match1"), None);
+}
+
+#[test]
+fn an_edit_in_the_match_row_never_renames() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(pbr_opened_plain(d.path()), ROCK);
+    let toml = documents(&h).0;
+    type_path(&mut h, "Diffuse", r"landscape\other.dds");
+    assert_eq!(setting(&h, ROCK, "match1"), Some(json!(r"landscape\other")));
+    assert_eq!(documents(&h).0, toml, "[inputs] and the rest of sdc.toml");
+    assert_eq!(
+        h.state().0.input_name_of(ROCK).as_deref(),
+        Some("textures/landscape/rock01")
+    );
+    type_name(&mut h, "textures/landscape/rock02");
+    show(&mut h, ROCK02);
+    assert_eq!(
+        path_box(&h, "Diffuse").as_deref(),
+        Some(r"landscape\other"),
+        "an edited match keeps its path under the new name"
+    );
+}
+
+/// `h` with set `id` selected and its mesh on screen.
+fn in_3d(mut m: AppModel, id: &str) -> H {
+    use sdc_gui::model::set_preview::{SetPreview, DEFAULT_CAP};
+    m.settings.set_view_3d = true;
+    select(&mut m, id);
+    let state = State {
+        set3d: SetPreview::new(None, DEFAULT_CAP),
+        ..State::default()
+    };
+    let h = harness_in(m, state);
+    assert!(
+        h.query_by_label(sdc_gui::model::viewport3d::FRAME_LABEL)
+            .or_else(|| h.query_by_label(sdc_gui::ui::set_preview::PREPARING))
+            .is_some(),
+        "premise: the mesh is on screen"
+    );
+    assert!(boxes(&h).is_empty(), "premise: no Match row in 3D");
+    h
+}
+
+/// The accessible name of the focused control.
+fn focused(h: &H) -> Option<String> {
+    [Role::TextInput, Role::Button]
+        .into_iter()
+        .flat_map(|role| h.query_all_by_role(role))
+        .map(|n| n.accesskit_node())
+        .find(|n| n.is_focused())
+        .and_then(|n| n.label())
+}
+
+#[test]
+fn edit_match_lands_on_the_match_row() {
+    const EMPTY: &str = "landscape/a";
+    let edit = |h: &mut H, id: &str| {
+        let card = |h: &H| {
+            h.query_all_by_label(id)
+                .map(|n| n.rect())
+                .find(|r| in_sets_column(h, *r))
+                .expect("the card")
+        };
+        let at = card(h).center();
+        h.hover_at(at);
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        h.run();
+        h.get_by_label("Edit match…").click();
+        for _ in 0..4 {
+            h.run();
+        }
+        assert!(!h.state().0.settings.set_view_3d);
+    };
+    // With a match: its first path box.
+    let d = tempfile::tempdir().unwrap();
+    let mut h = in_3d(pbr_opened_plain(d.path()), ROCK);
+    edit(&mut h, ROCK);
+    assert_eq!(focused(&h).as_deref(), Some("Diffuse match path"));
+    // With only a pending Diffuse: that row.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_empty_sets(d.path(), &[EMPTY]);
+    m.pending_diffuse.insert(EMPTY.into());
+    let mut h = in_3d(m, EMPTY);
+    edit(&mut h, EMPTY);
+    assert_eq!(focused(&h).as_deref(), Some("Diffuse match path"));
+    // Without any: the + that adds one.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.set_json_value(ROCK, "match1", Some(json!("")));
+    idle(&mut m);
+    let mut h = in_3d(m, ROCK);
+    edit(&mut h, ROCK);
+    assert_eq!(focused(&h).as_deref(), Some(ADD));
+    assert_in_centre(&h, ADD);
+}
+
+#[test]
+fn fix_path_lands_on_the_match_row() {
+    let bad = r"..\bad-match";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.set_json_value(ROCK, "match2", Some(json!(bad)));
+    idle(&mut m);
+    m.open_problems(None);
+    let mut h = in_3d(m, ROCK);
+    h.get_by_label("Fix path").scroll_to_me();
+    h.run();
+    h.get_by_label("Fix path").click();
+    for _ in 0..4 {
+        h.run();
+    }
+    assert_eq!(focused(&h).as_deref(), Some("Normal match path"));
+    assert_eq!(path_box(&h, "Normal").as_deref(), Some(bad));
+}
+
+#[test]
+fn the_match_row_is_off_while_a_document_is_read_only() {
+    for toml in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        if toml {
+            make_unusable(&mut m);
+        } else {
+            let root = m.root.clone().unwrap();
+            std::fs::write(root.join("sdc-project.toml"), "[").unwrap();
+            m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(&root));
+        }
+        let why = m.sets_read_only_reason().expect("read-only");
+        let mut h = harness(m, ROCK);
+        instant_tips(&h.ctx);
+        let said = |h: &H| h.query_all_by_label_contains(&why).count();
+        let (docs, before, quiet) = (documents(&h), steps(&h), said(&h));
+        for (role, name) in [
+            (Role::TextInput, "Diffuse match path"),
+            (Role::Button, "Textures for Diffuse"),
+            (Role::Button, "Stop matching on Diffuse"),
+        ] {
+            let at = format!("{name}, sdc.toml: {toml}");
+            let n = h.get_by_role_and_label(role, name);
+            assert!(n.accesskit_node().is_disabled(), "{at}");
+            let pos = n.rect().center();
+            h.hover_at(pos);
+            h.run();
+            h.run();
+            assert_eq!(said(&h), quiet + 1, "the reason on hover: {at}");
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            h.event(egui::Event::Text("x".into()));
+            h.key_press(Key::Enter);
+            h.run();
+            assert_eq!(
+                (documents(&h), steps(&h)),
+                (docs.clone(), before),
+                "a click and a key: {at}"
+            );
+            assert!(
+                h.query_by_role_and_label(Role::TextInput, "Filter paths")
+                    .is_none(),
+                "no list: {at}"
+            );
+            h.hover_at(egui::pos2(5.0, 5.0));
+            h.run();
+        }
+    }
+}
+
+/// Trace-debug #57: Esc leaves a path box without writing what was typed.
+#[test]
+fn esc_leaves_the_match_unchanged() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(pbr_opened_plain(d.path()), ROCK);
+    let before = steps(&h);
+    h.get_by_role_and_label(Role::TextInput, "Diffuse match path")
+        .focus();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.event(egui::Event::Text(r"landscape\other".into()));
+    h.run();
+    assert_eq!(path_box(&h, "Diffuse").as_deref(), Some(r"landscape\other"));
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert_eq!(setting(&h, ROCK, "match1"), None);
+    assert_eq!(steps(&h), before);
+    assert_eq!(
+        path_box(&h, "Diffuse").as_deref(),
+        Some(r"landscape\rock01"),
+        "the box reverts"
+    );
+}
+
+/// `pbr_opened_plain` with `n` matches, slot 1 first, each a path of 200 characters.
+fn long_matches(dir: &Path, n: usize) -> AppModel {
+    let mut m = pbr_opened_plain(dir);
+    for i in 1..=n {
+        let path = format!(r"landscape\{}_{i}", "x".repeat(188));
+        assert_eq!(path.len(), 200);
+        m.set_json_value(ROCK, &format!("match{i}"), Some(json!(path)));
+    }
+    idle(&mut m);
+    m
+}
+
+#[test]
+fn eight_matches_stay_inside_the_centre() {
+    for w in [1100.0, 1280.0, 1600.0] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = long_matches(d.path(), 8);
+        select(&mut m, ROCK);
+        let mut h = harness_as_is(m);
+        h.set_size(egui::vec2(w, 1400.0));
+        h.run_steps(4);
+        let centre = sdc_gui::ui::centre_rect(&h.ctx)
+            .unwrap()
+            .intersect(h.ctx.content_rect());
+        let v = view(&h.state().0, ROCK);
+        let slots: Vec<String> = (1..=8).map(|n| v.slot_name(n).to_string()).collect();
+        let bar = sdc_gui::look::thin_scroll();
+        let edge = centre.right() - bar.bar_width - bar.bar_outer_margin;
+        for slot in &slots {
+            let rect = |role, name: &str| h.get_by_role_and_label(role, name).rect();
+            let path = rect(Role::TextInput, &format!("{slot} match path"));
+            let list = rect(Role::Button, &format!("Textures for {slot}"));
+            let x = rect(Role::Button, &format!("Stop matching on {slot}"));
+            // The slot rows name the slot too: the block's own label is the one just left of its box.
+            let name = h
+                .query_all_by_label(slot)
+                .map(|n| n.rect())
+                .filter(|r| r.right() <= path.left() && r.y_range().contains(path.center().y))
+                .max_by(|a, b| a.left().total_cmp(&b.left()))
+                .unwrap_or_else(|| panic!("{w}: {slot} is not on its block's line"));
+            for r in [name, path, list, x] {
+                assert!(
+                    centre.contains_rect(r) && r.right() <= edge,
+                    "{w}, {slot}: {r:?}"
+                );
+                assert!(
+                    (r.center().y - path.center().y).abs() < 2.0,
+                    "{w}, {slot}: {r:?}"
+                );
+            }
+            assert!(
+                name.right() < path.left() && path.right() < list.left() && list.right() < x.left()
+            );
+            assert!(
+                (119.0..=361.0).contains(&path.width()),
+                "{w}, {slot}: {path:?}"
+            );
+        }
+        let mut names: Vec<String> = [Role::TextInput, Role::Button]
+            .into_iter()
+            .flat_map(|role| h.query_all_by_role(role))
+            .filter(|n| centre.contains(n.rect().center()))
+            .filter_map(|n| n.accesskit_node().label())
+            .filter(|l| {
+                slots
+                    .iter()
+                    .any(|s| l.ends_with(&format!(" {s}")) || l.starts_with(&format!("{s} match")))
+            })
+            .collect();
+        let all = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(all, names.len(), "{w}: {names:?}");
+        assert!(all >= 24, "{w}: {names:?}");
+        for slot in slots.iter().rev() {
+            h.get_by_role_and_label(Role::Button, &format!("Stop matching on {slot}"))
+                .click();
+            settle(&mut h);
+            assert_eq!(path_box(&h, slot), None, "{w}: the × of {slot}");
+        }
+    }
+}
+
+/// The id of the selected set.
+fn selected(m: &AppModel) -> Option<String> {
+    let all = views(m);
+    let v = match &m.selection {
+        Selection::Set(k) => all.iter().find(|v| v.key == *k),
+        Selection::SetId(id) => all.iter().find(|v| v.id == *id),
+        _ => None,
+    };
+    v.map(|v| v.id.clone())
+}
+
+#[test]
+fn a_diffuse_with_a_suffix_takes_its_settings_along() {
+    const SET: &str = "arch/rock";
+    const LENT: &str = "arch/leaf";
+    for tail in ["_d", "_albedo"] {
+        let d = tempfile::tempdir().unwrap();
+        let file = format!("rock{tail}.png");
+        let mut m = no_albedo_pair_with(
+            d.path(),
+            &[
+                (&file, [120, 90, 60], Subtype::PbrAlbedo),
+                ("rock_n.png", [128, 128, 255], Subtype::PbrNormal),
+            ],
+        );
+        m.set_json_value(SET, "roughness_scale", Some(json!(0.5)));
+        m.edit_docs("t", None, true, |_, s| s.set_borrow(LENT, 1, Some(SET)));
+        idle(&mut m);
+        let mut h = harness(m, SET);
+        let docs = documents(&h);
+        type_name(&mut h, "textures/arch/eave");
+        let m = &h.state().0;
+        assert_eq!(
+            m.read_as_of(&format!("arch/{file}")),
+            Some(format!("arch/eave{tail}.png")),
+            "the diffuse keeps its suffix"
+        );
+        let entries = m.sets_doc.as_ref().unwrap().entries();
+        let with = |id: &str| entries.iter().find(|e| e.id == id);
+        assert_eq!(
+            with("arch/eave").and_then(|e| e.settings.get("roughness_scale")),
+            Some(&json!(0.5)),
+            "{tail}: {entries:?}"
+        );
+        assert!(with(SET).is_none(), "{tail}: {entries:?}");
+        assert_eq!(
+            with(LENT)
+                .and_then(|e| e.borrow.get(&1))
+                .map(String::as_str),
+            Some("arch/eave"),
+            "{tail}"
+        );
+        assert_eq!(selected(m).as_deref(), Some("arch/eave"), "{tail}");
+        h.state_mut().0.undo();
+        settle(&mut h);
+        assert_eq!(documents(&h), docs, "{tail}");
+        assert_eq!(
+            setting(&h, SET, "roughness_scale"),
+            Some(json!(0.5)),
+            "{tail}"
+        );
+    }
+}
+
+/// `stored_slots` where the user chose slot 4 for each of `ids`.
+fn fours(ids: &[&str]) -> Vec<(String, u8)> {
+    ids.iter().map(|id| (id.to_string(), 4)).collect()
+}
+
+/// The last part of each `match_slots` key (its set id) with its slot.
+fn stored_slots(s: &sdc_gui::settings::GuiSettings) -> Vec<(String, u8)> {
+    s.match_slots
+        .iter()
+        .map(|(k, n)| (k.rsplit('|').next().unwrap().to_string(), *n))
+        .collect()
+}
+
+#[test]
+fn the_renamed_set_stays_selected_with_its_menu() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    let saved = tempfile::tempdir().unwrap();
+    let gui_toml = saved.path().join("gui.toml");
+    m.settings_path = Some(gui_toml.clone());
+    let mut h = harness(m, ROCK);
+    h.get_by_value("Match 2").click();
+    h.run();
+    h.get_by_label("Match 4 · Height").click();
+    h.run();
+    let holds = |h: &H, id: &str, saved: &[&str]| {
+        let m = &h.state().0;
+        assert_eq!(selected(m).as_deref(), Some(id));
+        h.get_by_value("Match 4");
+        assert_eq!(m.match_menu.keys().collect::<Vec<_>>(), [id]);
+        let stored = sdc_gui::settings::GuiSettings::load(&gui_toml).0;
+        for s in [&m.settings, &stored] {
+            assert_eq!(stored_slots(s), fours(saved));
+        }
+    };
+    holds(&h, ROCK, &[ROCK]);
+    type_name(&mut h, "textures/landscape/rock02");
+    holds(&h, ROCK02, &[ROCK, ROCK02]);
+    h.state_mut().0.undo();
+    settle(&mut h);
+    holds(&h, ROCK, &[ROCK, ROCK02]);
+    h.state_mut().0.redo();
+    settle(&mut h);
+    holds(&h, ROCK02, &[ROCK, ROCK02]);
+}
+
+#[test]
+fn a_renamed_set_keeps_its_default_slot_unsaved() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.set_json_value(ROCK, "match2", Some(json!("")));
+    idle(&mut m);
+    m.match_menu.insert(ROCK.into(), 2);
+    let mut h = harness(m, ROCK);
+    type_path(&mut h, "Normal", r"landscape\rock01_n");
+    let holds = |h: &H, id: &str| {
+        assert_eq!(selected(&h.state().0).as_deref(), Some(id));
+        assert_eq!(
+            setting(h, id, "match2"),
+            Some(json!(r"landscape\rock01_n")),
+            "premise: the lowest unused match is 3"
+        );
+        h.get_by_value("Match 2");
+        assert!(h.state().0.settings.match_slots.is_empty());
+    };
+    holds(&h, ROCK);
+    type_name(&mut h, "textures/landscape/rock02");
+    holds(&h, ROCK02);
+    h.state_mut().0.undo();
+    settle(&mut h);
+    holds(&h, ROCK);
+    h.state_mut().0.redo();
+    settle(&mut h);
+    holds(&h, ROCK02);
+}
+
+#[test]
+fn a_set_renamed_by_hand_stays_selected() {
+    const HAND: &str = "landscape/cliffs";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.rename_set(ROCK, HAND).unwrap();
+    idle(&mut m);
+    let mut h = harness(m, HAND);
+    let holds = |h: &H, name: &str| {
+        let m = &h.state().0;
+        assert_eq!(selected(m).as_deref(), Some(HAND));
+        assert_eq!(m.input_name_of(HAND).as_deref(), Some(name));
+        assert_eq!(m.match_menu.get(HAND), Some(&2));
+    };
+    holds(&h, "textures/landscape/rock01");
+    type_name(&mut h, "textures/landscape/rock02");
+    holds(&h, "textures/landscape/rock02");
+    h.state_mut().0.undo();
+    settle(&mut h);
+    holds(&h, "textures/landscape/rock01");
+    h.state_mut().0.redo();
+    settle(&mut h);
+    holds(&h, "textures/landscape/rock02");
+}
+
+/// A pending Diffuse row follows its set, and a selection of several sets keeps the renamed one.
+#[test]
+fn a_rename_takes_the_pending_match_and_the_multi_selection_along() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.set_json_value(ROCK, "roughness_scale", Some(json!(0.5)));
+    idle(&mut m);
+    m.pending_diffuse.insert(ROCK.into());
+    let mut h = harness(m, ROCK);
+    type_name(&mut h, "textures/landscape/rock02");
+    let m = &mut h.state_mut().0;
+    assert_eq!(m.pending_diffuse.iter().collect::<Vec<_>>(), [ROCK02]);
+    m.click_set(SetTarget::view(&view(m, "landscape/leaf")), true, false);
+    assert_eq!(m.selected_set_ids().len(), 2, "premise");
+    m.undo();
+    idle(m);
+    assert_eq!(m.pending_diffuse.iter().collect::<Vec<_>>(), [ROCK]);
+    let mut ids = m.selected_set_ids();
+    ids.sort();
+    assert_eq!(ids, ["landscape/leaf", ROCK]);
+}
+
+/// Enters `name` in the name box with every plan result held back.
+fn type_name_held(h: &mut H, name: &str) {
+    h.state_mut().0.hold_plan_results = true;
+    h.get_by_role_and_label(Role::TextInput, sdc_gui::ui::input_name::HINT)
+        .focus();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.event(egui::Event::Text(name.into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.step();
+    let m = &h.state().0;
+    assert!(m.busy(), "premise: the plan is out");
+    assert!(views(m).iter().any(|v| v.id == ROCK), "premise: not landed");
+}
+
+fn release(h: &mut H) {
+    let m = &mut h.state_mut().0;
+    m.hold_plan_results = false;
+    m.take_held();
+    m.replan();
+    settle(h);
+}
+
+#[test]
+fn a_selection_made_meanwhile_wins() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(pbr_opened_plain(d.path()), ROCK);
+    type_name_held(&mut h, "textures/landscape/rock02");
+    select(&mut h.state_mut().0, "landscape/leaf");
+    release(&mut h);
+    let m = &h.state().0;
+    assert_eq!(selected(m).as_deref(), Some("landscape/leaf"));
+    assert!(m.match_menu.contains_key(ROCK02), "the menu still moves");
+}
+
+/// Undo before the rename's plan lands: the plan that lands has the old id again.
+#[test]
+fn an_undo_before_the_plan_lands_keeps_the_selection_and_the_menu() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(pbr_opened_plain(d.path()), ROCK);
+    type_name_held(&mut h, "textures/landscape/rock02");
+    h.state_mut().0.undo();
+    release(&mut h);
+    let m = &mut h.state_mut().0;
+    assert_eq!(selected(m).as_deref(), Some(ROCK));
+    assert_eq!(m.match_menu.keys().collect::<Vec<_>>(), [ROCK]);
+    m.redo();
+    settle(&mut h);
+    let m = &h.state().0;
+    assert_eq!(selected(m).as_deref(), Some(ROCK02));
+    assert_eq!(m.match_menu.keys().collect::<Vec<_>>(), [ROCK02]);
+}
+
+/// The fast re-plan of an edit before the rename still has the old id, so it moves nothing; the full plan does.
+#[test]
+fn a_fast_re_plan_leaves_the_move_to_the_full_plan() {
+    const LEAF_FILE: &str = "landscape/leaf.png";
+    use sdc_gui::worker::WorkerMsg;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.set_json_value(ROCK, "roughness_scale", Some(json!(0.5)));
+    idle(&mut m);
+    let mut h = harness(m, ROCK);
+    let width = |m: &AppModel| {
+        let job = m.item(LEAF_FILE).unwrap().job.clone().unwrap();
+        job.profile.mips.kaiser_width
+    };
+    let m = &mut h.state_mut().0;
+    assert_ne!(width(m), 6, "premise");
+    m.hold_plan_results = true;
+    m.set_field(LEAF_FILE, "mips.kaiser_width", json!(6));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let partial = loop {
+        assert!(std::time::Instant::now() < end, "no partial plan");
+        m.poll();
+        let held = m.take_held();
+        if let Some(x) = held
+            .into_iter()
+            .find(|x| matches!(x, WorkerMsg::Partial { result: Ok(_), .. }))
+        {
+            break x;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    type_name_held(&mut h, "textures/landscape/rock02");
+    let m = &mut h.state_mut().0;
+    m.handle_held(partial);
+    assert_eq!(width(m), 6, "the fast plan is on screen");
+    assert_eq!(selected(m).as_deref(), Some(ROCK));
+    let shown = view(m, ROCK).settings;
+    assert_eq!(shown.get("roughness_scale"), Some(&json!(0.5)));
+    assert!(m.match_menu.contains_key(ROCK));
+    release(&mut h);
+    let m = &h.state().0;
+    assert_eq!(selected(m).as_deref(), Some(ROCK02));
+    assert_eq!(m.match_menu.keys().collect::<Vec<_>>(), [ROCK02]);
+}
+
+/// The card's Rename on a created set with no files: its id changes with the edit, not with a plan.
+#[test]
+fn a_card_rename_takes_a_set_without_files_along() {
+    const A: &str = "landscape/a";
+    const B: &str = "landscape/B";
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(with_empty_sets(d.path(), &[A]), A);
+    pick(&mut h, "1 · Diffuse");
+    let holds = |h: &H, id: &str| {
+        let m = &h.state().0;
+        assert_eq!(selected(m).as_deref(), Some(id));
+        assert_eq!(path_box(h, "Diffuse").as_deref(), Some(""), "{id}");
+        assert_eq!(m.pending_diffuse.iter().collect::<Vec<_>>(), [id]);
+        let slot = m.match_menu.get(id).copied();
+        assert_eq!(slot.unwrap_or_else(|| m.match_slot_start(&view(m, id))), 1);
+    };
+    holds(&h, A);
+    h.state_mut().0.rename_set(A, B).unwrap();
+    h.step();
+    holds(&h, B);
+    settle(&mut h);
+    holds(&h, B);
+    h.state_mut().0.undo();
+    settle(&mut h);
+    holds(&h, A);
+    h.state_mut().0.redo();
+    settle(&mut h);
+    holds(&h, B);
+}
+
+#[test]
+fn a_card_rename_takes_a_set_of_files_along() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(pbr_opened_plain(d.path()), ROCK);
+    pick(&mut h, "4 · Height");
+    let holds = |h: &H, id: &str, saved: &[&str]| {
+        let m = &h.state().0;
+        assert_eq!(selected(m).as_deref(), Some(id));
+        h.get_by_value("Match 4");
+        assert_eq!(m.match_menu.keys().collect::<Vec<_>>(), [id]);
+        assert_eq!(stored_slots(&m.settings), fours(saved));
+    };
+    holds(&h, ROCK, &[ROCK]);
+    h.state_mut()
+        .0
+        .rename_set(ROCK, "landscape/Cliffs")
+        .unwrap();
+    settle(&mut h);
+    holds(&h, "landscape/cliffs", &["landscape/cliffs", ROCK]);
+    h.state_mut().0.undo();
+    settle(&mut h);
+    holds(&h, ROCK, &["landscape/cliffs", ROCK]);
+    h.state_mut().0.redo();
+    settle(&mut h);
+    holds(&h, "landscape/cliffs", &["landscape/cliffs", ROCK]);
+}
+
+/// Clearing the alias a rename wrote gives the set its first id back: a rename too.
+#[test]
+fn clearing_the_alias_takes_the_set_along() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(pbr_opened_plain(d.path()), ROCK);
+    pick(&mut h, "4 · Height");
+    type_name(&mut h, "textures/landscape/rock02");
+    let m = &mut h.state_mut().0;
+    let keys = view(m, ROCK02).members;
+    assert!(m.clear_input_alias(&keys));
+    settle(&mut h);
+    let m = &h.state().0;
+    assert_eq!(selected(m).as_deref(), Some(ROCK));
+    assert_eq!(m.match_menu.keys().collect::<Vec<_>>(), [ROCK]);
+    assert_eq!(stored_slots(&m.settings), fours(&[ROCK, ROCK02]));
+}
+
+/// While a rename waits for its plan the editor shows the set under its old id, with what the entry holds, and is off
+/// with the reason.
+#[test]
+fn the_editor_waits_while_a_rename_plans() {
+    const WAIT: &str = "Tessalith is still renaming this set. One moment.";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.set_json_value(ROCK, "match2", Some(json!(r"landscape\rock01_n")));
+    idle(&mut m);
+    let mut h = harness(m, ROCK);
+    instant_tips(&h.ctx);
+    let controls = [
+        (Role::TextInput, "Diffuse match path"),
+        (Role::Button, "Textures for Normal"),
+        (Role::Button, "Stop matching on Normal"),
+        (Role::Button, ADD),
+        (Role::TextInput, sdc_gui::ui::input_name::HINT),
+        (Role::Button, "Slot commands…"),
+    ];
+    type_name_held(&mut h, "textures/landscape/rock02");
+    h.run_steps(4);
+    assert_eq!(
+        path_box(&h, "Normal").as_deref(),
+        Some(r"landscape\rock01_n"),
+        "the entry's match, before the plan lands"
+    );
+    let quiet = h.query_all_by_label_contains(WAIT).count();
+    for (role, name) in controls {
+        let n = h.get_by_role_and_label(role, name);
+        assert!(n.accesskit_node().is_disabled(), "{name}");
+        let at = n.rect().center();
+        h.hover_at(at);
+        h.run_steps(4);
+        assert_eq!(
+            h.query_all_by_label_contains(WAIT).count(),
+            quiet + 1,
+            "{name}: the reason on hover"
+        );
+        h.hover_at(egui::pos2(5.0, 5.0));
+        h.run_steps(2);
+    }
+    release(&mut h);
+    for (role, name) in controls {
+        let n = h.get_by_role_and_label(role, name);
+        assert!(!n.accesskit_node().is_disabled(), "{name}");
+    }
+}
+
+/// The **All slots** tick is a set's own: a rename and its Undo leave none behind for the id's next set, and another
+/// set keeps its tick.
+#[test]
+fn a_rename_ends_the_all_slots_tick() {
+    use egui::accesskit::Toggled;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.set_shader("landscape/leaf", Some(engine::shader::Shader::Pbr));
+    m.set_field("landscape/leaf.png", "subtype", json!("pbr_albedo"));
+    idle(&mut m);
+    let mut h = harness(m, ROCK);
+    let tick = |h: &mut H, id: &str, click: bool| {
+        show(h, id);
+        h.get_by_role_and_label(Role::Button, sdc_gui::ui::input_name::DROPDOWN)
+            .click();
+        h.run();
+        let all = sdc_gui::ui::input_name::ALL_SLOTS;
+        let was = h.get_by_label(all).accesskit_node().toggled();
+        if click {
+            h.get_by_label(all).click();
+            h.run();
+        }
+        h.key_press(Key::Escape);
+        h.run();
+        was
+    };
+    tick(&mut h, ROCK, true);
+    tick(&mut h, "landscape/leaf", true);
+    show(&mut h, ROCK);
+    type_name(&mut h, "textures/landscape/rock02");
+    assert_eq!(tick(&mut h, ROCK02, false), Some(Toggled::False));
+    h.state_mut().0.undo();
+    settle(&mut h);
+    assert_eq!(tick(&mut h, ROCK, false), Some(Toggled::False), "Undo");
+    assert_eq!(
+        tick(&mut h, "landscape/leaf", false),
+        Some(Toggled::True),
+        "another set"
+    );
+}
+
+/// **Slot commands…** open on a set goes when the set's id does.
+#[test]
+fn an_open_window_that_holds_a_set_id_goes_with_the_id() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.rename_set(ROCK, "landscape/cliffs").unwrap();
+    idle(&mut m);
+    let mut h = harness(m, "landscape/cliffs");
+    h.get_by_label("Slot commands…").click();
+    h.run();
+    assert!(h.state().1.slot_cmds.open.is_some(), "premise");
+    h.state_mut().1.drops.pending = Some(sdc_gui::ui::sets_column::Pending::Rename {
+        id: "landscape/cliffs".into(),
+        text: "x".into(),
+        error: None,
+    });
+    h.state_mut().0.undo();
+    settle(&mut h);
+    assert_eq!(h.state().1.slot_cmds.open, None);
+    assert_eq!(h.state().1.drops.pending, None);
+}
+
+/// A press and release on another set's Fix path in one frame (a touchpad tap) commits the path being typed first.
+#[test]
+fn a_tap_on_fix_path_commits_the_typed_path_first() {
+    const LEAF: &str = "landscape/leaf";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.set_shader(LEAF, Some(engine::shader::Shader::Pbr));
+    m.set_json_value(LEAF, "match2", Some(json!(r"..\bad-match")));
+    idle(&mut m);
+    m.open_problems(None);
+    let mut h = harness(m, ROCK);
+    h.get_by_label("Fix path").scroll_to_me();
+    h.run();
+    draft_path(&mut h, "Diffuse", r"landscape\typed");
+    let pos = h.get_by_label("Fix path").rect().center();
+    h.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.step();
+    settle(&mut h);
+    assert_eq!(setting(&h, ROCK, "match1"), Some(json!(r"landscape\typed")));
+    assert_eq!(setting(&h, LEAF, "match1"), None);
+    assert_eq!(selected(&h.state().0).as_deref(), Some(LEAF));
+    assert_eq!(focused(&h).as_deref(), Some("Normal match path"));
+}
+
+/// A path that was typed and never committed ends with its box: the box starts from what is stored.
+#[test]
+fn a_draft_ends_with_its_box_its_path_and_its_project() {
+    const STORED: &str = r"landscape\stored";
+    const DRAFT: &str = r"landscape\draft";
+    // The box leaves the screen without a focus loss.
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(pbr_opened_plain(d.path()), ROCK);
+    let leaves_unchanged = |h: &mut H, path: &str| {
+        assert_eq!(path_box(h, "Diffuse").as_deref(), Some(path));
+        let docs = documents(h);
+        h.get_by_role_and_label(Role::TextInput, "Diffuse match path")
+            .focus();
+        h.run();
+        h.key_press(Key::Enter);
+        settle(h);
+        assert_eq!(documents(h), docs);
+    };
+    draft_path(&mut h, "Diffuse", DRAFT);
+    show(&mut h, "landscape/leaf");
+    show(&mut h, ROCK);
+    leaves_unchanged(&mut h, r"landscape\rock01");
+    // The stored path changes under the box.
+    draft_path(&mut h, "Diffuse", DRAFT);
+    let m = &mut h.state_mut().0;
+    m.set_json_value(ROCK, "match1", Some(json!(STORED)));
+    settle(&mut h);
+    leaves_unchanged(&mut h, STORED);
+    // Another project opens on a set of the same id and the same path, between two frames.
+    let d2 = tempfile::tempdir().unwrap();
+    let mut other = pbr_opened_plain(d2.path());
+    other.set_json_value(ROCK, "match1", Some(json!(STORED)));
+    idle(&mut other);
+    other.save().unwrap();
+    draft_path(&mut h, "Diffuse", DRAFT);
+    let m = &mut h.state_mut().0;
+    m.open_folder(other.root.clone().unwrap());
+    idle(m);
+    select(m, ROCK);
+    h.run();
+    leaves_unchanged(&mut h, STORED);
+}
+
+/// The set's own diffuse, picked on a set with no `[[sets]]` entry: nothing to remove, so no entry either.
+#[test]
+fn picking_the_derived_diffuse_writes_no_entry() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    known(&mut m, &[("textures/landscape/rock01", 0)]);
+    m.set_field("landscape/leaf.png", "mips.levels", json!(4));
+    idle(&mut m);
+    m.undo();
+    idle(&mut m);
+    m.save().unwrap();
+    assert!(m.sets_doc.as_ref().unwrap().entries().is_empty(), "premise");
+    let mut h = harness(m, ROCK);
+    let (docs, before) = (documents(&h), steps(&h));
+    pick_texture(&mut h, "Diffuse", "textures/landscape/rock01");
+    assert_eq!((documents(&h), steps(&h)), (docs, before));
+    let m = &h.state().0;
+    assert!(m.can_redo(), "Redo is kept");
+    assert!(!m.sets_doc.as_ref().unwrap().is_dirty());
+}
+
+#[test]
+fn the_hover_shows_the_whole_typed_path() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.set_json_value(ROCK, "match3", Some(json!("")));
+    idle(&mut m);
+    let mut h = harness(m, ROCK);
+    instant_tips(&h.ctx);
+    for (slot, stored) in [("Diffuse", r"landscape\rock01"), ("Emissive", "")] {
+        let long = format!(r"landscape\{}", "y".repeat(190));
+        draft_path(&mut h, slot, &long);
+        let name = format!("{slot} match path");
+        let pos = h
+            .get_by_role_and_label(Role::TextInput, &name)
+            .rect()
+            .center();
+        h.hover_at(pos);
+        h.run();
+        h.run();
+        assert!(h.query_by_label(&long).is_some(), "{slot}");
+        assert!(
+            stored.is_empty() || h.query_by_label(stored).is_none(),
+            "{slot}: the old path"
+        );
+        h.key_press(Key::Escape);
+        h.hover_at(egui::pos2(5.0, 5.0));
+        h.run();
+    }
+}
+
+/// `path_contains` alone still matches; with neither, the row says that nothing does.
+#[test]
+fn a_path_filter_counts_as_a_match() {
+    use sdc_gui::pgp::prefix::NO_MATCH;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.set_json_value(ROCK, "match1", Some(json!("")));
+    idle(&mut m);
+    let mut h = harness(m, ROCK);
+    assert!(h.query_by_label(NO_MATCH).is_some());
+    let m = &mut h.state_mut().0;
+    m.set_json_value(ROCK, "path_contains", Some(json!("landscape")));
+    settle(&mut h);
+    assert!(h.query_by_label(NO_MATCH).is_none());
+}
+
+/// `no_albedo_pair` with a PBR set of `diffuse` and `rock_n.png`, which has a setting of its own.
+fn with_rock(dir: &Path, diffuse: &str, extra: &[(&str, [u8; 3], Subtype)]) -> AppModel {
+    let mut files = vec![
+        (diffuse, [120, 90, 60], Subtype::PbrAlbedo),
+        ("rock_n.png", [128, 128, 255], Subtype::PbrNormal),
+    ];
+    files.extend(extra);
+    let mut m = no_albedo_pair_with(dir, &files);
+    m.set_json_value(ARCH, "roughness_scale", Some(json!(0.5)));
+    idle(&mut m);
+    m
+}
+
+const ARCH: &str = "arch/rock";
+const EAVE: &str = "arch/eave";
+
+/// Puts the Match menu of set `id` on slot `n`, by its entry.
+fn menu_to(h: &mut H, id: &str, n: u8) {
+    let now = h.state().0.match_menu[id];
+    if now == n {
+        return;
+    }
+    h.get_by_value(&format!("Match {now}")).click();
+    h.run();
+    let entry = format!("Match {n} · {}", view(&h.state().0, id).slot_name(n));
+    h.get_by_label(&entry).click();
+    h.run();
+    h.get_by_value(&format!("Match {n}"));
+}
+
+fn list_open(h: &H) -> bool {
+    h.query_by_label_contains("Textures used in").is_some()
+}
+
+/// Opens the ▾ beside the Match menu and clicks `path` in it.
+fn pick_listed(h: &mut H, path: &str) {
+    h.get_by_role_and_label(Role::Button, sdc_gui::ui::input_name::DROPDOWN)
+        .click();
+    h.run();
+    assert!(list_open(h), "premise: the list");
+    h.get_by_role_and_label(Role::Button, path).click();
+    settle(h);
+}
+
+fn entry(m: &AppModel, id: &str) -> Option<sdc_gui::sets_doc::SetEntry> {
+    let entries = m.sets_doc.as_ref().unwrap().entries();
+    entries.iter().find(|e| e.id == id).cloned()
+}
+
+#[test]
+fn a_normal_pick_sets_the_match_and_the_name_in_one_step() {
+    for tail in ["", "_d"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = with_rock(d.path(), &format!("rock{tail}.png"), &[]);
+        known(&mut m, &[("textures/arch/eave_n", 1)]);
+        let mut h = harness(m, ARCH);
+        h.get_by_value("Match 2");
+        let (docs, before) = (documents(&h), steps(&h));
+        assert!(before > 0, "premise: a step the pick must not touch");
+        pick_listed(&mut h, "textures/arch/eave_n");
+        assert!(!list_open(&h), "{tail}: the pick closes the list");
+        let named = |h: &H| {
+            let m = &h.state().0;
+            assert_eq!(
+                m.read_as_of(&format!("arch/rock{tail}.png")),
+                Some(format!("arch/eave{tail}.png"))
+            );
+            assert_eq!(
+                m.read_as_of("arch/rock_n.png").as_deref(),
+                Some("arch/eave_n.png")
+            );
+            let e = entry(m, EAVE).unwrap_or_else(|| panic!("{tail}: no entry under the new id"));
+            assert_eq!(e.settings.get("roughness_scale"), Some(&json!(0.5)));
+            assert_eq!(
+                e.settings.get("match2"),
+                Some(&json!(r"textures\arch\eave_n"))
+            );
+            assert!(entry(m, ARCH).is_none(), "{tail}");
+            let all = json_entries(m);
+            let (_, json) = all.into_iter().find(|(v, _)| v.id == EAVE).unwrap();
+            assert_eq!(
+                entry_node(&json).to_value()["match2"],
+                json!(r"arch\eave_n.dds")
+            );
+            assert_eq!(selected(m).as_deref(), Some(EAVE), "{tail}");
+            h.get_by_value("Match 2");
+        };
+        named(&h);
+        assert_eq!(steps(&h), before + 1, "{tail}: one step");
+        assert_eq!(
+            h.state().0.history.undo.last().unwrap().label,
+            "Match 2 of arch/rock"
+        );
+        h.state_mut().0.undo();
+        settle(&mut h);
+        assert_eq!(documents(&h), docs, "{tail}: one Undo");
+        assert_eq!(selected(&h.state().0).as_deref(), Some(ARCH), "{tail}");
+        h.get_by_value("Match 2");
+        h.state_mut().0.redo();
+        settle(&mut h);
+        named(&h);
+    }
+}
+
+/// The reasons the list gives, none of which may show after a pick that sets the match.
+const REASONS: [&str; 3] = [
+    "the set already has this name",
+    "a cubemap doesn't name a set",
+    "its name doesn't end in",
+];
+
+#[test]
+fn a_pick_that_cant_name_the_set_sets_only_the_match() {
+    for (n, path, stored) in [
+        (5, "textures/arch/eave_e", r"textures\arch\eave_e"),
+        (2, "textures/arch/eave", r"textures\arch\eave"),
+        (2, "textures/arch/eave_g", r"textures\arch\eave_g"),
+        (2, "textures/arch/rock_n", r"textures\arch\rock_n"),
+        (3, "textures/arch/ROCK_G", r"textures\arch\ROCK_G"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = with_rock(d.path(), "rock.png", &[]);
+        known(&mut m, &[(path, u16::from(n) - 1)]);
+        let mut h = harness(m, ARCH);
+        menu_to(&mut h, ARCH, n);
+        let (toml, before) = (documents(&h).0, steps(&h));
+        pick_listed(&mut h, path);
+        assert!(!list_open(&h), "{path}: the pick closes the list");
+        assert_eq!(
+            setting(&h, ARCH, &format!("match{n}")),
+            Some(json!(stored)),
+            "{path}"
+        );
+        assert_eq!(documents(&h).0, toml, "{path}: [inputs]");
+        assert_eq!(steps(&h), before + 1, "{path}");
+        h.get_by_role_and_label(Role::Button, sdc_gui::ui::input_name::DROPDOWN)
+            .click();
+        h.run();
+        assert!(list_open(&h), "{path}: premise");
+        for why in REASONS {
+            assert!(h.query_by_label_contains(why).is_none(), "{path}: {why}");
+        }
+    }
+}
+
+/// A project, the set that picks, the slot, the path, and the reason.
+type Refusal = (
+    fn(&Path) -> AppModel,
+    &'static str,
+    u8,
+    &'static str,
+    &'static str,
+);
+
+const EAVE_N: &str = "textures/arch/eave_n";
+
+/// `with_rock` where another set writes to the whole path `to` in the PGPatcher `rename` of `arch/wall`.
+fn wall_writes(dir: &Path, to: &str, extra: &[(&str, [u8; 3], Subtype)]) -> AppModel {
+    let mut m = with_rock(dir, "rock.png", extra);
+    m.set_json_value("arch/wall", "rename", Some(json!(to)));
+    idle(&mut m);
+    m
+}
+
+/// `with_rock` where only an emissive map stands under `arch/eave`, without an entry.
+fn beside_a_glow_map(dir: &Path) -> AppModel {
+    let extra = [("eye_g.png", [200, 90, 20], Subtype::PbrEmissive)];
+    let mut m = with_rock(dir, "rock.png", &extra);
+    m.edit_docs("t", None, true, |_, s| s.delete_set(EAVE, &[]));
+    idle(&mut m);
+    assert!(entry(&m, EAVE).is_none(), "premise");
+    assert_eq!(view(&m, EAVE).members, ["arch/eave_g.png"], "premise");
+    m
+}
+
+/// `with_rock` with settings for `arch/eave`, which no file makes.
+fn beside_settings_for_eye(dir: &Path) -> AppModel {
+    let mut m = with_rock(dir, "rock.png", &[]);
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_value(EAVE, "roughness_scale", Some(json!(0.7)));
+    });
+    idle(&mut m);
+    assert!(entry(&m, EAVE).is_some(), "premise");
+    m
+}
+
+#[test]
+fn a_refused_pick_changes_nothing_and_says_why() {
+    const OTHER_SET: &str = "arch/eave is another set already";
+    const SETTINGS: &str = "arch/eave already has settings of its own";
+    let table: [Refusal; 13] = [
+        (
+            |d| with_rock(d, "rock.png", &[]),
+            ARCH,
+            2,
+            "textures/arch/wall_n",
+            "arch/rock.png: arch/wall.png already has this name",
+        ),
+        (
+            |d| no_albedo_pair_at(d, "arch", &[]),
+            "wall",
+            2,
+            "textures/landscape/eye_n",
+            "pick a path under textures/arch/: the project folder is read from there",
+        ),
+        (
+            |d| {
+                let mut m = with_rock(d, "rock.png", &[]);
+                m.set_slot_lock(ARCH, 2, true).unwrap();
+                idle(&mut m);
+                m
+            },
+            ARCH,
+            2,
+            EAVE_N,
+            "arch/rock_n.png: skipped (locked)",
+        ),
+        (beside_a_glow_map, ARCH, 2, EAVE_N, OTHER_SET),
+        (
+            |d| {
+                let mut m = beside_a_glow_map(d);
+                m.rename_set(EAVE, "arch/lamp").unwrap();
+                idle(&mut m);
+                m
+            },
+            ARCH,
+            2,
+            EAVE_N,
+            OTHER_SET,
+        ),
+        (beside_settings_for_eye, ARCH, 2, EAVE_N, SETTINGS),
+        (
+            |d| {
+                let mut m = beside_settings_for_eye(d);
+                m.rename_set(ARCH, "arch/cliffs").unwrap();
+                idle(&mut m);
+                m
+            },
+            "arch/cliffs",
+            2,
+            EAVE_N,
+            SETTINGS,
+        ),
+        (
+            |d| {
+                let mut m = beside_settings_for_eye(d);
+                m.edit_docs("t", None, true, |_, s| s.rename_set(EAVE, "arch/lamp"));
+                idle(&mut m);
+                m
+            },
+            ARCH,
+            2,
+            EAVE_N,
+            SETTINGS,
+        ),
+        (
+            |d| wall_writes(d, r"textures\pbr\arch\eave", &[]),
+            ARCH,
+            2,
+            EAVE_N,
+            "arch/wall already writes textures/pbr/arch/eave.dds",
+        ),
+        (
+            |d| {
+                let mut m = with_rock(d, "rock.png", &[]);
+                let at = "textures/pbr/arch/eave_n.dds";
+                m.map_record(
+                    "arch/leaf",
+                    TxstMap {
+                        plugin: "a.esp".into(),
+                        formid: "000800".into(),
+                        edid: "Leaf".into(),
+                        slots: [(2, at.to_string())].into(),
+                        base: None,
+                    },
+                )
+                .unwrap();
+                idle(&mut m);
+                m
+            },
+            ARCH,
+            3,
+            "textures/arch/eave_g",
+            "arch/leaf already writes textures/pbr/arch/eave_n.dds",
+        ),
+        (
+            // A plain diffuse: the set's files go where their names say.
+            |d| {
+                let brick = [
+                    ("brick.png", [120, 90, 60], Subtype::Diffuse),
+                    ("brick_rmaos.png", [90, 20, 255], Subtype::Rmaos),
+                ];
+                let mut m = wall_writes(d, r"textures\arch\eave", &brick);
+                // The fixture's PBR pick made it a PBR one.
+                m.decide(
+                    "arch/brick.png",
+                    sdc_gui::model::Answer::Subtype(Subtype::Diffuse),
+                );
+                idle(&mut m);
+                let v = view(&m, "arch/brick");
+                assert!(v.json && !v.pbr, "premise: {v:?}");
+                m
+            },
+            "arch/brick",
+            2,
+            EAVE_N,
+            "arch/brick.png: arch/wall.png already writes arch/eave.dds",
+        ),
+        (
+            // A plain texture that is read from the PBR folder.
+            |d| {
+                let lid = [("lid.png", [120, 90, 60], Subtype::Diffuse)];
+                let mut m = with_rock(d, "rock.png", &lid);
+                m.decide(
+                    "arch/lid.png",
+                    sdc_gui::model::Answer::Subtype(Subtype::Diffuse),
+                );
+                m.edit_docs("t", None, true, |p, _| {
+                    p.set_read_as("arch/lid.png", Some("pbr/arch/eave.png"));
+                });
+                idle(&mut m);
+                m
+            },
+            ARCH,
+            2,
+            EAVE_N,
+            "arch/lid.png already writes textures/pbr/arch/eave.dds",
+        ),
+        (
+            // The pick replaces its only match, which makes the output path.
+            |d| {
+                let mut m = wall_writes(d, r"textures\pbr\arch\eave", &[]);
+                m.set_json_value(ARCH, "match1", Some(json!("")));
+                m.set_json_value(ARCH, "match2", Some(json!(r"textures\arch\old_n")));
+                idle(&mut m);
+                m
+            },
+            ARCH,
+            2,
+            EAVE_N,
+            "arch/wall already writes textures/pbr/arch/eave.dds",
+        ),
+    ];
+    for (i, (project, id, n, path, why)) in table.into_iter().enumerate() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path());
+        known(&mut m, &[(path, u16::from(n) - 1)]);
+        let mut h = harness(m, id);
+        menu_to(&mut h, id, n);
+        let (docs, before) = (documents(&h), steps(&h));
+        pick_listed(&mut h, path);
+        assert_eq!(documents(&h), docs, "row {i}: {why}");
+        assert_eq!(steps(&h), before, "row {i}: {why}");
+        assert_eq!(selected(&h.state().0).as_deref(), Some(id), "row {i}");
+        h.get_by_value(&format!("Match {n}"));
+        assert!(list_open(&h), "row {i}: the list stays, to say {why}");
+        assert!(
+            h.query_by_label(why).is_some(),
+            "row {i}: {why:?} is not in the list: {:?}",
+            h.state().0.match_pick(&view(&h.state().0, id), n, path)
+        );
+    }
+}
+
+/// Only what the pick brings about refuses it: not the set's own hand name, nor an output it shares with another set
+/// today.
+#[test]
+fn what_the_set_has_today_never_refuses_a_pick() {
+    let named_eye = |d: &Path| {
+        let mut m = with_rock(d, "rock.png", &[]);
+        m.rename_set(ARCH, EAVE).unwrap();
+        idle(&mut m);
+        m
+    };
+    let shares_an_output = |d: &Path| {
+        let mut m = wall_writes(d, r"textures\pbr\arch\lid", &[]);
+        m.set_json_value(ARCH, "rename", Some(json!(r"textures\pbr\arch\lid")));
+        idle(&mut m);
+        let rows = sdc_gui::model::pbr_export::path_collisions(&m);
+        assert!(!rows.is_empty(), "premise");
+        m
+    };
+    let projects: [fn(&Path) -> AppModel; 2] = [named_eye, shares_an_output];
+    for (project, id) in projects.into_iter().zip([EAVE, ARCH]) {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path());
+        known(&mut m, &[(EAVE_N, 1)]);
+        let mut h = harness(m, id);
+        pick_listed(&mut h, EAVE_N);
+        let m = &h.state().0;
+        assert_eq!(
+            m.read_as_of("arch/rock.png").as_deref(),
+            Some("arch/eave.png")
+        );
+        let e = entry(m, EAVE).unwrap();
+        assert_eq!(e.renamed_from, None);
+        assert_eq!(
+            e.settings.get("match2"),
+            Some(&json!(r"textures\arch\eave_n"))
+        );
+    }
+}
+
+/// Opens the ▾ list from the name box with Ctrl+Down and presses Enter on `path`, reached with Tab.
+fn pick_by_keyboard(h: &mut H, path: &str) {
+    h.get_by_role_and_label(Role::TextInput, sdc_gui::ui::input_name::HINT)
+        .focus();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.key_press_modifiers(Modifiers::CTRL, Key::ArrowDown);
+    h.run();
+    assert!(list_open(h), "premise: the list");
+    h.get_by_role_and_label(Role::TextInput, "Filter paths")
+        .focus();
+    h.run();
+    for _ in 0..8 {
+        if focused(h).as_deref() == Some(path) {
+            h.key_press(Key::Enter);
+            settle(h);
+            return;
+        }
+        h.key_press(Key::Tab);
+        h.run();
+    }
+    panic!("Tab never reached {path}: {:?}", focused(h));
+}
+
+#[test]
+fn an_all_slots_pick_works_from_the_keyboard() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_rock(d.path(), "rock.png", &[]);
+    // A normal seen only in slot 4, and a diffuse seen only in slot 7.
+    known(&mut m, &[(EAVE_N, 3), ("textures/arch/lid", 6)]);
+    let mut h = harness(m, ARCH);
+    let all_slots = |h: &mut H| {
+        h.get_by_role_and_label(Role::Button, sdc_gui::ui::input_name::DROPDOWN)
+            .click();
+        h.run();
+        h.get_by_label(sdc_gui::ui::input_name::ALL_SLOTS).click();
+        h.run();
+        h.key_press(Key::Escape);
+        h.run();
+        assert!(!list_open(h), "premise");
+    };
+    all_slots(&mut h);
+    let before = steps(&h);
+    pick_by_keyboard(&mut h, EAVE_N);
+    assert_eq!(selected(&h.state().0).as_deref(), Some(EAVE));
+    assert_eq!(
+        setting(&h, EAVE, "match2"),
+        Some(json!(r"textures\arch\eave_n"))
+    );
+    assert_eq!(steps(&h), before + 1);
+
+    menu_to(&mut h, EAVE, 1);
+    all_slots(&mut h);
+    let before = steps(&h);
+    pick_by_keyboard(&mut h, "textures/arch/lid");
+    let m = &h.state().0;
+    assert_eq!(selected(m).as_deref(), Some("arch/lid"));
+    assert_eq!(
+        m.read_as_of("arch/rock.png").as_deref(),
+        Some("arch/lid.png")
+    );
+    assert_eq!(setting(&h, "arch/lid", "match1"), None, "derived");
+    assert_eq!(steps(&h), before + 1);
+}
+
+/// Recorded from the build before a pick could name a set: the exported paths come from these.
+#[test]
+fn the_output_prefix_is_unchanged() {
+    use sdc_gui::pgp::prefix::default_prefix;
+    let prefix = |n: u8, path: &str| {
+        let s = [("match1", json!("")), (&format!("match{n}"), json!(path))]
+            .map(|(k, v)| (k.to_string(), v))
+            .into_iter()
+            .collect();
+        default_prefix(&s, "unused").unwrap()
+    };
+    let suffixes: [(u8, &[&str]); 8] = [
+        (1, &["_d", "mask"]),
+        (2, &["_msn", "_n"]),
+        (3, &["_g", "_sk"]),
+        (4, &["_p"]),
+        (5, &["_e"]),
+        (6, &["_em", "_envmask", "_m", "_rmaos"]),
+        (7, &["_cnr", "_f", "_i", "_s"]),
+        (8, &["_b", "_bl", "_flow"]),
+    ];
+    for (n, list) in suffixes {
+        for s in list {
+            for s in [s.to_string(), s.to_uppercase()] {
+                assert_eq!(
+                    prefix(n, &format!(r"textures\arch\Eave{s}.dds")),
+                    r"textures\pbr\arch\Eave",
+                    "match{n} {s}"
+                );
+            }
+        }
+    }
+    for (n, path, want) in [
+        (2, r"arch\_n", r"textures\pbr\arch\"),
+        (2, "_n", r"textures\pbr\"),
+        (2, r"arch\eave_g", r"textures\pbr\arch\eave_g"),
+        (5, r"arch\eave", r"textures\pbr\arch\eave"),
+        (2, r"arch\eave_n_n", r"textures\pbr\arch\eave_n"),
+    ] {
+        assert_eq!(prefix(n, path), want, "match{n} {path}");
+    }
+}
+
+#[test]
+fn each_slots_suffixes_name_the_set() {
+    let d = tempfile::tempdir().unwrap();
+    let m = with_rock(d.path(), "rock.png", &[]);
+    let v = view(&m, ARCH);
+    let suffixes: [(u8, &[&str]); 6] = [
+        (2, &["_msn", "_n"]),
+        (3, &["_g", "_sk"]),
+        (4, &["_p"]),
+        (6, &["_em", "_envmask", "_m", "_rmaos"]),
+        (7, &["_cnr", "_f", "_i", "_s"]),
+        (8, &["_b", "_bl", "_flow"]),
+    ];
+    for (n, list) in suffixes {
+        for s in list {
+            for tail in [s.to_string(), s.to_uppercase(), format!("{s}.dds")] {
+                let path = format!("textures/arch/eave{tail}");
+                let MatchPick::Names {
+                    name,
+                    plan: Some(plan),
+                } = m.match_pick(&v, n, &path)
+                else {
+                    panic!("match{n} {path}")
+                };
+                assert_eq!(name, "textures/arch/eave", "match{n} {path}");
+                assert_eq!(
+                    plan.retarget,
+                    Some((ARCH.to_string(), EAVE.to_string())),
+                    "match{n} {path}"
+                );
+            }
+        }
+    }
+}
+
+/// Why a pick leaves the name alone, with the slot's own suffixes.
+#[test]
+fn a_pick_that_names_nothing_has_a_reason() {
+    let d = tempfile::tempdir().unwrap();
+    let m = with_rock(d.path(), "rock.png", &[]);
+    let v = view(&m, ARCH);
+    for (n, path, why) in [
+        (5, "textures/arch/eave_e", "a cubemap doesn't name a set"),
+        (
+            2,
+            "textures/arch/eave_g",
+            "its name doesn't end in _msn or _n",
+        ),
+        (4, "textures/arch/eave", "its name doesn't end in _p"),
+        (
+            6,
+            "textures/arch/eave",
+            "its name doesn't end in _em, _envmask, _m or _rmaos",
+        ),
+        (2, "textures/arch/_n", "its name doesn't end in _msn or _n"),
+    ] {
+        let why = why.to_string();
+        assert_eq!(m.match_pick(&v, n, path), MatchPick::MatchOnly { why });
+    }
+}
+
+#[test]
+fn a_read_only_document_refuses_a_pick() {
+    for toml in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = with_rock(d.path(), "rock.png", &[]);
+        if toml {
+            make_unusable(&mut m);
+        } else {
+            let root = m.root.clone().unwrap();
+            std::fs::write(root.join("sdc-project.toml"), "[").unwrap();
+            m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(&root));
+        }
+        let text = |m: &AppModel| {
+            let (p, s) = (m.project.as_ref().unwrap(), m.sets_doc.as_ref().unwrap());
+            (p.text(), s.text(), m.history.undo.len())
+        };
+        let before = text(&m);
+        let file = if toml { "sdc.toml" } else { "sdc-project.toml" };
+        for path in [EAVE_N, "textures/arch/eave"] {
+            let refused = m.pick_match(ARCH, 2, path);
+            assert_eq!(refused, Err(format!("{file} is read-only")), "{path}");
+            assert_eq!(text(&m), before, "{file} {path}");
+        }
+    }
+}

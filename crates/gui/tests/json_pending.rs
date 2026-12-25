@@ -75,7 +75,7 @@ fn exact_slot_without_a_path_shows_a_pill_and_writes_nothing() {
     m.open_json_editor();
     let mut h = editor(m);
     let before = modes(&h).len();
-    add_key(&mut h, 0, true, "Match: exact, slot 2 (normal)");
+    add_key(&mut h, 0, true, "Match: exact, slot 2 (Normal)");
     assert_eq!(modes(&h).len(), before + 1, "no pill for the new slot");
     assert!(!rock_has_match2(&h.state().0), "an empty match2 was stored");
 }
@@ -149,11 +149,11 @@ fn a_pending_pill_switched_to_slot_1_stays_visible() {
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     m.open_json_editor();
     let mut h = editor(m);
-    add_key(&mut h, 0, true, "Match: exact, slot 2 (normal)");
+    add_key(&mut h, 0, true, "Match: exact, slot 2 (Normal)");
     pick_mode(
         &mut h,
-        "Match: exact, slot 2 (normal)",
-        "Match: exact, slot 1 (diffuse)",
+        "Match: exact, slot 2 (Normal)",
+        "Match: exact, slot 1 (Diffuse)",
     );
     let now = modes(&h);
     assert!(
@@ -172,7 +172,7 @@ fn plain_labels_name_the_match_the_derived_path_and_the_lock() {
     assert!(
         modes(&h)
             .iter()
-            .any(|v| v == "Match: exact, slot 1 (diffuse)"),
+            .any(|v| v == "Match: exact, slot 1 (Diffuse)"),
         "{:?}",
         modes(&h)
     );
@@ -184,7 +184,7 @@ fn plain_labels_name_the_match_the_derived_path_and_the_lock() {
     // Each plain label keeps its old term on hover (Review C15).
     let pos = h
         .query_all_by_role(Role::ComboBox)
-        .find(|n| n.accesskit_node().value().as_deref() == Some("Match: exact, slot 1 (diffuse)"))
+        .find(|n| n.accesskit_node().value().as_deref() == Some("Match: exact, slot 1 (Diffuse)"))
         .unwrap()
         .rect()
         .center();

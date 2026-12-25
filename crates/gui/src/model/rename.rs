@@ -194,16 +194,21 @@ pub(super) fn lower(p: &str) -> String {
     p.replace('\\', "/").to_lowercase()
 }
 
-/// The output path the engine gives a file read as `rel` (Skyrim suffix names and the preset's `aliases` applied).
-pub(crate) fn input_output(rel: &str, aliases: &BTreeMap<String, String>) -> String {
-    let mut f = [InputFile {
+/// A file read as `rel`, for the engine's own naming rules.
+pub(super) fn input_file(rel: &str) -> InputFile {
+    InputFile {
         path: PathBuf::from(rel),
         rel: PathBuf::from(rel),
         game_path: String::new(),
         output: PathBuf::from(rel).with_extension("dds"),
         kind: InputKind::Image,
         real_rel: None,
-    }];
+    }
+}
+
+/// The output path the engine gives a file read as `rel` (Skyrim suffix names and the preset's `aliases` applied).
+pub(crate) fn input_output(rel: &str, aliases: &BTreeMap<String, String>) -> String {
+    let mut f = [input_file(rel)];
     canonicalise_outputs(&mut f, aliases);
     f[0].output.to_string_lossy().replace('\\', "/")
 }
@@ -260,7 +265,7 @@ pub fn plan_rename(m: &AppModel, d: &RenameDialog) -> RenamePlan {
         (true, true) => Some("sdc.toml and sdc-project.toml are read-only".to_string()),
         (true, false) => Some("sdc.toml is read-only".to_string()),
         (false, true) => Some(super::sets::READ_ONLY.to_string()),
-        (false, false) => None,
+        (false, false) => m.renaming().map(String::from),
     };
     RenamePlan { rows, error }
 }
@@ -727,6 +732,10 @@ impl AppModel {
         if keys.is_empty() {
             return;
         }
+        if let Some(why) = self.renaming() {
+            self.status_line = why.into();
+            return;
+        }
         self.dialog = Some(Dialog::Rename(RenameDialog {
             mode,
             keys,
@@ -815,24 +824,20 @@ impl AppModel {
         };
         // AB1: each set whose own diffuse is renamed takes its sdc-project.toml entry to its new automatic id.
         let retargets: Vec<(String, String)> = match d.mode {
-            RenameMode::Inputs => super::sets::views(self)
-                .iter()
-                .filter_map(|v| {
-                    let Some(super::sets::SlotFill::Own { item }) =
-                        v.slots.get(&super::sets::SlotKind::Diffuse)
-                    else {
-                        return None;
-                    };
-                    let r = rows.iter().find(|r| &r.key == item)?;
-                    self.auto_retarget(&v.key, item, &r.new)
-                })
-                .collect(),
+            RenameMode::Inputs => {
+                let names = rows.iter().map(|r| (r.key.as_str(), r.new.as_str()));
+                let names = names.collect();
+                let all = views(self);
+                let moves = all.iter().filter_map(|v| self.auto_retarget(v, &names));
+                moves.collect()
+            }
             RenameMode::Outputs => vec![],
         };
         self.dialog = None;
         self.clear_rename_cache();
+        let moves = self.id_moves(&retargets);
         let retargets = self.split_kept_entries(retargets);
-        self.batch_edit(&label, |m| {
+        self.rename_edit(&label, moves, |m| {
             // In one pass over the whole mapping, so a chain moves each set and Also opt-out once (Notes FT1, NW2).
             m.edit_docs(&label, None, true, |p, d| {
                 p.rename_skips_also(&d.retarget_autos(&retargets));
@@ -891,7 +896,7 @@ impl AppModel {
         {
             return Some("sdc.toml or sdc-project.toml is read-only; the alias was not cleared.");
         }
-        self.plan_wait()
+        (self.plan_wait() || self.renaming().is_some())
             .then_some("Planning: the alias was not cleared; try again once the plan has finished.")
     }
 
@@ -905,22 +910,14 @@ impl AppModel {
         }
         let n = keys.len();
         let label = format!("Clear {n} input alias{}", if n == 1 { "" } else { "es" });
-        let retargets: Vec<(String, String)> = super::sets::views(self)
+        let names = keys.iter().map(|k| (k.as_str(), k.as_str())).collect();
+        let retargets: Vec<(String, String)> = views(self)
             .iter()
-            .filter_map(|v| {
-                let Some(super::sets::SlotFill::Own { item }) =
-                    v.slots.get(&super::sets::SlotKind::Diffuse)
-                else {
-                    return None;
-                };
-                if !keys.contains(item) {
-                    return None;
-                }
-                self.auto_retarget(&v.key, item, item)
-            })
+            .filter_map(|v| self.auto_retarget(v, &names))
             .collect();
+        let moves = self.id_moves(&retargets);
         let retargets = self.split_kept_entries(retargets);
-        self.batch_edit(&label, |m| {
+        self.rename_edit(&label, moves, |m| {
             m.edit_docs(&label, None, true, |p, d| {
                 p.rename_skips_also(&d.retarget_autos(&retargets));
             });

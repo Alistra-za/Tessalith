@@ -535,13 +535,15 @@ fn match_selector_starts_from_the_set_and_stays() {
             .collect::<Vec<_>>(),
         vec![4]
     );
-    // A new session (egui's memory gone) starts from the stored choice ...
+    // A new session starts from the stored choice ...
     h.ctx.data_mut(|d| d.clear());
+    h.state_mut().0.match_menu.clear();
     h.run();
     h.get_by_value("Match 4");
     // ... and with none stored, from the lowest unused match, now 3 (match2 is set).
     h.state_mut().0.settings.match_slots.clear();
     h.ctx.data_mut(|d| d.clear());
+    h.state_mut().0.match_menu.clear();
     h.run();
     h.get_by_value("Match 3");
 }

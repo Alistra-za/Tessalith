@@ -1078,6 +1078,43 @@ fn the_skip_tick_is_greyed_while_both_ticks_are_off() {
     assert_eq!(h.state().undo_label(), Some("Skip vanilla/CM for this set"));
 }
 
+/// `[export] skip` names sets by id, so both of its ticks wait while the set's new id does.
+#[test]
+fn the_skip_ticks_wait_while_the_set_is_renamed() {
+    const WAIT: &str = "Tessalith is still renaming this set. One moment.";
+    let rename = |h: &mut H| {
+        let m = h.state_mut();
+        let steel = steel_id(m);
+        m.hold_plan_results = true;
+        m.rename_set(&steel, "arch/iron").unwrap();
+        h.run_steps(4);
+        steel
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut h = also_tab(d.path(), true);
+    rename(&mut h);
+    assert!(skip_tick(&h).accesskit_node().is_disabled());
+    assert!(hover_says(&mut h, skip_tick, WAIT));
+
+    let d = tempfile::tempdir().unwrap();
+    let mut h = reviewing(d.path(), 1600.0);
+    let steel = rename(&mut h);
+    let row = |h: &H| {
+        let n = h.get_by_role_and_label(Role::CheckBox, &steel);
+        n.accesskit_node().is_disabled()
+    };
+    assert!(row(&h));
+    let m = h.state_mut();
+    m.hold_plan_results = false;
+    m.take_held();
+    m.replan();
+    settle(&mut h);
+    assert!(!h
+        .get_by_role_and_label(Role::CheckBox, "arch/iron")
+        .accesskit_node()
+        .is_disabled());
+}
+
 /// Note JI2 (spec 2.3): the recipe is greyed while both ticks are off, and its hover says why; either tick turns it on.
 #[test]
 fn the_recipe_is_greyed_while_both_ticks_are_off() {

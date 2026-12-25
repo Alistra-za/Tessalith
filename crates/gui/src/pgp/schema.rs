@@ -191,7 +191,7 @@ const ANY: KeyKind = K::Number(NumRange::Any);
 
 pub const KEYS: &[KeySpec] = &[
     k("path_contains", K::Text, G::Match, true, "Path contains"),
-    // match1–match8 are drawn by the Matching header only (F1 spec §3.2), so no group shows them.
+    // match1–match8 are drawn by the set editor's Match row only (F1 spec §3.2), so no group shows them.
     k("match1", K::Text, G::Match, false, "Match slot 1 (diffuse)"),
     k("match2", K::Text, G::Match, false, "Match slot 2 (normal)"),
     k("match3", K::Text, G::Match, false, "Match slot 3 (glow)"),

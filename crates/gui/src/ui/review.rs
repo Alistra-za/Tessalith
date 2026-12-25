@@ -788,15 +788,17 @@ fn skip_list(ui: &mut egui::Ui, m: &AppModel, cfg: &ExportConfig, act: &mut Opti
         ui.weak("No PBR sets");
         return;
     }
+    let off = m.renaming();
     let rows = |ui: &mut egui::Ui, range: std::ops::Range<usize>, act: &mut Option<Act>| {
         for v in &pbr[range] {
             let on = cfg.skip.iter().any(|s| engine::sets::same_id(s, &v.id));
             let mut now = on;
-            let r = ui.checkbox(&mut now, super::dialogs::short_name(&v.id));
+            let tick = egui::Checkbox::new(&mut now, super::dialogs::short_name(&v.id));
+            let r = ui.add_enabled(off.is_none(), tick);
             r.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::CheckBox, r.enabled(), now, &v.id)
             });
-            if r.on_hover_text(&v.id).changed() {
+            if super::off_hover(r.on_hover_text(&v.id), off).changed() {
                 *act = Some(Act::Skip(v.id.clone(), now));
             }
         }

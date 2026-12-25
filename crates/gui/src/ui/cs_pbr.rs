@@ -24,7 +24,7 @@ pub const SECTION: &str = "CS PBR records";
 /// Under the PGPatcher box of a set whose entry matches nothing, so the PGPatcher JSON leaves it out whatever the
 /// statics mode says.
 pub const NO_ENTRY_NO_MATCH: &str =
-    "No PGPatcher entry is written: no match applies (see Matching).";
+    "No PGPatcher entry is written: no match applies (see the Match row).";
 /// Note NA2: beside the row of a field whose stored value has the wrong type.
 pub const WRONG_TYPE_ROW: &str = "wrong type, not exported; untick to clear it";
 /// Note BM: the PBR Landscape card's title.
@@ -652,8 +652,8 @@ pub const PGP_PANEL_NOTE: &str =
     "Roughness, specular, displacement, subsurface, coat and glint are the texture set's values above.";
 
 /// The set's TruePBR (PGPatcher) panel. On a PBR Landscape set it sits under "PGPatcher JSON settings": open with a
-/// note while the entry is written, collapsed and marked "not written" while it is not (never hidden: matching,
-/// slots and the unmapped keys stay editable).
+/// note while the entry is written, collapsed and marked "not written" while it is not (never hidden: slots
+/// and the unmapped keys stay editable).
 pub fn pgp_panel(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView) {
     if model.target != engine::config::Target::Cs || !is_pbr_landscape(v) {
         return super::pgp_fields::panel_of(ui, model, v);
@@ -666,7 +666,7 @@ pub fn pgp_panel(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView) {
         title,
         None,
         on,
-        super::pgp_fields::focus_request(ui.ctx()).is_some_and(|(s, _)| s == v.id),
+        super::pgp_fields::focus_request(ui.ctx()).is_some_and(|(s, k)| s == v.id && k == "rename"),
         |ui| {
             ui.weak(if on {
                 PGP_PANEL_NOTE

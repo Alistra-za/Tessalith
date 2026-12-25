@@ -43,6 +43,9 @@ pub struct Command {
     /// Note NS12: what the round of an Encoding follows type step of its own judged; its Undo holds the fix
     /// off for exactly these. Empty for every other step.
     pub auto_fixed: Vec<super::encoding_follow::Judged>,
+    /// Each set this step gave another visible id, with the id before and after: the selection and the Match menu go
+    /// along, on Undo and Redo too.
+    pub set_moves: Vec<(String, String)>,
 }
 
 /// Note NF4: what a settled plan completes inside the step that queued it, once the profile shows what the
@@ -612,6 +615,7 @@ mod tests {
                 normal_prunes: Default::default(),
                 follow: Vec::new(),
                 auto_fixed: Vec::new(),
+                set_moves: Vec::new(),
             });
         }
         history.undo_step();
@@ -667,7 +671,7 @@ mod tests {
             let expected = crate::project::apply_auto(text, &writes);
             let snapshot = Snapshot { sdc_toml: text.to_owned(), project: "same".into(), ..Default::default() };
             let mut history = History::default();
-            history.push(Command { label: "edit".into(), before: snapshot.clone(), after: snapshot, merge: None, created_file: None, type_alpha: false, normal_prunes: Default::default(), follow: Vec::new(), auto_fixed: Vec::new() });
+            history.push(Command { label: "edit".into(), before: snapshot.clone(), after: snapshot, merge: None, created_file: None, type_alpha: false, normal_prunes: Default::default(), follow: Vec::new(), auto_fixed: Vec::new(), set_moves: Vec::new() });
             history.apply_auto(&writes, &[]);
             assert_eq!(history.undo[0].before.sdc_toml, expected, "before {text:?}");
             assert_eq!(history.undo[0].after.sdc_toml, expected, "after {text:?}");
@@ -717,6 +721,7 @@ mod tests {
                 normal_prunes: Default::default(),
                 follow: Vec::new(),
                 auto_fixed: Vec::new(),
+                set_moves: Vec::new(),
             });
             history.apply_auto(std::slice::from_ref(&write), &[]);
             for side in [&history.undo[0].before, &history.undo[0].after] {
@@ -871,6 +876,7 @@ mod tests {
                 normal_prunes: Default::default(),
                 follow: Vec::new(),
                 auto_fixed: Vec::new(),
+                set_moves: Vec::new(),
             });
         }
         let writes = [AutoWrite {

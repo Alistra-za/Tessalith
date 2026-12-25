@@ -168,7 +168,7 @@ fn harness(m: AppModel) -> Harness<'static, (AppModel, State)> {
 }
 
 fn drop_on(h: &mut Harness<'static, (AppModel, State)>, card: &str, path: PathBuf) {
-    // K5: the slot row, not the set panel's Matching row of the same name.
+    // K5: the slot row, not the Match row's block of the same name.
     h.hover_at(slot_rect(h, card).center());
     h.run();
     h.input_mut()

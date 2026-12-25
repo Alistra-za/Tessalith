@@ -29,14 +29,13 @@ use crate::model::sets::{
 };
 use crate::model::txst_map::record_fill_blocked;
 use crate::model::AppModel;
-use crate::pgp::prefix::{active_matches, lock_key, match_toggle, pgp_locked, slot_match_path};
+use crate::pgp::prefix::{lock_key, pgp_locked};
 use eframe::egui;
 use engine::config::{AlphaPolicy, ColorTag, Format, RawMap, ResizeMode, ResizeRelativeTo, Target};
 use engine::events::RecipeReport;
 use engine::pack::RecipeKind;
 use engine::policy::ResolvedJob;
 use engine::shader::Shader;
-use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -99,8 +98,6 @@ enum Act {
     Fill(String, RawMap, Option<u8>),
     /// Note DY18: a packed channel's source (packed key, channel, helper item key; `None` = a value).
     ChannelHelper(String, u8, Option<String>),
-    /// A Match on this click: (set id, `matchN`, value; `None` removes it), one Undo step each (`toggle_match`).
-    Match(String, String, Option<Value>),
     /// Note AN: read a locked slot's original textures (set id, slot) on a worker.
     AskOriginal(String, u8),
     /// F3a Task 8: a slot menu pick.
@@ -384,7 +381,6 @@ pub fn draw(
             Act::ParallaxReset(k) => model.clear_field(&k, "alpha.parallax"),
             Act::Fill(k, role, v) => model.set_pack_fill(&k, role, v),
             Act::ChannelHelper(k, c, h) => model.set_channel_helper(&k, c, h.as_deref()),
-            Act::Match(set, k, v) => model.toggle_match(&set, &k, v),
             Act::AskOriginal(set, n) => model.ask_original_textures(&set, n),
             Act::Slot(a) => super::slot_commands::run(model, cmds, a),
             Act::OpenSet(id) => {
@@ -422,17 +418,20 @@ pub fn draw(
     select_or_expand(ui, model, &v.id, select, expand);
 }
 
-/// The 2D | 3D switch, the input name box (the set's one name, C14), the output prefix, the output name and the
-/// delete-section warnings, then a separator above the 2D slot rows.
+/// The 2D | 3D switch, the input name box (the set's one name, C14), the output prefix, the Match row (2D), the output
+/// name and the delete-section warnings, then a separator above the 2D slot rows.
 fn head(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, view: View) {
+    let plus = !view.three_d && super::input_name::offers_add(model, v);
     ui.horizontal_wrapped(|ui| {
         if view.switch {
             super::set_preview::view_switch(ui, model);
         }
         // The set's path and its input name box share the row where the width allows (AO5).
-        super::input_name::picker(ui, model, v, !view.three_d);
+        super::input_name::picker(ui, model, v, !view.three_d, plus);
         if view.three_d {
             super::set_preview::settings_toggle(ui, model);
+        } else if plus {
+            super::input_name::add_match(ui, model, v);
         }
         // The prefix error is a PGPatcher JSON fact: any JSON set shows it. The arrow names where files go, so only a
         // PBR set (whose textures are written under the prefix) draws it (review E13, C14).
@@ -451,6 +450,9 @@ fn head(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, view: View) {
             };
         }
     });
+    if !view.three_d {
+        super::match_row::draw(ui, model, v);
+    }
     // F3b: the set's output name, or why it is ignored.
     let mut clear_name = false;
     if let Some(n) = &v.output_name {
@@ -492,9 +494,6 @@ fn head(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, view: View) {
         ui.separator();
     }
 }
-
-/// The Match toggle's label; its AccessKit name adds the slot: "Match on this (Diffuse)" (final wave Group 5).
-pub const MATCH_ON_THIS: &str = "Match on this";
 
 /// The first line of an open Output files group: what its header counts (final wave Group 2, a proposed string).
 pub const OUTPUTS_COUNT_NOTE: &str =
@@ -718,7 +717,7 @@ fn tabs(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, noise_uv: Option<f
     }
     super::cs_pbr::card(ui, model, v);
     super::xpmf::card(ui, model, v, noise_uv);
-    // K12: on a JSON set that is not PBR Landscape the CS PBR records sit between Matching and Advanced TruePBR
+    // K12: on a JSON set that is not PBR Landscape the CS PBR records sit between the visual and the Advanced TruePBR
     // settings; `pgp_panel` (a PBR Landscape set's) draws both halves itself.
     let split = json && !(model.target == Target::Cs && crate::model::sets::is_pbr_landscape(v));
     if split {
@@ -813,7 +812,7 @@ fn recipe(ui: &mut egui::Ui, r: &RecipeReport) {
     }
 }
 
-/// Layout v2 A2, Note NZ3: one row per slot, in PGPatcher slot order: Slot (with its Match toggle) · thumbnail · File ·
+/// Layout v2 A2, Note NZ3: one row per slot, in PGPatcher slot order: Slot · thumbnail · File ·
 /// Size · Alpha · Format · Status.
 fn rows(
     ui: &mut egui::Ui,
@@ -844,7 +843,6 @@ fn rows(
         file_w,
         free,
         format_base: base.map_or(0.0, |b| b[4]),
-        slot_w: others.map_or(0.0, |w| w[0]),
         wide: ui.available_width() >= WIDE_ROWS,
     };
     let mut widths = [0.0f32; 6];
@@ -998,8 +996,6 @@ struct RowRoom {
     free: f32,
     /// The Format column's base width.
     format_base: f32,
-    /// The Slot column's width, whose right end holds the Match toggle.
-    slot_w: f32,
     /// The rows are `WIDE_ROWS` wide.
     wide: bool,
 }
@@ -1021,49 +1017,6 @@ fn own_item<'a>(model: &'a AppModel, v: &SetView, cell: &SlotCell) -> Option<&'a
         SlotFill::Own { item } => model.item(item),
         _ => None,
     }
-}
-
-/// The link mark's square: the toggle is as wide as the glyph button it replaces (`look_036`'s pin on the Format column).
-const MARK_W: f32 = 13.0;
-
-fn match_button_width(ui: &egui::Ui) -> f32 {
-    MARK_W + 2.0 * ui.spacing().button_padding.x
-}
-
-/// A toggle painted as the link mark (two rings, no emoji glyph): its accessible name is the full `label`, which
-/// also leads its hover. True when clicked.
-fn flag(
-    ui: &mut egui::Ui,
-    enabled: bool,
-    on: bool,
-    (label, name): (&str, &dyn Fn() -> String),
-    hover: &str,
-    why: &str,
-) -> bool {
-    let mark = egui::IdSalt::new("flag-mark");
-    let mut button = None;
-    ui.add_enabled_ui(enabled, |ui| {
-        let a = egui::Button::selectable(on, egui::Atom::custom(mark, egui::Vec2::splat(MARK_W)))
-            .min_size(egui::vec2(match_button_width(ui), 0.0))
-            .atom_ui(ui);
-        if let Some(rect) = a.rect(mark) {
-            let c = ui.style().interact_selectable(&a.response, on).text_color();
-            super::sets_column::link_mark(ui.painter(), rect, c);
-        }
-        button = Some(a.response);
-    });
-    let r = button.expect("the toggle is drawn");
-    // Named before its hover is attached (egui-ui-rules 8.8), by `name` (it tells two toggles apart), with the hover's
-    // sentence as its description; the hover is built when it shows (final wave Groups 5 and 7).
-    ui.ctx().accesskit_node_builder(r.id, |b| {
-        b.set_label(name());
-        b.set_description(hover);
-    });
-    r.on_hover_ui(|ui| {
-        ui.label(format!("{label}. {hover}"));
-    })
-    .on_disabled_hover_text(why)
-    .clicked()
 }
 
 #[allow(
@@ -1121,13 +1074,6 @@ fn row(
     } else {
         text.weak()
     };
-    // Match on this: slots 1 and 2 of a JSON set.
-    let match_slot = match slot {
-        _ if item.is_none() || !shows_json_panel(v, model.target) => None,
-        SlotKind::Diffuse => Some(1),
-        SlotKind::Normal => Some(2),
-        _ => None,
-    };
     // Laid out first: the cell is as tall as the title, or the Grid would centre a wrapped one by its first line.
     let (wrap, max) = if room.wide {
         (egui::TextWrapMode::Extend, f32::INFINITY)
@@ -1140,20 +1086,12 @@ fn row(
         text.size().y.max(ui.spacing().interact_size.y),
     );
     let row_layout = egui::Layout::left_to_right(egui::Align::Center);
-    let (t, slot_w) = ui
+    let t = ui
         .allocate_ui_with_layout(title_size, row_layout, |ui| {
-            ui.spacing_mut().item_spacing.x = SPACING;
-            let t = ui.add(egui::Label::new(text).extend());
-            let Some(n) = match_slot else {
-                let w = t.rect.width();
-                return (t, w);
-            };
-            let used = t.rect.width() + SPACING + match_button_width(ui);
-            ui.add_space((room.slot_w - used).max(0.0));
-            match_flag(ui, model, v, slot, n, acts);
-            (t, used)
+            ui.add(egui::Label::new(text).extend())
         })
         .inner;
+    let slot_w = t.rect.width();
     let t = if locked {
         t.on_hover_text("Slot pinned (sdc): right-click to unpin")
     } else {
@@ -1545,39 +1483,6 @@ fn row(
     RowWidths {
         widths: [slot_w, THUMB, size_w, alpha_w, format_w, status_w],
         base_widths: [slot_w, THUMB, size_w, alpha_w, format_base_w, status_w],
-    }
-}
-
-/// The Match on this toggle of slot `n` (1 or 2): an icon that keeps its full label as its accessible name and leads its
-/// hover with it.
-fn match_flag(
-    ui: &mut egui::Ui,
-    model: &AppModel,
-    v: &SetView,
-    slot: SlotKind,
-    n: u8,
-    acts: &mut Vec<Act>,
-) {
-    // F1 spec §3.2: the row's switch is the Matching header's slot 1/2 row.
-    let derived = v.derived_match.as_deref().unwrap_or("");
-    let on = active_matches(&v.settings, derived)
-        .iter()
-        .any(|(m, _)| *m == n);
-    let path = slot_match_path(derived, slot.suffix());
-    // Audit lead 17: a read-only sdc-project.toml is the reason.
-    let refused = model.sets_read_only_reason();
-    // The Diffuse and Normal toggles are told apart by the slot (egui-ui-rules 8.4).
-    let name = || format!("{MATCH_ON_THIS} ({})", v.slot_label(slot));
-    if flag(
-        ui,
-        refused.is_none(),
-        on,
-        (MATCH_ON_THIS, &name),
-        "PGPatcher applies the entry to meshes with this exact texture in this slot",
-        refused.as_deref().unwrap_or_default(),
-    ) {
-        let (k, val) = match_toggle(n, !on, &path);
-        acts.push(Act::Match(v.id.clone(), k, val));
     }
 }
 

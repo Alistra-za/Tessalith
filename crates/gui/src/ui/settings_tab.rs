@@ -142,7 +142,7 @@ pub(super) fn opt_out_checkbox(
     let off = if model.can_cancel_open() {
         Some(EXPORT_WITHOUT_REVIEW_WAIT.to_string())
     } else {
-        model.sets_read_only_reason()
+        model.project_read_only_reason()
     };
     let mut on = model.export_without_review();
     let r = ui.add_enabled(off.is_none(), egui::Checkbox::new(&mut on, text));

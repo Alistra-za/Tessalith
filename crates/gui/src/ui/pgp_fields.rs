@@ -3,15 +3,10 @@
 use super::columns::AMBER;
 use crate::look::Combo036 as _;
 use crate::model::auto_flags::{auto_flags_for, hint, resolved_for};
-use crate::model::sets::{
-    feature_slots, is_pbr_grass, slot_matches, views, SetView, SlotFill, SlotKind, SlotMatch,
-};
+use crate::model::sets::{feature_slots, is_pbr_grass, views, SetView, SlotFill, SlotKind};
 use crate::model::AppModel;
 use crate::pgp::alpha::{AlphaFlags, BLEND_MODES, DEFAULT_FLAGS, DEFAULT_THRESH, TEST_FUNCS};
-use crate::pgp::prefix::{
-    match_toggle, match_value, matches_nothing, stored_set_match, strip_lead, subsurface_pitfalls,
-    EMPTY_ROW, NO_MATCH,
-};
+use crate::pgp::prefix::subsurface_pitfalls;
 use crate::pgp::schema::{grass_ignores, spec, Group, KeyKind, KeySpec, NumRange, KEYS};
 use crate::pgp::settings::{
     blocked_by, feature_key, feature_on, mesh_fallback, number_default, rgb_default, rgb_of,
@@ -123,8 +118,7 @@ fn group_title(g: Group) -> &'static str {
     }
 }
 
-/// The visual settings (F1 spec §4 header 1), in layout v2 A3's order. Matching and the advanced keys have their own
-/// groups.
+/// The visual settings (F1 spec §4 header 1), in layout v2 A3's order. The advanced keys have their own groups.
 const MAIN: [Group; 7] = [
     Group::Material,
     Group::Features,
@@ -152,12 +146,6 @@ pub(crate) struct Ctx<'a> {
     fuzz_filled: bool,
     /// PBR grass design §4.3: the set is `pbr_grass`, so the keys grass ignores are not drawn.
     pub(crate) grass: bool,
-    /// The Matching header (F1 spec §3.2): the active slot matches, the + menu, and whether nothing matches.
-    matches: Vec<SlotMatch>,
-    addable: Vec<SlotMatch>,
-    no_match: bool,
-    /// The derived diffuse path (`match1` when the set has no key).
-    derived: String,
     /// The set's locked slots: a locked slot command shows no remove button (DECISIONS AF6).
     pub(crate) locks: std::collections::BTreeSet<u8>,
 }
@@ -188,7 +176,6 @@ pub(crate) fn context_of<'a>(model: &AppModel, set: &'a str, v: Option<&SetView>
         |v: &SetView, s: SlotKind| feature_slots(v).get(&s).is_some_and(SlotFill::is_filled);
     let read_only = model.sets_read_only_reason();
     let own: Settings = v.as_ref().map(|v| v.settings.clone()).unwrap_or_default();
-    let derived = v.as_ref().and_then(|v| v.derived_match.clone());
     let ss = v.as_ref().map(|v| hint(model, v)).unwrap_or_default();
     let auto = v
         .as_ref()
@@ -198,11 +185,8 @@ pub(crate) fn context_of<'a>(model: &AppModel, set: &'a str, v: Option<&SetView>
         .as_ref()
         .map(|v| resolved_for(v.json, feature_slots(v), &own, &ss))
         .unwrap_or_else(|| own.clone());
-    let (matches, addable) = v.map(slot_matches).unwrap_or_default();
     Ctx {
         locks: v.as_ref().map(|v| v.locks.clone()).unwrap_or_default(),
-        no_match: matches_nothing(&own, derived.as_deref().unwrap_or("")),
-        derived: derived.clone().unwrap_or_default(),
         coat_filled: v.as_ref().is_some_and(|v| filled(v, SlotKind::Coat)),
         fuzz_filled: v.as_ref().is_some_and(|v| filled(v, SlotKind::Fuzz)),
         grass: v.is_some_and(is_pbr_grass),
@@ -211,14 +195,12 @@ pub(crate) fn context_of<'a>(model: &AppModel, set: &'a str, v: Option<&SetView>
         own,
         eff,
         auto,
-        matches,
-        addable,
         set,
         read_only,
     }
 }
 
-/// The TruePBR box of set `set` (F1 spec §4): the visual settings, Matching, and Advanced TruePBR settings. The set
+/// The TruePBR box of set `set` (F1 spec §4): the visual settings and Advanced TruePBR settings. The set
 /// panel draws the two halves itself, with the CS PBR records between them (layout v2 A3, K12).
 pub fn panel(ui: &mut egui::Ui, model: &mut AppModel, set: &str) {
     panel_main(ui, model, &context(model, set));
@@ -248,7 +230,7 @@ fn value(s: impl Into<String>) -> Option<egui::RichText> {
     Some(egui::RichText::new(s).weak())
 }
 
-/// The visual settings to Matching, each a framed group; a header carries a value only where one shows nowhere else
+/// The visual settings, each a framed group; a header carries a value only where one shows nowhere else
 /// (layout v2 A3, C14).
 pub(super) fn panel_main(ui: &mut egui::Ui, model: &mut AppModel, c: &Ctx<'_>) {
     let mut edits: Vec<Edit> = vec![];
@@ -335,7 +317,6 @@ pub(super) fn panel_main(ui: &mut egui::Ui, model: &mut AppModel, c: &Ctx<'_>) {
         );
     }
     alpha_section(ui, c, &mut edits);
-    matching(ui, c, &mut edits);
     model.set_json_from_control(c.set, edits);
 }
 
@@ -343,7 +324,7 @@ pub(super) fn panel_main(ui: &mut egui::Ui, model: &mut AppModel, c: &Ctx<'_>) {
 pub(super) fn panel_advanced(ui: &mut egui::Ui, model: &mut AppModel, c: &Ctx<'_>) {
     let mut edits: Vec<Edit> = vec![];
     // Note FC3 (P13): `Fix path` on a field in here opens the group (only while the one-shot request lives). Of the
-    // path keys only `rename` is in here; `match1`-`match8` are in the main panel's Matching group (Note FC14).
+    // path keys only `rename` is in here; `match1`-`match8` are in the Match row (Note FC14).
     let asked = focus_request(ui.ctx()).is_some_and(|(s, k)| s == c.set && k == "rename");
     super::group::group_with(
         ui,
@@ -498,38 +479,6 @@ fn key_grid(
     ui.add_space(6.0);
 }
 
-/// The Matching header (F1 spec §3.2): one row per slot match (slot, exact path, ×), a + menu for filled slots 3–8,
-/// and the warning when nothing matches. The slot 1 and 2 rows are the card toggles' state.
-fn matching(ui: &mut egui::Ui, c: &Ctx, edits: &mut Vec<Edit>) {
-    let n = c.matches.len();
-    let head = if c.no_match {
-        Some(egui::RichText::new("matches nothing").color(AMBER))
-    } else {
-        value(format!("{n} match{}", if n == 1 { "" } else { "es" }))
-    };
-    let request = focus_request(ui.ctx());
-    let open = request
-        .as_ref()
-        .is_some_and(|(s, k)| s == c.set && k.starts_with("match"));
-    // Edit match… on a set with no match row asks for `match`, which no field answers to: bring the group into view
-    // instead, and drop the request (it opens through `open` this frame).
-    if request.is_some_and(|(s, k)| s == c.set && k == "match") {
-        ui.scroll_to_cursor(Some(egui::Align::TOP));
-        ui.data_mut(|d| {
-            d.remove::<(String, String, u64)>(egui::Id::unique(super::problems::FOCUS_FIELD))
-        });
-    }
-    super::group::group_with(
-        ui,
-        ("pgp-matching-group", c.set),
-        "Matching",
-        head,
-        true,
-        open,
-        |ui| matching_body(ui, c, edits),
-    );
-}
-
 /// Passes a `Fix path` request lives: long enough for the view switch and the set editor to draw the field.
 const FOCUS_PASSES: u64 = 10;
 
@@ -545,8 +494,8 @@ pub(super) fn focus_request(ctx: &egui::Context) -> Option<(String, String)> {
     Some((s, k))
 }
 
-/// Note FC3 (P13): a Problems row's `Fix path` asked this field of set `set` for focus.
-fn take_focus(ui: &egui::Ui, r: &egui::Response, set: &str, key: &str) {
+/// Note FC3 (P13): gives `r` the focus that `Fix path` or Edit match… asked for on this field of set `set`.
+pub(super) fn take_focus(ui: &egui::Ui, r: &egui::Response, set: &str, key: &str) {
     if focus_request(ui.ctx()).is_some_and(|(s, k)| s == set && k == key) {
         ui.data_mut(|d| {
             d.remove::<(String, String, u64)>(egui::Id::unique(super::problems::FOCUS_FIELD))
@@ -554,86 +503,6 @@ fn take_focus(ui: &egui::Ui, r: &egui::Response, set: &str, key: &str) {
         r.request_focus();
         r.scroll_to_me(Some(egui::Align::Center));
     }
-}
-
-fn matching_body(ui: &mut egui::Ui, c: &Ctx, edits: &mut Vec<Edit>) {
-    ui.label(
-        egui::RichText::new("The entry applies when any of these matches.")
-            .small()
-            .weak(),
-    );
-    let r = ui.add_enabled_ui(c.read_only.is_none(), |ui| {
-        // An exact width: a TextEdit in a Grid takes the column's width from the last frame, so `desired_width`
-        // alone stayed at the narrow first-frame column (final review 13). Room is left for the label and ×.
-        let field_w = (ui.available_width() - 150.0).clamp(120.0, 360.0);
-        egui::Grid::new(("pgp-matching", c.set))
-            .num_columns(3)
-            .show(ui, |ui| {
-                for m in &c.matches {
-                    ui.label(&m.slot);
-                    let id = egui::Id::unique(("pgp-match", m.n, c.set));
-                    let mut text = ui
-                        .data(|d| d.get_temp::<String>(id))
-                        .unwrap_or_else(|| m.path.clone());
-                    let size = egui::vec2(field_w, ui.spacing().interact_size.y);
-                    // The grid cell must keep the placement `add_sized` gave the box (centred and justified in
-                    // a `field_w` cell); `text_box` has no sized form.
-                    let layout = egui::Layout::centered_and_justified(ui.layout().main_dir());
-                    let r = ui
-                        .allocate_ui_with_layout(size, layout, |ui| {
-                            crate::look::text_box(ui, egui::TextEdit::singleline(&mut text))
-                        })
-                        .inner;
-                    let r = super::name_input(r, &format!("{} match path", m.slot));
-                    take_focus(ui, &r, c.set, &format!("match{}", m.n));
-                    if r.changed() {
-                        ui.data_mut(|d| d.insert_temp(id, text.clone()));
-                    }
-                    // Committed on Enter or focus loss; an unchanged path (`.dds` and a leading `textures\` aside)
-                    // is no edit (F1 Review Focus 4).
-                    if r.lost_focus() {
-                        ui.data_mut(|d| d.remove::<String>(id));
-                        let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                        if !esc && match_value(strip_lead(&text)) != match_value(&m.path) {
-                            edits.push((
-                                format!("match{}", m.n),
-                                stored_set_match(m.n, &text, &c.derived),
-                            ));
-                        }
-                    }
-                    if ui
-                        .small_button("×")
-                        .on_hover_text("Stop matching on this slot")
-                        .clicked()
-                    {
-                        edits.push(match_toggle(m.n, false, &m.path));
-                    }
-                    ui.end_row();
-                    if m.path.is_empty() {
-                        ui.label("");
-                        ui.colored_label(AMBER, EMPTY_ROW);
-                        ui.end_row();
-                    }
-                }
-            });
-        if !c.addable.is_empty() {
-            crate::look::menu_button_036(ui, "+", |ui| {
-                for a in &c.addable {
-                    if ui.button(format!("{} · {}", a.n, a.slot)).clicked() {
-                        edits.push(match_toggle(a.n, true, &a.path));
-                        ui.close();
-                    }
-                }
-            });
-        }
-    });
-    if let Some(why) = &c.read_only {
-        r.response.on_disabled_hover_text(why);
-    }
-    if c.no_match {
-        ui.colored_label(AMBER, NO_MATCH);
-    }
-    ui.add_space(6.0);
 }
 
 /// Why this key cannot be changed now, if it cannot. A key that is already on can always be turned off.
