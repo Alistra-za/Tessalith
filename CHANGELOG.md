@@ -67,6 +67,11 @@
 - New `sdc png <PATTERN>...` writes the picture in a DDS as a PNG, to check a finished texture by eye. `--channels split` writes one grey image per channel, `--mip N` another level. BC6H and float formats become an EXR with their real values, or with `--clip` a PNG. A cubemap is one strip of six faces. The images go to a `png` folder beside each DDS, or to `--out`; a DDS inside a project (`sdc.toml`) needs `--out`, so the next export doesn't read the images as textures. [How to use it](docs/wiki/CLI-Reference.md#sdc-png).
 - Fixed: with `--overwrite`, `sdc dilate` and `sdc uv` could replace a file the same run had just written, or had refused to replace, when two inputs reached one output folder by two paths (a junction or a short folder name). The second input is now refused.
 - Fixed: `sdc dilate --overwrite` could replace another file when an input's name wasn't valid Unicode. Such an input is now refused by name, with exit 1.
+- The set editor has one **Match** row under the name box, with the texture paths a PGPatcher entry matches. It replaces the **Matching** group and the match mark on the Diffuse and Normal rows. **+** beside the name box adds a match on any of the eight slots, Diffuse and Normal included. The JSON is the same as before.
+- **A pick under Match 2 to Match 8 now also names the set** after the texture, without the slot's suffix: `armor/steel/plate_n` under **Match 2** names the set `armor/steel/plate`. It used to set the match alone; the **Match** row still does that. The list says beforehand what a pick does. If another set has the name, nothing changes and the list says which one.
+- A set that matches nothing has **That's intended** at the top of its editor. It then reads ready and stays out of the PGPatcher JSON; **Undo mark** takes it back.
+- Fixed: after a rename through the name box or **Rename inputs**, a set could lose its PGPatcher settings when its diffuse had a suffix (`rock_d.png`). The renamed set also stays selected, with its Match choice, and an edit made while the rename is still being planned can no longer reach another set.
+- Planning a project with many files and many `[inputs]` names is faster: about 4 seconds less with 10,000 files and 2,000 names, in a test build.
 
 ## 3.6.0
 

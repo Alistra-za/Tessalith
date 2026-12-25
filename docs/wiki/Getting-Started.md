@@ -41,7 +41,7 @@ Answer what the centre column asks: a type dropdown, likely-type buttons and **C
 
 ### Check the set
 
-Select your set in the Sets column. In the demo shown below, choose `textures/architecture/stone/stonewall` and open **Set**. For the iron plate example, choose `ironplate`, check that **Shader** reads `pbr` (auto) and leave **Matching** on the diffuse path.
+Select your set in the Sets column. In the demo shown below, choose `textures/architecture/stone/stonewall` and open **Set**. For the iron plate example, choose `ironplate`, check that **Shader** reads `pbr` (auto) and leave the **Match** row on the diffuse path.
 
 ![The Set tab for textures/architecture/stone/stonewall in the demo project.](../img/gui/GUI-Set-Editor/set-editor.png)
 

@@ -36,7 +36,8 @@ A row you must act on has its fix as a button.
 
 | Row | Fix |
 |---|---|
-| A blocker, for example a set that matches nothing | Its own button, or **Go to set**. |
+| A blocker, for example a PBR feature that is on without its texture | Its own button, or **Go to set**. |
+| *… this entry matches nothing, so it is left out of the PGPatcher JSON* | Add a [match](GUI-PGPatcher-JSON.md#matching), or [mark the row](#mark-as-intended). <!-- D:PZ7 --> |
 | *Failed: …* | None: the texture failed to plan. |
 | *Undecided: …* | The type buttons and **Acknowledge** ([below](#deciding-from-the-list)). |
 | *Undecided: This type isn't available in this mode…* | **Set type…**, or change the mode in **Settings…**. A type with a fallback has **Acknowledge** instead: [Types](Texture-Types.md#types-what-each-file-becomes). <!-- D:JF3 --> |
