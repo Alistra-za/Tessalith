@@ -4352,6 +4352,12 @@ fn a_file_an_earlier_export_left_is_not_reported_missing() {
         crate::slot_follow::scan(&mut m, d.path(), true, &[]);
         let rows = crate::slot_follow::no_file_rows(&m);
         assert_eq!(rows, [""; 0], "{name}: the file is there");
+        // Its own export keeps the file, and what it says of the folder.
+        export_through(&mut m);
+        assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+        assert!(left.is_file(), "{name}: premise: an export leaves it");
+        let rows = crate::slot_follow::no_file_rows(&m);
+        assert_eq!(rows, [""; 0], "{name}: after another export");
         std::fs::remove_file(&left).unwrap();
         crate::slot_follow::scan(
             &mut m,

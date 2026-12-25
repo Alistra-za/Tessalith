@@ -2505,7 +2505,7 @@ impl AppModel {
         if !scan.store_untouched {
             let report = scan.report.as_ref().filter(|_| scan.scan_completed);
             let whole = report.is_some_and(slot_paths::read_everything);
-            self.whole_scan = self.scan_db.clone().filter(|_| whole);
+            self.whole_scan = scan.store_path.clone().filter(|_| whole);
         }
         self.scan_finished(scan.scan_completed, scan.store_untouched);
     }

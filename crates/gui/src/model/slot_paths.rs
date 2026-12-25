@@ -129,7 +129,7 @@ fn build(m: &AppModel) -> PathHints {
 /// Whether the scan behind `report` read every mod and archive for its textures. `problems` has no kinds: a mesh that
 /// would not parse is named by its game path (`meshes/…`) and hides no texture, anything else is a folder or an archive
 /// that could not be opened.
-pub(super) fn read_everything(report: &modscan::scan::Report) -> bool {
+pub fn read_everything(report: &modscan::scan::Report) -> bool {
     let mesh = |(at, _): &(String, String)| at.starts_with("meshes/");
     !report.tainted && report.missing_mods.is_empty() && report.problems.iter().all(mesh)
 }
