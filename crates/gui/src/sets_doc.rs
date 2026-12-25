@@ -766,8 +766,8 @@ pub struct SetsDoc {
     intended_cache: RefCell<Option<(u64, Arc<BTreeSet<IntendedKey>>)>>,
     /// Note FC11: `<project root>/_sdc/generated.json` as last read or written: the records kept outside the undo
     /// history (the JSON hash tables), under the same keys as in this document. Written when a record is made, so it
-    /// holds even when the document is never saved; a table it holds wins over the document's.
-    side: serde_json::Map<String, Json>,
+    /// holds even when the document is never saved; a table it holds wins over the document's. Shared by `shared_shas`.
+    side: Arc<serde_json::Map<String, Json>>,
     /// The clean baseline includes sidecar hashes and dropped keys (Note IO1) that the TOML on disk does not yet hold.
     sidecar_pending_save: bool,
     /// FS-C58: the last open, reload or read under the lock saw a link at `_sdc/generated.json`.
@@ -1161,8 +1161,8 @@ impl SetsDoc {
         self.side_refused = seen.refused();
         let was_dirty = self.f.dirty;
         self.side = match seen {
-            Seen::Bytes { map: Some(map), .. } => map,
-            _ => serde_json::Map::new(),
+            Seen::Bytes { map: Some(map), .. } => map.into(),
+            _ => Default::default(),
         };
         if !self.read_only() && put_side_records(&self.side, &mut self.f.doc) {
             self.f.touch();
@@ -1230,13 +1230,14 @@ impl SetsDoc {
         if self.read_only() {
             return;
         }
+        let side = Arc::make_mut(&mut self.side);
         for (kind, delta) in &changes.tables {
             if !delta.is_empty() {
-                self.side.remove(kind);
+                side.remove(kind);
             }
         }
         if changes.last_json_sha256.is_some() {
-            self.side.remove(LAST_SHA);
+            side.remove(LAST_SHA);
         }
         self.f.rev = next_rev();
     }
@@ -1291,8 +1292,8 @@ impl SetsDoc {
     fn adopt(&mut self, disk: serde_json::Map<String, Json>) -> SideWrite {
         // FS-C66: a valid object read under the lock.
         self.side_refused = false;
-        if self.side != disk {
-            self.side = disk;
+        if *self.side != disk {
+            self.side = disk.into();
             self.f.rev = next_rev();
         }
         SideWrite::Unchanged
@@ -1309,8 +1310,8 @@ impl SetsDoc {
         };
         self.side_refused = seen.refused();
         self.side_link = matches!(seen, Seen::Link);
-        if self.side != side {
-            self.side = side;
+        if *self.side != side {
+            self.side = side.into();
             self.f.rev = next_rev();
         }
     }
@@ -1376,7 +1377,7 @@ impl SetsDoc {
         };
         match engine::publish::publish(path, &bytes, &claim, Some(first.clone()))? {
             Outcome::Done { .. } => {
-                self.side = merged;
+                self.side = merged.into();
                 // FS-C66: the file now holds this object, whatever the last load saw.
                 self.side_refused = false;
                 // The getters read the sidecar first: a cache keyed on `rev` must see the change, even in a read-only
@@ -1758,6 +1759,26 @@ impl SetsDoc {
         self.shas(table.key())
     }
 
+    /// Whether one of `tables` records a hash under exactly a key, as `recorded_shas` reads them now, for a worker: the
+    /// sidecar is shared, and only a table it lacks is copied, from the document.
+    pub(crate) fn shared_shas<const N: usize>(
+        &self,
+        tables: [HashTable; N],
+    ) -> impl Fn(&str, &str) -> bool + Send + 'static {
+        let side = self.side.clone();
+        let tables = tables.map(|t| {
+            let of_side = matches!(side.get(t.key()), Some(Json::Object(_)));
+            (t.key(), (!of_side).then(|| self.doc_shas(t.key())))
+        });
+        move |key, sha| {
+            let of = |(table, doc): &(&str, Option<BTreeMap<String, String>>)| match doc {
+                Some(t) => t.get(key).is_some_and(|s| s == sha),
+                None => side[*table].get(key).and_then(Json::as_str) == Some(sha),
+            };
+            tables.iter().any(of)
+        }
+    }
+
     /// A hash table made now, recorded as the paths it changes (FS-C53) and the paths in `touched` (FS-C54: the files
     /// the run wrote or adopted, so a record only the document holds reaches the sidecar), in the document's copy (if
     /// writable) and in the sidecar (Note FC11). Err: the sidecar was not written (Note FC14).
@@ -1803,7 +1824,7 @@ impl SetsDoc {
     pub fn record_preview(&self) -> RecordPreview {
         RecordPreview {
             doc: self.f.doc.clone(),
-            side: self.side.clone(),
+            side: (*self.side).clone(),
             read_only: self.read_only(),
             side_refused: self.side_refused,
             side_changed: false,

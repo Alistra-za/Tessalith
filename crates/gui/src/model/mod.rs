@@ -414,11 +414,13 @@ pub enum Hot {
     PresetScans,
     /// The records of shader picks looked through for the one behind a record that goes.
     RecordVisits,
+    /// `AppModel::look_at_old_names`, which goes through every old file.
+    OldNameChecks,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 20] = const { [const { std::cell::Cell::new(0) }; 20] };
+    static HOT: [std::cell::Cell<u64>; 21] = const { [const { std::cell::Cell::new(0) }; 21] };
 }
 
 #[cfg(feature = "test-hooks")]
@@ -5361,6 +5363,7 @@ impl AppModel {
         self.suffix_aliases = view.suffix_aliases;
         self.skipped_user_presets = view.skipped_user_presets;
         self.plan_skipped = view.skipped.into();
+        self.old_names.planned = view.planned;
         if let Some(presets) = self.presets.as_mut() {
             presets.follow_folder();
         }

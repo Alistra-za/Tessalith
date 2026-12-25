@@ -173,6 +173,85 @@ fn later_exports_add_their_old_files() {
     assert_eq!(next(&mut h, "b", "c"), want);
 }
 
+/// A new name that a later export wrote anew holds another texture, so what is copied from it is no copy of the first one.
+/// The normal map, not written again, is still followed. Catches a chain of paths alone.
+#[test]
+fn a_name_written_again_ends_the_chain() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = open(listed(d.path()));
+    let m = &mut h.state_mut().0;
+    rename(m, "u", "b");
+    assert_eq!(export_and_wait(m).copied, 2, "guard");
+    colour(&m.root.clone().unwrap().join("g/b.png"), 160);
+    m.replan();
+    idle_long(m);
+    assert_eq!(export_and_wait(m).copied, 0, "guard: encoded");
+    rename(m, "b", "c");
+    assert_eq!(export_and_wait(m).copied, 2, "guard");
+    h.run();
+    let want = [
+        A,
+        A_N,
+        "textures/g/b.dds: now c.dds",
+        "textures/g/b_n.dds: now c_n.dds",
+        "textures/g/u.dds: now b.dds",
+        "textures/g/u_n.dds: now c_n.dds",
+    ];
+    assert_eq!(rows(&h), want);
+}
+
+/// The sources of the Also project get other names, or their first ones `back`, and are exported.
+fn also_renamed(m: &mut AppModel, back: bool) {
+    let t = m.root.clone().unwrap().join("textures");
+    for (from, to) in [
+        ("pbr/arm/steel", "pbr/arm/blade"),
+        ("pbr/arm/steel_n", "pbr/arm/blade_n"),
+        ("pbr/arm/steel_rmaos", "pbr/arm/blade_rmaos"),
+        ("clutter/cup", "clutter/mug"),
+        ("clutter/cup_n", "clutter/mug_n"),
+    ] {
+        let (from, to) = if back { (to, from) } else { (from, to) };
+        let at = |f: &str| t.join(format!("{f}.png"));
+        std::fs::rename(at(from), at(to)).unwrap();
+    }
+    m.replan();
+    idle_long(m);
+    export_through(m);
+    idle_long(m);
+}
+
+/// An Also export with a Vanilla folder, then the same under other names.
+fn also_listed(dir: &Path) -> AppModel {
+    let mut m = crate::also_export::project(dir);
+    m.set_also_tick(engine::presets::AlsoTarget::Vanilla, true);
+    idle_long(&mut m);
+    assert!(m.also_on(), "guard: {}", m.status_line);
+    export_through(&mut m);
+    idle_long(&mut m);
+    also_renamed(&mut m, false);
+    m
+}
+
+/// Another name for the Vanilla folder forgets the files, also when the first one comes back. Catches a check of the
+/// folder the plan writes alone.
+#[test]
+fn another_vanilla_folder_forgets_the_old_files() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = open(also_listed(d.path()));
+    assert!(
+        rows(&h).iter().any(|r| r.starts_with("Mod Vanilla/")),
+        "guard"
+    );
+    for name in [Some("Plain".to_owned()), None] {
+        let m = &mut h.state_mut().0;
+        m.set_also_settings(|c| c.names.vanilla = name.clone());
+        m.show_tab(BottomTab::Files);
+        settle(&mut h);
+        let shown = h.query_by_label_contains("Old names").is_some();
+        assert!(!shown, "{name:?}");
+    }
+}
+
 /// Every folder of an Also export, each path below the export folder, and none of them once an export writes the first
 /// names again. Catches a list of the main folder alone, and one that asks the window's plan alone, which has no Vanilla
 /// paths.
@@ -180,31 +259,7 @@ fn later_exports_add_their_old_files() {
 fn an_also_export_lists_every_folder() {
     use engine::events::EventKind;
     let d = tempfile::tempdir().unwrap();
-    let mut m = crate::also_export::project(d.path());
-    m.set_also_tick(engine::presets::AlsoTarget::Vanilla, true);
-    idle_long(&mut m);
-    assert!(m.also_on(), "guard: {}", m.status_line);
-    export_through(&mut m);
-    idle_long(&mut m);
-    let next = |m: &mut AppModel, back: bool| {
-        let t = m.root.clone().unwrap().join("textures");
-        for (from, to) in [
-            ("pbr/arm/steel", "pbr/arm/blade"),
-            ("pbr/arm/steel_n", "pbr/arm/blade_n"),
-            ("pbr/arm/steel_rmaos", "pbr/arm/blade_rmaos"),
-            ("clutter/cup", "clutter/mug"),
-            ("clutter/cup_n", "clutter/mug_n"),
-        ] {
-            let (from, to) = if back { (to, from) } else { (from, to) };
-            let at = |f: &str| t.join(format!("{f}.png"));
-            std::fs::rename(at(from), at(to)).unwrap();
-        }
-        m.replan();
-        idle_long(m);
-        export_through(m);
-        idle_long(m);
-    };
-    next(&mut m, false);
+    let m = also_listed(d.path());
     let out = d.path().join("out");
     let events = m.export.events.iter().filter_map(|e| match &e.kind {
         EventKind::FileDone { copied_from, .. } => copied_from.as_ref().map(PathBuf::from),
@@ -224,24 +279,23 @@ fn an_also_export_lists_every_folder() {
         .collect();
     shown.sort();
     assert_eq!(shown, from);
-    next(&mut h.state_mut().0, true);
+    also_renamed(&mut h.state_mut().0, true);
     h.run();
     assert_eq!(rows(&h), [""; 0], "every first name is written again");
 }
 
-/// An old texture's JSON is named while it holds the bytes Tessalith recorded. Catches a JSON named because it is there, and
-/// one looked up under another texture.
-#[test]
-fn an_old_json_is_named_while_nobody_changed_it() {
-    let d = tempfile::tempdir().unwrap();
-    sources(d.path(), "a", 40);
-    sources(d.path(), "u", 90);
+const A_M: &str = "textures/g/a_m.dds: now head_m.dds";
+
+/// `listed` with a complex material on set `a`, whose JSON an export wrote; and that JSON.
+fn listed_with_json(dir: &Path) -> (AppModel, PathBuf) {
+    sources(dir, "a", 40);
+    sources(dir, "u", 90);
     image::ImageBuffer::from_fn(64, 64, |x, y| {
         image::Rgba([(x * 4) as u8, (y * 4) as u8, 90, (40 + x * 2) as u8])
     })
-    .save(d.path().join("textures/g/a_m.png"))
+    .save(dir.join("textures/g/a_m.png"))
     .unwrap();
-    let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    let mut m = opened_as_the_app(dir.join("textures"), dir.join("export"));
     let views = sdc_gui::model::sets::views(&m);
     let id = views.iter().find(|v| v.key.ends_with("g/a")).unwrap();
     m.set_cm_export(&id.id.clone(), true);
@@ -249,18 +303,51 @@ fn an_old_json_is_named_while_nobody_changed_it() {
     export_and_wait(&mut m);
     let json = folder(&m).join("a_m.json");
     assert!(json.is_file(), "guard");
-    // Not Tessalith's, so not named.
-    std::fs::write(folder(&m).join("a_n.json"), "{}").unwrap();
     rename(&mut m, "a", "head");
     assert_eq!(export_and_wait(&mut m).copied, 3, "guard");
-    let mut h = open(m);
-    let a_m = "textures/g/a_m.dds: now head_m.dds";
-    assert_eq!(rows(&h), [A, &format!("{a_m} · with a_m.json"), A_N]);
+    (m, json)
+}
+
+/// An old texture's JSON is named while it holds the bytes Tessalith recorded for it. Catches a JSON named because it is
+/// there, and one named because its bytes are recorded for another file.
+#[test]
+fn an_old_json_is_named_while_nobody_changed_it() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, json) = listed_with_json(d.path());
     let mut b = read(&json);
+    std::fs::write(json.with_file_name("a_n.json"), &b).unwrap();
+    m.recheck_old_names();
+    idle_long(&mut m);
+    let mut h = open(m);
+    assert_eq!(rows(&h), [A, &format!("{A_M} · with a_m.json"), A_N]);
     *b.last_mut().unwrap() = b' ';
     std::fs::write(&json, b).unwrap();
     look_again(&mut h);
-    assert_eq!(rows(&h), [A, a_m, A_N]);
+    assert_eq!(rows(&h), [A, A_M, A_N]);
+}
+
+/// A record of another spelling names no JSON, since two spellings can be two files. Catches a look-up by the folded path.
+#[test]
+fn a_json_recorded_under_another_spelling_is_not_named() {
+    use sdc_gui::sets_doc::HashTable::ComplexMaterial;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = listed_with_json(d.path());
+    let doc = m.sets_doc.as_mut().unwrap();
+    let was = doc.recorded_shas(ComplexMaterial);
+    let mut shas = was.clone();
+    let key = shas.keys().find(|k| k.ends_with("/g/a_m.json")).unwrap();
+    let (key, other) = (key.clone(), key.replace("/g/a_m", "/G/a_m"));
+    let sha = shas.remove(&key).unwrap();
+    shas.insert(other.clone(), sha);
+    let touched = [key.clone(), other.clone()].into();
+    doc.record_table(ComplexMaterial, &shas, &touched).unwrap();
+    let now = doc.recorded_shas(ComplexMaterial);
+    assert!(
+        now.contains_key(&other) && !now.contains_key(&key),
+        "guard: {now:?}"
+    );
+    idle_long(&mut m);
+    assert_eq!(rows(&open(m)), [A, A_M, A_N]);
 }
 
 /// A path the plan writes again is no old name, before any export.
@@ -274,6 +361,91 @@ fn a_file_the_plan_writes_again_is_not_listed() {
     rename(&mut h.state_mut().0, "a", "head");
     h.run();
     assert_eq!(rows(&h), [A, A_N], "remembered");
+}
+
+/// The frame that shows a new plan shows no row of a path it writes, while the disk is still to be asked, and an answer
+/// from before that plan is not taken. Catches rows that stay until the next answer, and an answer to an earlier question.
+#[test]
+fn a_new_plan_takes_its_rows_at_once() {
+    use sdc_gui::worker::WorkerMsg;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = open(listed(d.path()));
+    let m = &mut h.state_mut().0;
+    let g = m.root.clone().unwrap().join("g");
+    std::fs::rename(g.join("head.png"), g.join("a.png")).unwrap();
+    m.hold_plan_results = true;
+    m.replan();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let plan = loop {
+        assert!(std::time::Instant::now() < end, "no plan");
+        m.poll();
+        let now = m.generation();
+        let mut held = m.take_held().into_iter();
+        let ours = |x: &WorkerMsg| matches!(x, WorkerMsg::Planned { generation, .. } if *generation == now);
+        if let Some(plan) = held.find(ours) {
+            break plan;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    m.recheck_old_names();
+    m.poll();
+    // The answer of that look waits in its channel, untaken, when the plan lands.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    m.hold_plan_results = false;
+    m.handle_held(plan);
+    h.step();
+    assert_eq!(rows(&h), [A_N], "the first frame");
+    settle(&mut h);
+    assert_eq!(rows(&h), [A_N]);
+}
+
+/// Outside the cs mode an export copies a borrowed map to the borrower's own name, so that name is no old one. Catches a
+/// check of the converted files alone.
+#[test]
+fn the_name_of_a_borrowed_copy_is_not_listed() {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    let d = tempfile::tempdir().unwrap();
+    sources(d.path(), "a", 40);
+    sources(d.path(), "u", 90);
+    let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    m.set_target(engine::config::Target::Vanilla);
+    idle_long(&mut m);
+    export_and_wait(&mut m);
+    let g = m.root.clone().unwrap().join("g");
+    std::fs::rename(g.join("u_n.png"), g.join("own_n.png")).unwrap();
+    m.replan();
+    idle_long(&mut m);
+    assert_eq!(export_and_wait(&mut m).copied, 1, "guard");
+    let mut h = open(m);
+    assert_eq!(rows(&h), ["textures/g/u_n.dds: now own_n.dds"], "guard");
+    let m = &mut h.state_mut().0;
+    let out = m.drop_choice("g/a_n.png", "g/u", DropChoice::Share);
+    assert!(matches!(out, DropOutcome::Joined), "guard: {out:?}");
+    settle(&mut h);
+    assert_eq!(rows(&h), [""; 0]);
+}
+
+/// `İ` has a lower case of two characters, which no path of the export has. Catches a place worked out from the texture's
+/// lower-cased key.
+#[test]
+fn the_place_of_a_skipped_source_is_found_in_any_spelling() {
+    let d = tempfile::tempdir().unwrap();
+    sources(d.path(), "u", 90);
+    let folder = d.path().join("textures/İ");
+    colour(&folder.join("a.png"), 40);
+    let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    export_and_wait(&mut m);
+    std::fs::rename(folder.join("a.png"), folder.join("head.png")).unwrap();
+    m.replan();
+    idle_long(&mut m);
+    assert_eq!(export_and_wait(&mut m).copied, 1, "guard");
+    let mut h = open(m);
+    assert_eq!(rows(&h), ["textures/İ/a.dds: now head.dds"], "guard");
+    let m = &mut h.state_mut().0;
+    std::fs::copy(output(m, "u"), folder.join("a.dds")).unwrap();
+    m.replan();
+    settle(&mut h);
+    assert_eq!(rows(&h), [""; 0]);
 }
 
 /// A DDS source is skipped, but its place in the export is taken: after a full plan, and after a fast re-plan of another
@@ -395,28 +567,78 @@ fn another_folder_forgets_the_old_files() {
     }
 }
 
-/// Only the rows on screen are laid out, however many there are, and a cut text keeps its button in the window.
+/// Only the rows on screen are laid out, however many there are; a cut text ends before the next one and the button; and a
+/// settled frame goes through no old file. The history and the rows are made up: ten thousand files aren't written.
 #[test]
 fn ten_thousand_rows_draw_only_the_visible_ones() {
+    use engine::events::EventKind;
+    use sdc_gui::model::{hot_calls, Hot};
     let d = tempfile::tempdir().unwrap();
-    let mut m = ready_project(d.path(), &["a"]);
-    m.show_tab(BottomTab::Files);
+    let mut m = listed(d.path());
+    let path = |i: usize| format!("textures/{}a{i:05}.dds", "long_folder_name/".repeat(12));
+    let copied = |k: &EventKind| matches!(k, EventKind::FileDone { copied_from, .. } if copied_from.is_some());
+    let one = m.export.events.iter().find(|e| copied(&e.kind));
+    let one = one.unwrap().clone();
+    m.export.events = (0..10_000)
+        .map(|i| {
+            let mut e = one.clone();
+            if let EventKind::FileDone {
+                output,
+                copied_from,
+                ..
+            } = &mut e.kind
+            {
+                let at = |f: String| d.path().join(f).display().to_string();
+                *output = at(format!("new{i}.dds"));
+                *copied_from = Some(at(path(i)));
+            }
+            e
+        })
+        .collect();
+    let summary = m.export.summary.clone().unwrap();
+    m.end_export_with(Ok(summary));
+    idle_long(&mut m);
     let row = |i: usize| OldRow {
-        path: PathBuf::from(format!("a{i}.dds")),
-        shown: format!("textures/{}/a{i:05}.dds", "long_folder_name/".repeat(12)),
+        key: String::new(),
+        path: path(i).into(),
+        shown: path(i),
         now: format!("now {}.dds · 1.4 MiB", "a_long_new_name_".repeat(12)),
-        button: format!("Show in Explorer: a{i:05}"),
+        button: format!("Show in Explorer: {}", path(i)),
     };
     m.old_names.rows = (0..10_000).map(row).collect();
     let mut h = harness(m);
     h.get_by_label("Old names (10000)");
     toggle(&mut h);
-    let buttons: Vec<egui::Rect> = h
-        .query_all_by_label_contains("Show in Explorer: a")
-        .map(|n| n.rect())
-        .collect();
+    let of = |start: &'static str| {
+        let labels = h.query_all_by_role(egui::accesskit::Role::Label);
+        let starts = move |v: &str| v.starts_with(start);
+        let ours = labels.filter(move |n| n.accesskit_node().value().is_some_and(|v| starts(&v)));
+        ours.map(|n| n.rect()).collect::<Vec<_>>()
+    };
+    let (paths, names) = (of("textures/long_folder_name/"), of("now a_long"));
+    let buttons = h.query_all_by_label_contains("Show in Explorer: textures/long_folder_name/");
+    let buttons: Vec<egui::Rect> = buttons.map(|n| n.rect()).collect();
     assert!((5..20).contains(&buttons.len()), "{}", buttons.len());
-    assert!(buttons.iter().all(|r| r.min.x > 0.0 && r.max.x < 1100.0));
+    assert_eq!((paths.len(), names.len()), (buttons.len(), buttons.len()));
+    for b in &buttons {
+        let beside = |r: &&egui::Rect| r.y_range().contains(b.center().y);
+        let path = paths.iter().find(beside).unwrap();
+        let name = names.iter().find(beside).unwrap();
+        assert!(
+            0.0 < path.min.x && path.max.x <= name.min.x && name.max.x <= b.min.x,
+            "{path} {name} {b}"
+        );
+        assert!(b.max.x < 1100.0, "{b}");
+    }
+    let before = hot_calls(Hot::OldNameChecks);
+    h.run_steps(20);
+    assert_eq!(hot_calls(Hot::OldNameChecks), before, "a settled frame");
+    h.get_by_label("Old names (10000)");
+    h.state_mut().0.recheck_old_names();
+    settle(&mut h);
+    assert_eq!(hot_calls(Hot::OldNameChecks), before + 1, "guard: counted");
+    // The history was asked: of all its files, set `a`'s two exist.
+    h.get_by_label("Old names (2)");
 }
 
 /// Review pictures at 1100 and 1280 px, the section open and closed. Needs a GPU and `SDC_SHOTS_DIR`:
@@ -459,6 +681,7 @@ fn shots() {
             ),
         ]
         .map(|(shown, now)| OldRow {
+            key: String::new(),
             path: shown.into(),
             shown: shown.into(),
             now: now.into(),

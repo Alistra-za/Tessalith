@@ -151,7 +151,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - `src/model/new_set_note.rs` - note for a type choice that makes a new set card; `new_set_notes_pending`.
 - `src/model/normal_follow.rs` - untouched tangent-space normals become `pbr_normal` in PBR sets; `tangent`, `untouched_normal`, `normal_for`.
 - `src/model/file_tables.rs` - which `[files]` table each setting reads, writes and resets; `row_tables`, `RowTables`, `file_tables`.
-- `src/model/old_names.rs` - the old files this session's exports copied to new names (Note RF); `OldNames`, `OldRow`, `Look` (the worker's read of the disk), `poll_old_names`, `recheck_old_names`.
+- `src/model/old_names.rs` - the old files this session's exports copied to new names (Note RF); `OldNames`, `OldRow`, `Export` (what an ended export says of its files), `Look` (the worker's read of the disk), `planned` (the plan's paths, made by its worker), `poll_old_names`, `recheck_old_names`.
 - `src/model/out_size.rs` - estimated output DDS size from engine size rules; `SizeEst`, `SizeCache`, `estimate_job`, `resized_to`, `file_bytes`, `human`.
 - `src/model/pack.rs` - "Pack..." dialog in Files tab: draft, job, result over `vfs::pack`; `PackDraft`, `PackModel`, `PackState`, `PackFailure`.
 - `src/model/pack_fills.rs` - per-output packing fills and `_rmaos` or `_rfaos` choice; `set_pack_fill`, `set_packing_recipe`, `clear_packing_recipe`, `set_channel_helper`, `channel_roles`.
