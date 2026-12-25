@@ -533,6 +533,9 @@ impl Scene {
         put(w, "SSRParams", &[0.1, 0.1, 1.0, 1.0]);
         let (fw, fh) = (v.width.max(1) as f32, v.height.max(1) as f32);
         put(w, "BufferDim", &[fw, fh, 1.0 / fw, 1.0 / fh]);
+        for n in ONES {
+            put(w, n, &[1.0]);
+        }
         put(w, "VPOSOffset", &[1.0 / fw, 1.0 / fh, 0.0, 0.0]);
         // (far, near, far − near, far · near), as captured.
         put(
@@ -784,6 +787,15 @@ impl SceneFields {
     }
 }
 
+/// CS 2: what the shaders store is scaled by the first four, and a glow by the last one. 0 draws black.
+const ONES: [&str; 5] = [
+    "PreExposure",
+    "RcpPreExposure",
+    "PreviousPreExposure",
+    "PreExposureHistoryRatio",
+    "MaterialEmissiveMultiplier",
+];
+
 /// Every field [`Scene::write`] writes that depends on neither the camera nor the lights: constants and the
 /// FeatureData block (03 §7 "static"). Written when a draw is built and after every material rewrite (the
 /// rewrite zeroes the whole writer). `Timer` is not static (v2 B3): it is a light row, and comes back with the light
@@ -801,6 +813,9 @@ pub fn write_static(w: &mut CbWriter, feature_values: &[(String, Vec<f64>)]) {
     w.set("FrameParams", &[1.0, 0.0, 0.0, 0.0]);
     w.set("DynamicResolutionParams1", &[1.0; 4]);
     w.set("DynamicResolutionParams2", &[1.0; 4]);
+    for n in ONES {
+        w.set(n, &[1.0]);
+    }
     w.set_u32("InInterior", &[1]);
     write_feature_data(w, feature_values);
 }
