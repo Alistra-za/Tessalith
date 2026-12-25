@@ -58,15 +58,19 @@ pub enum Background {
     /// a floor of that colour under the model that catches the sun and the point light's shadows (Note IH4). Ambient
     /// and environment are Solid's (the procedural one).
     Gradient,
+    /// A flat colour (linear, as `Solid`) lit by an environment that is not shown: ambient, reflections and the turn by
+    /// `Scene::env_yaw` are those of `Hdri` (Note KI).
+    Lit([f32; 3], Arc<hdri::Environment>),
 }
 
-/// `Hdri` compares by identity (`Arc::ptr_eq`): a new file is a new `Arc`.
+/// `Hdri` and `Lit` compare the environment by identity (`Arc::ptr_eq`): a new file is a new `Arc`.
 impl PartialEq for Background {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Background::Solid(a), Background::Solid(b)) => a == b,
             (Background::Hdri(a), Background::Hdri(b)) => Arc::ptr_eq(a, b),
             (Background::Gradient, Background::Gradient) => true,
+            (Background::Lit(a, x), Background::Lit(b, y)) => a == b && Arc::ptr_eq(x, y),
             _ => false,
         }
     }
@@ -171,7 +175,7 @@ impl Scene {
     pub fn ambient(&self) -> [[f32; 3]; 6] {
         match &self.background {
             Background::Solid(_) | Background::Gradient => self.ambient6,
-            Background::Hdri(e) => e.ambient6_at(self.env_yaw),
+            Background::Hdri(e) | Background::Lit(_, e) => e.ambient6_at(self.env_yaw),
         }
     }
 

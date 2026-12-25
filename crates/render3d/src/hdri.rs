@@ -347,6 +347,67 @@ pub fn procedural(ambient6: &[[f32; 3]; 6]) -> Hdr {
     }
 }
 
+/// A soft box of [`studio`]: its centre (azimuth from +X and elevation, degrees), half its width and height (tangents),
+/// and its radiance.
+struct SoftBox(f32, f32, f32, f32, f32);
+
+/// The camera of the front view stands at azimuth 90 with +X on its left, where the default sun is (azimuth 58,
+/// elevation 44).
+const SOFT_BOXES: [SoftBox; 5] = [
+    SoftBox(48.0, 36.0, 0.42, 0.34, 4.5),   // key
+    SoftBox(168.0, 14.0, 0.30, 0.75, 3.2),  // fill
+    SoftBox(-22.0, 16.0, 0.20, 0.95, 5.0),  // behind the model, on the key's side
+    SoftBox(-142.0, 20.0, 0.16, 0.95, 4.5), // and on the other
+    SoftBox(-90.0, 80.0, 0.60, 0.25, 1.2),  // overhead
+];
+/// Width of a soft box's edge, a tangent.
+const SOFT_EDGE: f32 = 0.10;
+
+/// A photo studio, computed (Note KI): what a frame without an HDRI file reflects when it has to show how a material
+/// reflects, which the smooth [`procedural`] blend can't. A dim room, lighter on its floor and behind the camera, and five soft boxes.
+pub fn studio() -> Environment {
+    const W: usize = 512;
+    const H: usize = 256;
+    let boxes = SOFT_BOXES.map(|SoftBox(azimuth, elevation, w, h, radiance)| {
+        let ((sa, ca), (se, ce)) = (
+            azimuth.to_radians().sin_cos(),
+            elevation.to_radians().sin_cos(),
+        );
+        // Out to its centre, along its width, along its height.
+        let axes = [
+            [ca * ce, sa * ce, se],
+            [-sa, ca, 0.0],
+            [-ca * se, -sa * se, ce],
+        ];
+        (axes, [w, h], radiance)
+    });
+    let smooth = |t: f32| {
+        let t = t.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let mut rgb = Vec::with_capacity(W * H * 3);
+    for y in 0..H {
+        for x in 0..W {
+            let d = uv_to_dir((x as f32 + 0.5) / W as f32, (y as f32 + 0.5) / H as f32);
+            let mut v = 0.14 + 0.14 * smooth(0.5 - 0.7 * d[2]) + 0.22 * d[1].max(0.0);
+            for (axes, half, radiance) in &boxes {
+                let [out, along, up] = axes.map(|a| crate::scene::dot(a, d));
+                if out > 0.0 {
+                    let edge = |t: f32, half: f32| smooth((half - t.abs()) / SOFT_EDGE);
+                    v += radiance * edge(along / out, half[0]) * edge(up / out, half[1]);
+                }
+            }
+            rgb.extend([v; 3]);
+        }
+    }
+    let image = Hdr {
+        width: W,
+        height: H,
+        rgb,
+    };
+    Environment::from_image(image).expect("the studio follows the rules of a file")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,6 +574,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Note KI: the studio's own light is about the neutral scene's, brighter from above than from below.
+    #[test]
+    fn the_studio_lights_about_as_the_neutral_scene() {
+        let s = studio();
+        let six = s.ambient6_at(0.0);
+        println!("studio ambient {six:?}");
+        assert!(six.iter().flatten().all(|v| (0.08..=0.45).contains(v)));
+        assert!(six[4][1] > 1.5 * six[5][1], "above and below: {six:?}");
+        // The key is on the side of the default sun: left of the camera, which is +X.
+        assert!(six[0][1] > six[1][1], "key and fill: {six:?}");
+        let peak = s.image().rgb.iter().fold(0.0f32, |a, v| a.max(*v));
+        assert!((3.0..=40.0).contains(&peak), "{peak}");
     }
 
     /// The sign test: the environment turns by +yaw about Z, as `Look::rotate_sun` turns the sun, so what lit +X at

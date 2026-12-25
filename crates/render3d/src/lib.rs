@@ -90,7 +90,7 @@ enum EnvSource {
 impl EnvKey {
     fn of(scene: &Scene) -> EnvKey {
         let source = match &scene.background {
-            Background::Hdri(e) => EnvSource::Hdri(Arc::downgrade(e)),
+            Background::Hdri(e) | Background::Lit(_, e) => EnvSource::Hdri(Arc::downgrade(e)),
             Background::Solid(_) | Background::Gradient => {
                 let mut bits = [0u32; 18];
                 for (b, v) in bits.iter_mut().zip(scene.ambient6.iter().flatten()) {
@@ -109,7 +109,7 @@ impl EnvKey {
     /// as the solid background's ambient does (and a sun drag rebuilds nothing).
     fn yaw_of(scene: &Scene) -> f32 {
         match scene.background {
-            Background::Hdri(_) => scene.env_yaw,
+            Background::Hdri(_) | Background::Lit(..) => scene.env_yaw,
             Background::Solid(_) | Background::Gradient => 0.0,
         }
     }
@@ -1402,6 +1402,11 @@ impl Renderer {
     /// P0 bones are identity). Material edits do not move it.
     pub fn bounds(&self) -> Option<([f32; 3], f32)> {
         self.bounds
+    }
+
+    /// [`Renderer::bounds`] of the shapes named `name` alone, or `None` when none of that name draws.
+    pub fn bounds_of(&self, name: &str) -> Option<([f32; 3], f32)> {
+        self.compute_bounds(|s| &*s.name == name).map(|b| b.0)
     }
 
     /// Linear Lighting on in the preview: the `ENABLE_LL` define, or on an old-LL build the cbuffer flag that
@@ -2928,7 +2933,7 @@ impl Renderer {
             }
             let procedural;
             let img = match &scene.background {
-                Background::Hdri(e) => e.image(),
+                Background::Hdri(e) | Background::Lit(_, e) => e.image(),
                 Background::Solid(_) | Background::Gradient => {
                     procedural = hdri::procedural(&scene.ambient6);
                     &procedural
@@ -3008,7 +3013,7 @@ impl Renderer {
         };
         let mut uploads = 0;
         self.background = match &scene.background {
-            Background::Solid(_) => BgKind::Solid,
+            Background::Solid(_) | Background::Lit(..) => BgKind::Solid,
             Background::Gradient => BgKind::Gradient,
             Background::Hdri(_) => BgKind::Hdri,
         };
@@ -3072,8 +3077,8 @@ impl Renderer {
         let target = self.target.as_ref().ok_or("no target")?;
         let clear = match &scene.background {
             // The target is read back as is when not sRGB-encoding: give it the display value then.
-            Background::Solid(c) if self.encode_srgb => *c,
-            Background::Solid(c) => c.map(scene::linear_to_srgb),
+            Background::Solid(c) | Background::Lit(c, _) if self.encode_srgb => *c,
+            Background::Solid(c) | Background::Lit(c, _) => c.map(scene::linear_to_srgb),
             Background::Hdri(_) | Background::Gradient => [0.0; 3],
         };
         target.clear(gpu, [clear[0], clear[1], clear[2], 1.0]);

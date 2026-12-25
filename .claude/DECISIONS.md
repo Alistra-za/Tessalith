@@ -19,7 +19,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX, NB, NF, NC, LY, NH, LP, NG, NI, NK, NO, NQ, NR, NS, NU, NW, NX, PP, PQ, PR, PT, PU, PV, RB, RC
 - Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV, NB, NC, LY, NH, LP, NG, NI, NK, NM, NL, IP, NN, NO, NP, IR, NQ, NR, NS, NU, NW, NY, NZ, PB, PC, PE, PO, PP, PQ, PR, PS, PU, PX, RC, RE
 - Exports (PGPatcher, CS PBR, CM, XPMF, Also): P, V, AA, AB, AC, AD, AF, AG, AN, AT, BO, BR, BV, BY, CN, CO, CV, GE, GI, FM, FN, FO, FP, FT, FW, FV, HB, GV, GW, HL, HQ, HF, HJ, HT, HS, JH, JI, JN, JR, JS, JY, LB, LJ, NA, LY, NK, IO, NR, NS, NW, NX, PB, PC, PP, PQ, IZ, PT, PX, PW, PZ
-- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE
+- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KI
 - GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC, LY, NH, LP, NK, NP, NR, NS, NU, NW, NX, NZ, PA, PB, PJ, PM, PN, PP, PQ, PR, PT, PU, PX, PW, RD, PY, RC, PZ, RE, RJ
 - GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM, PN, PP, PQ, IZ, PS, PU, PV, RB, PY, RC, PZ, RJ
 - GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN, IY, KB, KC, KD, PV, RB, KE, KF, KG, KH
@@ -31,7 +31,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG
 - nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE
-- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX
+- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KI
 - pgpsim: AU, CM, GE, IG, IO, IX
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN
 
@@ -4118,3 +4118,22 @@ Findings 10 and 13 of the UI break run ("yeah may aswell fix"), our part of Note
 - **KH1 RJ9 holds here too.** Warnings and errors take `warn_fg_color` and `error_fg_color`; the list's chips take those, `status::green_text` (`GREEN` in the dark theme, a darker green in the light one), a blue of their own that is not the link colour, and the plain text colour. **Missing texture** is a darker magenta in the light theme. The dimmed `meshes/` before a path takes the row's own text colour while the row has a fill (chosen, pointed at, focused). On a shape card the block type and a picked texture set's slots are not weak. An accent button's text is strong (plain text is 3.6:1 on the dark theme's accent).
 - **KH2 At 960x600 the Meshes view and the NIF editor needed no change:** with an edit open and the bottom panel shown, the 3D view keeps its 240 px, the editor's head and fields scroll, and its tabs and Review… stay in sight.
 - Tests: `meshes_view::the_mesh_list_is_readable_in_both_themes`, `meshes_view::{the_any_mod_list_is_readable_in_both_themes, the_shape_cards_are_readable_in_both_themes}`, `meshes_txst_preview::a_picked_texture_set_is_readable_in_both_themes`, `viewport3d::the_3d_views_lines_are_readable_in_both_themes`, `archives_view::{the_archives_page_is_readable_in_both_themes, the_archives_jobs_are_readable_in_both_themes}`, `nif_edit::{the_nif_editor_is_readable_in_both_themes, the_nif_editor_fits_the_smallest_window}`, `look::tests::status_text_and_small_text_take_the_readable_colours` (no file is left out any more).
+
+## Note KI - NIF command: render (owner, 2026-12-25)
+
+The owner asked for pictures of meshes from the command line, because agents kept writing their own render programs, and one of them drew metal without reflections. A function like the other NIF commands (Notes KB to KD), called by nothing yet. The details are agent rulings; the studio made in code is the owner's choice over an HDRI in the exe.
+
+- **KI1 The default light is a studio made in code.** `hdri::studio()` is a dim room with five soft boxes. `Background::Lit(colour, environment)` lights and reflects as `Hdri` does and shows only the colour. The app's 3D view uses neither.
+  - Without it a Solid frame reflects a smooth blend of six greys, and polished metal comes out as flat grey.
+  - `hdri` alone shows the file behind the model; with `background` it only lights it.
+- **KI2 The light turns with the camera**, so the back of a model is lit like its front. `turn` is added to that.
+- **KI3 The renderer is set up as the 3D view's is**, in one place (`Stage::new`): features on, magenta for a missing colour, deferred. `Renderer::new` alone leaves the output without its sRGB encoding until `set_features_on` is called, and everything comes out too dark.
+- **KI4 A mesh is drawn as its controllers have it after 1 second** (`MOMENT`). They run by themselves in the game, and a glow is often stored as 0.
+- **KI5 A picture that isn't what the game shows is a failure (exit 1).** It is written all the same, with its `problems`: missing textures (a note with `allow_missing`), a texture or archive that can't be read, a shape that fails, no deferred pass, no shadows, no background.
+  - When a frame can't be drawn at all the file fails, and the next one gets a new renderer. So no picture is made with the black environment cube a renderer keeps after a failure.
+  - A shape without a lighting shader (effects, particles) isn't drawn, as in the 3D view: a note names it.
+- **KI6 Textures** come from the `data` folders in their order, then from the MO2 profile: loose files from the highest mod down, then archives from the highest rank down. With neither, from the folder that holds the mesh's `meshes` folder, else the nearest one above it with a `textures` folder. A path with `..`, a root or a drive is not looked up.
+- **KI7 Views** are named from the model's own side: `left` shows its left hand. An own view is `name=yaw,pitch,zoom`, yaw from the front to its left.
+- **KI8 Outputs** are `<name>_<view>.png` and follow KB5 and KB6. A picture that is kept is not drawn. Counts are files, not pictures; `together` is one file, and fails when any part of it can't be drawn.
+- Known limit: a shape smaller than about 1/150 of its model can be cut by the near plane when `look_at` names it.
+- Tests: `render3d` test `studio`; `nif_cmd::render::tests`; `render_nif::*`, of which `render_real_meshes` (ignored) draws named files.

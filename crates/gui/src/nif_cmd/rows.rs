@@ -75,11 +75,30 @@ pub enum Row {
         /// The errors the change adds.
         findings: Vec<Finding>,
     },
+    /// One picture of `render`.
+    Picture(Box<PictureRow>),
     /// A file or folder that couldn't be done; the others go on.
     Failed {
         path: String,
         why: String,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PictureRow {
+    /// More than one when the files are drawn as one model.
+    pub paths: Vec<String>,
+    pub view: String,
+    pub out: String,
+    pub state: SetState,
+    /// `studio`, the HDRI file, or `none` for a picture that isn't lit.
+    pub light: String,
+    /// What drew it; none when the picture there was kept.
+    pub adapter: Option<String>,
+    pub missing_textures: Vec<String>,
+    /// Why the picture is not what the game shows. Any of them makes the file count as failed.
+    pub problems: Vec<String>,
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

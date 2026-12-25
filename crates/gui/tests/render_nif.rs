@@ -1,0 +1,552 @@
+//! `nif_cmd::render` (Note KI): whole runs over built folders. Named `render_…` so that the gate runs it on one thread.
+#[path = "../../nif/tests/builder/mod.rs"]
+mod builder;
+#[path = "../../modscan/tests/common/mod.rs"]
+mod mo2;
+
+use engine::api::CancelToken;
+use engine::dds::{dds_bytes, DdsDesc, Format, ResolvedHeader};
+use mo2::{bsa, instance_fixture, put};
+use sdc_gui::nif_cmd::rows::*;
+use sdc_gui::nif_cmd::{render, set, RenderRequest, SetRequest, WriteTo};
+use std::path::{Path, PathBuf};
+
+const RED: [u8; 3] = [255, 0, 0];
+const GREEN: [u8; 3] = [0, 255, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+const YELLOW: [u8; 3] = [255, 255, 0];
+const MAGENTA: [u8; 3] = [255, 0, 255];
+
+/// Two cylinders beside each other: `cylinder_1` with `textures/white.dds`, `cylinder_2` with `textures/gray.dds`.
+fn mesh() -> Vec<u8> {
+    fixture("TestNifFile_Furniture_Col_SE.nif")
+}
+
+fn fixture(name: &str) -> Vec<u8> {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../nif/tests/fixtures");
+    std::fs::read(Path::new(dir).join(name)).unwrap()
+}
+
+/// A texture of one colour.
+fn dds([r, g, b]: [u8; 3]) -> Vec<u8> {
+    let desc = DdsDesc {
+        width: 4,
+        height: 4,
+        format: Format::Rgba8,
+        srgb: false,
+        header: ResolvedHeader::Dx10,
+    };
+    dds_bytes(&desc, &[[b, g, r, 255].repeat(16)]).unwrap()
+}
+
+/// A folder like the game's Data folder with `meshes/a.nif` and both of its textures.
+fn data() -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "meshes/a.nif", &mesh());
+    put(d.path(), "textures/white.dds", &dds(RED));
+    put(d.path(), "textures/gray.dds", &dds(BLUE));
+    d
+}
+
+/// Small pictures of the plain texture colours; the shaders are compiled once per machine.
+fn small() -> RenderRequest {
+    RenderRequest {
+        views: vec!["front".into()],
+        size: Some("96x64".into()),
+        show: Some("albedo".into()),
+        cache: Path::new(env!("CARGO_TARGET_TMPDIR")).join("render_nif-shaders"),
+        ..RenderRequest::default()
+    }
+}
+
+struct Ran {
+    done: Done,
+    rows: Vec<Row>,
+}
+
+fn run_to(inputs: &[PathBuf], req: &RenderRequest, to: &WriteTo) -> Result<Ran, Usage> {
+    let mut rows = vec![];
+    let cancel = CancelToken::default();
+    let done = render(inputs, true, req, to, &cancel, &mut |r| rows.push(r))?;
+    Ok(Ran { done, rows })
+}
+
+fn run(inputs: &[PathBuf], req: &RenderRequest, out: &Path) -> Ran {
+    let to = WriteTo {
+        out: out.into(),
+        ..WriteTo::default()
+    };
+    run_to(inputs, req, &to).unwrap()
+}
+
+fn picture(r: &Row) -> &PictureRow {
+    match r {
+        Row::Picture(p) => p,
+        r => panic!("{r:?}"),
+    }
+}
+
+/// How many pixels of the picture have about this colour.
+fn share(file: &str, colour: [u8; 3]) -> usize {
+    let image = image::open(file).unwrap().to_rgb8();
+    let near = |p: &&image::Rgb<u8>| p.0.iter().zip(colour).all(|(a, b)| a.abs_diff(b) < 40);
+    image.pixels().filter(near).count()
+}
+
+#[test]
+fn a_picture_for_every_file_and_view() {
+    let d = data();
+    put(d.path(), "meshes/deep/b.nif", &mesh());
+    let out = tempfile::tempdir().unwrap();
+    let req = RenderRequest {
+        views: ["front", "back", "near=20,10,3"].map(String::from).to_vec(),
+        show: None,
+        ..small()
+    };
+    let r = run(&[d.path().join("meshes")], &req, out.path());
+    assert_eq!(
+        (r.done.exit_code, r.done.files, r.done.failed),
+        (0, 2, 0),
+        "{:?}",
+        r.rows
+    );
+    let files = [
+        "a_front",
+        "a_back",
+        "a_near",
+        "deep/b_front",
+        "deep/b_back",
+        "deep/b_near",
+    ];
+    assert_eq!(r.rows.len(), files.len());
+    let mut seen = std::collections::HashSet::new();
+    for (row, f) in r.rows.iter().zip(files) {
+        let p = picture(row);
+        assert_eq!(Path::new(&p.out), out.path().join(format!("{f}.png")));
+        assert_eq!((&p.state, p.light.as_str()), (&SetState::Written, "studio"));
+        assert!(p.adapter.is_some() && p.problems.is_empty(), "{p:?}");
+        let image = image::open(&p.out).unwrap();
+        assert_eq!((image.width(), image.height()), (96, 64));
+        if !f.starts_with("deep") {
+            assert!(
+                seen.insert(image.to_rgb8().into_raw()),
+                "{f} is another picture"
+            );
+        }
+        let text = serde_json::to_string(row).unwrap();
+        assert_eq!(&serde_json::from_str::<Row>(&text).unwrap(), row);
+    }
+}
+
+#[test]
+fn a_missing_texture_is_named_seen_and_a_failure() {
+    let d = data();
+    std::fs::remove_file(d.path().join("textures/gray.dds")).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut req = small();
+    let input = [d.path().join("meshes/a.nif")];
+    let r = run(&input, &req, out.path());
+    assert_eq!((r.done.exit_code, r.done.failed), (1, 1));
+    let p = picture(&r.rows[0]);
+    assert_eq!(p.missing_textures, ["textures/gray.dds"]);
+    assert_eq!(
+        (p.problems.len(), &p.state),
+        (1, &SetState::Written),
+        "{p:?}"
+    );
+    assert!(share(&p.out, MAGENTA) > 100 && share(&p.out, RED) > 100);
+    req.allow_missing = true;
+    let other = tempfile::tempdir().unwrap();
+    let r = run(&input, &req, other.path());
+    assert_eq!(r.done.exit_code, 0);
+    let p = picture(&r.rows[0]);
+    assert!(
+        p.problems.is_empty() && p.missing_textures.len() == 1,
+        "{p:?}"
+    );
+    assert!(
+        p.notes.iter().any(|n| n.contains("1 texture not found")),
+        "{p:?}"
+    );
+}
+
+/// A profile where A is above B, with two archives of the game.
+fn profile() -> tempfile::TempDir {
+    let m = instance_fixture("+A\n+B\n");
+    let (one, two) = (dds(GREEN), dds(YELLOW));
+    let archive = |c: &[u8]| bsa(&[("textures", "gray.dds", c), ("textures", "white.dds", c)]);
+    put(m.path(), "Game/Data/Skyrim - Textures0.bsa", &archive(&one));
+    put(m.path(), "Game/Data/Skyrim - Textures1.bsa", &archive(&two));
+    m
+}
+
+#[test]
+fn a_texture_comes_from_where_the_game_takes_it() {
+    let (d, m) = (data(), profile());
+    let input = [d.path().join("meshes/a.nif")];
+    let mut req = RenderRequest {
+        mo2: Some(m.path().into()),
+        ..small()
+    };
+    let colours = |req: &RenderRequest| {
+        let out = tempfile::tempdir().unwrap();
+        let r = run(&input, req, out.path());
+        assert_eq!(r.done.exit_code, 0, "{:?}", r.rows);
+        let p = picture(&r.rows[0]);
+        [RED, GREEN, BLUE, YELLOW].map(|c| share(&p.out, c) > 100)
+    };
+    // Both from the later archive; the mesh's own folder isn't part of the profile.
+    assert_eq!(colours(&req), [false, false, false, true]);
+    // A loose file beats every archive, and the upper mod the lower.
+    put(m.path(), "mods/B/textures/white.dds", &dds(BLUE));
+    assert_eq!(colours(&req), [false, false, true, true]);
+    put(m.path(), "mods/A/textures/white.dds", &dds(RED));
+    assert_eq!(colours(&req), [true, false, false, true]);
+    // A named folder beats the profile, and the first named beats the next.
+    let (x, y) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    put(x.path(), "textures/white.dds", &dds(GREEN));
+    put(y.path(), "textures/white.dds", &dds(RED));
+    put(y.path(), "textures/gray.dds", &dds(BLUE));
+    req.data = vec![x.path().into(), y.path().into()];
+    assert_eq!(colours(&req), [false, true, true, false]);
+}
+
+#[test]
+fn an_archive_that_cannot_be_read_is_told() {
+    let (d, m) = (data(), profile());
+    put(m.path(), "Game/Data/Skyrim - Textures1.bsa", b"BSA\0 cut");
+    let out = tempfile::tempdir().unwrap();
+    let req = RenderRequest {
+        mo2: Some(m.path().into()),
+        allow_missing: true,
+        ..small()
+    };
+    let r = run(&[d.path().join("meshes/a.nif")], &req, out.path());
+    assert_eq!(r.done.exit_code, 1);
+    let p = picture(&r.rows[0]);
+    assert!(p.missing_textures.is_empty(), "the other archive has them");
+    let told = p.problems.iter().filter(|t| t.contains("Textures1.bsa"));
+    assert_eq!(told.count(), 1, "{p:?}");
+}
+
+#[test]
+fn a_texture_path_cannot_leave_the_folder() {
+    let d = data();
+    put(d.path(), "secret.dds", &dds(GREEN));
+    let copy = tempfile::tempdir().unwrap();
+    change(
+        &d.path().join("meshes/a.nif"),
+        &[r"slot1=textures\..\secret.dds"],
+        copy.path(),
+    );
+    put(
+        d.path(),
+        "meshes/b.nif",
+        &std::fs::read(copy.path().join("a.nif")).unwrap(),
+    );
+    let out = tempfile::tempdir().unwrap();
+    let r = run(&[d.path().join("meshes/b.nif")], &small(), out.path());
+    let p = picture(&r.rows[0]);
+    assert_eq!(p.missing_textures, ["textures/../secret.dds"]);
+    assert_eq!(share(&p.out, GREEN), 0);
+}
+
+/// `file` with every shape changed, written to the folder `out`.
+fn change(file: &Path, assignments: &[&str], out: &Path) {
+    let req = SetRequest {
+        inputs: vec![file.into()],
+        assignments: assignments.iter().map(|a| a.to_string()).collect(),
+        out: out.into(),
+        allow_errors: true,
+        ..SetRequest::default()
+    };
+    let mut rows = vec![];
+    let done = set(&req, &CancelToken::default(), &mut |r| rows.push(r)).unwrap();
+    assert_eq!(done.exit_code, 0, "{rows:?}");
+}
+
+#[test]
+fn one_shape_can_fill_the_picture() {
+    let d = data();
+    let input = [d.path().join("meshes/a.nif")];
+    let mut req = small();
+    let blue = |req: &RenderRequest| {
+        let out = tempfile::tempdir().unwrap();
+        let r = run(&input, req, out.path());
+        share(&picture(&r.rows[0]).out, BLUE)
+    };
+    let whole = blue(&req);
+    req.look_at = Some("cylinder_2".into());
+    let near = blue(&req);
+    println!("blue pixels: whole model {whole}, looked at {near}");
+    assert!(whole > 0 && near > 2 * whole);
+    req.look_at = Some("cylinder_3".into());
+    let out = tempfile::tempdir().unwrap();
+    let r = run(&input, &req, out.path());
+    assert_eq!((r.done.exit_code, r.done.failed), (1, 1));
+    match &r.rows[..] {
+        [Row::Failed { why, .. }] => assert!(why.contains("cylinder_1, cylinder_2"), "{why}"),
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+}
+
+/// A triangle whose glow is stored as 0 and that a controller turns up to 1 within the first second.
+fn glowing() -> Vec<u8> {
+    use builder::{scenes, Nif, W};
+    let mut n = Nif::new(100);
+    let name = n.string("Rune");
+    let shape = scenes::avobj(scenes::net(name));
+    let shape = shape.fs(&[0.0; 4]).i32(-1).i32(1).i32(-1);
+    let vertices = [0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0];
+    // The vertex alone, 16 bytes each.
+    let shape = shape.u64((1 << 44) | 4).u16(1).u16(3).u32(3 * 16 + 6);
+    let shape = shape.fs(&vertices).u16(0).u16(1).u16(2).u32(0);
+    n.block("BSTriShape", shape.0);
+    n.block("BSLightingShaderProperty", scenes::lsp_body(0, &[], 2, &[]));
+    let glow = W::default().i32(3).u32(11);
+    n.block(
+        "BSLightingShaderPropertyFloatController",
+        scenes::ctrl_body(-1, 0x48, 1, glow),
+    );
+    n.block("NiFloatInterpolator", W::default().f(0.0).i32(4).0);
+    let keys = [0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
+    n.block("NiFloatData", W::default().u32(3).u32(1).fs(&keys).0);
+    n.bytes()
+}
+
+/// A weapon's runes glow in the game although the mesh says 0: its controller runs from the start.
+#[test]
+fn a_glow_that_a_controller_turns_on_is_drawn() {
+    let d = tempfile::tempdir().unwrap();
+    let (raw, meshes) = (d.path().join("raw/a.nif"), d.path().join("meshes"));
+    put(d.path(), "raw/a.nif", &glowing());
+    let red = [
+        "flag.Own_Emit=on",
+        "flag.Double_Sided=on",
+        "emissive_color=1,0,0",
+        "emissive_multiple=0",
+    ];
+    change(&raw, &red, &meshes);
+    let out = tempfile::tempdir().unwrap();
+    let req = RenderRequest {
+        show: None,
+        ..small()
+    };
+    let r = run(&[meshes], &req, out.path());
+    let p = picture(&r.rows[0]);
+    let image = image::open(&p.out).unwrap().to_rgb8();
+    let glows = |p: &&image::Rgb<u8>| p.0[0] > 100 && p.0[0] > p.0[1].saturating_mul(2);
+    let n = image.pixels().filter(glows).count();
+    assert!(n > 200, "{n} glowing pixels, {p:?}");
+}
+
+#[test]
+fn files_can_be_one_model() {
+    let d = data();
+    let a = d.path().join("meshes/a.nif");
+    let parts = d.path().join("meshes/parts");
+    change(&a, &["slot1=third.dds", "translation=0,0,300"], &parts);
+    put(d.path(), "textures/third.dds", &dds(GREEN));
+    let out = tempfile::tempdir().unwrap();
+    let mut req = RenderRequest {
+        together: true,
+        size: Some("384x384".into()),
+        ..small()
+    };
+    let input = [a, parts.join("a.nif")];
+    let r = run(&input, &req, out.path());
+    assert_eq!(
+        (r.done.exit_code, r.done.files, r.rows.len()),
+        (0, 1, 1),
+        "{:?}",
+        r.rows
+    );
+    let p = picture(&r.rows[0]);
+    assert_eq!(p.paths.len(), 2);
+    assert_eq!(Path::new(&p.out), out.path().join("a_front.png"));
+    for c in [RED, BLUE, GREEN] {
+        assert!(share(&p.out, c) > 20, "{c:?}");
+    }
+    // A part that can't be drawn would be missed by nobody but the one who knows the outfit.
+    put(
+        d.path(),
+        "meshes/le.nif",
+        &fixture("TestNifFile_Animated_LE.nif"),
+    );
+    req.views = vec!["back".into()];
+    let r = run(
+        &[input[0].clone(), d.path().join("meshes/le.nif")],
+        &req,
+        out.path(),
+    );
+    assert_eq!((r.done.exit_code, r.done.failed), (1, 1));
+    match &r.rows[..] {
+        [Row::Failed { why, .. }] => assert!(why.contains("le.nif") && why.contains("LE"), "{why}"),
+        r => panic!("{r:?}"),
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_drawn_leaves_the_others() {
+    let d = data();
+    put(
+        d.path(),
+        "meshes/b.nif",
+        &fixture("TestNifFile_Animated_LE.nif"),
+    );
+    put(d.path(), "meshes/c.nif", b"no nif");
+    put(d.path(), "meshes/d.nif", &mesh());
+    let out = tempfile::tempdir().unwrap();
+    let r = run(&[d.path().join("meshes")], &small(), out.path());
+    assert_eq!((r.done.exit_code, r.done.files, r.done.failed), (1, 4, 2));
+    let kinds: Vec<bool> = r
+        .rows
+        .iter()
+        .map(|r| matches!(r, Row::Picture(_)))
+        .collect();
+    assert_eq!(kinds, [true, false, false, true]);
+}
+
+#[test]
+fn a_picture_that_is_there_stays_and_is_not_drawn_again() {
+    let d = data();
+    let out = tempfile::tempdir().unwrap();
+    let input = [d.path().join("meshes/a.nif")];
+    let there = out.path().join("a_front.png");
+    std::fs::write(&there, b"mine").unwrap();
+    let r = run(&input, &small(), out.path());
+    assert_eq!((r.done.exit_code, r.done.kept, r.done.failed), (1, 1, 0));
+    let p = picture(&r.rows[0]);
+    assert!(
+        matches!(p.state, SetState::Kept(_)) && p.adapter.is_none(),
+        "{p:?}"
+    );
+    assert_eq!(std::fs::read(&there).unwrap(), b"mine");
+    let to = WriteTo {
+        out: out.path().into(),
+        overwrite: true,
+        ..WriteTo::default()
+    };
+    let r = run_to(&input, &small(), &to).unwrap();
+    assert_eq!((r.done.exit_code, r.done.kept), (0, 0));
+    assert!(share(&there.display().to_string(), RED) > 100);
+}
+
+#[test]
+fn a_cancel_stops_before_the_next_picture() {
+    let d = data();
+    let out = tempfile::tempdir().unwrap();
+    let req = RenderRequest {
+        views: ["front", "back"].map(String::from).to_vec(),
+        ..small()
+    };
+    let to = WriteTo {
+        out: out.path().into(),
+        ..WriteTo::default()
+    };
+    let cancel = CancelToken::default();
+    let mut rows = 0;
+    let done = render(
+        &[d.path().join("meshes/a.nif")],
+        false,
+        &req,
+        &to,
+        &cancel,
+        &mut |_| {
+            rows += 1;
+            cancel.cancel();
+        },
+    );
+    let done = done.unwrap();
+    assert_eq!((rows, done.cancelled, done.exit_code), (1, true, 1));
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn what_cannot_work_is_refused_before_anything_is_drawn() {
+    let d = data();
+    put(d.path(), "meshes/a_b.nif", &mesh());
+    let out = tempfile::tempdir().unwrap();
+    let meshes = d.path().join("meshes");
+    let refused = |req: RenderRequest, out: &Path| {
+        let to = WriteTo {
+            out: out.into(),
+            ..WriteTo::default()
+        };
+        match run_to(std::slice::from_ref(&meshes), &req, &to) {
+            Err(e) => e.text,
+            Ok(r) => panic!("{:?}", r.rows),
+        }
+    };
+    // a.nif from the view b_x, and a_b.nif from the view X.
+    let clash = RenderRequest {
+        views: ["b_x=0,0,1", "X=0,0,1"].map(String::from).to_vec(),
+        ..small()
+    };
+    let text = refused(clash, out.path());
+    assert!(text.contains("would both be written"), "{text}");
+    refused(small(), &meshes.join("out"));
+    let no_profile = RenderRequest {
+        profile: Some("Default".into()),
+        ..small()
+    };
+    assert!(refused(no_profile, out.path()).contains("--mo2"));
+    let no_folder = RenderRequest {
+        data: vec![d.path().join("none")],
+        ..small()
+    };
+    refused(no_folder, out.path());
+    let no_instance = RenderRequest {
+        mo2: Some(d.path().into()),
+        ..small()
+    };
+    refused(no_instance, out.path());
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+}
+
+/// Real meshes, for a look by eye. `SDC_RENDER` is a JSON object: `inputs`, `out`, and any of `data`, `mo2`, `views`,
+/// `hdri`, `look_at`, `together`, `show`, `size`, `recursive`. Reads the inputs alone; the rows go to `<out>/rows.json`.
+#[test]
+#[ignore = "needs SDC_RENDER"]
+fn render_real_meshes() {
+    let v: serde_json::Value = serde_json::from_str(&std::env::var("SDC_RENDER").unwrap()).unwrap();
+    let text = |k: &str| v[k].as_str().map(String::from);
+    let list = |k: &str| -> Vec<String> {
+        let all = v[k].as_array().into_iter().flatten();
+        all.map(|x| x.as_str().unwrap().into()).collect()
+    };
+    let paths = |k: &str| -> Vec<PathBuf> { list(k).into_iter().map(PathBuf::from).collect() };
+    let req = RenderRequest {
+        views: list("views"),
+        look_at: text("look_at"),
+        together: v["together"] == true,
+        data: paths("data"),
+        mo2: text("mo2").map(PathBuf::from),
+        hdri: text("hdri").map(PathBuf::from),
+        show: text("show"),
+        size: text("size"),
+        ..RenderRequest {
+            cache: small().cache,
+            ..RenderRequest::default()
+        }
+    };
+    let to = WriteTo {
+        out: text("out").unwrap().into(),
+        overwrite: true,
+        ..WriteTo::default()
+    };
+    let start = std::time::Instant::now();
+    let mut rows = vec![];
+    let recursive = v["recursive"] == true;
+    let cancel = CancelToken::default();
+    let done = render(&paths("inputs"), recursive, &req, &to, &cancel, &mut |r| {
+        rows.push(r)
+    });
+    println!("{done:?} in {:?}", start.elapsed());
+    std::fs::write(
+        to.out.join("rows.json"),
+        serde_json::to_vec_pretty(&rows).unwrap(),
+    )
+    .unwrap();
+}
