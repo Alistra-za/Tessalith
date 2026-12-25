@@ -3851,7 +3851,7 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
 **Where an export may write, and what it reads**
 
 - **PX25 In export mode the project's own exports are never its sources, whatever `-o` says.** `BatchRequest::own_exports` names the saved export folder and the saved Also location (with no tick on, its three folders), and with a tick on also the location in use. The walk skips them and `discover::root_prefix` doesn't read them as layout, so `-o` gives the files of a run without it, in another place. A folder that is or holds the project counts for nothing.
-  - The window and `sdc convert` leave the list empty. So the window still reads a saved export folder in the project as source while another Also location is in use, and an Also folder named `textures` in the project can still change the paths of the others there.
+  - The window and `sdc convert` leave the list empty. So the window still reads a saved export folder in the project as source while another Also location is in use, and the saved Also folders in the project while no tick is on. An Also folder named `textures` in the project can still change the paths of the others there.
 - **PX26 No export folder is, or lies in, the project's `sdc.toml` or `sdc-project.toml`.** In a project without that file the export would make a folder of its name, and the project could be neither read nor saved. The request check refuses it with exit code 2, for `sdc convert` and the window too, and `also::check_location` does for each Also folder, before anything is made. On Windows letter case, trailing dots and spaces count for nothing, and the parent folder is compared as resolved.
 
 ## Note KB - NIF commands: info, check, diff, set (owner, 2026-12-23)

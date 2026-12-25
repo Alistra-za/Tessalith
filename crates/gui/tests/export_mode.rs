@@ -541,6 +541,11 @@ fn out_gives_the_files_of_a_run_without_it() {
         let c = d.path().join(format!("c{tick}"));
         let mut with = headless(&root, Some(&c));
         assert_eq!(sources(&with), read, "{tick}");
+        // Review names the manifest where the plan puts it, although it works the place out by itself.
+        let planned = with.request().unwrap().output_root;
+        let listed = support::listed(&with.review_writes());
+        let manifest = planned.join("_sdc").join("manifest.jsonl");
+        assert!(listed.iter().any(|e| e.path == manifest), "{manifest:?}");
         export(&mut with);
         assert_eq!(outputs(&c), outputs(&place), "{tick}");
         assert!(outputs(&c).keys().any(|p| p.contains("textures/")), "guard");
@@ -595,6 +600,9 @@ fn a_folder_named_textures_moves_no_other_folders_files() {
                     .collect::<BTreeSet<_>>(),
             );
             export(&mut m);
+            // The walk at the end names the files of this run by the phases' paths.
+            let left = |n: &&String| n.contains(engine::also::NOT_WRITTEN);
+            assert_eq!(m.export.notes.iter().find(left), None, "{pbr} {vanilla}");
             let dds = outputs(&build).into_keys().filter(|p| p.ends_with(".dds"));
             lists.push(dds.collect());
         }
