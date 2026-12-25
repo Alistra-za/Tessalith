@@ -566,7 +566,7 @@ fn start_screen(ui: &mut egui::Ui, model: &mut AppModel) {
                         }
                     }
                     if model.recent.opening().is_some() {
-                        ui.weak("Looking for the folder…");
+                        ui.weak(dialogs::LOOKING);
                     }
                 }
                 ui.add_space(16.0);

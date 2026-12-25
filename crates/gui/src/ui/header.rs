@@ -731,10 +731,10 @@ fn open_menu(ui: &mut egui::Ui, model: &mut AppModel) {
     }
 }
 
-/// Note RJ6: a Recent folder's path, weak once it is known to be gone.
+/// Note RJ6: a Recent folder's path, weak once it is known that it can't be opened.
 pub(super) fn recent_text(model: &AppModel, p: &std::path::Path) -> egui::RichText {
     let text = egui::RichText::new(p.display().to_string());
-    if model.recent.is_gone(p) {
+    if model.recent.fault(p).is_some() {
         text.weak()
     } else {
         text
@@ -746,10 +746,9 @@ pub(super) fn recent_hover(
     p: &std::path::Path,
     r: egui::Response,
 ) -> egui::Response {
-    if model.recent.is_gone(p) {
-        r.on_hover_text("Folder not found")
-    } else {
-        r
+    match model.recent.fault(p) {
+        Some(f) => r.on_hover_text(f.text()),
+        None => r,
     }
 }
 

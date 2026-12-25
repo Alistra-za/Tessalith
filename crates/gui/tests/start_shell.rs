@@ -249,7 +249,7 @@ fn a_recent_folder_that_is_gone_says_so_and_can_be_removed() {
     let (m, gone, there) = with_recent(d.path());
     let mut h = harness(m);
     let name = |p: &std::path::Path| p.display().to_string();
-    draw_until(&mut h, |m| m.recent.is_gone(&gone));
+    draw_until(&mut h, |m| m.recent.fault(&gone).is_some());
     let visuals = h.ctx.global_style().visuals.clone();
     assert_eq!(painted_colour(&h, &name(&gone)), visuals.weak_text_color());
     assert_eq!(painted_colour(&h, &name(&there)), visuals.hyperlink_color);
@@ -283,12 +283,12 @@ fn a_recent_folder_that_is_gone_says_so_and_can_be_removed() {
 fn a_slow_recent_folder_never_blocks_the_window() {
     use std::sync::atomic::{AtomicBool, Ordering};
     static ANSWER: AtomicBool = AtomicBool::new(false);
-    fn slow(_: &std::path::Path) -> bool {
+    fn slow(_: &std::path::Path) -> std::io::Result<()> {
         let end = std::time::Instant::now() + Duration::from_secs(5);
         while !ANSWER.load(Ordering::SeqCst) && std::time::Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));
         }
-        false
+        Err(std::io::ErrorKind::NotFound.into())
     }
     let d = tempfile::tempdir().unwrap();
     let (mut m, gone, there) = with_recent(d.path());
@@ -299,45 +299,170 @@ fn a_slow_recent_folder_never_blocks_the_window() {
     h.get_by_label(&gone.display().to_string()).click();
     h.run_steps(5);
     h.get_by_label("Looking for the folder…");
-    assert!(!h.state().recent.is_gone(&gone) && !h.state().recent.is_gone(&there));
+    assert!(h.state().recent.fault(&gone).is_none() && h.state().recent.fault(&there).is_none());
     ANSWER.store(true, Ordering::SeqCst);
     draw_until(&mut h, |m| m.dialog.is_some());
     assert_eq!(h.state().recent.looks, 3, "and once more for the click");
 }
 
-/// Note RJ6: opening a folder that is gone leaves the open project, its edits and Recent alone, and asks nothing about
-/// the edits. Catches the check placed after the old folder is torn down.
+/// Note RJ6: the window's own thread never looks: a folder that has answered opens, whatever the disk says by then (its
+/// plan tells). Catches a second look before the open, which stalls the window on a drive that has gone to sleep.
 #[test]
-fn opening_a_missing_folder_keeps_the_project() {
-    use sdc_gui::model::Dialog;
+fn a_folder_that_answered_opens_without_a_look_on_the_window_thread() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = support::opened(d.path());
+    let (mut m, gone, _) = with_recent(d.path());
+    m.recent.set_look(|_| {
+        assert_eq!(std::thread::current().name(), Some("recent folder"));
+        Ok(())
+    });
+    let mut h = harness(m);
+    h.run_steps(3);
+    h.get_by_label(&gone.display().to_string()).click();
+    h.step();
+    draw_until(&mut h, |m| m.root.is_some() || m.dialog.is_some());
+    assert_eq!(h.state().root.as_ref(), Some(&gone));
+}
+
+/// Note RJ6: the answer to the unsaved question looks for the folder again before the edits go. Catches edits dropped
+/// for a folder that went while the question was up, and that look made on the window's thread.
+#[test]
+fn an_answered_question_keeps_the_edits_when_the_folder_has_gone() {
+    use sdc_gui::model::{recent::Fault, Dialog};
+    let d = tempfile::tempdir().unwrap();
+    let other = d.path().join("other");
+    support::colour(&other.join("g/rock.png"), 90);
+    let mut m = support::opened(&d.path().join("project"));
     support::set_type(&mut m, "landscape/leaf.png", "diffuse");
     support::idle(&mut m);
     assert!(m.unsaved(), "fixture: an edit");
-    let (root, items, recent) = (m.root.clone(), m.items.len(), m.settings.recent.clone());
-    let gone = d.path().join("gone");
-    for open in [
-        |m: &mut AppModel, p: std::path::PathBuf| m.open_folder(p),
-        |m: &mut AppModel, p| {
-            m.request_open(p);
-        },
-        |m: &mut AppModel, p| m.resolve_open_unsaved(p, false),
-    ] {
-        m.dialog = None;
-        open(&mut m, gone.clone());
-        assert_eq!(m.dialog, Some(Dialog::FolderGone(gone.clone())));
-        assert!(!m.full_plan_pending(), "no plan");
-        assert!(m.unsaved(), "the edits are kept");
-        assert_eq!((&m.root, m.items.len()), (&root, items));
-        assert_eq!(m.settings.recent, recent);
+    let (root, items) = (m.root.clone(), m.items.len());
+    let mut h = harness(m);
+    h.run_steps(3);
+    let ask = |h: &mut Harness<'static, AppModel>| {
+        let ctx = h.ctx.clone();
+        h.state_mut().open_recent(&ctx, other.clone());
+        draw_until(h, |m| m.dialog == Some(Dialog::OpenUnsaved(other.clone())));
+    };
+    ask(&mut h);
+    std::fs::rename(&other, d.path().join("away")).unwrap();
+    h.get_by_label("Don't save").click();
+    draw_until(&mut h, |m| {
+        m.dialog != Some(Dialog::OpenUnsaved(other.clone()))
+    });
+    let gone = Dialog::FolderFault(other.clone(), Fault::Gone);
+    assert_eq!(h.state().dialog, Some(gone));
+    assert!(h.state().unsaved() && !h.state().full_plan_pending());
+    assert_eq!((&h.state().root, h.state().items.len()), (&root, items));
+    assert_eq!(h.state().recent.looks, 2, "the click's and the answer's");
+    h.state_mut().dialog = None;
+    std::fs::rename(d.path().join("away"), &other).unwrap();
+    ask(&mut h);
+    h.get_by_label("Don't save").click();
+    draw_until(&mut h, |m| m.root.as_ref() == Some(&other));
+}
+
+/// Note RJ6: a folder that is there but can't be read says why, on its hover and after a click. Catches every error
+/// told as "Folder not found".
+#[test]
+fn a_recent_folder_that_fails_otherwise_says_what_the_system_says() {
+    const WHY: &str = "The network path was not found.";
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, there) = with_recent(d.path());
+    m.recent.set_look(|_| Err(std::io::Error::other(WHY)));
+    let mut h = harness(m);
+    draw_until(&mut h, |m| m.recent.fault(&there).is_some());
+    let name = there.display().to_string();
+    h.get_by_label(&name).hover();
+    h.run_steps(8);
+    h.get_by_label(WHY);
+    h.get_by_label(&name).click();
+    h.step();
+    draw_until(&mut h, |m| m.dialog.is_some());
+    h.get_by_label("Can't open the folder");
+    h.get_by_label(WHY);
+    assert!(h.query_by_label("Folder not found").is_none());
+}
+
+/// Note RJ6: only the clicked look opens or refuses, whichever answers first, and an older answer changes no mark.
+/// Catches an answer matched by its path alone.
+#[test]
+fn an_older_look_never_answers_a_newer_click() {
+    use std::sync::Mutex;
+    /// The answers in the order the looks were asked; `None` still waits.
+    static ANSWERS: Mutex<Vec<Option<bool>>> = Mutex::new(vec![]);
+    fn held(_: &std::path::Path) -> std::io::Result<()> {
+        let n = {
+            let mut a = ANSWERS.lock().unwrap();
+            a.push(None);
+            a.len() - 1
+        };
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < end {
+            match ANSWERS.lock().unwrap()[n] {
+                Some(true) => return Ok(()),
+                Some(false) => break,
+                None => {}
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+    let asked = |n: usize| move |_: &AppModel| ANSWERS.lock().unwrap().len() == n;
+    // Long enough for a given answer to be taken in.
+    let land = |h: &mut Harness<'static, AppModel>, n: usize, there: bool| {
+        ANSWERS.lock().unwrap()[n] = Some(there);
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+        }
+    };
+    for old_first in [true, false] {
+        ANSWERS.lock().unwrap().clear();
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, _, there) = with_recent(d.path());
+        m.settings.recent = vec![there.clone()];
+        m.recent.set_look(held);
+        let mut h = harness(m);
+        draw_until(&mut h, asked(1));
+        h.get_by_label(&there.display().to_string()).click();
+        h.step();
+        draw_until(&mut h, asked(2));
+        if old_first {
+            land(&mut h, 0, false);
+            assert!(h.state().dialog.is_none(), "the old look refused the click");
+            assert_eq!(h.state().recent.opening(), Some(there.as_path()));
+        }
+        land(&mut h, 1, true);
+        assert_eq!(h.state().root.as_ref(), Some(&there));
+        if !old_first {
+            land(&mut h, 0, false);
+        }
+        assert_eq!(h.state().recent.fault(&there), None, "it is there");
     }
 }
 
-/// Note RJ6: Cancel on an open whose previous folder has gone meanwhile ends on the start screen. Catches a cancelled
-/// folder left open without a plan.
+/// Note RJ6: a folder removed from Recent while another opens stays removed after Cancel, in gui.toml too (AG93 puts
+/// the rest back). Catches the list of before the open put back whole.
 #[test]
-fn cancelling_an_open_whose_previous_folder_is_gone_shows_the_start_screen() {
+fn a_folder_removed_while_another_opens_stays_removed_after_cancel() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, gone, there) = with_recent(d.path());
+    let opening = d.path().join("new");
+    support::write_undecided_pngs(&opening, 12);
+    m.open_folder(opening);
+    assert!(m.can_cancel_open(), "fixture: the open is in flight");
+    m.remove_recent(&gone);
+    m.cancel_open();
+    assert_eq!(m.settings.recent, std::slice::from_ref(&there));
+    let saved = GuiSettings::load(&d.path().join("gui.toml")).0.recent;
+    assert_eq!(saved, [there]);
+}
+
+/// Note RJ6: Cancel goes back without a look on the window's thread; a previous folder that has gone meanwhile is the
+/// plan's to report. Catches a look before going back.
+#[test]
+fn cancelling_an_open_goes_back_without_a_look() {
+    use sdc_gui::model::Dialog;
     let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     support::write_undecided_pngs(a.path(), 1);
     support::write_undecided_pngs(b.path(), 12);
@@ -347,10 +472,10 @@ fn cancelling_an_open_whose_previous_folder_is_gone_shows_the_start_screen() {
     m.open_folder(b.path().into());
     let previous = a.path().to_path_buf();
     a.close().unwrap();
-    assert!(!previous.exists());
     m.cancel_open();
-    assert!(m.root.is_none() && !m.can_cancel_open());
-    assert_eq!(m.empty_hint(), "Opening cancelled");
+    assert_eq!(m.root.as_ref(), Some(&previous));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(matches!(m.dialog, Some(Dialog::Error(_))), "{:?}", m.dialog);
 }
 /// Note RJ7: a folder with nothing Tessalith reads says so, names the types and offers another folder; it doesn't while
 /// the first plan is out. Catches the empty column's words alone, a list of types typed by hand, and a hint that

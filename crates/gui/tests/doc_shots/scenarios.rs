@@ -265,7 +265,7 @@ fn shot(h: &mut H, crop: Rect) -> Frame {
 fn start_screen(_dir: &Path) -> Frame {
     let mut m = AppModel::new(settings(), None, support::session());
     // The two folders are only names here; without this they are drawn as gone (Note RJ6).
-    m.recent.set_look(|_| true);
+    m.recent.set_look(|_| Ok(()));
     let mut h = harness(m);
     settle(&mut h, 6);
     Frame {

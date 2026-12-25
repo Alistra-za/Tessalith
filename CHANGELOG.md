@@ -69,7 +69,7 @@
 - The hover of a texture with an unknown suffix says to set its type. It named a command-line option.
 - A texture that can't be read shows a warning sign and **Can't read** on its tile, and its set no longer lists that same map as missing.
 - A long texture name on a tile is cut in the middle, so its suffix and extension stay readable, and **Rename** gives the names more room.
-- A folder in **Recent** that is gone is grey, and a click on it offers **Remove from Recent**. It opened an empty project with an error.
+- A folder in **Recent** that is gone or can't be read is grey, and a click on it says why and offers **Remove from Recent**. It opened an empty project with an error.
 - An open folder without textures says so and lists the file types Tessalith reads. **Export** in Review is off there, unless a NIF edit waits.
 - The window can't be made smaller than 960 x 600, the start screen scrolls when **Recent** is long, and column lines no longer run through the bottom panel.
 - Grey, amber, red and link text is easier to read in both themes: at least 4.5:1 against the window.
