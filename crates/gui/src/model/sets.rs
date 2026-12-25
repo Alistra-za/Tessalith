@@ -754,6 +754,29 @@ pub fn slot_shown(v: &SetView, kind: SlotKind) -> SlotShown<'_> {
     }
 }
 
+/// Whether the link or clear on slot `kind` speaks for `v`'s own file there, so the card has no picture of that file.
+pub fn own_file_hidden(v: &SetView, kind: SlotKind) -> bool {
+    matches!(
+        slot_shown(v, kind),
+        SlotShown::Replaced { .. } | SlotShown::Linked(_) | SlotShown::Cleared { .. }
+    )
+}
+
+/// Whether `v`'s card has a picture of `item`: in one of its slots, or as a member beside them (docked, folded in a
+/// "+K" list or trailing).
+pub fn card_shows(v: &SetView, item: &str) -> bool {
+    let own = |f: &SlotFill| matches!(f, SlotFill::Own { item: i } if i == item);
+    view_row(v).iter().any(|c| match slot_shown(v, c.kind) {
+        SlotShown::Own { item: i } | SlotShown::Borrowed { item: i, .. } => i == item,
+        SlotShown::Linked(l) => l.item.as_deref() == Some(item),
+        _ => false,
+    }) || v.members.iter().any(|m| m == item)
+        && !v
+            .slots
+            .iter()
+            .any(|(k, f)| own(f) && own_file_hidden(v, *k))
+}
+
 /// A typed path's row: the kind the view already has on game slot `n`, else 1 Diffuse, 2 Normal, 3 Emissive,
 /// 4 Height, 6 Rmaos, 7 Coat, 8 Subsurface; `None` for 5.
 pub fn link_row_kind(v: &SetView, n: u8) -> Option<SlotKind> {

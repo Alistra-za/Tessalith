@@ -412,6 +412,7 @@ impl AppModel {
             Some(k) => Selection::Item(k),
             None => Selection::None,
         };
+        self.card_item = None;
         self.multi = MultiSelection {
             keys,
             sets,

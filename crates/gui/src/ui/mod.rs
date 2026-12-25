@@ -303,6 +303,7 @@ pub fn draw_with_scan(
         // Each column stops at its minimum and leaves the columns after it theirs and the centre its floor. Note RI: the
         // floor doesn't ask what is selected, so a click moves no column; the set editor fits what it gets.
         let floor = centre_floor(ui.ctx(), model);
+        let mesh = set_preview::cards_on_mesh(model, &state.set3d);
         let (hidden, collapsed) = Column::Sets.flags(&mut model.settings);
         let textures_max = ui.available_width() - sets_reserved(*hidden, *collapsed) - floor;
         column_panel(
@@ -323,10 +324,11 @@ pub fn draw_with_scan(
             model,
             |ui, model| {
                 drops.strip = previous_strip;
-                sets_column::draw(ui, model, thumbs, drops, cmds);
+                sets_column::draw(ui, model, thumbs, drops, cmds, mesh);
             },
         );
     }
+    model.check_card_item();
     // Note RA2: after every click of the columns, so the first frame with a new selection shows it.
     let shown = if model.in_bulk() {
         &Selection::None
@@ -410,6 +412,14 @@ pub(crate) fn commit_click(
     if r.clicked() {
         after_commit(ui.ctx(), model, f);
     }
+}
+
+/// Whether a click on `r` came from Enter or Space. `clicked()` is true for those as for the pointer; a screen reader's
+/// click counts as a pointer's.
+pub(crate) fn by_key(r: &egui::Response) -> bool {
+    r.has_focus()
+        && r.ctx
+            .input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space))
 }
 
 /// The accent (Note IN13): `b` filled with the selection colour, the header Review button's fill. It is the one place

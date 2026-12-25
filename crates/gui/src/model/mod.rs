@@ -1460,6 +1460,9 @@ pub struct AppModel {
     /// The Copy JSON settings clipboard (SM-R1): kept across opening another project, never saved.
     pub json_clip: Option<set_json_copy::JsonClip>,
     pub expanded: Option<String>,
+    /// Note RA3: the picture picked on the selected set's card: the texture whose settings the 3D view's settings window
+    /// shows above the set's. Never saved. Every other selection clears it, as does its picture leaving the card.
+    pub card_item: Option<String>,
     /// The slot each set's Match menu shows, by set id. Never saved: a slot the user chose is in
     /// `GuiSettings::match_slots` too (Note FC12).
     pub match_menu: BTreeMap<String, u8>,
@@ -1932,6 +1935,7 @@ impl AppModel {
             last_recipe: Default::default(),
             json_clip: None,
             expanded: None,
+            card_item: None,
             match_menu: Default::default(),
             pending_diffuse: Default::default(),
             all_slots: Default::default(),
@@ -2185,6 +2189,7 @@ impl AppModel {
         self.reset_multi();
         self.bulk = Default::default();
         self.expanded = None;
+        self.card_item = None;
         self.match_menu.clear();
         self.pending_diffuse.clear();
         self.set_moves.clear();
@@ -6025,6 +6030,7 @@ impl AppModel {
             self.panel_forced = ForcedOpen::default();
         }
         self.selection = next;
+        self.card_item = None;
         self.reset_multi();
         self.bulk = Default::default();
         // Note FB7: also a click on the texture already selected brings it to the front of the centre.
@@ -6101,10 +6107,31 @@ impl AppModel {
             target: slot,
         });
         self.selection = target.selection();
+        self.card_item = None;
         self.reset_multi();
         self.bulk = Default::default();
         self.centre_tab = CentreTab::Selection;
         self.reveal_centre = true;
+    }
+
+    /// Note RA3: a click on the picture of `item` on the card of `target`, which shows on its mesh: that set stays or
+    /// becomes the selection, and the settings window opens with the texture's own settings.
+    pub fn pick_card_picture(&mut self, target: SetTarget, item: &str) {
+        self.go_to_target(target, None);
+        self.card_item = Some(item.to_string());
+        if !self.settings.set_settings_open {
+            self.settings.set_settings_open = true;
+            self.save_settings();
+        }
+    }
+
+    /// Drops `card_item` when the selected set's card has that picture no more, or the plan has no such texture.
+    pub(crate) fn check_card_item(&mut self) {
+        let Some(k) = &self.card_item else { return };
+        let active = self.resolved_selection();
+        if self.item(k).is_none() || !active.view().is_some_and(|v| sets::card_shows(v, k)) {
+            self.card_item = None;
+        }
     }
 
     /// Open the large preview of `key`, which selects it. Two or more selected entries stay selected instead, for

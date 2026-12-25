@@ -959,6 +959,7 @@ fn the_idle_sets_column_checks_bulk_membership_once_for_each_visible_summary_and
                     &mut state.thumbs,
                     &mut state.drops,
                     &mut state.slot_cmds,
+                    false,
                 );
             },
             (m, sdc_gui::ui::State::default()),
