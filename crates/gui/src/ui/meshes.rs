@@ -20,8 +20,6 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 // Meshes UI T7: status colours come from `ui::status` (rule 4.1); blue is the "derived" chip, not a status.
-use super::status::{AMBER, GREEN, RED};
-const BLUE: egui::Color32 = egui::Color32::from_rgb(90, 140, 220);
 /// The left column's narrowest width.
 const TREE_MIN: f32 = 200.0;
 /// The NIF column's width before the user drags it.
@@ -386,7 +384,7 @@ pub fn scan_row(ui: &mut egui::Ui, m: &mut MeshesModel) {
     }
     if let Some(e) = m.error.clone() {
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(RED, e);
+            ui.colored_label(ui.visuals().error_fg_color, e);
             if ui.small_button("Dismiss").clicked() {
                 m.error = None;
             }
@@ -458,7 +456,7 @@ fn bar(ui: &mut egui::Ui, m: &mut MeshesModel) {
     }
     if let Some(e) = m.error.clone() {
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(RED, e);
+            ui.colored_label(ui.visuals().error_fg_color, e);
             if ui.small_button("Dismiss").clicked() {
                 m.error = None;
             }
@@ -466,7 +464,7 @@ fn bar(ui: &mut egui::Ui, m: &mut MeshesModel) {
     }
     if let Some(b) = m.banner.clone() {
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(AMBER, b.text());
+            ui.colored_label(ui.visuals().warn_fg_color, b.text());
             match b {
                 Banner::PgpRunning => {
                     if ui.button("Retry").clicked() {
@@ -479,17 +477,28 @@ fn bar(ui: &mut egui::Ui, m: &mut MeshesModel) {
     }
 }
 
+/// Whether the button about to be added to this cell is drawn on a fill: it is pointed at or has the focus.
+fn row_filled(ui: &egui::Ui) -> bool {
+    let id = ui.next_auto_id();
+    ui.rect_contains_pointer(ui.max_rect()) || ui.memory(|m| m.has_focus(id))
+}
+
 /// A NIF row's text: the path with its `meshes/` dimmed, so a row like `!ube/…` reads as a path (review C17).
-fn nif_label(ui: &egui::Ui, path: &str) -> egui::text::LayoutJob {
+/// `filled`: the row is chosen or `row_filled`; the dimmed colour is under 4.5:1 on those fills (Note KH1).
+fn nif_label(ui: &egui::Ui, path: &str, filled: bool) -> egui::text::LayoutJob {
     let rest = display_path(path);
     let font = egui::TextStyle::Body.resolve(ui.style());
     let mut job = egui::text::LayoutJob::default();
+    // PLACEHOLDER takes the widget's own text colour, so a selected row keeps egui's selected colour.
+    let start = match filled {
+        true => egui::Color32::PLACEHOLDER,
+        false => ui.visuals().weak_text_color(),
+    };
     job.append(
         &path[..path.len() - rest.len()],
         0.0,
-        egui::TextFormat::simple(font.clone(), ui.visuals().weak_text_color()),
+        egui::TextFormat::simple(font.clone(), start),
     );
-    // PLACEHOLDER takes the widget's own text colour, so a selected row keeps egui's selected colour.
     job.append(
         rest,
         0.0,
@@ -826,10 +835,11 @@ fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) {
                     let r = cell(ui, path_w, |ui| {
                         let shown = fit_cached(ui, "meshes", &n.path, &font, text_w);
                         let on = m.selected_nif == Some(n.copy_id);
+                        let filled = on || row_filled(ui);
                         // The growing part keeps the path at the left edge.
                         let b = egui::Button::selectable(
                             on,
-                            (nif_label(ui, &shown), egui::Atom::grow()),
+                            (nif_label(ui, &shown, filled), egui::Atom::grow()),
                         )
                         .gap(0.0)
                         .min_size(egui::vec2(path_w, 0.0));
@@ -1016,16 +1026,29 @@ fn picker_hits(ui: &egui::Ui, m: &MeshesModel, query: &str) -> Arc<Vec<u32>> {
 /// PGPatcher copy, then the mod's own chips (a BSA, the game Data folder). Each is
 /// (colour, the short text the row shows, the full text).
 fn row_chips(
+    vis: &egui::Visuals,
     m: &MeshesModel,
     n: &NifRow,
     origin: &str,
 ) -> Vec<(egui::Color32, &'static str, &'static str)> {
+    // Note KH1: the text colours, not the dots'.
+    let (amber, red, green) = (
+        vis.warn_fg_color,
+        vis.error_fg_color,
+        super::status::green_text(vis.dark_mode),
+    );
+    // A blue of its own: the link colour reads as something to click. The neutral chips are small, so not weak (RJ9).
+    let blue = match vis.dark_mode {
+        true => egui::Color32::from_rgb(90, 140, 220),
+        false => egui::Color32::from_rgb(55, 85, 175),
+    };
+    let grey = vis.text_color();
     let mut v = Vec::new();
     if n.problem.is_some() {
-        v.push((RED, "Problem", "Problem"));
+        v.push((red, "Problem", "Problem"));
     }
     if n.le_mesh {
-        v.push((AMBER, "LE", "LE"));
+        v.push((amber, "LE", "LE"));
     }
     if let Some(b) = m
         .doc_badges
@@ -1033,9 +1056,9 @@ fn row_chips(
         .copied()
     {
         let color = match b {
-            DocBadge::Pending => AMBER,
-            DocBadge::Exported => GREEN,
-            DocBadge::Conflict => RED,
+            DocBadge::Pending => amber,
+            DocBadge::Exported => green,
+            DocBadge::Conflict => red,
         };
         v.push((color, b.chip(), b.chip()));
     }
@@ -1043,20 +1066,20 @@ fn row_chips(
     if n.wins {
         // Under Any mod every row wins (Note GC7).
         if m.selected_mod.is_some() {
-            v.push((GREEN, status, status));
+            v.push((green, status, status));
         }
     } else if n.patched_in_game {
-        v.push((BLUE, "In game", status));
+        v.push((blue, "In game", status));
     } else {
-        v.push((egui::Color32::GRAY, status, status));
+        v.push((grey, status, status));
     }
     if n.derived {
-        v.push((BLUE, "PGPatcher", "PGPatcher"));
+        v.push((blue, "PGPatcher", "PGPatcher"));
     }
     // The origin's kind from the model's index (first exact name, every origin `Store::mods` lists; Note IX).
     match m.mod_kind(origin) {
-        Some(KIND_BSA) => v.push((egui::Color32::GRAY, "BSA", "BSA")),
-        Some(KIND_DATA) => v.push((egui::Color32::GRAY, "game Data", "game Data")),
+        Some(KIND_BSA) => v.push((grey, "BSA", "BSA")),
+        Some(KIND_DATA) => v.push((grey, "game Data", "game Data")),
         _ => {}
     }
     v
@@ -1066,7 +1089,7 @@ fn row_chips(
 /// full, with the copies and the problem's text (rules 3.4, 9.3). A shortened chip keeps its full text as its
 /// AccessKit name (rule 8.1).
 fn chips_cell(ui: &mut egui::Ui, m: &MeshesModel, n: &NifRow, origin: &str) {
-    let chips = row_chips(m, n, origin);
+    let chips = row_chips(ui.visuals(), m, n, origin);
     for &(color, short, full) in &chips {
         let r = chip(ui, color, short);
         if short != full {
@@ -1132,7 +1155,7 @@ fn detail(ui: &mut egui::Ui, m: &mut MeshesModel) {
             .resizable(false)
             .show(ui, |ui| {
                 if invalid {
-                    ui.colored_label(AMBER, ANIM_INVALID);
+                    ui.colored_label(ui.visuals().warn_fg_color, ANIM_INVALID);
                 } else {
                     super::viewport3d::clock_controls(ui, &mut m.v3);
                 }
@@ -1213,10 +1236,10 @@ fn detail_head(ui: &mut egui::Ui, m: &mut MeshesModel, row: Option<&NifRow>) {
     }
     if let Some(n) = row {
         if n.le_mesh {
-            ui.colored_label(AMBER, LE_WARNING);
+            ui.colored_label(ui.visuals().warn_fg_color, LE_WARNING);
         }
         if let Some(p) = &n.problem {
-            ui.colored_label(RED, format!("Problem: {p}"));
+            ui.colored_label(ui.visuals().error_fg_color, format!("Problem: {p}"));
         }
         if let Some(by) = &n.overridden_by {
             ui.label(format!("Overridden by {by}"));
@@ -1255,7 +1278,8 @@ fn detail_head(ui: &mut egui::Ui, m: &mut MeshesModel, row: Option<&NifRow>) {
             } else if let Some(err) = m.pg_error() {
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(format!("{INSTANCE_UNREADABLE} {err}")).color(AMBER),
+                        egui::RichText::new(format!("{INSTANCE_UNREADABLE} {err}"))
+                            .color(ui.visuals().warn_fg_color),
                     )
                     .wrap(),
                 );
@@ -1274,9 +1298,9 @@ fn detail_head(ui: &mut egui::Ui, m: &mut MeshesModel, row: Option<&NifRow>) {
                 {
                     let mut t = egui::RichText::new(n.as_str());
                     if n == PGP_ENV_SCALE || is_error(n) {
-                        t = t.color(RED);
+                        t = t.color(ui.visuals().error_fg_color);
                     } else if is_warning(n) {
-                        t = t.color(AMBER);
+                        t = t.color(ui.visuals().warn_fg_color);
                     }
                     ui.add(egui::Label::new(t).wrap());
                 }
@@ -1288,7 +1312,7 @@ fn detail_head(ui: &mut egui::Ui, m: &mut MeshesModel, row: Option<&NifRow>) {
             .is_some_and(|e| e.doc.export.ops_hash.is_some())
         {
             ui.colored_label(
-                AMBER,
+                ui.visuals().warn_fg_color,
                 "PGPatcher output predates your edit: re-run PGPatcher.",
             );
         }
@@ -1555,12 +1579,8 @@ fn card(ui: &mut egui::Ui, selected: bool, add: impl FnOnce(&mut egui::Ui)) {
 /// A card's full-width header button: `title` and `kind` shown, `name` for AccessKit ("Select shape #3 Body"), the NIF block on
 /// hover (built only while hovered). True when clicked.
 fn header(ui: &mut egui::Ui, on: bool, title: &str, kind: &str, name: &str, block: u32) -> bool {
-    // The title on the left, the block type on the right (a grow atom between them): weak on an unselected card,
-    // plain on the selection fill, where weak grey is hard to read (final review Minor 4).
-    let kind = match on {
-        true => egui::RichText::new(kind),
-        false => egui::RichText::new(kind).weak(),
-    };
+    // The title on the left, the block type on the right (a grow atom between them), in the button's own colour: weak
+    // grey is hard to read on every fill of it (Note KH1).
     let b = egui::Button::selectable(on, egui::RichText::new(title).strong())
         .right_text(kind)
         .truncate()
@@ -1645,7 +1665,7 @@ fn plugin_overrides(ui: &mut egui::Ui, m: &MeshesModel) {
                                 ui.label(line);
                                 // No shapes read (a NIF that failed to read): nothing to judge against.
                                 if !hit && !m.shapes.is_empty() {
-                                    ui.colored_label(AMBER, miss);
+                                    ui.colored_label(ui.visuals().warn_fg_color, miss);
                                 }
                             }
                         });
@@ -1722,7 +1742,7 @@ fn shape(
                 // A missing texture stays in sight; which mod wins is a detail.
                 match m.resolved.get(p) {
                     Some(TexResolution::Missing) => {
-                        ui.colored_label(RED, "→ missing");
+                        ui.colored_label(ui.visuals().error_fg_color, "→ missing");
                     }
                     Some(TexResolution::Found { .. }) => resolved = true,
                     _ => {}
@@ -1732,10 +1752,10 @@ fn shape(
         match empty {
             0 => {}
             1 => {
-                ui.weak("(1 empty slot)");
+                ui.label("(1 empty slot)");
             }
             n => {
-                ui.weak(format!("({n} empty slots)"));
+                ui.label(format!("({n} empty slots)"));
             }
         }
     });

@@ -509,3 +509,20 @@ fn the_render_thread_loads_the_picked_slots() {
     assert_ne!(own, picked);
     assert_eq!(picked, "textures/landscape/dirt02.dds");
 }
+
+/// Note KH1: a picked texture set's slots are readable on the chosen card, in both themes.
+#[test]
+fn a_picked_texture_set_is_readable_in_both_themes() {
+    for theme in [eframe::egui::Theme::Dark, eframe::egui::Theme::Light] {
+        let (_inst, mut m, _copy, block) = scanned_rock();
+        m.shapes_col = true;
+        m.set_txst(block, Some(DIRT)).unwrap();
+        let mut h = harness(m);
+        h.ctx.set_theme(theme);
+        h.run_steps(4);
+        h.get_by_label_contains("Select shape #0 ").click();
+        h.run_steps(4);
+        h.get_by_label("slot 1: textures/landscape/dirt02.dds");
+        crate::support::readable::assert_readable(&h, 15, &format!("{theme:?}"));
+    }
+}

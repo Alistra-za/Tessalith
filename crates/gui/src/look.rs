@@ -950,7 +950,7 @@ mod tests {
         );
     }
 
-    /// Note RJ9. The files left out are the NIF team's.
+    /// Note RJ9.
     #[test]
     fn status_text_and_small_text_take_the_readable_colours() {
         let amber =
@@ -958,12 +958,9 @@ mod tests {
                 .unwrap();
         let faint =
             regex::Regex::new(r"\.small\(\)\s*\.weak\(\)|\.weak\(\)\s*\.small\(\)").unwrap();
-        let nif = ["ui/meshes.rs", "ui/archives.rs", "ui/viewport3d.rs"];
         let mut hits = vec![];
         for f in &src_rs_files() {
-            let skip = nif.iter().any(|t| is_file(f, t))
-                || f.components().any(|c| c.as_os_str() == "meshes");
-            if skip || is_file(f, "src/look.rs") {
+            if is_file(f, "src/look.rs") {
                 continue;
             }
             let text = std::fs::read_to_string(f).unwrap();
