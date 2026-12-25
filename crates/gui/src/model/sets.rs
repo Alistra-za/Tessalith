@@ -1723,7 +1723,11 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
             .find(|(id, _)| same_id(m.doc_id(id), from))
             .map(|(_, s)| s.clone())
     };
-    let lender_borrow = |id: &str, n: u8| first_entry(id).and_then(|e| e.borrow.get(&n).cloned());
+    // A borrow names a set as the documents do.
+    let lender_borrow = |id: &str, n: u8| {
+        let e = &entries[*first_of.get(&fold_id(id))?];
+        e.borrow.get(&n).cloned()
+    };
     let by_key = ItemsByKey::new(&m.items);
     for v in &mut views {
         if let Some(e) = first_entry(&v.id) {
@@ -2122,8 +2126,9 @@ fn entry_view(
         // The engine ignores a share of a member (Note HH1).
         .filter(|k| !v.members.contains(k))
         .collect();
+    let id = m.doc_id(&v.id);
     for (slot, from) in &e.borrow {
-        let hit = lent_file(from, *slot, &own, &lender_borrow, &mut vec![fold_id(&v.id)]);
+        let hit = lent_file(from, *slot, &own, &lender_borrow, &mut vec![fold_id(id)]);
         match hit {
             Ok((kind, item, owner)) => {
                 v.slots
@@ -2133,7 +2138,7 @@ fn entry_view(
                 slot: *slot,
                 from: from.clone(),
                 empty,
-                itself: same_id(from, &v.id),
+                itself: same_id(from, id),
             }),
         }
     }

@@ -8134,6 +8134,7 @@ impl AppModel {
             wrote = true;
         }
         if wrote {
+            self.saved_set_moves();
             self.refresh_banner();
             if user_save {
                 self.messages.notify(messages::Severity::Info, "Saved");
@@ -8215,6 +8216,7 @@ impl AppModel {
                         Ok(()) => {
                             let path = s.path().to_path_buf();
                             self.discard_saved_recovery(&path);
+                            self.saved_set_moves();
                         }
                         Err(e) => self.save_failed(which, &e),
                     }

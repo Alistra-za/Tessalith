@@ -81,6 +81,15 @@ impl Dropped {
 #[derive(Debug, Clone)]
 pub struct DragSet(pub String);
 
+/// End a drag that holds a set id.
+pub(super) fn end_id_drag(ctx: &egui::Context) {
+    if egui::DragAndDrop::has_payload_of_type::<DragSet>(ctx)
+        || egui::DragAndDrop::has_payload_of_type::<DragBorrow>(ctx)
+    {
+        egui::DragAndDrop::clear_payload(ctx);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pending {
     Choice {
@@ -2792,7 +2801,8 @@ pub fn draw(
             }
             Act::ExportGroup(name) => model.export_group(&name),
             Act::ExportSet(key, id) => {
-                model.export_sets([key].into(), format!("Export set {id}"));
+                let label = crate::model::export_scope::one_set_label(&id);
+                model.export_sets([key].into(), label);
             }
         }
     }

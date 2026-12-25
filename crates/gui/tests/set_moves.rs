@@ -367,6 +367,86 @@ fn a_failed_plan_after_a_reload_opens_nothing() {
     assert_eq!(level(&m, &shown(&m, ROCK)), Some(0.5));
 }
 
+const READ_AGAIN: &str = "The project files were read again. One moment.";
+
+/// A swap that landed and was not saved is thrown away: until the plan of what was read, rock's card has the id of the
+/// leaf's settings.
+#[test]
+fn a_reload_of_a_landed_swap_waits_for_its_own_plan() {
+    let reads: [Route; 4] = [
+        ("Discard and reload", |m| m.reload_documents()),
+        ("sdc.toml", |m| {
+            m.resolve_external_change(DocKind::SdcToml, false)
+        }),
+        ("sdc-project.toml", |m| {
+            m.resolve_external_change(DocKind::Project, false)
+        }),
+        ("a hand edit of sdc.toml", |m| {
+            m.save().unwrap();
+            let p = m.project.as_ref().unwrap().path().to_path_buf();
+            let text = std::fs::read_to_string(&p).unwrap();
+            std::fs::write(&p, format!("{text}\n# by hand\n")).unwrap();
+            assert!(m.check_sources() > 0, "premise");
+        }),
+    ];
+    for (what, read) in reads {
+        for fails in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = a_and_b(d.path());
+            swap_held(&mut m);
+            land(&mut m);
+            assert_eq!(shown(&m, ROCK), B, "{what}: premise");
+            assert_eq!(wait_reason(&m), None, "{what}: premise");
+            m.hold_plan_results = true;
+            read(&mut m);
+            assert_eq!(wait_reason(&m).as_deref(), Some(READ_AGAIN), "{what}");
+            if fails {
+                fail_the_plan(&mut m);
+                let why = Some("The plan must run again first.");
+                assert_eq!(wait_reason(&m).as_deref(), why, "{what}");
+            }
+            let before = texts(&m);
+            assert!(!m.delete_set(B), "{what}");
+            assert_eq!(texts(&m), before, "{what}");
+            land(&mut m);
+            assert_eq!(wait_reason(&m), None, "{what}");
+            assert!(m.delete_set(&shown(&m, ROCK)), "{what}");
+        }
+    }
+}
+
+/// `a` goes to `b` and `b` to `c`, where another set stands. With no plan the first can't take its new id either: `b`
+/// would be on two cards.
+#[test]
+fn a_failed_chain_never_puts_one_id_on_two_cards() {
+    const C: &str = "landscape/c";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    let at = m.root.clone().unwrap().join("landscape");
+    flat_png(&at, "c_g.png", [200, 90, 20]);
+    m.replan();
+    idle_long(&mut m);
+    assert_eq!(shown(&m, "landscape/c_g.png"), C, "premise");
+    m.hold_plan_results = true;
+    let chain = [(ROCK, "landscape/b.png"), (LEAF, "landscape/c.png")];
+    assert!(rename_inputs(&mut m, &chain));
+    fail_the_plan(&mut m);
+    let mut ids: Vec<String> = views(&m).iter().map(|v| v.id.clone()).collect();
+    let all = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), all, "{ids:?}");
+    let why = Some("The plan must run again first.");
+    assert_eq!(wait_reason(&m).as_deref(), why);
+    let before = texts(&m);
+    assert!(!m.delete_set(B));
+    assert_eq!(texts(&m), before);
+    land(&mut m);
+    assert_eq!(wait_reason(&m), None);
+    assert_eq!((shown(&m, ROCK), shown(&m, LEAF)), (B.into(), C.into()));
+    assert_eq!((level(&m, B), level(&m, C)), (Some(0.5), Some(0.25)));
+}
+
 /// The plan of a reload can give an id to another set, as a rename does.
 #[test]
 fn what_holds_a_set_id_goes_when_a_reload_lands() {
@@ -530,6 +610,55 @@ fn a_borrowed_slot_shows_its_lenders_file_while_a_swap_waits() {
     assert_eq!(borrowed(&m).as_deref(), Some(ROCK), "landed");
 }
 
+/// Each of the two that swap can borrow from the other, also as a link of a longer chain.
+#[test]
+fn a_swap_with_its_own_lender_keeps_the_borrowed_file() {
+    use sdc_gui::model::sets::{SlotFill, SlotKind};
+    const NORMAL: &str = "landscape/rock01_normal.png";
+    const C: &str = "landscape/c";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    m.edit_docs("t", None, true, |p, s| {
+        p.set_read_as(NORMAL, Some("landscape/b_n.png"));
+        s.set_borrow(A, 2, Some(B));
+        s.create_set(C);
+        s.set_borrow(C, 2, Some(A));
+    });
+    idle_long(&mut m);
+    m.save().unwrap();
+    let normal = |m: &AppModel, id: &str| {
+        let v = view(m, id);
+        let fill = v.slots.get(&SlotKind::Normal);
+        let item = fill.and_then(SlotFill::item).map(String::from);
+        (item, v.missing.len())
+    };
+    let lent = (Some(NORMAL.to_string()), 0);
+    assert_eq!(
+        (normal(&m, A), normal(&m, C)),
+        (lent.clone(), lent.clone()),
+        "premise"
+    );
+    m.hold_plan_results = true;
+    let swap = [
+        (ROCK, "landscape/b.png"),
+        (LEAF, "landscape/a.png"),
+        (NORMAL, "landscape/a_n.png"),
+    ];
+    assert!(rename_inputs(&mut m, &swap));
+    assert_eq!(shown(&m, ROCK), A, "premise: not landed");
+    assert_eq!(
+        (normal(&m, A), normal(&m, C)),
+        (lent.clone(), lent.clone()),
+        "waiting"
+    );
+    land(&mut m);
+    assert_eq!(
+        (normal(&m, B), normal(&m, C)),
+        (lent.clone(), lent),
+        "landed"
+    );
+}
+
 /// The engine cuts the suffix before it folds the case, and a sigma folds by where it stands.
 #[test]
 fn a_final_sigma_names_the_set_as_the_engine_does() {
@@ -597,6 +726,106 @@ fn a_rename_copies_the_saved_match_choice() {
     assert_eq!(m.match_slot_start(&view(&m, A)), 4, "not saved: still a");
 }
 
+/// Save and close, or Save and open: the rename is in the project files, and its plan never lands here.
+#[test]
+fn a_save_during_a_rename_copies_the_saved_match_choice() {
+    const X: &str = "landscape/x";
+    let saves: [Route; 2] = [
+        ("Save", |m| m.save().unwrap()),
+        ("Overwrite", |m| {
+            let p = m.root.clone().unwrap().join("sdc-project.toml");
+            let text = std::fs::read_to_string(&p).unwrap();
+            std::fs::write(&p, format!("{text}\n# by hand\n")).unwrap();
+            assert!(m.save().is_err(), "premise");
+            m.resolve_external_change(DocKind::Project, true);
+        }),
+    ];
+    for (what, save) in saves {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = a_and_b(d.path());
+        m.set_match_slot(A, 4);
+        m.set_match_slot(B, 6);
+        m.hold_plan_results = true;
+        m.rename_set(A, X).unwrap();
+        save(&mut m);
+        let all = [(A, 4), (B, 6), (X, 4)].map(|(id, n)| (id.to_string(), n));
+        assert_eq!(saved_slots(&m), all, "{what}");
+        let (root, settings) = (m.root.clone().unwrap(), m.settings.clone());
+        let mut m = AppModel::new(settings, None, session());
+        m.open_folder(root);
+        idle_long(&mut m);
+        assert_eq!(m.match_slot_start(&view(&m, X)), 4, "{what}");
+    }
+}
+
+/// The reload does not know which of its ids are another set's now.
+#[test]
+fn a_reload_ends_the_all_slots_ticks() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    m.all_slots.insert(A.into());
+    swap_held(&mut m);
+    m.save().unwrap();
+    m.reload_documents();
+    land(&mut m);
+    assert_eq!(shown(&m, LEAF), A, "premise: the id is another set's");
+    assert!(m.all_slots.is_empty(), "{:?}", m.all_slots);
+}
+
+/// A set or a borrow that is being dragged is held by set id.
+#[test]
+fn a_drag_ends_when_the_ids_change() {
+    use eframe::egui::{Context, DragAndDrop};
+    use sdc_gui::ui::sets_column::{DragBorrow, DragItem, DragSet};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    swap_held(&mut m);
+    land(&mut m);
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .build_ui_state(
+            |ui, (m, st): &mut (AppModel, sdc_gui::ui::State)| sdc_gui::ui::draw_with(ui, m, st),
+            (m, sdc_gui::ui::State::default()),
+        );
+    h.run();
+    let held = |ctx: &Context| {
+        [
+            DragAndDrop::has_payload_of_type::<DragSet>(ctx),
+            DragAndDrop::has_payload_of_type::<DragBorrow>(ctx),
+            DragAndDrop::has_payload_of_type::<DragItem>(ctx),
+        ]
+    };
+    let borrow = DragBorrow {
+        item: LEAF.into(),
+        from: B.into(),
+    };
+    for (undo, left) in [(false, true), (true, false)] {
+        for kind in 0..3 {
+            let ctx = h.ctx.clone();
+            match kind {
+                0 => DragAndDrop::set_payload(&ctx, DragSet(A.into())),
+                1 => DragAndDrop::set_payload(&ctx, borrow.clone()),
+                _ => DragAndDrop::set_payload(&ctx, DragItem(ROCK.into())),
+            }
+            h.run();
+            let m = &mut h.state_mut().0;
+            if undo && kind % 2 == 0 {
+                m.undo();
+            } else if undo {
+                m.redo();
+            }
+            m.replan();
+            idle_long(m);
+            h.run();
+            let mut want = [false; 3];
+            want[kind] = left || kind == 2;
+            assert_eq!(held(&h.ctx), want, "undo {undo}, payload {kind}");
+        }
+    }
+}
+
 #[test]
 fn a_reload_drops_the_swap_it_discards() {
     let d = tempfile::tempdir().unwrap();
@@ -631,4 +860,6 @@ fn export_set_follows_the_set() {
     idle_long(&mut m);
     let key = view(&m, "landscape/x").key;
     assert_eq!(scope(&m), Some([key].into()));
+    let label = m.export_scope().map(|s| s.label.clone());
+    assert_eq!(label.as_deref(), Some("Export set landscape/x"));
 }

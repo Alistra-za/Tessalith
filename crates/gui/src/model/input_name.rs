@@ -25,6 +25,8 @@ use std::ops::Range;
 
 /// Why nothing of a set is edited while its new id waits for the plan (`AppModel::renaming`).
 const RENAMING: &str = "Tessalith is still renaming this set. One moment.";
+/// The same after the documents were read again: which ids are other sets' now is not known.
+const READ_AGAIN: &str = "The project files were read again. One moment.";
 
 /// What picking a name does: the rows that change, and the set entry's (old, new) automatic id when it moves.
 #[derive(Debug, Clone, PartialEq)]
@@ -257,6 +259,8 @@ impl AppModel {
     pub(crate) fn renaming(&self) -> Option<&'static str> {
         self.ids_wait.then_some(if self.plan_failed {
             PLAN_AGAIN
+        } else if self.set_moves.is_empty() {
+            READ_AGAIN
         } else {
             RENAMING
         })
@@ -322,10 +326,12 @@ impl AppModel {
         self.move_view_state(&now);
     }
 
-    /// The documents were read again, so the waiting moves are not theirs. The sets still wait for the plan of what was
-    /// read: a rename that was saved is in it.
+    /// The documents were read again, so the waiting moves are not theirs. The sets wait for the plan of what was read,
+    /// also when nothing waited: what the documents held before can have named the sets on screen.
     pub(super) fn forget_set_moves(&mut self) {
         self.set_moves.clear();
+        self.ids_wait = true;
+        self.all_slots.clear();
         self.invalidate_views();
     }
 
@@ -362,23 +368,19 @@ impl AppModel {
     }
 
     /// The plan that would have named the sets anew failed, and none runs: the sets on screen take the documents' ids,
-    /// so an edit reaches the set it shows. One whose new id another set has keeps its own. After a reload no move is
-    /// known, so the sets wait on, for a plan that lands.
+    /// so an edit reaches the set it shows. They wait on, for a plan that lands, when two would get one id, and after a
+    /// reload, when no move is known.
     pub(super) fn name_sets_as_documents(&mut self) {
-        let moves = std::mem::take(&mut self.set_moves);
-        if moves.is_empty() {
+        let (root, mut ids) = (self.sets_root(), self.planned_ids());
+        ids.retain(|id| !self.set_moves.contains_key(id));
+        let to: Vec<String> = self.set_moves.values().map(|to| fold_id(to)).collect();
+        if to.is_empty() || !to.into_iter().all(|to| ids.insert(to)) {
             return;
         }
         self.ids_wait = false;
-        let (root, planned) = (self.sets_root(), self.planned_ids());
-        let free = |to: &String| {
-            let id = fold_id(to);
-            !planned.contains(&id) || moves.contains_key(&id)
-        };
-        let moves: SetMoves = moves
-            .iter()
-            .filter(|(_, to)| free(to))
-            .map(|(from, to)| (from.clone(), fold_id(to)))
+        let moves: SetMoves = std::mem::take(&mut self.set_moves)
+            .into_iter()
+            .map(|(from, to)| (from, fold_id(&to)))
             .collect();
         let keys: HashMap<String, String> = moves
             .iter()
@@ -455,7 +457,7 @@ impl AppModel {
         // A set that has the new id already keeps its own slot; one that leaves it in the same edit makes room, so two
         // sets can swap.
         let folder = self.root.clone().unwrap_or_default();
-        let saved = &mut self.settings.match_slots;
+        let saved = &self.settings.match_slots;
         let menu = std::mem::take(&mut self.match_menu);
         let shown: HashSet<String> = menu.keys().map(|id| fold_id(id)).collect();
         let has_slot = |id: &str| {
@@ -469,7 +471,21 @@ impl AppModel {
                 None => (id, n),
             })
             .collect();
-        // The choice in `gui.toml` is copied: the project can still be closed without the rename.
+        self.copy_match_choices(moves);
+    }
+
+    /// The rename is in the project files, which can be left before its plan lands.
+    pub(super) fn saved_set_moves(&mut self) {
+        let moves = self.set_moves.iter();
+        let moves: SetMoves = moves.map(|(a, b)| (a.clone(), b.clone())).collect();
+        self.copy_match_choices(&moves);
+    }
+
+    /// The Match choice in `gui.toml` is copied to a new id that has none: the project can still be closed without the
+    /// rename.
+    fn copy_match_choices(&mut self, moves: &[(String, String)]) {
+        let folder = self.root.clone().unwrap_or_default();
+        let saved = &mut self.settings.match_slots;
         let copies: Vec<(String, u8)> = moves
             .iter()
             .filter_map(|(from, to)| {

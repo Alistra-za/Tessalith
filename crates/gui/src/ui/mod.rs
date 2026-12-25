@@ -226,6 +226,7 @@ pub fn draw_with_scan(
         let refused = |p: &sets_column::Pending| matches!(p, sets_column::Pending::Refused(_));
         state.drops.pending = state.drops.pending.take().filter(refused);
         state.slot_cmds = Default::default();
+        sets_column::end_id_drag(ui.ctx());
     }
     // Trace-debug #52: a modal or Slot commands left open would act on the new folder's set of the same id.
     if state

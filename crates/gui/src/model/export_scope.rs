@@ -17,6 +17,11 @@ pub struct ExportScope {
     requested: BTreeSet<String>,
 }
 
+/// What Review calls an export of set `id` alone.
+pub fn one_set_label(id: &str) -> String {
+    format!("Export set {id}")
+}
+
 impl AppModel {
     /// `in_run` for set id `id`.
     pub(super) fn in_run_id(&self, id: &str) -> bool {
@@ -79,14 +84,18 @@ impl AppModel {
         self.map_scope(|k| set_key(&new, &set_id(&old, k)));
     }
 
-    /// The scope's sets under the keys `to` gives them.
+    /// The scope's sets under the keys `to` gives them, and the name of a scope of one set with its new id.
     pub(super) fn map_scope(&mut self, to: impl Fn(&String) -> String) {
         let Some(scope) = &self.export_scope else {
             return;
         };
         let keys: BTreeSet<String> = scope.requested.iter().map(to).collect();
         if keys != scope.requested {
-            let label = scope.label.clone();
+            let root = self.sets_root();
+            let label = |k: Option<&String>| Some(one_set_label(&set_id(&root, k?)));
+            let is_one = label(scope.requested.first()).as_ref() == Some(&scope.label);
+            let label = label(keys.first()).filter(|_| is_one);
+            let label = label.unwrap_or_else(|| scope.label.clone());
             self.begin_scope(keys, label);
         }
     }
