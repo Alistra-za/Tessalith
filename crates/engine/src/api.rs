@@ -4729,7 +4729,7 @@ impl Engine {
         // Not run on a partial, as above.
         if scope.is_none() {
             let writes = |j: &ResolvedJob| !no_set_sets.contains(&j.set_key);
-            for (i, other) in pack::plan::key_clashes(req, file_scopes, &jobs, writes) {
+            for (i, other) in pack::plan::key_clashes(req, &jobs, writes) {
                 let r = pack::plan::refuse_key(&mut jobs[i], &other, &mut packed.reports);
                 packed.failed_recipes.extend(r);
             }

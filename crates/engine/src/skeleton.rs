@@ -10,7 +10,7 @@ use crate::cube::plan::face_tag;
 use crate::discover::{InputFile, InputKind};
 use crate::group::{fold, split_suffix_with, TextureSet};
 use crate::manifest::output_key;
-use crate::overrides::{project_rel, KeyForms, Scope, SetOverride, SUBTYPE_FIELD};
+use crate::overrides::{project_rel, KeyForms, Scope, SetOverride, RECIPE_FIELD, SUBTYPE_FIELD};
 use crate::pack::plan::{key_clashes, key_refused, pack_keys, raw_role, set_edited};
 use crate::policy::{subtype_override, JobStatus, ResolveCtx};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -48,7 +48,10 @@ pub const DIFFUSE_CHANGE: &str = "diffuse type change";
 /// The partial plan was cancelled: some scope sets have no jobs.
 pub const CANCELLED: &str = "partial plan cancelled";
 
-const RECIPE_FIELD: &str = "packing.recipe";
+/// Note PY7: a packed output that is off is in no plan, so a partial can't see which entries it would read.
+pub const ENABLED_CHANGE: &str = "packing.enabled change";
+
+const ENABLED_FIELD: &str = "packing.enabled";
 
 /// The packed-output suffixes a `[files]` key can name (`RecipeKind::suffix`).
 const PACKED_SUFFIXES: [&str; 4] = ["rmaos", "rfaos", "p", "m"];
@@ -185,7 +188,7 @@ impl Skeleton {
             let packs = (plan.jobs.iter()).filter(|j| j.pack.is_some() || key_refused(j));
             clash_sets.extend(packs.map(|j| j.set_key.clone()));
         }
-        let pack_keys = pack_keys(&prepared.req, &prepared.file_scopes, &plan.jobs);
+        let pack_keys = pack_keys(&prepared.req, &plan.jobs);
         let mut outs = HashSet::new();
         let shared_output = !prepared.files.iter().all(|f| outs.insert(fold(&f.output)));
         Skeleton {
@@ -207,13 +210,13 @@ impl Skeleton {
 
     /// Whether `plan` (a partial over `scope`) writes an output another job writes in the next full plan: twice
     /// itself, or one the last full plan wrote from a set outside the scope (BV2, which a partial does not run). The same
-    /// for the `[files]` key of a packed output (Note PY7).
+    /// for a `[files]` key of a packed output (Note PY7).
     pub(crate) fn writer_clash(&self, scope: &BTreeSet<String>, plan: &Plan) -> bool {
         let root = &self.prepared.req.output_root;
-        let (req, files) = (&self.prepared.req, &self.prepared.file_scopes);
-        let mut keys = pack_keys(req, files, &plan.jobs).into_keys();
+        let req = &self.prepared.req;
+        let mut keys = pack_keys(req, &plan.jobs).into_keys();
         if keys.any(|k| (self.pack_keys.get(&k)).is_some_and(|set| !scope.contains(set)))
-            || !key_clashes(req, files, &plan.jobs, |_| true).is_empty()
+            || !key_clashes(req, &plan.jobs, |_| true).is_empty()
         {
             return true;
         }
@@ -265,7 +268,7 @@ impl Skeleton {
         let mut hit_sets: BTreeSet<u32> = BTreeSet::new();
         let mut hit_files: BTreeSet<usize> = BTreeSet::new();
         let mut subtype_sets: BTreeSet<u32> = BTreeSet::new();
-        let mut recipe_changed = false;
+        let mut packing_changed = None;
         for (key, entry) in changed {
             let sets = self
                 .key_sets
@@ -314,7 +317,14 @@ impl Skeleton {
             let differs = |field| {
                 values(&p.file_scopes.overrides, field) != values(&n.file_scopes.overrides, field)
             };
-            recipe_changed |= differs(RECIPE_FIELD);
+            for (field, why) in [
+                (RECIPE_FIELD, RECIPE_CHANGE),
+                (ENABLED_FIELD, ENABLED_CHANGE),
+            ] {
+                if differs(field) {
+                    packing_changed.get_or_insert(why);
+                }
+            }
             if differs(SUBTYPE_FIELD) {
                 subtype_sets.extend(sets.iter().copied());
             }
@@ -471,8 +481,8 @@ impl Skeleton {
             }
         }
         // Last, so the more specific reasons above win (a recipe that unmakes skin is a membership change).
-        if recipe_changed {
-            return Err(NeedsFull(RECIPE_CHANGE));
+        if let Some(why) = packing_changed {
+            return Err(NeedsFull(why));
         }
         let keys = hit_sets
             .iter()

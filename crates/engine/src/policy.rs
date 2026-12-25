@@ -1961,6 +1961,10 @@ pub struct ResolvedJob {
     /// serialised: the JSON stays as it was.
     #[serde(skip)]
     pub named: Option<PackedName>,
+    /// Note PY7: the keys, lower-cased, of the `[files]` entries this packed output's settings and recipe were read from.
+    /// Not serialised: only the check for two outputs that read one entry (`pack::plan::key_clashes`) needs them.
+    #[serde(skip)]
+    pub entries: Vec<String>,
     /// Note GY1: `SubtypeDecision::waits` as `resolve_decided` saw it. Not serialised: the JSON stays as it was.
     #[serde(skip)]
     pub unknown_suffix: bool,
@@ -2076,6 +2080,7 @@ impl ResolvedJob {
             cube: None,
             fill: None,
             named: None,
+            entries: vec![],
             unknown_suffix: false,
             format_from_preset: false,
             bc1_alpha_before_storage: None,

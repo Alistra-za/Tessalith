@@ -15,7 +15,6 @@ use crate::events::{RecipeReport, RecipeStatus};
 use crate::group::{member_split, split_suffix_with, split_vocab, TextureSet, VocabRole};
 use crate::image::{Rgba32F, SourceInfo};
 use crate::manifest::slash;
-use crate::overrides::FileScopes;
 use crate::policy::{
     layered_profile_placeholder, resolve_decided, FileFacts, JobStatus, PackedName, ResolveCtx,
     ResolvedJob, SourceStamp, SubtypeDecision,
@@ -25,7 +24,7 @@ use crate::unmade::{recipe_failed, FailedRecipe, CANCELLED};
 use serde_json::json;
 use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 const CHANNELS: [&str; 4] = ["R", "G", "B", "A"];
@@ -181,12 +180,6 @@ fn key_name(job: &ResolvedJob) -> &str {
     file.rsplit_once('.').map_or(file, |(stem, _)| stem)
 }
 
-/// `name` without the suffix of a kind that reads its `packing.recipe` under two names ([`written_recipes`]).
-fn recipe_base(name: &str) -> &str {
-    let cut = |k: RecipeKind| name.strip_suffix(k.suffix())?.strip_suffix('_');
-    (cut(RecipeKind::Rmaos).or_else(|| cut(RecipeKind::Rfaos))).unwrap_or(name)
-}
-
 /// Whether packed outputs of `req` may not have one `[files]` key even where no entry sets them both. Only the GUI makes set
 /// edits, and it has one item per key: the second output would have none, and so no path of its own (a PBR set's file would
 /// lie outside `textures/pbr`).
@@ -194,104 +187,64 @@ fn one_key_each(req: &BatchRequest) -> bool {
     !req.set_edits.is_empty()
 }
 
-/// Whether a job is a packed output whose `[files]` key can clash: by the names of all entries alone, so that a plan builds
-/// no key for an output without one.
-fn may_clash<'a>(
-    req: &'a BatchRequest,
-    files: &'a FileScopes,
-) -> impl Fn(&ResolvedJob) -> bool + 'a {
-    let any = one_key_each(req);
-    let names: HashSet<&str> = files.key_names().map(recipe_base).collect();
-    move |j| j.pack.is_some() && (any || names.contains(recipe_base(key_name(j))))
+/// The keys only one packed output may hold, of `job`: those of the entries its settings were read from and, with `own`,
+/// the one of its name. None for any other job.
+fn held_keys(job: &ResolvedJob, own: bool) -> impl Iterator<Item = Cow<'_, str>> {
+    let own = own.then(|| pack_key(job)).flatten();
+    let read = job.pack.iter().flat_map(|_| &job.entries);
+    read.map(|k| Cow::Borrowed(k.as_str()))
+        .chain(own.map(Cow::Owned))
 }
 
-/// The `[files]` entries that set something on packed output `job`, by their exact keys: those of its own name, and one
-/// that has the set's `packing.recipe` under the other name.
-fn entries_of(files: &FileScopes, job: &ResolvedJob) -> BTreeSet<String> {
-    let (Some(pack), Some(stem)) = (&job.pack, matched_stem(job)) else {
-        return BTreeSet::new();
-    };
-    let ext = job
-        .input
-        .extension()
-        .map_or("png".into(), |e| e.to_string_lossy());
-    let of = |stem: &str, field: Option<&str>| {
-        let forms = files.forms_of(&InputFile {
-            path: name_path(job).to_path_buf(),
-            rel: format!("{stem}.{ext}").into(),
-            game_path: String::new(),
-            output: PathBuf::new(),
-            kind: InputKind::Image,
-            real_rel: None,
-        });
-        forms.map_or_else(Vec::new, |f| files.keys_that_set(&f, field))
-    };
-    let other = match pack.kind {
-        RecipeKind::Rmaos => RecipeKind::Rfaos,
-        RecipeKind::Rfaos => RecipeKind::Rmaos,
-        _ => return of(&stem, None).into_iter().collect(),
-    };
-    let other = format!("{}_{}", recipe_base(&stem), other.suffix());
-    (of(&stem, None).into_iter())
-        .chain(of(&other, Some("packing.recipe")))
+/// By key, the set of the packed output of `jobs` that holds it.
+pub(crate) fn pack_keys(req: &BatchRequest, jobs: &[ResolvedJob]) -> HashMap<String, String> {
+    jobs.iter()
+        .flat_map(|j| held_keys(j, one_key_each(req)).map(|k| (k.into_owned(), j.set_key.clone())))
         .collect()
 }
 
-/// By `[files]` key, the set of each packed output of `jobs` whose key can clash.
-pub(crate) fn pack_keys(
-    req: &BatchRequest,
-    files: &FileScopes,
-    jobs: &[ResolvedJob],
-) -> HashMap<String, String> {
-    let may = may_clash(req, files);
-    (jobs.iter().filter(|j| may(j)))
-        .filter_map(|j| Some((pack_key(j)?, j.set_key.clone())))
-        .collect()
-}
-
-/// Note PY7: each packed output of `jobs`, of those `writes` takes, that may not be written, with the output that keeps
-/// their one `[files]` key: an entry sets both, whatever gave them their names, or [`one_key_each`]. The output that is
-/// named after its own first source keeps the key, else the first in plan order.
+/// Note PY7: each packed output of `jobs`, of those `writes` takes, that may not be written, with the output that keeps a
+/// key both hold ([`held_keys`]). The output that is named after its own first source keeps it, else the first in plan
+/// order.
 pub(crate) fn key_clashes(
     req: &BatchRequest,
-    files: &FileScopes,
     jobs: &[ResolvedJob],
     writes: impl Fn(&ResolvedJob) -> bool,
 ) -> Vec<(usize, PathBuf)> {
-    let may = may_clash(req, files);
-    let packs = || (jobs.iter().enumerate()).filter(|(_, j)| may(j) && writes(j));
-    // A key is only built for a name that two outputs have: this runs over every packed output of a full plan.
-    let mut twice: HashMap<&str, bool> = HashMap::new();
-    for (_, j) in packs() {
-        let seen = twice.entry(key_name(j));
+    let packs = || (jobs.iter().enumerate()).filter(|(_, j)| writes(j));
+    // A name's key is only built where two outputs have the name: this runs over every packed output of a full plan.
+    let mut names: HashMap<&str, bool> = HashMap::new();
+    for (_, j) in packs().filter(|(_, j)| one_key_each(req) && j.pack.is_some()) {
+        let seen = names.entry(key_name(j));
         seen.and_modify(|t| *t = true).or_default();
     }
-    let mut by_key: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (i, j) in packs().filter(|(_, j)| twice[key_name(j)]) {
-        if let Some(key) = pack_key(j) {
-            by_key.entry(key).or_default().push(i);
-        }
+    let keys = |j| held_keys(j, names.get(key_name(j)).is_some_and(|t| *t));
+    let mut twice: HashMap<Cow<str>, bool> = HashMap::new();
+    for key in packs().flat_map(|(_, j)| keys(j)) {
+        twice.entry(key).and_modify(|t| *t = true).or_default();
     }
+    twice.retain(|_, t| *t);
+    let mut order: Vec<(usize, Vec<Cow<str>>)> = packs()
+        .map(|(i, j)| (i, keys(j).filter(|k| twice.contains_key(k)).collect()))
+        .filter(|(_, keys): &(_, Vec<_>)| !keys.is_empty())
+        .collect();
+    let own_name = |j: &ResolvedJob| {
+        let stem = j.pack.as_ref().map(|p| virtual_stem(&j.input, p.kind));
+        stem.is_some_and(|s| Some(crate::group::fold(&j.input.with_file_name(s))) == pack_key(j))
+    };
+    order.sort_by_cached_key(|(i, _)| !own_name(&jobs[*i]));
+    let mut held: HashMap<Cow<str>, usize> = HashMap::new();
     let mut out = vec![];
-    for (key, mut group) in by_key.into_iter().filter(|(_, g)| g.len() > 1) {
-        let own_name = |i: &usize| {
-            let j = &jobs[*i];
-            let stem = j.pack.as_ref().map(|p| virtual_stem(&j.input, p.kind));
-            stem.is_some_and(|s| crate::group::fold(&j.input.with_file_name(s)) == key)
-        };
-        group.sort_by_key(|i| !own_name(i));
-        let mut kept: Vec<(usize, BTreeSet<String>)> = vec![];
-        for i in group {
-            let mine = entries_of(files, &jobs[i]);
-            // Two outputs on one path are a duplicate already.
-            let clash = |(k, theirs): &&(usize, BTreeSet<String>)| {
-                jobs[*k].output != jobs[i].output
-                    && (one_key_each(req) || !mine.is_disjoint(theirs))
-            };
-            match kept.iter().find(clash) {
-                Some((k, _)) => out.push((i, jobs[*k].output.clone())),
-                None => kept.push((i, mine)),
-            }
+    for (i, keys) in order {
+        // Two outputs on one path are a duplicate already.
+        let other =
+            (keys.iter().filter_map(|k| held.get(k))).find(|&&h| jobs[h].output != jobs[i].output);
+        if let Some(&h) = other {
+            out.push((i, jobs[h].output.clone()));
+            continue;
+        }
+        for k in keys {
+            held.entry(k).or_insert(i);
         }
     }
     out.sort();
@@ -531,6 +484,8 @@ pub struct Candidate {
     /// Why a defaulted fuzz channel has no source although a fuzz map is shared in (`plan_packing`'s `shortcut:`):
     /// added to its `PACK-DEFAULTED` message and as its `data.why`.
     pub fuzz_why: Option<String>,
+    /// [`ResolvedJob::entries`] of its job.
+    entries: Vec<String>,
 }
 
 pub struct PackPlan {
@@ -571,8 +526,8 @@ pub fn fail_report(
     }
 }
 
-/// Note PY7: `job`, a packed output whose `[files]` key is also that of the output `other`, fails like a recipe that can't
-/// be built (`recipe_error_job`, Note HS6): both would take one entry's settings.
+/// Note PY7: `job`, a packed output that holds a key the output `other` keeps ([`held_keys`]), fails like a recipe that
+/// can't be built (`recipe_error_job`, Note HS6): both would take one entry's settings.
 pub(crate) fn refuse_key(
     job: &mut ResolvedJob,
     other: &Path,
@@ -580,7 +535,7 @@ pub(crate) fn refuse_key(
 ) -> Option<FailedRecipe> {
     let pack = job.pack.take()?;
     let reason = format!(
-        "two packed files have one [files] key ({} and {}); give one of the two another name with Rename inputs ([inputs]), or move a file",
+        "two packed files read one [files] key ({} and {}); give one of the two another name with Rename inputs ([inputs]), or move a file",
         slash(&job.output),
         slash(other)
     );
@@ -958,17 +913,17 @@ fn pass1_profile(
 /// the recipe decides, so both candidate keys (`<base>_rfaos`, `<base>_rmaos`) are read: an explicit non-auto
 /// value on either wins; if they disagree the `_rfaos` key wins and the notice names both. A project, preset or
 /// `--set` value applies to both keys alike. `rfaos` on a set with only a metallic map cannot build `_rfaos`
-/// (no metallic channel): it falls back to `auto` with a notice.
+/// (no metallic channel): it falls back to `auto` with a notice. Last, the keys of the entries that said it.
 fn chosen_recipe(
     ctx: &ResolveCtx,
     set: &TextureSet,
     member: &dyn Fn(&Path) -> InputFile,
     raw: &[RawInput],
     sel: &BTreeMap<PathBuf, crate::helper::HelperSel>,
-) -> (PackRecipe, Option<(Code, String)>) {
+) -> (PackRecipe, Option<(Code, String)>, Vec<String>) {
     // CO109: a pre-packed image keeps its own layout (`_rmaos` or `_rfaos`), whatever `packing.recipe` says.
     if ctx.target != Target::Cs || raw.iter().any(|r| r.role == RawMap::Rmaos) {
-        return (PackRecipe::Auto, None);
+        return (PackRecipe::Auto, None, vec![]);
     }
     // Note DY: a hand-set fill may build the `_rfaos`/`_rmaos` only under its own recipe (a lone `_specular` filling
     // `rfaos.a`), so those are probed after `auto`. Without hand-set fills they add nothing: their triggers are a
@@ -981,10 +936,10 @@ fn chosen_recipe(
             .find(|r| matches!(r.kind, RecipeKind::Rfaos | RecipeKind::Rmaos))
     });
     let Some(base) = probes.iter().flatten().next() else {
-        return (PackRecipe::Auto, None);
+        return (PackRecipe::Auto, None, vec![]);
     };
     let first = member(&base.sources()[0].0);
-    let (on_rfaos, on_rmaos) = written_recipes(ctx, set, &first);
+    let ((on_rfaos, on_rmaos), entries) = written_recipes(ctx, set, &first);
     // Note DV1: a set whose chosen shader is Advanced Skin packs `_rfaos` unless a recipe is written; the user wrote
     // none, so a set that cannot build it keeps `auto` without a notice. Final review M2: a hand-set fill of it, under
     // either name (Note PY1), also builds it; the plain test runs first so a hand fill never takes an `_rfaos` away
@@ -1002,7 +957,7 @@ fn chosen_recipe(
         } else {
             PackRecipe::Auto
         };
-        return (pick, None);
+        return (pick, None, entries);
     }
     let mut note = None;
     let pick = if on_rfaos != PackRecipe::Auto {
@@ -1033,7 +988,7 @@ fn chosen_recipe(
     {
         // Trace-debug #34 (Note BQ): when `auto` builds the `_rfaos` anyway (a fuzz source), nothing was refused.
         if base.kind == RecipeKind::Rfaos {
-            return (PackRecipe::Auto, None);
+            return (PackRecipe::Auto, None, entries);
         }
         return (
             PackRecipe::Auto,
@@ -1041,26 +996,31 @@ fn chosen_recipe(
                 "packing.recipe = rfaos needs a roughness, glossiness or AO source; built _{} instead",
                 base.kind.suffix()
             ))),
+            entries,
         );
     }
-    (pick, note)
+    (pick, note, entries)
 }
 
 /// The set's written `packing.recipe` at its two packed keys, `(on <base>_rfaos, on <base>_rmaos)`, read from the
-/// pass 1 profile of the packed output named after `first`, a raw member of the set (`chosen_recipe`).
+/// pass 1 profile of the packed output named after `first`, a raw member of the set (`chosen_recipe`), and the keys of the
+/// entries that hold them.
 pub(crate) fn written_recipes(
     ctx: &ResolveCtx,
     set: &TextureSet,
     first: &InputFile,
-) -> (PackRecipe, PackRecipe) {
+) -> ((PackRecipe, PackRecipe), Vec<String>) {
     let (pa, pinfo) = placeholder();
-    let read = |kind| {
+    let mut entries = vec![];
+    let mut read = |kind| {
         let vin = virtual_input(first, kind);
+        entries.extend(ctx.files.keys_read(&vin, true));
         pass1_profile(ctx, set, &vin, kind, &pa, &pinfo)
             .packing
             .recipe
     };
-    (read(RecipeKind::Rfaos), read(RecipeKind::Rmaos))
+    let recipes = (read(RecipeKind::Rfaos), read(RecipeKind::Rmaos));
+    (recipes, entries)
 }
 
 /// Note DV1: the set's explicit shader (`ShaderOrigin::Set`) is Advanced Skin, so its diffuse reads `skin_albedo`
@@ -1121,7 +1081,7 @@ pub fn set_is_advanced_skin(ctx: &ResolveCtx, set: &TextureSet, this: &InputFile
     // Fuzz-5: the evidence that keeps a fuzz map the skin mask. Only in a set with a fuzz map, so no other set's
     // reading changes (a metallic-only set with a written `rfaos` stays `_rmaos`, DQ2).
     if has_fuzz_map(set) {
-        let (on_rfaos, on_rmaos) = written_recipes(ctx, set, &renamed());
+        let ((on_rfaos, on_rmaos), _) = written_recipes(ctx, set, &renamed());
         if on_rfaos == PackRecipe::Rfaos || on_rmaos == PackRecipe::Rfaos {
             return true;
         }
@@ -1161,7 +1121,7 @@ pub fn set_is_advanced_skin(ctx: &ResolveCtx, set: &TextureSet, this: &InputFile
         return false;
     }
     let this = renamed();
-    let (choice, _) = chosen_recipe(ctx, set, &|_| this.clone(), &raw, &BTreeMap::new());
+    let (choice, ..) = chosen_recipe(ctx, set, &|_| this.clone(), &raw, &BTreeMap::new());
     recipes_for_with(ctx.target, &raw, choice, false)
         .0
         .iter()
@@ -1493,7 +1453,7 @@ pub fn plan_packing(
         if raw.is_empty() {
             continue;
         }
-        let (choice, recipe_note) = chosen_recipe(
+        let (choice, recipe_note, recipe_entries) = chosen_recipe(
             ctx,
             set,
             &|p| members[p].file.clone().into_owned(),
@@ -1532,6 +1492,7 @@ pub fn plan_packing(
                 ],
             });
         }
+        let recipe_note = (recipe_note, recipe_entries);
         heads.push((set, members, recipe_note, recipes, unused));
     }
     // Every recipe's output (explicit or default) before any is planned: an explicit packed path is compared with
@@ -1561,7 +1522,7 @@ pub fn plan_packing(
     // The first image input of each path, built when a recipe first reads a source's explicit read.
     let images: OnceCell<HashMap<&Path, &InputFile>> = OnceCell::new();
     let mut next = 0;
-    for (set, members, recipe_note, recipes, unused) in heads {
+    for (set, members, (recipe_note, recipe_entries), recipes, unused) in heads {
         let mut unused: Vec<(PathBuf, String)> =
             unused.into_iter().map(|u| (u.path, u.reason)).collect();
         let mut reports = vec![];
@@ -1789,6 +1750,11 @@ pub fn plan_packing(
                 continue;
             }
             reports.push(report);
+            // Under the name its settings are read under, here and in pass 2 (Note PY7).
+            let mut entries = ctx.files.keys_read(&vin, false);
+            if matches!(recipe.kind, RecipeKind::Rfaos | RecipeKind::Rmaos) {
+                entries.extend(recipe_entries.iter().cloned());
+            }
             let job = PackJob {
                 kind: recipe.kind,
                 channels,
@@ -1834,6 +1800,7 @@ pub fn plan_packing(
                     .cloned()
                     .collect(),
                 fuzz_why: lent.get(&set.key).cloned(),
+                entries,
             });
         }
         for (p, reason) in unused {
@@ -2013,6 +1980,7 @@ pub fn finish_recipe(
         ));
     }
     job.pack = Some(c.job.clone());
+    job.entries.clone_from(&c.entries);
     job
 }
 

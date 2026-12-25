@@ -448,6 +448,48 @@ fn a_set_with_a_refused_pack_is_not_in_the_json() {
     }
 }
 
+/// Note PY7: two packed files of one set, refused with the same first map: each has its Problems row, and a set that borrows
+/// the second has no entry in the JSON.
+#[test]
+fn each_refused_pack_of_a_set_counts() {
+    const S: &str = "textures/s/cape";
+    const MAP: &str = "textures/s/stone_roughness.png";
+    for key in ["add", "share"] {
+        let dir = tempfile::tempdir().unwrap();
+        let toml = format!(
+            "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n[files.\"{MAP}\"]\nhelper.fills = [\"rmaos.r\", \"p.r\"]\n"
+        );
+        std::fs::write(dir.path().join("sdc.toml"), toml).unwrap();
+        let mut m = cape_project(
+            dir.path(),
+            &[
+                (S, &["", "_n", "_roughness", "_height"], ""),
+                ("textures/s/other", &["", "_n"], ""),
+                ("textures/s/stone", &["_roughness"], ""),
+                (B, &[], &format!("{key} = [\"{MAP}\"]")),
+                (E, &["", "_n"], &format!("[sets.borrow]\nslot4 = \"{B}\"")),
+            ],
+        );
+        let doc = fresh_document(&mut m, "cape");
+        disk_set(&doc, r"s\cape.dds");
+        assert!(!doc.to_string().contains(r"e\\cape"), "{key}: {doc}");
+        let left = m.export.omissions.iter().find(|o| o.set == E);
+        assert!(left.expect("the borrower left out").failure, "{key}");
+        let rows = sdc_gui::model::bottom::problems(&m);
+        for file in ["cape_rmaos.dds", "cape_p.dds"] {
+            let said = |p: &&sdc_gui::model::bottom::Problem| {
+                let text = p.shown();
+                text.contains("Failed:") && text.contains(&format!("textures/pbr/s/{file}"))
+            };
+            assert_eq!(
+                rows.iter().filter(said).count(),
+                1,
+                "{key} {file}: {rows:?}"
+            );
+        }
+    }
+}
+
 /// Note PY7: a PBR set whose map was moved in. A `rename` moves its file and not its key, and clearing it brings the name
 /// back; a slot 6 written by hand stays as written.
 #[test]

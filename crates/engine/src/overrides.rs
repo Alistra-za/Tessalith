@@ -23,6 +23,9 @@ pub enum Scope {
     Set(String),
 }
 
+/// The recipe of a set's `_rmaos` or `_rfaos` (`pack::plan::chosen_recipe`).
+pub(crate) const RECIPE_FIELD: &str = "packing.recipe";
+
 /// Whether a `[files]` key names the file at project-relative path `rel` (DECISIONS N2): case-insensitively,
 /// `rel == key`, or `rel` without the last extension of its file name `== key` (a packed output's key).
 pub fn path_key_matches(key: &str, rel: &str) -> bool {
@@ -270,29 +273,27 @@ impl FileScopes {
         hits.into_iter().map(|i| &self.overrides[i]).collect()
     }
 
-    /// The file name of every `[files]` key, lower-cased, without its extension too.
-    pub(crate) fn key_names(&self) -> impl Iterator<Item = &str> {
-        let index = self.fresh_keys().into_iter();
-        let names = index
-            .flat_map(|ix| ix.overrides.keys().chain(ix.allow.keys()))
-            .map(|k| k.rsplit('/').next().unwrap_or_default());
-        names.flat_map(|n| std::iter::once(n).chain(n.rsplit_once('.').map(|(stem, _)| stem)))
-    }
-
-    /// The keys, lower-cased, of the `[files]` entries that name the file with match forms `forms`: those that set
-    /// `field`, or any entry that sets or acknowledges something.
-    pub(crate) fn keys_that_set(&self, forms: &KeyForms, field: Option<&str>) -> Vec<String> {
-        let sets = |key: &&str| {
-            let mut own = (self.fresh_keys().and_then(|ix| ix.overrides.get(*key)))
-                .into_iter()
-                .flatten();
-            let allows = || (self.fresh_keys()).is_some_and(|ix| ix.allow.contains_key(*key));
-            match field {
-                Some(f) => own.any(|&i| self.overrides[i].field == f),
-                None => own.next().is_some() || allows(),
-            }
+    /// Note PY7: the keys, lower-cased, of the entries a packed output with the virtual name `input` reads: with `recipe`
+    /// those that set `packing.recipe`, which has a lookup of its own (`written_recipes`), else those that set any other
+    /// field of its profile or accept a code. A selector is read on an input file only.
+    pub(crate) fn keys_read(&self, input: &InputFile, recipe: bool) -> Vec<String> {
+        let Some(ix) = self.fresh_keys() else {
+            return vec![];
         };
-        forms_iter(forms).filter(sets).map(String::from).collect()
+        let Some(forms) = self.forms_of(input) else {
+            return vec![];
+        };
+        let takes = |f: &str| match recipe {
+            true => f == RECIPE_FIELD,
+            false => f != RECIPE_FIELD && f != SUBTYPE_FIELD && !is_selector(f),
+        };
+        let reads = |key: &&str| {
+            let mut set = ix.overrides.get(*key).into_iter().flatten();
+            let mut allow = ix.allow.get(*key).into_iter().flatten();
+            set.any(|&i| takes(&self.overrides[i].field))
+                || (!recipe && allow.any(|k| self.allow.get(k).is_some_and(|c| !c.is_empty())))
+        };
+        forms_iter(&forms).filter(reads).map(String::from).collect()
     }
 
     /// Whether the file with match forms `forms` has `code` acknowledged by its own `allow`.

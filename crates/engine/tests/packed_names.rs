@@ -687,6 +687,7 @@ fn a_shared_key_without_an_entry_is_no_clash() {
         (entry("ROCK_rmaos", fill), 11, true),
         (entry("rock_rfaos", "packing.recipe = \"rmaos\""), 255, true),
         (entry("rock_rmaos", "allow = [\"DIM-SMALL\"]"), 255, true),
+        (entry("rock_rmaos", "allow = []"), 255, false),
     ];
     for (extra, ao, clash) in cases {
         let (d, toml) = aliased("b/rock_roughness.png");
@@ -700,6 +701,100 @@ fn a_shared_key_without_an_entry_is_no_clash() {
     r.overrides
         .push(engine::overrides::parse_set("file:**/rock_rmaos*.packing.fill.ao=11").unwrap());
     assert_eq!(both_ao(&d, r), ([Some(11), Some(11)], vec![]));
+}
+
+/// The files `rock_*` of `src`, and those of `stone_*` beside them read as `b/rock_*`, with these entries. Gives the
+/// first texel of every packed file written, by its name, and the refused outputs.
+fn packs_of(ends: [&[(&str, u8)]; 2], entries: &str) -> (BTreeMap<String, [u8; 4]>, Vec<String>) {
+    let mut files = vec![];
+    let mut toml = String::new();
+    for (end, v) in ends[0] {
+        files.push((format!("src/rock_{end}"), *v));
+    }
+    for (end, v) in ends[1] {
+        files.push((format!("src/stone_{end}"), *v));
+        toml += &format!("[inputs.\"src/stone_{end}\"]\nas = \"b/rock_{end}\"\n");
+    }
+    let files: Vec<_> = files.iter().map(|(f, v)| (f.as_str(), *v)).collect();
+    let d = project(&files, &format!("{toml}{entries}"));
+    let (p, _) = plan_events(request(&d, Target::Cs, &[]));
+    let clash: Vec<String> = refused(&d, &p).into_iter().map(|c| c.0).collect();
+    let made: Vec<String> = names(&d, &p).into_iter().map(|[f, ..]| f).collect();
+    convert_but(p, clash.len() as u32);
+    (
+        made.into_iter()
+            .map(|f| (f.clone(), texel(&d, &f)))
+            .collect(),
+        clash,
+    )
+}
+
+/// The clash is over the entry each recipe was read from, and a written recipe can change the first source, so the packed
+/// file's own name and extension don't lead back to it. Catches another set's recipe in a file: the metallic map gone.
+#[test]
+fn two_sets_that_read_one_recipe_entry_clash() {
+    let maps: [&[(&str, u8)]; 2] = [
+        &[("metallic.png", 10), ("ao.tga", 90)],
+        &[("metallic.png", 20), ("ao.tga", 70)],
+    ];
+    let (own, clash) = packs_of(maps, "");
+    let want = [
+        ("b/rock_rmaos.dds", [128, 20, 70, 255]),
+        ("src/rock_rmaos.dds", [128, 10, 90, 255]),
+    ];
+    assert_eq!(own, want.map(|(f, v)| (f.to_string(), v)).into());
+    assert!(clash.is_empty());
+    let entry = "[files.\"src/rock_rfaos.png\"]\npacking.recipe = \"rfaos\"\n";
+    let (one, clash) = packs_of(maps, entry);
+    assert_eq!(
+        one,
+        [("src/rock_rfaos.dds".to_string(), [128, 0, 90, 255])].into()
+    );
+    assert_eq!(clash, ["b/rock_rfaos.dds"]);
+}
+
+/// The same where only one of the two can follow the recipe, so that the files have different suffixes.
+#[test]
+fn one_recipe_entry_clashes_over_both_suffixes() {
+    let maps: [&[(&str, u8)]; 2] = [&[("roughness.png", 40)], &[("metallic.png", 20)]];
+    let entry = "[files.\"src/rock_rfaos\"]\npacking.recipe = \"rfaos\"\n";
+    let (made, clash) = packs_of(maps, entry);
+    assert_eq!(made.into_keys().collect::<Vec<_>>(), ["src/rock_rfaos.dds"]);
+    assert_eq!(clash, ["b/rock_rmaos.dds"]);
+}
+
+/// A pre-packed image keeps its layout and reads no recipe, so an entry with one is not shared by two of them.
+#[test]
+fn a_recipe_entry_nothing_reads_is_no_clash() {
+    let maps: [&[(&str, u8)]; 2] = [&[("rmaos.png", 40), ("specular.png", 60)]; 2];
+    for key in ["rock_rfaos", "rock_rmaos"] {
+        let entry = format!("[files.\"src/{key}\"]\npacking.recipe = \"rfaos\"\n");
+        let (made, clash) = packs_of(maps, &entry);
+        assert_eq!(made.len(), 2, "{key}: {made:?}");
+        assert!(made.values().all(|v| *v == [40, 40, 40, 60]), "{made:?}");
+        assert!(clash.is_empty(), "{key}: {clash:?}");
+    }
+}
+
+/// A packed file that a rule turned off is in no plan, so an edit that turns it on again needs a full one. Catches a fast
+/// re-plan that shows the file of the other set alone, with an entry both now read.
+#[test]
+fn a_pack_that_is_turned_on_plans_in_full() {
+    use engine::session::{Partial, Session};
+    let (d, toml) = aliased("b/rock_roughness.png");
+    let rule = "[[rules]]\nmatch = { glob = \"b/rock_rmaos*\" }\noverrides = { packing = { enabled = false } }\n";
+    let base = inline(&d, Target::Cs, &[], &format!("{toml}{rule}"));
+    let (on, entry) = with_entry(&base, "src/rock_rmaos", "packing.enabled = true");
+    let rep = Reporter::new(std::sync::Arc::new(NullSink), "names");
+    let (session, cancel) = (Session::new().unwrap(), CancelToken::default());
+    let p = session.plan_and_keep(base, &rep, &cancel).unwrap();
+    assert_eq!(names(&d, &p).len(), 1, "premise");
+    match session.replan_sets(&on, &entry, &rep, &cancel) {
+        Err(Partial::NeedsFull(why)) => assert_eq!(why, "packing.enabled change"),
+        Err(Partial::Err(e)) => panic!("{e}"),
+        Ok(p) => panic!("scoped: {:?}", names(&d, &p.plan)),
+    }
+    assert_eq!(refused(&d, &plan_events(on).0).len(), 1);
 }
 
 /// The entry that makes a shared key a clash can come and go. Catches a fast re-plan that lets both outputs through, or
