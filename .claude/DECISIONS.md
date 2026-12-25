@@ -3831,6 +3831,17 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
   - A path in a result that is not valid Unicode is sent with U+FFFD in it. `BatchSummary`'s own JSON refuses it. A request with such a path is refused, since it would name another folder. An event of such a file can't be sent; `write_frame` then sends nothing and gives `InvalidData`, and `convert --json` leaves that line out too.
   - `read_frame` refuses a line that is cut off or longer than its limit, and reads nothing past the limit. The program reads requests with `MAX_REQUEST`; `sdc` sets no limit.
 
+**The export mode of the GUI's model (`AppModel::export_mode`)**
+
+- **PX19 It exports what the window would and saves no document.** The documents' save, the record's save and the settings' save do nothing, so `sdc.toml`, `sdc-project.toml` and `gui.toml` keep their bytes and dates. The hashes go to `_sdc/generated.json` alone, and the window takes them in at its next open (PX3).
+  - A read-only `sdc.toml` stops no Also export. Nor is another program's edit since the open a conflict, because nothing is written over it.
+  - The folder doesn't enter Recent, and a crash backup is neither restored nor deleted, so the window still offers it.
+  - The settings the app chose by itself are used but not saved, so `choices_made` lists them: the `[files]` tables now, against `sdc.toml` as it was read.
+- **PX20 `-o` stands for the export folder and the Also location in one.** Without it the project's own folders count. The app-wide default in `gui.toml` never does, also when `sdc-project.toml` can't be read, because a project would then export somewhere else on each PC.
+- **PX21 One token cancels the whole command, the export worker included.** Once it is set no kind of JSON starts, except the hair JSON (PX14). A kind that is being written ends and is recorded, and the walk stops at its next entry (PX9).
+- **PX22 `ExportModel::record_failures` names each JSON file or copy whose hash the sidecar did not take:** it was locked, kept or not writable, or the path is not valid Unicode or holds U+FFFD (FS-C40). The next export would take such a file for someone else's, and no document holds the hash instead. A locked sidecar isn't read, so a file whose hash it already holds is named too.
+- **PX23 `foreign` replaces the engine's files only.** A JSON file or a copy is replaced by an approval of its path and hash, as after a click on **Overwrite** (LY).
+
 ## Note KB - NIF commands: info, check, diff, set (owner, 2026-12-23)
 
 The owner asked for the NIF work the GUI can do as commands, run by the hidden `tessalith.exe` that `sdc.exe` starts. Built so far: the functions in `gui::nif_cmd`. Nothing calls them yet; they are connected once `sdc export` runs through the hidden program.

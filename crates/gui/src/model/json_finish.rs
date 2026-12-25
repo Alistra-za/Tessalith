@@ -320,15 +320,18 @@ impl AppModel {
         self.json_gate(P::GATE)
     }
 
-    /// Why the JSON of a kind gated on `gate` is not written, or `Ok`. A cancel or an error always holds it back. After
-    /// that a plain export needs `failed == 0`; an Also export needs it for `gate`'s phase alone (a CM gate falls back
-    /// to the PBR phase when no CM phase ran: the file sits in the PBR folder). The state is that of each file held back.
+    /// Why the JSON of a kind gated on `gate` is not written, or `Ok`. A cancel (of the run, or of the command that
+    /// runs this model, Note PX21) or an error always holds it back. After that a plain export needs `failed == 0`; an
+    /// Also export needs it for `gate`'s phase alone (a CM gate falls back to the PBR phase when no CM phase ran: the
+    /// file sits in the PBR folder). The state is that of each file held back.
     pub(super) fn json_gate(&self, gate: Option<Phase>) -> Result<(), (FileState, String)> {
         let summary = self.export.summary.as_ref();
         let unfinished = |state| Err((state, "the export did not finish".to_string()));
         match summary.filter(|_| self.export.error.is_none()) {
             None => return unfinished(FileState::Failed),
-            Some(s) if !s.cancelled.is_empty() => return unfinished(FileState::Cancelled),
+            Some(s) if !s.cancelled.is_empty() || self.command_cancelled() => {
+                return unfinished(FileState::Cancelled)
+            }
             Some(_) => {}
         }
         let Some(gate) = gate else {
@@ -385,6 +388,7 @@ impl AppModel {
         let (mut fin, mut done) = (Finishing::default(), vec![]);
         let shas = p.write(&recorded, &self.export.approvals, &mut fin, &mut done);
         self.export.take_in(fin);
+        self.report_unrecordable(&shas, done.iter().map(PathBuf::as_path));
         // FS-C54: the files the run wrote or adopted name their records even when the hashes are the same, so the
         // sidecar is asked whether it holds them (one read under its lock); a record only the document holds is written
         // there. FS-C61: only a publish step's outcome counts, never a file that holds its text but was skipped.

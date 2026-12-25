@@ -15,6 +15,7 @@ pub mod cs_skin_json;
 pub mod cube_cross;
 pub mod encoding_follow;
 pub mod export;
+pub mod export_mode;
 pub mod export_scope;
 pub mod fields;
 mod file_tables;
@@ -1684,6 +1685,12 @@ pub struct AppModel {
     pub hold_plan_results: bool,
     #[cfg(feature = "test-hooks")]
     pub before_export_worker: Option<fn(&AppModel)>,
+    /// Tests: runs once, when the engine is done and before the first JSON or copy.
+    #[cfg(feature = "test-hooks")]
+    pub before_finishers: Option<export_mode::TestHook>,
+    /// Tests: runs once, when an Also export's JSON is written and before its folders are walked.
+    #[cfg(feature = "test-hooks")]
+    pub before_walk: Option<export_mode::TestHook>,
     /// Tests: runs once, right after the write gate's source walk and before its eligibility read (`set_after_walk`).
     #[cfg(feature = "test-hooks")]
     after_walk: Option<Box<dyn FnOnce()>>,
@@ -1702,6 +1709,8 @@ pub struct AppModel {
     opening: Option<Opening>,
     /// The last open was cancelled with no folder to go back to (the empty state says so).
     open_cancelled: bool,
+    /// Note PX: `sdc export` runs this model; `None` in the window.
+    pub export_mode: Option<export_mode::ExportMode>,
     tx: Sender<WorkerMsg>,
     rx: Receiver<WorkerMsg>,
 }
@@ -2035,6 +2044,10 @@ impl AppModel {
             #[cfg(feature = "test-hooks")]
             before_export_worker: None,
             #[cfg(feature = "test-hooks")]
+            before_finishers: None,
+            #[cfg(feature = "test-hooks")]
+            before_walk: None,
+            #[cfg(feature = "test-hooks")]
             after_walk: None,
             #[cfg(feature = "test-hooks")]
             fail_shared_alpha_write: false,
@@ -2044,6 +2057,7 @@ impl AppModel {
             plan_cause: PlanCause::Open,
             opening: None,
             open_cancelled: false,
+            export_mode: None,
             tx,
             rx,
         }
@@ -2147,7 +2161,7 @@ impl AppModel {
         self.reset_fuzz_switch();
         self.refresh_banner();
         let recent = self.settings.recent.clone();
-        if list {
+        if list && self.export_mode.is_none() {
             self.settings.push_recent(root.clone());
             self.save_settings();
         }
@@ -2207,8 +2221,10 @@ impl AppModel {
     }
 
     /// [`Self::save_settings`] for the save an archive open triggers: `promote` is the archive just opened (Note IN14).
+    /// Export mode saves none (Note PX).
     pub fn save_settings_promoting(&mut self, promote: Option<&Path>) {
-        let Some(p) = self.settings_path.clone() else {
+        let path = self.settings_path.clone();
+        let Some(p) = path.filter(|_| self.export_mode.is_none()) else {
             return;
         };
         match self
@@ -2284,7 +2300,12 @@ impl AppModel {
             .and_then(|d| d.export_folder_ref())
     }
 
+    /// The folder this project exports to. Export mode reads `-o`, else the project's own folder, and never the app-wide
+    /// default (Note PX20).
     pub(crate) fn export_folder_ref(&self) -> Option<&Path> {
+        if let Some(mode) = &self.export_mode {
+            return mode.out.as_deref().or_else(|| self.project_export_ref());
+        }
         match self.sets_doc.as_ref().filter(|d| !d.read_only()) {
             Some(d) => d.export_folder_ref(),
             None => self.settings.export_folder.as_deref(),
@@ -3239,7 +3260,12 @@ impl AppModel {
     fn handle_more(&mut self, msg: WorkerMsg) {
         match msg {
             WorkerMsg::ReportSaved { path, result } => self.report_saved(&path, result),
-            WorkerMsg::Event(e) => self.export.on_event(e),
+            WorkerMsg::Event(e) => {
+                if let Some(tx) = self.export_mode.as_ref().and_then(|m| m.events.as_ref()) {
+                    let _ = tx.send(e.clone());
+                }
+                self.export.on_event(e)
+            }
             WorkerMsg::AlsoFinished(s, reply) => {
                 self.also_reply = Some(reply);
                 self.also_finished(*s)
@@ -3342,6 +3368,10 @@ impl AppModel {
         }
         // Note RD: the records made below are the export's own; an edit made before them still counts.
         let unchanged = !self.project_changed_in_run();
+        #[cfg(feature = "test-hooks")]
+        if let Some(before) = self.before_finishers.take() {
+            before(self);
+        }
         self.finish_json();
         let cs = self.pending_cs.take();
         self.finish_cs_pbr(cs);
@@ -3360,6 +3390,10 @@ impl AppModel {
         // this export's. The export stays running (Cancel reaches the walk); `also_walked` does the rest.
         let json = std::mem::take(&mut self.also_json);
         if let Some(tx) = self.also_reply.take() {
+            #[cfg(feature = "test-hooks")]
+            if let Some(before) = self.before_walk.take() {
+                before(self);
+            }
             if tx.send(json).is_ok() {
                 self.export.running = Some(self.also_cancel.take().unwrap_or_default());
                 self.also_tail = Some(failure);
@@ -3721,8 +3755,11 @@ impl AppModel {
     }
 
     /// Note LY: an intent's approvals as the run's overwrite scope, while the project is still the one the list was
-    /// made for (a project edit since makes them void).
+    /// made for (a project edit since makes them void). In export mode the command says it (Note PX).
     fn approved_scope(&self, intent: Option<&ExportIntent>) -> engine::api::OverwriteScope {
+        if self.export_mode.as_ref().is_some_and(|mode| mode.foreign) {
+            return engine::api::OverwriteScope::Foreign;
+        }
         match intent.filter(|i| i.revision == self.project_revision()) {
             Some(i) => engine::api::OverwriteScope::Approved(i.approvals.clone()),
             None => engine::api::OverwriteScope::None,
@@ -4782,9 +4819,10 @@ impl AppModel {
             return;
         };
         // Note LY: the JSON finishers publish under the same approvals, after the engine.
-        let approvals = match &overwrite {
-            engine::api::OverwriteScope::Approved(map) => map.clone(),
-            _ => BTreeMap::new(),
+        let approvals = match (&self.export_mode, &overwrite) {
+            (Some(mode), _) => mode.approvals.clone(),
+            (None, engine::api::OverwriteScope::Approved(map)) => map.clone(),
+            (None, _) => BTreeMap::new(),
         };
         req.overwrite = overwrite;
         self.reencode_all = false;
@@ -4867,7 +4905,8 @@ impl AppModel {
         });
         self.show_tab(bottom::BottomTab::Files);
         self.drawer_epoch += 1;
-        let cancel = CancelToken::default();
+        let command = self.export_mode.as_ref().map(|mode| mode.cancel.clone());
+        let cancel = command.unwrap_or_default();
         self.export.running = Some(cancel.clone());
         #[cfg(feature = "test-hooks")]
         if let Some(before) = self.before_export_worker.take() {
@@ -4994,6 +5033,7 @@ impl AppModel {
             &mut fin,
         );
         self.export.take_in(fin);
+        self.report_unrecordable(&shas, done.iter().map(PathBuf::as_path));
         // FS-C54: as `finish_guarded`, the copies written or adopted are asked of the sidecar.
         let touched = history::recorded_keys(&shas, &done);
         let changed = shas != old;
@@ -5022,6 +5062,7 @@ impl AppModel {
         let changes = d.table_changes(table, shas, touched);
         let side = d.record_changes(&changes);
         let changed = changed || before.is_some_and(|t| t != d.text());
+        self.report_unrecorded(&side, touched);
         self.settle_carried(&side, &changes);
         self.after_record(side, changed, was_dirty);
     }
@@ -5101,12 +5142,15 @@ impl AppModel {
                 pending,
                 staged_left,
             }) => {
-                let text = if read_only {
-                    SIDECAR_KEPT_READ_ONLY
-                } else {
-                    SIDECAR_KEPT
-                };
-                note(&mut self.export.notes, text.into());
+                // Export mode records nothing in `sdc-project.toml`, as both texts would say; `record_failures` says it.
+                if self.export_mode.is_none() {
+                    let text = if read_only {
+                        SIDECAR_KEPT_READ_ONLY
+                    } else {
+                        SIDECAR_KEPT
+                    };
+                    note(&mut self.export.notes, text.into());
+                }
                 let entry = engine::publish::NotWritten {
                     path,
                     reason,
@@ -5164,6 +5208,8 @@ impl AppModel {
         let touched = history::recorded_keys(&shas, [path]);
         let changes = d.pgp_changes(&shas, &touched, sha);
         let side = d.record_changes(&changes);
+        self.report_unrecordable(&shas, [path]);
+        self.report_unrecorded(&side, &touched);
         self.settle_carried(&side, &changes);
         // Note FC11 (supersedes P21's next-export ask): a read-only document still gets the sidecar's record.
         if self.note_side(side) {
@@ -5187,8 +5233,11 @@ impl AppModel {
 
     /// The one save-if-clean rule for records kept outside the undo history (JSON hashes; P14): saves
     /// `sdc-project.toml` when it had no unsaved edits and `sdc.toml` can be used (Note PV), else leaves the record for
-    /// the next Save. True when it deferred.
+    /// the next Save. True when it deferred. Export mode has no next Save: it leaves the document alone (Note PX).
     pub(crate) fn save_record(&mut self, was_dirty: bool) -> bool {
+        if self.export_mode.is_some() {
+            return false;
+        }
         if was_dirty || self.toml_unusable() {
             return true;
         }
@@ -5522,8 +5571,11 @@ impl AppModel {
     }
 
     /// Note FI1: a DDS tile with no image takes the cached one when its stamp matches; the rest are decoded on one
-    /// worker (none asked twice while out).
+    /// worker (none asked twice while out). In export mode nobody sees them.
     fn request_dds_thumbs(&mut self) {
+        if self.export_mode.is_some() {
+            return;
+        }
         let mut ask = vec![];
         for item in self.items.iter_mut() {
             let Some(stamp) = item
@@ -6854,7 +6906,11 @@ impl AppModel {
     /// An empty or equal one is discarded by itself (FS-C105); a read-only document is left alone (the banner names its file). The files
     /// themselves go only when the user saves or takes the restore back, and not on a Save of a document that was
     /// read-only at this load or whose discovery could not read one (`recovery_unread`, Note NP1).
+    /// Export mode neither loads nor deletes one: the window still offers it (Note PX).
     pub fn apply_recovery(&mut self) {
+        if self.export_mode.is_some() {
+            return;
+        }
         use crate::crash_log::{discard_chosen, discover, Recovery};
         const LABEL: &str = "Restore crash edits";
         self.crash_restore = None;
@@ -8179,8 +8235,12 @@ impl AppModel {
         }
     }
 
-    /// [`Self::save`]. `overwrite`: also over what another program wrote to the files.
+    /// [`Self::save`]. `overwrite`: also over what another program wrote to the files. Export mode has nothing to save
+    /// (Note PX).
     fn save_over(&mut self, overwrite: bool) -> Result<(), SaveError> {
+        if self.export_mode.is_some() {
+            return Ok(());
+        }
         let pending = self.project.as_ref().is_some_and(ProjectDoc::needs_save)
             || self
                 .sets_doc

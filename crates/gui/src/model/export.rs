@@ -563,6 +563,8 @@ pub struct ExportModel {
     /// Note PX: the sets without their JSON file, copy or PGPatcher entry; those known before the run are here from its
     /// start.
     pub omissions: Vec<Omission>,
+    /// Note PX, export mode only: each JSON file or copy written without a record in `_sdc/generated.json`.
+    pub record_failures: Vec<engine::command_wire::RecordFailure>,
     /// The export ran with Validate exported DDS on (its `BatchRequest::validate`); the report words follow it.
     pub validated: bool,
     /// Job key to the file the engine plans to write (or wrote): an absolute path with forward slashes.

@@ -126,6 +126,8 @@ mod export_drawer;
 mod export_folder;
 #[path = "../export_layout.rs"]
 mod export_layout;
+#[path = "../export_mode.rs"]
+mod export_mode;
 #[path = "../export_shell.rs"]
 mod export_shell;
 #[path = "../export_undecided.rs"]

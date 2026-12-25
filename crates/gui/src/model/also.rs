@@ -207,9 +207,10 @@ impl AppModel {
             .unwrap_or_else(|| self.export_root())
     }
 
-    /// `[project] also_location`, if set.
+    /// `sdc export`'s `-o`, else `[project] also_location`, if set.
     fn chosen_also_location(&self) -> Option<PathBuf> {
-        self.sets_doc.as_ref().and_then(|d| d.also_location())
+        let out = self.export_mode.as_ref().and_then(|mode| mode.out.clone());
+        out.or_else(|| self.sets_doc.as_ref().and_then(|d| d.also_location()))
     }
 
     /// The project name the engine names the folders by: the opened folder's name (`also::project_name`).
@@ -336,9 +337,9 @@ impl AppModel {
     }
 
     /// `sdc.toml`'s writability as Review's gate reads it, with a tick on: taken when Review opens and again before
-    /// its Export runs (P9), never per frame (ui-rules 9.4).
+    /// its Export runs (P9), never per frame (ui-rules 9.4). `None` in export mode, which saves nothing (Note PX).
     pub(super) fn also_toml_unwritable(&self) -> Option<String> {
-        if !self.also_runs() {
+        if self.export_mode.is_some() || !self.also_runs() {
             return None;
         }
         self.toml_unwritable_now()
