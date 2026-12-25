@@ -295,37 +295,17 @@ pub fn draw_with_scan(
     }
     // The 2D | 3D switch (AB4, AG78): in 3D the set's 3D view takes the centre in place of the set editor's body.
     let three_d = state.set3d.enabled && set_preview::wanted(model);
-    let selection_in_front = model.centre_front() == CentreTab::Selection;
     let window_clip = ui.clip_rect();
     // Note RJ8: a column's own height can be more than a small window has left, and its line is painted by this `ui`.
     ui.set_clip_rect(window_clip.intersect(ui.available_rect_before_wrap()));
     // A11: no columns until a folder is open. Note JI7: nothing is drawn at the window's right edge in any state.
     if model.root.is_some() {
         let (thumbs, drops, cmds) = (&mut state.thumbs, &mut state.drops, &mut state.slot_cmds);
-        // Each column stops at its minimum and leaves the columns after it theirs and the centre its floor.
-        let mut floor = centre_floor(ui.ctx(), model);
-        // Note FB2: the 2D set editor's one column needs its slot rows' width, so the columns yield it.
-        // Review E24: only while the Selection tab is in front; a centre tab has no slot rows to make room for.
-        let editor = !three_d && selection_in_front && set_editor_shown(model, false);
-        if editor {
-            floor = floor.max(set_editor::ROWS_MIN);
-        }
-        // Note HP: the editor's floor comes out of Textures first, then Sets.
-        let (sets_room, sets_least) = {
-            let (hidden, collapsed) = Column::Sets.flags(&mut model.settings);
-            (
-                sets_reserved(*hidden, *collapsed, editor, chosen_width(ui.ctx(), "sets")),
-                sets_reserved(*hidden, *collapsed, false, None),
-            )
-        };
-        // Note HP12: Textures' shrunk width rounds up to whole tile columns, the extra room coming from Sets.
-        let textures_max = ui.available_width() - sets_room - floor;
-        let textures_max = columns::round_up_to_tiles(
-            ui,
-            model.prefs.tile,
-            textures_max,
-            ui.available_width() - sets_least - floor,
-        );
+        // Each column stops at its minimum and leaves the columns after it theirs and the centre its floor. Note RI: the
+        // floor doesn't ask what is selected, so a click moves no column; the set editor fits what it gets.
+        let floor = centre_floor(ui.ctx(), model);
+        let (hidden, collapsed) = Column::Sets.flags(&mut model.settings);
+        let textures_max = ui.available_width() - sets_reserved(*hidden, *collapsed) - floor;
         column_panel(
             ui,
             Column::Textures,
@@ -364,8 +344,7 @@ pub fn draw_with_scan(
     dialogs::draw(ui.ctx(), model);
     centre_tabs::popped(ui.ctx(), model);
     // AG132: only while the centre shows the 3D view (not over an expanded preview, the bulk panel or a tab). The front
-    // tab is read again here, after `centre()` ran, not taken from the hoisted value: a strip click this frame must
-    // show or hide the window this frame.
+    // tab is read here, after `centre()` ran: a strip click this frame must show or hide the window this frame.
     set_preview::settings_window(
         ui.ctx(),
         model,
@@ -467,6 +446,12 @@ pub(crate) fn text_width(ui: &egui::Ui, text: &str, font: &egui::FontId) -> f32 
         .x
 }
 
+/// What the width of a text in `font` depends on besides the text: a key for widths kept by `paint_cached`.
+fn font_key(ui: &egui::Ui, font: &egui::FontId) -> egui::Id {
+    let generation = crate::fonts::generation(ui.ctx());
+    egui::Id::unique((font, ui.pixels_per_point().to_bits(), generation))
+}
+
 /// The disabled hover with `off` as the reason; an enabled control keeps its hover. Unlike [`disabled_reason`] it sets
 /// no AccessKit description (Note NX8 keeps that to five controls).
 fn off_hover(r: egui::Response, off: Option<&str>) -> egui::Response {
@@ -495,7 +480,8 @@ pub(crate) fn blur_on_press(ui: &egui::Ui, rect: egui::Rect) {
 /// The narrowest the centre gets: `CENTRE_MIN`, and while a texture is expanded enough for `PREVIEW_MIN` beside the
 /// collapsed settings strip (K8), or beside the open settings in a window where they start open (Note FC8). The 16 is
 /// `Frame::central_panel`'s 8 px margin a side. Review E24: the preview's part holds only while the Selection tab is in
-/// front, as the set editor's floor does; behind a centre tab the floor is `CENTRE_MIN`. The only caller sizes the columns.
+/// front; behind a centre tab the floor is `CENTRE_MIN`. Any other selection has that one floor (Note RI). The only
+/// caller sizes the columns.
 pub(crate) fn centre_floor(ctx: &egui::Context, model: &AppModel) -> f32 {
     if model.expanded.is_some() && model.centre_front() == CentreTab::Selection {
         let settings = if ctx.content_rect().width() >= preview::WIDE_WINDOW {
@@ -513,7 +499,7 @@ pub(crate) fn centre_floor(ctx: &egui::Context, model: &AppModel) -> f32 {
 /// the plan; 3D: the followed set's 3D view, also for a member texture, AG87) rather than the preview, the bulk panel
 /// or a hint. Callers add the 2D/3D side (`!three_d` = the set panel, `three_d` = the 3D settings window). Keep it in
 /// step with those two; `set_panel.rs::no_window_edge_strip_in_any_state` pins it against the set editor's tabs (public
-/// for that pin only).
+/// for the tests, which also ask it about 2D).
 pub fn set_editor_shown(model: &AppModel, three_d: bool) -> bool {
     model.root.is_some()
         && model.expanded.is_none()
@@ -868,17 +854,14 @@ const TEXTURES_W: f32 = 380.0;
 /// (Note JJ2; 260 before the gutter).
 pub(crate) const SETS_W: f32 = 266.0;
 
-/// What the Sets column keeps of the row: nothing when hidden, its strip when collapsed, else its minimum, or the
-/// width it holds while the set editor needs room (Note NW11).
-fn sets_reserved(hidden: bool, collapsed: bool, editor: bool, chosen: Option<f32>) -> f32 {
+/// What the Sets column keeps of the row: nothing when hidden, its strip when collapsed, else its minimum (Note NW11).
+fn sets_reserved(hidden: bool, collapsed: bool) -> f32 {
     if hidden {
         0.0
     } else if collapsed {
         columns::STRIP_WIDTH
-    } else if !editor {
-        columns::SETS_MIN
     } else {
-        chosen.unwrap_or(SETS_W).max(columns::SETS_MIN)
+        columns::SETS_MIN
     }
 }
 
@@ -928,23 +911,8 @@ mod tests {
     /// Note NW11: a hidden Sets column keeps no room, a collapsed one its strip.
     #[test]
     fn sets_reserved_follows_the_columns_state() {
-        assert_eq!(sets_reserved(true, false, true, Some(300.0)), 0.0);
-        assert_eq!(
-            sets_reserved(false, true, true, Some(300.0)),
-            columns::STRIP_WIDTH
-        );
-        assert_eq!(
-            sets_reserved(false, false, false, Some(300.0)),
-            columns::SETS_MIN
-        );
-        assert_eq!(sets_reserved(false, false, true, Some(300.0)), 300.0);
-        assert_eq!(
-            sets_reserved(false, false, true, None),
-            SETS_W.max(columns::SETS_MIN)
-        );
-        assert_eq!(
-            sets_reserved(false, false, true, Some(10.0)),
-            columns::SETS_MIN
-        );
+        assert_eq!(sets_reserved(true, false), 0.0);
+        assert_eq!(sets_reserved(false, true), columns::STRIP_WIDTH);
+        assert_eq!(sets_reserved(false, false), columns::SETS_MIN);
     }
 }

@@ -112,7 +112,7 @@ fn set_editor_is_one_column() {
                     "{at}: row widget {r:?} reaches past the centre {centre:?}"
                 );
             }
-            let left = slot_rect(&h, "Diffuse").min.x;
+            let left = rows.iter().map(|r| r.min.x).fold(f32::INFINITY, f32::min);
             assert!(
                 (left - material.min.x).abs() <= 2.0,
                 "{at}: rows start at {left}, the tabs at {}",
@@ -278,64 +278,8 @@ fn the_assign_menu_header_is_the_slot_label() {
     assert_eq!(h.query_all_by_label("Emissive (slot 3)").count(), 2);
 }
 
-/// Review E24: a centre tab in front (Presets, Settings, JSON) does not take the set editor's floor, so the side
-/// columns keep the widths they have with nothing selected.
-#[test]
-fn a_centre_tab_in_front_does_not_take_the_editors_floor() {
-    for open in [
-        AppModel::open_presets,
-        AppModel::open_settings_tab,
-        AppModel::open_json_editor,
-    ] {
-        let left = |select: bool| {
-            let d = tempfile::tempdir().unwrap();
-            let (mut m, _) = rock_set(d.path());
-            if !select {
-                m.clear_selection();
-            }
-            open(&mut m);
-            assert_ne!(
-                m.centre_front(),
-                CentreTab::Selection,
-                "premise: a tab is in front"
-            );
-            let mut h = harness(m, 1057.0);
-            h.run();
-            sdc_gui::ui::centre_rect(&h.ctx).unwrap().min.x
-        };
-        let (with, without) = (left(true), left(false));
-        assert!(
-            (with - without).abs() < 0.5,
-            "the side columns keep their widths behind a centre tab: {with} against {without}"
-        );
-    }
-}
-
-#[test]
-fn selection_in_front_of_a_docked_view_keeps_the_editors_floor() {
-    let left = |dock: bool| {
-        let d = tempfile::tempdir().unwrap();
-        let (mut m, _) = rock_set(d.path());
-        if dock {
-            let sdc_gui::model::Selection::Set(key) = m.selection.clone() else {
-                panic!("selected set")
-            };
-            m.open_json_editor();
-            m.select_set(&key);
-            assert!(m.json_editor_open && m.centre_front() == CentreTab::Selection);
-        }
-        let mut h = harness(m, 1057.0);
-        h.run_steps(4);
-        sdc_gui::ui::centre_rect(&h.ctx).unwrap().left()
-    };
-    assert!(
-        (left(true) - left(false)).abs() < 0.5,
-        "a docked background view keeps the same editor floor"
-    );
-}
-
 /// Review E24, the preview's floor (K8, Note FC8): a texture expanded behind a centre tab does not take the preview's
-/// floor either. The floor is 776 px from 1280 px up, 520 below.
+/// floor. The floor is 776 px from 1280 px up, 520 below.
 #[test]
 fn a_centre_tab_in_front_does_not_take_the_previews_floor() {
     for w in [1057.0, 1280.0] {
@@ -375,16 +319,16 @@ fn a_centre_tab_in_front_does_not_take_the_previews_floor() {
 }
 
 /// A set whose diffuse row shows Confirm (`asks`: an undecided alpha on a plain diffuse) or the reset (its own alpha),
-/// selected, in a window sized so the centre is exactly `ROWS_MIN` wide.
+/// selected, in a window sized so the centre is exactly at its floor.
 fn at_the_floor(asks: bool) -> (H, tempfile::TempDir) {
-    use sdc_gui::ui::set_editor::ROWS_MIN;
+    use sdc_gui::ui::set_preview::CENTRE_MIN;
     let set = if asks {
         "landscape/leaf"
     } else {
         "landscape/rock01"
     };
     // The width the other columns and chrome take, then corrected by what the first frames really give the centre.
-    let mut w = ROWS_MIN + 515.0;
+    let mut w = CENTRE_MIN + 515.0;
     for _ in 0..4 {
         let d = tempfile::tempdir().unwrap();
         let mut m = pbr_opened_plain(d.path());
@@ -408,20 +352,20 @@ fn at_the_floor(asks: bool) -> (H, tempfile::TempDir) {
         h.run_steps(4);
         let full = sdc_gui::ui::centre_rect(&h.ctx).expect("the centre is drawn");
         let centre = full.intersect(h.ctx.content_rect());
-        let off = centre.width() - ROWS_MIN;
+        let off = centre.width() - CENTRE_MIN;
         if off.abs() <= 0.5 {
             // The caller keeps the temp folder for the harness's life, and it is deleted after.
             return (h, d);
         }
         w -= off;
     }
-    panic!("no window width gives the centre exactly {ROWS_MIN} px");
+    panic!("no window width gives the centre exactly {CENTRE_MIN} px");
 }
 
-/// Note JI5, Note HP goal 6: with the centre exactly at `ROWS_MIN`, every control of every slot row (the alpha combo,
+/// Notes JI5, RI: with the centre exactly at its floor, every control of every slot row (the alpha combo,
 /// Confirm and the reset included) ends inside the set editor, whose right edge is the centre's less its margin.
 #[test]
-fn slot_rows_fit_at_the_new_floor() {
+fn slot_rows_fit_at_the_floor() {
     for asks in [true, false] {
         let (h, _d) = at_the_floor(asks);
         let full = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
