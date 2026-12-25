@@ -6833,6 +6833,17 @@ impl AppModel {
                 self.dialog = Some(Dialog::Error(why));
                 return;
             }
+            // Note RH3: before the snapshot, which is compared with the baseline.
+            if let Some(p) = self.project.as_mut() {
+                let auto = p.forget_auto(&cf.key, &auto_record::AUTO_FIELDS);
+                let step = self.history.redo.last_mut();
+                if let Some(f) = step.and_then(|s| s.created_file.as_mut()) {
+                    f.auto = auto;
+                }
+            }
+            let line = format!("{}: ", items::key_file_name(&cf.key));
+            self.auto_note
+                .take_if(|n| n.lines.iter().any(|l| l.starts_with(&line)));
         }
         self.apply_snapshot(&c, false);
         self.history
@@ -7049,6 +7060,9 @@ impl AppModel {
                     self.dialog = Some(Dialog::Error(why));
                     return;
                 }
+            }
+            if let Some(p) = self.project.as_mut() {
+                p.write_baselines(&cf.auto);
             }
         }
         self.apply_snapshot(&c, true);
@@ -8490,6 +8504,8 @@ mod tests {
             source: dir.path().join("source.png"),
             path: path.clone(),
             sha256,
+            key: "copy.png".into(),
+            auto: vec![],
         };
         assert!(remove_created(&copy).unwrap_err().contains("undo keeps it"));
         assert_eq!(std::fs::read(path).unwrap(), b"foreign");

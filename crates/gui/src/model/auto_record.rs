@@ -61,6 +61,10 @@ const HIGH_CONFIDENCE: &str = "Tessalith sets a type on its own only when the ev
 /// Note NR9: the field the scanned meshes' clamp mode is recorded into.
 const EDGE_FIELD: &str = "mips.edge";
 
+/// Every field `record_auto_decisions` writes.
+pub(super) const AUTO_FIELDS: [&str; 4] =
+    ["subtype", "alpha.policy", "alpha.threshold", EDGE_FIELD];
+
 /// Note NR9: follows the per-file lines of a recorded edge, after a blank line.
 const EDGE_RECORDED: &str = "The meshes that use it decide this edge, so Tessalith recorded it. It stays until you set the file's edge back to auto.";
 
@@ -719,8 +723,8 @@ impl AppModel {
                     .any(|w| super::normal_follow::listed_write(w).is_some());
             if lists {
                 self.history
-                    .apply_auto_in(replay, &cubes, |state, new, skipped, apply| {
-                        let protected =
+                    .apply_auto_in(replay, &cubes, |state, new, skipped, absent, apply| {
+                        let mut protected =
                             if new.is_some_and(|entries| entries.can_append(&state.sdc_toml)) {
                                 HashSet::new()
                             } else {
@@ -733,7 +737,12 @@ impl AppModel {
                                     &promoted,
                                 )
                             };
-                        if let Some(writes) =
+                        if !absent.is_empty() {
+                            let writes = super::normal_follow::allowed_writes(replay, &protected);
+                            let writes = writes.as_deref().unwrap_or(replay);
+                            state.apply_present(writes, skipped, absent);
+                            protected.extend(absent.iter().cloned());
+                        } else if let Some(writes) =
                             super::normal_follow::allowed_writes(replay, &protected)
                         {
                             state.sdc_toml = crate::project::apply_auto_beside(
@@ -746,18 +755,24 @@ impl AppModel {
                         }
                         let allowed =
                             super::normal_follow::allowed_listing(&old_listing, &prior, &protected);
+                        let mut removed = BTreeMap::new();
                         if old_listing != *allowed {
-                            let mut removed = crate::sets_doc::SetsDoc::apply_auto_normals(
+                            removed = crate::sets_doc::SetsDoc::apply_auto_normals(
                                 &mut state.project,
                                 Some(&state.sdc_toml),
                                 &old_listing,
                                 &allowed,
                             );
                             removed.retain(|key, word| baseline_pruned.get(key) == Some(word));
-                            removed
-                        } else {
-                            BTreeMap::new()
                         }
+                        // Note RH3: unlisted in this state, so the step that made the texture takes it out of the
+                        // baseline's listing on Undo and puts it back on Redo.
+                        for key in absent {
+                            if let Some(word) = prior.get(key) {
+                                removed.insert(key.clone(), word.clone());
+                            }
+                        }
+                        removed
                     });
             } else if !replay.is_empty() {
                 self.history.apply_auto(replay, &cubes);

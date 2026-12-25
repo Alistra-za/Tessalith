@@ -1,6 +1,6 @@
 //! Undo and redo over every edit (M3b spec §7.2, DECISIONS P9): a command keeps the text of `sdc.toml` and
 //! `sdc-project.toml` before and after. Opening another folder clears it; Export and Save are not steps.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, Eq)]
@@ -18,12 +18,35 @@ impl PartialEq for Snapshot {
     }
 }
 
+impl Snapshot {
+    /// The automatic `writes`, but for the textures in `absent`.
+    pub(super) fn apply_present(
+        &mut self,
+        writes: &[crate::project::AutoWrite],
+        skipped: &crate::project::SkipPaths,
+        absent: &HashSet<String>,
+    ) {
+        let writes: Vec<_> = writes
+            .iter()
+            .filter(|w| !absent.contains(&w.key))
+            .cloned()
+            .collect();
+        if !writes.is_empty() {
+            self.sdc_toml = crate::project::apply_auto_beside(&self.sdc_toml, skipped, &writes);
+        }
+    }
+}
+
 /// A file a command created (Duplicate source, spec §3.4): its path, its source, and its SHA-256 when created.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatedFile {
     pub path: PathBuf,
     pub source: PathBuf,
     pub sha256: String,
+    /// The texture's `[files]` key.
+    pub key: String,
+    /// While the step is undone: what its Redo records in the baseline again (Note RH3).
+    pub auto: Vec<crate::project::AutoWrite>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,14 +185,19 @@ impl History {
         writes: &[crate::project::AutoWrite],
         cubes: &[(String, Vec<String>)],
     ) {
-        self.apply_auto_in(writes, cubes, |state, _, _, apply| {
-            apply(&mut state.sdc_toml);
+        self.apply_auto_in(writes, cubes, |state, _, skipped, absent, apply| {
+            if absent.is_empty() {
+                apply(&mut state.sdc_toml);
+            } else {
+                state.apply_present(writes, skipped, absent);
+            }
             BTreeMap::new()
         });
     }
 
     /// `adapt` gets each state, `writes` as new entries where they can all be appended to it, the places of it that keep
-    /// a write out (`project::with_faces`), and the replay itself.
+    /// a write out (`project::with_faces`), the keys of `writes` whose texture a step made only after that state (Note
+    /// RH3: it must not name them, or an Undo leaves their entries behind), and the replay itself.
     pub(super) fn apply_auto_in(
         &mut self,
         writes: &[crate::project::AutoWrite],
@@ -178,6 +206,7 @@ impl History {
             &mut Snapshot,
             Option<&crate::project::NewFileEntries>,
             &crate::project::SkipPaths,
+            &HashSet<String>,
             &mut dyn FnMut(&mut String),
         ) -> BTreeMap<String, String>,
     ) {
@@ -198,14 +227,25 @@ impl History {
                 });
             text.clone_from(patched_text);
         };
-        for command in self.undo.iter_mut().chain(&mut self.redo) {
-            let removed = [&mut command.before, &mut command.after].map(|state| {
+        let made: Vec<(usize, String)> = self
+            .undo
+            .iter()
+            .enumerate()
+            .filter_map(|(at, c)| Some((at, &c.created_file.as_ref()?.key)))
+            .filter(|(_, key)| writes.iter().any(|w| w.key == **key))
+            .map(|(at, key)| (at, key.clone()))
+            .collect();
+        for (at, command) in self.undo.iter_mut().chain(&mut self.redo).enumerate() {
+            let states = [(&mut command.before, at), (&mut command.after, at + 1)];
+            let removed = states.map(|(state, step)| {
+                let absent = made.iter().filter(|(made, _)| *made >= step);
+                let absent: HashSet<String> = absent.map(|(_, key)| key.clone()).collect();
                 if state.skipped.is_empty() {
                     let none = Default::default();
-                    return adapt(state, entries.as_ref(), &none, &mut apply);
+                    return adapt(state, entries.as_ref(), &none, &absent, &mut apply);
                 }
                 let skipped = crate::project::with_faces(&state.sdc_toml, &state.skipped, cubes);
-                adapt(state, None, &skipped, &mut |text: &mut String| {
+                adapt(state, None, &skipped, &absent, &mut |text: &mut String| {
                     *text = crate::project::apply_auto_beside(text, &skipped, writes);
                 })
             });

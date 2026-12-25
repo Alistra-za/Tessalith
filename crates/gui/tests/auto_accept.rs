@@ -851,6 +851,175 @@ fn choose_preset_opens_the_preset_menu() {
 
 const THREE: [&str; 3] = ["a/x_n.png", "a/y_n.png", "a/z_n.png"];
 
+const COPY: &str = "a/gold_n.png";
+
+/// The gold set takes a copy of iron's normal, whose type the next plan records.
+fn duplicate_normal(m: &mut AppModel) {
+    use sdc_gui::model::sets::DropChoice;
+    support::accept_drop(m, "a/iron_n.png", "b/gold", DropChoice::Duplicate).unwrap();
+    assert!(m.wait_idle(WAIT));
+    assert_copy(m);
+}
+
+fn assert_copy(m: &AppModel) {
+    assert!(m.root.as_ref().unwrap().join(COPY).exists());
+    assert_eq!(subtype(m, COPY), Some(json!("normal")));
+    assert!(m
+        .sets_doc
+        .as_ref()
+        .unwrap()
+        .auto_normal()
+        .contains_key(COPY));
+}
+
+/// Note RH3: neither document names the copy, and no Problems row does.
+fn assert_no_copy(m: &AppModel) {
+    assert!(!m.root.as_ref().unwrap().join(COPY).exists());
+    assert!(!text(m).contains("gold_n"), "{}", text(m));
+    let sets = m.sets_doc.as_ref().unwrap().text();
+    assert!(!sets.contains("gold_n"), "{sets}");
+    for p in problems(m).iter() {
+        let detail = p.detail.as_deref().unwrap_or_default();
+        assert!(
+            !p.text.contains("gold_n") && !detail.contains("gold_n"),
+            "{p:?}"
+        );
+    }
+}
+
+fn iron_and_gold(dir: &Path, sdc_toml: &str) -> AppModel {
+    let root = dir.join("textures");
+    rgb(&root, "a/iron.png", [120, 60, 30]);
+    rgb(&root, "a/iron_n.png", [128, 128, 255]);
+    rgb(&root, "b/gold.png", [200, 160, 30]);
+    if !sdc_toml.is_empty() {
+        std::fs::write(root.join("sdc.toml"), sdc_toml).unwrap();
+    }
+    let m = support::opened_as_the_app(root, dir.join("export"));
+    assert!(!m.can_undo() && !m.unsaved());
+    m
+}
+
+fn undo(m: &mut AppModel) {
+    m.undo();
+    assert_eq!(m.dialog, None);
+    assert!(m.wait_idle(WAIT));
+}
+
+fn redo(m: &mut AppModel) {
+    m.redo();
+    assert_eq!(m.dialog, None);
+    assert!(m.wait_idle(WAIT));
+}
+
+/// Note RH3: Undo of "Duplicate the source for this set" takes the copy's automatic entry with it, and Redo brings
+/// both back.
+#[test]
+fn undoing_a_duplicate_takes_its_automatic_entry_along() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = iron_and_gold(d.path(), "");
+    m.set_field("a/iron.png", "format", json!("bc7"));
+    assert!(m.wait_idle(WAIT));
+    undo(&mut m);
+    let before = text(&m);
+    duplicate_normal(&mut m);
+    for _ in 0..2 {
+        undo(&mut m);
+        assert_no_copy(&m);
+        assert_eq!(text(&m), before);
+        assert!(!m.unsaved(), "nothing the user made is left");
+        redo(&mut m);
+        assert_copy(&m);
+        assert!(m.unsaved());
+    }
+}
+
+/// Note RH3: the states before the duplicate don't hold the entry either.
+#[test]
+fn undoing_past_a_duplicate_brings_no_entry_back() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = iron_and_gold(d.path(), "");
+    m.set_field("a/iron.png", "format", json!("bc7"));
+    assert!(m.wait_idle(WAIT));
+    duplicate_normal(&mut m);
+    // The user's own edit of the copy's entry is a step of its own.
+    m.set_field(COPY, "format", json!("bc7"));
+    assert!(m.wait_idle(WAIT));
+    undo(&mut m);
+    assert_copy(&m);
+    undo(&mut m);
+    assert_no_copy(&m);
+    undo(&mut m);
+    assert_no_copy(&m);
+    assert!(!m.unsaved());
+    for _ in 0..3 {
+        redo(&mut m);
+    }
+    assert_copy(&m);
+    assert_eq!(value(&m, COPY, "format"), Some(json!("bc7")));
+}
+
+/// Note RH3: with a Save between, the files on disk hold the entry until the next Save takes it out.
+#[test]
+fn a_duplicate_undone_after_a_save_is_gone_after_the_next_save() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = iron_and_gold(d.path(), "");
+    let root = m.root.clone().unwrap();
+    duplicate_normal(&mut m);
+    m.save().unwrap();
+    assert!(!m.unsaved());
+    undo(&mut m);
+    assert_no_copy(&m);
+    assert!(m.unsaved(), "the files still name the copy");
+    redo(&mut m);
+    assert_copy(&m);
+    assert!(!m.unsaved(), "as saved");
+    undo(&mut m);
+    m.save().unwrap();
+    for f in ["sdc.toml", "sdc-project.toml"] {
+        let t = std::fs::read_to_string(root.join(f)).unwrap();
+        assert!(!t.contains("gold_n"), "{f}: {t}");
+    }
+    let m = support::opened_as_the_app(root, d.path().join("export"));
+    assert_no_copy(&m);
+}
+
+/// Note RH3: a type recorded after the save is no unsaved edit, before the undo and after a redo.
+#[test]
+fn a_duplicate_saved_before_its_type_is_recorded_stays_clean() {
+    use sdc_gui::model::sets::DropChoice;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = iron_and_gold(d.path(), "");
+    support::accept_drop(&mut m, "a/iron_n.png", "b/gold", DropChoice::Duplicate).unwrap();
+    m.save().unwrap();
+    assert!(m.wait_idle(WAIT));
+    assert_copy(&m);
+    assert!(!m.unsaved(), "the type is Tessalith's own");
+    undo(&mut m);
+    assert_no_copy(&m);
+    assert!(m.unsaved());
+    redo(&mut m);
+    assert_copy(&m);
+    assert!(!m.unsaved());
+}
+
+/// Note RH3: an entry the user has for that name stays theirs, with its Problems row; only what Tessalith added goes.
+#[test]
+fn undoing_a_duplicate_keeps_the_users_own_entry() {
+    let d = tempfile::tempdir().unwrap();
+    let own = format!("[files.\"{COPY}\"]\nmips.levels = \"none\" # mine\n");
+    let mut m = iron_and_gold(d.path(), &own);
+    let before = text(&m);
+    duplicate_normal(&mut m);
+    undo(&mut m);
+    assert_eq!(text(&m), before);
+    assert_eq!(subtype(&m, COPY), None);
+    assert_eq!(value(&m, COPY, "mips.levels"), Some(json!("none")));
+    assert!(!m.unsaved());
+    let named = |p: &Problem| p.detail.as_deref().is_some_and(|d| d.contains(COPY));
+    assert_eq!(problems(&m).iter().filter(|p| named(p)).count(), 1);
+}
+
 /// Three lone normals: the plan records 3 types, and that step is on top.
 fn three_types(dir: &Path) -> (std::path::PathBuf, AppModel) {
     let root = dir.join("textures");

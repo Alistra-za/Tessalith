@@ -277,7 +277,7 @@ pub struct EntryMove {
 }
 
 /// A planner decision may fill an absent field or replace a particular previously recorded value.
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoWrite {
     pub key: String,
     pub field: &'static str,
@@ -959,22 +959,49 @@ impl ProjectDoc {
     }
 
     pub(crate) fn touch_auto(&mut self, writes: &[AutoWrite], baseline: &[AutoWrite]) {
-        if let Some(before) = &mut self.f.before_switch {
-            *before = apply_auto_beside(before, &self.saved_skipped, baseline);
+        self.write_baselines(baseline);
+        self.record_writes(writes);
+    }
+
+    pub(crate) fn write_baselines(&mut self, writes: &[AutoWrite]) {
+        let switch = self.f.before_switch.iter_mut();
+        for text in switch.chain([&mut self.f.baseline_text]) {
+            *text = apply_auto_beside(text, &self.saved_skipped, writes);
         }
-        self.record_baseline(writes, baseline);
+    }
+
+    /// Note RH3: Undo deleted the texture `key` names, so what the recorder put in the baselines for it (`fields`) goes
+    /// back to what the saved text holds. The writes that bring it back on a Redo.
+    pub(crate) fn forget_auto(&mut self, key: &str, fields: &[&'static str]) -> Vec<AutoWrite> {
+        let read = |text: &str| Self::from_state(text, &self.saved_skipped);
+        let (Some(held), Some(saved)) = (read(&self.f.baseline_text), read(&self.f.saved_text))
+        else {
+            return vec![];
+        };
+        let (mut out, mut back) = (vec![], vec![]);
+        for &field in fields {
+            let (now, was) = (held.file_value(key, field), saved.file_value(key, field));
+            if now != was {
+                let write = |value: &Option<Json>, only_if: &Option<Json>| AutoWrite {
+                    key: key.to_string(),
+                    field,
+                    value: value.clone().unwrap_or(Json::Null),
+                    only_if: only_if.clone(),
+                };
+                out.push(write(&was, &now));
+                back.push(write(&now, &was));
+            }
+        }
+        self.write_baselines(&out);
+        back
     }
 
     pub(crate) fn touch_switch(&mut self, writes: &[AutoWrite]) {
         self.f
             .before_switch
             .get_or_insert_with(|| self.f.baseline_text.clone());
-        self.record_baseline(writes, writes);
-    }
-
-    fn record_baseline(&mut self, writes: &[AutoWrite], baseline: &[AutoWrite]) {
         self.f.baseline_text =
-            apply_auto_beside(&self.f.baseline_text, &self.saved_skipped, baseline);
+            apply_auto_beside(&self.f.baseline_text, &self.saved_skipped, writes);
         self.record_writes(writes);
     }
 
