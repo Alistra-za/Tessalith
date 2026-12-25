@@ -256,6 +256,14 @@ impl TomlFile {
     }
 }
 
+/// The `[files]` entry spelled `from` goes to the key `to`; with `copy` it stays too, for the texture on disk it names.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntryMove {
+    pub from: String,
+    pub to: String,
+    pub copy: bool,
+}
+
 /// A planner decision may fill an absent field or replace a particular previously recorded value.
 #[derive(Clone)]
 pub struct AutoWrite {
@@ -2050,6 +2058,38 @@ impl ProjectDoc {
     /// Whether `[files]` has an entry spelled exactly `key` (as `file_keys` lists it), without copying the keys.
     pub fn has_file_key(&self, key: &str) -> bool {
         self.files().is_some_and(|t| t.contains_key(key))
+    }
+
+    /// All of `moves` at once, so two entries can swap keys. Each stays as it is written, with its comments.
+    // shortcut: an entry that is an inline table goes to the end of `[files]`; rebuild the table in order if that bothers
+    // someone.
+    pub(crate) fn move_file_entries(&mut self, moves: &[EntryMove]) {
+        if self.read_only() || moves.is_empty() {
+            return;
+        }
+        let files = self.f.doc.get_mut("files");
+        let Some(files) = files.and_then(Item::as_table_like_mut) else {
+            return;
+        };
+        let mut taken = vec![];
+        for m in moves {
+            let key = files.key(&m.from).cloned();
+            let item = if m.copy {
+                files.get(&m.from).cloned()
+            } else {
+                files.remove(&m.from)
+            };
+            taken.extend(key.zip(item).map(|entry| (entry, &m.to)));
+        }
+        for ((key, item), to) in taken {
+            files.insert(to, item);
+            if let Some(mut k) = files.key_mut(to) {
+                k.leaf_decor_mut().clone_from(key.leaf_decor());
+                k.dotted_decor_mut().clone_from(key.dotted_decor());
+            }
+        }
+        self.drop_key_index();
+        self.touch();
     }
 
     pub fn remove_file_entry(&mut self, key: &str) {

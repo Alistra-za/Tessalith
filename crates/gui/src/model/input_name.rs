@@ -14,7 +14,7 @@ use super::{AppModel, Dialog, Selection};
 use crate::pgp::prefix::{
     active_matches, match_toggle, name_without_suffix, slot_suffixes, stored_set_match,
 };
-use crate::project::ProjectDoc;
+use crate::project::{EntryMove, ProjectDoc};
 use crate::sets_doc::SetsDoc;
 use engine::group::TextureSet;
 use engine::sets::{fold_id, same_id, set_id, set_key};
@@ -33,6 +33,8 @@ const READ_AGAIN: &str = "The project files were read again. One moment.";
 pub struct InputNamePlan {
     pub rows: Vec<RenameRow>,
     pub retarget: Option<(String, String)>,
+    /// The settings of the outputs packed from the set's textures follow their new names.
+    pub packed: Vec<EntryMove>,
 }
 
 /// `p` without the extension of its last component.
@@ -646,7 +648,15 @@ impl AppModel {
         let names = names_of(&rows);
         let (now, then) = self.regrouped_under(&names)?;
         let retarget = self.auto_retarget(v, &names, &AutoIds::of(&now, &then));
-        Ok(InputNamePlan { rows, retarget })
+        let follow = retarget
+            .as_ref()
+            .map(|(from, to)| move |d: &mut SetsDoc| d.retarget_auto(from, to));
+        let packed = self.packed_moves(&names, &now, then, follow)?;
+        Ok(InputNamePlan {
+            rows,
+            retarget,
+            packed,
+        })
     }
 
     /// Why set `v` can't take the input name `chosen`.
@@ -826,15 +836,62 @@ impl AppModel {
         ))
     }
 
-    /// `auto_retarget` of every set.
-    pub(super) fn auto_retargets(&self, names: &HashMap<&str, &str>) -> Result<SetMoves, String> {
+    /// `auto_retarget` of every set, and where the settings of the packed outputs go.
+    pub(super) fn auto_retargets(
+        &self,
+        names: &HashMap<&str, &str>,
+    ) -> Result<(SetMoves, Vec<EntryMove>), String> {
         let (now, then) = self.regrouped_under(names)?;
         let ids = AutoIds::of(&now, &then);
         let all = views(self);
         let moves = all
             .iter()
             .filter_map(|v| self.auto_retarget(v, names, &ids));
-        Ok(moves.collect())
+        let moves: SetMoves = moves.collect();
+        let follow = (!moves.is_empty()).then(|| {
+            let moves = moves.clone();
+            |d: &mut SetsDoc| {
+                let (moving, _) = d.split_retargets(moves);
+                d.retarget_autos(&moving)
+            }
+        });
+        let packed = self.packed_moves(names, &now, then, follow)?;
+        Ok((moves, packed))
+    }
+
+    /// `packed_entry_moves` once the files of `names` are read under those names, which makes the sets `auto`, and `follow`
+    /// has changed the sets document with them: a texture moved in by hand is found by the id of its set.
+    fn packed_moves(
+        &self,
+        names: &HashMap<&str, &str>,
+        now: &Regrouped,
+        auto: Regrouped,
+        follow: Option<impl FnOnce(&mut SetsDoc) -> SetMoves>,
+    ) -> Result<Vec<EntryMove>, String> {
+        let doc = self.sets_doc.as_ref().map(SetsDoc::copy);
+        let then = match (doc, follow.filter(|_| self.has_packed_entries())) {
+            (Some(mut d), Some(follow)) => {
+                let moves = follow(&mut d);
+                self.regrouped(self.with_names(names).as_ref(), Some(&d), &moves)?
+            }
+            _ => auto,
+        };
+        self.packed_entry_moves(now, &then)
+    }
+
+    /// The textures of `names` (item key, new name) are read under those names, and the settings of the outputs packed from
+    /// them go along by `packed`.
+    pub(super) fn read_files_as<'a>(
+        &mut self,
+        label: &str,
+        names: impl Iterator<Item = (&'a str, &'a str)>,
+        packed: &[EntryMove],
+    ) {
+        self.edit_docs(label, None, true, |p, _| p.move_file_entries(packed));
+        for (key, new) in names {
+            // Back to its own name: the alias goes.
+            self.set_input_alias(label, key, (new != key).then_some(new));
+        }
     }
 
     /// The (old, new) automatic id of set `v` once the files of `names` (item key, new name) are read under those names.
@@ -907,10 +964,8 @@ impl AppModel {
         let moves = self.id_moves(plan.retarget.as_slice());
         self.rename_edit(label, moves, |m| {
             first(m);
-            for r in &plan.rows {
-                let alias = (r.new != r.key).then_some(r.new.as_str());
-                m.set_input_alias(label, &r.key, alias);
-            }
+            let names = plan.rows.iter().map(|r| (r.key.as_str(), r.new.as_str()));
+            m.read_files_as(label, names, &plan.packed);
             if let Some((from, to)) = &plan.retarget {
                 m.edit_docs(label, None, true, |p, d| {
                     // T34: the Also export opt-out follows the automatic id, as `rename_set` does.
@@ -1024,7 +1079,12 @@ impl AppModel {
                 return Err(why);
             }
         }
-        Ok(InputNamePlan { rows, retarget })
+        let packed = self.packed_entry_moves(&now, &then)?;
+        Ok(InputNamePlan {
+            rows,
+            retarget,
+            packed,
+        })
     }
 
     /// Whether an entry other than set `v`'s is for the automatic id `id`.

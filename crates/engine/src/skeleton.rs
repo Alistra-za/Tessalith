@@ -11,7 +11,7 @@ use crate::discover::{apply_read_as, canonicalise_outputs, InputFile, InputKind}
 use crate::group::{fold, split_suffix_with, TextureSet};
 use crate::manifest::output_key;
 use crate::overrides::{project_rel, KeyForms, Scope, SetOverride, RECIPE_FIELD, SUBTYPE_FIELD};
-use crate::pack::plan::{key_clashes, key_refused, pack_keys, raw_role, set_edited};
+use crate::pack::plan::{key_clashes, key_refused, pack_keys, raw_role, set_edited, source_base};
 use crate::policy::{subtype_override, JobStatus, ResolveCtx};
 use crate::presets::ReadAs;
 use crate::sets::{set_id, SetEdit};
@@ -57,7 +57,7 @@ pub const ENABLED_CHANGE: &str = "packing.enabled change";
 const ENABLED_FIELD: &str = "packing.enabled";
 
 /// The packed-output suffixes a `[files]` key can name (`RecipeKind::suffix`).
-const PACKED_SUFFIXES: [&str; 4] = ["rmaos", "rfaos", "p", "m"];
+pub const PACKED_SUFFIXES: [&str; 4] = ["rmaos", "rfaos", "p", "m"];
 
 /// What [`Skeleton::regroup`] finds. The members of its sets are places in `files`, which are the same in every one
 /// that comes from one skeleton.
@@ -65,10 +65,21 @@ const PACKED_SUFFIXES: [&str; 4] = ["rmaos", "rfaos", "p", "m"];
 pub struct Regrouped {
     /// The project-relative path of each file, as on disk.
     pub files: Vec<String>,
+    /// The `[files]` key, without its suffix, of a packed output that is named after each file.
+    pub bases: Vec<String>,
+    /// The same for a set that names its packed outputs after its own diffuse (Note PY7), by id.
+    pub own: BTreeMap<String, String>,
     /// The automatic sets by id, before any set edit.
     pub auto: Vec<(String, TextureSet)>,
     /// The sets by id.
     pub sets: Vec<(String, TextureSet)>,
+}
+
+impl Regrouped {
+    /// The `[files]` key, without its suffix, of the packed output of set `id` whose first source is `file`.
+    pub fn packed_base(&self, id: &str, file: usize) -> &str {
+        self.own.get(id).unwrap_or(&self.bases[file])
+    }
 }
 
 #[derive(Clone)]
@@ -541,16 +552,20 @@ impl Skeleton {
             },
             &files,
         )?;
-        let named = |sets: Vec<TextureSet>| {
-            let id = |s: &TextureSet| set_id(&req.output_root, &s.key);
-            sets.into_iter().map(|s| (id(&s), s)).collect()
+        let id = |key: &str| set_id(&req.output_root, key);
+        let named = |sets: Vec<TextureSet>| sets.into_iter().map(|s| (id(&s.key), s)).collect();
+        let rel = |f| root.and_then(|r| project_rel(r, f)).unwrap_or_default();
+        // As `virtual_input` names an output: the folder on disk, and the base of the name the file is read under.
+        let base = |rel: &str, f: &InputFile| {
+            let dir = &rel[..rel.rfind('/').map_or(0, |i| i + 1)];
+            format!("{dir}{}", source_base(&f.rel))
         };
+        let rels: Vec<String> = files.iter().map(rel).collect();
+        let own = g.file_scopes.own_diffuses.iter();
         Ok(Regrouped {
-            files: files
-                .iter()
-                .map(|f| project_rel(root?, f))
-                .map(Option::unwrap_or_default)
-                .collect(),
+            bases: rels.iter().zip(&files).map(|(r, f)| base(r, f)).collect(),
+            own: own.map(|(key, f)| (id(key), base(&rel(f), f))).collect(),
+            files: rels,
             auto: named(g.joined),
             sets: named(g.sets),
         })
@@ -778,6 +793,8 @@ mod tests {
         let s = skeleton(&req);
         let same = regroups_as(&s, &req);
         assert!(same.auto.iter().any(|(id, _)| id == "dir/moved"), "premise");
+        let d = same.files.iter().position(|f| f == "dir/d_n.png");
+        assert_eq!(same.packed_base("dir/moved", d.unwrap()), "dir/moved");
 
         // Other ones: an alias gone, `x_detail` beside set `b`, a landscape path, and an edit and a shader for ids that
         // only the new names make.

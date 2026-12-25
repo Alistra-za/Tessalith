@@ -268,3 +268,275 @@ fn output_names_ending_in_a_detail_spelling_are_refused() {
     assert!(check_output_name("detail").is_ok());
     assert!(check_output_name("detailed").is_ok());
 }
+
+const SET: &str = "landscape/rock01";
+const PACKED: &str = "landscape/rock01_rmaos";
+const MOVED: &str = "landscape/eave_rmaos";
+
+/// The texts of `sdc.toml` and `sdc-project.toml`.
+fn texts(m: &AppModel) -> (String, String) {
+    (
+        m.project.as_ref().unwrap().text(),
+        m.sets_doc.as_ref().unwrap().text(),
+    )
+}
+
+#[track_caller]
+fn has_the_fill(m: &AppModel, key: &str, what: &str) {
+    use engine::config::RawMap;
+    use engine::pack::ChannelSource;
+    let keys: Vec<_> = m.items.iter().map(|i| i.key.as_str()).collect();
+    let item = m.item(key);
+    let job = item.unwrap_or_else(|| panic!("{what}: no {key}: {keys:?}"));
+    assert_eq!(
+        job.job.as_ref().unwrap().pack.as_ref().unwrap().channels[1],
+        ChannelSource::Fill {
+            role: RawMap::Metallic,
+            code: 200
+        },
+        "{what}"
+    );
+}
+
+/// The four textures of `SET` read as `base`, each with its own suffix.
+fn all_as(base: &str) -> [(&'static str, String); 4] {
+    [
+        ("landscape/rock01.png", ""),
+        ("landscape/rock01_normal.png", "_normal"),
+        ("landscape/rock01_roughness.png", "_roughness"),
+        ("landscape/rock01_ao.png", "_ao"),
+    ]
+    .map(|(k, tail)| (k, format!("{base}{tail}.png")))
+}
+
+fn read_all_as(m: &mut AppModel, base: &str) -> bool {
+    let names = all_as(base);
+    let names: Vec<_> = names.iter().map(|(k, n)| (*k, n.as_str())).collect();
+    rename_inputs(m, &names)
+}
+
+type Route = (&'static str, &'static str, &'static str, fn(&mut AppModel));
+
+/// However a set's textures get another name, the settings of the file packed from them go along, in the same step.
+#[test]
+fn a_new_input_name_takes_the_packed_files_settings_along() {
+    let routes: [Route; 5] = [
+        ("a pick", PACKED, MOVED, |m| {
+            m.pick_match(SET, 2, "textures/landscape/eave_n").unwrap();
+        }),
+        // The key keeps the folder the textures are in.
+        ("the name box", PACKED, MOVED, |m| {
+            m.set_input_name(SET, "textures/arch/eave").unwrap();
+        }),
+        ("Rename inputs", PACKED, MOVED, |m| {
+            assert!(read_all_as(m, "landscape/eave"));
+        }),
+        ("Clear input alias", MOVED, PACKED, |m| {
+            let all = all_as("").map(|(k, _)| k.to_string());
+            assert!(m.clear_input_alias(&all));
+        }),
+        ("one source alone", PACKED, MOVED, |m| {
+            let one = [
+                (
+                    "landscape/rock01_roughness.png",
+                    "landscape/eave_roughness.png",
+                ),
+                ("landscape/rock01_ao.png", "landscape/eave_ao.png"),
+            ];
+            assert!(rename_inputs(m, &one));
+        }),
+    ];
+    for (what, from, to, rename) in routes {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        if from == MOVED {
+            assert!(read_all_as(&mut m, "landscape/eave"), "{what}: premise");
+            idle(&mut m);
+        }
+        m.set_pack_fill(from, engine::config::RawMap::Metallic, Some(200));
+        idle(&mut m);
+        has_the_fill(&m, from, what);
+        let (before, steps) = (texts(&m), m.history.undo.len());
+        rename(&mut m);
+        idle(&mut m);
+        has_the_fill(&m, to, what);
+        let unread = &m.unmatched_keys;
+        assert!(unread.is_empty(), "{what}: {unread:?}");
+        assert_eq!(m.history.undo.len(), steps + 1, "{what}");
+        m.undo();
+        idle(&mut m);
+        assert_eq!(texts(&m), before, "{what}");
+        has_the_fill(&m, from, what);
+        m.redo();
+        idle(&mut m);
+        has_the_fill(&m, to, what);
+        m.save().unwrap();
+        let mut again = AppModel::new(m.settings.clone(), None, session());
+        again.open_folder(m.root.clone().unwrap());
+        idle(&mut again);
+        has_the_fill(&again, to, what);
+    }
+}
+
+/// Every entry of the packed file goes as it is written, and no entry of a texture on disk does.
+#[test]
+fn the_entries_of_a_packed_file_move_as_they_are_written() {
+    let entries = |base: &str, spelled: &str| {
+        format!(
+            "# mine\n[files.\"landscape/{base}_rfaos\"]\npacking.fill.fuzz = 7 # seven\n\n\
+             # on disk\n[files.\"landscape/rock01_p\"]\nmips.levels = 1\n\n\
+             # spelled out\n[files.\"{spelled}\"]\npacking.fill.metallic = 200\n"
+        )
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    let root = m.root.clone().unwrap();
+    flat_png(&root.join("landscape"), "rock01_p.png", [90; 3]);
+    m.save().unwrap();
+    let toml = root.join("sdc.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let old = entries("rock01", "Landscape/Rock01_RMAOS.png");
+    std::fs::write(&toml, format!("{text}\n{old}")).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    has_the_fill(&m, PACKED, "premise");
+    m.set_input_name(SET, "textures/landscape/eave").unwrap();
+    idle(&mut m);
+    has_the_fill(&m, MOVED, "moved");
+    let (now, _) = texts(&m);
+    let want = entries("eave", "landscape/eave_rmaos.png");
+    assert!(now.replace("\r\n", "\n").contains(&want), "{now}");
+}
+
+/// The entry of a packed file the target doesn't make waits for the target that does, so it goes along too.
+#[test]
+fn an_entry_that_waits_for_the_other_target_moves_too() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_pack_fill(PACKED, engine::config::RawMap::Metallic, Some(200));
+    m.set_target(Target::Vanilla);
+    idle(&mut m);
+    assert!(m.item(PACKED).is_none(), "premise");
+    m.set_input_name(SET, "textures/landscape/eave").unwrap();
+    m.set_target(Target::Cs);
+    idle(&mut m);
+    has_the_fill(&m, MOVED, "cs again");
+}
+
+/// Two sets that swap names swap the keys of their packed files.
+#[test]
+fn a_swap_of_names_swaps_the_packed_files_settings() {
+    use engine::config::RawMap;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    let at = m.root.clone().unwrap().join("landscape");
+    flat_png(&at, "leaf_roughness.png", [90; 3]);
+    m.decide(
+        "landscape/leaf.png",
+        sdc_gui::model::Answer::Subtype(engine::config::Subtype::PbrAlbedo),
+    );
+    idle(&mut m);
+    m.set_pack_fill(PACKED, RawMap::Metallic, Some(200));
+    m.set_pack_fill("landscape/leaf_rmaos", RawMap::Metallic, Some(100));
+    idle(&mut m);
+    // No file is read under the name another has on disk.
+    let leaf = |base: &str| {
+        let file = |tail: &str| format!("landscape/{base}{tail}.png");
+        [
+            ("landscape/leaf.png", file("")),
+            ("landscape/leaf_roughness.png", file("_roughness")),
+        ]
+    };
+    let read = |m: &mut AppModel, rock: &str, as_leaf: &str| {
+        let names: Vec<_> = (all_as(&format!("landscape/{rock}")).into_iter())
+            .chain(leaf(as_leaf))
+            .collect();
+        let names: Vec<_> = names.iter().map(|(k, n)| (*k, n.as_str())).collect();
+        let done = rename_inputs(m, &names);
+        idle(m);
+        done
+    };
+    assert!(read(&mut m, "a", "b"), "{}", m.status_line);
+    has_the_fill(&m, "landscape/a_rmaos", "the rock");
+    assert!(read(&mut m, "b", "a"), "{}", m.status_line);
+    has_the_fill(&m, "landscape/b_rmaos", "the rock again");
+    let p = m.project.as_ref().unwrap();
+    let field = "packing.fill.metallic";
+    let leaf = p.file_value("landscape/a_rmaos", field);
+    assert_eq!(leaf, Some(serde_json::json!(100)));
+}
+
+/// A set with a texture moved in by hand names its packed file after its own diffuse (Note PY7), so that one decides.
+#[test]
+fn the_settings_follow_the_diffuse_a_packed_file_is_named_after() {
+    use sdc_gui::model::Answer;
+    const LEAF: &str = "landscape/leaf";
+    const GATE: &str = "landscape/gate_roughness.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    let at = m.root.clone().unwrap().join("landscape");
+    flat_png(&at, "gate_roughness.png", [90; 3]);
+    let albedo = Answer::Subtype(engine::config::Subtype::PbrAlbedo);
+    m.decide("landscape/leaf.png", albedo);
+    idle(&mut m);
+    let moved = m.drop_choice(GATE, LEAF, DropChoice::Move);
+    assert_eq!(moved, DropOutcome::Joined, "premise");
+    idle(&mut m);
+    let key = "landscape/leaf_rmaos";
+    m.set_pack_fill(key, engine::config::RawMap::Metallic, Some(200));
+    idle(&mut m);
+    has_the_fill(&m, key, "premise");
+    let name = [("landscape/leaf.png", "landscape/eave.png")];
+    assert!(rename_inputs(&mut m, &name), "{}", m.status_line);
+    idle(&mut m);
+    has_the_fill(&m, MOVED, "after the diffuse");
+}
+
+/// The packed file of a set that packs another set's texture is named after its own set, so the other's new name moves
+/// nothing.
+#[test]
+fn a_packed_file_made_of_a_shared_texture_keeps_its_settings() {
+    use sdc_gui::model::Answer;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    let albedo = Answer::Subtype(engine::config::Subtype::PbrAlbedo);
+    m.decide("landscape/leaf.png", albedo);
+    idle(&mut m);
+    let rough = "landscape/rock01_roughness.png";
+    let shared = m.drop_choice(rough, "landscape/leaf", DropChoice::Share);
+    assert_eq!(shared, DropOutcome::Joined, "premise");
+    idle(&mut m);
+    let key = "landscape/leaf_rmaos";
+    m.set_pack_fill(key, engine::config::RawMap::Metallic, Some(200));
+    idle(&mut m);
+    has_the_fill(&m, key, "premise");
+    m.set_input_name(SET, "textures/landscape/eave").unwrap();
+    idle(&mut m);
+    has_the_fill(&m, key, "the leaf's");
+}
+
+/// A key that has settings already is not taken, whether or not the set brings some along.
+#[test]
+fn a_name_whose_packed_file_has_settings_is_refused() {
+    use engine::config::RawMap;
+    const WHY: &str = "landscape/eave_rmaos already has settings in sdc.toml";
+    for own in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        if own {
+            m.set_pack_fill(PACKED, RawMap::Metallic, Some(200));
+        }
+        m.edit_docs("t", None, true, |p, _| {
+            p.set_exact_file_value(MOVED, "packing.fill.metallic", &serde_json::json!(9));
+        });
+        idle(&mut m);
+        let before = (texts(&m), m.history.undo.len());
+        let pick = m.pick_match(SET, 2, "textures/landscape/eave_n");
+        assert_eq!(pick, Err(WHY.into()), "{own}");
+        let name = m.set_input_name(SET, "textures/landscape/eave");
+        assert_eq!(name, Err(WHY.into()), "{own}");
+        assert!(!read_all_as(&mut m, "landscape/eave"), "{own}");
+        assert!(m.status_line.contains(WHY), "{own}: {}", m.status_line);
+        assert_eq!((texts(&m), m.history.undo.len()), before, "{own}");
+    }
+}

@@ -716,6 +716,24 @@ pub fn pbr_opened(dir: &Path) -> AppModel {
     m
 }
 
+/// Reads `files` under other names, as Rename inputs does. Its plan is left out.
+pub fn rename_inputs(m: &mut AppModel, files: &[(&str, &str)]) -> bool {
+    use sdc_gui::model::rename::{RenameDialog, RenameMode};
+    use sdc_gui::model::Dialog;
+    m.dialog = Some(Dialog::Rename(RenameDialog {
+        mode: RenameMode::Inputs,
+        keys: files.iter().map(|(k, _)| k.to_string()).collect(),
+        typed: files
+            .iter()
+            .map(|(k, to)| (k.to_string(), to.to_string()))
+            .collect(),
+        ..RenameDialog::default()
+    }));
+    let applied = m.apply_rename();
+    m.dialog = None;
+    applied
+}
+
 pub fn key_less_json_sets(dir: &Path) -> AppModel {
     use sdc_gui::model::sets::{views, SlotFill, SlotKind};
     let mut m = pbr_opened(dir);

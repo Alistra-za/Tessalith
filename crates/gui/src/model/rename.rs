@@ -824,18 +824,18 @@ impl AppModel {
             }
         };
         // AB1: each set whose own diffuse is renamed takes its sdc-project.toml entry to its new automatic id.
-        let retargets = match d.mode {
+        let (retargets, packed) = match d.mode {
             RenameMode::Inputs => {
                 let names = rows.iter().map(|r| (r.key.as_str(), r.new.as_str()));
                 match self.auto_retargets(&names.collect()) {
-                    Ok(moves) => moves,
+                    Ok(follow) => follow,
                     Err(why) => {
                         self.status_line = format!("Nothing was renamed: {why}");
                         return false;
                     }
                 }
             }
-            RenameMode::Outputs => vec![],
+            RenameMode::Outputs => (vec![], vec![]),
         };
         self.dialog = None;
         self.clear_rename_cache();
@@ -846,16 +846,13 @@ impl AppModel {
             m.edit_docs(&label, None, true, |p, d| {
                 p.rename_skips_also(&d.retarget_autos(&retargets));
             });
-            for r in &rows {
-                match d.mode {
-                    RenameMode::Inputs => {
-                        // Back to its own name: the alias goes.
-                        let alias = (r.new != r.key).then_some(r.new.as_str());
-                        m.set_input_alias(&label, &r.key, alias);
-                    }
-                    RenameMode::Outputs => {
+            let names = rows.iter().map(|r| (r.key.as_str(), r.new.as_str()));
+            match d.mode {
+                RenameMode::Inputs => m.read_files_as(&label, names, &packed),
+                RenameMode::Outputs => {
+                    for (key, new) in names {
                         // Refused only on a read-only sdc-project.toml, which the batch then leaves as it is.
-                        let _ = m.set_output_name(&r.key, Some(&r.new));
+                        let _ = m.set_output_name(key, Some(new));
                     }
                 }
             }
@@ -921,8 +918,8 @@ impl AppModel {
         let n = keys.len();
         let label = format!("Clear {n} input alias{}", if n == 1 { "" } else { "es" });
         let names = keys.iter().map(|k| (k.as_str(), k.as_str())).collect();
-        let retargets = match self.auto_retargets(&names) {
-            Ok(moves) => moves,
+        let (retargets, packed) = match self.auto_retargets(&names) {
+            Ok(follow) => follow,
             Err(why) => {
                 self.status_line = format!("The alias was not cleared: {why}");
                 return false;
@@ -934,9 +931,8 @@ impl AppModel {
             m.edit_docs(&label, None, true, |p, d| {
                 p.rename_skips_also(&d.retarget_autos(&retargets));
             });
-            for k in keys {
-                m.set_input_alias(&label, k, None);
-            }
+            let names = keys.iter().map(|k| (k.as_str(), k.as_str()));
+            m.read_files_as(&label, names, &packed);
         })
     }
 

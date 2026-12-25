@@ -275,7 +275,7 @@ pub(crate) fn virtual_stem_as(first_source: &Path, suffix: &str) -> String {
 }
 
 /// The base a source names a packed output after: its stem without a recognised suffix (`group::base_of`).
-fn source_base(p: &Path) -> String {
+pub(crate) fn source_base(p: &Path) -> String {
     let stem = p
         .file_stem()
         .unwrap_or_default()

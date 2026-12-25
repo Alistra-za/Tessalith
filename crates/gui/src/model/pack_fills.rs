@@ -11,13 +11,14 @@
 use super::file_tables::{table_value, unusable, RowTables};
 use super::items::key_of;
 use super::AppModel;
-use crate::project::ProjectDoc;
+use crate::project::{without_ext, EntryMove, ProjectDoc};
 use engine::config::{PackRecipe, RawMap, Target};
 use engine::helper::{fills_value, FillTarget, HelperRole, HelperSel, FILLS_FIELD, ROLE_FIELD};
 use engine::pack::{recipes_for_sel, ChannelSource, RawInput, RecipeKind};
 use engine::policy::ResolvedJob;
+use engine::skeleton::{Regrouped, PACKED_SUFFIXES};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The role each channel of a packed output holds, R to A, where a fill can stand in for a missing source.
 /// `ChannelSource::Default` carries no role, so this table names it. The env-mask `_m` and the parallax map have
@@ -96,12 +97,63 @@ fn split_packed_key(key: &str) -> Option<(&str, RecipeKind)> {
     }
 }
 
+/// A `[files]` key spelled as a packed output's: `<folder>/<base>_<suffix>`, with or without an extension.
+struct PackedEntry {
+    key: String,
+    lower: String,
+    base: usize,
+    stem: usize,
+}
+
+impl PackedEntry {
+    fn of(key: String) -> Option<Self> {
+        let lower = key.to_lowercase();
+        let parts = |stem: &str| {
+            let mut bases = PACKED_SUFFIXES.iter().map(|s| stem.strip_suffix(s));
+            let base = bases.find_map(|b| b?.strip_suffix('_'))?;
+            Some((base.len(), stem.len()))
+        };
+        let (base, stem) = without_ext(&lower)
+            .and_then(parts)
+            .or_else(|| parts(&lower))?;
+        Some(Self {
+            key,
+            lower,
+            base,
+            stem,
+        })
+    }
+
+    fn base(&self) -> &str {
+        &self.lower[..self.base]
+    }
+
+    /// The key without an extension: one for all the spellings that name one packed output.
+    fn stem(&self) -> &str {
+        &self.lower[..self.stem]
+    }
+}
+
+/// How the names of the packed outputs change (`AppModel::packed_names`), all but the new names in lower case.
+struct PackedNames<'a> {
+    /// The new base of each landed packed output, by its key.
+    keys: HashMap<String, &'a str>,
+    /// The new base by the old one, for the outputs no plan has now. It stays while a file keeps it.
+    bases: HashMap<String, &'a str>,
+    /// The bases no file had.
+    new: HashSet<String>,
+}
+
 fn kind_of(choice: PackRecipe) -> Option<RecipeKind> {
     match choice {
         PackRecipe::Rmaos => Some(RecipeKind::Rmaos),
         PackRecipe::Rfaos => Some(RecipeKind::Rfaos),
         PackRecipe::Auto => None,
     }
+}
+
+fn has_settings(key: &str) -> String {
+    format!("{key} already has settings in sdc.toml")
 }
 
 /// The `packing.recipe` written on the `[files]` entry `{base}_{suffix}`, `Auto` when none or unreadable: the one
@@ -233,6 +285,120 @@ impl AppModel {
                 fills,
                 notes,
             }),
+        }
+    }
+
+    /// Whether `[files]` has an entry that can be a packed output's.
+    pub(super) fn has_packed_entries(&self) -> bool {
+        let keys = self.project.as_ref().map(ProjectDoc::file_keys);
+        let keys = keys.unwrap_or_default().into_iter();
+        keys.filter_map(PackedEntry::of).next().is_some()
+    }
+
+    /// The names of the packed outputs once the sets `now` are `then`. A landed one follows its first source.
+    fn packed_names<'a>(&self, now: &Regrouped, then: &'a Regrouped) -> PackedNames<'a> {
+        fn base_of(g: &Regrouped) -> Vec<Option<&str>> {
+            let mut out = vec![None; g.files.len()];
+            for (id, set) in &g.sets {
+                for &f in &set.members {
+                    out[f] = Some(g.packed_base(id, f));
+                }
+            }
+            out
+        }
+        let was: Vec<_> = (base_of(now).into_iter())
+            .map(|b| b.map(str::to_lowercase))
+            .collect();
+        let is = base_of(then);
+        let mut bases = HashMap::new();
+        let mut new = HashSet::new();
+        for (a, b) in was.iter().zip(&is) {
+            let (Some(a), Some(b)) = (a, *b) else {
+                continue;
+            };
+            let to = b.to_lowercase();
+            if *a == to {
+                bases.insert(a.clone(), b);
+            } else {
+                bases.entry(a.clone()).or_insert(b);
+                new.insert(to);
+            }
+        }
+        new.retain(|b| !bases.contains_key(b));
+        let files = now.files.iter().enumerate();
+        let at: HashMap<String, usize> = files.map(|(i, f)| (f.to_lowercase(), i)).collect();
+        let root = self.root.clone().unwrap_or_default();
+        let keys = self.items.iter().filter_map(|i| {
+            let job = i.job.as_ref().filter(|j| j.pack.is_some())?;
+            let first = *at.get(&key_of(&root, &job.input).to_lowercase())?;
+            let entry = PackedEntry::of(i.key.clone())?;
+            // A shared or a joined helper has another name than the output: the set's own files tell.
+            (was[first].as_deref() == Some(entry.base())).then_some((entry.lower, is[first]?))
+        });
+        PackedNames {
+            keys: keys.collect(),
+            bases,
+            new,
+        }
+    }
+
+    /// Where the `[files]` entries of packed outputs go when the sets `now` become `then`: the engine finds them by the
+    /// name the sources are read under. An error when a new key has settings already, which would mix.
+    pub(super) fn packed_entry_moves(
+        &self,
+        now: &Regrouped,
+        then: &Regrouped,
+    ) -> Result<Vec<EntryMove>, String> {
+        let keys = self.project.as_ref().map(ProjectDoc::file_keys);
+        let keys = keys.unwrap_or_default().into_iter();
+        let entries: Vec<PackedEntry> = keys.filter_map(PackedEntry::of).collect();
+        if entries.is_empty() {
+            return Ok(vec![]);
+        }
+        let names = self.packed_names(now, then);
+        // Those of `keys` that name a file on disk, which no new name moves.
+        let on_disk = |keys: HashSet<String>| -> HashSet<String> {
+            let files = now.files.iter().map(|f| f.to_lowercase());
+            let forms = files.flat_map(|f| [without_ext(&f).map(str::to_string), Some(f)]);
+            forms.flatten().filter(|f| keys.contains(f)).collect()
+        };
+        let disk = on_disk(entries.iter().map(|e| e.lower.clone()).collect());
+        let mut moves = vec![];
+        let mut from: HashMap<String, &str> = HashMap::new();
+        let mut stay = vec![];
+        for e in &entries {
+            let landed = names.keys.get(e.stem());
+            let to = landed.or_else(|| names.bases.get(e.base()));
+            let to = to.filter(|to| to.to_lowercase() != e.base());
+            let copy = disk.contains(&e.lower);
+            let Some(to) = to.filter(|_| !copy || landed.is_some()) else {
+                stay.push(e);
+                continue;
+            };
+            if copy {
+                stay.push(e);
+            }
+            let stem = format!("{to}{}", &e.lower[e.base..e.stem]).to_lowercase();
+            if from.insert(stem, e.stem()).is_some_and(|f| f != e.stem()) {
+                return Err(has_settings(&e.key));
+            }
+            moves.push(EntryMove {
+                from: e.key.clone(),
+                to: format!("{to}{}", &e.lower[e.base..]),
+                copy,
+            });
+        }
+        let taken = stay.into_iter().find(|e| {
+            from.contains_key(e.stem())
+                || (names.new.contains(e.base()) && !disk.contains(&e.lower))
+        });
+        if let Some(e) = taken {
+            return Err(has_settings(&e.key));
+        }
+        let to = moves.iter().map(|m| m.to.to_lowercase()).collect();
+        match on_disk(to).into_iter().min() {
+            Some(name) => Err(format!("{name} is the name of another texture")),
+            None => Ok(moves),
         }
     }
 
