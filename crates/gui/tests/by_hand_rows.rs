@@ -417,6 +417,38 @@ fn remove_match_clears_the_key() {
     assert!(row(h.state(), |f| matches!(f, Fix::RemoveMatch(..))).is_none());
 }
 
+/// Note KI on `click_only_button`: Enter or Space alone on the focused **Remove match** does nothing; a pointer or
+/// AccessKit click runs it even when that key is pressed in the same frame.
+#[test]
+fn a_click_with_a_key_in_the_same_frame_runs_a_click_only_fix() {
+    let set = "landscape/rock01";
+    let own = |m: &AppModel| {
+        sdc_gui::model::sets::views(m)
+            .iter()
+            .find(|v| v.id == set)
+            .and_then(|v| v.settings.get("match3").cloned())
+    };
+    for (key, accesskit) in KEY_AND_CLICK {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        m.set_json_value(set, "match3", Some(json!("")));
+        idle_long(&mut m);
+        let mut h = harness(m);
+        h.run();
+        focus_button(&mut h, "Remove match");
+        h.key_press(key);
+        h.run();
+        assert_eq!(own(h.state()), Some(json!("")), "{key:?} alone");
+        focus_button(&mut h, "Remove match");
+        click_with_key(&mut h, "Remove match", key, accesskit);
+        assert_eq!(
+            own(h.state()),
+            None,
+            "a click with {key:?} (AccessKit {accesskit}) removes the key"
+        );
+    }
+}
+
 /// T8: a copy of a preset that keeps the original's suffix aliases is skipped (CFG-PRESET-SKIPPED); the row's
 /// `Remove aliases from {id}` drops the copy's `suffix_aliases` table, keeping its comments, and the copy loads.
 #[test]
