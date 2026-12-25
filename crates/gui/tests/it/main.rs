@@ -84,6 +84,8 @@ mod column_stats;
 mod column_widths;
 #[path = "../complex_grass.rs"]
 mod complex_grass;
+#[path = "../contrast.rs"]
+mod contrast;
 #[path = "../cs_pbr.rs"]
 mod cs_pbr;
 #[path = "../cs_pbr_export.rs"]
@@ -396,6 +398,8 @@ mod texture_groups;
 mod texture_panel_layout;
 #[path = "../textures_filter.rs"]
 mod textures_filter;
+#[path = "../tiles.rs"]
+mod tiles;
 #[path = "../truepbr_cards.rs"]
 mod truepbr_cards;
 #[path = "../txst_map.rs"]

@@ -298,9 +298,9 @@ fn a_grass_stack_is_twice_as_tall_and_passes_the_grass_corner_test() {
 fn file_done<'a>(ev: &'a [EngineEvent], name: &str) -> &'a engine::validate::ValidationSummary {
     ev.iter()
         .find_map(|e| match &e.kind {
-            EventKind::FileDone { output, validation } if output.ends_with(name) => {
-                Some(validation)
-            }
+            EventKind::FileDone {
+                output, validation, ..
+            } if output.ends_with(name) => Some(validation),
             _ => None,
         })
         .unwrap_or_else(|| panic!("no file_done for {name}: {ev:#?}"))

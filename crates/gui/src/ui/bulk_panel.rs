@@ -1,6 +1,5 @@
 //! The centre panel for two or more textures or sets (M6 Track F3a, design §3-4). Drawing only: every edit is a
 //! model call, made after drawing.
-use super::columns::AMBER;
 use super::group::{collapsing_group, GroupHead};
 use super::settings_panel::{
     editor, field_label, likely_buttons, offered_groups, own_name_after_link, reach_combo,
@@ -238,7 +237,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
         Some(job) => {
             let read_only = model.toml_read_only_reason();
             if let Some(why) = &read_only {
-                ui.colored_label(AMBER, why);
+                ui.colored_label(ui.visuals().warn_fg_color, why);
             }
             let (target, busy) = (model.target, model.edit_busy());
             let rows = &view.rows;
@@ -369,7 +368,7 @@ fn green_row(ui: &mut egui::Ui, model: &AppModel, green: &GreenReach, acts: &mut
             }
         }
         // The hover stays reachable when a read-only `sdc.toml` greys the row.
-        ui.label(egui::RichText::new(green.note.as_str()).small().weak())
+        ui.label(egui::RichText::new(green.note.as_str()).small())
             .on_hover_text(green.hover.as_str())
             .on_disabled_hover_text(green.hover.as_str());
     });
@@ -459,7 +458,7 @@ fn row(
     // the skip reasons under it (rule 3.4).
     let text = r.hover.lines().next().unwrap_or_default();
     let note = ui.add(
-        egui::Label::new(egui::RichText::new(text).small().weak())
+        egui::Label::new(egui::RichText::new(text).small())
             .truncate()
             .show_tooltip_when_elided(false),
     );

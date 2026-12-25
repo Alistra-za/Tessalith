@@ -136,6 +136,51 @@ fn convert_prints_a_short_summary() {
     assert!(!v.contains("Add --verbose"), "{v}");
 }
 
+/// Note RE: a renamed file counts as converted, once, and the summary, `--verbose` and `--json` say it was copied.
+#[test]
+fn a_renamed_file_is_said_to_be_copied() {
+    let d = tempfile::tempdir().unwrap();
+    let d = d.path();
+    png(d, "mod/textures/a/bake_1001_n.png", [128, 128, 255]);
+    let first = said(d, &CONVERT, 0);
+    assert!(first.contains("done: 1 converted, 0 up to date"), "{first}");
+    let rename = |from: &str, to: &str| {
+        let at = |n: &str| d.join("mod/textures/a").join(n);
+        std::fs::rename(at(from), at(to)).unwrap();
+    };
+    rename("bake_1001_n.png", "head_n.png");
+    let dry = said(d, &[&CONVERT[..], &["--dry-run"]].concat(), 0);
+    assert!(
+        dry.contains("plan: 1 ready,") && !dry.contains("copied"),
+        "{dry}"
+    );
+    let done = "done: 1 converted (1 copied instead of encoded), 0 up to date";
+    let e = said(d, &CONVERT, 0);
+    assert!(e.contains(done), "{e}");
+    assert!(said(d, &CONVERT, 0).contains("done: 0 converted, 1 up to date"));
+
+    rename("head_n.png", "body_n.png");
+    let e = said(d, &[&CONVERT[..], &["--verbose"]].concat(), 0);
+    let line = e.lines().find(|l| l.starts_with("ok    ")).unwrap();
+    assert!(
+        line.contains("body_n.dds (copied from bake_1001_n.dds)"),
+        "{line}"
+    );
+    assert!(e.contains(done), "{e}");
+
+    rename("body_n.png", "hand_n.png");
+    let o = run(d, &[&CONVERT[..], &["--json"]].concat());
+    let events = json_lines(&o);
+    let of = |kind: &str| events.iter().find(|e| e["kind"] == kind).unwrap();
+    let from = of("file_done")["copied_from"].as_str().unwrap();
+    assert!(from.ends_with("textures/a/bake_1001_n.dds"), "{from}");
+    let done = of("batch_done");
+    assert_eq!(
+        (&done["converted"], &done["copied"]),
+        (&1.into(), &1.into())
+    );
+}
+
 #[test]
 fn a_failed_a_left_out_and_a_kept_file_are_each_listed() {
     let d = tempfile::tempdir().unwrap();

@@ -332,11 +332,113 @@ fn tile_text(
         let at = At::Texture(item.key.clone());
         let (done, open): (Vec<_>, Vec<_>) =
             item.warnings.iter().partition(|w| marked(model, &at, w));
-        let text =
-            |ws: Vec<&engine::codes::Warning>| ws.iter().map(|w| w.message.clone()).collect();
+        let text = |ws: Vec<&engine::codes::Warning>| {
+            ws.into_iter()
+                .map(|w| crate::model::code_text::window_message(w).to_string())
+                .collect()
+        };
         lines.extend(with_marked(text(open), text(done)));
     }
     lines.join("\n")
+}
+
+/// Note RJ4: in the picture's place of a file that can't be read. The reason is the tile's hover and its Problems row.
+fn cant_read(ui: &egui::Ui, box_: egui::Rect) {
+    let text = |pos, anchor, s: &str, font| {
+        ui.painter()
+            .text(pos, anchor, s, font, ui.visuals().text_color());
+    };
+    let c = box_.center();
+    text(
+        c,
+        egui::Align2::CENTER_BOTTOM,
+        "⚠",
+        egui::FontId::proportional(24.0),
+    );
+    text(
+        c,
+        egui::Align2::CENTER_TOP,
+        "Can't read",
+        egui::TextStyle::Small.resolve(ui.style()),
+    );
+}
+
+/// `name` as it is when `fits` takes it, else cut in the middle: its start, `…`, then its last `_part` (without one, the
+/// last 8 characters) and the extension. A part with no room is cut in its own middle, after as much of the start as fits
+/// (the whole of a short one), so two suffixes that differ at either end stay apart; then the extension stands alone. A
+/// name with no room for even that comes back whole.
+fn cut_name(name: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(name) {
+        return name.to_string();
+    }
+    let dot = name.rfind('.').unwrap_or(name.len());
+    let back = |n: usize| name[..dot].char_indices().rev().nth(n - 1).map(|(i, _)| i);
+    // A leading `_` is no suffix.
+    let part = name[..dot]
+        .rfind('_')
+        .filter(|&i| i > 0)
+        .or_else(|| back(8))
+        .unwrap_or(dot);
+    let (ext, suffix) = (&name[dot..], name[part..dot].chars().collect::<Vec<_>>());
+    let cut_suffix = (2..suffix.len() / 2).rev().map(|n| {
+        let (a, b) = (&suffix[..=n], &suffix[suffix.len() - n..]);
+        a.iter().chain(&['…']).chain(b).collect::<String>()
+    });
+    let tails = std::iter::once((part, name[part..dot].to_string(), false))
+        .chain(cut_suffix.map(|s| (part, s, true)))
+        .chain(std::iter::once((dot, String::new(), false)));
+    for (head, tail, whole) in tails {
+        let cuts = name[..head].char_indices().skip(1).map(|(i, _)| i);
+        let fit = cuts
+            .map(|i| format!("{}…{tail}{ext}", &name[..i]))
+            .chain(whole.then(|| format!("{}{tail}{ext}", &name[..head])))
+            .take_while(|s| fits(s))
+            .last();
+        if let Some(s) = fit {
+            return s;
+        }
+    }
+    name.to_string()
+}
+
+/// The fitted tile names of one tile width, font and pixel scale; cleared when one of them moves or at `NAMES_MAX`.
+#[derive(Clone, Default)]
+struct FittedNames {
+    stamp: Option<(u32, egui::FontId, u32, u64)>,
+    names: std::collections::HashMap<String, Arc<str>>,
+}
+
+/// More than the tiles of a screen.
+const NAMES_MAX: usize = 2048;
+
+/// Note RJ5: `cut_name` to `width` in the tile's small font, kept, so a settled frame lays out no candidate.
+fn fit_name(ui: &egui::Ui, name: &str, width: f32) -> Arc<str> {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let stamp = (
+        width.to_bits(),
+        font.clone(),
+        ui.pixels_per_point().to_bits(),
+        crate::fonts::generation(ui.ctx()),
+    );
+    let id = egui::Id::unique("fitted-tile-names");
+    let kept = ui.data_mut(|d| {
+        let c = d.get_temp_mut_or_insert_with(id, FittedNames::default);
+        if c.stamp.as_ref() != Some(&stamp) || c.names.len() >= NAMES_MAX {
+            c.names.clear();
+            c.stamp = Some(stamp);
+        }
+        c.names.get(name).cloned()
+    });
+    // Outside the data lock: the layout takes the context's own.
+    kept.unwrap_or_else(|| {
+        let fit: Arc<str> = cut_name(name, |s| super::text_width(ui, s, &font) <= width).into();
+        ui.data_mut(|d| {
+            d.get_temp_mut_or_insert_with(id, FittedNames::default)
+                .names
+                .insert(name.to_owned(), fit.clone());
+        });
+        fit
+    })
 }
 
 fn tile(
@@ -385,10 +487,15 @@ fn tile(
                         ui.add(egui::Image::new(&t).fit_to_exact_size(egui::vec2(size, size)));
                     }
                     None => {
-                        ui.allocate_space(egui::vec2(size, size));
+                        let (_, box_) = ui.allocate_space(egui::vec2(size, size));
+                        if item.unreadable {
+                            cant_read(ui, box_);
+                        }
                     }
                 }
-                ui.add(egui::Label::new(egui::RichText::new(&item.name).small()).truncate());
+                let shown = fit_name(ui, &item.name, size);
+                ui.add(egui::Label::new(egui::RichText::new(&*shown).small()).truncate())
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &item.name));
                 let mut badges = vec![];
                 if no_set {
                     badges.push("No set".to_string());
@@ -410,8 +517,7 @@ fn tile(
                         super::status::dot(ui, super::status::Status::Ready);
                     }
                     ui.add(
-                        egui::Label::new(egui::RichText::new(badges.join("  ")).small().weak())
-                            .truncate(),
+                        egui::Label::new(egui::RichText::new(badges.join("  ")).small()).truncate(),
                     );
                 });
             });
@@ -566,8 +672,25 @@ pub fn textures(ui: &mut egui::Ui, model: &mut AppModel, thumbs: &mut ThumbCache
                 }
             },
             |ui| {
-                let link = egui::RichText::new(format!("{n} undecided")).color(AMBER);
-                open_undecided = n > 0 && ui.link(link).clicked();
+                // Notes FB13, RJ8: the link stays at every width, as its count alone where the title has no room beside it.
+                let text = format!("{n} undecided");
+                let w = |s: &str, style: egui::TextStyle| {
+                    super::text_width(ui, s, &style.resolve(ui.style()))
+                };
+                let gap = ui.spacing().item_spacing.x;
+                let both =
+                    w("Textures", egui::TextStyle::Heading) + gap + w(&text, egui::TextStyle::Body);
+                if n > 0 {
+                    let shown = if both <= ui.available_width() {
+                        egui::RichText::new(&text)
+                    } else {
+                        // Underlined, or a bare number doesn't look like a link.
+                        egui::RichText::new(n.to_string()).underline()
+                    };
+                    let link = ui.link(shown.color(ui.visuals().warn_fg_color));
+                    link.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &text));
+                    open_undecided = link.clicked();
+                }
             },
         );
     });
@@ -577,7 +700,10 @@ pub fn textures(ui: &mut egui::Ui, model: &mut AppModel, thumbs: &mut ThumbCache
     let changed = model.changed_on_disk_count();
     if changed > 0 {
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(AMBER, format!("{changed} changed on disk"));
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("{changed} changed on disk"),
+            );
             if ui.button("Reload").clicked() {
                 model.reload_changed();
             }
@@ -881,7 +1007,7 @@ fn helper_row(
 /// A helper's role as a small framed chip; a role the user set reads "✎ <role>" in amber.
 fn role_chip(ui: &mut egui::Ui, role: &str, hand_set: bool) {
     let text = if hand_set {
-        egui::RichText::new(format!("✎ {role}")).color(AMBER)
+        egui::RichText::new(format!("✎ {role}")).color(ui.visuals().warn_fg_color)
     } else {
         egui::RichText::new(role)
     };
@@ -1137,15 +1263,22 @@ fn filter_popup(ui: &mut egui::Ui, model: &mut AppModel) {
     });
 }
 
-pub(super) fn status_text(s: RecipeStatus) -> (&'static str, Option<egui::Color32>) {
+pub(super) fn status_word(s: RecipeStatus) -> &'static str {
     match s {
-        RecipeStatus::Run => ("run", None),
-        RecipeStatus::Conflict => ("conflict", Some(AMBER)),
-        RecipeStatus::Failed => ("failed", Some(RED)),
-        RecipeStatus::Disabled => ("disabled", None),
+        RecipeStatus::Run => "run",
+        RecipeStatus::Conflict => "conflict",
+        RecipeStatus::Failed => "failed",
+        RecipeStatus::Disabled => "disabled",
     }
 }
 
+pub(super) fn status_colour(s: RecipeStatus, v: &egui::Visuals) -> Option<egui::Color32> {
+    match s {
+        RecipeStatus::Conflict => Some(v.warn_fg_color),
+        RecipeStatus::Failed => Some(v.error_fg_color),
+        RecipeStatus::Run | RecipeStatus::Disabled => None,
+    }
+}
 /// T7: the stroke of a tile or chip: `base` for a status colour (AMBER, RED), else the widget visuals' press or hover
 /// stroke. Instant, no animation.
 pub(super) fn interact_stroke(

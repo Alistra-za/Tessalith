@@ -171,3 +171,29 @@ fn draw_reuses_the_plan_when_nothing_changed() {
     assert!(h.state_mut().apply_rename());
     assert_eq!(plan_calls() - before, 3, "Apply plans for itself");
 }
+
+/// Note RJ5: while no row has a note, the names get the note column's width; a row with a note takes it back. Catches a
+/// fixed split, and one that hides the note.
+#[test]
+fn the_names_get_the_note_columns_width_while_no_row_has_a_note() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let output_at = |m: AppModel, note: bool| {
+        let mut h = harness(m);
+        h.run_steps(3);
+        let notes = h.query_all_by_label_contains("skipped (").count();
+        assert_eq!(notes > 0, note, "{notes} notes");
+        h.get_by_label("Output").rect().min.x - h.get_by_label("Old").rect().min.x
+    };
+    m.click_item("landscape/leaf.png", false, false);
+    m.open_rename(RenameMode::Inputs);
+    let alone = output_at(m, false);
+    let mut m = opened(d.path());
+    m.select_all_visible();
+    m.open_rename(RenameMode::Inputs);
+    let noted = output_at(m, true);
+    assert!(
+        alone > noted + 80.0,
+        "{alone} without a note, {noted} with one"
+    );
+}

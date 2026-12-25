@@ -930,7 +930,9 @@ fn an_open_dialog_at_the_end_drops_the_overwrite() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, a, held) = queued(d.path());
     let starts = m.drawer_epoch;
-    assert!(!m.request_open(d.path().join("elsewhere")));
+    let other = d.path().join("elsewhere");
+    std::fs::create_dir(&other).unwrap();
+    assert!(!m.request_open(other));
     assert!(matches!(m.dialog, Some(Dialog::ExportRunning(_))));
     end(&mut m, held);
     assert_eq!(dropped(&m), because("a question was still open"));

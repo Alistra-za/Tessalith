@@ -267,9 +267,9 @@ fn the_also_phases_follow_the_requests_validate() {
         let done: Vec<(String, bool)> = ev
             .iter()
             .filter_map(|e| match &e.kind {
-                EventKind::FileDone { output, validation } => {
-                    Some((output.replace('\\', "/"), validation.skipped))
-                }
+                EventKind::FileDone {
+                    output, validation, ..
+                } => Some((output.replace('\\', "/"), validation.skipped)),
                 _ => None,
             })
             .collect();
@@ -373,6 +373,170 @@ fn a_second_also_export_of_baking_sets_writes_nothing() {
     assert!(m.raw["copied_from"].is_null(), "the _m is encoded");
     assert_eq!(m.raw["profile"]["target"], "vanilla");
     assert_eq!(run(), (0, [0; 3]), "the second export");
+}
+
+/// Note RE: a derived output is held to all its sources until it is written: the roughness map its CM `_m` is made from
+/// is saved again while the `_m` is compressed.
+#[test]
+fn a_source_changed_while_a_derived_file_is_encoded_fails() {
+    const M: &str = "Mod CM/textures/arm/arm_m.dds";
+    struct Sink(std::path::PathBuf, VecSink);
+    impl EventSink for Sink {
+        fn emit(&self, event: &EngineEvent) {
+            let mip = matches!(
+                &event.kind,
+                EventKind::Progress {
+                    stage: Stage::Compress,
+                    done: 1,
+                    ..
+                }
+            );
+            if mip && event.job.as_deref() == Some(M) {
+                png(&self.0, 16, 16, [10; 4]);
+                // Dated later whatever the clock's step is.
+                let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+                let file = std::fs::File::options().append(true).open(&self.0);
+                file.unwrap().set_modified(later).unwrap();
+            }
+            self.1.emit(event);
+        }
+    }
+    let rough = "textures/pbr/arm/arm_roughness.png";
+    let (_d, m, loc) = project(|m| {
+        gradient(&m.join("textures/pbr/arm/arm.png"));
+        png(
+            &m.join("textures/pbr/arm/arm_n.png"),
+            16,
+            16,
+            [128, 128, 255, 255],
+        );
+        png(&m.join(rough), 16, 16, [90; 4]);
+        png(
+            &m.join("textures/pbr/arm/arm_metallic.png"),
+            16,
+            16,
+            [200; 4],
+        );
+    });
+    let sink = Arc::new(Sink(m.join(rough), VecSink::default()));
+    let s = also_with(
+        request(&m, &loc),
+        &spec(&loc, BOTH),
+        sink.clone(),
+        &CancelToken::default(),
+    );
+    let ev = sink.1.take();
+    assert_eq!(s.unwrap().combined().failed, 1, "{ev:#?}");
+    let failed = ev.iter().find_map(|e| match &e.kind {
+        EventKind::FileFailed { error, .. } => Some((e.job.as_deref(), error.as_str())),
+        _ => None,
+    });
+    let (job, error) = failed.unwrap();
+    assert_eq!(job, Some(M));
+    assert!(error.contains("source changed since planning"), "{error}");
+    let cm = loc.join("Mod CM");
+    assert!(!cm.join("textures/arm/arm_m.dds").exists());
+    let records = engine::manifest::Manifest::at(&cm).read().unwrap();
+    assert!(!records.contains_key("textures/arm/arm_m.dds"));
+}
+
+/// Note RE: renamed sets are copied in each of the three folders: a packed `_rmaos` that bakes and the derived Vanilla
+/// and CM files from their own old files, and a plain set's Vanilla files from their PBR twins, as always (Note PC5).
+#[test]
+fn a_renamed_set_is_copied_in_every_folder() {
+    let bumpy = |path: &Path| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        image::ImageBuffer::from_fn(16, 16, |x, _| {
+            image::Rgba([if x % 2 == 0 { 242u8 } else { 13 }, 128, 183, 255])
+        })
+        .save(path)
+        .unwrap();
+    };
+    let (_d, m, loc) = project(|m| {
+        let arm = m.join("textures/pbr/arm");
+        gradient(&arm.join("bake_1001.png"));
+        bumpy(&arm.join("bake_1001_n.png"));
+        png(&arm.join("bake_1001_roughness.png"), 16, 16, [90; 4]);
+        png(&arm.join("bake_1001_metallic.png"), 16, 16, [200; 4]);
+        png(&arm.join("bake_1001_ao.png"), 16, 16, [250; 4]);
+        cup(m);
+    });
+    let sp = spec(&loc, BOTH);
+    let export = || {
+        let (s, ev) = also(request(&m, &loc), &sp);
+        let s = s.unwrap();
+        assert_eq!(s.exit_code(), 0, "{s:#?}");
+        (s, ev)
+    };
+    let (first, _) = export();
+    let made = first.combined().converted;
+    let names = |set: &str, cup: &str| {
+        let own = |f: &str| f.contains(set) || f.contains(cup);
+        ["Mod PBR", "Mod Vanilla", "Mod CM"].map(|f| {
+            let root = loc.join(f);
+            let files = dds_files(&root).into_iter().filter(|f| own(f));
+            files
+                .map(|f| (std::fs::read(root.join(&f)).unwrap(), f))
+                .collect::<Vec<_>>()
+        })
+    };
+    let old = names("/bake_1001", "/cup");
+    for (folder, from, to) in [
+        ("textures/pbr/arm", "bake_1001", "head"),
+        ("textures/clutter", "cup", "mug"),
+    ] {
+        for e in std::fs::read_dir(m.join(folder)).unwrap() {
+            let p = e.unwrap().path();
+            let name = p
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .replacen(from, to, 1);
+            std::fs::rename(&p, p.with_file_name(name)).unwrap();
+        }
+    }
+    let (s, ev) = export();
+    let encoded = keys_of(&ev, |k| {
+        matches!(
+            k,
+            EventKind::Progress {
+                stage: Stage::Compress,
+                ..
+            }
+        )
+    });
+    assert_eq!(encoded, Vec::<String>::new());
+    let all = s.combined();
+    assert_eq!(
+        (all.converted, all.copied, s.copied),
+        (made, made, first.copied)
+    );
+    let new = names("/head", "/mug");
+    for (old, new) in old.iter().zip(&new) {
+        let bytes =
+            |v: &[(Vec<u8>, String)]| v.iter().map(|f| f.0.clone()).collect::<BTreeSet<_>>();
+        assert_eq!(old.len(), new.len());
+        assert!(bytes(old) == bytes(new));
+    }
+    let (pbr, van, cm) = (&new[0], &new[1], &new[2]);
+    for (files, f) in [
+        (pbr, "textures/pbr/arm/head_rmaos.dds"),
+        (van, "textures/arm/head.dds"),
+        (cm, "textures/arm/head_m.dds"),
+        (van, "textures/clutter/mug_n.dds"),
+    ] {
+        assert!(files.iter().any(|(_, n)| n == f), "{f}");
+    }
+    let rmaos = record(&loc.join("Mod PBR"), "textures/pbr/arm/head_rmaos.dds");
+    assert!(rmaos.sources.iter().any(|s| s.bake.is_some()));
+    let van = loc.join("Mod Vanilla");
+    assert!(record(&van, "textures/arm/head.dds").copied_from.is_none());
+    let twin = record(&loc.join("Mod PBR"), "textures/clutter/mug_n.dds");
+    let copy = record(&van, "textures/clutter/mug_n.dds");
+    assert_eq!(copy.copied_from, twin.output_stamp, "it follows its twin");
+    let (s, _) = export();
+    assert_eq!((s.combined().converted, s.copied), (0, 0));
 }
 
 /// Note FM43: the vanilla presets encode a diffuse perceptually and cs-quality does not, so the Vanilla phase encodes

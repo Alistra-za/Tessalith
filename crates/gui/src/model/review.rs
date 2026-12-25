@@ -345,6 +345,29 @@ pub(super) struct Prepared {
     hair: Option<hair_json::PendingHair>,
 }
 
+impl Prepared {
+    fn read(m: &AppModel) -> Self {
+        Prepared {
+            pgp: pbr_export::prepare(m),
+            cs: cs_pbr_export::prepare(m),
+            cm: cm_json::prepare(m),
+            xpmf: xpmf_json::prepare(m),
+            skin: cs_skin_json::prepare(m),
+            hair: hair_json::prepare(m, false),
+        }
+    }
+
+    /// Whether the export writes one of these files.
+    fn any(&self) -> bool {
+        (self.pgp.as_ref()).is_some_and(|p| !p.entries.is_empty())
+            || self.cs.as_ref().is_some_and(|p| !p.files.is_empty())
+            || self.cm.as_ref().is_some_and(|p| !p.files.is_empty())
+            || (self.xpmf.as_ref()).is_some_and(|p| p.folders().any(|f| !f.files.is_empty()))
+            || self.skin.as_ref().is_some_and(|p| !p.files.is_empty())
+            || self.hair.as_ref().is_some_and(|p| !p.expected().is_empty())
+    }
+}
+
 /// `review_json`'s cache: its view key and the Tree Anim evidence's revision (ruling 3c-51 (c), as the JSON editor's
 /// key) and the project revision its approvals were made for, when it was read, its lines and what it prepared.
 pub(super) type JsonCache = (
@@ -527,6 +550,31 @@ fn also_labels(also: &[ReviewWrite], unchosen: Option<&Path>) -> Vec<AlsoLabel> 
             }
         })
         .collect()
+}
+
+/// Which of the NIF rows an export would write or waits for, by why a row is blocked.
+#[derive(Debug, Default)]
+pub(super) struct NifDue {
+    /// One is not blocked.
+    written: bool,
+    /// One waits for an export folder.
+    no_folder: bool,
+    /// Why one can't be read yet (Note KG).
+    unread: Option<&'static str>,
+}
+
+impl NifDue {
+    fn of(rows: &[super::meshes::NifReviewRow]) -> Self {
+        use super::meshes::nif_edit::{CLOSED_UNSCANNED, CLOSED_WAITS};
+        let any = |why: Option<&str>| rows.iter().any(|r| r.blocked.as_deref() == why);
+        NifDue {
+            written: any(None),
+            no_folder: any(Some(NO_EXPORT_FOLDER)),
+            unread: [CLOSED_UNSCANNED, CLOSED_WAITS]
+                .into_iter()
+                .find(|why| any(Some(why))),
+        }
+    }
 }
 
 fn nif_edits(n: usize) -> String {
@@ -1254,14 +1302,7 @@ impl AppModel {
                 return (lines.clone(), prep.clone());
             }
         }
-        let prep = Arc::new(Prepared {
-            pgp: pbr_export::prepare(self),
-            cs: cs_pbr_export::prepare(self),
-            cm: cm_json::prepare(self),
-            xpmf: xpmf_json::prepare(self),
-            skin: cs_skin_json::prepare(self),
-            hair: hair_json::prepare(self, false),
-        });
+        let prep = Arc::new(Prepared::read(self));
         let approvals = self.review_approvals();
         let mut lines = vec![];
         // K13: vanilla (and a project without a PBR set) writes no PGPatcher JSON.
@@ -1425,6 +1466,33 @@ impl AppModel {
         self.root.is_some() && self.export.running.is_none() && !read_only
     }
 
+    /// Note RJ7: the open folder's plan has landed and it holds no file Tessalith reads.
+    pub fn folder_empty(&self) -> bool {
+        self.items.is_empty() && self.landed_sig.is_some() && !self.full_plan_pending()
+    }
+
+    /// Note RJ7: this export has a JSON file to write. The header asks each frame, so the answer is kept until the view,
+    /// the project or the evidence moves; unlike `review_json` no time ends it, as a preparation can read the disk.
+    fn json_due(&self) -> bool {
+        let revs = self.json_cache_revs();
+        super::cached(
+            self,
+            |c| c.json_due.filter(|(k, _)| *k == revs).map(|(_, due)| due),
+            |c, due| c.json_due = Some((revs, due)),
+            || {
+                #[cfg(feature = "test-hooks")]
+                self.json_due_builds.set(self.json_due_builds.get() + 1);
+                Prepared::read(self).any()
+            },
+        )
+    }
+
+    /// Tests: how many times `json_due` prepared the files.
+    #[cfg(feature = "test-hooks")]
+    pub fn json_due_builds(&self) -> u64 {
+        self.json_due_builds.get()
+    }
+
     /// K11: why Problems' and Review's fix buttons (and the texture panel's edit controls, Note FK) are off, or `None`
     /// when they work.
     pub fn fix_off(&self) -> Option<String> {
@@ -1493,7 +1561,7 @@ impl AppModel {
                 return Err("An export is running".into());
             }
             if !self.nif_rows_written() {
-                return Err("Open a folder first".into());
+                return Err(self.nif_due.unread.unwrap_or("Open a folder first").into());
             }
             if let Some(name) = unanswered().first() {
                 return Err(format!("Answer Keep or Overwrite for {name}"));
@@ -1503,6 +1571,12 @@ impl AppModel {
         // `toml_read_only_reason` is `Some` exactly when `project.read_only()` (both read its error).
         if let Some(why) = self.toml_read_only_reason() {
             return Err(why);
+        }
+        // Note RJ7: an edit that only waits for an export folder gets that reason below; one that can't be read (Note
+        // KG) would leave the export with nothing to write.
+        let nif = &self.nif_due;
+        if self.folder_empty() && !nif.written && !nif.no_folder && !self.json_due() {
+            return Err(nif.unread.unwrap_or("Nothing to export").into());
         }
         // Note FB1: never write to a folder nobody chose (the `sdc-out` fallback is only a name).
         if self.export_folder_chosen().is_none() {
@@ -1577,6 +1651,7 @@ impl AppModel {
                 }
             }
             self.nif_rows_rev += 1;
+            self.nif_due = NifDue::of(&rows);
         }
         self.nif_rows = rows;
         self.nif_rows_approved.clear();
@@ -1588,15 +1663,12 @@ impl AppModel {
 
     /// Note FC14: a NIF edit Review's Export would write (a blocked one is skipped, so it keeps nothing waiting).
     pub(crate) fn nif_rows_written(&self) -> bool {
-        self.nif_rows.iter().any(|r| r.blocked.is_none())
+        self.nif_due.written
     }
 
     /// `nif_rows_written`, or one that is not read yet (Note KG), which only Review can tell.
     pub(super) fn nif_rows_wait(&self) -> bool {
-        use super::meshes::nif_edit::{CLOSED_UNSCANNED, CLOSED_WAITS};
-        let unread = [Some(CLOSED_WAITS), Some(CLOSED_UNSCANNED)];
-        self.nif_rows_written()
-            || (self.nif_rows.iter()).any(|r| unread.contains(&r.blocked.as_deref()))
+        self.nif_due.written || self.nif_due.unread.is_some()
     }
 
     /// Note FC5: Review's Keep (false) or Overwrite (true) for the NIF at `path`, for the file with hash `sha256`;
