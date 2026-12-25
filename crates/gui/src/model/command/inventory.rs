@@ -1,4 +1,5 @@
 //! Every file the export of a settled model would write, as it is on the disk now (Note PX).
+use super::super::hair_json::Files;
 use super::super::json_finish::Guarded;
 use super::super::review::{is_link, look_at, DiskState};
 use super::super::{
@@ -38,8 +39,8 @@ pub struct ObservedFile {
     pub in_the_way: Option<PathBuf>,
 }
 
-/// Empty when the export stops before it may look at its folders (`check::usage`) or has no plan. `Err`: the engine
-/// refuses the run, or `cancel` is set.
+/// Empty when the export stops before it may look at its folders (`check::usage`) or has no plan. `Err`: `cancel` is set,
+/// which is asked before each file.
 pub fn inspect(m: &AppModel, cancel: &CancelToken) -> Result<Inspected, String> {
     if m.plan_failed || super::check::usage(m).is_some() {
         return Ok(Inspected::default());
@@ -55,54 +56,90 @@ pub fn inspect(m: &AppModel, cancel: &CancelToken) -> Result<Inspected, String> 
         Err(stopped) if cancel.is_cancelled() => return Err(stopped.error.to_string()),
         Err(stopped) => seen.failed = Some(stopped.error.into()),
     }
-    if let Some(d) = &m.sets_doc {
-        json(m, d, &mut seen);
+    let stopped = || {
+        #[cfg(feature = "test-hooks")]
+        if let Some(before) = m.before_look {
+            before(m);
+        }
+        cancel.is_cancelled()
+    };
+    let done = m.sets_doc.as_ref().map(|d| json(m, d, &mut seen, &stopped));
+    match done {
+        Some(None) => Err("cancelled".into()),
+        _ => Ok(seen),
     }
-    Ok(seen)
 }
 
-type Files = Vec<(Option<String>, PathBuf)>;
-
-fn json(m: &AppModel, d: &SetsDoc, seen: &mut Inspected) {
+/// `None` when `stopped` says so.
+fn json(m: &AppModel, d: &SetsDoc, seen: &mut Inspected, stopped: &dyn Fn() -> bool) -> Option<()> {
     let written = m.run_writes();
     let ready = |p: &Path| written(p) || p.is_file();
     let foreseen = Foreseen::new(m, &ready);
-    let Inspected { json, refused, .. } = seen;
+    let Inspected {
+        json,
+        refused,
+        failed,
+        ..
+    } = seen;
     if let Some(p) = pbr_export::prepare_for(m, true) {
         refused.extend(foreseen.pgpatcher(&p));
         // Delete sections alone make no file.
         if p.entries.iter().any(|(_, _, e)| !e.section) {
             let files = vec![(None, p.path)];
-            observe(FileKind::PgPatcher, &d.pgp_json_shas(), files, json);
+            observe(
+                FileKind::PgPatcher,
+                &d.pgp_json_shas(),
+                files,
+                json,
+                stopped,
+            )?;
         }
         let copies = p.copies.into_iter().map(|(_, to, _, set)| (Some(set), to));
-        observe(FileKind::Copy, &d.copy_shas(), copies.collect(), json);
+        observe(
+            FileKind::Copy,
+            &d.copy_shas(),
+            copies.collect(),
+            json,
+            stopped,
+        )?;
     }
     if let Some(p) = cs_pbr_export::prepare_for(m, true) {
         refused.extend(p.omissions.iter().filter_map(refusal));
-        guarded(d, &p, json);
+        guarded(d, &p, json, stopped)?;
     }
     if let Some(p) = cm_json::prepare_for(m, true) {
         refused.extend(p.omissions.iter().filter_map(refusal));
-        guarded(d, &p, json);
+        guarded(d, &p, json, stopped)?;
     }
     if let Some(p) = xpmf_json::prepare_for(m, true) {
         refused.extend(p.omissions.iter().filter_map(refusal));
         refused.extend(foreseen.xpmf(&p));
-        guarded(d, &p, json);
+        guarded(d, &p, json, stopped)?;
     }
     if let Some(p) = cs_skin_json::prepare_for(m, true) {
         refused.extend(p.omissions.iter().filter_map(refusal));
-        guarded(d, &p, json);
+        guarded(d, &p, json, stopped)?;
     }
     if let Some(p) = hair_json::prepare(m, true) {
         refused.extend(foreseen.hair(&p));
-        observe(FileKind::Hair, &d.hair_shas(), p.foreseen(), json);
+        match p.foreseen(stopped) {
+            Ok(files) => observe(FileKind::Hair, &d.hair_shas(), files?, json, stopped)?,
+            Err(e) => {
+                failed.get_or_insert(e.into());
+            }
+        }
     }
+    Some(())
 }
 
-fn guarded<P: Guarded>(d: &SetsDoc, p: &P, out: &mut Vec<ObservedFile>) {
-    observe(P::KIND.into(), &d.recorded_shas(P::TABLE), p.targets(), out);
+fn guarded<P: Guarded>(
+    d: &SetsDoc,
+    p: &P,
+    out: &mut Vec<ObservedFile>,
+    stopped: &dyn Fn() -> bool,
+) -> Option<()> {
+    let recorded = d.recorded_shas(P::TABLE);
+    observe(P::KIND.into(), &recorded, p.targets(), out, stopped)
 }
 
 /// `publish` keeps a file that can't be read and fails on this.
@@ -120,23 +157,28 @@ fn observe(
     recorded: &BTreeMap<String, String>,
     files: Files,
     out: &mut Vec<ObservedFile>,
-) {
+    stopped: &dyn Fn() -> bool,
+) -> Option<()> {
     // As the finishers read them: a relative record grants nothing (FS-C38).
     let shas = history::normalized_records(recorded);
-    out.extend(files.into_iter().map(|(set, path)| {
+    for (set, path) in files {
+        if stopped() {
+            return None;
+        }
         let recorded = history::record_for(&shas, &path);
         let (state, sha256) = look_at(&path, recorded, is_link(&path));
         let in_the_way = match state {
             DiskState::New | DiskState::Unreadable => in_the_way(&path),
             DiskState::Ours | DiskState::Edited | DiskState::Link => None,
         };
-        ObservedFile {
+        out.push(ObservedFile {
             kind,
             set,
             path,
             state,
             sha256,
             in_the_way,
-        }
-    }));
+        });
+    }
+    Some(())
 }

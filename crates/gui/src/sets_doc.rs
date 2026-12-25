@@ -1030,6 +1030,14 @@ pub(crate) fn slot_no(name: &str) -> Option<u8> {
     name.strip_prefix("slot")?.parse().ok()
 }
 
+/// The entries an export reads: the first of each id, as ids compare.
+pub(crate) fn first_entries(entries: &[SetEntry]) -> impl Iterator<Item = &SetEntry> {
+    let mut seen = std::collections::HashSet::new();
+    entries
+        .iter()
+        .filter(move |e| seen.insert(engine::sets::fold_id(&e.id)))
+}
+
 fn entry_of(t: &Table) -> Option<SetEntry> {
     let id = t.get("id")?.as_str()?.to_string();
     let mut settings = Settings::new();
@@ -1310,13 +1318,17 @@ impl SetsDoc {
     /// A recovered `sdc-project.toml` as a restore takes it, and the removed keys it held (Note IO1): without them, and
     /// with the sidecar's hash records in place of its own, which describe the files on disk and may be newer than the
     /// crash (Note PX). Its text is `None` when it holds nothing to restore: blank, or no value beside those records
-    /// that this document lacks. `None` when it does not parse.
-    pub(crate) fn recovered_text(&self, text: &str) -> Option<(Option<String>, Vec<&'static str>)> {
+    /// that `own`, this document's text, lacks. `None` when it does not parse.
+    pub(crate) fn recovered_text(
+        &self,
+        own: &str,
+        text: &str,
+    ) -> Option<(Option<String>, Vec<&'static str>)> {
         let mut doc: toml_edit::DocumentMut = text.parse().ok()?;
         let keys = strip_removed_keys(&mut doc);
         // Before the records go in: a table they replace loses its spelling and comments.
         let values = values_beside_records(&self.side, &doc.to_string());
-        let own = values_beside_records(&self.side, &self.text());
+        let own = values_beside_records(&self.side, own);
         let same = values.zip(own).is_some_and(|(a, b)| same_toml(&a, &b));
         if same || text.trim().is_empty() {
             return Some((None, keys));

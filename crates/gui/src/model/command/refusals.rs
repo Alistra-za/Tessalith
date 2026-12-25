@@ -4,8 +4,9 @@ use super::super::hair_json::PendingHair;
 use super::super::items::TextureItem;
 use super::super::pbr_export::{in_table, PendingJson};
 use super::super::sets::{views, SlotKind};
-use super::super::xpmf_json::{PendingXpmf, NO_EDIDS};
+use super::super::xpmf_json::{PendingXpmf, CLASH, NO_EDIDS};
 use super::super::AppModel;
+use super::check::excluded;
 use engine::command_wire::Issue;
 use engine::outcome::{FileKind, Omission};
 use engine::pack::plan::refused_name;
@@ -108,7 +109,20 @@ impl<'a> Foreseen<'a> {
             let slot = "name another texture in [sets.xpmf]";
             self.left_out(set, what(FileKind::Xpmf), &texture, slot)
         };
-        p.unready(self.ready).map(one).collect()
+        let clash = |(name, sets): (&String, &Vec<String>)| {
+            let (all, each) = (sets.join(" and "), sets.join(", "));
+            let out = excluded(self.m, sets);
+            Issue {
+                sets: sets.clone(),
+                text: format!("The XPMF profile {name} is that of {all}, so it is not written{out}"),
+                fix: format!(
+                    "In sdc-project.toml, remove [sets.xpmf] from all of {each} but one; the file is named after the \
+                     set"
+                ),
+            }
+        };
+        let clashes = p.clashes.iter().map(clash);
+        p.unready(self.ready).map(one).chain(clashes).collect()
     }
 
     pub(super) fn hair(&self, p: &PendingHair) -> Vec<Issue> {
@@ -155,7 +169,8 @@ pub(super) fn refusal(o: &Omission) -> Option<Issue> {
         FileKind::ComplexMaterial => {
             "set export = false in [sets.cm], or give the set a complex _m in the export folder"
         }
-        FileKind::Xpmf if o.why.contains("is also the file of") => return None,
+        // `Foreseen::xpmf` tells it.
+        FileKind::Xpmf if o.why.contains(CLASH) => return None,
         FileKind::Xpmf if o.why == NO_EDIDS => {
             "set editorIds in [sets.xpmf], or edids in [sets.cs_mato]"
         }

@@ -62,10 +62,23 @@ pub fn set_id(output_root: &Path, key: &str) -> String {
 
 /// A set id as set keys hold it: '/'-separated, Unicode lower case, no leading or trailing '/'.
 pub fn fold_id(id: &str) -> String {
+    #[cfg(feature = "test-hooks")]
+    ID_FOLDS.with(|n| n.set(n.get() + 1));
     id.replace('\\', "/")
         .to_lowercase()
         .trim_matches('/')
         .to_string()
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static ID_FOLDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: the ids folded on this thread so far, two for each comparison.
+#[cfg(feature = "test-hooks")]
+pub fn id_folds() -> u64 {
+    ID_FOLDS.with(std::cell::Cell::get)
 }
 
 /// Whether two set ids (or `[files]` keys) name the same thing, as the engine compares them.

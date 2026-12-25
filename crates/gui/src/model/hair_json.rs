@@ -7,6 +7,7 @@ use super::history::{normalized_records, one_regular_file, record_for, under_roo
 use super::sets::{slot_kind, views, SlotKind};
 use super::xpmf_json::data_rel;
 use super::{AppModel, TextureItem};
+use engine::api::EngineError;
 use engine::config::{Subtype, Target};
 use engine::manifest::{written_subtype, Manifest, ManifestEntry};
 use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
@@ -321,6 +322,9 @@ pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
     })
 }
 
+/// Files to look at, each with its set where that is known.
+pub(super) type Files = Vec<(Option<String>, PathBuf)>;
+
 impl PendingHair {
     /// The JSON files Review lists, relative to `root`.
     pub(super) fn expected(&self) -> Vec<String> {
@@ -330,18 +334,30 @@ impl PendingHair {
 
     /// Each JSON the export can write as far as the disk tells before the run, with its set (Note PX): those Review lists,
     /// and that of each normal on disk with a packed flow, one only the manifest names included. A normal that can't be
-    /// read counts, since the run can still read it.
-    pub(super) fn foreseen(&self) -> Vec<(Option<String>, PathBuf)> {
-        let entries = Manifest::at(&self.manifest_root).read().unwrap_or_default();
+    /// read counts, since the run can still read it. `Ok(None)` when `stopped` says so, which is asked before each normal.
+    /// `Err` when the manifest can't be read, in the engine's words for it.
+    pub(super) fn foreseen(
+        &self,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Option<Files>, EngineError> {
+        let manifest = Manifest::at(&self.manifest_root);
+        let failed = |e| EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()));
+        let entries = manifest.read().map_err(failed)?;
         let recorded = self.recorded_packed(&entries);
-        let packed = |r: &HairRow| {
-            let on_disk = self.on_disk(&entries, &r.normal);
-            matches!(on_disk, Ok(Some(Subtype::HairNormalFlow)) | Err(_))
-        };
-        let rows = self.rows.iter().chain(&recorded);
-        rows.filter(|r| r.expected || packed(r))
-            .map(|r| (r.set.as_deref().map(str::to_owned), r.json.clone()))
-            .collect()
+        let mut out = vec![];
+        for r in self.rows.iter().chain(&recorded) {
+            if !r.expected {
+                if stopped() {
+                    return Ok(None);
+                }
+                let on_disk = self.on_disk(&entries, &r.normal);
+                if !matches!(on_disk, Ok(Some(Subtype::HairNormalFlow)) | Err(_)) {
+                    continue;
+                }
+            }
+            out.push((r.set.as_deref().map(str::to_owned), r.json.clone()));
+        }
+        Ok(Some(out))
     }
 
     /// The refusal of each JSON that can't name its flow map, with that map's output (Note PX).

@@ -5,15 +5,15 @@ use super::pbr_export::file_name_problem;
 use super::rename::lower;
 use super::sets::{is_pbr_landscape, views, SetView, SlotFill, SlotKind};
 use super::AppModel;
-use crate::sets_doc::SetEntry;
+use crate::sets_doc::{first_entries, SetEntry};
 use engine::config::Target;
 use engine::derive::vanilla_rel;
 use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
 use engine::policy::ResolvedJob;
-use engine::sets::same_id;
+use engine::sets::{fold_id, same_id};
 use engine::shader::Shader;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// The vendored schema's `$id`, written as `$schema` (XPMF ignores it; editors use it).
@@ -227,22 +227,67 @@ fn empty(v: &Value) -> bool {
 /// Why a profile without a record to name is not written.
 pub(super) const NO_EDIDS: &str = "no editorIds";
 
+/// Of a file name, before the other sets whose profile has it.
+pub(super) const CLASH: &str = "is also the file of";
+
 /// The set's profile (X2-X9): the block's values over the defaults from the set, null and empty values dropped,
 /// `specularMult` dropped while `pbr` is on. `Err` is the export note.
 pub fn profile(m: &AppModel, set: &SetEntry) -> Result<Map<String, Value>, String> {
-    profile_in(m, &views(m), set, false)
+    profile_in(m, &Index::new(&views(m), &[]), set, false)
 }
 
-/// `profile` with the set views computed once by the caller (`prepare`). `vanilla`: the copy for the Also export's
+/// What a profile looks up by the id of a set or the name of a file.
+struct Index<'a> {
+    /// The sets with a file, by folded id.
+    views: HashMap<String, &'a SetView>,
+    /// The landscape sets with a profile by its file name, those outside the run too. Other sets write nothing, so they
+    /// cannot clash (M2).
+    owners: HashMap<String, Vec<&'a str>>,
+}
+
+impl<'a> Index<'a> {
+    fn new(views: &'a [SetView], entries: &'a [SetEntry]) -> Self {
+        let mut by_id: HashMap<String, &SetView> = HashMap::new();
+        for v in views.iter().filter(|v| !v.members.is_empty()) {
+            by_id.entry(fold_id(&v.id)).or_insert(v);
+        }
+        let mut owners: HashMap<String, Vec<&str>> = HashMap::new();
+        for e in first_entries(entries).filter(|e| e.xpmf.is_some()) {
+            let view = by_id.get(&fold_id(&e.id));
+            let name = file_name(&e.id)
+                .ok()
+                .filter(|_| view.is_some_and(|v| is_landscape(v)));
+            if let Some(name) = name {
+                owners.entry(name).or_default().push(&e.id);
+            }
+        }
+        Index {
+            views: by_id,
+            owners,
+        }
+    }
+
+    fn view(&self, id: &str) -> Option<&'a SetView> {
+        self.views.get(&fold_id(id)).copied()
+    }
+
+    /// The other sets whose profile is the file `name`, `e`'s.
+    fn others(&self, e: &SetEntry, name: &str) -> Vec<&'a str> {
+        let all = self.owners.get(name).into_iter().flatten().copied();
+        all.filter(|o| !same_id(o, &e.id)).collect()
+    }
+}
+
+/// `profile` with the index built once by the caller (`prepare`). `vanilla`: the copy for the Also export's
 /// Vanilla folder (Note GI27): `pbr` is false whatever the block says, so `specularMult` stays, and the default
 /// textures are the Vanilla folder's files.
 fn profile_in(
     m: &AppModel,
-    vs: &[SetView],
+    sets: &Index,
     set: &SetEntry,
     vanilla: bool,
 ) -> Result<Map<String, Value>, String> {
-    let mut doc = defaults_in(m, vs, set, vanilla)?;
+    let mut doc = defaults_in(m, sets, set, vanilla)?;
     if let Some(b) = &set.xpmf {
         // R13: an empty `name` or `editorIds` is unset, so the default above stays. Other empty keys drop the
         // default below (`noiseTexture = ""` is the game's own).
@@ -270,14 +315,11 @@ fn profile_in(
 /// and the textures of filled slots. `profile` lays the block over these; the card shows them greyed.
 fn defaults_in(
     m: &AppModel,
-    vs: &[SetView],
+    sets: &Index,
     set: &SetEntry,
     vanilla: bool,
 ) -> Result<Map<String, Value>, String> {
-    let Some(v) = vs
-        .iter()
-        .find(|v| same_id(&v.id, &set.id) && !v.members.is_empty())
-    else {
+    let Some(v) = sets.view(&set.id) else {
         return Err(format!("{}: no files; XPMF profile not written", set.id));
     };
     if !is_landscape(v) {
@@ -331,15 +373,16 @@ pub fn card_values(m: &AppModel, set: &str) -> std::sync::Arc<CardValues> {
             let vs = views(m);
             let none = || Err(format!("{set}: no such set"));
             let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+            let sets = Index::new(&vs, &entries);
             std::sync::Arc::new(match entries.iter().find(|e| same_id(&e.id, set)) {
                 Some(e) => {
-                    let profile = profile_in(m, &vs, e, false);
+                    let profile = profile_in(m, &sets, e, false);
                     CardValues {
-                        defaults: defaults_in(m, &vs, e, false),
+                        defaults: defaults_in(m, &sets, e, false),
                         refusal: profile
                             .as_ref()
                             .ok()
-                            .and_then(|doc| refusal(&vs, &entries, e, doc).err()),
+                            .and_then(|doc| refusal(&sets, e, doc).err()),
                         profile,
                     }
                 }
@@ -388,15 +431,10 @@ pub fn skipped_edids(m: &AppModel) -> Vec<(String, String, String)> {
         .flat_map(|b| b.edids.iter().map(|x| x.to_lowercase()))
         .collect();
     let vs = views(m);
+    let sets = Index::new(&vs, &entries);
     let mut out = vec![];
-    for (i, e) in entries.iter().enumerate() {
-        if e.xpmf.is_none() || entries[..i].iter().any(|o| same_id(&o.id, &e.id)) {
-            continue;
-        }
-        let (Ok(p), Some(v)) = (
-            profile_in(m, &vs, e, false),
-            vs.iter().find(|v| same_id(&v.id, &e.id)),
-        ) else {
+    for e in first_entries(&entries).filter(|e| e.xpmf.is_some()) {
+        let (Ok(p), Some(v)) = (profile_in(m, &sets, e, false), sets.view(&e.id)) else {
             continue;
         };
         if p.get("pbr") != Some(&json!(true)) {
@@ -453,6 +491,8 @@ pub struct PendingXpmf {
     pub sets: BTreeMap<String, String>,
     /// The sets a refusal leaves without a file; the Vanilla folder's are in the main one's list.
     pub omissions: Vec<Omission>,
+    /// The sets of each file name more than one set has; the first is in the run.
+    pub clashes: BTreeMap<String, Vec<String>>,
     /// Refused profiles, for the export report.
     pub notes: Vec<String>,
     /// Paths of refused files (already noted): not orphans, and their record stays.
@@ -489,46 +529,15 @@ fn vanilla_keeps(m: &AppModel, v: &SetView) -> bool {
         })
 }
 
-/// The other landscape sets with a profile whose file name is `name`, `e`'s. Sets that are not landscape write nothing,
-/// so they cannot clash (M2).
-pub(super) fn name_clashes<'a>(
-    vs: &[SetView],
-    entries: &'a [SetEntry],
-    e: &SetEntry,
-    name: &str,
-) -> Vec<&'a str> {
-    let landscape = |id: &str| {
-        vs.iter()
-            .any(|v| same_id(&v.id, id) && !v.members.is_empty() && is_landscape(v))
-    };
-    entries
-        .iter()
-        .enumerate()
-        .filter(|(i, o)| {
-            o.xpmf.is_some()
-                && !same_id(&o.id, &e.id)
-                && !entries[..*i].iter().any(|x| same_id(&x.id, &o.id))
-                && file_name(&o.id).is_ok_and(|n| n == name)
-                && landscape(&o.id)
-        })
-        .map(|(_, o)| o.id.as_str())
-        .collect()
-}
-
 /// What refuses a built profile `doc` of `e` (M1; `prepare` and the card both ask): a file name that folds like another
 /// landscape set's, then the schema. `Ok` is the file's text.
-fn refusal(
-    vs: &[SetView],
-    entries: &[SetEntry],
-    e: &SetEntry,
-    doc: &Map<String, Value>,
-) -> Result<String, String> {
+fn refusal(sets: &Index, e: &SetEntry, doc: &Map<String, Value>) -> Result<String, String> {
     let name =
         file_name(&e.id).map_err(|why| format!("{}: XPMF profile not written: {why}", e.id))?;
-    let others = name_clashes(vs, entries, e, &name);
+    let others = sets.others(e, &name);
     if !others.is_empty() {
         return Err(format!(
-            "{}: XPMF profile not written: {name} is also the file of {}",
+            "{}: XPMF profile not written: {name} {CLASH} {}",
             e.id,
             others.join(" and ")
         ));
@@ -553,12 +562,8 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
     let doc = m.sets_doc.as_ref()?;
     let entries = doc.entries();
     // The first entry with an id decides, as in cm_json. Note HF9: only a set in the run writes its profile.
-    let blocks: Vec<&SetEntry> = entries
-        .iter()
-        .enumerate()
-        .filter(|(i, e)| e.xpmf.is_some() && !entries[..*i].iter().any(|o| same_id(&o.id, &e.id)))
-        .map(|(_, e)| e)
-        .filter(|e| m.in_run_id(&e.id))
+    let blocks: Vec<&SetEntry> = first_entries(&entries)
+        .filter(|e| e.xpmf.is_some() && m.in_run_id(&e.id))
         .collect();
     let scoped = !m.reports_orphans();
     let mut p = PendingXpmf {
@@ -579,6 +584,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
         return (!doc.xpmf_shas().is_empty()).then_some(p);
     }
     let vs = views(m);
+    let sets = Index::new(&vs, &entries);
     // XPMF accepts any slashes and case (schema `texture`), so a typed path is compared to the outputs folded.
     // shortcut: a typed path without its `textures/` or `.dds` is not matched to an output (so not checked); fold
     // those too if users type them.
@@ -615,8 +621,8 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
         let rel = format!("{FOLDER}/{name}");
         // The profile built for one folder, its text, and the texture paths among the outputs of that folder.
         let build = |vanilla: bool, outputs: &BTreeMap<String, String>| {
-            let doc = profile_in(m, &vs, e, vanilla)?;
-            let text = refusal(&vs, &entries, e, &doc)?;
+            let doc = profile_in(m, &sets, e, vanilla)?;
+            let text = refusal(&sets, e, &doc)?;
             let own: Vec<String> = TEXTURES
                 .iter()
                 .filter_map(|(k, _)| doc.get(*k)?.as_str())
@@ -625,10 +631,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
             Ok::<_, String>((text, own))
         };
         // The set gets a copy in the Vanilla folder (when the tick is on).
-        let keeps = || {
-            vs.iter()
-                .any(|v| same_id(&v.id, &e.id) && vanilla_keeps(m, v))
-        };
+        let keeps = || sets.view(&e.id).is_some_and(|v| vanilla_keeps(m, v));
         let skipped = m.also_skipped(&e.id);
         let copy = !skipped && keeps();
         let copy_skipped = for_export && skipped && p.vanilla.is_some() && keeps();
@@ -653,6 +656,11 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
                 }
                 if for_export {
                     p.omissions.push(refuse(&note));
+                    if note.contains(CLASH) {
+                        let all = std::iter::once(&*e.id).chain(sets.others(e, &name));
+                        let all = || all.map(str::to_string).collect();
+                        p.clashes.entry(name).or_insert_with(all);
+                    }
                 }
                 p.notes.push(note);
                 continue;

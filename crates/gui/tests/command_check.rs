@@ -759,7 +759,20 @@ fn a_failed_plan_is_the_one_block() {
         panic!("{said:#?}");
     };
     assert!(one.text.starts_with("Planning failed: "), "{one:?}");
+    has(
+        &one.fix,
+        &[
+            "Restore the project folder",
+            "current path",
+            &root.display().to_string(),
+        ],
+    );
+    assert!(!one.fix.contains("sdc.toml"), "{one:?}");
     assert!(said.questions.is_empty());
+    std::fs::rename(&moved, &root).unwrap();
+    m.replan();
+    idle_long(&mut m);
+    assert_eq!(look_at(d.path(), &m).1.blocks, []);
 }
 
 #[test]
@@ -1436,27 +1449,33 @@ fn every_file_of_the_finishers_is_looked_at() {
     assert_eq!(at, [false, true], "{seen:#?}");
 }
 
-/// A packed normal of an earlier export whose texture is gone: only the manifest names it, and the export writes its JSON.
-#[test]
-fn a_hair_json_only_the_manifest_names_is_looked_at() {
-    let d = tempfile::tempdir().unwrap();
-    let mut m = crate::hair_json::project(d.path(), true);
+/// A project whose packed normal of an earlier export has lost its texture and its record, so only the manifest names it,
+/// and the JSON of that normal. `sets`: more of `sdc-project.toml`.
+fn lost_hair(d: &Path, sets: &str) -> (PathBuf, PathBuf) {
+    let mut m = crate::hair_json::project(d, true);
     crate::file_outcomes::export(&mut m);
     let root = saved(m);
-    let json = d.path().join("export/textures/hair/x_n.json");
+    let json = d.join("export/textures/hair/x_n.json");
     assert!(json.is_file(), "guard");
-    // Without its record too, so the manifest alone is left.
     std::fs::remove_file(root.join("_sdc/generated.json")).unwrap();
-    let toml = root.join("sdc-project.toml");
-    std::fs::write(
-        &toml,
-        project("export_folder", &d.path().join("export"), ""),
-    )
-    .unwrap();
+    let text = project("export_folder", &d.join("export"), "") + sets;
+    std::fs::write(root.join("sdc-project.toml"), text).unwrap();
     for file in ["x.png", "x_n.png", "x_flow.png"] {
         std::fs::remove_file(root.join("hair").join(file)).unwrap();
     }
     support::flat(&root.join("hair/y_n.png"));
+    (root, json)
+}
+
+/// Two editor IDs, whose files are looked at before the hair.
+const TWO_EDIDS: &str =
+    "\n[[sets]]\nid = \"hair/y\"\n[sets.cs_txst]\nedids = [\"A\", \"B\"]\nstatics = \"always\"\n";
+
+/// The export writes the JSON of a normal that only the manifest names.
+#[test]
+fn a_hair_json_only_the_manifest_names_is_looked_at() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, json) = lost_hair(d.path(), "");
     let (seen, _) = look(d.path(), &root, None);
     let hair: Vec<_> = seen
         .json
@@ -1473,6 +1492,161 @@ fn a_hair_json_only_the_manifest_names_is_looked_at() {
     assert!(seen.json.iter().all(|f| f.kind != FileKind::Hair));
 }
 
+/// A table in another spelling is applied after the one of the file's own name, so an answer beside it changes nothing.
+/// Catches a fix that names the table by the texture's key.
+#[test]
+fn an_answer_goes_to_the_table_that_decides() {
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[files.\"textures/a/room_e.png\"]\nsubtype = \"cubemap\"\nallow = [\"DIM-NPOT\"]\n";
+    let root = small(d.path(), toml, "");
+    support::colour(&root.join("textures/a/Room_e.png"), 9);
+    let out = d.path().join("out");
+    let (_, said) = look(d.path(), &root, Some(&out));
+    let [one] = &said.questions[..] else {
+        panic!("{said:#?}");
+    };
+    has(&one.text, &["textures/a/Room_e.png"]);
+    has(
+        &one.fix,
+        &["[files.\"textures/a/room_e.png\"]", "subtype = \"<type>\""],
+    );
+    let answer = toml.replace("cubemap", "diffuse");
+    std::fs::write(root.join("sdc.toml"), answer).unwrap();
+    assert_eq!(look(d.path(), &root, Some(&out)).1.questions, []);
+}
+
+/// An acknowledgement joins those the table has. Catches an `allow` that drops them, so that their question comes back.
+#[test]
+fn an_acknowledgement_keeps_the_others() {
+    let d = tempfile::tempdir().unwrap();
+    let head = "[files.\"textures/a/room.png\"]\nsubtype = \"diffuse\"\n";
+    let root = small(d.path(), &format!("{head}allow = [\"DIM-NPOT\"]\n"), "");
+    let img = image::RgbImage::from_fn(3, 3, |x, y| image::Rgb([x as u8 * 80, y as u8 * 80, 9]));
+    img.save(root.join("textures/a/room.png")).unwrap();
+    let out = d.path().join("out");
+    let (_, said) = look(d.path(), &root, Some(&out));
+    let [one] = &said.questions[..] else {
+        panic!("{said:#?}");
+    };
+    let allow = "allow = [\"DIM-NPOT\", \"DIM-SMALL\"]";
+    has(&one.fix, &[allow]);
+    std::fs::write(root.join("sdc.toml"), format!("{head}{allow}\n")).unwrap();
+    assert_eq!(look(d.path(), &root, Some(&out)).1.questions, []);
+}
+
+/// `σ` and `ς` are two editor IDs and one path. Catches the remedy of a borrowed copy for a file nobody borrows.
+#[test]
+fn two_json_files_on_one_path_name_their_own_key() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_ready(d.path());
+    for (set, edid) in [(ROCK, "σ"), ("landscape/leaf", "ς")] {
+        m.add_cs_block(set, Kind::Txst);
+        m.set_cs_edids(set, Kind::Txst, &[edid.into()]);
+        m.set_cs_statics(set, Statics::Always);
+    }
+    let root = saved(m);
+    let one = block(d.path(), &root);
+    assert_eq!(BTreeSet::from_iter(&one.sets).len(), 2, "{one:?}");
+    has(
+        &one.fix,
+        &["edids in [sets.cs_txst]", ROCK, "landscape/leaf"],
+    );
+    assert!(!one.fix.contains("[sets.borrow]"), "{one:?}");
+    let toml = root.join("sdc-project.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, text.replace('ς', "other")).unwrap();
+    assert_eq!(look(d.path(), &root, None).1.blocks, []);
+}
+
+/// The CS block gives the entry its glint, so `glint_on` beside it changes nothing. Catches a fix that names it.
+#[test]
+fn a_glint_clash_names_the_key_that_decides() {
+    for in_block in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::pbr_ready(d.path());
+        m.set_json_value(ROCK, "hair", Some(json!(true)));
+        if in_block {
+            m.add_cs_block(ROCK, Kind::Txst);
+            m.set_cs_statics(ROCK, Statics::Always);
+            m.set_cs_value(
+                ROCK,
+                Kind::Txst,
+                "glintParameters.enabled",
+                Some(json!(true)),
+            );
+        } else {
+            m.set_json_value(ROCK, "glint_on", Some(json!(true)));
+        }
+        let root = saved(m);
+        let one = block(d.path(), &root);
+        let named = one
+            .fix
+            .contains("glintParameters.enabled = false in [sets.cs_txst]");
+        assert_eq!(named, in_block, "{one:?}");
+        assert_eq!(one.fix.contains("glint_on = false"), !in_block, "{one:?}");
+        let toml = root.join("sdc-project.toml");
+        let mut doc: toml::Table = std::fs::read_to_string(&toml).unwrap().parse().unwrap();
+        let sets = doc["sets"].as_array_mut().unwrap();
+        let set = sets.iter_mut().find(|s| s["id"].as_str() == Some(ROCK));
+        let set = set.unwrap().as_table_mut().unwrap();
+        if in_block {
+            let glint = toml::toml! { enabled = false };
+            let block = set["cs_txst"].as_table_mut().unwrap();
+            block.insert("glintParameters".into(), glint.into());
+        } else {
+            set.insert("glint_on".into(), false.into());
+        }
+        std::fs::write(&toml, doc.to_string()).unwrap();
+        assert_eq!(look(d.path(), &root, None).1.blocks, []);
+    }
+}
+
+/// The work of a look and its check over `n` sets, with a profile each or none: ids folded, two for a comparison.
+fn folds(n: usize, xpmf: bool) -> u64 {
+    use std::fmt::Write;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("mods/Mod");
+    let mut sets = String::new();
+    let px = image::RgbImage::from_fn(4, 4, |x, y| image::Rgb([x as u8 * 60, y as u8 * 60, 9]));
+    std::fs::create_dir_all(root.join("textures/landscape")).unwrap();
+    for i in 0..n {
+        let id = format!("textures/landscape/r{i:04}");
+        px.save(root.join(format!("{id}.png"))).unwrap();
+        writeln!(sets, "[[sets]]\nid = \"{id}\"\nshader = \"landscape\"").unwrap();
+        if xpmf {
+            writeln!(sets, "[sets.xpmf]\neditorIds = [\"R{i}\"]").unwrap();
+        }
+    }
+    let toml = "[files.\"textures/landscape/*\"]\nsubtype = \"diffuse\"\nallow = [\"DIM-SMALL\"]\n";
+    std::fs::write(root.join("sdc.toml"), toml).unwrap();
+    std::fs::write(root.join("sdc-project.toml"), sets).unwrap();
+    let m = headless(&root, Some(&d.path().join("out")));
+    let before = engine::sets::id_folds();
+    let seen = inspect(&m, &CancelToken::default()).unwrap();
+    let said = check(&m, &seen);
+    let folds = engine::sets::id_folds() - before;
+    assert_eq!(
+        (said.usage, &said.blocks[..], seen.outputs.len()),
+        (None, &[][..], n)
+    );
+    let profiles = seen.json.iter().filter(|f| f.kind == FileKind::Xpmf);
+    assert_eq!(profiles.count(), if xpmf { n } else { 0 });
+    folds
+}
+
+/// The check asks each set a fixed number of questions. Catches a search through every set for every set.
+#[test]
+fn the_check_of_many_sets_is_linear() {
+    for xpmf in [false, true] {
+        let (few, many) = (folds(100, xpmf), folds(1_000, xpmf));
+        eprintln!("xpmf {xpmf}: {few} folds at 100 sets, {many} at 1,000");
+        assert!(
+            many <= few * 11,
+            "xpmf {xpmf}: {few} at 100, {many} at 1,000"
+        );
+    }
+}
+
 /// Named and left alone: they change neither the blocks nor the questions.
 #[test]
 fn waiting_edits_and_mesh_drafts_are_named() {
@@ -1482,11 +1656,14 @@ fn waiting_edits_and_mesh_drafts_are_named() {
     let (toml, project) = (root.join("sdc.toml"), root.join("sdc-project.toml"));
     let text = std::fs::read_to_string(&toml).unwrap();
     let (edits, _) = write_recovery_one(&toml, &format!("{text}# not saved\n")).unwrap();
-    // The newest holds nothing new, and the one before it does.
-    let same = std::fs::read_to_string(&project).unwrap();
-    write_recovery_one(&project, &format!("{same}# mine\n")).unwrap();
+    // An export reads past this key, and a backup that has it too holds nothing new.
+    let same = std::fs::read_to_string(&project).unwrap() + "\n[[sets]]\nid = \"b\"\nmade_up = 1\n";
+    std::fs::write(&project, &same).unwrap();
+    // The two newest hold nothing the window would restore, and the one before them does.
+    write_recovery_one(&project, &format!("{same}shader = \"pbr\" # mine\n")).unwrap();
     write_recovery_one(&project, &same).unwrap();
-    // The second one moved the first to another name.
+    write_recovery_one(&project, &format!("{same}# a comment\n")).unwrap();
+    // Each one moved the one before it to another name.
     let files = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().path());
     let mut mine = files.filter(|p| {
         let text = std::fs::read_to_string(p).unwrap_or_default();
@@ -1498,7 +1675,10 @@ fn waiting_edits_and_mesh_drafts_are_named() {
     std::fs::write(&nif, b"x = 1\n").unwrap();
     std::fs::write(nif.with_file_name("a.txt"), b"").unwrap();
     let (_, said) = look(d.path(), &root, None);
-    assert_eq!(said.recovery, [edits.clone(), older]);
+    assert_eq!(said.recovery, [edits.clone(), older.clone()]);
+    std::fs::remove_file(older).unwrap();
+    let left = look(d.path(), &root, None).1.recovery;
+    assert_eq!(left, std::slice::from_ref(&edits));
     assert_eq!(said.nif_drafts, [nif]);
     assert_eq!((said.usage, said.blocks), (None, vec![]));
     assert_eq!(said.recovery_unread, Vec::<PathBuf>::new());
@@ -1552,4 +1732,82 @@ fn a_cancel_ends_the_look() {
     let before = disk(d.path());
     assert!(inspect(&m, &cancel).is_err());
     assert_eq!(disk(d.path()), before);
+}
+
+/// Cancelled between two files: the next one is not read, whatever it is for. Catches a loop that asks only before it
+/// starts, and one that reads the hair normals to the end.
+#[test]
+fn a_cancel_during_the_look_reads_no_further_file() {
+    use sdc_gui::model::{hot_calls, Hot};
+    use std::cell::Cell;
+    thread_local! {
+        static LOOKS: Cell<usize> = const { Cell::new(0) };
+        static LAST: Cell<usize> = const { Cell::new(0) };
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (root, _) = lost_hair(d.path(), TWO_EDIDS);
+    // Where the look ends when it is cancelled before its file last, and the hair normals it has read by then.
+    let run = |last: usize| {
+        let mut m = headless(&root, None);
+        m.before_look = Some(|m| {
+            LOOKS.set(LOOKS.get() + 1);
+            if LOOKS.get() == LAST.get() {
+                m.export_mode.as_ref().unwrap().cancel.cancel();
+            }
+        });
+        LOOKS.set(0);
+        LAST.set(last);
+        let cancel = m.export_mode.as_ref().unwrap().cancel.clone();
+        let normals = hot_calls(Hot::HairFileReads);
+        let done = inspect(&m, &cancel);
+        (
+            done.is_ok(),
+            LOOKS.get(),
+            hot_calls(Hot::HairFileReads) - normals,
+            m,
+        )
+    };
+    let (done, all, normals, m) = run(0);
+    assert!(done);
+    // The two editor IDs, the normal and its JSON.
+    assert!(
+        all >= 4 && normals == 1,
+        "guard: {all} looks, {normals} normals"
+    );
+    let nif = root.join("_sdc/nif-edits/a.nif.sdc-nifedit.toml");
+    std::fs::create_dir_all(nif.parent().unwrap()).unwrap();
+    std::fs::write(&nif, b"x = 1\n").unwrap();
+    assert_eq!(check(&m, &Inspected::default()).nif_drafts, [nif]);
+    for last in 1..=all {
+        let (done, looks, normals, m) = run(last);
+        assert_eq!((done, looks), (false, last));
+        assert_eq!(normals, u64::from(last == all), "{last} of {all}");
+        assert_eq!(
+            check(&m, &Inspected::default()).nif_drafts,
+            Vec::<PathBuf>::new()
+        );
+    }
+}
+
+/// The hair normals are known by the records of the folder. Catches records that can't be read taken for none.
+#[test]
+fn hair_without_readable_records_is_a_block() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, _) = lost_hair(d.path(), TWO_EDIDS);
+    let mut m = headless(&root, None);
+    // After the engine's own look, which reads the same file.
+    m.before_look = Some(|m| {
+        let records = m.output_root().join("textures/_sdc/manifest.jsonl");
+        if records.is_file() {
+            std::fs::remove_file(&records).unwrap();
+            std::fs::create_dir(&records).unwrap();
+        }
+    });
+    let seen = inspect(&m, &CancelToken::default()).unwrap();
+    let said = check(&m, &seen);
+    let [one] = &said.blocks[..] else {
+        panic!("{said:#?}");
+    };
+    has(&one.text, &["manifest.jsonl"]);
+    has(&one.fix, &["-o, or export_folder"]);
 }

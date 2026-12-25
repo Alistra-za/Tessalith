@@ -110,8 +110,8 @@ pub(crate) fn block_of(t: &dyn TableLike) -> CmBlock {
 }
 
 use super::AppModel;
-use crate::sets_doc::{SetEntry, SetsDoc};
-use engine::sets::same_id;
+use crate::sets_doc::{first_entries, SetEntry, SetsDoc};
+use engine::sets::{fold_id, same_id};
 
 impl AppModel {
     /// Set `set`'s `[sets.cm]` block, as the document holds it.
@@ -165,7 +165,7 @@ use super::cs_pbr::floats;
 use super::sets::{views, SetView};
 use engine::config::Subtype;
 use engine::shader::Shader;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The schema's `$id`, written as `$schema` (D6). PGPatcher ignores it; editors use it.
 pub const SCHEMA_URL: &str =
@@ -273,7 +273,8 @@ pub fn targets(m: &AppModel) -> Vec<CmTarget> {
     }
     // Ruling C5: one parse of the document for every target.
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
-    refuse_clashes(&mut out, |s| exports(&entries, s));
+    let exporting = exporting_ids(&entries);
+    refuse_clashes(&mut out, |s| exporting.contains(&fold_id(s)));
     out
 }
 
@@ -288,16 +289,12 @@ pub fn exports(entries: &[SetEntry], set: &str) -> bool {
 /// The folded ids of the sets `exports` says export: the first entry of an id decides, so a later duplicate never
 /// makes a set export.
 pub fn exporting_ids(entries: &[SetEntry]) -> std::collections::HashSet<String> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out = std::collections::HashSet::new();
-    for e in entries {
-        let id = engine::sets::fold_id(&e.id);
-        if seen.insert(id.clone()) && e.cm.as_ref().is_some_and(|b| b.export) {
-            out.insert(id);
-        }
-    }
-    out
+    first_entries(entries)
+        .filter(|e| e.cm.as_ref().is_some_and(|b| b.export))
+        .map(|e| fold_id(&e.id))
+        .collect()
 }
+
 /// Refuses the targets of exporting sets that share a path with another exporting target. The planner never gives
 /// two outputs one path, so this guards hand edits and future planner changes.
 pub fn refuse_clashes(out: &mut [CmTarget], exporting: impl Fn(&str) -> bool) {
@@ -355,16 +352,17 @@ pub fn prepare(m: &AppModel) -> Option<PendingCm> {
 pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCm> {
     let entries = m.sets_doc.as_ref()?.entries();
     let ts = targets(m);
+    let mut by_set: HashMap<String, Vec<&CmTarget>> = HashMap::new();
+    for t in &ts {
+        by_set.entry(fold_id(&t.set)).or_default().push(t);
+    }
     let mut p = PendingCm {
         root: m.output_root(),
         scoped: !m.reports_orphans(),
         ..Default::default()
     };
-    for (i, e) in entries.iter().enumerate() {
-        // The first entry with an id decides, as in `exports`. Note HF9: only a set in the run writes its file.
-        if entries[..i].iter().any(|f| same_id(&f.id, &e.id)) || !m.in_run_id(&e.id) {
-            continue;
-        }
+    // Note HF9: only a set in the run writes its file.
+    for e in first_entries(&entries).filter(|e| m.in_run_id(&e.id)) {
         let Some(b) = e.cm.as_ref().filter(|b| b.export) else {
             continue;
         };
@@ -374,7 +372,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCm> {
                 e.id
             ));
         }
-        let mine: Vec<&CmTarget> = ts.iter().filter(|t| same_id(&t.set, &e.id)).collect();
+        let mine = by_set.remove(&fold_id(&e.id)).unwrap_or_default();
         let refuse = |why: String| Omission::failure(FileKind::ComplexMaterial, &e.id, why);
         if mine.is_empty() {
             p.partial = true;

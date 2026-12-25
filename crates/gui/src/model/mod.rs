@@ -438,6 +438,23 @@ pub fn hot_calls(h: Hot) -> u64 {
     HOT.with(|c| c[h as usize].get())
 }
 
+/// What the recovery `rec` of the document `path` holds that `text`, the document as it was read, lacks, and the retired
+/// keys it held (Note IO1). `sets`: it is the sets document's, which compares by value, without those keys and the
+/// sidecar's hash records (Note PX).
+pub(crate) fn recovery_kind(
+    sets: Option<&crate::sets_doc::SetsDoc>,
+    rec: &crate::crash_log::RecoveryFound,
+    path: &Path,
+    text: &str,
+) -> (crate::crash_log::Recovery, Vec<&'static str>) {
+    use crate::crash_log::Recovery;
+    match sets.and_then(|s| s.recovered_text(text, &rec.text)) {
+        Some((Some(clean), keys)) => (Recovery::Pending(clean), keys),
+        Some((None, keys)) => (Recovery::Empty, keys),
+        None => (rec.kind(path, Some(text)), vec![]),
+    }
+}
+
 pub struct ResolvedSelection {
     pub selection: Selection,
     pub target: Option<SetTarget>,
@@ -1708,6 +1725,9 @@ pub struct AppModel {
     pub hold_plan_results: bool,
     #[cfg(feature = "test-hooks")]
     pub before_export_worker: Option<fn(&AppModel)>,
+    /// Tests: runs before each file `command::inventory::inspect` reads itself.
+    #[cfg(feature = "test-hooks")]
+    pub before_look: Option<fn(&AppModel)>,
     /// Tests: runs once, when the engine is done and before the first JSON or copy.
     #[cfg(feature = "test-hooks")]
     pub before_finishers: Option<export_mode::TestHook>,
@@ -2072,6 +2092,8 @@ impl AppModel {
             hold_plan_results: false,
             #[cfg(feature = "test-hooks")]
             before_export_worker: None,
+            #[cfg(feature = "test-hooks")]
+            before_look: None,
             #[cfg(feature = "test-hooks")]
             before_finishers: None,
             #[cfg(feature = "test-hooks")]
@@ -7037,26 +7059,12 @@ impl AppModel {
             // An empty recovery goes alone (FS-C105), and discovery runs again so the next older one is offered in this
             // load: a Save before the next open removes every indexed recovery, unseen ones included.
             while let Some(rec) = next.take() {
-                // The sets document (index 1) compares by value, without the retired keys and the sidecar's hash records:
-                // a recovery that differs by them alone is empty like an equal one (Notes IO1, PX).
-                let recovered = self
-                    .sets_doc
-                    .as_ref()
-                    .filter(|_| i == 1)
-                    .and_then(|s| s.recovered_text(&rec.text));
-                let kind = match &recovered {
-                    Some((Some(clean), _)) => Recovery::Pending(clean.clone()),
-                    Some((None, _)) => Recovery::Empty,
-                    None => rec.kind(&path, Some(&doc_text)),
-                };
-                if let Some((_, keys)) = &recovered {
-                    if kind == Recovery::Empty {
-                        if let Some(s) = self.sets_doc.as_mut() {
-                            s.add_dropped_keys(keys);
-                        }
-                    } else {
-                        recovered_keys.clone_from(keys);
-                    }
+                let sets = self.sets_doc.as_ref().filter(|_| i == 1);
+                let (kind, keys) = recovery_kind(sets, &rec, &path, &doc_text);
+                if kind != Recovery::Empty {
+                    recovered_keys.extend(keys);
+                } else if let Some(s) = self.sets_doc.as_mut() {
+                    s.add_dropped_keys(&keys);
                 }
                 match kind {
                     Recovery::Pending(t) => *slot = Some((t, rec)),

@@ -630,11 +630,7 @@ fn set_blocks(m: &AppModel, v: &SetView) -> Vec<ExportIssue> {
                     feature_key(b).trim_end_matches("_on")
                 );
                 // P26, owner 2026-11-04 (Note FN5): the row offers to turn off either one.
-                let toml = format!(
-                    "set {} = false or {} = false",
-                    feature_key(f),
-                    feature_key(b)
-                );
+                let toml = format!("set {} or {}", off_key(m, v, f), off_key(m, v, b));
                 out.push(ExportIssue {
                     fix: Some(Fix::FeatureClash(v.id.clone(), f, b)),
                     ..issue(v, text, toml)
@@ -667,6 +663,15 @@ fn set_blocks(m: &AppModel, v: &SetView) -> Vec<ExportIssue> {
         }
     }
     out
+}
+
+/// What turns the feature `f` of `v` off. A Community Shaders block of the set gives the entry its glint and replaces the
+/// set's own key (`cs_pbr::overlay`).
+fn off_key(m: &AppModel, v: &SetView, f: Feature) -> String {
+    if f == Feature::Glint && m.cs_block(&v.id, super::cs_pbr::Kind::Txst).is_some() {
+        return "glintParameters.enabled = false in [sets.cs_txst]".into();
+    }
+    format!("{} = false", feature_key(f))
 }
 
 fn path_lower(p: &std::path::Path) -> String {

@@ -581,6 +581,19 @@ impl AppModel {
         packed.then(|| self.row_owns(&item.key).ack_off)?
     }
 
+    /// The table of `sdc.toml` where a hand edit of the field `f` of `item` decides it: another texture's too when that one
+    /// has the last word (Note PX).
+    pub(super) fn hand_table(&self, item: &str, f: &str) -> String {
+        let table = self.project.as_ref().and_then(|doc| {
+            let tables = self.row_tables(item, f);
+            match tables.why(doc, f) {
+                Some(Off::Shared(t)) => Some(t),
+                _ => tables.table(doc, f),
+            }
+        });
+        table.unwrap_or_else(|| item.to_string())
+    }
+
     /// Why the row `field` of `item` takes no edit (`RowTables::why`), naming the entry in the way.
     pub(super) fn row_off(&self, item: &str, field: &str) -> Option<String> {
         let doc = self.project.as_ref()?;

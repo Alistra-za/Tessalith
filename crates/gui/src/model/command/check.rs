@@ -7,7 +7,7 @@ use super::super::pbr_export::{
 use super::super::review::{REVIEW_NOTHING, REVIEW_PLANNING};
 use super::super::sets::views;
 use super::super::target_mod::{overlaps, resolve_review_directory};
-use super::super::{also, cs_pbr, cs_pbr_export, xpmf_json, AppModel};
+use super::super::{also, cs_pbr, cs_pbr_export, recovery_kind, AppModel};
 use super::inventory::{Inspected, ObservedFile};
 use crate::crash_log::{discover, Recovery};
 use engine::codes::Code;
@@ -15,7 +15,7 @@ use engine::command_wire::{Issue, ScanState};
 use engine::inventory::{file_on_the_way, OutputState, PlannedOutput};
 use engine::outcome::FileKind;
 use engine::publish::path_key;
-use engine::sets::{same_id, set_id};
+use engine::sets::set_id;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -33,7 +33,7 @@ pub struct Checked {
     pub scan: ScanState,
 }
 
-/// Of a settled model with Review open; `seen` is what `inspect` said of it.
+/// Of a settled model with Review open; `seen` is what `inspect` said of it. A cancelled command gets a part of the lists.
 pub fn check(m: &AppModel, seen: &Inspected) -> Checked {
     let usage = usage(m);
     let (blocks, questions) = match usage {
@@ -45,7 +45,7 @@ pub fn check(m: &AppModel, seen: &Inspected) -> Checked {
     let (recovery, recovery_unread) = recoveries(m);
     let mut nif_drafts = vec![];
     if let Some(root) = &m.root {
-        drafts(&root.join("_sdc/nif-edits"), &mut nif_drafts);
+        drafts(m, &root.join("_sdc/nif-edits"), &mut nif_drafts);
     }
     nif_drafts.sort();
     Checked {
@@ -227,10 +227,17 @@ fn of_model(i: &ExportIssue) -> Issue {
 
 fn plan_failure(m: &AppModel) -> Issue {
     let said = Some(m.status_line.as_str()).filter(|s| s.starts_with("Planning failed"));
-    general(
-        said.unwrap_or("Planning failed"),
-        "Correct the file or the setting of sdc.toml it names",
-    )
+    let fix = match &m.root {
+        Some(root) if !root.is_dir() => format!(
+            "Restore the project folder {}, or give sdc export its current path",
+            root.display()
+        ),
+        _ if m.plan_exit_code == Some(2) => {
+            "Correct the file or the setting it names, and run sdc export again".into()
+        }
+        _ => "Make what it names readable and writable, and run sdc export again".into(),
+    };
+    general(said.unwrap_or("Planning failed"), fix)
 }
 
 fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
@@ -248,10 +255,10 @@ fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
     out.extend(failed_looks(seen));
     out.extend(blocked_files(seen));
     out.extend(records(m, seen));
-    out.extend(slot_clashes(m, seen));
-    out.extend(shared_paths(m, seen));
+    let slots = lost_slots(seen);
+    out.extend(slot_clashes(m, &slots));
+    out.extend(shared_paths(m, seen, &slots));
     out.extend(cs_pbr_clashes(m));
-    out.extend(xpmf_clashes(m));
     out.extend(seen.refused.iter().cloned());
     if out.is_empty() {
         if let Err(why) = m.review_gate() {
@@ -340,8 +347,8 @@ fn records(m: &AppModel, seen: &Inspected) -> Option<Issue> {
 struct Writer<'a> {
     set: &'a str,
     from: String,
-    /// An output of the engine; the finishers write the others.
-    output: bool,
+    /// The finisher that writes it; `None` for an output of the engine.
+    kind: Option<FileKind>,
     not_written: Option<&'a str>,
 }
 
@@ -366,8 +373,14 @@ fn file_key(m: &AppModel, file: &Path) -> String {
 /// The files that lost the one detail slot of their set to each other (Note GW1), by the set. The engine says that as it
 /// says a lost path, though each file has a path of its own.
 fn lost_slots(seen: &Inspected) -> BTreeMap<&str, BTreeSet<&Path>> {
-    let lost = |o: &&PlannedOutput| matches!(o.state, OutputState::Duplicate(_));
-    let lost: Vec<_> = seen.outputs.iter().filter(lost).collect();
+    // A texture of no set has no slot.
+    let lost =
+        |o: &&PlannedOutput| matches!(o.state, OutputState::Duplicate(_)) && !o.set.is_empty();
+    let mut by_set: BTreeMap<(u8, &str), Vec<(String, &PlannedOutput)>> = BTreeMap::new();
+    for o in seen.outputs.iter().filter(lost) {
+        let lost = by_set.entry((o.phase as u8, &o.set)).or_default();
+        lost.push((path_key(&o.output), o));
+    }
     let names = |a: &PlannedOutput, b: &PlannedOutput| match &a.state {
         OutputState::Duplicate(owners) => owners
             .iter()
@@ -375,21 +388,22 @@ fn lost_slots(seen: &Inspected) -> BTreeMap<&str, BTreeSet<&Path>> {
         _ => false,
     };
     let mut out: BTreeMap<&str, BTreeSet<&Path>> = BTreeMap::new();
-    for (n, a) in lost.iter().enumerate() {
-        for b in &lost[n + 1..] {
-            let apart = path_key(&a.output) != path_key(&b.output);
-            if a.phase == b.phase && a.set == b.set && apart && names(a, b) && names(b, a) {
-                let files = [a.source.as_path(), b.source.as_path()];
-                out.entry(&a.set).or_default().extend(files);
+    for ((_, set), lost) in by_set {
+        for (n, (at, a)) in lost.iter().enumerate() {
+            for (other, b) in &lost[n + 1..] {
+                if at != other && names(a, b) && names(b, a) {
+                    let files = [a.source.as_path(), b.source.as_path()];
+                    out.entry(set).or_default().extend(files);
+                }
             }
         }
     }
     out
 }
 
-fn slot_clashes(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
-    let clash = |(set, files): (&str, BTreeSet<&Path>)| {
-        let files: Vec<String> = files.into_iter().map(|f| file_key(m, f)).collect();
+fn slot_clashes(m: &AppModel, slots: &BTreeMap<&str, BTreeSet<&Path>>) -> Vec<Issue> {
+    let clash = |(set, files): (&&str, &BTreeSet<&Path>)| {
+        let files: Vec<String> = files.iter().map(|f| file_key(m, f)).collect();
         Issue {
             sets: vec![set.to_string()],
             text: format!(
@@ -403,16 +417,19 @@ fn slot_clashes(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
             ),
         }
     };
-    lost_slots(seen).into_iter().map(clash).collect()
+    slots.iter().map(clash).collect()
 }
 
 /// Two files for one path, in any folder of the export.
-fn shared_paths(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
-    let slots = lost_slots(seen);
+fn shared_paths(
+    m: &AppModel,
+    seen: &Inspected,
+    slots: &BTreeMap<&str, BTreeSet<&Path>>,
+) -> Vec<Issue> {
     let output = |set, file: &Path, not_written| Writer {
         set,
         from: file_key(m, file),
-        output: true,
+        kind: None,
         not_written,
     };
     let rows = seen.outputs.iter();
@@ -427,7 +444,7 @@ fn shared_paths(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
                 FileKind::Copy => "a borrowed copy".to_string(),
                 kind => format!("a JSON file ({kind:?})"),
             },
-            output: false,
+            kind: Some(f.kind),
             not_written: None,
         };
         (f.path.as_path(), writer)
@@ -458,19 +475,7 @@ fn shared_paths(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
         }
     }
     let clash = |(path, all): (&Path, Vec<Writer>)| {
-        let fix = match all.last().filter(|_| all.iter().all(|w| w.output)) {
-            Some(w) => {
-                let (stem, ext) = w.from.rsplit_once('.').unwrap_or((&w.from, "png"));
-                format!(
-                    "In sdc.toml, give one of the files another name, for example [inputs.{:?}] with as = {:?}",
-                    w.from,
-                    format!("{stem}_2.{ext}")
-                )
-            }
-            None => "In sdc-project.toml, take the slot out of [sets.borrow] of a set that borrows it, or name the set's \
-                     own file in its remove"
-                .to_string(),
-        };
+        let fix = apart(path, &all);
         let texts: Vec<String> = all.iter().map(Writer::text).collect();
         let sets: BTreeSet<&str> = all.iter().map(|w| w.set).collect();
         Issue {
@@ -487,9 +492,48 @@ fn shared_paths(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
     shared.map(clash).collect()
 }
 
+/// What gives the writers of one path a path each.
+fn apart(path: &Path, all: &[Writer]) -> String {
+    let has = |kind| all.iter().any(|w| w.kind == kind);
+    let sets: BTreeSet<&str> = all.iter().map(|w| w.set).collect();
+    let sets = Vec::from_iter(sets).join(" or ");
+    if has(Some(FileKind::Copy)) {
+        "In sdc-project.toml, take the slot out of [sets.borrow] of a set that borrows it, or name the set's own file in \
+         its remove"
+            .into()
+    } else if has(Some(FileKind::CsPbr)) {
+        let mato = path.iter().any(|p| p == cs_pbr::Kind::Mato.folder());
+        let kind = if mato {
+            cs_pbr::Kind::Mato
+        } else {
+            cs_pbr::Kind::Txst
+        };
+        format!(
+            "In sdc-project.toml, change one of the edids in [sets.{}] of {sets}: the file is named after it",
+            kind.key()
+        )
+    } else if has(Some(FileKind::Xpmf)) {
+        format!(
+            "In sdc-project.toml, remove [sets.xpmf] from {sets}, all but one; the file is named after the set"
+        )
+    } else if let Some(w) = all.last().filter(|w| w.kind.is_none()) {
+        let (stem, ext) = w.from.rsplit_once('.').unwrap_or((&w.from, "png"));
+        format!(
+            "In sdc.toml, give one of the files another name, for example [inputs.{:?}] with as = {:?}",
+            w.from,
+            format!("{stem}_2.{ext}")
+        )
+    } else {
+        format!(
+            "In sdc-project.toml, give the textures of {sets} paths of their own: rename, match1 to match8 or [sets.txst]"
+        )
+    }
+}
+
 /// " (b and c are excluded)" for those of `sets` outside the run.
-fn excluded(m: &AppModel, sets: &[&str]) -> String {
-    let out: Vec<&str> = sets.iter().copied().filter(|s| !m.in_run_id(s)).collect();
+pub(super) fn excluded<S: AsRef<str>>(m: &AppModel, sets: &[S]) -> String {
+    let sets = sets.iter().map(AsRef::as_ref);
+    let out: Vec<&str> = sets.filter(|s| !m.in_run_id(s)).collect();
     match out.len() {
         0 => String::new(),
         1 => format!(" ({} is excluded from the export)", out[0]),
@@ -527,42 +571,6 @@ fn cs_pbr_clashes(m: &AppModel) -> Vec<Issue> {
     out
 }
 
-/// The XPMF profiles refused to a set in the run because another set's has the same file name.
-fn xpmf_clashes(m: &AppModel) -> Vec<Issue> {
-    let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
-    let mut said = BTreeSet::new();
-    let mut out = vec![];
-    for (n, e) in entries.iter().enumerate() {
-        // The first entry with an id decides, as in `xpmf_json::prepare_for`.
-        let first = !entries[..n].iter().any(|o| same_id(&o.id, &e.id));
-        if e.xpmf.is_none() || !first || !m.in_run_id(&e.id) {
-            continue;
-        }
-        let Ok(name) = xpmf_json::file_name(&e.id) else {
-            continue;
-        };
-        let others = xpmf_json::name_clashes(&views(m), &entries, e, &name);
-        // A set that gets no profile for a reason of its own is an omission, not a clash.
-        if others.is_empty() || xpmf_json::profile(m, e).is_err() || !said.insert(name.clone()) {
-            continue;
-        }
-        let sets: Vec<&str> = std::iter::once(e.id.as_str()).chain(others).collect();
-        out.push(Issue {
-            sets: sets.iter().map(|s| s.to_string()).collect(),
-            text: format!(
-                "The XPMF profile {name} is that of {}, so it is not written{}",
-                sets.join(" and "),
-                excluded(m, &sets)
-            ),
-            fix: format!(
-                "In sdc-project.toml, remove [sets.xpmf] from all of {} but one; the file is named after the set",
-                sets.join(", ")
-            ),
-        });
-    }
-    out
-}
-
 fn questions(m: &AppModel) -> Vec<Issue> {
     let waits =
         |i: &&super::super::TextureItem| i.status == ItemStatus::NeedsDecision && m.item_in_run(i);
@@ -587,7 +595,15 @@ fn undecided(m: &AppModel, i: &super::super::TextureItem) -> Issue {
         let text = own.map_or(c.sentence(), |w| w.message.as_str());
         format!("{}: {text}", c.as_str())
     };
-    let (mut texts, mut write, mut allow) = (vec![], vec![], vec![]);
+    let (mut texts, mut allow) = (vec![], vec![]);
+    let mut tables: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut write = |field: &str, value: String| {
+        let table = m.hand_table(&i.key, field);
+        tables
+            .entry(table)
+            .or_default()
+            .push(format!("{field} = {value}"));
+    };
     for d in &i.decisions {
         match d {
             Decision::Subtype { suggested } => {
@@ -596,45 +612,58 @@ fn undecided(m: &AppModel, i: &super::super::TextureItem) -> Issue {
                     None => (String::new(), "<type>"),
                 };
                 texts.push(format!("its type is not known{proposed}"));
-                write.push(format!("subtype = \"{id}\""));
+                write("subtype", format!("\"{id}\""));
             }
             Decision::AlphaMeaning => {
                 let policy = serde_json::json!(alpha_asked(i));
                 texts.push(format!(
                     "what its alpha means is not known (proposed: {policy})"
                 ));
-                write.push(format!("alpha.policy = {policy}"));
+                write("alpha.policy", policy.to_string());
             }
             Decision::NotACubeSource => {
                 let sources = engine::cube::plan::CUBE_SOURCES;
                 texts.push(format!("a cubemap needs {sources}, and this is none"));
-                write.push("subtype = \"<type>\"".into());
+                write("subtype", "\"<type>\"".into());
             }
             Decision::Acknowledge(c) => {
                 texts.push(said(*c));
-                allow.push(format!("\"{}\"", c.as_str()));
+                allow.push(c.as_str().to_string());
             }
             Decision::Change(c) => {
                 texts.push(said(*c));
-                write.push(match c {
-                    Code::CfgUnavailable => "subtype = \"<type>\"".into(),
-                    _ => "format = \"<format>\"".to_string(),
-                });
+                match c {
+                    Code::CfgUnavailable => write("subtype", "\"<type>\"".into()),
+                    _ => write("format", "\"<format>\"".into()),
+                }
             }
         }
     }
     if !allow.is_empty() {
-        write.push(format!("allow = [{}]", allow.join(", ")));
+        // The lists of all tables that match are joined, so any of the texture's own takes it, beside what it has.
+        let doc = m.project.as_ref();
+        let table = doc.and_then(|d| d.file_table_key(&i.key));
+        let table = table.unwrap_or_else(|| i.key.clone());
+        let had = doc.and_then(|d| d.exact_value(&table, "allow"));
+        let had = had.iter().flat_map(|v| v.as_array().into_iter().flatten());
+        let mut all: Vec<String> = had.filter_map(|v| Some(v.as_str()?.to_string())).collect();
+        all.extend(allow);
+        tables
+            .entry(table)
+            .or_default()
+            .push(format!("allow = {all:?}"));
     }
+    let write = tables.iter();
+    let write =
+        write.map(|(t, fields)| format!("in [files.{t:?}], write {}", fields.join(" and ")));
     let set = i.set_key.as_ref().map(|key| set_id(&m.sets_root(), key));
     Issue {
         sets: set.into_iter().collect(),
         text: format!("{}: {}", i.key, texts.join("; ")),
         fix: format!(
-            "In sdc.toml, in [files.{:?}], write {} (sdc presets schema config lists the words); or pass \
-             --accept-questions, which leaves the texture out",
-            i.key,
-            write.join(" and ")
+            "In sdc.toml, {} (sdc presets schema config lists the words); or pass --accept-questions, which leaves the \
+             texture out",
+            Vec::from_iter(write).join("; ")
         ),
     }
 }
@@ -642,19 +671,23 @@ fn undecided(m: &AppModel, i: &super::super::TextureItem) -> Issue {
 /// The crash backups of both documents that hold something new, and what may be one and can't be read.
 fn recoveries(m: &AppModel) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let (mut waiting, mut unread) = (vec![], vec![]);
-    for file in ["sdc.toml", "sdc-project.toml"] {
-        let Some(doc) = m.root.as_ref().map(|r| r.join(file)) else {
-            continue;
-        };
+    // As they were read: `m.sets_doc` is without what an export can't use.
+    let toml = m.project.as_ref().map(|p| (p.path(), p.text(), None));
+    let sets = m.sets_doc.as_ref();
+    let project = sets.map(|s| (s.path(), s.saved_text().to_string(), Some(s)));
+    for (doc, text, sets) in toml.into_iter().chain(project) {
         // The window drops one with nothing new and looks for the next.
         let mut empty = vec![];
         loop {
-            let seen = discover(&doc, None, &empty);
+            if m.command_cancelled() {
+                break;
+            }
+            let seen = discover(doc, None, &empty);
             let Some(found) = seen.found else {
                 unread.extend(seen.unread);
                 break;
             };
-            if found.kind(&doc, None) == Recovery::Empty {
+            if recovery_kind(sets, &found, doc, &text).0 == Recovery::Empty {
                 empty.push(found.chosen);
                 continue;
             }
@@ -667,16 +700,19 @@ fn recoveries(m: &AppModel) -> (Vec<PathBuf>, Vec<PathBuf>) {
 }
 
 /// The NIF edits not exported yet (`edit_doc::draft_path`).
-fn drafts(dir: &Path, out: &mut Vec<PathBuf>) {
+fn drafts(m: &AppModel, dir: &Path, out: &mut Vec<PathBuf>) {
     let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
     for e in entries {
+        if m.command_cancelled() {
+            return;
+        }
         let draft = e
             .file_name()
             .to_string_lossy()
             .ends_with(".sdc-nifedit.toml");
         // A link is no folder here, so none is followed.
         if e.file_type().is_ok_and(|t| t.is_dir()) {
-            drafts(&e.path(), out);
+            drafts(m, &e.path(), out);
         } else if draft {
             out.push(e.path());
         }
