@@ -1711,6 +1711,8 @@ pub struct AppModel {
     open_cancelled: bool,
     /// Note PX: `sdc export` runs this model; `None` in the window.
     pub export_mode: Option<export_mode::ExportMode>,
+    /// Note PX27: what the last open in export mode found in `sdc-project.toml` that can't be used. Empty in the window.
+    pub project_cleaned: crate::project_clean::Cleaned,
     tx: Sender<WorkerMsg>,
     rx: Receiver<WorkerMsg>,
 }
@@ -2058,6 +2060,7 @@ impl AppModel {
             opening: None,
             open_cancelled: false,
             export_mode: None,
+            project_cleaned: Default::default(),
             tx,
             rx,
         }
@@ -2151,7 +2154,13 @@ impl AppModel {
         let on_disk = self.disk_hashes();
         let project = ProjectDoc::open(&root);
         self.project = Some(project);
-        self.sets_doc = Some(crate::sets_doc::SetsDoc::open(&root));
+        let mut sets = crate::sets_doc::SetsDoc::open(&root);
+        // Before anything reads the sets: a plan can rename one (Note PZ).
+        self.project_cleaned = match self.export_mode {
+            Some(_) => sets.clean(),
+            None => Default::default(),
+        };
+        self.sets_doc = Some(sets);
         self.drop_undo_note();
         // Note FC12: the previous folder's history and selection are kept until this open completes (Cancel).
         let kept = (std::mem::take(&mut self.history), self.selection.clone());

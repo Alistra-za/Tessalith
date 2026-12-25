@@ -591,7 +591,7 @@ fn another_spelling_finds_its_key() {
     assert!(quoted > 4, "{quoted}");
     let set = json!([{ "id": "a", "glint.screen_space_scale": "x" }]);
     assert!(key("", "sets").accepts(&set).is_err());
-    // Two spellings in one table: the readers keep the later one.
+    // Two spellings in one table: the readers keep the last one they can read.
     let both = |body: &str| {
         let d = tempfile::tempdir().unwrap();
         let text = format!("[[sets]]\nid = \"a\"\n{body}");
@@ -605,6 +605,9 @@ fn another_spelling_finds_its_key() {
             ));
             let slots = e.txst.map_or(e.borrow, |t| t.slots);
             assert_eq!(slots, BTreeMap::from([(2, "y".into())]), "{block}: {last}");
+            let e = both(&format!("{block} = {{ {first} = \"x\", {last} = 5 }}\n"));
+            let slots = e.txst.map_or(e.borrow, |t| t.slots);
+            assert_eq!(slots, BTreeMap::from([(2, "x".into())]), "{block}: {last}");
         }
     }
     let nested = |n: i32| format!("glint = {{ screen_space_scale = {n} }}\n");
@@ -652,7 +655,7 @@ fn the_schema_and_accepts_agree() {
     );
 }
 
-/// Design 10's list, and what it lacked: the lists of patterns and the textures of an XPMF profile, the PGPatcher locks and
+/// Design 10's list, and what it lacked: `order`, the lists of patterns and the textures of an XPMF profile, the PGPatcher locks and
 /// two older matches.
 #[test]
 fn the_keys_that_stop_an_export() {
@@ -665,7 +668,7 @@ fn the_keys_that_stop_an_export() {
         ("", vec!["project", "sets", "groups", "pgp_sections"]),
         (
             "project",
-            vec!["export_folder", "also_location", "json_name", "target_mod", "no_set"],
+            vec!["export_folder", "also_location", "json_name", "target_mod", "no_set", "order"],
         ),
         (
             "sets",

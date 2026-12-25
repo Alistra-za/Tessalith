@@ -292,6 +292,8 @@ mod problems_notes;
 mod problems_rows;
 #[path = "../project.rs"]
 mod project;
+#[path = "../project_clean.rs"]
+mod project_clean;
 #[path = "../project_schema.rs"]
 mod project_schema;
 #[path = "../rdo_setting.rs"]

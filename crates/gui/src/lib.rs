@@ -12,6 +12,7 @@ pub mod model;
 pub mod nif_cmd;
 pub mod pgp;
 pub mod project;
+pub mod project_clean;
 pub mod render;
 pub mod sets_doc;
 pub mod settings;

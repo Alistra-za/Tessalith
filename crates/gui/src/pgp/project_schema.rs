@@ -80,8 +80,8 @@ pub fn keys() -> &'static [ProjectKey] {
 }
 
 /// The key that a reader takes `name` in `table` for: by its own name, by another spelling of a slot's number in `borrow`
-/// and `txst` (`slot02`), or as a set's dotted PGPatcher key in quotes (`"glint.screen_space_scale"`). Of two spellings in
-/// one table the readers take the later one.
+/// and `txst` (`slot02`), or as a set's dotted PGPatcher key in quotes (`"glint.screen_space_scale"`). Of two spellings of a
+/// slot in one table the last that can be read counts.
 pub fn find(table: &str, name: &str) -> Option<&'static ProjectKey> {
     let listed = |table: &str, name: &str| keys_of(table).find(|k| k.name == name);
     listed(table, name).or_else(|| match table {
@@ -123,7 +123,8 @@ fn list() -> Vec<ProjectKey> {
     }
     add("project", "no_set", V::Texts, true);
     add("project", "export_without_review", V::Bool, false);
-    add("project", "order", V::Texts, false);
+    // The first set in it that uses a shared normal names that file.
+    add("project", "order", V::Texts, true);
     add("project", "intended", V::Marks, false);
 
     for name in RESERVED {

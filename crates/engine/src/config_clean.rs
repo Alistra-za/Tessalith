@@ -20,7 +20,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 use toml::{Table, Value};
 
-/// Whose file is read: a project's `sdc.toml` (or `--config`), the user config, or a preset.
+/// Whose file is read: a project's `sdc.toml` (or `--config`) or `sdc-project.toml`, the user config, or a preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
@@ -151,6 +151,25 @@ pub struct Skipped {
 }
 
 impl Skipped {
+    /// A fault at `path` of a file with a cleaner of its own (`sdc-project.toml`, Note PX27). `value`: what the key has, when
+    /// that is the fault and not the key itself.
+    pub fn at(file: &str, path: Vec<String>, value: Option<&str>, reason: String) -> Skipped {
+        let mut f = Fault::key(path.clone(), reason, None);
+        if let Some(value) = value {
+            f.written = format!("{} = {}", f.written, brief(value));
+        }
+        Skipped {
+            origin: Origin::Project,
+            file: file.to_string(),
+            path,
+            cause: f.cause,
+            written: f.written,
+            reason: f.reason,
+            choice: None,
+            settled: false,
+        }
+    }
+
     /// The one sentence every surface shows.
     pub fn text(&self) -> String {
         self.text_in(&self.file)
@@ -162,6 +181,8 @@ impl Skipped {
         let whole = match path[..] {
             ["rules", _] => "the whole rule: ",
             ["files" | "inputs", _] => "the whole entry: ",
+            ["sets", _] => "the whole set: ",
+            ["groups", _] => "the whole group: ",
             _ => "",
         };
         let what = if self.written.is_empty() {
@@ -223,6 +244,10 @@ fn table_of(path: &[String]) -> (String, usize) {
         [] | [_] => (String::new(), 0),
         ["defaults", ..] => (String::new(), 1),
         ["rules", n, ..] => (format!(" [[rules]] #{n}"), 2),
+        // The lists of `sdc-project.toml`.
+        [t @ ("sets" | "groups" | "pgp_sections"), n, ..] if n.parse::<usize>().is_ok() => {
+            (format!(" [[{t}]] #{n}"), 2)
+        }
         [t @ ("files" | "inputs"), key, ..] => (format!(" [{t}.\"{key}\"]"), 2),
         [t @ ("subtypes" | "categories"), sub, _, ..]
         | [t @ "export", sub @ ("names" | "legacy"), _, ..] => (format!(" [{t}.{sub}]"), 2),

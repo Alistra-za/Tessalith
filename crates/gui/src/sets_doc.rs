@@ -10,6 +10,7 @@ use crate::project::{
     dotted_table, insert_element, item_json, json_to_toml, list_beside, remove_element, remove_key,
     set_key, set_value, sub_table, toml_to_json, SaveError, TomlFile,
 };
+use crate::project_clean::{self, Cleaned};
 use engine::config::Subtype;
 use engine::publish::{Claim, FileLock, NotWrittenReason, Observation, Outcome};
 use engine::sets::{fold_id, same_id};
@@ -1095,6 +1096,16 @@ impl SetsDoc {
         self.f.reload();
         self.load_sidecar();
         self.drop_removed_keys();
+    }
+
+    /// Note PX27: takes out of the document what an export can't use. The file stays as it is.
+    pub(crate) fn clean(&mut self) -> Cleaned {
+        let was = self.text();
+        let cleaned = project_clean::clean(&mut self.f.doc);
+        if self.text() != was {
+            self.f.touch();
+        }
+        cleaned
     }
 
     /// Note IO1: remove the keys PGPatcher 2.5.0 dropped from every `[[sets]]` and `[[pgp_sections]]` table. The change
