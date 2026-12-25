@@ -2161,7 +2161,7 @@ impl AppModel {
         self.reset_fuzz_switch();
         self.refresh_banner();
         let recent = self.settings.recent.clone();
-        if list && self.export_mode.is_none() {
+        if list && !self.saves_nothing() {
             self.settings.push_recent(root.clone());
             self.save_settings();
         }
@@ -2224,7 +2224,7 @@ impl AppModel {
     /// Export mode saves none (Note PX).
     pub fn save_settings_promoting(&mut self, promote: Option<&Path>) {
         let path = self.settings_path.clone();
-        let Some(p) = path.filter(|_| self.export_mode.is_none()) else {
+        let Some(p) = path.filter(|_| !self.saves_nothing()) else {
             return;
         };
         match self
@@ -2257,9 +2257,9 @@ impl AppModel {
     /// The output root the current sets were planned with (their keys are under it), else `export_root`'s (Note HQ1:
     /// inside the export folder, below the root's own `textures` folders).
     pub fn sets_root(&self) -> PathBuf {
-        self.sets_root.clone().unwrap_or_else(|| match &self.root {
-            Some(r) => engine::discover::effective_output_root(r, &self.export_root()),
-            None => self.export_root(),
+        self.sets_root.clone().unwrap_or_else(|| {
+            let export = self.export_root();
+            self.planned_root(&export).unwrap_or(export)
         })
     }
 
@@ -2325,6 +2325,9 @@ impl AppModel {
     /// While the folder's open can still be cancelled it changes nothing: Cancel goes back to the previous folder
     /// without a question (AG92, FC12), so a tick taken now could vanish unasked (ruling 3c-13).
     pub fn set_export_without_review(&mut self, on: bool) {
+        if self.saves_nothing() {
+            return;
+        }
         if self.can_cancel_open() {
             self.status_line = EXPORT_WITHOUT_REVIEW_WAIT.into();
             return;
@@ -2376,6 +2379,11 @@ impl AppModel {
         let root = self.root.clone()?;
         let project = self.project.as_ref()?;
         let mut req = BatchRequest::new(vec![root], self.output_root(), Target::Cs);
+        let own = self.own_exports();
+        if !own.is_empty() {
+            req.own_exports = own;
+            req.set_export(self.output_root());
+        }
         // TA10, P15: while a tick is on the plan is the PBR phase's (its folder, the whole location skipped).
         if self.also_root().is_some() {
             req.skip_root = Some(self.also_location());
@@ -5235,7 +5243,7 @@ impl AppModel {
     /// `sdc-project.toml` when it had no unsaved edits and `sdc.toml` can be used (Note PV), else leaves the record for
     /// the next Save. True when it deferred. Export mode has no next Save: it leaves the document alone (Note PX).
     pub(crate) fn save_record(&mut self, was_dirty: bool) -> bool {
-        if self.export_mode.is_some() {
+        if self.saves_nothing() {
             return false;
         }
         if was_dirty || self.toml_unusable() {
@@ -6908,7 +6916,7 @@ impl AppModel {
     /// read-only at this load or whose discovery could not read one (`recovery_unread`, Note NP1).
     /// Export mode neither loads nor deletes one: the window still offers it (Note PX).
     pub fn apply_recovery(&mut self) {
-        if self.export_mode.is_some() {
+        if self.saves_nothing() {
             return;
         }
         use crate::crash_log::{discard_chosen, discover, Recovery};
@@ -7965,6 +7973,9 @@ impl AppModel {
     /// Note FC10 (item 27): `Clear read-only flag`. Only this project's `sdc.toml` or `sdc-project.toml`; then the
     /// documents are reloaded when nothing is unsaved (unsaved edits are kept for the Save the flag refused).
     pub fn clear_read_only_flag(&mut self, path: &std::path::Path) -> Result<(), String> {
+        if self.saves_nothing() {
+            return Err(export_mode::SAVES_NOTHING.into());
+        }
         let ours = [
             self.project.as_ref().map(|p| p.path()),
             self.sets_doc.as_ref().map(|s| s.path()),
@@ -8238,7 +8249,7 @@ impl AppModel {
     /// [`Self::save`]. `overwrite`: also over what another program wrote to the files. Export mode has nothing to save
     /// (Note PX).
     fn save_over(&mut self, overwrite: bool) -> Result<(), SaveError> {
-        if self.export_mode.is_some() {
+        if self.saves_nothing() {
             return Ok(());
         }
         let pending = self.project.as_ref().is_some_and(ProjectDoc::needs_save)
@@ -8316,7 +8327,7 @@ impl AppModel {
 
     pub fn resolve_external_change(&mut self, which: DocKind, overwrite: bool) {
         self.dialog = None;
-        if overwrite && self.refuse_unusable_save().is_err() {
+        if overwrite && (self.saves_nothing() || self.refuse_unusable_save().is_err()) {
             return;
         }
         match which {

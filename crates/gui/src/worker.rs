@@ -7,7 +7,7 @@ use engine::api::{BatchRequest, BatchSummary, CancelToken, EngineError, PlanProg
 use engine::events::{EngineEvent, EventSink, Reporter, VecSink};
 use engine::policy::{ResolvedJob, SourceStamp};
 use engine::session::{Session, Thumbnail};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -154,16 +154,27 @@ impl EventSink for ChannelSink {
 /// How often the plan ticker reports.
 const PLAN_TICK: Duration = Duration::from_millis(100);
 
+/// Tests: the ticker thread of a plan of one of these folders can't start.
+#[cfg(feature = "test-hooks")]
+pub static NO_PLAN_TICKER: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(vec![]);
+
 /// AG91: the planner counts each planned file (cache hits included) in the request's `PlanProgress`, and nothing
 /// else; this ticker reports those counters until `stop` is dropped. Each plan has its own counters, so a cancelled
 /// plan still draining never moves the next plan's bar.
 fn plan_ticker(
     tx: Sender<WorkerMsg>,
+    root: &Path,
     progress: PlanProgress,
     generation: u64,
     stop: Receiver<()>,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    #[cfg(feature = "test-hooks")]
+    if NO_PLAN_TICKER.lock().unwrap().iter().any(|p| p == root) {
+        return Err(std::io::Error::other("no thread"));
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = root;
+    std::thread::Builder::new().spawn(move || {
         let mut last = None;
         while let Err(RecvTimeoutError::Timeout) = stop.recv_timeout(PLAN_TICK) {
             let total = progress.total.load(Ordering::Relaxed);
@@ -420,7 +431,18 @@ pub fn spawn_plan(
         req.plan_progress = Some(progress.clone());
         let events = Arc::new(VecSink::default());
         let (stop, stop_rx) = std::sync::mpsc::channel();
-        let ticker = plan_ticker(tx.clone(), progress, generation, stop_rx);
+        let ticker = plan_ticker(tx.clone(), &root, progress, generation, stop_rx);
+        let ticker = match ticker {
+            Ok(ticker) => ticker,
+            Err(e) => {
+                let result = Err(PlanFailure {
+                    exit_code: 3,
+                    message: format!("could not start planning: {e}"),
+                });
+                let _ = tx.send(WorkerMsg::Planned { generation, result });
+                return;
+            }
+        };
         let rep = Reporter::new(events.clone(), engine::events::new_batch_id());
         let result = plan_result(|| {
             // Note FL3: the one storing call; `replan` cancels this token before the next edit's plan starts.

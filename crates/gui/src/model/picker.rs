@@ -409,6 +409,9 @@ impl AppModel {
     /// Note BD2). With no usable project file (none open, or one that does not parse) it is the app-wide default in
     /// `gui.toml`, as before.
     pub fn set_export_folder(&mut self, path: std::path::PathBuf) {
+        if self.saves_nothing() {
+            return;
+        }
         // Note PV: a picker opened before `sdc.toml` became unusable.
         if let Some(why) = self.toml_read_only_reason() {
             self.status_line = why;

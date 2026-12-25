@@ -1132,8 +1132,7 @@ impl AppModel {
         let out = self.output_root();
         // The engine plans into `export/<root prefix>` (Note HQ1), and its manifest lives there. It is written whenever
         // the export runs, but may come out as it was: marked.
-        if let Some(root) = &self.root {
-            let planned = engine::discover::effective_output_root(root, &out);
+        if let Some(planned) = self.planned_root(&out) {
             put(
                 WriteKind::Other,
                 planned.join("_sdc").join("manifest.jsonl"),

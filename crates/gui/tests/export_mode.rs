@@ -2,7 +2,8 @@
 use crate::support;
 use engine::api::CancelToken;
 use engine::command_wire::Choice;
-use engine::events::EventKind;
+use engine::events::{EngineEvent, EventKind};
+use engine::inventory::OutputState;
 use engine::outcome::{FileKind, FileState};
 use engine::presets::{AlsoTarget, FolderNames};
 use engine::publish::{path_key, sha256_hex, FileLock};
@@ -10,6 +11,7 @@ use sdc_gui::model::export_mode::ExportMode;
 use sdc_gui::model::history::record_key;
 use sdc_gui::model::{AppModel, Dialog, DocKind};
 use sdc_gui::settings::GuiSettings;
+use sdc_gui::worker::WorkerMsg;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -150,11 +152,16 @@ fn the_windows_export_still_saves_both_files() {
     assert!(m.needs_write() && !m.unsaved(), "guard: a choice waits");
     m.set_json_name("mine");
     assert!(m.unsaved(), "guard");
+    // Before the worker starts, so a run that fails leaves the edits saved too.
+    m.before_export_worker = Some(|m| {
+        let read = |n: &str| std::fs::read_to_string(m.root.as_ref().unwrap().join(n)).unwrap();
+        let (toml, sets) = (read("sdc.toml"), read("sdc-project.toml"));
+        assert!(toml.contains("teeth_n.png"), "{toml}");
+        assert!(sets.contains("json_name = \"mine\""), "{sets}");
+    });
     export(&mut m);
-    let toml = std::fs::read_to_string(root.join("sdc.toml")).unwrap();
-    assert!(toml.contains("teeth_n.png"), "{toml}");
+    assert!(m.before_export_worker.is_none(), "guard: the hook ran");
     let sets = std::fs::read_to_string(root.join("sdc-project.toml")).unwrap();
-    assert!(sets.contains("json_name = \"mine\""), "{sets}");
     let json = support::pgp_json_path(&m);
     assert!(sets.contains(&record_key(&json)), "{sets}");
 }
@@ -436,6 +443,29 @@ fn every_finisher_reports_its_unrecorded_files() {
     }
 }
 
+/// PX13's rule holds for the failures: two spellings of one file are one. Catches a hair JSON named twice, for a path
+/// no record can hold and for a sidecar that refuses both spellings.
+#[cfg(windows)]
+#[test]
+fn a_file_with_two_spellings_fails_once() {
+    let mut wrong = vec![];
+    for (to, fault) in [("\u{fffd}", none as Fault), ("plain", malformed)] {
+        let d = tempfile::tempdir().unwrap();
+        let m = crate::hair_json::two_spellings(d.path(), &d.path().join(to));
+        let root = saved(m);
+        let _held = fault(&root);
+        let mut m = headless(&root, None);
+        export(&mut m);
+        let files: Vec<&PathBuf> = m.export.files.iter().map(|f| &f.path).collect();
+        assert_eq!(files.len(), 1, "guard: {to}: {files:?}");
+        let failures = &m.export.record_failures;
+        if !failures.iter().map(|f| &f.path).eq(files) {
+            wrong.push((to, failures.clone()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 /// `-o C` over a saved export folder A and a saved Also location B. Catches one root that still reads a saved folder.
 #[test]
 fn out_replaces_both_saved_folders() {
@@ -478,6 +508,225 @@ fn out_replaces_both_saved_folders() {
             .all(|p| p.starts_with("P/") || p.starts_with("V/")),
         "{made:?}"
     );
+}
+
+/// `-o` moves the files and changes nothing else, whatever earlier exports left in the project's own folders. With a
+/// tick on, the export folder is such a folder beside the Also location; without one, it is the other way round.
+/// Catches old outputs read as sources, and a `textures` folder among them read as the layout of the sources.
+#[test]
+fn out_gives_the_files_of_a_run_without_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_ready(d.path());
+    let root = m.root.clone().unwrap();
+    let [build, also] = ["build", "also"].map(|n| root.join(n));
+    support::choose_export(&mut m, build.clone());
+    export(&mut m);
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    m.set_also_location(&also);
+    saved_again(&mut m);
+    export(&mut headless(&root, None));
+    let sources = |m: &AppModel| -> Vec<String> { m.items.iter().map(|i| i.key.clone()).collect() };
+    for (tick, place) in [(true, also), (false, build)] {
+        if !tick {
+            m.set_also_tick(AlsoTarget::Vanilla, false);
+            saved_again(&mut m);
+        }
+        let mut without = headless(&root, None);
+        let read = sources(&without);
+        assert!(
+            !read.iter().any(|k| k.ends_with(".dds")),
+            "{tick}: {read:?}"
+        );
+        export(&mut without);
+        let c = d.path().join(format!("c{tick}"));
+        let mut with = headless(&root, Some(&c));
+        assert_eq!(sources(&with), read, "{tick}");
+        export(&mut with);
+        assert_eq!(outputs(&c), outputs(&place), "{tick}");
+        assert!(outputs(&c).keys().any(|p| p.contains("textures/")), "guard");
+    }
+}
+
+fn saved_again(m: &mut AppModel) {
+    idle_long(m);
+    m.save().unwrap();
+}
+
+/// An Also folder can be named `textures`, and the location can lie in the project. Catches a phase that reads the
+/// folder an earlier phase, or an earlier export, made there as the layout of the sources.
+#[test]
+fn a_folder_named_textures_moves_no_other_folders_files() {
+    let mut wrong = vec![];
+    for (pbr, vanilla) in [("textures", "V"), ("P", "textures")] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::pbr_ready(d.path());
+        m.set_also_tick(AlsoTarget::Vanilla, true);
+        m.set_also_settings(|e| {
+            e.names = FolderNames {
+                pbr: Some(pbr.into()),
+                vanilla: Some(vanilla.into()),
+                cm: None,
+            }
+        });
+        let root = saved(m);
+        let build = root.join("build");
+        let mut lists = vec![];
+        for _ in 0..2 {
+            let mut m = headless(&root, Some(&build));
+            let engine = engine::api::Engine::new().unwrap();
+            let rows = engine::inventory::inventory(
+                &engine,
+                &engine::session::AnalysisCache::default(),
+                m.request().unwrap(),
+                Some(&m.also_spec()),
+                &CancelToken::default(),
+            );
+            let made = |s: &OutputState| {
+                matches!(
+                    s,
+                    OutputState::WillWrite { .. }
+                        | OutputState::Current
+                        | OutputState::DecidedByRun(_)
+                )
+            };
+            let rows = rows.unwrap().into_iter().filter(|r| made(&r.state));
+            lists.push(
+                rows.map(|r| rel(&build, &r.output))
+                    .collect::<BTreeSet<_>>(),
+            );
+            export(&mut m);
+            let dds = outputs(&build).into_keys().filter(|p| p.ends_with(".dds"));
+            lists.push(dds.collect());
+        }
+        let below = |p: &String| {
+            p.starts_with(&format!("{pbr}/textures/"))
+                || p.starts_with(&format!("{vanilla}/textures/"))
+        };
+        if !lists[0].iter().all(below) || lists.iter().any(|l| *l != lists[0]) {
+            wrong.push((pbr, vanilla, lists));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// `-o` at a project file of a loose folder. Catches a folder made there, which the window could not open again.
+#[test]
+fn out_never_takes_a_project_files_place() {
+    let d = tempfile::tempdir().unwrap();
+    let root = support::mod_folder(d.path());
+    let before = tree_hashes(&[&root]);
+    for (out, also) in [
+        ("sdc.toml/out", false),
+        ("sdc-project.toml", false),
+        ("sdc-project.toml/out", true),
+    ] {
+        let mut m = AppModel::new(GuiSettings::default(), None, support::session());
+        m.export_mode = Some(mode(Some(&root.join(out))));
+        m.open_folder(root.clone());
+        idle_long(&mut m);
+        if also {
+            m.set_also_tick(AlsoTarget::Vanilla, true);
+            idle_long(&mut m);
+        }
+        let said = m.take_error().unwrap_or_default();
+        assert!(said.contains("project file"), "{out}: {said}");
+        support::export_through(&mut m);
+        idle_long(&mut m);
+        assert!(!m.export_finished(), "{out}");
+        assert_eq!(tree_hashes(&[&root]), before, "{out}");
+        assert!(!root.join("sdc.toml").exists() && !root.join("sdc-project.toml").exists());
+    }
+}
+
+/// Catches one public call of the model that still writes a project file, its read-only flag included.
+#[test]
+fn no_call_changes_a_project_file() {
+    type Call = fn(&mut AppModel);
+    let locked = |m: &mut AppModel, name: &str| {
+        let p = m.root.as_ref().unwrap().join(name);
+        let writable = std::fs::metadata(&p).unwrap().permissions();
+        let mut perm = writable.clone();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&p, perm).unwrap();
+        let cleared = m.clear_read_only_flag(&p);
+        let still = std::fs::metadata(&p).unwrap().permissions().readonly();
+        std::fs::set_permissions(&p, writable).unwrap();
+        !still || cleared.is_ok()
+    };
+    let calls: [(&str, Call); 7] = [
+        ("export folder", |m| {
+            m.set_export_folder(PathBuf::from("other"))
+        }),
+        ("without review", |m| {
+            m.set_export_without_review(!m.export_without_review())
+        }),
+        ("target mod", |m| {
+            let target = m.root.as_ref().unwrap().parent().unwrap().join("target");
+            let _ = m.set_target_mod(Some(target));
+        }),
+        ("overwrite sdc.toml", |m| {
+            m.resolve_external_change(DocKind::SdcToml, true)
+        }),
+        ("overwrite sdc-project.toml", |m| {
+            m.resolve_external_change(DocKind::Project, true)
+        }),
+        ("rename conflict", |m| m.resolve_rename_conflict(true)),
+        ("save", |m| {
+            let _ = m.save();
+        }),
+    ];
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("target")).unwrap();
+    // The second save takes what the app chose at the reopen.
+    let root = saved(window(&saved(support::pbr_ready(d.path()))));
+    let files = ["sdc.toml", "sdc-project.toml"].map(|n| root.join(n));
+    let texts = files.each_ref().map(|p| std::fs::read(p).unwrap());
+    let mut wrote = vec![];
+    // A choice the app makes at the open gives the saves something to write, and lets a setting's own save wait for them.
+    for waits in [false, true] {
+        if waits {
+            auto_normal(&root, "auto/teeth_n.png");
+        }
+        for (name, call) in calls {
+            let mut m = headless(&root, None);
+            assert_eq!(m.needs_write(), waits, "guard");
+            let (before, dates) = (tree_hashes(&[&root]), files.each_ref().map(|p| date(p)));
+            call(&mut m);
+            idle_long(&mut m);
+            if tree_hashes(&[&root]) != before || files.each_ref().map(|p| date(p)) != dates {
+                wrote.push(name);
+            }
+            for (p, text) in files.iter().zip(&texts) {
+                std::fs::write(p, text).unwrap();
+            }
+        }
+    }
+    let mut m = headless(&root, None);
+    for name in ["sdc.toml", "sdc-project.toml"] {
+        if locked(&mut m, name) {
+            wrote.push(name);
+        }
+    }
+    assert!(wrote.is_empty(), "{wrote:?}");
+}
+
+/// Without its ticker thread a plan fails as a plan does. Catches a wait for a plan that never lands.
+#[test]
+fn a_plan_that_cannot_start_its_ticker_fails() {
+    let d = tempfile::tempdir().unwrap();
+    let root = support::mod_folder(d.path());
+    sdc_gui::worker::NO_PLAN_TICKER
+        .lock()
+        .unwrap()
+        .push(root.clone());
+    let mut m = AppModel::new(GuiSettings::default(), None, support::session());
+    m.export_mode = Some(mode(None));
+    m.open_folder(root);
+    assert!(m.wait_idle(Duration::from_secs(20)), "the plan never lands");
+    assert!(m.settled());
+    assert_eq!(m.plan_exit_code, Some(3));
+    let said = m.take_error().unwrap();
+    assert!(said.contains("no thread"), "{said}");
 }
 
 /// Neither a project without a folder nor one whose `sdc-project.toml` cannot be read exports to the app-wide default,
@@ -683,7 +932,9 @@ fn the_worker_runs_on_the_commands_token() {
     assert!(!s.cancelled.is_empty(), "{s:?}");
 }
 
-/// Catches events taken after the model has dropped its `Progress`.
+/// The command gets what the engine emits, in its order: here the events of a run of the engine alone, which are then
+/// sent through the model. One texture is refused, so its `not_written` is among them. Catches events taken after the
+/// model has dropped or changed any, and a lost, doubled or reordered one.
 #[test]
 fn every_event_reaches_the_command() {
     let d = tempfile::tempdir().unwrap();
@@ -692,12 +943,36 @@ fn every_event_reaches_the_command() {
     let mut mode = mode(None);
     mode.events = Some(tx);
     let mut m = headless_with(&root, mode, GuiSettings::default(), None);
+    let refused = m.item("g/a_n.png").unwrap().job.as_ref().unwrap();
+    std::fs::create_dir_all(refused.output.parent().unwrap()).unwrap();
+    std::fs::write(&refused.output, b"theirs").unwrap();
+    let has = |sent: &[EngineEvent]| {
+        let progress = |e: &EngineEvent| matches!(e.kind, EventKind::Progress { .. });
+        let refused = |e: &EngineEvent| matches!(&e.kind, EventKind::FileSkipped { not_written, .. } if not_written.is_some());
+        assert!(sent.iter().filter(|e| progress(e)).count() > 1);
+        assert_eq!(sent.iter().filter(|e| refused(e)).count(), 1);
+    };
+
+    let sink = std::sync::Arc::new(engine::events::VecSink::default());
+    let rep = engine::events::Reporter::new(sink.clone(), engine::events::new_batch_id());
+    let mut req = m.request().unwrap();
+    let alone = d.path().join("alone");
+    std::fs::create_dir_all(alone.join("textures/g")).unwrap();
+    std::fs::write(alone.join("textures/g/a_n.dds"), b"theirs").unwrap();
+    req.set_export(alone);
+    let (engine, cancel) = (engine::api::Engine::new().unwrap(), CancelToken::default());
+    let plan = engine.plan(req, &rep, &cancel).unwrap();
+    engine.run(plan, &rep, &cancel).unwrap();
+    let emitted = sink.take();
+    has(&emitted);
+    for e in &emitted {
+        m.sender().send(WorkerMsg::Event(e.clone())).unwrap();
+    }
+    m.poll();
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), emitted);
+
     export(&mut m);
-    let sent: Vec<_> = rx.try_iter().collect();
-    let progress = |e: &&engine::events::EngineEvent| matches!(e.kind, EventKind::Progress { .. });
-    assert!(sent.iter().any(|e| progress(&e)));
-    let kept: Vec<_> = sent.iter().filter(|e| !progress(e)).cloned().collect();
-    assert_eq!(kept, m.export.events);
+    has(&rx.try_iter().collect::<Vec<_>>());
 }
 
 /// `foreign` is the engine's scope alone; a JSON file or a copy needs its own approval. Catches one that opens the other.

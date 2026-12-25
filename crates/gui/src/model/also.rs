@@ -226,7 +226,7 @@ impl AppModel {
     }
 
     /// `also_folders` under location `loc`, named by configuration `c`.
-    fn folders_in(&self, c: &ExportConfig, loc: PathBuf) -> [PathBuf; 3] {
+    pub(super) fn folders_in(&self, c: &ExportConfig, loc: PathBuf) -> [PathBuf; 3] {
         c.folder_names(&self.also_project().unwrap_or_default())
             .map(|n| loc.join(n))
     }
@@ -339,7 +339,7 @@ impl AppModel {
     /// `sdc.toml`'s writability as Review's gate reads it, with a tick on: taken when Review opens and again before
     /// its Export runs (P9), never per frame (ui-rules 9.4). `None` in export mode, which saves nothing (Note PX).
     pub(super) fn also_toml_unwritable(&self) -> Option<String> {
-        if self.export_mode.is_some() || !self.also_runs() {
+        if self.saves_nothing() || !self.also_runs() {
             return None;
         }
         self.toml_unwritable_now()

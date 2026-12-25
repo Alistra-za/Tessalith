@@ -4665,7 +4665,7 @@ fn assert_every_changed_file_is_listed(mut m: AppModel, dir: &std::path::Path) {
     assert!(listed.contains(&root.join("_sdc").join("generated.json")));
     // The engine plans into `<export>\<root prefix>` (Note HQ1; here `textures`), so its manifest is there, not at
     // `<export>\_sdc` as the brief's text has it.
-    let planned = engine::discover::effective_output_root(&root, &out);
+    let planned = engine::discover::effective_output_root(&root, &out, &[]);
     assert_ne!(planned, out, "guard: the fixture's root has a prefix");
     assert!(listed.contains(&planned.join("_sdc").join("manifest.jsonl")));
 }
@@ -6234,7 +6234,7 @@ fn a_two_set_json_with_one_manifest_entry_gone_lists_the_json() {
     let json = support::pgp_json_path(&m);
     let two = std::fs::read_to_string(&json).unwrap();
     let root = m.root.clone().unwrap();
-    let manifest = engine::discover::effective_output_root(&root, &m.output_root())
+    let manifest = engine::discover::effective_output_root(&root, &m.output_root(), &[])
         .join("_sdc")
         .join("manifest.jsonl");
     let text = std::fs::read_to_string(&manifest).unwrap();

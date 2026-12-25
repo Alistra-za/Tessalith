@@ -51,6 +51,74 @@ fn request(dir: &Path) -> BatchRequest {
     r
 }
 
+/// Note PX26: an output folder at or below a file of the project would become a folder of that name. Every spelling
+/// Windows reads as that file is refused, by the check, a plan, the list and each phase, before anything is made.
+#[test]
+fn an_output_folder_never_takes_a_project_files_place() {
+    use engine::also::{run_also, AlsoSpec};
+    use engine::presets::{AlsoTarget, ExportConfig};
+    let d = tempfile::tempdir().unwrap();
+    fixtures(d.path());
+    let root = d.path().join("textures");
+    let verbatim = std::fs::canonicalize(&root).unwrap();
+    let mut refused = vec![
+        root.join("sdc.toml"),
+        root.join("sdc.toml/out"),
+        root.join("sdc-project.toml/a/b"),
+        root.join("armor/../sdc.toml/out"),
+        verbatim.join("sdc.toml").join("out"),
+    ];
+    if cfg!(windows) {
+        let more = ["SDC.toml/out", "sdc.toml./out", "sdc.toml /out"];
+        refused.extend(more.map(|n| root.join(n)));
+        refused.push(verbatim.join("sdc.toml. ").join("out"));
+    }
+    let (engine, cache) = (Engine::new().unwrap(), Default::default());
+    let cancel = CancelToken::default();
+    let rep = || Reporter::new(Arc::new(NullSink), new_batch_id());
+    let mut wrong = vec![];
+    for out in &refused {
+        for dry_run in [false, true] {
+            let mut req = request(d.path());
+            req.set_export(out.clone());
+            req.dry_run = dry_run;
+            let mut said = |by: &str, e: Option<EngineError>| {
+                let e = e.map(|e| (e.exit_code(), e.to_string()));
+                if !matches!(&e, Some((2, text)) if text.contains("project file")) {
+                    wrong.push(format!("{by} {out:?} {dry_run}: {e:?}"));
+                }
+            };
+            said("check", engine.check(req.clone()).err());
+            let plan = engine.plan(req.clone(), &rep(), &cancel);
+            said("plan", plan.err());
+            let list = engine::inventory::inventory(&engine, &cache, req, None, &cancel);
+            said("list", list.err().map(|s| s.error));
+            let mut req = request(d.path());
+            req.dry_run = dry_run;
+            let spec = AlsoSpec {
+                cfg: ExportConfig {
+                    also: vec![AlsoTarget::Vanilla],
+                    ..Default::default()
+                },
+                location: out.clone(),
+                scanned: false,
+            };
+            let also = run_also(&engine, &cache, req, &spec, Arc::new(NullSink), &cancel);
+            said("also", also.err());
+        }
+        let left: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().collect();
+        if left.len() != 1 {
+            wrong.push(format!("{out:?} left {left:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    for out in ["sdc.toml.d/out", "sub/sdc.toml/out", "sdc-project"] {
+        let mut req = request(d.path());
+        req.set_export(root.join(out));
+        assert!(engine.check(req).is_ok(), "{out}");
+    }
+}
+
 fn run(req: BatchRequest) -> (BatchSummary, Vec<EngineEvent>) {
     let sink = Arc::new(VecSink::default());
     let rep = Reporter::new(sink.clone(), new_batch_id());

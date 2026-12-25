@@ -229,6 +229,9 @@ pub struct BatchRequest {
     /// Track A (Note CN): the folder discovery skips in place of `output_root` (the Also export location, which
     /// holds the PBR, Vanilla and CM folders). `None` skips `output_root` as before.
     pub skip_root: Option<PathBuf>,
+    /// Folders that hold exports of this project, wherever this run writes to: neither the files nor the layout below one
+    /// is source (Note PX25). One that is or holds an input folder counts for nothing. Set it before `set_export`.
+    pub own_exports: Vec<PathBuf>,
     /// Note HQ1: the export folder when `output_root` lies below it (`set_export`); `output_paths` are relative to it,
     /// so an explicit path such as a PGPatcher `textures\pbr\...` prefix can leave the output root. `None`: relative
     /// to `output_root`.
@@ -309,6 +312,7 @@ impl BatchRequest {
             low_detail: LowDetailMode::Off,
             derive: None,
             skip_root: None,
+            own_exports: vec![],
             export_root: None,
             write_only: None,
             overwrite: OverwriteScope::None,
@@ -327,7 +331,7 @@ impl BatchRequest {
     pub fn set_export(&mut self, export: PathBuf) {
         let root = self.inputs.first().filter(|p| p.is_dir());
         self.output_root = match root {
-            Some(root) => crate::discover::effective_output_root(root, &export),
+            Some(root) => crate::discover::effective_output_root(root, &export, &self.own_exports),
             None => export.clone(),
         };
         let moved = self.output_root != export;
@@ -397,6 +401,7 @@ impl BatchRequest {
             low_detail,
             derive,
             skip_root,
+            own_exports,
             export_root,
             // Note HF9: the run's filter, not a planning input (the export plan does not use the skeleton).
             write_only: _,
@@ -404,7 +409,7 @@ impl BatchRequest {
             overwrite: _,
             keep_lost: _,
         } = self;
-        let fields: [&dyn std::fmt::Debug; 37] = [
+        let fields: [&dyn std::fmt::Debug; 38] = [
             inputs,
             output_root,
             target,
@@ -441,6 +446,7 @@ impl BatchRequest {
             low_detail,
             derive,
             skip_root,
+            own_exports,
             export_root,
         ];
         for f in fields {
@@ -714,7 +720,8 @@ impl Checked {
         &self.req
     }
 
-    /// The same request writing into `folder`, a part of the export at `location`: no check reads where the files go.
+    /// The same request writing into `folder`, a part of the export at `location`. The caller has
+    /// checked `folder` (`also::check_location`): no other check reads where the files go.
     pub(crate) fn into_folder(mut self, folder: PathBuf, location: PathBuf) -> Checked {
         let from = self.req.output_root.clone();
         self.req.set_export(folder);
@@ -3235,6 +3242,11 @@ impl Engine {
     }
 
     fn setup(&self, req: &BatchRequest) -> Result<Setup, EngineError> {
+        let export = req.export_root.as_ref().unwrap_or(&req.output_root);
+        let mut roots = req.inputs.iter().filter(|p| p.is_dir());
+        if let Some(why) = roots.find_map(|r| crate::also::project_file_problem(r, export)) {
+            return Err(EngineError::Usage(why));
+        }
         let mut registry = self.registry.clone();
         // What the presets need the user to choose. The checks go on, to ask for everything at once.
         let mut asked = vec![];
@@ -3358,7 +3370,8 @@ impl Engine {
     pub fn find_inputs(&self, req: &BatchRequest) -> Result<Found, EngineError> {
         let _span = profile::span(Timing::PlanDiscover);
         let skip = req.skip_root.as_deref();
-        find(&req.inputs, &req.output_root, req.recursive, skip)
+        let own = &req.own_exports;
+        find(&req.inputs, &req.output_root, req.recursive, skip, own)
             .map_err(|e| EngineError::Usage(format!("discover: {e}")))
     }
 

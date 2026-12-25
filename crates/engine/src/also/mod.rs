@@ -173,8 +173,32 @@ fn norm(p: &Path) -> String {
         .to_lowercase()
 }
 
+/// The files a project holds beside its sources.
+const PROJECT_FILES: [&str; 2] = ["sdc.toml", "sdc-project.toml"];
+
+/// Note PX26: `export` is, or lies in, a project file of the opened folder `root`: a folder made there would keep the
+/// project from being opened or saved. Every spelling that Windows reads as that file counts.
+pub(crate) fn project_file_problem(root: &Path, export: &Path) -> Option<String> {
+    let export = std::path::absolute(export).unwrap_or_else(|_| export.to_path_buf());
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| norm(p).into());
+    let named = |p: &Path| {
+        let name = p.file_name()?.to_string_lossy();
+        PROJECT_FILES.into_iter().find(|file| match cfg!(windows) {
+            true => name.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(file),
+            false => name == *file,
+        })
+    };
+    let mut found = export
+        .ancestors()
+        .filter_map(|p| Some((named(p)?, p.parent()?)));
+    let (file, _) = found.find(|(_, folder)| real(folder) == real(root))?;
+    Some(format!(
+        "The export folder must not be the project file {file} or lie in it. Choose another folder."
+    ))
+}
+
 /// Review Focus 2: discovery skips everything under the output root, so the export folder must not be the opened
-/// folder or contain it. A subfolder of the opened folder is fine.
+/// folder or contain it. A subfolder of the opened folder is fine, unless it takes a project file's place.
 pub fn export_folder_problem(root: &Path, export: &Path) -> Option<String> {
     let (r, e) = (norm(root), norm(export));
     (r == e || r.starts_with(&format!("{e}/"))).then(|| {
@@ -182,6 +206,7 @@ pub fn export_folder_problem(root: &Path, export: &Path) -> Option<String> {
          Choose another folder."
             .to_string()
     })
+    .or_else(|| project_file_problem(root, export))
 }
 
 /// TA19: the location is not an input folder, and no target folder equals or contains one. A location that contains
@@ -1233,6 +1258,7 @@ pub fn start_also_listed(
                 &project_name(&req.inputs)
                     .map(|n| folders(spec, &n)[0].clone())
                     .unwrap_or_else(|_| spec.location.clone()),
+                &req.own_exports,
             ),
         ),
         None => String::new(),

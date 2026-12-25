@@ -39,7 +39,16 @@ fn file_settings(text: &str) -> BTreeMap<(String, String), serde_json::Value> {
     doc.file_keys().into_iter().flat_map(fields).collect()
 }
 
+/// What a call that would write a project file answers in export mode, when it answers at all.
+pub(super) const SAVES_NOTHING: &str = "sdc export changes no project file";
+
 impl AppModel {
+    /// Note PX19: export mode writes no document, no gui.toml, no crash backup and no read-only flag of theirs. Each call
+    /// of the model that would asks here itself, so none relies on not being called.
+    pub(super) fn saves_nothing(&self) -> bool {
+        self.export_mode.is_some()
+    }
+
     /// Nothing is under way or due that could still change what an export writes. The target mod's read and the tile
     /// images are not waited for: they are only shown.
     pub fn settled(&self) -> bool {
@@ -79,6 +88,38 @@ impl AppModel {
         })
     }
 
+    /// Note PX25: the folders that hold this project's exports, whatever `-o` says: the saved export folder, and the saved
+    /// Also location or, with no tick on, its three folders. With a tick on also the location in use, since one folder of
+    /// an Also export can be named `textures` and the next one's layout is read after it. Empty in the window.
+    pub(super) fn own_exports(&self) -> Vec<PathBuf> {
+        if self.export_mode.is_none() {
+            return vec![];
+        }
+        let mut own: Vec<_> = self
+            .project_export_ref()
+            .map(Path::to_path_buf)
+            .into_iter()
+            .collect();
+        let also = self.sets_doc.as_ref().and_then(|d| d.also_location());
+        if self.also_root().is_some() {
+            own.extend(also);
+            own.push(self.also_location());
+        } else if let Some(location) = also {
+            own.extend(self.with_also_config(|c| self.folders_in(c, location)));
+        }
+        own
+    }
+
+    /// Where a plan into `export` puts its files and its manifest (`BatchRequest::output_root`); `None` with no folder open.
+    pub(super) fn planned_root(&self, export: &Path) -> Option<PathBuf> {
+        let root = self.root.as_ref()?;
+        Some(engine::discover::effective_output_root(
+            root,
+            export,
+            &self.own_exports(),
+        ))
+    }
+
     /// The command was cancelled: no JSON kind starts any more.
     pub(super) fn command_cancelled(&self) -> bool {
         self.export_mode
@@ -100,8 +141,8 @@ impl AppModel {
             .into_iter()
             .filter(|path| history::record_for(shas, path).is_none());
         let why = "hash not recorded: its path is not valid Unicode, or holds U+FFFD";
-        let lost = lost.map(|path| failure(path, why));
-        self.export.record_failures.extend(lost);
+        let lost = lost.map(|path| failure(path, why)).collect();
+        self.export.add_record_failures(lost);
     }
 
     /// Names the files of `touched` when `side`, the sidecar's write, recorded none of them.
@@ -122,7 +163,7 @@ impl AppModel {
             Err(e) => format!("hash not recorded: {e}"),
         };
         let lost = touched.iter().map(|key| failure(Path::new(key), &why));
-        self.export.record_failures.extend(lost);
+        self.export.add_record_failures(lost.collect());
     }
 }
 

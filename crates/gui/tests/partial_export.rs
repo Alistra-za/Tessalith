@@ -1654,8 +1654,11 @@ fn a_held_entry_is_an_omission_however_the_export_ends() {
     use engine::config::Subtype;
     use engine::outcome::{FileKind, Omission};
     let break_manifest = |m: &AppModel| {
-        let root =
-            engine::discover::effective_output_root(m.root.as_ref().unwrap(), &m.output_root());
+        let root = engine::discover::effective_output_root(
+            m.root.as_ref().unwrap(),
+            &m.output_root(),
+            &[],
+        );
         std::fs::create_dir_all(root.join("_sdc/manifest.jsonl")).unwrap();
     };
     let ends: [Option<fn(&AppModel)>; 3] = [

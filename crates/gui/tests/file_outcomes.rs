@@ -113,7 +113,8 @@ fn cancel(m: &AppModel) {
 
 /// The run's manifest is a folder, so the run ends with an error.
 fn break_manifest(m: &AppModel) {
-    let root = engine::discover::effective_output_root(m.root.as_ref().unwrap(), &m.output_root());
+    let root =
+        engine::discover::effective_output_root(m.root.as_ref().unwrap(), &m.output_root(), &[]);
     let manifest = root.join("_sdc/manifest.jsonl");
     let _ = std::fs::remove_file(&manifest);
     std::fs::create_dir_all(manifest).unwrap();
@@ -718,6 +719,7 @@ fn every_due_file_and_set_is_named_once_however_the_run_ends() {
                 let root = engine::discover::effective_output_root(
                     m.root.as_ref().unwrap(),
                     &m.output_root(),
+                    &[],
                 );
                 want.push(("Hair".into(), root.join("_sdc/manifest.jsonl")));
                 want.sort();

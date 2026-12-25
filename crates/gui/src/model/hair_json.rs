@@ -274,7 +274,6 @@ fn as_on_disk(mut r: HairRow) -> HairRow {
 /// `None` when the export can neither write nor meet a hair normal's JSON, and for Review (`for_export` false), which asks
 /// each second, when it has none to list.
 pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
-    let opened = m.root.as_ref()?;
     m.sets_doc.as_ref()?;
     let plan = plan(m);
     // On vanilla the run writes no packed normal, so only a recorded JSON (a row) can be wrong after it.
@@ -314,7 +313,7 @@ pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
         name_sets(m, &mut rows);
     }
     Some(PendingHair {
-        manifest_root: engine::discover::effective_output_root(opened, &root),
+        manifest_root: m.planned_root(&root)?,
         rows,
         left_out,
         partial,

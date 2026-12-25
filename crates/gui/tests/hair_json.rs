@@ -1498,34 +1498,8 @@ fn an_older_spelling_of_an_ordinary_normal_gets_no_json() {
 #[test]
 fn two_spellings_of_one_packed_normal_have_one_outcome() {
     let d = tempfile::tempdir().unwrap();
-    let project = |folder: &str, name: &str, st: &str| {
-        let root = d.path().join(folder).join("textures");
-        std::fs::create_dir_all(root.join("misc")).unwrap();
-        image::ImageBuffer::from_pixel(64, 64, image::Rgba([128u8, 128, 255, 128]))
-            .save(root.join(format!("misc/{name}.png")))
-            .unwrap();
-        let toml = format!(
-            "[files.\"misc/{name}.png\"]\nsubtype = \"{st}\"\nformat = \"rgba8\"\nalpha.policy = \"data\"\nmips.levels = \"none\"\n"
-        );
-        open(d.path(), &root, &toml)
-    };
-    for (folder, name) in [("one", "X_n"), ("two", "x_n")] {
-        let mut m = project(folder, name, "hair_normal_flow");
-        export(&mut m);
-        let misc = out(&m, "textures/misc");
-        std::fs::remove_file(misc.join("x_n.json")).unwrap();
-        if folder == "one" {
-            std::fs::remove_file(misc.join("X_n.dds")).unwrap();
-        }
-    }
-    let mut m = project("three", "other", "normal");
+    let mut m = two_spellings(d.path(), d.path());
     export(&mut m);
-    let read = engine::manifest::Manifest::at(&out(&m, "textures")).read();
-    let e = read.unwrap();
-    for spelling in ["misc/X_n.dds", "misc/x_n.dds"] {
-        let st = e[spelling].subtype();
-        assert_eq!(st, Some(Subtype::HairNormalFlow), "guard: {spelling}");
-    }
     assert_eq!(
         json_at(&m, "textures/misc/x_n.dds").as_deref(),
         Some(PACKED)
@@ -1537,6 +1511,40 @@ fn two_spellings_of_one_packed_normal_have_one_outcome() {
     let names: Vec<_> = names.map(|e| e.unwrap().file_name()).collect();
     let name = files[0].path.file_name().unwrap();
     assert!(names.iter().any(|n| n == name), "{name:?} in {names:?}");
+}
+
+/// A project without a packed normal, opened, whose export folder `to/export` has a manifest with both spellings of one
+/// and no JSON beside it.
+#[cfg(windows)]
+pub(crate) fn two_spellings(d: &Path, to: &Path) -> AppModel {
+    let project = |folder: &str, name: &str, st: &str| {
+        let root = d.join(folder).join("textures");
+        std::fs::create_dir_all(root.join("misc")).unwrap();
+        image::ImageBuffer::from_pixel(64, 64, image::Rgba([128u8, 128, 255, 128]))
+            .save(root.join(format!("misc/{name}.png")))
+            .unwrap();
+        let toml = format!(
+            "[files.\"misc/{name}.png\"]\nsubtype = \"{st}\"\nformat = \"rgba8\"\nalpha.policy = \"data\"\nmips.levels = \"none\"\n"
+        );
+        open(to, &root, &toml)
+    };
+    for (folder, name) in [("one", "X_n"), ("two", "x_n")] {
+        let mut m = project(folder, name, "hair_normal_flow");
+        export(&mut m);
+        let misc = out(&m, "textures/misc");
+        std::fs::remove_file(misc.join("x_n.json")).unwrap();
+        if folder == "one" {
+            std::fs::remove_file(misc.join("X_n.dds")).unwrap();
+        }
+    }
+    let m = project("three", "other", "normal");
+    let read = engine::manifest::Manifest::at(&out(&m, "textures")).read();
+    let e = read.unwrap();
+    for spelling in ["misc/X_n.dds", "misc/x_n.dds"] {
+        let st = e[spelling].subtype();
+        assert_eq!(st, Some(Subtype::HairNormalFlow), "guard: {spelling}");
+    }
+    m
 }
 
 /// A PBR set of a project opened inside `textures` writes under `textures/pbr`, outside the manifest's folder.

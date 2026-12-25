@@ -6,6 +6,7 @@ use super::AppModel;
 use engine::also::AlsoSummary;
 use engine::api::{BatchSummary, CancelToken, Stopped, CHECKED_IN_PLACE, CHECKED_IN_PLACE_FAILED};
 use engine::codes::{Code, Warning};
+use engine::command_wire::RecordFailure;
 use engine::events::{copied_name, EngineEvent, EventKind, SkipKind};
 use engine::outcome::{FileOutcome, Omission};
 use engine::publish::{path_key, same_file, NotWritten};
@@ -539,6 +540,11 @@ impl Finishing {
     }
 }
 
+/// Whether two paths of one `path_key` name one file: the key can join two files, so the disk decides.
+fn one_file(a: &Path, b: &Path) -> bool {
+    a == b || same_file(a, b).unwrap_or(false)
+}
+
 #[derive(Default)]
 pub struct ExportModel {
     pub running: Option<CancelToken>,
@@ -564,7 +570,7 @@ pub struct ExportModel {
     /// start.
     pub omissions: Vec<Omission>,
     /// Note PX, export mode only: each JSON file or copy written without a record in `_sdc/generated.json`.
-    pub record_failures: Vec<engine::command_wire::RecordFailure>,
+    pub record_failures: Vec<RecordFailure>,
     /// The export ran with Validate exported DDS on (its `BatchRequest::validate`); the report words follow it.
     pub validated: bool,
     /// Job key to the file the engine plans to write (or wrote): an absolute path with forward slashes.
@@ -680,11 +686,7 @@ impl ExportModel {
         }
         for new in files {
             let near = at.entry(path_key(&new.path)).or_default();
-            // The key may join two files (`path_key`), so the disk decides.
-            let same = |old: &FileOutcome| {
-                old.kind == new.kind
-                    && (old.path == new.path || same_file(&old.path, &new.path).unwrap_or(false))
-            };
+            let same = |old: &FileOutcome| old.kind == new.kind && one_file(&old.path, &new.path);
             match near.iter().copied().find(|&i| same(&self.files[i])) {
                 Some(i) => {
                     let old = &mut self.files[i];
@@ -698,6 +700,28 @@ impl ExportModel {
                 None => {
                     near.push(self.files.len());
                     self.files.push(new);
+                }
+            }
+        }
+    }
+
+    /// Note PX13's rule for a file, so each is named once, in its last spelling.
+    pub(super) fn add_record_failures(&mut self, failures: Vec<RecordFailure>) {
+        if failures.is_empty() {
+            return;
+        }
+        let mut at: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, old) in self.record_failures.iter().enumerate() {
+            at.entry(path_key(&old.path)).or_default().push(i);
+        }
+        for new in failures {
+            let near = at.entry(path_key(&new.path)).or_default();
+            let same = |i: &usize| one_file(&self.record_failures[*i].path, &new.path);
+            match near.iter().copied().find(same) {
+                Some(i) => self.record_failures[i] = new,
+                None => {
+                    near.push(self.record_failures.len());
+                    self.record_failures.push(new);
                 }
             }
         }

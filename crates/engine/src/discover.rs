@@ -81,12 +81,13 @@ fn is_textures(c: Component) -> bool {
 /// `export` (HQ3, HQ5: a DDS lands beside its source). Also empty when `root` holds a `textures` folder itself or in
 /// a sub-folder (a `textures` folder of mod folders, Note BQ8): game paths start there, and `rel` already has it (HQ8).
 /// Note HS4: an `export` strictly inside `root` is ignored in that check, with every folder in it, so its own `textures`
-/// folder (made by the first run) does not flip the output root.
+/// folder (made by the first run) does not flip the output root. So is each folder of `own`
+/// (`BatchRequest::own_exports`).
 // shortcut: HQ8 is all or nothing (files beside such a nested folder export without `textures`) and looks two levels
 // down only; upgrade to a per-file prefix if such a layout shows up.
-// shortcut: HS4 compares the export folder as written, so one reached through a junction or `..` is not recognised;
+// shortcut: HS4 compares these folders as written, so one reached through a junction or `..` is not recognised;
 // upgrade to canonical paths if that shows up.
-pub fn root_prefix(root: &Path, export: &Path) -> PathBuf {
+pub fn root_prefix(root: &Path, export: &Path, own: &[PathBuf]) -> PathBuf {
     let root = crate::overrides::absolute_or_same(root);
     let comps: Vec<Component> = root.components().collect();
     let Some(i) = comps.iter().rposition(|&c| is_textures(c)) else {
@@ -105,9 +106,13 @@ pub fn root_prefix(root: &Path, export: &Path) -> PathBuf {
         p.file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case("textures"))
     };
-    // Note HS4: the export folder and what is in it are ours, not source layout.
-    let out = crate::overrides::absolute_or_same(export);
-    let ours = |p: &Path| !is_under(&root, &out) && is_under(p, &out);
+    // Note HS4: such a folder and what is in it are ours, not source layout.
+    let outs: Vec<PathBuf> = std::iter::once(export)
+        .chain(own.iter().map(PathBuf::as_path))
+        .map(crate::overrides::absolute_or_same)
+        .filter(|out| !is_under(&root, out))
+        .collect();
+    let ours = |p: &Path| outs.iter().any(|out| is_under(p, out));
     if dirs(&root)
         .iter()
         .filter(|d| !ours(d))
@@ -153,8 +158,8 @@ fn depth_below(export: &Path, root: &Path) -> Option<usize> {
 
 /// Note HQ1: the output root a request with input `root` and export folder `export` plans with:
 /// `export/<root_prefix>`. Set ids, `rel` and the manifest are relative to it.
-pub fn effective_output_root(root: &Path, export: &Path) -> PathBuf {
-    export.join(root_prefix(root, export))
+pub fn effective_output_root(root: &Path, export: &Path, own: &[PathBuf]) -> PathBuf {
+    export.join(root_prefix(root, export, own))
 }
 
 /// Component-wise prefix test that ignores case, as NTFS does.
@@ -215,7 +220,7 @@ pub fn discover_reporting(
     recursive: bool,
     skip: Option<&Path>,
 ) -> std::io::Result<(Vec<InputFile>, Vec<String>)> {
-    let found = find(inputs, output_root, recursive, skip)?;
+    let found = find(inputs, output_root, recursive, skip, &[])?;
     let unread = found.unread.into_iter().map(|(_, text)| text).collect();
     Ok((found.files, unread))
 }
@@ -238,14 +243,27 @@ impl Found {
     }
 }
 
+/// A folder a walk leaves out.
+struct Skipped {
+    abs: PathBuf,
+    real: PathBuf,
+    /// It lies strictly inside the walked folder: in place skips nothing (Note BC, audit #3).
+    inside: bool,
+    /// A followed link can lead into it (Note CV6, HR3), so resolved paths are compared too.
+    linked: bool,
+}
+
+/// `own`: `BatchRequest::own_exports`, each skipped as `skip` is.
 pub(crate) fn find(
     inputs: &[PathBuf],
     output_root: &Path,
     recursive: bool,
     skip: Option<&Path>,
+    own: &[PathBuf],
 ) -> std::io::Result<Found> {
     visit!(Discoveries, 1);
-    let out_abs = std::path::absolute(skip.unwrap_or(output_root))?;
+    let mut outs = vec![std::path::absolute(skip.unwrap_or(output_root))?];
+    outs.extend(own.iter().map(|p| crate::overrides::absolute_or_same(p)));
     let mut files = vec![];
     let mut unread = vec![];
     // Note BQ1: a file reached through two inputs is kept once, through the first.
@@ -259,13 +277,33 @@ pub(crate) fn find(
     };
     for input in inputs {
         if input.is_dir() {
-            // Note BC (audit #3): only an output root strictly inside this folder is skipped; in place skips nothing.
             let in_abs = std::path::absolute(input)?;
-            let skip_out = is_under(&out_abs, &in_abs) && !is_under(&in_abs, &out_abs);
-            // A followed folder or file link into the output folder must be skipped too: compare resolved paths (Note CV6, HR3).
             let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-            let (in_real, out_real) = (real(&in_abs), real(&out_abs));
-            let skip_real = !is_under(&in_real, &out_real);
+            let in_real = real(&in_abs);
+            let outs: Vec<Skipped> = outs
+                .iter()
+                .map(|out| {
+                    let to = real(out);
+                    Skipped {
+                        abs: out.clone(),
+                        inside: is_under(out, &in_abs) && !is_under(&in_abs, out),
+                        linked: !is_under(&in_real, &to),
+                        real: to,
+                    }
+                })
+                .collect();
+            let (any_inside, any_linked) =
+                (outs.iter().any(|o| o.inside), outs.iter().any(|o| o.linked));
+            // `resolve` costs a query of the disk, so a plain file, whose folder was resolved, goes without.
+            let skipped = |p: &Path, resolve: bool| {
+                (any_inside
+                    && std::path::absolute(p)
+                        .is_ok_and(|a| outs.iter().any(|o| o.inside && is_under(&a, &o.abs))))
+                    || (resolve && any_linked && {
+                        let r = real(p);
+                        outs.iter().any(|o| o.linked && is_under(&r, &o.real))
+                    })
+            };
             let max_depth = if recursive { usize::MAX } else { 1 };
             let walker = walkdir::WalkDir::new(input)
                 .min_depth(1)
@@ -281,10 +319,7 @@ pub(crate) fn find(
                 let mut v = dirs.borrow_mut();
                 v.truncate(e.depth());
                 v.push(e.path().to_path_buf());
-                e.file_name() != SDC_DIR
-                    && !(skip_out
-                        && std::path::absolute(e.path()).is_ok_and(|a| is_under(&a, &out_abs)))
-                    && !(skip_real && is_under(&real(e.path()), &out_real))
+                e.file_name() != SDC_DIR && !skipped(e.path(), true)
             };
             for e in walker.into_iter().filter_entry(keep) {
                 let e = match e {
@@ -329,10 +364,7 @@ pub(crate) fn find(
                     }
                 };
                 let p = e.path();
-                if !e.file_type().is_file()
-                    || (skip_out && is_under(&std::path::absolute(p)?, &out_abs))
-                    || (skip_real && e.path_is_symlink() && is_under(&real(p), &out_real))
-                {
+                if !e.file_type().is_file() || skipped(p, e.path_is_symlink()) {
                     continue;
                 }
                 let ext = ext_lower(p);
