@@ -1467,11 +1467,22 @@ impl AppModel {
             )
     }
 
-    /// Export can start: a folder is open, no export runs, and `sdc.toml` can be used (M3a spec §7.4: an export
-    /// would not be the project's settings).
+    /// Export can start with a folder open.
     pub fn can_export(&self) -> bool {
-        let read_only = self.project.as_ref().is_some_and(|p| p.read_only());
-        self.root.is_some() && self.export.running.is_none() && !read_only
+        self.root.is_some() && self.export_off().is_none()
+    }
+
+    /// Why Export is off, in the header and the palette (Note RH2), or `None` when a click does something: no export
+    /// runs, `sdc.toml` can be used (M3a spec §7.4: an export would not be the project's settings), and a folder is open
+    /// or, without one, a NIF edit waits for Review (Note KG).
+    pub fn export_off(&self) -> Option<std::borrow::Cow<'static, str>> {
+        if self.export.running.is_some() {
+            return Some("an export is running".into());
+        }
+        if self.root.is_none() {
+            return (self.nif_rows.is_empty()).then(|| "open a folder first".into());
+        }
+        self.toml_read_only_reason().map(Into::into)
     }
 
     /// Note RJ7: the open folder's plan has landed and it holds no file Tessalith reads.

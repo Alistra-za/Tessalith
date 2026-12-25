@@ -69,16 +69,17 @@ pub struct RevealField {
 /// How many passes a [`RevealField`] waits for its row (the Pick-a-role focus request's `FOCUS_PASSES`).
 pub const REVEAL_FIELD_PASSES: u64 = 10;
 
-/// The palette's search field and the highlighted row.
+/// The palette's search field and the highlighted result.
 #[derive(Debug, Clone, Default)]
 pub struct Palette {
     pub query: String,
-    pub sel: usize,
     /// The search field takes the focus on the frame the palette opens.
     pub focus: bool,
-    /// An arrow key moved the highlight since the query last changed. With an empty query (Note FI8), or none but
-    /// scattered matches (Note RH2), nothing is highlighted and Enter does nothing until then.
-    pub moved: bool,
+    /// The highlighted result, kept by what it is: the list changes under it as work ends. `None` until an arrow key
+    /// when the query is empty (Note FI8) or has none but scattered matches (Note RH2), and once the result is gone.
+    pub pick: Option<Pick>,
+    /// The query `pick` was made for.
+    pub seen: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,8 +236,8 @@ impl AppModel {
                 if self.item(k).is_some_and(|i| i.kind == ItemKind::Helper) {
                     self.filter.hide_helpers = false;
                 }
+                self.close_other_preview(k);
                 self.click_item(k, false, false);
-                self.nav.cursor = Some(k.clone());
                 self.nav.reveal_item = Some(k.clone());
             }
             Pick::Set(k) => {

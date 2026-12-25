@@ -146,7 +146,7 @@ pub enum Pending {
         /// The row a query or an arrow key picked. Until then the set's own row is highlighted and Enter does nothing
         /// (Note RH4).
         sel: Option<usize>,
-        /// The set's own row is to be scrolled into sight.
+        /// The highlighted row is to be scrolled into sight.
         reveal: bool,
     },
     /// Notes HG, HL4: Map to target…, the set, the typed query, the list `rows` (built for `seen`'s scan and target
@@ -4573,21 +4573,17 @@ fn move_to_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) 
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if field.changed() {
                 *sel = (!query.trim().is_empty()).then_some(0);
-                *reveal = sel.is_none();
+                *reveal = true;
             }
             let hits = move_to_hits(&views, query);
             let last = hits.rows.len().saturating_sub(1);
-            // With nothing picked the query is blank, so the rows are the views.
-            let own = || {
-                let own = |v: &SetView| engine::sets::same_id(&v.id, id);
-                views.iter().position(own).unwrap_or(0)
-            };
-            let mut at = sel.unwrap_or_else(own);
+            // With nothing picked the query is blank, so the rows are the views, and `id` is one's own spelling.
+            let own = || views.iter().position(|v| v.id == *id).unwrap_or(0);
+            let mut at = sel.unwrap_or_else(own).min(last);
             if up || down {
-                at = if up { at.saturating_sub(1) } else { at + 1 };
+                at = if up { at.saturating_sub(1) } else { at + 1 }.min(last);
                 *sel = Some(at);
             }
-            at = at.min(last);
             if hits.out_of_range {
                 ui.weak(format!("Positions are 1 to {}", views.len()));
             } else if hits.rows.is_empty() {

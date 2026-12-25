@@ -273,6 +273,14 @@ fn the_preview_keeps_a_multi_selection() {
     m.click_item(&k(6), true, false);
     press(&mut h, Modifiers::NONE, Key::Enter);
     assert_eq!(h.state().0.expanded, Some(k(6)));
+    // A Shift+click's far end has the keyboard, while the anchor stays active.
+    let m = &mut h.state_mut().0;
+    m.collapse();
+    m.click_item(&k(0), false, false);
+    m.click_item(&k(4), false, true);
+    assert_eq!(m.selection, Selection::Item(k(0)));
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(h.state().0.expanded, Some(k(4)));
     // A click on another tile selects it alone, as always.
     h.state_mut().0.click_item(&k(8), false, false);
     assert_eq!(h.state().0.selected_items(), vec![k(8)]);
@@ -910,6 +918,102 @@ fn settings_can_be_opened_from_the_palette() {
         sdc_gui::model::CentreTab::Settings
     );
     assert_eq!(h.state().selected_items(), ["landscape/leaf.png"]);
+}
+
+/// Note RH2: the highlight stays on the action it was put on while the list changes under it, and Enter does nothing
+/// once that action is gone.
+#[test]
+fn a_changed_list_never_moves_the_palettes_highlight_to_another_action() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = palette_app(d.path());
+    for _ in 0..2 {
+        h.key_press(Key::ArrowDown);
+        h.run();
+    }
+    let clear = |h: &Harness<'static, AppModel>| {
+        palette_row(h, "Clear the selection")
+            .is_some_and(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+    };
+    assert!(clear(&h), "guard: the second row");
+    // The grid's actions go off, and the preview's come, in the frame the Enter arrives in.
+    h.state_mut().expand("landscape/leaf.png");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert!(h.state().nav.palette.is_some(), "nothing ran");
+    assert_eq!(palette_rows_selected(&h), 0);
+    // The rows before the highlighted one change.
+    h.state_mut().collapse();
+    h.run();
+    while palette_row(&h, "Keyboard shortcuts")
+        .is_none_or(|n| n.accesskit_node().toggled() != Some(egui::accesskit::Toggled::True))
+    {
+        h.key_press(Key::ArrowDown);
+        h.run();
+    }
+    h.state_mut().expand("landscape/leaf.png");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert!(h.state().nav.palette.is_none());
+    assert!(h.state().nav.sheet, "the highlighted action ran");
+}
+
+/// Note RH2: a texture picked here is what the centre shows, also over another one's open preview.
+#[test]
+fn a_texture_picked_in_the_palette_closes_another_ones_preview() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ten(d.path());
+    m.click_item(&k(0), false, false);
+    m.click_item(&k(2), true, false);
+    m.open_active();
+    m.expand_step(1);
+    assert_eq!(m.expanded, Some(k(4)));
+    m.palette_pick(&Pick::Texture(k(4)));
+    assert_eq!(m.expanded, Some(k(4)), "its own stays");
+    m.palette_pick(&Pick::Texture(k(6)));
+    assert_eq!(m.selected_items(), vec![k(6)]);
+    assert_eq!(m.expanded, None);
+}
+
+/// Note RH2: Export is offered where the header offers it: with no folder open, for NIF edits.
+#[test]
+fn the_palette_exports_nif_edits_without_a_folder() {
+    let mut m = AppModel::new(GuiSettings::default(), None, session());
+    m.set_nif_review_rows(vec![nif_row("meshes/a.nif", None)]);
+    let mut h = app_harness(m);
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.run();
+    h.state_mut().nav.palette.as_mut().unwrap().query = "export".into();
+    h.run();
+    h.run();
+    assert_eq!(palette_rows_selected(&h), 1, "Export is on");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert!(h.state().review.is_some(), "Review opened");
+}
+
+/// Note RH2: under a dialog the palette waits: the arrows are the dialog's, and it is back when the dialog is gone.
+#[test]
+fn the_palette_waits_under_a_dialog() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = palette_app(d.path());
+    h.state_mut().dialog = Some(sdc_gui::model::Dialog::CloseUnsaved);
+    h.run();
+    h.key_press(Key::ArrowDown);
+    h.run();
+    assert_eq!(palette_rows_selected(&h), 0);
+    h.state_mut().dialog = None;
+    h.run();
+    h.run();
+    assert!(h.state().nav.palette.is_some());
+    assert_eq!(
+        palette_rows_selected(&h),
+        0,
+        "the arrow was not the palette's"
+    );
 }
 
 /// Note RH2: a match by scattered letters is listed, and only an arrow key or a click picks it.

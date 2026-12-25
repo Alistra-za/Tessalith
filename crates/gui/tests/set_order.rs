@@ -316,6 +316,20 @@ fn enter_moves_nothing_before_a_query_or_an_arrow() {
     );
 }
 
+/// Note RH4: at the ends of the list an arrow is no step, so the next one the other way moves the highlight.
+#[test]
+fn an_arrow_past_the_end_of_move_to_is_no_step() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(opened_checked(d.path()));
+    h.run();
+    open_move_to(&mut h, "landscape/rock01");
+    for key in [Key::ArrowDown, Key::ArrowDown, Key::ArrowUp] {
+        h.key_press(key);
+        h.run();
+    }
+    assert_eq!(highlighted(&h).as_deref(), Some("2  landscape/odd"));
+}
+
 /// Note RH4: far down a long list the set's own row is in sight from the start.
 #[test]
 fn move_to_opens_scrolled_to_the_sets_own_place() {
@@ -346,6 +360,15 @@ fn move_to_opens_scrolled_to_the_sets_own_place() {
         row.top() >= field.bottom() && row.bottom() <= cancel.top(),
         "{row:?} is outside the list"
     );
+    // What a query highlights is in sight too.
+    type_query(&mut h, "extra");
+    h.run();
+    let first = views(h.state())
+        .iter()
+        .position(|v| v.id.starts_with("extra/"))
+        .unwrap();
+    let first = format!("{}  {}", first + 1, ids(h.state())[first]);
+    assert_eq!(highlighted(&h), Some(first));
 }
 
 #[test]

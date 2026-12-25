@@ -504,7 +504,7 @@ fn export_button(ui: &mut egui::Ui, model: &mut AppModel, size: egui::Vec2) {
     let running = model.export.running.is_some();
     // Note KG: with no folder open the button opens Review for the NIF edits.
     let nifs_only = model.root.is_none() && !model.nif_review_rows().is_empty();
-    let can_export = model.can_export() || (nifs_only && !running);
+    let off = model.export_off();
     let gap = ui.spacing().item_spacing.y;
     let button_h = if running {
         (size.y - gap) / 2.0
@@ -528,14 +528,16 @@ fn export_button(ui: &mut egui::Ui, model: &mut AppModel, size: egui::Vec2) {
             }
             // Note FC5 (supersedes CZ6's hover): NIF edits are Review rows, so the Meshes view's line is gone.
             ui.label(export_hover_for(model, answer));
-            if !answer.now {
+            if let Some(why) = &off {
+                ui.label(format!("Export: {why}"));
+            } else if !answer.now {
                 if let Some(why) = model.header_review_reason() {
                     ui.label(format!("Review first: {why}"));
                 }
             }
         };
         let r = ui
-            .add_enabled(can_export, export)
+            .add_enabled(off.is_none(), export)
             .on_hover_ui(hover)
             .on_disabled_hover_ui(hover);
         // Export saves first: a focused field commits before it runs (Note FC8, supersedes BS14's refusal). Ruling

@@ -251,7 +251,7 @@ pub static ACTIONS: &[Action] = &[
     ),
     when(
         a("export", "Export", Global, &[], |m, _| m.header_export_clicked()),
-        AppModel::can_export,
+        |m| m.export_off().is_none(),
     ),
     when(
         a("undo", "Undo", Global, &[ctrl(Key::Z)], |m, ctx| {
@@ -624,10 +624,13 @@ pub(super) fn history_step(ctx: &egui::Context, model: &mut AppModel, undo: bool
 
 /// Whether action `a` can run now. A20: Undo / Redo follow the NIF history while its editor is visible.
 fn enabled(a: &Action, model: &AppModel, ctx: &egui::Context) -> bool {
-    match (a.id, nif_history(ctx, model)) {
-        ("undo", Some(t)) => t.can_undo,
-        ("redo", Some(t)) => t.can_redo,
-        _ => (a.enabled)(model),
+    let nif = matches!(a.id, "undo" | "redo")
+        .then(|| nif_history(ctx, model))
+        .flatten();
+    match nif {
+        Some(t) if a.id == "undo" => t.can_undo,
+        Some(t) => t.can_redo,
+        None => (a.enabled)(model),
     }
 }
 
@@ -753,6 +756,7 @@ pub fn keys(ctx: &egui::Context, model: &mut AppModel, set_modal: bool) -> Optio
         .iter()
         .filter(|a| {
             a.run.is_some()
+                && !a.keys.is_empty()
                 && live(a.area, model, meshes)
                 && !(archives && off_in_archives(a))
                 && (!text || a.id == PALETTE || a.id == "save")
@@ -780,12 +784,13 @@ fn keep_disabled_shadows<T>(pairs: &mut Vec<(T, Shortcut, bool)>) {
     pairs.retain(|p| p.2 || (live.iter().any(|s| s.key == p.1.key) && !live.contains(&p.1)));
 }
 
-/// The sheet and the palette, while open. Drawn with the dialogs, so both views have them.
+/// The sheet and the palette, while open. Drawn with the dialogs, so both views have them. The palette waits while one
+/// of those is open (Note RH2): it reads the arrows itself, and they are the dialog's.
 pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
     if model.nav.sheet {
         sheet(ctx, model);
     }
-    if model.nav.palette.is_some() {
+    if model.nav.palette.is_some() && model.dialog.is_none() {
         palette(ctx, model);
     }
 }
@@ -840,35 +845,37 @@ fn sheet(ctx: &egui::Context, model: &mut AppModel) {
     }
 }
 
-/// The palette's actions in an area that applies, those that are `on` or those that are off.
-fn palette_actions<'a>(
-    model: &'a AppModel,
-    ctx: &'a egui::Context,
-    on: bool,
-) -> impl Iterator<Item = &'static Action> + 'a {
+/// The palette's actions in an area that applies: those that are on, and those that are off.
+fn palette_actions(
+    model: &AppModel,
+    ctx: &egui::Context,
+) -> (Vec<&'static Action>, Vec<&'static Action>) {
     let meshes_view = super::header::meshes_view_active(ctx);
     let archives = super::header::archives_view_active(ctx);
-    actions().iter().filter(move |a| {
-        a.palette
-            && a.run.is_some()
-            && live(a.area, model, meshes_view)
-            && !(archives && off_in_archives(a))
-            && enabled(a, model, ctx) == on
-    })
+    actions()
+        .iter()
+        .filter(|a| {
+            a.palette
+                && a.run.is_some()
+                && live(a.area, model, meshes_view)
+                && !(archives && off_in_archives(a))
+        })
+        .partition(|a| enabled(a, model, ctx))
 }
 
-/// Note RH2: the action that is off and matches `query` better than `first`, the best result: its greyed row, with the
+/// Note RH2: the action of `off` that matches `query` better than `first`, the best result: its greyed row, with the
 /// reason.
 fn best_off(
     model: &AppModel,
-    ctx: &egui::Context,
+    off: &[&'static Action],
     query: &str,
     first: Option<&Hit>,
 ) -> Option<Hit> {
     if query.trim().is_empty() {
         return None;
     }
-    let (mut hit, a) = palette_actions(model, ctx, false)
+    let (mut hit, a) = off
+        .iter()
         .filter_map(|a| {
             let hit = Hit {
                 rank: rank(query, a.label).filter(|r| *r < SCATTERED)?,
@@ -899,9 +906,7 @@ fn why_off(id: &str, model: &AppModel) -> String {
             .err()
             .unwrap_or_default()
             .into(),
-        "export" if model.root.is_none() => "open a folder first".into(),
-        "export" if model.export.running.is_some() => "an export is running".into(),
-        "export" => model.toml_read_only_reason().unwrap_or_default(),
+        "export" => model.export_off().unwrap_or_default().into(),
         _ => "not available now".into(),
     }
 }
@@ -911,7 +916,9 @@ fn palette(ctx: &egui::Context, model: &mut AppModel) {
     let Some(mut p) = model.nav.palette.clone() else {
         return;
     };
-    let offered: Vec<_> = palette_actions(model, ctx, true)
+    let (on, off) = palette_actions(model, ctx);
+    let offered: Vec<_> = on
+        .iter()
         .map(|a| (a.id, a.label, keys_text(a.id)))
         .collect();
     let messages_block = messages_block(ctx, model);
@@ -953,12 +960,12 @@ fn palette(ctx: &egui::Context, model: &mut AppModel) {
                 },
             )
         });
-        if r.changed() {
-            p.sel = 0;
-            p.moved = false;
+        let typed = p.seen.as_ref() != Some(&p.query);
+        if typed {
+            p.seen = Some(p.query.clone());
         }
         let mut hits = model.palette_hits(&p.query, &offered);
-        let off = best_off(model, ctx, &p.query, hits.first());
+        let off = best_off(model, &off, &p.query, hits.first());
         // The rows from here on can be picked.
         let first = usize::from(off.is_some());
         hits.splice(0..0, off);
@@ -967,16 +974,22 @@ fn palette(ctx: &egui::Context, model: &mut AppModel) {
         let named = !p.query.trim().is_empty()
             && first == 0
             && hits.first().is_some_and(|h| h.rank < SCATTERED);
+        let mut at = if typed {
+            named.then_some(0)
+        } else {
+            let kept = |pick: &Pick| hits[first..].iter().position(|h| h.pick == *pick);
+            p.pick.as_ref().and_then(kept).map(|i| i + first)
+        };
         if (up || down) && first < hits.len() {
-            p.sel = match (named || p.moved, up) {
-                (false, _) => first,
-                (true, true) => p.sel.saturating_sub(1).max(first),
-                (true, false) => p.sel + 1,
-            };
-            p.moved = true;
+            at = Some(match at {
+                None => first,
+                Some(i) if up => i.saturating_sub(1).max(first),
+                Some(i) => (i + 1).min(hits.len() - 1),
+            });
         }
-        p.sel = p.sel.min(hits.len().saturating_sub(1));
-        let active = (named || p.moved) && p.sel >= first;
+        if p.pick.as_ref() != at.map(|i| &hits[i].pick) {
+            p.pick = at.map(|i| hits[i].pick.clone());
+        }
         if hits.is_empty() {
             ui.weak("Nothing matches.");
         }
@@ -992,14 +1005,14 @@ fn palette(ctx: &egui::Context, model: &mut AppModel) {
                         continue;
                     }
                     let text = format!("{}   {}", h.label, h.detail);
-                    let selected = active && i == p.sel;
+                    let selected = at == Some(i);
                     let r = match (h.pick == Pick::Action("messages"), messages_block) {
                         (true, Some(why)) => ui
                             .add_enabled(false, egui::Button::selectable(selected, text))
                             .on_disabled_hover_text(why),
                         _ => ui.selectable_label(selected, text),
                     };
-                    if active && i == p.sel && (up || down) {
+                    if selected && (up || down) {
                         r.scroll_to_me(None);
                     }
                     if r.clicked() {
@@ -1007,10 +1020,10 @@ fn palette(ctx: &egui::Context, model: &mut AppModel) {
                     }
                 }
             });
-        if enter && active {
+        if enter && at.is_some() {
             chosen = chosen
                 .take()
-                .or_else(|| hits.get(p.sel).map(|h| h.pick.clone()))
+                .or_else(|| p.pick.clone())
                 .filter(|pick| *pick != Pick::Action("messages") || messages_block.is_none());
         }
     });
