@@ -13,6 +13,7 @@ use super::items::{key_of, ItemKind};
 use super::AppModel;
 use crate::project::{without_ext, EntryMove, ProjectDoc};
 use engine::config::{PackRecipe, RawMap, Target};
+use engine::discover::is_input_ext;
 use engine::helper::{fills_value, FillTarget, HelperRole, HelperSel, FILLS_FIELD, ROLE_FIELD};
 use engine::pack::{recipes_for_sel, ChannelSource, RawInput, RecipeKind};
 use engine::policy::ResolvedJob;
@@ -113,9 +114,9 @@ impl PackedEntry {
             let base = bases.find_map(|b| b?.strip_suffix('_'))?;
             Some((base.len(), stem.len()))
         };
-        let (base, stem) = without_ext(&lower)
-            .and_then(parts)
-            .or_else(|| parts(&lower))?;
+        // `rock_rmaos.v2_rmaos` is the file of the set `rock_rmaos.v2`, so the whole name is asked first.
+        let file = || without_ext(&lower).filter(|s| is_input_ext(&lower[s.len() + 1..]));
+        let (base, stem) = parts(&lower).or_else(|| parts(file()?))?;
         Some(Self {
             key,
             lower,
@@ -154,6 +155,28 @@ fn kind_of(choice: PackRecipe) -> Option<RecipeKind> {
 
 fn has_settings(key: &str) -> String {
     format!("{key} already has settings in sdc.toml")
+}
+
+/// Why `a` and `b`, two spellings of one packed file's key, can't both move. The new keys can be one, so that the entries
+/// become one, or sort the other way round, so that the other entry decides: neither changes a value unasked.
+fn clash(p: &ProjectDoc, a: &EntryMove, b: &EntryMove) -> Option<String> {
+    let (first, last) = if a.from < b.from { (a, b) } else { (b, a) };
+    if first.to < last.to {
+        return None;
+    }
+    if first.to == last.to {
+        let held = |m: &&EntryMove| p.skipped_at(&["files", &m.from]);
+        if let Some(place) = [first, last].iter().find_map(held) {
+            return Some(unusable(&place));
+        }
+    }
+    let then = p.named_fields(&last.from);
+    let now = p.named_fields(&first.from);
+    let (field, _) = now
+        .iter()
+        .find(|(f, v)| then.get(*f).is_some_and(|w| w != *v))?;
+    let (a, b) = (&first.from, &last.from);
+    Some(format!("sdc.toml sets {field} differently for {a} and {b}"))
 }
 
 /// The `packing.recipe` written on the `[files]` entry `{base}_{suffix}`, `Auto` when none or unreadable: the one
@@ -344,14 +367,17 @@ impl AppModel {
     }
 
     /// Where the `[files]` entries of packed outputs go when the sets `now` become `then`: the engine finds them by the
-    /// name the sources are read under. An error when a new key has settings already, which would mix.
+    /// name the sources are read under. An error when a new key has settings already, which would mix, or when two entries
+    /// of one file would not mean the same any more (`clash`).
     pub(super) fn packed_entry_moves(
         &self,
         now: &Regrouped,
         then: &Regrouped,
     ) -> Result<Vec<EntryMove>, String> {
-        let keys = self.project.as_ref().map(ProjectDoc::file_keys);
-        let keys = keys.unwrap_or_default().into_iter();
+        let Some(p) = self.project.as_ref() else {
+            return Ok(vec![]);
+        };
+        let keys = p.file_keys().into_iter();
         let entries: Vec<PackedEntry> = keys.filter_map(PackedEntry::of).collect();
         if entries.is_empty() {
             return Ok(vec![]);
@@ -364,7 +390,8 @@ impl AppModel {
             forms.flatten().filter(|f| keys.contains(f)).collect()
         };
         let disk = on_disk(entries.iter().map(|e| e.lower.clone()).collect());
-        let mut moves = vec![];
+        let mut moves: Vec<EntryMove> = vec![];
+        let mut of_file: HashMap<&str, Vec<usize>> = HashMap::new();
         let mut from: HashMap<String, &str> = HashMap::new();
         let mut stay = vec![];
         for e in &entries {
@@ -383,11 +410,17 @@ impl AppModel {
             if from.insert(stem, e.stem()).is_some_and(|f| f != e.stem()) {
                 return Err(has_settings(&e.key));
             }
-            moves.push(EntryMove {
+            let entry = EntryMove {
                 from: e.key.clone(),
                 to: format!("{to}{}", &e.lower[e.base..]),
                 copy,
-            });
+            };
+            let others = of_file.entry(e.stem()).or_default();
+            if let Some(why) = others.iter().find_map(|i| clash(p, &moves[*i], &entry)) {
+                return Err(why);
+            }
+            others.push(moves.len());
+            moves.push(entry);
         }
         let taken = stay.into_iter().find(|e| {
             from.contains_key(e.stem())

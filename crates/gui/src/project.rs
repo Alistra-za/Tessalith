@@ -9,7 +9,7 @@ use engine::policy::SourceStamp;
 use engine::presets::{ConfigFile, ExportConfig};
 use engine::publish::{publish, Claim, NotWritten, NotWrittenReason, Outcome};
 use serde_json::Value as Json;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use toml_edit::{
@@ -681,6 +681,24 @@ fn above_inline(t: &mut dyn TableLike, path: &[&str], comments: &str) -> bool {
             true
         }
         _ => false,
+    }
+}
+
+/// Puts `comments` above the header of `t`, or above its first setting where it is written without one.
+fn above_table(t: &mut Table, comments: &str) {
+    let first = t.iter().next().map(|(k, _)| k.to_owned());
+    match first.filter(|_| t.is_dotted()) {
+        Some(first) => match t.get_mut(&first) {
+            Some(Item::Table(inner)) => above_table(inner, comments),
+            _ => add_above(t, &first, comments),
+        },
+        None => {
+            let above = t.decor().prefix().and_then(RawString::as_str);
+            let above = format!("{}{comments}", above.unwrap_or("\n"));
+            t.decor_mut().set_prefix(above);
+            // One that only its inner tables imply has no header to stand above.
+            t.set_implicit(false);
+        }
     }
 }
 
@@ -1753,13 +1771,16 @@ impl ProjectDoc {
     /// What the engine reads for the file `key` in all the tables that match it. The guard's A has one name here, as in
     /// `last_value`.
     pub(crate) fn applied_fields(&self, key: &str) -> BTreeMap<String, Json> {
-        self.fields_of(&self.applied_tables(key), |t| {
-            let mut fields = self.entry_fields(t);
-            if let Some(a) = fields.remove(CHANNEL_GUARD_A) {
-                fields.entry(EXACT_OPAQUE_FIELD.into()).or_insert(a);
-            }
-            fields
-        })
+        self.fields_of(&self.applied_tables(key), |t| self.named_fields(t))
+    }
+
+    /// [`Self::entry_fields`] with one name for the guard's A.
+    pub(crate) fn named_fields(&self, key: &str) -> BTreeMap<String, Json> {
+        let mut fields = self.entry_fields(key);
+        if let Some(a) = fields.remove(CHANNEL_GUARD_A) {
+            fields.entry(EXACT_OPAQUE_FIELD.into()).or_insert(a);
+        }
+        fields
     }
 
     /// The tables that match the file `key`, in the order the engine applies them.
@@ -2067,17 +2088,31 @@ impl ProjectDoc {
         self.files().is_some_and(|t| t.contains_key(key))
     }
 
-    /// All of `moves` at once, so two entries can swap keys. Each stays as it is written, with its comments.
+    /// All of `moves` at once, so two entries can swap keys. Each stays as it is written, with its comments. Those with
+    /// one new key become one entry, with the fields and the comments of all; the caller has seen to it that no two of
+    /// them set a field differently (`pack_fills::clash`).
     // shortcut: an entry that is an inline table goes to the end of `[files]`; rebuild the table in order if that bothers
     // someone.
     pub(crate) fn move_file_entries(&mut self, moves: &[EntryMove]) {
         if self.read_only() || moves.is_empty() {
             return;
         }
+        let mut keys = HashSet::new();
+        let (moves, more): (Vec<_>, Vec<_>) = moves.iter().partition(|m| keys.insert(&m.to));
+        let more: Vec<_> = (more.into_iter())
+            .map(|m| (m, self.named_fields(&m.from)))
+            .collect();
         let files = self.f.doc.get_mut("files");
         let Some(files) = files.and_then(Item::as_table_like_mut) else {
             return;
         };
+        let mut comments = vec![];
+        for (m, _) in more.iter().filter(|(m, _)| !m.copy) {
+            let mut lines = String::new();
+            take_comments(files, &m.from, &mut lines);
+            files.remove(&m.from);
+            comments.push((&m.to, lines));
+        }
         let mut taken = vec![];
         for m in moves {
             let key = files.key(&m.from).cloned();
@@ -2096,6 +2131,22 @@ impl ProjectDoc {
             }
         }
         self.drop_key_index();
+        for (m, fields) in more {
+            let has = self.named_fields(&m.to);
+            for (f, v) in fields.iter().filter(|(f, _)| !has.contains_key(*f)) {
+                self.write_field(&m.to, f, v, false);
+            }
+        }
+        for (key, lines) in comments.iter().filter(|(_, lines)| !lines.is_empty()) {
+            let doc = self.f.doc.as_table_mut();
+            if above_inline(doc, &["files", key], lines) {
+                continue;
+            }
+            let entry = doc.get_mut("files").and_then(|f| f.get_mut(key));
+            if let Some(t) = entry.and_then(Item::as_table_mut) {
+                above_table(t, lines);
+            }
+        }
         self.touch();
     }
 

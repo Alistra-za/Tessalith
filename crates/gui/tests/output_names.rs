@@ -5,6 +5,7 @@ use engine::config::Target;
 use engine::sets::OutputKey;
 use sdc_gui::model::sets::*;
 use sdc_gui::model::AppModel;
+use serde_json::json;
 use std::path::PathBuf;
 use support::idle;
 use support::*;
@@ -539,4 +540,189 @@ fn a_name_whose_packed_file_has_settings_is_refused() {
         assert!(m.status_line.contains(WHY), "{own}: {}", m.status_line);
         assert_eq!((texts(&m), m.history.undo.len()), before, "{own}");
     }
+}
+
+/// `tables` at the end of `sdc.toml`, read again.
+fn with_tables(m: &mut AppModel, tables: &str) {
+    m.save().unwrap();
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("{text}\n{tables}")).unwrap();
+    m.reload_documents();
+    idle(m);
+}
+
+/// Two spellings of one packed file's key are one key after a rename, so they become one table with all they hold,
+/// however each is written.
+#[test]
+fn two_spellings_of_a_packed_key_become_one_table() {
+    const A: &str = "\"landscape/Rock01_rmaos\"";
+    const B: &str = "\"landscape/rock01_rmaos\"";
+    let header = |k: &str, note: &str, fields: &str| format!("# {note}\n[files.{k}]\n{fields}\n");
+    let under = |k: &str, f: &str, v: &str| format!("[files.{k}.{f}]\n{v}\n");
+    let forms = [
+        (
+            "headers",
+            header(A, "mine", "packing.fill.metallic = 200 # shiny\nmips.levels = 1")
+                + &header(B, "yours", "mips.levels = 1 # same\nencoder.rdo = \"light\""),
+        ),
+        (
+            "tables inside",
+            under(A, "packing.fill", "# mine\nmetallic = 200 # shiny")
+                + &under(B, "mips", "# yours\nlevels = 1 # same")
+                + &under(B, "encoder", "rdo = \"light\""),
+        ),
+        (
+            "dotted",
+            format!(
+                "[files]\n# mine\n{A}.packing.fill.metallic = 200 # shiny\n# yours\n{B}.mips.levels = 1 # same\n\
+                 {B}.encoder.rdo = \"light\"\n"
+            ),
+        ),
+        (
+            "in braces",
+            format!(
+                "[files]\n# mine\n{A} = {{ packing = {{ fill = {{ metallic = 200 }} }} }} # shiny\n\
+                 # yours\n{B} = {{ mips = {{ levels = 1 }}, encoder = {{ rdo = \"light\" }} }} # same\n"
+            ),
+        ),
+    ];
+    for (what, tables) in forms {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        with_tables(&mut m, &tables);
+        has_the_fill(&m, PACKED, &format!("{what}: premise"));
+        let before = texts(&m);
+        m.set_input_name(SET, "textures/landscape/eave").unwrap();
+        idle(&mut m);
+        let check = |m: &AppModel| {
+            has_the_fill(m, MOVED, what);
+            let p = m.project.as_ref().unwrap();
+            for (field, value) in [("mips.levels", json!(1)), ("encoder.rdo", json!("light"))] {
+                assert_eq!(p.effective_value(MOVED, field), Some(value), "{what}");
+            }
+            let text = p.text();
+            for note in ["# mine", "# shiny", "# yours", "# same"] {
+                assert_eq!(text.matches(note).count(), 1, "{what}: {note} in {text}");
+            }
+            let old = |k: &String| k.to_lowercase().contains("rock01_rmaos");
+            assert!(!p.file_keys().iter().any(old), "{what}: {text}");
+        };
+        check(&m);
+        m.save().unwrap();
+        let mut again = AppModel::new(m.settings.clone(), None, session());
+        again.open_folder(m.root.clone().unwrap());
+        idle(&mut again);
+        check(&again);
+        m.undo();
+        idle(&mut m);
+        assert_eq!(texts(&m), before, "{what}");
+    }
+}
+
+/// Where two spellings of one packed file's key say different things, a rename would have to drop one of them, so it
+/// changes nothing and says which field it is.
+#[test]
+fn two_spellings_that_differ_stop_a_rename() {
+    let two = |a: (&str, &str), b: (&str, &str)| {
+        let table = |(k, f): (&str, &str)| format!("[files.\"{k}\"]\n{f}\n");
+        table(a) + &table(b)
+    };
+    let (upper, lower) = ("landscape/Rock01_rmaos", "landscape/rock01_rmaos");
+    let png = "Landscape/Rock01_RMAOS.png";
+    let cases = [
+        (
+            "a value",
+            two((upper, "mips.levels = 1"), (lower, "mips.levels = 2")),
+            format!("sdc.toml sets mips.levels differently for {upper} and {lower}"),
+        ),
+        (
+            "one setting under two names",
+            two(
+                (upper, "alpha.exact_opaque = true"),
+                (lower, "encoder.channel_guard.a = false"),
+            ),
+            format!("sdc.toml sets alpha.exact_opaque differently for {upper} and {lower}"),
+        ),
+        (
+            "text that can't be used",
+            two((upper, "mips.levels = 1"), (lower, "encoder.rdo = 7")),
+            format!(
+                "\"files.{lower}\" in sdc.toml has a value that can't be used. Fix or remove it there, then click Reload."
+            ),
+        ),
+        // The new keys sort the other way round, so the other one would decide.
+        (
+            "the last one decides",
+            two((png, "mips.levels = 1"), (lower, "mips.levels = 2")),
+            format!("sdc.toml sets mips.levels differently for {png} and {lower}"),
+        ),
+    ];
+    for (what, tables, why) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        with_tables(&mut m, &tables);
+        let before = (texts(&m), m.history.undo.len());
+        let pick = m.pick_match(SET, 2, "textures/landscape/eave_n");
+        assert_eq!(pick, Err(why.clone()), "{what}");
+        let name = m.set_input_name(SET, "textures/landscape/eave");
+        assert_eq!(name, Err(why.clone()), "{what}");
+        assert!(!read_all_as(&mut m, "landscape/eave"), "{what}");
+        assert!(m.status_line.contains(&why), "{what}: {}", m.status_line);
+        assert_eq!((texts(&m), m.history.undo.len()), before, "{what}");
+    }
+}
+
+/// A packed file whose own base looks like a packed file with an extension is another set's: a rename of `rock` leaves
+/// the settings of `rock_rmaos.v2_rmaos` alone.
+#[test]
+fn a_rename_leaves_a_packed_file_with_a_dot_in_its_base_alone() {
+    use engine::config::RawMap;
+    const V2: &str = "landscape/rock_rmaos.v2_rmaos";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    let at = m.root.clone().unwrap().join("landscape");
+    for base in ["rock", "rock_rmaos.v2"] {
+        flat_png(&at, &format!("{base}.png"), [120; 3]);
+        flat_png(&at, &format!("{base}_roughness.png"), [90; 3]);
+    }
+    m.replan();
+    idle(&mut m);
+    for base in ["rock", "rock_rmaos.v2"] {
+        let albedo = sdc_gui::model::Answer::Subtype(engine::config::Subtype::PbrAlbedo);
+        m.decide(&format!("landscape/{base}.png"), albedo);
+        idle(&mut m);
+    }
+    m.set_pack_fill(V2, RawMap::Metallic, Some(200));
+    m.set_pack_fill("landscape/rock_rmaos", RawMap::Metallic, Some(200));
+    idle(&mut m);
+    has_the_fill(&m, V2, "premise");
+    has_the_fill(&m, "landscape/rock_rmaos", "premise");
+    let name = "textures/landscape/eave";
+    m.set_input_name("landscape/rock", name).unwrap();
+    idle(&mut m);
+    has_the_fill(&m, V2, "the neighbour's");
+    has_the_fill(&m, MOVED, "its own");
+    let unread = &m.unmatched_keys;
+    assert!(unread.is_empty(), "{unread:?}");
+}
+
+/// Nor do the settings of `eave_rmaos.v2_rmaos` stand in the way of the name `eave`.
+#[test]
+fn a_packed_key_with_a_dot_in_its_base_takes_no_other_name() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_pack_fill(PACKED, engine::config::RawMap::Metallic, Some(200));
+    const V2: &str = "landscape/eave_rmaos.v2_rmaos";
+    m.edit_docs("t", None, true, |p, _| {
+        p.set_exact_file_value(V2, "packing.fill.metallic", &json!(9));
+    });
+    idle(&mut m);
+    let pick = m.pick_match(SET, 2, "textures/landscape/eave_n");
+    assert_eq!(pick, Ok(()));
+    idle(&mut m);
+    has_the_fill(&m, MOVED, "its own");
+    let p = m.project.as_ref().unwrap();
+    let kept = p.effective_value(V2, "packing.fill.metallic");
+    assert_eq!(kept, Some(json!(9)));
 }

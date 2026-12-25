@@ -11,6 +11,11 @@ pub const IMAGE_EXTS: [&str; 14] = [
     "ora",
 ];
 
+/// Whether a file with the lower-case extension `ext` is an input: an image or a DDS.
+pub fn is_input_ext(ext: &str) -> bool {
+    ext == "dds" || IMAGE_EXTS.contains(&ext)
+}
+
 /// Folder the engine writes provenance to; never treated as input.
 const SDC_DIR: &str = "_sdc";
 
@@ -331,7 +336,7 @@ pub(crate) fn find(
                     continue;
                 }
                 let ext = ext_lower(p);
-                if (ext == "dds" || IMAGE_EXTS.contains(&ext.as_str())) && first_sight(p) {
+                if is_input_ext(&ext) && first_sight(p) {
                     let rel = p
                         .strip_prefix(input)
                         .map_err(std::io::Error::other)?
@@ -488,7 +493,7 @@ fn read_as_path(alias: &str, real_ext: &str) -> Result<String, String> {
     let typed_ext = ext_lower(as_path);
     if typed_ext == real_ext.to_ascii_lowercase() {
         Ok(alias.to_string())
-    } else if typed_ext == "dds" || IMAGE_EXTS.contains(&typed_ext.as_str()) {
+    } else if is_input_ext(&typed_ext) {
         Err(format!(
             "an alias keeps the file's own extension (.{real_ext}, not .{typed_ext})"
         ))
