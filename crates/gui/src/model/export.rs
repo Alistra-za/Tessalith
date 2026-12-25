@@ -1,5 +1,5 @@
 //! Export and its report (M3a spec §2.5, §2.6, §5.5).
-use super::bottom::open_export_warnings;
+use super::bottom::{open_export_warnings, rows_with_open_warnings};
 use super::export_scope::ExportScope;
 use super::review::JsonKind;
 use super::AppModel;
@@ -1286,6 +1286,9 @@ impl FileFilter {
     }
 }
 
+/// The revisions of the export, the items and the intended marks.
+type RowRevs = (u64, u64, u64);
+
 /// The visible row indices depend on the filter, the export, the live items and their intended marks.
 #[derive(Default)]
 pub struct FilesIndex {
@@ -1293,6 +1296,10 @@ pub struct FilesIndex {
     indices: Vec<usize>,
     /// How many times the filter was computed (tests).
     pub computed: u32,
+    /// The last answer of `counts`, under `key` without its filter.
+    counts: Option<(RowRevs, (usize, usize))>,
+    /// How many times the counts were computed (tests).
+    pub counted: u32,
 }
 
 impl FilesIndex {
@@ -1310,6 +1317,25 @@ impl FilesIndex {
             self.key = Some(key);
         }
         self.indices.len()
+    }
+
+    /// Note RJ2: how many rows each filter lists by itself (failed, with open warnings); `None` while there is no row
+    /// (Note FI14: no counts of nothing before an export).
+    pub fn counts(&mut self, m: &AppModel) -> Option<(usize, usize)> {
+        if m.export.rows.is_empty() {
+            return None;
+        }
+        let key = (m.export.revision, m.items_rev(), m.doc_rev());
+        if let Some((k, n)) = self.counts {
+            if k == key {
+                return Some(n);
+            }
+        }
+        self.counted += 1;
+        let failed = m.export.rows.iter().filter(|r| r.state.is_failed()).count();
+        let n = (failed, rows_with_open_warnings(m));
+        self.counts = Some((key, n));
+        Some(n)
     }
 
     /// The `i`th row that passes `f`; call [`Self::len`] first in the frame.

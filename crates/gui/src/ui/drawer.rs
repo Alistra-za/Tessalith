@@ -39,10 +39,30 @@ pub fn files_tab(ui: &mut egui::Ui, model: &mut AppModel, state: &mut DrawerStat
             toolbar(ui, model, &mut state.stats);
             ui.separator();
             ui.horizontal(|ui| {
-                ui.toggle_value(&mut state.filter.failed_only, "Failed only")
-                    .on_hover_text("Only files that failed or failed validation");
-                ui.toggle_value(&mut state.filter.has_warnings, "Has warnings")
-                    .on_hover_text("Only files with warnings not marked as intended");
+                let counts = state.index.counts(model);
+                let f = &mut state.filter;
+                for (on, text, n, hover) in [
+                    (
+                        &mut f.failed_only,
+                        "Failed only",
+                        counts.map(|c| c.0),
+                        "Only files that failed or failed validation",
+                    ),
+                    (
+                        &mut f.has_warnings,
+                        "Has warnings",
+                        counts.map(|c| c.1),
+                        "Only files with warnings not marked as intended",
+                    ),
+                ] {
+                    let text = n.map_or_else(|| text.to_string(), |n| format!("{text} {n}"));
+                    let pill = egui::Button::selectable(*on, text)
+                        .corner_radius(10)
+                        .frame_when_inactive(true);
+                    if ui.add(pill).on_hover_text(hover).clicked() {
+                        *on = !*on;
+                    }
+                }
             });
             // 1 px less, so rounding never gives a tab that fits a scroll bar.
             let left = viewport.height() - (ui.cursor().top() - top) - 1.0;

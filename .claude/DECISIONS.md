@@ -3965,3 +3965,4 @@ Opus and Fable tried to break the GUI; the owner picked what to fix.
 Two agents tried to break the interface; the owner wants these points fixed. Texts and layouts are the agent's.
 
 - **RJ1 The F1 sheet** shows its scroll bar without the pointer (`look::thin_scroll`), and the widest key of all sections sets the key column of each. Test `scroll_bars::the_shortcut_sheet_shows_its_bar_and_has_one_key_column`.
+- **RJ2 The Files filters are pills with counts**, like the other columns' (**Failed only 2**, **Has warnings 5**): how many rows each lists by itself, a warning marked as intended left out (JY18). They have no count while the list has no row (FI14). `FilesIndex::counts` counts once per change of the export, the items or the marks, never per frame. Tests `export_drawer::the_files_filters_are_pills_with_counts`, `problems_notes::a_marked_warning_leaves_the_files_count_and_filter`.
