@@ -2008,7 +2008,7 @@ fn drop_supplied_missing_maps(m: &AppModel, v: &mut SetView) {
 
 /// Note RJ4: a missing-map warning goes when a file of the set that can't be read is that map by its name: the file's
 /// own row says what is wrong. Such a file has no job, so its type is what the engine suggests for its suffix, as for
-/// a kept DDS.
+/// a kept DDS, and the engine's slot assignment says which map that fills.
 fn drop_unreadable_maps(m: &AppModel, v: &mut SetView) {
     use engine::suggest::{suggest, SuggestContext};
     let Some(pick) = v.shader.as_ref().map(|p| p.shader) else {
@@ -2038,17 +2038,17 @@ fn drop_unreadable_maps(m: &AppModel, v: &mut SetView) {
             })
             .first()
             .map(|s| s.subtype);
-            (suffix, subtype)
+            engine::shader::MemberMap {
+                name: key.clone(),
+                suffix,
+                subtype,
+            }
         })
         .collect();
-    let spec = pick.spec_for(m.target);
+    let filled = engine::shader::assign(pick.spec_for(m.target), &maps);
     v.set_warnings.retain(|w| {
         w.code != Code::ShaderMissingMap
-            || !spec
-                .required
-                .iter()
-                .filter(|r| w.data["map"].as_str() == Some(r.label))
-                .any(|r| maps.iter().any(|(s, st)| r.matches(s.as_deref(), *st)))
+            || !(filled.iter().flatten()).any(|r| w.data["map"].as_str() == Some(r.label))
     });
 }
 

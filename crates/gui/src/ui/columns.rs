@@ -363,24 +363,33 @@ fn cant_read(ui: &egui::Ui, box_: egui::Rect) {
     );
 }
 
-/// `name` as it is when `fits` takes it, else cut in the middle: its start, `…`, then its last `_part` (at most 12
-/// characters; else the last 8) and the extension, or the extension alone when there is no room for more. A name with
-/// no room for even that comes back whole.
+/// `name` as it is when `fits` takes it, else cut in the middle: its start, `…`, then its last `_part` (without one, the
+/// last 8 characters) and the extension. A part with no room is cut in its own middle, so two suffixes that differ at
+/// either end stay apart; then the extension stands alone. A name with no room for even that comes back whole.
 fn cut_name(name: &str, fits: impl Fn(&str) -> bool) -> String {
     if fits(name) {
         return name.to_string();
     }
     let dot = name.rfind('.').unwrap_or(name.len());
     let back = |n: usize| name[..dot].char_indices().rev().nth(n - 1).map(|(i, _)| i);
+    // A leading `_` is no suffix.
     let part = name[..dot]
         .rfind('_')
-        .filter(|&i| back(12).is_none_or(|far| i >= far))
+        .filter(|&i| i > 0)
         .or_else(|| back(8))
         .unwrap_or(dot);
-    for tail in [part, dot] {
-        let cuts = name[..tail].char_indices().skip(1).map(|(i, _)| i);
+    let (ext, suffix) = (&name[dot..], name[part..dot].chars().collect::<Vec<_>>());
+    let cut_suffix = (2..suffix.len() / 2).rev().map(|n| {
+        let (a, b) = (&suffix[..=n], &suffix[suffix.len() - n..]);
+        a.iter().chain(&['…']).chain(b).collect::<String>()
+    });
+    let tails = std::iter::once((part, name[part..dot].to_string()))
+        .chain(cut_suffix.map(|s| (part, s)))
+        .chain(std::iter::once((dot, String::new())));
+    for (head, tail) in tails {
+        let cuts = name[..head].char_indices().skip(1).map(|(i, _)| i);
         let fit = cuts
-            .map(|i| format!("{}…{}", &name[..i], &name[tail..]))
+            .map(|i| format!("{}…{tail}{ext}", &name[..i]))
             .take_while(|s| fits(s))
             .last();
         if let Some(s) = fit {

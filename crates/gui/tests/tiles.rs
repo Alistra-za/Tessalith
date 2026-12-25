@@ -154,3 +154,54 @@ fn a_long_name_keeps_its_suffix_and_extension_on_the_tile() {
         "the hover has the whole name"
     );
 }
+
+/// Note RJ4: which map an unreadable file is follows the engine's slot assignment: a Multilayer set's `_i` is its inner
+/// layer, though its sub-type is Diffuse, so the diffuse that isn't there is still missing. Catches a match on the
+/// sub-type alone.
+#[test]
+fn an_unreadable_inner_layer_is_not_the_missing_diffuse() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("sdc-project.toml"),
+        "schema_version = 1\n[[sets]]\nid = \"clutter/glass\"\nshader = \"multilayer\"\n",
+    )
+    .unwrap();
+    let m = folder(d.path(), &["glass_n.png"], &["glass_i.png"]);
+    assert_eq!(missing(&m, "glass"), ["diffuse"]);
+}
+
+/// Note RJ5: two long names with one base stay apart by their suffix, whole where it fits and cut inside itself where
+/// it doesn't. Catches a tail of a fixed length, the same for both.
+#[test]
+fn two_long_suffixes_stay_apart_on_the_tiles() {
+    let d = tempfile::tempdir().unwrap();
+    let base = "scan_0001_baked_from_highpoly";
+    let names: Vec<String> = [
+        "normalmaterial",
+        "heightmaterial",
+        "normalmaterialfromsubstancepainter",
+        "heightmaterialfromsubstancepainter",
+    ]
+    .iter()
+    .map(|s| format!("{base}_{s}.png"))
+    .collect();
+    let files: Vec<&str> = names.iter().map(String::as_str).collect();
+    let h = harness(folder(d.path(), &files, &[]));
+    let shown: Vec<String> = names
+        .iter()
+        .map(|n| {
+            let r = h.get_by_label(n).rect();
+            assert!(r.width() <= h.state().prefs.tile + 0.5, "{n}: {r:?}");
+            painted_in(&h, r)
+        })
+        .collect();
+    assert!(shown[0].ends_with("_normalmaterial.png"), "{shown:?}");
+    assert!(shown[1].ends_with("_heightmaterial.png"), "{shown:?}");
+    assert!(shown
+        .iter()
+        .all(|s| s.starts_with('s') && s.ends_with(".png")));
+    let apart: std::collections::BTreeSet<_> = shown.iter().collect();
+    assert_eq!(apart.len(), 4, "{shown:?}");
+}

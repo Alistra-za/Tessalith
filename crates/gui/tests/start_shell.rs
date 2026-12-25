@@ -477,6 +477,39 @@ fn cancelling_an_open_goes_back_without_a_look() {
     assert!(m.wait_idle(Duration::from_secs(60)));
     assert!(matches!(m.dialog, Some(Dialog::Error(_))), "{:?}", m.dialog);
 }
+/// The image types the loader doesn't refuse by their name alone (Note FM).
+fn readable() -> Vec<&'static str> {
+    let d = tempfile::tempdir().unwrap();
+    let types = engine::discover::IMAGE_EXTS;
+    for t in types {
+        std::fs::write(d.path().join(format!("{t}.{t}")), "no image").unwrap();
+    }
+    let mut m = model();
+    m.open_folder(d.path().into());
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(m.items.len(), types.len(), "fixture");
+    let refused = |t: &str| {
+        let i = m.item(&format!("{t}.{t}")).expect("an item");
+        matches!(&i.status, sdc_gui::model::items::ItemStatus::Failed(e) if e.contains("files are not read"))
+    };
+    let ok: Vec<_> = types.into_iter().filter(|t| !refused(t)).collect();
+    assert!(ok.contains(&"png") && ok.len() < types.len(), "{ok:?}");
+    ok
+}
+
+/// Note RJ7: a folder of DDS files alone is a project: Re-encode this file makes one an output. Were it not, the empty
+/// folder's text would promise too much.
+#[test]
+fn a_folder_of_dds_files_alone_converts_one_on_request() {
+    let d = tempfile::tempdir().unwrap();
+    support::bc1_dds(&d.path().join("textures/kept.dds"));
+    let mut m = support::opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    assert_eq!((m.items.len(), m.export_files()), (1, 0));
+    m.set_field("kept.dds", "reencode", serde_json::json!(true));
+    support::idle(&mut m);
+    assert_eq!(m.export_files(), 1);
+}
+
 /// Note RJ7: a folder with nothing Tessalith reads says so, names the types and offers another folder; it doesn't while
 /// the first plan is out. Catches the empty column's words alone, a list of types typed by hand, and a hint that
 /// flashes before the plan lands.
@@ -492,8 +525,15 @@ fn an_empty_folder_says_what_tessalith_reads() {
     settle(&mut h);
     h.get_by_label(&line);
     let types = support::painted_in(&h, h.get_by_label_contains("Tessalith reads ").rect());
-    for t in engine::discover::IMAGE_EXTS.into_iter().chain(["dds"]) {
-        assert!(types.contains(&t.to_uppercase()), "{t} in {types}");
+    let listed: Vec<_> = types
+        .trim_start_matches("Tessalith reads ")
+        .trim_end_matches('.')
+        .split(", ")
+        .collect();
+    assert_eq!(listed[0], "DDS");
+    assert_eq!(listed[1..].len(), readable().len(), "{types}");
+    for t in readable() {
+        assert!(listed.contains(&&*t.to_uppercase()), "{t} in {types}");
     }
     assert!(h.query_by_label("Select a texture or a set.").is_none());
     let (picker, specs) = support::recording_picker(None);

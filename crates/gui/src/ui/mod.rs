@@ -585,6 +585,16 @@ fn start_screen(ui: &mut egui::Ui, model: &mut AppModel) {
     }
 }
 
+/// Note RJ7: the file types Tessalith converts. Krita and OpenRaster files are found but refused (Note FM).
+static READ_TYPES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let types: Vec<_> = std::iter::once("dds")
+        .chain(engine::discover::IMAGE_EXTS)
+        .filter(|t| !["kra", "ora"].contains(t))
+        .map(str::to_uppercase)
+        .collect();
+    format!("Tessalith reads {}.", types.join(", "))
+});
+
 /// Note RJ7: the centre of a folder with nothing in it that Tessalith reads.
 fn empty_folder(ui: &mut egui::Ui, model: &mut AppModel) {
     let Some(root) = &model.root else { return };
@@ -592,11 +602,7 @@ fn empty_folder(ui: &mut egui::Ui, model: &mut AppModel) {
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() / 3.0).max(0.0));
         ui.label(format!("No textures in {}.", root.display()));
-        let types: Vec<_> = std::iter::once("dds")
-            .chain(engine::discover::IMAGE_EXTS)
-            .map(str::to_uppercase)
-            .collect();
-        ui.weak(format!("Tessalith reads {}.", types.join(", ")));
+        ui.weak(READ_TYPES.as_str());
         ui.add_space(12.0);
         let b = egui::Button::new("Open another folder…");
         pick = crate::model::picker::button(ui, &model.picker, b);
