@@ -6,7 +6,8 @@ use super::path_picker;
 use crate::look::Combo036 as _;
 use crate::model::input_name::{
     bare_name, closest_first, completion, in_form_of, is_sep, live_rows, replace_segment,
-    segment_at, segment_choices, segment_index, segment_start, snap_to_segments, tab_part, Choice,
+    segment_at, segment_choices, segment_index, segment_start, snap_to_segments, suffix_words,
+    tab_part, Choice, MatchPick,
 };
 use crate::model::known_paths::strip_dds;
 use crate::model::sets::{is_json_set, shows_json_panel, SetView};
@@ -235,6 +236,50 @@ pub(super) fn match_textures(model: &AppModel, slot: Option<u8>) -> Vec<String> 
             .is_some_and(|h| h.eq_ignore_ascii_case("textures/pbr/"))
     });
     l
+}
+
+/// What picking `path` for match `n` of set `v` does, in one sentence. Worked out once per change of what it reads: it
+/// plans a rename.
+fn pick_says(ui: &egui::Ui, model: &AppModel, v: &SetView, n: u8, path: &str) -> Arc<str> {
+    let id = egui::Id::unique("match-pick-says");
+    let docs = (
+        model.project.as_ref().map(|p| p.rev()),
+        model.sets_doc.as_ref().map(|d| d.rev()),
+    );
+    let revs = (model.items_rev(), model.evidence_rev, docs);
+    let key = cache_key((model.folder_epoch, &v.id, n, path, revs));
+    if let Some((k, says)) = ui.data(|d| d.get_temp::<(u64, Arc<str>)>(id)) {
+        if k == key {
+            return says;
+        }
+    }
+    let short = |name: String| {
+        let name = name.replace('/', "\\");
+        let game = name
+            .get(..9)
+            .is_some_and(|h| h.eq_ignore_ascii_case("textures\\"));
+        if game {
+            name[9..].to_string()
+        } else {
+            name
+        }
+    };
+    let says: Arc<str> = match model.match_pick(v, n, path) {
+        MatchPick::Names {
+            name,
+            plan: Some(_),
+        } => {
+            format!("Sets Match {n} and names this set {}.", short(name))
+        }
+        MatchPick::Names { name, plan: None } => {
+            format!("Sets Match {n}. This set is already named {}.", short(name))
+        }
+        MatchPick::MatchOnly { why } => format!("Sets only Match {n}: {why}."),
+        MatchPick::Refused { why } => format!("Changes nothing: {why}."),
+    }
+    .into();
+    ui.data_mut(|d| d.insert_temp(id, (key, says.clone())));
+    says
 }
 
 /// The + after the ▾ list, where `offers_add`: a menu of the slots that have no match. A pick adds the match and puts the
@@ -785,8 +830,8 @@ pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bo
                 .response;
             super::name_input(r, "Match slot")
                 .on_hover_text(
-                    "The slot the ▾ list picks for. Slot 1 renames this set's textures; slots 2–8 set that slot's \
-                     match in the PGPatcher JSON.",
+                    "The slot the ▾ list picks for. Match 1 renames this set's textures. Match 2 to 8 set that match \
+                     and name the set after a texture that ends in the slot's suffix.",
                 );
         }
         let menu = path_picker::menu(ui, DROPDOWN, |ui| {
@@ -829,13 +874,41 @@ pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bo
                     }
                 }
             } else {
-                let what = if all { "any slot".to_string() } else { format!("slot {slot}") };
+                let what = if all { "any slot" } else { v.slot_name(slot) };
                 ui.label(egui::RichText::new(format!("Textures used in {what}")).strong());
                 let list_key = (key.0, cache_key((key.1, slot, all)));
                 let list = path_picker::cached(ui, "input-name-slot", list_key, || {
                     match_textures(model, (!all).then_some(slot - 1))
                 });
-                if let Some(p) = path_picker::list(ui, ("input-name-slot", &v.id, slot, all), &list, false) {
+                // Room for two lines whatever it says, so the rows never move.
+                let two = 2.0 * ui.text_style_height(&egui::TextStyle::Body);
+                let line = (slot != 1).then(|| ui.allocate_space(egui::vec2(path_picker::WIDTH, two)).1);
+                let (picked, at) =
+                    path_picker::list_at(ui, ("input-name-slot", &v.id, slot, all), &list, false);
+                if let Some(rect) = line {
+                    let says: Arc<str> = match &at {
+                        Some((p, _)) => pick_says(ui, model, v, slot, p),
+                        None if slot == 5 => "A pick sets Match 5. This set keeps its name.".into(),
+                        None => format!(
+                            "A pick sets Match {slot} and names this set after the texture, without its {}.",
+                            suffix_words(slot)
+                        )
+                        .into(),
+                    };
+                    let mut job = egui::text::LayoutJob::simple(
+                        says.to_string(),
+                        font.clone(),
+                        ui.visuals().text_color(),
+                        rect.width(),
+                    );
+                    job.wrap.max_rows = 2;
+                    // Not `scope_builder`: that would move the cursor back up to the line.
+                    ui.new_child(egui::UiBuilder::new().max_rect(rect)).add(egui::Label::new(job).wrap());
+                    if let Some((_, row)) = at {
+                        row.on_hover_text(&*says);
+                    }
+                }
+                if let Some(p) = picked {
                     let done = if slot == 1 {
                         let p = in_form_of(vec![p], &current).remove(0);
                         model.set_input_name(&v.id, &p)

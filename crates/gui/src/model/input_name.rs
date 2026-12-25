@@ -95,6 +95,24 @@ pub enum MatchPick {
     Refused { why: String },
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static PICKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The picks this thread worked out (`AppModel::match_pick`).
+#[cfg(feature = "test-hooks")]
+pub fn match_picks() -> u32 {
+    PICKS.get()
+}
+
+/// The suffixes of slot `n`: "_msn or _n".
+pub(crate) fn suffix_words(n: u8) -> String {
+    let (last, rest) = slot_suffixes(n).split_last().unwrap_or((&"", &[]));
+    let or = if rest.is_empty() { "" } else { " or " };
+    format!("{}{or}{last}", rest.join(", "))
+}
+
 /// The pick `path` as match `n` stores it.
 fn picked_match(v: &SetView, n: u8, path: &str) -> Option<Value> {
     let derived = v.derived_match.as_deref().unwrap_or("");
@@ -790,21 +808,29 @@ impl AppModel {
 
     /// What picking the known texture `path` for match `n` (2 to 8) of set `v` does. It writes nothing.
     pub fn match_pick(&self, v: &SetView, n: u8, path: &str) -> MatchPick {
+        #[cfg(feature = "test-hooks")]
+        PICKS.set(PICKS.get() + 1);
         let Some(name) = name_without_suffix(path, n) else {
             let why = if n == 5 {
                 "a cubemap doesn't name a set".into()
             } else {
-                let (last, rest) = slot_suffixes(n).split_last().unwrap_or((&"", &[]));
-                let or = if rest.is_empty() { "" } else { " or " };
-                format!("its name doesn't end in {}{or}{last}", rest.join(", "))
+                format!("its name doesn't end in {}", suffix_words(n))
             };
             return MatchPick::MatchOnly { why };
         };
-        let current = self.input_name_parts_of(v).map(|(name, _)| name);
-        let name = in_form_of(vec![name.into()], &current.unwrap_or_default()).remove(0);
+        let current = self
+            .input_name_parts_of(v)
+            .map(|(name, _)| name)
+            .unwrap_or_default();
+        let name = in_form_of(vec![name.into()], &current).remove(0);
         let plan = match self.plan_name(v, &name) {
             Ok(plan) => plan,
-            Err(NameRefusal::Same) => return MatchPick::Names { name, plan: None },
+            Err(NameRefusal::Same) => {
+                return MatchPick::Names {
+                    name: current,
+                    plan: None,
+                }
+            }
             Err(NameRefusal::Refused(why)) => return MatchPick::Refused { why },
         };
         let taken = self

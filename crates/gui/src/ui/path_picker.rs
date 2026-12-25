@@ -6,6 +6,9 @@ use std::sync::Arc;
 /// Paths listed at most; typing narrows them.
 pub const LIMIT: usize = 200;
 
+/// The width of the filter box.
+pub const WIDTH: f32 = 360.0;
+
 /// A filter box over `paths`, the matches, and (with `typed`) a "Use" row for the text as typed. Returns the pick.
 pub fn list(
     ui: &mut egui::Ui,
@@ -13,6 +16,17 @@ pub fn list(
     paths: &[String],
     typed: bool,
 ) -> Option<String> {
+    list_at(ui, salt, paths, typed).0
+}
+
+/// `list`, and the row the user is at: the one under the pointer or the one with the keyboard focus, whichever they
+/// used last.
+pub fn list_at<'a>(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    paths: &'a [String],
+    typed: bool,
+) -> (Option<String>, Option<(&'a str, egui::Response)>) {
     let id = egui::Id::unique(("path-picker", salt));
     let mut q = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
     let mut picked = None;
@@ -21,7 +35,7 @@ pub fn list(
             ui,
             egui::TextEdit::singleline(&mut q)
                 .hint_text("Filter: words of the path")
-                .desired_width(360.0),
+                .desired_width(WIDTH),
         ),
         "Filter paths",
     );
@@ -44,21 +58,39 @@ pub fn list(
     // Note FC12: a list that grows inside an open menu (All slots ticked over a short slot list) asks for its rows'
     // height; otherwise it keeps the menu's last, smaller height and rows below it are clipped and take no click.
     let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let (mut hovered, mut focused) = (None, None);
     egui::ScrollArea::vertical()
         .id_salt(id.with("scroll"))
         .max_height(280.0)
         .min_scrolled_height((hits.len() as f32 * row).min(280.0))
         .show(ui, |ui| {
             for p in hits {
-                if ui.selectable_label(false, p).clicked() {
+                let r = ui.selectable_label(false, p);
+                if r.clicked() {
                     picked = Some(p.to_string());
+                }
+                if r.has_focus() {
+                    focused = Some((p, r.clone()));
+                }
+                if r.hovered() {
+                    hovered = Some((p, r));
                 }
             }
         });
     if picked.is_some() {
         ui.data_mut(|d| d.remove::<String>(id));
     }
-    picked
+    let focus_id = id.with("focused-at");
+    let (now, still) = ui.input(|i| (i.time, i.pointer.time_since_last_movement()));
+    if focused.as_ref().is_some_and(|(_, r)| r.gained_focus()) {
+        ui.data_mut(|d| d.insert_temp(focus_id, now));
+    }
+    let focused_at = ui.data(|d| d.get_temp(focus_id)).unwrap_or(0.0);
+    let at = match (hovered, focused) {
+        (Some(_), Some(f)) if now - focused_at <= f64::from(still) => Some(f),
+        (h, f) => h.or(f),
+    };
+    (picked, at)
 }
 
 /// `make()` cached in egui memory under `salt` while `key` stays the same (the lists can be large).

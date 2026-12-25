@@ -1885,12 +1885,17 @@ fn list_open(h: &H) -> bool {
 
 /// Opens the ▾ beside the Match menu and clicks `path` in it.
 fn pick_listed(h: &mut H, path: &str) {
+    open_list(h);
+    h.get_by_role_and_label(Role::Button, path).click();
+    settle(h);
+}
+
+/// Opens the ▾ beside the Match menu.
+fn open_list(h: &mut H) {
     h.get_by_role_and_label(Role::Button, sdc_gui::ui::input_name::DROPDOWN)
         .click();
     h.run();
     assert!(list_open(h), "premise: the list");
-    h.get_by_role_and_label(Role::Button, path).click();
-    settle(h);
 }
 
 fn entry(m: &AppModel, id: &str) -> Option<sdc_gui::sets_doc::SetEntry> {
@@ -1960,15 +1965,43 @@ const REASONS: [&str; 3] = [
     "its name doesn't end in",
 ];
 
+/// Picks that set the match alone: the slot, the path, what is stored, and what the list says before.
+const MATCH_ONLY: [(u8, &str, &str, &str); 5] = [
+    (
+        5,
+        "textures/arch/eave_e",
+        r"textures\arch\eave_e",
+        "Sets only Match 5: a cubemap doesn't name a set.",
+    ),
+    (
+        2,
+        "textures/arch/eave",
+        r"textures\arch\eave",
+        "Sets only Match 2: its name doesn't end in _msn or _n.",
+    ),
+    (
+        2,
+        "textures/arch/eave_g",
+        r"textures\arch\eave_g",
+        "Sets only Match 2: its name doesn't end in _msn or _n.",
+    ),
+    (
+        2,
+        "textures/arch/rock_n",
+        r"textures\arch\rock_n",
+        r"Sets Match 2. This set is already named arch\rock.",
+    ),
+    (
+        3,
+        "textures/arch/ROCK_G",
+        r"textures\arch\ROCK_G",
+        r"Sets Match 3. This set is already named arch\rock.",
+    ),
+];
+
 #[test]
 fn a_pick_that_cant_name_the_set_sets_only_the_match() {
-    for (n, path, stored) in [
-        (5, "textures/arch/eave_e", r"textures\arch\eave_e"),
-        (2, "textures/arch/eave", r"textures\arch\eave"),
-        (2, "textures/arch/eave_g", r"textures\arch\eave_g"),
-        (2, "textures/arch/rock_n", r"textures\arch\rock_n"),
-        (3, "textures/arch/ROCK_G", r"textures\arch\ROCK_G"),
-    ] {
+    for (n, path, stored, _) in MATCH_ONLY {
         let d = tempfile::tempdir().unwrap();
         let mut m = with_rock(d.path(), "rock.png", &[]);
         known(&mut m, &[(path, u16::from(n) - 1)]);
@@ -2035,11 +2068,10 @@ fn beside_settings_for_eave(dir: &Path) -> AppModel {
     m
 }
 
-#[test]
-fn a_refused_pick_changes_nothing_and_says_why() {
+fn refusals() -> [Refusal; 13] {
     const OTHER_SET: &str = "arch/eave is another set already";
     const SETTINGS: &str = "arch/eave already has settings of its own";
-    let table: [Refusal; 13] = [
+    [
         (
             |d| with_rock(d, "rock.png", &[]),
             ARCH,
@@ -2191,8 +2223,12 @@ fn a_refused_pick_changes_nothing_and_says_why() {
             EAVE_N,
             "arch/wall already writes textures/pbr/arch/eave.dds",
         ),
-    ];
-    for (i, (project, id, n, path, why)) in table.into_iter().enumerate() {
+    ]
+}
+
+#[test]
+fn a_refused_pick_changes_nothing_and_says_why() {
+    for (i, (project, id, n, path, why)) in refusals().into_iter().enumerate() {
         let d = tempfile::tempdir().unwrap();
         let mut m = project(d.path());
         known(&mut m, &[(path, u16::from(n) - 1)]);
@@ -2262,13 +2298,18 @@ fn pick_by_keyboard(h: &mut H, path: &str) {
     h.key_press_modifiers(Modifiers::CTRL, Key::ArrowDown);
     h.run();
     assert!(list_open(h), "premise: the list");
+    tab_to(h, path);
+    h.key_press(Key::Enter);
+    settle(h);
+}
+
+/// Moves the keyboard focus from the open list's filter to the row `path`.
+fn tab_to(h: &mut H, path: &str) {
     h.get_by_role_and_label(Role::TextInput, "Filter paths")
         .focus();
     h.run();
     for _ in 0..8 {
         if focused(h).as_deref() == Some(path) {
-            h.key_press(Key::Enter);
-            settle(h);
             return;
         }
         h.key_press(Key::Tab);
@@ -2446,4 +2487,228 @@ fn a_read_only_document_refuses_a_pick() {
             assert_eq!(text(&m), before, "{file} {path}");
         }
     }
+}
+
+/// The line between the open list's heading and its rows.
+fn list_line(h: &H) -> egui_kittest::Node<'_> {
+    let top = h.get_by_label_contains("Textures used in").rect();
+    let end = h
+        .get_by_role_and_label(Role::TextInput, "Filter paths")
+        .rect()
+        .top();
+    let mut found: Vec<_> = h
+        .query_all_by_role(Role::Label)
+        .filter(|n| {
+            let r = n.rect();
+            (r.left() - top.left()).abs() < 2.0 && r.top() >= top.bottom() - 1.0 && r.top() < end
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "one line");
+    found.remove(0)
+}
+
+fn row_rect(h: &H, path: &str) -> egui::Rect {
+    h.get_by_role_and_label(Role::Button, path).rect()
+}
+
+/// The line reads `said`; so does the description of row `path`.
+fn says(h: &H, path: &str, said: &str) {
+    assert_eq!(list_line(h).value().as_deref(), Some(said), "{path}");
+    let row = h.get_by_role_and_label(Role::Button, path);
+    let described = row.accesskit_node().description();
+    assert_eq!(described.as_deref(), Some(said), "{path}");
+}
+
+fn point_at(h: &mut H, at: egui::Pos2) {
+    h.hover_at(at);
+    h.run();
+}
+
+const NOWHERE: egui::Pos2 = egui::pos2(5.0, 5.0);
+
+/// What the list says of `path` under the pointer and with the keyboard focus, and of no row; nothing is written.
+fn foretold(h: &mut H, n: u8, path: &str, said: &str) {
+    let (docs, before) = (documents(h), steps(h));
+    open_list(h);
+    let any = match n {
+        2 => "A pick sets Match 2 and names this set after the texture, without its _msn or _n.",
+        3 => "A pick sets Match 3 and names this set after the texture, without its _g or _sk.",
+        5 => "A pick sets Match 5. This set keeps its name.",
+        n => panic!("Match {n}"),
+    };
+    assert_eq!(list_line(h).value().as_deref(), Some(any));
+    let row = row_rect(h, path).center();
+    point_at(h, row);
+    says(h, path, said);
+    let tip = h.query_all_by_label(said).count();
+    assert_eq!(tip, 2, "the line and the row's hover: {said}");
+    point_at(h, NOWHERE);
+    assert_eq!(list_line(h).value().as_deref(), Some(any), "{path}");
+    tab_to(h, path);
+    says(h, path, said);
+    assert_eq!((documents(h), steps(h)), (docs, before), "{path}");
+}
+
+fn click_row(h: &mut H, path: &str) {
+    h.get_by_role_and_label(Role::Button, path).click();
+    settle(h);
+}
+
+#[test]
+fn the_list_says_what_a_pick_does_before_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_rock(d.path(), "rock.png", &[]);
+    known(&mut m, &[(EAVE_N, 1)]);
+    let mut h = harness(m, ARCH);
+    let said = r"Sets Match 2 and names this set arch\eave.";
+    foretold(&mut h, 2, EAVE_N, said);
+    click_row(&mut h, EAVE_N);
+    assert_eq!(selected(&h.state().0).as_deref(), Some(EAVE));
+    let stored = Some(json!(r"textures\arch\eave_n"));
+    assert_eq!(setting(&h, EAVE, "match2"), stored);
+
+    for (n, path, stored, said) in MATCH_ONLY {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = with_rock(d.path(), "rock.png", &[]);
+        known(&mut m, &[(path, u16::from(n) - 1)]);
+        let mut h = harness(m, ARCH);
+        menu_to(&mut h, ARCH, n);
+        let toml = documents(&h).0;
+        foretold(&mut h, n, path, said);
+        click_row(&mut h, path);
+        let now = setting(&h, ARCH, &format!("match{n}"));
+        assert_eq!(now, Some(json!(stored)), "{path}");
+        assert_eq!(documents(&h).0, toml, "{path}: the name");
+    }
+
+    for (project, id, n, path, why) in refusals() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path());
+        known(&mut m, &[(path, u16::from(n) - 1)]);
+        let mut h = harness(m, id);
+        menu_to(&mut h, id, n);
+        let docs = documents(&h);
+        foretold(&mut h, n, path, &format!("Changes nothing: {why}."));
+        click_row(&mut h, path);
+        assert_eq!(documents(&h), docs, "{why}");
+        assert!(h.query_by_label(why).is_some(), "{why}");
+    }
+}
+
+/// The line is about the row the pick would take: the pointer rests on one while Tab goes to the other, and back.
+#[test]
+fn the_line_is_about_the_row_used_last() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_rock(d.path(), "rock.png", &[]);
+    known(&mut m, &[(EAVE_N, 1), ("textures/arch/lid_n", 1)]);
+    let mut h = harness(m, ARCH);
+    let eave = r"Sets Match 2 and names this set arch\eave.";
+    let lid = r"Sets Match 2 and names this set arch\lid.";
+    open_list(&mut h);
+    let at = row_rect(&h, EAVE_N).center();
+    point_at(&mut h, at);
+    says(&h, EAVE_N, eave);
+    tab_to(&mut h, "textures/arch/lid_n");
+    says(&h, "textures/arch/lid_n", lid);
+    point_at(&mut h, at + egui::vec2(3.0, 0.0));
+    says(&h, EAVE_N, eave);
+}
+
+#[test]
+fn the_line_follows_the_slot_and_the_set() {
+    const WALL: &str = "arch/wall";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_rock(d.path(), "rock.png", &[]);
+    m.set_slot_lock(WALL, 2, true).unwrap();
+    idle(&mut m);
+    // A normal seen only in slot 4.
+    known(&mut m, &[(EAVE_N, 3)]);
+    let mut h = harness(m, ARCH);
+    let docs = documents(&h);
+    let line = |h: &mut H, id: &str, n: u8, said: &str| {
+        menu_to(h, id, n);
+        open_list(h);
+        let all = h.get_by_role_and_label(Role::CheckBox, sdc_gui::ui::input_name::ALL_SLOTS);
+        if h.query_by_role_and_label(Role::Button, EAVE_N).is_none() {
+            all.click();
+            h.run();
+        }
+        let at = row_rect(h, EAVE_N).center();
+        point_at(h, at);
+        says(h, EAVE_N, said);
+        h.key_press(Key::Escape);
+        h.run();
+        point_at(h, NOWHERE);
+        assert!(!list_open(h), "premise");
+    };
+    let named = r"Sets Match 2 and names this set arch\eave.";
+    line(&mut h, ARCH, 2, named);
+    let cubemap = "Sets only Match 5: a cubemap doesn't name a set.";
+    line(&mut h, ARCH, 5, cubemap);
+    line(&mut h, ARCH, 2, named);
+    show(&mut h, WALL);
+    let pinned = "Changes nothing: arch/wall_n.png: skipped (locked).";
+    line(&mut h, WALL, 2, pinned);
+    assert_eq!(documents(&h), docs, "premise: no edit in between");
+}
+
+#[test]
+fn the_heading_names_the_slot() {
+    let heading = |m: AppModel, id: &str, n: u8| {
+        let mut h = harness(m, id);
+        menu_to(&mut h, id, n);
+        open_list(&mut h);
+        h.get_by_label_contains("Textures used in").value().unwrap()
+    };
+    let d = tempfile::tempdir().unwrap();
+    let m = with_rock(d.path(), "rock.png", &[]);
+    assert_eq!(heading(m, ARCH, 3), "Textures used in Emissive");
+    let d = tempfile::tempdir().unwrap();
+    let m = lava_with_an_rfaos(d.path());
+    assert_eq!(heading(m, LAVA, 6), "Textures used in RFAOS");
+}
+
+#[test]
+fn the_list_line_never_moves_the_rows() {
+    let long = "x".repeat(200);
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_rock(d.path(), "rock.png", &[]);
+    let read = format!("arch/{long}_rmaos.png");
+    m.edit_docs("t", None, true, |p, _| {
+        p.set_read_as("arch/leaf_rmaos.png", Some(&read));
+    });
+    idle(&mut m);
+    let path = format!("textures/arch/{long}_n");
+    known(&mut m, &[(EAVE_N, 1), (&path, 1)]);
+    let mut h = harness(m, ARCH);
+    open_list(&mut h);
+    let tops = |h: &H| (row_rect(h, EAVE_N).top(), row_rect(h, &path).top());
+    let still = tops(&h);
+    let at = row_rect(&h, &path).left_center() + egui::vec2(20.0, 0.0);
+    point_at(&mut h, at);
+    let said = format!("Changes nothing: arch/{long} is another set already.");
+    says(&h, &path, &said);
+    assert_eq!(tops(&h), still);
+    let filter = h.get_by_role_and_label(Role::TextInput, "Filter paths");
+    assert!(list_line(&h).rect().bottom() <= filter.rect().top());
+    point_at(&mut h, NOWHERE);
+    assert_eq!(tops(&h), still);
+}
+
+#[test]
+fn an_idle_open_list_plans_no_rename() {
+    use sdc_gui::model::input_name::match_picks;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_rock(d.path(), "rock.png", &[]);
+    known(&mut m, &[(EAVE_N, 1), ("textures/arch/lid_n", 1)]);
+    let mut h = harness(m, ARCH);
+    let before = match_picks();
+    open_list(&mut h);
+    assert_eq!(match_picks(), before, "no row");
+    let at = row_rect(&h, EAVE_N).center();
+    point_at(&mut h, at);
+    for _ in 0..10 {
+        h.step();
+    }
+    assert_eq!(match_picks(), before + 1);
 }
