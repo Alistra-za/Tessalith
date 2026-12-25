@@ -13,6 +13,7 @@ use engine::presets::AlsoTarget;
 use engine::publish::{path_key, sha256_hex, NotWrittenReason};
 use engine::session::{AnalysisCache, Session};
 use engine::sets::{set_key, OutputKey, SetEdit};
+use engine::shader::Shader;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -513,6 +514,54 @@ fn a_file_that_fails_to_load_is_not_made() {
     assert!(why.contains("rock_roughness.png"), "{why}");
 }
 
+/// A file in no set has no row, but one that can't be read has: the run lists its failure too.
+#[test]
+fn a_no_set_file_that_fails_to_load_is_not_made() {
+    let (_d, m, loc) = project(|m| {
+        cup(m);
+        std::fs::write(m.join("textures/clutter/bowl.png"), b"broken").unwrap();
+    });
+    let mut req = request(&m, &loc.join("out"));
+    req.set_edits = ["bowl", "cup_n"]
+        .map(|f| SetEdit::NoSet {
+            file: format!("textures/clutter/{f}.png"),
+        })
+        .into();
+    let rows = listed_then_run(&req, None);
+    let bowl = state(&rows, "Pbr textures/clutter/bowl.dds");
+    assert!(
+        matches!(&bowl, NotMade { code: None, reason } if reason.starts_with("Load: ")),
+        "{bowl:?}"
+    );
+    assert_eq!(rows.len(), 2, "cup and bowl: {rows:#?}");
+}
+
+/// Note RE: an output that only got a new name is `WillWrite` like any new one, and only the run names the old file.
+#[test]
+fn a_renamed_output_is_written_and_names_no_old_file() {
+    let (_d, m, loc) = project(cup);
+    let req = request(&m, &loc.join("out"));
+    export(&req, None);
+    let at = |f: &str| m.join("textures/clutter").join(f);
+    std::fs::rename(at("cup.png"), at("mug.png")).unwrap();
+    let mug = "textures/clutter/mug.dds";
+    let rows = look(&req, None).unwrap();
+    let row = rows.iter().find(|r| r.output.ends_with(mug)).unwrap();
+    assert_eq!((&row.state, &row.copied_from), (&NEW, &None));
+    let from: Vec<_> = export(&req, None)
+        .into_iter()
+        .filter(|e| e.job.as_deref() == Some(mug))
+        .filter_map(|e| match e.kind {
+            EventKind::FileDone { copied_from, .. } => copied_from,
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(&from[..], [old] if old.ends_with(CUP)),
+        "the run copies it: {from:?}"
+    );
+}
+
 /// A file due a new encode, edited with its size and time kept: only its bytes tell, and the run keeps it.
 #[test]
 fn an_edit_that_keeps_size_and_time_is_found_before_a_write() {
@@ -968,6 +1017,45 @@ fn inputs_of_one_name_name_each_other() {
     assert_eq!(owners_at(&rows, Phase::Pbr, CUP), [("cup.png", &want)]);
 }
 
+/// Note GW1: the detail maps of one landscape set lose its one slot, whatever their names, and each names all the others.
+/// The first folder is landscape by its path, the second once a mesh says so.
+#[test]
+fn detail_maps_of_one_slot_name_each_other() {
+    let names = ["dirt_detail.bmp", "dirt_detail.png", "dirt_detailnorm.png"];
+    for folder in ["textures/landscape", "textures/a"] {
+        let (_d, m, loc) = project(|m| {
+            gradient(&m.join(folder).join("dirt.png"));
+            for f in names {
+                image::RgbImage::from_pixel(16, 16, image::Rgb([128, 128, 255]))
+                    .save(m.join(folder).join(f))
+                    .unwrap();
+            }
+        });
+        let set = format!("{folder}/dirt");
+        let mut req = request(&m, &loc);
+        req.set_shaders.clear();
+        req.mesh_shaders = [(set.clone(), vec![Shader::Landscape])].into();
+        let rows = listed_then_run(&req, Some(&spec(&loc, &[AlsoTarget::Vanilla])));
+        for phase in [Phase::Pbr, Phase::Vanilla] {
+            let of = |r: &&PlannedOutput| r.phase == phase && r.state != NEW;
+            let mut lost: Vec<_> = rows.iter().filter(of).collect();
+            lost.sort_by_key(|r| r.source.clone());
+            let want = names.map(|own| {
+                let others = names.iter().filter(|f| **f != own).map(|f| {
+                    let why = Some("two inputs map to one output; exclude one");
+                    owner(&set, &m.join(folder).join(f), why)
+                });
+                (m.join(folder).join(own), Duplicate(others.collect()))
+            });
+            let got: Vec<_> = lost
+                .iter()
+                .map(|r| (r.source.clone(), r.state.clone()))
+                .collect();
+            assert_eq!(got, want, "{folder} {phase:?}");
+        }
+    }
+}
+
 /// The first writer in plan order keeps a path only the final names collide on, also when its set is left out.
 #[test]
 fn a_path_kept_by_a_set_left_out_is_lost() {
@@ -1284,6 +1372,81 @@ fn an_approval_of_an_unread_file_is_checked() {
     }
 }
 
+/// A read-only file: the run adopts equal bytes and can't write others, so it decides. What is known without a write is
+/// said as ever, and the Vanilla copy of a PBR file that may be written waits for it.
+#[test]
+fn a_read_only_file_due_a_write_is_the_runs_to_decide() {
+    let set_read_only = |p: &Path, on: bool| {
+        let mut to = std::fs::metadata(p).unwrap().permissions();
+        to.set_readonly(on);
+        std::fs::set_permissions(p, to).unwrap();
+    };
+    let (_d, m, loc) = project(|m| {
+        cup(m);
+        gradient(&m.join("textures/clutter/bowl.png"));
+    });
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let mut req = request(&m, &loc);
+    export(&req, Some(&sp));
+    let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
+    let bowl = "textures/clutter/bowl.dds";
+    let held = [
+        pbr.join(CUP),
+        pbr.join(CUP_N),
+        pbr.join(bowl),
+        van.join(bowl),
+    ];
+    edit_unseen(&held[1]);
+    for p in &held {
+        set_read_only(p, true);
+    }
+    let waits = DecidedByRun("the file is read-only".into());
+    let edited = Kept(NotWrittenReason::Changed.to_string());
+
+    let unchanged = listed_then_run(&req, Some(&sp));
+    assert_eq!(state(&unchanged, &format!("Pbr {CUP}")), Current);
+
+    // Equal bytes, then others.
+    let format = parse_set("file:**/cup*.png.format=bc1").unwrap();
+    for (mode, over, done) in [
+        (OnExisting::Reencode, None, true),
+        (OnExisting::IfChanged, Some(format), false),
+    ] {
+        req.on_existing = mode;
+        req.overrides.extend(over);
+        let rows = look(&req, Some(&sp)).unwrap();
+        assert_eq!(state(&rows, &format!("Pbr {CUP}")), waits, "{mode:?}");
+        assert_eq!(state(&rows, &format!("Pbr {CUP_N}")), edited, "{mode:?}");
+        let copy = state(&rows, &format!("Vanilla {CUP}"));
+        assert!(
+            matches!(&copy, DecidedByRun(why) if why.contains("PBR file")),
+            "{mode:?}: {copy:?}"
+        );
+        let ends: Vec<_> = export(&req, Some(&sp))
+            .iter()
+            .filter(|e| e.job.as_deref() == Some(CUP))
+            .filter_map(|e| did(&e.kind))
+            .collect();
+        let want = if done { "written" } else { "not made" };
+        #[cfg(windows)]
+        assert_eq!(ends, [want], "{mode:?}");
+        #[cfg(not(windows))]
+        let _ = (ends, want);
+    }
+
+    // A copy beside a current twin.
+    req = request(&m, &loc);
+    req.on_existing = OnExisting::Overwrite;
+    set_read_only(&van.join(bowl), false);
+    std::fs::write(van.join(bowl), b"theirs").unwrap();
+    set_read_only(&van.join(bowl), true);
+    let rows = look(&req, Some(&sp)).unwrap();
+    assert_eq!(state(&rows, &format!("Vanilla {bowl}")), waits);
+    for p in &held {
+        set_read_only(p, false);
+    }
+}
+
 /// Every file and folder under `root`, with a file's bytes and its time.
 fn tree(root: &Path) -> BTreeMap<PathBuf, Option<(Vec<u8>, std::time::SystemTime)>> {
     let mut out = BTreeMap::new();
@@ -1406,6 +1569,14 @@ fn a_cancel_stops_the_look_at_the_next_file() {
     }
     assert_eq!(read(&twins, usize::MAX), 3);
     assert_eq!(read(&twins, 1), 1);
+
+    // A copy beside another file: the cancel comes with the read of the PBR file, before that of the other one.
+    for f in &files {
+        std::fs::write(van.join(f).with_extension("dds"), b"theirs").unwrap();
+    }
+    let cup = [pbr.join(CUP), van.join(CUP), van.join(CUP_N)];
+    assert_eq!(read(&cup, usize::MAX), 3);
+    assert_eq!(read(&cup, 1), 1);
 }
 
 /// A cancel once the Vanilla rows are made: the export would go no further, and the list would lack the CM folder.

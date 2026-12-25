@@ -686,6 +686,9 @@ pub struct Plan {
     pub lost_sets: Vec<crate::also::SetNote>,
     /// Note PX: each face skipped with a cube that lost its path -> that path (`plan_cubes`).
     pub(crate) lost_cubes: BTreeMap<PathBuf, PathBuf>,
+    /// Note PX: the detail maps that lost the one slot of their set, a list per set ([`crate::group::duplicate_details`]).
+    /// Their skips name different outputs.
+    pub(crate) lost_details: Vec<Vec<PathBuf>>,
 }
 
 /// Note NS20: Vanilla output -> its PBR twin's record, which holds an `output_sha256`, and the twin's job with that
@@ -757,6 +760,7 @@ impl Plan {
             unmade: vec![],
             lost_sets: vec![],
             lost_cubes: BTreeMap::new(),
+            lost_details: vec![],
         }
     }
 
@@ -2676,6 +2680,8 @@ pub(crate) struct Prepared {
     pub(crate) hand: Arc<Vec<Option<crate::helper::HelperRole>>>,
     pub(crate) typed: Arc<BTreeSet<usize>>,
     pub(crate) dup_idx: Arc<BTreeSet<usize>>,
+    /// The detail maps in `dup_idx`, a list per set.
+    details: Arc<Vec<Vec<usize>>>,
     pub(crate) gen_replaced: Arc<Vec<SkippedFile>>,
     pub(crate) packed_outputs: Arc<BTreeMap<(String, String), PathBuf>>,
     /// The entries discovery could not read. `plan_full` moves them to its plan, so no skeleton copies them.
@@ -3550,16 +3556,16 @@ impl Engine {
                 && !no_set.contains(&f.path)
                 && (f.kind != InputKind::Dds || reencodes(&ctx, f))
         };
-        let mut dups = crate::group::duplicate_outputs_with(&files, counts);
+        let dups = crate::group::duplicate_outputs_with(&files, counts);
         // Note GW1: two detail maps of one host write different files for one slot.
-        dups.extend(crate::group::duplicate_details(
+        let details = crate::group::duplicate_details(
             &sets,
             &files,
             registry.alias_table(),
             detail_host(&ctx, &files, &explicit),
             counts,
-        ));
-        let dup_idx: BTreeSet<usize> = dups.iter().flatten().copied().collect();
+        );
+        let dup_idx: BTreeSet<usize> = dups.iter().chain(&details).flatten().copied().collect();
         Ok(Prepared {
             req: req.clone(),
             registry: Arc::new(registry),
@@ -3576,6 +3582,7 @@ impl Engine {
             hand: Arc::new(hand),
             typed: Arc::new(typed),
             dup_idx: Arc::new(dup_idx),
+            details: Arc::new(details),
             gen_replaced: Arc::new(gen_replaced),
             packed_outputs: Arc::new(packed_outputs),
             unreadable,
@@ -3990,7 +3997,7 @@ impl Engine {
         };
         // Note GW1: a Landscape picked now (from a mesh) makes its set a detail host too, so two detail maps in it
         // are IN-DUPLICATE like any other host's. `prepare` could not see the pick; its groups are not repeated.
-        let late: Vec<usize> = crate::group::duplicate_details(
+        let late_details = crate::group::duplicate_details(
             &sets,
             files,
             registry.alias_table(),
@@ -4000,11 +4007,13 @@ impl Engine {
                     .is_some_and(|p| matches!(p.shader, Shader::Landscape | Shader::PbrLandscape))
             },
             |f| f.kind != InputKind::Dds || reencodes(&ctx, f),
-        )
-        .into_iter()
-        .flatten()
-        .filter(|i| !dup_idx.contains(i))
-        .collect();
+        );
+        let late: Vec<usize> = (late_details.iter().flatten().copied())
+            .filter(|i| !dup_idx.contains(i))
+            .collect();
+        let lost_details = (p.details.iter().chain(&late_details))
+            .map(|maps| maps.iter().map(|&i| files[i].path.clone()).collect())
+            .collect();
         skipped.extend(late.iter().map(|&i| SkippedFile {
             path: files[i].path.clone(),
             output: files[i].output.clone(),
@@ -5321,6 +5330,7 @@ impl Engine {
             unmade,
             lost_sets,
             lost_cubes,
+            lost_details,
             cancelled_to,
         };
         Ok((plan, pbr_sets, f_sets))

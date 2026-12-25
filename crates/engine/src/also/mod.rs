@@ -918,19 +918,20 @@ fn read_twin(c: &Copy) -> Result<(Vec<u8>, ManifestRecord), (Stage, String)> {
     Ok((bytes, rec))
 }
 
-/// Note PX: what [`do_copies`] would make of `c`, by its own checks in its order, with nothing written.
+/// Note PX: what [`do_copies`] would make of `c`, by its own checks in its order, with nothing written. `Err`: a cancel.
 fn copy_state(
     c: &Copy,
     existing: &BTreeMap<String, ManifestEntry>,
     encoders: &EncoderVersions,
     req: &BatchRequest,
-) -> OutputState {
+    cancel: &CancelToken,
+) -> Result<OutputState, EngineError> {
     let output = &c.job.output;
     let mine = output_record(existing, &req.output_root, output);
     let (presence, stamp, look) = look_at_copy(c, mine, req, encoders);
     let refresh = match look {
-        CopyLook::Skip => return OutputState::Kept(SKIPPED_EXISTING.into()),
-        CopyLook::UpToDate => return OutputState::Current,
+        CopyLook::Skip => return Ok(OutputState::Kept(SKIPPED_EXISTING.into())),
+        CopyLook::UpToDate => return Ok(OutputState::Current),
         CopyLook::Write { refresh } => refresh,
     };
     let twin = match read_twin(c) {
@@ -939,22 +940,26 @@ fn copy_state(
             Some(sha) => sha.clone(),
             None => crate::publish::sha256_hex(&bytes),
         },
-        Err((_, error)) => return OutputState::Failed(error),
+        Err((_, error)) => return Ok(OutputState::Failed(error)),
     };
+    // Each of the two files can be large.
+    if cancel.is_cancelled() {
+        return Err(cancelled());
+    }
     // `publish` refuses a link and a folder before it reads, then adopts equal bytes whoever wrote them.
     let at = to_write(req, output);
     if !matches!(at, OutputState::WillWrite { .. }) {
-        return at;
+        return Ok(at);
     }
     let observed = match presence {
         Presence::Absent => Observation::Absent,
         _ => observe(output),
     };
     if matches!(&observed, Observation::Present { sha256 } if *sha256 == twin) {
-        return if refresh { OutputState::Current } else { at };
+        return Ok(if refresh { OutputState::Current } else { at });
     }
     let (verdict, ownership) = read_verdict(req, output, mine, stamp, observed);
-    state_of(req, output, verdict, ownership.as_ref())
+    Ok(state_of(req, output, verdict, ownership.as_ref()))
 }
 
 /// The copy rule (O4, TA25): publish each copy into the Vanilla folder through `publish::publish` and append its
@@ -1670,7 +1675,7 @@ fn run_phases(
             if cancel.is_cancelled() {
                 return Err(cancelled().into());
             }
-            let state = copy_state(c, &van_records, &encoders, &vreq);
+            let state = copy_state(c, &van_records, &encoders, &vreq, cancel)?;
             list.job(Phase::Vanilla, &vreq, &c.job, Some(&c.twin_output), state);
         }
         if !list.judge(engine, Phase::Vanilla, &vplan, &van_records, cancel)? {

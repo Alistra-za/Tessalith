@@ -48,18 +48,19 @@ pub enum OutputState {
     /// Refused, with why: the file there is not Tessalith's or is a link, `--on-existing skip` keeps it, or the file an
     /// approval names is gone.
     Kept(String),
-    /// This owner lost its path. The others that want it, those with no row included; six faces are one owner.
+    /// This owner lost its path, or the one detail slot of its set (Note GW1). The others that want it, those with no row
+    /// included; six faces are one owner.
     Duplicate(Vec<Owner>),
     /// The plan makes no file here.
     NotMade { code: Option<Code>, reason: String },
-    /// A Vanilla file that is there, that nothing known stops or settles, and whose fate depends on the new bytes of the
-    /// PBR file it is a copy of.
+    /// The new bytes decide, of a file that is there and that nothing known stops or settles: a Vanilla file whose PBR
+    /// file is written first, or a read-only file, which the run can keep when the bytes are equal and can't write.
     DecidedByRun(String),
     /// The look failed, or the write is known to: a manifest, a twin or a destination that can't be read.
     Failed(String),
 }
 
-/// Another owner of a path, named by the one that lost it.
+/// Another owner of a path or a detail slot, named by the one that lost it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Owner {
     /// As [`PlannedOutput::set`].
@@ -72,7 +73,8 @@ pub struct Owner {
 /// The files `req` would write, in order of phase and path; with `also`, those of the Also export's folders. Reads the
 /// inputs, the manifests and the outputs, and writes nothing, whatever `req.dry_run` says. No events.
 ///
-/// - A set outside the run (`write_only`, no set) has no row, and neither has one an Also folder leaves out.
+/// - A set outside the run (`write_only`, no set) has no row, and neither has one an Also folder leaves out. A file in no
+///   set that can't be read has one, because the run lists its failure.
 /// - A folder that can't be made, or whose manifest can't be read, has its ready outputs as `Failed`, and the folders
 ///   after it are missing: the run would stop there.
 /// - A cache with a disk store is not used: a plan writes its analyses there.
@@ -121,6 +123,8 @@ pub(crate) struct Listing {
     pbr_writes: Option<HashSet<PathBuf>>,
     /// Who wants each path that some owner lost in the phase at hand, by `path_key`.
     claims: BTreeMap<String, Vec<Claim>>,
+    /// Those who lost the one detail slot of their set in that phase, a list per set.
+    details: Vec<Vec<Owner>>,
 }
 
 /// An owner of a contested path.
@@ -160,13 +164,19 @@ impl Listing {
             }
         };
         self.claims.clear();
+        let own = |s: &SkippedFile| claim(s.set.as_ref(), &s.path, Some(s.reason.clone()));
+        let losers = |maps: &Vec<PathBuf>| {
+            let of = |s: &&SkippedFile| duplicate(s) && maps.contains(&s.path);
+            plan.skipped.iter().filter(of).map(own).collect()
+        };
+        self.details = plan.lost_details.iter().map(losers).collect();
         for s in plan.skipped.iter().filter(|s| duplicate(s)) {
             let cube = plan.lost_cubes.get(&s.path);
             let due = path_key(cube.unwrap_or(&s.output));
             let claims = self.claims.entry(due).or_default();
             if cube.is_none() || !claims.iter().any(|c| c.cube) {
                 claims.push(Claim {
-                    owner: claim(s.set.as_ref(), &s.path, Some(s.reason.clone())),
+                    owner: own(s),
                     lost: true,
                     cube: cube.is_some(),
                 });
@@ -226,7 +236,14 @@ impl Listing {
             .iter()
             .position(|c| c.lost && c.cube == cube && (cube || c.owner.source == source));
         let others = claims.iter().enumerate().filter(|(i, _)| Some(*i) != own);
-        OutputState::Duplicate(others.map(|(_, c)| c.owner.clone()).collect())
+        let mut others: Vec<Owner> = others.map(|(_, c)| c.owner.clone()).collect();
+        let slots = (self.details.iter()).filter(|maps| maps.iter().any(|o| o.source == source));
+        for o in slots.flatten().filter(|o| o.source != source) {
+            if !others.contains(o) {
+                others.push(o.clone());
+            }
+        }
+        OutputState::Duplicate(others)
     }
 
     fn row(
@@ -263,6 +280,14 @@ impl Listing {
                 writes.insert(job.output.clone());
             }
         }
+        let read_only = || std::fs::metadata(&job.output).is_ok_and(|m| m.permissions().readonly());
+        // Asked last: what is known without a write goes first.
+        let state = match state {
+            OutputState::WillWrite { exists: true } if read_only() => {
+                OutputState::DecidedByRun("the file is read-only".into())
+            }
+            state => state,
+        };
         let files = (job.input.as_path(), job.output.as_path());
         self.row(phase, req, Some(&job.set_key), files, state);
         if let Some(row) = self.rows.last_mut() {
