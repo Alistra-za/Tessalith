@@ -2015,7 +2015,7 @@ fn wall_writes(dir: &Path, to: &str, extra: &[(&str, [u8; 3], Subtype)]) -> AppM
 
 /// `with_rock` where only an emissive map stands under `arch/eave`, without an entry.
 fn beside_a_glow_map(dir: &Path) -> AppModel {
-    let extra = [("eye_g.png", [200, 90, 20], Subtype::PbrEmissive)];
+    let extra = [("eave_g.png", [200, 90, 20], Subtype::PbrEmissive)];
     let mut m = with_rock(dir, "rock.png", &extra);
     m.edit_docs("t", None, true, |_, s| s.delete_set(EAVE, &[]));
     idle(&mut m);
@@ -2025,7 +2025,7 @@ fn beside_a_glow_map(dir: &Path) -> AppModel {
 }
 
 /// `with_rock` with settings for `arch/eave`, which no file makes.
-fn beside_settings_for_eye(dir: &Path) -> AppModel {
+fn beside_settings_for_eave(dir: &Path) -> AppModel {
     let mut m = with_rock(dir, "rock.png", &[]);
     m.edit_docs("t", None, true, |_, s| {
         s.set_value(EAVE, "roughness_scale", Some(json!(0.7)));
@@ -2051,7 +2051,7 @@ fn a_refused_pick_changes_nothing_and_says_why() {
             |d| no_albedo_pair_at(d, "arch", &[]),
             "wall",
             2,
-            "textures/landscape/eye_n",
+            "textures/landscape/eave_n",
             "pick a path under textures/arch/: the project folder is read from there",
         ),
         (
@@ -2079,10 +2079,10 @@ fn a_refused_pick_changes_nothing_and_says_why() {
             EAVE_N,
             OTHER_SET,
         ),
-        (beside_settings_for_eye, ARCH, 2, EAVE_N, SETTINGS),
+        (beside_settings_for_eave, ARCH, 2, EAVE_N, SETTINGS),
         (
             |d| {
-                let mut m = beside_settings_for_eye(d);
+                let mut m = beside_settings_for_eave(d);
                 m.rename_set(ARCH, "arch/cliffs").unwrap();
                 idle(&mut m);
                 m
@@ -2094,7 +2094,7 @@ fn a_refused_pick_changes_nothing_and_says_why() {
         ),
         (
             |d| {
-                let mut m = beside_settings_for_eye(d);
+                let mut m = beside_settings_for_eave(d);
                 m.edit_docs("t", None, true, |_, s| s.rename_set(EAVE, "arch/lamp"));
                 idle(&mut m);
                 m
@@ -2217,7 +2217,7 @@ fn a_refused_pick_changes_nothing_and_says_why() {
 /// today.
 #[test]
 fn what_the_set_has_today_never_refuses_a_pick() {
-    let named_eye = |d: &Path| {
+    let named_eave = |d: &Path| {
         let mut m = with_rock(d, "rock.png", &[]);
         m.rename_set(ARCH, EAVE).unwrap();
         idle(&mut m);
@@ -2231,7 +2231,7 @@ fn what_the_set_has_today_never_refuses_a_pick() {
         assert!(!rows.is_empty(), "premise");
         m
     };
-    let projects: [fn(&Path) -> AppModel; 2] = [named_eye, shares_an_output];
+    let projects: [fn(&Path) -> AppModel; 2] = [named_eave, shares_an_output];
     for (project, id) in projects.into_iter().zip([EAVE, ARCH]) {
         let d = tempfile::tempdir().unwrap();
         let mut m = project(d.path());
