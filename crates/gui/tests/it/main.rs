@@ -286,6 +286,8 @@ mod problems_notes;
 mod problems_rows;
 #[path = "../project.rs"]
 mod project;
+#[path = "../project_schema.rs"]
+mod project_schema;
 #[path = "../rdo_setting.rs"]
 mod rdo_setting;
 #[path = "../recovery.rs"]

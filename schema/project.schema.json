@@ -1,0 +1,1266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The sets and the JSON settings of a Tessalith project, beside sdc.toml.",
+  "properties": {
+    "groups": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "excluded": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "pgp_sections": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "delete": {
+            "type": "boolean"
+          },
+          "match1": {
+            "type": "string"
+          },
+          "match2": {
+            "type": "string"
+          },
+          "match3": {
+            "type": "string"
+          },
+          "match4": {
+            "type": "string"
+          },
+          "match5": {
+            "type": "string"
+          },
+          "match6": {
+            "type": "string"
+          },
+          "match7": {
+            "type": "string"
+          },
+          "match8": {
+            "type": "string"
+          },
+          "nif_filter": {
+            "type": "string"
+          },
+          "path_contains": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "project": {
+      "additionalProperties": false,
+      "properties": {
+        "also_location": {
+          "type": "string"
+        },
+        "auto_data": {
+          "description": "Written by Tessalith; do not edit.",
+          "items": {
+            "type": "string"
+          },
+          "readOnly": true,
+          "type": "array"
+        },
+        "auto_normal": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Written by Tessalith; do not edit.",
+          "readOnly": true,
+          "type": "object"
+        },
+        "auto_pbr": {
+          "description": "Written by Tessalith; do not edit.",
+          "items": {
+            "type": "string"
+          },
+          "readOnly": true,
+          "type": "array"
+        },
+        "auto_skin": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Written by Tessalith; do not edit.",
+          "readOnly": true,
+          "type": "object"
+        },
+        "auto_type": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "required": [
+                  "before"
+                ]
+              },
+              {
+                "required": [
+                  "inferred"
+                ]
+              }
+            ],
+            "properties": {
+              "before": {
+                "type": "string"
+              },
+              "inferred": {
+                "type": "string"
+              },
+              "now": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "now"
+            ],
+            "type": "object"
+          },
+          "description": "Written by Tessalith; do not edit.",
+          "readOnly": true,
+          "type": "object"
+        },
+        "cm_json_sha256": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Written by Tessalith; do not edit.",
+          "readOnly": true,
+          "type": "object"
+        },
+        "copy_sha256": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Written by Tessalith; do not edit.",
+          "readOnly": true,
+          "type": "object"
+        },
+        "cs_pbr_sha256": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Written by Tessalith; do not edit.",
+          "readOnly": true,
+          "type": "object"
+        },
+        "cs_skin_sha256": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Written by Tessalith; do not edit.",
+          "readOnly": true,
+          "type": "object"
+        },
+        "export_folder": {
+          "type": "string"
+        },
+        "export_without_review": {
+          "type": "boolean"
+        },
+        "hair_json_sha256": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Written by Tessalith; do not edit.",
+          "readOnly": true,
+          "type": "object"
+        },
+        "intended": {
+          "items": {
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "sentence": {
+                "type": "string"
+              },
+              "subject": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "subject",
+              "sentence"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "json_name": {
+          "type": "string"
+        },
+        "last_json_sha256": {
+          "description": "Written by Tessalith; do not edit.",
+          "readOnly": true,
+          "type": "string"
+        },
+        "no_set": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "order": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "pgp_json_sha256": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Written by Tessalith; do not edit.",
+          "readOnly": true,
+          "type": "object"
+        },
+        "target_mod": {
+          "type": "string"
+        },
+        "xpmf_sha256": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Written by Tessalith; do not edit.",
+          "readOnly": true,
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "sets": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "add": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "alphaprop_create": {
+            "description": "Create NiAlphaProperty if missing",
+            "type": "boolean"
+          },
+          "alphaprop_delete": {
+            "description": "Delete NiAlphaProperty",
+            "type": "boolean"
+          },
+          "alphaprop_flags": {
+            "description": "Alpha flags (clamped to a whole number 0-65535)",
+            "type": "number"
+          },
+          "alphaprop_thresh": {
+            "description": "Alpha test threshold (clamped to a whole number 0-255)",
+            "type": "number"
+          },
+          "auto_uv": {
+            "description": "Auto UV (clamped to ≥ 0)",
+            "type": "number"
+          },
+          "borrow": {
+            "additionalProperties": false,
+            "properties": {
+              "slot1": {
+                "type": "string"
+              },
+              "slot10": {
+                "type": "string"
+              },
+              "slot2": {
+                "type": "string"
+              },
+              "slot3": {
+                "type": "string"
+              },
+              "slot4": {
+                "type": "string"
+              },
+              "slot5": {
+                "type": "string"
+              },
+              "slot6": {
+                "type": "string"
+              },
+              "slot7": {
+                "type": "string"
+              },
+              "slot8": {
+                "type": "string"
+              },
+              "slot9": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "cm": {
+            "additionalProperties": false,
+            "properties": {
+              "disabled": {
+                "description": "Not set: PGPatcher: off",
+                "type": "boolean"
+              },
+              "dynamic_cubemap": {
+                "description": "Not set: PGPatcher: on (dynamic cubemap)",
+                "type": "boolean"
+              },
+              "environment_map_scale": {
+                "description": "Not set: PGPatcher: 1",
+                "type": "number"
+              },
+              "export": {
+                "type": "boolean"
+              },
+              "glossiness": {
+                "description": "Not set: PGPatcher: keeps the mesh's value",
+                "type": "number"
+              },
+              "specular_color": {
+                "description": "Not set: PGPatcher: 1, 1, 1",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "specular_enabled": {
+                "description": "Not set: PGPatcher: on if the _m has gloss (G), else the mesh's",
+                "type": "boolean"
+              },
+              "specular_strength": {
+                "description": "Not set: PGPatcher: 1",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "coat_color": {
+            "description": "Coat colour",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "type": "array"
+          },
+          "coat_diffuse": {
+            "description": "Coat diffuse",
+            "type": "boolean"
+          },
+          "coat_normal": {
+            "description": "Coat normal (_cnr)",
+            "type": "boolean"
+          },
+          "coat_parallax": {
+            "description": "Coat parallax",
+            "type": "boolean"
+          },
+          "coat_roughness": {
+            "description": "Coat roughness (clamped to ≥ 0)",
+            "type": "number"
+          },
+          "coat_specular_level": {
+            "description": "Coat specular level (clamped to ≥ 0)",
+            "type": "number"
+          },
+          "coat_strength": {
+            "description": "Coat strength (clamped to 0–1)",
+            "type": "number"
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "cs_mato": {
+            "additionalProperties": false,
+            "properties": {
+              "baseColorScale": {
+                "description": "Base colour scale",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "edids": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "glintParameters": {
+                "additionalProperties": false,
+                "minProperties": 1,
+                "properties": {
+                  "densityRandomization": {
+                    "description": "Density randomization",
+                    "type": "number"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "logMicrofacetDensity": {
+                    "description": "Log microfacet density",
+                    "type": "number"
+                  },
+                  "microfacetRoughness": {
+                    "description": "Microfacet roughness",
+                    "type": "number"
+                  },
+                  "screenSpaceScale": {
+                    "description": "Screen-space scale",
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "roughness": {
+                "description": "Absolute roughness where the material object projects (replaces the surface's; not a scale).",
+                "type": "number"
+              },
+              "specularLevel": {
+                "description": "Absolute specular level where the material object projects (replaces the surface's; not a scale).",
+                "type": "number"
+              },
+              "statics": {
+                "enum": [
+                  "auto",
+                  "always",
+                  "never"
+                ],
+                "type": "string"
+              },
+              "template": {
+                "type": "string"
+              },
+              "unsynced": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "cs_txst": {
+            "additionalProperties": false,
+            "properties": {
+              "coatColor": {
+                "description": "Coat colour",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "coatRoughness": {
+                "description": "Coat roughness",
+                "type": "number"
+              },
+              "coatSpecularLevel": {
+                "description": "Coat specular level",
+                "type": "number"
+              },
+              "coatStrength": {
+                "description": "Coat strength",
+                "type": "number"
+              },
+              "displacementScale": {
+                "description": "Displacement scale",
+                "type": "number"
+              },
+              "edids": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "fuzzColor": {
+                "description": "Fuzz colour",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "fuzzWeight": {
+                "description": "Fuzz weight",
+                "type": "number"
+              },
+              "glintParameters": {
+                "additionalProperties": false,
+                "minProperties": 1,
+                "properties": {
+                  "densityRandomization": {
+                    "description": "Density randomization",
+                    "type": "number"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "logMicrofacetDensity": {
+                    "description": "Log microfacet density",
+                    "type": "number"
+                  },
+                  "microfacetRoughness": {
+                    "description": "Microfacet roughness",
+                    "type": "number"
+                  },
+                  "screenSpaceScale": {
+                    "description": "Screen-space scale",
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "innerLayerDisplacementOffset": {
+                "description": "Inner layer displacement offset",
+                "type": "number"
+              },
+              "roughnessScale": {
+                "description": "Multiplies the _rmaos roughness channel.",
+                "type": "number"
+              },
+              "specularLevel": {
+                "description": "Multiplies the _rmaos specular channel.",
+                "type": "number"
+              },
+              "statics": {
+                "enum": [
+                  "auto",
+                  "always",
+                  "never"
+                ],
+                "type": "string"
+              },
+              "subsurfaceColor": {
+                "description": "Subsurface colour",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "subsurfaceOpacity": {
+                "description": "Subsurface opacity",
+                "type": "number"
+              },
+              "template": {
+                "type": "string"
+              },
+              "unsynced": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "displacement_scale": {
+            "description": "Displacement scale (clamped to ≥ 0)",
+            "type": "number"
+          },
+          "emissive": {
+            "description": "Emissive",
+            "type": "boolean"
+          },
+          "emissive_color": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "type": "array"
+              },
+              {
+                "enum": [
+                  "mesh"
+                ],
+                "type": "string"
+              }
+            ],
+            "description": "Emissive colour"
+          },
+          "emissive_scale": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "enum": [
+                  "mesh"
+                ],
+                "type": "string"
+              }
+            ],
+            "description": "Emissive scale (clamped to ≥ 0)"
+          },
+          "fuzz": {
+            "additionalProperties": false,
+            "properties": {
+              "color": {
+                "description": "Fuzz colour",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "type": "array"
+              },
+              "texture": {
+                "description": "Fuzz texture (_f)",
+                "type": "boolean"
+              },
+              "weight": {
+                "description": "Fuzz weight (clamped to 0–1)",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "fuzz_on": {
+            "type": "boolean"
+          },
+          "glint": {
+            "additionalProperties": false,
+            "properties": {
+              "density_randomization": {
+                "description": "Density randomisation (clamped to ≥ 0)",
+                "type": "number"
+              },
+              "log_microfacet_density": {
+                "description": "Log microfacet density",
+                "type": "number"
+              },
+              "microfacet_roughness": {
+                "description": "Microfacet roughness (clamped to ≥ 0)",
+                "type": "number"
+              },
+              "screen_space_scale": {
+                "description": "Screen-space scale (clamped to ≥ 0)",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "glint_on": {
+            "type": "boolean"
+          },
+          "hair": {
+            "description": "Hair",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "inner_uv_scale": {
+            "description": "Inner UV scale (clamped to ≥ 0)",
+            "type": "number"
+          },
+          "lock": {
+            "items": {
+              "enum": [
+                "slot1",
+                "slot2",
+                "slot3",
+                "slot4",
+                "slot5",
+                "slot6",
+                "slot7",
+                "slot8",
+                "slot9",
+                "slot10"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "lock_cnr": {
+            "description": "Lock coat normal",
+            "type": "boolean"
+          },
+          "lock_diffuse": {
+            "description": "Lock diffuse",
+            "type": "boolean"
+          },
+          "lock_emissive": {
+            "description": "Lock emissive",
+            "type": "boolean"
+          },
+          "lock_normal": {
+            "description": "Lock normal",
+            "type": "boolean"
+          },
+          "lock_parallax": {
+            "description": "Lock parallax",
+            "type": "boolean"
+          },
+          "lock_rmaos": {
+            "description": "Lock RMAOS",
+            "type": "boolean"
+          },
+          "lock_subsurface": {
+            "description": "Lock subsurface",
+            "type": "boolean"
+          },
+          "match1": {
+            "description": "Match slot 1 (diffuse)",
+            "type": "string"
+          },
+          "match2": {
+            "description": "Match slot 2 (normal)",
+            "type": "string"
+          },
+          "match3": {
+            "description": "Match slot 3 (glow)",
+            "type": "string"
+          },
+          "match4": {
+            "description": "Match slot 4 (parallax)",
+            "type": "string"
+          },
+          "match5": {
+            "description": "Match slot 5 (cubemap)",
+            "type": "string"
+          },
+          "match6": {
+            "description": "Match slot 6 (env mask)",
+            "type": "string"
+          },
+          "match7": {
+            "description": "Match slot 7 (multilayer)",
+            "type": "string"
+          },
+          "match8": {
+            "description": "Match slot 8 (backlight)",
+            "type": "string"
+          },
+          "match_diffuse": {
+            "type": "string"
+          },
+          "match_normal": {
+            "type": "string"
+          },
+          "multilayer": {
+            "description": "Multilayer (coat)",
+            "type": "boolean"
+          },
+          "nif_filter": {
+            "description": "Mesh path contains",
+            "type": "string"
+          },
+          "no_fill": {
+            "items": {
+              "enum": [
+                "slot1",
+                "slot2",
+                "slot3",
+                "slot4",
+                "slot5",
+                "slot6",
+                "slot7",
+                "slot8"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "output_name": {
+            "type": "string"
+          },
+          "parallax": {
+            "description": "Parallax",
+            "type": "boolean"
+          },
+          "path_contains": {
+            "description": "Path contains",
+            "type": "string"
+          },
+          "remove": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rename": {
+            "description": "Rename",
+            "type": "string"
+          },
+          "renamed_from": {
+            "type": "string"
+          },
+          "roughness_scale": {
+            "description": "Roughness scale (clamped to ≥ 0)",
+            "type": "number"
+          },
+          "shader": {
+            "enum": [
+              "pbr",
+              "pbr_grass",
+              "pbr_landscape",
+              "advanced_skin",
+              "default",
+              "envmap",
+              "complex_material",
+              "glow",
+              "parallax",
+              "skin",
+              "hair",
+              "eye",
+              "multilayer",
+              "landscape",
+              "complex_grass"
+            ],
+            "type": "string"
+          },
+          "share": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "skin": {
+            "additionalProperties": false,
+            "properties": {
+              "BaseColorMultiplier": {
+                "default": 1.0,
+                "maximum": 2.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "BodyTilingMultiplier": {
+                "default": 2.0,
+                "maximum": 5.0,
+                "minimum": 0.1,
+                "type": "number"
+              },
+              "DetailEnabled": {
+                "default": true,
+                "type": "boolean"
+              },
+              "DetailStrength": {
+                "default": 0.25,
+                "maximum": 2.0,
+                "minimum": -2.0,
+                "type": "number"
+              },
+              "DetailTiling": {
+                "default": 10.0,
+                "maximum": 100.0,
+                "minimum": 0.1,
+                "type": "number"
+              },
+              "ExtraEdgeRoughness": {
+                "default": 0.25,
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "Fuzz": {
+                "default": 1.0,
+                "maximum": 2.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "FuzzF0": {
+                "default": 0.045,
+                "maximum": 0.5,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "FuzzRoughness": {
+                "default": 0.35,
+                "maximum": 1.0,
+                "minimum": 0.1,
+                "type": "number"
+              },
+              "PhysicalMainRoughnessMultiplier": {
+                "default": 1.3,
+                "maximum": 2.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "PhysicalSecondRoughnessMultiplier": {
+                "default": 0.75,
+                "maximum": 2.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "PhysicalSpecularStrength": {
+                "default": 1.0,
+                "maximum": 2.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "Reflectance": {
+                "default": 0.0278,
+                "maximum": 0.1,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "Roughness": {
+                "default": 0.7,
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "SSSAmount": {
+                "default": 1.0,
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "SecondaryRoughness": {
+                "default": 0.35,
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "SecondarySpecularStrength": {
+                "default": 0.15,
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "SpecularTextureMultiplier": {
+                "default": 1.0,
+                "maximum": 10.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "Transmission": {
+                "default": 0.1,
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "TransmissionDepth": {
+                "default": 0.2,
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "TransmissionEnabled": {
+                "default": true,
+                "type": "boolean"
+              },
+              "WetResponse": {
+                "default": 1.0,
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "slot1": {
+            "description": "Slot 1",
+            "type": "string"
+          },
+          "slot2": {
+            "description": "Slot 2",
+            "type": "string"
+          },
+          "slot3": {
+            "description": "Slot 3",
+            "type": "string"
+          },
+          "slot4": {
+            "description": "Slot 4",
+            "type": "string"
+          },
+          "slot5": {
+            "description": "Slot 5",
+            "type": "string"
+          },
+          "slot6": {
+            "description": "Slot 6",
+            "type": "string"
+          },
+          "slot7": {
+            "description": "Slot 7",
+            "type": "string"
+          },
+          "slot8": {
+            "description": "Slot 8",
+            "type": "string"
+          },
+          "smooth_angle": {
+            "description": "Smooth angle (clamped to ≥ 0)",
+            "type": "number"
+          },
+          "specular_level": {
+            "description": "Specular level (clamped to ≥ 0)",
+            "type": "number"
+          },
+          "subsurface": {
+            "description": "Subsurface",
+            "type": "boolean"
+          },
+          "subsurface_color": {
+            "description": "Subsurface colour",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "type": "array"
+          },
+          "subsurface_foliage": {
+            "description": "Foliage subsurface",
+            "type": "boolean"
+          },
+          "subsurface_opacity": {
+            "description": "Subsurface opacity (clamped to 0–1)",
+            "type": "number"
+          },
+          "texture": {
+            "type": "string"
+          },
+          "txst": {
+            "additionalProperties": false,
+            "properties": {
+              "base": {
+                "type": "string"
+              },
+              "edid": {
+                "type": "string"
+              },
+              "formid": {
+                "type": "string"
+              },
+              "plugin": {
+                "type": "string"
+              },
+              "slot1": {
+                "type": "string"
+              },
+              "slot2": {
+                "type": "string"
+              },
+              "slot3": {
+                "type": "string"
+              },
+              "slot4": {
+                "type": "string"
+              },
+              "slot5": {
+                "type": "string"
+              },
+              "slot6": {
+                "type": "string"
+              },
+              "slot7": {
+                "type": "string"
+              },
+              "slot8": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "uv_scale": {
+            "description": "UV scale (clamped to ≥ 0)",
+            "type": "number"
+          },
+          "vertex_color_lum_mult": {
+            "description": "Vertex colour luminance × (clamped to ≥ 0)",
+            "type": "number"
+          },
+          "vertex_color_sat_mult": {
+            "description": "Vertex colour saturation × (clamped to ≥ 0)",
+            "type": "number"
+          },
+          "vertex_colors": {
+            "description": "Vertex colours",
+            "type": "boolean"
+          },
+          "xpmf": {
+            "additionalProperties": false,
+            "properties": {
+              "comment": {
+                "type": "string"
+              },
+              "detailNormalTexture": {
+                "description": "Not set: the game's",
+                "type": "string"
+              },
+              "detailUVScale": {
+                "description": "Not set: the game's ratio to the noise",
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              "diffuseTexture": {
+                "description": "Not set: the game's",
+                "type": "string"
+              },
+              "editorIds": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "excludeEditorIds": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "falloffBias": {
+                "description": "Not set: the record's",
+                "type": "number"
+              },
+              "falloffScale": {
+                "description": "Not set: the record's",
+                "type": "number"
+              },
+              "lodIdentifier": {
+                "description": "Not set: obj<name>",
+                "type": "string"
+              },
+              "lodMaterial": {
+                "type": "string"
+              },
+              "lodMaterialHD": {
+                "description": "Not set: = lodMaterial",
+                "type": "string"
+              },
+              "materialUVScale": {
+                "description": "Not set: the game's ratio to the noise",
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              "maxAngle": {
+                "description": "Not set: each static's",
+                "maximum": 180.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "name": {
+                "type": "string"
+              },
+              "neutralizeVertexAlpha": {
+                "description": "Not set: true",
+                "type": "boolean"
+              },
+              "neutralizeVertexAlphaSkip": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "neutralizeVertexColors": {
+                "description": "Not set: true",
+                "type": "boolean"
+              },
+              "neutralizeVertexColorsSkip": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "noiseTexture": {
+                "description": "Not set: the game's",
+                "type": "string"
+              },
+              "noiseUVScale": {
+                "description": "Not set: the record's",
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              "normalTexture": {
+                "description": "Not set: the game's",
+                "type": "string"
+              },
+              "pbr": {
+                "description": "Not set: false",
+                "type": "boolean"
+              },
+              "roofShelter": {
+                "description": "Not set: true",
+                "type": "boolean"
+              },
+              "roofShelterFixVertices": {
+                "description": "Not set: true",
+                "type": "boolean"
+              },
+              "roofShelterSkip": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "shelterFade": {
+                "description": "Not set: 64",
+                "maximum": 128.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "shelterRandomness": {
+                "description": "Not set: 32",
+                "maximum": 128.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "specularMult": {
+                "description": "Not set: as the mesh has it",
+                "maximum": 10.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "waterFade": {
+                "description": "Not set: false",
+                "type": "boolean"
+              },
+              "waterFadeRandomness": {
+                "description": "Not set: 16",
+                "maximum": 64.0,
+                "minimum": 0.0,
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "zbuffer_write": {
+            "description": "Z-buffer write",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "title": "sdc-project.toml",
+  "type": "object"
+}

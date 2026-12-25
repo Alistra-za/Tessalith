@@ -3798,6 +3798,13 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
   - With an unreadable manifest each expected JSON is failed. When none was expected, one outcome names the manifest, since a JSON that only the manifest knows can't be named.
 - **PX15 Not listed, because the window says nothing after the export either:** an entry whose `match` fits nothing (a question before the export), an Advanced Skin set without a diffuse of its own, and keys left out for their type. A CS skin JSON written without one of its textures has only its note.
 
+**The keys of `sdc-project.toml`**
+
+- **PX16 One list, `pgp::project_schema::keys()`,** says for each key what it takes, whether Tessalith wrote it as a record, and whether an export stops when its value can't be used (`stops`). `schema/project.schema.json` is made from it. The GUI crate holds the generator, and the engine includes the committed file, so `sdc presets schema project` needs no `tessalith.exe`. Nothing skips or stops by the list yet.
+  - `ProjectKey::accepts` goes by the rule of the key's own writer for one value: a PGPatcher number outside its range is taken, because the writer clamps it; one of a skin or an XPMF key is refused. A bad path, or two features that exclude each other, stays a block of the export.
+  - `stops` is for what a set holds, a path, an exclusion, and whether a file or an entry is written. In `[sets.xpmf]` those are the lists of patterns and the four textures. A complex material's `disabled` is a value like any other and doesn't stop.
+  - `texture`, `match_diffuse` and `match_normal` are known keys of a set: the lookup in the mesh scan reads them, no file is written from them.
+
 ## Note KB - NIF commands: info, check, diff, set (owner, 2026-12-23)
 
 The owner asked for the NIF work the GUI can do as commands, run by the hidden `tessalith.exe` that `sdc.exe` starts. Built so far: the functions in `gui::nif_cmd`. Nothing calls them yet; they are connected once `sdc export` runs through the hidden program.

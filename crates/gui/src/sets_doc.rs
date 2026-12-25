@@ -582,7 +582,7 @@ const HASH_KEYS: [&str; 8] = [
     HAIR_SHA,
 ];
 /// Keys of a `[[sets]]` table that are not JSON settings.
-const RESERVED: [&str; 17] = [
+pub(crate) const RESERVED: [&str; 17] = [
     "id",
     "created",
     "renamed_from",

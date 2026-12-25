@@ -422,6 +422,7 @@ pub enum SchemaArg {
     Profile,
     Preset,
     Config,
+    Project,
     Event,
     Manifest,
     DdsInfo,
@@ -435,6 +436,7 @@ impl From<SchemaArg> for SchemaKind {
             SchemaArg::Profile => SchemaKind::Profile,
             SchemaArg::Preset => SchemaKind::Preset,
             SchemaArg::Config => SchemaKind::Config,
+            SchemaArg::Project => SchemaKind::Project,
             SchemaArg::Event => SchemaKind::Event,
             SchemaArg::Manifest => SchemaKind::Manifest,
             SchemaArg::DdsInfo => SchemaKind::DdsInfo,
@@ -467,7 +469,7 @@ pub enum PresetsCmd {
         #[arg(long, value_enum)]
         target: Option<TargetArg>,
     },
-    /// Print a JSON Schema (profile, preset, config, event, manifest, dds-info, dds-validation) or write all to a folder.
+    /// Print a JSON Schema (profile, preset, config, project, event, manifest, dds-info, dds-validation) or write all to a folder.
     Schema {
         #[arg(value_enum)]
         which: SchemaArg,
