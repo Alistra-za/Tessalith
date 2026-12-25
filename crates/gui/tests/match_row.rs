@@ -55,7 +55,11 @@ fn harness_in(m: AppModel, state: State) -> H {
         })
         .with_size(egui::vec2(1600.0, 1400.0))
         .build_ui_state(
-            |ui, (m, s): &mut (AppModel, State)| sdc_gui::ui::draw_with(ui, m, s),
+            |ui, (m, s): &mut (AppModel, State)| {
+                sdc_gui::ui::draw_with(ui, m, s);
+                // The app draws the messages after everything else.
+                sdc_gui::ui::messages::draw(ui.ctx(), m);
+            },
             (m, state),
         );
     h.run();
@@ -1429,6 +1433,13 @@ fn a_rename_takes_the_pending_match_and_the_multi_selection_along() {
 /// Enters `name` in the name box with every plan result held back.
 fn type_name_held(h: &mut H, name: &str) {
     h.state_mut().0.hold_plan_results = true;
+    enter_name(h, name);
+    let m = &h.state().0;
+    assert!(m.busy(), "premise: the plan is out");
+    assert!(views(m).iter().any(|v| v.id == ROCK), "premise: not landed");
+}
+
+fn enter_name(h: &mut H, name: &str) {
     h.get_by_role_and_label(Role::TextInput, sdc_gui::ui::input_name::HINT)
         .focus();
     h.run();
@@ -1438,9 +1449,6 @@ fn type_name_held(h: &mut H, name: &str) {
     h.run();
     h.key_press(Key::Enter);
     h.step();
-    let m = &h.state().0;
-    assert!(m.busy(), "premise: the plan is out");
-    assert!(views(m).iter().any(|v| v.id == ROCK), "premise: not landed");
 }
 
 fn release(h: &mut H) {
@@ -3264,5 +3272,39 @@ fn a_name_stored_without_an_extension_keeps_none_and_gets_one() {
         let want = ["arch/eave.png", "arch/eave_n.png"].map(|n| Some(n.to_string()));
         assert_eq!(read, want, "{old}");
         assert_eq!(view(&m, EAVE).members.len(), 2, "{old}");
+    }
+}
+
+/// A name the box can't refuse while it is typed is refused after Enter, and the window says why.
+#[test]
+fn a_name_refused_after_enter_says_why() {
+    type Make = fn(&mut AppModel);
+    let cases: [(&str, Make); 2] = [
+        ("Tessalith is still planning. Try again in a moment.", |m| {
+            m.hold_plan_results = true;
+            m.set_field("landscape/leaf.png", "mips.kaiser_width", json!(6));
+            assert!(m.full_plan_pending(), "premise");
+        }),
+        (
+            "landscape/rock02_rmaos already has settings in sdc.toml",
+            |m| {
+                m.edit_docs("t", None, true, |p, _| {
+                    let field = "packing.fill.metallic";
+                    p.set_exact_file_value("landscape/rock02_rmaos", field, &json!(9));
+                });
+                idle(m);
+            },
+        ),
+    ];
+    for (why, make) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = harness(pbr_opened_plain(d.path()), ROCK);
+        make(&mut h.state_mut().0);
+        h.run();
+        let docs = documents(&h);
+        enter_name(&mut h, "textures/landscape/rock02");
+        h.run();
+        assert!(h.query_by_label_contains(why).is_some(), "{why}");
+        assert_eq!(documents(&h), docs, "{why}");
     }
 }

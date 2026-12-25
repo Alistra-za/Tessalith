@@ -1462,6 +1462,8 @@ pub struct AppModel {
     // shortcut: unsaved names that a crash recovery brings back are not in it, so a reload of one file alone can still
     // part them; store the changes with the recovery if that happens to someone.
     moved_ids: [input_name::SetMoves; 2],
+    /// The open `Dialog::ExternalChange` stopped a save, which its Overwrite then finishes.
+    save_asks: bool,
     /// Moves when the sets on screen change ids: what holds one is dropped.
     pub ids_epoch: u64,
     pub export: export::ExportModel,
@@ -1921,6 +1923,7 @@ impl AppModel {
             set_moves: Default::default(),
             ids_wait: false,
             moved_ids: Default::default(),
+            save_asks: false,
             ids_epoch: 0,
             export: export::ExportModel::default(),
             reencode_all: false,
@@ -3671,7 +3674,7 @@ impl AppModel {
                 }
                 // The answer to the dialog, Reload or Overwrite, moves the revision, so the row asks for a new export.
                 Err(_) if d.changed_on_disk() => {
-                    self.dialog = Some(Dialog::ExternalChange(DocKind::Project));
+                    self.save_failed(DocKind::Project, &SaveError::ChangedOnDisk);
                     list.push(row);
                 }
                 Err(e) => {
@@ -7847,6 +7850,7 @@ impl AppModel {
 
     /// Raise the dialog for a failed save of `kind`; the error text names the file.
     fn save_failed(&mut self, kind: DocKind, e: &SaveError) {
+        self.save_asks = false;
         self.dialog = Some(match e {
             SaveError::ChangedOnDisk => Dialog::ExternalChange(kind),
             // Note FC10 (item 27): a Problems row with `Clear read-only flag`, not a dead-end dialog.
@@ -8150,6 +8154,7 @@ impl AppModel {
             if let Some(which) = self.changed_outside() {
                 let e = SaveError::ChangedOnDisk;
                 self.save_failed(which, &e);
+                self.save_asks = true;
                 return Err(e);
             }
         }
@@ -8218,6 +8223,7 @@ impl AppModel {
 
     pub fn resolve_external_change(&mut self, which: DocKind, overwrite: bool) {
         self.dialog = None;
+        let save_asks = std::mem::take(&mut self.save_asks);
         if overwrite {
             if self.refuse_unusable_save().is_err() {
                 return;
@@ -8230,6 +8236,7 @@ impl AppModel {
             };
             if let Some(other) = self.changed_outside() {
                 self.dialog = Some(Dialog::ExternalChange(other));
+                self.save_asks = save_asks;
                 return;
             }
         }
@@ -8283,8 +8290,10 @@ impl AppModel {
                             self.discard_saved_recovery(&path);
                             self.saved_set_moves();
                             self.moved_ids[1].clear();
-                            // The save that asked had `sdc.toml` to write too.
-                            let _ = self.save();
+                            // The ids written need the names that go with them, and a save had both files to write.
+                            if save_asks || !self.moved_ids[0].is_empty() {
+                                let _ = self.save();
+                            }
                         }
                         Err(e) => self.save_failed(which, &e),
                     }

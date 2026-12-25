@@ -966,3 +966,27 @@ fn a_save_asks_about_both_files_before_it_writes_one() {
     assert_eq!(read().map(|t| t.contains("# by hand")), [false, true]);
     own_levels(&reopened(&m), "saved");
 }
+
+/// Overwrite finishes the save that asked. A question from elsewhere writes the one file it is about.
+#[test]
+fn an_overwrite_writes_the_other_file_only_for_a_save() {
+    for by_save in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = a_and_b(d.path());
+        m.set_field(LEAF, "mips.kaiser_width", json!(6));
+        idle_long(&mut m);
+        let root = m.root.clone().unwrap();
+        by_hand(&root.join(DocKind::Project.file()));
+        if by_save {
+            m.set_json_value(A, "specular_level", Some(json!(0.75)));
+            idle_long(&mut m);
+            assert!(m.save().is_err(), "premise");
+        } else {
+            m.set_export_without_review(true);
+        }
+        assert_eq!(m.dialog, Some(Dialog::ExternalChange(DocKind::Project)));
+        m.resolve_external_change(DocKind::Project, true);
+        let toml = std::fs::read_to_string(root.join(DocKind::SdcToml.file())).unwrap();
+        assert_eq!(toml.contains("kaiser_width"), by_save, "{toml}");
+    }
+}

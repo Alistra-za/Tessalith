@@ -816,6 +816,12 @@ mod tests {
     #[test]
     fn regroup_makes_the_sets_of_a_plan() {
         let fx = fast_fixture();
+        // A generated map that loses to a real one: it leaves its set after the grouping.
+        let at = fx.req.inputs[0].join("dir");
+        for name in ["a_p.png", "a_p_generated.png"] {
+            std::fs::copy(at.join("a.png"), at.join(name)).unwrap();
+        }
+        assert_eq!(prepare(&fx.req).gen_replaced.len(), 1, "premise");
         let read_as = |req: &mut BatchRequest, key: &str, path: &str| {
             let config = req.project_config_inline.as_mut().unwrap();
             config

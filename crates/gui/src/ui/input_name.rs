@@ -10,6 +10,7 @@ use crate::model::input_name::{
     tab_part, Choice, MatchPick,
 };
 use crate::model::known_paths::strip_dds;
+use crate::model::messages::Severity;
 use crate::model::sets::{is_json_set, shows_json_panel, SetView};
 use crate::model::AppModel;
 use eframe::egui::{self, text::CCursor, text::CCursorRange, Event, Key, Modifiers};
@@ -974,10 +975,11 @@ pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bo
             "Pick the game path this set's textures are read as. Each texture keeps its own suffix; files on \
              disk are not renamed (an [inputs] alias in sdc.toml).",
         );
-        // The box was validated as typed; a refusal here (sdc.toml went read-only) shows in the list.
+        // The box was checked as typed, but not for what only a trial or the plan tells, and the list is closed.
         if let Some(p) = commit {
             if let Err(e) = model.set_input_name(&v.id, &p) {
-                ui.data_mut(|d| d.insert_temp(err_id, e));
+                let why = format!("The set keeps its name: {e}");
+                model.messages.notify(Severity::Warning, why);
             }
         }
     })

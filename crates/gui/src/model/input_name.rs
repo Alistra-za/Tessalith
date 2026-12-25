@@ -1020,6 +1020,8 @@ impl AppModel {
             Ok(named) => named,
             Err(pick) => return pick,
         };
+        // shortcut: the trial runs in the window's own thread: 0.04 s for 1,000 files, 0.5 s for 10,000 (test build). Run
+        // it on a worker (backlog) once a click is felt to hang.
         match self.try_pick(v, n, path, rows) {
             Ok(plan) => MatchPick::Names {
                 name,
@@ -1073,8 +1075,6 @@ impl AppModel {
     /// The plan of the pick `path` for match `n` of set `v`, whose files take the names of `rows`; or what is in the way.
     /// The pick is made on copies of the documents, and the engine's own grouping of every planned file must then
     /// differ in this set's id alone.
-    // shortcut: it runs in the window's own thread: 0.04 s for 1,000 files, 0.5 s for 10,000 (test build). Run it on a
-    // worker (backlog) once a click is felt to hang.
     fn try_pick(
         &self,
         v: &SetView,
