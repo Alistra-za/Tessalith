@@ -58,19 +58,20 @@ pub struct Claims {
     kept: HashMap<String, (PathBuf, NotWritten)>,
 }
 
-/// The keys of an output path: its text, and with the links and short names on the way resolved. A link at `dest`
-/// itself is not followed, because a write there never reaches its target.
+/// The keys of an output path: its text, and with the links and short names on the way resolved, as far as its folders
+/// are there (one can go while the run writes). A link at `dest` itself is not followed, because a write there never
+/// reaches its target.
 fn keys(dest: &Path) -> impl Iterator<Item = String> {
     let there = std::fs::symlink_metadata(dest).is_ok_and(|m| !m.file_type().is_symlink());
     let resolved = if there {
         std::fs::canonicalize(dest).ok()
     } else {
-        let dir = std::path::absolute(dest).ok();
-        dir.as_deref()
-            .and_then(Path::parent)
-            .and_then(|d| std::fs::canonicalize(d).ok())
-            .zip(dest.file_name())
-            .map(|(d, name)| d.join(name))
+        std::path::absolute(dest).ok().and_then(|full| {
+            full.ancestors().skip(1).find_map(|d| {
+                let real = std::fs::canonicalize(d).ok()?;
+                Some(real.join(full.strip_prefix(d).ok()?))
+            })
+        })
     };
     [Some(path_key(dest)), resolved.map(|p| path_key(&p))]
         .into_iter()

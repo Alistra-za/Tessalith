@@ -453,6 +453,12 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
             }
         };
         let dest = dest_of(&src, stem, &a);
+        // Before the claims, which would list the folder as a file kept.
+        if let Err((c, m)) = folder_at(&dest) {
+            err!("{m}");
+            code = code.max(c);
+            continue;
+        }
         if claims.skip(&src, &dest, &mut kept) {
             code = code.max(1);
             continue;
@@ -964,6 +970,77 @@ mod tests {
             .join("Rock.png");
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
         alias_kept(patterns, None, &dest, &dest);
+    }
+
+    /// `way` is a junction to `a`. The first input writes `a/dilated/rock.png`; while the next one is encoded that
+    /// folder is moved away. Catches a claim that resolves only a parent that is still there: `way/rock.tga` would
+    /// make the folder again and write its own picture there.
+    #[test]
+    fn a_claim_outlives_the_removal_of_its_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let files = [
+            ("a", "rock", "png"),
+            ("a", "rock", "tga"),
+            ("b", "bar", "png"),
+        ];
+        inputs(d.path(), &files);
+        let (a, way) = (d.path().join("a"), d.path().join("way"));
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&way)
+            .arg(&a)
+            .output();
+        if !made.is_ok_and(|o| o.status.success()) {
+            eprintln!("skipped: a junction cannot be created here");
+            return;
+        }
+        let (from, to) = (a.join("dilated"), d.path().join("moved"));
+        let calls = std::cell::Cell::new(0);
+        let (f, t) = (from.clone(), to.clone());
+        let _h = on_encode_start(move || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                std::fs::rename(&f, &t).unwrap();
+            }
+        });
+        let patterns = [
+            a.join("rock.png"),
+            d.path().join("b").join("bar.png"),
+            way.join("rock.tga"),
+        ]
+        .map(|p| p.to_string_lossy().into_owned());
+        let (code, kept) = collect(DilateArgs {
+            patterns: patterns.into(),
+            recursive: false,
+            mask: None,
+            out: None,
+            overwrite: true,
+            kind: None,
+        })
+        .unwrap();
+        assert!(to.join("rock.png").exists(), "guard: the folder was moved");
+        assert_eq!((code, kept.len()), (1, 0), "{kept:?}");
+        assert!(!from.exists(), "the second input wrote nothing");
+    }
+
+    /// `σ` and `ς` share a claim. Judged by the claim first, the folder at `ς.png` is listed as a file to overwrite
+    /// (exit 1).
+    #[test]
+    fn a_folder_at_the_output_is_exit_3_though_its_claim_is_held() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let theirs = out.join("\u{3c3}.png");
+        std::fs::write(&theirs, b"theirs").unwrap();
+        if std::fs::create_dir(out.join("\u{3c2}.png")).is_err() {
+            eprintln!("skipped: the temp folder folds the two sigmas into one name");
+            return;
+        }
+        let files = [("a", "\u{3c3}", "png"), ("b", "\u{3c2}", "png")];
+        let (code, kept) = run_with_between(d.path(), &out, &files, || {});
+        assert_eq!(code, 3);
+        let rows: Vec<_> = kept.iter().map(|k| k.path.clone()).collect();
+        assert_eq!(rows, [theirs]);
     }
 
     /// An `--overwrite` over an unchanged file still replaces it, so the guard above is not a command that never
