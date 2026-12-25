@@ -333,10 +333,13 @@ fn summary_text(
         },
         PanelGroup::Compression => join(vec![
             named("color.tag"),
-            EFFORT_FIELDS
-                .iter()
-                .find_map(|f| row(f))
-                .map(|v| format!("Effort {}", label(v))),
+            EFFORT_FIELDS.iter().find_map(|f| row(f)).map(|v| {
+                if v.mixed {
+                    label(v)
+                } else {
+                    format!("Effort {}", label(v))
+                }
+            }),
             row("encoder.rdo")
                 .filter(|v| v.mixed || v.value.as_str() != Some("off"))
                 .map(|v| {

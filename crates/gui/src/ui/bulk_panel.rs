@@ -454,14 +454,26 @@ fn row(
             edit = Some(RowEdit::Set(v));
         }
     }
-    // E14: the note names options and counts, so it can outgrow the column: truncated, the whole text on hover with
-    // the skip reasons under it (rule 3.4).
+    // E14: the note names options and counts, so it can outgrow its cell: truncated, the whole text on hover with the
+    // skip reasons under it (rule 3.4). Note RH6: a grid offers a cell no more than its column's last width, so the
+    // note asks for the row's free width itself. In a narrow window it gives way to the ↺ after it, which must stay in
+    // sight.
     let text = r.hover.lines().next().unwrap_or_default();
-    let note = ui.add(
-        egui::Label::new(egui::RichText::new(text).small())
-            .truncate()
-            .show_tooltip_when_elided(false),
-    );
+    let s = ui.spacing();
+    let size_y = s.interact_size.y;
+    let right = ui.clip_rect().right().min(ui.max_rect().right());
+    let reset = size_y + 2.0 * s.button_padding.x;
+    let width = (right - ui.cursor().min.x - s.item_spacing.x - reset).max(0.0);
+    let note = ui
+        .allocate_ui(egui::vec2(width, size_y), |ui| {
+            ui.set_max_width(width);
+            ui.add(
+                egui::Label::new(egui::RichText::new(text).small())
+                    .truncate()
+                    .show_tooltip_when_elided(false),
+            )
+        })
+        .inner;
     if !text.is_empty() {
         note.on_hover_text(r.hover.as_str())
             .on_disabled_hover_text(r.hover.as_str());

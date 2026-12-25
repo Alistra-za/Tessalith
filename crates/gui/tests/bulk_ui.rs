@@ -1353,6 +1353,89 @@ fn a_long_reach_note_stays_inside_the_panel_with_its_text_on_hover() {
     assert!(r.width() < full - 1.0, "cut: {} of {full}", r.width());
 }
 
+/// Note RH6: a note is cut only where the row has no room left for it (960 is the narrowest window), and the ↺ after it
+/// stays on screen.
+#[test]
+fn a_bulk_note_takes_the_free_width_of_its_row() {
+    for width in [960.0, 1100.0, 1280.0, 1600.0, 2200.0] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, keys) = reach_fixture(d.path(), 4);
+        for (field, v) in [
+            (sdc_gui::model::fields::WEIGHTING, "alpha2"),
+            (sdc_gui::model::fields::FILTER_FIELD.0, "tent"),
+        ] {
+            m.set_field(&keys[3], field, serde_json::json!(v));
+        }
+        assert!(m.wait_idle(WAIT));
+        open_texture_groups(&mut m);
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(eframe::egui::vec2(width, 1500.0))
+            .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+        h.run();
+        let resets: Vec<f32> = h
+            .query_all_by_label("↺")
+            .map(|n| n.rect().right())
+            .collect();
+        assert!(resets.len() >= 2, "{width}: {resets:?}");
+        assert!(resets.iter().all(|x| *x <= width), "{width}: {resets:?}");
+        if width < 1100.0 {
+            continue;
+        }
+        let font = eframe::egui::TextStyle::Small.resolve(&h.ctx.global_style());
+        let mut seen = 0;
+        for n in h.query_all_by_label_contains("applies to ") {
+            let text = n.accesskit_node().value().unwrap_or_default();
+            let full = h.ctx.fonts_mut(|f| {
+                f.layout_no_wrap(text.clone(), font.clone(), eframe::egui::Color32::WHITE)
+                    .size()
+                    .x
+            });
+            let r = n.rect();
+            // What is left beside a cut note holds the ↺ and less than a word.
+            let no_room = width < 1200.0 && r.right() > width - 68.0;
+            assert!(
+                r.width() >= full - 1.0 || no_room,
+                "{width}: {text:?} is cut to {r:?}"
+            );
+            assert!(r.right() <= width - 8.0, "{width}: {text:?} ends at {r:?}");
+            seen += 1;
+        }
+        assert!(seen >= 3, "{width}: {seen} notes");
+    }
+}
+
+/// Note RH6: the closed Compression group says "Effort" once.
+#[test]
+fn a_mixed_effort_is_named_once_in_the_groups_summary() {
+    use sdc_gui::model::panel_groups::PanelGroup;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, keys) = reach_fixture(d.path(), 2);
+    let summary = |m: &mut AppModel| {
+        let v = m.bulk_view();
+        let (_, s) = v
+            .groups
+            .iter()
+            .find(|(g, _)| *g == PanelGroup::Compression)
+            .unwrap();
+        s.text.clone()
+    };
+    assert!(
+        summary(&mut m).contains("Effort Default"),
+        "{}",
+        summary(&mut m)
+    );
+    m.set_field(&keys[0], "encoder.effort", serde_json::json!("fast"));
+    assert!(m.wait_idle(WAIT));
+    let s = summary(&mut m);
+    assert!(
+        s.contains("Effort: mixed") && !s.contains("Effort Effort"),
+        "{s}"
+    );
+}
+
 /// E14: the unit of the note's wording: groups by equal reach, two at most, then "others vary".
 #[test]
 fn a_third_group_of_reaches_reads_others_vary() {
