@@ -15,7 +15,7 @@ pub struct Bound {
     pub regs: HashSet<u32>,
 }
 
-// CS 1.9 `PBR::Flags` (01 §3.4; CS BSLightingShaderMaterialPBR.h:17-31; iLH Common/PBRMath.hlsli:23-35).
+// CS 2.1.3 `PBRShaderFlags` (BSLightingShaderMaterialPBR.h:18-36).
 pub const PBR_HAS_EMISSIVE: u32 = 1;
 pub const PBR_HAS_DISPLACEMENT: u32 = 2;
 pub const PBR_HAS_FEATURES0: u32 = 4;

@@ -3157,6 +3157,9 @@ ARCHIVED (wording before the edit; superseded in part by Note NZ, 2026-12-15)
 ARCHIVED (wording before the edit; superseded in part by Note PB, 2026-12-16)
 - **IP5 Known limit: Tessalith's own 3D preview (agent ruling).** The set preview draws a BC5 `pbr_normal` dark: `set_preview.rs` samples BC5 as (r, g, 0, 1) and the pinned CS shaders (Note GT) predate PR 3385. The 2D preview rebuilds Z. Fixing it is NIF-team work (backlog row `pbr-bc5-preview`): rebuild Z for a two-channel PBR normal in the preview, or re-pin the CS shaders after the CS release.
 
+ARCHIVED (wording before the edit; superseded in part by Note KK, 2026-12-25)
+- **IP5 Tessalith's own 3D preview rebuilds Z itself (agent ruling; PB8).** The pinned CS shaders (Note GT) predate PR 3385 and read the stored blue, so the set preview serves a two-channel normal with its blue rebuilt, as the 2D preview does. Known limit: it is rebuilt per texel before filtering, from 8-bit codes; the game rebuilds after filtering. The rebuild goes once the pinned shaders do it.
+
 ## Note NP — 3.4.1 fixes: recovery discovery, borrowed BC5 normals, Copy's 1-bit alpha (main team, 2026-12-08)
 
 ARCHIVED (wording before the edit; superseded in part by Note IR, 2026-12-09)
@@ -3765,3 +3768,11 @@ ARCHIVED (wording before the edit; superseded in part by Note RC, 2026-12-24)
 
 ARCHIVED (wording before the edit; superseded in part by Note KH, 2026-12-25)
 - **RJ9 Text has a contrast of 4.5:1 or more on the window of its theme.** `look::readable_text` sets the weak colour (135 dark, 100 light), the light link colour, and `warn_fg_color` and `error_fg_color` from `status::text_colours`; text in amber or red takes those two, never `AMBER` or `RED`, which stay for dots, borders and tiles (JU11). Text that is `small()` is not also `weak()`; the check badge keeps the weak colour (CL5, the owner's) on a button's fill, 3.1:1 in the dark theme: a fill of its own draws the eye more than the warning beside it. A group heading under the pointer takes the hovered text colour for its count and tag. JL2's pinned sizes and `Widgets` don't change. Exempt: text of a control that is off, and a Sets pill that would show nothing (HP4, the owner's). In the dark theme weak text is close to the 140 of plain labels: no darker grey passes. `ui/meshes*`, `ui/archives.rs` and `ui/viewport3d.rs` are the NIF team's and still name the constants for text. Tests `contrast::{the_main_window_text_is_readable_in_both_themes, a_hovered_group_is_readable_in_both_themes}`, `look::tests::status_text_and_small_text_take_the_readable_colours`.
+
+## Note GT — Bundled Community Shaders source (owner, 2026-11-06)
+
+ARCHIVED (wording before the edit; superseded in part by Note KK, 2026-12-25)
+- **GT1 The pinned tree is CS 1.9.0 (AIO build 2026-10-03), from jiayev's development fork, 57 files (481 KiB) in `crates/render3d/shaders/cs/` plus `SettingsDefault.json` (owner, 2026-11-06).** It holds only the include closure of `Lighting.hlsl`, `DeferredCompositeCS.hlsl` and `DynamicCubemaps/SpecularIrradianceCS.hlsl`, copied byte for byte by `tools/cs-bundle.py`, which exits non-zero on an unresolved include. `.gitattributes` marks it `-text`. Its licences are in `THIRD_PARTY_NOTICES.md` and `LICENSES/`, and CLAUDE.md names it as the one exception to "no game or mod assets in the repo". Updating the pin is a commit that also refreshes the goldens. `d2026.10.11.0`, in the capture folder name, is the version MO2 holds for that mod, not a CS build. The tree matches no public commit found in `community-shaders/skyrim-community-shaders`; the fork was not searched.
+
+ARCHIVED (wording before the edit; superseded in part by Note KK, 2026-12-25)
+- **GT3 `cs_settings::defaults()` is the bundled `SettingsDefault.json` with every feature loaded.** It parses the embedded file once, takes `Linear Lighting`, `gameGamma` and the other values from it, and counts the 48 `Shaders/Features/*.ini` stems in `FEATURE_NAMES` as loaded, so `preview_defines` gives `CS_HAIR, CS_SKIN, DYNAMIC_CUBEMAPS, ENABLE_LL, EXTENDED_MATERIALS, EXTENDED_TRANSLUCENCY, VANILLA_FRESNEL` and Linear Lighting is on. A test checks `FEATURE_NAMES` against the pinned `Features` folder when `SDC_CS_SHADERS` is set. The `coverage` drift report, `read_settings`, `SettingsPaths` and the change hash are gone (GT4).
