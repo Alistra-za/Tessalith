@@ -12,6 +12,11 @@ namespace LightFlags
 	static const uint PortalStrict = (1 << 0);
 	static const uint Shadow = (1 << 1);
 	static const uint Simple = (1 << 2);
+	static const uint ShadowCaster = (1 << 3);
+	static const uint LocalShadow = (1 << 4);
+	static const uint Lightning = (1 << 5);
+	static const uint NoWater = (1 << 6);
+	static const uint ContactShadow = (1 << 7);  // Light darkened by Screen Space Shadows' local contact pass. Mirrors LightLimitFix::LightFlags in LightLimitFix.h
 
 	static const uint Initialised = (1 << 8);
 	static const uint Disabled = (1 << 9);
@@ -44,7 +49,7 @@ struct Light
 	uint4 roomFlags;
 	uint lightFlags;
 	uint shadowLightIndex;
-	uint pad0;
+	uint localShadowIndex;
 	uint pad1;
 };
 

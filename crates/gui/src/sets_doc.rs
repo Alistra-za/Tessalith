@@ -582,7 +582,7 @@ const HASH_KEYS: [&str; 8] = [
     HAIR_SHA,
 ];
 /// Keys of a `[[sets]]` table that are not JSON settings.
-const RESERVED: [&str; 17] = [
+const RESERVED: [&str; 18] = [
     "id",
     "created",
     "renamed_from",
@@ -600,6 +600,7 @@ const RESERVED: [&str; 17] = [
     "xpmf",
     "txst",
     "no_fill",
+    "slot_links",
 ];
 
 /// The texture set record a set is mapped to (`[sets.txst]`): the record's identity (plugin file name, form ID,
@@ -622,6 +623,66 @@ impl TxstMap {
     }
 }
 
+/// Note RG: the packed outputs a slot link names by their set. A set packs one of `_rmaos` and `_rfaos`, so the two are
+/// one family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackFamily {
+    Rmaos,
+    P,
+    M,
+}
+
+impl PackFamily {
+    const ALL: [PackFamily; 3] = [PackFamily::Rmaos, PackFamily::P, PackFamily::M];
+
+    /// The word `[sets.slot_links]` stores.
+    pub fn word(self) -> &'static str {
+        match self {
+            PackFamily::Rmaos => "rmaos",
+            PackFamily::P => "p",
+            PackFamily::M => "m",
+        }
+    }
+
+    /// The family of a packed output's suffix (`RecipeKind::suffix`).
+    pub fn of_suffix(suffix: &str) -> Option<PackFamily> {
+        let word = if suffix == "rfaos" { "rmaos" } else { suffix };
+        Self::ALL.into_iter().find(|f| f.word() == word)
+    }
+}
+
+/// Note RG: the texture a slot link follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlotSource {
+    /// A source file, by its item key.
+    File(String),
+    /// A packed output, by the id of the set that packs it (its key would change with its first source).
+    Pack { set: String, family: PackFamily },
+}
+
+impl SlotSource {
+    /// Whether both name one texture (keys and ids fold as `same_id`).
+    pub fn same(&self, other: &SlotSource) -> bool {
+        match (self, other) {
+            (SlotSource::File(a), SlotSource::File(b)) => same_id(a, b),
+            (SlotSource::Pack { set: a, family: f }, SlotSource::Pack { set: b, family: g }) => {
+                f == g && same_id(a, b)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Note RG: one line of `[sets.slot_links]`: `slot8 = { file = "a/x_f.png", path = "textures\\a\\x_f.dds" }`, or
+/// `{ set = "a/x", pack = "rmaos", path = … }` for a packed output. `path` is the `slotN` string stored with it: once
+/// `slotN` says something else (an older version or a hand edit wrote it), the string wins and the line counts for
+/// nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotRef {
+    pub source: SlotSource,
+    pub path: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SetEntry {
     pub id: String,
@@ -641,6 +702,8 @@ pub struct SetEntry {
     pub txst: Option<TxstMap>,
     /// 1-based record slots the user chose to leave empty (`no_fill = ["slot2"]`).
     pub no_fill: BTreeSet<u8>,
+    /// Note RG: game slot (1-8) → the texture its `slotN` path follows.
+    pub slot_links: BTreeMap<u8, SlotRef>,
     /// F3b D2: the base name every output of the set takes (`output_name = "steel"`): `steel_n.dds`, `steel.dds`…
     /// in each output's own folder. Never on a CS PBR set, which renames through the PGPatcher `rename` key.
     pub output_name: Option<String>,
@@ -992,6 +1055,28 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
                 .collect(),
         }
     });
+    let slot_links = t
+        .get("slot_links")
+        .and_then(Item::as_table_like)
+        .map(|b| {
+            b.iter()
+                .filter_map(|(k, v)| {
+                    let n: u8 = k.strip_prefix("slot")?.parse().ok()?;
+                    let v = v.as_table_like().filter(|_| (1..=8).contains(&n))?;
+                    let text = |k: &str| v.get(k).and_then(Item::as_str).map(str::to_string);
+                    let source = match text("file") {
+                        Some(file) => SlotSource::File(file),
+                        None => SlotSource::Pack {
+                            set: text("set")?,
+                            family: PackFamily::of_suffix(&text("pack")?)?,
+                        },
+                    };
+                    let path = text("path")?;
+                    Some((n, SlotRef { source, path }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Some(SetEntry {
         id,
         created: t.get("created").and_then(Item::as_bool).unwrap_or(false),
@@ -1016,6 +1101,7 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
             .iter()
             .filter_map(|s| s.strip_prefix("slot")?.parse().ok())
             .collect(),
+        slot_links,
         output_name: t
             .get("output_name")
             .and_then(Item::as_str)
@@ -2658,8 +2744,8 @@ impl SetsDoc {
     }
 
     /// Note HS13: every reference to the `from` of a pair becomes its `to`: the order list (one place for an id, the
-    /// first), other entries' borrows, group membership and the intended marks. Each reference moves at most once, so
-    /// a chain or a swap of ids is safe (Note NW2).
+    /// first), other entries' borrows and links to a packed output (Note RG), group membership and the intended marks.
+    /// Each reference moves at most once, so a chain or a swap of ids is safe (Note NW2).
     fn rename_refs(&mut self, pairs: &[(String, String)]) {
         let mut map = Renames::new();
         for (from, to) in pairs {
@@ -2677,12 +2763,38 @@ impl SetsDoc {
         if !order.is_empty() && order != before {
             self.set_order(&order);
         }
-        for e in self.parse_entries() {
+        let tables = self.f.doc.get_mut("sets");
+        let tables = tables.and_then(Item::as_array_of_tables_mut);
+        let mut changed = false;
+        // Each table by itself, never found again by its id: two entries can have one id (`HELM` and `helm`).
+        for t in tables.into_iter().flat_map(ArrayOfTables::iter_mut) {
+            let Some(e) = entry_of(t) else { continue };
+            let mut write = |sub: &str, slot: u8, v: Value| {
+                if let Some(b) = t.get_mut(sub).and_then(Item::as_table_like_mut) {
+                    set_value(b, &format!("slot{slot}"), v);
+                    changed = true;
+                }
+            };
             for (slot, src) in &e.borrow {
                 if let Some(to) = map.get(&fold_id(src)) {
-                    self.set_borrow(&e.id, *slot, Some(to));
+                    write("borrow", *slot, Value::from(*to));
                 }
             }
+            for (slot, link) in &e.slot_links {
+                let SlotSource::Pack { set, family } = &link.source else {
+                    continue;
+                };
+                if let Some(to) = map.get(&fold_id(set)) {
+                    let source = SlotSource::Pack {
+                        set: to.to_string(),
+                        family: *family,
+                    };
+                    write("slot_links", *slot, link_line(&source, &link.path));
+                }
+            }
+        }
+        if changed {
+            self.f.touch();
         }
         self.rename_in_groups(&map);
         self.rename_intended(&map);
@@ -3058,6 +3170,56 @@ impl SetsDoc {
         self.f.touch();
     }
 
+    /// Whether set `id` can store what a slot follows: `false` when the file has a `slot_links` that is no table.
+    pub fn can_link(&self, id: &str) -> bool {
+        let at = self.table(id).and_then(|t| t.get("slot_links"));
+        at.is_none_or(Item::is_table_like)
+    }
+
+    /// Note RG: set game slot `slot` of set `id` to `path` (`""` clears it, `None` removes the key) and to follow
+    /// `source`. The one writer of a `slotN` that names a texture: `set_value` leaves no source. With a `source` the
+    /// caller has asked `can_link`.
+    pub fn set_slot(
+        &mut self,
+        id: &str,
+        slot: u8,
+        path: Option<&str>,
+        source: Option<&SlotSource>,
+    ) {
+        self.set_value(id, &format!("slot{slot}"), path.map(Json::from));
+        if let (Some(p), Some(s)) = (path, source) {
+            self.set_slot_ref(id, slot, Some((s, p)));
+        }
+    }
+
+    fn set_slot_ref(&mut self, id: &str, slot: u8, link: Option<(&SlotSource, &str)>) {
+        if self.read_only() || (link.is_none() && self.table(id).is_none()) {
+            return;
+        }
+        let key = format!("slot{slot}");
+        let t = self.table_mut(id);
+        match link {
+            Some((source, path)) => {
+                let Some(b) = sub_table(t, "slot_links", || Item::Table(Table::new())) else {
+                    return;
+                };
+                set_value(b, &key, link_line(source, path));
+            }
+            None => {
+                let Some(b) = t.get_mut("slot_links").and_then(Item::as_table_like_mut) else {
+                    return;
+                };
+                if b.remove(&key).is_none() {
+                    return;
+                }
+                if b.is_empty() {
+                    t.remove("slot_links");
+                }
+            }
+        }
+        self.f.touch();
+    }
+
     /// F3a Task 8: lock (or unlock) slot `slot` of set `id`.
     pub fn set_lock(&mut self, id: &str, slot: u8, on: bool) {
         self.list_edit(id, "lock", &format!("slot{slot}"), on);
@@ -3196,6 +3358,10 @@ impl SetsDoc {
         }
         if write_path(t, key, v) {
             self.f.touch();
+        }
+        // Note RG: a plain write says nothing about a texture, so the path it replaces is followed no more.
+        if let Some(n) = key.strip_prefix("slot").and_then(|n| n.parse().ok()) {
+            self.set_slot_ref(id, n, None);
         }
     }
 
@@ -3546,6 +3712,22 @@ pub(crate) fn names_file(key: &str, file: &str) -> bool {
     same_id(key, file) || engine::overrides::path_key_matches(key, file)
 }
 
+/// One line of `[sets.slot_links]` (`SlotRef`).
+fn link_line(source: &SlotSource, path: &str) -> Value {
+    let mut line = toml_edit::InlineTable::new();
+    match source {
+        SlotSource::File(f) => {
+            line.insert("file", Value::from(f.as_str()));
+        }
+        SlotSource::Pack { set, family } => {
+            line.insert("set", Value::from(set.as_str()));
+            line.insert("pack", Value::from(family.word()));
+        }
+    }
+    line.insert("path", Value::from(path));
+    Value::InlineTable(line)
+}
+
 /// Whether set table `t` has the id whose folded form is `lower` (ids compare case-insensitively).
 fn is_id(t: &Table, lower: &str) -> bool {
     t.get("id")
@@ -3665,6 +3847,87 @@ mod tests {
         assert!(s.is_dirty(), "a change still dirties");
     }
 
+    /// Note RG: a slot's texture is stored beside its path, moves with the set that packs it (a swap of two ids too), and
+    /// goes with any plain write of the slot, in the text as in the entries.
+    #[test]
+    fn a_slot_link_is_stored_beside_the_path_and_follows_its_set() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = SetsDoc::open(d.path());
+        let links = |s: &SetsDoc| {
+            let e = s.entries().iter().find(|e| e.id == "c/z").unwrap().clone();
+            assert!(!e.settings.contains_key("slot_links"), "no JSON setting");
+            e.slot_links
+        };
+        let pack = |set: &str| SlotSource::Pack {
+            set: set.into(),
+            family: PackFamily::of_suffix("rfaos").unwrap(),
+        };
+        let file = SlotSource::File("a/x_f.png".into());
+        s.set_slot("c/z", 7, Some(r"textures\a\x_f.dds"), Some(&file));
+        s.set_slot(
+            "c/z",
+            6,
+            Some(r"textures\a\x_rmaos.dds"),
+            Some(&pack("a/x")),
+        );
+        s.set_slot(
+            "c/z",
+            8,
+            Some(r"textures\b\y_rmaos.dds"),
+            Some(&pack("b/y")),
+        );
+        s.save(false).unwrap();
+        let mut s = SetsDoc::open(d.path());
+        s.retarget_autos(&[("a/x".into(), "b/y".into()), ("b/y".into(), "a/x".into())]);
+        let l = links(&s);
+        assert_eq!(l[&6].source, pack("b/y"), "{}", s.text());
+        assert_eq!(l[&8].source, pack("a/x"));
+        assert_eq!(l[&7].source, file);
+        assert_eq!(l[&6].path, r"textures\a\x_rmaos.dds", "the guard stays");
+        s.rename_set("b/y", "b/new");
+        assert_eq!(links(&s)[&6].source, pack("b/new"));
+        s.set_value("c/z", "slot6", Some(json!(r"textures\other.dds")));
+        s.set_value("c/z", "slot7", None);
+        assert_eq!(links(&s).into_keys().collect::<Vec<_>>(), [8]);
+        s.set_value("c/z", "slot8", Some(json!("")));
+        assert!(links(&s).is_empty() && !s.text().contains("slot_links"));
+    }
+
+    /// Two entries whose ids differ only in case are both in the file (the first one counts): a rename changes each one's
+    /// own lines, and never writes one entry's into the other.
+    #[test]
+    fn a_rename_keeps_two_entries_of_one_id_apart() {
+        let d = tempfile::tempdir().unwrap();
+        let entry = |id: &str, set: &str| {
+            format!(
+                "[[sets]]\nid = \"{id}\"\nslot8 = \"textures/{set}.dds\"\n[sets.borrow]\nslot2 = \"{set}\"\n\
+                 [sets.slot_links]\nslot8 = {{ set = \"{set}\", pack = \"rmaos\", path = \"textures/{set}.dds\" }}\n"
+            )
+        };
+        let text = entry("a/helm", "b/x") + &entry("a/HELM", "b/y");
+        std::fs::write(d.path().join("sdc-project.toml"), text).unwrap();
+        let mut s = SetsDoc::open(d.path());
+        s.rename_set("b/y", "b/new");
+        s.save(false).unwrap();
+        let s = SetsDoc::open(d.path());
+        let sources: Vec<_> = (s.entries().iter())
+            .filter(|e| same_id(&e.id, "a/helm"))
+            .map(|e| (e.borrow[&2].clone(), e.slot_links[&8].clone()))
+            .collect();
+        let link = |set: &str, at: &str| SlotRef {
+            source: SlotSource::Pack {
+                set: set.into(),
+                family: PackFamily::Rmaos,
+            },
+            path: format!("textures/{at}.dds"),
+        };
+        let want = [
+            ("b/x".into(), link("b/x", "b/x")),
+            ("b/new".into(), link("b/new", "b/y")),
+        ];
+        assert_eq!(sources, want, "{}", s.text());
+    }
+
     /// REPORT #9: after every mutator the cached `entries()` is what the document holds.
     #[test]
     fn the_entries_cache_follows_every_mutator() {
@@ -3705,6 +3968,13 @@ mod tests {
             (
                 "set_value",
                 Box::new(|s| s.set_value("a/x", "hair", Some(json!(true)))),
+            ),
+            (
+                "set_slot",
+                Box::new(|s| {
+                    let source = SlotSource::File("a/f.png".into());
+                    s.set_slot("a/x", 8, Some("f.dds"), Some(&source))
+                }),
             ),
             (
                 "set_value on a new set",

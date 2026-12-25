@@ -34,6 +34,7 @@ fn renamed(dir: &std::path::Path, pairs: &[(&str, Value)]) -> AppModel {
     let mut m = pbr_opened(dir);
     for (k, v) in pairs {
         m.set_json_value(SET, k, Some(v.clone()));
+        idle(&mut m);
     }
     m.set_json_value(SET, "rename", Some(json!("steel")));
     idle(&mut m);

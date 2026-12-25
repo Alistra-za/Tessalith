@@ -477,6 +477,15 @@ pub(crate) fn blur_on_press(ui: &egui::Ui, rect: egui::Rect) {
     }
 }
 
+/// Note KI: whether `r` was clicked by the pointer or by AccessKit. egui marks Enter or Space on a focused button and an
+/// AccessKit Click alike (a "fake" primary click), so the source is read from the click itself, never from the keys of
+/// its frame. A button that writes, deletes or exports acts on this, not on `clicked()` (Note FC5).
+pub(crate) fn pointer_click(ui: &egui::Ui, r: &egui::Response) -> bool {
+    r.clicked()
+        && (r.clicked_by(egui::PointerButton::Primary)
+            || ui.input(|i| i.has_accesskit_action_request(r.id, egui::accesskit::Action::Click)))
+}
+
 /// The narrowest the centre gets: `CENTRE_MIN`, and while a texture is expanded enough for `PREVIEW_MIN` beside the
 /// collapsed settings strip (K8), or beside the open settings in a window where they start open (Note FC8). The 16 is
 /// `Frame::central_panel`'s 8 px margin a side. Review E24: the preview's part holds only while the Selection tab is in

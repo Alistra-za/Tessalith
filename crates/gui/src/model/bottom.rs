@@ -275,13 +275,17 @@ pub mod kind {
     pub const RECORD_CHANGED: &str = "RECORD-CHANGED";
     pub const XPMF_SKIP: &str = "XPMF-SKIP";
     pub const SKIN_SKIP: &str = "SKIN-SKIP";
+    /// Note RG2: a slot follows a texture the export does not write.
+    pub const SLOT_LINK_GONE: &str = "SLOT-LINK-GONE";
+    /// Note RG6: a slot path nothing is at, while the project writes one file of that name.
+    pub const SLOT_PATH_MISSING: &str = "SLOT-PATH-MISSING";
     pub const READ_ONLY_FLAG: &str = "READ-ONLY-FLAG";
     /// A skipped user preset's rows; the same string as the engine's `Code::CfgPresetSkipped`.
     pub const CFG_PRESET_SKIPPED: &str = "CFG-PRESET-SKIPPED";
     /// A skipped setting's row (Note PV); the same string as the engine's `Code::CfgSkipped`.
     pub const CFG_SKIPPED: &str = "CFG-SKIPPED";
     /// Every kind above.
-    pub const ALL: [&str; 9] = [
+    pub const ALL: [&str; 11] = [
         NIF_WARNING,
         PGP_PITFALL,
         SET_MISSING_ENTRY,
@@ -291,6 +295,8 @@ pub mod kind {
         READ_ONLY_FLAG,
         CFG_PRESET_SKIPPED,
         CFG_SKIPPED,
+        SLOT_LINK_GONE,
+        SLOT_PATH_MISSING,
     ];
 }
 
@@ -483,6 +489,11 @@ pub enum Fix {
     RemoveMatch(String, u8),
     /// Note FC10 (T8): drop the `suffix_aliases` table of a skipped user preset file (the file, the preset's id).
     RemoveAliases(PathBuf, String),
+    /// Note RG2: take the stored `slotN` of the set (by id) away. The last field: the slot is pinned, so the button is
+    /// off.
+    Unlink(String, u8, bool),
+    /// Note RG6: **Use {path}** on a slot of the set (by id), with `Unlink`'s last field.
+    UsePath(String, u8, super::slot_paths::PathHint, bool),
     /// Note HG: copy the winning record's current paths into the set's (by id) mapping.
     UseRecordPaths(String),
     /// Note JI6: remove these unmatched `[files]` entries, one undo step. The row carries every entry; its
@@ -728,6 +739,9 @@ pub(super) fn problems_inner(m: &AppModel) -> super::ProblemsKey {
         m.history.pushes,
         // Note HL6: the statics and texture-set rows read the scan database.
         m.scan_stamp,
+        // Note RG6: a scan that runs proves nothing, nor does one that could not read everything.
+        m.scan_store_unsettled,
+        m.scan_read_all(),
     )
 }
 
@@ -1476,6 +1490,50 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                 ..row(Level::Warning, set_at(&v.key, &v.id), text, None)
             };
             out.push(kinded(p, kind::SET_MISSING_ENTRY));
+        }
+    }
+    for v in views.iter() {
+        for (n, l) in &v.linked {
+            let Some(why) = &l.broken else { continue };
+            let p = Problem {
+                fix: Some(Fix::Unlink(v.id.clone(), *n, v.locks.contains(n))),
+                target: l.row.map(SlotTarget::Slot),
+                ..row(
+                    Level::Warning,
+                    set_at(&v.key, &v.id),
+                    format!(
+                        "Slot {n} is linked to a texture that is not written: {why}. The set is left out of the PGPatcher JSON."
+                    ),
+                    None,
+                )
+            };
+            out.push(kinded(p, kind::SLOT_LINK_GONE));
+        }
+    }
+    let hints = super::slot_paths::path_hints(m);
+    for v in views.iter() {
+        let of_set = hints.get(&v.id).into_iter().flatten();
+        for (n, h) in of_set.filter(|(_, h)| h.missing) {
+            let Some(l) = v.linked.get(n) else { continue };
+            let p = Problem {
+                fix: Some(Fix::UsePath(
+                    v.id.clone(),
+                    *n,
+                    h.clone(),
+                    v.locks.contains(n),
+                )),
+                target: l.row.map(SlotTarget::Slot),
+                ..row(
+                    Level::Warning,
+                    set_at(&v.key, &v.id),
+                    format!(
+                        "Slot {n} names {}, but the game finds no file there. This project writes {} at {}.",
+                        l.path, h.name, h.now
+                    ),
+                    None,
+                )
+            };
+            out.push(kinded(p, kind::SLOT_PATH_MISSING));
         }
     }
     // Note HG: a mapped set whose record's winning copy now names other paths than the stored ones.

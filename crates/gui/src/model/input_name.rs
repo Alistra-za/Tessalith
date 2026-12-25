@@ -333,6 +333,7 @@ impl AppModel {
     pub(super) fn forget_set_moves(&mut self) {
         self.set_moves.clear();
         self.ids_wait = true;
+        self.waits_epoch += 1;
         self.all_slots.clear();
         self.invalidate_views();
     }

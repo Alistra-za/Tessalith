@@ -5,9 +5,11 @@ use render3d::ShaderSource;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-const ENTRIES: [&str; 3] = [
+const ENTRIES: [&str; 5] = [
     "Lighting.hlsl",
     "DeferredCompositeCS.hlsl",
+    "SubsurfaceScattering/DiffuseExtractionCS.hlsl",
+    "SubsurfaceScattering/SeparableSSSCS.hlsl",
     "DynamicCubemaps/SpecularIrradianceCS.hlsl",
 ];
 
@@ -47,7 +49,7 @@ fn the_bundle_holds_only_the_closure() {
         .map(str::to_string)
         .collect();
     assert_eq!(held, reached);
-    assert_eq!(held.len(), 58);
+    assert_eq!(held.len(), 76);
 }
 
 #[test]

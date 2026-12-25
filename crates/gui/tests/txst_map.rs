@@ -1477,8 +1477,8 @@ fn a_stored_slot_key_keeps_the_record_normal_out_of_the_engine_inputs() {
     }
 }
 
-/// Ruling 3b-F25: the slot2 edit above changes the engine's borrowed normal but plans nothing (`set_json_value` plans
-/// again only for `match*`, `path_contains` and `rename`), so the plan on screen is out of date with no plan running.
+/// Ruling 3b-F25: an edit that changes the engine's borrowed normal and plans nothing leaves the plan on screen out of
+/// date with no plan running (the slot rule itself plans again then, Note RG4, so the key is written past it).
 /// A From another set row then says the plan must run again, not "Planning", and the click refuses with the same.
 #[test]
 fn with_the_plan_out_of_date_and_none_running_a_member_pick_says_it_must_plan_again() {
@@ -1487,7 +1487,9 @@ fn with_the_plan_out_of_date_and_none_running_a_member_pick_says_it_must_plan_ag
     const AGAIN: &str = "The plan must run again first: pick a file once a new plan has finished";
     let d = tempfile::tempdir().unwrap();
     let mut m = r(d.path());
-    m.set_json_value(M, "slot2", Some(json!("")));
+    m.edit_docs("By hand", None, false, |_, s| {
+        s.set_value(M, "slot2", Some(json!("")))
+    });
     idle(&mut m);
     assert!(!m.full_plan_pending(), "premise: no plan is running");
     assert!(!m.inputs_settled(), "premise: the plan is out of date");

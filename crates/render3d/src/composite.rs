@@ -10,9 +10,8 @@
 use crate::compile::{compile, to_defines, Reflection, SrvKind};
 use crate::cs_settings::{self, FeatureCache, FeatureValues};
 use crate::device::{Gpu, Target};
-use crate::draw::{cbuffers, upload, Cb, FrameInputs};
+use crate::draw::{cbuffers, upload, write_cbs, Cb, FrameInputs};
 use crate::hdri::{self, Hdr};
-use crate::scene::{world_rows, write_static, Mat3x4};
 use crate::source::SourceSet;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -40,12 +39,6 @@ const NAMED: [(&str, SrvKind); 3] = [
     ("EnvTexture", SrvKind::Cube),
     ("EnvReflectionsTexture", SrvKind::Cube),
 ];
-const IDENT: Mat3x4 = [
-    [1.0, 0.0, 0.0, 0.0],
-    [0.0, 1.0, 0.0, 0.0],
-    [0.0, 0.0, 1.0, 0.0],
-];
-
 /// The Dynamic Cubemaps cubes: `env` = EnvTexture, `reflection` = EnvReflectionsTexture.
 pub struct EnvMaps {
     pub env: ID3D11ShaderResourceView,
@@ -419,14 +412,7 @@ impl Composite {
         f: &FrameInputs,
         feature_values: &[(String, Vec<f64>)],
     ) {
-        let world = world_rows(f.view, &IDENT);
-        for cb in &mut self.cbs {
-            write_static(&mut cb.writer, feature_values);
-            cb.fields.write_lights(&mut cb.writer, f.lights);
-            cb.fields.write_point(&mut cb.writer, f.point);
-            cb.fields.write_view(&mut cb.writer, f.view_values, &world);
-            upload(gpu, cb);
-        }
+        write_cbs(gpu, &mut self.cbs, f, feature_values);
     }
 
     /// Thread groups covering `w × h`.

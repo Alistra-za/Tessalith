@@ -152,11 +152,16 @@ namespace Random
 		return n;
 	}
 
+	/** @brief Maps the low 23 random bits to [0, 1). */
+	float BitsToFloat(uint bits)
+	{
+		return asfloat((bits & 0x007FFFFFu) | 0x3F800000u) - 1.0f;
+	}
+
 	float f1(inout uint state, out uint randBits)
 	{
 		randBits = pcg(state);
-		uint bits = (randBits & 0x007FFFFFu) | 0x3F800000u;
-		return asfloat(bits) - 1.0f;
+		return BitsToFloat(randBits);
 	}
 
 	float f1(inout uint state)
@@ -253,6 +258,12 @@ namespace Random
 		return frac(seed + idx * float2(0.245122333753, 0.430159709002));
 	}
 
+	/** @brief Whole-texel per-frame offset into a tiled noise texture, so temporal filters resolve its dither instead of keeping it as a static pattern. */
+	float2 TemporalTileOffset(uint frame, float tileSize)
+	{
+		return floor(R2Sequence(frame) * tileSize);
+	}
+
 	float3 R3Sequence(float idx, float3 seed = 0)
 	{
 		return frac(seed + idx * float3(0.8191725133961, 0.6710436067038, 0.5497004779019));
@@ -266,6 +277,75 @@ namespace Random
 	///////////////////////////////////////////////////////////
 	// NOISES
 	///////////////////////////////////////////////////////////
+
+	/** @brief Stable noise for an integer cell. */
+	float CellNoise2D(int2 cell)
+	{
+		return float(iqint3(asuint(cell))) * (1.0f / 4294967296.0f);
+	}
+
+	/** @brief Interpolates cell noise with cubic smoothing weights. */
+	float ValueNoise2D(float2 p)
+	{
+		int2 cell = int2(floor(p));
+		float2 fr = p - cell;
+		fr = fr * fr * (3.0 - 2.0 * fr);
+		float lower = lerp(CellNoise2D(cell), CellNoise2D(cell + int2(1, 0)), fr.x);
+		float upper = lerp(CellNoise2D(cell + int2(0, 1)), CellNoise2D(cell + int2(1, 1)), fr.x);
+		return lerp(lower, upper, fr.y);
+	}
+
+	// Skip cells whose bounds cannot contain a closer feature.
+	void UpdateNearestVoronoiCell2D(inout uint seed, inout float distanceSquared, inout float2 offset, int2 cell, float2 gridPos)
+	{
+		float2 cellMin = float2(cell);
+		float2 cellOffset = clamp(gridPos, cellMin, cellMin + 1.0f) - gridPos;
+		if (dot(cellOffset, cellOffset) >= distanceSquared)
+			return;
+
+		uint3 hash = pcg3d(uint3(asuint(cell), 0u));
+		float2 candidateOffset = cellMin + float2(hash.xy) * (1.0f / 4294967296.0f) - gridPos;
+		float candidateDistanceSquared = dot(candidateOffset, candidateOffset);
+		if (candidateDistanceSquared < distanceSquared) {
+			distanceSquared = candidateDistanceSquared;
+			offset = candidateOffset;
+			seed = hash.z;
+		}
+	}
+
+	/** @brief Finds the nearest Voronoi feature in a 3x3 cell neighbourhood. */
+	void FindNearestVoronoi2D(float2 gridPos, out uint seed, out float distance, out float2 offset)
+	{
+		// Floor keeps the Voronoi grid continuous across negative world coordinates.
+		int2 gridCell = int2(floor(gridPos));
+		seed = 0u;
+		distance = 1.0e30f;
+		offset = float2(0.0f, 0.0f);
+		UpdateNearestVoronoiCell2D(seed, distance, offset, gridCell, gridPos);
+		[unroll] for (int y = -1; y <= 1; y++)
+		{
+			[unroll] for (int x = -1; x <= 1; x++)
+			{
+				if (x != 0 || y != 0)
+					UpdateNearestVoronoiCell2D(seed, distance, offset, gridCell + int2(x, y), gridPos);
+			}
+		}
+
+		distance = sqrt(distance);
+	}
+
+	/**
+	 * @brief Approximates Voronoi noise using only the containing cell's feature.
+	 * Shares the exact search's hash, so it matches wherever that feature is nearest.
+	 */
+	void GetVoronoiCellFeature2D(float2 gridPos, out uint seed, out float distance, out float2 offset)
+	{
+		int2 gridCell = int2(floor(gridPos));
+		uint3 hash = pcg3d(uint3(asuint(gridCell), 0u));
+		offset = float2(gridCell) + float2(hash.xy) * (1.0f / 4294967296.0f) - gridPos;
+		distance = length(offset);
+		seed = hash.z;
+	}
 
 	// https://www.shadertoy.com/view/slB3z3
 	float3 perlinGradient(uint hash)

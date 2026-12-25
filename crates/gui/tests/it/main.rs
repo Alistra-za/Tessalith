@@ -308,6 +308,8 @@ mod rename_scale;
 mod rename_slots;
 #[path = "../render.rs"]
 mod render;
+#[path = "../render_nif.rs"]
+mod render_nif;
 #[path = "../report_save.rs"]
 mod report_save;
 #[path = "../resize_field.rs"]
@@ -378,6 +380,8 @@ mod slot_alpha;
 mod slot_commands;
 #[path = "../slot_file_drop.rs"]
 mod slot_file_drop;
+#[path = "../slot_follow.rs"]
+mod slot_follow;
 #[path = "../slot_links.rs"]
 mod slot_links;
 #[path = "../slot_lock.rs"]

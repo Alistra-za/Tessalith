@@ -365,7 +365,8 @@ fn no_reader_shapes() -> Vec<ParsedShape> {
 /// SHA-256 of the 128 × 128 RGBA8 readback of [`no_reader_shapes`] on WARP, forward and deferred. Captured on base
 /// f9639a84 (before Note GX); re-pinned in Note IH1 when the reflected environment changed from the bundled studio
 /// HDRI to the procedural one of the ambient (the deferred composite and the forward env registers read it), the
-/// old values being d3cddc82... (forward) and 7d1cef7a... (deferred). That the pre-pass changes nothing for a frame
+/// old values being d3cddc82... (forward) and 7d1cef7a... (deferred); and in Note KK when the blended card, which is
+/// not skinned, lost the fabric opacity (476 pixels, at most 11 steps; e30e463e... and cac51f6d... before). That the pre-pass changes nothing for a frame
 /// without a depth reader is held by the `last_prepass_draws` and `has_depth_copy` asserts below; byte-identity to
 /// that base is no longer checked. WARP, not the
 /// default GPU, so the bytes do not depend on the adapter or driver; a Windows update that changes WARP's rasteriser
@@ -373,11 +374,11 @@ fn no_reader_shapes() -> Vec<ParsedShape> {
 const NO_READER_SHA256: [(bool, &str); 2] = [
     (
         false,
-        "4adf4caacc47499dfdee73214c9df0d57ce2c368bca80ad9954fe0cb518ee047",
+        "e0e90e5e7949591d4b417159773776eb734aaa5459cd02c252aa8eeffb571a28",
     ),
     (
         true,
-        "d5f961c359f7261080841ce326ccde9369b2513ee8663bf7da2a7c492280084f",
+        "c16bf645c7a5115c873aa8e9be1d3da742dc8aa6bdf0a85c4e0249885fff7eb7",
     ),
 ];
 

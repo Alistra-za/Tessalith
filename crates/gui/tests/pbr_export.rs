@@ -569,6 +569,7 @@ fn dep(key: &str) -> JsonDependency {
         output: key.into(),
         slot_file: None,
         slot: None,
+        broken: None,
     }
 }
 

@@ -1201,6 +1201,31 @@ fn focused_destructive_buttons_ignore_enter_and_space() {
     assert!(!h.state().is_dirty(), "a click discards");
 }
 
+/// Note KI: the footer reads a Destructive button's click from the click itself. Enter or Space alone on the focused
+/// button does nothing; a pointer or AccessKit click presses it even when that key is pressed in the same frame.
+#[test]
+fn a_click_with_a_key_in_the_same_frame_presses_a_destructive_button() {
+    let button = "Discard and reload";
+    for (key, accesskit) in KEY_AND_CLICK {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = with_a_step(d.path());
+        m.dialog = Some(Dialog::ReloadUnsaved);
+        let mut h = harness(m);
+        h.run();
+        focus_button(&mut h, button);
+        h.key_press(key);
+        h.run();
+        assert!(h.state().is_dirty(), "{key:?} alone: edits kept");
+        assert_eq!(h.state().dialog, Some(Dialog::ReloadUnsaved), "{key:?}");
+        focus_button(&mut h, button);
+        click_with_key(&mut h, button, key, accesskit);
+        assert!(
+            !h.state().is_dirty(),
+            "a click with {key:?} (AccessKit {accesskit}) discards"
+        );
+    }
+}
+
 #[test]
 fn the_footer_order_is_plain_then_destructive_then_the_default() {
     use sdc_gui::ui::dialogs::{footer_order, Role::*};

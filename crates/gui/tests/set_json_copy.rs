@@ -559,6 +559,8 @@ fn every_group_copies_material_values_and_keeps_the_targets_own() {
         ("lock_diffuse", json!(false)),
         ("slot3", json!("textures\\leaf_g.dds")),
     ] {
+        // Note RG4: a slot is written on a settled plan.
+        idle(&mut m);
         set(&mut m, LEAF, k, v);
     }
     idle(&mut m);
