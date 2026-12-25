@@ -2314,7 +2314,7 @@ fn message_of(warnings: &[Warning], code: Code) -> Option<&str> {
     warnings
         .iter()
         .find(|w| w.code == code)
-        .map(|w| w.message.as_str())
+        .map(crate::model::code_text::window_message)
 }
 
 /// A small edit button that is off, with `off`'s reason on hover, while `off` is set (Note FK).

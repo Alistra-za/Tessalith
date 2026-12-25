@@ -53,6 +53,7 @@
 - Files listed under **Not written** can be chosen for **Overwrite** while the export still runs. They are overwritten when it has ended, or not at all if it is cancelled, fails or the project changes; Messages says so then. **Undo** takes the choice back.
 - The shortcut list (**F1**) shows a scroll bar, and its descriptions line up in one column.
 - **Failed only** and **Has warnings** in **Files** look like the other filter buttons and show how many files each lists.
+- The hover of a texture with an unknown suffix says to set its type. It named a command-line option.
 
 ## 3.6.0
 

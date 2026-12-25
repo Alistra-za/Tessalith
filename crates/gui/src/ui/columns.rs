@@ -332,8 +332,11 @@ fn tile_text(
         let at = At::Texture(item.key.clone());
         let (done, open): (Vec<_>, Vec<_>) =
             item.warnings.iter().partition(|w| marked(model, &at, w));
-        let text =
-            |ws: Vec<&engine::codes::Warning>| ws.iter().map(|w| w.message.clone()).collect();
+        let text = |ws: Vec<&engine::codes::Warning>| {
+            ws.into_iter()
+                .map(|w| crate::model::code_text::window_message(w).to_string())
+                .collect()
+        };
         lines.extend(with_marked(text(open), text(done)));
     }
     lines.join("\n")

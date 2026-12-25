@@ -500,3 +500,29 @@ fn a_replan_on_the_same_session_still_waits() {
     assert_eq!(rock_rows(&m), 1);
     assert!(!has_card(&m, "rock_bump"));
 }
+
+/// Note RJ3: the tile's hover and its AccessKit text name what to do in the window; the CLI's `--set` advice is only the
+/// CLI's. Catches the hover alone being changed.
+#[test]
+fn the_tile_says_to_set_the_type() {
+    let d = tempfile::tempdir().unwrap();
+    let m = folder(d.path());
+    let tip = sdc_gui::ui::columns::tile_tooltip(&m, m.item(ROCK).unwrap(), false);
+    assert_eq!(
+        tip.lines().last(),
+        Some("Unknown suffix: set its type"),
+        "{tip}"
+    );
+    let mut h = ui_harness(m);
+    h.run();
+    let said: Vec<String> = h
+        .query_all_by(|n| n.description().is_some_and(|d| d.contains(ROCK)))
+        .filter_map(|n| n.accesskit_node().description())
+        .collect();
+    assert!(!said.is_empty(), "the tile's AccessKit text");
+    assert!(
+        said.iter()
+            .all(|s| s.contains("Unknown suffix: set its type") && !s.contains("--set")),
+        "{said:?}"
+    );
+}
