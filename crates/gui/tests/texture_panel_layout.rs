@@ -6,7 +6,7 @@ use egui_kittest::kittest::{by, NodeT, Queryable};
 use egui_kittest::Harness;
 use engine::config::{ColorTag, Format, Subtype, Target};
 use sdc_gui::model::fields::format_name;
-use sdc_gui::model::{Answer, AppModel, Selection};
+use sdc_gui::model::{Answer, AppModel};
 use sdc_gui::ui::settings_panel::{COMPACT_CONTROL_W, CONTROL_W};
 use std::time::Duration;
 use support::*;
@@ -781,7 +781,7 @@ fn render_alpha_question_shots() {
 
 type H3 = Harness<'static, (AppModel, sdc_gui::ui::State)>;
 
-/// AG132: a set member selected in the 3D view shows its settings in the floating window, at its default size.
+/// AG132: a picture picked on a card in the 3D view shows its settings in the floating window, at its default size.
 fn window_harness(dir: &std::path::Path) -> H3 {
     use sdc_gui::model::pbr_export::json_entries;
     use sdc_gui::model::set_preview::{SetPreview, DEFAULT_CAP};
@@ -803,8 +803,10 @@ fn window_harness(dir: &std::path::Path) -> H3 {
         .unwrap()
         .key
         .clone();
-    m.selection = Selection::Item(item);
-    m.settings.set_settings_open = true;
+    m.pick_card_picture(
+        sdc_gui::model::SetTarget::view(active.view().unwrap()),
+        &item,
+    );
     open_texture_groups(&mut m);
     let state = sdc_gui::ui::State {
         set3d: SetPreview::new(None, DEFAULT_CAP),

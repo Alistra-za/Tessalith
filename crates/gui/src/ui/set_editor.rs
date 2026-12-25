@@ -366,11 +366,9 @@ fn mark_button(ui: &mut egui::Ui, model: &AppModel, v: &SetView, p: &Problem) ->
 fn status_act(ui: &egui::Ui, model: &mut AppModel, v: &SetView, act: Act, three_d: bool) {
     match act {
         Act::Reason(ReasonGo::Slot(kind)) => {
-            // The slot rows are 2D only: switch back as the 2D | 3D switch does; the next frame draws the rows, the
-            // reveal and the Assign… focus.
-            if three_d && model.settings.set_view_3d {
-                model.settings.set_view_3d = false;
-                model.save_settings();
+            // The mesh has no slot rows: the next frame draws them, the reveal and the Assign… focus.
+            if three_d {
+                model.set_preview_on(false);
             }
             // Slot reasons come from warnings on a keyed plan set.
             model.go_to_set(&v.key, Some(SlotTarget::Slot(kind)));
@@ -797,13 +795,10 @@ pub(super) fn show_main_tab(ctx: &egui::Context) {
     });
 }
 
-/// Show set `id`'s editor on its main tab and ask for focus on its `field` (Fix path, Edit match…): the 3D view is off
-/// so the editor is drawn, and `pgp_fields` takes the one-shot request.
+/// Show set `id`'s editor on its main tab and ask for focus on its `field` (Fix path, Edit match…): Preview goes off so
+/// the editor is drawn, and `pgp_fields` takes the one-shot request.
 pub(super) fn focus_set_field(ctx: &egui::Context, model: &mut AppModel, id: &str, field: &str) {
-    if model.settings.set_view_3d {
-        model.settings.set_view_3d = false;
-        model.save_settings();
-    }
+    model.set_preview_on(false);
     show_main_tab(ctx);
     let at = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| {
@@ -2383,6 +2378,8 @@ fn select_or_expand(
         ui.data_mut(|d| d.remove::<Pending>(id));
         if seen + 1 >= pass {
             model.select_item(&k);
+            // The rows show with Preview saved on only where nothing can draw a picture either.
+            model.collapse();
         }
     } else {
         ui.data_mut(|d| d.insert_temp(id, (k, at, pass)));

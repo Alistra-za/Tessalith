@@ -34,7 +34,7 @@ pub enum RowPick {
 
 pub fn apply(model: &mut AppModel, pick: RowPick) {
     match pick {
-        RowPick::Select(k) => model.select_clicked(&k),
+        RowPick::Select(k) => model.select_item(&k),
         RowPick::Decide(k, st) => model.decide(&k, Answer::Subtype(st)),
         RowPick::Answer(k, a) => model.decide(&k, a),
     }
@@ -1331,16 +1331,12 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         }
         Some(Act::Fix(fix, at)) => super::problems::run_fix(ui.ctx(), model, fix, at),
         Some(Act::Skip(id, on)) => model.set_skip_also(&id, on),
-        // Note JI2: the set's Also export tab, in 2D (the set editor is not drawn in 3D or over a preview).
+        // Note JI2: the set's Also export tab. The mesh has no tabs, so Preview goes off.
         Some(Act::Recipe) => super::navigate(ui.ctx(), model, |ctx, model| {
             if let Some(target) = model.recipe_set() {
-                model.collapse();
                 model.select_target(target);
                 super::set_editor::show_also_tab(ctx);
-                if model.settings.set_view_3d {
-                    model.settings.set_view_3d = false;
-                    model.save_settings();
-                }
+                model.set_preview_on(false);
                 super::header::set_meshes_view(ctx, false);
             }
         }),

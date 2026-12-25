@@ -57,15 +57,23 @@ fn harness_with(
     h
 }
 
+fn click_card(h: &H, set: &str) {
+    let column = support::panel(&h.ctx, "sets");
+    h.query_all_by_label(set)
+        .find(|n| column.contains(n.rect().center()))
+        .unwrap_or_else(|| panic!("no card {set}"))
+        .click();
+}
+
 #[test]
-fn clicking_another_sets_texture_waits_for_its_preview_poll() {
+fn clicking_another_set_waits_for_its_preview_poll() {
     let d = tempfile::tempdir().unwrap();
     let mut h = harness(d.path(), false, 1400.0, true);
     h.get_by_label(FRAME_LABEL);
     let (m, state) = h.state_mut();
     state.set3d.poll(m);
     assert_eq!(state.set3d.fp.as_ref().unwrap().label, "landscape/rock01");
-    h.get_by_label("leaf.png").click();
+    click_card(&h, "landscape/leaf");
     h.run();
     assert_eq!(
         h.state().0.resolved_selection().view().unwrap().id,
@@ -74,7 +82,7 @@ fn clicking_another_sets_texture_waits_for_its_preview_poll() {
     assert!(
         h.query_by_label(sdc_gui::ui::set_preview::PREPARING)
             .is_some(),
-        "the new texture must wait for its own fingerprint"
+        "the new set must wait for its own fingerprint"
     );
     assert!(h.query_by_label(FRAME_LABEL).is_none());
     let (m, state) = h.state_mut();
@@ -134,10 +142,11 @@ fn paints_frame(h: &H, texture: egui::TextureId) -> bool {
 fn the_new_sets_controls_never_paint_the_previous_frame() {
     let d = tempfile::tempdir().unwrap();
     let mut h = harness_with(d.path(), false, 1400.0, true, |m| {
-        m.select_item("landscape/leaf.png");
+        let leaf = m.item("landscape/leaf.png").unwrap().set_key.clone();
+        m.select_set(&leaf.unwrap());
     });
     let leaf = paint_set_frame(&mut h, "landscape/leaf");
-    h.get_by_label("rock01.png").click();
+    click_card(&h, "landscape/rock01");
     h.run_steps(3);
     let (m, state) = h.state_mut();
     state.set3d.poll(m);
@@ -218,11 +227,7 @@ fn scroll_after_selection_change(in_3d: bool) {
         assert_eq!(h.state().0.selection, sdc_gui::model::Selection::None);
         "landscape/rock01"
     };
-    let column = support::panel(&h.ctx, "sets");
-    h.query_all_by_label(id)
-        .find(|n| column.contains(n.rect().center()))
-        .unwrap()
-        .click();
+    click_card(&h, id);
     h.run_steps(4);
     assert_eq!(h.state().0.resolved_selection().view().unwrap().id, id);
     if in_3d {
@@ -268,11 +273,7 @@ fn selection_lifetime_a_second_folder_starts_its_borrowers_mesh_at_auto() {
         .0
         .wait_idle(std::time::Duration::from_secs(60)));
     h.run_steps(3);
-    let column = support::panel(&h.ctx, "sets");
-    h.query_all_by_label(id)
-        .find(|n| column.contains(n.rect().center()))
-        .unwrap()
-        .click();
+    click_card(&h, id);
     settle(&mut h);
     assert_eq!(
         h.state().0.selection,
@@ -300,18 +301,28 @@ fn idle_frames_look_nothing_up(h: &mut H, what: &str) {
     assert_eq!(counts(h), before, "{what}");
 }
 
-/// Pick the picture of `item` on `set`'s card: idle frames then cost nothing more (Note RA3).
+fn pick(m: &mut AppModel, set: &str, item: &str) {
+    let views = sdc_gui::model::sets::views(m);
+    let v = views.iter().find(|v| v.id == set).unwrap();
+    m.pick_card_picture(sdc_gui::model::SetTarget::view(v), item);
+}
+
+/// The picture of `item` picked on `set`'s card: idle frames then cost nothing more (Note RA3).
 fn idle_pick(m: AppModel, set: &str, item: &str) {
     let name = m.item(item).unwrap().name.clone();
-    let mut h = harness_of(m, egui::vec2(1400.0, 900.0), |m| {
-        let views = sdc_gui::model::sets::views(m);
-        let v = views.iter().find(|v| v.id == set).unwrap();
-        m.pick_card_picture(sdc_gui::model::SetTarget::view(v), item);
-    });
+    let mut h = harness_of(m, egui::vec2(1400.0, 900.0), |m| pick(m, set, item));
     h.get_by_label(FRAME_LABEL);
     h.get_by_label(&format!("{name} settings"));
     idle_frames_look_nothing_up(&mut h, item);
     assert_eq!(h.state().1.set3d.fp.as_ref().unwrap().label, set);
+}
+
+/// The tile of `item` selected: the same beside its picture.
+fn idle_picture(m: AppModel, item: &str) {
+    let mut h = harness_of(m, egui::vec2(1400.0, 900.0), |m| m.select_item(item));
+    assert_eq!(h.state().0.expanded.as_deref(), Some(item));
+    assert!(h.query_by_label(FRAME_LABEL).is_none());
+    idle_frames_look_nothing_up(&mut h, item);
 }
 
 #[test]
@@ -328,40 +339,8 @@ fn texture_follow_reuses_one_resolution_across_frames() {
         };
         idle_pick(m, set, item);
     }
-
     let d = tempfile::tempdir().unwrap();
-    let mut h = harness_on(pbr_opened(d.path()), egui::vec2(1400.0, 900.0), |m| {
-        m.select_item("landscape/rock01.png");
-        m.settings.set_settings_open = true;
-    });
-    h.get_by_label(FRAME_LABEL);
-    let active = h.state().0.resolved_selection();
-    assert_eq!(active.view().unwrap().id, "landscape/rock01");
-    let n = h.state().0.selection_builds.get();
-    let work = sdc_gui::model::identity_work();
-    for _ in 0..5 {
-        h.step();
-        let (m, state) = h.state_mut();
-        state.set3d.poll(m);
-    }
-    assert_eq!(
-        h.state().0.selection_builds.get(),
-        n,
-        "idle texture follow rebuilt identity"
-    );
-    assert_eq!(
-        sdc_gui::model::identity_work(),
-        work,
-        "member owner was searched or copied"
-    );
-    assert!(std::sync::Arc::ptr_eq(
-        &active,
-        &h.state().0.resolved_selection()
-    ));
-    assert_eq!(
-        h.state().1.set3d.fp.as_ref().unwrap().label,
-        "landscape/rock01"
-    );
+    idle_picture(pbr_opened(d.path()), "landscape/rock01.png");
 }
 
 #[test]
@@ -371,8 +350,7 @@ fn vanilla_member_settings_reuse_the_complex_material_card_decision() {
     let mut h = harness_on(pbr_opened(d.path()), egui::vec2(1400.0, 900.0), |m| {
         m.set_target(Target::Vanilla);
         assert!(m.wait_idle(std::time::Duration::from_secs(60)));
-        m.select_item("landscape/leaf.png");
-        m.settings.set_settings_open = true;
+        pick(m, "landscape/leaf", "landscape/leaf.png");
     });
     h.get_by_label("leaf.png settings");
     let (m, _) = h.state();
@@ -403,41 +381,7 @@ fn helper_follow_reuses_its_owner_in_the_settings_window() {
     let helper = "landscape/rock01_roughness.png";
     idle_pick(pbr_opened(d.path()), "landscape/rock01", helper);
     let d = tempfile::tempdir().unwrap();
-    let mut h = harness_on(pbr_opened(d.path()), egui::vec2(1400.0, 900.0), |m| {
-        let key = "landscape/rock01_roughness.png";
-        assert!(m.item(key).unwrap().helper.is_some());
-        m.select_item(key);
-        m.settings.set_settings_open = true;
-    });
-    h.get_by_label(FRAME_LABEL);
-    h.get_by_label("rock01_roughness.png settings");
-    let active = h.state().0.resolved_selection();
-    assert_eq!(active.view().unwrap().id, "landscape/rock01");
-    let n = h.state().0.selection_builds.get();
-    let work = sdc_gui::model::identity_work();
-    for _ in 0..5 {
-        h.step();
-        let (m, state) = h.state_mut();
-        state.set3d.poll(m);
-    }
-    assert_eq!(
-        h.state().0.selection_builds.get(),
-        n,
-        "idle texture follow rebuilt identity"
-    );
-    assert_eq!(
-        sdc_gui::model::identity_work(),
-        work,
-        "member owner was searched or copied"
-    );
-    assert!(std::sync::Arc::ptr_eq(
-        &active,
-        &h.state().0.resolved_selection()
-    ));
-    assert_eq!(
-        h.state().1.set3d.fp.as_ref().unwrap().label,
-        "landscape/rock01"
-    );
+    idle_picture(pbr_opened(d.path()), helper);
 }
 
 fn outer(h: &H, id: &str) -> Option<egui::Rect> {
@@ -507,46 +451,30 @@ fn in_2d_the_centre_is_the_set_editor_and_no_3d_view_exists() {
     assert!(panel_never_built(&h.ctx, "set-3d"));
 }
 
-/// AG87 (owner: "Keep 3D up", fix round 2): with 3D on, any set member shows its set's 3D view with its settings
-/// folded above it, another set's member too; 2D brings the normal texture view back.
+/// Note RA7: a texture shows its picture, not its set's mesh, from the first frame and after a set's mesh; with Preview
+/// off, its settings.
 #[test]
-fn a_member_keeps_the_3d_view_and_2d_shows_its_normal_view() {
-    use sdc_gui::model::Selection;
+fn a_member_shows_its_picture_and_with_preview_off_its_settings() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = harness(d.path(), false, 1400.0, true);
+    let mut h = harness_with(d.path(), false, 1400.0, true, |m| {
+        m.select_item("landscape/rock01.png");
+    });
+    let shows = |h: &H, key: &str| {
+        assert_eq!(h.state().0.expanded.as_deref(), Some(key));
+        assert!(h.query_by_label("Fit").is_some());
+        assert!(h.query_by_label(FRAME_LABEL).is_none(), "no 3D view");
+    };
+    shows(&h, "landscape/rock01.png");
+    click_card(&h, "landscape/rock01");
+    settle(&mut h);
     h.get_by_label(FRAME_LABEL);
-    let m = &h.state().0;
-    let active = m.resolved_selection();
-    let set = &active.view().expect("keyed fixture").key;
-    let member = m
-        .items
-        .iter()
-        .find(|i| i.set_key.as_deref() == Some(set.as_str()))
-        .unwrap();
-    let (key, name) = (member.key.clone(), member.name.clone());
-    let other = m
-        .items
-        .iter()
-        .find(|i| i.set_key.is_some() && i.set_key.as_deref() != Some(set.as_str()))
-        .map(|i| (i.key.clone(), i.name.clone()));
-    // AG132: the member's own settings are in the settings window, titled with its name.
-    h.state_mut().0.settings.set_settings_open = true;
-    h.state_mut().0.selection = Selection::Item(key);
+    h.state_mut().0.select_item("landscape/leaf.png");
     h.run_steps(3);
-    h.get_by_label(FRAME_LABEL);
-    h.get_by_label(&format!("{name} settings"));
-    h.get_by_label("3D");
-    if let Some((k, n)) = other {
-        h.state_mut().0.selection = Selection::Item(k);
-        let (m, state) = h.state_mut();
-        state.set3d.poll(m);
-        h.run_steps(3);
-        h.get_by_label(FRAME_LABEL);
-        h.get_by_label(&format!("{n} settings"));
-    }
-    h.state_mut().0.settings.set_view_3d = false;
+    shows(&h, "landscape/leaf.png");
+    h.state_mut().0.set_preview_on(false);
     h.run_steps(3);
-    assert!(h.query_by_label(FRAME_LABEL).is_none(), "2D: no 3D view");
+    assert_eq!(h.state().0.expanded, None);
+    assert!(h.query_by_label("Fit").is_none() && h.query_by_label(FRAME_LABEL).is_none());
 }
 
 /// Fix round 1, item 4: the coat group (under Multilayer, Note AJ) is in the 3D layout's TruePBR settings too.
@@ -566,29 +494,6 @@ fn the_3d_layout_truepbr_settings_show_the_coat_group() {
     h.get_by_label("Coat");
     h.get_by_label("Coat colour");
     h.get_by_label(FRAME_LABEL);
-}
-
-/// Fix round 2 (owner): with 3D on, a member clicked straight from the Textures column opens its set's 3D view,
-/// even though the set itself was never selected.
-#[test]
-fn a_member_selected_first_opens_its_sets_3d_view() {
-    use sdc_gui::model::Selection;
-    let d = tempfile::tempdir().unwrap();
-    let mut name = String::new();
-    let h = harness_with(d.path(), false, 1400.0, true, |m| {
-        let active = m.resolved_selection();
-        let set = &active.view().expect("keyed fixture").key;
-        let i = m
-            .items
-            .iter()
-            .find(|i| i.set_key.as_deref() == Some(set.as_str()))
-            .unwrap();
-        name = i.name.clone();
-        m.selection = Selection::Item(i.key.clone());
-        m.settings.set_settings_open = true;
-    });
-    h.get_by_label(FRAME_LABEL);
-    h.get_by_label(&format!("{name} settings"));
 }
 
 // ---- AG132: the compact 3D layout ----

@@ -301,13 +301,10 @@ pub static ACTIONS: &[Action] = &[
     }),
     a(
         "set-3d",
-        "Switch the set view between 2D and 3D",
+        "Turn Preview on or off",
         Global,
         &[],
-        |m, _| {
-            m.settings.set_view_3d = !m.settings.set_view_3d;
-            m.save_settings();
-        },
+        |m, _| m.set_preview_on(!m.settings.set_view_3d),
     ),
     a("live", "Turn Live encode on or off", Global, &[], |m, _| {
         let on = !m.preview.live;

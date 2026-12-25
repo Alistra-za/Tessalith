@@ -124,6 +124,32 @@ fn a_partial_ends_the_pick_of_a_picture_that_left_its_card() {
     finish(&mut m, full);
 }
 
+/// Note RA7: a texture a partial drops closes its picture at once, not with the full plan behind it.
+#[test]
+fn a_texture_a_partial_drops_closes_its_picture() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    let packed = "landscape/rock01_rmaos";
+    m.expand(packed);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.hold_plan_results = true;
+    m.edit_docs("Use no helper", None, true, |p, _| {
+        for map in ["roughness", "ao"] {
+            let key = format!("landscape/rock01_{map}.png");
+            p.set_file_value(&key, "helper.fills", &json!([]));
+        }
+    });
+    let (partials, full) = collect(&mut m, 1, 0);
+    assert_eq!(m.expanded.as_deref(), Some(packed), "premise");
+    deliver(&mut m, partials);
+    assert!(m.item(packed).is_none(), "premise: the partial dropped it");
+    assert_eq!(m.expanded, None);
+    m.follow_preview();
+    assert_eq!(m.expanded, None);
+    assert!(m.settings.set_view_3d);
+    finish(&mut m, full);
+}
+
 /// The support fixture plus `extra`, opened with its export folder chosen, then holding plan results.
 fn open(dir: &Path, extra: impl FnOnce(&Path)) -> AppModel {
     let root = mod_folder(dir);

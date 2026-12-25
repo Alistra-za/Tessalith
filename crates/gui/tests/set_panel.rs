@@ -343,10 +343,10 @@ fn no_window_edge_strip_in_any_state() {
             false,
         ),
         (
-            "expanded texture over a set",
+            "a texture's picture",
             |m| {
                 rock_selected(m);
-                m.expanded = Some("landscape/rock01.png".into());
+                m.expand("landscape/rock01.png");
             },
             false,
             false,

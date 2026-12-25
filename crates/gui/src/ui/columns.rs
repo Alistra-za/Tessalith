@@ -524,15 +524,11 @@ fn tile(
     if let Some(a) = picked {
         model.menu_picked(a);
     } else if resp.double_clicked() {
-        super::after_commit(ui.ctx(), model, move |m| m.expand(&key));
+        super::after_commit(ui.ctx(), model, move |m| m.double_click_item(&key));
     } else if resp.clicked() {
         // Note FC8 (BN3): a new selection waits a frame for a focused field to commit.
         let mods = ui.input(|i| i.modifiers);
         super::after_commit(ui.ctx(), model, move |m| {
-            // Note IN12: a plain click selects this texture alone, so another one's preview must not cover it.
-            if !mods.command && !mods.shift {
-                m.close_other_preview(&key);
-            }
             m.click_item(&key, mods.command, mods.shift)
         });
     }

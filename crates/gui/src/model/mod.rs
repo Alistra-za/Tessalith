@@ -1480,7 +1480,9 @@ pub struct AppModel {
     pub last_recipe: rename::Recipe,
     /// The Copy JSON settings clipboard (SM-R1): kept across opening another project, never saved.
     pub json_clip: Option<set_json_copy::JsonClip>,
+    /// The texture whose picture the centre shows. Never saved; it follows the selection (`follow_preview`).
     pub expanded: Option<String>,
+    before_click: Option<bulk::BeforeClick>,
     /// Note RA3: the picture picked on the selected set's card: the texture whose settings the 3D view's settings window
     /// shows above the set's. Never saved. Every other selection clears it, as does its picture leaving the card.
     pub card_item: Option<String>,
@@ -1956,6 +1958,7 @@ impl AppModel {
             last_recipe: Default::default(),
             json_clip: None,
             expanded: None,
+            before_click: None,
             card_item: None,
             match_menu: Default::default(),
             pending_diffuse: Default::default(),
@@ -5312,8 +5315,7 @@ impl AppModel {
         }
     }
 
-    /// Select the texture whose output is `job_key`; a large preview of another texture closes (`select_clicked`).
-    /// False when no item has that output.
+    /// Select the texture whose output is `job_key`. False when no item has that output.
     pub fn select_job(&mut self, job_key: &str) -> bool {
         let Some(k) = self
             .items
@@ -5323,7 +5325,7 @@ impl AppModel {
         else {
             return false;
         };
-        self.select_clicked(&k);
+        self.select_item(&k);
         true
     }
 
@@ -5542,6 +5544,13 @@ impl AppModel {
         }
         self.prune_selection();
         self.check_card_item();
+        if self
+            .expanded
+            .as_deref()
+            .is_some_and(|k| self.item(k).is_none())
+        {
+            self.close_picture();
+        }
         if expanded_in_scope {
             self.preview_after_plan();
         }
@@ -6063,22 +6072,8 @@ impl AppModel {
         self.nav.reveal_field = None;
     }
 
-    /// A click-through to a texture (Files list, Problems, Review's name link): the centre draws the expanded texture
-    /// first, so the preview of another texture closes (Note IN12). Restores and walks keep `select_item`.
-    pub fn select_clicked(&mut self, key: &str) {
-        self.close_other_preview(key);
-        self.select_item(key);
-    }
-
-    /// Close the large preview unless it shows `key`.
-    pub fn close_other_preview(&mut self, key: &str) {
-        if self.expanded.as_deref().is_some_and(|e| e != key) {
-            self.collapse();
-        }
-    }
-
     /// Go to on a Problems row (after `select_item(key)`): ask the centre to focus `field`, and force its group open
-    /// (`panel_forced` rule 3). The latch's `seen` is set whenever it is rewritten, or `observe_panel_selection` would
+    /// (`panel_forced` rule 3). Preview goes off: the settings beside a picture don't hold every field (Note RA9). The latch's `seen` is set whenever it is rewritten, or `observe_panel_selection` would
     /// take the write for a new selection and reset it.
     pub fn go_to_field(&mut self, key: &str, field: &'static str, pass: u64) {
         // Note NF4: a weighting row stands for both; the texture's format says which one the panel shows.
@@ -6086,6 +6081,7 @@ impl AppModel {
             Some(j) if fields::is_weighting(field) => fields::weighting_row(&j.profile),
             _ => field,
         };
+        self.set_preview_on(false);
         self.nav.reveal_field = Some(nav::RevealField {
             item: key.to_string(),
             field,
@@ -6122,7 +6118,7 @@ impl AppModel {
 
     pub fn go_to_target(&mut self, target: SetTarget, slot: Option<nav::SlotTarget>) {
         if self.expanded.is_some() {
-            self.collapse();
+            self.close_picture();
         }
         self.nav.reveal_field = None;
         self.nav.reveal_slot = slot.map(|slot| nav::RevealSlot {
@@ -6157,22 +6153,68 @@ impl AppModel {
         }
     }
 
-    /// Open the large preview of `key`, which selects it. Two or more selected entries stay selected instead, for
-    /// `collapse` to come back to (Note RH5).
+    /// The Preview button's state (Note RA7), saved when it changes. The picture follows at `follow_preview`.
+    pub fn set_preview_on(&mut self, on: bool) {
+        if self.settings.set_view_3d != on {
+            self.settings.set_view_3d = on;
+            self.save_settings();
+        }
+    }
+
+    /// The user opens the picture of `key`: it is selected and Preview goes on. Two or more selected entries stay
+    /// selected instead and Preview stays as it is: a look, for `collapse` to come back from (Note RH5).
     pub fn expand(&mut self, key: &str) {
         if self.in_bulk() {
             self.centre_tab = CentreTab::Selection;
         } else {
             self.select_item(key);
+            self.set_preview_on(true);
         }
-        self.expanded = Some(key.to_string());
-        self.view.mip = 0;
-        self.preview_open(key);
+        // An open picture keeps its mip, zoom, face and encode.
+        if self.expanded.as_deref() != Some(key) {
+            self.open_picture(key.to_string());
+        }
     }
 
+    /// The user turns Preview off; a look over several selected entries only ends (Note RH5).
     pub fn collapse(&mut self) {
+        if !self.in_bulk() {
+            self.set_preview_on(false);
+        }
+        self.close_picture();
+    }
+
+    fn open_picture(&mut self, key: String) {
+        self.view.mip = 0;
+        // Before `preview_open`: the reads it starts look the texture up there.
+        self.expanded = Some(key.clone());
+        self.preview_open(&key);
+    }
+
+    /// Closes the picture; Preview stays as it is.
+    pub(crate) fn close_picture(&mut self) {
         self.expanded = None;
         self.preview_close();
+    }
+
+    /// Note RA7: the picture is the selected texture's while Preview is on, else none. Over several selected entries a
+    /// picture is a look the user asked for, and stays. Runs three times a frame: it allocates only when the picture
+    /// changes.
+    pub fn follow_preview(&mut self) {
+        let want = match &self.selection {
+            Selection::Item(k) if self.settings.set_view_3d && self.root.is_some() => {
+                Some(k.as_str())
+            }
+            _ => None,
+        };
+        if want == self.expanded.as_deref() || self.in_bulk() {
+            return;
+        }
+        match want.filter(|k| self.item(k).is_some()).map(str::to_string) {
+            Some(k) => self.open_picture(k),
+            None if self.expanded.is_some() => self.close_picture(),
+            None => {}
+        }
     }
 
     fn snapshot_of(

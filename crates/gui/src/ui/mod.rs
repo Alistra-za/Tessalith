@@ -262,8 +262,11 @@ pub fn draw_with_scan(
         sets_column::FileDrop { paths, pos }
     });
     run_deferred(model);
+    model.follow_preview();
     // First, before any widget sees the keys (items 5 and 19).
     actions::keys(ui.ctx(), model, state.drops.pending.is_some());
+    // Before the columns get their widths and the new picture is compared below.
+    model.follow_preview();
     // The column sets it again if it draws; a hidden or collapsed column leaves Up and Down off.
     model.nav.cols = 0;
     if let Some(m) = scan {
@@ -330,6 +333,7 @@ pub fn draw_with_scan(
     }
     model.check_card_item();
     // Note RA2: after every click of the columns, so the first frame with a new selection shows it.
+    model.follow_preview();
     let shown = if model.in_bulk() {
         &Selection::None
     } else {
@@ -518,11 +522,11 @@ pub(crate) fn centre_floor(ctx: &egui::Context, model: &AppModel) -> f32 {
     }
 }
 
-/// Mirrors `centre`'s and `set_editor::draw`'s routing: true when the centre shows a set's editor (2D: a set still in
-/// the plan; 3D: the followed set's 3D view, also for a member texture, AG87) rather than the preview, the bulk panel
-/// or a hint. Callers add the 2D/3D side (`!three_d` = the set panel, `three_d` = the 3D settings window). Keep it in
-/// step with those two; `set_panel.rs::no_window_edge_strip_in_any_state` pins it against the set editor's tabs (public
-/// for the tests, which also ask it about 2D).
+/// Mirrors `centre`'s and `set_editor::draw`'s routing: true when the centre shows a set of the plan, its slot rows or
+/// its mesh, rather than a texture's picture, the bulk panel or a hint. Callers add the side (`!three_d` = the slot
+/// rows, `three_d` = the mesh and its settings window). Keep it in step with those two;
+/// `set_panel.rs::no_window_edge_strip_in_any_state` pins it against the set editor's tabs (public for the tests, which
+/// also ask it about the slot rows).
 pub fn set_editor_shown(model: &AppModel, three_d: bool) -> bool {
     model.root.is_some()
         && model.expanded.is_none()
@@ -706,19 +710,6 @@ fn centre(ui: &mut egui::Ui, model: &mut AppModel, state: &mut State, three_d: b
     }
     let active = model.resolved_selection();
     match &active.selection {
-        // AG87: on 3D, any member of a set opens or keeps that set's 3D view when 3D follows its set, its own
-        // settings in the settings window (AG132).
-        Selection::Item(key) if three_d => {
-            ui.horizontal_wrapped(|ui| {
-                set_preview::view_switch(ui, model);
-                let name = model.item(key).map_or(key.as_str(), |i| i.name.as_str());
-                ui.heading(name);
-                // AG132: its own settings are in the settings window, with the set's.
-                set_preview::settings_toggle(ui, model);
-            });
-            ui.separator();
-            set_preview::draw(ui, model, &mut state.set3d);
-        }
         Selection::Item(key) => {
             // ui-rules 3.2 (Note JI7): a bar drawn without hover, so a panel taller than the window says so.
             ui.spacing_mut().scroll = crate::look::thin_scroll();

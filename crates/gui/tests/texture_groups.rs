@@ -1537,9 +1537,13 @@ fn the_preview_strip_shares_the_open_state() {
 
 #[test]
 fn the_3d_settings_window_shares_the_open_state() {
-    // settings_window (set_preview.rs:502) draws the selected item's panel in a Window; rock() selects rock01
     let d = tempfile::tempdir().unwrap();
     let mut m = rock(d.path());
+    let set = m
+        .resolved_selection()
+        .view()
+        .map(sdc_gui::model::SetTarget::view);
+    m.pick_card_picture(set.unwrap(), KEY);
     panel_groups::set_open(&mut m.settings, PanelGroup::Size, true);
     let mut h = surfaces(m);
     h.state_mut().1 = Draw::Window;
@@ -2425,6 +2429,34 @@ fn go_to_opens_the_group_and_focuses_the_control() {
         .unwrap()
         .contains_rect(control.rect()));
     assert!(h.state().nav.reveal_field.is_none(), "taken once");
+}
+
+/// Note RA9: the settings beside a picture don't hold every field, so the link turns Preview off.
+#[test]
+fn a_field_link_lands_on_its_field_with_preview_on() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, key) = cube_without_mips(d.path());
+    let toml = d.path().join("gui.toml");
+    let saved = |p: &std::path::Path| sdc_gui::settings::GuiSettings::load(p).0.set_view_3d;
+    m.settings_path = Some(toml.clone());
+    m.decide(FLAT, Answer::Subtype(engine::config::Subtype::Diffuse));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.expand(FLAT);
+    m.open_problems(None);
+    assert!(saved(&toml), "premise");
+    let mut h = harness(m, 1280.0, 800.0);
+    h.run();
+    assert_eq!(h.state().expanded.as_deref(), Some(FLAT));
+    click_row_link(&mut h, &key);
+    h.run_steps(3);
+    assert!(h
+        .get_by_role_and_label(Role::ComboBox, "Levels")
+        .is_focused());
+    assert_eq!(h.state().expanded, None);
+    assert!(!saved(&toml));
+    h.state_mut().select_item(FLAT);
+    h.run_steps(3);
+    assert_eq!(h.state().expanded, None, "the next texture");
 }
 
 #[test]

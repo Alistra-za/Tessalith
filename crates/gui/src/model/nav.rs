@@ -237,7 +237,6 @@ impl AppModel {
                 if self.item(k).is_some_and(|i| i.kind == ItemKind::Helper) {
                     self.filter.hide_helpers = false;
                 }
-                self.close_other_preview(k);
                 self.click_item(k, false, false);
                 self.nav.reveal_item = Some(k.clone());
             }

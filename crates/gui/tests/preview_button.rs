@@ -7,6 +7,7 @@ use egui_kittest::{Harness, Node};
 use engine::config::Subtype;
 use sdc_gui::app::SdcApp;
 use sdc_gui::model::bulk::MenuAction;
+use sdc_gui::model::preview::EncodedState;
 use sdc_gui::model::set_preview::{SetPreview, DEFAULT_CAP};
 use sdc_gui::model::sets::{views, SetView, SlotCommand, SlotFill, SlotKind};
 use sdc_gui::model::viewport3d::FRAME_LABEL;
@@ -124,6 +125,36 @@ fn without_a_graphics_device_a_set_shows_its_slots() {
     );
 }
 
+/// Clicks `set`'s card, beside its pictures, and stops at the first frame with the new selection. `focused`: a text field
+/// has the focus, so the click waits a frame.
+#[track_caller]
+fn first_frame_after_a_click(h: &mut H, set: &str, focused: bool) {
+    let at = card(h, set).left_top() + egui::vec2(30.0, 6.0);
+    let before = h.state().0.selection.clone();
+    if focused {
+        h.get_by_role_and_label(Role::TextInput, "Search sets")
+            .click();
+        h.run_steps(2);
+        assert!(h.ctx.egui_wants_keyboard_input(), "premise: a field");
+    }
+    h.hover_at(at);
+    h.run_steps(2);
+    // One pass a frame: egui may draw a frame again when its layout is new, which would hide a wrong first pass.
+    h.ctx
+        .options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
+    // In one frame: then the field still has the focus on the release, and the click waits for its commit.
+    for pressed in [true, false] {
+        h.input_mut().events.push(button(at, pressed));
+    }
+    let mut frames = 0;
+    while h.state().0.selection == before {
+        assert!(frames < 4, "focused {focused}: the click selects the set");
+        h.step();
+        frames += 1;
+    }
+    assert_eq!(frames, if focused { 2 } else { 1 }, "focused {focused}");
+}
+
 /// The columns draw before the centre, so a set chosen in one is what the centre shows in that same frame.
 #[test]
 fn the_centre_changes_in_the_frame_of_the_click() {
@@ -133,29 +164,7 @@ fn the_centre_changes_in_the_frame_of_the_click() {
         m.clear_selection();
         m.settings.set_view_3d = true;
         let mut h = harness(m, 1400.0);
-        let at = card(&h, ROCK).left_top() + egui::vec2(30.0, 6.0);
-        if focused {
-            h.get_by_role_and_label(Role::TextInput, "Search sets")
-                .click();
-            h.run_steps(2);
-            assert!(h.ctx.egui_wants_keyboard_input(), "premise: a field");
-        }
-        h.hover_at(at);
-        h.run_steps(2);
-        // One pass a frame: egui may draw a frame again when its layout is new, which would hide a wrong first pass.
-        h.ctx
-            .options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
-        // In one frame: then the field still has the focus on the release, and the click waits for its commit.
-        for pressed in [true, false] {
-            h.input_mut().events.push(button(at, pressed));
-        }
-        let mut frames = 0;
-        while h.state().0.selection == Selection::None {
-            assert!(frames < 4, "focused {focused}: the click selects the set");
-            h.step();
-            frames += 1;
-        }
-        assert_eq!(frames, if focused { 2 } else { 1 }, "focused {focused}");
+        first_frame_after_a_click(&mut h, ROCK, focused);
         assert!(
             mesh_up(&h) && !slot_rows(&h),
             "focused {focused}: the first frame with the set shows its mesh"
@@ -701,40 +710,41 @@ fn a_ctrl_click_brings_the_bulk_panel_over_a_docked_tab_at_once() {
     assert!(h.query_by_label("2 sets selected").is_some());
 }
 
+/// `on_mesh` with more helpers than the card has room for.
+fn with_overflow(dir: &std::path::Path) -> AppModel {
+    let r = mod_folder(dir).join("landscape");
+    for n in ["rock01_metallic.png", "rock01_specular.png"] {
+        std::fs::copy(r.join("rock01_ao.png"), r.join(n)).unwrap();
+    }
+    on_mesh(dir, false)
+}
+
+const METALLIC: &str = "landscape/rock01_metallic.png";
+
+/// Opens the card's "+K" list and clicks the row of [`METALLIC`].
+fn click_overflow_row(h: &mut H) {
+    h.get_by_label("3 more helpers fill RMAOS in landscape/rock01")
+        .click();
+    rest(h);
+    h.get_by_label_contains("rock01_metallic.png, fills RMAOS")
+        .click();
+    rest(h);
+}
+
 #[test]
 fn an_overflow_row_does_what_its_picture_does() {
-    let r = |d: &std::path::Path| {
-        let r = mod_folder(d).join("landscape");
-        for n in ["rock01_metallic.png", "rock01_specular.png"] {
-            std::fs::copy(r.join("rock01_ao.png"), r.join(n)).unwrap();
-        }
-        on_mesh(d, false)
-    };
-    let open = |h: &mut H| {
-        h.get_by_label("3 more helpers fill RMAOS in landscape/rock01")
-            .click();
-        rest(h);
-    };
-    let row = "rock01_metallic.png, fills RMAOS";
     let d = tempfile::tempdir().unwrap();
-    let mut h = harness(r(d.path()), 1400.0);
-    open(&mut h);
-    h.get_by_label_contains(row).click();
-    rest(&mut h);
+    let mut h = harness(with_overflow(d.path()), 1400.0);
+    click_overflow_row(&mut h);
     assert_eq!(title(&h), "rock01_metallic.png settings");
     assert_set_on_mesh(&h, ROCK);
     // Without a mesh it opens the texture.
     let d = tempfile::tempdir().unwrap();
-    let mut m = r(d.path());
+    let mut m = with_overflow(d.path());
     m.settings.set_view_3d = false;
     let mut h = harness(m, 1400.0);
-    open(&mut h);
-    h.get_by_label_contains(row).click();
-    rest(&mut h);
-    assert_eq!(
-        h.state().0.selection,
-        Selection::Item("landscape/rock01_metallic.png".into())
-    );
+    click_overflow_row(&mut h);
+    assert_eq!(h.state().0.selection, Selection::Item(METALLIC.into()));
 }
 
 #[test]
@@ -821,4 +831,385 @@ fn without_a_mesh_nothing_changed() {
             .contains(ticks[0].0.center()));
         assert!(!window_open(&h) && !h.state().0.settings.set_settings_open);
     }
+}
+
+// ---- one Preview state for sets and textures ----
+
+const LEAF_PNG: &str = "landscape/leaf.png";
+const ODD_PNG: &str = "landscape/odd.png";
+const CTRL: egui::Modifiers = egui::Modifiers {
+    ctrl: true,
+    command: true,
+    ..egui::Modifiers::NONE
+};
+
+/// `on_mesh`, saving its settings to the file returned.
+fn saving(dir: &std::path::Path) -> (AppModel, std::path::PathBuf) {
+    let toml = dir.join("gui.toml");
+    let mut m = on_mesh(dir, false);
+    m.settings_path = Some(toml.clone());
+    m.save_settings();
+    (m, toml)
+}
+
+fn saved_on(toml: &std::path::Path) -> bool {
+    sdc_gui::settings::GuiSettings::load(toml).0.set_view_3d
+}
+
+/// The tile of texture `key`.
+fn tile<'a>(h: &'a H, key: &str) -> Node<'a> {
+    let column = panel(&h.ctx, "textures");
+    let name: &'a str = &h.state().0.item(key).unwrap().name;
+    h.query_all_by_label(name)
+        .find(|n| column.contains(n.rect().center()))
+        .unwrap_or_else(|| panic!("no tile {name}"))
+}
+
+fn click_tile(h: &mut H, key: &str) {
+    tile(h, key).click();
+    rest(h);
+}
+
+/// The picture's toolbar, which nothing else in the centre has.
+fn picture_up(h: &H) -> bool {
+    h.query_by_label("Fit").is_some()
+}
+
+/// `key` alone is selected, Preview is on, and the centre shows its picture.
+#[track_caller]
+fn assert_picture(h: &H, key: &str) {
+    let m = &h.state().0;
+    assert_eq!(m.selected_items(), [key]);
+    assert_eq!(m.expanded.as_deref(), Some(key));
+    assert!(m.settings.set_view_3d);
+    assert!(picture_up(h) && !mesh_up(h) && !slot_rows(h) && !window_open(h));
+}
+
+/// `key` alone is selected, Preview is off, and the centre shows its full settings.
+#[track_caller]
+fn assert_settings_only(h: &H, key: &str) {
+    let m = &h.state().0;
+    assert_eq!(m.selected_items(), [key]);
+    assert_eq!(m.expanded, None);
+    assert!(!m.settings.set_view_3d);
+    assert!(!picture_up(h) && !mesh_up(h) && !slot_rows(h) && !window_open(h));
+    assert_eq!(mip_ticks(h).len(), 1);
+}
+
+#[test]
+fn the_state_is_saved_and_covers_both() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, toml) = saving(d.path());
+    m.set_preview_on(false);
+    assert!(!saved_on(&toml));
+    let root = m.root.clone().unwrap();
+    let mut h = harness(m, 1400.0);
+    h.get_by_label("3D").click();
+    rest(&mut h);
+    assert_set_on_mesh(&h, ROCK);
+    assert!(saved_on(&toml));
+    click_tile(&mut h, DIFFUSE);
+    assert_picture(&h, DIFFUSE);
+    let beside = card(&h, LEAF).left_top() + egui::vec2(30.0, 6.0);
+    click_at(&mut h, beside);
+    assert_set_on_mesh(&h, LEAF);
+    let (settings, _) = sdc_gui::settings::GuiSettings::load(&toml);
+    let mut m = AppModel::new(settings, None, session());
+    m.open_folder(root);
+    idle(&mut m);
+    let mut h = harness(m, 1400.0);
+    assert!(!picture_up(&h), "nothing is selected");
+    click_tile(&mut h, DIFFUSE);
+    assert_picture(&h, DIFFUSE);
+}
+
+#[test]
+fn from_a_picture_to_a_set_in_one_frame() {
+    for focused in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = harness(on_mesh(d.path(), false), 1400.0);
+        let old = h.state().1.set3d.fp.as_ref().map(|f| f.label.clone());
+        assert_eq!(old.as_deref(), Some(ROCK), "premise: another set's mesh");
+        click_tile(&mut h, DIFFUSE);
+        assert_picture(&h, DIFFUSE);
+        first_frame_after_a_click(&mut h, LEAF, focused);
+        assert!(!picture_up(&h) && !slot_rows(&h), "focused {focused}");
+        assert!(h.query_by_label(PREPARING).is_some(), "focused {focused}");
+        assert!(h.query_by_label(FRAME_LABEL).is_none(), "the old mesh");
+        rest(&mut h);
+        assert_set_on_mesh(&h, LEAF);
+    }
+}
+
+#[test]
+fn without_a_device_shift_still_opens_the_settings() {
+    for overflow in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = with_overflow(d.path());
+        let toml = d.path().join("gui.toml");
+        m.settings_path = Some(toml.clone());
+        m.save_settings();
+        assert!(saved_on(&toml), "premise");
+        m.gpu_available = false;
+        let mut h = harness(m, 1400.0);
+        assert!(slot_rows(&h), "premise: no mesh");
+        let key = if overflow {
+            click_overflow_row(&mut h);
+            METALLIC
+        } else {
+            chip(&h, ROCK, "D").click_modifiers(egui::Modifiers::SHIFT);
+            rest(&mut h);
+            DIFFUSE
+        };
+        let m = &h.state().0;
+        assert_eq!(m.selected_items(), [key]);
+        assert_eq!(m.expanded, None, "{key}");
+        assert!(!picture_up(&h) && !slot_rows(&h), "{key}");
+        assert!(!saved_on(&toml), "{key}");
+    }
+}
+
+/// A Problems link is `problems_notes::a_problems_texture_link_moves_the_picture`, a Files row
+/// `app_shell::a_files_row_click_in_textures_moves_the_picture`.
+#[test]
+fn a_new_selection_moves_the_picture_and_keeps_the_setting() {
+    use sdc_gui::ui::review::{apply, RowPick};
+    let d = tempfile::tempdir().unwrap();
+    let (m, toml) = saving(d.path());
+    let mut h = harness(m, 1400.0);
+    click_tile(&mut h, DIFFUSE);
+    assert_picture(&h, DIFFUSE);
+    let m = &h.state().0;
+    let order: Vec<String> = m
+        .visible_items()
+        .iter()
+        .map(|&i| m.items[i].key.clone())
+        .collect();
+    let at = order.iter().position(|k| k == DIFFUSE).unwrap();
+    h.key_press(egui::Key::CloseBracket);
+    rest(&mut h);
+    assert_picture(&h, &order[at + 1]);
+    apply(&mut h.state_mut().0, RowPick::Select(DIFFUSE.into()));
+    h.step();
+    assert_picture(&h, DIFFUSE);
+    let job = h.state().0.item(LEAF_PNG).unwrap().job_key.clone();
+    assert!(h.state_mut().0.select_job(&job));
+    h.step();
+    assert_picture(&h, LEAF_PNG);
+    let next = h.state().0.next_undecided_after(LEAF_PNG).unwrap();
+    h.get_by_label("Confirm").click();
+    rest(&mut h);
+    assert_picture(&h, &next);
+    assert!(saved_on(&toml));
+}
+
+#[test]
+fn esc_turns_it_off_for_the_next_texture_too() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, toml) = saving(d.path());
+    let mut h = harness(m, 1400.0);
+    click_tile(&mut h, DIFFUSE);
+    assert_picture(&h, DIFFUSE);
+    h.key_press(egui::Key::Escape);
+    rest(&mut h);
+    assert_settings_only(&h, DIFFUSE);
+    assert!(!saved_on(&toml));
+    click_tile(&mut h, LEAF_PNG);
+    assert_settings_only(&h, LEAF_PNG);
+}
+
+/// Two clicks at a free place of the encoded side.
+fn double_click_the_picture(h: &mut H) {
+    let at = h.get_by_label_contains("Not encoded").rect().center() + egui::vec2(0.0, 100.0);
+    h.hover_at(at);
+    h.run_steps(2);
+    for _ in 0..2 {
+        h.event(button(at, true));
+        h.event(button(at, false));
+    }
+    rest(h);
+}
+
+#[test]
+fn a_double_click_in_the_picture_turns_it_off() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, toml) = saving(d.path());
+    let mut h = harness(m, 1400.0);
+    click_tile(&mut h, DIFFUSE);
+    double_click_the_picture(&mut h);
+    assert_settings_only(&h, DIFFUSE);
+    assert!(!saved_on(&toml));
+}
+
+#[test]
+fn several_textures_show_the_bulk_panel_and_one_shows_its_picture_again() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, toml) = saving(d.path());
+    let mut h = harness(m, 1400.0);
+    click_tile(&mut h, DIFFUSE);
+    tile(&h, LEAF_PNG).click_modifiers(CTRL);
+    rest(&mut h);
+    assert!(h.query_by_label("2 textures selected").is_some());
+    assert!(!picture_up(&h) && h.state().0.expanded.is_none());
+    assert!(saved_on(&toml));
+    click_tile(&mut h, ODD_PNG);
+    assert_picture(&h, ODD_PNG);
+}
+
+/// Note RH5: Enter, or a double-click on one of the selected tiles, looks at that texture; Esc or a double-click in the
+/// picture goes back to the same selection. Preview stays as it was, on or off.
+#[test]
+fn a_look_over_several_textures_changes_no_setting() {
+    for on in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, toml) = saving(d.path());
+        m.set_preview_on(on);
+        let mut h = harness(m, 1400.0);
+        click_tile(&mut h, DIFFUSE);
+        tile(&h, LEAF_PNG).click_modifiers(CTRL);
+        rest(&mut h);
+        h.state_mut().0.bulk.report = Some("kept".into());
+        let two = [DIFFUSE.to_string(), LEAF_PNG.to_string()];
+        let check = |h: &H, look: Option<&str>| {
+            let m = &h.state().0;
+            assert_eq!(m.selected_items(), two, "on {on}");
+            assert_eq!(m.expanded.as_deref(), look, "on {on}");
+            assert_eq!(picture_up(h), look.is_some(), "on {on}");
+            assert_eq!(m.selection, Selection::Item(LEAF_PNG.into()));
+            assert_eq!(m.bulk.report.as_deref(), Some("kept"), "on {on}");
+            assert_eq!(m.settings.set_view_3d, on);
+            assert_eq!(saved_on(&toml), on);
+        };
+        check(&h, None);
+        h.key_press(egui::Key::Enter);
+        rest(&mut h);
+        check(&h, Some(LEAF_PNG));
+        h.key_press(egui::Key::Escape);
+        rest(&mut h);
+        check(&h, None);
+        for _ in 0..2 {
+            tile(&h, DIFFUSE).click();
+        }
+        rest(&mut h);
+        check(&h, Some(DIFFUSE));
+        double_click_the_picture(&mut h);
+        check(&h, None);
+        // One click on one of them ends the selection, and a double-click later doesn't bring it back.
+        click_tile(&mut h, DIFFUSE);
+        for _ in 0..2 {
+            tile(&h, DIFFUSE).click();
+        }
+        rest(&mut h);
+        assert_picture(&h, DIFFUSE);
+    }
+}
+
+/// `fast_replan::a_texture_a_partial_drops_closes_its_picture` is the fast re-plan's half.
+#[test]
+fn a_texture_that_leaves_the_plan_closes_its_picture() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(on_mesh(d.path(), false), 1400.0);
+    click_tile(&mut h, LEAF_PNG);
+    assert_picture(&h, LEAF_PNG);
+    let m = &mut h.state_mut().0;
+    std::fs::remove_file(&m.item(LEAF_PNG).unwrap().input).unwrap();
+    m.replan();
+    idle(m);
+    assert_eq!(m.expanded, None);
+    rest(&mut h);
+    let m = &h.state().0;
+    assert!(m.item(LEAF_PNG).is_none() && m.settings.set_view_3d);
+    assert_eq!((&m.selection, &m.expanded), (&Selection::None, &None));
+    assert!(!picture_up(&h));
+    click_tile(&mut h, DIFFUSE);
+    assert_picture(&h, DIFFUSE);
+}
+
+#[test]
+fn a_second_double_click_keeps_the_picture() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = on_mesh(d.path(), false);
+    m.set_preview_on(false);
+    let mut h = harness(m, 1400.0);
+    let double_click = |h: &mut H| {
+        for _ in 0..2 {
+            tile(h, DIFFUSE).click();
+        }
+        rest(h);
+    };
+    double_click(&mut h);
+    assert_picture(&h, DIFFUSE);
+    let m = &mut h.state_mut().0;
+    m.encode_now();
+    idle(m);
+    rest(&mut h);
+    let view = &mut h.state_mut().0.view;
+    (view.mip, view.zoom) = (2, 3.0);
+    rest(&mut h);
+    let look = |h: &H| (h.state().0.view.mip, h.state().0.view.zoom);
+    assert_eq!(look(&h), (2, 3.0), "premise: nothing refits it");
+    double_click(&mut h);
+    assert_picture(&h, DIFFUSE);
+    assert_eq!(look(&h), (2, 3.0));
+    let encoded = &h.state().0.preview.encoded;
+    assert!(matches!(encoded, EncodedState::Done(_)), "{encoded:?}");
+}
+
+/// Right-clicks `at` and picks **Edit settings for `n` selected**.
+fn edit_settings(h: &mut H, at: egui::Pos2, n: usize) {
+    h.hover_at(at);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    rest(h);
+    h.get_by_label(&format!("Edit settings for {n} selected"))
+        .click();
+    rest(h);
+}
+
+#[test]
+fn edit_settings_for_one_shows_its_settings() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, toml) = saving(d.path());
+    let mut h = harness(m, 1400.0);
+    click_tile(&mut h, DIFFUSE);
+    tile(&h, LEAF_PNG).click_modifiers(CTRL);
+    rest(&mut h);
+    let at = tile(&h, LEAF_PNG).rect().center();
+    edit_settings(&mut h, at, 2);
+    assert!(h.query_by_label("2 textures selected").is_some());
+    assert!(saved_on(&toml));
+    click_tile(&mut h, DIFFUSE);
+    assert_picture(&h, DIFFUSE);
+    let at = tile(&h, DIFFUSE).rect().center();
+    edit_settings(&mut h, at, 1);
+    assert_settings_only(&h, DIFFUSE);
+    assert!(!saved_on(&toml));
+}
+
+#[test]
+fn an_idle_frame_opens_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(on_mesh(d.path(), false), 1400.0);
+    click_tile(&mut h, DIFFUSE);
+    let m = &mut h.state_mut().0;
+    m.encode_now();
+    idle(m);
+    m.view.mip = 2;
+    let result = |h: &H| match &h.state().0.preview.encoded {
+        EncodedState::Done(out) => out.clone(),
+        other => panic!("{other:?}"),
+    };
+    let before = result(&h);
+    for _ in 0..10 {
+        h.step();
+        assert!(!h.state().0.busy(), "nothing starts");
+    }
+    assert_eq!(h.state().0.view.mip, 2);
+    assert!(std::sync::Arc::ptr_eq(&before, &result(&h)));
 }

@@ -752,8 +752,7 @@ fn esc_still_closes() {
     let d = tempfile::tempdir().unwrap();
     // The expanded preview.
     let mut m = ten(d.path());
-    m.selection = Selection::Item(k(2));
-    m.expanded = Some(k(2));
+    m.expand(&k(2));
     let mut h = keys_only(m);
     press(&mut h, Modifiers::NONE, Key::Escape);
     assert_eq!(h.state().0.expanded, None, "Esc collapses the preview");
@@ -960,21 +959,25 @@ fn a_changed_list_never_moves_the_palettes_highlight_to_another_action() {
     assert!(h.state().nav.sheet, "the highlighted action ran");
 }
 
-/// Note RH2: a texture picked here is what the centre shows, also over another one's open preview.
+/// Note RH2: a texture picked here ends a look over several, and the centre shows it: its picture while Preview is on.
 #[test]
-fn a_texture_picked_in_the_palette_closes_another_ones_preview() {
-    let d = tempfile::tempdir().unwrap();
-    let mut m = ten(d.path());
-    m.click_item(&k(0), false, false);
-    m.click_item(&k(2), true, false);
-    m.open_active();
-    m.expand_step(1);
-    assert_eq!(m.expanded, Some(k(4)));
-    m.palette_pick(&Pick::Texture(k(4)));
-    assert_eq!(m.expanded, Some(k(4)), "its own stays");
-    m.palette_pick(&Pick::Texture(k(6)));
-    assert_eq!(m.selected_items(), vec![k(6)]);
-    assert_eq!(m.expanded, None);
+fn a_texture_picked_in_the_palette_is_what_the_centre_shows() {
+    for on in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = ten(d.path());
+        m.set_preview_on(on);
+        m.click_item(&k(0), false, false);
+        m.click_item(&k(2), true, false);
+        m.open_active();
+        m.expand_step(1);
+        assert_eq!(m.expanded, Some(k(4)));
+        for n in [4, 6] {
+            m.palette_pick(&Pick::Texture(k(n)));
+            m.follow_preview();
+            assert_eq!(m.selected_items(), vec![k(n)]);
+            assert_eq!(m.expanded, on.then(|| k(n)));
+        }
+    }
 }
 
 /// Note RH2: Export is offered where the header offers it: with no folder open, for NIF edits.

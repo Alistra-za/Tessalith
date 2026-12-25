@@ -33,10 +33,11 @@ const SETTINGS_WINDOW_H: f32 = 620.0;
 /// The tallest the shape warnings above the frame get.
 const LIST_MAX: f32 = 80.0;
 
-/// Whether a mesh shows for `sel` (Note RA1): the preview is on, it can draw, and `sel` names a set of the plan or a
-/// texture of one (AG87). Nothing else decides it. With several entries selected, ask for `Selection::None`.
+/// Whether a mesh shows for `sel` (Note RA1): Preview is on, it can draw, and `sel` names a set of the plan. Nothing else
+/// decides it. With several entries selected, ask for `Selection::None`.
 pub fn mesh_shown(m: &AppModel, s: &SetPreview, sel: &Selection) -> bool {
     cards_on_mesh(m, s)
+        && matches!(sel, Selection::Set(_) | Selection::SetId(_))
         && if *sel == m.selection {
             m.resolved_selection().index.is_some()
         } else {
@@ -66,10 +67,7 @@ pub fn view_switch(ui: &mut egui::Ui, m: &mut AppModel) {
     {
         three_d = true;
     }
-    if three_d != m.settings.set_view_3d {
-        m.settings.set_view_3d = three_d;
-        m.save_settings();
-    }
+    m.set_preview_on(three_d);
 }
 
 pub fn draw(ui: &mut egui::Ui, m: &mut AppModel, s: &mut SetPreview) {
@@ -551,7 +549,7 @@ pub fn settings_toggle(ui: &mut egui::Ui, m: &mut AppModel) {
 }
 
 /// AG132: the 3D view's settings in a movable, resizable window: the own settings of the picture picked on the set's card
-/// (Note RA3) or of a selected member, then the set's TruePBR settings (coat group, NiAlphaProperty and the rest) and,
+/// (Note RA3), then the set's TruePBR settings (coat group, NiAlphaProperty and the rest) and,
 /// for an Advanced skin set, the skin card. It follows the selection; a selection with none of them closes it. Nothing shows while the switch is on 2D.
 pub fn settings_window(ctx: &egui::Context, m: &mut AppModel, three_d: bool) {
     if !three_d || !m.settings.set_settings_open {
@@ -559,10 +557,7 @@ pub fn settings_window(ctx: &egui::Context, m: &mut AppModel, three_d: bool) {
     }
     let active = m.resolved_selection();
     let picked = m.card_item.clone();
-    let item = picked.as_ref().or(match &active.selection {
-        Selection::Item(k) => Some(k),
-        _ => None,
-    });
+    let item = picked.as_ref();
     let set = active.view();
     let json = set.is_some_and(|v| crate::model::sets::shows_json_panel(v, m.target));
     let skin = set.is_some_and(|v| v.skin);

@@ -25,7 +25,7 @@ pub struct GuiSettings {
     pub sets_hidden: bool,
     pub textures_collapsed: bool,
     pub sets_collapsed: bool,
-    /// A set shows its 3D preview instead of its slot cards (the set editor's 2D | 3D switch).
+    /// Note RA7: Preview is on. A set shows on its mesh, a texture as its picture beside the settings.
     pub set_view_3d: bool,
     /// The 3D view's settings window (TruePBR settings…) is open (AG132).
     pub set_settings_open: bool,

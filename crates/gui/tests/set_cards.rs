@@ -1208,7 +1208,7 @@ fn drag_double_click_and_menu_are_unchanged() {
         chip.click_modifiers(mods);
         h.run();
         assert_eq!(h.state().expanded.as_deref(), Some(diffuse.as_str()));
-        h.state_mut().expanded = None;
+        h.state_mut().collapse();
         h.run_steps(30);
     }
     on_card(&h, "D")[0].click_secondary();

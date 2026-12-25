@@ -41,6 +41,16 @@ pub struct MultiSelection {
     pub selection_rev: u64,
 }
 
+/// The several selected textures a plain click on one of them ended, until the next click or selection.
+pub(super) struct BeforeClick {
+    key: String,
+    /// `MultiSelection::selection_rev` right after the click: any later selection makes this stale.
+    rev: u64,
+    keys: Vec<String>,
+    active: Option<String>,
+    bulk: BulkState,
+}
+
 /// What the bulk panel keeps between frames: a new selection resets it, a plan does not.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BulkState {
@@ -336,7 +346,34 @@ impl AppModel {
     /// with the active one hidden, is a plain click.
     pub fn click_item(&mut self, key: &str, ctrl: bool, shift: bool) {
         let order = self.shown_keys();
+        let several = !ctrl && !shift && self.is_selected(key, false) && self.in_bulk();
+        let before = several.then(|| {
+            (
+                self.multi.keys.clone(),
+                self.active_of(false).map(str::to_string),
+                std::mem::take(&mut self.bulk),
+            )
+        });
         self.click(key, ctrl, shift, false, &order);
+        self.before_click = before.map(|(keys, active, bulk)| BeforeClick {
+            key: key.to_string(),
+            rev: self.multi.selection_rev,
+            keys,
+            active,
+            bulk,
+        });
+    }
+
+    /// The second click of a double-click on texture `key`. On one of several selected textures the first click has
+    /// ended the selection: it comes back, and the picture is a look over it (Note RH5).
+    pub fn double_click_item(&mut self, key: &str) {
+        let rev = self.multi.selection_rev;
+        let before = self.before_click.take();
+        if let Some(b) = before.filter(|b| b.key == key && b.rev == rev) {
+            self.put_selection(b.keys, b.active, false);
+            self.bulk = b.bulk;
+        }
+        self.expand(key);
     }
 
     /// F3a D1: the same over the Sets column, in its display order (search and filters applied, R17).
@@ -433,6 +470,10 @@ impl AppModel {
         // Note RA2: here, as the columns take the click after this frame's own check for a new selection.
         if !keys.is_empty() {
             self.centre_tab = super::CentreTab::Selection;
+        }
+        // Note RH5: several selected entries show the bulk panel, until the user asks for a look.
+        if keys.len() > 1 && self.expanded.is_some() {
+            self.close_picture();
         }
         self.put_selection(keys, active, sets);
         self.new_selections += 1;

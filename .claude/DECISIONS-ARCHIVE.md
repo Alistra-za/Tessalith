@@ -3846,3 +3846,11 @@ ARCHIVED (wording before the edit; superseded in part by Note RI, 2026-12-25)
 
 ARCHIVED (wording before the edit; superseded in part by Note RB7, 2026-12-25)
 - **RB4 A restart keeps the height the user dragged to:** `gui.toml` `[layout] bottom_height`, written when a drag ends. A height that only the default, the Meshes cap or a small window gave is not written.
+
+## Note RH - Seven points of the UI break run (owner, 2026-12-24)
+
+ARCHIVED (wording before the edit; superseded in part by Note RA, 2026-12-25)
+- **RH2 The command palette (amends AG26, FI8).**
+  - Under a dialog the palette waits, and comes back when the dialog closes. A texture picked in it closes another texture's preview (IN12).
+  - Tests `keyboard::{a_changed_list_never_moves_the_palettes_highlight_to_another_action, a_match_that_becomes_available_is_highlighted_and_an_enter_of_that_frame_does_nothing, a_texture_picked_in_the_palette_closes_another_ones_preview, the_palette_exports_nif_edits_without_a_folder, the_palette_waits_under_a_dialog, settings_can_be_opened_from_the_palette, a_scattered_match_waits_for_an_arrow, an_action_that_is_off_says_why_when_it_matches_best, words_that_start_the_names_words_are_a_real_match}`, `app_shell::the_palette_opens_the_views_and_mo2`.
+- **RH5 The preview keeps a multi-selection.** With two or more textures selected, opening one large with Enter or Space and stepping through others leaves the selection and the bulk panel's fields as they are; closing it comes back to them (`AppModel::expand`). Enter and Space open the tile the keyboard is on: the one last clicked or moved to, while it is still selected, else the active one (`open_active`). In the preview, Left and Right step like `[` and `]`. A texture that goes away while it is open closes the preview, and the ones left stay selected. Opened with one texture or none selected, it selects the texture as before. Tests `keyboard::{the_preview_keeps_a_multi_selection, grid_arrows_move_in_the_displayed_order_and_shift_extends}`, `bulk_ui::a_look_at_the_preview_comes_back_to_the_bulk_panel`, `bulk_selection::a_plan_keeps_the_selection_behind_the_preview`, `fast_replan::a_partial_keeps_the_selection_behind_the_preview`.

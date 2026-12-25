@@ -3664,10 +3664,10 @@ fn go_to_set_closes_an_expanded_preview_first() {
     );
 }
 
-/// Note IN12: a Problems row's texture link closes the preview of another texture, or the centre keeps drawing it. The
-/// control: a link to the texture that is expanded keeps its preview.
+/// Note RA7: with Preview on, a Problems row's texture link shows that texture's picture, and one to the texture on
+/// show keeps its own.
 #[test]
-fn a_problems_texture_link_closes_another_textures_preview() {
+fn a_problems_texture_link_moves_the_picture() {
     let (_d, mut m) = with_warnings(&[Warning::new(engine::codes::Code::ChanNotGray, "not grey")]);
     let members = rock01(&m).members;
     let (warned, other) = (members[0].clone(), members[1].clone());
@@ -3676,80 +3676,19 @@ fn a_problems_texture_link_closes_another_textures_preview() {
     let mut h = harness(m);
     h.run();
     assert_eq!(h.state().expanded.as_deref(), Some(other.as_str()));
-    let click_link = |h: &mut Harness<'static, AppModel>| {
+    for mip in [0, 2] {
+        h.state_mut().view.mip = mip;
         h.query_all_by_label_contains(&warned)
             .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Link)
             .expect("the row's link")
             .click();
         h.run();
-    };
-    click_link(&mut h);
-    assert_eq!(
-        h.state().selection,
-        sdc_gui::model::Selection::Item(warned.clone())
-    );
-    assert!(
-        h.state().expanded.is_none(),
-        "the other texture's preview still covers the centre"
-    );
-    h.state_mut().expand(&warned);
-    h.run();
-    click_link(&mut h);
-    assert_eq!(h.state().expanded.as_deref(), Some(warned.as_str()));
-}
-
-/// Note IN12: a plain click on a Textures column tile closes another texture's preview. Controls: a click on the
-/// expanded texture's own tile, and a Ctrl click (it changes a multi-selection), keep it.
-#[test]
-fn a_tile_click_closes_another_textures_preview() {
-    use sdc_gui::model::Selection;
-    let (_d, m) = with_warnings(&[]);
-    let mut plain = rock01(&m).members.into_iter().filter(|k| {
-        m.item(k)
-            .is_some_and(|i| i.kind != sdc_gui::model::items::ItemKind::Helper)
-    });
-    let (a, b) = (plain.next().unwrap(), plain.next().unwrap());
-    let mut h = harness(m);
-    h.state_mut().expand(&b);
-    h.run();
-    // A tile's node is labelled with the texture's key (the node's role is not Button).
-    let click = |h: &mut Harness<'static, AppModel>, key: &str, mods: egui::Modifiers| {
-        let roles: Vec<_> = h
-            .query_all_by_label_contains(key)
-            .map(|n| (n.accesskit_node().role(), n.accesskit_node().label()))
-            .collect();
-        h.query_all_by_label_contains(key)
-            .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Unknown)
-            .unwrap_or_else(|| panic!("the tile: {roles:?}"))
-            .click_modifiers(mods);
-        h.run();
-    };
-    click(&mut h, &b, egui::Modifiers::NONE);
-    assert_eq!(h.state().expanded.as_deref(), Some(b.as_str()), "own tile");
-    click(&mut h, &a, egui::Modifiers::COMMAND);
-    assert_eq!(h.state().expanded.as_deref(), Some(b.as_str()), "Ctrl");
-    click(&mut h, &a, egui::Modifiers::NONE);
-    assert_eq!(h.state().selection, Selection::Item(a));
-    assert!(h.state().expanded.is_none(), "another texture's tile");
-}
-
-/// Note IN12: Review's name link and a Problems file click are the same click-through.
-#[test]
-fn a_name_link_and_a_file_click_close_another_textures_preview() {
-    let (_d, mut m) = with_warnings(&[]);
-    let members = rock01(&m).members;
-    let (a, b) = (members[0].clone(), members[1].clone());
-    m.expand(&b);
-    sdc_gui::ui::review::apply(&mut m, sdc_gui::ui::review::RowPick::Select(a.clone()));
-    assert!(m.expanded.is_none(), "Review's name link");
-    assert_eq!(m.selection, sdc_gui::model::Selection::Item(a.clone()));
-    m.expand(&b);
-    let job = m.item(&a).unwrap().job_key.clone();
-    assert!(m.select_job(&job));
-    assert!(m.expanded.is_none(), "a Files click");
-    m.expand(&a);
-    sdc_gui::ui::review::apply(&mut m, sdc_gui::ui::review::RowPick::Select(a.clone()));
-    assert_eq!(m.expanded.as_deref(), Some(a.as_str()), "the same texture");
+        let m = h.state();
+        assert_eq!(m.selection, sdc_gui::model::Selection::Item(warned.clone()));
+        assert_eq!(m.expanded.as_deref(), Some(warned.as_str()));
+        assert!(m.settings.set_view_3d);
+        assert_eq!(m.view.mip, mip);
+    }
 }
 
 /// Review fix 2: a Go to set the editor has not drawn yet ends with the next selection, so it never fires later.
@@ -5372,7 +5311,7 @@ fn toggling_two_keyed_sets_down_to_one_opens_its_editor() {
     m.click_set(&keys[0], false, false);
     m.click_set(&keys[1], true, false);
     assert!(m.in_bulk());
-    m.expanded = Some("arch/wall.png".into());
+    m.expand("arch/wall.png");
     m.click_set(&keys[1], true, false);
     assert_eq!(m.selection, Selection::Set(keys[0].clone()));
     assert!(!m.in_bulk());

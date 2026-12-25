@@ -2643,7 +2643,11 @@ pub fn draw(
     for a in acts {
         match a {
             // Note FC8 (BN3): a new selection waits a frame for a focused field to commit.
-            Act::SelectItem(k) => super::after_commit(&ctx, model, move |m| m.select_item(&k)),
+            // Asks for the texture's settings: Preview goes off, or its picture would be in their place.
+            Act::SelectItem(k) => super::after_commit(&ctx, model, move |m| {
+                m.select_item(&k);
+                m.collapse();
+            }),
             Act::Picture(id, k) => after_card_commit(&ctx, model, id, move |m, target| {
                 m.pick_card_picture(target, &k)
             }),
