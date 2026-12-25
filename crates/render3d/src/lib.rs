@@ -3017,17 +3017,23 @@ impl Renderer {
             && self.debug == DebugOutput::Lit
             && self.features.iter().any(|f| f == "SSS")
             && self.draw_order.iter().any(|id| {
-                self.shapes.get(id).is_some_and(|s| {
-                    matches!(s.material.shader_type, 4 | 5)
-                        && s.draw.as_ref().is_some_and(|d| d.deferred)
-                })
+                self.shapes
+                    .get(id)
+                    .and_then(|s| s.draw.as_ref())
+                    .is_some_and(|d| d.deferred && matches!(d.built.shader_type, 4 | 5))
             });
         if skin {
             let defines = self.composite_defines();
             if self.sss.as_ref().is_none_or(|s| s.0 != defines) {
-                let s = sss::Sss::new(&self.gpu, &self.sources, &defines, &self.cache_dir)
-                    .map_err(|e| eprintln!("render3d: skin without subsurface scattering: {e}"));
-                self.sss = Some((defines, s.ok()));
+                let s = match sss::Sss::new(&self.gpu, &self.sources, &defines, &self.cache_dir) {
+                    Ok(s) => Some(s),
+                    Err(e) if e.starts_with(device::DEVICE_REMOVED) => return Err(e),
+                    Err(e) => {
+                        eprintln!("render3d: skin without subsurface scattering: {e}");
+                        None
+                    }
+                };
+                self.sss = Some((defines, s));
             }
         }
         let view = View::new(&scene.camera, self.bounds, w, h);
