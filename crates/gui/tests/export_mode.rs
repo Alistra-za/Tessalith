@@ -2,7 +2,7 @@
 use crate::support;
 use engine::api::CancelToken;
 use engine::command_wire::Choice;
-use engine::events::{EngineEvent, EventKind};
+use engine::events::EventKind;
 use engine::inventory::OutputState;
 use engine::outcome::{FileKind, FileState};
 use engine::presets::{AlsoTarget, FolderNames};
@@ -11,7 +11,6 @@ use sdc_gui::model::export_mode::ExportMode;
 use sdc_gui::model::history::record_key;
 use sdc_gui::model::{AppModel, Dialog, DocKind};
 use sdc_gui::settings::GuiSettings;
-use sdc_gui::worker::WorkerMsg;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -557,6 +556,53 @@ fn saved_again(m: &mut AppModel) {
     m.save().unwrap();
 }
 
+/// The files the inventory of `m`'s Also export says will be there, relative to `dir`.
+fn planned(m: &AppModel, dir: &Path) -> BTreeSet<String> {
+    let rows = engine::inventory::inventory(
+        &engine::api::Engine::new().unwrap(),
+        &engine::session::AnalysisCache::default(),
+        m.request().unwrap(),
+        Some(&m.also_spec()),
+        &CancelToken::default(),
+    );
+    let made = |s: &OutputState| {
+        matches!(
+            s,
+            OutputState::WillWrite { .. } | OutputState::Current | OutputState::DecidedByRun(_)
+        )
+    };
+    let rows = rows.unwrap().into_iter().filter(|r| made(&r.state));
+    rows.map(|r| rel(dir, &r.output)).collect()
+}
+
+/// The first file that the walk at an Also export's end calls not written.
+fn left(m: &AppModel) -> Option<&String> {
+    let mut notes = m.export.notes.iter();
+    notes.find(|n| n.contains(engine::also::NOT_WRITTEN))
+}
+
+/// The location can lie in a `textures` folder that the export itself makes. Catches a later folder that reads it as
+/// the layout of the sources, where the first folder and a dry run could not see it.
+#[test]
+fn a_folder_the_export_makes_moves_no_later_folders_files() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_ready(d.path());
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    m.set_also_tick(AlsoTarget::Cm, true);
+    let root = saved(m);
+    let build = root.join("textures/build");
+    let mut m = headless(&root, Some(&build));
+    let listed = planned(&m, &build);
+    assert!(
+        listed.iter().all(|p| p.contains("/textures/")),
+        "{listed:?}"
+    );
+    export(&mut m);
+    let dds = outputs(&build).into_keys().filter(|p| p.ends_with(".dds"));
+    assert_eq!(dds.collect::<BTreeSet<_>>(), listed);
+    assert_eq!(left(&m), None);
+}
+
 /// An Also folder can be named `textures`, and the location can lie in the project. Catches a phase that reads the
 /// folder an earlier phase, or an earlier export, made there as the layout of the sources.
 #[test]
@@ -578,31 +624,9 @@ fn a_folder_named_textures_moves_no_other_folders_files() {
         let mut lists = vec![];
         for _ in 0..2 {
             let mut m = headless(&root, Some(&build));
-            let engine = engine::api::Engine::new().unwrap();
-            let rows = engine::inventory::inventory(
-                &engine,
-                &engine::session::AnalysisCache::default(),
-                m.request().unwrap(),
-                Some(&m.also_spec()),
-                &CancelToken::default(),
-            );
-            let made = |s: &OutputState| {
-                matches!(
-                    s,
-                    OutputState::WillWrite { .. }
-                        | OutputState::Current
-                        | OutputState::DecidedByRun(_)
-                )
-            };
-            let rows = rows.unwrap().into_iter().filter(|r| made(&r.state));
-            lists.push(
-                rows.map(|r| rel(&build, &r.output))
-                    .collect::<BTreeSet<_>>(),
-            );
+            lists.push(planned(&m, &build));
             export(&mut m);
-            // The walk at the end names the files of this run by the phases' paths.
-            let left = |n: &&String| n.contains(engine::also::NOT_WRITTEN);
-            assert_eq!(m.export.notes.iter().find(left), None, "{pbr} {vanilla}");
+            assert_eq!(left(&m), None, "{pbr} {vanilla}");
             let dds = outputs(&build).into_keys().filter(|p| p.ends_with(".dds"));
             lists.push(dds.collect());
         }
@@ -940,9 +964,8 @@ fn the_worker_runs_on_the_commands_token() {
     assert!(!s.cancelled.is_empty(), "{s:?}");
 }
 
-/// The command gets what the engine emits, in its order: here the events of a run of the engine alone, which are then
-/// sent through the model. One texture is refused, so its `not_written` is among them. Catches events taken after the
-/// model has dropped or changed any, and a lost, doubled or reordered one.
+/// The command gets what the engine emits, in its order: the events as they enter the export's worker, `Progress` and the
+/// refusal of one texture included. Catches one lost, doubled, changed or reordered on the way.
 #[test]
 fn every_event_reaches_the_command() {
     let d = tempfile::tempdir().unwrap();
@@ -951,36 +974,19 @@ fn every_event_reaches_the_command() {
     let mut mode = mode(None);
     mode.events = Some(tx);
     let mut m = headless_with(&root, mode, GuiSettings::default(), None);
-    let refused = m.item("g/a_n.png").unwrap().job.as_ref().unwrap();
-    std::fs::create_dir_all(refused.output.parent().unwrap()).unwrap();
-    std::fs::write(&refused.output, b"theirs").unwrap();
-    let has = |sent: &[EngineEvent]| {
-        let progress = |e: &EngineEvent| matches!(e.kind, EventKind::Progress { .. });
-        let refused = |e: &EngineEvent| matches!(&e.kind, EventKind::FileSkipped { not_written, .. } if not_written.is_some());
-        assert!(sent.iter().filter(|e| progress(e)).count() > 1);
-        assert_eq!(sent.iter().filter(|e| refused(e)).count(), 1);
-    };
-
-    let sink = std::sync::Arc::new(engine::events::VecSink::default());
-    let rep = engine::events::Reporter::new(sink.clone(), engine::events::new_batch_id());
-    let mut req = m.request().unwrap();
-    let alone = d.path().join("alone");
-    std::fs::create_dir_all(alone.join("textures/g")).unwrap();
-    std::fs::write(alone.join("textures/g/a_n.dds"), b"theirs").unwrap();
-    req.set_export(alone);
-    let (engine, cancel) = (engine::api::Engine::new().unwrap(), CancelToken::default());
-    let plan = engine.plan(req, &rep, &cancel).unwrap();
-    engine.run(plan, &rep, &cancel).unwrap();
-    let emitted = sink.take();
-    has(&emitted);
-    for e in &emitted {
-        m.sender().send(WorkerMsg::Event(e.clone())).unwrap();
-    }
-    m.poll();
-    assert_eq!(rx.try_iter().collect::<Vec<_>>(), emitted);
-
+    let refused = &m.item("g/a_n.png").unwrap().job.as_ref().unwrap().output;
+    std::fs::create_dir_all(refused.parent().unwrap()).unwrap();
+    std::fs::write(refused, b"theirs").unwrap();
+    let emitted = std::sync::Arc::new(engine::events::VecSink::default());
+    let tap = (m.request().unwrap().output_root, emitted.clone());
+    sdc_gui::worker::EVENT_TAPS.lock().unwrap().push(tap);
     export(&mut m);
-    has(&rx.try_iter().collect::<Vec<_>>());
+    let (emitted, sent) = (emitted.take(), rx.try_iter().collect::<Vec<_>>());
+    assert_eq!(sent, emitted);
+    let count = |of: fn(&EventKind) -> bool| sent.iter().filter(|e| of(&e.kind)).count();
+    assert!(count(|k| matches!(k, EventKind::Progress { .. })) > 1);
+    let refused = |k: &EventKind| matches!(k, EventKind::FileSkipped { not_written, .. } if not_written.is_some());
+    assert_eq!(count(refused), 1);
 }
 
 /// `foreign` is the engine's scope alone; a JSON file or a copy needs its own approval. Catches one that opens the other.

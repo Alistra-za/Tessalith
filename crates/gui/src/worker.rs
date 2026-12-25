@@ -151,6 +151,25 @@ impl EventSink for ChannelSink {
     }
 }
 
+/// Tests: also gets every event of an export into one of these output roots, straight from the engine.
+#[cfg(feature = "test-hooks")]
+pub static EVENT_TAPS: std::sync::Mutex<Vec<(PathBuf, Arc<VecSink>)>> =
+    std::sync::Mutex::new(vec![]);
+
+/// Hands each event to the tap before the sink under test sees it.
+#[cfg(feature = "test-hooks")]
+struct Tapped(Option<Arc<VecSink>>, ChannelSink);
+
+#[cfg(feature = "test-hooks")]
+impl EventSink for Tapped {
+    fn emit(&self, ev: &EngineEvent) {
+        if let Some(tap) = &self.0 {
+            tap.emit(ev);
+        }
+        self.1.emit(ev);
+    }
+}
+
 /// How often the plan ticker reports.
 const PLAN_TICK: Duration = Duration::from_millis(100);
 
@@ -310,10 +329,16 @@ pub fn spawn_export(
     cancel: CancelToken,
 ) {
     spawn_guarded(tx, "export", move |tx| {
-        let rep = Reporter::new(
-            Arc::new(ChannelSink(tx.clone())),
-            engine::events::new_batch_id(),
-        );
+        let sink = ChannelSink(tx.clone());
+        #[cfg(feature = "test-hooks")]
+        let tap = {
+            let taps = EVENT_TAPS.lock().unwrap();
+            let mine = taps.iter().find(|(root, _)| *root == req.output_root);
+            mine.map(|(_, tap)| tap.clone())
+        };
+        #[cfg(feature = "test-hooks")]
+        let sink = Tapped(tap, sink);
+        let rep = Reporter::new(Arc::new(sink), engine::events::new_batch_id());
         // The export's token is its own: a re-plan never cancels it, so its skeleton must not replace the edit's.
         match session.export_listed(req, &rep, &cancel) {
             Ok((summary, lines)) => {

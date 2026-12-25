@@ -141,6 +141,69 @@ fn an_output_folder_never_takes_a_project_files_place() {
     }
 }
 
+/// Note PX26: the project of an explicit config has its files where the config lies, whatever the inputs are.
+#[test]
+fn an_output_folder_never_takes_the_place_of_a_configs_project_files() {
+    use engine::also::{run_also, AlsoSpec};
+    use engine::presets::{AlsoTarget, ExportConfig, FolderNames};
+    let d = tempfile::tempdir().unwrap();
+    fixtures(d.path());
+    let project = d.path().join("Mod");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::copy(
+        d.path().join("textures/armor/iron_n.png"),
+        project.join("iron_n.png"),
+    )
+    .unwrap();
+    std::fs::write(project.join("sdc.toml"), "").unwrap();
+    let (engine, cache) = (Engine::new().unwrap(), Default::default());
+    let cancel = CancelToken::default();
+    let mut wrong = vec![];
+    for input in [project.join("iron_n.png"), d.path().join("textures")] {
+        for dry_run in [false, true] {
+            let mut said = |by: &str, e: Option<EngineError>| {
+                let e = e.map(|e| (e.exit_code(), e.to_string()));
+                if !matches!(&e, Some((2, text)) if text.contains("project")) {
+                    wrong.push(format!("{by} {input:?} {dry_run}: {e:?}"));
+                }
+            };
+            let request = |out: &Path| {
+                let mut req = request(d.path());
+                req.inputs = vec![input.clone()];
+                req.project_config = Some(project.join("sdc.toml"));
+                req.dry_run = dry_run;
+                req.set_export(out.to_path_buf());
+                req
+            };
+            for out in ["sdc-project.toml/out", "_sdc"] {
+                let req = request(&project.join(out));
+                said(out, engine.check(req.clone()).err());
+                let list = engine::inventory::inventory(&engine, &cache, req, None, &cancel);
+                said(out, list.err().map(|s| s.error));
+            }
+            // The location is no project file; one of its folders is.
+            let spec = AlsoSpec {
+                cfg: ExportConfig {
+                    also: vec![AlsoTarget::Vanilla],
+                    names: FolderNames {
+                        pbr: Some("sdc-project.toml".into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                location: project.clone(),
+                scanned: false,
+            };
+            let req = request(&project);
+            let also = run_also(&engine, &cache, req, &spec, Arc::new(NullSink), &cancel);
+            said("also", also.err());
+        }
+    }
+    let left: Vec<_> = std::fs::read_dir(&project).unwrap().flatten().collect();
+    assert_eq!(left.len(), 2, "{left:?}\n{}", wrong.join("\n"));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 fn run(req: BatchRequest) -> (BatchSummary, Vec<EngineEvent>) {
     let sink = Arc::new(VecSink::default());
     let rep = Reporter::new(sink.clone(), new_batch_id());

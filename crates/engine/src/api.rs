@@ -721,7 +721,7 @@ impl Checked {
     }
 
     /// The same request writing into `folder`, a part of the export at `location`. The caller has
-    /// checked `folder` (`also::check_location`): no other check reads where the files go.
+    /// checked `folder` (`also::check_location`, `refuse_project_files`): no other check reads where the files go.
     pub(crate) fn into_folder(mut self, folder: PathBuf, location: PathBuf) -> Checked {
         let from = self.req.output_root.clone();
         self.req.set_export(folder);
@@ -2502,6 +2502,17 @@ pub struct Engine {
     registry: PresetRegistry,
 }
 
+/// Note PX26: an export into `folder` would take the place of a project file, of an input folder's project or of the one
+/// `req`'s config belongs to.
+pub(crate) fn refuse_project_files(req: &BatchRequest, folder: &Path) -> Result<(), EngineError> {
+    let inputs = req.inputs.iter().filter(|p| p.is_dir()).cloned();
+    let mut roots = inputs.chain(project_root(req));
+    match roots.find_map(|r| crate::also::project_file_problem(&r, folder)) {
+        Some(why) => Err(EngineError::Usage(why)),
+        None => Ok(()),
+    }
+}
+
 /// The folder `[files]` keys are relative to (DECISIONS N2, N4).
 pub fn project_root(req: &BatchRequest) -> Option<PathBuf> {
     let first_dir = || req.inputs.first().filter(|p| p.is_dir()).cloned();
@@ -3242,11 +3253,7 @@ impl Engine {
     }
 
     fn setup(&self, req: &BatchRequest) -> Result<Setup, EngineError> {
-        let export = req.export_root.as_ref().unwrap_or(&req.output_root);
-        let mut roots = req.inputs.iter().filter(|p| p.is_dir());
-        if let Some(why) = roots.find_map(|r| crate::also::project_file_problem(r, export)) {
-            return Err(EngineError::Usage(why));
-        }
+        refuse_project_files(req, req.export_root.as_ref().unwrap_or(&req.output_root))?;
         let mut registry = self.registry.clone();
         // What the presets need the user to choose. The checks go on, to ask for everything at once.
         let mut asked = vec![];

@@ -62,6 +62,13 @@ fn a_new_window_knows_the_outputs_beside_the_manifests_folder() {
             })
             .collect()
     };
+    // What the walk at the export's end calls not written.
+    fn left(m: &AppModel) -> Vec<&String> {
+        let notes = m.export.notes.iter();
+        notes
+            .filter(|n| n.contains(engine::also::NOT_WRITTEN))
+            .collect()
+    }
     for (at, also) in [
         ("textures/armor", false),
         ("textures/armor", true),
@@ -80,6 +87,7 @@ fn a_new_window_knows_the_outputs_beside_the_manifests_folder() {
         }
         idle_long(&mut m);
         export(&mut m);
+        assert_eq!(left(&m), Vec::<&String>::new(), "{case}: first");
         let first = dates(&out);
         let beside = |p: &PathBuf| {
             let below = p.strip_prefix(&out).unwrap().to_string_lossy();
@@ -95,6 +103,7 @@ fn a_new_window_knows_the_outputs_beside_the_manifests_folder() {
         let kept: Vec<_> = m.export.not_written.iter().map(|r| &r.entry.path).collect();
         assert!(kept.is_empty(), "{case}: {kept:?} {:?}", m.export.notes);
         assert_eq!(dates(&out), first, "{case}: nothing is written again");
+        assert_eq!(left(&m), Vec::<&String>::new(), "{case}: unchanged");
 
         png(&root.join("iron.png"), [90, 60, 30, 255]);
         m.replan();
@@ -104,6 +113,7 @@ fn a_new_window_knows_the_outputs_beside_the_manifests_folder() {
         export(&mut m);
         assert!(m.export.not_written.is_empty(), "{case}");
         assert_ne!(std::fs::read(file).unwrap(), old, "{case}: replaced");
+        assert_eq!(left(&m), Vec::<&String>::new(), "{case}: changed");
 
         std::fs::write(file, b"edited").unwrap();
         let mut m = support::opened_as_the_app(root.clone(), out.clone());

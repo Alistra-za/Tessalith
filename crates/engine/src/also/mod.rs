@@ -2,8 +2,8 @@
 //! plain cs export, byte for byte), `<name> Vanilla` and `<name> CM` side by side, as three engine runs in sequence.
 use crate::api::{
     claim_spec, cleanup_after_failure, currency, ev_covers, kept_note, not_written_events,
-    older_encode_tags, read_verdict, refuse_plan_only, report_not_written, scoped,
-    unmatched_key_line, BatchRequest, BatchSummary, CancelToken, Checked, Currency, Engine,
+    older_encode_tags, read_verdict, refuse_plan_only, refuse_project_files, report_not_written,
+    scoped, unmatched_key_line, BatchRequest, BatchSummary, CancelToken, Checked, Currency, Engine,
     EngineError, LowDetailMode, OnExisting, Plan, Presence, Stopped, SKIPPED_EXISTING,
 };
 use crate::codes::{Code, Warning};
@@ -673,6 +673,8 @@ struct Recorder {
     keys: Arc<Mutex<BTreeSet<String>>>,
     /// The output root below the folder (Note HQ1), as an output key; empty for none.
     prefix: String,
+    /// The folder as an output key: an output outside the output root has a key with its whole path.
+    folder: String,
 }
 
 impl EventSink for Recorder {
@@ -686,9 +688,11 @@ impl EventSink for Recorder {
                 }
         );
         if let (true, Some(k)) = (done, &ev.job) {
-            let k = match self.prefix.as_str() {
-                "" => k.clone(),
-                p => format!("{p}/{k}"),
+            let whole = k.strip_prefix(&self.folder);
+            let k = match (whole.and_then(|k| k.strip_prefix('/')), &*self.prefix) {
+                (Some(k), _) => k.to_owned(),
+                (None, "") => k.clone(),
+                (None, p) => format!("{p}/{k}"),
             };
             crate::api::lock(&self.keys).insert(k);
         }
@@ -1257,18 +1261,15 @@ pub fn start_also_listed(
     let keys: [Arc<Mutex<BTreeSet<String>>>; 3] = Default::default();
     let dry_run = req.dry_run;
     // Note HQ1: job keys are under each phase's output root, the walk's under the folder; this is the part between.
+    let folders = folders(spec, &project_name(&req.inputs)?);
+    let key = |p: &Path| output_key(Path::new(""), p);
     let prefix = match req.inputs.first().filter(|p| p.is_dir()) {
-        Some(root) => output_key(
-            Path::new(""),
-            // The PBR folder's, which the other two share (they sit beside it).
-            &crate::discover::root_prefix(
-                root,
-                &project_name(&req.inputs)
-                    .map(|n| folders(spec, &n)[0].clone())
-                    .unwrap_or_else(|_| spec.location.clone()),
-                &req.own_exports,
-            ),
-        ),
+        // The PBR folder's, which the other two share (they sit beside it).
+        Some(root) => key(&crate::discover::root_prefix(
+            root,
+            &folders[0],
+            &req.own_exports,
+        )),
         None => String::new(),
     };
     let recorder = |i: usize, inner: Arc<dyn EventSink>| -> Arc<dyn EventSink> {
@@ -1276,6 +1277,7 @@ pub fn start_also_listed(
             inner,
             keys: keys[i].clone(),
             prefix: prefix.clone(),
+            folder: key(&folders[i]),
         })
     };
     // The PBR phase's reporter; the later phases' batch-level warnings go out under its batch.
@@ -1424,6 +1426,9 @@ fn run_phases(
     let folders = folders(spec, &project);
     let names = cfg.folder_names(&project);
     check_location(inputs, &spec.location, &folders).map_err(EngineError::Usage)?;
+    for folder in &folders {
+        refuse_project_files(base.request(), folder)?;
+    }
     cfg.check().map_err(EngineError::Config)?;
     check_names(cfg, &project).map_err(EngineError::Config)?;
     let want_cm = cfg.also.contains(&AlsoTarget::Cm);
@@ -1436,7 +1441,15 @@ fn run_phases(
         |i: usize, mode: DeriveMode, sets: &[DeriveSet], drop: &[PathBuf], left_out: &LeftOut| {
             let mut r = pbr_req.clone();
             r.target = Some(Target::Vanilla);
-            r.set_export(folders[i].clone());
+            // In export mode the first folder's layout holds for all three: writing it can make a `textures` folder
+            // that a later look would take for the sources' (Note PX25).
+            match pbr_req.output_root.strip_prefix(&folders[0]) {
+                Ok(prefix) if !r.own_exports.is_empty() => {
+                    r.output_root = folders[i].join(prefix);
+                    r.export_root = r.export_root.map(|_| folders[i].clone());
+                }
+                _ => r.set_export(folders[i].clone()),
+            }
             r.skip_root = Some(spec.location.clone());
             rebase_write_only(&mut r, &pbr_req.output_root);
             // P10: the low-detail check runs once, in the PBR phase.
