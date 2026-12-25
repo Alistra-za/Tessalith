@@ -522,7 +522,7 @@ pub struct Renderer {
     draw_order: Vec<ShapeId>,
     effects: Vec<EffectState>,
     effect_states: Option<EffectStates>,
-    /// The middle of every ordinary shape of a load that has effects, to sort the see-through ones among them.
+    /// Where every shape of a load that has effects is, for the far-to-near order.
     centres: HashMap<ShapeId, [f32; 3]>,
     /// Textures resolved or swapped in since the last load, by canonical path.
     tex_cache: HashMap<String, TexEntry>,
@@ -2326,9 +2326,14 @@ impl Renderer {
             });
         }
         if !self.effects.is_empty() {
-            let middle = |s: &ParsedShape| effect::sphere(&s.mesh, &s.world, s.material.skinned);
-            let all = parsed.shapes.iter();
-            self.centres = all.filter_map(|s| Some((s.id, middle(s)?.0))).collect();
+            let lit = parsed.shapes.iter();
+            let lit = lit.map(|s| (s.id, &s.mesh, &s.world, s.material.skinned));
+            let fx = parsed.effects.iter();
+            let fx = fx.map(|e| (e.id, &e.mesh, &e.world, e.state.skinned));
+            self.centres = lit
+                .chain(fx)
+                .filter_map(|(id, m, w, skinned)| Some((id, effect::sort_centre(m, w, skinned)?)))
+                .collect();
         }
         self.begin_effects();
         if sync {
@@ -3323,7 +3328,7 @@ impl Renderer {
                         let e = &self.effects[*i];
                         // Decals lie on a surface: before what floats in front of it.
                         let floats = !effect::is_decal(&e.parsed) && e.parsed.state.blend();
-                        (floats, Some(e.sphere.0))
+                        (floats, self.centres.get(&e.parsed.id).copied())
                     }
                 };
                 let far = at.map_or(0.0, |c| effect::distance(&view, c));

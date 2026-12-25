@@ -152,15 +152,29 @@ pub fn write_depth(w: &mut CbWriter, e: &ParsedEffect, near: f32, far: f32) -> b
     a || b
 }
 
-/// The bounding sphere of a shape; `None` when its place is no finite number.
-pub fn sphere(mesh: &Mesh, world: &[[f32; 4]; 3], skinned: bool) -> Option<([f32; 3], f32)> {
-    let at = |p: &[f32; 3]| match skinned {
+/// Where a shape is for the draw order: the middle the file gives it, else that of its vertices.
+/// shortcut: in game a skinned shape's middle comes from its bones' spheres; read those if a mesh shows another order.
+pub fn sort_centre(mesh: &Mesh, world: &[[f32; 4]; 3], skinned: bool) -> Option<[f32; 3]> {
+    match mesh.centre {
+        Some(c) => Some(placed(&c, world, skinned)).filter(|c| c.iter().all(|v| v.is_finite())),
+        None => sphere(mesh, world, skinned).map(|s| s.0),
+    }
+}
+
+/// Bones alone place a skinned shape.
+fn placed(p: &[f32; 3], world: &[[f32; 4]; 3], skinned: bool) -> [f32; 3] {
+    match skinned {
         true => *p,
         false => [0, 1, 2].map(|r| {
             let t = &world[r];
             t[0] * p[0] + t[1] * p[1] + t[2] * p[2] + t[3]
         }),
-    };
+    }
+}
+
+/// The bounding sphere of a shape; `None` when its place is no finite number.
+pub fn sphere(mesh: &Mesh, world: &[[f32; 4]; 3], skinned: bool) -> Option<([f32; 3], f32)> {
+    let at = |p: &[f32; 3]| placed(p, world, skinned);
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
     for q in mesh.positions.iter().map(at) {
         // Room for the camera, which squares distances.

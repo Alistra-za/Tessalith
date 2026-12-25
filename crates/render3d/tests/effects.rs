@@ -293,6 +293,13 @@ fn render_blended_shapes_and_effects_far_to_near() {
     println!("in front {front:?} behind {behind:?}");
     assert!(front[0] > 40, "the glass covers the effect: {front:?}");
     assert!(behind[0] < 10, "the effect covers the glass: {behind:?}");
+    // The file's own middle counts, not the vertices': the glass is behind, but says that it is in front.
+    let mut told = glass(-0.5);
+    let mut mesh = (*told.mesh).clone();
+    mesh.centre = Some([0.0, -3.0, 0.0]);
+    told.mesh = Arc::new(mesh);
+    let px = frame_with(vec![told], vec![fx(TEST, 0, OVER, black.clone())], true);
+    assert!(middle(&px)[0] > 40, "{:?}", middle(&px));
 }
 
 /// The lich queen helmet's eye smoke: a skinned shape is placed by its bones alone.
