@@ -27,6 +27,7 @@ pub mod replay;
 pub mod scene;
 pub mod shadow;
 pub mod source;
+mod sss;
 pub mod textures;
 
 pub use builtin::{builtin_mesh, Builtin};
@@ -517,6 +518,9 @@ pub struct Renderer {
     /// CS's GPU env prefilter (Note GM1) and the defines it was built for; Err = it does not build from these shaders
     /// (the CPU [`hdri::specular_chain`] runs instead). Rebuilt with the composite's defines.
     prefilter: Option<(Vec<String>, Result<composite::Prefilter, String>)>,
+    /// The skin blur and the defines it was built for; None in it = it does not build from these shaders (said once),
+    /// and skin draws without it.
+    sss: Option<(Vec<String>, Option<sss::Sss>)>,
     /// Env cube builds (test hook).
     #[cfg(feature = "test-hooks")]
     env_builds: usize,
@@ -524,12 +528,16 @@ pub struct Renderer {
     env_size: u32,
     /// [`Renderer::set_projected_layer`]: the MATO layer every eligible shape compiles and writes. Not cleared by a load.
     projected: Option<ProjectedLayer>,
+    /// Its diffuse is an sRGB format, which the shader must not decode again.
+    projected_srgb: bool,
     /// The layer's textures that resolved, by register (bytes kept to re-upload on a new device).
     projected_tex: Vec<(u32, Arc<[u8]>, textures::Texture)>,
     /// [`Renderer::projected_missing`].
     projected_missing: Vec<String>,
     /// CS's glint noise map at t20 ([glint_noise]), uploaded on the first GLINT draw.
     glint_noise: Option<ID3D11ShaderResourceView>,
+    /// [`textures::height_pyramids`], uploaded on the first draw that reads it.
+    height_pyramids: Option<ID3D11ShaderResourceView>,
     /// The glint-noise failure was already logged ([glint_noise_or_fallback]).
     glint_noise_logged: bool,
     /// `Scene::shadows` of the last frame: what every material cbuffer's shadow bits were written for (Note IH3).
@@ -717,13 +725,16 @@ impl Renderer {
             composite_builds: 0,
             env: None,
             prefilter: None,
+            sss: None,
             #[cfg(feature = "test-hooks")]
             env_builds: 0,
             env_size: hdri::ENV_SIZE,
             projected: None,
+            projected_srgb: false,
             projected_tex: vec![],
             projected_missing: vec![],
             glint_noise: None,
+            height_pyramids: None,
             glint_noise_logged: false,
             shadows: false,
             shadow: None,
@@ -897,7 +908,7 @@ impl Renderer {
                     ll,
                     &fv,
                     fixed,
-                    self.projected.as_ref(),
+                    self.projected.as_ref().map(|l| (l, self.projected_srgb)),
                     self.shadows,
                 );
             }
@@ -950,6 +961,10 @@ impl Renderer {
                     None => self.projected_missing.push(path.to_string()),
                 }
             }
+            self.projected_srgb = self
+                .projected_tex
+                .iter()
+                .any(|(r, _, t)| *r == 3 && textures::without_srgb(t.format) != t.format);
         }
         let shape = |l: &Option<ProjectedLayer>| l.as_ref().map(|l| l.glint.is_some());
         if shape(&old) != shape(&self.projected) {
@@ -1563,6 +1578,14 @@ impl Renderer {
                     continue;
                 }
             }
+            if *reg == 24 && *kind == SrvKind::Tex2DArray && srv_name.ends_with("TexHeightPyramids")
+            {
+                if self.height_pyramids.is_none() {
+                    self.height_pyramids = Some(textures::height_pyramids(&self.gpu)?);
+                }
+                srvs.extend(self.height_pyramids.clone().map(|v| (24, v)));
+                continue;
+            }
             // Not in `Bound`: no PBR flag or EnvmapData bit reads t3/t8/t10/t11.
             if let Some(v) = self.projected_srv(m, *reg, *kind)? {
                 srvs.push((*reg, v));
@@ -1665,7 +1688,9 @@ impl Renderer {
                 m,
                 &bound,
                 ll,
-                self.projected.as_ref().map(|l| (l, world)),
+                self.projected
+                    .as_ref()
+                    .map(|l| (l, world, self.projected_srgb)),
                 receives,
             );
             scene::write_static(&mut cb.writer, &fv);
@@ -1951,6 +1976,7 @@ impl Renderer {
         n.debug = self.debug;
         n.deferred = self.deferred;
         n.projected = self.projected.take();
+        n.projected_srgb = self.projected_srgb;
         n.shadow_sizes = self.shadow_sizes;
         n.projected_missing = std::mem::take(&mut self.projected_missing);
         for (reg, bytes, _) in std::mem::take(&mut self.projected_tex) {
@@ -2189,10 +2215,19 @@ impl Renderer {
                 self.deferred && !self.fixed_pipeline,
             );
             // `classify` cannot see the layer: an edit that makes it apply or stop applying (type 0 ↔ 14, SLSF2.24)
-            // changes PROJECTED_UV without any other define.
+            // changes PROJECTED_UV without any other define, and type 0 ↔ 7 PBR_MATO.
             let kind = if self.projected.is_some()
                 && kind != EditKind::Same
-                && projected_eligible(&state.material) != projected_eligible(&m)
+                && [&state.material, &m]
+                    .map(|m| {
+                        let on = projected_eligible(m);
+                        (
+                            on,
+                            on && !m.is_pbr() && material::projected_pbr_type(m.shader_type),
+                        )
+                    })
+                    .windows(2)
+                    .any(|w| w[0] != w[1])
             {
                 EditKind::Permutation
             } else {
@@ -2329,7 +2364,14 @@ impl Renderer {
             &d.fields,
             m,
         );
-        d.rewrite_material(m, ll, &fv, fixed, self.projected.as_ref(), self.shadows);
+        d.rewrite_material(
+            m,
+            ll,
+            &fv,
+            fixed,
+            self.projected.as_ref().map(|l| (l, self.projected_srgb)),
+            self.shadows,
+        );
         Ok(())
     }
 
@@ -2506,7 +2548,7 @@ impl Renderer {
                     ll,
                     &fv,
                     fixed,
-                    self.projected.as_ref(),
+                    self.projected.as_ref().map(|l| (l, self.projected_srgb)),
                     self.shadows,
                 );
             }
@@ -2971,6 +3013,29 @@ impl Renderer {
                 }
             }
         }
+        let skin = deferred_frame
+            && self.debug == DebugOutput::Lit
+            && self.features.iter().any(|f| f == "SSS")
+            && self.draw_order.iter().any(|id| {
+                self.shapes
+                    .get(id)
+                    .and_then(|s| s.draw.as_ref())
+                    .is_some_and(|d| d.deferred && matches!(d.built.shader_type, 4 | 5))
+            });
+        if skin {
+            let defines = self.composite_defines();
+            if self.sss.as_ref().is_none_or(|s| s.0 != defines) {
+                let s = match sss::Sss::new(&self.gpu, &self.sources, &defines, &self.cache_dir) {
+                    Ok(s) => Some(s),
+                    Err(e) if e.starts_with(device::DEVICE_REMOVED) => return Err(e),
+                    Err(e) => {
+                        eprintln!("render3d: skin without subsurface scattering: {e}");
+                        None
+                    }
+                };
+                self.sss = Some((defines, s));
+            }
+        }
         let view = View::new(&scene.camera, self.bounds, w, h);
         // Taken, so a failed frame leaves "unknown" and the next one writes everything.
         let (lights_changed, view_changed) = match self.last_frame.take() {
@@ -3132,6 +3197,14 @@ impl Renderer {
                         continue;
                     }
                     ctx.OMSetRenderTargets(None, &target.dsv);
+                }
+                if pass == Some(true) && skin {
+                    if let Some((_, Some(b))) = self.sss.as_mut() {
+                        let settings = (&self.settings, self.settings_rev, self.features_on);
+                        b.draw(gpu, target, &inputs, view.proj[0][0], settings)?;
+                        ctx.OMSetRenderTargets(Some(&[Some(target.rtv.clone())]), &target.dsv);
+                        bound_all = false;
+                    }
                 }
                 if pass == Some(true) && target.deferred() && self.debug == DebugOutput::Lit {
                     if let Some(c) = self.composite.as_mut() {

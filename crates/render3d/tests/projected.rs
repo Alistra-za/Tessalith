@@ -161,6 +161,69 @@ fn defines_match_capture() {
     }
 }
 
+/// CS 2 gives the layer its PBR material on an ordinary mesh too, for the techniques whose texture slots it does not
+/// need: the pixel shader alone compiles it, always with the glint code.
+#[test]
+fn an_ordinary_mesh_compiles_the_pbr_layer() {
+    let has = |t: u32, slsf2: u32, on: bool, stage: Stage| {
+        let mut m = MaterialState::builtin_default();
+        m.shader_type = t;
+        m.slsf2 |= slsf2;
+        let mut p = perm_material(&m);
+        p.projected = on;
+        let d = defines(&p, stage, &[], true);
+        let has = |n: &str| names(&d).contains(&n);
+        assert_eq!(has("PBR_MATO"), has("GLINT") && !has("TRUE_PBR"), "{d:?}");
+        has("PBR_MATO")
+    };
+    for t in [0, 1, 2, 12, 13, 15] {
+        assert!(has(t, 0, true, Stage::Pixel), "type {t}");
+        assert!(!has(t, 0, true, Stage::Vertex), "type {t}");
+        assert!(!has(t, 0, false, Stage::Pixel), "type {t}, no layer");
+    }
+    assert!(!has(6, 0, true, Stage::Pixel), "hair");
+    assert!(
+        !has(0, 1 << 23, true, Stage::Pixel),
+        "a PBR shape has its own"
+    );
+}
+
+/// Under EXTENDED_MATERIALS a projected type 11 reads its inner layer from t7. No layer reaches that type here, so it
+/// compiles without the projection and keeps the layer at t8, as CS does while it has no combined shader.
+#[test]
+fn a_multilayer_shape_keeps_its_inner_layer() {
+    let mut m = MaterialState::builtin_default();
+    m.slsf1 |= 1 << 23;
+    for (t, want) in [(0, true), (11, false)] {
+        m.shader_type = t;
+        for stage in [Stage::Pixel, Stage::Vertex] {
+            let d = defines(&perm_material(&m), stage, &["EXTENDED_MATERIALS"], true);
+            assert_eq!(names(&d).contains(&"PROJECTED_UV"), want, "type {t}: {d:?}");
+        }
+    }
+}
+
+/// CS gives the layer's glint only to a PBR shape without coat, hair or fuzz.
+#[test]
+fn a_coat_hair_or_fuzz_takes_no_projected_glint() {
+    for (bits, want) in [(0, true), (24, false), (27, false), (25, false)] {
+        let mut m = pbr();
+        if bits != 0 {
+            m.slsf2 |= 1 << bits;
+        }
+        let mut w = writer();
+        render3d::material::write_material(
+            &mut w,
+            &m,
+            &render3d::Bound::default(),
+            true,
+            Some((&snow(), &IDENT, false)),
+            false,
+        );
+        assert_eq!(flags(&w) & (1 << 12) != 0, want, "SLSF2.{bits}");
+    }
+}
+
 /// A synthetic layout with every field `write_projected` writes, one 16-byte register each (TextureProj: three).
 const FIELDS: &[(&str, u32)] = &[
     ("ProjectedUVParams", 16),
@@ -170,6 +233,11 @@ const FIELDS: &[(&str, u32)] = &[
     ("ParallaxOccData", 16),
     ("SparkleParams", 16),
     ("PBRFlags", 4),
+    ("ProjectedColorScale", 12),
+    ("ProjectedRoughness", 4),
+    ("ProjectedSpecularLevel", 4),
+    ("ProjectedGlintEnabled", 4),
+    ("ProjectedGlintParameters", 16),
     ("TextureProj", 48),
 ];
 
@@ -232,6 +300,19 @@ fn constants_from_layer() {
     write_projected(&mut v, &ash(), false, &IDENT);
     assert_eq!(floats(&v, "ProjectedUVParams"), [0.4, 0.0, 0.05, 0.5]);
     assert_eq!(floats(&v, "MaterialObjectRGBScale"), [0.0; 3]);
+    assert_eq!(floats(&v, "ProjectedColorScale"), [0.66, 0.63, 0.63]);
+    assert_eq!(floats(&v, "ProjectedRoughness"), [0.9]);
+    assert_eq!(floats(&v, "ProjectedSpecularLevel"), [0.04]);
+    assert_eq!(floats(&v, "ProjectedGlintEnabled"), [0.0]);
+    let mut g = writer();
+    write_projected(&mut g, &snow(), false, &IDENT);
+    assert_eq!(floats(&g, "ProjectedGlintEnabled")[0].to_bits(), 1);
+    let mut p = writer();
+    write_projected(&mut p, &snow(), true, &IDENT);
+    assert_eq!(
+        floats(&g, "ProjectedGlintParameters"),
+        floats(&p, "SparkleParams")
+    );
     assert_eq!(floats(&v, "ParallaxOccData"), [0.0; 4]);
 }
 
@@ -590,13 +671,13 @@ fn render_projected_tints_up_faces() {
         "grey without the layer: {off:?}"
     );
     assert!(
-        on[0] > off[0],
-        "brighter toward white × scale: {off:?} → {on:?}"
+        on[0] < off[0],
+        "darker, toward white × scale (0.66 is a gamma value: 0.40 under the quad's 0.5): {off:?} → {on:?}"
     );
     assert!(on[0] > on[2], "red over blue (0.66 vs 0.63): {on:?}");
     assert_eq!(
         r.draw_cb_floats(ShapeId(0), "MaterialObjectRGBScale"),
-        Some(vec![0.66, 0.63, 0.63])
+        Some(vec![0.66, 0.63, 0.63, -1.0])
     );
     // A load keeps the layer and its textures; the fallbacks are not load-report missing textures (R1 lists them).
     let rep = r.load_parsed(&parsed, &grey_textures);
@@ -689,11 +770,103 @@ fn render_projected_rotated_static_and_coat() {
     coat11.shader_type = 11;
     let (off, on) = off_on(up_quad(0, coat));
     println!("coat off {off:?} on {on:?}");
-    assert!(on[0] > off[0] && on[0] > on[2], "{off:?} → {on:?}");
+    assert!(on[0] < off[0] && on[0] > on[2], "{off:?} → {on:?}");
     // A type 11 coat (its MultiLayer floats load only for type 11; Note GZ3) draws the same.
     let (off11, on11) = off_on(up_quad(0, coat11));
     println!("type 11 coat off {off11:?} on {on11:?}");
     assert_eq!((off11, on11), (off, on));
+}
+
+/// CS 2 decodes the projected diffuse itself unless its format already does: an sRGB file and a plain one with the
+/// same bytes draw the same.
+#[test]
+fn render_projected_srgb_diffuse_is_decoded_once() {
+    let cache = tempfile::tempdir().unwrap();
+    let Some(mut r) = cs_renderer(cache.path()) else {
+        return;
+    };
+    let parsed = render3d::ParsedNif {
+        shapes: vec![up_quad(0, grey_pbr())],
+        ..Default::default()
+    };
+    let rep = r.load_parsed(&parsed, &grey_textures);
+    assert!(
+        rep.errors.is_empty() && rep.compile_errors.is_empty(),
+        "{rep:?}"
+    );
+    let (w, h) = (128, 128);
+    let off = centre(&r.render(&top_scene(), w, h).unwrap(), w, h);
+    let mut with = |srgb: bool| {
+        let bytes = common::dds_rgba8_dx10(1, 1, &[[188, 188, 188, 255]], srgb);
+        r.set_projected_layer(None, &|_| None);
+        r.set_projected_layer(Some(ash()), &|p| (p == DIFFUSE).then(|| bytes.clone()));
+        centre(&r.render(&top_scene(), w, h).unwrap(), w, h)
+    };
+    let (a, b) = (with(false), with(true));
+    println!("plain {a:?} sRGB {b:?}");
+    assert!(
+        (0..3).all(|c| (a[c] as i32 - b[c] as i32).abs() <= 1),
+        "{a:?} vs {b:?}"
+    );
+    assert!(a[0] + 20 < off[0], "the layer is drawn: {a:?} vs {off:?}");
+}
+
+/// An edit between a type the layer is PBR on and one it isn't changes the program.
+#[test]
+fn render_projected_type_edit_compiles_the_pbr_layer() {
+    let cache = tempfile::tempdir().unwrap();
+    let Some(mut r) = cs_renderer(cache.path()) else {
+        return;
+    };
+    let mut m = MaterialState::builtin_default();
+    let parsed = render3d::ParsedNif {
+        shapes: vec![up_quad(0, m.clone())],
+        ..Default::default()
+    };
+    r.set_projected_layer(Some(ash()), &|_| None);
+    r.load_parsed(&parsed, &grey_textures);
+    for t in [7, 0, 9, 13] {
+        m.shader_type = t;
+        assert_eq!(
+            r.set_material(ShapeId(0), m.clone(), &|_| None),
+            Ok(render3d::EditKind::Permutation),
+            "type {t}"
+        );
+    }
+}
+
+/// The layer's roughness reaches an ordinary mesh: a smooth one shines where a rough one does not.
+#[test]
+fn render_projected_is_pbr_on_an_ordinary_mesh() {
+    let cache = tempfile::tempdir().unwrap();
+    let Some(mut r) = cs_renderer(cache.path()) else {
+        return;
+    };
+    let mut m = MaterialState::builtin_default();
+    m.set_slot_raw(0, r"textures\test\grey.dds");
+    m.params.specular_strength = 0.0;
+    let mut scene = top_scene();
+    scene.dir_light.color = [0.4; 3];
+    let parsed = render3d::ParsedNif {
+        shapes: vec![up_quad(0, m)],
+        ..Default::default()
+    };
+    let (w, h) = (128, 128);
+    let mut with = |roughness: f32| {
+        r.set_projected_layer(Some(ProjectedLayer { roughness, ..ash() }), &|_| None);
+        let rep = r.load_parsed(&parsed, &grey_textures);
+        assert!(
+            rep.errors.is_empty() && rep.compile_errors.is_empty(),
+            "{rep:?}"
+        );
+        centre(&r.render(&scene, w, h).unwrap(), w, h)
+    };
+    let (smooth, rough) = (with(0.3), with(1.0));
+    println!("smooth {smooth:?} rough {rough:?}");
+    assert!(
+        smooth[0] as u32 > rough[0] as u32 + 3,
+        "{smooth:?} vs {rough:?}"
+    );
 }
 
 #[test]

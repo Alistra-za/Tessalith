@@ -18,8 +18,8 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_UNORDERED_ACCESS_VIEW_DESC_0, D3D11_USAGE_DEFAULT, D3D11_USAGE_IMMUTABLE,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN,
-    DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 
 /// The Lighting.hlsl register a NIF texture-set slot (0-based) is bound to, or `None` when this
@@ -197,11 +197,14 @@ fn create_texture(
     init: &[D3D11_SUBRESOURCE_DATA],
 ) -> Result<ID3D11Texture2D, String> {
     let mut t = None;
-    // SAFETY: `init` holds `MipLevels × ArraySize` entries whose pointers reference memory that outlives the
+    // SAFETY: `init` is empty (no data) or holds `MipLevels × ArraySize` entries whose pointers reference memory that outlives the
     // call (the caller's byte buffers).
     unsafe {
-        gpu.device
-            .CreateTexture2D(desc, Some(init.as_ptr()), Some(&mut t))
+        gpu.device.CreateTexture2D(
+            desc,
+            (!init.is_empty()).then_some(init.as_ptr()),
+            Some(&mut t),
+        )
     }
     .map_err(|e| gpu.fail("CreateTexture2D", e))?;
     t.ok_or_else(|| "CreateTexture2D returned no texture".to_string())
@@ -233,6 +236,42 @@ fn view_cube(format: DXGI_FORMAT, mips: u32) -> D3D11_SHADER_RESOURCE_VIEW_DESC 
     }
 }
 
+fn view_one_slice(fmt: DXGI_FORMAT) -> D3D11_SHADER_RESOURCE_VIEW_DESC {
+    D3D11_SHADER_RESOURCE_VIEW_DESC {
+        Format: fmt,
+        ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
+        Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
+            Texture2DArray: D3D11_TEX2D_ARRAY_SRV {
+                MostDetailedMip: 0,
+                MipLevels: 1,
+                FirstArraySlice: 0,
+                ArraySize: 1,
+            },
+        },
+    }
+}
+
+/// CS's height pyramids (t24) with only their slice 0, which every draw reads while `HeightPyramidSlices` is 0: each
+/// cell spans the whole height range, and the texel that names the source's size says 128x128
+/// (HeightPyramidCache.cpp).
+/// shortcut: parallax walks every height map in steps of 1/128 of the texture, so relief finer than that can be
+/// missed; build a real pyramid per texture (HeightPyramid.cs.hlsl) when a preview shows it.
+pub fn height_pyramids(gpu: &Gpu) -> Result<ID3D11ShaderResourceView, String> {
+    const W: usize = 192;
+    const H: usize = 128;
+    let mut texels = [0u8, 255].repeat(W * H);
+    let size = (127 * W + 129) * 2;
+    texels[size..size + 2].fill(7);
+    let init = D3D11_SUBRESOURCE_DATA {
+        pSysMem: texels.as_ptr() as _,
+        SysMemPitch: W as u32 * 2,
+        SysMemSlicePitch: 0,
+    };
+    let fmt = DXGI_FORMAT_R8G8_UNORM;
+    let t = create_texture(gpu, &tex_desc(W as u32, H as u32, 1, 1, fmt), &[init])?;
+    srv_from(gpu, &t.into(), &view_one_slice(fmt))
+}
+
 /// A resource of the right dimension for a reflected SRV of `kind`: a 1×1 2D texture, a 1×1 single-slice
 /// 2D array, a 2×2×6 cube (every texel `rgba`), or a 1-element zeroed (structured) buffer.
 pub fn default_srv(
@@ -254,19 +293,7 @@ pub fn default_srv(
         }
         SrvKind::Tex2DArray => {
             let t = create_texture(gpu, &tex_desc(1, 1, 1, 1, fmt), &[one])?;
-            let d = D3D11_SHADER_RESOURCE_VIEW_DESC {
-                Format: fmt,
-                ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
-                Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
-                    Texture2DArray: D3D11_TEX2D_ARRAY_SRV {
-                        MostDetailedMip: 0,
-                        MipLevels: 1,
-                        FirstArraySlice: 0,
-                        ArraySize: 1,
-                    },
-                },
-            };
-            srv_from(gpu, &t.into(), &d)
+            srv_from(gpu, &t.into(), &view_one_slice(fmt))
         }
         SrvKind::Cube => {
             // 2×2, not 1×1: under DYNAMIC_CUBEMAPS a 1×1 env cube black at mip 15 is CS's dynamic-cubemap marker
@@ -393,6 +420,30 @@ pub fn cube_rw(
     let t = create_texture(gpu, &d, &init)?;
     let v = srv_from(gpu, &t.clone().into(), &view_cube(format, mips))?;
     Ok((t, v))
+}
+
+/// An uninitialised RGBA16F texture a compute pass writes and a later one reads.
+pub fn rgba16f_rw(
+    gpu: &Gpu,
+    w: u32,
+    h: u32,
+) -> Result<(ID3D11ShaderResourceView, ID3D11UnorderedAccessView), String> {
+    let f = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    let mut d = tex_desc(w, h, 1, 1, f);
+    d.Usage = D3D11_USAGE_DEFAULT;
+    d.BindFlags |= D3D11_BIND_UNORDERED_ACCESS.0 as u32;
+    let t = create_texture(gpu, &d, &[])?;
+    let mut uav = None;
+    // SAFETY: `t` belongs to `gpu.device`; the out-pointer is a local.
+    unsafe {
+        gpu.device
+            .CreateUnorderedAccessView(&t, None, Some(&mut uav))
+    }
+    .map_err(|e| gpu.fail("CreateUnorderedAccessView", e))?;
+    Ok((
+        srv_from(gpu, &t.into(), &view_2d(f, 1))?,
+        uav.ok_or("CreateUnorderedAccessView returned no view")?,
+    ))
 }
 
 /// A `RWTexture2DArray` view of level `mip` of every slice of `t`.

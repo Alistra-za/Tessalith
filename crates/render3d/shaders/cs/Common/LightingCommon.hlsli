@@ -19,7 +19,10 @@ struct DirectContext
 	float3 lightColor;
 	float detailedShadow;
 	float softShadow;
+	float2 lightDisk;
 #if defined(TRUE_PBR)
+	float frontTransmissionVisibility;
+	float backTransmissionVisibility;
 	float3 coatWorldNormal;
 	float3 coatViewDir;
 	float3 coatLightDir;
@@ -51,9 +54,14 @@ struct IndirectLobeWeights
 {
 	float3 diffuse;
 	float3 specular;
+#if defined(TRUE_PBR)
+	float3 frontTransmission;
+	float3 backTransmission;
+#endif
 };
 
-#if defined(TRUE_PBR)
+#if defined(TRUE_PBR) || defined(PBR_MATO)
+#	include "Common/PBRMath.hlsli"
 #	if defined(GLINT)
 #		include "Common/Glints/Glints2023.hlsli"
 #	else
@@ -67,25 +75,25 @@ namespace Glints
 struct MaterialProperties
 {
 	float3 BaseColor;
+#if defined(TRUE_PBR) || defined(PBR_MATO) || defined(CS_SKIN_SHADING)
+	float3 DirectSpecularEnergyCompensation;
+#endif
 #if !defined(TRUE_PBR)
 	float Shininess;
 	float Glossiness;
 	float3 SpecularColor;
-#	if (defined(RIM_LIGHTING) || defined(SOFT_LIGHTING))
 	float3 rimSoftLightColor;
-#	endif
-#	if defined(BACK_LIGHTING)
 	float3 backLightColor;
-#	endif
 	float Roughness;
 	float3 F0;
+	// The PBR evaluators read AO, so every layout has it; Lighting.hlsl defaults it to 1.
+	float AO;
 #	if defined(CS_SKIN_SHADING)
 	float RoughnessSecondary;
 	float SecondarySpecIntensity;
 	float Curvature;
 	float Thickness;
 	float3 SubsurfaceColor;
-	float AO;
 	float FuzzRoughness;
 	float3 FuzzColor;
 	float FuzzWeight;
@@ -97,12 +105,17 @@ struct MaterialProperties
 	float3 F0;
 	float3 SubsurfaceColor;
 	float Thickness;
+	float SubsurfaceBalance;
+	float ThinSurfaceSpecularWeight;
 	float3 CoatColor;
 	float CoatStrength;
 	float CoatRoughness;
 	float3 CoatF0;
 	float3 FuzzColor;
 	float FuzzWeight;
+	float FuzzRoughness;
+#endif
+#if defined(TRUE_PBR) || defined(PBR_MATO)
 	float GlintScreenSpaceScale;
 	float GlintLogMicrofacetDensity;
 	float GlintMicrofacetRoughness;
@@ -110,7 +123,25 @@ struct MaterialProperties
 	Glints::GlintCachedVars GlintCache;
 	float Noise;
 #endif
+#if defined(TRUE_PBR)
+	PBR::FuzzLayer Fuzz;
+#endif
 };
+
+#if defined(PBR_MATO)
+struct ProjectedLayer
+{
+	MaterialProperties material;
+	float3 normal;
+	float weight;
+	float3 diffuse;
+	float3 specular;
+#	if defined(WETNESS_EFFECTS)
+	float3 wetNormal;
+	float wetRoughness;
+#	endif
+};
+#endif
 
 float ShininessToRoughness(float shininess)
 {

@@ -31,7 +31,6 @@ impl Default for CsSettings {
 /// Material-local CS features the preview compiles when loaded and not switched off (03 §3.2, C8): Info.ini
 /// name → define. A row whose installed-CS gate test (T-S5) fails is deleted here (C9).
 pub const PREVIEW_FEATURES: &[(&str, &str)] = &[
-    ("VanillaFresnel", "VANILLA_FRESNEL"),
     ("HairSpecular", "CS_HAIR"),
     ("Skin", "CS_SKIN"),
     ("ExtendedMaterials", "EXTENDED_MATERIALS"),
@@ -39,16 +38,21 @@ pub const PREVIEW_FEATURES: &[(&str, &str)] = &[
     // No master switch (Features/DynamicCubemaps.ini has only [Info]): loaded means on. Lighting and the deferred
     // composite get it together (D5 R1).
     ("DynamicCubemaps", "DYNAMIC_CUBEMAPS"),
+    // As in CS every shader gets it; only the skin code reads it (Note KL).
+    ("SubsurfaceScattering", "SSS"),
 ];
 
-/// The `Shaders/Features/*.ini` stems of the pinned CS (1.9.0 (AIO build 2026-10-03)): every feature counts as loaded in the
+/// The `Shaders/Features/*.ini` stems of the pinned CS (2.1.3): every feature counts as loaded in the
 /// bundled defaults. The test `feature_names_equal_the_pinned_features_folder` compares it with the folder.
 pub const FEATURE_NAMES: &[&str] = &[
+    "AtmosphericOptics",
     "CloudShadows",
     "CSEditor",
+    "DeveloperTools",
     "DynamicCubemaps",
     "Effects11",
     "ExponentialHeightFog",
+    "ExtendedHorizon",
     "ExtendedMaterials",
     "ExtendedTranslucency",
     "GrassCollision",
@@ -56,25 +60,20 @@ pub const FEATURE_NAMES: &[&str] = &[
     "GrassOptimizations",
     "HairSpecular",
     "HDRDisplay",
-    "HorizonFix",
     "ImageBasedLighting",
     "InteriorSun",
-    "InverseSquareLighting",
     "LightLimitFix",
     "LinearLighting",
     "LODBlending",
-    "NRD",
     "PerformanceOverlay",
     "PhysicalSky",
     "PostProcessing",
-    "PseudoSunBounce",
-    "RemoteControl",
-    "RenderDoc",
+    "ProceduralAurora",
+    "ProceduralSun",
+    "RealRain",
     "SceneManager",
     "Screenshot",
     "ScreenSpaceGI",
-    "ScreenSpacePointLightShadows",
-    "ScreenSpaceReflections",
     "ScreenSpaceShadows",
     "Skin",
     "Skylighting",
@@ -84,14 +83,16 @@ pub const FEATURE_NAMES: &[&str] = &[
     "TerrainHelper",
     "TerrainShadows",
     "TerrainVariation",
+    "TreeWind",
     "TruePBR",
     "UnifiedWater",
     "Upscaling",
-    "VanillaFresnel",
+    "ViewAtmosphere",
     "VolumetricLighting",
     "VolumetricShadows",
     "WaterEffects",
     "WetnessEffects",
+    "Wind",
 ];
 
 /// The preview's settings (Note GT3): the pinned CS's `SettingsDefault.json` from the embedded tree, with every
@@ -147,7 +148,6 @@ pub fn preview_defines(s: &CsSettings, features_on: bool) -> Vec<String> {
 /// The feature's own master switch is 0. Skin, ExtendedMaterials and ExtendedTranslucency have none.
 fn switched_off(s: &CsSettings, feature: &str) -> bool {
     let (section, key) = match feature {
-        "VanillaFresnel" => ("Vanilla Fresnel", "Enable"),
         "HairSpecular" => ("Hair Specular", "Enabled"),
         _ => return false,
     };
@@ -213,7 +213,6 @@ pub fn linear_lighting_on(s: &CsSettings, old_ll: bool, features_on: bool) -> bo
 const SECTIONS: &[Section] = &[
     ("Linear Lighting", "linearLightingSettings", &[]),
     ("Hair Specular", "hairSpecularSettings", &[]),
-    ("Vanilla Fresnel", "vanillaFresnelSettings", &[]),
     ("True PBR", "truePBRSettings", &[]),
     (
         "Extended Materials",
