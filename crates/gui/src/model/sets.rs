@@ -1610,7 +1610,7 @@ thread_local! {
     pub static LOCK_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// `view_reads`' value: slot, sub-type, waiting, game path, job key, the settled job's output.
+/// `view_reads`' value: slot, sub-type, waiting, game path, job key, the settled job's output, unreadable.
 pub(crate) type ViewReads<'a> = (
     Option<SlotKind>,
     Option<Subtype>,
@@ -1618,6 +1618,7 @@ pub(crate) type ViewReads<'a> = (
     Option<&'a str>,
     &'a str,
     Option<&'a std::ffi::OsStr>,
+    bool,
 );
 
 /// What the views read of an item besides its key and set: an item whose value of this is unchanged leaves its set's
@@ -1630,6 +1631,7 @@ pub(crate) type ViewReads<'a> = (
 /// `link_slots` reads the output path to find the set a `slotN` link names: `job_key`, and the settled job's output
 /// (`projected_slot`, ruling 3b-F45), whose spelling can change while the folded job key stays (a mapping
 /// removed between two spellings of one folder), so a moved output rebuilds the views and no link is carried.
+/// `unreadable` decides which missing-map warnings the view keeps (`drop_unreadable_maps`).
 /// `output_suffix` and `recipe_suffix` feed `engine_inputs` and the export blocks, not the views.
 pub(crate) fn view_reads(i: &TextureItem) -> ViewReads<'_> {
     (
@@ -1639,6 +1641,7 @@ pub(crate) fn view_reads(i: &TextureItem) -> ViewReads<'_> {
         i.job.as_ref().map(|j| j.game_path.as_str()),
         i.job_key.as_str(),
         i.job.as_ref().map(|j| j.output.as_os_str()),
+        i.unreadable,
     )
 }
 
@@ -1885,6 +1888,7 @@ fn base_view(m: &AppModel, root: &Path, s: &SetItem) -> SetView {
     v.recipes.clone_from(&s.recipes);
     v.slots = own_fills(m, &s.members);
     drop_supplied_missing_maps(m, &mut v);
+    drop_unreadable_maps(m, &mut v);
     v
 }
 
@@ -2000,6 +2004,52 @@ fn drop_supplied_missing_maps(m: &AppModel, v: &mut SetView) {
     };
     v.set_warnings
         .retain(|w| !missing_map_slot(w).is_some_and(|n| bits & (1 << (n - 1)) != 0));
+}
+
+/// Note RJ4: a missing-map warning goes when a file of the set that can't be read is that map by its name: the file's
+/// own row says what is wrong. Such a file has no job, so its type is what the engine suggests for its suffix, as for
+/// a kept DDS.
+fn drop_unreadable_maps(m: &AppModel, v: &mut SetView) {
+    use engine::suggest::{suggest, SuggestContext};
+    let Some(pick) = v.shader.as_ref().map(|p| p.shader) else {
+        return;
+    };
+    let mut unreadable = v
+        .members
+        .iter()
+        .filter(|k| m.item(k).is_some_and(|i| i.unreadable))
+        .peekable();
+    if unreadable.peek().is_none() {
+        return;
+    }
+    let set_suffixes = v.members.iter().filter_map(|k| read_suffix(m, k)).collect();
+    let maps: Vec<_> = unreadable
+        .map(|key| {
+            let suffix = read_suffix(m, key);
+            let subtype = suggest(&SuggestContext {
+                target: m.target,
+                suffix: suffix.as_deref(),
+                game_path: key,
+                set_suffixes: &set_suffixes,
+                alpha: engine::presets::AlphaContent::None,
+                is_float: false,
+                advanced_skin: pick == Shader::AdvancedSkin,
+                may_wait: false,
+            })
+            .first()
+            .map(|s| s.subtype);
+            (suffix, subtype)
+        })
+        .collect();
+    let spec = pick.spec_for(m.target);
+    v.set_warnings.retain(|w| {
+        w.code != Code::ShaderMissingMap
+            || !spec
+                .required
+                .iter()
+                .filter(|r| w.data["map"].as_str() == Some(r.label))
+                .any(|r| maps.iter().any(|(s, st)| r.matches(s.as_deref(), *st)))
+    });
 }
 
 /// The own file a numbered borrow reads, including the first kind when two kinds share a number.

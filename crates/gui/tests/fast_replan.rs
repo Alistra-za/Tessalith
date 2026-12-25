@@ -3123,3 +3123,33 @@ fn a_packed_hair_normal_keeps_its_source_analysis_after_either_plan_alone() {
         assert!(source_blue(&m) > 0.9, "settled");
     }
 }
+
+/// Note RJ4: a partial plan of a set with an unreadable normal doesn't bring its missing-map row back, and nor does the
+/// full plan. Catches a filter that only one of the two plan paths applies.
+#[test]
+fn an_unreadable_map_is_not_missing_after_a_partial_either() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |root| {
+        wall(root);
+        std::fs::write(root.join(WALL_N), b"not a png").unwrap();
+    });
+    let missing = |m: &AppModel| {
+        problems(m)
+            .iter()
+            .filter(|p| matches!(&p.at, At::Set { id, .. } if id == "landscape/wall"))
+            .filter(|p| p.text.contains(" needs "))
+            .count()
+    };
+    assert_eq!(missing(&m), 0, "the first full plan");
+    cutout(&mut m, WALL);
+    let (partials, full) = collect(&mut m, 1, 1);
+    deliver(&mut m, partials);
+    assert_eq!(
+        policy(&m, WALL),
+        Some(AlphaPolicy::Cutout),
+        "the partial landed"
+    );
+    assert_eq!(missing(&m), 0, "after the partial");
+    finish(&mut m, full);
+    assert_eq!(missing(&m), 0, "after the full plan");
+}

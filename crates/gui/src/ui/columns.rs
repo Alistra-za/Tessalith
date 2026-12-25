@@ -342,6 +342,27 @@ fn tile_text(
     lines.join("\n")
 }
 
+/// Note RJ4: in the picture's place of a file that can't be read. The reason is the tile's hover and its Problems row.
+fn cant_read(ui: &egui::Ui, box_: egui::Rect) {
+    let text = |pos, anchor, s: &str, font| {
+        ui.painter()
+            .text(pos, anchor, s, font, ui.visuals().text_color());
+    };
+    let c = box_.center();
+    text(
+        c,
+        egui::Align2::CENTER_BOTTOM,
+        "⚠",
+        egui::FontId::proportional(24.0),
+    );
+    text(
+        c,
+        egui::Align2::CENTER_TOP,
+        "Can't read",
+        egui::TextStyle::Small.resolve(ui.style()),
+    );
+}
+
 fn tile(
     ui: &mut egui::Ui,
     model: &mut AppModel,
@@ -388,7 +409,10 @@ fn tile(
                         ui.add(egui::Image::new(&t).fit_to_exact_size(egui::vec2(size, size)));
                     }
                     None => {
-                        ui.allocate_space(egui::vec2(size, size));
+                        let (_, box_) = ui.allocate_space(egui::vec2(size, size));
+                        if item.unreadable {
+                            cant_read(ui, box_);
+                        }
                     }
                 }
                 ui.add(egui::Label::new(egui::RichText::new(&item.name).small()).truncate());

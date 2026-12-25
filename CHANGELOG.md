@@ -54,6 +54,7 @@
 - The shortcut list (**F1**) shows a scroll bar, and its descriptions line up in one column.
 - **Failed only** and **Has warnings** in **Files** look like the other filter buttons and show how many files each lists.
 - The hover of a texture with an unknown suffix says to set its type. It named a command-line option.
+- A texture that can't be read shows a warning sign and **Can't read** on its tile, and its set no longer lists that same map as missing.
 
 ## 3.6.0
 

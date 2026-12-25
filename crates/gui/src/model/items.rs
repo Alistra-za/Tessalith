@@ -101,6 +101,8 @@ pub struct TextureItem {
     pub helper: Option<std::sync::Arc<HelperReport>>,
     /// Note GY5: the job waits for a type (`ResolvedJob::waits_for_type`); alone in its set, it has no set card.
     pub waiting: bool,
+    /// Note RJ4: the engine could not load this source file, which is why the item is `Failed`.
+    pub unreadable: bool,
 }
 
 impl TextureItem {
@@ -131,6 +133,7 @@ impl TextureItem {
             stamp: None,
             helper: None,
             waiting: false,
+            unreadable: false,
         }
     }
 
@@ -545,6 +548,9 @@ impl PlanView {
             items.push(TextureItem {
                 job_key: output_key(out_root, &f.output),
                 set_key: f.set.clone(),
+                // A source DDS that its own output would overwrite fails at the same stage; it reads.
+                unreadable: f.stage == engine::events::Stage::Load
+                    && !engine::dds::same_file(&f.path, &f.output),
                 ..TextureItem::inert(
                     key_of(root, &f.path),
                     f.path.clone(),

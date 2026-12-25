@@ -1,0 +1,123 @@
+//! Note RJ: what a tile of the Textures column shows for a file that can't be read, and for a name wider than the tile.
+use crate::support;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::Harness;
+use sdc_gui::model::bottom::{problems, At, Level};
+use sdc_gui::model::items::ItemStatus;
+use sdc_gui::model::AppModel;
+use std::path::Path;
+use support::*;
+
+/// `textures/clutter` with these good files (`_n` ones flat normals), and these that are no image.
+fn folder(dir: &Path, good: &[&str], broken: &[&str]) -> AppModel {
+    let c = dir.join("textures/clutter");
+    std::fs::create_dir_all(&c).unwrap();
+    for n in good {
+        if n.ends_with("_n.png") {
+            flat(&c.join(n));
+        } else {
+            colour(&c.join(n), 90);
+        }
+    }
+    for n in broken {
+        std::fs::write(c.join(n), b"not a png").unwrap();
+    }
+    opened_as_the_app(dir.join("textures"), dir.join("export"))
+}
+
+fn harness(m: AppModel) -> Harness<'static, AppModel> {
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1280.0, 800.0))
+        .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
+    h.run_steps(4);
+    h
+}
+
+/// The maps the Problems rows of the set `clutter/<stem>` call missing.
+fn missing(m: &AppModel, stem: &str) -> Vec<String> {
+    let id = format!("clutter/{stem}");
+    problems(m)
+        .iter()
+        .filter(|p| matches!(&p.at, At::Set { id: i, .. } if *i == id))
+        .filter_map(|p| {
+            Some(
+                p.text
+                    .split_once(" needs ")?
+                    .1
+                    .split_once(';')?
+                    .0
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+/// Note RJ4: the tile of a file that can't be read says so in its picture's place. Catches words on every failed or
+/// pictureless tile, and a tile told only by its red border.
+#[test]
+fn an_unreadable_file_says_so_on_its_tile() {
+    let d = tempfile::tempdir().unwrap();
+    let m = folder(d.path(), &["wall.png", "wall_n.png"], &["broken.png"]);
+    assert!(matches!(
+        m.item("clutter/broken.png").unwrap().status,
+        ItemStatus::Failed(_)
+    ));
+    let h = harness(m);
+    let name = h.get_by_label("broken.png").rect();
+    // The picture's box is above the name, as wide as the tile.
+    let size = h.state().prefs.tile;
+    let of = |name: eframe::egui::Rect| {
+        eframe::egui::Rect::from_min_max(
+            eframe::egui::pos2(name.center().x - size / 2.0, name.min.y - size),
+            eframe::egui::pos2(name.center().x + size / 2.0, name.min.y),
+        )
+    };
+    let text = painted_in(&h, of(name));
+    assert!(
+        text.contains('⚠') && text.contains("Can't read"),
+        "{text:?}"
+    );
+    let good = painted_in(&h, of(h.get_by_label("wall.png").rect()));
+    assert!(!good.contains("Can't read"), "{good:?}");
+}
+
+/// Note RJ4: the set doesn't also call the map missing that the unreadable file is; a map with no file in the set is
+/// still missing, and the file's own row still blocks. Catches a filter that drops every missing map of such a set, one
+/// that knows only the diffuse, and one that drops the file's own row.
+#[test]
+fn an_unreadable_file_is_not_also_a_missing_map() {
+    let d = tempfile::tempdir().unwrap();
+    let m = folder(
+        d.path(),
+        &["wall.png", "door_n.png", "plain.png"],
+        &[
+            "wall_n.png",
+            "door.png",
+            "both.png",
+            "both_n.png",
+            "lone.png",
+        ],
+    );
+    assert_eq!(missing(&m, "wall"), [""; 0], "its _n is there, unreadable");
+    assert_eq!(
+        missing(&m, "door"),
+        [""; 0],
+        "its diffuse is there, unreadable"
+    );
+    assert_eq!(missing(&m, "both"), [""; 0]);
+    assert_eq!(missing(&m, "lone"), ["_n"], "no _n is in the set");
+    assert_eq!(missing(&m, "plain"), ["_n"], "every file reads");
+    for f in ["wall_n", "door", "both", "both_n", "lone"] {
+        let key = format!("clutter/{f}.png");
+        let own: Vec<_> = problems(&m)
+            .iter()
+            .filter(|p| p.at == At::Texture(key.clone()))
+            .cloned()
+            .collect();
+        assert_eq!(own.len(), 1, "{key}: {own:?}");
+        assert!(own[0].level == Level::Blocks && own[0].text.starts_with("Failed: "));
+    }
+}
