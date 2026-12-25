@@ -47,7 +47,7 @@ fn the_bundle_holds_only_the_closure() {
         .map(str::to_string)
         .collect();
     assert_eq!(held, reached);
-    assert_eq!(held.len(), 58);
+    assert_eq!(held.len(), 71);
 }
 
 #[test]

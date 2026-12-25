@@ -1,17 +1,11 @@
 //! CS's specular irradiance chain (SpecularIrradianceCS.hlsl) on a [`Cube`]: a port of render3d's `hdri` chain with
 //! every f32 operation in the same order (Note NU4).
-use super::{cube_dir, dir_at, sample, Cube};
+use super::{cube_dir, sample, Cube};
 use crate::image::Rgba32F;
 use std::f32::consts::{PI, TAU};
 
 /// Unit direction of texel `(x, y)` of a face of `n` texels: the function a chain is driven by.
 pub type DirFn<'a> = &'a (dyn Fn(usize, u32, u32, u32) -> [f32; 3] + Sync);
-
-/// CS's getSamplingVector takes the texel's corner (`ThreadID / size`, no + 0.5), Note GM2. render3d's chain uses it;
-/// [`specular_chain`] and [`prefilter_cube`] use texel centres so a blurred mip 0 does not shift half a texel.
-pub fn corner_dir(face: usize, x: u32, y: u32, n: u32) -> [f32; 3] {
-    dir_at(face, x as f32 / n as f32, y as f32 / n as f32)
-}
 
 /// 2x2 box mips of one `size`² face down to 1x1, mip 0 included (render3d's `hdri::mip_chain`). Panics unless
 /// `size` is a power of two and `face` holds `size`² texels. Note NU4.
@@ -75,7 +69,7 @@ pub fn specular_chain(base: &Cube) -> Vec<Cube> {
     specular_chain_with(base, &cube_dir)
 }
 
-/// [`specular_chain`] with its own texel direction, e.g. [`corner_dir`] for render3d's chain.
+/// [`specular_chain`] with its own texel direction.
 pub fn specular_chain_with(base: &Cube, dir: DirFn) -> Vec<Cube> {
     let src = box_chain(base);
     // Solid angle of one mip-0 texel.

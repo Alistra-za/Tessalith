@@ -81,8 +81,7 @@ fn bundled_defaults_give_the_expected_defines() {
             "DYNAMIC_CUBEMAPS",
             "ENABLE_LL",
             "EXTENDED_MATERIALS",
-            "EXTENDED_TRANSLUCENCY",
-            "VANILLA_FRESNEL"
+            "EXTENDED_TRANSLUCENCY"
         ]
     );
     assert!(linear_lighting_on(s, false, true));
@@ -144,7 +143,6 @@ fn preview_defines_follow_loaded_and_switches() {
     assert_eq!(preview_defines(&CsSettings::default(), true), ["ENABLE_LL"]);
     let mut off = s.clone();
     off.merged.get_mut("Hair Specular").unwrap()["Enabled"] = 0.into();
-    off.merged.get_mut("Vanilla Fresnel").unwrap()["Enable"] = 0.into();
     off.linear_lighting = false;
     assert_eq!(
         preview_defines(&off, true),

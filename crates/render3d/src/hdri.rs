@@ -173,7 +173,7 @@ pub fn mip_chain(face: &[[f32; 4]], size: u32) -> Result<Vec<Vec<[f32; 4]>>, Str
 /// CS's specular irradiance chain (Dynamic Cubemaps, SpecularIrradianceCS.hlsl), per face, per level: mip 0 as given,
 /// mip L the GGX prefilter of the cube at roughness L / (levels − 1) (L/8 at 256², which Lighting.hlsl reads back as
 /// `level = roughness × 8`), 16 Hammersley samples with mip-filtered importance sampling from the [`mip_chain`], at
-/// the texel corner (CS's getSamplingVector, Note GM2).
+/// the texel's centre as CS does since 2.0 (`GetCubemapSamplingVector`).
 /// A box chain alone kept bright lights sharp at the rough mips: oily streaks on rough skin (owner 2026-11-02).
 /// Err unless `size` is a power of two and every face is `size²` texels. Delegates to `texcore::cube::ggx` (Note NU4).
 pub fn specular_chain(
@@ -194,7 +194,7 @@ pub fn specular_chain(
         }),
     };
     let mut out: [Vec<Vec<[f32; 4]>>; 6] = Default::default();
-    for level in ggx::specular_chain_with(&cube, &ggx::corner_dir) {
+    for level in ggx::specular_chain(&cube) {
         for (o, face) in out.iter_mut().zip(level.faces) {
             o.push(face.px);
         }

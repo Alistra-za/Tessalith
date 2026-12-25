@@ -401,7 +401,7 @@ pub fn rows<const R: usize>(m: &[[f32; 4]; R]) -> Vec<f32> {
 }
 
 /// Feature settings the engine uploads in `SharedData::FeatureData` (b6) that the Lighting PS reads without
-/// any feature define (linear-lighting multipliers in `Color::DirectionalLight/Ambient`, vanilla Fresnel,
+/// any feature define (linear-lighting multipliers in `Color::DirectionalLight/Ambient`,
 /// TruePBR micro-shadows) plus the CS Skin / Hair blocks for when those features are compiled. Values from
 /// `state_6544.json` (frame11178).
 ///

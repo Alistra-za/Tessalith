@@ -30,6 +30,8 @@ pub const PBR_HAIR_MARSCHNER: u32 = 1024;
 pub const PBR_GLINT: u32 = 2048;
 /// CS `PBR::Flags::ProjectedGlint` (PBRMath.hlsli:35): the MATO layer's glint, set by [`write_projected`].
 pub const PBR_PROJECTED_GLINT: u32 = 4096;
+pub const PBR_FOLIAGE: u32 = 8192;
+pub const PBR_THIN_SURFACE: u32 = 16384;
 
 /// The MATO layer's glint (CS PBR material-object JSON `glint*` keys, Note GG).
 #[derive(Debug, Clone, PartialEq)]
@@ -161,7 +163,7 @@ pub fn remapped_glint(slsf2: u32) -> bool {
 /// ```text
 /// SLSF2.24 (MLP): TwoLayer; +InterlayerParallax if .25; +CoatNormal if .27; +ColoredCoat if .30
 /// elif .27 (Back): HairMarschner
-/// else: Subsurface if .26; Fuzz if .25, else Glint if .12
+/// else: ThinSurface if .21; Foliage if .30; Subsurface if .26; Fuzz if .25, else Glint if .12
 /// t6 → HasEmissive, t4 → HasDisplacement, t12 → HasFeatures0, t9 → HasFeatures1 (only when in `bound`)
 /// ```
 /// Capture oracle: Arch_Eye_Moisture ev6721 = 428 (answers.md Q1.3).
@@ -185,6 +187,12 @@ pub fn pbr_flags(m: &MaterialState, bound: &Bound) -> u32 {
     } else if bit(f2, 27) {
         f |= PBR_HAIR_MARSCHNER;
     } else {
+        if bit(f2, 21) {
+            f |= PBR_THIN_SURFACE;
+        }
+        if bit(f2, 30) {
+            f |= PBR_FOLIAGE;
+        }
         if bit(f2, 26) {
             f |= PBR_SUBSURFACE;
         }
@@ -222,9 +230,11 @@ pub fn pbr_bit_meaning(slsf2: u32, bit_no: u32) -> Option<&'static str> {
         27 if mlp => "Coat normal",
         27 => "Hair (Marschner)",
         30 if mlp => "Coloured coat",
+        30 if !back => "Foliage",
+        21 if !mlp && !back => "Thin surface",
         26 if !mlp && !back => "Subsurface",
         12 if !mlp && !soft && !back => "Glint",
-        12 | 25 | 26 | 30 => NONE,
+        12 | 21 | 25 | 26 | 30 => NONE,
         _ => return None,
     })
 }
@@ -420,11 +430,15 @@ pub fn write_material(
     } else {
         write_trailer(w, p, bound.regs.contains(&5));
     }
-    w.set(
-        "LightingEffectParams",
-        &[p.lighting_effect_1, p.lighting_effect_2, 0.0, 0.0],
-    );
-    w.set("MaterialObjectRGBScale", &[1.0, 1.0, 1.0]);
+    let effects = match pbr {
+        // CS's defaults: the back's share of the subsurface light, then the thin surface's specular in front and behind
+        // and its roughness scale behind.
+        true => [0.75, 0.5, 0.5, 1.0],
+        false => [p.lighting_effect_1, p.lighting_effect_2, 0.0, 0.0],
+    };
+    w.set("LightingEffectParams", &effects);
+    // The last one is the fuzz's roughness: negative takes the surface's, 0 would be a mirror.
+    w.set("MaterialObjectRGBScale", &[1.0, 1.0, 1.0, -1.0]);
     // EmitColor: "sRGB by default, linear if LL on" (iLH ~2595).
     // - Vanilla (P0 rule): only Own_Emit (SLSF1.22) shapes get the NIF colour × multiple [Inference: every
     //   captured vanilla EmitColor was 0].

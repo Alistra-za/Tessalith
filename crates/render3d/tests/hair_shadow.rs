@@ -373,11 +373,11 @@ fn no_reader_shapes() -> Vec<ParsedShape> {
 const NO_READER_SHA256: [(bool, &str); 2] = [
     (
         false,
-        "4adf4caacc47499dfdee73214c9df0d57ce2c368bca80ad9954fe0cb518ee047",
+        "e30e463e1c5746333e0a192c89e1f5a1eecff5b5f5cc71ecf26375ac2b3f9cda",
     ),
     (
         true,
-        "d5f961c359f7261080841ce326ccde9369b2513ee8663bf7da2a7c492280084f",
+        "cac51f6d205ecf5713643ad728adb842de2b152b6d30dccd882439f08fde8f35",
     ),
 ];
 

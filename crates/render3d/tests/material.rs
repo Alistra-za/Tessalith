@@ -5,9 +5,9 @@ use render3d::cbuffer::CbWriter;
 use render3d::compile::{CbLayout, CbVar, VarKind};
 use render3d::material::{
     pbr_flags, perm_material, remapped_glint, write_material, Bound, PBR_COAT_NORMAL,
-    PBR_COLORED_COAT, PBR_FUZZ, PBR_GLINT, PBR_HAIR_MARSCHNER, PBR_HAS_DISPLACEMENT,
+    PBR_COLORED_COAT, PBR_FOLIAGE, PBR_FUZZ, PBR_GLINT, PBR_HAIR_MARSCHNER, PBR_HAS_DISPLACEMENT,
     PBR_HAS_EMISSIVE, PBR_HAS_FEATURES0, PBR_HAS_FEATURES1, PBR_INTERLAYER_PARALLAX,
-    PBR_SUBSURFACE, PBR_TWO_LAYER,
+    PBR_SUBSURFACE, PBR_THIN_SURFACE, PBR_TWO_LAYER,
 };
 use render3d::permutation::{defines, Stage};
 use render3d::scene::srgb_to_linear;
@@ -88,8 +88,15 @@ fn pbr_flags_branch_table() {
             PBR_TWO_LAYER,
             "two layer excludes subsurface/glint",
         ),
-        (&[21], 0, "SLSF2.21 is not glint"),
-        (&[30], 0, "Effect_Lighting alone"),
+        (&[21], PBR_THIN_SURFACE, "SLSF2.21 is not glint"),
+        (&[30], PBR_FOLIAGE, "Effect_Lighting without a coat"),
+        (
+            &[21, 30, 26, 25],
+            PBR_THIN_SURFACE | PBR_FOLIAGE | PBR_SUBSURFACE | PBR_FUZZ,
+            "a leaf with everything",
+        ),
+        (&[27, 21, 30], PBR_HAIR_MARSCHNER, "hair is no thin surface"),
+        (&[24, 21], PBR_TWO_LAYER, "a coat is no thin surface"),
     ];
     for (bits, want, what) in rows {
         assert_eq!(pbr_flags(&pbr(bits), &none), *want, "{what}");
@@ -157,6 +164,8 @@ const FIELDS: &[(&str, u32)] = &[
     ("EnvmapData", 16),
     ("EmitColor", 12),
     ("emissiveMult", 4),
+    ("MaterialObjectRGBScale", 16),
+    ("LightingEffectParams", 16),
 ];
 
 fn writer() -> CbWriter {
@@ -196,6 +205,21 @@ fn written(m: &MaterialState, regs: &[u32], linear_lighting: bool) -> CbWriter {
     let mut w = writer();
     write_material(&mut w, m, &bound(regs), linear_lighting, None, false);
     w
+}
+
+/// CS 2 reads the fuzz's own roughness (negative: the surface's) and the thin surface's values from inputs that 1.9 had
+/// for other things; these are its defaults for a mesh that names none.
+#[test]
+fn a_pbr_shape_takes_the_defaults_of_cs_2() {
+    let mut m = pbr(&[25]);
+    m.params.lighting_effect_1 = 0.85;
+    m.params.lighting_effect_2 = 0.2;
+    let w = written(&m, &[], true);
+    assert_eq!(floats(&w, "MaterialObjectRGBScale"), [1.0, 1.0, 1.0, -1.0]);
+    assert_eq!(floats(&w, "LightingEffectParams"), [0.75, 0.5, 0.5, 1.0]);
+    m.slsf2 = 0;
+    let w = written(&m, &[], true);
+    assert_eq!(floats(&w, "LightingEffectParams"), [0.85, 0.2, 0.0, 0.0]);
 }
 
 #[test]
@@ -463,7 +487,7 @@ fn pipe_reads_alpha_and_shader_flags() {
 #[test]
 fn pbr_bit_meaning_agrees_with_pbr_flags() {
     use render3d::pbr_bit_meaning;
-    const BITS: [u32; 6] = [12, 24, 25, 26, 27, 30];
+    const BITS: [u32; 7] = [12, 21, 24, 25, 26, 27, 30];
     // Meaning -> the pbr_flags bit it must set (None: "No effect with PBR").
     let feature = |s: &str| match s {
         "Two-layer coat" => PBR_TWO_LAYER,
@@ -474,11 +498,13 @@ fn pbr_bit_meaning_agrees_with_pbr_flags() {
         "Coloured coat" => PBR_COLORED_COAT,
         "Subsurface" => PBR_SUBSURFACE,
         "Glint" => PBR_GLINT,
+        "Thin surface" => PBR_THIN_SURFACE,
+        "Foliage" => PBR_FOLIAGE,
         "No effect with PBR" => 0,
         other => panic!("{other}"),
     };
-    for mask in 0..64u32 {
-        let on: Vec<u32> = (0..6)
+    for mask in 0..128u32 {
+        let on: Vec<u32> = (0..7)
             .filter(|i| mask >> i & 1 != 0)
             .map(|i| BITS[i])
             .collect();

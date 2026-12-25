@@ -962,7 +962,7 @@ fn a_composite_rebuild_clears_the_feature_values() {
     let fewer = |r: &Renderer| {
         r.features()
             .iter()
-            .filter(|f| f.as_str() != "VANILLA_FRESNEL")
+            .filter(|f| f.as_str() != "EXTENDED_TRANSLUCENCY")
             .cloned()
             .collect::<Vec<_>>()
     };
@@ -996,7 +996,7 @@ const PIN_COMPOSITE: &str = r#"
 #	error CSHADER is not defined
 #endif
 struct PinLinear { float ambientMult; float diffuseGamma; float pointLightMult; };
-struct PinFresnel { uint Enable; float MinF0; };
+struct PinPbr { uint EnableMicroShadows; float MicroShadowStrength; };
 struct PinHair { bool Enabled; float HairGlossiness; };
 cbuffer SharedData : register(b5)
 {
@@ -1026,7 +1026,7 @@ cbuffer PinGeometry : register(b2)
 cbuffer FeatureData : register(b6)
 {
 	PinLinear linearLightingSettings;
-	PinFresnel vanillaFresnelSettings;
+	PinPbr truePBRSettings;
 	PinHair hairSpecularSettings;
 };
 RWTexture2D<float4> MainRW : register(u0);
@@ -1042,7 +1042,7 @@ RWTexture2D<float4> MainRW : register(u0);
 	a += ShadowLightMaskSelect;
 	a += DirectionalAmbient[0] + DirectionalAmbient[1] + DirectionalAmbient[2] + AmbientSHR + AmbientSHG + AmbientSHB;
 	a.x += linearLightingSettings.ambientMult + linearLightingSettings.diffuseGamma + linearLightingSettings.pointLightMult;
-	a.y += vanillaFresnelSettings.Enable + vanillaFresnelSettings.MinF0;
+	a.y += truePBRSettings.EnableMicroShadows + truePBRSettings.MicroShadowStrength;
 	a.z += hairSpecularSettings.Enabled + hairSpecularSettings.HairGlossiness;
 	// The write_static constants reach only a.w, which the pixel pin does not store.
 	a.w += DynamicResolutionParams2.x + DynamicResolutionParams2.w + InInterior;
@@ -1140,7 +1140,7 @@ fn the_composite_writes_what_the_scene_writes_by_name() {
         ("DynamicResolutionParams2", Float),
         ("InInterior", Uint),
         ("linearLightingSettings.ambientMult", Float),
-        ("vanillaFresnelSettings.Enable", Uint),
+        ("truePBRSettings.EnableMicroShadows", Uint),
         ("hairSpecularSettings.Enabled", Bool),
     ] {
         assert!(vars.contains(&(name, kind)), "{name} {kind:?} is reflected");
@@ -1183,8 +1183,8 @@ fn the_composite_pixels_do_not_change() {
     assert_eq!(got, [PIN_CENTRE, PIN_CORNER]);
 }
 
-const PIN_CENTRE: [u32; 4] = [1076035584, 1066934272, 1074397184, 1065353216];
-const PIN_CORNER: [u32; 4] = [1075937280, 1066319872, 1074749440, 1065353216];
+const PIN_CENTRE: [u32; 4] = [1076035584, 1067016192, 1074397184, 1065353216];
+const PIN_CORNER: [u32; 4] = [1075937280, 1066401792, 1074749440, 1065353216];
 
 /// H17: a lit deferred frame with an active composite and an HDRI integrates the ambient once, for the frame's own
 /// light values. Before: once there plus once per cbuffer the composite reflects (the stand-in reflects one, so 2,
