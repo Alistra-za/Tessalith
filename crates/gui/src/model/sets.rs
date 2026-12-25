@@ -698,12 +698,13 @@ pub enum JsonFile<'a> {
 }
 
 impl JsonFile<'_> {
-    /// Whether this fills `kind`'s row: a fill of that kind, a link on that row, or a typed path on its game slot.
+    /// Whether this fills `kind`'s row: a fill of that kind, a link on that row, or a typed path or a link whose texture
+    /// is gone (so nobody knows its kind) on its game slot.
     pub fn fills(&self, kind: SlotKind) -> bool {
         match self {
             JsonFile::Fill(k, _) => *k == kind,
-            JsonFile::Linked(_, l) | JsonFile::Broken(_, l) => l.row == Some(kind),
-            JsonFile::External(n) => kind.game_slot() == Some(*n),
+            JsonFile::Linked(_, l) => l.row == Some(kind),
+            JsonFile::Broken(n, _) | JsonFile::External(n) => kind.game_slot() == Some(*n),
         }
     }
 }
@@ -1641,7 +1642,7 @@ thread_local! {
     pub static LOCK_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// `view_reads`' value: slot, sub-type, waiting, game path, job key, the settled job's output, unreadable.
+/// `view_reads`' value: slot, sub-type, waiting, game path, job key, the settled job's output, unreadable, written.
 pub(crate) type ViewReads<'a> = (
     Option<SlotKind>,
     Option<Subtype>,
@@ -1649,6 +1650,7 @@ pub(crate) type ViewReads<'a> = (
     Option<&'a str>,
     &'a str,
     Option<&'a std::ffi::OsStr>,
+    bool,
     bool,
 );
 
@@ -1664,6 +1666,7 @@ pub(crate) type ViewReads<'a> = (
 /// removed between two spellings of one folder), so a moved output rebuilds the views and no link is carried.
 /// `unreadable` decides which missing-map warnings the view keeps (`drop_unreadable_maps`).
 /// `output_suffix` and `recipe_suffix` feed `engine_inputs` and the export blocks, not the views.
+/// `link_slots` takes a file that is not written (`writes_own_output`) for no texture a slot can name.
 pub(crate) fn view_reads(i: &TextureItem) -> ViewReads<'_> {
     (
         slot_of(i),
@@ -1673,6 +1676,7 @@ pub(crate) fn view_reads(i: &TextureItem) -> ViewReads<'_> {
         i.job_key.as_str(),
         i.job.as_ref().map(|j| j.output.as_os_str()),
         i.unreadable,
+        writes_own_output(i),
     )
 }
 
@@ -3307,6 +3311,9 @@ pub(super) fn lock_refusal(v: &SetView, slot: Option<SlotKind>) -> Result<(), St
 pub const PLAN_AGAIN: &str = "The plan must run again first.";
 /// Why an edit that reads the plan is off while a plan or a scan-database read is out.
 const STILL_PLANNING: &str = "Tessalith is still planning. Try again in a moment.";
+
+/// Note RG4: why a slot takes no file of the project.
+const NO_SLOT_LINKS: &str = "This set's slot_links in sdc-project.toml is not a table, so the slot could not follow the file. Remove that line first.";
 
 /// The view whose members list `item` (`AppModel::set_of_item`'s lookup, borrowed).
 fn view_with_member<'a>(views: &'a [SetView], item: &str) -> Option<&'a SetView> {
@@ -5736,9 +5743,16 @@ impl AppModel {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        // Note RG: the slot rule reads the plan before the batch, whose own writes then unsettle it.
+        // Note RG: the slot rule reads the plan before the batch, whose own writes then unsettle it. A slot it refuses
+        // refuses the whole batch, so none of it is half written.
         if edits.iter().any(|(k, _)| game_slot_key(k).is_some()) {
-            if let Err(why) = self.slot_write_wait() {
+            let paths = edits.iter().filter(|(k, _)| game_slot_key(k).is_some());
+            let mut sources = paths.filter_map(|(_, v)| v.as_ref()?.as_str().map(strip_lead));
+            let ready = self.slot_write_wait();
+            let ready = ready.and_then(|()| {
+                sources.try_for_each(|p| self.can_follow(set, self.source_at(p).as_ref()))
+            });
+            if let Err(why) = ready {
                 return self.slot_write_refused(why);
             }
         }
@@ -5812,6 +5826,23 @@ impl AppModel {
         }
     }
 
+    /// Note RG3: what a slot follows when `path` is written there: the texture written at that path, when it is one.
+    fn source_at(&self, path: &str) -> Option<SlotSource> {
+        match sources_at(self, path).as_slice() {
+            [one] => Some(one.clone()),
+            _ => None,
+        }
+    }
+
+    /// Note RG4: refused when set `set` can't store that a slot follows `source`: the path alone would go out of date.
+    fn can_follow(&self, set: &str, source: Option<&SlotSource>) -> Result<(), String> {
+        let can = |d: &crate::sets_doc::SetsDoc| d.can_link(set);
+        if source.is_none() || self.sets_doc.as_ref().is_none_or(can) {
+            return Ok(());
+        }
+        Err(NO_SLOT_LINKS.into())
+    }
+
     /// A refused slot write of a caller with no place of its own for the reason.
     fn slot_write_refused(&mut self, why: String) {
         self.status_line.clone_from(&why);
@@ -5822,7 +5853,7 @@ impl AppModel {
     /// Note RG4: the one write of a game slot's `slotN`: its string (`""` clears, `None` removes it) and the texture it
     /// follows, as one undo step. A `source` of `None` looks the string up: it follows the texture written there when
     /// exactly one is, and stays text otherwise. Writing what the slot already follows is no edit. The caller has asked
-    /// `slot_write_wait`.
+    /// `slot_write_wait`. Refused, with nothing written, when the set can't store the texture (`can_follow`).
     fn write_slot(
         &mut self,
         set: &str,
@@ -5831,7 +5862,7 @@ impl AppModel {
         source: Option<SlotSource>,
         merge: Option<String>,
         replan: bool,
-    ) {
+    ) -> Result<(), String> {
         let named = path.as_deref().filter(|p| !p.is_empty());
         let now = named.and_then(|_| self.view_of(set)).and_then(|v| {
             let whole = v.linked.get(&n).is_none_or(|l| l.broken.is_none());
@@ -5845,12 +5876,10 @@ impl AppModel {
             })
         };
         if named.is_some_and(kept) {
-            return;
+            return Ok(());
         }
-        let source = source.or_else(|| match sources_at(self, named?).as_slice() {
-            [one] => Some(one.clone()),
-            _ => None,
-        });
+        let source = source.or_else(|| self.source_at(named?));
+        self.can_follow(set, source.as_ref())?;
         let id = set.to_string();
         self.edit_docs(&format!("Change slot{n}"), merge, replan, move |_, d| {
             d.set_slot(&id, n, path.as_deref(), source.as_ref())
@@ -5859,10 +5888,11 @@ impl AppModel {
         if !replan {
             self.replan_if_unsettled();
         }
+        Ok(())
     }
 
     /// A JSON value of set `set`. Material values do not plan; match fields do (P7). A game slot's command goes by the
-    /// one rule for it (`write_slot`, Note RG4); while the plan is not settled it is refused, with the reason in Messages.
+    /// one rule for it (`write_slot`, Note RG4); what the rule refuses changes nothing, with the reason in Messages.
     pub fn set_json_value(&mut self, set: &str, key: &str, v: Option<Value>) {
         if !self.sets_editable() {
             return;
@@ -5885,7 +5915,10 @@ impl AppModel {
                 }
             }
             let path = v.and_then(|v| v.as_str().map(str::to_string));
-            return self.write_slot(set, n, path, None, merge, false);
+            if let Err(why) = self.write_slot(set, n, path, None, merge, false) {
+                self.slot_write_refused(why);
+            }
+            return;
         }
         let (set, k) = (set.to_string(), key.to_string());
         self.edit_docs(&format!("Change {key}"), merge, replan, move |_, d| {
@@ -5977,8 +6010,7 @@ impl AppModel {
                 Some(p.replace('/', "\\"))
             }
         };
-        self.write_slot(set, slot, path, source, None, replan);
-        Ok(())
+        self.write_slot(set, slot, path, source, None, replan)
     }
 
     /// Item 17 (DECISIONS AG98): files dropped from Explorer on slot card `slot` of set `set`. The first file, when it
@@ -6183,11 +6215,14 @@ pub fn fill_proposals(m: &AppModel, set: &str) -> Vec<FillProposal> {
         .collect()
 }
 
-/// Whether `item` writes an output of its own: it has a job and is neither a raw packing source nor a helper. A
-/// record-only slot (`_s` backlight, env mask, cubemap) has no `slot_of` but writes a file like any other, so the
-/// output key must not depend on the slot.
+/// Whether `item` writes an output of its own: it has a job and is neither a raw packing source (packed, or a raw map
+/// nothing packs: a DDS one never is) nor a helper. A record-only slot (`_s` backlight, env mask, cubemap) has no
+/// `slot_of` but writes a file like any other, so the output key must not depend on the slot.
 pub(crate) fn writes_own_output(item: &TextureItem) -> bool {
-    item.job.is_some()
+    use engine::policy::JobStatus;
+    let written =
+        |j: &engine::policy::ResolvedJob| !matches!(j.status, JobStatus::PackingInput { .. });
+    item.job.as_ref().is_some_and(written)
         && !matches!(item.status, ItemStatus::PackedInto(_))
         && item.kind != ItemKind::Helper
 }

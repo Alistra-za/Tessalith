@@ -2574,7 +2574,7 @@ fn leaf(m: &AppModel) -> SetView {
     views(m).iter().find(|v| v.id == LEAF).unwrap().clone()
 }
 
-fn block_texts(m: &AppModel) -> Vec<String> {
+pub(crate) fn block_texts(m: &AppModel) -> Vec<String> {
     sdc_gui::model::pbr_export::export_blocks(m)
         .iter()
         .map(|i| i.text.clone())
@@ -4311,6 +4311,56 @@ fn the_output_index_holds_where_each_file_is_written() {
                 m.export.notes.join("\n")
             );
         }
+    }
+}
+
+/// Note RG6: what an earlier export left is evidence that a path has its file, wherever that export wrote it: straight
+/// under the export folder, or under a mod's own `textures` folder. Also when the project writes nothing there now.
+#[test]
+fn a_file_an_earlier_export_left_is_not_reported_missing() {
+    for (name, folder) in [
+        ("output mapped to another folder", ""),
+        (r"output mapped under mod_a\textures", "mod_a"),
+    ] {
+        let layout = LAYOUTS.iter().find(|l| l.name == name).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let mut m = layout_project(d.path(), layout);
+        export_through(&mut m);
+        assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+        let real = layout.real.unwrap();
+        let left = m.export_root().join(folder).join(real);
+        assert!(left.is_file(), "{name}: premise: {}", left.display());
+        // The next project of this folder writes that name somewhere else, straight under the export folder.
+        let export = m.export_root();
+        drop(m);
+        std::fs::remove_file(d.path().join(layout.files[0])).unwrap();
+        let new = Layout {
+            files: &["textures/k/new.png"],
+            toml: "",
+            ..*layout
+        };
+        let stem = layout.out_name.trim_end_matches(".dds");
+        let mut m = layout_project(d.path(), &new);
+        assert_eq!(m.export_root(), export, "{name}: premise");
+        m.edit_docs("Name", None, true, |_, s| {
+            s.set_output_name("textures/k/new", Some(stem))
+        });
+        settle(&mut m);
+        m.set_slot_command(CONSUMER, 8, SlotCommand::Path(real.into()))
+            .unwrap();
+        settle(&mut m);
+        crate::slot_follow::scan(&mut m, d.path(), true, &[]);
+        let rows = crate::slot_follow::no_file_rows(&m);
+        assert_eq!(rows, [""; 0], "{name}: the file is there");
+        std::fs::remove_file(&left).unwrap();
+        crate::slot_follow::scan(
+            &mut m,
+            d.path(),
+            true,
+            &[("textures/z/z.dds", d.path(), true)],
+        );
+        let rows = crate::slot_follow::no_file_rows(&m);
+        assert_eq!(rows.len(), 1, "{name}: gone: {rows:?}");
     }
 }
 

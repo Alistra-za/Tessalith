@@ -369,6 +369,12 @@ pub(super) fn link_slots(m: &AppModel, views: &mut [SetView]) {
     set_features(m, views);
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// Item keys folded on this thread to find a followed file by a key that differs in case.
+    pub static KEYS_FOLDED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// The texture a `slotN` follows: the view that holds it, its item key and the game path it is written to.
 struct Followed {
     view: usize,
@@ -391,10 +397,20 @@ fn follow(m: &AppModel, views: &[SetView]) -> Vec<BTreeMap<u8, Result<Followed, 
             holder.entry(k).or_insert(i);
         }
     }
+    // A key written by hand can differ in case. One pass over the items serves every slot whose exact key is gone.
+    let folded: std::cell::OnceCell<HashMap<String, &TextureItem>> = Default::default();
+    let by_fold = || {
+        let mut all = HashMap::with_capacity(m.items.len());
+        for i in &m.items {
+            #[cfg(feature = "test-hooks")]
+            KEYS_FOLDED.with(|c| c.set(c.get() + 1));
+            all.entry(fold_id(&i.key)).or_insert(i);
+        }
+        all
+    };
     let file = |key: &str| {
-        // A key written by hand can differ in case.
-        m.item(key)
-            .or_else(|| m.items.iter().find(|i| same_id(&i.key, key)))
+        let any_case = || folded.get_or_init(by_fold).get(&fold_id(key)).copied();
+        m.item(key).or_else(any_case)
     };
     let of = |source: &SlotSource| -> Result<Followed, String> {
         let (view, it) = match source {
@@ -638,9 +654,9 @@ fn set_links(
 
 /// Fills `features` of every set that writes an entry (`writes_entry`): a copy of `slots` that the exported `slotN`
 /// values override.
-/// A game slot holding a link from another set (a source set, an item and a kind; a typed path that names no set output
-/// counts for nothing) loses its own and borrowed fills and gets the file under the row the link fills (`row`), so the
-/// feature is the slot's, whatever the file was called in its source set. A cleared game slot (`slotN = ""`) over an
+/// A game slot holding a link to a file of the project (a set, an item, and a kind unless the slot follows the file,
+/// Note RG7; a typed path that names no set output counts for nothing) loses its own and borrowed fills and gets the
+/// file under the row the link fills (`row`), so the feature is the slot's, whatever the file was called in its source set. A cleared game slot (`slotN = ""`) over an
 /// own or borrowed file loses that fill and gets none. The fills are dropped from `slots` first and the links'
 /// rows inserted after, so a slot's link or clear never touches what another slot's link gives. A link whose texture is
 /// gone (`SlotLink::broken`) takes the slot's fills away and gives none. A view's `features`
@@ -651,7 +667,10 @@ fn set_features(m: &AppModel, views: &mut [SetView]) {
         if !(has_slot_link(s) || has_slot_clear(s)) || !writes_entry(m, v) {
             continue;
         }
-        let counts = |l: &SlotLink| l.from.is_some() && l.item.is_some() && l.kind.is_some();
+        let counts = |n: u8, l: &SlotLink| {
+            let kindless = l.row.is_some() && v.slot_refs.contains_key(&n);
+            l.from.is_some() && l.item.is_some() && (l.kind.is_some() || kindless)
+        };
         let cleared = |n: u8| {
             slot_string(&v.settings, n) == Some("")
                 && v.slots.iter().any(|(k, f)| {
@@ -661,7 +680,7 @@ fn set_features(m: &AppModel, views: &mut [SetView]) {
         };
         let drops = |n: u8| {
             let link = v.linked.get(&n);
-            link.is_some_and(|l| counts(l) || l.broken.is_some()) || cleared(n)
+            link.is_some_and(|l| counts(n, l) || l.broken.is_some()) || cleared(n)
         };
         if !(1..=LAST_GAME_SLOT).any(drops) {
             v.features = None;
@@ -669,7 +688,7 @@ fn set_features(m: &AppModel, views: &mut [SetView]) {
         }
         let mut features = v.slots.clone();
         features.retain(|k, _| !k.game_slot().is_some_and(drops));
-        for l in v.linked.values().filter(|l| counts(l)) {
+        for (_, l) in v.linked.iter().filter(|(n, l)| counts(**n, l)) {
             // shortcut: a link on game slot 5 with no kind of the set on it has no row, so it turns no feature on;
             // upgrade when slot 5 has a feature key.
             if let (Some(row), Some(from), Some(item)) = (l.row, &l.from, &l.item) {

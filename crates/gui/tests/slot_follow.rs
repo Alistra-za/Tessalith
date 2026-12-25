@@ -1,5 +1,5 @@
 //! Note RG: a slot path that names one of the project's own files follows that file, wherever it is written.
-use crate::slot_links::{cape_project, settle};
+use crate::slot_links::{block_texts, cape_project, settle};
 use crate::support::*;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
@@ -762,6 +762,180 @@ fn quoted(text: &str, key: &str) -> String {
         .to_string()
 }
 
+/// A raw map that only feeds a packed output is written nowhere, a re-encoded DDS as little as an image: no menu offers
+/// it, its path follows nothing, and a slot that followed a file which becomes one is broken.
+#[test]
+fn a_raw_map_is_no_file_to_link_to() {
+    use engine::policy::JobStatus;
+    const RAW: &str = "textures/armor/steel_roughness.dds";
+    let d = tempfile::tempdir().unwrap();
+    bc1_dds(&d.path().join(RAW));
+    let toml = format!("[files.\"{RAW}\"]\nreencode = true\nsubtype = \"pbr_emissive\"\n");
+    std::fs::write(d.path().join("sdc.toml"), toml).unwrap();
+    let mut m = cape_project(
+        d.path(),
+        &[(STEEL, &["", "_n"], ""), (HELM, &["", "_n"], "")],
+    );
+    let at = game(&m, RAW);
+    pick(&mut m, HELM, 8, RAW);
+    follows(&m, HELM, 8, RAW, "a file of its own type");
+    m.clear_field(RAW, "subtype");
+    settle(&mut m);
+    let job = m.item(RAW).unwrap().job.as_ref().unwrap();
+    assert!(
+        matches!(job.status, JobStatus::PackingInput { .. }),
+        "premise: {:?}",
+        job.status
+    );
+    let l = view(&m, HELM).linked[&8].clone();
+    assert!(l.broken.is_some(), "it is written nowhere: {l:?}");
+    assert_eq!(gone_rows(&m).len(), 1);
+    let own = own_links(&m, STEEL, SlotKind::Subsurface);
+    let labels: Vec<_> = own.iter().map(|(l, ..)| l.as_str()).collect();
+    assert_eq!(labels, ["steel.dds", "steel_n.dds"]);
+    m.set_slot_command(HELM, 8, SlotCommand::RemoveSlotKey)
+        .unwrap();
+    settle(&mut m);
+    type_path(&mut m, HELM, 8, &at);
+    assert!(!m.sets_doc.as_ref().unwrap().text().contains("slot_links"));
+    let l = view(&m, HELM).linked[&8].clone();
+    assert_eq!(l.item, None, "text, no file of the project: {l:?}");
+}
+
+/// Fuzz switched on by hand, and its linked file removed: the set's own entry is held with its reason, and nothing else
+/// of the export is.
+#[test]
+fn a_broken_fuzz_link_holds_no_other_entry() {
+    const FUZZ: &str = "textures/armor/plate_f.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        d.path(),
+        &[
+            (HELM, &["", "_n"], ""),
+            (PLATE, &["", "_f"], ""),
+            (STEEL, &["", "_n"], ""),
+        ],
+    );
+    pick(&mut m, HELM, 7, FUZZ);
+    let on = ["fuzz_on", "fuzz.texture"].map(|k| (k.to_string(), Some(json!(true))));
+    m.set_json_values(HELM, on.to_vec());
+    settle(&mut m);
+    std::fs::remove_file(d.path().join(FUZZ)).unwrap();
+    m.replan();
+    settle(&mut m);
+    assert_eq!(gone_rows(&m).len(), 1, "premise");
+    let (doc, notes) = export(&mut m);
+    let doc = doc.unwrap_or_else(|| panic!("nothing was exported: {:?} {notes}", block_texts(&m)));
+    let has = |f: &str| {
+        let all = doc["entries"].as_array().unwrap();
+        all.iter().any(|e| e["match1"] == format!(r"armor\{f}.dds"))
+    };
+    assert_eq!((has("steel"), has("helm")), (true, false), "{doc}");
+    assert!(
+        notes.contains("not in JSON: textures/armor/helm (slot 7: plate_f.png"),
+        "{notes}"
+    );
+}
+
+/// A followed file fills the slot it is put in, one that has no slot of its own too (a complex `_m`): the slot's feature
+/// goes on as for a file of the slot's kind. A setting made by hand stays, and a path that follows nothing (an older
+/// project's) gives no feature it did not give before.
+#[test]
+fn a_followed_file_without_a_slot_turns_the_slots_feature_on() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        d.path(),
+        &[(HELM, &["", "_n"], ""), (STEEL, &["", "_n", "_m"], "")],
+    );
+    let mask = format!("{STEEL}_m.png");
+    m.decide(
+        &mask,
+        sdc_gui::model::Answer::Subtype(engine::config::Subtype::ComplexMaterial),
+    );
+    settle(&mut m);
+    let sub = |m: &AppModel| entry(m, HELM).get("subsurface").cloned();
+    assert_eq!(sub(&m), None, "premise");
+    pick(&mut m, HELM, 8, &mask);
+    assert_eq!(sub(&m), Some(json!(true)));
+    m.set_json_value(HELM, "subsurface", Some(json!(false)));
+    settle(&mut m);
+    assert_ne!(sub(&m), Some(json!(true)), "switched off by hand");
+    m.undo();
+    m.undo();
+    settle(&mut m);
+    let plain = entry(&m, HELM);
+    pick(&mut m, HELM, 5, &mask);
+    let mut five = entry(&m, HELM);
+    five.as_object_mut().unwrap().remove("slot5").unwrap();
+    assert_eq!(five, plain, "slot 5 has no feature");
+    m.undo();
+    settle(&mut m);
+    let at = game(&m, &mask);
+    m.edit_docs("An older project", None, false, |_, s| {
+        s.set_value(HELM, "slot8", Some(json!(at)))
+    });
+    settle(&mut m);
+    assert_eq!(sub(&m), None, "a path that follows nothing");
+}
+
+/// The keys of the project are folded once per build of the views, however many slots follow a file that is gone.
+#[test]
+fn many_slots_that_follow_a_missing_file_fold_the_keys_once() {
+    let d = tempfile::tempdir().unwrap();
+    let ids: Vec<String> = (0..6).map(|i| format!("textures/kit/s{i}")).collect();
+    let gone = "slot2 = 'textures\\kit\\gone_n.dds'\n[sets.slot_links]\n\
+                slot2 = { file = \"textures/kit/GONE_n.png\", path = 'textures\\kit\\gone_n.dds' }";
+    let sets: Vec<(&str, &[&str], &str)> = ids.iter().map(|id| (&**id, &[""][..], gone)).collect();
+    let mut m = cape_project(d.path(), &sets);
+    let folded = || sdc_gui::model::txst_map::KEYS_FOLDED.with(std::cell::Cell::get);
+    m.invalidate_views();
+    let before = folded();
+    assert_eq!(gone_rows(&m).len(), ids.len(), "premise");
+    assert_eq!(folded() - before, m.items.len() as u64);
+}
+
+/// A hand-written `slot_links` that is no table: the slot can't store what it follows, so it takes no file at all, on
+/// every way to write it. Nothing changes, and no undo step is made; what needs no such line still works.
+#[test]
+fn a_slot_is_refused_when_its_texture_cannot_be_stored() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        d.path(),
+        &[
+            (HELM, &["", "_n"], "slot_links = false"),
+            (PLATE, &["", "_n"], ""),
+        ],
+    );
+    let file = format!("{PLATE}_n.png");
+    let at = game(&m, &file);
+    let state = |m: &AppModel| (m.sets_doc.as_ref().unwrap().text(), m.history.undo.len());
+    let before = state(&m);
+    let link = MenuAction::SlotLink {
+        set: HELM.into(),
+        n: 8,
+        item: file.clone(),
+    };
+    let why = m.run_menu(link).expect("refused");
+    assert!(why.contains("slot_links"), "{why}");
+    let typed = m.set_slot_command(HELM, 8, SlotCommand::Path(at.clone()));
+    assert_eq!(typed, Err(why.clone()));
+    m.set_json_value(HELM, "slot8", Some(json!(at)));
+    assert_eq!(m.status_line, why);
+    m.status_line.clear();
+    m.set_json_values(
+        HELM,
+        vec![
+            ("specular_level".into(), Some(json!(0.06))),
+            ("slot8".into(), Some(json!(at))),
+        ],
+    );
+    assert_eq!(m.status_line, why);
+    assert_eq!(state(&m), before, "nothing changed");
+    type_path(&mut m, HELM, 8, r"textures\othermod\x.dds");
+    m.set_slot_command(HELM, 8, SlotCommand::RemoveSlotKey)
+        .unwrap();
+}
+
 // ---- Linking to a file of the set, and the right path offered (RG6, RG7) ----
 
 fn harness(mut m: AppModel, set: &str) -> Harness<'static, AppModel> {
@@ -857,17 +1031,17 @@ const WRONG: &str = r"textures\pbr\armor\steel_rmaos.dds";
 const RIGHT: &str = r"textures\armor\steel_rmaos.dds";
 
 /// Problems rows about a slot path nothing is at.
-fn no_file_rows(m: &AppModel) -> Vec<String> {
+pub(crate) fn no_file_rows(m: &AppModel) -> Vec<String> {
     let rows = problems(m);
     let of = |p: &&Problem| p.text.contains("the game finds no file");
     rows.iter().filter(of).map(|p| p.text.clone()).collect()
 }
 
 /// One texture of a scan: its path, the folder or archive that has it, and whether that is a BSA.
-type Scanned<'a> = (&'a str, &'a Path, bool);
+pub(crate) type Scanned<'a> = (&'a str, &'a Path, bool);
 
 /// A scan of a game (`game`: with the base game's own archive) that found `textures`.
-fn scan(m: &mut AppModel, dir: &Path, game: bool, textures: &[Scanned]) {
+pub(crate) fn scan(m: &mut AppModel, dir: &Path, game: bool, textures: &[Scanned]) {
     use modscan::store::{OriginSpec, Store, KIND_BSA, KIND_MOD};
     // Drops the frame's open database, as the app's next frame does.
     m.poll();

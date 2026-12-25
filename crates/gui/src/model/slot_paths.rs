@@ -4,8 +4,9 @@ use super::cs_pbr::Supply;
 use super::sets::{member_output_key, output_roots, projected_slot, views};
 use super::txst_map::slot_path_key;
 use super::{cached, AppModel};
-use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use engine::manifest::Manifest;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Component, PathBuf};
 use std::sync::Arc;
 
 /// The one file of the project with the name a slot's path ends in.
@@ -74,12 +75,12 @@ fn build(m: &AppModel) -> PathHints {
             continue;
         };
         let norm = slot_path_key(&l.path).replace('\\', "/");
-        let exported = in_export(&roots, &norm);
+        let exported = || in_export(m, &roots, &norm);
         let missing = match m.scan_supply(&norm) {
             Supply::Unknown => false,
-            Supply::Nothing => !exported,
+            Supply::Nothing => !exported(),
             // The one loose copy can be this project's own, from an export since cleaned up.
-            Supply::Loose(_) if exported => false,
+            Supply::Loose(_) if exported() => false,
             Supply::Loose(root) if !root.join(&norm).is_file() => true,
             Supply::Loose(_) | Supply::Other => continue,
         };
@@ -94,9 +95,44 @@ fn build(m: &AppModel) -> PathHints {
     out
 }
 
-/// Whether a file is at game path `norm` in an output folder (one that is itself a `textures` folder too).
-fn in_export(roots: &[PathBuf; 2], norm: &str) -> bool {
+/// Whether a file is at game path `norm` in an output folder: under it, under a mod folder in it that an export wrote to
+/// (`mod_a\textures\…`), or in it when it is itself a `textures` folder.
+fn in_export(m: &AppModel, roots: &[PathBuf; 2], norm: &str) -> bool {
     let inner = norm.strip_prefix("textures/").unwrap_or(norm);
-    let at = |root: &Path| root.join(norm).is_file() || root.join(inner).is_file();
-    roots.iter().any(|r| at(r))
+    let at = |root: &PathBuf| root.join(norm).is_file() || root.join(inner).is_file();
+    // An export that runs is still writing, and its record with it.
+    m.export.running.is_some()
+        || roots.iter().any(at)
+        || (mod_folders(m, roots).iter()).any(|f| f.join(norm).is_file())
+}
+
+/// The output folders of one revision of the export, and `mod_folders`' answer for them.
+pub(super) type ModFolders = (u64, PathBuf, [PathBuf; 2], Arc<BTreeSet<PathBuf>>);
+
+/// The folders in `roots` that hold the `textures` folder of an exported file, by the exports' own record: a file is
+/// written under each `mod_a\textures` its source is under. Read once per export: the record holds every output.
+fn mod_folders(m: &AppModel, roots: &[PathBuf; 2]) -> Arc<BTreeSet<PathBuf>> {
+    let (revision, prefix) = (m.export.revision, m.plan_prefix());
+    if let Some((r, p, at, found)) = &*m.export_mods.borrow() {
+        if (*r, p, at) == (revision, &prefix, roots) {
+            return found.clone();
+        }
+    }
+    let mut found = BTreeSet::new();
+    for root in roots {
+        let base = root.join(&prefix);
+        let written = Manifest::at(&base).read().unwrap_or_default();
+        for e in written.values() {
+            let file = prefix.join(&e.output);
+            let is_textures = |c: &Component| c.as_os_str().eq_ignore_ascii_case("textures");
+            let above = file.components().take_while(|c| !is_textures(c)).count();
+            if above > 0 && above < file.components().count() {
+                found.insert(root.join(file.components().take(above).collect::<PathBuf>()));
+            }
+        }
+    }
+    let found = Arc::new(found);
+    let key = (revision, prefix, roots.clone(), found.clone());
+    *m.export_mods.borrow_mut() = Some(key);
+    found
 }

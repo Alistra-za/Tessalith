@@ -2742,10 +2742,21 @@ impl SetsDoc {
         if !order.is_empty() && order != before {
             self.set_order(&order);
         }
-        for e in self.parse_entries() {
+        let tables = self.f.doc.get_mut("sets");
+        let tables = tables.and_then(Item::as_array_of_tables_mut);
+        let mut changed = false;
+        // Each table by itself, never found again by its id: two entries can have one id (`HELM` and `helm`).
+        for t in tables.into_iter().flat_map(ArrayOfTables::iter_mut) {
+            let Some(e) = entry_of(t) else { continue };
+            let mut write = |sub: &str, slot: u8, v: Value| {
+                if let Some(b) = t.get_mut(sub).and_then(Item::as_table_like_mut) {
+                    set_value(b, &format!("slot{slot}"), v);
+                    changed = true;
+                }
+            };
             for (slot, src) in &e.borrow {
                 if let Some(to) = map.get(&fold_id(src)) {
-                    self.set_borrow(&e.id, *slot, Some(to));
+                    write("borrow", *slot, Value::from(*to));
                 }
             }
             for (slot, link) in &e.slot_links {
@@ -2757,9 +2768,12 @@ impl SetsDoc {
                         set: to.to_string(),
                         family: *family,
                     };
-                    self.set_slot_ref(&e.id, *slot, Some((&source, &link.path)));
+                    write("slot_links", *slot, link_line(&source, &link.path));
                 }
             }
+        }
+        if changed {
+            self.f.touch();
         }
         self.rename_in_groups(&map);
         self.rename_intended(&map);
@@ -3135,8 +3149,15 @@ impl SetsDoc {
         self.f.touch();
     }
 
+    /// Whether set `id` can store what a slot follows: `false` when the file has a `slot_links` that is no table.
+    pub fn can_link(&self, id: &str) -> bool {
+        let at = self.table(id).and_then(|t| t.get("slot_links"));
+        at.is_none_or(Item::is_table_like)
+    }
+
     /// Note RG: set game slot `slot` of set `id` to `path` (`""` clears it, `None` removes the key) and to follow
-    /// `source`. The one writer of a `slotN` that names a texture: `set_value` leaves no source.
+    /// `source`. The one writer of a `slotN` that names a texture: `set_value` leaves no source. With a `source` the
+    /// caller has asked `can_link`.
     pub fn set_slot(
         &mut self,
         id: &str,
@@ -3161,18 +3182,7 @@ impl SetsDoc {
                 let Some(b) = sub_table(t, "slot_links", || Item::Table(Table::new())) else {
                     return;
                 };
-                let mut line = toml_edit::InlineTable::new();
-                match source {
-                    SlotSource::File(f) => {
-                        line.insert("file", Value::from(f.as_str()));
-                    }
-                    SlotSource::Pack { set, family } => {
-                        line.insert("set", Value::from(set.as_str()));
-                        line.insert("pack", Value::from(family.word()));
-                    }
-                }
-                line.insert("path", Value::from(path));
-                set_value(b, &key, Value::InlineTable(line));
+                set_value(b, &key, link_line(source, path));
             }
             None => {
                 let Some(b) = t.get_mut("slot_links").and_then(Item::as_table_like_mut) else {
@@ -3681,6 +3691,22 @@ pub(crate) fn names_file(key: &str, file: &str) -> bool {
     same_id(key, file) || engine::overrides::path_key_matches(key, file)
 }
 
+/// One line of `[sets.slot_links]` (`SlotRef`).
+fn link_line(source: &SlotSource, path: &str) -> Value {
+    let mut line = toml_edit::InlineTable::new();
+    match source {
+        SlotSource::File(f) => {
+            line.insert("file", Value::from(f.as_str()));
+        }
+        SlotSource::Pack { set, family } => {
+            line.insert("set", Value::from(set.as_str()));
+            line.insert("pack", Value::from(family.word()));
+        }
+    }
+    line.insert("path", Value::from(path));
+    Value::InlineTable(line)
+}
+
 /// Whether set table `t` has the id whose folded form is `lower` (ids compare case-insensitively).
 fn is_id(t: &Table, lower: &str) -> bool {
     t.get("id")
@@ -3844,6 +3870,41 @@ mod tests {
         assert_eq!(links(&s).into_keys().collect::<Vec<_>>(), [8]);
         s.set_value("c/z", "slot8", Some(json!("")));
         assert!(links(&s).is_empty() && !s.text().contains("slot_links"));
+    }
+
+    /// Two entries whose ids differ only in case are both in the file (the first one counts): a rename changes each one's
+    /// own lines, and never writes one entry's into the other.
+    #[test]
+    fn a_rename_keeps_two_entries_of_one_id_apart() {
+        let d = tempfile::tempdir().unwrap();
+        let entry = |id: &str, set: &str| {
+            format!(
+                "[[sets]]\nid = \"{id}\"\nslot8 = \"textures/{set}.dds\"\n[sets.borrow]\nslot2 = \"{set}\"\n\
+                 [sets.slot_links]\nslot8 = {{ set = \"{set}\", pack = \"rmaos\", path = \"textures/{set}.dds\" }}\n"
+            )
+        };
+        let text = entry("a/helm", "b/x") + &entry("a/HELM", "b/y");
+        std::fs::write(d.path().join("sdc-project.toml"), text).unwrap();
+        let mut s = SetsDoc::open(d.path());
+        s.rename_set("b/y", "b/new");
+        s.save(false).unwrap();
+        let s = SetsDoc::open(d.path());
+        let sources: Vec<_> = (s.entries().iter())
+            .filter(|e| same_id(&e.id, "a/helm"))
+            .map(|e| (e.borrow[&2].clone(), e.slot_links[&8].clone()))
+            .collect();
+        let link = |set: &str, at: &str| SlotRef {
+            source: SlotSource::Pack {
+                set: set.into(),
+                family: PackFamily::Rmaos,
+            },
+            path: format!("textures/{at}.dds"),
+        };
+        let want = [
+            ("b/x".into(), link("b/x", "b/x")),
+            ("b/new".into(), link("b/new", "b/y")),
+        ];
+        assert_eq!(sources, want, "{}", s.text());
     }
 
     /// REPORT #9: after every mutator the cached `entries()` is what the document holds.

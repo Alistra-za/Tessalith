@@ -174,7 +174,7 @@ pub struct MemberSlot {
 /// link fills (`Encoder.members` is keyed by kind, so no two slots leave here with one kind); the row's own file is
 /// not served then, and neither is an own or borrowed file whose slot holds a link for another kind
 /// (`SlotShown::Replaced`). A typed path naming no file pushes nothing: the own file under it keeps only its prefix
-/// path and the view reads the game data for the rest. A link with no slot row also reads game data.
+/// path and the view reads the game data for the rest. A link with no slot row is served nothing (`rowless_files`).
 /// Without the entry (D3): [`plain_path`], no links.
 /// Coat and fuzz share slot 7: both claim an explicit slot-7 path, and the later one wins in
 /// [`Encoder::memory_sources`].
@@ -187,7 +187,8 @@ pub fn member_slots(m: &AppModel, v: &SetView, entry: Option<&EntryInput>) -> Ve
             let Some(key) = &link.item else {
                 continue;
             };
-            // shortcut: no SlotKind uses game slot 5. Serve rowless links when members can be keyed by game slot.
+            // shortcut: no SlotKind uses game slot 5, so a link there is known to exist (`rowless_files`) and not drawn.
+            // Serve it when members can be keyed by game slot.
             let Some(row) = link.row else {
                 continue;
             };
@@ -1235,6 +1236,8 @@ pub struct SetFingerprint {
     pub entry: Option<EntryInput>,
     pub prefix: Option<String>,
     pub members: Vec<MemberSlot>,
+    /// The canonical paths of `rowless_files`: there for the simulation, though no member serves them.
+    pub rowless: Vec<String>,
 }
 
 /// `None` when the set is gone.
@@ -1267,8 +1270,22 @@ fn fingerprint_of(
             .is_some_and(|p| p.shader.rebuilds_bc5_normal_z()),
         prefix: v.prefix.clone(),
         members: member_slots(m, v, entry.as_ref()),
+        rowless: entry
+            .as_ref()
+            .map_or_else(Vec::new, |_| rowless_files(m, v)),
         entry,
     }
+}
+
+/// The paths of the links of `v` on a game slot with no row (5) to a file the project can write. `members` is keyed by
+/// row, so these have none.
+fn rowless_files(m: &AppModel, v: &SetView) -> Vec<String> {
+    let rowless = v.linked.values().filter(|l| l.row.is_none());
+    let written = rowless.filter(|l| {
+        let item = l.item.as_ref().and_then(|k| m.item(k));
+        item.is_some_and(|i| !matches!(source_of(i), Source::Blocked(_)))
+    });
+    written.map(|l| canon(&l.path)).collect()
 }
 
 fn strip_ext(v: &str) -> String {
@@ -1359,6 +1376,7 @@ pub fn classify(old: Option<&SetFingerprint>, new: &SetFingerprint, default: &Va
     let mut d = Delta {
         encode: bytes(old) != bytes(new),
         reload: paths(old) != paths(new)
+            || old.rowless != new.rowless
             || old.prefix != new.prefix
             || old.rebuilds_z != new.rebuilds_z,
         ..Default::default()
@@ -2472,13 +2490,18 @@ impl SetPreview {
 
     /// PGPatcher's existence check (01 §1.4, TP:348-375). pgpsim calls it for every non-empty slot after its slot
     /// pass, including untouched vanilla slots, `slotN` paths and the cubemap, in PGPatcher form (backslashes, lower
-    /// case). True when sdc produces the path (a member that can be encoded) or the game has a winning copy of it,
+    /// case). True when sdc produces the path (a member that can be encoded, a rowless link) or the game has a winning
+    /// copy of it,
     /// loose or in a BSA (`Store::texture_location` over `tex_winner`, which holds BSA origins too). Without this,
     /// a shape that keeps a vanilla slot would come back as `Skip`.
     pub fn exists(&self, pgp_path: &str) -> bool {
         let n = canon(pgp_path);
         // Unknown (a store error) counts as existing: an error must never show a false "will be skipped".
-        self.enc.produces(&n) || self.vfs_lookup(&n).is_some() || self.vfs_err.borrow().is_some()
+        let rowless = self.fp.as_ref().is_some_and(|f| f.rowless.contains(&n));
+        rowless
+            || self.enc.produces(&n)
+            || self.vfs_lookup(&n).is_some()
+            || self.vfs_err.borrow().is_some()
     }
 
     /// Adds the game's copy of every slot texture of `materials` that `map` lacks (a path PGPatcher wrote that the
@@ -3259,6 +3282,7 @@ mod tests {
             rebuilds_z,
             entry: Some(entry),
             prefix: None,
+            rowless: vec![],
             members: vec![slot.clone()],
         });
         let candidate = |id, nif_path: &str| Candidate {
