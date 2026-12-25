@@ -4,10 +4,11 @@ use super::export::{Finishing, Row, RowState};
 use super::sets::{
     engine_inputs, feature_slots, has_slot_clear, has_slot_link, item_output_key,
     item_output_key_in, json_files, json_keeps_fill, output_candidates, packed_owners,
-    projected_slot, set_views, slot_string, JsonFile, SetView, SlotFill, SlotKind,
+    projected_slot, set_views, slot_kind, slot_string, JsonFile, Missing, SetView, SlotFill,
+    SlotKind,
 };
 use super::txst_map::{record_entries, slot_path_key};
-use super::{AppModel, SetTarget};
+use super::{AppModel, SetTarget, TextureItem};
 use crate::pgp::prefix::{
     check_file_name, check_json_path, default_prefix, matches_nothing, output_rel, pitfalls,
     subsurface_pitfalls,
@@ -17,6 +18,7 @@ use crate::pgp::validate::validate;
 use crate::pgp::writer::{document, to_text, EntryInput};
 use engine::config::Target;
 use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
+use engine::pack::plan::refused_name;
 use engine::sets::{same_id, OutputKey};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -794,6 +796,32 @@ fn dependency(
     })
 }
 
+/// The packed outputs of refused recipes, each with its set's id, that `v`'s entry would name: `v`'s own, or one it
+/// borrows, where nothing fills the slot and no `slotN` names it. A shared first source is another set's item, so the slot
+/// looks empty, and PGPatcher would find an earlier export's DDS at the set's own path (Note PY7).
+fn refused_dependencies<'a>(
+    refused: &'a [(String, &TextureItem)],
+    v: &'a SetView,
+) -> impl Iterator<Item = JsonDependency> + 'a {
+    refused.iter().filter_map(|(set, i)| {
+        let job = i.job.as_ref()?;
+        let kind = slot_kind(job.profile.subtype)?;
+        let lent = |m: &Missing| {
+            matches!(m, Missing::Borrow { slot, from, .. }
+                if Some(*slot) == kind.slot_number() && same_id(from, set))
+        };
+        let named = (same_id(&v.id, set) || v.missing.iter().any(lent))
+            && !v.slots.get(&kind).is_some_and(SlotFill::is_filled)
+            && slot_string(&v.settings, kind.game_slot()?).is_none();
+        named.then(|| JsonDependency {
+            job_key: i.job_key.clone(),
+            output: job.output.clone(),
+            slot_file: None,
+            slot: None,
+        })
+    })
+}
+
 /// What an export about to start writes once it has ended: the PGPatcher JSON and the vanilla copies.
 #[derive(Debug, Clone)]
 pub struct PendingJson {
@@ -930,6 +958,12 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson>
         Some(text.strip_prefix(&prefix).unwrap_or(&text).to_string())
     };
     let (mut entries, mut held, mut outside) = (vec![], vec![], BTreeSet::new());
+    let sets_root = m.sets_root();
+    let refused_pack = |i: &TextureItem| i.job.as_ref().is_some_and(|j| refused_name(j).is_some());
+    let refused_packs: Vec<(String, &TextureItem)> = (m.items.iter())
+        .filter(|i| refused_pack(i))
+        .filter_map(|i| Some((engine::sets::set_id(&sets_root, i.set_key.as_ref()?), i)))
+        .collect();
     // Design §5.1: a set with a texture-set block gets its entry only for the statics that use its diffuse.
     for v in views.iter().filter(|v| writes_entry(m, v)) {
         let commands = has_slot_link(&v.settings) || has_slot_clear(&v.settings);
@@ -945,6 +979,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson>
                 let (e, winners) = entry_for(v, &views, &paths, m, &roots);
                 let deps = json_files(v)
                     .filter_map(|f| dependency(m, &views, &roots, f, &e, &winners))
+                    .chain(refused_dependencies(&refused_packs, v))
                     .collect();
                 entries.push((v.id.clone(), deps, e));
             }

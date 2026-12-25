@@ -270,6 +270,31 @@ impl FileScopes {
         hits.into_iter().map(|i| &self.overrides[i]).collect()
     }
 
+    /// The file name of every `[files]` key, lower-cased, without its extension too.
+    pub(crate) fn key_names(&self) -> impl Iterator<Item = &str> {
+        let index = self.fresh_keys().into_iter();
+        let names = index
+            .flat_map(|ix| ix.overrides.keys().chain(ix.allow.keys()))
+            .map(|k| k.rsplit('/').next().unwrap_or_default());
+        names.flat_map(|n| std::iter::once(n).chain(n.rsplit_once('.').map(|(stem, _)| stem)))
+    }
+
+    /// The keys, lower-cased, of the `[files]` entries that name the file with match forms `forms`: those that set
+    /// `field`, or any entry that sets or acknowledges something.
+    pub(crate) fn keys_that_set(&self, forms: &KeyForms, field: Option<&str>) -> Vec<String> {
+        let sets = |key: &&str| {
+            let mut own = (self.fresh_keys().and_then(|ix| ix.overrides.get(*key)))
+                .into_iter()
+                .flatten();
+            let allows = || (self.fresh_keys()).is_some_and(|ix| ix.allow.contains_key(*key));
+            match field {
+                Some(f) => own.any(|&i| self.overrides[i].field == f),
+                None => own.next().is_some() || allows(),
+            }
+        };
+        forms_iter(forms).filter(sets).map(String::from).collect()
+    }
+
     /// Whether the file with match forms `forms` has `code` acknowledged by its own `allow`.
     pub(crate) fn allows(&self, forms: &KeyForms, code: Code) -> bool {
         let Some(ix) = self.fresh_keys() else {

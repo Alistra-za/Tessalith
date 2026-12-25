@@ -9,6 +9,7 @@
 //! `rfaos` it suggests `skin_albedo` and `skin_sk` for the members whose sub-type is inferred, so nothing else is
 //! written and a member the user set stays put.
 use super::file_tables::{table_value, unusable, RowTables};
+use super::items::key_of;
 use super::AppModel;
 use crate::project::ProjectDoc;
 use engine::config::{PackRecipe, RawMap, Target};
@@ -503,8 +504,6 @@ impl AppModel {
         };
         let same = |t: &FillTarget| t.named_for(kind.suffix()) == target;
         let mut writes: Vec<(String, Vec<FillTarget>)> = vec![];
-        // The helper that feeds the channel without a list that says so: its own list may be the one that can't be used.
-        let mut unlisted = None;
         for (key, ..) in channel_helpers(self, packed_key) {
             let Some(h) = self.item(&key).and_then(|i| i.helper.clone()) else {
                 continue;
@@ -515,13 +514,17 @@ impl AppModel {
             if helper == Some(key.as_str()) {
                 list.push(target);
             } else if !held {
-                if matches!(&now, Some(ChannelSource::Source { path, .. }) if *path == h.path) {
-                    unlisted = Some(key);
-                }
                 continue;
             }
             writes.push((key, list));
         }
+        // The file that feeds the channel without a list that says so: its own list may be the one that can't be used. Its
+        // key comes from the path, because not every source has a helper report.
+        let feeds = match (&now, &self.root) {
+            (Some(ChannelSource::Source { path, .. }), Some(root)) => Some(key_of(root, path)),
+            _ => None,
+        };
+        let unlisted = feeds.filter(|k| helper != Some(k) && !writes.iter().any(|(w, _)| w == k));
         let off = self.project.as_ref().and_then(|p| {
             let listed = writes.iter().find_map(|(k, _)| {
                 let tables = RowTables::Key(k.as_str().into());

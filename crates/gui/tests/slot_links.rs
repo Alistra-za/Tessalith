@@ -407,6 +407,47 @@ fn the_json_names_the_packed_files_of_sets_that_swap_a_map() {
     }
 }
 
+/// Note PY7: a set whose packed file is refused has no entry in the JSON, like any set with a failed file, and nor has one
+/// that borrows it, also where the first map is shared in and an earlier DDS lies where the entry would look. The set that
+/// keeps the key has its entry.
+#[test]
+fn a_set_with_a_refused_pack_is_not_in_the_json() {
+    const S: &str = "textures/s/cape";
+    const MAP: &str = "textures/s/stone_roughness.png";
+    for shared in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n";
+        std::fs::write(dir.path().join("sdc.toml"), toml).unwrap();
+        let key = if shared { "share" } else { "add" };
+        let mut m = cape_project(
+            dir.path(),
+            &[
+                (S, &["", "_n", "_roughness"], ""),
+                ("textures/s/other", &["", "_n"], ""),
+                ("textures/s/stone", &["_roughness"], ""),
+                (B, &[], &format!("{key} = [\"{MAP}\"]")),
+                (E, &["", "_n"], &format!("[sets.borrow]\nslot6 = \"{B}\"")),
+            ],
+        );
+        let clash = |i: &&sdc_gui::model::items::TextureItem| matches!(&i.status, sdc_gui::model::items::ItemStatus::Error(c) if *c == [Code::InDuplicate]);
+        let set = cape_view(&m, B).key;
+        let refused = m.items.iter().find(clash).expect("premise: refused");
+        assert_eq!(refused.set_key.as_ref(), Some(&set), "{shared}");
+        let old = dir.path().join("export/textures/pbr/b/cape_rmaos.dds");
+        for f in [&old, &refused.job.as_ref().unwrap().output.clone()] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, b"earlier").unwrap();
+        }
+        let doc = fresh_document(&mut m, "cape");
+        disk_set(&doc, r"s\cape.dds");
+        for (set, text) in [(B, r"b\\cape"), (E, r"e\\cape")] {
+            assert!(!doc.to_string().contains(text), "{shared}: {doc}");
+            let left = m.export.omissions.iter().find(|o| o.set == set);
+            assert!(left.expect("the set left out").failure, "{shared} {set}");
+        }
+    }
+}
+
 /// Note PY7: a PBR set whose map was moved in. A `rename` moves its file and not its key, and clearing it brings the name
 /// back; a slot 6 written by hand stays as written.
 #[test]

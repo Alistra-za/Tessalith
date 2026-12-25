@@ -4726,40 +4726,12 @@ impl Engine {
             });
             false
         });
-        // Note PY7: a diffuse read in another folder (`[inputs]`) keeps its real one in the key, where another set's packed
-        // output can have the same name, and both would take one entry's settings. The output that is named after its own
-        // source keeps the key, else the first in plan order. Not run on a partial, as above.
-        if scope.is_none() && jobs.iter().any(|j| j.named.is_some()) {
-            // A key is only built where a renamed output has the same file name.
-            fn stem(j: &ResolvedJob) -> &str {
-                let file = j.game_path.rsplit('/').next().unwrap_or_default();
-                file.rsplit_once('.').map_or(file, |(s, _)| s)
-            }
-            let renamed: BTreeSet<String> = (jobs.iter())
-                .filter(|j| j.named.is_some())
-                .map(|j| stem(j).to_owned())
-                .collect();
-            let key_of = |j: &ResolvedJob| {
-                let mine = renamed.contains(stem(j)) && !no_set_sets.contains(&j.set_key);
-                mine.then(|| crate::pack::plan::pack_key(j)).flatten()
-            };
-            let mut keepers: BTreeMap<String, (bool, PathBuf)> = BTreeMap::new();
-            for j in &jobs {
-                let Some(key) = key_of(j) else { continue };
-                let mine = (j.named.is_some(), j.output.clone());
-                let k = keepers.entry(key).or_insert_with(|| mine.clone());
-                if k.0 && !mine.0 {
-                    *k = mine;
-                }
-            }
-            for j in &mut jobs {
-                let other = (j.named.as_ref().and_then(|_| key_of(j)))
-                    .map(|key| &keepers[&key].1)
-                    .filter(|o| **o != j.output);
-                if let Some(other) = other {
-                    let r = pack::plan::refuse_key(j, other, &mut packed.reports);
-                    packed.failed_recipes.extend(r);
-                }
+        // Not run on a partial, as above.
+        if scope.is_none() {
+            let writes = |j: &ResolvedJob| !no_set_sets.contains(&j.set_key);
+            for (i, other) in pack::plan::key_clashes(req, file_scopes, &jobs, writes) {
+                let r = pack::plan::refuse_key(&mut jobs[i], &other, &mut packed.reports);
+                packed.failed_recipes.extend(r);
             }
         }
         // Note NS19: a kept colour `.dds` is read only for a set the reference reaches: a slot-1 relative resize of a
@@ -6333,7 +6305,9 @@ fn map_members(
         {
             continue;
         }
-        if let Some(j) = jobs.by_input(&f.path).find(|j| j.pack.is_none()) {
+        // A refused output can have this file as its first source, also in another set, and is not its own job.
+        let own = |j: &&ResolvedJob| j.pack.is_none() && !pack::plan::key_refused(j);
+        if let Some(j) = jobs.by_input(&f.path).find(own) {
             // Note DR: a skin `_f` packing input has no file-name role, so its job status leaves it out.
             if matches!(j.status, JobStatus::PackingInput { .. }) {
                 continue;

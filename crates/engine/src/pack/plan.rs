@@ -7,7 +7,7 @@ use super::{
     ChannelSource, PackJob, PackSource, RawInput, RecipeKind, Slot,
 };
 use crate::analyse::{analyse, Analysis};
-use crate::api::SkippedFile;
+use crate::api::{BatchRequest, SkippedFile};
 use crate::codes::{Code, Warning};
 use crate::config::{GraySource, PackPrefer, PackRecipe, Profile, RawMap, Subtype, Target};
 use crate::discover::{InputFile, InputKind};
@@ -15,6 +15,7 @@ use crate::events::{RecipeReport, RecipeStatus};
 use crate::group::{member_split, split_suffix_with, split_vocab, TextureSet, VocabRole};
 use crate::image::{Rgba32F, SourceInfo};
 use crate::manifest::slash;
+use crate::overrides::FileScopes;
 use crate::policy::{
     layered_profile_placeholder, resolve_decided, FileFacts, JobStatus, PackedName, ResolveCtx,
     ResolvedJob, SourceStamp, SubtypeDecision,
@@ -24,7 +25,7 @@ use crate::unmade::{recipe_failed, FailedRecipe, CANCELLED};
 use serde_json::json;
 use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const CHANNELS: [&str; 4] = ["R", "G", "B", "A"];
@@ -169,9 +170,137 @@ pub(crate) fn matched_stem(job: &ResolvedJob) -> Option<String> {
 }
 
 /// The folded `[files]` key of a packed output; `None` for any other job.
-pub(crate) fn pack_key(job: &ResolvedJob) -> Option<String> {
+fn pack_key(job: &ResolvedJob) -> Option<String> {
     let stem = job.pack.as_ref().and_then(|_| matched_stem(job))?;
     Some(crate::group::fold(&name_path(job).with_file_name(stem)))
+}
+
+/// The file name of a packed output without its extension, lower-cased: also the last part of its `[files]` key.
+fn key_name(job: &ResolvedJob) -> &str {
+    let file = job.game_path.rsplit('/').next().unwrap_or_default();
+    file.rsplit_once('.').map_or(file, |(stem, _)| stem)
+}
+
+/// `name` without the suffix of a kind that reads its `packing.recipe` under two names ([`written_recipes`]).
+fn recipe_base(name: &str) -> &str {
+    let cut = |k: RecipeKind| name.strip_suffix(k.suffix())?.strip_suffix('_');
+    (cut(RecipeKind::Rmaos).or_else(|| cut(RecipeKind::Rfaos))).unwrap_or(name)
+}
+
+/// Whether packed outputs of `req` may not have one `[files]` key even where no entry sets them both. Only the GUI makes set
+/// edits, and it has one item per key: the second output would have none, and so no path of its own (a PBR set's file would
+/// lie outside `textures/pbr`).
+fn one_key_each(req: &BatchRequest) -> bool {
+    !req.set_edits.is_empty()
+}
+
+/// Whether a job is a packed output whose `[files]` key can clash: by the names of all entries alone, so that a plan builds
+/// no key for an output without one.
+fn may_clash<'a>(
+    req: &'a BatchRequest,
+    files: &'a FileScopes,
+) -> impl Fn(&ResolvedJob) -> bool + 'a {
+    let any = one_key_each(req);
+    let names: HashSet<&str> = files.key_names().map(recipe_base).collect();
+    move |j| j.pack.is_some() && (any || names.contains(recipe_base(key_name(j))))
+}
+
+/// The `[files]` entries that set something on packed output `job`, by their exact keys: those of its own name, and one
+/// that has the set's `packing.recipe` under the other name.
+fn entries_of(files: &FileScopes, job: &ResolvedJob) -> BTreeSet<String> {
+    let (Some(pack), Some(stem)) = (&job.pack, matched_stem(job)) else {
+        return BTreeSet::new();
+    };
+    let ext = job
+        .input
+        .extension()
+        .map_or("png".into(), |e| e.to_string_lossy());
+    let of = |stem: &str, field: Option<&str>| {
+        let forms = files.forms_of(&InputFile {
+            path: name_path(job).to_path_buf(),
+            rel: format!("{stem}.{ext}").into(),
+            game_path: String::new(),
+            output: PathBuf::new(),
+            kind: InputKind::Image,
+            real_rel: None,
+        });
+        forms.map_or_else(Vec::new, |f| files.keys_that_set(&f, field))
+    };
+    let other = match pack.kind {
+        RecipeKind::Rmaos => RecipeKind::Rfaos,
+        RecipeKind::Rfaos => RecipeKind::Rmaos,
+        _ => return of(&stem, None).into_iter().collect(),
+    };
+    let other = format!("{}_{}", recipe_base(&stem), other.suffix());
+    (of(&stem, None).into_iter())
+        .chain(of(&other, Some("packing.recipe")))
+        .collect()
+}
+
+/// By `[files]` key, the set of each packed output of `jobs` whose key can clash.
+pub(crate) fn pack_keys(
+    req: &BatchRequest,
+    files: &FileScopes,
+    jobs: &[ResolvedJob],
+) -> HashMap<String, String> {
+    let may = may_clash(req, files);
+    (jobs.iter().filter(|j| may(j)))
+        .filter_map(|j| Some((pack_key(j)?, j.set_key.clone())))
+        .collect()
+}
+
+/// Note PY7: each packed output of `jobs`, of those `writes` takes, that may not be written, with the output that keeps
+/// their one `[files]` key: an entry sets both, whatever gave them their names, or [`one_key_each`]. The output that is
+/// named after its own first source keeps the key, else the first in plan order.
+pub(crate) fn key_clashes(
+    req: &BatchRequest,
+    files: &FileScopes,
+    jobs: &[ResolvedJob],
+    writes: impl Fn(&ResolvedJob) -> bool,
+) -> Vec<(usize, PathBuf)> {
+    let may = may_clash(req, files);
+    let packs = || (jobs.iter().enumerate()).filter(|(_, j)| may(j) && writes(j));
+    // A key is only built for a name that two outputs have: this runs over every packed output of a full plan.
+    let mut twice: HashMap<&str, bool> = HashMap::new();
+    for (_, j) in packs() {
+        let seen = twice.entry(key_name(j));
+        seen.and_modify(|t| *t = true).or_default();
+    }
+    let mut by_key: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, j) in packs().filter(|(_, j)| twice[key_name(j)]) {
+        if let Some(key) = pack_key(j) {
+            by_key.entry(key).or_default().push(i);
+        }
+    }
+    let mut out = vec![];
+    for (key, mut group) in by_key.into_iter().filter(|(_, g)| g.len() > 1) {
+        let own_name = |i: &usize| {
+            let j = &jobs[*i];
+            let stem = j.pack.as_ref().map(|p| virtual_stem(&j.input, p.kind));
+            stem.is_some_and(|s| crate::group::fold(&j.input.with_file_name(s)) == key)
+        };
+        group.sort_by_key(|i| !own_name(i));
+        let mut kept: Vec<(usize, BTreeSet<String>)> = vec![];
+        for i in group {
+            let mine = entries_of(files, &jobs[i]);
+            // Two outputs on one path are a duplicate already.
+            let clash = |(k, theirs): &&(usize, BTreeSet<String>)| {
+                jobs[*k].output != jobs[i].output
+                    && (one_key_each(req) || !mine.is_disjoint(theirs))
+            };
+            match kept.iter().find(clash) {
+                Some((k, _)) => out.push((i, jobs[*k].output.clone())),
+                None => kept.push((i, mine)),
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Whether [`refuse_key`] refused `job`: it keeps its type, its set and its first source, and writes nothing.
+pub(crate) fn key_refused(job: &ResolvedJob) -> bool {
+    matches!(&job.status, JobStatus::Error { codes } if codes.contains(&Code::InDuplicate))
 }
 
 /// The virtual file of a refused recipe's job (sources of different sizes, or [`refuse_key`]), which has no `pack`; `None` for any other job.
@@ -451,7 +580,7 @@ pub(crate) fn refuse_key(
 ) -> Option<FailedRecipe> {
     let pack = job.pack.take()?;
     let reason = format!(
-        "two packed files have one [files] key ({} and {}); change the [inputs] name of a set's diffuse or move a file",
+        "two packed files have one [files] key ({} and {}); give one of the two another name with Rename inputs ([inputs]), or move a file",
         slash(&job.output),
         slash(other)
     );

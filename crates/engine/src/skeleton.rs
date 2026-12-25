@@ -5,15 +5,14 @@ use crate::api::{
     pre_edit_shaders, predict_suffixes, reencodes, set_is_pbr, skin_fuzz, waiting_images, Plan,
     Prepared, BV2_REASON,
 };
-use crate::codes::Code;
 use crate::config::Target;
 use crate::cube::plan::face_tag;
 use crate::discover::{InputFile, InputKind};
 use crate::group::{fold, split_suffix_with, TextureSet};
 use crate::manifest::output_key;
 use crate::overrides::{project_rel, KeyForms, Scope, SetOverride, SUBTYPE_FIELD};
-use crate::pack::plan::{pack_key, raw_role, set_edited};
-use crate::policy::{subtype_override, JobStatus, ResolveCtx, ResolvedJob};
+use crate::pack::plan::{key_clashes, key_refused, pack_keys, raw_role, set_edited};
+use crate::policy::{subtype_override, JobStatus, ResolveCtx};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -78,8 +77,8 @@ pub struct Skeleton {
     pub(crate) partners: Arc<Vec<BTreeSet<String>>>,
     /// Output key of each `Ready` job of the full plan → its set (index into `prepared.sets`).
     pub(crate) writers: Arc<HashMap<String, u32>>,
-    /// With set edits, by the folded `[files]` key of each packed output: its set, and whether the set's diffuse names it.
-    pack_keys: Arc<HashMap<String, (String, bool)>>,
+    /// [`crate::pack::plan::pack_keys`] of the full plan.
+    pack_keys: Arc<HashMap<String, String>>,
     /// Keys of the sets in a BV2 writer collision of the full plan, winners and losers alike.
     pub(crate) clash_sets: Arc<BTreeSet<String>>,
     /// Two files fold to one output path: only then can which image writes nothing change a duplicate verdict.
@@ -182,19 +181,11 @@ impl Skeleton {
             }
         }
         // The refused output's key is not in `plan`, so every set that packs plans in full while there is such a clash.
-        let refused = |j: &&ResolvedJob| matches!(&j.status, JobStatus::Error { codes } if codes.contains(&Code::InDuplicate));
-        if plan.jobs.iter().any(|j| refused(&j)) {
-            let packs = (plan.jobs.iter()).filter(|j| j.pack.is_some() || refused(j));
+        if plan.jobs.iter().any(key_refused) {
+            let packs = (plan.jobs.iter()).filter(|j| j.pack.is_some() || key_refused(j));
             clash_sets.extend(packs.map(|j| j.set_key.clone()));
         }
-        let mut pack_keys = HashMap::new();
-        if !prepared.req.set_edits.is_empty() {
-            for j in &plan.jobs {
-                if let Some(k) = pack_key(j) {
-                    pack_keys.insert(k, (j.set_key.clone(), j.named.is_some()));
-                }
-            }
-        }
+        let pack_keys = pack_keys(&prepared.req, &prepared.file_scopes, &plan.jobs);
         let mut outs = HashSet::new();
         let shared_output = !prepared.files.iter().all(|f| outs.insert(fold(&f.output)));
         Skeleton {
@@ -216,20 +207,14 @@ impl Skeleton {
 
     /// Whether `plan` (a partial over `scope`) writes an output another job writes in the next full plan: twice
     /// itself, or one the last full plan wrote from a set outside the scope (BV2, which a partial does not run). The same
-    /// for the `[files]` key of a packed output, where a set's diffuse names one of the two (Note PY7).
+    /// for the `[files]` key of a packed output (Note PY7).
     pub(crate) fn writer_clash(&self, scope: &BTreeSet<String>, plan: &Plan) -> bool {
         let root = &self.prepared.req.output_root;
-        let mut keys: HashMap<String, bool> = HashMap::new();
-        let clash = |j: &ResolvedJob| {
-            let Some(k) = pack_key(j).filter(|_| !self.prepared.req.set_edits.is_empty()) else {
-                return false;
-            };
-            let named = j.named.is_some();
-            let outside = (self.pack_keys.get(&k))
-                .is_some_and(|(set, n)| (named || *n) && !scope.contains(set));
-            outside || keys.insert(k, named).is_some_and(|n| named || n)
-        };
-        if plan.jobs.iter().any(clash) {
+        let (req, files) = (&self.prepared.req, &self.prepared.file_scopes);
+        let mut keys = pack_keys(req, files, &plan.jobs).into_keys();
+        if keys.any(|k| (self.pack_keys.get(&k)).is_some_and(|set| !scope.contains(set)))
+            || !key_clashes(req, files, &plan.jobs, |_| true).is_empty()
+        {
             return true;
         }
         let mut seen = BTreeSet::new();

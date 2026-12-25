@@ -386,12 +386,17 @@ fn another_sets_recipe_makes_no_skin() {
 }
 
 fn convert(p: Plan) {
+    convert_but(p, 0);
+}
+
+/// [`convert`] where `failed` outputs fail.
+fn convert_but(p: Plan, failed: u32) {
     let rep = Reporter::new(std::sync::Arc::new(NullSink), "names");
     let sum = Engine::new()
         .unwrap()
         .run(p, &rep, &CancelToken::default())
         .unwrap();
-    assert_eq!(sum.failed, 0, "{sum:?}");
+    assert_eq!(sum.failed, failed, "{sum:?}");
 }
 
 /// Two folders below one parent: each ear's roughness is read under the other's folder and added there, and both share the AO and
@@ -606,6 +611,192 @@ fn two_outputs_with_one_key_are_refused() {
     }
 }
 
+/// `src/rock`, and a set `b/rock` whose diffuse `src/other.png` and roughness `src/stone_roughness.png`, read as `rough`,
+/// lie in the same folder.
+fn aliased(rough: &str) -> (TempDir, String) {
+    let files = [
+        ("src/rock.png", 10),
+        ("src/rock_roughness.png", 40),
+        ("src/other.png", 20),
+        ("src/stone_roughness.png", 200),
+    ];
+    let toml = format!(
+        "[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[inputs.\"src/stone_roughness.png\"]\nas = \"{rough}\"\n"
+    );
+    (project(&files, ""), toml)
+}
+
+/// Converts `r` and gives the AO of `src/rock_rmaos.dds` and `b/rock_rmaos.dds`, `None` for one that is not written, and
+/// the refused outputs.
+fn both_ao(d: &TempDir, r: BatchRequest) -> ([Option<u8>; 2], Vec<String>) {
+    let (p, _) = plan_events(r);
+    let clash: Vec<String> = refused(d, &p).into_iter().map(|c| c.0).collect();
+    convert_but(p, clash.len() as u32);
+    let ao = ["src", "b"].map(|dir| {
+        let f = format!("{dir}/rock_rmaos.dds");
+        let made = d.path().join("out").join(&f).is_file();
+        made.then(|| texel(d, &f)[2])
+    });
+    (ao, clash)
+}
+
+/// The clash is one of keys, whatever gave them: a hand-set role in the set the file was moved into, or `[inputs]` alone,
+/// also in a project without a set edit. Catches a check that asks how a name came about, and one entry's fill in both
+/// files.
+#[test]
+fn a_key_clash_does_not_ask_who_gave_the_names() {
+    let create = SetEdit::Create {
+        set: "mine/boulder".into(),
+    };
+    let role = "helper.role = \"roughness\"";
+    for (rough, entry, edits) in [
+        (
+            "b/stone_roughness.png",
+            role,
+            vec![moved("src/stone_roughness.png", "b/rock")],
+        ),
+        ("b/rock_roughness.png", "", vec![create]),
+        ("b/rock_roughness.png", "", vec![]),
+    ] {
+        let (d, toml) = aliased(rough);
+        let toml = format!(
+            "{toml}[files.\"src/stone_roughness.png\"]\n{entry}\n[files.\"src/rock_rmaos\"]\npacking.fill.ao = 11\n"
+        );
+        let (ao, clash) = both_ao(&d, inline(&d, Target::Cs, &edits, &toml));
+        assert_eq!(ao, [Some(11), None], "{rough} {edits:?}");
+        assert_eq!(clash, ["b/rock_rmaos.dds"], "{rough} {edits:?}");
+    }
+}
+
+/// Without a set edit a shared key is a clash only where an entry sets both outputs by its exact key. Catches a refusal
+/// where both get the same defaults, or a value a glob gives them on purpose, and a miss of an entry that sets no value of
+/// the output's own: a recipe under the other name, an accepted code.
+#[test]
+fn a_shared_key_without_an_entry_is_no_clash() {
+    let rule =
+        "[[rules]]\nmatch = { glob = \"**/rock_rmaos*\" }\noverrides = { packing = { fill = { ao = 11 } } }\n";
+    let entry = |key: &str, set: &str| format!("[files.\"src/{key}\"]\n{set}\n");
+    let fill = "packing.fill.ao = 11";
+    let cases = [
+        (String::new(), 255, false),
+        (rule.into(), 11, false),
+        (entry("rock_rmaos.tga", fill), 255, false),
+        (entry("rock.png", "mips.filter = \"box\""), 255, false),
+        (entry("rock_rfaos", fill), 255, false),
+        (entry("rock_rmaos.png", fill), 11, true),
+        (entry("ROCK_rmaos", fill), 11, true),
+        (entry("rock_rfaos", "packing.recipe = \"rmaos\""), 255, true),
+        (entry("rock_rmaos", "allow = [\"DIM-SMALL\"]"), 255, true),
+    ];
+    for (extra, ao, clash) in cases {
+        let (d, toml) = aliased("b/rock_roughness.png");
+        let r = inline(&d, Target::Cs, &[], &format!("{toml}{extra}"));
+        let (got, refused) = both_ao(&d, r);
+        assert_eq!(got, [Some(ao), (!clash).then_some(ao)], "{extra}");
+        assert_eq!(refused.len(), usize::from(clash), "{extra}");
+    }
+    let (d, toml) = aliased("b/rock_roughness.png");
+    let mut r = inline(&d, Target::Cs, &[], &toml);
+    r.overrides
+        .push(engine::overrides::parse_set("file:**/rock_rmaos*.packing.fill.ao=11").unwrap());
+    assert_eq!(both_ao(&d, r), ([Some(11), Some(11)], vec![]));
+}
+
+/// The entry that makes a shared key a clash can come and go. Catches a fast re-plan that lets both outputs through, or
+/// keeps one refused.
+#[test]
+fn a_fast_replan_sees_the_entry_of_a_shared_key() {
+    use engine::session::{Partial, Session};
+    let (d, toml) = aliased("b/rock_roughness.png");
+    let base = inline(&d, Target::Cs, &[], &toml);
+    let (with, entry) = with_entry(&base, "src/rock_rmaos", "packing.fill.ao = 11");
+    let gone = [("src/rock_rmaos".to_string(), None)];
+    let rep = Reporter::new(std::sync::Arc::new(NullSink), "names");
+    let (session, cancel) = (Session::new().unwrap(), CancelToken::default());
+    for (from, to, edit, packs) in [(&base, &with, &entry, 2), (&with, &base, &gone, 1)] {
+        let p = session.plan_and_keep(from.clone(), &rep, &cancel).unwrap();
+        assert_eq!(names(&d, &p).len(), packs, "premise");
+        match session.replan_sets(to, edit, &rep, &cancel) {
+            Err(Partial::NeedsFull(why)) => assert_eq!(why, "output writer clash"),
+            Err(Partial::Err(e)) => panic!("{e}"),
+            Ok(p) => panic!("scoped: {:?}", names(&d, &p.plan)),
+        }
+    }
+}
+
+/// An output refused for its key is no slot 6 to size the set's diffuse by: it has no size without its recipe, whose first
+/// source is smaller than what it was to pack. A set whose map is shared in, and one it was moved into.
+#[test]
+fn a_refused_output_is_no_size_reference() {
+    for (stone, edit) in [
+        ("maps/stone", moved as fn(&str, &str) -> SetEdit),
+        ("src/stone", shared),
+    ] {
+        let maps = ["ao", "roughness"].map(|r| format!("{stone}_{r}.png"));
+        let files = [
+            ("src/rock.png", 10),
+            ("src/rock_roughness.png", 40),
+            ("src/other.png", 20),
+            (maps[0].as_str(), 90),
+        ];
+        let toml = "[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"src/other.png\"]\n\
+                    resize = \"half\"\nresize_relative_to = \"slot6\"\nresize_floor = 4\n";
+        let d = project(&files, toml);
+        let small = d.path().join("in").join(&maps[1]);
+        ImageBuffer::from_pixel(16, 16, Luma([200u8]))
+            .save(small)
+            .unwrap();
+        let edits = maps.each_ref().map(|m| edit(m, "b/rock"));
+        let (p, _) = plan_events(request(&d, Target::Cs, &edits));
+        let clash = refused(&d, &p);
+        assert_eq!(clash.len(), 1, "premise, {stone}: {clash:?}");
+        let r = p
+            .jobs
+            .iter()
+            .find(|j| j.input.ends_with(&maps[1]) && j.warnings.len() > 0);
+        let codes = r.map(|j| j.warnings.iter().map(|w| w.code).collect::<Vec<_>>());
+        assert_eq!(codes, Some(vec![Code::InDuplicate]), "{stone}");
+        convert_but(p, 1);
+        let dds = std::fs::read(d.path().join("out/b/rock.dds")).unwrap();
+        let dds = engine::dds::read_dds(&dds).unwrap();
+        assert_eq!((dds.width, dds.height), (32, 32), "{stone}");
+    }
+}
+
+/// A refused output's first source can be a map of the set it is shared from. Catches the output taken for that set's own
+/// `_rmaos`, so that its shader misses no map.
+#[test]
+fn a_refused_output_is_no_map_of_the_set_it_borrows_from() {
+    let files = [
+        ("src/rock.png", 10),
+        ("src/rock_roughness.png", 40),
+        ("src/other.png", 20),
+        ("src/stone.png", 30),
+        ("src/stone_x.png", 200),
+    ];
+    let toml = "[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"src/stone_x.png\"]\nhelper.role = \"roughness\"\n\
+                [files.\"src/stone_rmaos\"]\npacking.enabled = false\n";
+    let d = project(&files, toml);
+    let edits = [
+        moved("src/stone_x.png", "src/stone"),
+        shared("src/stone_x.png", "b/rock"),
+    ];
+    let mut r = request(&d, Target::Cs, &edits);
+    r.set_shaders = [("src/stone".into(), engine::shader::Shader::Pbr)].into();
+    let (p, ev) = plan_events(r);
+    assert_eq!(refused(&d, &p).len(), 1, "premise");
+    let missing = ev.iter().any(|e| match &e.kind {
+        EventKind::SetResolved { warnings, .. } => {
+            let rmaos = |w: &engine::codes::Warning| {
+                w.code == Code::ShaderMissingMap && w.data["map"] == "_rmaos"
+            };
+            e.set.as_ref().unwrap().ends_with("src/stone") && warnings.iter().any(rmaos)
+        }
+        _ => false,
+    });
+    assert!(missing);
+}
+
 /// The disagreement of two recipe entries names them as they are written: in the diffuse's real folder.
 #[test]
 fn a_recipe_conflict_names_the_entries_it_read() {
@@ -665,16 +856,21 @@ fn a_key_clash_is_seen_under_any_letters_and_paths() {
 }
 
 /// A map that is typed packs nothing, so there is no clash until the type goes. Catches a fast re-plan that lets both
-/// outputs through.
+/// outputs through, also where `[inputs]` gives both names, with the set edit another set's or none.
 #[test]
 fn a_fast_replan_sees_a_new_key_clash() {
     use engine::session::{Partial, Session};
-    for (stone, edit) in [
-        (
-            "maps/stone_metallic.png",
-            moved as fn(&str, &str) -> SetEdit,
-        ),
-        ("src/stone_metallic.png", shared),
+    let (maps, src) = ("maps/stone_metallic.png", "src/stone_metallic.png");
+    let create = SetEdit::Create {
+        set: "mine/boulder".into(),
+    };
+    let alias = "[inputs.\"src/stone_metallic.png\"]\nas = \"b/rock_metallic.png\"\n\
+                 [files.\"src/rock_m\"]\nmips.filter = \"box\"\n";
+    for (stone, edits, alias) in [
+        (maps, vec![moved(maps, "b/rock")], ""),
+        (src, vec![shared(src, "b/rock")], ""),
+        (src, vec![create], alias),
+        (src, vec![], alias),
     ] {
         let files = [
             ("src/rock.png", 10),
@@ -683,8 +879,7 @@ fn a_fast_replan_sees_a_new_key_clash() {
             (stone, 200),
         ];
         let d = project(&files, "");
-        let toml = format!("[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"{stone}\"]\nsubtype = \"diffuse\"\n");
-        let edits = [edit(stone, "b/rock")];
+        let toml = format!("{alias}[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"{stone}\"]\nsubtype = \"diffuse\"\n");
         let rep = Reporter::new(std::sync::Arc::new(NullSink), "names");
         let (session, cancel) = (Session::new().unwrap(), CancelToken::default());
         let r = inline(&d, Target::Vanilla, &edits, &toml);

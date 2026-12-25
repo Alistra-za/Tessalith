@@ -693,6 +693,46 @@ fn a_channel_edit_keeps_the_list_of_a_helper_with_two_entries() {
     assert_eq!(both(&m), before);
 }
 
+/// The same where the map's own set was refused for its `[files]` key, so the map has no helper report (Note PY7).
+#[test]
+fn a_channel_edit_names_the_unusable_list_of_a_refused_packs_map() {
+    const LENT: &str = "maps/stone_roughness.png";
+    let d = tempfile::tempdir().unwrap();
+    let toml = format!("[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"{LENT}\"]\nhelper.fills = [\"rmaos.r\", \"?\"] # mine\n");
+    let files = [
+        "src/rock.png",
+        "src/rock_roughness.png",
+        "src/other.png",
+        LENT,
+        "c/slab.png",
+        "c/slab_ao.png",
+    ];
+    let mut m = support::textures_fixture(d.path(), &files, &toml);
+    m.edit_docs("t", None, true, |_, s| {
+        s.add_member("b/rock", LENT);
+        s.add_share("c/slab", LENT);
+    });
+    idle(&mut m);
+    let lent = m.item(LENT).expect("the map");
+    assert!(lent.helper.is_none(), "premise: {:?}", lent.status);
+    let job = m.item("c/slab_rmaos").unwrap().job.as_ref().unwrap();
+    let from = &job.pack.as_ref().unwrap().channels[0];
+    assert!(
+        matches!(from, engine::pack::ChannelSource::Source { path, .. } if path.ends_with(LENT)),
+        "premise: {from:?}"
+    );
+    let before = both(&m);
+    for pick in [Some("c/slab_ao.png"), None] {
+        m.set_channel_helper("c/slab_rmaos", 0, pick);
+        assert_eq!(both(&m), before, "{pick:?}");
+        let said = last_message(&m);
+        assert!(
+            said.contains(&format!("files.{LENT}.helper.fills")),
+            "{said}"
+        );
+    }
+}
+
 /// A borrowed map feeds a channel on its suggestion, because its own list can't be used and its own set packs nothing.
 /// Catches another source, or none, picked over that list without a word.
 #[test]

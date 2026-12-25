@@ -82,6 +82,7 @@ pub(crate) fn plan_references(
     source: impl Fn(&crate::policy::ResolvedJob) -> Option<(u32, u32)>,
 ) {
     use crate::codes::{Code, Warning};
+    use crate::pack::plan::key_refused;
     // A cube is sized by `cubemap.face_size`, as `target_dims` says (ruling FR-c).
     let slot_of = |p: &Profile| {
         p.resize_relative_to.slot().filter(|&n| {
@@ -90,7 +91,8 @@ pub(crate) fn plan_references(
     };
     let mut in_slot: HashMap<(&str, u8), Vec<&crate::policy::ResolvedJob>> = HashMap::new();
     if jobs.iter().any(|j| slot_of(&j.profile).is_some()) {
-        for j in jobs.iter() {
+        // Note PY7: an output refused for its key is written in no slot, and has no size without its recipe.
+        for j in jobs.iter().filter(|j| !key_refused(j)) {
             if let Some(n) = j.profile.subtype.txst_slot() {
                 in_slot.entry((&j.set_key, n)).or_default().push(j);
             }
@@ -104,7 +106,7 @@ pub(crate) fn plan_references(
     let refs: Vec<Option<(u32, u32, usize)>> = jobs
         .iter()
         .map(|j| {
-            let n = slot_of(&j.profile)?;
+            let n = slot_of(&j.profile).filter(|_| !key_refused(j))?;
             let maps = in_slot
                 .get(&(j.set_key.as_str(), n))
                 .map_or(&[][..], Vec::as_slice);
