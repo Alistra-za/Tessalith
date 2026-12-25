@@ -477,20 +477,14 @@ fn bar(ui: &mut egui::Ui, m: &mut MeshesModel) {
     }
 }
 
-/// Whether the button about to be added to this cell is drawn on a fill: it is pointed at, has the focus, or is held
-/// down with the pointer moved off it.
+/// Whether the button about to be added to this cell is drawn on a fill: it is pointed at or has the focus.
 fn row_filled(ui: &egui::Ui) -> bool {
     let id = ui.next_auto_id();
-    ui.rect_contains_pointer(ui.max_rect())
-        || ui.memory(|m| m.has_focus(id))
-        || ui
-            .ctx()
-            .read_response(id)
-            .is_some_and(|r| r.is_pointer_button_down_on())
+    ui.rect_contains_pointer(ui.max_rect()) || ui.memory(|m| m.has_focus(id))
 }
 
 /// A NIF row's text: the path with its `meshes/` dimmed, so a row like `!ube/…` reads as a path (review C17).
-/// `filled`: the row is chosen or pointed at; the dimmed colour is under 4.5:1 on those fills (Note KH1).
+/// `filled`: the row is chosen or `row_filled`; the dimmed colour is under 4.5:1 on those fills (Note KH1).
 fn nif_label(ui: &egui::Ui, path: &str, filled: bool) -> egui::text::LayoutJob {
     let rest = display_path(path);
     let font = egui::TextStyle::Body.resolve(ui.style());

@@ -3805,11 +3805,15 @@ fn the_any_mod_list_is_readable_in_both_themes() {
         h.get_by_role_and_label(Role::Label, "game Data");
         support::readable::assert_readable(&h, 12, &format!("{theme:?}"));
 
-        let row = h.get_by_role_and_label(Role::Button, "meshes/b.nif");
-        let at = row.rect().center();
-        row.focus();
+        h.get_by_role_and_label(Role::Button, "meshes/b.nif")
+            .focus();
         h.run_steps(3);
         support::readable::assert_readable(&h, 12, &format!("{theme:?}, focused"));
+        // Another row, so that the focus does not stand in for the press.
+        let at = h
+            .get_by_role_and_label(Role::Button, "meshes/c.nif")
+            .rect()
+            .center();
         h.event(Event::PointerMoved(at));
         h.run_steps(2);
         h.event(Event::PointerButton {
@@ -3821,6 +3825,9 @@ fn the_any_mod_list_is_readable_in_both_themes() {
         h.run_steps(2);
         h.event(Event::PointerMoved(Pos2::new(1200.0, 700.0)));
         h.run_steps(3);
+        assert!(!h
+            .get_by_role_and_label(Role::Button, "meshes/c.nif")
+            .is_focused());
         support::readable::assert_readable(&h, 12, &format!("{theme:?}, pressed and moved off"));
     }
 }
