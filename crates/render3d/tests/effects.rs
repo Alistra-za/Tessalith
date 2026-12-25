@@ -159,7 +159,7 @@ fn the_constants_are_the_captured_ones() {
     // Glow01 has a soft depth of 10, seen by a camera of 15 to 371648.
     let glow = fx(0xc000_0008, 0x20, ADD, PLAIN);
     let ps = writer(&glow, Stage::Pixel).written(&glow, 15.0, 371_648.13);
-    near(&ps.floats("LightingInfluence")[..2], &[1.0, 557_472.19]);
+    near(&ps.floats("LightingInfluence")[..2], &[1.0, 557_472.2]);
     near(
         &ps.floats("CameraDataEffect")[1..],
         &[15.0, 371_633.13, 0.83333],
