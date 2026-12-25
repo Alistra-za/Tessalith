@@ -477,6 +477,18 @@ fn bar(ui: &mut egui::Ui, m: &mut MeshesModel) {
     }
 }
 
+/// Whether the button about to be added to this cell is drawn on a fill: it is pointed at, has the focus, or is held
+/// down with the pointer moved off it.
+fn row_filled(ui: &egui::Ui) -> bool {
+    let id = ui.next_auto_id();
+    ui.rect_contains_pointer(ui.max_rect())
+        || ui.memory(|m| m.has_focus(id))
+        || ui
+            .ctx()
+            .read_response(id)
+            .is_some_and(|r| r.is_pointer_button_down_on())
+}
+
 /// A NIF row's text: the path with its `meshes/` dimmed, so a row like `!ube/…` reads as a path (review C17).
 /// `filled`: the row is chosen or pointed at; the dimmed colour is under 4.5:1 on those fills (Note KH1).
 fn nif_label(ui: &egui::Ui, path: &str, filled: bool) -> egui::text::LayoutJob {
@@ -829,7 +841,7 @@ fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) {
                     let r = cell(ui, path_w, |ui| {
                         let shown = fit_cached(ui, "meshes", &n.path, &font, text_w);
                         let on = m.selected_nif == Some(n.copy_id);
-                        let filled = on || ui.rect_contains_pointer(ui.max_rect());
+                        let filled = on || row_filled(ui);
                         // The growing part keeps the path at the left edge.
                         let b = egui::Button::selectable(
                             on,
@@ -1031,7 +1043,12 @@ fn row_chips(
         vis.error_fg_color,
         super::status::green_text(vis.dark_mode),
     );
-    let (blue, grey) = (vis.hyperlink_color, vis.weak_text_color());
+    // A blue of its own: the link colour reads as something to click. The neutral chips are small, so not weak (RJ9).
+    let blue = match vis.dark_mode {
+        true => egui::Color32::from_rgb(90, 140, 220),
+        false => egui::Color32::from_rgb(55, 85, 175),
+    };
+    let grey = vis.text_color();
     let mut v = Vec::new();
     if n.problem.is_some() {
         v.push((red, "Problem", "Problem"));
@@ -1568,12 +1585,8 @@ fn card(ui: &mut egui::Ui, selected: bool, add: impl FnOnce(&mut egui::Ui)) {
 /// A card's full-width header button: `title` and `kind` shown, `name` for AccessKit ("Select shape #3 Body"), the NIF block on
 /// hover (built only while hovered). True when clicked.
 fn header(ui: &mut egui::Ui, on: bool, title: &str, kind: &str, name: &str, block: u32) -> bool {
-    // The title on the left, the block type on the right (a grow atom between them): weak on an unselected card,
-    // plain on the selection fill, where weak grey is hard to read (final review Minor 4).
-    let kind = match on {
-        true => egui::RichText::new(kind),
-        false => egui::RichText::new(kind).weak(),
-    };
+    // The title on the left, the block type on the right (a grow atom between them), in the button's own colour: weak
+    // grey is hard to read on every fill of it (Note KH1).
     let b = egui::Button::selectable(on, egui::RichText::new(title).strong())
         .right_text(kind)
         .truncate()

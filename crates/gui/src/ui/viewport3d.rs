@@ -11,6 +11,8 @@ use render3d::ShapeStatus;
 
 /// A missing texture's colour, as the frame shows it (AU3).
 const MAGENTA: egui::Color32 = egui::Color32::from_rgb(255, 0, 255);
+/// `MAGENTA` as text on the light window: 2.9:1 as it is, 6.6:1 like this (Note KH1).
+const MAGENTA_LIGHT: egui::Color32 = egui::Color32::from_rgb(160, 0, 160);
 /// The tallest the problem list above the frame gets; it scrolls past that.
 const PROBLEMS_MAX: f32 = 100.0;
 /// The View menu's width.
@@ -476,7 +478,11 @@ fn problems(ui: &mut egui::Ui, v: &mut Viewport3d) {
             }
             for (i, t) in r.missing_textures.iter().take(MAX_LISTED).enumerate() {
                 ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(MAGENTA, format!("Missing texture: {t}"));
+                    let ink = match ui.visuals().dark_mode {
+                        true => MAGENTA,
+                        false => MAGENTA_LIGHT,
+                    };
+                    ui.colored_label(ink, format!("Missing texture: {t}"));
                     if let Some(Some(k)) = v.missing_items.get(i) {
                         if ui
                             .small_button("Open in Textures")

@@ -23024,17 +23024,53 @@ fn a_closed_edits_partial_export_finishes_after_a_rescan() {
     assert_eq!(m.export_nif_edits(), Ok(1));
 }
 
-/// Note KH1: the NIF editor's four tabs, with edits, warnings and a refused edit in sight, are readable in both themes.
+/// Note KH1: the NIF editor's four tabs are readable in both themes, with an edit ready to export, then with a warning
+/// and a refused edit. Catches the dots' colours used for its text.
 #[test]
 fn the_nif_editor_is_readable_in_both_themes() {
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let (_d, mut h) = app_edit(1400.0, 1000.0, false);
         h.ctx.set_theme(theme);
+        gloss(&mut h.state_mut().meshes, 12.5);
+        h.run_steps(8);
+        h.get_by_label("Ready");
         for name in ["Shader", "Alpha", "Controllers", "Extra data"] {
             h.get_by_label(&format!("{name} tab")).click();
             h.run_steps(8);
             support::readable::assert_readable(&h, 40, &format!("{theme:?} {name}"));
         }
+        h.get_by_label("Shader tab").click();
+        h.run_steps(4);
+        // An absolute path is a warning, a character outside Windows-1252 a refused edit.
+        for (slot, path) in [
+            (1, "C:\\Game\\Data\\textures\\a.dds"),
+            (0, "textures\\\u{4e2d}.dds"),
+        ] {
+            let m = &mut h.state_mut().meshes;
+            let e = m.edit.as_ref().unwrap();
+            let (shape, shader) = lit_shape(e);
+            let set = e.model.lighting[&shader].texture_set.unwrap();
+            let slots = &e.model.texsets[&set].raw.slots;
+            let base = String::from_utf8_lossy(&slots[slot as usize]).into_owned();
+            let at = nif::edit::anchor_shape(&e.model, shape);
+            let path = path.to_string();
+            m.edit_push(
+                vec![Op::SetTexturePath {
+                    at,
+                    slot,
+                    path,
+                    base,
+                }],
+                None,
+            );
+        }
+        h.run_steps(8);
+        h.get_by_label_contains("Blocked: ");
+        h.get_by_label_contains(": Texture slot 1: ");
+        let e = h.state().meshes.edit.as_ref().unwrap();
+        let warning = e.warnings.first().expect("a warning").text.clone();
+        assert!(h.query_all_by_label(&warning).next().is_some(), "{warning}");
+        support::readable::assert_readable(&h, 40, &format!("{theme:?}, refused"));
     }
 }
 

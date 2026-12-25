@@ -63,7 +63,7 @@ pub fn row(ui: &mut egui::Ui, m: &MeshesModel, s: &ShapeView) -> Option<Option<u
     if let Some((_, slots)) = picked {
         ui.indent(("shape-txst-slots", s.block), |ui| {
             for (i, p) in slots.iter().enumerate().filter(|(_, p)| !p.is_empty()) {
-                ui.weak(format!("slot {}: {p}", i + 1));
+                ui.label(format!("slot {}: {p}", i + 1));
             }
             if slots.iter().all(String::is_empty) {
                 ui.colored_label(

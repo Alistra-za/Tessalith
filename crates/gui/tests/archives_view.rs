@@ -10379,3 +10379,50 @@ fn the_archives_page_is_readable_in_both_themes() {
         crate::support::readable::assert_readable(&h, 3, &format!("{theme:?}, pointed at"));
     }
 }
+
+/// Note KH1: an open archive with a chosen and a pointed-at row, its extract's result, a failed open, the Create form
+/// and the replace question are readable in both themes.
+#[test]
+fn the_archives_jobs_are_readable_in_both_themes() {
+    use crate::support::readable::assert_readable;
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let fx = Fx::new();
+        let mut h = open_done(five(&fx));
+        h.ctx.set_theme(theme);
+        h.run_steps(4);
+        let row = row_names(&h)[0].clone();
+        h.get_by_role_and_label(Role::Button, &row).click();
+        h.run_steps(4);
+        assert_readable(&h, 20, &format!("{theme:?}, a chosen row"));
+        let other = row_names(&h)[1].clone();
+        h.get_by_role_and_label(Role::Button, &other).hover();
+        h.run_steps(4);
+        assert_readable(&h, 20, &format!("{theme:?}, a pointed-at row"));
+        let extract = extract_text(&h);
+        h.get_by_role_and_label(Role::Button, &extract).click();
+        wait(&mut h, "the extract", extracted);
+        h.run_steps(4);
+        assert_readable(&h, 20, &format!("{theme:?}, extracted"));
+        h.state_mut().open(fx.put("bad.bsa", b"no archive"));
+        wait(&mut h, "the failed open", |m| {
+            matches!(m.browse, Browse::Failed { .. })
+        });
+        h.run_steps(4);
+        assert_readable(&h, 5, &format!("{theme:?}, a failed open"));
+
+        let input = my_mod(&fx);
+        let (mut h, _dest) = create_tab(&fx, &input);
+        h.ctx.set_theme(theme);
+        h.run_steps(4);
+        assert_readable(&h, 10, &format!("{theme:?}, Create"));
+        run_create(&mut h);
+        h.run_steps(4);
+        assert_readable(&h, 10, &format!("{theme:?}, created"));
+        let fx = Fx::new();
+        let (mut h, _path) = with_existing_archive(&fx);
+        h.ctx.set_theme(theme);
+        start_and_wait_for_question(&mut h);
+        h.run_steps(4);
+        assert_readable(&h, 5, &format!("{theme:?}, the question"));
+    }
+}
