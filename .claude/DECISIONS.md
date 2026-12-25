@@ -19,19 +19,19 @@ A new note goes at the end of this file and adds its letter to the index line of
 - Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX, NB, NF, NC, LY, NH, LP, NG, NI, NK, NO, NQ, NR, NS, NU, NW, NX, PP, PQ, PR, PT, PU, PV, RB, RC, RG
 - Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV, NB, NC, LY, NH, LP, NG, NI, NK, NM, NL, IP, NN, NO, NP, IR, NQ, NR, NS, NU, NW, NY, NZ, PB, PC, PE, PO, PP, PQ, PR, PS, PU, PX, RC, RE
 - Exports (PGPatcher, CS PBR, CM, XPMF, Also): P, V, AA, AB, AC, AD, AF, AG, AN, AT, BO, BR, BV, BY, CN, CO, CV, GE, GI, FM, FN, FO, FP, FT, FW, FV, HB, GV, GW, HL, HQ, HF, HJ, HT, HS, JH, JI, JN, JR, JS, JY, LB, LJ, NA, LY, NK, IO, NR, NS, NW, NX, PB, PC, PP, PQ, IZ, PT, PX, PW, PZ, RG
-- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE
-- GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC, LY, NH, LP, NK, NP, NR, NS, NU, NW, NX, NZ, PA, PB, PJ, PM, PN, PP, PQ, PR, PT, PU, PX, PW, RD, PY, RC, PZ, RE, RJ, RG, RH, RI
+- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KJ
+- GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC, LY, NH, LP, NK, NP, NR, NS, NU, NW, NX, NZ, PA, PB, PJ, PM, PN, PP, PQ, PR, PT, PU, PX, PW, RD, PY, RC, PZ, RE, RJ, RG, RH, RI, KI
 - GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM, PN, PP, PQ, IZ, PS, PU, PV, RB, PY, RC, PZ, RJ, RG, RH
 - GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN, IY, KB, KC, KD, PV, RB, KE, KF, KG, KH
 - GUI Preview and 3D: N, IW, AG, AQ, AU, BS, CE, CJ, CL, CM, DT, FA, GD, GG, GH, GJ, GK, GL, GM, FM, FO, GQ, FS, FT, FY, FZ, GR, GT, GU, GX, GZ, IB, HS, HX, IH, JH, JI, JJ, JL, JO, JR, JT, JV, JY, LQ, NC, NL, IO, NW, NX, PA, PB, PC, IX, PP, PQ, PR, RJ, KH, RG, RH
-- GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO, NP, IQ, NQ, NS, NW, NX, IV, PB, PJ, PN, PP, PX, PV, PW, RB, RC, RD, PZ, RE, RJ, RG, RH
-- GUI Archives: IL, IM, IN, IQ, IS, IW, NS, NW, PB, PH, IY, RD, KF, KH
+- GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO, NP, IQ, NQ, NS, NW, NX, IV, PB, PJ, PN, PP, PX, PV, PW, RB, RC, RD, PZ, RE, RJ, RG, RH, KI
+- GUI Archives: IL, IM, IN, IQ, IS, IW, NS, NW, PB, PH, IY, RD, KF, KH, KI
 - modscan: BE, IW, BQ, BT, BU, BW, BY, CK, CM, CN, CV, CW, DA, GA, GB, GC, GD, GJ, GO, GP, GQ, HK, IB, IG, IT, IU, LY, NR, IX, IY, KA
 - vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, IW, PH, IX, IY, PO
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG
-- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE
-- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX
+- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ
+- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ
 - pgpsim: AU, CM, GE, IG, IO, IX
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN
 
@@ -510,7 +510,7 @@ Rules still in force, one or two lines each, with the 1.x IDs (in `.claude/DECIS
 - Without a texture folder, the header export action is hidden unless the Meshes exception applies. Its Review count includes blocked NIF edits. [FI18, FI7, GH8, JY10]
 - While the selected NIF preview is visible the bottom panel is capped so the 3D frame keeps 160 px (content above scrolls); a taller user height returns where the cap no longer applies. [FI18, GH6, JY15]
 - The edit panel draws its footer first. It shows Ready, Blocked with its reason, or an idle status. Without an export folder an edited file is skipped. The Writes line fits both paths and carries the source-file reminder on hover. The footer names the draft location. Review… only opens Review. An edit whose source changed after export is pending again. [CZ2, CZ3, CZ8, GD2, GP10, GQ1, LD5, LD6]
-- Enter or Space on a focused Destructive button (Export NIF included) is not a click; a pointer or AccessKit click still presses it. [CZ4]
+- Enter or Space on a focused Destructive button (Export NIF included) is not a click; a pointer or AccessKit click still presses it, also when that key is pressed in the same frame. [CZ4, KI1]
 - The pending list is a collapsible "Pending edits (N)", closed until a row turns red. The Preview picker sits in an open "Clips (N · showing X)" section at the top of the Controllers tab; the tab has no clip editing. The left column is capped at 40 % of the width so the 3D view keeps its 240 px minimum with an edit open. [CZ5, CZ15, CZ23, GR1]
 - Slot numbers count from 1 and carry the NIF index on hover. [GH7]
 - Head parts (any HDPT) are head in the 3D preview. [BA1, BA2]
@@ -4169,3 +4169,32 @@ Opening a set used to move the Sets column and narrow Textures. The owner: a cli
 - **RI6 A change of layout ends no edit.** The Size, Alpha and Format cells of a slot row and each fill's value box have ids of their own (`input_cell`), so what is being typed, the focus and an open list stay.
 - Supersedes HP6 and HP12 (a), and in part HN4, JR4, JR5, NW11, NZ3, PA2 and the 1.x floor of FB2.
 - Tests: `crates/gui/tests/side_columns.rs` (RB7 too), `bottom_panel::the_users_height_survives_a_low_window_and_a_restart`, `nif_edit::the_meshes_view_with_a_nif_has_the_tighter_limit_for_the_bottom_panel`, `slot_file_drop::a_compact_empty_row_takes_a_drop_on_its_free_end`, `set_editor_width::slot_rows_fit_at_the_floor`, `slot_size::the_narrowest_one_line_rows_leave_room_for_the_file_names`.
+
+## Note KI - A write button reads the source of its own click (NIF team, 2026-12-25)
+
+Follow-up to IK9, whose Pack button already did this. How is an agent ruling.
+
+- **KI1 The click decides, not the keys of its frame.** egui 0.37 marks Enter or Space on a focused button and an AccessKit Click alike, so a button that writes, deletes or exports asks `ui::pointer_click`: a primary pointer click, or an AccessKit Click request for that button. The old rule (the button has focus and Enter or Space was pressed this frame) also dropped a real click that shared its frame with the key. FC5 stands: Enter or Space alone on such a button does nothing.
+- **KI2 One helper.** The dialog footer (a Destructive button, and `Keys::key_click` for a Plain one that writes), `problems::click_only_button`, the drawer's **Overwrite** and **Keep** (FS-C69; it had the old rule too) and the Archives page all call it. A new button that writes calls it as well; it never tests `key_pressed`.
+- Tests: `dialog_keys::a_click_with_a_key_in_the_same_frame_presses_a_destructive_button`, `by_hand_rows::a_click_with_a_key_in_the_same_frame_runs_a_click_only_fix`, `not_written::a_click_with_a_key_in_the_same_frame_overwrites_and_keeps`; Pack's and the Archives page's are unchanged.
+
+## Note KJ - NIF command: render (owner, 2026-12-25)
+
+The owner asked for pictures of meshes from the command line, because agents kept writing their own render programs, and one of them drew metal without reflections. A function like the other NIF commands (Notes KB to KD), called by nothing yet. The details are agent rulings; the studio made in code is the owner's choice over an HDRI in the exe.
+
+- **KJ1 The default light is a studio made in code.** `hdri::studio()` is a dim room with five soft boxes. `Background::Lit(colour, environment)` lights and reflects as `Hdri` does and shows only the colour. The app's 3D view uses neither.
+  - Without it a Solid frame reflects a smooth blend of six greys, and polished metal comes out as flat grey.
+  - `hdri` alone shows the file behind the model; with `background` it only lights it.
+- **KJ2 The light turns with the camera**, so the back of a model is lit like its front. `turn` is added to that.
+- **KJ3 The renderer is set up as the 3D view's is**, in one place (`Stage::new`): features on, magenta for a missing colour, deferred. `Renderer::new` alone leaves the output without its sRGB encoding until `set_features_on` is called, and everything comes out too dark.
+- **KJ4 A mesh is drawn as its controllers have it after 1 second** (`MOMENT`). They run by themselves in the game, and a glow is often stored as 0.
+- **KJ5 A picture that isn't what the game shows is a failure (exit 1).** It is written all the same, with its `problems`: missing textures (a note with `allow_missing`), a texture or archive that can't be read, a shape that fails, no deferred pass, no shadows, no background.
+  - So is a shape whose transform puts it past 1e15 or holds NaN: it is left out, or the camera would stand nowhere.
+  - When a frame can't be drawn at all the file fails, and the next one gets a new renderer. So no picture is made with the black environment cube a renderer keeps after a failure.
+  - A shape without a lighting shader (effects, particles) isn't drawn, as in the 3D view: a note names it.
+- **KJ6 Textures** come from the `data` folders in their order, then from the MO2 profile: loose files from the highest mod down, then archives from the highest rank down. With neither, from the folder that holds the mesh's `meshes` folder, else the nearest one above it with a `textures` folder. A path with `..`, a root or a drive is not looked up.
+- **KJ7 Views** are named from the model's own side: `left` shows its left hand. An own view is `name=yaw,pitch,zoom`, yaw from the front to its left.
+- **KJ8 Outputs** are `<name>_<view>.png` and follow KB5 and KB6. A picture that is kept is not drawn. Counts are files, not pictures; `together` is one file, and fails when any part of it can't be drawn.
+- **KJ9 `anim::free_tracks` takes a sequence once,** however often managers list it, and `Track::keys` is shared: 130 KB of hostile NIF could ask for terabytes. Of two places the last one plays, as before (Note CU5).
+- Known limit: a shape smaller than about 1/150 of its model can be cut by the near plane when `look_at` names it.
+- Tests: `render3d` test `studio`; `nif_cmd::render::tests`; `render_nif::*`, of which `render_real_meshes` (ignored) draws named files.

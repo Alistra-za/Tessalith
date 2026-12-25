@@ -306,6 +306,8 @@ mod rename_scale;
 mod rename_slots;
 #[path = "../render.rs"]
 mod render;
+#[path = "../render_nif.rs"]
+mod render_nif;
 #[path = "../report_save.rs"]
 mod report_save;
 #[path = "../resize_field.rs"]

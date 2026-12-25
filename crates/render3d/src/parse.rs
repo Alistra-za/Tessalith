@@ -74,7 +74,9 @@ pub fn parse(nif_bytes: &[u8]) -> ParsedNif {
         // messages are kept per shape: a short label, not the whole name (Note GA7)
         let short = nif::text::label(&label);
         let nif::scan::Shader::Lighting(lighting, slots) = &row.shader else {
-            let why = format!("{short}: not a BSLightingShaderProperty shape, not drawn in P0");
+            let why = format!(
+                "{short}: not drawn, it has no lighting shader (an effect, particles or a helper shape)"
+            );
             out.warnings.push(why.clone());
             out.skipped.push((id, why));
             continue;

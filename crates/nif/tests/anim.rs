@@ -521,15 +521,39 @@ fn the_later_special_idle_track_wins() {
     let mut d = NifDoc::open(&both).unwrap();
     d.append(b"NiControllerManager", body).unwrap();
     let two = d.bytes();
-    assert!(
-        tracks(&two) > tracks(&both),
-        "the second manager plays its clips too"
-    );
     assert_eq!(
         idle_emissive(&two, 6, 0.5),
         0.25,
         "the second manager's last clip"
     );
+}
+
+/// Two controllers on one data block share its keys: a small file can name a large block from many places.
+#[test]
+fn keys_named_twice_are_held_once() {
+    use builder::scenes::{keyed_pair, Share};
+    let b = keyed_pair(Share::Data, [1, 1]);
+    let t = free_tracks(&read_model(&b).unwrap(), &b, 1);
+    let [x, y] = [&t[0], &t[1]].map(|t| t.keys.as_ref().unwrap());
+    assert!(std::sync::Arc::ptr_eq(x, y));
+}
+
+/// A clip that a manager lists thousands of times is one clip: each listing would cost its tracks again.
+#[test]
+fn a_clip_listed_often_plays_once() {
+    let b = builder::scenes::managed_clip_special_idle();
+    let h = Header::parse(&b).unwrap();
+    let (s, n) = (h.offsets()[1], h.sizes[1] as usize);
+    let times = 5000u32;
+    let mut body = b[s..s + 27].to_vec();
+    body.extend(times.to_le_bytes());
+    body.extend(3i32.to_le_bytes().repeat(times as usize));
+    body.extend(&b[s + n - 4..s + n]); // the palette
+    let mut d = NifDoc::open(&b).unwrap();
+    d.append(b"NiControllerManager", body).unwrap();
+    let b = d.bytes();
+    let m = read_model(&b).unwrap();
+    assert_eq!(free_tracks(&m, &b, 6).len(), 1);
 }
 
 /// C-P32: the first sequence in the manager's list that binds the controller gives the held value (an interpolator
@@ -629,7 +653,7 @@ fn real_curves_evaluate() {
         for (p, base) in props {
             let tracks = free_tracks(&m, &b, p);
             for tr in &tracks {
-                let (kt, n, finite) = match &tr.keys {
+                let (kt, n, finite) = match tr.keys.as_deref() {
                     Some(KeyData::Float(g)) if !g.keys.is_empty() => {
                         for i in 0..g.keys.len() {
                             let got = sample_f32(g, g.keys[i].time).unwrap();

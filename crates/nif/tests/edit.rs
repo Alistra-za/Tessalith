@@ -2289,12 +2289,12 @@ fn clip_key_edit_changes_only_that_clips_data() {
     let a = nif::anim::clip_tracks(&m, &r.bytes, 1, 4);
     let b_ = nif::anim::clip_tracks(&m, &r.bytes, 2, 4);
     assert_eq!(
-        a.iter().find(|t| t.ctrl == 5).unwrap().keys,
-        Some(keys.clone())
+        a.iter().find(|t| t.ctrl == 5).unwrap().keys.as_deref(),
+        Some(&keys)
     );
     assert_eq!(
-        b_.iter().find(|t| t.ctrl == 5).unwrap().keys,
-        Some(data_of(&b, 15)),
+        b_.iter().find(|t| t.ctrl == 5).unwrap().keys.as_deref(),
+        Some(&data_of(&b, 15)),
         "clip B unchanged"
     );
     // Stale base: Conflict; Keep mine takes the current keys; then it applies.
@@ -2640,7 +2640,7 @@ fn clip_on_shared_alpha(by_ref: bool) -> (Vec<u8>, u32, u32) {
 fn one_track(m: &nif::model::NifModel, b: &[u8], seq: u32, prop: u32) -> KeyData {
     let t = nif::anim::clip_tracks(m, b, seq, prop);
     assert_eq!(t.len(), 1, "seq {seq} prop {prop}");
-    t[0].keys.clone().unwrap()
+    t[0].keys.as_deref().cloned().unwrap()
 }
 
 fn palette_of(b: &[u8]) -> Vec<(Vec<u8>, i32)> {

@@ -1893,6 +1893,41 @@ fn enter_on_a_focused_keep_keeps_the_list() {
     assert!(m.export.not_written[0].selected, "and its tick");
 }
 
+/// Note KI on the section's two buttons: Enter or Space alone on the focused button does nothing; a pointer or
+/// AccessKit click acts even when that key is pressed in the same frame.
+#[test]
+fn a_click_with_a_key_in_the_same_frame_overwrites_and_keeps() {
+    let started =
+        |m: &AppModel| m.export.running.is_some() || m.export_queued() || m.review.is_some();
+    for (key, accesskit) in KEY_AND_CLICK {
+        for button in ["Overwrite 1 selected file", "Keep this file"] {
+            let what = format!("{button}, {key:?}, AccessKit {accesskit}");
+            let d = tempfile::tempdir().unwrap();
+            let mut m = changed_after_export(d.path(), &["a"], &["a"]);
+            tick_all(&mut m);
+            let mut h = drawer(m);
+            h.run();
+            focus_button(&mut h, button);
+            h.key_press(key);
+            h.run();
+            assert!(!started(&h.state().0), "{what}: the key alone");
+            assert_eq!(listed(&h.state().0).len(), 1, "{what}: the key alone");
+            focus_button(&mut h, button);
+            click_with_key(&mut h, button, key, accesskit);
+            let m = &mut h.state_mut().0;
+            if button.starts_with("Keep") {
+                assert!(
+                    m.export.not_written.is_empty(),
+                    "{what}: the list is cleared"
+                );
+            } else {
+                assert!(started(m), "{what}: no export started");
+                idle_long(m);
+            }
+        }
+    }
+}
+
 /// C8, rule 7.2: once the project changed since the export, the section says so in one line, lists no box to tick and
 /// disables both buttons with that line on hover. Catches a stale list that still offers its rows and Overwrite.
 #[test]
