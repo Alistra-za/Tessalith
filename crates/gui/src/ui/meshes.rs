@@ -24,6 +24,8 @@ use super::status::{AMBER, GREEN, RED};
 const BLUE: egui::Color32 = egui::Color32::from_rgb(90, 140, 220);
 /// The left column's narrowest width.
 const TREE_MIN: f32 = 200.0;
+/// The NIF column's width before the user drags it.
+const TREE_DEFAULT: f32 = 420.0;
 /// The NIF edit panel's narrowest width, and the 3D view's narrowest beside it.
 const EDIT_MIN: f32 = 300.0;
 const EDIT_CENTRE_MIN: f32 = 240.0;
@@ -218,17 +220,15 @@ fn draw(ui: &mut egui::Ui, m: &mut MeshesModel) {
     let max = (avail - others - PANEL_MARGIN_X)
         .min(TREE_MAX_SHARE * avail)
         .max(TREE_MIN);
-    super::panel_ids::left(ui, "meshes-tree")
-        .default_size(420.0)
-        .size_range(TREE_MIN..=max)
-        .show(ui, |ui| tree(ui, m));
+    let panel = super::panel_ids::left(ui, "meshes-tree").size_range(TREE_MIN..=max);
+    super::chosen_width_panel(ui, "meshes-tree", TREE_DEFAULT, panel, |ui| tree(ui, m));
     if m.edit.is_some() {
         // The 3D view keeps at least EDIT_CENTRE_MIN; when the window is too small the panel's minimum wins.
         let max = (ui.available_width() - EDIT_CENTRE_MIN - PANEL_MARGIN_X).max(EDIT_MIN);
-        super::panel_ids::right(ui, "meshes-edit")
-            .default_size(EDIT_DEFAULT)
-            .size_range(EDIT_MIN..=max)
-            .show(ui, |ui| edit_panel::panel(ui, m));
+        let panel = super::panel_ids::right(ui, "meshes-edit").size_range(EDIT_MIN..=max);
+        super::chosen_width_panel(ui, "meshes-edit", EDIT_DEFAULT, panel, |ui| {
+            edit_panel::panel(ui, m)
+        });
     } else {
         ui.skip_ahead_auto_ids(1);
     }
@@ -646,6 +646,8 @@ fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) {
             .request_repaint_after(std::time::Duration::from_millis(50));
     }
     if m.mods.is_empty() {
+        // A panel shrinks to what it holds.
+        ui.take_available_width();
         ui.label("No scan yet.");
         return;
     }

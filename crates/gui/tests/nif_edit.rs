@@ -4610,6 +4610,72 @@ fn a_red_row_opens_the_pending_list_and_rows_read_as_words() {
     h.get(row(": Shader flags 1"));
 }
 
+/// A path a NIF can't hold: the row says why before the long path and in full, the field keeps the typed text with the
+/// reason under it, and correcting it there replaces the refused edit.
+#[test]
+fn a_refused_path_stays_in_its_field_and_says_why() {
+    let (_d, mut m) = export_session();
+    m.open_edit();
+    let (shape, _) = lit_shape(m.edit.as_ref().unwrap());
+    m.select_edit(Selection::Shape(shape));
+    let mut h = view(m);
+    h.run_steps(3);
+    let bad = format!(
+        "textures\\armor\\{}\\ża\u{142}oba.dds",
+        "a_long_folder_name".repeat(4)
+    );
+    let field = "Diffuse path (slot 1)";
+    let typed = |h: &mut Harness<'static, MeshesModel>, path: &str| {
+        type_path(h, path);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+    };
+    let shown = |h: &Harness<'static, MeshesModel>| {
+        h.get_by_role_and_label(AkRole::TextInput, field).value()
+    };
+    typed(&mut h, &bad);
+    let refused = |h: &Harness<'static, MeshesModel>| {
+        let e = h.state().edit.as_ref().unwrap();
+        e.outcomes
+            .iter()
+            .filter(|o| matches!(o, nif::edit::Outcome::Refused(_)))
+            .count()
+    };
+    assert_eq!(refused(&h), 1);
+    assert_eq!(shown(&h).as_deref(), Some(&*bad), "the typed text is kept");
+    let row = h.get(row(": Texture slot 1: ")).rect();
+    let text = support::painted_in(&h, row).replace('\n', "");
+    let why = text.find('ż').expect("the character is named");
+    assert!(why < text.find("textures").unwrap(), "{text}");
+    assert!(
+        !text.contains('…') && text.contains("oba.dds"),
+        "cut: {text}"
+    );
+    assert!(!text.contains("\\\\"), "escaped: {text}");
+    // Under the field, too.
+    let at = h.get_by_role_and_label(AkRole::TextInput, field).rect();
+    let below = h.get_by_label_contains("Not applied: ").rect();
+    assert!(
+        below.min.y >= at.max.y - 1.0 && below.min.y < at.max.y + 30.0,
+        "{at:?} {below:?}"
+    );
+    // One letter fixed: the refused edit is gone, not left beside the new one.
+    typed(&mut h, "textures\\armor\\zaloba.dds");
+    assert_eq!(refused(&h), 0);
+    assert_eq!(ops(h.state()).len(), 1);
+    assert!(h.query_by_label_contains("Not applied: ").is_none());
+    // The file's own path typed over a refused one takes the edit away.
+    h.state_mut().undo_edit();
+    h.state_mut().undo_edit();
+    h.run_steps(3);
+    assert_eq!((refused(&h), shown(&h).as_deref()), (1, Some(&*bad)));
+    let e = h.state().edit.as_ref().unwrap();
+    let set = e.model.lighting[&lit_shape(e).1].texture_set.unwrap();
+    let own = nif::text::lossy(&e.model.texsets[&set].raw.slots[0]);
+    typed(&mut h, &own);
+    assert!(ops(h.state()).is_empty());
+}
+
 /// Meshes UI T3: without an export folder Review… stays on. Note GH5: an untouched session reads the idle "No edits" line,
 /// not a red block (an edit with no folder reads "Skipped until an export folder is chosen", pinned below).
 #[test]

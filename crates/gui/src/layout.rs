@@ -211,10 +211,15 @@ impl SaveDebounce {
     }
 }
 
-/// The width of panel `name` as egui has it, else the restored size not yet applied. The Textures and Sets columns
-/// keep the width the user dragged to apart from egui's own (see `ui::chosen_width_panel`).
+/// The panels that keep the width the user dragged to apart from egui's own (see `ui::chosen_width_panel`).
+fn keeps_chosen_width(name: &str) -> bool {
+    matches!(name, "textures" | "sets" | "meshes-tree")
+}
+
+/// The width of panel `name` as egui has it, else the restored size not yet applied; the chosen width where the panel
+/// keeps one.
 pub fn panel_width(ctx: &egui::Context, name: &str) -> Option<f32> {
-    if matches!(name, "textures" | "sets") {
+    if keeps_chosen_width(name) {
         return ctx.data_mut(|d| d.get_persisted::<f32>(panel_ids::chosen_width_id(name)));
     }
     // Review round 1 (Critical): a panel not built this session keeps the width restored for it.
@@ -435,7 +440,7 @@ fn window_now(ctx: &egui::Context, prev: Option<WindowSettings>) -> Option<Windo
 /// Puts the saved arrangement into egui before the first frame: the panel sizes and the Textures | Meshes view.
 pub fn restore_ctx(ctx: &egui::Context, l: &LayoutSettings, project_open: bool) {
     for (name, w) in &l.widths {
-        if matches!(name.as_str(), "textures" | "sets") {
+        if keeps_chosen_width(name) {
             ctx.data_mut(|d| d.insert_persisted(panel_ids::chosen_width_id(name), *w));
         } else {
             panel_ids::restore_size(ctx, name.as_str(), *w);

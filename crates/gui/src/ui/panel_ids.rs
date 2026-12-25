@@ -70,7 +70,7 @@ pub fn resize_id(panel: Id) -> Id {
     panel.with("__resize")
 }
 
-/// Where the Textures and Sets columns keep the width the user dragged to (`ui::chosen_width_panel`).
+/// Where the columns and the Meshes panels keep the width the user dragged to (`ui::chosen_width_panel`).
 pub fn chosen_width_id(salt: &str) -> Id {
     Id::unique(salt).with("chosen")
 }

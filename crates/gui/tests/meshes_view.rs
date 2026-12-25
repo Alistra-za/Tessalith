@@ -1143,6 +1143,84 @@ fn a_failed_row_read_does_not_reselect_from_the_rows_on_hand() {
     assert!(m.winners.iter().any(|(n, _)| n.copy_id == oak));
 }
 
+fn tree_view(m: MeshesModel) -> Harness<'static, MeshesModel> {
+    let mut h = harness(m);
+    h.run_steps(4);
+    h
+}
+
+fn tree_width(h: &Harness<'static, MeshesModel>) -> f32 {
+    let r = sdc_gui::ui::panel_ids::panel_rect(&h.ctx, "meshes-tree");
+    r.expect("the panel was built").width()
+}
+
+/// Before the first scan the column holds a few words; its width must not become theirs.
+#[test]
+fn the_list_has_its_width_before_and_after_the_first_scan() {
+    let mut h = tree_view(MeshesModel::empty());
+    let before = tree_width(&h);
+    assert!(before >= 420.0, "{before} without a scan");
+    let m = h.state_mut();
+    m.set_mods(vec![mod_row(1, "A", modscan::store::KIND_MOD, false)]);
+    m.winners = Arc::new(vec![(nif(1, "meshes/rock.nif"), "A".to_string())]);
+    h.run_steps(4);
+    assert!(
+        (tree_width(&h) - before).abs() < 1.0,
+        "{} after it",
+        tree_width(&h)
+    );
+}
+
+/// A width the window took is given back; one the user dragged to is kept, and is the one that is saved.
+#[test]
+fn a_narrowed_window_gives_the_lists_width_back() {
+    let mut m = MeshesModel::empty();
+    m.set_mods(vec![mod_row(1, "A", modscan::store::KIND_MOD, false)]);
+    m.winners = Arc::new(vec![(nif(1, "meshes/rock.nif"), "A".to_string())]);
+    let mut h = tree_view(m);
+    let there_and_back = |h: &mut Harness<'static, MeshesModel>| {
+        let before = tree_width(h);
+        h.set_size(eframe::egui::vec2(700.0, 800.0));
+        h.run_steps(4);
+        assert!(tree_width(h) < before - 20.0, "not narrowed");
+        h.set_size(eframe::egui::vec2(1400.0, 800.0));
+        h.run_steps(4);
+        assert!(
+            (tree_width(h) - before).abs() < 1.0,
+            "{before} came back as {}",
+            tree_width(h)
+        );
+    };
+    there_and_back(&mut h);
+    let r = sdc_gui::ui::panel_ids::panel_rect(&h.ctx, "meshes-tree").unwrap();
+    let mouse = |h: &mut Harness<'static, MeshesModel>, x: f32, press: Option<bool>| {
+        let pos = eframe::egui::pos2(x, r.center().y);
+        h.event(eframe::egui::Event::PointerMoved(pos));
+        if let Some(pressed) = press {
+            h.event(eframe::egui::Event::PointerButton {
+                pos,
+                button: eframe::egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        h.run_steps(1);
+    };
+    mouse(&mut h, r.right(), None);
+    mouse(&mut h, r.right(), Some(true));
+    mouse(&mut h, r.right() - 90.0, None);
+    mouse(&mut h, r.right() - 90.0, Some(false));
+    h.run_steps(3);
+    let dragged = tree_width(&h);
+    assert!((dragged - (r.width() - 90.0)).abs() < 12.0, "{dragged}");
+    there_and_back(&mut h);
+    let saved = sdc_gui::layout::panel_width(&h.ctx, "meshes-tree").expect("saved");
+    assert!(
+        (saved - dragged).abs() < 1.0,
+        "{saved} saved, {dragged} dragged"
+    );
+}
+
 /// Note GC test 8 (rules 3.1, 3.4, 3.6): at 1100 px a long path is cut in its own column, Path | Mod | chips keep
 /// their order, and nothing of the row reaches past the column's edge.
 #[test]

@@ -12,7 +12,7 @@ use eframe::egui;
 use nif::edit::validate::{
     type_flag_errors, type_flag_lock, type_slsf2_fix, Level, Target, Warning,
 };
-use nif::edit::{anchor_role, anchor_shape, merge_key, Anchor, Op, Role};
+use nif::edit::{anchor_role, anchor_shape, merge_key, Anchor, Op, Outcome, Role};
 use nif::fields::{Field, Value};
 use nif::material::{SLSF1_NAMES, SLSF2_NAMES, SLSF2_TRUE_PBR};
 use nif::model::ShapeModel;
@@ -27,6 +27,8 @@ pub(super) struct Act {
     pub pushes: Vec<(Vec<Op>, Option<String>)>,
     /// Note HS15: a texture path committed this frame; its own slot, so the click that ended the typing keeps its edit.
     pub path: Option<(Vec<Op>, Option<String>)>,
+    /// The refused path edit (its index) that a new text in its field replaces.
+    pub refused_path: Option<usize>,
     /// A drag or a typed value ended: the next change is a new undo step.
     pub flush: bool,
     pub solo: Option<bool>,
@@ -745,6 +747,15 @@ fn texture_slots(
         let text = nif::text::lossy(raw);
         let norm = nif::path::canon_texture(raw).norm;
         let mut commit = None;
+        // A path the NIF can't take stays in its field to be corrected, with the reason under it.
+        let last = e.doc.ops.iter().rposition(|d| {
+            matches!(&d.op, Op::SetTexturePath { at, slot, .. } if *at == anchor && *slot == i as u32)
+        });
+        let refused = last.and_then(|k| match (&e.doc.ops[k].op, e.outcomes.get(k)) {
+            (Op::SetTexturePath { path, .. }, Some(Outcome::Refused(why))) => Some((k, path, why)),
+            _ => None,
+        });
+        let shown = refused.map_or(&text, |r| r.1);
         let slot_warnings = || {
             e.warnings.iter().filter(move |w| {
                 w.target
@@ -805,12 +816,20 @@ fn texture_slots(
                     set,
                     i,
                     &format!("{name} path (slot {n})"),
-                    &text,
+                    shown,
                     &mut commit,
                 );
             },
         );
-        if let Some(path) = commit.filter(|p| *p != text) {
+        if let Some((_, _, why)) = refused {
+            let why = egui::RichText::new(format!("Not applied: {why}")).small();
+            ui.add(egui::Label::new(why.color(RED)).wrap());
+        }
+        let Some(path) = commit.filter(|p| p != shown) else {
+            continue;
+        };
+        act.refused_path = refused.map(|r| r.0);
+        if path != text {
             act.path = Some((
                 vec![Op::SetTexturePath {
                     at: anchor.clone(),
