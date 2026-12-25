@@ -1,6 +1,7 @@
 //! NIF bytes → owned per-shape data (03 §1.1): pure, `Send`, no GPU, so a worker can parse while the render
 //! thread keeps drawing. A shape's `world` is the root..parent NiNode chain x its own transform (`Mesh.transform`, local); a block
 //! with no parent entry keeps its own transform.
+use crate::particles::{Facing, Sim, System};
 use nif::material::MaterialState;
 use nif::scan::Shader;
 use std::sync::Arc;
@@ -23,12 +24,14 @@ pub struct ParsedShape {
     pub material: MaterialState,
 }
 
-/// A shape with a `BSEffectShaderProperty` (smoke, haze, glow). Particle systems are not among them.
+/// A shape or a particle system with a `BSEffectShaderProperty` (smoke, haze, glow, flame).
 #[derive(Debug, Clone)]
 pub struct ParsedEffect {
     pub id: ShapeId,
     pub name: Arc<str>,
+    /// Of a particle system: its still picture, seen from the front.
     pub mesh: Arc<nif::geom::Mesh>,
+    pub particles: Option<Arc<System>>,
     /// As [`ParsedShape::world`].
     pub world: [[f32; 4]; 3],
     pub effect: Arc<nif::props::Effect>,
@@ -80,6 +83,16 @@ pub fn parse(nif_bytes: &[u8]) -> ParsedNif {
     let graph = nif::graph::read_graph(&header, nif_bytes);
     out.warnings
         .extend(graph.problems.iter().map(|p| format!("NIF: {p}")));
+    use nif::shape_head::ShapeKind::{BSStripParticleSystem, NiParticleSystem};
+    let is_particles =
+        |r: &nif::scan::ShapeRow| matches!(r.head.kind, NiParticleSystem | BSStripParticleSystem);
+    let systems: Vec<u32> = scan
+        .shapes
+        .iter()
+        .filter(|r| is_particles(r))
+        .map(|r| r.block)
+        .collect();
+    let mut systems = crate::particles::read_all(&header, nif_bytes, &graph, &systems).into_iter();
     for row in &scan.shapes {
         let id = ShapeId(row.block);
         let label: Arc<str> = row
@@ -89,12 +102,58 @@ pub fn parse(nif_bytes: &[u8]) -> ParsedNif {
             .unwrap_or_else(|| format!("block {}", row.block).into());
         // messages are kept per shape: a short label, not the whole name (Note GA7)
         let short = nif::text::label(&label);
-        use nif::shape_head::ShapeKind::{BSStripParticleSystem, NiParticleSystem};
-        let particles = matches!(row.head.kind, NiParticleSystem | BSStripParticleSystem);
-        if particles || !matches!(row.shader, Shader::Lighting(..) | Shader::Effect(_)) {
-            let why = format!("{short}: not drawn (particles, or a shape without a shader)");
+        let system = match is_particles(row) {
+            true => systems.next(),
+            false => None,
+        };
+        let why = match (&row.shader, &system) {
+            (Shader::Lighting(..), None) => None,
+            (Shader::Effect(_), None) => None,
+            (Shader::Effect(_), Some(s)) => s.system.as_ref().err().cloned(),
+            _ => Some("it has no shader the preview knows".into()),
+        };
+        if let Some(why) = why {
+            let why = format!("{short}: not drawn, {why}");
             out.warnings.push(why.clone());
             out.skipped.push((id, why));
+            continue;
+        }
+        if let (Shader::Effect(e), Some((system, world, left_out))) = (
+            &row.shader,
+            system.and_then(|s| Some((s.system.ok()?, s.world, s.left_out))),
+        ) {
+            if !left_out.is_empty() {
+                let what = left_out.join(", ");
+                out.warnings.push(format!("{short}: drawn without {what}"));
+            }
+            let front = Facing::new(&world, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]);
+            let mut mesh = system.quads(&mut Sim::new(&system), system.still, &front);
+            if mesh.triangles.is_empty() {
+                // Its moment is another than the mesh's: nothing yet, where it will come from.
+                mesh = nif::geom::Mesh {
+                    positions: vec![[0.0; 3]; 3],
+                    triangles: vec![[0, 1, 2]],
+                    ..Default::default()
+                };
+            }
+            if let Err(e) = crate::mesh::validate(&mesh) {
+                let why = format!("{short}: {e}");
+                out.errors.push(why.clone());
+                out.skipped.push((id, why));
+                continue;
+            }
+            let mut state = MaterialState::builtin_default();
+            (state.slsf1, state.slsf2, state.alpha) = (e.slsf1, e.slsf2, row.alpha);
+            state.has_vertex_colors = true;
+            out.effects.push(ParsedEffect {
+                id,
+                name: label,
+                mesh: Arc::new(mesh),
+                particles: Some(Arc::new(system)),
+                world,
+                effect: e.clone(),
+                state,
+            });
             continue;
         }
         let mesh = match nif::geom::read_shape(&header, nif_bytes, row.block as usize) {
@@ -136,6 +195,7 @@ pub fn parse(nif_bytes: &[u8]) -> ParsedNif {
                     id,
                     name: label,
                     mesh,
+                    particles: None,
                     world,
                     effect: e.clone(),
                     state,

@@ -143,6 +143,8 @@ pub struct Scene {
     pub shadows: bool,
     /// Shapes with an effect shader are drawn (Note KM).
     pub effects: bool,
+    /// Seconds the particles have run since their still picture (Note KN).
+    pub particles: f32,
 }
 
 pub(crate) fn norm(v: [f32; 3]) -> [f32; 3] {
@@ -208,6 +210,7 @@ impl Scene {
             ],
             env_yaw: 0.0,
             time: 1.0,
+            particles: 0.0,
             shadows: false,
             effects: true,
         }

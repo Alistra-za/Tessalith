@@ -21,6 +21,7 @@ pub mod includes;
 pub mod material;
 pub mod mesh;
 pub mod parse;
+pub mod particles;
 pub mod permutation;
 pub mod pool;
 #[cfg(feature = "test-hooks")]
@@ -244,6 +245,16 @@ struct EffectState {
     sphere: ([f32; 3], f32),
     draw: Option<ShapeDraw>,
     wanted: Option<Wanted>,
+    moving: Option<Moving>,
+}
+
+/// The particles of an effect as the GPU has them.
+struct Moving {
+    system: Arc<particles::System>,
+    sim: particles::Sim,
+    inputs: Vec<(String, u32, u32)>,
+    /// The moment and the camera of the quads in the draw's buffers.
+    drawn: Option<(f32, particles::Facing)>,
 }
 
 /// The samplers and the decal rasterizer states of the effects, made with the first of them.
@@ -2009,8 +2020,13 @@ impl Renderer {
         let parsed = self.effects[i].parsed.clone();
         match self.build_effect(&parsed, p) {
             Ok(d) => {
-                self.effects[i].draw = Some(d);
-                self.effects[i].wanted = None;
+                let e = &mut self.effects[i];
+                e.draw = Some(d);
+                e.wanted = None;
+                if let Some(m) = &mut e.moving {
+                    m.inputs = p.vs.reflection.inputs.clone();
+                    m.drawn = None;
+                }
             }
             Err(e) => self.effect_failed(i, &e),
         }
@@ -2366,6 +2382,12 @@ impl Renderer {
                 sphere,
                 draw: None,
                 wanted: None,
+                moving: e.particles.as_ref().map(|s| Moving {
+                    system: s.clone(),
+                    sim: particles::Sim::new(s),
+                    inputs: vec![],
+                    drawn: None,
+                }),
             });
         }
         if !self.effects.is_empty() {
@@ -3384,6 +3406,21 @@ impl Renderer {
             let draws = self.effects.iter_mut().filter_map(|e| e.draw.as_mut());
             draws.for_each(|d| d.stale = true);
         }
+        for i in &effects {
+            let e = &mut self.effects[*i];
+            let (Some(d), Some(m)) = (e.draw.as_mut(), e.moving.as_mut()) else {
+                continue;
+            };
+            let [right, up, forward] =
+                [0, 1, 2].map(|r| [view.view[r][0], view.view[r][1], view.view[r][2]]);
+            let facing = particles::Facing::new(&e.parsed.world, right, up, forward.map(|v| -v));
+            let now = (m.system.moment(scene.particles), facing);
+            if m.drawn != Some(now) {
+                let quads = m.system.quads(&mut m.sim, now.0, &facing);
+                mesh::refill(&self.gpu, &mut d.mesh, &quads, &m.inputs)?;
+                m.drawn = Some(now);
+            }
+        }
         let shapes: Vec<Item> = self.draw_order.iter().map(|id| Item::Shape(*id)).collect();
         // With effects, everything see-through is drawn far to near, as in game; without, in the file's order as ever.
         let mut blended: Vec<Item> = vec![];
@@ -3672,7 +3709,6 @@ impl Renderer {
                                 None => ctx.OMSetBlendState(None, None, 0xffff_ffff),
                             }
                             ctx.DrawIndexed(s.mesh.index_count, 0, 0);
-
                             continue;
                         }
                     };
