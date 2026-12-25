@@ -34,6 +34,7 @@ pub mod filter;
 pub mod grass;
 pub mod group;
 pub mod helper;
+pub mod inventory;
 pub use texcore::image;
 pub use texcore::load;
 pub mod manifest;

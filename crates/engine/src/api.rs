@@ -796,6 +796,8 @@ impl Plan {
     }
 }
 
+/// Why `OnExisting::Skip` keeps an output.
+pub(crate) const SKIPPED_EXISTING: &str = "output exists (--on-existing skip)";
 /// The suffix after `up to date; ` in the `file_skipped` reason of a current output checked in place that passed.
 pub const CHECKED_IN_PLACE: &str = "checked in place";
 /// The same suffix when the check's validation reported an error.
@@ -1664,7 +1666,11 @@ pub(crate) enum Ownership {
 /// without the hash (P1: written before it) is not ours once its stamp has moved or when it has none, and neither is
 /// an unreadable file. `appeared`: classification found the path absent, so a file there now appeared meanwhile.
 fn owned(e: &ManifestEntry, output: &Path, appeared: bool) -> Ownership {
-    let observed = observe(output);
+    owned_as(e, observe(output), appeared)
+}
+
+/// [`owned`] of a file that was read already.
+fn owned_as(e: &ManifestEntry, observed: Observation, appeared: bool) -> Ownership {
     let reason = match (&observed, e.output_sha256.as_deref()) {
         (Observation::Present { sha256 }, Some(recorded)) if sha256 == recorded => {
             return Ownership::Ours { observed };
@@ -2095,6 +2101,54 @@ fn preview_approval(
         }
         None => PreviewVerdict::WillWriteIfUnchanged,
     }
+}
+
+/// The verdict on what is at `output`, the request's overwrite scope included, as a preview tells it.
+fn preview_verdict(
+    req: &BatchRequest,
+    output: &Path,
+    presence: Presence,
+    recorded: Option<Currency>,
+    ownership: Option<&Ownership>,
+) -> PreviewVerdict {
+    let exists = presence != Presence::Absent;
+    let verdict = ready_verdict(req.on_existing, exists, recorded, ownership);
+    let scope = scoped(req, output);
+    let verdict = scope_verdict(verdict, scope, presence, ownership);
+    preview_approval(verdict, scope, presence, ownership)
+}
+
+/// A ready job as the run would judge it now. `ownership` says why a recorded output is not Tessalith's.
+pub(crate) struct Judged<'a> {
+    pub(crate) job: &'a ResolvedJob,
+    key: String,
+    pub(crate) record: Option<&'a ManifestEntry>,
+    pub(crate) verdict: PreviewVerdict,
+    pub(crate) ownership: Option<Ownership>,
+}
+
+/// Note PX: the verdict on a destination that was read and is due a write: the rules of a ready job whose record is stale.
+/// `entry` is its record; `stamp` and `observed` are what was seen at `output`.
+pub(crate) fn read_verdict(
+    req: &BatchRequest,
+    output: &Path,
+    entry: Option<&ManifestEntry>,
+    stamp: Option<SourceStamp>,
+    observed: Observation,
+) -> (PreviewVerdict, Option<Ownership>) {
+    let presence = match observed {
+        Observation::Absent => Presence::Absent,
+        _ => Presence::Present,
+    };
+    // P1: a record without a hash vouches by its stamp.
+    let vouched =
+        |e: &ManifestEntry| e.output_sha256.is_none() && stamp.is_some() && e.output_stamp == stamp;
+    let ownership = entry
+        .filter(|e| !vouched(e))
+        .map(|e| owned_as(e, observed, false));
+    let recorded = entry.map(|_| Currency::Stale);
+    let verdict = preview_verdict(req, output, presence, recorded, ownership.as_ref());
+    (verdict, ownership)
 }
 
 /// The if-changed rule (spec §8, carry 13; Note JA, the owner: re-encode when the image changed, not when only our
@@ -5263,41 +5317,49 @@ impl Engine {
         plan: &Plan,
         cancel: &CancelToken,
     ) -> Result<BTreeMap<String, PreviewVerdict>, EngineError> {
-        let cancelled = || EngineError::Fatal("currency preview cancelled".into());
         if cancel.is_cancelled() {
-            return Err(cancelled());
+            return Err(EngineError::Fatal("currency preview cancelled".into()));
         }
         let manifest = Manifest::at(&plan.request.output_root);
         let existing = manifest.read().map_err(|e| {
             EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()))
         })?;
-        let pool = thread_pool(plan.request.jobs)?;
+        let judged = self.judge_ready(plan, &existing, cancel)?;
+        Ok(judged.into_iter().map(|j| (j.key, j.verdict)).collect())
+    }
+
+    /// [`Engine::currency_preview`] by the records in `existing`, in plan order, with what each verdict comes from.
+    pub(crate) fn judge_ready<'a>(
+        &self,
+        plan: &'a Plan,
+        existing: &'a BTreeMap<String, ManifestEntry>,
+        cancel: &CancelToken,
+    ) -> Result<Vec<Judged<'a>>, EngineError> {
+        let req = &plan.request;
+        let pool = thread_pool(req.jobs)?;
         let encoders = EncoderVersions::current(Bc7Route::Std);
         let bc6h = Bc6hMaxNames::current();
-        let verdicts = classify_ready_jobs(None, plan, &existing, &encoders, &bc6h, &pool, cancel)
+        let judged = classify_ready_jobs(None, plan, existing, &encoders, &bc6h, &pool, cancel)
             .into_iter()
             .take_while(|_| !cancel.is_cancelled())
             .map(|(job, key, record, recorded, look)| {
                 let (presence, recorded, ownership) =
-                    at_verdict(job, &plan.request, &encoders, &bc6h, record, recorded, look);
-                let verdict = ready_verdict(
-                    plan.request.on_existing,
-                    presence != Presence::Absent,
-                    recorded,
-                    ownership.as_ref(),
-                );
-                let scope = scoped(&plan.request, &job.output);
-                let verdict = scope_verdict(verdict, scope, presence, ownership.as_ref());
-                (
+                    at_verdict(job, req, &encoders, &bc6h, record, recorded, look);
+                let verdict =
+                    preview_verdict(req, &job.output, presence, recorded, ownership.as_ref());
+                Judged {
+                    job,
                     key,
-                    preview_approval(verdict, scope, presence, ownership.as_ref()),
-                )
+                    record,
+                    verdict,
+                    ownership,
+                }
             })
             .collect();
         if cancel.is_cancelled() {
-            return Err(cancelled());
+            return Err(EngineError::Fatal("currency preview cancelled".into()));
         }
-        Ok(verdicts)
+        Ok(judged)
     }
 
     /// Report the plan's skipped and failed files, then (unless `dry_run`) convert every ready file and emit
@@ -5578,7 +5640,7 @@ impl Engine {
             );
             let reason = match verdict {
                 PreviewVerdict::OnExistingSkip => {
-                    let reason = "output exists (--on-existing skip)";
+                    let reason = SKIPPED_EXISTING;
                     summary.unmade.push(Unmade::kept(job, reason));
                     skip(
                         &job.output,

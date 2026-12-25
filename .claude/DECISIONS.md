@@ -3808,6 +3808,16 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
   - `project_schema::find` gives the key for every spelling a reader takes: `slot02` in `borrow` and `txst`, and a set's dotted key in quotes (`"glint.screen_space_scale"`). When a table holds two spellings of one key, the readers keep the later one, but `accepts` checks both, so an unusable earlier one is refused too.
   - The schema says what to write, so it refuses some things a reader takes: those spellings, `slot02` in a `lock` or `no_fill` list, an unknown key in a table, an empty XPMF value of another kind, and what follows a PGPatcher colour's third number when it is no number. It doesn't check that an `output_name` can be used; `accepts` does.
 
+**The list of what a run would write**
+
+- **PX17 `engine::inventory::inventory` lists each output of the sets in the run, in every folder, and writes nothing.** It takes the way of a dry run and judges a file by `currency_preview`'s verdict, and an Also copy by the checks `do_copies` makes. `convert`, with `--dry-run` too, never builds the list and does no read for it.
+  - `Current` is what the run counts as up to date, so a file kept for an older encode or a lower target (JA) is `Current`, not `Kept`.
+  - `DecidedByRun` is a Vanilla file that is there and whose PBR twin this run writes. One that is missing is `WillWrite`, because it is copied or encoded. A CM file and a derived Vanilla file are made from the sources alone, so their own look decides.
+  - `Duplicate` is an owner that lost its path. In the Vanilla and CM folders that is also a derived file refused with DERIVE-PATH-CONFLICT, listed at the path it wanted; a cube's six faces are listed at the cube's path. A packed file refused for its `[files]` key (PY7) is `NotMade`.
+  - `Failed` is a manifest, twin or destination that can't be read, and a destination known to stop the write (a folder there, a file where a folder must go). After a folder whose manifest can't be read the list ends, as the run does; when that folder has no ready output, the call gives the error.
+  - A recorded file due a new encode is hashed first, as the run does (LY), unless the run replaces any file there, so an edit that kept its size and date is `Kept`. An up-to-date file is taken by its size and date, as in the run.
+  - Accepted: a failing encode or a folder without write permission isn't foreseen, for any file.
+
 ## Note KB - NIF commands: info, check, diff, set (owner, 2026-12-23)
 
 The owner asked for the NIF work the GUI can do as commands, run by the hidden `tessalith.exe` that `sdc.exe` starts. Built so far: the functions in `gui::nif_cmd`. Nothing calls them yet; they are connected once `sdc export` runs through the hidden program.

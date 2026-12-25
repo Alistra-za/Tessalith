@@ -2,9 +2,9 @@
 //! plain cs export, byte for byte), `<name> Vanilla` and `<name> CM` side by side, as three engine runs in sequence.
 use crate::api::{
     claim_spec, cleanup_after_failure, currency, ev_covers, kept_note, not_written_events,
-    older_encode_tags, refuse_plan_only, report_not_written, scoped, unmatched_key_line,
-    BatchRequest, BatchSummary, CancelToken, Checked, Currency, Engine, EngineError, LowDetailMode,
-    OnExisting, Plan, Presence, Stopped,
+    older_encode_tags, read_verdict, refuse_plan_only, report_not_written, scoped,
+    unmatched_key_line, BatchRequest, BatchSummary, CancelToken, Checked, Currency, Engine,
+    EngineError, LowDetailMode, OnExisting, Plan, Presence, Stopped, SKIPPED_EXISTING,
 };
 use crate::codes::{Code, Warning};
 use crate::config::{Format, GraySource, Profile, RawMap, Subtype, Target};
@@ -14,8 +14,10 @@ use crate::derive::{
 use crate::encode::route;
 use crate::ev_scope::EvScope;
 use crate::events::{
-    new_batch_id, EngineEvent, EventKind, EventSink, PrefixSink, Reporter, SkipKind, Stage,
+    new_batch_id, EngineEvent, EventKind, EventSink, NullSink, PrefixSink, Reporter, SkipKind,
+    Stage,
 };
+use crate::inventory::{state_of, to_write, Listing, OutputState};
 use crate::manifest::{
     output_key, output_record, record_path, recorded_route, slash, EncoderVersions, Manifest,
     ManifestEntry, ManifestRecord, ManifestSpelling, RecordedRoute,
@@ -23,7 +25,9 @@ use crate::manifest::{
 use crate::pack::{rmaos_channel, ChannelSource, RecipeKind, Slot};
 use crate::policy::{JobStatus, Provenance, ResolvedJob, SourceStamp};
 use crate::presets::{AlsoTarget, ExportConfig};
-use crate::publish::{observe, publish, NotWritten, NotWrittenReason, Outcome, Written};
+use crate::publish::{
+    observe, publish, NotWritten, NotWrittenReason, Observation, Outcome, Written,
+};
 use crate::session::AnalysisCache;
 use crate::shader::{assign, MapRole, MemberMap, Shader};
 use crate::unmade::{files_of, Unmade, Why};
@@ -838,6 +842,111 @@ fn records_the_encode(e: &ManifestEntry, c: &Copy, encoders: &EncoderVersions) -
                 && rec.is_some_and(|r| !older_encode_tags(e, r, fixes, p, encoders))))
 }
 
+/// What a copy's destination and its record say before the twin is read.
+enum CopyLook {
+    /// `--on-existing skip` keeps what is there.
+    Skip,
+    UpToDate,
+    /// `refresh`: the record alone is out of date (Note PC5), so equal bytes count as up to date.
+    Write {
+        refresh: bool,
+    },
+}
+
+/// The destination's one metadata call: what is there, its stamp, and what the copy's record `mine` makes of it. Only
+/// `NotFound` is absent; a failed query is unknown (FS-C10).
+fn look_at_copy(
+    c: &Copy,
+    mine: Option<&ManifestEntry>,
+    req: &BatchRequest,
+    encoders: &EncoderVersions,
+) -> (Presence, Option<SourceStamp>, CopyLook) {
+    let (presence, dest_stamp) = match std::fs::metadata(&c.job.output) {
+        Ok(m) => (Presence::Present, SourceStamp::of_metadata(&m)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Presence::Absent, None),
+        Err(_) => (Presence::Unknown, None),
+    };
+    let mut look = CopyLook::Write { refresh: false };
+    if dest_stamp.is_some() {
+        match req.on_existing {
+            OnExisting::Skip => look = CopyLook::Skip,
+            // Note JA: `reencode` keeps the `if-changed` copy rule; its PBR twin was just encoded again, so the
+            // copy is redone.
+            OnExisting::IfChanged | OnExisting::Reencode
+                if mine.is_some_and(|e| {
+                    e.sources == c.twin.sources
+                        && e.source_sha256 == c.twin.source_sha256
+                        && e.copied_from.is_some()
+                        && e.copied_from == SourceStamp::of(&c.twin_output)
+                        && e.output_stamp == dest_stamp
+                        // Note PC5: a twin encoded again can keep its size and time.
+                        && (c.twin.output_sha256.is_none()
+                            || e.output_sha256 == c.twin.output_sha256)
+                }) =>
+            {
+                look = match mine.is_some_and(|e| records_the_encode(e, c, encoders)) {
+                    true => CopyLook::UpToDate,
+                    false => CopyLook::Write { refresh: true },
+                };
+            }
+            _ => {}
+        }
+    }
+    (presence, dest_stamp, look)
+}
+
+/// The twin's bytes, proved to be the recorded ones (Note NS20), and its record as the copy's is made from it. `Err`: the
+/// stage and the text the copy fails with.
+fn read_twin(c: &Copy) -> Result<(Vec<u8>, ManifestRecord), (Stage, String)> {
+    let twin = slash(&c.twin_output);
+    let bytes = std::fs::read(&c.twin_output).map_err(|e| (Stage::Load, format!("{twin}: {e}")))?;
+    let recorded = c.twin.output_sha256.as_deref();
+    if recorded.is_some_and(|sha| sha != crate::publish::sha256_hex(&bytes)) {
+        return Err((
+            Stage::Load,
+            format!("{twin}: the PBR file changed since it was checked; export again"),
+        ));
+    }
+    let rec = <ManifestRecord as serde::Deserialize>::deserialize(&c.twin.raw)
+        .map_err(|e| (Stage::Write, format!("the PBR record cannot be read: {e}")))?;
+    Ok((bytes, rec))
+}
+
+/// Note PX: what [`do_copies`] would make of `c`, by its own checks in its order, with nothing written.
+fn copy_state(
+    c: &Copy,
+    existing: &BTreeMap<String, ManifestEntry>,
+    encoders: &EncoderVersions,
+    req: &BatchRequest,
+) -> OutputState {
+    let output = &c.job.output;
+    let mine = output_record(existing, &req.output_root, output);
+    let (presence, stamp, look) = look_at_copy(c, mine, req, encoders);
+    let refresh = match look {
+        CopyLook::Skip => return OutputState::Kept(SKIPPED_EXISTING.into()),
+        CopyLook::UpToDate => return OutputState::Current,
+        CopyLook::Write { refresh } => refresh,
+    };
+    let twin = match read_twin(c) {
+        Ok((bytes, _)) => crate::publish::sha256_hex(&bytes),
+        Err((_, error)) => return OutputState::Failed(error),
+    };
+    // `publish` refuses a link and a folder before it reads, then adopts equal bytes whoever wrote them.
+    let at = to_write(req, output);
+    if !matches!(at, OutputState::WillWrite { .. }) {
+        return at;
+    }
+    let observed = match presence {
+        Presence::Absent => Observation::Absent,
+        _ => observe(output),
+    };
+    if matches!(&observed, Observation::Present { sha256 } if *sha256 == twin) {
+        return if refresh { OutputState::Current } else { at };
+    }
+    let (verdict, ownership) = read_verdict(req, output, mine, stamp, observed);
+    state_of(req, output, verdict, ownership.as_ref())
+}
+
 /// The copy rule (O4, TA25): publish each copy into the Vanilla folder through `publish::publish` and append its
 /// record, under `on_existing` and the request's overwrite scope (Note LY). The destination is observed once: one
 /// metadata call at the stamp lookup and, after the skip and up-to-date checks, one hash before the twin is read.
@@ -876,13 +985,7 @@ fn do_copies(
             continue;
         }
         let mine = output_record(existing, root, &job.output);
-        // The destination's one metadata call: what is there, and its stamp. Only `NotFound` is absent; a failed query
-        // is unknown (FS-C10).
-        let (presence, dest_stamp) = match std::fs::metadata(&job.output) {
-            Ok(m) => (Presence::Present, SourceStamp::of_metadata(&m)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Presence::Absent, None),
-            Err(_) => (Presence::Unknown, None),
-        };
+        let (presence, dest_stamp, look) = look_at_copy(c, mine, req, encoders);
         let skipped = |sum: &mut BatchSummary, kind: SkipKind, code, reason: String| {
             emit(EventKind::FileSkipped {
                 kind,
@@ -901,39 +1004,20 @@ fn do_copies(
                 not_written: None,
             });
         };
-        let mut refresh = false;
-        if dest_stamp.is_some() {
-            match req.on_existing {
-                OnExisting::Skip => {
-                    let reason = "output exists (--on-existing skip)";
-                    skipped(sum, SkipKind::OnExistingSkip, None, reason.into());
-                    sum.unmade.push(Unmade::kept(job, reason));
-                    sum.skipped_intentional += 1;
-                    continue;
-                }
-                // Note JA: `reencode` keeps the `if-changed` copy rule; its PBR twin was just encoded again, so the
-                // copy is redone.
-                OnExisting::IfChanged | OnExisting::Reencode
-                    if mine.is_some_and(|e| {
-                        e.sources == c.twin.sources
-                            && e.source_sha256 == c.twin.source_sha256
-                            && e.copied_from.is_some()
-                            && e.copied_from == SourceStamp::of(&c.twin_output)
-                            && e.output_stamp == dest_stamp
-                            // Note PC5: a twin encoded again can keep its size and time.
-                            && (c.twin.output_sha256.is_none()
-                                || e.output_sha256 == c.twin.output_sha256)
-                    }) =>
-                {
-                    if mine.is_some_and(|e| records_the_encode(e, c, encoders)) {
-                        up_to_date(sum);
-                        continue;
-                    }
-                    refresh = true;
-                }
-                _ => {}
+        let refresh = match look {
+            CopyLook::Skip => {
+                let reason = SKIPPED_EXISTING;
+                skipped(sum, SkipKind::OnExistingSkip, None, reason.into());
+                sum.unmade.push(Unmade::kept(job, reason));
+                sum.skipped_intentional += 1;
+                continue;
             }
-        }
+            CopyLook::UpToDate => {
+                up_to_date(sum);
+                continue;
+            }
+            CopyLook::Write { refresh } => refresh,
+        };
         let fail = |sum: &mut BatchSummary, stage: Stage, error: String| {
             sum.unmade
                 .push(Unmade::failed(&job.input, &job.output, stage, &error));
@@ -956,32 +1040,10 @@ fn do_copies(
             || observe(&job.output),
         );
         crate::publish::before_copy_read(&job.output);
-        let bytes = match std::fs::read(&c.twin_output) {
-            Ok(b) => b,
-            Err(e) => {
-                fail(sum, Stage::Load, format!("{}: {e}", slash(&c.twin_output)));
-                continue;
-            }
-        };
-        // Note NS20: the record vouches for these bytes only while they hash to it.
-        let recorded = c.twin.output_sha256.as_deref();
-        if recorded.is_some_and(|sha| sha != crate::publish::sha256_hex(&bytes)) {
-            let twin = slash(&c.twin_output);
-            fail(
-                sum,
-                Stage::Load,
-                format!("{twin}: the PBR file changed since it was checked; export again"),
-            );
-            continue;
-        }
-        let rec = match <ManifestRecord as serde::Deserialize>::deserialize(&c.twin.raw) {
-            Ok(r) => r,
-            Err(e) => {
-                fail(
-                    sum,
-                    Stage::Write,
-                    format!("the PBR record cannot be read: {e}"),
-                );
+        let (bytes, rec) = match read_twin(c) {
+            Ok(twin) => twin,
+            Err((stage, error)) => {
+                fail(sum, stage, error);
                 continue;
             }
         };
@@ -1169,7 +1231,9 @@ pub fn start_also_listed(
     };
     // The PBR phase's reporter; the later phases' batch-level warnings go out under its batch.
     let rep = Reporter::new(recorder(0, sink.clone()), new_batch_id());
-    let summary = run_phases(engine, cache, base, spec, sink, cancel, &rep, &recorder)?;
+    let summary = run_phases(
+        engine, cache, base, spec, sink, cancel, &rep, &recorder, None,
+    )?;
     Ok(AlsoRun {
         summary,
         keys,
@@ -1250,10 +1314,48 @@ fn drop_used(phases: &mut [(Phase, BatchSummary)], next: &Plan) {
     }
 }
 
-/// `run_also` without the walk; `rep` is the PBR phase's reporter, `recorder` wraps each later phase's sink (P4).
+/// Note PX: puts each file an Also export of `base`, a dry run, would write into `list`, and says nothing. An error of a
+/// later phase is an error here too, because the list would lack that folder.
+pub(crate) fn list_phases(
+    engine: &Engine,
+    cache: &AnalysisCache,
+    base: Checked,
+    spec: &AlsoSpec,
+    list: &mut Listing,
+    cancel: &CancelToken,
+) -> Result<(), Stopped> {
+    let sink: Arc<dyn EventSink> = Arc::new(NullSink);
+    let rep = Reporter::new(sink.clone(), new_batch_id());
+    let recorder = |_: usize, inner: Arc<dyn EventSink>| inner;
+    let s = run_phases(
+        engine,
+        cache,
+        base,
+        spec,
+        sink,
+        cancel,
+        &rep,
+        &recorder,
+        Some(list),
+    )?;
+    let Some((_, message, code)) = s.error else {
+        return Ok(());
+    };
+    Err(Stopped {
+        error: match code {
+            2 => EngineError::Usage(message),
+            _ => EngineError::Fatal(message),
+        },
+        unmade: s.unmade,
+    })
+}
+
+/// `run_also` without the walk; `rep` is the PBR phase's reporter, `recorder` wraps each later phase's sink (P4). With
+/// `list`, which goes with a dry run only, each phase's files are judged and put into it. It ends after a folder whose
+/// manifest can't be read, as the run would.
 #[allow(
     clippy::too_many_arguments,
-    reason = "run_also's state, each from a different owner (the engine and its analysis cache, the request, spec, sink and cancel token, the PBR phase's reporter, the recorder), handed down from its only caller"
+    reason = "run_also's state, each from a different owner (the engine and its analysis cache, the request, spec, sink and cancel token, the PBR phase's reporter, the recorder, the inventory's list), handed down from its two callers"
 )]
 fn run_phases(
     engine: &Engine,
@@ -1264,6 +1366,7 @@ fn run_phases(
     cancel: &CancelToken,
     rep: &Reporter,
     recorder: &dyn Fn(usize, Arc<dyn EventSink>) -> Arc<dyn EventSink>,
+    mut list: Option<&mut Listing>,
 ) -> Result<AlsoSummary, Stopped> {
     let cfg = &spec.cfg;
     let inputs = &base.request().inputs;
@@ -1382,6 +1485,11 @@ fn run_phases(
         s.error = Some((phase, e.to_string(), e.exit_code()));
         s.not_run = due_after(phase);
     };
+    if let Some(list) = list.as_deref_mut() {
+        if !list.plan(engine, Phase::Pbr, &pbr_plan, cancel)? {
+            return Ok(s);
+        }
+    }
     match engine.run_listed(pbr_plan, rep, cancel) {
         Ok(sum) => s.phases.push((Phase::Pbr, sum)),
         Err(e) => {
@@ -1457,6 +1565,10 @@ fn run_phases(
     let (pbr_records, van_records) = match read {
         Ok(r) => r,
         Err(e) => {
+            if let Some(list) = list {
+                list.unreadable(Phase::Vanilla, &vplan, e)?;
+                return Ok(s);
+            }
             failed(&mut s, Phase::Vanilla, e, &[]);
             s.unmade = vplan.not_run();
             return Ok(s);
@@ -1489,42 +1601,57 @@ fn run_phases(
         }
         // shortcut: a packed job is never copied (its raw sources' `packed_source` events belong to its encode);
         // upgrade if a pre-packed copy matters for speed.
-        let copy = (j.pack.is_none())
+        let twin = (j.pack.is_none())
             .then(|| by_input.get(j.input.as_path()))
             .flatten()
             .and_then(|ts| {
                 ts.iter()
                     .find(|t| same_identity(t, pbr_root, &j, &folders[1]))
-            })
-            .and_then(|t| {
-                let e = output_record(&pbr_records, pbr_out, &t.output)?;
-                // TA25: only a current twin is copied, so a failed or stale PBR output is encoded instead. A twin
-                // `if-changed` kept (older encode version, lower target; Note JA) is not copied either: this job
-                // then goes through the run's verdict on its own record, which the run judges by the twin's record
-                // and job when it is already a copy of a kept twin (Notes NS20, PC5).
-                let now = currency(e, t, &encoders, &bc6h, ev_covers(&vreq, e, t));
-                if let Currency::Kept { older_encode, .. } = now {
-                    if keeps_copy(older_encode) && e.output_sha256.is_some() {
-                        let twin = ResolvedJob {
-                            output: j.output.clone(),
-                            ..(*t).clone()
-                        };
-                        let kept = &mut vplan.kept_twins.0;
-                        kept.insert(j.output.clone(), (e.clone(), twin));
-                    }
-                }
-                (now == Currency::Current && !own_stands(&j)).then(|| Copy {
-                    job: j.clone(),
-                    twin: e.clone(),
-                    twin_output: t.output.clone(),
-                })
             });
+        if let (Some(list), Some(t)) = (list.as_deref_mut(), twin) {
+            if list.await_twin(&vreq, &j, &t.output) {
+                continue;
+            }
+        }
+        let copy = twin.and_then(|t| {
+            let e = output_record(&pbr_records, pbr_out, &t.output)?;
+            // TA25: only a current twin is copied, so a failed or stale PBR output is encoded instead. A twin
+            // `if-changed` kept (older encode version, lower target; Note JA) is not copied either: this job
+            // then goes through the run's verdict on its own record, which the run judges by the twin's record
+            // and job when it is already a copy of a kept twin (Notes NS20, PC5).
+            let now = currency(e, t, &encoders, &bc6h, ev_covers(&vreq, e, t));
+            if let Currency::Kept { older_encode, .. } = now {
+                if keeps_copy(older_encode) && e.output_sha256.is_some() {
+                    let twin = ResolvedJob {
+                        output: j.output.clone(),
+                        ..(*t).clone()
+                    };
+                    let kept = &mut vplan.kept_twins.0;
+                    kept.insert(j.output.clone(), (e.clone(), twin));
+                }
+            }
+            (now == Currency::Current && !own_stands(&j)).then(|| Copy {
+                job: j.clone(),
+                twin: e.clone(),
+                twin_output: t.output.clone(),
+            })
+        });
         match copy {
             Some(c) => copies.push(c),
             None => keep.push(j),
         }
     }
     vplan.jobs = keep;
+    if let Some(list) = list.as_deref_mut() {
+        // Each look can read a whole twin; `Listing::plan` gives the error of a cancel.
+        for c in copies.iter().take_while(|_| !cancel.is_cancelled()) {
+            let state = copy_state(c, &van_records, &encoders, &vreq);
+            list.job(Phase::Vanilla, &vreq, &c.job, Some(&c.twin_output), state);
+        }
+        if !list.plan(engine, Phase::Vanilla, &vplan, cancel)? {
+            return Ok(s);
+        }
+    }
     // Review M2: the copies first, so their events come before the phase's `batch_done` (whose counts still leave
     // them out; they are in this phase's summary).
     let mut vsum = BatchSummary::default();
@@ -1626,6 +1753,9 @@ fn run_phases(
         (None, Some(k)) => set_keys.contains(k.as_str()),
         (None, None) => true,
     });
+    if let Some(list) = list {
+        list.plan(engine, Phase::Cm, &cplan, cancel)?;
+    }
     match engine.run_listed(cplan, &crep, cancel) {
         Ok(c) => s.phases.push((Phase::Cm, c)),
         Err(e) => {
