@@ -4130,10 +4130,12 @@ The owner asked for pictures of meshes from the command line, because agents kep
 - **KI3 The renderer is set up as the 3D view's is**, in one place (`Stage::new`): features on, magenta for a missing colour, deferred. `Renderer::new` alone leaves the output without its sRGB encoding until `set_features_on` is called, and everything comes out too dark.
 - **KI4 A mesh is drawn as its controllers have it after 1 second** (`MOMENT`). They run by themselves in the game, and a glow is often stored as 0.
 - **KI5 A picture that isn't what the game shows is a failure (exit 1).** It is written all the same, with its `problems`: missing textures (a note with `allow_missing`), a texture or archive that can't be read, a shape that fails, no deferred pass, no shadows, no background.
+  - So is a shape whose transform puts it past 1e18 or holds NaN: it is left out, or the camera would stand nowhere.
   - When a frame can't be drawn at all the file fails, and the next one gets a new renderer. So no picture is made with the black environment cube a renderer keeps after a failure.
   - A shape without a lighting shader (effects, particles) isn't drawn, as in the 3D view: a note names it.
 - **KI6 Textures** come from the `data` folders in their order, then from the MO2 profile: loose files from the highest mod down, then archives from the highest rank down. With neither, from the folder that holds the mesh's `meshes` folder, else the nearest one above it with a `textures` folder. A path with `..`, a root or a drive is not looked up.
 - **KI7 Views** are named from the model's own side: `left` shows its left hand. An own view is `name=yaw,pitch,zoom`, yaw from the front to its left.
 - **KI8 Outputs** are `<name>_<view>.png` and follow KB5 and KB6. A picture that is kept is not drawn. Counts are files, not pictures; `together` is one file, and fails when any part of it can't be drawn.
+- **KI9 `anim::free_tracks` takes a sequence once,** however often managers list it, and `Track::keys` is shared: 130 KB of hostile NIF could ask for terabytes. Of two places the last one plays, as before (Note CU5).
 - Known limit: a shape smaller than about 1/150 of its model can be cut by the near plane when `look_at` names it.
 - Tests: `render3d` test `studio`; `nif_cmd::render::tests`; `render_nif::*`, of which `render_real_meshes` (ignored) draws named files.

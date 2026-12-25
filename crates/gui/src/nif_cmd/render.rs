@@ -13,7 +13,7 @@ use nif::header::Header;
 use nif::model::read_model;
 use render3d::hdri::{self, Environment};
 use render3d::scene::{srgb_to_linear, Background, Camera, Scene, AUTO_DISTANCE, AUTO_YAW};
-use render3d::{DebugOutput, ParsedNif, Renderer, ShapeId, ShapeStatus};
+use render3d::{DebugOutput, ParsedNif, ParsedShape, Renderer, ShapeId, ShapeStatus};
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -302,6 +302,15 @@ fn animate(p: &mut ParsedNif, bytes: &[u8]) {
     }
 }
 
+/// Whether the shape is somewhere a camera can look: a transform can hold anything, NaN too.
+fn in_reach(s: &ParsedShape) -> bool {
+    let near = |v: f32| v.abs() < 1e18;
+    let row = |p: &[f32; 3], t: &[f32; 4]| t[0] * p[0] + t[1] * p[1] + t[2] * p[2] + t[3];
+    let at = |p: &[f32; 3]| s.world.iter().all(|t| near(row(p, t)));
+    // Bones alone place a skinned shape.
+    s.material.skinned || s.mesh.positions.iter().all(at)
+}
+
 /// The files as one model.
 fn read(files: &[Input]) -> Result<ParsedNif, String> {
     let mut model = ParsedNif {
@@ -320,12 +329,20 @@ fn read(files: &[Input]) -> Result<ParsedNif, String> {
                 "a Skyrim LE mesh, which the 3D view doesn't draw".into()
             ));
         }
+        for s in p.shapes.extract_if(.., |s| !in_reach(s)) {
+            let name = nif::text::label(&s.name);
+            p.errors.push(format!(
+                "{name}: its transform puts it too far away to draw"
+            ));
+        }
         if p.shapes.is_empty() {
             let first = p.errors.into_iter().chain(p.warnings).next();
             return Err(why(first.unwrap_or("no shape to draw".into())));
         }
         animate(&mut p, &bytes);
-        let mesh = nif::path::canon_model(f.path.to_string_lossy().as_bytes());
+        // Named from inside its folder, a file doesn't say that it is a face.
+        let full = std::path::absolute(&f.path).unwrap_or_else(|_| f.path.clone());
+        let mesh = nif::path::canon_model(full.to_string_lossy().as_bytes());
         model.head_part &= nif::path::is_facegen(&mesh);
         model.shapes.extend(p.shapes);
         model.warnings.extend(p.warnings.into_iter().map(&why));
@@ -390,6 +407,7 @@ fn load(
                 .r
                 .shapes()
                 .iter()
+                .filter(|s| s.status == ShapeStatus::Drawing)
                 .map(|s| s.name.to_string())
                 .collect();
             let first = names[..names.len().min(10)].join(", ");

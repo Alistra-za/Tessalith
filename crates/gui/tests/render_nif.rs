@@ -387,6 +387,23 @@ fn files_can_be_one_model() {
     }
 }
 
+/// The camera would stand nowhere, and the picture would be empty without a word.
+#[test]
+fn a_shape_that_is_nowhere_is_a_failure() {
+    let d = data();
+    let far = d.path().join("meshes/far");
+    change(
+        &d.path().join("meshes/a.nif"),
+        &["translation=1e30,0,0"],
+        &far,
+    );
+    let out = tempfile::tempdir().unwrap();
+    let r = run(&[far], &small(), out.path());
+    assert_eq!((r.done.exit_code, r.done.failed), (1, 1), "{:?}", r.rows);
+    let told = serde_json::to_string(&r.rows).unwrap();
+    assert!(told.contains("too far"), "{told}");
+}
+
 #[test]
 fn a_file_that_cannot_be_drawn_leaves_the_others() {
     let d = data();

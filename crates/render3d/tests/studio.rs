@@ -79,10 +79,11 @@ fn a_metal_ball_reflects_the_studio() {
     let mut seen = |b: Background| {
         let px = r.render(&scene(b, 0.0), SIDE, SIDE).unwrap();
         assert_eq!(r.deferred_error(), None);
-        spread(on_the_ball(&px))
+        (spread(on_the_ball(&px)), r.env_builds())
     };
-    let plain = seen(Background::Solid([0.05; 3]));
-    let lit = seen(Background::Lit([0.05; 3], the_studio()));
+    let (plain, before) = seen(Background::Solid([0.05; 3]));
+    let (lit, after) = seen(Background::Lit([0.05; 3], the_studio()));
+    assert_eq!(after, before + 1, "the studio is an environment of its own");
     println!("spread: plain {plain}, studio {lit}");
     assert!(lit >= 2 * plain.max(20), "plain {plain}, studio {lit}");
 }
@@ -103,11 +104,24 @@ fn a_lit_background_shows_its_colour_and_not_the_environment() {
 fn an_environment_lights_the_model_alike_shown_or_not() {
     let mut r = ball();
     let env = common::test_env();
-    let mut seen = |b| on_the_ball(&r.render(&scene(b, 0.7), SIDE, SIDE).unwrap());
+    let mut seen = |b| {
+        let px = r.render(&scene(b, 0.7), SIDE, SIDE).unwrap();
+        (on_the_ball(&px), r.env_builds())
+    };
     let shown = seen(Background::Hdri(env.clone()));
-    let hidden = seen(Background::Lit([0.05; 3], env.clone()));
-    assert_eq!(hidden, shown);
-    assert_ne!(seen(Background::Solid([0.05; 3])), shown);
+    // Equal in the count too: the same environment is not built again.
+    assert_eq!(seen(Background::Lit([0.05; 3], env.clone())), shown);
+    assert_ne!(seen(Background::Solid([0.05; 3])).0, shown.0);
+}
+
+#[test]
+fn a_hidden_shape_has_no_bounds() {
+    let mut r = ball();
+    assert!(r.bounds_of("ball").is_some());
+    let mut m = nif::material::MaterialState::builtin_default();
+    m.hidden = true;
+    r.set_material(ShapeId(0), m, &|_| None).unwrap();
+    assert_eq!(r.bounds_of("ball"), None);
 }
 
 #[test]

@@ -1406,7 +1406,8 @@ impl Renderer {
 
     /// [`Renderer::bounds`] of the shapes named `name` alone, or `None` when none of that name draws.
     pub fn bounds_of(&self, name: &str) -> Option<([f32; 3], f32)> {
-        self.compute_bounds(|s| &*s.name == name).map(|b| b.0)
+        self.compute_bounds(|s| s.status != ShapeStatus::Hidden && &*s.name == name)
+            .map(|b| b.0)
     }
 
     /// Linear Lighting on in the preview: the `ENABLE_LL` define, or on an old-LL build the cbuffer flag that
