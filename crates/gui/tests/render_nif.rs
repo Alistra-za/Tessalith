@@ -4,6 +4,7 @@ mod builder;
 #[path = "../../modscan/tests/common/mod.rs"]
 mod mo2;
 
+use builder::scenes;
 use engine::api::CancelToken;
 use engine::dds::{dds_bytes, DdsDesc, Format, ResolvedHeader};
 use mo2::{bsa, instance_fixture, put};
@@ -136,6 +137,32 @@ fn a_picture_for_every_file_and_view() {
         let text = serde_json::to_string(row).unwrap();
         assert_eq!(&serde_json::from_str::<Row>(&text).unwrap(), row);
     }
+}
+
+/// Note KM: a mesh that is one effect alone is drawn, with its own texture; without effects it holds nothing.
+#[test]
+fn an_effect_is_drawn_or_left_out() {
+    let d = data();
+    put(d.path(), "meshes/fx.nif", &scenes::effect_tri());
+    let input = [d.path().join("meshes/fx.nif")];
+    let mut req = small();
+    req.show = None;
+    let out = tempfile::tempdir().unwrap();
+    let r = run(&input, &req, out.path());
+    assert_eq!(r.done.exit_code, 0, "{:?}", r.rows);
+    let p = picture(&r.rows[0]);
+    let image = image::open(&p.out).unwrap().to_rgb8();
+    let red = image
+        .pixels()
+        .filter(|p| p.0[0] > p.0[1].saturating_add(60));
+    assert!(red.count() > 100, "{p:?}");
+    req.no_effects = true;
+    let r = run(&input, &req, tempfile::tempdir().unwrap().path());
+    assert_eq!(r.done.exit_code, 1);
+    let Row::Failed { why, .. } = &r.rows[0] else {
+        panic!("{:?}", r.rows)
+    };
+    assert!(why.contains("no shape to draw"), "{why}");
 }
 
 #[test]

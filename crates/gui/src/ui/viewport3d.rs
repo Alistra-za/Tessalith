@@ -264,6 +264,8 @@ fn look_controls(ui: &mut egui::Ui, v: &mut Viewport3d) {
             {
                 v.set_deferred(on);
             }
+            ui.checkbox(&mut v.look.effects, "Effects")
+                .on_hover_text("Smoke, haze, glow and flame shapes, standing still. Particles are never drawn.");
             let file = v.hdri_file().map(std::path::Path::to_path_buf);
             let picker = v.picker.clone();
             // A background choice made this frame: a chosen file still decoding then leaves the mode alone (Note IH2).
@@ -347,6 +349,7 @@ fn look_controls(ui: &mut egui::Ui, v: &mut Viewport3d) {
             {
                 *l = Look {
                     deferred: l.deferred,
+                    effects: l.effects,
                     ..Look::default()
                 };
                 v.orbit.reset();

@@ -174,6 +174,15 @@ fn frame(effects: Vec<ParsedEffect>, on: bool) -> Vec<u8> {
 }
 
 fn frame_with(glass: Vec<ParsedShape>, effects: Vec<ParsedEffect>, on: bool) -> Vec<u8> {
+    let (mut r, scene, _cache) = loaded(glass, effects, on);
+    r.render(&scene, SIZE, SIZE).unwrap()
+}
+
+fn loaded(
+    glass: Vec<ParsedShape>,
+    effects: Vec<ParsedEffect>,
+    on: bool,
+) -> (Renderer, Scene, tempfile::TempDir) {
     let cache = tempfile::tempdir().unwrap();
     let mut r = Renderer::with_source(ShaderSource::Bundled, cache.path().to_path_buf()).unwrap();
     r.set_features_on(true);
@@ -219,7 +228,7 @@ fn frame_with(glass: Vec<ParsedShape>, effects: Vec<ParsedEffect>, on: bool) -> 
         effects: on,
         ..Scene::neutral()
     };
-    r.render(&scene, SIZE, SIZE).unwrap()
+    (r, scene, cache)
 }
 
 fn middle(px: &[u8]) -> [i32; 3] {
@@ -260,6 +269,25 @@ fn render_a_soft_effect_fades_at_a_surface() {
     let (whole, faint) = (at(0.1), at(10.0));
     println!("wall {wall} whole {whole} faint {faint}");
     assert!(whole > wall + 30 && faint > wall && faint < wall + (whole - wall) / 2);
+}
+
+/// The set preview swaps a texture in place, and the features switch builds every shader again.
+#[test]
+fn render_an_effect_after_a_texture_swap_and_a_features_switch() {
+    let (mut r, scene, _cache) = loaded(vec![], vec![fx(TEST, 0, OVER, PLAIN)], true);
+    let green = common::dds_rgba8(1, 1, &[[0, 255, 0, 255]]);
+    let path = "textures/test/source.dds";
+    let touched = r.replace_texture(path, &green, render3d::Variant::Source);
+    assert_eq!(touched.unwrap(), [(ShapeId(9), 0)]);
+    let swapped = middle(&r.render(&scene, SIZE, SIZE).unwrap());
+    assert!(swapped[1] > swapped[0] + 100, "{swapped:?}");
+    r.set_features_on(false);
+    let off = middle(&r.render(&scene, SIZE, SIZE).unwrap());
+    r.set_features_on(true);
+    let on = middle(&r.render(&scene, SIZE, SIZE).unwrap());
+    println!("swapped {swapped:?} features off {off:?} on {on:?}");
+    assert!(off[1] > off[0] + 100, "{off:?}");
+    assert_eq!(on, swapped);
 }
 
 /// The lich queen helmet's eyes: an ordinary see-through shape in front of a dark effect.

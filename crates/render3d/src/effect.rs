@@ -73,6 +73,15 @@ pub fn descriptor(e: &ParsedEffect) -> u32 {
     .fold(0, |d, (_, b)| d | b)
 }
 
+/// The texture path register `reg` reads; empty for one the mesh doesn't name.
+pub fn texture(e: &ParsedEffect, reg: u32) -> &str {
+    match reg {
+        SOURCE_REGISTER => &e.effect.source.norm,
+        PALETTE_REGISTER => &e.effect.greyscale.norm,
+        _ => "",
+    }
+}
+
 pub fn is_soft(e: &ParsedEffect) -> bool {
     descriptor(e) & SOFT != 0
 }

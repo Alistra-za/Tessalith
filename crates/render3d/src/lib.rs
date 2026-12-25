@@ -2006,22 +2006,7 @@ impl Renderer {
     fn build_effect(&mut self, e: &ParsedEffect, p: &Program) -> Result<ShapeDraw, String> {
         let mut srvs = vec![];
         for (_, reg, kind) in &p.ps.reflection.srvs {
-            let path = match *reg {
-                effect::SOURCE_REGISTER => &*e.effect.source.norm,
-                effect::PALETTE_REGISTER => &*e.effect.greyscale.norm,
-                _ => "",
-            };
-            let entry = self.tex_cache.get(path);
-            let real = entry
-                .and_then(TexEntry::current)
-                .filter(|t| t.kind == *kind)
-                .map(|t| t.srv.clone());
-            let missing = entry.is_some_and(|t| t.missing);
-            let v = match (real, self.missing_fill) {
-                (Some(v), _) => v,
-                (None, Some(fill)) if missing => self.default_srv(*kind, fill)?,
-                _ => self.default_srv(*kind, [255; 4])?,
-            };
+            let v = self.effect_view(e, *reg, *kind)?;
             srvs.push((*reg, v));
         }
         let mesh = mesh::build(&self.gpu, &e.mesh, &p.vs.reflection.inputs, &p.vs.bytecode)?;
@@ -2049,6 +2034,48 @@ impl Renderer {
         };
         self.write_effect(&mut d, e);
         Ok(d)
+    }
+
+    /// What the effect's register reads: its texture, else one colour.
+    fn effect_view(
+        &mut self,
+        e: &ParsedEffect,
+        reg: u32,
+        kind: SrvKind,
+    ) -> Result<ID3D11ShaderResourceView, String> {
+        let path = effect::texture(e, reg);
+        let entry = self.tex_cache.get(path);
+        let real = entry.and_then(TexEntry::current);
+        if let Some(t) = real.filter(|t| t.kind == kind) {
+            return Ok(t.srv.clone());
+        }
+        let missing = entry.is_some_and(|t| t.missing) || self.evicted_missing.contains(path);
+        let fill = self.missing_fill.filter(|_| missing);
+        self.default_srv(kind, fill.unwrap_or([255; 4]))
+    }
+
+    /// Points every effect that reads `path` at its texture as it is now.
+    fn rebind_effects(&mut self, path: &str) -> Result<Vec<(ShapeId, u32)>, String> {
+        let mut touched = vec![];
+        for i in 0..self.effects.len() {
+            let Some(mut d) = self.effects[i].draw.take() else {
+                continue;
+            };
+            let e = self.effects[i].parsed.clone();
+            let mut done = Ok(());
+            for (reg, view) in &mut d.srvs {
+                let kind = textures::view_kind(view).filter(|_| effect::texture(&e, *reg) == path);
+                let Some(kind) = kind else { continue };
+                match self.effect_view(&e, *reg, kind) {
+                    Ok(v) => *view = v,
+                    Err(why) => done = Err(why),
+                }
+                touched.push((e.id, *reg));
+            }
+            self.effects[i].draw = Some(d);
+            done?;
+        }
+        Ok(touched)
     }
 
     /// Every constant of `d` that no frame writes.
@@ -2375,6 +2402,9 @@ impl Renderer {
                 .values()
                 .filter(|s| s.status == ShapeStatus::Drawing)
                 .count();
+        let waiting = self.effects.iter().filter(|e| e.wanted.is_some()).count();
+        rep.pending += waiting;
+        rep.shapes += waiting + self.effects.iter().filter(|e| e.draw.is_some()).count();
         rep
     }
 
@@ -2820,6 +2850,7 @@ impl Renderer {
             }
             touched.push((id, reg));
         }
+        touched.extend(self.rebind_effects(path)?);
         Ok(touched)
     }
 

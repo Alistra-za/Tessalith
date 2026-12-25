@@ -449,6 +449,8 @@ pub struct Look {
     pub sun_yaw: f32,
     /// Opaque shapes through CS's deferred pass (v2 D8); `false` = forward.
     pub deferred: bool,
+    /// Shapes with an effect shader are drawn: smoke, haze, glow (Note KM).
+    pub effects: bool,
 }
 
 impl Look {
@@ -475,6 +477,7 @@ impl Look {
             env_yaw: self.sun_yaw,
             // Always on in the preview (Note IH3); `Scene::neutral` keeps them off for the renderer's pins.
             shadows: true,
+            effects: self.effects,
             ..Scene::neutral()
         };
         let [x, y, z] = s.dir_light.direction;
@@ -515,6 +518,7 @@ impl Look {
             radius: s.radius.unwrap_or(d.radius),
             sun_yaw: s.sun_yaw.unwrap_or(d.sun_yaw),
             deferred: s.deferred.unwrap_or(d.deferred),
+            effects: s.effects.unwrap_or(d.effects),
         }
     }
 }
@@ -531,6 +535,7 @@ impl crate::settings::LookSettings {
             radius: Some(l.radius),
             sun_yaw: Some(l.sun_yaw),
             deferred: Some(l.deferred),
+            effects: Some(l.effects),
         }
     }
 }
@@ -545,6 +550,7 @@ impl Default for Look {
             radius: 2.0,
             sun_yaw: 0.0,
             deferred: true,
+            effects: true,
         }
     }
 }
@@ -783,6 +789,8 @@ pub struct Viewport3d {
     pub bounds: Option<([f32; 3], f32)>,
     /// Shapes of the loaded `Parsed`/`Builtin` content (empty for a `Mesh`).
     pub shapes: Vec<ShapeInfo>,
+    /// The NIF editor shows one shape alone, so no effect either.
+    pub solo: bool,
     /// The `Parsed` content is the NIF editor's (v2 A16): its failed shapes are listed like a mesh's.
     pub nif_view: bool,
     /// The edit preview's animation clock; `None` when the content has no animated controller (v2 B3). Owned by
@@ -885,6 +893,7 @@ impl Viewport3d {
             bounds: None,
             content: None,
             shapes: vec![],
+            solo: false,
             nif_view: false,
             clock: None,
             swap_errors: vec![],
@@ -1556,7 +1565,8 @@ impl Viewport3d {
             return;
         }
         let camera = self.orbit.camera(self.bounds);
-        let look = self.look;
+        let mut look = self.look;
+        look.effects &= !self.solo;
         let time = self.clock.map_or(1.0, |c| c.t);
         let want = (camera, w, h, loaded, look, time);
         let env = match look.mode {

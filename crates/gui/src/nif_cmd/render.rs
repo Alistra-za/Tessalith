@@ -44,6 +44,8 @@ pub struct RenderRequest {
     pub show: Option<String>,
     /// `<width>x<height>`.
     pub size: Option<String>,
+    /// Leaves out smoke, haze and other shapes with an effect shader.
+    pub no_effects: bool,
     /// A missing texture is told, but is no failure.
     pub allow_missing: bool,
     /// The folder of the compiled shaders.
@@ -313,7 +315,7 @@ fn in_reach(s: &ParsedShape) -> bool {
 }
 
 /// The files as one model.
-fn read(files: &[Input]) -> Result<ParsedNif, String> {
+fn read(files: &[Input], effects: bool) -> Result<ParsedNif, String> {
     let mut model = ParsedNif {
         head_part: true,
         ..ParsedNif::default()
@@ -336,7 +338,10 @@ fn read(files: &[Input]) -> Result<ParsedNif, String> {
                 "{name}: its transform puts it too far away to draw"
             ));
         }
-        if p.shapes.is_empty() {
+        if !effects {
+            p.effects.clear();
+        }
+        if p.shapes.is_empty() && p.effects.is_empty() {
             let first = p.errors.into_iter().chain(p.warnings).next();
             return Err(why(first.unwrap_or("no shape to draw".into())));
         }
@@ -346,11 +351,14 @@ fn read(files: &[Input]) -> Result<ParsedNif, String> {
         let mesh = nif::path::canon_model(full.to_string_lossy().as_bytes());
         model.head_part &= nif::path::is_facegen(&mesh);
         model.shapes.extend(p.shapes);
+        model.effects.extend(p.effects);
         model.warnings.extend(p.warnings.into_iter().map(&why));
         model.errors.extend(p.errors.into_iter().map(&why));
     }
-    for (i, s) in model.shapes.iter_mut().enumerate() {
-        s.id = ShapeId(i as u32);
+    let lit = model.shapes.iter_mut().map(|s| &mut s.id);
+    let fx = model.effects.iter_mut().map(|e| &mut e.id);
+    for (i, id) in lit.chain(fx).enumerate() {
+        *id = ShapeId(i as u32);
     }
     Ok(model)
 }
@@ -370,7 +378,7 @@ fn load(
     textures: &Textures,
     req: &RenderRequest,
 ) -> Result<Loaded, String> {
-    let model = read(files)?;
+    let model = read(files, !req.no_effects)?;
     let unread = RefCell::new(vec![]);
     let nifs: Vec<&Path> = files.iter().map(|f| f.path.as_path()).collect();
     let rep = stage
