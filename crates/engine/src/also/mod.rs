@@ -17,7 +17,7 @@ use crate::events::{
     new_batch_id, EngineEvent, EventKind, EventSink, NullSink, PrefixSink, Reporter, SkipKind,
     Stage,
 };
-use crate::inventory::{state_of, to_write, Listing, OutputState};
+use crate::inventory::{cancelled, state_of, to_write, Listing, OutputState};
 use crate::manifest::{
     output_key, output_record, record_path, recorded_route, slash, EncoderVersions, Manifest,
     ManifestEntry, ManifestRecord, ManifestSpelling, RecordedRoute,
@@ -36,7 +36,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// One of the three runs of an Also export.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Phase {
     Pbr,
     Vanilla,
@@ -898,13 +899,18 @@ fn look_at_copy(
 /// The twin's bytes, proved to be the recorded ones (Note NS20), and its record as the copy's is made from it. `Err`: the
 /// stage and the text the copy fails with.
 fn read_twin(c: &Copy) -> Result<(Vec<u8>, ManifestRecord), (Stage, String)> {
-    let twin = slash(&c.twin_output);
-    let bytes = std::fs::read(&c.twin_output).map_err(|e| (Stage::Load, format!("{twin}: {e}")))?;
+    let twin = || slash(&c.twin_output);
+    crate::publish::reading(&c.twin_output);
+    let bytes =
+        std::fs::read(&c.twin_output).map_err(|e| (Stage::Load, format!("{}: {e}", twin())))?;
     let recorded = c.twin.output_sha256.as_deref();
     if recorded.is_some_and(|sha| sha != crate::publish::sha256_hex(&bytes)) {
         return Err((
             Stage::Load,
-            format!("{twin}: the PBR file changed since it was checked; export again"),
+            format!(
+                "{}: the PBR file changed since it was checked; export again",
+                twin()
+            ),
         ));
     }
     let rec = <ManifestRecord as serde::Deserialize>::deserialize(&c.twin.raw)
@@ -928,7 +934,11 @@ fn copy_state(
         CopyLook::Write { refresh } => refresh,
     };
     let twin = match read_twin(c) {
-        Ok((bytes, _)) => crate::publish::sha256_hex(&bytes),
+        // A recorded hash was proved just now.
+        Ok((bytes, _)) => match &c.twin.output_sha256 {
+            Some(sha) => sha.clone(),
+            None => crate::publish::sha256_hex(&bytes),
+        },
         Err((_, error)) => return OutputState::Failed(error),
     };
     // `publish` refuses a link and a folder before it reads, then adopts equal bytes whoever wrote them.
@@ -1486,6 +1496,7 @@ fn run_phases(
         s.not_run = due_after(phase);
     };
     if let Some(list) = list.as_deref_mut() {
+        list.note_claims(Phase::Pbr, &pbr_plan);
         if !list.plan(engine, Phase::Pbr, &pbr_plan, cancel)? {
             return Ok(s);
         }
@@ -1531,6 +1542,9 @@ fn run_phases(
             return Ok(s);
         }
     };
+    if let Some(list) = list.as_deref_mut() {
+        list.note_claims(Phase::Vanilla, &vplan);
+    }
     s.sets.extend(skipped_sets(&vplan, &sets));
     s.sets.append(&mut vplan.lost_sets);
     (vplan.unmade).retain(|u| u.why != Why::Unreadable || unread.insert(unread_entry(u)));
@@ -1609,7 +1623,16 @@ fn run_phases(
                     .find(|t| same_identity(t, pbr_root, &j, &folders[1]))
             });
         if let (Some(list), Some(t)) = (list.as_deref_mut(), twin) {
-            if list.await_twin(&vreq, &j, &t.output) {
+            if cancel.is_cancelled() {
+                return Err(cancelled().into());
+            }
+            // The run asks for the twin's record again once the twin is written.
+            if list.writes(&t.output) {
+                if own_stands(&j) {
+                    keep.push(j);
+                } else {
+                    list.await_twin(&vreq, &j, &t.output);
+                }
                 continue;
             }
         }
@@ -1643,12 +1666,14 @@ fn run_phases(
     }
     vplan.jobs = keep;
     if let Some(list) = list.as_deref_mut() {
-        // Each look can read a whole twin; `Listing::plan` gives the error of a cancel.
-        for c in copies.iter().take_while(|_| !cancel.is_cancelled()) {
+        for c in &copies {
+            if cancel.is_cancelled() {
+                return Err(cancelled().into());
+            }
             let state = copy_state(c, &van_records, &encoders, &vreq);
             list.job(Phase::Vanilla, &vreq, &c.job, Some(&c.twin_output), state);
         }
-        if !list.plan(engine, Phase::Vanilla, &vplan, cancel)? {
+        if !list.judge(engine, Phase::Vanilla, &vplan, &van_records, cancel)? {
             return Ok(s);
         }
     }
@@ -1717,6 +1742,9 @@ fn run_phases(
             return Ok(s);
         }
     };
+    if let Some(list) = list.as_deref_mut() {
+        list.note_claims(Phase::Cm, &cplan);
+    }
     s.sets.append(&mut cplan.lost_sets);
     unmatched.keep(&cplan);
     unmatched.report(&mut s);

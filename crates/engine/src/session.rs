@@ -169,6 +169,13 @@ pub(crate) fn fill_shape(
 }
 
 impl AnalysisCache {
+    /// Note PX: an empty cache that makes the same analyses and never touches the disk. No thumbnail: nobody sees it.
+    pub(crate) fn in_memory(&self) -> AnalysisCache {
+        AnalysisCache {
+            checks: self.checks,
+            ..Default::default()
+        }
+    }
     /// Images decoded so far (a packed image counts each of its sources).
     pub fn loads(&self) -> u64 {
         self.loads.load(Ordering::Relaxed)

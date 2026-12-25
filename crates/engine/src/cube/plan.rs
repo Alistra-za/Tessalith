@@ -81,8 +81,13 @@ fn untagged(p: &str) -> String {
 
 /// Merge each set of six `Cubemap` face files (`x_posx` .. `x_negz`, same output folder) into one job, give each
 /// other `Cubemap` job its one-file layout, and skip (IN-DUPLICATE) a merged cube whose output another job writes.
-/// Runs after pass 1 and the 6c re-resolve, before packing.
-pub fn plan_cubes(facts: &InputFacts, jobs: &mut Vec<ResolvedJob>, skipped: &mut Vec<SkippedFile>) {
+/// Runs after pass 1 and the 6c re-resolve, before packing. Gives the cube's path for each face skipped with its cube,
+/// since the skip has the face's own output, which its events are keyed by.
+pub fn plan_cubes(
+    facts: &InputFacts,
+    jobs: &mut Vec<ResolvedJob>,
+    skipped: &mut Vec<SkippedFile>,
+) -> BTreeMap<PathBuf, PathBuf> {
     let size = |j: &ResolvedJob| facts.get(&j.input).copied().unwrap_or((0, 0, false));
     let mut groups: BTreeMap<(String, String), Vec<(usize, usize)>> = BTreeMap::new();
     let mut singles = vec![];
@@ -254,8 +259,9 @@ pub fn plan_cubes(facts: &InputFacts, jobs: &mut Vec<ResolvedJob>, skipped: &mut
         }
         merged.insert(first, (job, ids));
     }
+    let mut lost = BTreeMap::new();
     if merged.is_empty() {
-        return;
+        return lost;
     }
 
     // A merged output was never a discovered file, so `duplicate_outputs_with` could not see it collide.
@@ -284,12 +290,15 @@ pub fn plan_cubes(facts: &InputFacts, jobs: &mut Vec<ResolvedJob>, skipped: &mut
         .filter(|(j, _, m)| *m && count[&fold(&j.output)] > 1)
         .map(|(j, _, _)| fold(&j.output))
         .collect();
-    for (j, paths, _) in out {
+    for (j, paths, cube) in out {
         if !clash.contains(&fold(&j.output)) {
             jobs.push(j);
             continue;
         }
         for (path, output) in paths {
+            if cube {
+                lost.insert(path.clone(), j.output.clone());
+            }
             skipped.push(SkippedFile {
                 path,
                 output,
@@ -299,6 +308,7 @@ pub fn plan_cubes(facts: &InputFacts, jobs: &mut Vec<ResolvedJob>, skipped: &mut
             });
         }
     }
+    lost
 }
 
 #[cfg(test)]

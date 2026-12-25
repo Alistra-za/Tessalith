@@ -52,6 +52,7 @@ pub enum Observation {
 
 /// Read and hash `path` once. A missing file (or folder on its way) is `Absent`; any other error is `Unreadable`.
 pub fn observe(path: &Path) -> Observation {
+    reading(path);
     match File::open(path).and_then(hash_reader) {
         Ok(sha256) => Observation::Present { sha256 },
         Err(e) if e.kind() == io::ErrorKind::NotFound => Observation::Absent,
@@ -1640,6 +1641,7 @@ enum Kind {
     WalkFolder,
     DonorRead,
     Hash,
+    Read,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -1759,6 +1761,18 @@ pub fn on_hash(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
 /// The `on_hash` seam.
 pub(crate) fn hashing(path: &Path) {
     run_hook(Kind::Hash, path);
+}
+
+/// Run `f` each time `observe` reads the output at `path`, an Also copy reads its PBR file there, or the manifest there is
+/// read.
+#[cfg(feature = "test-hooks")]
+pub fn on_read(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
+    add_hook(Kind::Read, path, f)
+}
+
+/// The `on_read` seam.
+pub(crate) fn reading(path: &Path) {
+    run_hook(Kind::Read, path);
 }
 
 /// Run `f` in an Also export once its copies are chosen and before the first is made; keyed by the Vanilla output root.

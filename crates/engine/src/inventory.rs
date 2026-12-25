@@ -1,24 +1,25 @@
 //! Note PX: a read-only list of every file an export would write, with what is known of each before the run.
 use crate::also::{AlsoSpec, Phase};
 use crate::api::{
-    read_verdict, refuse_plan_only, scoped, BatchRequest, CancelToken, Engine, EngineError, Judged,
-    OnExisting, Ownership, Plan, PreviewVerdict, Stopped, SKIPPED_EXISTING,
+    due_check, read_verdict, refuse_plan_only, scoped, BatchRequest, CancelToken, Engine,
+    EngineError, FailedFile, Judged, OnExisting, Ownership, Plan, PreviewVerdict, SkippedFile,
+    Stopped, SKIPPED_EXISTING,
 };
 use crate::codes::Code;
-use crate::cube::plan::face_tag;
 use crate::events::{new_batch_id, NullSink, Reporter, SkipKind};
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, ManifestEntry};
 use crate::policy::{JobStatus, ResolvedJob, SourceStamp};
 use crate::publish::{observe, path_key, NotWrittenReason, Observation};
 use crate::session::AnalysisCache;
-use crate::unmade::{outcome, Why};
+use crate::unmade::{lost_path, told, Why};
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// One output of an export. Two rows with one `output` are two owners of one path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlannedOutput {
     /// `Pbr` for a plain export.
     pub phase: Phase,
@@ -36,7 +37,8 @@ pub struct PlannedOutput {
 }
 
 /// What the run will make of an output. An encode that fails is not foreseen, for any file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OutputState {
     /// `exists`: a file there is replaced.
     WillWrite { exists: bool },
@@ -46,22 +48,34 @@ pub enum OutputState {
     /// Refused, with why: the file there is not Tessalith's or is a link, `--on-existing skip` keeps it, or the file an
     /// approval names is gone.
     Kept(String),
-    /// Another output has this path. When both are `Duplicate`, neither is written.
-    Duplicate,
+    /// This owner lost its path. The others that want it, those with no row included; six faces are one owner.
+    Duplicate(Vec<Owner>),
     /// The plan makes no file here.
     NotMade { code: Option<Code>, reason: String },
-    /// A Vanilla file that is there, and whose fate depends on the new bytes of the PBR file it is a copy of.
+    /// A Vanilla file that is there, that nothing known stops or settles, and whose fate depends on the new bytes of the
+    /// PBR file it is a copy of.
     DecidedByRun(String),
     /// The look failed, or the write is known to: a manifest, a twin or a destination that can't be read.
     Failed(String),
+}
+
+/// Another owner of a path, named by the one that lost it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owner {
+    /// As [`PlannedOutput::set`].
+    pub set: String,
+    pub source: PathBuf,
+    /// Why the run does not write it there; `None` for the one that keeps the path, whose own row has its state.
+    pub not_written: Option<String>,
 }
 
 /// The files `req` would write, in order of phase and path; with `also`, those of the Also export's folders. Reads the
 /// inputs, the manifests and the outputs, and writes nothing, whatever `req.dry_run` says. No events.
 ///
 /// - A set outside the run (`write_only`, no set) has no row, and neither has one an Also folder leaves out.
-/// - A folder whose manifest can't be read has its ready outputs as `Failed`, and the folders after it are missing: the
-///   run would stop there.
+/// - A folder that can't be made, or whose manifest can't be read, has its ready outputs as `Failed`, and the folders
+///   after it are missing: the run would stop there.
+/// - A cache with a disk store is not used: a plan writes its analyses there.
 /// - `Err`: the request is refused, a folder can't be planned, a manifest can't be read and nothing would show it, or a
 ///   cancel.
 pub fn inventory(
@@ -74,12 +88,18 @@ pub fn inventory(
     refuse_plan_only(&req)?;
     req.dry_run = true;
     let checked = engine.check(req)?;
-    let mut list = Listing::default();
+    let memory = cache.disk.is_some().then(|| cache.in_memory());
+    let cache = memory.as_ref().unwrap_or(cache);
+    let mut list = Listing {
+        pbr_writes: also.map(|_| HashSet::new()),
+        ..Default::default()
+    };
     if let Some(spec) = also {
         crate::also::list_phases(engine, cache, checked, spec, &mut list, cancel)?;
     } else {
         let rep = Reporter::new(Arc::new(NullSink), new_batch_id());
         let plan = engine.plan_checked(checked, &rep, cancel, cache)?;
+        list.note_claims(Phase::Pbr, &plan);
         list.plan(engine, Phase::Pbr, &plan, cancel)?;
     }
     if cancel.is_cancelled() {
@@ -97,11 +117,118 @@ pub fn inventory(
 #[derive(Default)]
 pub(crate) struct Listing {
     rows: Vec<PlannedOutput>,
-    /// The outputs of the PBR folder this run writes.
-    pbr_writes: HashSet<PathBuf>,
+    /// The outputs of the PBR folder this run writes; `None` without Also folders, which alone ask.
+    pbr_writes: Option<HashSet<PathBuf>>,
+    /// Who wants each path that some owner lost in the phase at hand, by `path_key`.
+    claims: BTreeMap<String, Vec<Claim>>,
+}
+
+/// An owner of a contested path.
+struct Claim {
+    owner: Owner,
+    /// It lost the path, so it can be the one whose row names the others.
+    lost: bool,
+    /// A cube of six faces, named by the first one skipped.
+    cube: bool,
+}
+
+fn duplicate(s: &SkippedFile) -> bool {
+    s.code == Some(Code::InDuplicate)
+}
+
+fn failure(f: &FailedFile) -> String {
+    format!("{:?}: {}", f.stage, f.error)
 }
 
 impl Listing {
+    /// Must come before the phase drops the jobs it does not run, because one of those can hold a path.
+    pub(crate) fn note_claims(&mut self, phase: Phase, plan: &Plan) {
+        let req = &plan.request;
+        let claim = |set: Option<&String>, source: &Path, own: Option<String>| {
+            let only = req.write_only.as_ref();
+            let not_written = match set {
+                Some(s) if plan.no_set_sets.contains(s) => Some("in no set".into()),
+                Some(s) if only.is_some_and(|w| !w.contains(s)) => Some("excluded".into()),
+                _ => own,
+            };
+            Owner {
+                set: set.map_or_else(String::new, |key| {
+                    crate::sets::set_id(&req.output_root, key)
+                }),
+                source: source.to_path_buf(),
+                not_written,
+            }
+        };
+        self.claims.clear();
+        for s in plan.skipped.iter().filter(|s| duplicate(s)) {
+            let cube = plan.lost_cubes.get(&s.path);
+            let due = path_key(cube.unwrap_or(&s.output));
+            let claims = self.claims.entry(due).or_default();
+            if cube.is_none() || !claims.iter().any(|c| c.cube) {
+                claims.push(Claim {
+                    owner: claim(s.set.as_ref(), &s.path, Some(s.reason.clone())),
+                    lost: true,
+                    cube: cube.is_some(),
+                });
+            }
+        }
+        for job in &plan.jobs {
+            if let Some(due) = lost_path(job) {
+                let claims = self.claims.entry(path_key(&due)).or_default();
+                claims.push(Claim {
+                    owner: claim(Some(&job.set_key), &job.input, Some(told(job).1)),
+                    lost: true,
+                    cube: false,
+                });
+            }
+        }
+        if self.claims.is_empty() {
+            return;
+        }
+        for job in &plan.jobs {
+            if matches!(job.status, JobStatus::PackingInput { .. }) || lost_path(job).is_some() {
+                continue;
+            }
+            if let Some(claims) = self.claims.get_mut(&path_key(&job.output)) {
+                let own = match job.status {
+                    JobStatus::Ready if phase == Phase::Cm && job.derive.is_none() => {
+                        Some("the CM folder holds files of PBR sets only".into())
+                    }
+                    JobStatus::Ready => None,
+                    _ => Some(told(job).1),
+                };
+                claims.push(Claim {
+                    owner: claim(Some(&job.set_key), &job.input, own),
+                    lost: false,
+                    cube: false,
+                });
+            }
+        }
+        for f in &plan.failed {
+            if let Some(claims) = self.claims.get_mut(&path_key(&f.output)) {
+                claims.push(Claim {
+                    owner: claim(f.set.as_ref(), &f.path, Some(failure(f))),
+                    lost: false,
+                    cube: false,
+                });
+            }
+        }
+    }
+
+    /// The state of `source`, which lost `due`; `cube`: it is a face of the cube that did.
+    fn lost(&self, due: &Path, source: &Path, cube: bool) -> OutputState {
+        let claims = self
+            .claims
+            .get(&path_key(due))
+            .map_or(&[][..], Vec::as_slice);
+        // One source can own a path twice, so one claim alone is its own.
+        let own = claims
+            .iter()
+            .position(|c| c.lost && c.cube == cube && (cube || c.owner.source == source));
+        let others = claims.iter().enumerate().filter(|(i, _)| Some(*i) != own);
+        OutputState::Duplicate(others.map(|(_, c)| c.owner.clone()).collect())
+    }
+
     fn row(
         &mut self,
         phase: Phase,
@@ -132,7 +259,9 @@ impl Listing {
         state: OutputState,
     ) {
         if phase == Phase::Pbr && matches!(state, OutputState::WillWrite { .. }) {
-            self.pbr_writes.insert(job.output.clone());
+            if let Some(writes) = &mut self.pbr_writes {
+                writes.insert(job.output.clone());
+            }
         }
         let files = (job.input.as_path(), job.output.as_path());
         self.row(phase, req, Some(&job.set_key), files, state);
@@ -141,28 +270,31 @@ impl Listing {
         }
     }
 
-    /// Whether this run writes `twin`, the PBR file of the Vanilla `job`: then `job` gets its row here, because the run
-    /// asks for the twin's record again once it is written.
-    pub(crate) fn await_twin(
-        &mut self,
-        req: &BatchRequest,
-        job: &ResolvedJob,
-        twin: &Path,
-    ) -> bool {
-        let waits = self.pbr_writes.contains(twin);
-        if waits {
-            let why = "its PBR file is written first, and copied when it can be".to_string();
-            // A missing file is written either way, as a copy or an encode, and what stops the one stops the other.
-            let state = match job.output.exists() {
-                true => OutputState::DecidedByRun(why),
-                false => to_write(req, &job.output),
-            };
-            self.job(Phase::Vanilla, req, job, Some(twin), state);
-        }
-        waits
+    /// Whether this run writes `twin`, a PBR file.
+    pub(crate) fn writes(&self, twin: &Path) -> bool {
+        self.pbr_writes.as_ref().is_some_and(|w| w.contains(twin))
     }
 
-    /// Every output of `plan`. `false`: its manifest can't be read, so the run would end with this folder.
+    /// The Vanilla `job`, whose PBR file `twin` this run writes and copies when it can. A missing file is written either
+    /// way, as a copy or an encode, and what stops the one stops the other.
+    pub(crate) fn await_twin(&mut self, req: &BatchRequest, job: &ResolvedJob, twin: &Path) {
+        let output = &job.output;
+        let state = match (req.on_existing, to_write(req, output)) {
+            (OnExisting::Skip, _) if std::fs::metadata(output).is_ok() => {
+                OutputState::Kept(SKIPPED_EXISTING.into())
+            }
+            (OnExisting::Overwrite, state) => state,
+            (_, OutputState::WillWrite { exists: true }) => {
+                let why = "its PBR file is written first, and copied when it can be";
+                OutputState::DecidedByRun(why.into())
+            }
+            (_, state) => state,
+        };
+        self.job(Phase::Vanilla, req, job, Some(twin), state);
+    }
+
+    /// Every output of `plan`. `false`: the run would end with this folder, as in [`Listing::judge`] or because the
+    /// manifest can't be read.
     pub(crate) fn plan(
         &mut self,
         engine: &Engine,
@@ -170,17 +302,35 @@ impl Listing {
         plan: &Plan,
         cancel: &CancelToken,
     ) -> Result<bool, EngineError> {
-        let req = &plan.request;
-        let manifest = Manifest::at(&req.output_root);
-        let existing = match manifest.read() {
-            Ok(existing) => existing,
+        let manifest = Manifest::at(&plan.request.output_root);
+        match manifest.read() {
+            Ok(existing) => self.judge(engine, phase, plan, &existing, cancel),
             Err(e) => {
                 let text = format!("manifest {}: {e}", manifest.path().display());
                 self.unreadable(phase, plan, EngineError::Fatal(text))?;
-                return Ok(false);
+                Ok(false)
             }
-        };
-        let judged = engine.judge_ready(plan, &existing, cancel)?;
+        }
+    }
+
+    /// Every output of `plan` by the records in `existing`. `false`: the folder can't be made, so the run would end with
+    /// it.
+    pub(crate) fn judge(
+        &mut self,
+        engine: &Engine,
+        phase: Phase,
+        plan: &Plan,
+        existing: &BTreeMap<String, ManifestEntry>,
+        cancel: &CancelToken,
+    ) -> Result<bool, EngineError> {
+        let req = &plan.request;
+        let root = &req.output_root;
+        if let Some(file) = file_on_the_way(root) {
+            let text = format!("output root {}: {file} is not a folder", root.display());
+            self.unreadable(phase, plan, EngineError::Fatal(text))?;
+            return Ok(false);
+        }
+        let judged: Vec<Judged> = engine.judge_ready(plan, existing, cancel, |j| j)?;
         // Each look can read a whole file.
         let states: Vec<OutputState> = judged
             .par_iter()
@@ -194,19 +344,20 @@ impl Listing {
         Ok(true)
     }
 
-    /// The rows of a plan whose folder has a manifest that can't be read. The error itself when no output shows it.
+    /// The rows of a plan the run ends with before it writes a file of it. The error itself when no output shows it.
     pub(crate) fn unreadable(
         &mut self,
         phase: Phase,
         plan: &Plan,
         e: EngineError,
     ) -> Result<(), EngineError> {
-        let before = self.rows.len();
         for job in plan.ready_jobs() {
             let state = OutputState::Failed(e.to_string());
             self.job(phase, &plan.request, job, None, state);
         }
-        if self.rows.len() == before {
+        let shown =
+            |r: &PlannedOutput| r.phase == phase && matches!(r.state, OutputState::Failed(_));
+        if !self.rows.iter().any(shown) {
             return Err(e);
         }
         self.not_ready(phase, plan);
@@ -221,29 +372,25 @@ impl Listing {
             let only = req.write_only.as_ref();
             only.is_none_or(|only| set.is_none_or(|s| only.contains(s)))
         };
-        let duplicate = |code| code == Some(Code::InDuplicate);
-        let mut lost: BTreeMap<String, u32> = BTreeMap::new();
-        for s in plan.skipped.iter().filter(|s| duplicate(s.code)) {
-            *lost.entry(path_key(&s.output)).or_default() += 1;
-        }
         for s in &plan.skipped {
             // The other kinds are inputs no output was due from.
             if s.kind() != SkipKind::Duplicate || !in_run(s.set.as_ref()) {
                 continue;
             }
-            let (state, cube) = if duplicate(s.code) {
-                (OutputState::Duplicate, cube_path(&s.output, &lost))
+            let cube = plan.lost_cubes.get(&s.path).filter(|_| duplicate(s));
+            let output = cube.unwrap_or(&s.output);
+            let state = if duplicate(s) {
+                self.lost(output, &s.path, cube.is_some())
             } else {
                 let (code, reason) = (s.code, s.reason.clone());
-                (OutputState::NotMade { code, reason }, None)
+                OutputState::NotMade { code, reason }
             };
-            let output = cube.as_deref().unwrap_or(&s.output);
             self.row(phase, req, s.set.as_deref(), (&s.path, output), state);
         }
         for f in plan.failed.iter().filter(|f| in_run(f.set.as_ref())) {
             let state = OutputState::NotMade {
                 code: None,
-                reason: format!("{:?}: {}", f.stage, f.error),
+                reason: failure(f),
             };
             let files = (f.path.as_path(), f.output.as_path());
             self.row(phase, req, f.set.as_deref(), files, state);
@@ -254,25 +401,13 @@ impl Listing {
                 JobStatus::Error { codes } => codes.first().copied(),
                 JobStatus::Unresolved { .. } | JobStatus::Blocked { .. } => None,
             };
-            // The second owner of a path in the Vanilla and CM folders: its job has a path of its own, and the warning
-            // the one it wanted.
-            let conflict = job.warnings.iter().find_map(|w| {
-                let due = w.data.get("output").and_then(|o| o.as_str());
-                due.filter(|_| w.code == Code::DerivePathConflict)
-            });
-            if let Some(due) = conflict {
-                let due: PathBuf = Path::new(due).components().collect();
-                let files = (job.input.as_path(), due.as_path());
-                self.row(
-                    phase,
-                    req,
-                    Some(&job.set_key),
-                    files,
-                    OutputState::Duplicate,
-                );
+            // The second owner of a path in the Vanilla and CM folders.
+            if let Some(due) = lost_path(job) {
+                let state = self.lost(&due, &job.input, false);
+                self.row(phase, req, Some(&job.set_key), (&job.input, &due), state);
                 continue;
             }
-            let (code, reason) = outcome(job);
+            let (code, reason) = told(job);
             let state = OutputState::NotMade {
                 code: code.or(codes),
                 reason,
@@ -291,26 +426,20 @@ impl Listing {
     }
 }
 
-/// Six faces make one cube, but a clash over the cube's path skips each face under a name of its own. The path both
-/// wanted, when `output` is such a face: the name without its face tag, which another skip in `lost` has.
-fn cube_path(output: &Path, lost: &BTreeMap<String, u32>) -> Option<PathBuf> {
-    let (base, _) = face_tag(output.file_stem()?.to_str()?)?;
-    if lost.get(&path_key(output)) != Some(&1) {
-        return None;
-    }
-    let cube = output.with_file_name(format!("{base}.dds"));
-    lost.contains_key(&path_key(&cube)).then_some(cube)
-}
-
-fn cancelled() -> EngineError {
+pub(crate) fn cancelled() -> EngineError {
     EngineError::Fatal("cancelled".into())
 }
 
 /// What the run makes of a ready job. A file due a write whose size and date match its record has been read by no
 /// verdict, and the run keeps it when its bytes are not the recorded ones, so it is read here, unless any file there is
-/// replaced.
+/// replaced. A current file the run checks in place must open.
 fn ready_state(req: &BatchRequest, j: &Judged) -> OutputState {
     let output = &j.job.output;
+    if j.verdict == PreviewVerdict::Current && due_check(req, j.record).is_some() {
+        if let Err(e) = std::fs::File::open(output) {
+            return kept(NotWrittenReason::Unreadable(e.to_string()));
+        }
+    }
     let state = state_of(req, output, j.verdict, j.ownership.as_ref());
     let any = req.on_existing == OnExisting::Overwrite || scoped(req, output).foreign;
     let unread = j.ownership.is_none() && state == OutputState::WillWrite { exists: true };
@@ -339,10 +468,11 @@ pub(crate) fn state_of(
             Some(Ownership::NotOurs { reason, .. }) => kept(reason.clone()),
             _ => kept(NotWrittenReason::Changed),
         },
-        // The run looks again, and writes a file that is gone.
-        PreviewVerdict::UnknownExisting => match to_write(req, output) {
-            OutputState::WillWrite { exists: true } => kept(NotWrittenReason::Unrecorded),
-            state => state,
+        // The run reads it, through a link too, and writes a file that is gone.
+        PreviewVerdict::UnknownExisting => match std::fs::File::open(output) {
+            Ok(_) => kept(NotWrittenReason::Unrecorded),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => to_write(req, output),
+            Err(e) => kept(NotWrittenReason::Unreadable(e.to_string())),
         },
         PreviewVerdict::WillWriteIfUnchanged => match observe(output) {
             Observation::Present { sha256 }
@@ -379,16 +509,17 @@ pub(crate) fn to_write(req: &BatchRequest, output: &Path) -> OutputState {
         Err(_) if scoped(req, output).approved.is_some() => {
             kept(NotWrittenReason::ChangedSinceApproved)
         }
-        Err(_) => match file_on_the_way(output) {
-            Some(file) => OutputState::Failed(format!("{} is not a folder", file.display())),
+        Err(_) => match output.parent().and_then(file_on_the_way) {
+            Some(file) => OutputState::Failed(format!("{file} is not a folder")),
             None => OutputState::WillWrite { exists: false },
         },
     }
 }
 
-/// The nearest thing that exists above `output`, when it is no folder.
-fn file_on_the_way(output: &Path) -> Option<&Path> {
-    let mut above = output.ancestors().skip(1);
+/// The nearest thing that exists at or above `folder`, when it is no folder.
+fn file_on_the_way(folder: &Path) -> Option<std::path::Display<'_>> {
+    // Without a trailing separator, which hides a file.
+    let mut above = folder.components().as_path().ancestors();
     let (path, found) = above.find_map(|p| Some((p, std::fs::metadata(p).ok()?)))?;
-    (!found.is_dir()).then_some(path)
+    (!found.is_dir()).then(|| path.display())
 }

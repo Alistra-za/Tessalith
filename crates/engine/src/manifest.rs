@@ -771,6 +771,7 @@ impl Manifest {
     }
 
     fn scan(&self, compact_above: Option<u64>) -> io::Result<BTreeMap<String, ManifestEntry>> {
+        crate::publish::reading(&self.path);
         let Some(metadata) = self.checked_metadata()? else {
             return Ok(BTreeMap::new());
         };

@@ -647,14 +647,6 @@ fn a_1x_twin_without_encode_version_is_re_encoded_and_the_copy_records_the_curre
 
 const CUP: &str = "textures/clutter/cup.dds";
 
-/// Appends `folder`'s record of `key` again with an encode version no engine has, so `if-changed` reads it as an
-/// older encode.
-fn age(folder: &Path, key: &str) {
-    let mut rec: ManifestRecord = serde_json::from_value(record(folder, key).raw).unwrap();
-    rec.encode_version = Some("0.9.0".into());
-    Manifest::at(folder).append(&rec).unwrap();
-}
-
 /// Both folders hold `build`'s outputs after one export, then the two records of each of `keys` are aged.
 fn an_aged_export(
     build: impl Fn(&Path),
@@ -967,29 +959,6 @@ fn a_vanilla_output_encoded_beside_a_kept_twin_stays_current() {
     assert_eq!(phase(&s, Phase::Pbr).kept_older_encode, 1, "{s:#?}");
     let v = phase(&s, Phase::Vanilla);
     assert_eq!((v.converted, v.kept_older_encode), (0, 0), "{s:#?}");
-}
-
-/// `r` with the diffuse's BC7 effort set.
-fn at_effort(mut r: BatchRequest, effort: &str) -> BatchRequest {
-    r.overrides
-        .push(parse_set(&format!("subtype:diffuse.encoder.effort={effort}")).unwrap());
-    r
-}
-
-/// Encodes `m` into the Vanilla folder with a vanilla export of its own, so its records are no copies.
-fn export_vanilla_alone(m: &Path, loc: &Path, effort: &str) {
-    let mut r = at_effort(request(m, loc), effort);
-    r.target = Some(Target::Vanilla);
-    r.set_export(loc.join("Mod Vanilla"));
-    r.skip_root = Some(loc.to_path_buf());
-    let engine = Engine::new().unwrap();
-    let rep = Reporter::new(Arc::new(VecSink::default()), "vanilla");
-    let cancel = CancelToken::default();
-    let plan = engine.plan(r, &rep, &cancel).unwrap();
-    let s = engine.run(plan, &rep, &cancel).unwrap();
-    assert_eq!((s.converted, s.exit_code()), (2, 0), "{s:#?}");
-    let own = record(&loc.join("Mod Vanilla"), CUP);
-    assert!(own.copied_from.is_none(), "encoded on its own");
 }
 
 /// Note PB3: a Vanilla file that an export of its own wrote, and that its own record still calls up to date or kept, is

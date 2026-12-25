@@ -6,12 +6,13 @@ use engine::also::{AlsoSpec, Phase};
 use engine::api::*;
 use engine::codes::Code;
 use engine::events::*;
-use engine::inventory::{inventory, OutputState, PlannedOutput};
+use engine::inventory::{inventory, OutputState, Owner, PlannedOutput};
 use engine::manifest::{output_key, Manifest, ManifestRecord};
 use engine::overrides::parse_set;
+use engine::presets::AlsoTarget;
 use engine::publish::{path_key, sha256_hex, NotWrittenReason};
-use engine::session::AnalysisCache;
-use engine::sets::set_key;
+use engine::session::{AnalysisCache, Session};
+use engine::sets::{set_key, OutputKey, SetEdit};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -76,7 +77,7 @@ fn says(state: &OutputState) -> &'static str {
         WillWrite { .. } => "written",
         Current => "current",
         Kept(_) => "kept",
-        Duplicate | NotMade { .. } => "not made",
+        Duplicate(_) | NotMade { .. } => "not made",
         DecidedByRun(_) => "decided",
         Failed(_) => "failed",
     }
@@ -133,7 +134,7 @@ fn listed_then_run(req: &BatchRequest, spec: Option<&AlsoSpec>) -> Vec<PlannedOu
     for (path, states) in &listed {
         for state in states
             .iter()
-            .filter(|s| !matches!(s, DecidedByRun(_) | Duplicate))
+            .filter(|s| !matches!(s, DecidedByRun(_) | Duplicate(_)))
         {
             let ends = ended.get(path);
             let failed = matches!(state, Failed(_));
@@ -191,10 +192,11 @@ fn append(path: &Path) {
     std::fs::write(path, bytes).unwrap();
 }
 
-/// Changes `path` and keeps its size and time.
+/// Changes `path`, in its first byte too, and keeps its size and time.
 fn edit_unseen(path: &Path) {
     let modified = std::fs::metadata(path).unwrap().modified().unwrap();
     let mut bytes = std::fs::read(path).unwrap();
+    bytes[0] ^= 1;
     *bytes.last_mut().unwrap() ^= 1;
     std::fs::write(path, bytes).unwrap();
     let file = std::fs::File::options().write(true).open(path).unwrap();
@@ -347,7 +349,7 @@ fn an_also_list_is_what_the_run_does_in_every_folder() {
 #[test]
 fn what_is_in_the_way_is_said() {
     let (_d, m, loc) = project(cup);
-    let sp = spec(&loc, &[engine::presets::AlsoTarget::Vanilla]);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
     let req = request(&m, &loc);
     export(&req, Some(&sp));
     let (pbr, van) = (
@@ -412,6 +414,31 @@ fn what_is_in_the_way_is_said() {
     assert_eq!(both(&req), [link.clone(), link]);
 }
 
+/// A link to a file no record knows is kept for the record it lacks, as the run says it.
+#[test]
+fn a_linked_file_has_the_runs_reason() {
+    let (d, m, loc) = project(cup);
+    let (out, theirs) = (loc.join("out"), d.path().join("theirs.dds"));
+    std::fs::write(&theirs, b"theirs").unwrap();
+    std::fs::create_dir_all(out.join("textures/clutter")).unwrap();
+    #[cfg(windows)]
+    let link = std::os::windows::fs::symlink_file;
+    #[cfg(not(windows))]
+    let link = std::os::unix::fs::symlink::<&PathBuf, PathBuf>;
+    if let Err(e) = link(&theirs, out.join(CUP)) {
+        eprintln!("skipped: no file link here ({e})");
+        return;
+    }
+    let req = request(&m, &out);
+    let rows = look(&req, None).unwrap();
+    let Kept(why) = state(&rows, &format!("Pbr {CUP}")) else {
+        panic!("{rows:#?}");
+    };
+    let refused = plain(req).0.not_written;
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0].reason.to_string(), why);
+}
+
 /// Every `on_existing` mode, a lower quality target, and a copy whose record alone is old (Note PC5), each over folders
 /// with an edited file, a missing one and one without a record.
 #[test]
@@ -447,6 +474,7 @@ fn every_mode_is_what_the_run_does() {
         let want = match mode {
             OnExisting::IfChanged => "current",
             OnExisting::Skip => "kept",
+            OnExisting::Overwrite => "written",
             _ => "decided",
         };
         assert_eq!(says(&cup), want, "{mode:?} {extra:?}: {cup:?}");
@@ -530,19 +558,116 @@ fn an_edit_that_keeps_size_and_time_is_found_before_a_write() {
     }
 }
 
-/// The Vanilla copies wait for their PBR files, but nothing the run does makes their folder.
+/// A file with a folder's name stops the run in that folder, so the ones after it have no rows.
 #[test]
-fn a_file_with_an_also_folders_name_fails_that_folder() {
-    let (_d, m, loc) = project(cup);
-    std::fs::write(loc.join("Mod Vanilla"), b"a file").unwrap();
-    let rows = look(&request(&m, &loc), Some(&spec(&loc, BOTH))).unwrap();
-    assert_eq!(state(&rows, &format!("Pbr {CUP}")), NEW);
-    for key in [CUP, CUP_N] {
-        let state = state(&rows, &format!("Vanilla {key}"));
-        assert!(
-            matches!(&state, Failed(why) if why.ends_with("is not a folder")),
-            "{state:?}"
+fn a_file_with_an_also_folders_name_ends_the_list_there() {
+    let folders = ["Mod PBR", "Mod Vanilla", "Mod CM"];
+    let phases = [Phase::Pbr, Phase::Vanilla, Phase::Cm];
+    // With `cup` alone every Vanilla file is a copy, so the plan has none of its own to show the failure.
+    for (i, with_steel) in [(0, true), (1, true), (2, true), (1, false)] {
+        let folder = folders[i];
+        let (_d, m, loc) = project(|m| {
+            cup(m);
+            if with_steel {
+                steel(m);
+            }
+        });
+        std::fs::write(loc.join(folder), b"a file").unwrap();
+        let (req, sp) = (request(&m, &loc), spec(&loc, BOTH));
+        let rows = look(&req, Some(&sp)).unwrap();
+        for (j, phase) in phases.into_iter().enumerate() {
+            let states: Vec<_> = rows.iter().filter(|r| r.phase == phase).collect();
+            let blocked =
+                |s: &OutputState| matches!(s, Failed(why) if why.ends_with("is not a folder"));
+            assert_eq!(states.is_empty(), j > i, "{folder}, {phase:?}: {rows:#?}");
+            for r in states {
+                assert!(
+                    if j < i {
+                        r.state == NEW
+                    } else {
+                        blocked(&r.state)
+                    },
+                    "{r:?}"
+                );
+            }
+        }
+        let s = also(req, &sp).0.unwrap();
+        assert_eq!(
+            s.error.map(|e| e.0),
+            Some(phases[i]),
+            "the run stops there too"
         );
+    }
+}
+
+/// What is known of a Vanilla file before its PBR file is written is said, and only the rest waits.
+#[test]
+fn a_waiting_copy_says_what_is_known_already() {
+    let (_d, m, loc) = project(|m| {
+        cup(m);
+        gradient(&m.join("textures/clutter/bowl.png"));
+    });
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let mut req = request(&m, &loc);
+    let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
+    std::fs::create_dir_all(van.join(CUP)).unwrap();
+    let rows = listed_then_run(&req, Some(&sp));
+    let at = |rows: &[PlannedOutput], key: &str| {
+        let r = rows
+            .iter()
+            .find(|r| r.phase == Phase::Vanilla && r.output == van.join(key));
+        let r = r.unwrap_or_else(|| panic!("{key}: {rows:#?}"));
+        assert_eq!(r.copied_from, Some(pbr.join(key)));
+        r.state.clone()
+    };
+    assert_eq!(at(&rows, CUP), Failed("a folder has this name".into()));
+
+    std::fs::remove_dir(van.join(CUP)).unwrap();
+    export(&req, Some(&sp));
+    let bowl = "textures/clutter/bowl.dds";
+    for (mode, want) in [
+        (
+            OnExisting::Skip,
+            Kept("output exists (--on-existing skip)".into()),
+        ),
+        (OnExisting::Overwrite, REPLACED),
+    ] {
+        std::fs::remove_file(pbr.join(bowl)).unwrap();
+        req.on_existing = mode;
+        let rows = listed_then_run(&req, Some(&sp));
+        assert_eq!(state(&rows, &format!("Pbr {bowl}")), NEW);
+        assert_eq!(at(&rows, bowl), want, "{mode:?}");
+    }
+}
+
+/// Note PB3: a file Vanilla encoded on its own and that still stands is no copy, though its PBR file is written now.
+#[test]
+fn a_standing_vanilla_encode_waits_for_no_twin() {
+    for (own, now, aged) in [
+        ("max", "ultrafast", false),
+        ("ultrafast", "ultrafast", false),
+        ("ultrafast", "ultrafast", true),
+    ] {
+        let (_d, m, loc) = project(cup);
+        export_vanilla_alone(&m, &loc, own);
+        if aged {
+            age(&loc.join("Mod Vanilla"), CUP);
+        }
+        let req = at_effort(request(&m, &loc), now);
+        let rows = listed_then_run(&req, Some(&spec(&loc, &[AlsoTarget::Vanilla])));
+        for key in [CUP, CUP_N] {
+            let at = |phase| {
+                let of = |r: &&PlannedOutput| r.phase == phase && r.output == r.root.join(key);
+                let r = rows.iter().find(of).unwrap();
+                (r.state.clone(), r.copied_from.clone())
+            };
+            assert_eq!(at(Phase::Pbr), (NEW, None));
+            assert_eq!(
+                at(Phase::Vanilla),
+                (Current, None),
+                "{own} {now} {aged} {key}"
+            );
+        }
     }
 }
 
@@ -615,9 +740,320 @@ fn both_owners_of_one_path_are_listed() {
         let from: BTreeSet<_> = at.iter().map(|r| r.source.clone()).collect();
         let want = sources.map(|s| m.join(s)).into();
         assert_eq!(from, want, "{phase:?} {key}: {at:#?}");
-        let duplicate = at.iter().filter(|r| r.state == Duplicate).count();
+        let duplicate = at
+            .iter()
+            .filter(|r| matches!(r.state, Duplicate(_)))
+            .count();
         assert_eq!(duplicate, lost, "{phase:?} {key}: {at:#?}");
     }
+}
+
+/// The rows at `key` in `phase`: the source's file name and the state.
+fn owners_at<'a>(
+    rows: &'a [PlannedOutput],
+    phase: Phase,
+    key: &str,
+) -> Vec<(&'a str, &'a OutputState)> {
+    let mut at: Vec<_> = rows
+        .iter()
+        .filter(|r| r.phase == phase && r.output == r.root.join(key))
+        .map(|r| {
+            let name = r.source.file_name().unwrap().to_str().unwrap();
+            (name, &r.state)
+        })
+        .collect();
+    at.sort_by_key(|(name, _)| *name);
+    at
+}
+
+fn owner(set: &str, source: &Path, not_written: Option<&str>) -> Owner {
+    Owner {
+        set: set.into(),
+        source: source.into(),
+        not_written: not_written.map(str::to_owned),
+    }
+}
+
+/// `req` leaves out the sets with these ids; `sets` are all of the project's.
+fn leave_out(req: &mut BatchRequest, sets: &[&str], out: &[&str]) {
+    let run = sets.iter().filter(|s| !out.contains(s));
+    let root = req.output_root.clone();
+    req.write_only = Some(run.map(|id| set_key(&root, id)).collect());
+}
+
+/// An owner outside the run still takes the path, or loses it with the other: it has no row, and the row of the one in
+/// the run names it.
+#[test]
+fn a_lost_path_names_its_other_owner() {
+    let (_d, m, loc) = project(|m| {
+        steel(m);
+        cup(m);
+        gradient(&m.join("textures/arm/steel.png"));
+    });
+    let (plain_steel, pbr_steel) = ("textures/arm/steel", "textures/pbr/arm/steel");
+    let (sp, key) = (spec(&loc, BOTH), "textures/arm/steel.dds");
+    let other = |why| owner(plain_steel, &m.join("textures/arm/steel.png"), why);
+    let lost = |why| Duplicate(vec![other(why)]);
+    for (out, want) in [
+        (&[][..], vec![NEW, lost(None)]),
+        (&[plain_steel], vec![lost(Some("excluded"))]),
+        (&[pbr_steel], vec![NEW]),
+        (&[plain_steel, pbr_steel], vec![]),
+    ] {
+        let mut req = request(&m, &loc);
+        leave_out(
+            &mut req,
+            &[plain_steel, pbr_steel, "textures/clutter/cup"],
+            out,
+        );
+        let rows = look(&req, Some(&sp)).unwrap();
+        let at = owners_at(&rows, Phase::Vanilla, key);
+        // Both files are `steel.png`, so the states alone are compared.
+        let mut at: Vec<_> = at.into_iter().map(|(_, s)| s.clone()).collect();
+        at.sort_by_key(|s| matches!(s, Duplicate(_)));
+        assert_eq!(at, want, "without {out:?}: {rows:#?}");
+        assert!(rows.iter().any(|r| r.set == "textures/clutter/cup"));
+        listed_then_run(&req, Some(&sp));
+        for f in ["Mod PBR", "Mod Vanilla", "Mod CM"] {
+            let _ = std::fs::remove_dir_all(loc.join(f));
+        }
+    }
+}
+
+/// The owner that keeps a path and is not written either says why: a file in no set, one the user must decide on, and one
+/// that can no longer be read when it is packed.
+#[test]
+fn an_owner_that_keeps_a_path_unwritten_says_why() {
+    let (_d, m, loc) = project(|m| {
+        steel(m);
+        gradient(&m.join("textures/arm/steel.png"));
+    });
+    let (sp, from) = (spec(&loc, BOTH), m.join("textures/arm/steel.png"));
+    let named = |req: &BatchRequest| {
+        let rows = listed_then_run(req, Some(&sp));
+        let lost = rows
+            .iter()
+            .find(|r| r.output.ends_with("Mod Vanilla/textures/arm/steel.dds") && r.source != from);
+        let Some(Duplicate(others)) = lost.map(|r| r.state.clone()) else {
+            panic!("{rows:#?}");
+        };
+        assert_eq!(others.len(), 1, "{others:?}");
+        assert_eq!(others[0].source, from);
+        others[0].not_written.clone().unwrap()
+    };
+    let mut req = request(&m, &loc);
+    req.set_edits = vec![SetEdit::NoSet {
+        file: "textures/arm/steel.png".into(),
+    }];
+    assert_eq!(named(&req), "in no set");
+    let mut req = request(&m, &loc);
+    let typed = "file:textures/arm/steel.png.subtype=skin_rfaos";
+    req.overrides.push(parse_set(typed).unwrap());
+    let why = named(&req);
+    assert!(why.starts_with("blocked by "), "{why}");
+
+    let (_d, m, loc) = project(|m| {
+        let at = |f: &str| m.join("textures/pbr").join(f);
+        for f in ["rock", "stone"] {
+            png(&at(&format!("{f}.png")), 16, 16, [200, 200, 200, 255]);
+            png(
+                &at(&format!("{f}_roughness.png")),
+                16,
+                16,
+                [128, 128, 128, 255],
+            );
+        }
+    });
+    let (engine, cache) = (Engine::new().unwrap(), AnalysisCache::default());
+    let mut req = request(&m, &loc.join("out"));
+    let list = |req: &BatchRequest| {
+        inventory(&engine, &cache, req.clone(), None, &CancelToken::default()).unwrap()
+    };
+    // The first plan reads each file and packs nothing, so the second reads it again only to pack it.
+    let mut unpacked = req.clone();
+    unpacked
+        .overrides
+        .push(parse_set("packing.enabled=false").unwrap());
+    list(&unpacked);
+    let rough = m.join("textures/pbr/rock_roughness.png");
+    edit_unseen(&rough);
+    let rock = "textures/pbr/rock_rmaos.dds";
+    let packed = OutputKey::Packed {
+        set: "textures/pbr/stone".into(),
+        suffix: "rmaos".into(),
+    };
+    req.output_paths.insert(packed, rock.into());
+    let rows = list(&req);
+    let at = owners_at(&rows, Phase::Pbr, rock);
+    let lost = at.iter().find(|(f, _)| f.starts_with("stone")).unwrap().1;
+    assert!(
+        matches!(lost, Duplicate(o) if o.len() == 1 && o[0].source == rough
+            && o[0].not_written.as_ref().is_some_and(|w| w.starts_with("Load: "))),
+        "{at:#?}"
+    );
+}
+
+/// The CM folder drops the plain sets once it is planned, and one of them can hold the path of a derived file.
+#[test]
+fn a_path_lost_to_a_plain_set_in_the_cm_folder_names_it() {
+    let (_d, m, loc) = project(|m| {
+        steel(m);
+        let at = |f: &str| m.join("textures/arm").join(f);
+        gradient(&at("steel.png"));
+        png(&at("steel_m.png"), 16, 16, [90, 90, 90, 255]);
+    });
+    let mut req = request(&m, &loc);
+    let typed = "file:**/steel_m.png.subtype=complex_material";
+    req.overrides.push(parse_set(typed).unwrap());
+    let rows = listed_then_run(&req, Some(&spec(&loc, BOTH)));
+    let steel_m = m.join("textures/arm/steel_m.png");
+    let why = "the CM folder holds files of PBR sets only";
+    let want = Duplicate(vec![owner("textures/arm/steel", &steel_m, Some(why))]);
+    assert_eq!(
+        owners_at(&rows, Phase::Cm, "textures/arm/steel_m.dds"),
+        [("steel.png", &want)],
+        "{rows:#?}"
+    );
+}
+
+/// Inputs of one name: each names all the others. A set left out loses the path with the one in the run.
+#[test]
+fn inputs_of_one_name_name_each_other() {
+    let (_d, m, loc) = project(|m| {
+        cup(m);
+        gradient(&m.join("textures/clutter/bowl.png"));
+        for f in ["cup.tga", "cup.bmp"] {
+            image::RgbImage::new(16, 16)
+                .save(m.join("textures/clutter").join(f))
+                .unwrap();
+        }
+    });
+    let (cup_id, bowl_id) = ("textures/clutter/cup", "textures/clutter/bowl");
+    let at = |f: &str| m.join("textures/clutter").join(f);
+    let both = Some("two inputs map to one output; exclude one");
+    let mut req = request(&m, &loc.join("out"));
+    let rows = listed_then_run(&req, None);
+    let others = |a: &str, b: &str| {
+        Duplicate(vec![
+            owner(cup_id, &at(a), both),
+            owner(cup_id, &at(b), both),
+        ])
+    };
+    assert_eq!(
+        owners_at(&rows, Phase::Pbr, CUP),
+        [
+            ("cup.bmp", &others("cup.png", "cup.tga")),
+            ("cup.png", &others("cup.bmp", "cup.tga")),
+            ("cup.tga", &others("cup.bmp", "cup.png")),
+        ]
+    );
+    // The list goes on the wire as it is.
+    let wire = serde_json::to_string(&rows).unwrap();
+    for name in ["\"phase\":\"pbr\"", "\"state\":{\"duplicate\":[{\"set\":"] {
+        assert!(wire.contains(name), "{name}: {wire}");
+    }
+    assert_eq!(
+        serde_json::from_str::<Vec<PlannedOutput>>(&wire).unwrap(),
+        rows
+    );
+
+    for f in ["cup.tga", "cup.bmp"] {
+        std::fs::remove_file(at(f)).unwrap();
+    }
+    let bowl = OutputKey::File("textures/clutter/bowl.png".into());
+    req.output_paths.insert(bowl, CUP.into());
+    leave_out(&mut req, &[cup_id, bowl_id], &[bowl_id]);
+    let rows = listed_then_run(&req, None);
+    let want = Duplicate(vec![owner(bowl_id, &at("bowl.png"), Some("excluded"))]);
+    assert_eq!(owners_at(&rows, Phase::Pbr, CUP), [("cup.png", &want)]);
+}
+
+/// The first writer in plan order keeps a path only the final names collide on, also when its set is left out.
+#[test]
+fn a_path_kept_by_a_set_left_out_is_lost() {
+    let (_d, m, loc) = project(|m| {
+        image::GrayImage::new(64, 64)
+            .save(m.join("a_fuzz.png"))
+            .unwrap();
+        gradient(&m.join("b/z.png"));
+    });
+    let mut req = request(&m, &loc.join("out"));
+    req.overrides
+        .push(parse_set("file:**/a_fuzz.png.subtype=pbr_fuzz").unwrap());
+    req.output_paths
+        .insert(OutputKey::File("b/z.png".into()), "a_f.dds".into());
+    for (out, a_fuzz, why) in [(&[][..], true, None), (&["a"], false, Some("excluded"))] {
+        leave_out(&mut req, &["a", "b/z"], out);
+        let rows = look(&req, None).unwrap();
+        let lost = Duplicate(vec![owner("a", &m.join("a_fuzz.png"), why)]);
+        let mut want = vec![("a_fuzz.png", &NEW), ("z.png", &lost)];
+        want.retain(|(f, _)| a_fuzz || *f == "z.png");
+        assert_eq!(owners_at(&rows, Phase::Pbr, "a_f.dds"), want, "{rows:#?}");
+    }
+    listed_then_run(&req, None);
+}
+
+/// A packed file that loses its path stays at that path, whatever else ends like a cube's face.
+#[test]
+fn a_packed_path_that_ends_like_a_face_is_no_cubes() {
+    let (_d, m, loc) = project(|m| {
+        let at = |f: &str| m.join("textures/clutter").join(f);
+        gradient(&at("tile_px.png"));
+        for f in ["tile.png", "tile.bmp"] {
+            image::RgbImage::new(16, 16).save(at(f)).unwrap();
+        }
+        let pbr = |f: &str| m.join("textures/pbr").join(f);
+        png(&pbr("rock.png"), 16, 16, [200, 200, 200, 255]);
+        png(&pbr("rock_roughness.png"), 16, 16, [128, 128, 128, 255]);
+    });
+    let mut req = request(&m, &loc.join("out"));
+    let typed = "file:**/tile_px.png.subtype=diffuse";
+    req.overrides.push(parse_set(typed).unwrap());
+    let packed = OutputKey::Packed {
+        set: "textures/pbr/rock".into(),
+        suffix: "rmaos".into(),
+    };
+    let tile_px = "textures/clutter/tile_px.dds";
+    req.output_paths.insert(packed, tile_px.into());
+    let rows = listed_then_run(&req, None);
+    let from = &m.join("textures/clutter/tile_px.png");
+    let set = rows.iter().find(|r| r.source == *from).unwrap().set.clone();
+    let lost = Duplicate(vec![owner(&set, from, None)]);
+    assert_eq!(
+        owners_at(&rows, Phase::Pbr, tile_px),
+        [("rock_roughness.png", &lost), ("tile_px.png", &NEW)]
+    );
+    assert_eq!(
+        owners_at(&rows, Phase::Pbr, "textures/clutter/tile.dds").len(),
+        2
+    );
+}
+
+/// The reason is the one the run lists the file with, which offers `--allow` only where it helps.
+#[test]
+fn a_blocked_texture_has_a_remedy_that_works() {
+    let (_d, m, loc) = project(|m| {
+        for f in ["h.png", "h_rfaos.png", "h_wet.png"] {
+            gradient(&m.join(f));
+        }
+    });
+    let mut req = request(&m, &loc.join("out"));
+    let format = "subtype:skin_wet.format=bc4";
+    req.overrides.push(parse_set(format).unwrap());
+    let rows = look(&req, None).unwrap();
+    let wet = rows
+        .iter()
+        .find(|r| r.output.ends_with("h_wet.dds"))
+        .unwrap();
+    let NotMade { reason, .. } = &wet.state else {
+        panic!("{wet:?}");
+    };
+    assert!(reason.ends_with("; change the setting"), "{reason}");
+    let unmade = plain(req).0.unmade;
+    let run = unmade
+        .iter()
+        .find(|u| u.output.as_ref() == Some(&wet.output));
+    assert_eq!(run.map(|u| &u.reason), Some(reason), "{unmade:?}");
 }
 
 /// The six faces are skipped under names of their own; the path they lose is the cube's.
@@ -637,11 +1073,29 @@ fn a_cube_of_six_faces_is_listed_at_the_path_it_loses() {
     });
     let rows = listed_then_run(&request(&m, &loc.join("out")), None);
     let lost_at = |name: &str| {
-        let lost = rows.iter().filter(|r| r.state == Duplicate);
+        let lost = rows.iter().filter(|r| matches!(r.state, Duplicate(_)));
         lost.filter(|r| r.output.ends_with(name)).count()
     };
     let lost = ["chrome_e.dds", "tile.dds", "tile_px.dds"].map(lost_at);
     assert_eq!(lost, [7, 2, 2], "{rows:#?}");
+
+    // The faces are one owner, named by the first, and none names another.
+    let why = Some("two inputs map to one output; exclude one");
+    let at = |f: &str| m.join("textures/cubemaps").join(f);
+    for r in rows.iter().filter(|r| r.output.ends_with("chrome_e.dds")) {
+        let other = match r.source == at("chrome_e.png") {
+            true => "chrome_e_negx.png",
+            false => "chrome_e.png",
+        };
+        let Duplicate(others) = &r.state else {
+            panic!("{r:?}");
+        };
+        let named: Vec<_> = others
+            .iter()
+            .map(|o| (&o.source, o.not_written.as_deref()))
+            .collect();
+        assert_eq!(named, [(&at(other), why)], "{r:?}");
+    }
 }
 
 /// A folder where the manifest is makes it unreadable: that folder's outputs fail, the ones before it keep their state,
@@ -697,20 +1151,79 @@ fn an_unreadable_manifest_beside_no_output_is_an_error() {
     );
 }
 
+/// Holds `p` open so that nobody else can open it.
+#[cfg(windows)]
+fn lock(p: &Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut held = std::fs::OpenOptions::new();
+    held.read(true).share_mode(0).open(p).unwrap()
+}
+
+/// The run reads an up-to-date file whose record says it was never validated, so a locked one fails. Any other
+/// up-to-date file is taken by its size and date.
+#[cfg(windows)]
+#[test]
+fn a_current_file_due_a_check_must_be_readable() {
+    let (_d, m, loc) = project(cup);
+    let out = loc.join("out");
+    let mut req = request(&m, &out);
+    req.validate = false;
+    export(&req, None);
+    req.validate = true;
+    let path = format!("Pbr {CUP}");
+    let held = lock(&out.join(CUP));
+    let rows = listed_then_run(&req, None);
+    let cup = state(&rows, &path);
+    assert!(
+        matches!(&cup, Failed(why) if why.contains("could not be read")),
+        "{cup:?}"
+    );
+    assert_eq!(state(&rows, &format!("Pbr {CUP_N}")), Current);
+    drop(held);
+    export(&req, None);
+    let _held = lock(&out.join(CUP));
+    assert_eq!(
+        state(&listed_then_run(&req, None), &path),
+        Current,
+        "checked now"
+    );
+
+    // An Also copy is never checked in place.
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let mut req = request(&m, &loc);
+    req.validate = false;
+    export(&req, Some(&sp));
+    req.validate = true;
+    let _copy = lock(&loc.join("Mod Vanilla").join(CUP));
+    let rows = listed_then_run(&req, Some(&sp));
+    assert_eq!(state(&rows, &format!("Vanilla {CUP}")), Current);
+}
+
+/// A locked Vanilla file fails whatever the PBR file will be.
+#[cfg(windows)]
+#[test]
+fn a_locked_file_is_a_failure_before_its_twin_is_written() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let req = request(&m, &loc);
+    export(&req, Some(&sp));
+    std::fs::remove_file(loc.join("Mod PBR").join(CUP)).unwrap();
+    append(&loc.join("Mod Vanilla").join(CUP));
+    let _held = lock(&loc.join("Mod Vanilla").join(CUP));
+    let rows = listed_then_run(&req, Some(&sp));
+    let cup = state(&rows, &format!("Vanilla {CUP}"));
+    assert!(
+        matches!(&cup, Failed(why) if why.contains("could not be read")),
+        "{cup:?}"
+    );
+}
+
 /// A twin that can't be read, and one with other bytes at the recorded size and time, fail the copy as the run does.
 #[cfg(windows)]
 #[test]
 fn an_unreadable_twin_or_destination_is_a_failure() {
-    use std::os::windows::fs::OpenOptionsExt;
-    let lock = |p: &Path| {
-        std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(p)
-            .unwrap()
-    };
     let (_d, m, loc) = project(cup);
-    let sp = spec(&loc, &[engine::presets::AlsoTarget::Vanilla]);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
     let mut req = request(&m, &loc);
     export(&req, Some(&sp));
     let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
@@ -809,6 +1322,92 @@ fn it_creates_nothing() {
     }
 }
 
+/// A cache that keeps its analyses on disk: the list neither writes one there nor marks an old one as used.
+#[test]
+fn a_cache_on_disk_is_left_alone() {
+    let (d, m, loc) = project(mixed);
+    let req = request(&m, &loc.join("out"));
+    let store = d.path().join("cache");
+    let list = || {
+        let session = Session::new()
+            .unwrap()
+            .with_disk_cache(store.clone(), u64::MAX);
+        let cancel = CancelToken::default();
+        inventory(
+            session.engine(),
+            session.cache(),
+            req.clone(),
+            None,
+            &cancel,
+        )
+        .unwrap()
+    };
+    let rows = list();
+    assert!(!store.exists(), "a cold cache");
+
+    let session = Session::new()
+        .unwrap()
+        .with_disk_cache(store.clone(), u64::MAX);
+    let rep = Reporter::new(Arc::new(NullSink), "x");
+    session
+        .plan(req.clone(), &rep, &CancelToken::default())
+        .unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 3600);
+    for f in tree(&store).into_keys() {
+        let f = std::fs::File::options().write(true).open(f).unwrap();
+        f.set_modified(old).unwrap();
+    }
+    let before = tree(&store);
+    assert!(!before.is_empty(), "guard: the plan wrote its analyses");
+    assert_eq!(list(), rows);
+    assert!(tree(&store) == before, "an old entry");
+}
+
+/// A cancel while the Vanilla copies are judged: no source, and no PBR file, is read after it.
+#[test]
+fn a_cancel_stops_the_look_at_the_next_file() {
+    let (_d, m, loc) = project(|m| {
+        cup(m);
+        gradient(&m.join("textures/clutter/bowl.png"));
+    });
+    let (req, sp) = (request(&m, &loc), spec(&loc, &[AlsoTarget::Vanilla]));
+    export(&req, Some(&sp));
+    let files = ["cup", "cup_n", "bowl"].map(|f| format!("textures/clutter/{f}"));
+    let sources = files.clone().map(|f| m.join(f + ".png"));
+    let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
+    let twins = files.clone().map(|f| pbr.join(f + ".dds"));
+    // How many of `paths` are read when the list is cancelled at the read `stop`.
+    let read = |paths: &[PathBuf; 3], stop: usize| {
+        let (cancel, n) = (CancelToken::default(), Arc::new(AtomicUsize::new(0)));
+        let at = |p: &PathBuf| {
+            let (cancel, n) = (cancel.clone(), n.clone());
+            let seen = move || {
+                if n.fetch_add(1, Ordering::SeqCst) + 1 == stop {
+                    cancel.cancel();
+                }
+            };
+            match p.extension().unwrap() == "png" {
+                true => engine::publish::on_hash(p, seen),
+                false => engine::publish::on_read(p, seen),
+            }
+        };
+        let _hooks = paths.each_ref().map(at);
+        let (engine, cache) = (Engine::new().unwrap(), AnalysisCache::default());
+        let listed = inventory(&engine, &cache, req.clone(), Some(&sp), &cancel);
+        assert_eq!(listed.is_err(), cancel.is_cancelled(), "{listed:?}");
+        n.load(Ordering::SeqCst)
+    };
+    // Each source is hashed for its PBR file, then for the copy.
+    assert_eq!(read(&sources, usize::MAX), 6);
+    assert_eq!(read(&sources, 4), 4);
+
+    for f in &files {
+        std::fs::remove_file(van.join(f).with_extension("dds")).unwrap();
+    }
+    assert_eq!(read(&twins, usize::MAX), 3);
+    assert_eq!(read(&twins, 1), 1);
+}
+
 /// A cancel once the Vanilla rows are made: the export would go no further, and the list would lack the CM folder.
 #[test]
 fn a_cancel_between_two_folders_is_an_error() {
@@ -857,7 +1456,7 @@ fn a_packed_file_refused_for_its_key_is_not_made() {
         std::fs::write(m.join("sdc.toml"), toml).unwrap();
     });
     let mut req = request(&m, &loc.join("out"));
-    req.set_edits = vec![engine::sets::SetEdit::Move {
+    req.set_edits = vec![SetEdit::Move {
         file: "textures/pbr/maps/stone_roughness.png".into(),
         to: "textures/pbr/b/rock".into(),
     }];
@@ -886,89 +1485,134 @@ fn an_undecided_texture_has_its_code() {
     assert_eq!(codes, [(Phase::Pbr, code), (Phase::Vanilla, code)]);
 }
 
-/// How often `run` hashes each of `sources`, whatever the thread.
-fn hashes<T>(sources: &[PathBuf], run: impl FnOnce() -> T) -> (T, Vec<usize>) {
-    let counts: Vec<Arc<AtomicUsize>> = sources.iter().map(|_| Default::default()).collect();
-    let hooks: Vec<_> = sources
-        .iter()
-        .zip(&counts)
-        .map(|(s, n)| {
-            let n = n.clone();
-            engine::publish::on_hash(s, move || {
-                n.fetch_add(1, Ordering::SeqCst);
-            })
-        })
-        .collect();
+/// How often `run` hashes each of `sources`, and how often it reads each of `outputs`: destinations, PBR files and
+/// manifests alike.
+fn reads<T>(
+    sources: &[PathBuf],
+    outputs: &[PathBuf],
+    run: impl FnOnce() -> T,
+) -> (T, Vec<usize>, Vec<usize>) {
+    let of = |paths: &[PathBuf]| paths.iter().map(|_| Default::default()).collect();
+    let counts: [Vec<Arc<AtomicUsize>>; 2] = [of(sources), of(outputs)];
+    let count = |n: &Arc<AtomicUsize>| {
+        let n = n.clone();
+        move || {
+            n.fetch_add(1, Ordering::SeqCst);
+        }
+    };
+    let on = |(p, n): (&PathBuf, &Arc<AtomicUsize>)| engine::publish::on_hash(p, count(n));
+    let hashed: Vec<_> = sources.iter().zip(&counts[0]).map(on).collect();
+    let on = |(p, n): (&PathBuf, &Arc<AtomicUsize>)| engine::publish::on_read(p, count(n));
+    let read: Vec<_> = outputs.iter().zip(&counts[1]).map(on).collect();
     let out = run();
-    drop(hooks);
-    let counts = counts.iter().map(|n| n.load(Ordering::SeqCst)).collect();
-    (out, counts)
+    drop((hashed, read));
+    let [hashed, read] = counts.map(|c| {
+        c.iter()
+            .map(|n| n.load(Ordering::SeqCst))
+            .collect::<Vec<_>>()
+    });
+    (out, hashed, read)
 }
 
-/// How each file of a dry run ended: its key and the first word of the reason `convert` prints.
-fn endings(ev: &[EngineEvent]) -> Vec<String> {
-    ev.iter()
-        .filter_map(|e| {
-            let end = match &e.kind {
-                EventKind::FileSkipped { reason, .. } => reason.split(' ').next().unwrap(),
-                EventKind::FileDone { .. } => "done",
-                EventKind::FileFailed { .. } => "failed",
-                EventKind::BatchDone { .. } => "batch",
-                _ => return None,
-            };
-            Some(format!("{} {end}", e.job.as_deref().unwrap_or("-")))
-        })
-        .collect()
+/// The events of a dry run as `convert --json` writes them, with the time, the batch and the test's folder left out.
+/// First what the plan says, whose text the list has no part in, then the rest.
+fn text(ev: &[EngineEvent], dir: &Path) -> (Vec<String>, Vec<String>) {
+    let dir = dir.to_string_lossy().replace('\\', "/");
+    let line = |e: &EngineEvent| {
+        let mut v = serde_json::to_value(e).unwrap();
+        for key in ["ts", "batch", "seq", "schema"] {
+            v.as_object_mut().unwrap().remove(key).unwrap();
+        }
+        let line = v.to_string().replace("\\\\", "/");
+        line.replace(&dir, "").replace(&dir.to_lowercase(), "")
+    };
+    let planned = |e: &&EngineEvent| {
+        matches!(
+            e.kind,
+            EventKind::BatchStarted { .. }
+                | EventKind::FileDiscovered { .. }
+                | EventKind::SetResolved { .. }
+                | EventKind::FilePlanned { .. }
+        )
+    };
+    let (plan, rest): (Vec<_>, Vec<_>) = ev.iter().partition(planned);
+    let lines = |ev: Vec<&EngineEvent>| ev.into_iter().map(line).collect();
+    (lines(plan), lines(rest))
 }
 
-/// `convert --dry-run` judges no output for the list. A source is hashed only to judge a record against it, so the
-/// hashes tell. The numbers and the endings are those of the code before the list existed.
+/// `convert --dry-run` judges no output for the list: it hashes a source only to judge a PBR file's record against it,
+/// and reads no output. Its text is whole in `inventory/dry_run.txt`, but for what the plan says, which is compared with
+/// a real run's. The numbers and the text are those of the code before the list existed.
 #[test]
 fn converts_dry_run_does_no_new_reads() {
-    let (_d, m, loc) = project(|m| {
-        steel(m);
-        cup(m);
+    let (d, m, loc) = project(|m| {
+        mixed(m);
+        let at = |f: &str| m.join("textures").join(f);
+        for f in ["clutter/crate.png", "clutter/crate.bmp"] {
+            image::RgbImage::new(16, 16).save(at(f)).unwrap();
+        }
+        std::fs::write(at("clutter/crate_n.png"), b"broken").unwrap();
+        for f in ["h.png", "h_rfaos.png", "h_wet.png"] {
+            gradient(&at("actors").join(f));
+        }
     });
-    let sources = [
-        "pbr/arm/steel",
-        "pbr/arm/steel_n",
-        "clutter/cup",
-        "clutter/cup_n",
-    ]
-    .map(|f| m.join("textures").join(format!("{f}.png")));
+    let sources = ["pbr/arm/steel", "clutter/cup", "clutter/cup_n"]
+        .map(|f| m.join("textures").join(format!("{f}.png")));
+    // Every output under `roots`, then their manifests.
+    let outputs = |roots: &[PathBuf]| -> Vec<PathBuf> {
+        let below = |r: &PathBuf| {
+            dds_files(r)
+                .into_iter()
+                .map(|f| r.join(f))
+                .collect::<Vec<_>>()
+        };
+        let manifests = roots.iter().map(|r| Manifest::at(r).path().to_path_buf());
+        roots.iter().flat_map(below).chain(manifests).collect()
+    };
+    let blocked = parse_set("subtype:skin_wet.format=bc4").unwrap();
+    let mut told = vec![];
 
     let out = loc.join("out");
     let mut req = request(&m, &out);
-    assert_eq!(plain(req.clone()).0.exit_code(), 0);
+    req.overrides.push(blocked.clone());
+    let (_, real) = plain(req.clone());
     req.dry_run = true;
-    let ((sum, ev), n) = hashes(&sources, || plain(req));
-    assert_eq!(n, [0, 0, 0, 0], "a plain dry run");
-    assert_eq!((sum.ready, sum.up_to_date), (5, 0));
-    assert_eq!(endings(&ev), ["- batch"]);
+    let files = outputs(&[out]);
+    assert_eq!(files.len(), 12, "{files:?}");
+    let ((_, ev), hashed, read) = reads(&sources, &files, || plain(req));
+    assert_eq!((hashed, read), (vec![0; 3], vec![0; 12]), "a plain dry run");
+    let (plan, rest) = text(&ev, d.path());
+    assert!(!plan.is_empty() && plan == text(&real, d.path()).0);
+    told.extend(rest);
 
     let sp = spec(&loc, BOTH);
     let mut req = request(&m, &loc);
-    assert_eq!(also(req.clone(), &sp).0.unwrap().exit_code(), 0);
+    req.overrides.push(blocked);
+    let (_, real) = also(req.clone(), &sp);
     req.dry_run = true;
-    let ((s, ev), n) = hashes(&sources, || also(req.clone(), &sp));
-    let s = s.unwrap();
-    assert_eq!(n, [0, 0, 1, 1], "an Also dry run judges the two twins");
-    let ready: Vec<u32> = s.phases.iter().map(|(_, p)| p.ready).collect();
-    assert_eq!((ready, s.copied), (vec![5, 4, 1], 2));
-    let want = [
-        "- batch",
-        "Mod Vanilla/textures/arm/steel.dds derived",
-        "Mod Vanilla/textures/arm/steel.dds derived",
-        "Mod Vanilla/textures/arm/steel_n.dds derived",
-        "- batch",
-        "Mod CM/textures/pbr/arm/steel_n.dds steel_n.png",
-        "Mod CM/textures/arm/steel_m.dds derived",
-        "Mod CM/textures/arm/steel_m.dds derived",
-        "- batch",
-    ];
-    assert_eq!(endings(&ev), want);
+    let files = outputs(&["Mod PBR", "Mod Vanilla", "Mod CM"].map(|f| loc.join(f)));
+    let ((s, ev), hashed, read) = reads(&sources, &files, || also(req.clone(), &sp));
+    assert_eq!(s.unwrap().copied, 3);
+    assert_eq!(hashed, [0, 1, 1], "an Also dry run judges the twins alone");
+    let (dds, manifests) = read.split_at(files.len() - 3);
+    assert!(dds.iter().all(|n| *n == 0), "{files:?} {dds:?}");
+    assert_eq!(manifests, [1, 1, 0], "which twins are current");
+    let (plan, rest) = text(&ev, d.path());
+    assert!(!plan.is_empty() && plan == text(&real, d.path()).0);
+    told.extend(rest);
+    let pinned: Vec<_> = include_str!("inventory/dry_run.txt").lines().collect();
+    assert_eq!(told, pinned);
 
-    // The control: the list does judge them.
-    let (_, n) = hashes(&sources, || look(&req, Some(&sp)).unwrap());
-    assert!(n.iter().all(|n| *n > 0), "{n:?}");
+    // The control: the list does read them. It takes each folder's records as the export reads them, and the PBR ones a
+    // second time, for the twins.
+    append(&loc.join("Mod PBR").join(CUP_N));
+    std::fs::remove_file(loc.join("Mod Vanilla").join(CUP)).unwrap();
+    let (_, hashed, read) = reads(&sources, &files, || look(&req, Some(&sp)).unwrap());
+    assert!(hashed.iter().all(|n| *n > 0), "{hashed:?}");
+    let (dds, manifests) = read.split_at(files.len() - 3);
+    for f in [CUP, CUP_N] {
+        let twin = files.iter().position(|p| *p == loc.join("Mod PBR").join(f));
+        assert_eq!(dds[twin.unwrap()], 1, "{f}");
+    }
+    assert_eq!(manifests, [2, 1, 1]);
 }

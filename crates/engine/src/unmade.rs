@@ -233,19 +233,29 @@ pub(crate) fn outcome(job: &ResolvedJob) -> (Option<Code>, String) {
     }
 }
 
-/// Where a refused job was to write. A path conflict's job is keyed apart from the job that keeps the path, so its own
-/// `output` is not it; its warning says it, with `/` separators.
-fn due_output(job: &ResolvedJob) -> PathBuf {
-    let conflict = |w: &&Warning| w.code == Code::DerivePathConflict;
-    match job
-        .warnings
-        .iter()
-        .find(conflict)
-        .map(|w| &w.data["output"])
-    {
-        Some(serde_json::Value::String(due)) => Path::new(due).components().collect(),
-        _ => job.output.clone(),
+/// [`outcome`] for a list the user reads: a blocked file is offered `--allow` only when that helps. The event's text
+/// offers it for every code; the text of an event does not change.
+pub(crate) fn told(job: &ResolvedJob) -> (Option<Code>, String) {
+    match &job.status {
+        JobStatus::Blocked { codes } if codes.iter().any(|c| !allow_lifts(job, *c)) => (
+            codes.first().copied(),
+            format!("blocked by {}; change the setting", list(codes)),
+        ),
+        _ => outcome(job),
     }
+}
+
+/// The path a derived job lost to another job. Its own `output` is not it, because it is keyed apart from the job that
+/// keeps the path; its warning says it, with `/` separators.
+pub(crate) fn lost_path(job: &ResolvedJob) -> Option<PathBuf> {
+    let conflict = |w: &&Warning| w.code == Code::DerivePathConflict;
+    let due = job.warnings.iter().find(conflict)?.data["output"].as_str()?;
+    Some(Path::new(due).components().collect())
+}
+
+/// Where a refused job was to write.
+fn due_output(job: &ResolvedJob) -> PathBuf {
+    lost_path(job).unwrap_or_else(|| job.output.clone())
 }
 
 impl Plan {
@@ -335,14 +345,7 @@ impl Plan {
                 JobStatus::PackingInput { .. } => Why::LeftOut,
                 JobStatus::Unresolved { .. } | JobStatus::Blocked { .. } => Why::NotConverted,
             };
-            let (code, reason) = match &job.status {
-                // The event's text offers `--allow` for every code; the text of an event does not change.
-                JobStatus::Blocked { codes } if codes.iter().any(|c| !allow_lifts(job, *c)) => (
-                    codes.first().copied(),
-                    format!("blocked by {}; change the setting", list(codes)),
-                ),
-                _ => outcome(job),
-            };
+            let (code, reason) = told(job);
             out.push(Unmade {
                 why,
                 input: Some(job.input.clone()),

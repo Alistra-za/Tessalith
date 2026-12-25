@@ -684,6 +684,8 @@ pub struct Plan {
     /// Note PT: the sets of the run this plan does not derive because a file they read failed, or derives without the
     /// colour map their albedo would give. The Also export takes them.
     pub lost_sets: Vec<crate::also::SetNote>,
+    /// Note PX: each face skipped with a cube that lost its path -> that path (`plan_cubes`).
+    pub(crate) lost_cubes: BTreeMap<PathBuf, PathBuf>,
 }
 
 /// Note NS20: Vanilla output -> its PBR twin's record, which holds an `output_sha256`, and the twin's job with that
@@ -754,6 +756,7 @@ impl Plan {
             unmatched_keys: vec![],
             unmade: vec![],
             lost_sets: vec![],
+            lost_cubes: BTreeMap::new(),
         }
     }
 
@@ -2116,6 +2119,18 @@ fn preview_verdict(
     let scope = scoped(req, output);
     let verdict = scope_verdict(verdict, scope, presence, ownership);
     preview_approval(verdict, scope, presence, ownership)
+}
+
+/// The record of a current output that the run reads and checks in place: it says the file was never validated, and it is
+/// no Also copy's.
+pub(crate) fn due_check<'a>(
+    req: &BatchRequest,
+    record: Option<&'a ManifestEntry>,
+) -> Option<&'a ManifestEntry> {
+    let asked = req.validate && req.on_existing == OnExisting::IfChanged;
+    record.filter(|e| {
+        asked && e.raw["validation"]["skipped"] == true && e.raw["copied_from"].is_null()
+    })
 }
 
 /// A ready job as the run would judge it now. `ownership` says why a recorded output is not Tessalith's.
@@ -4200,7 +4215,7 @@ impl Engine {
             })
             .collect();
         // DECISIONS DS8: six face files become one cube job, and one-file cubes get their layout.
-        crate::cube::plan::plan_cubes(&cube_facts, &mut jobs, &mut skipped);
+        let lost_cubes = crate::cube::plan::plan_cubes(&cube_facts, &mut jobs, &mut skipped);
         // Note DY: helper alpha fills, decided before packing so a helper an alpha fill uses is not reported unused.
         let mut fills =
             crate::helper::plan::plan_fills(&ctx, &sets, files, &mut jobs, &alpha_facts);
@@ -5305,6 +5320,7 @@ impl Engine {
             unmatched_keys,
             unmade,
             lost_sets,
+            lost_cubes,
             cancelled_to,
         };
         Ok((plan, pbr_sets, f_sets))
@@ -5324,17 +5340,18 @@ impl Engine {
         let existing = manifest.read().map_err(|e| {
             EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()))
         })?;
-        let judged = self.judge_ready(plan, &existing, cancel)?;
-        Ok(judged.into_iter().map(|j| (j.key, j.verdict)).collect())
+        self.judge_ready(plan, &existing, cancel, |j| (j.key, j.verdict))
     }
 
-    /// [`Engine::currency_preview`] by the records in `existing`, in plan order, with what each verdict comes from.
-    pub(crate) fn judge_ready<'a>(
+    /// [`Engine::currency_preview`] by the records in `existing`: `each` of the ready jobs in plan order, with what its
+    /// verdict comes from.
+    pub(crate) fn judge_ready<'a, T, C: FromIterator<T>>(
         &self,
         plan: &'a Plan,
         existing: &'a BTreeMap<String, ManifestEntry>,
         cancel: &CancelToken,
-    ) -> Result<Vec<Judged<'a>>, EngineError> {
+        each: impl Fn(Judged<'a>) -> T,
+    ) -> Result<C, EngineError> {
         let req = &plan.request;
         let pool = thread_pool(req.jobs)?;
         let encoders = EncoderVersions::current(Bc7Route::Std);
@@ -5347,13 +5364,13 @@ impl Engine {
                     at_verdict(job, req, &encoders, &bc6h, record, recorded, look);
                 let verdict =
                     preview_verdict(req, &job.output, presence, recorded, ownership.as_ref());
-                Judged {
+                each(Judged {
                     job,
                     key,
                     record,
                     verdict,
                     ownership,
-                }
+                })
             })
             .collect();
         if cancel.is_cancelled() {
@@ -5692,14 +5709,9 @@ impl Engine {
                     unreachable!("a preview-only verdict reached the run")
                 }
                 PreviewVerdict::Current => {
-                    if req.validate && req.on_existing == OnExisting::IfChanged {
-                        if let Some(entry) = record.filter(|entry| {
-                            entry.raw["validation"]["skipped"] == true
-                                && entry.raw["copied_from"].is_null()
-                        }) {
-                            todo.push(Work::Check(job, job_key.clone(), entry));
-                            continue;
-                        }
+                    if let Some(entry) = due_check(req, record) {
+                        todo.push(Work::Check(job, job_key.clone(), entry));
+                        continue;
                     }
                     Some("up to date".into())
                 }
