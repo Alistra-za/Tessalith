@@ -790,9 +790,9 @@ fn failed_listing_save(which: sdc_gui::model::DocKind) {
     std::fs::write(&path, "# edited outside Tessalith\n").unwrap();
     assert_eq!(m.save(), Err(sdc_gui::project::SaveError::ChangedOnDisk));
     assert!(matches!(m.dialog, Some(Dialog::ExternalChange(kind)) if kind == which));
-    assert!(
+    assert_eq!(
         m.project.as_ref().unwrap().is_dirty(),
-        "neither file is written while one has a change to ask about"
+        which == DocKind::SdcToml
     );
     assert!(
         m.sets_doc

@@ -310,6 +310,7 @@ fn esc_closes_the_dialogs_that_use_the_shared_modal() {
         Dialog::Error("boom".into()),
         Dialog::CloseUnsaved,
         Dialog::ReloadUnsaved,
+        Dialog::RenameConflict,
         Dialog::ConfirmResetAll(vec![]),
         Dialog::CopySettings {
             from: "a".into(),
@@ -806,20 +807,25 @@ fn every_dialogs_enter_still_presses_what_it_pressed() {
         h.state().dialog.is_none() && h.state().is_dirty(),
         "ReloadUnsaved: Enter cancelled"
     );
-    // ExternalChange: Enter cancels, never Reload or Overwrite.
-    let d = tempfile::tempdir().unwrap();
-    let mut m = with_a_step(d.path());
-    let root = m.root.clone().unwrap();
-    let before = docs_text(&root);
-    m.dialog = Some(Dialog::ExternalChange(DocKind::Project));
-    let mut h = harness(m);
-    press_enter(&mut h);
-    assert!(h.state().dialog.is_none(), "ExternalChange: closed");
-    assert!(
-        h.state().is_dirty() && h.state().can_undo(),
-        "ExternalChange: the edits are kept"
-    );
-    assert_eq!(docs_text(&root), before, "ExternalChange: nothing written");
+    // A file changed outside: Enter cancels, never Reload or Overwrite.
+    for question in [
+        Dialog::ExternalChange(DocKind::Project),
+        Dialog::RenameConflict,
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = with_a_step(d.path());
+        let root = m.root.clone().unwrap();
+        let before = docs_text(&root);
+        m.dialog = Some(question.clone());
+        let mut h = harness(m);
+        press_enter(&mut h);
+        assert!(h.state().dialog.is_none(), "{question:?}: closed");
+        assert!(
+            h.state().is_dirty() && h.state().can_undo(),
+            "{question:?}: the edits are kept"
+        );
+        assert_eq!(docs_text(&root), before, "{question:?}: nothing written");
+    }
     every_other_dialogs_enter();
 }
 
@@ -1072,18 +1078,23 @@ fn focused_destructive_buttons_ignore_enter_and_space() {
         press_on(&mut h, "Discard and reload", key);
         assert!(h.state().is_dirty(), "ReloadUnsaved {key:?}: edits kept");
         // Changed on disk: the file stays.
-        let d = tempfile::tempdir().unwrap();
-        let mut m = with_a_step(d.path());
-        let root = m.root.clone().unwrap();
-        let before = docs_text(&root);
-        m.dialog = Some(Dialog::ExternalChange(DocKind::Project));
-        let mut h = harness(m);
-        press_on(&mut h, "Overwrite with my changes", key);
-        assert_eq!(
-            docs_text(&root),
-            before,
-            "ExternalChange {key:?}: nothing written"
-        );
+        for (question, button) in [
+            (
+                Dialog::ExternalChange(DocKind::Project),
+                "Overwrite with my changes",
+            ),
+            (Dialog::RenameConflict, "Overwrite both files"),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = with_a_step(d.path());
+            let root = m.root.clone().unwrap();
+            let before = docs_text(&root);
+            m.dialog = Some(question.clone());
+            let mut h = harness(m);
+            press_on(&mut h, button, key);
+            let after = docs_text(&root);
+            assert_eq!(after, before, "{question:?} {key:?}: nothing written");
+        }
         // Reset all: nothing reset.
         let mut m = with_a_step(d.path());
         let steps = m.history.undo.len();
@@ -1295,4 +1306,25 @@ fn the_rename_dialog_has_no_new_column_and_a_whole_path_toggle() {
     // Note HJ5: Outputs moves whole paths too, through slot commands.
     h.get_by_label("Whole path");
     h.get_by_label_contains("A new folder is written as PGPatcher slot commands.");
+}
+
+/// The question about both project files says what goes, and each button answers for both.
+#[test]
+fn the_question_for_both_files_answers_for_both() {
+    for (button, written) in [("Reload both files", false), ("Overwrite both files", true)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = with_a_step(d.path());
+        let root = m.root.clone().unwrap();
+        let before = docs_text(&root);
+        m.dialog = Some(Dialog::RenameConflict);
+        let mut h = harness(m);
+        h.run();
+        h.get_by_label("A project file changed on disk");
+        h.get_by_label_contains("Reload drops all your unsaved changes in both");
+        h.get_by_label(button).click();
+        h.run();
+        assert!(h.state().dialog.is_none(), "{button}");
+        assert!(!h.state().is_dirty(), "{button}");
+        assert_eq!(docs_text(&root) != before, written, "{button}");
+    }
 }

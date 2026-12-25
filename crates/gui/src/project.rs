@@ -206,11 +206,16 @@ impl TomlFile {
         SourceStamp::of(&self.path) != self.disk
     }
 
-    /// The user lets a save replace the file as it is on disk now.
-    pub(crate) fn accept_disk(&mut self) {
-        self.disk = SourceStamp::of(&self.path);
-        let bytes = std::fs::read(&self.path).ok();
-        self.disk_sha256 = bytes.as_deref().map(engine::publish::sha256_hex);
+    /// Why a save can't replace the file, as far as that shows without writing.
+    pub(crate) fn write_off(&self) -> Option<SaveError> {
+        if engine::publish::link_at(&self.path).is_ok_and(|link| link) {
+            let (path, why) = (self.path.display(), NotWrittenReason::Link);
+            return Some(SaveError::Io(format!("{path} {why}")));
+        }
+        match std::fs::OpenOptions::new().write(true).open(&self.path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Some(write_error(&self.path, e)),
+            _ => None,
+        }
     }
 
     /// Write the document (atomically: a temporary file, then rename).
@@ -2008,6 +2013,12 @@ impl ProjectDoc {
         p
     }
 
+    /// Whether an `[inputs]` name differs from what the file has.
+    pub(crate) fn names_unsaved(&self) -> bool {
+        Self::from_snapshot(&self.f.saved_text)
+            .is_none_or(|saved| saved.read_as_all() != self.read_as_all())
+    }
+
     /// Every `[inputs]` alias, by the key as written: the table the engine validates all at once.
     pub fn read_as_all(&self) -> BTreeMap<String, engine::presets::ReadAs> {
         let Some(t) = self.f.doc.get("inputs").and_then(Item::as_table_like) else {
@@ -2289,10 +2300,6 @@ impl ProjectDoc {
 
     pub fn changed_on_disk(&self) -> bool {
         self.f.changed_on_disk()
-    }
-
-    pub(crate) fn accept_disk(&mut self) {
-        self.f.accept_disk();
     }
 
     /// Write the document (atomically: a temporary file, then rename). One the engine refuses is never written.

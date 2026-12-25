@@ -1411,6 +1411,20 @@ impl SetsDoc {
         !self.read_only()
             && (self.is_dirty() || self.sidecar_pending_save || self.text() != self.saved_text())
     }
+    /// Whether a set, a group or their order differs from what the file has. The other settings of `[project]` name no set
+    /// that a new input name could move.
+    pub(crate) fn sets_unsaved(&self) -> bool {
+        let sets = |text: &str| {
+            let mut all: toml::Table = toml::from_str(text).ok()?;
+            let project = all.remove("project");
+            Some((all, project.and_then(|p| p.get("order").cloned())))
+        };
+        sets(self.saved_text()) != sets(&self.text())
+    }
+    /// `TomlFile::write_off`.
+    pub(crate) fn write_off(&self) -> Option<crate::project::SaveError> {
+        self.f.write_off()
+    }
     /// A save-if-clean site may persist a pending automatic normal listing. Other pending writes still wait for Save.
     pub fn defer_record_save(&self) -> bool {
         if !self.is_dirty() {
@@ -1444,10 +1458,6 @@ impl SetsDoc {
     }
     pub fn changed_on_disk(&self) -> bool {
         self.f.changed_on_disk()
-    }
-
-    pub(crate) fn accept_disk(&mut self) {
-        self.f.accept_disk();
     }
 
     pub fn text(&self) -> String {

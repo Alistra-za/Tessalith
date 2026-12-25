@@ -882,8 +882,8 @@ fn by_hand(at: &Path) {
     std::fs::write(at, format!("{text}\n# by hand\n")).unwrap();
 }
 
-/// A change from outside in one of the two files stops a save before it writes the other, and no answer gives a set the
-/// settings of another.
+/// A change from outside in one of the two files stops the save of a rename before it writes the other, and no answer
+/// gives a set the settings of another.
 #[test]
 fn a_save_conflict_never_gives_a_set_the_settings_of_another() {
     let states: [Route; 5] = [
@@ -927,9 +927,9 @@ fn a_save_conflict_never_gives_a_set_the_settings_of_another() {
                 let read = || files.clone().map(|f| std::fs::read_to_string(f).unwrap());
                 let disk = read();
                 assert!(m.save().is_err(), "{what}");
-                assert_eq!(m.dialog, Some(Dialog::ExternalChange(which)), "{what}");
+                assert_eq!(m.dialog, Some(Dialog::RenameConflict), "{what}");
                 assert_eq!(read(), disk, "{what}: nothing is written");
-                m.resolve_external_change(which, overwrite);
+                answer(&mut m, overwrite);
                 land(&mut m);
                 own_levels(&m, &what);
                 if overwrite {
@@ -942,32 +942,34 @@ fn a_save_conflict_never_gives_a_set_the_settings_of_another() {
     }
 }
 
-/// With a change in both files each is asked about before either is written.
+/// With a change in both files too it is one question, and its answer is for both.
 #[test]
-fn a_save_asks_about_both_files_before_it_writes_one() {
-    let d = tempfile::tempdir().unwrap();
-    let mut m = a_and_b(d.path());
-    swap_held(&mut m);
-    land(&mut m);
-    let root = m.root.clone().unwrap();
-    let files = [DocKind::SdcToml, DocKind::Project].map(|k| root.join(k.file()));
-    files.iter().for_each(|f| by_hand(f));
-    let read = || files.clone().map(|f| std::fs::read_to_string(f).unwrap());
-    let disk = read();
-    assert!(m.save().is_err());
-    assert_eq!(m.dialog, Some(Dialog::ExternalChange(DocKind::SdcToml)));
-    m.resolve_external_change(DocKind::SdcToml, true);
-    assert_eq!(m.dialog, Some(Dialog::ExternalChange(DocKind::Project)));
-    assert_eq!(read(), disk, "nothing is written");
-    m.resolve_external_change(DocKind::Project, false);
-    land(&mut m);
-    own_levels(&m, "read again");
-    m.save().unwrap();
-    assert_eq!(read().map(|t| t.contains("# by hand")), [false, true]);
-    own_levels(&reopened(&m), "saved");
+fn a_rename_asks_once_for_both_files() {
+    for overwrite in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = a_and_b(d.path());
+        swap_held(&mut m);
+        land(&mut m);
+        let root = m.root.clone().unwrap();
+        by_hand(&root.join(DocKind::SdcToml.file()));
+        by_hand(&root.join(DocKind::Project.file()));
+        let before = on_disk(&m);
+        assert!(m.save().is_err());
+        assert_eq!(m.dialog, Some(Dialog::RenameConflict));
+        assert_eq!(on_disk(&m), before, "nothing is written");
+        answer(&mut m, overwrite);
+        assert!(m.dialog.is_none(), "{overwrite}: {:?}", m.dialog);
+        assert!(!m.is_dirty(), "{overwrite}");
+        let kept = on_disk(&m).map(|t| t.contains("# by hand"));
+        assert_eq!(kept, [!overwrite; 2]);
+        land(&mut m);
+        own_levels(&m, "answered");
+        own_levels(&reopened(&m), "on disk");
+    }
 }
 
-/// Overwrite finishes the save that asked. A question from elsewhere writes the one file it is about.
+/// Without a rename each file has its own question, and Overwrite writes that file alone: a save has written `sdc.toml`
+/// by then, and a preference never does.
 #[test]
 fn an_overwrite_writes_the_other_file_only_for_a_save() {
     for by_save in [true, false] {
@@ -988,5 +990,151 @@ fn an_overwrite_writes_the_other_file_only_for_a_save() {
         m.resolve_external_change(DocKind::Project, true);
         let toml = std::fs::read_to_string(root.join(DocKind::SdcToml.file())).unwrap();
         assert_eq!(toml.contains("kaiser_width"), by_save, "{toml}");
+    }
+}
+
+/// Answers the open question about a project file that changed outside.
+fn answer(m: &mut AppModel, overwrite: bool) {
+    match m.dialog.clone() {
+        Some(Dialog::ExternalChange(which)) => m.resolve_external_change(which, overwrite),
+        Some(Dialog::RenameConflict) => m.resolve_rename_conflict(overwrite),
+        other => panic!("no question: {other:?}"),
+    }
+}
+
+fn on_disk(m: &AppModel) -> [String; 2] {
+    let root = m.root.clone().unwrap();
+    [DocKind::SdcToml, DocKind::Project]
+        .map(|k| std::fs::read_to_string(root.join(k.file())).unwrap())
+}
+
+/// The same swap made in two windows is one swap, whatever the second one answers.
+#[test]
+fn a_swap_another_window_has_saved_is_not_made_twice() {
+    for overwrite in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut first = a_and_b(d.path());
+        let mut second = reopened(&first);
+        for m in [&mut first, &mut second] {
+            swap_held(m);
+            land(m);
+        }
+        first.save().unwrap();
+        assert!(second.save().is_err(), "premise");
+        answer(&mut second, overwrite);
+        assert!(second.dialog.is_none(), "{:?}", second.dialog);
+        land(&mut second);
+        own_levels(&second, &format!("overwrite {overwrite}"));
+        second.save().unwrap();
+        own_levels(&reopened(&second), &format!("overwrite {overwrite}: saved"));
+    }
+}
+
+/// A preference writes `sdc-project.toml` and nothing else, whatever waits in `sdc.toml`.
+#[test]
+fn a_preference_never_writes_the_other_file() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.save().unwrap();
+    assert!(rename_inputs(&mut m, &[(ROCK, "landscape/x.png")]));
+    m.set_field(LEAF, "mips.kaiser_width", json!(6));
+    idle_long(&mut m);
+    assert!(
+        !m.sets_doc.as_ref().unwrap().is_dirty(),
+        "premise: no entry has the id"
+    );
+    by_hand(&m.root.clone().unwrap().join(DocKind::Project.file()));
+    let [toml, _] = on_disk(&m);
+    m.set_export_without_review(true);
+    answer(&mut m, true);
+    let [now, sets] = on_disk(&m);
+    assert_eq!(now, toml);
+    assert!(sets.contains("export_without_review = true"), "{sets}");
+    assert!(m.dialog.is_none(), "{:?}", m.dialog);
+}
+
+/// With both files changed outside a preference is still written: it asks about its own file alone.
+#[test]
+fn a_preference_is_written_when_both_files_changed() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    m.set_field(LEAF, "mips.kaiser_width", json!(6));
+    idle_long(&mut m);
+    let root = m.root.clone().unwrap();
+    by_hand(&root.join(DocKind::SdcToml.file()));
+    by_hand(&root.join(DocKind::Project.file()));
+    let [toml, _] = on_disk(&m);
+    m.set_export_without_review(true);
+    while m.dialog.is_some() {
+        answer(&mut m, true);
+    }
+    let [now, sets] = on_disk(&m);
+    assert!(sets.contains("export_without_review = true"), "{sets}");
+    assert_eq!(now, toml, "the texture edit waits for Save");
+}
+
+/// Where one of the two files can't be written, a rename writes neither.
+#[test]
+fn a_rename_writes_both_files_or_none() {
+    for changed in [None, Some(DocKind::SdcToml), Some(DocKind::Project)] {
+        for locked in [DocKind::SdcToml, DocKind::Project] {
+            let what = format!("{changed:?} changed, {locked:?} read-only");
+            let d = tempfile::tempdir().unwrap();
+            let mut m = a_and_b(d.path());
+            swap_held(&mut m);
+            land(&mut m);
+            let root = m.root.clone().unwrap();
+            if let Some(changed) = changed {
+                by_hand(&root.join(changed.file()));
+                assert!(m.save().is_err(), "{what}");
+            }
+            let before = on_disk(&m);
+            let flagged = root.join(locked.file());
+            let was = std::fs::metadata(&flagged).unwrap().permissions();
+            let mut read_only = was.clone();
+            read_only.set_readonly(true);
+            std::fs::set_permissions(&flagged, read_only).unwrap();
+            match changed {
+                Some(_) => answer(&mut m, true),
+                None => assert!(m.save().is_err(), "{what}"),
+            }
+            let after = on_disk(&m);
+            std::fs::set_permissions(&flagged, was).unwrap();
+            assert_eq!(after, before, "{what}");
+            if changed.is_some() {
+                assert!(m.save().is_err(), "{what}: the change is still there");
+                answer(&mut m, true);
+            } else {
+                m.save().unwrap_or_else(|e| panic!("{what}: {e}"));
+            }
+            assert!(!m.is_dirty(), "{what}");
+            own_levels(&reopened(&m), &what);
+        }
+    }
+}
+
+/// Reload means the files as they are: a crash recovery of one of them, still newer than its file, doesn't come back with
+/// names or ids of its own.
+#[test]
+fn a_reload_of_both_files_brings_back_no_crash_edits() {
+    for changed in [DocKind::SdcToml, DocKind::Project] {
+        let what = format!("{changed:?}");
+        let d = tempfile::tempdir().unwrap();
+        let mut m = a_and_b(d.path());
+        swap_held(&mut m);
+        land(&mut m);
+        for (file, text) in m.recovery_snapshot() {
+            sdc_gui::crash_log::write_recovery_one(&file, &text).expect("written");
+        }
+        let mut again = reopened(&m);
+        assert!(again.unsaved(), "{what}, premise: restored");
+        own_levels(&again, &format!("{what}, premise"));
+        by_hand(&again.root.clone().unwrap().join(changed.file()));
+        assert!(again.save().is_err(), "{what}");
+        assert_eq!(again.dialog, Some(Dialog::RenameConflict), "{what}");
+        answer(&mut again, false);
+        land(&mut again);
+        own_levels(&again, &what);
+        assert!(!again.unsaved(), "{what}");
     }
 }

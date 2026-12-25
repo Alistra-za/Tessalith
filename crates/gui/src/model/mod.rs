@@ -546,6 +546,8 @@ impl DocKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dialog {
     ExternalChange(DocKind),
+    /// [`Self::ExternalChange`] of either project file while an unsaved rename is in both (Note PZ9).
+    RenameConflict,
     CloseUnsaved,
     /// Opening this folder would drop unsaved edits to the current `sdc.toml`.
     OpenUnsaved(PathBuf),
@@ -1466,14 +1468,6 @@ pub struct AppModel {
     set_moves: HashMap<String, String>,
     /// A set's new id waits for the plan (`renaming`). It outlives `set_moves` when the documents are read again.
     ids_wait: bool,
-    /// For `sdc.toml` and for `sdc-project.toml`: the automatic ids that new input names changed since the file was last
-    /// read or written. The first holds the names and the second the ids, so a reload of one alone changes the ids of
-    /// the other (`follow_reload`).
-    // shortcut: unsaved names that a crash recovery brings back are not in it, so a reload of one file alone can still
-    // part them; store the changes with the recovery if that happens to someone.
-    moved_ids: [input_name::SetMoves; 2],
-    /// The open `Dialog::ExternalChange` stopped a save, which its Overwrite then finishes.
-    save_asks: bool,
     /// Moves when the sets on screen change ids: what holds one is dropped.
     pub ids_epoch: u64,
     pub export: export::ExportModel,
@@ -1936,8 +1930,6 @@ impl AppModel {
             all_slots: Default::default(),
             set_moves: Default::default(),
             ids_wait: false,
-            moved_ids: Default::default(),
-            save_asks: false,
             ids_epoch: 0,
             export: export::ExportModel::default(),
             reencode_all: false,
@@ -2189,7 +2181,6 @@ impl AppModel {
         self.pending_diffuse.clear();
         self.set_moves.clear();
         self.ids_wait = false;
-        self.moved_ids = Default::default();
         self.all_slots.clear();
         self.preview_close();
         // The drawer shows the folder it ran on; another folder starts with an empty one.
@@ -4708,7 +4699,6 @@ impl AppModel {
             self.drop_follow_ups();
             self.drop_undo_note();
             self.forget_set_moves();
-            self.follow_reload(DocKind::SdcToml);
             match &self.project {
                 Some(p) if was_unusable => self.history.clear_onto(&p.text()),
                 _ => self.history.clear(),
@@ -6313,7 +6303,6 @@ impl AppModel {
             follow,
             auto_fixed: Vec::new(),
             set_moves: Vec::new(),
-            retargets: Vec::new(),
         });
         self.auto_replans = 0;
         self.doc_edits += 1;
@@ -6720,15 +6709,11 @@ impl AppModel {
             }
             d.restore_keeping_json_sha(&s.project);
         }
-        let of_step = |moves: &[(String, String)]| {
-            if redo {
-                moves.to_vec()
-            } else {
-                input_name::reversed(moves)
-            }
-        };
-        self.move_sets(of_step(&command.set_moves));
-        self.note_moved_ids(&of_step(&command.retargets));
+        self.move_sets(if redo {
+            command.set_moves.clone()
+        } else {
+            input_name::reversed(&command.set_moves)
+        });
         // An undo or redo changes the project like an edit (AF11), without the edit's type-follow bookkeeping.
         self.replan_changed(files_edit, PlanCause::Other);
     }
@@ -7873,8 +7858,8 @@ impl AppModel {
 
     /// Raise the dialog for a failed save of `kind`; the error text names the file.
     fn save_failed(&mut self, kind: DocKind, e: &SaveError) {
-        self.save_asks = false;
         self.dialog = Some(match e {
+            SaveError::ChangedOnDisk if self.rename_unsaved() => Dialog::RenameConflict,
             SaveError::ChangedOnDisk => Dialog::ExternalChange(kind),
             // Note FC10 (item 27): a Problems row with `Clear read-only flag`, not a dead-end dialog.
             SaveError::ReadOnlyFlag => {
@@ -8084,6 +8069,11 @@ impl AppModel {
     }
 
     pub fn reload_documents(&mut self) {
+        self.reload_both(true);
+    }
+
+    /// `restore`: bring back crash edits, as an open does. Each file has its own, and one older than its file stays out.
+    fn reload_both(&mut self, restore: bool) {
         self.drop_queued_overwrite(dropped::RELOADED);
         self.dialog = None;
         // K4, K5: Review and an export queued behind a plan belong to the documents being dropped.
@@ -8105,11 +8095,12 @@ impl AppModel {
         self.drop_follow_ups();
         self.drop_undo_note();
         self.forget_set_moves();
-        self.moved_ids = Default::default();
         self.history.clear();
         // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
         self.reset_fuzz_switch();
-        self.apply_recovery();
+        if restore {
+            self.apply_recovery();
+        }
         self.say_dropped_pgp_keys();
         self.refresh_banner();
         self.replan();
@@ -8148,25 +8139,47 @@ impl AppModel {
         }
     }
 
-    /// The first project file a save would write that changed outside. One whose ids or names an unsaved rename changed
-    /// counts too: the other file alone would not fit it.
-    fn changed_outside(&self) -> Option<DocKind> {
-        let toml = self.project.as_ref();
-        let sets = self.sets_doc.as_ref();
-        let [names, ids] = [0, 1].map(|n| !self.moved_ids[n].is_empty());
-        if toml.is_some_and(|p| (p.needs_save() || names) && p.changed_on_disk()) {
-            Some(DocKind::SdcToml)
-        } else if sets.is_some_and(|s| (s.needs_save() || ids) && s.changed_on_disk()) {
-            Some(DocKind::Project)
-        } else {
-            None
-        }
+    /// Whether both project files hold a part of an unsaved rename: the input names are in `sdc.toml`, and the ids they
+    /// give the sets in `sdc-project.toml`.
+    // shortcut: unsaved names beside any unsaved change of the sets count, made by them or not; compare the ids if the
+    // question for both files comes up too often.
+    fn rename_unsaved(&self) -> bool {
+        self.project.as_ref().is_some_and(ProjectDoc::names_unsaved)
+            && (self.sets_doc.as_ref()).is_some_and(crate::sets_doc::SetsDoc::sets_unsaved)
+    }
+
+    /// What keeps a save of such a rename from writing both files, asked before it writes one (Note PZ9).
+    fn rename_stopped(&self, overwrite: bool) -> Option<SaveError> {
+        let (p, s) = (self.project.as_ref()?, self.sets_doc.as_ref()?);
+        let changed = !overwrite && (p.changed_on_disk() || s.changed_on_disk());
+        let e = match changed {
+            true => SaveError::ChangedOnDisk,
+            // `sdc.toml` is written first, so it stops the save itself.
+            false => s.write_off()?,
+        };
+        self.rename_unsaved().then_some(e)
     }
 
     /// Save pending edits to `sdc.toml`, then persist any pending sets text, including an automatic listing.
     /// Return the first write error and show its dialog. With an unusable `sdc.toml` neither is written, nor a crash
-    /// recovery dropped (Note PV); nor is either while one of them has a change from outside to ask about (Note PZ9).
+    /// recovery dropped (Note PV).
     pub fn save(&mut self) -> Result<(), SaveError> {
+        self.save_over(false)
+    }
+
+    /// The answer to `Dialog::RenameConflict`, for both files.
+    pub fn resolve_rename_conflict(&mut self, overwrite: bool) {
+        if overwrite {
+            self.dialog = None;
+            let _ = self.save_over(true);
+        } else {
+            // The crash edits of one file alone would part the names and the ids again.
+            self.reload_both(false);
+        }
+    }
+
+    /// [`Self::save`]. `overwrite`: also over what another program wrote to the files.
+    fn save_over(&mut self, overwrite: bool) -> Result<(), SaveError> {
         let pending = self.project.as_ref().is_some_and(ProjectDoc::needs_save)
             || self
                 .sets_doc
@@ -8174,10 +8187,8 @@ impl AppModel {
                 .is_some_and(crate::sets_doc::SetsDoc::needs_save);
         if pending {
             self.refuse_unusable_save()?;
-            if let Some(which) = self.changed_outside() {
-                let e = SaveError::ChangedOnDisk;
-                self.save_failed(which, &e);
-                self.save_asks = true;
+            if let Some(e) = self.rename_stopped(overwrite) {
+                self.save_failed(DocKind::Project, &e);
                 return Err(e);
             }
         }
@@ -8185,18 +8196,17 @@ impl AppModel {
         let type_alpha = self.project.as_ref().and_then(|p| p.type_alpha_edit);
         let mut wrote = false;
         if let Some(p) = self.project.as_mut().filter(|p| p.needs_save()) {
-            if let Err(e) = p.save(false) {
+            if let Err(e) = p.save(overwrite) {
                 self.save_failed(DocKind::SdcToml, &e);
                 return Err(e);
             }
             // Wave 2 #3: only a user's save holds the recovered edits, so only it drops the recovery files.
             let path = p.path().to_path_buf();
-            self.moved_ids[0].clear();
             self.discard_saved_recovery(&path);
             wrote = true;
         }
         if let Some(s) = self.sets_doc.as_mut().filter(|s| s.needs_save()) {
-            if let Err(e) = s.save(false) {
+            if let Err(e) = s.save(overwrite) {
                 if let Some(p) = self.project.as_mut() {
                     p.type_alpha_edit = type_alpha;
                 }
@@ -8208,7 +8218,6 @@ impl AppModel {
             wrote = true;
         }
         if wrote {
-            self.moved_ids = Default::default();
             self.saved_set_moves();
             self.refresh_banner();
             if user_save {
@@ -8246,22 +8255,8 @@ impl AppModel {
 
     pub fn resolve_external_change(&mut self, which: DocKind, overwrite: bool) {
         self.dialog = None;
-        let save_asks = std::mem::take(&mut self.save_asks);
-        if overwrite {
-            if self.refuse_unusable_save().is_err() {
-                return;
-            }
-            match which {
-                DocKind::SdcToml => self.project.as_mut().map(ProjectDoc::accept_disk),
-                DocKind::Project => {
-                    (self.sets_doc.as_mut()).map(crate::sets_doc::SetsDoc::accept_disk)
-                }
-            };
-            if let Some(other) = self.changed_outside() {
-                self.dialog = Some(Dialog::ExternalChange(other));
-                self.save_asks = save_asks;
-                return;
-            }
+        if overwrite && self.refuse_unusable_save().is_err() {
+            return;
         }
         match which {
             DocKind::SdcToml => {
@@ -8280,11 +8275,6 @@ impl AppModel {
                             p.type_alpha_edit = pending_claim;
                             let path = p.path().to_path_buf();
                             self.discard_saved_recovery(&path);
-                            self.moved_ids[0].clear();
-                            // The names written need the ids that go with them.
-                            if !self.moved_ids[1].is_empty() {
-                                let _ = self.save();
-                            }
                         }
                         Err(e) => self.save_failed(which, &e),
                     }
@@ -8294,7 +8284,6 @@ impl AppModel {
                     self.drop_follow_ups();
                     self.drop_undo_note();
                     self.forget_set_moves();
-                    self.follow_reload(which);
                     self.history.clear();
                     // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
                     self.reset_fuzz_switch();
@@ -8312,11 +8301,6 @@ impl AppModel {
                             let path = s.path().to_path_buf();
                             self.discard_saved_recovery(&path);
                             self.saved_set_moves();
-                            self.moved_ids[1].clear();
-                            // The ids written need the names that go with them, and a save had both files to write.
-                            if save_asks || !self.moved_ids[0].is_empty() {
-                                let _ = self.save();
-                            }
                         }
                         Err(e) => self.save_failed(which, &e),
                     }
@@ -8326,7 +8310,6 @@ impl AppModel {
                     self.say_dropped_pgp_keys();
                     self.drop_undo_note();
                     self.forget_set_moves();
-                    self.follow_reload(which);
                     self.history.clear_keeping_switch();
                     self.refresh_banner();
                     self.replan();
