@@ -208,12 +208,19 @@ fn draw(ui: &mut egui::Ui, m: &mut MeshesModel) {
     }
     // Meshes UI T7 (rule 2.3): the column leaves the 3D view its minimum, and the edit panel its own while editing;
     // on a window too small for all three the minimum wins.
-    // The edit panel's width as drawn last frame (its frame margins included), else its default (T7 review Minor 2:
-    // the frame an edit opens has no width yet).
-    // shortcut: after the user drags the edit panel wider, this cap is one frame stale; use the panel's response if
-    // the 3D view's dip below its minimum for that frame shows.
-    let edit_w = super::panel_ids::panel_rect(ui.ctx(), "meshes-edit")
-        .map_or(EDIT_DEFAULT + PANEL_MARGIN_X, |r| r.width().max(EDIT_MIN));
+    // The width the edit panel wants, not the one a narrow window left it: the column would take the difference and keep
+    // it. Only while it is dragged is that the drawn width.
+    // shortcut: this cap is one frame stale during the drag; use the panel's response if the 3D view's dip below its
+    // minimum for that frame shows.
+    let moving = super::panel_ids::panel_id(ui.ctx(), "meshes-edit")
+        .and_then(|id| ui.ctx().read_response(super::panel_ids::resize_id(id)))
+        .is_some_and(|r| r.dragged() || r.drag_stopped());
+    let drawn = super::panel_ids::panel_rect(ui.ctx(), "meshes-edit").filter(|_| moving);
+    let edit_w = drawn
+        .map(|r| r.width())
+        .or_else(|| super::chosen_width(ui.ctx(), "meshes-edit"))
+        .unwrap_or(EDIT_DEFAULT)
+        .max(EDIT_MIN);
     let others = EDIT_CENTRE_MIN + if m.edit.is_some() { edit_w } else { 0.0 };
     // T7 review Minor 1 (controller ruling): also at most ~40% of the width, so the 3D view gets the slack.
     let avail = ui.available_width();

@@ -748,8 +748,13 @@ fn texture_slots(
         let norm = nif::path::canon_texture(raw).norm;
         let mut commit = None;
         // A path the NIF can't take stays in its field to be corrected, with the reason under it.
+        // By the shape the anchor means now: a refused edit keeps the block it was made for.
+        let ours = |at: &Anchor| {
+            at.role == Role::Shape
+                && nif::edit::resolve(&e.model, at).is_ok_and(|(b, _)| b == shape.block)
+        };
         let last = e.doc.ops.iter().rposition(|d| {
-            matches!(&d.op, Op::SetTexturePath { at, slot, .. } if *at == anchor && *slot == i as u32)
+            matches!(&d.op, Op::SetTexturePath { at, slot, .. } if *slot == i as u32 && ours(at))
         });
         let refused = last.and_then(|k| match (&e.doc.ops[k].op, e.outcomes.get(k)) {
             (Op::SetTexturePath { path, .. }, Some(Outcome::Refused(why))) => Some((k, path, why)),
@@ -813,7 +818,7 @@ fn texture_slots(
                 });
                 path_field(
                     ui,
-                    set,
+                    (e.session, shape.block),
                     i,
                     &format!("{name} path (slot {n})"),
                     shown,
@@ -853,13 +858,14 @@ fn texture_slots(
 /// The raw path, edited in a buffer and committed on Enter or focus loss (Esc drops the buffer).
 fn path_field(
     ui: &mut egui::Ui,
-    set: u32,
+    // Shapes can share a texture set, but not what is typed.
+    owner: (u64, u32),
     slot: usize,
     name: &str,
     text: &str,
     commit: &mut Option<String>,
 ) {
-    let id = egui::Id::unique(("meshes-edit-slot", set, slot));
+    let id = egui::Id::unique(("meshes-edit-slot", owner, slot));
     let mut buf = ui
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| text.to_string());

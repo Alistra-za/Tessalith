@@ -1192,6 +1192,9 @@ fn a_narrowed_window_gives_the_lists_width_back() {
         );
     };
     there_and_back(&mut h);
+    let saved =
+        |h: &Harness<'static, MeshesModel>| sdc_gui::layout::panel_width(&h.ctx, "meshes-tree");
+    assert_eq!(saved(&h), None, "nobody chose a width");
     let r = sdc_gui::ui::panel_ids::panel_rect(&h.ctx, "meshes-tree").unwrap();
     let mouse = |h: &mut Harness<'static, MeshesModel>, x: f32, press: Option<bool>| {
         let pos = eframe::egui::pos2(x, r.center().y);
@@ -1214,10 +1217,13 @@ fn a_narrowed_window_gives_the_lists_width_back() {
     let dragged = tree_width(&h);
     assert!((dragged - (r.width() - 90.0)).abs() < 12.0, "{dragged}");
     there_and_back(&mut h);
-    let saved = sdc_gui::layout::panel_width(&h.ctx, "meshes-tree").expect("saved");
+    // What is saved while the window is narrow is the chosen width.
+    h.set_size(eframe::egui::vec2(700.0, 800.0));
+    h.run_steps(4);
+    let kept = saved(&h).expect("saved");
     assert!(
-        (saved - dragged).abs() < 1.0,
-        "{saved} saved, {dragged} dragged"
+        (kept - dragged).abs() < 1.0,
+        "{kept} saved, {dragged} dragged"
     );
 }
 
