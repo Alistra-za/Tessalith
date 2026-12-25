@@ -4,7 +4,7 @@ For anyone opening a first folder: how it opens, what the header and the Setting
 
 ## Opening a folder
 
-A launch without a project opens the **Textures** start screen. Click **Open folder…**, choose **Open** → **Open folder…**, pick one from **Recent** (the last 10), or drag a folder onto the window; a dropped file opens its folder. Tessalith reads it recursively and plans the conversion; nothing is written to your textures.
+A launch without a project opens the **Textures** start screen. Click **Open folder…**, choose **Open** → **Open folder…**, pick one from **Recent** (the last 10), or drag a folder onto the window; a dropped file opens its folder. A **Recent** folder that can't be opened is grey, and a click on it says why and offers **Remove from Recent**. <!-- D:RJ6 --> A folder without a file Tessalith reads says so and lists the types. <!-- D:RJ7 --> Tessalith reads it recursively and plans the conversion; nothing is written to your textures.
 
 ![The start screen with two recent folders.](../img/gui/GUI-Main-Window/start-screen.png)
 

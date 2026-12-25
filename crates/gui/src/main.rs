@@ -78,10 +78,12 @@ fn main() -> eframe::Result {
     let saved = settings::settings_path()
         .map(|p| settings::GuiSettings::load(&p).0.layout)
         .unwrap_or_default();
-    let win = layout::initial_window(&saved, &layout::monitors());
+    let monitors = layout::monitors();
+    let win = layout::initial_window(&saved, &monitors);
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title(sdc_gui::PRODUCT_NAME)
         .with_inner_size(win.size)
+        .with_min_inner_size(layout::min_size(&monitors))
         .with_maximized(win.maximized);
     if let Some(p) = win.pos {
         viewport = viewport.with_position(p);

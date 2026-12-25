@@ -1,7 +1,7 @@
 //! GUI tweaks G1, Note AO: the set header's input name box. A text box with gray Tab completion, path segment
 //! selection and lists (Note FI17) and a ▾ list of known paths. Drawing only; the change is
 //! `AppModel::set_input_name`.
-use super::columns::{AMBER, RED};
+use super::columns::RED;
 use super::path_picker;
 use crate::look::Combo036 as _;
 use crate::model::input_name::{
@@ -478,7 +478,7 @@ pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bo
             let mut job = egui::text::LayoutJob::default();
             job.append(&t[..cut], 0.0, egui::TextFormat::simple(font.clone(), base));
             if cut < t.len() {
-                job.append(&t[cut..], 0.0, egui::TextFormat::simple(font.clone(), AMBER));
+                job.append(&t[cut..], 0.0, egui::TextFormat::simple(font.clone(), ui.visuals().warn_fg_color));
             }
             job.keep_trailing_whitespace = true;
             ui.fonts_mut(|f| f.layout_job(job))
@@ -819,7 +819,7 @@ pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bo
                 }
             }
             if let Some(e) = ui.data(|d| d.get_temp::<String>(err_id)) {
-                ui.colored_label(RED, e);
+                ui.colored_label(ui.visuals().error_fg_color, e);
             }
         });
         ui.data_mut(|d| d.insert_temp(slot_id, slot));

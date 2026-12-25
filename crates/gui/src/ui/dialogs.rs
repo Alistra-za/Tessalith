@@ -1,4 +1,5 @@
 //! Modal dialogs for `model.dialog` (M3a spec §2.1).
+use crate::model::recent::Fault;
 use crate::model::set_json_copy::{ticked, JsonRow};
 use crate::model::{AfterExport, AppModel, Dialog, DocKind};
 use eframe::egui;
@@ -19,6 +20,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
         Dialog::ExportRunning(action) => export_running(ctx, model, action),
         Dialog::ExternalChange(which) => external_change(ctx, model, which),
         Dialog::Error(msg) => error(ctx, model, &msg),
+        Dialog::FolderFault(p, fault) => folder_fault(ctx, model, &p, &fault),
         Dialog::CopySettings { from, to, fields } => copy_settings(ctx, model, &from, &to, fields),
         Dialog::CopySetJson {
             source,
@@ -498,6 +500,9 @@ fn confirm_reset_all(ctx: &egui::Context, model: &mut AppModel, keys: &[String])
 }
 
 /// Note FC5 (supersedes AG11/CE3's Enter = Save): Enter is Cancel, back to the app; Save and Don't save need a click.
+/// Shown while a clicked Recent folder has not answered (Note RJ6).
+pub(super) const LOOKING: &str = "Looking for the folder…";
+
 const UNSAVED_BUTTONS: [(&str, Role, bool); 3] = [
     ("Save", Role::Plain, true),
     ("Don't save", Role::Destructive, true),
@@ -610,6 +615,33 @@ fn error(ctx: &egui::Context, model: &mut AppModel, msg: &str) {
     }
 }
 
+/// Note RJ6: a folder that can't be opened, and why.
+fn folder_fault(ctx: &egui::Context, model: &mut AppModel, p: &std::path::Path, fault: &Fault) {
+    let listed = model.settings.recent.iter().any(|r| r == p);
+    let buttons = [
+        ("Remove from Recent", Role::Plain, true),
+        ("OK", Role::Default, true),
+    ];
+    let buttons = if listed { &buttons[..] } else { &buttons[1..] };
+    let (title, why) = match fault {
+        Fault::Gone => (
+            fault.text(),
+            "It was moved, renamed or deleted, or its drive isn't connected.",
+        ),
+        Fault::Other(e) => ("Can't open the folder", e.as_str()),
+    };
+    let (k, clicked) = dialog(ctx, "folder-fault", true, 420.0, title, buttons, |ui| {
+        ui.label(p.display().to_string());
+        ui.label(why);
+    });
+    if clicked.is_some() || k.cancel || k.enter {
+        model.dialog = None;
+        if listed && clicked == Some(0) {
+            model.remove_recent(p);
+        }
+    }
+}
+
 fn open_unsaved(ctx: &egui::Context, model: &mut AppModel, root: std::path::PathBuf) {
     let buttons = UNSAVED_BUTTONS;
     let (k, clicked) = dialog(
@@ -622,13 +654,17 @@ fn open_unsaved(ctx: &egui::Context, model: &mut AppModel, root: std::path::Path
         |ui| {
             ui.label("Your edits are not saved. Opening another folder would lose them.");
             files_hint(ui, model);
+            if model.recent.opening().is_some() {
+                ui.weak(LOOKING);
+            }
         },
     );
     if clicked == Some(0) {
-        model.resolve_open_unsaved(root, true);
+        model.answer_open_unsaved(ctx, root, true);
     } else if clicked == Some(1) {
-        model.resolve_open_unsaved(root, false);
+        model.answer_open_unsaved(ctx, root, false);
     } else if clicked == Some(2) || k.cancel || k.enter {
+        model.recent.cancel_click();
         model.dialog = None;
     }
 }

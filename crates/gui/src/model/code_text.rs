@@ -153,6 +153,16 @@ pub fn row_class(code: Code) -> RowClass {
     }
 }
 
+/// Note RJ3: a warning's message as the window shows it. The engine's advice for an unknown suffix is a command-line
+/// flag; here the type is set on the texture.
+pub fn window_message(w: &engine::codes::Warning) -> &str {
+    if w.message == engine::policy::UNKNOWN_SUFFIX {
+        "Unknown suffix: set its type"
+    } else {
+        &w.message
+    }
+}
+
 /// Review E2: the sentence of a Note-class warning's row, which says why the output is fine; the engine message
 /// for any other code, and for a Note whose message or `data` does not give what the sentence needs.
 pub fn note_sentence(w: &engine::codes::Warning) -> String {

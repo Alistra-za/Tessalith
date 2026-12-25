@@ -282,6 +282,9 @@ pub fn draw_with_scan(
     // The 2D | 3D switch (AB4, AG78): in 3D the set's 3D view takes the centre in place of the set editor's body.
     let three_d = state.set3d.enabled && set_preview::wanted(model);
     let selection_in_front = model.centre_front() == CentreTab::Selection;
+    let window_clip = ui.clip_rect();
+    // Note RJ8: a column's own height can be more than a small window has left, and its line is painted by this `ui`.
+    ui.set_clip_rect(window_clip.intersect(ui.available_rect_before_wrap()));
     // A11: no columns until a folder is open. Note JI7: nothing is drawn at the window's right edge in any state.
     if model.root.is_some() {
         let (thumbs, drops, cmds) = (&mut state.thumbs, &mut state.drops, &mut state.slot_cmds);
@@ -332,6 +335,7 @@ pub fn draw_with_scan(
         );
     }
     let c = egui::CentralPanel::default().show(ui, |ui| centre(ui, model, state, three_d));
+    ui.set_clip_rect(window_clip);
     ui.ctx()
         .data_mut(|d| d.insert_temp(centre_id(), c.response.rect));
     // Folders (or files, which stand for their folder) dropped anywhere but on a slot card open like Open folder
@@ -538,26 +542,37 @@ pub fn no_project_banner(ui: &mut egui::Ui, model: &mut AppModel) {
 fn start_screen(ui: &mut egui::Ui, model: &mut AppModel) {
     let mut open = None;
     let mut pick = false;
-    ui.vertical_centered(|ui| {
-        ui.add_space((ui.available_height() / 3.0).max(0.0));
-        ui.label(egui::RichText::new(model.empty_hint()).heading());
-        ui.add_space(12.0);
-        let b = egui::Button::new(egui::RichText::new("Open folder…").size(18.0))
-            .min_size(egui::vec2(240.0, 44.0))
-            .fill(ui.visuals().selection.bg_fill);
-        pick = crate::model::picker::button(ui, &model.picker, b);
-        if !model.settings.recent.is_empty() {
-            ui.add_space(16.0);
-            ui.weak("Recent");
-            for p in &model.settings.recent {
-                if ui.link(p.display().to_string()).clicked() {
-                    open = Some(p.clone());
+    ui.spacing_mut().scroll = crate::look::thin_scroll();
+    let room = ui.available_height();
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space((room / 3.0).max(0.0));
+                ui.label(egui::RichText::new(model.empty_hint()).heading());
+                ui.add_space(12.0);
+                let b = egui::Button::new(egui::RichText::new("Open folder…").size(18.0).strong())
+                    .min_size(egui::vec2(240.0, 44.0))
+                    .fill(ui.visuals().selection.bg_fill);
+                pick = crate::model::picker::button(ui, &model.picker, b);
+                if !model.settings.recent.is_empty() {
+                    ui.add_space(16.0);
+                    ui.weak("Recent");
+                    model.look_for_recent(ui.ctx());
+                    for p in &model.settings.recent {
+                        let r = ui.link(header::recent_text(model, p));
+                        if header::recent_hover(model, p, r).clicked() {
+                            open = Some(p.clone());
+                        }
+                    }
+                    if model.recent.opening().is_some() {
+                        ui.weak(dialogs::LOOKING);
+                    }
                 }
-            }
-        }
-        ui.add_space(16.0);
-        ui.weak("Or drag a folder onto the window.");
-    });
+                ui.add_space(16.0);
+                ui.weak("Or drag a folder onto the window.");
+            })
+        });
     if pick {
         model.pick(
             ui.ctx(),
@@ -566,7 +581,38 @@ fn start_screen(ui: &mut egui::Ui, model: &mut AppModel) {
         );
     }
     if let Some(p) = open {
-        model.request_open(p);
+        model.open_recent(ui.ctx(), p);
+    }
+}
+
+/// Note RJ7: the file types Tessalith converts. Krita and OpenRaster files are found but refused (Note FM).
+static READ_TYPES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let types: Vec<_> = std::iter::once("dds")
+        .chain(engine::discover::IMAGE_EXTS)
+        .filter(|t| !["kra", "ora"].contains(t))
+        .map(str::to_uppercase)
+        .collect();
+    format!("Tessalith reads {}.", types.join(", "))
+});
+
+/// Note RJ7: the centre of a folder with nothing in it that Tessalith reads.
+fn empty_folder(ui: &mut egui::Ui, model: &mut AppModel) {
+    let Some(root) = &model.root else { return };
+    let mut pick = false;
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() / 3.0).max(0.0));
+        ui.label(format!("No textures in {}.", root.display()));
+        ui.weak(READ_TYPES.as_str());
+        ui.add_space(12.0);
+        let b = egui::Button::new("Open another folder…");
+        pick = crate::model::picker::button(ui, &model.picker, b);
+    });
+    if pick {
+        model.pick(
+            ui.ctx(),
+            PickerPurpose::OpenFolder,
+            model.open_folder_spec(),
+        );
     }
 }
 
@@ -685,6 +731,7 @@ fn centre(ui: &mut egui::Ui, model: &mut AppModel, state: &mut State, three_d: b
                 set_preview::draw(ui, model, &mut state.set3d);
             }
         }
+        Selection::None if model.folder_empty() => empty_folder(ui, model),
         Selection::None => {
             ui.centered_and_justified(|ui| ui.label("Select a texture or a set."));
         }

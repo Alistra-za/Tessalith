@@ -241,7 +241,7 @@ fn control_w(ui: &egui::Ui) -> f32 {
 }
 
 fn hint(ui: &mut egui::Ui, text: &str) {
-    ui.add(egui::Label::new(egui::RichText::new(text).small().weak()).truncate());
+    ui.add(egui::Label::new(egui::RichText::new(text).small()).truncate());
 }
 
 /// A small Reset button named `name` with `hover`, off with `ro`'s reason; the texture panel's Helper row uses it too.

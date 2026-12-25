@@ -22,9 +22,7 @@ fn type_row(ui: &mut egui::Ui, st: Subtype, selected: bool, label: &str) -> egui
     let mut text = egui::text::LayoutJob::default();
     for span in [
         egui::RichText::new(format!("{label}\n")),
-        egui::RichText::new(type_info(st).description)
-            .small()
-            .weak(),
+        egui::RichText::new(type_info(st).description).small(),
     ] {
         span.append_to(
             &mut text,

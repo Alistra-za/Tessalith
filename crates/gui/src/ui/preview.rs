@@ -324,7 +324,7 @@ fn toolbar_row(
 }
 
 fn caption_label(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).small().weak());
+    ui.label(RichText::new(text).small());
 }
 
 /// Heatmap, Lens, Tile 3×3, the cube's face labels, Fit, 1:1 and, while a pane is tone-mapped, the exposure.
@@ -513,11 +513,7 @@ fn notes(
                 }
             }
             None => {
-                ui.label(
-                    RichText::new("Point at the picture for the texel readout")
-                        .small()
-                        .weak(),
-                );
+                ui.label(RichText::new("Point at the picture for the texel readout").small());
             }
         }
     });
@@ -554,7 +550,7 @@ fn legend(ui: &mut egui::Ui, full_scale: &mut f32, label: &str, updating: bool) 
     const STEPS: usize = 32;
     ui.horizontal(|ui| {
         if updating {
-            ui.label(RichText::new(format!("{label} updating…")).small().weak());
+            ui.label(RichText::new(format!("{label} updating…")).small());
         } else {
             ui.label(RichText::new(label).small());
         }

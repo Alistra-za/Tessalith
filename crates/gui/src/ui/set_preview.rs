@@ -10,7 +10,6 @@ use crate::model::set_preview::{
 };
 use crate::model::sets::SetView;
 use crate::model::AppModel;
-use crate::ui::status::{AMBER, RED};
 use eframe::egui;
 use render3d::ShapeStatus;
 use std::fmt::Write as _;
@@ -128,23 +127,23 @@ pub fn draw(ui: &mut egui::Ui, m: &mut AppModel, s: &mut SetPreview) {
                     .on_hover_text(&line);
             }
             if !simulated {
-                ui.colored_label(AMBER, NEEDS_CS);
+                ui.colored_label(ui.visuals().warn_fg_color, NEEDS_CS);
             }
             if grass {
-                ui.colored_label(AMBER, GRASS_APPROX);
+                ui.colored_label(ui.visuals().warn_fg_color, GRASS_APPROX);
             }
             if s.stopped {
-                ui.colored_label(AMBER, WAITS_FOR_PLAN);
+                ui.colored_label(ui.visuals().warn_fg_color, WAITS_FOR_PLAN);
             } else if s.enc.paused {
-                ui.colored_label(AMBER, WAITS_FOR_EXPORT);
+                ui.colored_label(ui.visuals().warn_fg_color, WAITS_FOR_EXPORT);
             }
             if let Candidates::Error(e) = &s.candidates {
-                ui.colored_label(RED, e);
+                ui.colored_label(ui.visuals().error_fg_color, e);
             }
             members(ui, s, view, true);
             shapes(ui, s, true);
             for n in &s.notices {
-                ui.colored_label(AMBER, n);
+                ui.colored_label(ui.visuals().warn_fg_color, n);
             }
             crate::ui::viewport3d::warnings(ui, &mut s.v3);
         });
@@ -301,8 +300,10 @@ fn members(ui: &mut egui::Ui, s: &SetPreview, view: Option<&SetView>, attention:
                 let _ = write!(text, " · last {:.0} ms", e.ms);
             }
             let draw_status = |ui: &mut egui::Ui| match &m.state {
-                EncState::Failed(_) => ui.colored_label(RED, text),
-                EncState::Stale(_) | EncState::Blocked(_) => ui.colored_label(AMBER, text),
+                EncState::Failed(_) => ui.colored_label(ui.visuals().error_fg_color, text),
+                EncState::Stale(_) | EncState::Blocked(_) => {
+                    ui.colored_label(ui.visuals().warn_fg_color, text)
+                }
                 _ => ui.label(text),
             };
             if m.state.rdo_notice().is_some() {
@@ -363,7 +364,10 @@ fn shapes(ui: &mut egui::Ui, s: &SetPreview, attention: bool) {
                 } else {
                     ""
                 };
-                ui.colored_label(RED, format!("{}: shader failed: {error}{kept}", i.name));
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    format!("{}: shader failed: {error}{kept}", i.name),
+                );
             }
             ShapeStatus::Pending { .. } if !attention => {
                 ui.label(format!("{}: compiling…", i.name));
@@ -388,12 +392,12 @@ fn shapes(ui: &mut egui::Ui, s: &SetPreview, attention: bool) {
         for r in rows {
             match &r.outcome {
                 Outcome::Skip(_) | Outcome::Crash(_) => {
-                    ui.colored_label(RED, r.text());
+                    ui.colored_label(ui.visuals().error_fg_color, r.text());
                 }
                 Outcome::Patched { badges } => {
                     ui.label(r.text());
                     for b in badges {
-                        ui.colored_label(AMBER, badge_text(b));
+                        ui.colored_label(ui.visuals().warn_fg_color, badge_text(b));
                     }
                 }
                 Outcome::NoMatch | Outcome::Plain => {

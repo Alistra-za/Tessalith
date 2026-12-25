@@ -1,17 +1,16 @@
 //! Item 20 (DECISIONS AG112-AG114): the toasts at the bottom right and the Messages tab. The toasts are drawn once a
 //! frame by `SdcApp` for both views; the store is `model::messages`.
-use super::status::{AMBER, RED};
 use crate::model::messages::{EntryAction, Severity, Toast, ToastAction};
 use crate::model::AppModel;
 use eframe::egui;
 use std::collections::HashSet;
 use std::time::Instant;
 
-fn color(s: Severity) -> Option<egui::Color32> {
+fn color(s: Severity, v: &egui::Visuals) -> Option<egui::Color32> {
     match s {
         Severity::Info => None,
-        Severity::Warning => Some(AMBER),
-        Severity::Error => Some(RED),
+        Severity::Warning => Some(v.warn_fg_color),
+        Severity::Error => Some(v.error_fg_color),
     }
 }
 
@@ -59,7 +58,7 @@ pub fn draw_at(ctx: &egui::Context, model: &mut AppModel, now: Instant) {
                 ui.set_max_width(360.0);
                 for t in &toasts {
                     let r = egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        let text = |ui: &mut egui::Ui| match color(t.severity) {
+                        let text = |ui: &mut egui::Ui| match color(t.severity, ui.visuals()) {
                             Some(c) => ui.colored_label(c, &t.text),
                             None => ui.label(&t.text),
                         };
@@ -128,7 +127,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         for e in model.messages.entries().rev() {
             ui.horizontal_wrapped(|ui| {
                 ui.weak(&e.time);
-                match color(e.severity) {
+                match color(e.severity, ui.visuals()) {
                     Some(c) => ui.colored_label(c, e.severity.label()),
                     None => ui.label(e.severity.label()),
                 };

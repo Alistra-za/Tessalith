@@ -775,14 +775,30 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
     }
 }
 
+/// The actions with a key and their shortcut texts, as the F1 sheet lists them.
+static SHEET: std::sync::LazyLock<Vec<(&'static Action, String)>> =
+    std::sync::LazyLock::new(|| {
+        let keyed = actions().iter().filter(|a| !a.keys.is_empty());
+        keyed.map(|a| (a, keys_text(a.id))).collect()
+    });
+
 /// The F1 sheet: every action with a key, by area.
 fn sheet(ctx: &egui::Context, model: &mut AppModel) {
     let mut close = false;
     let k = super::dialogs::modal_keys(ctx, "keys-sheet", true, false, |ui| {
         ui.heading("Keyboard shortcuts");
+        ui.spacing_mut().scroll = crate::look::thin_scroll();
         egui::ScrollArea::vertical()
             .max_height(520.0)
             .show(ui, |ui| {
+                // Note RJ1: each section is its own grid, so the longest key of all (the font is monospaced) sets the
+                // column of each.
+                let mono = egui::TextStyle::Monospace.resolve(ui.style());
+                let longest = SHEET
+                    .iter()
+                    .map(|(_, k)| k)
+                    .max_by_key(|k| k.chars().count());
+                let keys_w = longest.map_or(0.0, |k| super::text_width(ui, k, &mono));
                 for area in Area::ALL {
                     ui.add_space(6.0);
                     ui.label(egui::RichText::new(area.title()).strong());
@@ -790,11 +806,11 @@ fn sheet(ctx: &egui::Context, model: &mut AppModel) {
                         .num_columns(2)
                         .striped(true)
                         .show(ui, |ui| {
-                            for a in actions()
-                                .iter()
-                                .filter(|a| a.area == area && !a.keys.is_empty())
-                            {
-                                ui.monospace(keys_text(a.id));
+                            for (a, keys) in SHEET.iter().filter(|(a, _)| a.area == area) {
+                                ui.horizontal(|ui| {
+                                    ui.set_min_width(keys_w);
+                                    ui.monospace(keys);
+                                });
                                 ui.label(a.label);
                                 ui.end_row();
                             }

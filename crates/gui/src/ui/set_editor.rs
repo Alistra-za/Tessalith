@@ -1,6 +1,6 @@
 //! The set editor (M3b spec §4): one scrolling column (Note FB2), the name box, the slot rows (layout v2 A2) at full
 //! width, then the Material / Also export tabs and groups. Drawing only: every change is a model call, made after drawing.
-use super::columns::{border_of, bulk_menu, status_text, AMBER, RED};
+use super::columns::{border_of, bulk_menu, status_colour, status_word, AMBER};
 use super::sets_column::{DropState, Pending, SlotNote};
 use super::settings_panel::{alpha_choice, RESIZE_OPTIONS};
 use super::slot_commands::SlotCmdState;
@@ -443,7 +443,7 @@ fn head(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, view: View) {
                 }
                 (Some(_), _) => {}
                 (_, Some(e)) => {
-                    ui.colored_label(RED, e);
+                    ui.colored_label(ui.visuals().error_fg_color, e);
                 }
                 _ => {
                     ui.weak("");
@@ -457,7 +457,7 @@ fn head(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, view: View) {
         ui.horizontal_wrapped(|ui| {
             if model.renames_outputs(v) {
                 ui.colored_label(
-                    AMBER,
+                    ui.visuals().warn_fg_color,
                     format!("Output name {n:?} is ignored on a PBR set; use Rename"),
                 );
             } else {
@@ -476,7 +476,7 @@ fn head(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, view: View) {
     {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(
-                AMBER,
+                ui.visuals().warn_fg_color,
                 format!(
                     "⚠ Delete section {} deletes this set's shapes: {}",
                     h.section + 1,
@@ -774,7 +774,7 @@ fn file_drop(model: &mut AppModel, drops: &mut DropState, set: &str, slot: SlotK
 fn slot_note(ui: &mut egui::Ui, drops: &DropState, set: &str) {
     if let Some(n) = drops.slot_note.as_ref().filter(|n| n.set == set) {
         if n.error {
-            ui.colored_label(RED, &n.text);
+            ui.colored_label(ui.visuals().error_fg_color, &n.text);
         } else {
             ui.weak(&n.text);
         }
@@ -791,12 +791,15 @@ fn under_grid(ui: &mut egui::Ui, v: &SetView) {
         recipe(ui, r);
     }
     for m in &v.missing {
-        ui.colored_label(AMBER, format!("no file matches {}", m.text()));
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!("no file matches {}", m.text()),
+        );
     }
 }
 
 fn recipe(ui: &mut egui::Ui, r: &RecipeReport) {
-    let (word, color) = status_text(r.status);
+    let (word, color) = (status_word(r.status), status_colour(r.status, ui.visuals()));
     let file = r.output.rsplit('/').next().unwrap_or(&r.output);
     let line = egui::RichText::new(format!("{file}: {word}"));
     ui.label(match color {
@@ -804,7 +807,7 @@ fn recipe(ui: &mut egui::Ui, r: &RecipeReport) {
         None => line,
     });
     if let Some(reason) = &r.reason {
-        ui.label(egui::RichText::new(reason).small().weak());
+        ui.label(egui::RichText::new(reason).small());
     }
     for (name, p) in ["R", "G", "B", "A"].iter().zip(&r.channels) {
         if !p.is_empty() {
@@ -866,7 +869,7 @@ fn rows(
                     if text.is_empty() {
                         ui.allocate_space(egui::Vec2::ZERO);
                     } else {
-                        ui.label(egui::RichText::new(text).small().weak());
+                        ui.label(egui::RichText::new(text).small());
                     }
                 };
                 head(ui, "Slot");
@@ -1258,7 +1261,7 @@ fn row(
                     (s, _) => s,
                 };
                 if let Some(s) = line {
-                    ui.add(egui::Label::new(egui::RichText::new(s).small().weak()).truncate());
+                    ui.add(egui::Label::new(egui::RichText::new(s).small()).truncate());
                 }
                 if matches!(shown, SlotShown::Cleared { .. }) {
                     let off = slot.game_slot().and_then(|n| model.slot_command_off(v, n));
@@ -1808,7 +1811,7 @@ fn linked_cell(
                 // in what the separator leaves of the half.
                 ui.horizontal(|ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                    let sep = egui::RichText::new(" · ").small().weak();
+                    let sep = egui::RichText::new(" · ").small();
                     let sep_w = egui::WidgetText::from(sep.clone())
                         .into_galley(
                             ui,
@@ -1869,8 +1872,7 @@ fn linked_cell(
                     egui::RichText::new(format!(
                         "{own} still converts to DDS. The JSON uses the linked file for slot {n}."
                     ))
-                    .small()
-                    .weak(),
+                    .small(),
                 )
                 .truncate(),
             )
@@ -1894,9 +1896,7 @@ fn cleared_cell(
 ) {
     ui.add(
         egui::Label::new(
-            egui::RichText::new("Left out of the JSON: you cleared this slot.")
-                .small()
-                .weak(),
+            egui::RichText::new("Left out of the JSON: you cleared this slot.").small(),
         )
         .truncate(),
     );
@@ -2565,7 +2565,7 @@ fn clash_rows(
         .collect();
     let names: Vec<&str> = both.iter().map(|i| i.name.as_str()).collect();
     ui.colored_label(
-        RED,
+        ui.visuals().error_fg_color,
         format!(
             "{} both use slot {}: remove one",
             names.join(" and "),

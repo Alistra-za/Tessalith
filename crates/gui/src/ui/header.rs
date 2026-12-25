@@ -105,6 +105,7 @@ pub fn draw(
     model: &mut AppModel,
     mut scan: Option<&mut crate::model::meshes::MeshesModel>,
 ) {
+    model.poll_recent();
     set_title(ui.ctx(), window_title(model));
     super::panel_ids::top(ui, "header").show(ui, |ui| {
         // AG126: the row wraps in a narrow window instead of drawing controls on top of each other. A group that is one
@@ -710,8 +711,10 @@ fn open_menu(ui: &mut egui::Ui, model: &mut AppModel) {
         if model.settings.recent.is_empty() {
             ui.add_enabled(false, egui::Button::new("No recent folders"));
         }
+        model.look_for_recent(ui.ctx());
         for p in &model.settings.recent {
-            if ui.button(p.display().to_string()).clicked() {
+            let r = ui.button(recent_text(model, p));
+            if recent_hover(model, p, r).clicked() {
                 open = Some(p.clone());
                 ui.close();
             }
@@ -725,7 +728,28 @@ fn open_menu(ui: &mut egui::Ui, model: &mut AppModel) {
         );
     }
     if let Some(p) = open {
-        model.request_open(p);
+        model.open_recent(ui.ctx(), p);
+    }
+}
+
+/// Note RJ6: a Recent folder's path, weak once it is known that it can't be opened.
+pub(super) fn recent_text(model: &AppModel, p: &std::path::Path) -> egui::RichText {
+    let text = egui::RichText::new(p.display().to_string());
+    if model.recent.fault(p).is_some() {
+        text.weak()
+    } else {
+        text
+    }
+}
+
+pub(super) fn recent_hover(
+    model: &AppModel,
+    p: &std::path::Path,
+    r: egui::Response,
+) -> egui::Response {
+    match model.recent.fault(p) {
+        Some(f) => r.on_hover_text(f.text()),
+        None => r,
     }
 }
 
@@ -1180,7 +1204,7 @@ fn status(ui: &mut egui::Ui, model: &mut AppModel) {
         });
         if let Some(b) = model.banner.clone() {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(super::status::AMBER, format!("⚠ {b}"));
+                ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {b}"));
                 if model.project.is_some() && ui.button("Reload").clicked() {
                     model.request_reload();
                 }

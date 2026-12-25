@@ -1,5 +1,5 @@
 //! Export and its report (M3a spec §2.5, §2.6, §5.5).
-use super::bottom::open_export_warnings;
+use super::bottom::{open_export_warnings, rows_with_open_warnings};
 use super::export_scope::ExportScope;
 use super::review::JsonKind;
 use super::AppModel;
@@ -1327,6 +1327,9 @@ impl FileFilter {
     }
 }
 
+/// The revisions of the export, the items and the intended marks.
+type RowRevs = (u64, u64, u64);
+
 /// The visible row indices depend on the filter, the export, the live items and their intended marks.
 #[derive(Default)]
 pub struct FilesIndex {
@@ -1334,6 +1337,10 @@ pub struct FilesIndex {
     indices: Vec<usize>,
     /// How many times the filter was computed (tests).
     pub computed: u32,
+    /// The rows `counts` last found (failed, with open warnings, both), under `key` without its filter.
+    counts: Option<(RowRevs, [usize; 3])>,
+    /// How many times the counts were computed (tests).
+    pub counted: u32,
 }
 
 impl FilesIndex {
@@ -1351,6 +1358,30 @@ impl FilesIndex {
             self.key = Some(key);
         }
         self.indices.len()
+    }
+
+    /// Note RJ2: how many rows a click on each filter (failed, with open warnings) would list beside `f`'s other one;
+    /// for a filter that is on, how many it lists (HP4). `None` while there is no row (Note FI14: no counts of nothing
+    /// before an export).
+    pub fn counts(&mut self, m: &AppModel, f: FileFilter) -> Option<(usize, usize)> {
+        if m.export.rows.is_empty() {
+            return None;
+        }
+        let key = (m.export.revision, m.items_rev(), m.doc_rev());
+        let [failed, warned, both] = match self.counts {
+            Some((k, n)) if k == key => n,
+            _ => {
+                self.counted += 1;
+                let failed = m.export.rows.iter().filter(|r| r.state.is_failed()).count();
+                let (warned, both) = rows_with_open_warnings(m);
+                self.counts = Some((key, [failed, warned, both]));
+                [failed, warned, both]
+            }
+        };
+        Some((
+            if f.has_warnings { both } else { failed },
+            if f.failed_only { both } else { warned },
+        ))
     }
 
     /// The `i`th row that passes `f`; call [`Self::len`] first in the frame.
