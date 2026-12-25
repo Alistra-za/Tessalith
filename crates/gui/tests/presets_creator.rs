@@ -1421,6 +1421,62 @@ fn an_edit_of_a_listed_setting_keeps_its_other_entries() {
     );
 }
 
+/// Note RC7: an edit in a list names its settings and keeps the others as written, each with its comments.
+#[test]
+fn an_edit_of_a_list_keeps_the_other_settings_as_written() {
+    use PresetCategory::Color;
+    let list = r#"mips = [
+    'full', 'tent', 'wrap', false, # no ringing
+    # Leave this one alone
+    0x04, # four is enough
+    'renormalize', 'renormalize',
+    2.50e-1, true, 'auto', # last
+]
+"#;
+    let named = r#"mips = {
+    levels = 3, filter = 'tent', edge = 'wrap', anti_ringing = false, # no ringing
+    # Leave this one alone
+    kaiser_width = 0x04, # four is enough
+    normal = 'renormalize', normal_base = 'renormalize',
+    bake_clamp = 2.50e-1, variance_bake = true, coverage = 'auto', # last
+}
+"#;
+    let filters = "mips.alpha_filter = [\n    'tent', # leaves\n    'kaiser', # glass\n]\n";
+    let text = |filters: &str, mips: &str| {
+        format!("schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n[categories.color]\n{filters}[subtypes.glow]\n{mips}")
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = opened(d.path(), &text(filters, list));
+    let save = |pm: &mut PresetsModel| std::fs::read_to_string(pm.save().expect("saved")).unwrap();
+
+    pm.set_field(Subtype::Glow, "mips.levels", json!(3));
+    assert_eq!(save(&mut pm), text(filters, named));
+    // Without a comma after the last one.
+    let bare = |t: &str| text("", &t.replace("'auto', # last", "'auto'"));
+    let other = tempfile::tempdir().unwrap();
+    let mut shown = opened(other.path(), &bare(list));
+    shown.set_field(Subtype::Glow, "mips.levels", json!(3));
+    assert_eq!(save(&mut shown), bare(named));
+
+    pm.set_category_field(Color, "mips.alpha_filter.blend", json!("box"));
+    let edited =
+        "mips.alpha_filter = {\n    cutout = 'tent', # leaves\n    blend = \"box\", # glass\n}\n";
+    assert_eq!(save(&mut pm), text(edited, named));
+
+    // A new setting comes after the comment of the last one, and a reset one leaves its neighbour's.
+    pm.set_category_field(Color, "mips.alpha_filter.cutout_blend", json!("tent"));
+    pm.clear_field(Subtype::Glow, "mips.normal");
+    let saved = save(&mut pm);
+    let more = "blend = \"box\", # glass\n    cutout_blend = \"tent\",";
+    assert!(saved.contains(more), "{saved}");
+    let width = "    # Leave this one alone\n    kaiser_width = 0x04, # four is enough\n";
+    assert!(
+        saved.contains(width) && !saved.contains("normal = "),
+        "{saved}"
+    );
+    assert_eq!(pm.status(), &Ok(()));
+}
+
 /// Note RC6: a changed value keeps the comments at it, and so do the settings around it.
 #[test]
 fn a_changed_value_keeps_its_comments() {

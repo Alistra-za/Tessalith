@@ -2,7 +2,7 @@
 use crate::codes::{Code, Warning};
 use crate::config::*;
 use crate::config_clean::{
-    clean_retired, judge, name_lists, named_list, typed_config, typed_preset, ChoiceId, Origin,
+    clean_retired, judge, name_json_mips, name_lists, typed_config, typed_preset, ChoiceId, Origin,
     Skipped,
 };
 use crate::group::SUFFIXES;
@@ -537,9 +537,7 @@ pub(crate) fn file_entry(
         .ok_or_else(|| bad("expected a table".into()))?;
     // A re-plan gives the entry as the document has it.
     if let Some(mips) = obj.get_mut("mips") {
-        if let Some(named) = named_list("mips", mips) {
-            *mips = named;
-        }
+        name_json_mips(mips);
     }
     if let Some(a) = obj.remove("allow") {
         let list = a

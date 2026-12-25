@@ -1099,6 +1099,8 @@ impl ProjectDoc {
         for (n, key) in path[..path.len() - 1].iter().enumerate() {
             match item.get(key) {
                 Some(i) if i.is_table_like() => item = i,
+                // An edit names its settings (Note RC7).
+                Some(i) if named_keys(key, i).is_some() => return None,
                 Some(i) if !i.is_none() => return Some(path[..=n].join(".")),
                 _ => return None,
             }
@@ -1571,8 +1573,13 @@ impl ProjectDoc {
         let mut homeless = String::new();
         let written = (|| {
             let mut t = self.entry_mut_as(key, resolve)?;
-            if path.first() == Some(&"mips") {
-                name_mips(t);
+            if let [table] = path {
+                name_list(t, table);
+                let inline = t.get_mut(table).and_then(Item::as_inline_table_mut);
+                if let Some(t) = inline.filter(|t| !t.contains_key(last)) {
+                    set_key(t, last, v);
+                    return Some(());
+                }
             }
             for part in path {
                 t = sub_table(t, part, dotted_table)?;
@@ -1631,7 +1638,7 @@ impl ProjectDoc {
         if let Some(t) =
             entry.filter(|t| field.starts_with("mips.") && field_value(*t, field).is_some())
         {
-            name_mips(t);
+            name_list(t, "mips");
         }
         if own {
             self.take_own(&path, 1)
@@ -2230,12 +2237,44 @@ fn listed_mips(entry: &dyn TableLike) -> Option<Json> {
     engine::config_clean::named_list("mips", &toml_to_json(mips)?)
 }
 
-/// Writes `t`'s `mips` by name where it is such a list, so that an edit of one setting in it keeps the others.
-fn name_mips(t: &mut dyn TableLike) {
-    let named = listed_mips(t).and_then(|v| toml::Value::try_from(v).ok());
-    let doc = named.and_then(|v| format!("mips = {v}").parse::<DocumentMut>().ok());
-    if let Some(Ok(v)) = doc.and_then(|mut d| Some(d.remove("mips")?.into_value())) {
-        set_value(t, "mips", v);
+/// The names of the settings in `item`, where it is a mip setting `key` written as a list (Note RC7).
+fn named_keys(key: &str, item: &Item) -> Option<&'static [&'static str]> {
+    let field = match key {
+        "mips" => key,
+        "alpha_filter" => "mips.alpha_filter",
+        _ => return None,
+    };
+    let list = item.is_array().then(|| toml_to_json(item))??;
+    engine::config_clean::list_keys(field, &list)
+}
+
+/// Writes `t`'s mip setting `key` by name where it is such a list, so that an edit of one setting in it keeps the others:
+/// each keeps its spelling and the text around it, comments included.
+pub(crate) fn name_list(t: &mut dyn TableLike, key: &str) {
+    let Some(item) = t.get_mut(key) else { return };
+    let (Some(keys), Some(list)) = (named_keys(key, item), item.as_array()) else {
+        return;
+    };
+    fn text(raw: Option<&RawString>) -> &str {
+        raw.and_then(RawString::as_str).unwrap_or_default()
+    }
+    let settings = keys.iter().zip(list).map(|(key, v)| {
+        let (before, after) = (text(v.decor().prefix()), text(v.decor().suffix()));
+        let before = if before.is_empty() { " " } else { before };
+        format!("{before}{key} = {}{after}", bare_text(v))
+    });
+    let settings: Vec<String> = settings.collect();
+    let comma = if list.trailing_comma() { "," } else { "" };
+    let end = text(Some(list.trailing()));
+    let mut named = format!("v = {{{}{comma}{end}", settings.join(","));
+    if !named.ends_with(char::is_whitespace) {
+        named.push(' ');
+    }
+    named.push('}');
+    let doc = named.parse::<DocumentMut>().ok();
+    if let Some(Ok(mut v)) = doc.and_then(|mut d| Some(d.remove("v")?.into_value())) {
+        *v.decor_mut() = list.decor().clone();
+        *item = Item::Value(v);
     }
 }
 
@@ -2396,8 +2435,12 @@ fn left_by(gone: &Value, before: &str) -> Option<String> {
 
 /// [`set_value`] in an inline table that is edited in place. A new key gets a line of its own in a table written so, and the
 /// comment beside the last one stays there.
-pub(crate) fn set_key(t: &mut InlineTable, key: &str, v: Value) {
+pub(crate) fn set_key(t: &mut InlineTable, key: &str, mut v: Value) {
     let new = !t.contains_key(key);
+    if new && t.trailing_comma() {
+        // Else it gets the blank that belongs before a closing brace.
+        *v.decor_mut() = Decor::new(" ", "");
+    }
     let prefix = |k: &toml_edit::Key| Some(k.leaf_decor().prefix()?.as_str()?.to_owned());
     let first = t.iter().next().and_then(|(k, _)| prefix(t.key(k)?));
     let indent = first.and_then(|p| Some(p.rsplit_once('\n')?.1.to_owned()));
@@ -3022,5 +3065,53 @@ mod tests {
         assert_eq!(fields["mips.kaiser_width"], json!(4));
         assert!(fields.len() == 9 && !fields.contains_key("mips.filter"));
         assert!(p.f.doc.to_string().contains("# mine"), "{}", p.f.doc);
+    }
+
+    /// Note RC7: an edit in a list names its settings and keeps the others as written, each with its comments.
+    #[test]
+    fn an_edit_of_a_listed_mips_keeps_the_other_settings_as_written() {
+        let list = r#"mips = [
+    'full', 'tent', 'wrap', false, # no ringing
+    # Leave this one alone
+    0x04, # four is enough
+    'renormalize', 'renormalize',
+    2.50e-1, true, 'auto', # last
+]
+"#;
+        let named = r#"mips = {
+    levels = 3, filter = 'tent', edge = 'wrap', anti_ringing = false, # no ringing
+    # Leave this one alone
+    kaiser_width = 0x04, # four is enough
+    normal = 'renormalize', normal_base = 'renormalize',
+    bake_clamp = 2.50e-1, variance_bake = true, coverage = 'auto', # last
+}
+"#;
+        let d = tempfile::tempdir().unwrap();
+        let head = "[files.\"a/rock.png\"]\n";
+        std::fs::write(d.path().join("sdc.toml"), format!("{head}{list}")).unwrap();
+        let key = "a/rock.png";
+        let mut p = ProjectDoc::open(d.path());
+        p.set_file_value(key, "mips.levels", &json!(3));
+        assert_eq!(p.text(), format!("{head}{named}"));
+
+        // Without a comma after the last one.
+        let [list, named] = [list, named].map(|t| t.replace("'auto', # last", "'auto'"));
+        std::fs::write(d.path().join("sdc.toml"), format!("{head}{list}")).unwrap();
+        let mut bare = ProjectDoc::open(d.path());
+        bare.set_file_value(key, "mips.levels", &json!(3));
+        assert_eq!(bare.text(), format!("{head}{named}"));
+
+        p.set_file_value(key, "mips.coverage_rank", &json!("tent"));
+        p.clear_file_value(key, "mips.normal");
+        let text = p.text();
+        let more = "coverage = 'auto', # last\n    coverage_rank = \"tent\",\n}\n";
+        assert!(text.contains(more), "{text}");
+        // A removal puts the comment it moves right after the comma.
+        let width = "    # Leave this one alone\n    kaiser_width = 0x04,# four is enough\n";
+        assert!(
+            text.contains(width) && !text.contains("normal = "),
+            "{text}"
+        );
+        assert_eq!(p.file_value(key, "mips.coverage"), Some(json!("auto")));
     }
 }

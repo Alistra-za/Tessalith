@@ -8,6 +8,7 @@ use super::fields::{
     BC3_SEARCH, EFFORT_FIELDS,
 };
 use super::labels::{bc3_custom_label, effort_choice};
+use crate::project::{name_list, remove_key, set_key};
 use engine::config::{AlphaPolicy, Category, MipFilter, PresetCategory, Profile, Subtype, Target};
 use engine::config_clean::{
     clean, clean_preset, clean_retired, name_lists, ChoiceId, Origin, Skipped,
@@ -286,12 +287,15 @@ fn category_value(patches: &[&Value], field: &str, probe: &Profile) -> Value {
         merge_json(&mut doc, patch);
     }
     if let Some((policy, _)) = ALPHA_FILTERS.iter().find(|(_, f)| *f == field) {
-        // Only the policy decides which key wins.
+        // `preset_filter` reads the policy and the entries, and those have to be the ones of `patches`.
         let mut p = probe.clone();
         p.alpha.policy = *policy;
-        if preset_filter(&p, patches.iter().copied()).key != field {
-            return Value::Null;
-        }
+        p.mips.alpha_filter = (doc.pointer("/mips/alpha_filter"))
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let decides = preset_filter(&p, patches.iter().copied()).key == field;
+        let entry = p.mips.alpha_filter.get(*policy).filter(|_| decides);
+        return serde_json::json!(entry);
     }
     doc.pointer(&format!("/{}", field.replace('.', "/")))
         .cloned()
@@ -1982,9 +1986,16 @@ fn sync(
             continue;
         }
         if let (Some(toml::Value::Table(o)), toml::Value::Table(n)) = (old.get(k), v) {
-            let sub_inline = inline || doc.get(k).is_some_and(toml_edit::Item::is_value);
+            name_list(doc, k);
+            if let Some(t) = doc
+                .get_mut(k)
+                .and_then(toml_edit::Item::as_inline_table_mut)
+            {
+                sync_inline(t, o, n)?;
+                continue;
+            }
             if let Some(t) = doc.get_mut(k).and_then(toml_edit::Item::as_table_like_mut) {
-                sync(t, sub_inline, o, n)?;
+                sync(t, inline, o, n)?;
                 continue;
             }
         }
@@ -2006,6 +2017,37 @@ fn sync(
         } else {
             doc.insert(k, item);
         }
+    }
+    Ok(())
+}
+
+/// [`sync`] for an inline table. The comment beside a setting stands in the text of the next one there, so those around it
+/// have to be known.
+fn sync_inline(
+    doc: &mut toml_edit::InlineTable,
+    old: &toml::Table,
+    new: &toml::Table,
+) -> Result<(), String> {
+    for k in old.keys().filter(|k| !new.contains_key(*k)) {
+        remove_key(doc, k);
+    }
+    for (k, v) in new {
+        let was = old.get(k);
+        if was.is_some_and(|o| same(o, v)) {
+            continue;
+        }
+        if let (Some(toml::Value::Table(o)), toml::Value::Table(n)) = (was, v) {
+            name_list(doc, k);
+            if let Some(t) = doc
+                .get_mut(k)
+                .and_then(toml_edit::Value::as_inline_table_mut)
+            {
+                sync_inline(t, o, n)?;
+                continue;
+            }
+        }
+        let v = item_of(k, v)?.into_value();
+        set_key(doc, k, v.map_err(|_| format!("{k}: not a value"))?);
     }
     Ok(())
 }

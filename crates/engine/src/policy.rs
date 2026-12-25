@@ -670,16 +670,19 @@ impl FilterWrites {
         }
     }
 
-    /// The key that decides the filter of a texture with `policy`, and its reach (Note NQ5): the entry for the policy,
-    /// unless a later layer set `mips.filter` (a tie goes to the entry).
-    fn winner(&self, policy: AlphaPolicy) -> Option<(&'static str, Reach)> {
-        let slot = match policy {
+    /// The key that decides the filter of a texture with the finished profile `p`, and its reach (Note NQ5): the entry for
+    /// its alpha policy, unless a later layer set `mips.filter` (a tie goes to the entry). An entry that `p` doesn't have
+    /// was replaced since, by a value that hid it (Note PV3).
+    fn winner(&self, p: &Profile) -> Option<(&'static str, Reach)> {
+        let slot = match p.alpha.policy {
             AlphaPolicy::Cutout => Some(0),
             AlphaPolicy::Blend => Some(1),
             AlphaPolicy::CutoutBlend => Some(2),
             AlphaPolicy::Remove | AlphaPolicy::Data => None,
         };
-        let entry = slot.and_then(|i| Some((self.alpha[i]?, ALPHA_FILTER_KEYS[i])));
+        let held = p.mips.alpha_filter.get(p.alpha.policy).is_some();
+        let entry =
+            (slot.filter(|_| held)).and_then(|i| Some((self.alpha[i]?, ALPHA_FILTER_KEYS[i])));
         let filter = self.filter.map(|write| (write, FILTER_KEY));
         match (entry, filter) {
             (Some(((at, _), _)), Some(((later, _), _))) if later > at => filter,
@@ -739,7 +742,7 @@ fn alpha_filter_applies(
     prov: &mut BTreeMap<String, Provenance>,
     writes: &FilterWrites,
 ) -> Option<(&'static str, Reach)> {
-    let winner = writes.winner(p.alpha.policy);
+    let winner = writes.winner(p);
     if let Some((key, _)) = winner.filter(|(key, _)| *key != FILTER_KEY) {
         if let Some(f) = p.mips.alpha_filter.get(p.alpha.policy) {
             p.mips.filter = f;

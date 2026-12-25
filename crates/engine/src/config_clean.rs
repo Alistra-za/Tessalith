@@ -793,16 +793,23 @@ const MIP_KEYS: [&str; 12] = [
 ];
 const ALPHA_FILTER_KEYS: [&str; 3] = ["cutout", "blend", "cutout_blend"];
 
-/// `list`, written for `field` (`mips` or `mips.alpha_filter`), as the table it stands for (Note RC7). `None` when it is no
-/// list or no value of that setting.
-pub fn named_list(field: &str, list: &serde_json::Value) -> Option<serde_json::Value> {
+/// The names of the settings in `list`, in its order, when it is one written for `field` (`mips` or `mips.alpha_filter`)
+/// that is a value of it (Note RC7).
+pub fn list_keys(field: &str, list: &serde_json::Value) -> Option<&'static [&'static str]> {
     let keys: &[&str] = match field {
         "mips" => &MIP_KEYS,
-        _ => &ALPHA_FILTER_KEYS,
+        "mips.alpha_filter" => &ALPHA_FILTER_KEYS,
+        _ => return None,
     };
-    let items = list.as_array()?;
+    let len = list.as_array()?.len();
     check_value(field, list).ok()?;
-    let named = keys.iter().zip(items).map(|(key, v)| {
+    keys.get(..len)
+}
+
+/// `list`, written for `field`, as the table it stands for. `None` where [`list_keys`] is.
+pub fn named_list(field: &str, list: &serde_json::Value) -> Option<serde_json::Value> {
+    let keys = list_keys(field, list)?;
+    let named = keys.iter().zip(list.as_array()?).map(|(key, v)| {
         let v = match *key {
             "alpha_filter" => named_list("mips.alpha_filter", v),
             _ => None,
@@ -811,6 +818,28 @@ pub fn named_list(field: &str, list: &serde_json::Value) -> Option<serde_json::V
         (key.to_string(), v)
     });
     Some(serde_json::Value::Object(named.collect()))
+}
+
+/// Names the settings of `mips`, and of the `alpha_filter` in it, where they are lists: in a file's table, and in the entry
+/// that a re-plan gives.
+fn name_mips<V>(
+    mips: &mut V,
+    alpha_filter: fn(&mut V) -> Option<&mut V>,
+    named: fn(&str, &V) -> Option<V>,
+) {
+    if let Some(table) = named("mips", mips) {
+        *mips = table;
+    }
+    if let Some(filters) = alpha_filter(mips) {
+        if let Some(table) = named("mips.alpha_filter", filters) {
+            *filters = table;
+        }
+    }
+}
+
+/// [`name_lists`] for the `mips` of a `[files]` entry in JSON.
+pub(crate) fn name_json_mips(mips: &mut serde_json::Value) {
+    name_mips(mips, |mips| mips.get_mut("alpha_filter"), named_list);
 }
 
 /// Gives each mipmap setting in the file `table` its name where `mips` or `mips.alpha_filter` is a list (Note RC7). Every
@@ -829,19 +858,12 @@ pub fn name_lists(table: &mut Table) {
             _ => {}
         }
     }
-    let name = |field: &str, v: &mut Value| {
-        let named = (v.is_array().then(|| serde_json::to_value(&*v)))
-            .and_then(|json| named_list(field, &json.ok()?))
-            .and_then(|named| Value::try_from(named).ok());
-        if let Some(named) = named {
-            *v = named;
-        }
+    let named = |field: &str, v: &Value| {
+        let json = v.is_array().then(|| serde_json::to_value(v).ok())??;
+        Value::try_from(named_list(field, &json)?).ok()
     };
     for mips in settings.into_iter().filter_map(|t| t.get_mut("mips")) {
-        name("mips", mips);
-        if let Some(filters) = mips.get_mut("alpha_filter") {
-            name("mips.alpha_filter", filters);
-        }
+        name_mips(mips, |mips| mips.get_mut("alpha_filter"), named);
     }
 }
 
@@ -1702,6 +1724,22 @@ mod tests {
         for bad in [json!(["full"]), json!("full"), json!([])] {
             assert_eq!(named_list("mips", &bad), None);
         }
+    }
+
+    /// Note RC7: the entry of a fast re-plan reads as in the file, where an empty list of alpha filters says nothing.
+    #[test]
+    fn a_replanned_entry_names_both_lists() {
+        use serde_json::json;
+        let read = |mips| crate::presets::file_entry("a/rock.png", &json!({ "mips": mips }));
+        for mips in [json!({ "alpha_filter": [] }), json!({ "alpha_filter": {} })] {
+            let (overrides, _) = read(mips).unwrap();
+            assert_eq!(overrides.len(), 0);
+        }
+        let bad = read(json!({ "alpha_filter": ["tent"] })).unwrap_err();
+        assert!(
+            bad.to_string().contains("'mips.alpha_filter.cutout'"),
+            "{bad}"
+        );
     }
 
     /// A project holds thousands of entries with a few distinct values.

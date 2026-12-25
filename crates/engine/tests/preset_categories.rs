@@ -453,6 +453,32 @@ fn a_replaced_alpha_filter_is_its_writers_own() {
     assert_eq!(filter(&p, "leaf").1, "user_config");
 }
 
+/// An alpha filter that a later layer took away decides nothing, neither the filter nor how bad one is that doesn't fit.
+/// Here `[defaults]` of the project hides a value of the user config, and each type of it hides that in turn (Note PV3).
+#[test]
+fn an_alpha_filter_that_is_gone_decides_nothing() {
+    let d = fixture();
+    let hidden =
+        Subtype::ALL.map(|st| format!("[subtypes.{}]\nmips.alpha_filter = {{}}\n", st.id()));
+    let project = "[defaults]\nmips.alpha_filter = false\n".to_owned() + &hidden.concat();
+    put(d.path().join("in/sdc.toml"), &project);
+    let mut r = request(d.path(), "cs-quality", &[]);
+    r.user_config = Some(put(
+        d.path().join("config.toml"),
+        "[defaults]\nmips.filter = \"mitchell\"\n[subtypes.pbr_albedo]\nalpha.policy = \"cutout\"\nmips.alpha_filter.cutout = \"tent\"\n",
+    ));
+    let (p, said) = plan(r);
+    assert_eq!(said, [""; 0]);
+    let j = job(&p, "leaf");
+    assert!(
+        j.warnings.iter().all(|w| w.code != Code::CfgInvalid),
+        "{:?}",
+        j.warnings
+    );
+    assert_eq!(filter(&p, "leaf"), (MipFilter::Box, "fallback".to_string()));
+    assert_eq!(ignored(j).len(), 1);
+}
+
 /// `mips` and `mips.alpha_filter` written as a list count like the named ones, in every table and rule of a preset and
 /// of a project, also in a file with a fault, which is read by the cleaner.
 #[test]
