@@ -835,6 +835,7 @@ mod tests {
     }
 
     /// The lines are `convert`'s, in its order: a fill that can't land, a key and a `--set` glob that match nothing.
+    /// `convert` prints them before it starts, so a run that can't make its output folder has them too.
     #[test]
     fn a_plain_export_keeps_the_lines_convert_prints() {
         let d = tempfile::tempdir().unwrap();
@@ -854,6 +855,9 @@ mod tests {
         ]
         .map(|s| parse_set(s).unwrap())
         .to_vec();
+        let mut blocked = req.clone();
+        blocked.output_root = d.path().join("file");
+        std::fs::write(&blocked.output_root, b"no folder").unwrap();
         let (detail, done) = ended(req, None, false);
         assert_eq!(detail.exit_code(), 0);
         let Some(RunDetail::Plain { summary, lines }) = detail.run else {
@@ -864,6 +868,12 @@ mod tests {
         assert!(lines[0].starts_with("helper x_mask.png: n.a not filled: "));
         assert_eq!(lines[1], engine::api::unmatched_key_line("textures/a/none"));
         assert!(lines[2].contains("file:**/nope.png"), "{}", lines[2]);
+
+        let (detail, done) = ended(blocked, None, false);
+        assert!(detail.run.is_none() && done.is_err(), "{detail:?}");
+        let failed = detail.failed.unwrap();
+        assert!(!failed.unmade.is_empty(), "it stopped after its plan");
+        assert_eq!(failed.lines, lines);
     }
 
     #[test]

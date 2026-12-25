@@ -3170,6 +3170,7 @@ impl AppModel {
                             exit_code: 3,
                             message: error.clone(),
                             unmade: vec![],
+                            lines: vec![],
                         });
                         self.export_ended(Err(error));
                         if self.dialog.is_some() {

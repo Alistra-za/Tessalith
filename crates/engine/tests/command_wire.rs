@@ -93,7 +93,7 @@ fn also_summary(at: &dyn Fn(&str) -> PathBuf) -> AlsoSummary {
         notes: vec!["a note".into()],
         helper_lines: vec!["a helper line".into()],
         cancelled_after: Some(Phase::Vanilla),
-        error: Some((Phase::Cm, "no space".into(), 3)),
+        error: Some((Phase::Cm, "no space".into(), 2)),
         unmade: vec![unmade(at)],
         not_run: vec![Phase::Cm],
     }
@@ -263,21 +263,37 @@ fn stopped(also: Option<AlsoSummary>) -> RunTotals {
         exit_code: 3,
         message: "internal error".into(),
         unmade: vec![unmade(&plain_path)],
+        lines: vec!["a line of the plan".into()],
         also: also.map(Into::into),
     }
 }
 
-/// A panic in the walk of the Also folders comes after their totals: both are sent, and the result's code is the
-/// failure's.
+/// A panic in the walk of the Also folders (3) comes after their totals, which can hold an error of their own (2): both
+/// are sent. The code and the message are the result's, whatever the run inside says.
 #[test]
 fn a_failure_after_the_run_keeps_its_totals() {
-    let run = stopped(Some(also_summary(&plain_path)));
-    let FromProgram::Result(got) = back(&sent(result(run.clone(), &plain_path))) else {
-        panic!();
-    };
-    assert_eq!((got.exit_code(), got.message()), (3, Some("stopped")));
-    let CommandResult::Export(got) = *got;
-    assert_eq!(got.run, run);
+    let also = also_summary(&plain_path);
+    assert_eq!(also.exit_code(), 2);
+    let run = stopped(Some(also));
+    for (code, message) in [
+        (3, Some("internal error")),
+        (0, None),
+        (1, Some("cancelled")),
+        (2, None),
+        (4, Some("not valid")),
+    ] {
+        let sent = sent(ExportResult {
+            exit_code: code,
+            message: message.map(Into::into),
+            ..result(run.clone(), &plain_path)
+        });
+        let FromProgram::Result(got) = back(&sent) else {
+            panic!();
+        };
+        assert_eq!((got.exit_code(), got.message()), (code, message));
+        let CommandResult::Export(got) = *got;
+        assert_eq!(got.run, run);
+    }
 }
 
 /// The reader takes no byte past the limit, which counts the newline.
@@ -394,6 +410,38 @@ fn an_event_line_is_byte_identical_after_the_round_trip() {
     assert_eq!(got.len(), want.len());
 }
 
+/// A setting too large for a channel's number makes it infinite, in a packed file and in the ones made from the set. Such a
+/// file is refused, but its event is sent like any other, and JSON has only `null` for the number.
+#[test]
+fn an_event_with_an_infinite_number_comes_back() {
+    let (_d, m, loc) = project(|m| {
+        cup(m);
+        let at = |f: &str| m.join("textures/pbr").join(f);
+        gradient(&at("rock.png"));
+        png(&at("rock_metallic.png"), 16, 16, [9, 9, 9, 255]);
+        gradient(&at("stone.png"));
+        png(&at("stone_n.png"), 16, 16, [128, 128, 255, 255]);
+        let toml = "[defaults]\npacking.roughness_default = 1e40\n";
+        std::fs::write(m.join("sdc.toml"), toml).unwrap();
+    });
+    let events = also(request(&m, &loc), &spec(&loc, BOTH)).1;
+    let made_from = |events: &[EngineEvent]| -> Vec<_> {
+        let of = |e: &EngineEvent| match &e.kind {
+            EventKind::FilePlanned { job } => Some((job.pack.clone(), job.derive.clone())),
+            _ => None,
+        };
+        events.iter().filter_map(of).collect()
+    };
+    let (want, lines) = (made_from(&events), json_lines(&events));
+    let infinite = |job: &dyn std::fmt::Debug| format!("{job:?}").contains("value: inf");
+    assert!(want.iter().any(|(pack, _)| infinite(pack)), "guard");
+    assert!(want.iter().any(|(_, derive)| infinite(derive)), "guard");
+    assert!(lines.contains("\"value\":null"), "guard");
+    let got = through(events);
+    assert_eq!(made_from(&got), want);
+    assert_eq!(json_lines(&got), lines);
+}
+
 /// `sdc`'s summary names the `[files]` key of a planned file from its job, and shows its warnings. A packed file whose
 /// first source is in another folder has a name its JSON leaves out (Note PY7).
 #[test]
@@ -419,7 +467,7 @@ fn key_stem_and_warnings_survive_the_round_trip() {
     let read = |events: &[EngineEvent]| -> Vec<_> {
         let of = |job: &ResolvedJob| {
             let key = key_stem(job).map(|s| name_path(job).with_file_name(s));
-            (job.output.clone(), key, job.warnings.clone())
+            (key, job.named.clone(), job.warnings.clone())
         };
         let job = |e: &EngineEvent| match &e.kind {
             EventKind::FilePlanned { job } => Some(of(job)),
@@ -428,10 +476,12 @@ fn key_stem_and_warnings_survive_the_round_trip() {
         events.iter().filter_map(job).collect()
     };
     let want = read(&events);
-    let keyed = |f: &str| want.iter().any(|(_, k, _)| *k == Some(m.join(f)));
+    let keyed = |f: &str| want.iter().any(|(k, _, _)| *k == Some(m.join(f)));
     assert!(keyed("textures/pbr/src/rock_rmaos"), "guard: {want:#?}");
     assert!(keyed("textures/pbr/arm/steel_m"), "guard: {want:#?}");
     assert!(want.iter().any(|(_, _, w)| !w.is_empty()), "guard");
+    let mut names = want.iter().filter_map(|(_, named, _)| named.as_ref());
+    assert!(names.any(|n| n.key != n.rel), "guard: {want:#?}");
     assert_eq!(read(&through(events)), want);
 }
 
@@ -476,6 +526,7 @@ fn a_path_that_is_not_unicode_can_be_sent() {
         exit_code: 3,
         message: "internal error".into(),
         unmade: vec![unmade(at)],
+        lines: vec![],
         also: Some(also_summary(at).into()),
     };
     type Run<'a> = &'a dyn Fn(&dyn Fn(&str) -> PathBuf) -> RunTotals;
@@ -510,7 +561,8 @@ fn a_deep_value_has_room_in_a_result() {
     assert_eq!(back(&want), want);
 }
 
-/// The summary's own JSON, without the fields that are for text only.
+/// The summary's own JSON, without the fields that are for text only. A path that is not valid Unicode is an error there:
+/// only a message says it with a stand-in.
 #[test]
 fn batch_summary_json_is_unchanged() {
     let at = |f: &str| PathBuf::from(f);
@@ -521,4 +573,11 @@ fn batch_summary_json_is_unchanged() {
         r#"{"path":"d.dds","reason":{"Unreadable":"in use"},"disk_sha256":"ab12","staged_left":"d.tmp"}]}"#
     );
     assert_eq!(serde_json::to_string(&summary(&at)).unwrap(), want);
+    for odd in ["c.dds", "d.tmp"] {
+        let at = |f: &str| match f == odd {
+            true => not_unicode().into(),
+            false => PathBuf::from(f),
+        };
+        assert!(serde_json::to_string(&summary(&at)).is_err(), "{odd}");
+    }
 }

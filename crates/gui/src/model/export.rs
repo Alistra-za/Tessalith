@@ -474,6 +474,8 @@ pub struct RunFailure {
     pub exit_code: i32,
     pub message: String,
     pub unmade: Vec<Unmade>,
+    /// As `RunDetail::Plain::lines`, of a plain run that stopped after its plan.
+    pub lines: Vec<String>,
 }
 
 impl From<Stopped> for RunFailure {
@@ -482,6 +484,7 @@ impl From<Stopped> for RunFailure {
             exit_code: s.error.exit_code(),
             message: s.error.to_string(),
             unmade: s.unmade,
+            lines: s.lines,
         }
     }
 }

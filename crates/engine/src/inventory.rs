@@ -90,6 +90,7 @@ pub fn inventory(
 ) -> Result<Vec<PlannedOutput>, Stopped> {
     refuse_plan_only(&req)?;
     req.dry_run = true;
+    req.keep_lost = true;
     let checked = engine.check(req)?;
     let memory = cache.disk.is_some().then(|| cache.in_memory());
     let cache = memory.as_ref().unwrap_or(cache);
@@ -548,4 +549,41 @@ fn file_on_the_way(folder: &Path) -> Option<std::path::Display<'_>> {
     let mut above = folder.components().as_path().ancestors();
     let (path, found) = above.find_map(|p| Some((p, std::fs::metadata(p).ok()?)))?;
     (!found.is_dir()).then(|| path.display())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Target;
+
+    /// Two detail maps of one slot, and a cube of six faces beside a file with its name: a plan that is not made for the
+    /// list says no more of them than their skips do.
+    #[test]
+    fn only_the_list_has_a_plan_keep_who_lost_what() {
+        let d = tempfile::tempdir().unwrap();
+        let at = |f: &str| d.path().join("in/textures").join(f);
+        for folder in ["landscape", "cubemaps"] {
+            std::fs::create_dir_all(at(folder)).unwrap();
+        }
+        let grey = |f: &str, w: u32| {
+            let px = image::Rgb([128, 128, 255]);
+            image::RgbImage::from_pixel(w, 16, px).save(at(f)).unwrap();
+        };
+        for f in ["dirt", "dirt_detail", "dirt_detailnorm"] {
+            grey(&format!("landscape/{f}.png"), 16);
+        }
+        for f in ["posx", "negx", "posy", "negy", "posz", "negz"] {
+            grey(&format!("cubemaps/chrome_e_{f}.png"), 16);
+        }
+        grey("cubemaps/chrome_e.png", 96);
+        let input = vec![d.path().join("in")];
+        let mut req = BatchRequest::new(input, d.path().join("out"), Target::Cs);
+        req.recursive = true;
+        let engine = Engine::new().unwrap();
+        let rep = Reporter::new(Arc::new(NullSink), new_batch_id());
+        let plan = engine.plan(req, &rep, &CancelToken::default()).unwrap();
+        assert_eq!(plan.skipped.iter().filter(|s| duplicate(s)).count(), 9);
+        assert!(plan.lost_cubes.is_empty(), "{:?}", plan.lost_cubes);
+        assert!(plan.lost_details.is_empty(), "{:?}", plan.lost_details);
+    }
 }

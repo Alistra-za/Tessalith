@@ -1362,6 +1362,7 @@ pub(crate) fn list_phases(
             _ => EngineError::Fatal(message),
         },
         unmade: s.unmade,
+        lines: vec![],
     })
 }
 
@@ -1455,6 +1456,7 @@ fn run_phases(
                 "Also export needs the cs mode: the PBR folder is the cs export".into(),
             ),
             unmade: pbr_plan.not_run(),
+            lines: vec![],
         });
     }
     // Each phase looks for the files again, and an entry can become unreadable between two of them.

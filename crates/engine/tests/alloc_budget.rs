@@ -8,9 +8,13 @@
 #[path = "common/fast_fixture.rs"]
 mod fast_fixture;
 
-use engine::api::{BatchRequest, CancelToken};
+use engine::also::Phase;
+use engine::api::{BatchRequest, BatchSummary, CancelToken};
+use engine::command_wire::*;
 use engine::config::{Format, RawMap, Subtype};
 use engine::events::{Reporter, VecSink};
+use engine::outcome::{FileKind, FileOutcome, FileState};
+use engine::publish::{NotWritten, NotWrittenReason};
 use engine::session::Session;
 use engine::skeleton::Skeleton;
 use fast_fixture::{fast_fixture, with_entry};
@@ -132,6 +136,70 @@ fn planned() -> (fast_fixture::FastFixture, Session, BatchRequest) {
         .plan_and_keep(req.clone(), &reporter(), &CancelToken::default())
         .unwrap();
     (fx, session, req)
+}
+
+/// A result names every file of the export, so writing one allocates only its line, which doubles as it grows.
+#[test]
+fn a_result_is_written_without_a_copy_of_its_lists() {
+    let _guard = exclusive();
+    let path = |i: usize| std::path::PathBuf::from(format!("textures/a/file{i}.dds"));
+    let files = (0..1000)
+        .map(|i| FileOutcome::new(FileKind::Dds, Some("a/set"), &path(i), FileState::Kept))
+        .collect();
+    let summary = BatchSummary {
+        cancelled: (0..1000).map(path).collect(),
+        cancelled_to: (0..1000).map(|i| (path(i), path(i))).collect(),
+        not_written: (0..1000)
+            .map(|i| NotWritten {
+                path: path(i),
+                reason: NotWrittenReason::Changed,
+                disk_sha256: Some("ab12".into()),
+                staged_left: None,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let result = ExportResult {
+        schema: RESULT_SCHEMA,
+        command: "export".into(),
+        exit_code: 1,
+        message: None,
+        project: path(0),
+        roots: vec![],
+        dry_run: false,
+        validated: false,
+        run: RunTotals::Also(AlsoTotals {
+            phases: vec![(Phase::Pbr, summary.into())],
+            copied: 0,
+            sets: vec![],
+            folders: [0, 1, 2].map(path),
+            notes: vec![],
+            helper_lines: vec![],
+            cancelled_after: None,
+            error: None,
+            unmade: vec![],
+            not_run: vec![],
+        }),
+        blocks: vec![],
+        questions: vec![],
+        files,
+        omissions: vec![],
+        record_failures: vec![],
+        planned: vec![],
+        entries: vec![],
+        choices: vec![],
+        skipped_settings: vec![],
+        notes: vec![],
+        recovery: vec![],
+        recovery_unread: vec![],
+        nif_drafts: vec![],
+        scan: ScanState::None,
+        changed_on_disk: vec![],
+    };
+    let message = FromProgram::Result(Box::new(CommandResult::Export(result)));
+    let (sent, calls, _) = counted_here(|| write_frame(&mut std::io::sink(), &message));
+    sent.unwrap();
+    assert!(calls < 40, "{calls} allocations for 4000 rows");
 }
 
 #[test]

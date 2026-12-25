@@ -611,7 +611,7 @@ impl Session {
     }
 
     /// [`Self::export`] that also gives the lines `convert` prints for the plan (the helpers' skipped fills, the keys
-    /// that match nothing, the notices) and, for a run that stopped, what it did not make (Note PX).
+    /// that match nothing, the notices), also for a run that stopped after its plan, with what it did not make (Note PX).
     pub fn export_listed(
         &self,
         mut req: BatchRequest,
@@ -632,7 +632,10 @@ impl Session {
         if let Some((dir, rec)) = profiled {
             rec.write_and_note(dir, &rep.batch, false);
         }
-        Ok((result?, lines))
+        match result {
+            Ok(summary) => Ok((summary, lines)),
+            Err(stopped) => Err(Stopped { lines, ..stopped }),
+        }
     }
     pub fn thumbnail(&self, job: &ResolvedJob) -> Option<Arc<Thumbnail>> {
         self.cache.thumbnail(job)

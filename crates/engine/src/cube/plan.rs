@@ -81,13 +81,14 @@ fn untagged(p: &str) -> String {
 
 /// Merge each set of six `Cubemap` face files (`x_posx` .. `x_negz`, same output folder) into one job, give each
 /// other `Cubemap` job its one-file layout, and skip (IN-DUPLICATE) a merged cube whose output another job writes.
-/// Runs after pass 1 and the 6c re-resolve, before packing. Gives the cube's path for each face skipped with its cube,
-/// since the skip has the face's own output, which its events are keyed by.
+/// Runs after pass 1 and the 6c re-resolve, before packing. `lost` gets the cube's path for each face skipped with its
+/// cube, since the skip has the face's own output, which its events are keyed by.
 pub fn plan_cubes(
     facts: &InputFacts,
     jobs: &mut Vec<ResolvedJob>,
     skipped: &mut Vec<SkippedFile>,
-) -> BTreeMap<PathBuf, PathBuf> {
+    mut lost: Option<&mut BTreeMap<PathBuf, PathBuf>>,
+) {
     let size = |j: &ResolvedJob| facts.get(&j.input).copied().unwrap_or((0, 0, false));
     let mut groups: BTreeMap<(String, String), Vec<(usize, usize)>> = BTreeMap::new();
     let mut singles = vec![];
@@ -259,9 +260,8 @@ pub fn plan_cubes(
         }
         merged.insert(first, (job, ids));
     }
-    let mut lost = BTreeMap::new();
     if merged.is_empty() {
-        return lost;
+        return;
     }
 
     // A merged output was never a discovered file, so `duplicate_outputs_with` could not see it collide.
@@ -296,7 +296,7 @@ pub fn plan_cubes(
             continue;
         }
         for (path, output) in paths {
-            if cube {
+            if let (true, Some(lost)) = (cube, lost.as_deref_mut()) {
                 lost.insert(path.clone(), j.output.clone());
             }
             skipped.push(SkippedFile {
@@ -308,7 +308,6 @@ pub fn plan_cubes(
             });
         }
     }
-    lost
 }
 
 #[cfg(test)]

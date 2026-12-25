@@ -240,6 +240,9 @@ pub struct BatchRequest {
     /// Note LY: the outputs that are not Tessalith's this run writes anyway (`--overwrite-foreign`, the GUI's
     /// Overwrite). Not a planning input: left out of `sig_without_files`.
     pub overwrite: OverwriteScope,
+    /// Note PX: the plan also keeps which files lost one path or one slot together (`Plan::lost_cubes`, `lost_details`).
+    /// Only `inventory::inventory` reads that and turns this on. Left out of `sig_without_files`.
+    pub keep_lost: bool,
 }
 
 /// What a run does with a texture whose mip 0 adds little detail over mip 1 (`CHK-LOW-DETAIL`).
@@ -309,6 +312,7 @@ impl BatchRequest {
             export_root: None,
             write_only: None,
             overwrite: OverwriteScope::None,
+            keep_lost: false,
         };
         r.set_export(export);
         r
@@ -398,6 +402,7 @@ impl BatchRequest {
             write_only: _,
             // Note LY: left out as `write_only` is: it changes what the run writes, not the plan.
             overwrite: _,
+            keep_lost: _,
         } = self;
         let fields: [&dyn std::fmt::Debug; 37] = [
             inputs,
@@ -684,7 +689,8 @@ pub struct Plan {
     /// Note PT: the sets of the run this plan does not derive because a file they read failed, or derives without the
     /// colour map their albedo would give. The Also export takes them.
     pub lost_sets: Vec<crate::also::SetNote>,
-    /// Note PX: each face skipped with a cube that lost its path -> that path (`plan_cubes`).
+    /// Note PX: each face skipped with a cube that lost its path -> that path (`plan_cubes`). Empty without
+    /// `BatchRequest::keep_lost`, as `lost_details` is.
     pub(crate) lost_cubes: BTreeMap<PathBuf, PathBuf>,
     /// Note PX: the detail maps that lost the one slot of their set, a list per set ([`crate::group::duplicate_details`]).
     /// Their skips name different outputs.
@@ -867,6 +873,8 @@ pub struct Stopped {
     pub error: EngineError,
     /// What the run did not make: its ready outputs and the inputs cancelled while planning (`Why::NotRun`) too.
     pub unmade: Vec<Unmade>,
+    /// The lines `convert` prints for the plan. Only `Session::export_listed` fills it.
+    pub lines: Vec<String>,
 }
 
 /// An error before anything was planned.
@@ -875,6 +883,7 @@ impl From<EngineError> for Stopped {
         Stopped {
             error,
             unmade: vec![],
+            lines: vec![],
         }
     }
 }
@@ -4012,6 +4021,7 @@ impl Engine {
             .filter(|i| !dup_idx.contains(i))
             .collect();
         let lost_details = (p.details.iter().chain(&late_details))
+            .filter(|_| req.keep_lost)
             .map(|maps| maps.iter().map(|&i| files[i].path.clone()).collect())
             .collect();
         skipped.extend(late.iter().map(|&i| SkippedFile {
@@ -4224,7 +4234,9 @@ impl Engine {
             })
             .collect();
         // DECISIONS DS8: six face files become one cube job, and one-file cubes get their layout.
-        let lost_cubes = crate::cube::plan::plan_cubes(&cube_facts, &mut jobs, &mut skipped);
+        let mut lost_cubes = BTreeMap::new();
+        let lost = req.keep_lost.then_some(&mut lost_cubes);
+        crate::cube::plan::plan_cubes(&cube_facts, &mut jobs, &mut skipped, lost);
         // Note DY: helper alpha fills, decided before packing so a helper an alpha fill uses is not reported unused.
         let mut fills =
             crate::helper::plan::plan_fills(&ctx, &sets, files, &mut jobs, &alpha_facts);
@@ -5634,7 +5646,11 @@ impl Engine {
             Err(error) => {
                 let mut unmade = std::mem::take(&mut summary.unmade);
                 plan.add_not_run(&mut unmade);
-                return Err(Stopped { error, unmade });
+                return Err(Stopped {
+                    error,
+                    unmade,
+                    lines: vec![],
+                });
             }
         };
         // Note JA: the outputs kept for an older encode version, per format and per sub-type, for the run's one line.

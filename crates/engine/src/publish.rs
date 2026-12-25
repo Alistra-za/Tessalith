@@ -141,14 +141,10 @@ impl fmt::Display for NotWrittenReason {
 /// fallback file id, which never authorizes a delete (review r2 item 2); the text names it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NotWritten {
-    #[serde(serialize_with = "crate::command_wire::unicode")]
     pub path: PathBuf,
     pub reason: NotWrittenReason,
     pub disk_sha256: Option<String>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "crate::command_wire::unicode"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub staged_left: Option<PathBuf>,
 }
 

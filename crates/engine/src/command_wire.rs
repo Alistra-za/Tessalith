@@ -1,12 +1,13 @@
 //! Note PX: the messages between `sdc` and the hidden `tessalith.exe`, one JSON value per line on the program's stdin and
-//! stdout. Both are of one version, so a reader ignores a field it doesn't know and refuses a message it doesn't know.
+//! stdout. Both sides have the same [`PROTOCOL`] or don't talk at all. A field that a type of this module doesn't know is
+//! ignored; a message it doesn't know is refused.
 use crate::also::{AlsoSummary, Phase, SetNote};
 use crate::api::BatchSummary;
 use crate::events::{EngineEvent, EventKind};
 use crate::inventory::OutputState;
-use crate::outcome::{FileKind, FileOutcome, Omission};
+use crate::outcome::{FileKind, FileOutcome, FileState, Omission};
 use crate::policy::PackedName;
-use crate::publish::NotWritten;
+use crate::publish::{NotWritten, NotWrittenReason};
 use crate::unmade::Unmade;
 use serde::{de::DeserializeOwned, Deserialize, Serialize, Serializer};
 use serde_json::Value;
@@ -61,6 +62,7 @@ pub enum FromProgram {
     },
     /// Prints the line `--json` prints for the event it was made from. The event also has the one field of a planned job
     /// that the line leaves out and `sdc` reads (`ResolvedJob::named`); the others that are never serialised are empty.
+    /// The event and its job are read as the engine's types, which refuse a setting they don't know.
     Event(#[serde(with = "event")] Box<EngineEvent>),
     Result(Box<CommandResult>),
 }
@@ -163,6 +165,8 @@ pub enum RunTotals {
         exit_code: i32,
         message: String,
         unmade: Vec<Unmade>,
+        /// As in `Plain`, of a run that stopped after its plan.
+        lines: Vec<String>,
         /// The totals of an Also export whose folders were done when a panic ended it. `exit_code` above stands.
         also: Option<AlsoTotals>,
     },
@@ -276,6 +280,7 @@ batch_totals! {
     cancelled: Vec<PathBuf>,
     #[serde(serialize_with = "unicode")]
     cancelled_to: Vec<(PathBuf, PathBuf)>,
+    #[serde(serialize_with = "unicode")]
     not_written: Vec<NotWritten>,
     unmade: Vec<Unmade>,
     #[serde(serialize_with = "unicode")]
@@ -326,10 +331,13 @@ macro_rules! also_from {
 also_from!(AlsoSummary, AlsoTotals);
 also_from!(AlsoTotals, AlsoSummary);
 
-/// The event beside the names its own JSON leaves out (Note PY7), without which `pack::plan::key_stem` and `name_path` give
-/// another `[files]` key.
+/// The event beside what its own JSON can't say: the names of a packed file (Note PY7), without which
+/// `pack::plan::key_stem` and `name_path` give another `[files]` key, and the numbers of its channels that are not finite,
+/// which are `null` in JSON.
 mod event {
     use super::*;
+    use crate::pack::ChannelSource;
+    use crate::policy::ResolvedJob;
     use serde::Deserializer;
 
     #[derive(Serialize, Deserialize)]
@@ -337,6 +345,9 @@ mod event {
         line: E,
         #[serde(skip_serializing_if = "Option::is_none")]
         named: Option<Named>,
+        /// The place among [`defaults`] and the bits of each number that is not finite; `line` has 0 there.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        odd: Vec<(usize, u32)>,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -347,19 +358,66 @@ mod event {
         rel: PathBuf,
     }
 
-    pub fn serialize<S: Serializer>(line: &EngineEvent, s: S) -> Result<S::Ok, S::Error> {
-        let named = match &line.kind {
-            EventKind::FilePlanned { job } => job.named.clone(),
+    /// The constant channels of a packed or derived file, in the order of [`defaults_mut`].
+    fn defaults(job: &ResolvedJob) -> impl Iterator<Item = &f32> {
+        let derived = job.derive.iter().flat_map(|d| {
+            let always = [&d.rough, &d.metal, &d.ao].into_iter();
+            always.chain([&d.height, &d.curves, &d.cavity].into_iter().flatten())
+        });
+        let packed = job.pack.iter().flat_map(|p| &p.channels);
+        packed.chain(derived).filter_map(|c| match c {
+            ChannelSource::Default { value } => Some(value),
             _ => None,
+        })
+    }
+
+    fn defaults_mut(job: &mut ResolvedJob) -> impl Iterator<Item = &mut f32> {
+        let derived = job.derive.iter_mut().flat_map(|d| {
+            let always = [&mut d.rough, &mut d.metal, &mut d.ao].into_iter();
+            let some = [&mut d.height, &mut d.curves, &mut d.cavity];
+            always.chain(some.into_iter().flatten())
+        });
+        let packed = job.pack.iter_mut().flat_map(|p| &mut p.channels);
+        packed.chain(derived).filter_map(|c| match c {
+            ChannelSource::Default { value } => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn serialize<S: Serializer>(line: &EngineEvent, s: S) -> Result<S::Ok, S::Error> {
+        let EventKind::FilePlanned { job } = &line.kind else {
+            let (named, odd) = (None, vec![]);
+            return Sent { line, named, odd }.serialize(s);
         };
+        let named = job.named.clone();
         let named = named.map(|PackedName { key, rel }| Named { key, rel });
-        Sent { line, named }.serialize(s)
+        let odd = defaults(job).enumerate().filter(|(_, v)| !v.is_finite());
+        let odd: Vec<_> = odd.map(|(i, v)| (i, v.to_bits())).collect();
+        if odd.is_empty() {
+            return Sent { line, named, odd }.serialize(s);
+        }
+        let mut line = line.clone();
+        if let EventKind::FilePlanned { job } = &mut line.kind {
+            defaults_mut(job)
+                .filter(|v| !v.is_finite())
+                .for_each(|v| *v = 0.0);
+        }
+        Sent { line, named, odd }.serialize(s)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Box<EngineEvent>, D::Error> {
-        let Sent { mut line, named } = Sent::<Box<EngineEvent>>::deserialize(d)?;
+        let Sent {
+            mut line,
+            named,
+            odd,
+        } = Sent::<Box<EngineEvent>>::deserialize(d)?;
         if let EventKind::FilePlanned { job } = &mut line.kind {
             job.named = named.map(|Named { key, rel }| PackedName { key, rel });
+            for (i, bits) in odd {
+                if let Some(v) = defaults_mut(job).nth(i) {
+                    *v = f32::from_bits(bits);
+                }
+            }
         }
         Ok(line)
     }
@@ -387,9 +445,16 @@ impl<T: Lossy> Lossy for Option<T> {
     }
 }
 
+/// Written one by one: a result can name every file of a project.
 impl<T: Lossy> Lossy for Vec<T> {
     fn lossy(&self) -> impl Serialize {
-        self.iter().map(T::lossy).collect::<Vec<_>>()
+        struct Rows<'a, T>(&'a [T]);
+        impl<T: Lossy> Serialize for Rows<'_, T> {
+            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.collect_seq(self.0.iter().map(T::lossy))
+            }
+        }
+        Rows(self)
     }
 }
 
@@ -407,9 +472,52 @@ impl Lossy for (PathBuf, PathBuf) {
 
 impl Lossy for FileOutcome {
     fn lossy(&self) -> impl Serialize {
-        FileOutcome {
-            path: self.path.to_string_lossy().into_owned().into(),
-            ..self.clone()
+        #[derive(Serialize)]
+        struct Row<'a, P> {
+            kind: &'a FileKind,
+            set: &'a Option<String>,
+            path: P,
+            state: &'a FileState,
+            why: &'a Option<String>,
+        }
+        let FileOutcome {
+            kind,
+            set,
+            path,
+            state,
+            why,
+        } = self;
+        Row {
+            kind,
+            set,
+            path: path.lossy(),
+            state,
+            why,
+        }
+    }
+}
+
+/// `BatchSummary`'s own JSON refuses such a path, so the type itself does too.
+impl Lossy for NotWritten {
+    fn lossy(&self) -> impl Serialize {
+        #[derive(Serialize)]
+        struct Row<'a, P, L> {
+            path: P,
+            reason: &'a NotWrittenReason,
+            disk_sha256: &'a Option<String>,
+            staged_left: L,
+        }
+        let NotWritten {
+            path,
+            reason,
+            disk_sha256,
+            staged_left,
+        } = self;
+        Row {
+            path: path.lossy(),
+            reason,
+            disk_sha256,
+            staged_left: staged_left.lossy(),
         }
     }
 }
