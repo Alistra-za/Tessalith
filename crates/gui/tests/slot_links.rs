@@ -932,6 +932,7 @@ fn a_borrow_refuses_a_coat_link_activated_by_sharing_fuzz() {
     m.edit_docs("Share fuzz", None, true, |_, s| {
         s.set_borrow(dest, 7, Some(MOSS))
     });
+    settle(&mut m);
     m.set_slot_command(dest, 7, SlotCommand::Path(path.clone()))
         .unwrap();
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
@@ -1390,7 +1391,8 @@ fn a_linked_slot_is_filled_in_the_view_and_clears_the_albedo_check() {
             item: Some(WALL_ALBEDO.into()),
             kind: Some(SlotKind::Diffuse),
             row: Some(SlotKind::Diffuse),
-            title: "Diffuse"
+            title: "Diffuse",
+            broken: None,
         }
     );
     assert!(slot_shown(&v, SlotKind::Diffuse).is_filled());
@@ -1532,16 +1534,18 @@ fn undo_after_a_fast_replan_unlinks_the_slot() {
     assert!(needs_albedo(&m));
 }
 
-/// `job_key` in `view_reads`: when the source's output path moves, the link no longer names that set.
+/// `job_key` in `view_reads`: when the source's output path moves, a stored path that follows no texture (an older
+/// project's, Note RG3) no longer names that set. `slot_follow` has the path that does.
 #[test]
-fn a_moved_source_output_unresolves_the_link() {
+fn a_moved_source_output_unresolves_a_path_that_follows_nothing() {
     let d = tempfile::tempdir().unwrap();
     let mut m = no_albedo_pair(d.path());
-    m.run_menu(MenuAction::SlotLink {
-        set: LEAF.into(),
-        n: 1,
-        item: WALL_ALBEDO.into(),
+    let path = member_game_path(&m, WALL_ALBEDO).unwrap();
+    m.edit_docs("An older project", None, false, |_, s| {
+        s.set_value(LEAF, "slot1", Some(json!(path)))
     });
+    let v = views(&m).iter().find(|v| v.id == LEAF).unwrap().clone();
+    assert!(v.linked[&1].from.is_some(), "premise: resolved by its path");
     m.set_json_value("arch/wall", "rename", Some(serde_json::json!("stone"))); // re-plans (replans(), sets.rs l.2106)
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     let v = views(&m).iter().find(|v| v.id == LEAF).unwrap().clone();
@@ -4043,6 +4047,7 @@ fn unlink_replans_the_record_normal_before_export() {
         "textures/r/rock_n.png",
         Answer::Green(GreenConvention::Directx),
     );
+    settle(&mut m);
     m.set_slot_command(
         REC_LEAF,
         2,
@@ -4594,7 +4599,8 @@ fn the_menu_and_the_index_read_the_folders_once_whatever_the_members() {
     );
 }
 
-/// Ruling 3b-F16: a link resolved against a mapped output is not carried across the plan that moves the output back.
+/// Ruling 3b-F16: a stored path (one that follows no texture, Note RG3) resolved against a mapped output is not carried
+/// across the plan that moves the output back.
 /// `textures/İ/plain` is mapped to `textures\i\u{307}\plain.dds` (the same job key once Unicode-lowercased) and the
 /// consumer names that file; after the mapping is removed and the new plan lands, the file is written at
 /// `textures\İ\plain.dds`, so the consumer's slot names no written file: an external path, with no dependency.
@@ -4630,7 +4636,9 @@ fn a_link_is_recomputed_when_the_plan_moves_its_output_back() {
         "premise: the mapped output: {:?}",
         producer.job.as_ref().map(|j| &j.output)
     );
-    m.set_json_value(CONSUMER, "slot1", Some(json!(old)));
+    m.edit_docs("An older project", None, false, |_, s| {
+        s.set_value(CONSUMER, "slot1", Some(json!(old)))
+    });
     let link =
         |m: &AppModel| views(m).iter().find(|v| v.id == CONSUMER).unwrap().linked[&1].clone();
     assert!(
@@ -5307,8 +5315,8 @@ fn the_no_entry_sentence_names_a_record_only_when_one_could_fill_the_slot() {
             };
             s.set_txst(set, Some(&map));
         });
+        settle(&mut m);
     }
-    settle(&mut m);
     let wall = cape_view(&m, "arch/wall");
     assert!(wall.txst.is_some() && !m.pgp_written(&wall), "premise");
     select_set(&mut m, "arch/wall");

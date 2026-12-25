@@ -71,6 +71,7 @@ fn a_locked_slot_refuses_slot_commands_until_unlocked() {
         Err("slot locked".to_string())
     );
     m.set_slot_lock(SET, 6, false).unwrap();
+    idle(&mut m);
     assert_eq!(m.set_slot_command(SET, 6, SlotCommand::Clear), Ok(()));
 }
 
@@ -326,6 +327,7 @@ fn the_json_editor_cannot_remove_a_locked_slots_command() {
         "the locked slot keeps its command"
     );
     m.set_slot_lock(SET, 6, false).unwrap();
+    idle(&mut m);
     m.set_json_value(SET, "slot6", None);
     idle(&mut m);
     assert_eq!(slot6(&m), None, "unlocked, the x removes it");

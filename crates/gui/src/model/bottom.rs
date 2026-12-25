@@ -275,13 +275,15 @@ pub mod kind {
     pub const RECORD_CHANGED: &str = "RECORD-CHANGED";
     pub const XPMF_SKIP: &str = "XPMF-SKIP";
     pub const SKIN_SKIP: &str = "SKIN-SKIP";
+    /// Note RG2: a slot follows a texture the export does not write.
+    pub const SLOT_LINK_GONE: &str = "SLOT-LINK-GONE";
     pub const READ_ONLY_FLAG: &str = "READ-ONLY-FLAG";
     /// A skipped user preset's rows; the same string as the engine's `Code::CfgPresetSkipped`.
     pub const CFG_PRESET_SKIPPED: &str = "CFG-PRESET-SKIPPED";
     /// A skipped setting's row (Note PV); the same string as the engine's `Code::CfgSkipped`.
     pub const CFG_SKIPPED: &str = "CFG-SKIPPED";
     /// Every kind above.
-    pub const ALL: [&str; 9] = [
+    pub const ALL: [&str; 10] = [
         NIF_WARNING,
         PGP_PITFALL,
         SET_MISSING_ENTRY,
@@ -291,6 +293,7 @@ pub mod kind {
         READ_ONLY_FLAG,
         CFG_PRESET_SKIPPED,
         CFG_SKIPPED,
+        SLOT_LINK_GONE,
     ];
 }
 
@@ -483,6 +486,8 @@ pub enum Fix {
     RemoveMatch(String, u8),
     /// Note FC10 (T8): drop the `suffix_aliases` table of a skipped user preset file (the file, the preset's id).
     RemoveAliases(PathBuf, String),
+    /// Note RG2: take the stored `slotN` of the set (by id) away.
+    Unlink(String, u8),
     /// Note HG: copy the winning record's current paths into the set's (by id) mapping.
     UseRecordPaths(String),
     /// Note JI6: remove these unmatched `[files]` entries, one undo step. The row carries every entry; its
@@ -1476,6 +1481,24 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                 ..row(Level::Warning, set_at(&v.key, &v.id), text, None)
             };
             out.push(kinded(p, kind::SET_MISSING_ENTRY));
+        }
+    }
+    for v in views.iter() {
+        for (n, l) in &v.linked {
+            let Some(why) = &l.broken else { continue };
+            let p = Problem {
+                fix: Some(Fix::Unlink(v.id.clone(), *n)),
+                target: l.row.map(SlotTarget::Slot),
+                ..row(
+                    Level::Warning,
+                    set_at(&v.key, &v.id),
+                    format!(
+                        "Slot {n} is linked to a texture that is not written: {why}. The set is left out of the PGPatcher JSON."
+                    ),
+                    None,
+                )
+            };
+            out.push(kinded(p, kind::SLOT_LINK_GONE));
         }
     }
     // Note HG: a mapped set whose record's winning copy now names other paths than the stored ones.

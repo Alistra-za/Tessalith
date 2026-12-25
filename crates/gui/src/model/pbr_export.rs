@@ -160,6 +160,11 @@ fn slots_of(
             out.insert(n, s.clone());
         }
     }
+    // Note RG2: the stored string of a link whose texture is gone names no file, and what lies under it is not the pick.
+    for (n, _) in v.linked.iter().filter(|(_, l)| l.broken.is_some()) {
+        out.remove(n);
+        winners.remove(n);
+    }
     (out, winners)
 }
 
@@ -802,6 +807,8 @@ pub struct JsonDependency {
     pub slot_file: Option<PathBuf>,
     /// The 1-based JSON slot and the game path of its local producer.
     pub slot: Option<(u8, String)>,
+    /// Note RG2: why the texture a slot follows is no file of this export; the entry waits, whatever ran.
+    pub broken: Option<String>,
 }
 
 fn dependency(
@@ -819,6 +826,15 @@ fn dependency(
         ),
         JsonFile::Linked(n, link) => (link.item.as_deref()?, Some(n)),
         JsonFile::External(_) => return None,
+        JsonFile::Broken(n, link) => {
+            return Some(JsonDependency {
+                job_key: String::new(),
+                output: PathBuf::new(),
+                slot_file: None,
+                slot: None,
+                broken: link.broken.as_ref().map(|why| format!("slot {n}: {why}")),
+            })
+        }
     };
     let item = m.item(item)?;
     let job = item.job.as_ref().filter(|_| !item.job_key.is_empty())?;
@@ -840,6 +856,7 @@ fn dependency(
         output: job.output.clone(),
         slot_file,
         slot,
+        broken: None,
     })
 }
 
@@ -865,6 +882,7 @@ fn refused_dependencies<'a>(
             output: job.output.clone(),
             slot_file: None,
             slot: None,
+            broken: None,
         })
     })
 }
@@ -1250,6 +1268,9 @@ pub(super) fn json_text(
         match deps
             .iter()
             .map(|d| {
+                if let Some(why) = &d.broken {
+                    return Err(why.clone());
+                }
                 if let Some((n, game)) = &d.slot {
                     if !e.written_slot(*n).is_some_and(|s| same_slot_file(s, game)) {
                         return Err("not exported yet".into());
@@ -1422,6 +1443,25 @@ pub fn json_issues(m: &AppModel, entry_ids: &[&str]) -> JsonIssues {
     // Only the sets' pitfalls are asked.
     for i in set_asks(m).iter().cloned() {
         place(i, false);
+    }
+    // Note RG2: never a block, but the file does not get the entry shown.
+    for v in views
+        .iter()
+        .filter(|v| v.linked.values().any(|l| l.broken.is_some()))
+    {
+        let gone = v
+            .linked
+            .iter()
+            .filter_map(|(n, l)| Some((n, l.broken.as_ref()?)));
+        for (n, why) in gone {
+            place(
+                issue(
+                    v,
+                    format!("{}: left out of the JSON: slot {n}: {why}", v.id),
+                ),
+                false,
+            );
+        }
     }
     out
 }

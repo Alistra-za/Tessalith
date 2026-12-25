@@ -4268,6 +4268,14 @@ impl AppModel {
             .is_some_and(|l| *l != EngineInputs::of(self))
     }
 
+    /// Plan again after an edit that asked for no plan and still changed what one reads (Note RG): a slot path over a
+    /// record's normal, a group that puts another set first.
+    pub(super) fn replan_if_unsettled(&mut self) {
+        if !self.batch && self.inputs_unsettled() {
+            self.replan();
+        }
+    }
+
     /// Ruling 3b-F21: why a From another set pick may not store a member's path now, or `None`. It waits on what Export
     /// waits on before it checks anything: a full plan or a scan-database read out (`full_plan_pending`, `export_go_with`)
     /// and a plan that is not the one for these sets (`inputs_unsettled`, `export_stopped`). It also waits after a

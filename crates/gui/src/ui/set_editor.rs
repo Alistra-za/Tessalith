@@ -976,9 +976,10 @@ fn link_only_rows_ui(
                         format!("Slot {n} ({name}): {file} · linked")
                     };
                     let r = ui.add(egui::Label::new(text).truncate());
+                    let gone = v.linked.get(&n).is_some_and(|l| l.broken.is_some());
                     if !cleared {
                         r.on_hover_ui(|ui| {
-                            ui.label(if writes {
+                            ui.label(if writes && !gone {
                                 format!("PGPatcher reads {path} for this slot.")
                             } else {
                                 format!("Stored as {path}.")
@@ -1019,6 +1020,9 @@ fn link_only_rows_ui(
                     }
                 },
             );
+            if let Some(why) = v.linked.get(&n).and_then(|l| l.broken.as_ref()) {
+                broken_line(ui, why);
+            }
             if !writes {
                 let what = if cleared { "clear" } else { "link" };
                 ui.weak(if record_fill_blocked(model, v, n) {
@@ -1710,6 +1714,17 @@ fn alpha_cell(
     }
 }
 
+/// Note RG2: why the texture a slot follows is no file the export writes, and what that does to the set.
+fn broken_line(ui: &mut egui::Ui, why: &str) {
+    let text = egui::RichText::new(why)
+        .small()
+        .color(ui.visuals().warn_fg_color);
+    ui.add(egui::Label::new(text).truncate())
+        .on_hover_text(format!(
+            "{why}. The set is left out of the PGPatcher JSON until you unlink this slot or pick another file."
+        ));
+}
+
 /// Review E1: the File cell of a slot the set's JSON entry fills with a path (`slotN`): the file, then the set it comes
 /// from (a button that opens it) or "set by path"; under it, each own file of the same card the link replaces.
 fn linked_cell(
@@ -1721,6 +1736,12 @@ fn linked_cell(
     acts: &mut Vec<Act>,
 ) {
     let file = link.path.rsplit('\\').next().unwrap_or(&link.path);
+    if let Some(why) = &link.broken {
+        ui.add(egui::Label::new(egui::RichText::new(file).small()).truncate())
+            .on_hover_text(format!("Stored as {}.", link.path));
+        broken_line(ui, why);
+        return;
+    }
     let sentence = || format!("PGPatcher reads {} for this slot.", link.path);
     let hover = |ui: &mut egui::Ui| {
         ui.label(sentence());

@@ -629,9 +629,10 @@ fn link_file(l: &SlotLink) -> &str {
 
 /// A linked slot's chip name: "{letter}, from set {short}", or "{letter}, path {file}" for a typed path.
 fn linked_chip_name(letter: &str, l: &SlotLink) -> String {
-    match &l.from_short {
-        Some(s) => format!("{letter}, from set {s}"),
-        None => format!("{letter}, path {}", link_file(l)),
+    match (&l.from_short, &l.broken) {
+        (Some(s), _) => format!("{letter}, from set {s}"),
+        (None, Some(_)) => format!("{letter}, {} is not written", link_file(l)),
+        (None, None) => format!("{letter}, path {}", link_file(l)),
     }
 }
 
@@ -3502,9 +3503,10 @@ fn linked_chip<'a>(
     let name = || linked_chip_name(letter, l);
     let hover = || {
         let label = set_slot_label(v, k);
-        let source = match &l.from_short {
-            Some(from) => format!("{label}, from set {from}"),
-            None => format!("{label}: {}, set by path", link_file(l)),
+        let source = match (&l.from_short, &l.broken) {
+            (Some(from), _) => format!("{label}, from set {from}"),
+            (None, Some(why)) => format!("{label}: {why}"),
+            (None, None) => format!("{label}: {}, set by path", link_file(l)),
         };
         format!("{} linked to {}\n{source}", v.slot_text(k), l.path)
     };
@@ -5318,6 +5320,7 @@ mod tests {
             kind: None,
             row: Some(row),
             title: "",
+            broken: None,
         }
     }
 

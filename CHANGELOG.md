@@ -85,6 +85,9 @@
 - A set that matches nothing has **That's intended** at the top of its editor. It then reads ready and stays out of the PGPatcher JSON; **Undo mark** takes it back.
 - Fixed: after a rename through the name box or **Rename inputs**, a set could lose its PGPatcher settings when its diffuse had a suffix (`rock_d.png`). The renamed set also stays selected, with its Match choice, and an edit made while the rename is still being planned can no longer reach another set.
 - Planning a project with many files and many `[inputs]` names is faster: about 4 seconds less with 10,000 files and 2,000 names, in a test build.
+- **A slot path that names one of your project's own textures now follows it.** Pick it with **From another set**, or type its path: when the file moves, after a rename, a mapping, or a change of match, diffuse or shader, the slot names the new path. Before, it kept the old one. If the texture is no longer written, the slot and **Problems** say so, with **Unlink**, and the set stays out of the PGPatcher JSON. Paths to other files stay as typed.
+  - Paths stored by an earlier version stay as they are. To make one follow, **Unlink** it and pick or type it again.
+- A slot can only be changed once the plan has finished. The refusal says so.
 
 ## 3.6.0
 

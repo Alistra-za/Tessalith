@@ -215,6 +215,7 @@ fn from_another_set_writes_what_path_writes_with_that_members_game_path() {
     assert_eq!(m.run_menu(link), None);
     let linked = slot_value(&m, LEAF_SET, 1);
     m.undo();
+    idle(&mut m);
     assert_eq!(slot_value(&m, LEAF_SET, 1), None, "one undo step");
     m.set_slot_command(LEAF_SET, 1, SlotCommand::Path(game.clone()))
         .unwrap();

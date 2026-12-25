@@ -8,11 +8,12 @@ use crate::model::bottom::{
     flagged, is_hidden, kinds, problems, At, Fix, Level, NameKind, Problem, ProblemsFilter,
     TabCounts, KEEP_ALPHA_HOVER,
 };
+use crate::model::bulk::MenuAction;
 use crate::model::code_text;
 use crate::model::items::{alpha_asked, Decision};
 use crate::model::meshes::NifTab;
 use crate::model::nav::SlotTarget;
-use crate::model::sets::{shader_options, Missing};
+use crate::model::sets::{shader_options, Missing, SlotCommand};
 use crate::model::shell::ShellRequest;
 use crate::model::{Answer, AppModel, SetTarget};
 use crate::pgp::settings::feature_key;
@@ -731,6 +732,14 @@ pub(super) fn fix_click(
             &format!("Remove match{n} from the set's PGPatcher settings"),
             sets_off,
         ),
+        // FC5: a removal runs on a pointer click only.
+        Fix::Unlink(id, n) => click_only_button(
+            ui,
+            egui::Button::new("Unlink"),
+            Some(&format!("Unlink slot {n} of {id}")),
+            "Remove the link. The slot goes back to what this set gives.",
+            sets_off,
+        ),
         Fix::UseRecordPaths(_) => button(
             ui,
             "Use new paths",
@@ -1443,6 +1452,11 @@ fn apply_fix(ctx: &egui::Context, model: &mut AppModel, fix: Fix, at: At) {
         Fix::TagAsGrass(k) => model.tag_as_grass(&k),
         Fix::StraightAlpha(k) => model.set_field(&k, "alpha.exr_straight", json!(true)),
         Fix::RemoveMatch(id, n) => model.set_json_value(&id, &format!("match{n}"), None),
+        Fix::Unlink(set, n) => model.menu_picked(MenuAction::Slot {
+            set,
+            n,
+            cmd: SlotCommand::RemoveSlotKey,
+        }),
         Fix::UseRecordPaths(id) => {
             if let Err(why) = model.use_record_paths(&id) {
                 model.status_line = why;

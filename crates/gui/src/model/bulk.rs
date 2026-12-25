@@ -16,8 +16,8 @@ use super::labels::{green_name, UNORM_LABEL};
 use super::panel_groups::{bulk_summary, panel_group, GroupSummary, PanelGroup};
 use super::set_groups::GroupTarget;
 use super::sets::{
-    locked_items, member_game_path, member_game_path_in, output_roots, slot_gives, slot_of,
-    SlotCommand, SlotKind, NOTHING, PLAN_AGAIN, SLOT_LOCKED,
+    locked_items, member_game_path_in, output_roots, slot_gives, slot_of, SlotCommand, SlotKind,
+    NOTHING, PLAN_AGAIN, SLOT_LOCKED,
 };
 use super::{AppModel, Dialog, Selection, SetTarget};
 use engine::config::{AlphaPolicy, ColorTag, Format, MipFilter, Subtype, Target};
@@ -2236,7 +2236,7 @@ pub enum MenuAction {
     /// The "From another set" submenu; its `SlotLink` (or, on slots 9 and 10, `SlotBorrow`) entries follow it in the
     /// list.
     FromAnotherSet,
-    /// Slot `n` of `set` takes `item`'s game path (`member_game_path`), as Path would write it.
+    /// Slot `n` of `set` follows `item` (`SlotCommand::Link`).
     SlotLink {
         set: String,
         n: u8,
@@ -3093,20 +3093,16 @@ impl AppModel {
             MenuAction::SlotPath { .. } | MenuAction::FromAnotherSet => {}
             MenuAction::SlotLink { set, n, item } => {
                 // Ruling 3b-F21: the click checks again that the plan is settled and reads the settled path, so a row
-                // drawn before an edit stores nothing while that edit plans.
-                return match member_game_path(self, &item) {
-                    Ok(p) => {
-                        // Final wave Group 4: re-picking the file the slot already names writes nothing (an equal
-                        // write is no step), so it logs nothing either.
-                        let pushes = self.history.pushes;
-                        let err = self.set_slot_command(&set, n, SlotCommand::Path(p)).err();
-                        if err.is_none() && self.history.pushes != pushes {
-                            self.log_slot_link(&set, n);
-                        }
-                        err
-                    }
-                    Err(e) => Some(e),
-                };
+                // drawn before an edit stores nothing while that edit plans. Final wave Group 4: re-picking the file
+                // the slot already names writes nothing, so it logs nothing either.
+                let pushes = self.history.pushes;
+                let err = self
+                    .set_slot_command(&set, n, SlotCommand::Link(item))
+                    .err();
+                if err.is_none() && self.history.pushes != pushes {
+                    self.log_slot_link(&set, n);
+                }
+                return err;
             }
             MenuAction::SlotLock { set, n, on } => return self.set_slot_lock(&set, n, on).err(),
             MenuAction::SlotMove { set, kind, item } => {

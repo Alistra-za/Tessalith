@@ -18,8 +18,9 @@ pub struct SlotCmdState {
     pub error: [Option<String>; 8],
     /// Per slot: a choice made in the combo that is not written yet (Path waits for Apply).
     pub mode: [Option<usize>; 8],
-    /// Per slot: the box was prefilled from the stored path once, so emptying it does not refill it.
-    pub filled: [bool; 8],
+    /// Per slot: the path the box was prefilled with. It is refilled only while it still holds that text and the slot's
+    /// path has changed since (Note RG1), never over what the user typed or emptied.
+    pub filled: [Option<String>; 8],
 }
 
 const CHOICES: [&str; 3] = ["From this set", "Path", "Clear"];
@@ -31,9 +32,11 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
         .as_ref()
         .and_then(|d| d.entries().iter().find(|e| same_id(&e.id, &set)).cloned())
         .unwrap_or_default();
-    let (settings, locks) = (entry.settings, entry.lock);
+    let locks = entry.lock;
     let all = views(model);
     let view = all.iter().find(|v| same_id(&v.id, &set));
+    // Note RG1: a slot that follows a texture has its path in the view.
+    let settings = view.map_or(&entry.settings, |v| &v.settings);
     let name = |n| view.map_or_else(|| slot_name(None, n), |v| v.slot_name(n));
     let off = model.sets_read_only_reason();
     let editable = off.is_none();
@@ -88,11 +91,12 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
                         Some(Value::String(s)) if s.is_empty() => 2,
                         Some(_) => 1,
                     };
-                    if !st.filled[i] {
-                        st.filled[i] = true;
-                        if let Some(Value::String(s)) = settings.get(&format!("slot{n}")) {
-                            st.text[i].clone_from(s);
-                        }
+                    let stored = settings.get(&format!("slot{n}")).and_then(Value::as_str);
+                    let stored = stored.unwrap_or_default();
+                    let prefilled = st.filled[i].as_deref();
+                    if prefilled != Some(stored) && prefilled.is_none_or(|p| p == st.text[i]) {
+                        st.text[i] = stored.to_string();
+                        st.filled[i] = Some(stored.to_string());
                     }
                     let mut choice = st.mode[i].unwrap_or(current);
                     let before = choice;
@@ -138,6 +142,10 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
                             })
                             .response
                             .on_disabled_hover_text(&why);
+                        }
+                        let gone = view.and_then(|v| v.linked.get(&n)?.broken.as_ref());
+                        if let Some(why) = gone {
+                            ui.colored_label(ui.visuals().warn_fg_color, why);
                         }
                         if let Some(e) = &st.error[i] {
                             ui.colored_label(ui.visuals().error_fg_color, e);

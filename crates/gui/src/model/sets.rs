@@ -2,14 +2,16 @@
 //! the engine inputs (`set_edits`, `output_paths`) and the drop rules. No egui types.
 use super::history::CreatedFile;
 use super::items::{ItemKind, ItemStatus, SetItem, TextureItem};
-use super::txst_map::{fill_from_records, link_slots, record_shared_sets};
+use super::txst_map::{
+    fill_from_records, link_slots, record_shared_sets, slot_path_key, source_of, sources_at,
+};
 use super::AppModel;
 use crate::pgp::prefix::{
     active_matches, check_file_name, check_rel_path, derive_match_diffuse, is_path_key, output_rel,
     prefix_of, slot_match_path, slot_suffixes, strip_lead, MATCH_KEYS,
 };
 use crate::pgp::settings::Settings;
-use crate::sets_doc::{DiffuseRecord, SetEntry, SetsDoc, TxstMap};
+use crate::sets_doc::{DiffuseRecord, SetEntry, SetsDoc, SlotRef, SlotSource, TxstMap};
 use engine::codes::{Code, Warning};
 use engine::config::{Subtype, Target};
 use engine::group::{base_of, split_vocab, VocabRole};
@@ -521,6 +523,10 @@ pub struct SetView {
     /// that path. Only a set that writes a PGPatcher entry (`pbr_export::writes_entry`) has any (`link_slots`); set by
     /// `build_views`.
     pub linked: BTreeMap<u8, SlotLink>,
+    /// Note RG: game slot → the texture its `slotN` follows (`SetEntry::slot_links`, only a line whose stored string is
+    /// still the `slotN`). `link_slots` puts the path that texture is written to now into `settings`, so every reader
+    /// of the view takes it from there.
+    pub slot_refs: BTreeMap<u8, SlotRef>,
     /// The fills the exported JSON's feature keys read (`feature_slots`): `slots` with the own and borrowed fills of
     /// each game slot that holds a link from another set (a path, typed or picked, that resolves to a set's output)
     /// or a clear (`slotN = ""`) left out, and each such link's file under the row it fills (`SlotLink::row`). `None`
@@ -539,7 +545,8 @@ pub struct SetView {
 /// A `slotN` path of a set's JSON entry, and what it names (review E1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotLink {
-    /// The `slotN` value as written (backslashes).
+    /// The path the JSON names (backslashes): the `slotN` value, or where the texture it follows is written now (Note
+    /// RG).
     pub path: String,
     /// The set whose output this path is (its id), when one writes it.
     pub from: Option<String>,
@@ -554,6 +561,9 @@ pub struct SlotLink {
     pub row: Option<SlotKind>,
     /// That row's title (`SetView::link_title`), resolved with the link: the source's file names it. `""` without a row.
     pub title: &'static str,
+    /// Note RG2: why the texture this link follows is no file the export writes. `path` is then the stored string, which
+    /// no reader may take for a file, and `from` and `item` are `None`.
+    pub broken: Option<String>,
 }
 
 /// The displayed occupant the user agreed to replace. Keep the full key or path.
@@ -682,6 +692,9 @@ pub enum JsonFile<'a> {
     Linked(u8, &'a SlotLink),
     /// A `slotN` no set writes, on game slot `n`: it fills the slot, and there is no local file to check.
     External(u8),
+    /// Note RG2: a followed texture the export does not write: it fills the slot, so nothing else is said to be missing,
+    /// and Export holds the set's entry.
+    Broken(u8, &'a SlotLink),
 }
 
 impl JsonFile<'_> {
@@ -689,7 +702,7 @@ impl JsonFile<'_> {
     pub fn fills(&self, kind: SlotKind) -> bool {
         match self {
             JsonFile::Fill(k, _) => *k == kind,
-            JsonFile::Linked(_, l) => l.row == Some(kind),
+            JsonFile::Linked(_, l) | JsonFile::Broken(_, l) => l.row == Some(kind),
             JsonFile::External(n) => kind.game_slot() == Some(*n),
         }
     }
@@ -704,9 +717,10 @@ pub fn json_files(v: &SetView) -> impl Iterator<Item = JsonFile<'_>> {
         .iter()
         .filter(|(k, f)| f.is_filled() && !k.game_slot().is_some_and(|n| v.linked.contains_key(&n)))
         .map(|(k, f)| JsonFile::Fill(*k, f));
-    let links = v.linked.iter().map(|(n, l)| match l.from {
-        Some(_) => JsonFile::Linked(*n, l),
-        None => JsonFile::External(*n),
+    let links = v.linked.iter().map(|(n, l)| match (&l.broken, &l.from) {
+        (Some(_), _) => JsonFile::Broken(*n, l),
+        (None, Some(_)) => JsonFile::Linked(*n, l),
+        (None, None) => JsonFile::External(*n),
     });
     fills.chain(links)
 }
@@ -873,6 +887,7 @@ impl SetView {
             recipes: vec![],
             short: String::new(),
             linked: BTreeMap::new(),
+            slot_refs: BTreeMap::new(),
             features: None,
             outputs: vec![],
         }
@@ -2153,6 +2168,10 @@ fn entry_view(
 ) {
     v.created = e.created;
     v.settings = e.settings.clone();
+    v.slot_refs = (e.slot_links.iter())
+        .filter(|(n, r)| slot_string(&v.settings, **n) == Some(&r.path))
+        .map(|(n, r)| (*n, r.clone()))
+        .collect();
     v.shader_choice = e.shader;
     v.locks.clone_from(&e.lock);
     v.txst.clone_from(&e.txst);
@@ -3239,6 +3258,8 @@ pub enum DropOutcome {
 pub enum SlotCommand {
     FromSet,
     Path(String),
+    /// Note RG: the file item `0` (its key) writes, and wherever it is written later.
+    Link(String),
     Clear,
     /// The editor row's **Unlink** and **Use this file** (ruling 3b-W1): removes the stored `slotN` (a link, a typed
     /// path or `""`) and nothing else, so what is under it (an own or shared file, a record's, or nothing) fills the
@@ -3261,6 +3282,12 @@ const NO_FILES_LEFT: &str = "no texture of this set is left in the folder";
 /// Match-related keys change output paths, so editing them re-plans (DECISIONS P7).
 fn replans(key: &str) -> bool {
     key.starts_with("match") || key == "path_contains" || key == "rename"
+}
+
+/// The game slot a settings key commands (`slot1` to `slot8`).
+fn game_slot_key(key: &str) -> Option<u8> {
+    let n = key.strip_prefix("slot")?.parse().ok()?;
+    (1..=LAST_GAME_SLOT).contains(&n).then_some(n)
 }
 
 /// F3a Task 8: why a locked slot refuses a slot command or a bulk edit.
@@ -5709,6 +5736,12 @@ impl AppModel {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
+        // Note RG: the slot rule reads the plan before the batch, whose own writes then unsettle it.
+        if edits.iter().any(|(k, _)| game_slot_key(k).is_some()) {
+            if let Err(why) = self.slot_write_wait() {
+                return self.slot_write_refused(why);
+            }
+        }
         self.batch_edit(&label, |m| {
             for (k, v) in edits {
                 m.set_json_value(set, &k, v);
@@ -5765,21 +5798,67 @@ impl AppModel {
         self.batch_edit(&format!("Change {key}"), |m| m.set_json_value(set, key, v));
     }
 
-    /// A slot path can change the shared bake even when the saved borrow stays in place.
-    /// `game_slot` uses 1-based `slotN` numbering.
-    fn replan_shared_slot(&mut self, game_slot: Option<u8>) {
-        if !self.batch
-            && game_slot == SlotKind::Normal.game_slot()
-            && self
-                .last_inputs
-                .as_ref()
-                .is_some_and(|inputs| inputs.shared_roughness != shared_roughness(self))
-        {
-            self.replan();
+    /// Note RG4: why no `slotN` is written now: which texture a path names, and what a removed one uncovers, is known
+    /// only on the plan of these documents.
+    fn slot_write_wait(&self) -> Result<(), String> {
+        match self.pick_waits() {
+            None => Ok(()),
+            Some(PICK_PLANNING) => Err(STILL_PLANNING.into()),
+            Some(_) => Err(PLAN_AGAIN.into()),
         }
     }
 
-    /// A JSON value of set `set`. Material values do not plan; match fields do (P7).
+    /// A refused slot write of a caller with no place of its own for the reason.
+    fn slot_write_refused(&mut self, why: String) {
+        self.status_line.clone_from(&why);
+        self.messages
+            .notify(super::messages::Severity::Warning, why);
+    }
+
+    /// Note RG4: the one write of a game slot's `slotN`: its string (`""` clears, `None` removes it) and the texture it
+    /// follows, as one undo step. A `source` of `None` looks the string up: it follows the texture written there when
+    /// exactly one is, and stays text otherwise. Writing what the slot already follows is no edit. The caller has asked
+    /// `slot_write_wait`.
+    fn write_slot(
+        &mut self,
+        set: &str,
+        n: u8,
+        path: Option<String>,
+        source: Option<SlotSource>,
+        merge: Option<String>,
+        replan: bool,
+    ) {
+        let named = path.as_deref().filter(|p| !p.is_empty());
+        let now = named.and_then(|_| self.view_of(set)).and_then(|v| {
+            let whole = v.linked.get(&n).is_none_or(|l| l.broken.is_none());
+            let r = v.slot_refs.get(&n).filter(|_| whole)?;
+            Some((r.source.clone(), slot_string(&v.settings, n)?.to_string()))
+        });
+        let kept = |p: &str| {
+            now.as_ref().is_some_and(|(s, at)| match &source {
+                Some(new) => s.same(new),
+                None => slot_path_key(at) == slot_path_key(p),
+            })
+        };
+        if named.is_some_and(kept) {
+            return;
+        }
+        let source = source.or_else(|| match sources_at(self, named?).as_slice() {
+            [one] => Some(one.clone()),
+            _ => None,
+        });
+        let id = set.to_string();
+        self.edit_docs(&format!("Change slot{n}"), merge, replan, move |_, d| {
+            d.set_slot(&id, n, path.as_deref(), source.as_ref())
+        });
+        // A path can cover or uncover a record's normal, or change a shared roughness's normal: the engine reads both.
+        if !replan {
+            self.replan_if_unsettled();
+        }
+    }
+
+    /// A JSON value of set `set`. Material values do not plan; match fields do (P7). A game slot's command goes by the
+    /// one rule for it (`write_slot`, Note RG4); while the plan is not settled it is refused, with the reason in Messages.
     pub fn set_json_value(&mut self, set: &str, key: &str, v: Option<Value>) {
         if !self.sets_editable() {
             return;
@@ -5789,24 +5868,30 @@ impl AppModel {
         if slot.is_some_and(|n| self.slot_locked(set, n)) {
             return;
         }
-        let set = set.to_string();
         let replan = replans(key);
         let v = match v {
             Some(Value::String(t)) if is_path_key(key) => Some(Value::from(strip_lead(&t))),
             v => v,
         };
-        let k = key.to_string();
         let merge = super::history::merge_key(v.as_ref(), format!("{set}:{key}"));
+        if let (Some(n), None | Some(Value::String(_))) = (game_slot_key(key), &v) {
+            if !self.batch {
+                if let Err(why) = self.slot_write_wait() {
+                    return self.slot_write_refused(why);
+                }
+            }
+            let path = v.and_then(|v| v.as_str().map(str::to_string));
+            return self.write_slot(set, n, path, None, merge, false);
+        }
+        let (set, k) = (set.to_string(), key.to_string());
         self.edit_docs(&format!("Change {key}"), merge, replan, move |_, d| {
             d.set_value(&set, &k, v)
         });
-        if !replan {
-            self.replan_shared_slot(slot);
-        }
     }
 
     /// A slot command (spec §4.2). A path is checked first; the reason comes back when it is refused. One step each
-    /// (no merge: F3a Task 8), refused on a locked slot.
+    /// (no merge: F3a Task 8), refused on a locked slot and, by the one rule for slot writes, until the plan is settled
+    /// (Note RG4).
     pub fn set_slot_command(
         &mut self,
         set: &str,
@@ -5827,6 +5912,9 @@ impl AppModel {
             && self.borrow_line(set, slot).is_some()
         {
             self.line_wait()?;
+        } else if !matches!(cmd, SlotCommand::Link(_)) {
+            // A link asks with the menu's own words (`member_game_path`).
+            self.slot_write_wait()?;
         }
         let key = format!("slot{slot}");
         // Note HC7: `slotN` alone leaves a borrow in the slot. The plan reads borrows (the bake), so this one re-plans.
@@ -5862,25 +5950,25 @@ impl AppModel {
         }
         // Removing a slot key can uncover a record-derived normal used by the engine.
         let replan = matches!(cmd, SlotCommand::RemoveSlotKey);
-        let v = match cmd {
+        let mut source = None;
+        let path = match cmd {
             SlotCommand::FromSet | SlotCommand::RemoveSlotKey => None,
-            SlotCommand::Clear => Some(Value::from("")),
+            SlotCommand::Clear => Some(String::new()),
+            SlotCommand::Link(item) => {
+                let p = member_game_path(self, &item)?;
+                source = source_of(self, &item);
+                Some(p)
+            }
             SlotCommand::Path(p) => {
                 let p = strip_lead(&p);
                 check_rel_path(p, &key).map_err(|e| e.0)?;
                 if !p.to_ascii_lowercase().ends_with(".dds") {
                     return Err(format!("{key}: the path must end in .dds"));
                 }
-                Some(Value::from(p.replace('/', "\\")))
+                Some(p.replace('/', "\\"))
             }
         };
-        let id = set.to_string();
-        self.edit_docs(&format!("Change {key}"), None, replan, move |_, d| {
-            d.set_value(&id, &key, v)
-        });
-        if !replan {
-            self.replan_shared_slot(Some(slot));
-        }
+        self.write_slot(set, slot, path, source, None, replan);
         Ok(())
     }
 

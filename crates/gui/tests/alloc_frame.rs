@@ -1549,6 +1549,7 @@ fn set_editor_row_titles_do_not_allocate() {
         kind: Some(SlotKind::Subsurface),
         row: Some(SlotKind::Subsurface),
         title: "Coat colour + strength",
+        broken: None,
     };
     for kind in SlotKind::ALL {
         for shown in [SlotShown::Empty, SlotShown::Linked(&link)] {

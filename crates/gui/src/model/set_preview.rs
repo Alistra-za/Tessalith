@@ -216,7 +216,11 @@ pub fn member_slots(m: &AppModel, v: &SetView, entry: Option<&EntryInput>) -> Ve
             continue;
         };
         let shown = slot_shown(v, *kind);
-        if matches!(shown, SlotShown::Replaced { .. }) || linked_out.iter().any(|s| s.kind == *kind)
+        // Note RG2: a link whose texture is gone shows nothing, not the file under it.
+        let gone = matches!(shown, SlotShown::Linked(l) if l.broken.is_some());
+        if matches!(shown, SlotShown::Replaced { .. })
+            || gone
+            || linked_out.iter().any(|s| s.kind == *kind)
         {
             continue;
         }
