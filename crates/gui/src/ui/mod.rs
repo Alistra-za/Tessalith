@@ -305,8 +305,9 @@ pub fn draw_with_scan(
     if model.root.is_some() {
         let (thumbs, drops, cmds) = (&mut state.thumbs, &mut state.drops, &mut state.slot_cmds);
         // Each column stops at its minimum and leaves the columns after it theirs and the centre its floor. Note RI: the
-        // floor doesn't ask what is selected, so a click moves no column; the set editor fits what it gets.
-        let floor = centre_floor(ui.ctx(), model);
+        // floor doesn't ask what the centre shows, so a click moves no column; the set editor and the picture fit what they
+        // get.
+        let floor = set_preview::CENTRE_MIN;
         let mesh = set_preview::cards_on_mesh(model, &state.set3d);
         let (hidden, collapsed) = Column::Sets.flags(&mut model.settings);
         let textures_max = ui.available_width() - sets_reserved(*hidden, *collapsed) - floor;
@@ -507,24 +508,6 @@ fn off_or_tip(r: egui::Response, off: Option<&str>, tip: &str) -> egui::Response
 pub(crate) fn blur_on_press(ui: &egui::Ui, rect: egui::Rect) {
     if ui.input(|i| i.pointer.primary_pressed()) && ui.rect_contains_pointer(rect) {
         ui.memory_mut(|m| m.stop_text_input());
-    }
-}
-
-/// The narrowest the centre gets: `CENTRE_MIN`, and while a texture is expanded enough for `PREVIEW_MIN` beside the
-/// collapsed settings strip (K8), or beside the open settings in a window where they start open (Note FC8). The 16 is
-/// `Frame::central_panel`'s 8 px margin a side. Review E24: the preview's part holds only while the Selection tab is in
-/// front; behind a centre tab the floor is `CENTRE_MIN`. Any other selection has that one floor (Note RI). The only
-/// caller sizes the columns.
-pub(crate) fn centre_floor(ctx: &egui::Context, model: &AppModel) -> f32 {
-    if model.expanded.is_some() && model.centre_front() == CentreTab::Selection {
-        let settings = if ctx.content_rect().width() >= preview::WIDE_WINDOW {
-            preview::SETTINGS_WIDTH
-        } else {
-            columns::STRIP_WIDTH
-        };
-        set_preview::CENTRE_MIN.max(preview::PREVIEW_MIN + settings + 16.0)
-    } else {
-        set_preview::CENTRE_MIN
     }
 }
 

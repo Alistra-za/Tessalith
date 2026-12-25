@@ -1042,8 +1042,8 @@ fn the_toolbar_pin_holds_at_three_widths() {
     }
 }
 
-/// K8, K10 (shots 15/16/17): at 1200×800 the viewport keeps PREVIEW_MIN and the settings collapse (Note FC8: from
-/// 1280 they start open).
+/// K8, K10 (shots 15/16/17): at 1200×800 the settings start as a strip, which leaves the viewport PREVIEW_MIN (Note FC8:
+/// from 1280 they start open).
 #[test]
 fn at_1200x800_the_preview_keeps_its_width_and_the_toolbar_fits() {
     let (mut h, _d) = expanded_at_1200();
@@ -1061,6 +1061,77 @@ fn at_1200x800_the_preview_keeps_its_width_and_the_toolbar_fits() {
     );
     h.get_by_label("Preview settings");
     assert_toolbar_layout(&h, &[]);
+}
+
+/// A picture gets no more room than anything else in the centre (Note RI1): in the smallest window the toolbar, the
+/// panes and the heatmap's legend still fit beside the settings' strip, and under or beside the open settings.
+#[test]
+fn a_picture_fits_the_centre_at_every_width() {
+    for (size, open, stacked) in [
+        ([960.0, 600.0], false, false),
+        ([960.0, 600.0], true, true),
+        ([1100.0, 800.0], false, false),
+        ([1100.0, 800.0], true, true),
+        ([1280.0, 800.0], true, false),
+    ] {
+        let what = format!("{size:?}, settings open {open}");
+        let d = tempfile::tempdir().unwrap();
+        let mut m = opened(d.path());
+        m.expand("landscape/rock01_rmaos");
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        m.encode_now();
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        m.view.heatmap = true;
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(eframe::egui::Vec2::from(size))
+            .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
+        h.run();
+        if open && size[0] < sdc_gui::ui::preview::WIDE_WINDOW {
+            h.get_by_label("Preview settings").click();
+            h.run();
+        }
+        assert_toolbar_layout(&h, &[]);
+        let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+        let bar = toolbar_rect(&h);
+        assert!(centre.contains_rect(bar), "{what}: {bar:?} in {centre:?}");
+        let settings = support::panel(
+            &h.ctx,
+            if open {
+                "preview-settings"
+            } else {
+                "preview-settings-strip"
+            },
+        );
+        assert!(centre.contains_rect(settings), "{what}: {settings:?}");
+        assert!(!bar.shrink(0.5).intersects(settings), "{what}: {bar:?}");
+        // The panes' names stand at their top left.
+        let name = |l: &str| {
+            let mut on = h.query_all_by_label(l).map(|n| n.rect());
+            on.find(|r| r.min.y > bar.max.y && r.max.x < settings.min.x)
+                .unwrap_or_else(|| panic!("{what}: {l}"))
+        };
+        let (source, encoded) = (name("Source"), name("Encoded"));
+        let step = encoded.min - source.min;
+        if stacked {
+            assert!(step.x == 0.0 && step.y >= 60.0, "{what}: {step:?}");
+        } else {
+            assert!(step.y == 0.0 && step.x >= 150.0, "{what}: {step:?}");
+        }
+        // The slider, its number and its text.
+        for scale in h.query_all_by_label("full scale").map(|n| n.rect()) {
+            assert!(
+                scale.min.x >= centre.min.x && scale.max.x <= settings.min.x,
+                "{what}: {scale:?} beside {settings:?}"
+            );
+        }
+        assert!(h.query_all_by_label("full scale").count() > 0, "{what}");
+        // `ui::draw` keeps the preview's state for this thread until nothing is expanded.
+        h.state_mut().collapse();
+        h.run();
+    }
 }
 
 /// A6, A7, A10: the strip opens the settings, and they stay open for this preview.

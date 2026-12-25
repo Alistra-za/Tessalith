@@ -1233,6 +1233,51 @@ fn an_idle_frame_opens_nothing() {
     assert!(std::sync::Arc::ptr_eq(&before, &result(&h)));
 }
 
+/// A picture has the centre a set and nothing at all have, so a click never moves what is under the pointer.
+#[test]
+fn a_picture_moves_no_column() {
+    for w in [1100.0, 1280.0, 1400.0] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = harness(on_mesh(d.path(), false), w);
+        let places = |h: &H| {
+            let at = |id| panel(&h.ctx, id);
+            (at("textures"), at("sets"), tile(h, DIFFUSE).rect())
+        };
+        let before = places(&h);
+        click_tile(&mut h, DIFFUSE);
+        assert_picture(&h, DIFFUSE);
+        assert_eq!(places(&h), before, "{w}: from the set to the picture");
+        let set = beside(&h, ROCK);
+        click_at(&mut h, set);
+        assert_set_on_mesh(&h, ROCK);
+        assert_eq!(places(&h), before, "{w}: and back");
+    }
+}
+
+/// Both clicks land where the tile was.
+#[test]
+fn a_double_click_from_a_set_opens_the_clicked_texture() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(on_mesh(d.path(), false), 1280.0);
+    for key in grid(&h).0 {
+        assert_set_on_mesh(&h, ROCK);
+        let at = tile(&h, &key).rect().center();
+        h.hover_at(at);
+        h.run_steps(2);
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                h.event(button(at, pressed));
+            }
+            // A hand leaves the app time to draw the first click's picture.
+            h.run_steps(4);
+        }
+        rest(&mut h);
+        assert_picture(&h, &key);
+        select(&mut h.state_mut().0, ROCK);
+        rest(&mut h);
+    }
+}
+
 // ---- the keys while Preview is on ----
 
 /// The tile of `key` clicked, with Preview on or off.
