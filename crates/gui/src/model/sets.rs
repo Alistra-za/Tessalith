@@ -5799,12 +5799,16 @@ impl AppModel {
     }
 
     /// Note RG4: why no `slotN` is written now: which texture a path names, and what a removed one uncovers, is known
-    /// only on the plan of these documents.
-    fn slot_write_wait(&self) -> Result<(), String> {
+    /// only on the plan of these documents. A plan that is out of date (or failed) with none running is started here,
+    /// or no later try would get through either.
+    fn slot_write_wait(&mut self) -> Result<(), String> {
         match self.pick_waits() {
             None => Ok(()),
             Some(PICK_PLANNING) => Err(STILL_PLANNING.into()),
-            Some(_) => Err(PLAN_AGAIN.into()),
+            Some(_) => {
+                self.replan();
+                Err(PLAN_AGAIN.into())
+            }
         }
     }
 
@@ -5955,7 +5959,12 @@ impl AppModel {
             SlotCommand::FromSet | SlotCommand::RemoveSlotKey => None,
             SlotCommand::Clear => Some(String::new()),
             SlotCommand::Link(item) => {
-                let p = member_game_path(self, &item)?;
+                let found = member_game_path(self, &item);
+                if found.is_err() {
+                    // The reason is the menu's; this starts the plan it waits for.
+                    let _ = self.slot_write_wait();
+                }
+                let p = found?;
                 source = source_of(self, &item);
                 Some(p)
             }

@@ -43,6 +43,11 @@ fn a_filled_slot_offers_the_slot_commands_other_sets_and_lock() {
     let mut m = pbr_opened(d.path());
     idle(&mut m);
     let menu = m.slot_menu(ROCK_SET, SlotKind::Diffuse);
+    let own = |item: &str| MenuAction::OwnLink {
+        set: ROCK_SET.into(),
+        n: 1,
+        item: item.into(),
+    };
     assert_eq!(
         rows(&menu),
         vec![
@@ -79,6 +84,10 @@ fn a_filled_slot_offers_the_slot_commands_other_sets_and_lock() {
                 "landscape/odd — odd.png",
                 None
             ),
+            (MenuAction::FromOwnFiles, "Link to a file in this set", None),
+            (own("landscape/rock01.png"), "rock01.dds", None),
+            (own("landscape/rock01_normal.png"), "rock01_n.dds", None),
+            (own("landscape/rock01_rmaos"), "rock01_rmaos.dds", None),
             (
                 MenuAction::ShowInExplorer(ROCK.into()),
                 "Show in Explorer",

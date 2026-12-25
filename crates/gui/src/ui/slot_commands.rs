@@ -178,6 +178,7 @@ pub fn run(model: &mut AppModel, st: &mut SlotCmdState, a: MenuAction) {
         MenuAction::Slot { set, n, .. }
         | MenuAction::SlotPath { set, n }
         | MenuAction::SlotLink { set, n, .. }
+        | MenuAction::OwnLink { set, n, .. }
         | MenuAction::SlotLock { set, n, .. } => (set.clone(), *n),
         _ => {
             model.menu_picked(a);

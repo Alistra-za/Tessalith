@@ -740,6 +740,13 @@ pub(super) fn fix_click(
             "Remove the link. The slot goes back to what this set gives.",
             sets_off,
         ),
+        Fix::UsePath { set, n, path, .. } => click_only_button(
+            ui,
+            egui::Button::new(format!("Use {path}")),
+            Some(&format!("Use {path} for slot {n} of {set}")),
+            "Link the slot to this file. It follows the file from then on.",
+            sets_off,
+        ),
         Fix::UseRecordPaths(_) => button(
             ui,
             "Use new paths",
@@ -1457,6 +1464,9 @@ fn apply_fix(ctx: &egui::Context, model: &mut AppModel, fix: Fix, at: At) {
             n,
             cmd: SlotCommand::RemoveSlotKey,
         }),
+        Fix::UsePath { set, n, item, .. } => {
+            model.menu_picked(MenuAction::SlotLink { set, n, item });
+        }
         Fix::UseRecordPaths(id) => {
             if let Err(why) = model.use_record_paths(&id) {
                 model.status_line = why;

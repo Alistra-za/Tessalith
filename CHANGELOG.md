@@ -87,6 +87,8 @@
 - Planning a project with many files and many `[inputs]` names is faster: about 4 seconds less with 10,000 files and 2,000 names, in a test build.
 - **A slot path that names one of your project's own textures now follows it.** Pick it with **From another set**, or type its path: when the file moves, after a rename, a mapping, or a change of match, diffuse or shader, the slot names the new path. Before, it kept the old one. If the texture is no longer written, the slot and **Problems** say so, with **Unlink**, and the set stays out of the PGPatcher JSON. Paths to other files stay as typed.
   - Paths stored by an earlier version stay as they are. To make one follow, **Unlink** it and pick or type it again.
+- **Link to a file in this set** in a slot's menu links slots 1 to 8 to any file the set writes, for example its own `_rmaos` in slot 8.
+- A slot path that names no file of your project offers **Use {path}** when the project writes one file of that name in another folder. After a mod scan, **Problems** warns too if the game has no file at the path you typed.
 - A slot can only be changed once the plan has finished. The refusal says so.
 
 ## 3.6.0

@@ -4539,9 +4539,8 @@ fn the_menu_and_the_index_read_the_folders_once_whatever_the_members() {
     let menu = reads_of(|| listed = height_links(&m));
     assert!(listed >= 3, "premise: three heights listed");
     assert_eq!(
-        menu,
-        (none_listed.0 + 2, none_listed.1 + 2),
-        "a warm menu with members: its cache key and `output_roots` beside the views lookups"
+        menu, none_listed,
+        "a warm menu with other sets' files reads what one with only its own set's does"
     );
     assert_eq!(menu, (2, 2), "only the menu key and output roots");
     let views_alone = reads_of(|| {

@@ -53,7 +53,8 @@ A row you must act on has its fix as a button.
 | `SHADER-MISSING-MAP`, `SHADER-UNAVAILABLE` | **Change shader…**, a menu of the shaders the set's shader combo offers. <!-- D:JO15 --> |
 | *{file} is shared with a regular set, which reads its alpha as specular; its alpha is not kept* (a note) | **Keep alpha** writes `alpha.policy = "data"` for this normal. [When the button is available](#keep-alpha). |
 | *The file name and the contents point to different types* | **Set type…**, the type picker. <!-- D:JO15 --> |
-| *Slot {n} is linked to a texture that is not written…* | **Unlink**, or [link another file](GUI-Set-Editor.md#slot-menus). <!-- D:RG3 --> |
+| *Slot {n} is linked to a texture that is not written…* | **Unlink**, or [link another file](GUI-Set-Editor.md#slot-menus). <!-- D:RG2 --> |
+| *Slot {n} names {path}, but the game finds no file there…* (only after a [scan](Mod-Scanning.md) of the whole mod list) | **Use {path}** links the slot to your file of that name. <!-- D:RG6 --> |
 | *Parallax is on but the source has no alpha* | **Turn parallax off**, which writes `alpha.parallax = false`. <!-- D:JO15 --> |
 | A PGPatcher feature clash | **Turn off {feature}** for each of the two; neither is the default. <!-- D:FN5 --> |
 | *sdc.toml is read-only* (or `sdc-project.toml`) | **Clear read-only flag**, on that file only. <!-- D:FC10 --> |

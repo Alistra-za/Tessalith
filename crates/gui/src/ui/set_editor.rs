@@ -27,6 +27,7 @@ use crate::model::sets::{
     slot_of, slot_shown, views, LinkOnly, SetView, SlotCell, SlotCommand, SlotFill, SlotKind,
     SlotLink, SlotShown, DETAIL_NORMAL_HOVER,
 };
+use crate::model::slot_paths::path_hints;
 use crate::model::txst_map::record_fill_blocked;
 use crate::model::AppModel;
 use crate::pgp::prefix::{lock_key, pgp_locked};
@@ -1023,6 +1024,7 @@ fn link_only_rows_ui(
             if let Some(why) = v.linked.get(&n).and_then(|l| l.broken.as_ref()) {
                 broken_line(ui, why);
             }
+            path_hint(ui, model, v, n, acts);
             if !writes {
                 let what = if cleared { "clear" } else { "link" };
                 ui.weak(if record_fill_blocked(model, v, n) {
@@ -1725,8 +1727,43 @@ fn broken_line(ui: &mut egui::Ui, why: &str) {
         ));
 }
 
+/// Note RG6: under a slot path that names none of the project's files, the one of that name and **Use {path}**.
+fn path_hint(ui: &mut egui::Ui, model: &AppModel, v: &SetView, n: u8, acts: &mut Vec<Act>) {
+    let hints = path_hints(model);
+    let Some(h) = hints.get(&v.id).and_then(|s| s.get(&n)) else {
+        return;
+    };
+    if let Some(l) = v.linked.get(&n).filter(|_| h.missing) {
+        let text = egui::RichText::new(format!("No file at {}.", l.path))
+            .small()
+            .color(ui.visuals().warn_fg_color);
+        ui.add(egui::Label::new(text).truncate());
+    }
+    let text = format!("This project writes {} at {}.", h.name, h.now);
+    ui.add(egui::Label::new(egui::RichText::new(text).small()).truncate());
+    let off = model.slot_command_off(v, n);
+    let b = egui::Button::new(format!("Use {}", h.now))
+        .small()
+        .truncate();
+    let r = ui
+        .add_enabled(off.is_none(), b)
+        .on_hover_text(format!(
+            "Link slot {n} to {}. It follows the file from then on.",
+            h.now
+        ))
+        .on_disabled_hover_text(off.as_deref().unwrap_or_default());
+    if r.clicked() {
+        acts.push(Act::Slot(MenuAction::SlotLink {
+            set: v.id.clone(),
+            n,
+            item: h.item.clone(),
+        }));
+    }
+}
+
 /// Review E1: the File cell of a slot the set's JSON entry fills with a path (`slotN`): the file, then the set it comes
-/// from (a button that opens it) or "set by path"; under it, each own file of the same card the link replaces.
+/// from (a button that opens it), "from this set" or "set by path"; under it, each own file of the same card the link
+/// replaces.
 fn linked_cell(
     ui: &mut egui::Ui,
     model: &AppModel,
@@ -1756,15 +1793,16 @@ fn linked_cell(
     let half = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).floor();
     egui::Sides::new().shrink_left().truncate().show(
         ui,
-        |ui| match (&link.from, &link.from_short) {
-            (Some(_), Some(_)) => {
+        |ui| match &link.from {
+            Some(from) if *from != v.id => {
                 let r = ui.add(egui::Label::new(egui::RichText::new(file).small()).truncate());
                 described(&r);
                 r.on_hover_ui(hover);
             }
-            _ => {
+            own => {
+                let by = own.as_ref().map_or("set by path", |_| "from this set");
                 let r = ui.add(
-                    egui::Label::new(egui::RichText::new(format!("{file} · set by path")).small())
+                    egui::Label::new(egui::RichText::new(format!("{file} · {by}")).small())
                         .truncate(),
                 );
                 described(&r);
@@ -1772,7 +1810,8 @@ fn linked_cell(
             }
         },
         |ui| {
-            if let (Some(from), Some(short)) = (&link.from, &link.from_short) {
+            let from = link.from.as_ref().filter(|f| **f != v.id);
+            if let (Some(from), Some(short)) = (from, &link.from_short) {
                 ui.set_max_width(half);
                 // Sides lays its right side out right to left and `horizontal` keeps that direction, so the link is
                 // added first and the separator lands on its left (final wave Group 8, ledger 68). The link truncates
@@ -1823,8 +1862,9 @@ fn linked_cell(
             }
         },
     );
-    // An own `_f` under a link to a `_cnr` goes nowhere: the JSON's slot 7 is the link.
     let n = kind.game_slot().unwrap_or_default();
+    path_hint(ui, model, v, n, acts);
+    // An own `_f` under a link to a `_cnr` goes nowhere: the JSON's slot 7 is the link.
     for other in v
         .slots
         .keys()

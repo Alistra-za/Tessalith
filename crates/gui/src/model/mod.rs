@@ -61,6 +61,7 @@ pub mod sets_filter;
 mod shared_alpha;
 pub mod shell;
 pub mod skin;
+pub mod slot_paths;
 pub mod target_mod;
 pub mod texture_view;
 pub mod txst_map;
@@ -759,8 +760,8 @@ fn read_only_banner(project: &ProjectDoc, planned: bool) -> Option<String> {
     Some(format!("{error}{sep}{then}"))
 }
 
-/// `(evidence_rev, project.rev(), export.revision, export running, history.pushes, scan_stamp)`.
-type ProblemsKey = (u64, u64, u64, bool, u64, cs_pbr::Stamp);
+/// `(evidence_rev, project.rev(), export.revision, export running, history.pushes, scan_stamp, scan_store_unsettled)`.
+type ProblemsKey = (u64, u64, u64, bool, u64, cs_pbr::Stamp, bool);
 
 /// `ViewCache::set_reasons`: (the `problems` build, the set id, the hidden kinds, the reasons, the row that says the set
 /// matches nothing).
@@ -789,6 +790,8 @@ pub(crate) struct ViewCache {
     pub hits: Option<Arc<Vec<sections::DeleteHit>>>,
     /// Keyed by `ProblemsKey` inside the view_key cell (K9).
     pub problems: Option<(ProblemsKey, Arc<Vec<bottom::Problem>>)>,
+    /// Note RG6: `slot_paths::path_hints`, under the same key.
+    path_hints: Option<(ProblemsKey, Arc<slot_paths::PathHints>)>,
     /// Review E2: `bottom::cached_tab_counts`, keyed on the `problems` build it counted (held, so its address is never
     /// reused) and the hidden kinds.
     pub tab_counts: Option<(

@@ -1,8 +1,11 @@
 //! Note RG: a slot path that names one of the project's own files follows that file, wherever it is written.
 use crate::slot_links::{cape_project, settle};
 use crate::support::*;
+use eframe::egui;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::Harness;
 use engine::shader::Shader;
-use sdc_gui::model::bottom::{problems, At, Problem};
+use sdc_gui::model::bottom::{problems, At, BottomTab, Problem};
 use sdc_gui::model::bulk::MenuAction;
 use sdc_gui::model::pbr_export::json_entries;
 use sdc_gui::model::set_groups::GroupTarget;
@@ -403,6 +406,67 @@ fn grouping_that_changes_the_first_user_moves_the_file_and_the_slot() {
     settle(&mut m);
     assert_eq!(game(&m, PACK), before);
     follows(&m, HELM, 8, PACK, "ungrouped");
+    assert!(m.reorder_set(two, 0));
+    settle(&mut m);
+    assert_eq!(game(&m, PACK), r"textures\pbr\c\two_rmaos.dds");
+    follows(&m, HELM, 8, PACK, "the second user moved up");
+}
+
+/// An edit that asked for no plan can leave the plan out of date with none running. A slot write is refused then, and
+/// starts the plan it waits for, so the next try works.
+#[test]
+fn a_refused_slot_write_starts_the_plan_it_waits_for() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    borrow(&mut m, STEEL, 1, Some(PLATE));
+    pick(&mut m, STEEL, 8, PACK);
+    for cmd in [SlotCommand::RemoveSlotKey, SlotCommand::Clear] {
+        m.edit_docs("By hand", None, false, |_, s| {
+            let on = s
+                .entries()
+                .iter()
+                .any(|e| e.id == STEEL && !e.borrow.is_empty());
+            s.set_borrow(STEEL, 1, (!on).then_some(PLATE))
+        });
+        assert!(!m.full_plan_pending(), "premise: no plan is running");
+        assert!(!m.inputs_settled(), "premise: the plan is out of date");
+        let steps = m.history.undo.len();
+        m.set_slot_command(STEEL, 8, cmd.clone()).unwrap_err();
+        assert_eq!(m.history.undo.len(), steps, "refused");
+        settle(&mut m);
+        m.set_slot_command(STEEL, 8, cmd).unwrap();
+        settle(&mut m);
+    }
+    assert_eq!(entry(&m, STEEL)["slot8"], json!(""));
+}
+
+/// An unchanged frame with a followed slot and an offered path on show builds no views and no rows, and reads the output
+/// folders no more often than a frame of the same set without them.
+#[test]
+fn a_followed_slot_and_an_offered_path_cost_nothing_per_frame() {
+    let five_frames = |linked: bool| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = eye(d.path());
+        if linked {
+            pick(&mut m, STEEL, 7, PACK);
+            type_path(&mut m, STEEL, 8, WRONG);
+        }
+        let mut h = harness(m, STEEL);
+        h.run_steps(10);
+        let shown = |t: &str| h.query_by_label_contains(t).is_some();
+        assert_eq!(shown("steel_rmaos.dds · from this set"), linked);
+        assert_eq!(shown("This project writes steel_rmaos.dds"), linked);
+        let builds = |m: &AppModel| {
+            let rows = sdc_gui::model::bottom::problems_builds(m);
+            (view_builds(m), rows)
+        };
+        let (built, read) = (builds(h.state()), root_reads());
+        h.run_steps(5);
+        assert_eq!(builds(h.state()), built, "nothing is built again");
+        let now = root_reads();
+        (now.0 - read.0, now.1 - read.1)
+    };
+    assert_eq!(five_frames(true), five_frames(false));
 }
 
 /// Note FL: the fast plan of an edit rebuilds the views from the texture, too.
@@ -605,7 +669,7 @@ fn a_typed_path_two_files_share_stays_text_and_a_pick_names_its_own() {
     assert_eq!(view(&m, HELM).linked[&7].item.as_deref(), Some(&*w));
 }
 
-/// Notes RG4: a slot write waits for the settled plan, is one undo step with its texture, and is none when it changes
+/// Note RG4: a slot write waits for the settled plan, is one undo step with its texture, and is none when it changes
 /// nothing; both survive a save. A pinned slot refuses another choice and still follows.
 #[test]
 fn a_slot_write_is_one_step_on_a_settled_plan() {
@@ -696,4 +760,257 @@ fn quoted(text: &str, key: &str) -> String {
         .find_map(|l| l.strip_prefix(&format!("{key} = ")));
     line.unwrap_or_else(|| panic!("{key} in {text}"))
         .to_string()
+}
+
+// ---- Linking to a file of the set, and the right path offered (RG6, RG7) ----
+
+fn harness(mut m: AppModel, set: &str) -> Harness<'static, AppModel> {
+    let key = view(&m, set).key;
+    m.select_set(&key);
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1400.0, 1200.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+    h.run();
+    h
+}
+
+const OWN: &str = "Link to a file in this set";
+
+/// The entries of **Link to a file in this set** on slot `kind` of `set`: label, reason, action.
+fn own_links(m: &AppModel, set: &str, kind: SlotKind) -> Vec<(String, Option<String>, MenuAction)> {
+    let menu = m.slot_menu(set, kind);
+    let at = menu.iter().position(|e| e.label == OWN);
+    let rest = menu.into_iter().skip(at.expect("the header") + 1);
+    rest.take_while(|e| e.label.ends_with(".dds"))
+        .map(|e| (e.label, e.disabled, e.action))
+        .collect()
+}
+
+/// Any file this set writes can fill any game slot: another kind's, a file displaced from its slot (`_cnr` beside `_f`)
+/// and one that has no slot (a complex `_m`). A map that is packed away is no file.
+#[test]
+fn a_slot_links_to_any_file_its_own_set_writes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        d.path(),
+        &[(STEEL, &["_n", "_roughness", "_ao", "_f", "_cnr", "_m"], "")],
+    );
+    m.decide(
+        &format!("{STEEL}_m.png"),
+        sdc_gui::model::Answer::Subtype(engine::config::Subtype::ComplexMaterial),
+    );
+    settle(&mut m);
+    let labels = |m: &AppModel| {
+        let of = |(l, ..): (String, Option<String>, MenuAction)| l;
+        let mut all: Vec<_> = own_links(m, STEEL, SlotKind::Subsurface)
+            .into_iter()
+            .map(of)
+            .collect();
+        all.sort();
+        all
+    };
+    let want = ["_cnr", "_f", "_m", "_n", "_rmaos"].map(|t| format!("steel{t}.dds"));
+    assert_eq!(labels(&m), want);
+    m.hold_plan_results = true;
+    m.edit_docs("Rename", None, true, |_, s| {
+        s.set_value(STEEL, "rename", Some(json!("iron")))
+    });
+    let rows = own_links(&m, STEEL, SlotKind::Subsurface);
+    assert_eq!(rows.len(), want.len());
+    assert!(rows.iter().all(|r| r.1.is_some()), "planning: {rows:?}");
+    m.hold_plan_results = false;
+    for x in m.take_held() {
+        m.sender().send(x).unwrap();
+    }
+    settle(&mut m);
+    for (label, off, action) in own_links(&m, STEEL, SlotKind::Subsurface) {
+        assert_eq!(off, None, "{label}");
+        assert_eq!(m.run_menu(action), None);
+        settle(&mut m);
+        let l = view(&m, STEEL).linked[&8].clone();
+        assert!(l.path.ends_with(&label), "{label}: {l:?}");
+        follows(&m, STEEL, 8, &l.item.unwrap(), &label);
+    }
+    // The one link that is no other set's says so, in a row of its own kind.
+    let pack = pack_of(&m, STEEL);
+    pick(&mut m, STEEL, 8, &pack);
+    let h = harness(m, STEEL);
+    h.get_by_label_contains("steel_rmaos.dds · from this set");
+}
+
+/// With no other file to link to, the entry is off with its reason.
+#[test]
+fn a_set_that_writes_nothing_offers_no_own_file() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(HELM, &[""], ""), (STEEL, &["_f"], "")]);
+    m.remove_member(STEEL, &format!("{STEEL}_f.png")).unwrap();
+    settle(&mut m);
+    let menu = m.slot_menu(STEEL, SlotKind::Subsurface);
+    let e = menu.iter().find(|e| e.label == OWN).expect("the header");
+    assert_eq!(e.disabled.as_deref(), Some("this set writes no file"));
+}
+
+const WRONG: &str = r"textures\pbr\armor\steel_rmaos.dds";
+const RIGHT: &str = r"textures\armor\steel_rmaos.dds";
+
+/// Problems rows about a slot path nothing is at.
+fn no_file_rows(m: &AppModel) -> Vec<String> {
+    let rows = problems(m);
+    let of = |p: &&Problem| p.text.contains("the game finds no file");
+    rows.iter().filter(of).map(|p| p.text.clone()).collect()
+}
+
+/// One texture of a scan: its path, the folder or archive that has it, and whether that is a BSA.
+type Scanned<'a> = (&'a str, &'a Path, bool);
+
+/// A scan of a game (`game`: with the base game's own archive) that found `textures`.
+fn scan(m: &mut AppModel, dir: &Path, game: bool, textures: &[Scanned]) {
+    use modscan::store::{OriginSpec, Store, KIND_BSA, KIND_MOD};
+    // Drops the frame's open database, as the app's next frame does.
+    m.poll();
+    let db = dir.join("scan.db");
+    let mut s = Store::open(&db).unwrap();
+    s.begin_scan().unwrap();
+    let archive = dir.join("Base - Textures.bsa");
+    let base = [("textures/base/only.dds", archive.as_path(), true)];
+    let base = if game { &base[..] } else { &[] };
+    let mut won = std::collections::HashMap::new();
+    for (path, root, bsa) in base.iter().chain(textures) {
+        let origin = s
+            .upsert_origin(&OriginSpec {
+                kind: if *bsa { KIND_BSA } else { KIND_MOD },
+                name: root.file_name().unwrap().to_string_lossy().into_owned(),
+                root: root.to_string_lossy().into_owned(),
+                parent: None,
+                priority: 0,
+                derived_by: None,
+                derived_state: None,
+            })
+            .unwrap();
+        won.insert(s.path_ids(&[*path]).unwrap()[0], (origin, 1));
+    }
+    s.set_textures(&won).unwrap();
+    drop(s);
+    m.scan_db = Some(db);
+    m.poll();
+    settle(m);
+}
+
+/// A path that was wrong from the start. With no scan nobody knows whether another mod has the file: the row says where
+/// the project writes it, Problems says nothing, and the JSON keeps the path until **Use {path}**, one undo step.
+#[test]
+fn a_path_typed_wrong_is_offered_the_one_file_of_that_name() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    type_path(&mut m, STEEL, 8, WRONG);
+    assert_eq!(entry(&m, STEEL)["slot8"], json!(WRONG), "never rewritten");
+    assert_eq!(no_file_rows(&m), [""; 0]);
+    let steps = m.history.undo.len();
+    let mut h = harness(m, STEEL);
+    h.get_by_label(&format!("This project writes steel_rmaos.dds at {RIGHT}."));
+    h.get_by_label(&format!("Use {RIGHT}")).click();
+    h.run();
+    let m = h.state_mut();
+    settle(m);
+    follows(m, STEEL, 8, PACK, "used");
+    assert_eq!(m.history.undo.len(), steps + 1);
+    m.undo();
+    settle(m);
+    assert_eq!(entry(m, STEEL)["slot8"], json!(WRONG));
+    m.redo();
+    settle(m);
+    let (doc, notes) = export(m);
+    let doc = doc.unwrap_or_else(|| panic!("no JSON: {notes}"));
+    let six = on_disk(m, &doc, r"armor\steel.dds", 6);
+    assert_eq!(on_disk(m, &doc, r"armor\steel.dds", 8), six, "one file");
+}
+
+/// Two files of that name: neither is offered, scan or not.
+#[test]
+fn a_path_two_files_could_mean_offers_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        d.path(),
+        &[
+            (STEEL, PARTS, ""),
+            ("textures/kit/steel", PARTS, ""),
+            (HELM, &[""], ""),
+        ],
+    );
+    type_path(&mut m, HELM, 8, WRONG);
+    scan(&mut m, d.path(), true, &[]);
+    assert_eq!(no_file_rows(&m), [""; 0]);
+    let h = harness(m, HELM);
+    assert!(h.query_by_label_contains("This project writes").is_none());
+}
+
+/// The warning needs proof: a finished scan of a game that has no such file, and none in the export.
+#[test]
+fn a_path_nothing_is_at_is_a_warning_only_with_proof() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    type_path(&mut m, STEEL, 8, WRONG);
+    let wrong = WRONG.replace('\\', "/");
+    let other = d.path().join("mods/Other");
+    let bsa = d.path().join("Other.bsa");
+    let rows = |m: &mut AppModel, game: bool, textures: &[Scanned]| {
+        scan(m, d.path(), game, textures);
+        no_file_rows(m)
+    };
+    let warned = vec![format!(
+        "Slot 8 names {WRONG}, but the game finds no file there. This project writes steel_rmaos.dds at {RIGHT}."
+    )];
+    assert_eq!(rows(&mut m, true, &[]), warned);
+    assert_eq!(rows(&mut m, true, &[(&wrong, &bsa, true)]), [""; 0]);
+    std::fs::create_dir_all(other.join("textures/pbr/armor")).unwrap();
+    std::fs::write(other.join(&wrong), b"theirs").unwrap();
+    assert_eq!(rows(&mut m, true, &[(&wrong, &other, false)]), [""; 0]);
+    let h = harness(m, STEEL);
+    assert!(
+        h.query_by_label_contains("This project writes").is_none(),
+        "another mod's file is what the path means"
+    );
+    // Its open database would keep the next scan out of the file.
+    drop(h);
+    let e = tempfile::tempdir().unwrap();
+    let mut m = eye(e.path());
+    type_path(&mut m, STEEL, 8, WRONG);
+    // The scanned copy was this project's own file, and is gone since.
+    let gone = d.path().join("mods/Gone");
+    assert_eq!(rows(&mut m, true, &[(&wrong, &gone, false)]), warned);
+    assert_eq!(rows(&mut m, false, &[(&wrong, &gone, false)]), [""; 0]);
+    let elsewhere = [("textures/x.dds", other.as_path(), false)];
+    assert_eq!(
+        rows(&mut m, false, &elsewhere),
+        [""; 0],
+        "one folder's scan"
+    );
+    assert_eq!(rows(&mut m, true, &[]), warned);
+    m.scan_store_unsettled = true;
+    assert_eq!(no_file_rows(&m), [""; 0], "a scan is running");
+    m.scan_store_unsettled = false;
+    assert_eq!(no_file_rows(&m), warned);
+    // The row says it as a warning, and Problems has the button.
+    let mut h = harness(m, STEEL);
+    h.get_by_label(&format!("No file at {WRONG}."));
+    h.get_by_label(&format!("This project writes steel_rmaos.dds at {RIGHT}."));
+    let m = h.state_mut();
+    let old = m.export_root().join(&wrong);
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, b"an earlier export").unwrap();
+    m.export.revision += 1;
+    assert_eq!(no_file_rows(m), [""; 0], "the export has it");
+    std::fs::remove_file(&old).unwrap();
+    m.export.revision += 1;
+    assert_eq!(no_file_rows(m), warned);
+    m.show_tab(BottomTab::Problems);
+    h.run();
+    let named = format!("Use {RIGHT} for slot 8 of {STEEL}");
+    h.get_by_label(&named).click();
+    h.run();
+    settle(h.state_mut());
+    follows(h.state(), STEEL, 8, PACK, "used from Problems");
 }

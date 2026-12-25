@@ -1477,8 +1477,8 @@ pub(super) fn group_submenu(
 }
 
 /// F3a D4: a right-click menu drawn from `entries` under its count title; the members-of-kind entries go in a
-/// "Select members of kind" submenu, the slot menu's links in "From another set", the group choices in "Move to
-/// group". The menus are lists so F3b can append. Returns the clicked action.
+/// "Select members of kind" submenu, the slot menu's links in "From another set" and "Link to a file in this set", the
+/// group choices in "Move to group". The menus are lists so F3b can append. Returns the clicked action.
 pub(super) fn bulk_menu(
     ui: &mut egui::Ui,
     title: &str,
@@ -1490,6 +1490,9 @@ pub(super) fn bulk_menu(
     let (kinds, rest): (Vec<&MenuEntry>, Vec<&MenuEntry>) = entries
         .iter()
         .partition(|e| matches!(e.action, MenuAction::SelectMembersOfKind(_)));
+    let (own, rest): (Vec<&MenuEntry>, Vec<&MenuEntry>) = rest
+        .into_iter()
+        .partition(|e| matches!(e.action, MenuAction::OwnLink { .. }));
     // F3a Task 8: the `SlotLink` entries (`SlotBorrow` on slots 9 and 10, Note JD2) go in the "From another set"
     // submenu, which their header entry draws.
     let (links, rest): (Vec<&MenuEntry>, Vec<&MenuEntry>) = rest.into_iter().partition(|e| {
@@ -1515,11 +1518,16 @@ pub(super) fn bulk_menu(
             picked = p.or(picked);
             continue;
         }
-        if e.action == MenuAction::FromAnotherSet {
+        let submenu = match e.action {
+            MenuAction::FromAnotherSet => Some(&links),
+            MenuAction::FromOwnFiles => Some(&own),
+            _ => None,
+        };
+        if let Some(links) = submenu {
             let r = ui
                 .add_enabled_ui(e.disabled.is_none(), |ui| {
                     crate::look::menu_button_036(ui, &e.label, |ui| {
-                        for l in &links {
+                        for l in links {
                             let r =
                                 ui.add_enabled(l.disabled.is_none(), egui::Button::new(&l.label));
                             let r = super::off_hover(r, l.disabled.as_deref());
