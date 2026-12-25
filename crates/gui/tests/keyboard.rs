@@ -235,12 +235,47 @@ fn grid_arrows_move_in_the_displayed_order_and_shift_extends() {
     assert_eq!(sel(&h), vec![k(8)], "no row below");
     press(&mut h, Modifiers::NONE, Key::Enter);
     assert_eq!(h.state().0.expanded, Some(k(8)), "Enter opens the preview");
+    // Note RH5: in the preview Left and Right step it, as [ and ] do; Up and Down stay the grid's.
     press(&mut h, Modifiers::NONE, Key::ArrowLeft);
-    assert_eq!(
-        sel(&h),
-        vec![k(8)],
-        "the arrows are the grid's, not the preview's"
-    );
+    assert_eq!(h.state().1, Some("prev-texture"));
+    assert_eq!(h.state().0.expanded, Some(k(6)));
+    assert_eq!(sel(&h), vec![k(6)], "one texture's selection follows");
+    press(&mut h, Modifiers::NONE, Key::ArrowUp);
+    assert_eq!(h.state().0.expanded, Some(k(6)));
+}
+
+/// Note RH5: a look at one texture of several leaves them selected.
+#[test]
+fn the_preview_keeps_a_multi_selection() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ten(d.path());
+    m.nav.cols = 2;
+    let mut h = keys_only(m);
+    press(&mut h, Modifiers::NONE, Key::ArrowRight);
+    press(&mut h, Modifiers::SHIFT, Key::ArrowRight);
+    let two = vec![k(0), k(2)];
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    let m = &h.state().0;
+    assert_eq!(m.expanded, Some(k(2)), "the texture the keyboard is on");
+    assert_eq!(m.selected_items(), two);
+    press(&mut h, Modifiers::NONE, Key::ArrowRight);
+    let m = &h.state().0;
+    assert_eq!(m.expanded, Some(k(4)), "the arrows move the preview");
+    assert_eq!(m.selected_items(), two);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    let m = &h.state().0;
+    assert_eq!(m.expanded, None);
+    assert_eq!(m.selected_items(), two);
+    assert!(m.in_bulk());
+    // A Ctrl+click takes the keyboard along.
+    let m = &mut h.state_mut().0;
+    m.click_item(&k(0), false, false);
+    m.click_item(&k(6), true, false);
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(h.state().0.expanded, Some(k(6)));
+    // A click on another tile selects it alone, as always.
+    h.state_mut().0.click_item(&k(8), false, false);
+    assert_eq!(h.state().0.selected_items(), vec![k(8)]);
 }
 
 #[test]

@@ -5306,7 +5306,9 @@ impl AppModel {
             .and_then(|k| self.item(k))
             .filter(|i| !self.is_no_set(&i.key))
             .and_then(|i| i.set_key.clone());
+        // In a multi-selection the entries that are left take over (`prune_selection`).
         let selected_expanded = self.expanded.is_some()
+            && !self.in_bulk()
             && self.selection == Selection::Item(self.expanded.clone().unwrap_or_default());
         // Resolve the filter under the old plan before moving its key to the new root.
         let filter_names_an_id = self.set_filter_names_an_id();
@@ -6100,8 +6102,14 @@ impl AppModel {
         self.reveal_centre = true;
     }
 
+    /// Open the large preview of `key`, which selects it. Two or more selected entries stay selected instead, for
+    /// `collapse` to come back to (Note RH5).
     pub fn expand(&mut self, key: &str) {
-        self.select_item(key);
+        if self.in_bulk() {
+            self.centre_tab = CentreTab::Selection;
+        } else {
+            self.select_item(key);
+        }
         self.expanded = Some(key.to_string());
         self.view.mip = 0;
         self.preview_open(key);

@@ -89,6 +89,7 @@
 - The command palette (**Ctrl+K**) has **Textures**, **Meshes**, **Archives**, **Settings…** and **MO2…**. Enter no longer runs a result whose name only holds the typed letters scattered: "settings" used to select every texture. An action that is off is shown greyed with the reason when it matches best.
 - Fixed: Undo of **Duplicate the source for this set** left the deleted copy's recorded type in `sdc.toml`, with a Problems row about a missing file.
 - Fixed: Enter in a fresh **Move to…** moved the set to position 1. The dialog now opens on the set's own place, and Enter waits until you type or press an arrow key.
+- Opening the large preview keeps several selected textures selected: **Enter** opens the tile the keyboard is on, **Left** and **Right** step through the textures, and **Esc** comes back to the same selection.
 
 ## 3.6.0
 

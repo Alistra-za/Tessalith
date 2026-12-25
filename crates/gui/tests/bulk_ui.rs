@@ -47,6 +47,39 @@ fn ctrl_click_on_tiles_selects_both_and_the_heading_counts_them() {
     assert_eq!(h.query_all_by_label("2 selected").count(), 1);
 }
 
+/// Note RH5: Enter and Esc go from the bulk panel to the preview and back, also with a filter that hides a selected
+/// tile, and Ctrl+A then selects what is shown.
+#[test]
+fn a_look_at_the_preview_comes_back_to_the_bulk_panel() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(opened(d.path()));
+    h.run();
+    tile(&h, ROCK).click();
+    h.run();
+    tile(&h, LEAF).click_modifiers(Modifiers::COMMAND);
+    h.run();
+    h.get_by_label("2 textures selected");
+    h.state_mut().search = "leaf".into();
+    h.run();
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().expanded.as_deref(), Some(LEAF));
+    assert!(h.query_by_label("2 textures selected").is_none());
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    assert_eq!(h.state().expanded, None);
+    h.get_by_label("2 textures selected");
+    h.get_by_label("2 selected (1 hidden by filter)");
+    h.state_mut().search.clear();
+    h.run_steps(4);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(4);
+    assert_eq!(
+        h.state().selected_items().len(),
+        h.state().visible_items().len()
+    );
+}
+
 /// Pins today's behaviour (Unconfirmed 1): Shift-click on a drawn tile selects the range from the last click.
 #[test]
 fn shift_click_on_tiles_selects_the_range() {

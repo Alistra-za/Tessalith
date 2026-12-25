@@ -41,6 +41,28 @@ fn ctrl_click_toggles_and_the_last_added_is_active() {
     assert_eq!(m.selection, Selection::None);
 }
 
+/// Note RH5: a plan that lands over the open preview keeps the other selected textures, also when the previewed one is
+/// gone from disk.
+#[test]
+fn a_plan_keeps_the_selection_behind_the_preview() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    m.click_item(ROCK, false, false);
+    m.click_item(ODD, true, false);
+    m.click_item(LEAF, true, false);
+    m.open_active();
+    assert_eq!(m.expanded.as_deref(), Some(LEAF));
+    m.set_field(ODD, "mips.levels", serde_json::json!("none"));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(m.selected_items(), strings(&[ROCK, ODD, LEAF]));
+    assert_eq!(m.expanded.as_deref(), Some(LEAF));
+    std::fs::remove_file(m.root.as_ref().unwrap().join(LEAF)).unwrap();
+    m.replan();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(m.expanded, None);
+    assert_eq!(m.selected_items(), strings(&[ROCK, ODD]));
+}
+
 #[test]
 fn shift_click_selects_the_displayed_range_with_filters_applied() {
     let d = tempfile::tempdir().unwrap();

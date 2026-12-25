@@ -22,8 +22,8 @@ pub struct Nav {
     /// Tiles per row in the Textures grid as drawn last frame: Up and Down move by this many. 0: the grid is not on
     /// screen (not drawn yet, or its column is hidden), and Up and Down do nothing.
     pub cols: usize,
-    /// The texture the arrow keys last moved to. Shift+arrow keeps the active texture as the anchor (F3a D1), so the
-    /// moving end of the range is kept here.
+    /// The texture the keyboard is on: the one last clicked or moved to. A Shift range keeps the active texture as the
+    /// anchor (F3a D1), so its moving end is kept here.
     pub cursor: Option<String>,
     /// A texture or set to scroll into view in its column on the next frame.
     pub reveal_item: Option<String>,
@@ -246,9 +246,8 @@ impl AppModel {
         }
     }
 
-    /// Where the arrow keys start in `order`: the texture they last moved to while it is still selected, else the
-    /// active texture.
-    fn grid_from(&self, order: &[String]) -> Option<usize> {
+    /// The texture the keyboard is on while it is still selected, then the active texture.
+    fn keyboard_on(&self) -> impl Iterator<Item = &str> {
         let cursor = self
             .nav
             .cursor
@@ -258,9 +257,12 @@ impl AppModel {
             Selection::Item(k) => Some(k.as_str()),
             _ => None,
         };
-        cursor
-            .into_iter()
-            .chain(active)
+        cursor.into_iter().chain(active)
+    }
+
+    /// Where the arrow keys start in `order`.
+    fn grid_from(&self, order: &[String]) -> Option<usize> {
+        self.keyboard_on()
             .find_map(|k| order.iter().position(|o| o == k))
     }
 
@@ -338,14 +340,15 @@ impl AppModel {
         self.nav.cols > 0
     }
 
-    /// Enter or Space in the grid: the expanded preview of the active texture.
+    /// Enter or Space in the grid: the expanded preview of the texture the keyboard is on.
     pub fn open_active(&mut self) {
-        if let Selection::Item(k) = self.selection.clone() {
+        let on = self.keyboard_on().next().map(str::to_string);
+        if let Some(k) = on {
             self.expand(&k);
         }
     }
 
-    /// `[` and `]` in the expanded preview: the previous or next texture in the displayed order.
+    /// Left and Right, or `[` and `]`, in the expanded preview: the previous or next texture in the displayed order.
     pub fn expand_step(&mut self, step: isize) {
         let Some(cur) = self.expanded.clone() else {
             return;

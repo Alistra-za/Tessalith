@@ -363,6 +363,9 @@ impl AppModel {
         sets: bool,
         order: &[String],
     ) {
+        if !sets {
+            self.nav.cursor = Some(key.to_string());
+        }
         let active = self.active_of(sets).map(str::to_string);
         let range = match (&active, shift) {
             (Some(a), true) => {

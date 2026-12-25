@@ -1323,6 +1323,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RH, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note RH, 2026-12-25)
 - Sets show order numbers; with a Sets filter on, Move to… works by real index while drag and Move up / down are off ("Clear the filter to reorder sets"). [CF4, CF5, CF6, CD15]
 
+ARCHIVED (wording before the edit; superseded in part by Note RH, 2026-12-25)
+- One dispatcher (`actions::keys`) runs first in the frame, most modifiers first. Arrows follow the displayed order (Up / Down a grid row as last drawn); `[` / `]` expand previous / next; 1-6 pick the channel; PageDown / PageUp step the mip; F1 or `?` opens the shortcut sheet; Ctrl+K the palette, also from a text field. [AG23, AG24, AG25, AG26]
+
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
 ARCHIVED (superseded by Note GT, 2026-11-06)

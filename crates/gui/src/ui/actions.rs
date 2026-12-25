@@ -427,14 +427,14 @@ pub static ACTIONS: &[Action] = &[
         "prev-texture",
         "Previous texture",
         Preview,
-        &[key(Key::OpenBracket)],
+        &[key(Key::OpenBracket), key(Key::ArrowLeft)],
         |m, _| m.expand_step(-1),
     ),
     a(
         "next-texture",
         "Next texture",
         Preview,
-        &[key(Key::CloseBracket)],
+        &[key(Key::CloseBracket), key(Key::ArrowRight)],
         |m, _| m.expand_step(1),
     ),
     a(
