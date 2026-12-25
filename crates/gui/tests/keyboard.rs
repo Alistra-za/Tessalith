@@ -277,13 +277,14 @@ fn the_preview_keeps_a_multi_selection() {
     let m = &mut h.state_mut().0;
     m.collapse();
     m.click_item(&k(0), false, false);
-    m.click_item(&k(4), false, true);
+    // Not `k(4)`: the arrow above left the keyboard there.
+    m.click_item(&k(8), false, true);
     assert_eq!(m.selection, Selection::Item(k(0)));
     press(&mut h, Modifiers::NONE, Key::Enter);
-    assert_eq!(h.state().0.expanded, Some(k(4)));
+    assert_eq!(h.state().0.expanded, Some(k(8)));
     // A click on another tile selects it alone, as always.
-    h.state_mut().0.click_item(&k(8), false, false);
-    assert_eq!(h.state().0.selected_items(), vec![k(8)]);
+    h.state_mut().0.click_item(&k(2), false, false);
+    assert_eq!(h.state().0.selected_items(), vec![k(2)]);
 }
 
 #[test]
