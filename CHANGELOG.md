@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An output that only got a new name is copied from its old file instead of being encoded again, for example after you rename a set or its source files. The old file stays where it is. The **Files** tab, the reports, `sdc convert --verbose` and `--json` say which file it was copied from, and the totals say how many were copied. [When](docs/wiki/Validation-and-Output.md#re-runs-and-if-changed)
+- Fixed: an image saved again while Tessalith was converting it could leave a DDS of the new image recorded as made from the old one. Such a file now fails with `source changed since planning; re-run`, and nothing is written for it.
 - `--set format=rgba16f` under Vanilla is now refused before any work, with exit 2 (it failed each file with exit 1), as `bc6h_uf16` already is.
 - BSAs that Tessalith packs (**Pack…**, Archives **Create**, `sdc pack` and `sdc bsa create`) use a new compression setting. In a benchmark of compressed files from archives, files compressed this way unpacked about 10 % faster (one thread, from memory), were about 0.8 % larger and took about 1.5x as long to compress. Tessalith still recognises an archive that an older version packed, as long as the `_sdc` folder beside it is there and the archive has not been changed since. **Create** asks before it replaces an archive, as before.
 - RDO prices each texture with the archives' new compression. Under `if-changed`, an RDO output from an older version is kept until `--ev --property rdo` re-encodes it.
@@ -66,6 +68,15 @@
 - The bottom panel has one height for all its tabs, so it no longer jumps when you switch between Problems, Review, Messages and Files. A height you drag it to is kept after a restart.
 - **Show in Explorer** now selects a file whose path has a space. It opened Documents instead.
 - Files listed under **Not written** can be chosen for **Overwrite** while the export still runs. They are overwritten when it has ended, or not at all if it is cancelled, fails or the project changes; Messages says so then. **Undo** takes the choice back.
+- The shortcut list (**F1**) shows a scroll bar, and its descriptions line up in one column.
+- **Failed only** and **Has warnings** in **Files** look like the other filter buttons and show how many files each lists.
+- The hover of a texture with an unknown suffix says to set its type. It named a command-line option.
+- A texture that can't be read shows a warning sign and **Can't read** on its tile, and its set no longer lists that same map as missing.
+- A long texture name on a tile is cut in the middle, so its suffix and extension stay readable, and **Rename** gives the names more room.
+- A folder in **Recent** that is gone or can't be read is grey, and a click on it says why and offers **Remove from Recent**. It opened an empty project with an error.
+- An open folder without textures says so and lists the file types Tessalith reads. **Export** in Review is off there, unless a NIF edit or a JSON file waits.
+- The window can't be made smaller than 960 x 600, the start screen scrolls when **Recent** is long, and column lines no longer run through the bottom panel.
+- Grey, amber, red and link text is easier to read in both themes: at least 4.5:1 against the window.
 - New `sdc png <PATTERN>...` writes the picture in a DDS as a PNG, to check a finished texture by eye. `--channels split` writes one grey image per channel, `--mip N` another level. BC6H and float formats become an EXR with their real values, or with `--clip` a PNG. A cubemap is one strip of six faces. The images go to a `png` folder beside each DDS, or to `--out`; a DDS inside a project (`sdc.toml`) needs `--out`, so the next export doesn't read the images as textures. [How to use it](docs/wiki/CLI-Reference.md#sdc-png).
 - Fixed: with `--overwrite`, `sdc dilate` and `sdc uv` could replace a file the same run had just written, or had refused to replace, when two inputs reached one output folder by two paths (a junction or a short folder name). The second input is now refused.
 - Fixed: `sdc dilate --overwrite` could replace another file when an input's name wasn't valid Unicode. Such an input is now refused by name, with exit 1.

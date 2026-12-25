@@ -336,7 +336,7 @@ fn gl_bumpy(path: &Path) {
 /// A PBR set under `textures/test`: `wall.png`, a clean `wall_rmaos.png` and a `wall_n.png`, flat, or with `flipped`
 /// a bumpy one stored with the other green. With `flat_p` it also has a flat `wall_p.png`, which raises one
 /// CHK-PARALLAX row ("uses only 0/255 of its range"). Opened as the app opens a folder, shader Pbr, target cs.
-fn pbr_wall(dir: &Path, flat_p: bool, flipped: bool) -> AppModel {
+pub(crate) fn pbr_wall(dir: &Path, flat_p: bool, flipped: bool) -> AppModel {
     pbr_sets(dir, &[("wall", flat_p)], flipped)
 }
 

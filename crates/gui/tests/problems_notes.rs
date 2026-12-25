@@ -2203,7 +2203,7 @@ fn a_marked_warning_leaves_the_files_count_and_filter() {
         "the marked warning is not counted"
     );
     h.get_by_label("1 warning");
-    h.get_by_label("Has warnings").click();
+    h.get_by_label("Has warnings 1").click();
     h.run();
     h.run();
     h.get_by_label("derived/x"); // one warning still open: listed
@@ -2215,7 +2215,7 @@ fn a_marked_warning_leaves_the_files_count_and_filter() {
         "every warning marked: gone from Has warnings"
     );
     // Ruling 3c-11: with the filter off, the row shows a weak "2 marked" whose hover lists both under their line.
-    h.get_by_label("Has warnings").click();
+    h.get_by_label("Has warnings 0").click();
     h.run();
     h.run();
     for open in ["1 warning", "2 warnings"] {
@@ -2253,7 +2253,7 @@ fn has_warnings_tracks_the_texture_now_owning_an_export_warning() {
     }];
     m.show_tab(BottomTab::Files);
     let mut h = harness(m);
-    h.get_by_label("Has warnings").click();
+    h.get_by_label("Has warnings 1").click();
     h.run();
     h.get_by_label("derived/x");
 

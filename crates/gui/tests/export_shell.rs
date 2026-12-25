@@ -3952,6 +3952,8 @@ fn the_header_has_no_accent_with_nothing_to_write() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("textures");
     std::fs::create_dir_all(&root).unwrap();
+    // A kept DDS: the folder isn't empty (Note RJ7), and the export converts nothing.
+    support::bc1_dds(&root.join("kept.dds"));
     let mut m = AppModel::new(
         sdc_gui::settings::GuiSettings::default(),
         None,
@@ -4963,6 +4965,33 @@ fn vanilla_borrow(d: &std::path::Path) -> (AppModel, std::path::PathBuf, std::pa
         .collect();
     let source = m.item(&normal).unwrap().input.clone();
     (m, source, want)
+}
+
+/// Note RE: a borrowed copy is made from its owner's file under the owner's new name, also where that file is a copy.
+#[test]
+fn a_borrowed_copy_is_made_from_a_copied_owner() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, want) = vanilla_borrow(d.path());
+    support::export_through(&mut m);
+    idle_long(&mut m);
+    let bytes = std::fs::read(&want).unwrap();
+    std::fs::remove_file(&want).unwrap();
+    support::seed_output_name(&mut m, "landscape/rock01", "boulder");
+    support::export_through(&mut m);
+    idle_long(&mut m);
+    let owner = m.export_root().join("textures/landscape/boulder_n.dds");
+    let row = m
+        .export
+        .rows
+        .iter()
+        .find(|r| r.job_key.ends_with("boulder_n.dds"));
+    assert_eq!(row.unwrap().state.label(), "copied from rock01_n.dds");
+    assert!(std::fs::read(owner).unwrap() == bytes);
+    assert!(
+        std::fs::read(&want).unwrap() == bytes,
+        "{:?}",
+        m.export.notes
+    );
 }
 
 #[test]

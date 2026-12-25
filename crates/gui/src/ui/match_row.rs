@@ -1,7 +1,6 @@
 //! The Match row under the set editor's name box: the slots PGPatcher matches the set's entry on, each with its path, a
 //! list of known textures and an ×. Drawing only: every change is a model call, made after drawing. + stands beside the
 //! name box (`input_name::add_match`).
-use super::columns::AMBER;
 use super::{input_name, path_picker, pgp_fields};
 use crate::model::sets::{shows_json_panel, SetView, SlotMatch};
 use crate::model::AppModel;
@@ -67,7 +66,10 @@ pub(super) fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView) {
                 block(ui, model, v, m, (room, gap), &mut acts);
             }
             if rows.iter().all(|m| m.path.is_empty()) && !matches_paths(&v.settings) {
-                text_block(ui, egui::RichText::new(NO_MATCH).color(AMBER));
+                text_block(
+                    ui,
+                    egui::RichText::new(NO_MATCH).color(ui.visuals().warn_fg_color),
+                );
             }
         });
     });
@@ -149,7 +151,7 @@ fn block(
                 }
             });
             if m.path.is_empty() {
-                ui.colored_label(AMBER, EMPTY_ROW);
+                ui.colored_label(ui.visuals().warn_fg_color, EMPTY_ROW);
             }
         });
     });

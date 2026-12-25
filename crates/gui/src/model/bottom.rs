@@ -351,12 +351,20 @@ fn marked_code(m: &AppModel, at: &At, w: &engine::codes::Warning) -> bool {
 /// the texture's row when the one live item of that file has a warning of the same code (the File loop of
 /// `build_problems` leaves the warning to it), else on the File row.
 pub fn export_warning_marked(m: &AppModel, job_key: &str, w: &engine::codes::Warning) -> bool {
-    if !has_mark_of(m, w.code) {
-        return false;
+    has_mark_of(m, w.code) && {
+        let mut of = m.items.iter().filter(|i| i.job_key == job_key);
+        let first = of.next();
+        marked_on(m, first.filter(|_| of.next().is_none()), job_key, w)
     }
-    let mut of = m.items.iter().filter(|i| i.job_key == job_key);
-    let first = of.next();
-    let live = first.filter(|_| of.next().is_none());
+}
+
+/// `export_warning_marked` once a mark of the code exists; `live` is the one item of that file, if there is just one.
+fn marked_on(
+    m: &AppModel,
+    live: Option<&items::TextureItem>,
+    job_key: &str,
+    w: &engine::codes::Warning,
+) -> bool {
     let on_texture = live
         .filter(|i| i.status != ItemStatus::NeedsDecision)
         .and_then(|i| i.warnings.iter().find(|x| x.code == w.code).map(|x| (i, x)));
@@ -373,6 +381,35 @@ pub fn open_export_warnings(m: &AppModel, r: &crate::model::export::Row) -> usiz
         .iter()
         .filter(|w| !export_warning_marked(m, &r.job_key, w))
         .count()
+}
+
+/// Note RJ2: how many last-export rows have an open warning (`open_export_warnings`), and how many of them failed. It runs at every change of the
+/// export's rows, so the items are indexed once, and only when a warning can be marked.
+pub(super) fn rows_with_open_warnings(m: &AppModel) -> (usize, usize) {
+    let live = std::cell::OnceCell::new();
+    let live_of = |job_key: &str| -> Option<&items::TextureItem> {
+        let index = live.get_or_init(|| {
+            let mut by: HashMap<&str, Option<&items::TextureItem>> = HashMap::new();
+            for i in &m.items {
+                by.entry(&i.job_key)
+                    .and_modify(|e| *e = None)
+                    .or_insert(Some(i));
+            }
+            by
+        });
+        index.get(job_key).copied().flatten()
+    };
+    let open = |r: &crate::model::export::Row| {
+        r.warnings
+            .iter()
+            .any(|w| !(has_mark_of(m, w.code) && marked_on(m, live_of(&r.job_key), &r.job_key, w)))
+    };
+    let mut n = (0, 0);
+    for r in m.export.rows.iter().filter(|r| open(r)) {
+        n.0 += 1;
+        n.1 += usize::from(r.state.is_failed());
+    }
+    n
 }
 
 /// Review E4: a row the Checks pill counts and its filter lists: a check row not marked as intended (a marked one is

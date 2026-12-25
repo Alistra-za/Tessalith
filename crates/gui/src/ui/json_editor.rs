@@ -191,7 +191,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
         name_field(ui, model);
     }
     if let Some(why) = &read_only {
-        ui.colored_label(AMBER, why);
+        ui.colored_label(ui.visuals().warn_fg_color, why);
     }
     if model.target != Target::Cs {
         ui.weak("The PGPatcher JSON is written in cs mode only.");
@@ -590,7 +590,7 @@ fn key_pill(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, set: &str, acts: &mut Vec<A
                 .and_then(|n| n.parse::<u8>().ok())
                 .is_some_and(|n| c.locks.contains(&n));
             if locked {
-                ui.label(egui::RichText::new("locked").small().weak())
+                ui.label(egui::RichText::new("locked").small())
                     .on_hover_text("The slot is locked; unlock it to change its command");
             } else if c.read_only.is_none() && remove_button(ui) {
                 acts.push(Act::Edit(
@@ -687,7 +687,7 @@ fn set_entry(
         ui.horizontal_wrapped(|ui| {
             let mut title = egui::RichText::new(&v.id).strong();
             if !mine.is_empty() {
-                title = title.strikethrough().color(AMBER);
+                title = title.strikethrough().color(ui.visuals().warn_fg_color);
             }
             if ui
                 .small_button(if open { "Collapse" } else { "Expand" })
@@ -709,7 +709,7 @@ fn set_entry(
         });
         for h in &mine {
             ui.colored_label(
-                AMBER,
+                ui.visuals().warn_fg_color,
                 format!(
                     "⚠ Delete section {} deletes the shapes this set is for: {}",
                     h.section + 1,
@@ -797,7 +797,7 @@ fn set_entry(
                     ui.label(
                         egui::RichText::new(format!("{k}: {val}"))
                             .small()
-                            .color(AMBER),
+                            .color(ui.visuals().warn_fg_color),
                     )
                     .on_hover_text("A key Tessalith does not know; it is kept as written");
                     if remove_button(ui) {
@@ -927,11 +927,11 @@ fn section_entry(
             }
         });
         if let Some(why) = not_written_reason(s) {
-            ui.colored_label(AMBER, why);
+            ui.colored_label(ui.visuals().warn_fg_color, why);
         }
         for h in hits.iter().filter(|h| h.section == i) {
             ui.colored_label(
-                AMBER,
+                ui.visuals().warn_fg_color,
                 format!("⚠ Deletes shapes of set {}: {}", h.set_id, h.why),
             );
         }
@@ -1220,8 +1220,8 @@ fn toolbar(
         let text = egui::RichText::new(text).strong();
         ui.label(match (errors, warnings) {
             (0, 0) => text.weak(),
-            (0, _) => text.color(AMBER),
-            _ => text.color(RED),
+            (0, _) => text.color(ui.visuals().warn_fg_color),
+            _ => text.color(ui.visuals().error_fg_color),
         });
         let on = !spots.is_empty();
         clicked.0 = ui
@@ -1285,10 +1285,10 @@ fn issue_lines<'a>(
     warnings: impl Iterator<Item = &'a String>,
 ) {
     for t in errors {
-        ui.colored_label(RED, format!("✖ {t}"));
+        ui.colored_label(ui.visuals().error_fg_color, format!("✖ {t}"));
     }
     for t in warnings {
-        ui.colored_label(AMBER, format!("⚠ {t}"));
+        ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {t}"));
     }
 }
 

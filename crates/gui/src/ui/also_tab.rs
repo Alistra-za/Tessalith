@@ -220,7 +220,7 @@ fn recipe(ui: &mut egui::Ui, model: &AppModel, acts: &mut Vec<Act>) {
                         .on_disabled_hover_text(off.as_deref().unwrap_or_default());
                     ui.horizontal(|ui| {
                         ui.label(label);
-                        ui.label(egui::RichText::new(key).small().weak());
+                        ui.label(egui::RichText::new(key).small());
                     })
                     .response
                     .on_hover_ui(tip);

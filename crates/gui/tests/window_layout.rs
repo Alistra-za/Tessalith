@@ -1220,3 +1220,165 @@ fn a_layout_capture_after_a_merging_save_keeps_the_other_windows_sort() {
     assert_eq!(saved.look, a_look, "the resize published the default look");
     assert_eq!(tile(&saved), Some(450.0), "this window's own change");
 }
+
+/// Note RJ8: a window saved smaller than the minimum opens at the minimum. Catches a minimum that only the window
+/// manager knows, which leaves the first frame at the saved size.
+#[test]
+fn a_window_saved_under_the_minimum_opens_at_it() {
+    let small = |ppp: f32| LayoutSettings {
+        window: Some(WindowSettings {
+            x: 100.0,
+            y: 100.0,
+            w: 500.0,
+            h: 400.0,
+            maximized: false,
+            ppp,
+        }),
+        ..Default::default()
+    };
+    for monitors in [vec![], vec![(rect(0.0, 0.0, 1920.0, 1080.0), Some(1.0))]] {
+        assert_eq!(initial_window(&small(1.0), &monitors).size, [960.0, 600.0]);
+    }
+    let big = [(rect(0.0, 0.0, 3840.0, 2160.0), Some(2.0))];
+    assert_eq!(initial_window(&small(2.0), &big).size, [960.0, 600.0]);
+}
+
+/// Note RJ8: the minimum is 960x600 points at any scale, and never more than the smallest monitor holds. Catches a
+/// minimum in pixels, and one that keeps part of the window off a small screen.
+#[test]
+fn the_minimum_fits_the_smallest_monitor() {
+    use sdc_gui::layout::min_size;
+    let screen = |w, h, ppp| (rect(0.0, 0.0, w, h), Some(ppp));
+    assert_eq!(min_size(&[]), [960.0, 600.0]);
+    assert_eq!(min_size(&[screen(1920.0, 1080.0, 1.0)]), [960.0, 600.0]);
+    assert_eq!(min_size(&[screen(3840.0, 2160.0, 2.0)]), [960.0, 600.0]);
+    let small = [screen(3840.0, 2160.0, 1.0), screen(1280.0, 800.0, 2.0)];
+    assert_eq!(min_size(&small), [640.0, 400.0]);
+}
+
+/// Note RJ8: the lines beside the columns end at the bottom panel, however small the window. Catches a separator
+/// painted over the whole height the column wanted.
+#[test]
+fn the_column_lines_stop_at_the_bottom_panel() {
+    use egui_kittest::kittest::Queryable;
+    let d = tempfile::tempdir().unwrap();
+    for size in [
+        egui::vec2(640.0, 480.0),
+        egui::vec2(720.0, 540.0),
+        egui::vec2(960.0, 600.0),
+    ] {
+        let mut m = support::opened(d.path());
+        m.show_tab(sdc_gui::model::bottom::BottomTab::Problems);
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(size)
+            .build_ui_state(
+                |ui, m: &mut sdc_gui::model::AppModel| sdc_gui::ui::draw(ui, m),
+                m,
+            );
+        h.run_steps(6);
+        assert!(h.query_all_by_label("Textures").next().is_some());
+        let bottom = support::panel(&h.ctx, "bottom").shrink(1.0);
+        let over: Vec<_> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::LineSegment { points: [a, b], .. } if a.x == b.x => {
+                    let line = egui::Rect::from_two_pos(*a, *b).expand(0.5);
+                    Some(line.intersect(c.clip_rect).intersect(bottom))
+                }
+                _ => None,
+            })
+            .filter(|r| r.is_positive() && r.height() > 30.0)
+            .collect();
+        assert!(over.is_empty(), "{size:?}: {over:?} in {bottom:?}");
+    }
+}
+
+/// Note RJ8: in the smallest window with a set open, the Textures column keeps its whole title and the link to the
+/// undecided rows (FB13), as its count alone but under its whole name. Catches a link that takes the title's room, one
+/// that is left out, and a bare number for a screen reader.
+#[test]
+fn the_textures_title_is_whole_in_the_smallest_window() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(d.path());
+    assert!(m.undecided() > 0, "fixture");
+    let key = sdc_gui::model::sets::views(&m)[0].key.clone();
+    m.select_set(&key);
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(960.0, 600.0))
+        .build_ui_state(
+            |ui, m: &mut sdc_gui::model::AppModel| sdc_gui::ui::draw(ui, m),
+            m,
+        );
+    h.run_steps(8);
+    let column = support::panel(&h.ctx, "textures");
+    assert!(
+        column.width() < 200.0,
+        "fixture: a narrow column, {column:?}"
+    );
+    let title: Vec<bool> = support::shapes(&h)
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) if column.contains(t.pos) && t.galley.job.text == "Textures" => {
+                Some(t.galley.elided)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(title, [false], "the title, cut or not");
+    use egui_kittest::kittest::Queryable;
+    let n = h.state().undecided();
+    let name = format!("{n} undecided");
+    let link = h.get_by_role_and_label(egui::accesskit::Role::Link, &name);
+    let painted: Vec<_> = support::shapes(&h)
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) if link.rect().contains(t.visual_bounding_rect().center()) => {
+                let underline = t.galley.job.sections[0].format.underline;
+                Some((t.galley.job.text.clone(), underline != egui::Stroke::NONE))
+            }
+            _ => None,
+        })
+        .collect();
+    // Underlined, or a bare number doesn't look like a link.
+    assert_eq!(painted, [(n.to_string(), true)]);
+    link.click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().bottom.filter,
+        Some(sdc_gui::model::bottom::ProblemsFilter::Undecided)
+    );
+}
+
+/// Note RJ8: a saved window whose monitor is gone opens in the middle of a small one at the minimum, not under it.
+/// Catches the 90 % of such a window taken after the minimum, and one centred before it grew.
+#[test]
+fn a_lost_window_on_a_small_monitor_opens_at_the_minimum() {
+    for (w, h, scale, ppp, size, pos) in [
+        (1024.0, 640.0, 1.0, 1.0, [960.0, 600.0], [32.0, 20.0]),
+        (1280.0, 800.0, 2.0, 2.0, [640.0, 400.0], [0.0, 0.0]),
+        // Saved at a larger scale than the monitor's: its title bar still starts on the screen.
+        (1024.0, 640.0, 1.0, 2.0, [960.0, 600.0], [0.0, 0.0]),
+    ] {
+        let lost = LayoutSettings {
+            window: Some(WindowSettings {
+                x: 9000.0,
+                y: 9000.0,
+                w: 500.0,
+                h: 400.0,
+                ppp,
+                maximized: false,
+            }),
+            ..Default::default()
+        };
+        let got = initial_window(&lost, &[(rect(0.0, 0.0, w, h), Some(scale))]);
+        assert_eq!((got.size, got.pos), (size, Some(pos)), "{w}x{h} at {ppp}");
+    }
+}

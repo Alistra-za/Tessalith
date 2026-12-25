@@ -125,12 +125,8 @@ fn body(ui: &mut egui::Ui, model: &AppModel, key: &str) {
                 key_label.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
                 ui.add(egui::Label::new(text(value_text(&r.value))).truncate());
                 ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(provenance_text(&r.provenance))
-                            .small()
-                            .weak(),
-                    )
-                    .truncate(),
+                    egui::Label::new(egui::RichText::new(provenance_text(&r.provenance)).small())
+                        .truncate(),
                 );
                 ui.end_row();
             }

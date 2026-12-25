@@ -61,6 +61,12 @@ fn a_recent_folder_on_the_start_screen_opens_it() {
     let mut h = harness(AppModel::new(s, None, session()));
     h.run();
     h.get_by_label(&root.display().to_string()).click();
+    // The folder opens once its look has answered, from a thread of its own (Note RJ6).
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().root.is_none() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
     h.run();
     assert_eq!(h.state().root.as_deref(), Some(root.as_path()));
     h.get_by_label("Save");

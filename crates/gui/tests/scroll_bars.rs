@@ -206,3 +206,54 @@ fn the_sets_column_shows_its_bar_at_rest() {
     h.run_steps(4);
     assert_column_bar_at_rest(&h, "sets", "Sets column");
 }
+
+/// Note RJ1: the F1 sheet is longer than its 520 px, so a bar shows with no pointer over it, and the descriptions of
+/// every section start at one x. Catches the default bar, transparent until hovered, and a key column only as wide as
+/// its own section's longest key.
+#[test]
+fn the_shortcut_sheet_shows_its_bar_and_has_one_key_column() {
+    use egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(opened(d.path()), egui::vec2(1400.0, 790.0));
+    h.key_press(egui::Key::F1);
+    h.run();
+    h.run();
+    // The title; the same words are also a row of the sheet.
+    let head = h
+        .query_all_by_label("Keyboard shortcuts")
+        .map(|n| n.rect())
+        .min_by(|a, b| a.min.y.total_cmp(&b.min.y))
+        .unwrap();
+    let close = h.get_by_role_and_label(Role::Button, "Close").rect();
+    // The sheet is centred in the window.
+    let sheet = egui::Rect::from_min_max(head.min, egui::pos2(1410.0 - head.min.x, close.min.y));
+    let mut starts: Vec<(i32, &str)> = sdc_gui::ui::actions::actions()
+        .iter()
+        .filter(|a| !a.keys.is_empty())
+        .flat_map(|a| {
+            h.query_all_by_role_and_label(Role::Label, a.label)
+                .map(|n| n.rect())
+                .filter(|r| r.min.x > sheet.min.x && r.max.x <= sheet.max.x)
+                .map(|r| (r.min.x.round() as i32, a.area.title()))
+        })
+        .collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let sections: std::collections::BTreeSet<_> = starts.iter().map(|s| s.1).collect();
+    assert!(
+        sections.len() >= 5,
+        "fixture: the sections found {starts:?}"
+    );
+    assert_eq!(
+        starts.first().map(|s| s.0),
+        starts.last().map(|s| s.0),
+        "where each section's descriptions start: {starts:?}"
+    );
+    let bars: Vec<_> = support::filled_rects(&h.output().shapes)
+        .into_iter()
+        .filter(|(r, a)| {
+            *a > 0 && r.width() <= 12.0 && r.height() >= 20.0 && sheet.contains_rect(*r)
+        })
+        .collect();
+    assert!(!bars.is_empty(), "no visible bar in {sheet:?}");
+}

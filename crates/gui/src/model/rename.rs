@@ -122,6 +122,12 @@ pub struct RenameRow {
 }
 
 impl RenameRow {
+    /// The row's last column: why it is skipped, else, while it is ticked, its problem or its warning.
+    pub fn note(&self) -> Option<&str> {
+        let ticked = self.problem.as_deref().or(self.warning.as_deref());
+        self.skipped.as_deref().or(ticked.filter(|_| self.included))
+    }
+
     /// Apply writes this row.
     pub fn writes(&self) -> bool {
         self.included && self.skipped.is_none() && self.problem.is_none() && self.new != self.old
@@ -134,6 +140,8 @@ pub struct RenamePlan {
     /// Nothing applies: the recipe is wrong (an invalid pattern, no rows) or a file the rename writes is read-only
     /// (rows kept; Note NW9).
     pub error: Option<String>,
+    /// Some row shows a note (`RenameRow::note`); kept here, as the dialog asks each frame.
+    pub has_notes: bool,
 }
 
 impl RenamePlan {
@@ -235,6 +243,7 @@ pub fn plan_rename(m: &AppModel, d: &RenameDialog) -> RenamePlan {
             return RenamePlan {
                 rows: vec![],
                 error: Some(e),
+                has_notes: false,
             }
         }
     };
@@ -268,7 +277,11 @@ pub fn plan_rename(m: &AppModel, d: &RenameDialog) -> RenamePlan {
         (false, true) => Some(super::sets::READ_ONLY.to_string()),
         (false, false) => m.renaming().map(String::from),
     };
-    RenamePlan { rows, error }
+    RenamePlan {
+        has_notes: rows.iter().any(|r| r.note().is_some()),
+        rows,
+        error,
+    }
 }
 
 fn row(key: &str, old: String) -> RenameRow {

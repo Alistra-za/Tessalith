@@ -7,6 +7,18 @@ pub const AMBER: egui::Color32 = egui::Color32::from_rgb(230, 160, 30);
 pub const RED: egui::Color32 = egui::Color32::from_rgb(210, 60, 60);
 pub const GREEN: egui::Color32 = egui::Color32::from_rgb(90, 170, 90);
 
+/// Note RJ9: amber and red as text, 4.5:1 on the grounds of the theme. The constants above are for dots, borders and
+/// tiles: as text amber is 2.1:1 on the light window and red 3.7:1 on the dark one, and no one colour passes on both.
+/// `look::pin_036_style` puts them in `Visuals::warn_fg_color` and `error_fg_color`, where all text takes them.
+pub(crate) fn text_colours(dark: bool) -> (egui::Color32, egui::Color32) {
+    let rgb = egui::Color32::from_rgb;
+    if dark {
+        (AMBER, rgb(240, 110, 110))
+    } else {
+        (rgb(140, 90, 0), rgb(180, 40, 40))
+    }
+}
+
 /// Note JW3: the outline of anything shared from another set (a borrowed chip, a record fill, a shared-helper row):
 /// the strong text colour of the theme, so it never reads as amber ("needs a decision", V8).
 pub fn shared_stroke(vis: &egui::Visuals, width: f32) -> egui::Stroke {

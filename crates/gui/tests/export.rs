@@ -255,6 +255,7 @@ fn packed_source_skips_make_no_row_and_cancelled_inputs_mark_their_rows() {
         "",
         EventKind::BatchDone {
             converted: 0,
+            copied: 0,
             up_to_date: 0,
             skipped: 0,
             skipped_intentional: 0,
@@ -291,6 +292,77 @@ fn the_report_is_written_as_json_lines_or_markdown_by_extension() {
         std::fs::read_to_string(&md).unwrap(),
         m.export.to_markdown()
     );
+}
+
+/// Note RE: the row names the old file, by its path when that is in another folder; a copy whose check failed says so.
+#[test]
+fn a_copied_file_names_its_old_file() {
+    let done = |from: &str, passed: bool| EventKind::FileDone {
+        output: "C:/out/a/head_n.dds".into(),
+        validation: engine::validate::ValidationSummary {
+            passed,
+            ..Default::default()
+        },
+        copied_from: Some(from.into()),
+    };
+    for (from, passed, label) in [
+        (
+            "C:/out/a/bake_1001_n.dds",
+            true,
+            "copied from bake_1001_n.dds",
+        ),
+        (
+            "C:/out/b/head_n.dds",
+            true,
+            "copied from C:/out/b/head_n.dds",
+        ),
+        ("C:/out/a/bake_1001_n.dds", false, "validation failed"),
+    ] {
+        let mut x = ExportModel::default();
+        x.on_event(ev(0, "a/head_n.dds", "a/head_n.png", done(from, passed)));
+        assert_eq!(x.rows[0].state.label(), label);
+        assert_eq!(x.progress(), (1, 1));
+    }
+}
+
+/// Note RE: a renamed PBR set is copied, counted once, and its PGPatcher JSON names the new files.
+#[test]
+fn a_renamed_set_is_copied_and_its_json_follows() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_ready(d.path());
+    let export = |m: &mut AppModel| {
+        export_through(m);
+        assert!(m.wait_idle(Duration::from_secs(120)));
+        m.export.summary.clone().unwrap()
+    };
+    let made = export(&mut m).converted;
+    assert!(made >= 3, "diffuse, normal and rmaos");
+    m.set_output_name("landscape/rock01", Some("steel"))
+        .unwrap();
+    idle(&mut m);
+    let s = export(&mut m);
+    assert_eq!((s.converted, s.copied), (made, made));
+    let dir = m.export_root().join("textures/pbr/landscape");
+    for map in ["", "_n", "_rmaos"] {
+        let at = |set: &str| std::fs::read(dir.join(format!("{set}{map}.dds"))).unwrap();
+        assert!(at("steel") == at("rock01"), "{map}");
+    }
+    let labels: Vec<_> = m.export.rows.iter().map(|r| r.state.label()).collect();
+    assert!(
+        labels.contains(&"copied from rock01_rmaos.dds".to_owned()),
+        "{labels:?}"
+    );
+    let counted = format!("{made} written ({made} copied instead of encoded), 0 up to date");
+    assert!(
+        m.messages.entries().any(|e| e.text.contains(&counted)),
+        "{counted}"
+    );
+    let md = m.export.to_markdown();
+    let counted = format!("Converted {made} ({made} copied instead of encoded), up to date 0");
+    assert!(md.contains(&counted), "{md}");
+    let json = std::fs::read_to_string(pgp_json_path(&m)).unwrap();
+    assert!(json.contains("steel"), "{json}");
+    assert_eq!(export(&mut m).converted, 0);
 }
 
 /// Audit left-out (DECISIONS Note Y7): rows are found by key; a packed-source drop keeps the index right.

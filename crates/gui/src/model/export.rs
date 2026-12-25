@@ -1,12 +1,12 @@
 //! Export and its report (M3a spec §2.5, §2.6, §5.5).
-use super::bottom::open_export_warnings;
+use super::bottom::{open_export_warnings, rows_with_open_warnings};
 use super::export_scope::ExportScope;
 use super::review::JsonKind;
 use super::AppModel;
 use engine::also::AlsoSummary;
 use engine::api::{BatchSummary, CancelToken, Stopped, CHECKED_IN_PLACE, CHECKED_IN_PLACE_FAILED};
 use engine::codes::{Code, Warning};
-use engine::events::{EngineEvent, EventKind, SkipKind};
+use engine::events::{copied_name, EngineEvent, EventKind, SkipKind};
 use engine::outcome::{FileOutcome, Omission};
 use engine::publish::{path_key, same_file, NotWritten};
 use engine::sets::fold_id;
@@ -24,6 +24,8 @@ pub enum RowState {
     Done {
         passed: bool,
     },
+    /// Written from the file of an earlier output, which it names, instead of encoded (Note RE).
+    Copied(String),
     UpToDate,
     /// Checked in place and failed (Note LG10): the file was kept and not written.
     CheckFailed,
@@ -41,6 +43,7 @@ impl RowState {
             RowState::Running => "running".into(),
             RowState::Done { passed: true } => "converted".into(),
             RowState::Done { passed: false } => "validation failed".into(),
+            RowState::Copied(from) => format!("copied from {from}"),
             RowState::UpToDate => "up to date".into(),
             RowState::CheckFailed => "up to date, failed validation".into(),
             RowState::Kept | RowState::Skipped(SkipKind::OnExistingSkip, _) => "kept".into(),
@@ -365,6 +368,8 @@ fn skipped_source(event: &EngineEvent) -> Option<&str> {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Outcomes {
     pub written: usize,
+    /// Of `written`, the files copied from an earlier output instead of encoded (Note RE).
+    pub copied: usize,
     pub current: usize,
     pub failed: usize,
     pub kept: usize,
@@ -374,11 +379,27 @@ pub struct Outcomes {
     pub skipped_sources: usize,
 }
 
+/// ` (2 copied instead of encoded)` after a count of written files; empty for none.
+fn copied_part(copied: usize) -> String {
+    if copied == 0 {
+        return String::new();
+    }
+    format!(" ({copied} copied instead of encoded)")
+}
+
+/// Whether `event` ends a file that was copied and not encoded, and that passed (`Outcomes::written` counts it).
+fn copied(event: &EngineEvent) -> bool {
+    matches!(&event.kind, EventKind::FileDone { copied_from: Some(_), validation, .. } if validation.passed)
+}
+
 impl Outcomes {
     fn line(&self) -> String {
         let mut line = format!(
-            "{} written, {} up to date, {} failed",
-            self.written, self.current, self.failed
+            "{} written{}, {} up to date, {} failed",
+            self.written,
+            copied_part(self.copied),
+            self.current,
+            self.failed
         );
         for (n, label) in [
             (self.kept, "kept"),
@@ -768,6 +789,11 @@ impl ExportModel {
     pub(super) fn primary_outcomes(&self, cancelled: bool) -> Outcomes {
         let primary_batch = self.events.first().map(|e| &e.batch);
         let mut outcomes = Outcomes {
+            copied: self
+                .events
+                .iter()
+                .filter(|e| Some(&e.batch) == primary_batch && copied(e))
+                .count(),
             skipped_sources: self
                 .events
                 .iter()
@@ -796,6 +822,7 @@ impl ExportModel {
             folder.file_name().unwrap_or_default().to_string_lossy()
         );
         let mut current = 0;
+        let mut copies = 0;
         let mut kept = 0;
         let mut not_written = 0;
         let mut skipped_sources = HashSet::new();
@@ -811,10 +838,12 @@ impl ExportModel {
                 Some(Terminal::NotWritten) => not_written += 1,
                 _ => {}
             }
+            copies += usize::from(copied(ev));
             skipped_sources.extend(skipped_source(ev));
         }
         Outcomes {
             written: (summary.converted - summary.validation_failed) as usize,
+            copied: copies,
             // A failed check in place counts here and not under `current` (`Terminal::from_event`); it wrote nothing.
             failed: (summary.failed + summary.validation_failed + summary.checked_failed) as usize,
             current,
@@ -925,9 +954,17 @@ impl ExportModel {
                 self.note_output(&ev, output);
             }
             EventKind::FileStarted => self.run_row(&ev, RowState::Running),
-            EventKind::FileDone { output, .. } => {
+            EventKind::FileDone {
+                output,
+                copied_from,
+                ..
+            } => {
                 let passed = terminal == Some(Terminal::Written);
-                self.run_row(&ev, RowState::Done { passed });
+                let state = match copied_from {
+                    Some(from) if passed => RowState::Copied(copied_name(output, from).into()),
+                    _ => RowState::Done { passed },
+                };
+                self.run_row(&ev, state);
                 self.note_output(&ev, output);
                 if primary_batch {
                     self.finished_at(now);
@@ -1092,8 +1129,12 @@ impl ExportModel {
             };
             let _ = write!(
                 s,
-                "Converted {}, up to date {}, skipped {}, failed {}, {validation}{checked}.\n\n",
-                b.converted, b.up_to_date, b.skipped, b.failed
+                "Converted {}{}, up to date {}, skipped {}, failed {}, {validation}{checked}.\n\n",
+                b.converted,
+                copied_part(b.copied as usize),
+                b.up_to_date,
+                b.skipped,
+                b.failed
             );
         }
         // Audit 08c-4: what the export did besides converting (a JSON not written or kept, the copies).
@@ -1286,6 +1327,9 @@ impl FileFilter {
     }
 }
 
+/// The revisions of the export, the items and the intended marks.
+type RowRevs = (u64, u64, u64);
+
 /// The visible row indices depend on the filter, the export, the live items and their intended marks.
 #[derive(Default)]
 pub struct FilesIndex {
@@ -1293,6 +1337,10 @@ pub struct FilesIndex {
     indices: Vec<usize>,
     /// How many times the filter was computed (tests).
     pub computed: u32,
+    /// The rows `counts` last found (failed, with open warnings, both), under `key` without its filter.
+    counts: Option<(RowRevs, [usize; 3])>,
+    /// How many times the counts were computed (tests).
+    pub counted: u32,
 }
 
 impl FilesIndex {
@@ -1310,6 +1358,30 @@ impl FilesIndex {
             self.key = Some(key);
         }
         self.indices.len()
+    }
+
+    /// Note RJ2: how many rows a click on each filter (failed, with open warnings) would list beside `f`'s other one;
+    /// for a filter that is on, how many it lists (HP4). `None` while there is no row (Note FI14: no counts of nothing
+    /// before an export).
+    pub fn counts(&mut self, m: &AppModel, f: FileFilter) -> Option<(usize, usize)> {
+        if m.export.rows.is_empty() {
+            return None;
+        }
+        let key = (m.export.revision, m.items_rev(), m.doc_rev());
+        let [failed, warned, both] = match self.counts {
+            Some((k, n)) if k == key => n,
+            _ => {
+                self.counted += 1;
+                let failed = m.export.rows.iter().filter(|r| r.state.is_failed()).count();
+                let (warned, both) = rows_with_open_warnings(m);
+                self.counts = Some((key, [failed, warned, both]));
+                [failed, warned, both]
+            }
+        };
+        Some((
+            if f.has_warnings { both } else { failed },
+            if f.failed_only { both } else { warned },
+        ))
     }
 
     /// The `i`th row that passes `f`; call [`Self::len`] first in the frame.

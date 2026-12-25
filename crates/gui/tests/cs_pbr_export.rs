@@ -630,3 +630,44 @@ fn the_cs_json_gate_is_cancel_only() {
     m.finish_cs_pbr(prepare(&m));
     assert!(f.is_file(), "{:?}", m.export.notes);
 }
+
+/// Note RJ7: a project without a texture that binds a set to a material object still has its JSON file to write: Review
+/// exports it. A set the run leaves out has none. Catches an empty-folder gate that knows only textures and NIF edits.
+#[test]
+fn a_project_with_only_a_material_object_file_exports_it() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    std::fs::create_dir_all(&root).unwrap();
+    let sets = |edids: &str| {
+        let text = format!(
+            "schema_version = 1\n[[sets]]\nid = \"landscape/snow\"\n[sets.cs_mato]\nedids = [{edids}]\n"
+        );
+        std::fs::write(root.join("sdc-project.toml"), text).unwrap();
+        opened_as_the_app(root.clone(), d.path().join("export"))
+    };
+    let mut m = sets("");
+    m.open_review();
+    assert_eq!(m.review_gate(), Err("Nothing to export".into()));
+
+    let mut m = sets("\"SnowMaterialObject1P\"");
+    assert!(m.items.is_empty(), "fixture: no texture");
+    m.open_review();
+    assert_eq!(m.review_json().len(), 1, "Review lists the file");
+    assert_eq!(m.review_gate(), Ok((0, 0)));
+    let prepared = m.json_due_builds();
+    for _ in 0..20 {
+        m.header_answer();
+    }
+    assert_eq!(
+        m.json_due_builds(),
+        prepared,
+        "nothing is prepared per frame"
+    );
+    export_and_wait(&mut m);
+    assert_eq!(
+        names(&m.export_root().join("PBRMaterialObjects")),
+        ["SnowMaterialObject1P.json"],
+        "notes {:?}",
+        m.export.notes
+    );
+}

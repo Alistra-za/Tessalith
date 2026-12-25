@@ -1,6 +1,5 @@
 //! PGPatcher settings controls (M3b spec §4.3–4.5): the main groups for a set, and the advanced keys under
 //! "Advanced TruePBR settings". Drawing only; edits go through `AppModel::set_json_value` after drawing.
-use super::columns::AMBER;
 use crate::look::Combo036 as _;
 use crate::model::auto_flags::{auto_flags_for, hint, resolved_for};
 use crate::model::sets::{feature_slots, is_pbr_grass, views, SetView, SlotFill, SlotKind};
@@ -70,12 +69,20 @@ fn group_feature(g: Group) -> Option<Feature> {
 /// Note FC9 (CC9/CC10): a feature that is on but blocked reads `{state}, blocked by {x}` in amber in its header, not
 /// "off". Of two exclusive features switched on by hand, the one the writer writes (`live`) reads as plain on and open;
 /// the group of the other opens only for values it still holds (`kept_unused`).
-fn blocked_head(f: Feature, s: &Settings, state: &str) -> Option<egui::RichText> {
+fn blocked_head(
+    v: &egui::Visuals,
+    f: Feature,
+    s: &Settings,
+    state: &str,
+) -> Option<egui::RichText> {
     if live(s, f) {
         return None;
     }
     let by = blocked_by(s, f)?;
-    Some(egui::RichText::new(format!("{state}, blocked by {}", feature_name(by))).color(AMBER))
+    Some(
+        egui::RichText::new(format!("{state}, blocked by {}", feature_name(by)))
+            .color(v.warn_fg_color),
+    )
 }
 
 /// Note FM33: what a card (or the Displacement scale row) says while its feature is off but the JSON still holds its
@@ -94,7 +101,7 @@ pub(crate) fn kept_unused(k: &KeySpec, c: &Ctx) -> bool {
 
 /// The "kept, not used" line; `what` is its hover.
 pub(crate) fn kept_line(ui: &mut egui::Ui, what: &str) {
-    ui.label(egui::RichText::new(KEPT_NOT_USED).small().weak())
+    ui.label(egui::RichText::new(KEPT_NOT_USED).small())
         .on_hover_text(what);
 }
 
@@ -275,14 +282,16 @@ pub(super) fn panel_main(ui: &mut egui::Ui, model: &mut AppModel, c: &Ctx<'_>) {
             Group::Subsurface => {
                 let mode = sub_mode(&c.eff);
                 let blocked = (mode != SubMode::Off)
-                    .then(|| blocked_head(Feature::Subsurface, &c.eff, sub_text(mode)))
+                    .then(|| {
+                        blocked_head(ui.visuals(), Feature::Subsurface, &c.eff, sub_text(mode))
+                    })
                     .flatten();
                 (blocked, value(sub_text(mode)))
             }
             _ => (
                 group_feature(g)
                     .filter(|f| feature_on(&c.eff, *f))
-                    .and_then(|f| blocked_head(f, &c.eff, "on")),
+                    .and_then(|f| blocked_head(ui.visuals(), f, &c.eff, "on")),
                 None,
             ),
         };
@@ -417,7 +426,7 @@ fn subsurface_selector(ui: &mut egui::Ui, c: &Ctx, edits: &mut Vec<Edit>) {
             r.response.on_disabled_hover_text(why);
         }
         if let Some(why) = auto {
-            ui.label(egui::RichText::new("(auto)").small().weak())
+            ui.label(egui::RichText::new("(auto)").small())
                 .on_hover_text(why);
         } else if set_by_hand
             && c.read_only.is_none()
@@ -431,7 +440,7 @@ fn subsurface_selector(ui: &mut egui::Ui, c: &Ctx, edits: &mut Vec<Edit>) {
         }
     });
     for w in subsurface_pitfalls(&c.eff, c.tree_anim) {
-        ui.colored_label(AMBER, w);
+        ui.colored_label(ui.visuals().warn_fg_color, w);
     }
 }
 
@@ -555,7 +564,7 @@ fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, edits: &mut Vec<Edit>) {
         r.response.on_disabled_hover_text(why);
     }
     if let (None, Some(why)) = (c.own.get(key), auto) {
-        ui.label(egui::RichText::new("(auto)").small().weak())
+        ui.label(egui::RichText::new("(auto)").small())
             .on_hover_text(why);
     } else if own.is_some() && c.read_only.is_none() {
         if ui
@@ -635,7 +644,7 @@ pub(crate) fn control(
                             NumRange::Int(max).note()
                         ))
                         .small()
-                        .color(AMBER),
+                        .color(ui.visuals().warn_fg_color),
                     );
                 }
             });
@@ -686,7 +695,11 @@ pub(crate) fn control(
                     let stored_outside = stored.is_some_and(|s| range.clamp(s) != s);
                     // `Any` has no note and never clamps.
                     if (typed_outside.get() || stored_outside) && !range.note().is_empty() {
-                        ui.label(egui::RichText::new(range.note()).small().color(AMBER));
+                        ui.label(
+                            egui::RichText::new(range.note())
+                                .small()
+                                .color(ui.visuals().warn_fg_color),
+                        );
                     }
                     mesh_button(ui, k, edits);
                     r
@@ -851,7 +864,7 @@ fn alpha_invalid_note(ui: &mut egui::Ui, c: &Ctx, key: &str, max: u32, valid: bo
                 NumRange::Int(max).note()
             ))
             .small()
-            .color(AMBER),
+            .color(ui.visuals().warn_fg_color),
         );
     }
 }
@@ -1074,8 +1087,8 @@ mod tests {
         let both = on(&["glint_on", "fuzz_on"]);
         assert!(group_open(Group::Glint, &both), "the writer writes glint");
         assert!(!group_open(Group::Fuzz, &both), "and drops fuzz");
-        assert!(blocked_head(Feature::Glint, &both, "on").is_none());
-        assert!(blocked_head(Feature::Fuzz, &both, "on").is_some());
+        assert!(blocked_head(&egui::Visuals::dark(), Feature::Glint, &both, "on").is_none());
+        assert!(blocked_head(&egui::Visuals::dark(), Feature::Fuzz, &both, "on").is_some());
         assert!(group_open(Group::Glint, &on(&["glint_on"])));
         assert!(!group_open(Group::Emissive, &on(&["hair", "emissive"])));
         for g in [

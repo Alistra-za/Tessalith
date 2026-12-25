@@ -48,6 +48,7 @@ pub mod picker;
 pub mod presets;
 pub mod preview;
 pub mod readout;
+pub mod recent;
 mod reencode;
 pub mod rename;
 pub mod review;
@@ -577,6 +578,8 @@ pub enum Dialog {
     Pack,
     /// Pack is running; closing the window would have to stop it first (Note IK9, as `ExportRunning`).
     PackRunning,
+    /// This folder can't be opened, so nothing was (Note RJ6).
+    FolderFault(PathBuf, recent::Fault),
     Error(String),
 }
 
@@ -800,6 +803,8 @@ pub(crate) struct ViewCache {
     pub asks: Option<(u64, Arc<Vec<pbr_export::ExportIssue>>)>,
     /// `AppModel::export_files`, under the same key and `inner` tuple as `problems` (Task 6; ui-rules §9.1, §7.7).
     pub export_files: Option<(ProblemsKey, usize)>,
+    /// `AppModel::json_due`, under its `json_cache_revs`.
+    pub json_due: Option<((u64, u64), bool)>,
     /// The keys `bottom::set_ready` looks up; reset with every `problems` build.
     pub flagged: Option<Arc<bottom::Flagged>>,
     /// Note GI: the XPMF card's values of one set (by id), `xpmf_json::card_values`.
@@ -1098,6 +1103,7 @@ pub(crate) struct InheritedRdo {
 }
 
 pub struct AppModel {
+    pub recent: recent::RecentFolders,
     /// The file pickers (Task 6); one dialog at a time, shared with the sub-models.
     pub picker: picker::Picker,
     pub settings: GuiSettings,
@@ -1309,6 +1315,8 @@ pub struct AppModel {
     /// E7 (ruling 3c-49): moves whenever `set_nif_review_rows` hands over rows that differ (a path, a block, a foreign
     /// file or an answer), so `review_writes`' key compares a number, not the rows.
     nif_rows_rev: u64,
+    /// What the gates ask of `nif_rows` each frame, taken when the rows change.
+    nif_due: review::NifDue,
     /// Note IV: `MeshesModel::nif_edit_rev`, handed over with the rows (`take_nif_review`) and before each poll.
     pub(crate) nif_edit_rev: Option<u64>,
     /// `MeshesModel::nif_edit_revs`, handed over with the rows.
@@ -1390,6 +1398,8 @@ pub struct AppModel {
     pub(crate) scope_label_lookups: std::cell::Cell<u64>,
     #[cfg(feature = "test-hooks")]
     pub(crate) export_files_builds: std::cell::Cell<u64>,
+    #[cfg(feature = "test-hooks")]
+    pub(crate) json_due_builds: std::cell::Cell<u64>,
     /// E3 (ruling 3c-28): evaluations of the write-now rule (`writes_rule`); see `review::rule_reads`.
     #[cfg(feature = "test-hooks")]
     pub(crate) rule_reads: std::cell::Cell<u64>,
@@ -1736,6 +1746,7 @@ impl AppModel {
         let (tx, rx) = channel();
         let preview = preview::PreviewModel::new(settings.live_encode);
         AppModel {
+            recent: Default::default(),
             picker: picker::Picker::default(),
             settings,
             settings_path: None,
@@ -1832,6 +1843,7 @@ impl AppModel {
             #[cfg(feature = "test-hooks")]
             review_writes_probe: Default::default(),
             nif_rows_rev: 0,
+            nif_due: Default::default(),
             nif_edit_rev: None,
             nif_row_revs: vec![],
             rename_cache: Default::default(),
@@ -1888,6 +1900,8 @@ impl AppModel {
             scope_label_lookups: Default::default(),
             #[cfg(feature = "test-hooks")]
             export_files_builds: Default::default(),
+            #[cfg(feature = "test-hooks")]
+            json_due_builds: Default::default(),
             #[cfg(feature = "test-hooks")]
             rule_reads: Default::default(),
             #[cfg(feature = "test-hooks")]
@@ -2044,6 +2058,13 @@ impl AppModel {
     }
 
     pub fn open_folder(&mut self, root: PathBuf) {
+        self.open_folder_listed(root, true);
+    }
+
+    /// `open_folder`; `list` puts `root` first in Recent. Cancel goes back without it: it has put Recent back itself,
+    /// and the user may have removed that folder since (Note RJ6).
+    fn open_folder_listed(&mut self, root: PathBuf, list: bool) {
+        self.recent.opened(&root);
         self.drop_queued_overwrite(dropped::FOLDER);
         self.next_step_pending = true;
         self.open_cancelled = false;
@@ -2134,8 +2155,10 @@ impl AppModel {
         self.reset_fuzz_switch();
         self.refresh_banner();
         let recent = self.settings.recent.clone();
-        self.settings.push_recent(root.clone());
-        self.save_settings();
+        if list {
+            self.settings.push_recent(root.clone());
+            self.save_settings();
+        }
         let previous = self.root.replace(root);
         // A second open while the first is still planning goes back to the folder before both.
         if !(self.opening.is_some() && self.planning.is_some()) {
@@ -2858,7 +2881,7 @@ impl AppModel {
         self.save_settings();
         match previous {
             Some(previous) => {
-                self.open_folder(previous);
+                self.open_folder_listed(previous, false);
                 // Going back is not an open the user can cancel.
                 self.opening = None;
                 // Note FC12 (supersedes AG92's reset): the folder comes back with its undo history and selection. Its
@@ -8348,7 +8371,7 @@ impl AppModel {
         }
     }
 
-    /// The answer to `Dialog::OpenUnsaved`: save (opening only if that succeeded) or drop the edits, then open.
+    /// The answer to `Dialog::OpenUnsaved`, once its folder has answered (`answer_open_unsaved`): save (opening only if that succeeded) or drop the edits, then open.
     pub fn resolve_open_unsaved(&mut self, root: PathBuf, save: bool) {
         self.dialog = None;
         // Audit 08f-1: an export started while the question was up; opening now would drop its JSON. Ask to stop

@@ -84,6 +84,7 @@ pub struct AlsoSummary {
 /// `b`'s counts added to `a`, its lists concatenated.
 fn add(a: &mut BatchSummary, b: &BatchSummary) {
     a.converted += b.converted;
+    a.copied += b.copied;
     a.up_to_date += b.up_to_date;
     a.checked += b.checked;
     a.checked_failed += b.checked_failed;
@@ -1072,6 +1073,7 @@ fn do_copies(
         emit(EventKind::FileDone {
             output: slash(&job.output),
             validation: rec.validation,
+            copied_from: None,
         });
         copied += 1;
     }

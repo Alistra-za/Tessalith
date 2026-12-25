@@ -22,7 +22,7 @@ use crate::load::{load_image_meta, LoadError};
 use crate::manifest::{
     bc6h_max_older, encode_version, output_key, output_record, profile_sha256, recorded_route,
     recorded_sources, sha256_file, slash, tag_name, Bc6hMaxNames, EncoderVersions, Manifest,
-    ManifestEntry, PresetRef, RecordedRoute, BC1_ENCODE_ID,
+    ManifestEntry, PresetRef, RecordedRoute, SourceRef, BC1_ENCODE_ID,
 };
 use crate::overrides::{project_rel, to_patch, FileScopes, GlobHits, KeyForms, Scope, SetOverride};
 use crate::pack;
@@ -31,6 +31,7 @@ use crate::policy::*;
 use crate::presets::*;
 use crate::profile::{self, Stage as Timing};
 use crate::publish::{observe, NotWritten, NotWrittenReason, Observation, Removed, Written};
+use crate::reuse::Donors;
 use crate::session::{fill_cache_key, pack_cache_key, AnalysisCache, PackEntry};
 use crate::shader::{MeshAlpha, Shader, ShaderPick};
 use crate::suggest::{is_pbr_set, SuggestContext};
@@ -804,6 +805,9 @@ pub const CHECKED_IN_PLACE_FAILED: &str = "checked in place: failed validation";
 pub struct BatchSummary {
     /// Written outputs, including those whose validation failed.
     pub converted: u32,
+    /// Of `converted`, outputs copied from an earlier output's file instead of encoded (Note RE).
+    #[serde(skip_serializing_if = "crate::events::is_zero")]
+    pub copied: u32,
     /// Outputs kept under `if-changed`: current ones and the kept ones counted below.
     pub up_to_date: u32,
     /// Of `up_to_date`, outputs checked in place during this run.
@@ -1518,20 +1522,30 @@ pub(crate) fn unresolved_code(job: &ResolvedJob) -> Code {
         .unwrap_or(Code::SugLowConfidence)
 }
 
-/// (SHA-256, bake identity, derive identity, fill identity) of one recorded source.
-type SourceKey = (String, Option<String>, Option<String>, Option<String>);
+/// Whether `e` records the source `source_sha256` and the list `now` (`manifest::recorded_sources`, in record order),
+/// each source by its hash and its bake, derive and fill identity.
+pub(crate) fn same_sources(e: &ManifestEntry, source_sha256: &str, now: &[SourceRef]) -> bool {
+    fn key(r: &SourceRef) -> [Option<&str>; 4] {
+        [
+            Some(&r.sha256),
+            r.bake.as_deref(),
+            r.derive.as_deref(),
+            r.fill.as_deref(),
+        ]
+    }
+    source_sha256 == e.source_sha256 && now.iter().map(key).eq(e.sources.iter().map(key))
+}
 
-/// Every recorded source of `job` now, as `SourceKey`s in record order: the pack sources, a derived job's sources,
-/// a six-file cube's faces, the baked `_n` and the helper that fills the alpha (`manifest::recorded_sources`, the
-/// list `process_file` records). Empty for an ordinary file; `None` when `recorded_sources` fails (then the output
-/// is not up to date).
-fn current_sources(job: &ResolvedJob) -> Option<Vec<SourceKey>> {
-    let now = recorded_sources(job).ok()?;
-    Some(
-        now.into_iter()
-            .map(|r| (r.sha256, r.bake, r.derive, r.fill))
-            .collect(),
-    )
+/// [`same_sources`] of `job`'s files as they are now; the listed ones are hashed only when the input matches. False
+/// when one cannot be hashed.
+fn sources_unchanged(e: &ManifestEntry, job: &ResolvedJob) -> bool {
+    let input = {
+        let _span = profile::span(Timing::CurrencyHash);
+        sha256_file(&job.input)
+    };
+    input.is_ok_and(|h| {
+        h == e.source_sha256 && recorded_sources(job, &h).is_ok_and(|now| same_sources(e, &h, &now))
+    })
 }
 
 /// A packed job's sources fill the same roles, inverted the same way, as the record's (DECISIONS N7). A schema-1
@@ -1787,7 +1801,10 @@ fn stamp_matched(
     bc6h: &Bc6hMaxNames,
 ) -> Currency {
     if req.on_existing == OnExisting::IfChanged {
-        currency_with(e, job, encoders, bc6h, ev_covers(req, e, job), || true)
+        let ev = ev_covers(req, e, job);
+        currency_of(e, job, encoders, bc6h, ev, None, || {
+            sources_unchanged(e, job)
+        })
     } else {
         Currency::Stale
     }
@@ -1912,6 +1929,16 @@ struct ClaimInput<'a> {
     ownership: Option<Ownership>,
     overwrite: bool,
     approved: Option<&'a str>,
+}
+
+impl ClaimInput<'_> {
+    /// Whether the write is an ordinary new file under `if-changed`, the only one a copy may stand for (Note RE): the
+    /// other modes ask for an encode, and an approval names a file that was there.
+    fn creates(&self, req: &BatchRequest) -> bool {
+        req.on_existing == OnExisting::IfChanged
+            && self.presence == Presence::Absent
+            && self.approved.is_none()
+    }
 }
 
 /// The claim of a ready output the verdict writes, and its first observation (spec §3.2, C4). The first observation
@@ -2100,19 +2127,26 @@ pub(crate) fn currency(
     bc6h: &Bc6hMaxNames,
     ev: bool,
 ) -> Currency {
-    currency_with(e, job, encoders, bc6h, ev, || {
-        e.output_stamp.is_some() && SourceStamp::of(&job.output) == e.output_stamp
+    // Note Y1: metadata only, and before any hashing.
+    if e.output_stamp.is_none() || SourceStamp::of(&job.output) != e.output_stamp {
+        return Currency::Stale;
+    }
+    currency_of(e, job, encoders, bc6h, ev, None, || {
+        sources_unchanged(e, job)
     })
 }
 
-/// [`currency`] with the output stamp check given: `classify_ready_jobs` has compared the stamp already (`|| true`).
-fn currency_with(
+/// [`currency`] without a look at the output: `classify_ready_jobs` never asks about one that is no longer ours (Note
+/// LY), and a copy compares its bytes (Note RE). `profile_sha256` is the hash of the job's profile where the caller has
+/// it, and `sources` tells whether the record's sources are the job's.
+pub(crate) fn currency_of(
     e: &ManifestEntry,
     job: &ResolvedJob,
     encoders: &EncoderVersions,
     bc6h: &Bc6hMaxNames,
     ev: bool,
-    stamped: impl FnOnce() -> bool,
+    profile_sha256: Option<&str>,
+    sources: impl FnOnce() -> bool,
 ) -> Currency {
     let Some(rec) = e.encoders.as_ref() else {
         return Currency::Stale;
@@ -2123,35 +2157,13 @@ fn currency_with(
     {
         return Currency::Stale;
     }
-    // Note Y1: metadata only, and before any hashing. `classify_ready_jobs` never asks about such an output: it decides
-    // first whether the output is still ours (Note LY).
-    if !stamped() {
-        return Currency::Stale;
-    }
     let passed = e
         .raw
         .get("validation")
         .and_then(|v| v.get("passed"))
         .and_then(Value::as_bool)
         == Some(true);
-    let same_sources = || {
-        current_sources(job).is_some_and(|now| {
-            now.into_iter().eq(e.sources.iter().map(|r| {
-                (
-                    r.sha256.clone(),
-                    r.bake.clone(),
-                    r.derive.clone(),
-                    r.fill.clone(),
-                )
-            }))
-        })
-    };
-    if !(passed && same_sources() && pack_roles_match(e, job) && pack_identity_matches(e, job) && {
-        let _span = profile::span(Timing::CurrencyHash);
-        sha256_file(&job.input)
-    }
-    .is_ok_and(|h| h == e.source_sha256))
-    {
+    if !(passed && sources() && pack_roles_match(e, job) && pack_identity_matches(e, job)) {
         return Currency::Stale;
     }
     let format = job.profile.format;
@@ -2160,7 +2172,7 @@ fn currency_with(
     if older_encode && ev {
         return Currency::Stale;
     }
-    let Some(targets) = profile_targets(e, &job.profile) else {
+    let Some(targets) = profile_targets(e, &job.profile, profile_sha256) else {
         return Currency::Stale;
     };
     // Note NL4 (A1-C17): one comparison, at the effort the record was written at, so a pure effort drop keeps a
@@ -2208,8 +2220,12 @@ struct ProfileTargets {
 }
 
 /// A comparable profile with no target rise. Matching hashes avoid reading the stored Profile.
-fn profile_targets(e: &ManifestEntry, p: &Profile) -> Option<ProfileTargets> {
-    let now = profile_sha256(p).ok()?;
+/// `sha256` is `p`'s hash where the caller has it.
+fn profile_targets(e: &ManifestEntry, p: &Profile, sha256: Option<&str>) -> Option<ProfileTargets> {
+    let now = match sha256 {
+        Some(known) => known.to_owned(),
+        None => profile_sha256(p).ok()?,
+    };
     let f = p.format;
     let new = &p.encoder;
     if now == e.profile_sha256 {
@@ -5780,6 +5796,21 @@ impl Engine {
             }
         }
 
+        // Note RE: built only for an output that would be created, so a run whose files are all there pays nothing.
+        let creates = |w: &Work| matches!(w, Work::Encode(_, _, input) if input.creates(req));
+        let donors = todo.iter().any(creates).then(|| {
+            let replaced = todo
+                .iter()
+                .filter_map(|w| match w {
+                    Work::Encode(job, _, input) if input.presence != Presence::Absent => {
+                        Some(key(&job.output))
+                    }
+                    _ => None,
+                })
+                .collect();
+            Donors::index(req, &encoders, &bc6h, existing.values(), &replaced)
+        });
+
         let workers = pool.current_num_threads();
         let budget = Budget::new(budget_limit(req), workers);
         let listed = summary.unmade.len();
@@ -5818,6 +5849,7 @@ impl Engine {
                     continue;
                 }
                 let (state, manifest, bc6h) = (&state, &manifest, &bc6h);
+                let donors = donors.as_ref();
                 scope.spawn(move |_| {
                     let _admitted = admitted;
                     if cancel.is_cancelled() {
@@ -5830,6 +5862,7 @@ impl Engine {
                         }
                         Work::Encode(_, ref preset, ref input) => run_one(
                             run_call, job, req, preset, cancel, rep, manifest, state, input, bc6h,
+                            donors,
                         ),
                     }
                 });
@@ -5929,7 +5962,7 @@ fn kept_warnings(
 /// (written before the labels existed), have nothing to compare and return true (Note NW5).
 ///
 /// A label is never parsed: `source:1-a.png:R` is an inverted `a.png` or a plain `1-a.png`. The job's labels are made
-/// again with the names the record has for the same sources, which `currency_with` has matched one to one in order.
+/// again with the names the record has for the same sources, which `currency_of` has matched one to one in order.
 pub(crate) fn pack_identity_matches(entry: &ManifestEntry, job: &ResolvedJob) -> bool {
     let Some(pk) = &job.pack else {
         return true;
@@ -6077,7 +6110,7 @@ fn fail(state: &Mutex<BatchSummary>, job: &ResolvedJob, stage: Stage, error: &st
 /// at the last stage the file entered (review M10).
 #[allow(
     clippy::too_many_arguments,
-    reason = "one file's call from the batch worker, whose job, request, preset, cancel token, reporter, manifest, summary state and claim inputs each have a different owner; most go on unchanged to process_file"
+    reason = "one file's call from the batch worker, whose job, request, preset, cancel token, reporter, manifest, summary state, claim inputs and donors each have a different owner; most go on unchanged to process_file"
 )]
 fn run_one(
     run_call: Option<u32>,
@@ -6090,6 +6123,7 @@ fn run_one(
     state: &Mutex<BatchSummary>,
     input: &ClaimInput,
     bc6h: &Bc6hMaxNames,
+    donors: Option<&Donors>,
 ) {
     let (set, path) = (Some(job.set_key.as_str()), Some(job.input.as_path()));
     let key = output_key(&req.output_root, &job.output);
@@ -6123,6 +6157,7 @@ fn run_one(
             &spec.claim(),
             spec.first.clone(),
             bc6h,
+            donors.filter(|_| input.creates(req)),
         )
     }));
     let (stage, error) = match r {
@@ -6140,6 +6175,7 @@ fn run_one(
             {
                 let mut s = lock(state);
                 s.converted += 1;
+                s.copied += u32::from(out.copied_from.is_some());
                 if !out.report.summary.passed {
                     s.validation_failed += 1;
                     s.invalid.push((job.input.clone(), out.output.clone()));
@@ -6148,6 +6184,7 @@ fn run_one(
             emit(EventKind::FileDone {
                 output: slash(&out.output),
                 validation: out.report.summary,
+                copied_from: out.copied_from.as_deref().map(slash),
             });
             return;
         }
@@ -6810,6 +6847,7 @@ fn check_up_front(
 fn done_event(s: &BatchSummary) -> EventKind {
     EventKind::BatchDone {
         converted: s.converted,
+        copied: s.copied,
         up_to_date: s.up_to_date,
         checked: s.checked,
         checked_failed: s.checked_failed,
@@ -9564,6 +9602,48 @@ mod tests {
             "{failed:?}"
         );
         assert!(!failed["a.dds"].contains("kept"), "{failed:?}");
+    }
+
+    /// Note RE: a copy that fails after its publication is cleaned up as an encode is, and the old file stays.
+    #[test]
+    fn a_copy_whose_append_fails_removes_only_the_new_file() {
+        use crate::events::VecSink;
+        let (_dir, engine, mut req) = preview_fixture();
+        req.accept = AcceptSuggestions::High;
+        let cancel = CancelToken::default();
+        let sink = Arc::new(VecSink::default());
+        let rep = Reporter::new(sink.clone(), "run");
+        let plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
+        assert_eq!(engine.run(plan, &rep, &cancel).unwrap().converted, 3);
+        let input = |name: &str| req.inputs[0].join(name);
+        std::fs::rename(input("a.png"), input("head.png")).unwrap();
+        let (a, head) = (
+            req.output_root.join("a.dds"),
+            req.output_root.join("head.dds"),
+        );
+        let old = std::fs::read(&a).unwrap();
+        let fails = &crate::pipeline::PANIC_ON_APPEND;
+        fails.lock().unwrap().push(head.clone());
+        sink.take();
+        let plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
+        let failed = engine.run(plan, &rep, &cancel).unwrap();
+        fails.lock().unwrap().retain(|p| *p != head);
+        assert_eq!((failed.converted, failed.failed), (0, 1), "{failed:?}");
+        let compressed = |e: &crate::events::EngineEvent| {
+            matches!(
+                e.kind,
+                EventKind::Progress {
+                    stage: Stage::Compress,
+                    ..
+                }
+            )
+        };
+        assert!(!sink.take().iter().any(compressed), "it was a copy");
+        assert!(!head.exists());
+        assert!(std::fs::read(&a).unwrap() == old);
+        let plan = engine.plan(req, &rep, &cancel).unwrap();
+        let again = engine.run(plan, &rep, &cancel).unwrap();
+        assert_eq!((again.converted, again.copied), (1, 1), "{again:?}");
     }
 
     struct OnEvent<F>(F);

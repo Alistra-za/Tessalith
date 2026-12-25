@@ -197,6 +197,7 @@ fn target_folder(dir: &Path) -> PathBuf {
 }
 
 fn plain(dir: &Path) -> AppModel {
+    std::fs::create_dir_all(dir.join("textures")).unwrap();
     opened_as_the_app(dir.join("textures"), dir.join("export"))
 }
 

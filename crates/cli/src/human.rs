@@ -1,7 +1,7 @@
 //! `--verbose`'s line per file on stderr (spec §8: human output on stderr; `--json` keeps stdout for JSON Lines only).
 use engine::api::BatchSummary;
 use engine::codes::{Code, Severity, Warning};
-use engine::events::{EngineEvent, EventKind, EventSink, SkipKind};
+use engine::events::{copied_name, EngineEvent, EventKind, EventSink, SkipKind};
 use std::fmt::Write as _;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -70,8 +70,14 @@ pub fn done_line(validated: bool, s: &BatchSummary, cancelled: usize) -> String 
     } else {
         String::new()
     };
+    // Note RE.
+    let copied = if s.copied > 0 {
+        format!(" ({} copied instead of encoded)", s.copied)
+    } else {
+        String::new()
+    };
     format!(
-        "done: {} converted, {} up to date, {} skipped ({} on purpose), {} failed, {}{checked}, {} cancelled{}",
+        "done: {} converted{copied}, {} up to date, {} skipped ({} on purpose), {} failed, {}{checked}, {} cancelled{}",
         s.converted,
         s.up_to_date,
         s.skipped,
@@ -147,8 +153,16 @@ impl EventSink for HumanSink {
                 }
                 None
             }
-            EventKind::FileDone { output, validation } => Some(format!(
-                "ok    {path} -> {output}{}",
+            EventKind::FileDone {
+                output,
+                validation,
+                copied_from,
+            } => Some(format!(
+                "ok    {path} -> {output}{}{}",
+                copied_from
+                    .as_deref()
+                    .map(|from| format!(" (copied from {})", copied_name(output, from)))
+                    .unwrap_or_default(),
                 if validation.passed {
                     ""
                 } else {
@@ -187,6 +201,7 @@ impl EventSink for HumanSink {
             }
             EventKind::BatchDone {
                 converted,
+                copied,
                 up_to_date,
                 skipped,
                 skipped_intentional,
@@ -200,6 +215,7 @@ impl EventSink for HumanSink {
                 let (kept_older_encode, kept_lower_target) = std::mem::take(&mut *kept());
                 let sum = BatchSummary {
                     converted: *converted,
+                    copied: *copied,
                     up_to_date: *up_to_date,
                     checked: *checked,
                     checked_failed: *checked_failed,

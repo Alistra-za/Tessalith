@@ -2,7 +2,6 @@
 //! "CS PBR records" panel (Note BM). Per kind a block with its template picker, fields, EDID list, warnings
 //! and (texture sets) the statics line or the PGPatcher box. Drawing only: every change is a model call made after
 //! drawing.
-use super::columns::{AMBER, RED};
 use crate::look::Combo036 as _;
 use crate::model::cs_pbr::{
     check_edid, check_text, field_label, fields, pgp_box_text, single_pass_text, statics_text,
@@ -272,7 +271,7 @@ fn block(
     }
     for k in &b.bad {
         ui.colored_label(
-            AMBER,
+            ui.visuals().warn_fg_color,
             format!("{k}: wrong type in sdc-project.toml; not exported"),
         );
     }
@@ -367,7 +366,7 @@ fn field_row(
         }
         let Some(cur) = cur else {
             if bad {
-                ui.colored_label(AMBER, WRONG_TYPE_ROW);
+                ui.colored_label(ui.visuals().warn_fg_color, WRONG_TYPE_ROW);
                 return;
             }
             let mapped = PGP_MAP
@@ -462,12 +461,12 @@ fn edids(
                 acts.push(Act::Edids(kind, l));
             }
             if let Some(why) = refused.get(&(v.id.clone(), kind, e.clone())) {
-                ui.colored_label(RED, format!("not written: {why}"));
+                ui.colored_label(ui.visuals().error_fg_color, format!("not written: {why}"));
             }
             if let Some(r) = scanned {
                 let c = check_edid(kind, e, r.of(kind));
                 if let Some(t) = check_text(&c) {
-                    ui.colored_label(AMBER, t);
+                    ui.colored_label(ui.visuals().warn_fg_color, t);
                 }
                 if let EdidCheck::Case(exact) = &c {
                     if ui.small_button(format!("Use {exact}")).clicked() {
@@ -583,7 +582,7 @@ fn pgp_box(
         }
     });
     if !json {
-        ui.colored_label(AMBER, PGP_BOX_UNAVAILABLE);
+        ui.colored_label(ui.visuals().warn_fg_color, PGP_BOX_UNAVAILABLE);
         return;
     }
     if matches {

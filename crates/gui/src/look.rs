@@ -13,7 +13,7 @@ pub const COMPACT_HEADER_GAP: f32 = 3.5;
 
 /// Sets `style` to 0.36.2's defaults where 0.37 changed them (survey 4.2a): `button_padding`, `interact_size`, the
 /// widget visuals of `style`'s theme, and no rubber band. 0.37's kinetic `decay_time`/`stop_distance` stay: 0.36.2's
-/// hard-coded momentum cannot be written in them.
+/// hard-coded momentum cannot be written in them. Also sets the text colours (`readable_text`).
 pub fn pin_036_style(style: &mut egui::Style) {
     style.spacing.button_padding = egui::vec2(4.0, 1.0);
     style.spacing.interact_size = egui::vec2(40.0, 18.0);
@@ -26,6 +26,21 @@ pub fn pin_036_style(style: &mut egui::Style) {
         style.visuals.disabled_alpha = LIGHT_DISABLED_ALPHA;
         widgets_036_light()
     };
+    readable_text(&mut style.visuals);
+}
+
+/// Note RJ9: text at 4.5:1 or more on the window's ground of each theme. egui's weak text (0.6 of the text colour) is
+/// 2.7:1 there, its light link blue 2.8:1.
+fn readable_text(v: &mut egui::Visuals) {
+    (v.warn_fg_color, v.error_fg_color) = crate::ui::status::text_colours(v.dark_mode);
+    v.weak_text_color = Some(egui::Color32::from_gray(if v.dark_mode {
+        135
+    } else {
+        100
+    }));
+    if !v.dark_mode {
+        v.hyperlink_color = egui::Color32::from_rgb(0, 100, 180);
+    }
 }
 
 /// `disabled_alpha` in the light theme: egui's 0.5 leaves a disabled field's text at a contrast of 2.6 (Note NS3).
@@ -932,6 +947,34 @@ mod tests {
         assert!(
             hits.is_empty(),
             "status colours defined outside ui/status.rs; import RED, AMBER and GREEN from crate::ui::status instead: {hits:#?}"
+        );
+    }
+
+    /// Note RJ9. The files left out are the NIF team's.
+    #[test]
+    fn status_text_and_small_text_take_the_readable_colours() {
+        let amber =
+            regex::Regex::new(r"(colored_label\(\s*|\.color\()(super::status::)?(AMBER|RED)\b")
+                .unwrap();
+        let faint =
+            regex::Regex::new(r"\.small\(\)\s*\.weak\(\)|\.weak\(\)\s*\.small\(\)").unwrap();
+        let nif = ["ui/meshes.rs", "ui/archives.rs", "ui/viewport3d.rs"];
+        let mut hits = vec![];
+        for f in &src_rs_files() {
+            let skip = nif.iter().any(|t| is_file(f, t))
+                || f.components().any(|c| c.as_os_str() == "meshes");
+            if skip || is_file(f, "src/look.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(f).unwrap();
+            for m in amber.find_iter(&text).chain(faint.find_iter(&text)) {
+                let line = text[..m.start()].lines().count();
+                hits.push(format!("{}:{line} {}", f.display(), m.as_str()));
+            }
+        }
+        assert!(
+            hits.is_empty(),
+            "text in a status colour takes visuals().warn_fg_color or error_fg_color, and small text is not weak: {hits:#?}"
         );
     }
 
