@@ -276,6 +276,8 @@ mod presets_branches;
 mod presets_creator;
 #[path = "../presets_window.rs"]
 mod presets_window;
+#[path = "../preview_button.rs"]
+mod preview_button;
 #[path = "../preview_model.rs"]
 mod preview_model;
 #[path = "../preview_readout.rs"]

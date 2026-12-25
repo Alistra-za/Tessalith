@@ -9,7 +9,7 @@ use crate::model::set_preview::{
     WAITS_FOR_PLAN,
 };
 use crate::model::sets::SetView;
-use crate::model::AppModel;
+use crate::model::{AppModel, Selection};
 use eframe::egui;
 use render3d::ShapeStatus;
 use std::fmt::Write as _;
@@ -31,10 +31,16 @@ pub const SETTINGS_WINDOW_W: f32 = 460.0;
 /// The tallest the shape warnings above the frame get.
 const LIST_MAX: f32 = 80.0;
 
-/// The switch is on 3D and a set is followed; the view draws in the centre in place of the set editor's body
-/// while the set itself is selected (AG78).
-pub fn wanted(m: &AppModel) -> bool {
-    m.settings.set_view_3d && m.resolved_selection().target.is_some()
+/// Whether a mesh shows for `sel` (Note RA1): the preview is on, it can draw, and `sel` names a set of the plan or a
+/// texture of one (AG87). Nothing else decides it. With several entries selected, ask for `Selection::None`.
+pub fn mesh_shown(m: &AppModel, s: &SetPreview, sel: &Selection) -> bool {
+    s.can_draw(m)
+        && m.settings.set_view_3d
+        && if *sel == m.selection {
+            m.resolved_selection().index.is_some()
+        } else {
+            sel.set_index(&crate::model::sets::views(m)).is_some()
+        }
 }
 
 /// The 2D | 3D switch of a set: the slot cards, or this 3D preview. The TruePBR settings show in both.
@@ -526,7 +532,7 @@ pub fn settings_window(ctx: &egui::Context, m: &mut AppModel, three_d: bool) {
     }
     let active = m.resolved_selection();
     let item = match &active.selection {
-        crate::model::Selection::Item(k) => Some(k),
+        Selection::Item(k) => Some(k),
         _ => None,
     };
     let set = active.view();

@@ -261,6 +261,7 @@ pub fn draw_with_scan(
             .filter(|&p| sets_column::strip_owner_at(&previous_strip, p).is_none());
         sets_column::FileDrop { paths, pos }
     });
+    run_deferred(model);
     // First, before any widget sees the keys (items 5 and 19).
     actions::keys(ui.ctx(), model, state.drops.pending.is_some());
     // The column sets it again if it draws; a hidden or collapsed column leaves Up and Down off.
@@ -293,8 +294,6 @@ pub fn draw_with_scan(
     if changed {
         model.centre_tab = CentreTab::Selection;
     }
-    // The 2D | 3D switch (AB4, AG78): in 3D the set's 3D view takes the centre in place of the set editor's body.
-    let three_d = state.set3d.enabled && set_preview::wanted(model);
     let window_clip = ui.clip_rect();
     // Note RJ8: a column's own height can be more than a small window has left, and its line is painted by this `ui`.
     ui.set_clip_rect(window_clip.intersect(ui.available_rect_before_wrap()));
@@ -328,6 +327,13 @@ pub fn draw_with_scan(
             },
         );
     }
+    // Note RA2: after every click of the columns, so the first frame with a new selection shows it.
+    let shown = if model.in_bulk() {
+        &Selection::None
+    } else {
+        &model.selection
+    };
+    let three_d = set_preview::mesh_shown(model, &state.set3d, shown);
     let c = egui::CentralPanel::default().show(ui, |ui| centre(ui, model, state, three_d));
     ui.set_clip_rect(window_clip);
     ui.ctx()
@@ -372,6 +378,13 @@ pub(crate) fn after_commit(
     ctx.memory_mut(|m| m.stop_text_input());
     model.after_commit.push(Box::new(f));
     ctx.request_repaint();
+}
+
+/// Note FC8: what waited last frame for a text field to commit; the field drew since, so it has.
+pub(crate) fn run_deferred(model: &mut AppModel) {
+    for f in std::mem::take(&mut model.after_commit) {
+        f(model);
+    }
 }
 
 /// `after_commit` for a click that replaces what the centre shows: the focused field, the set editor's or the docked
@@ -711,7 +724,7 @@ fn centre(ui: &mut egui::Ui, model: &mut AppModel, state: &mut State, three_d: b
         }
         Selection::Set(_) | Selection::SetId(_) => {
             let view = set_editor::View {
-                switch: state.set3d.enabled,
+                switch: state.set3d.can_draw(model),
                 three_d,
                 noise_uv: three_d.then(|| state.set3d.mato_noise_uv_scale()).flatten(),
             };

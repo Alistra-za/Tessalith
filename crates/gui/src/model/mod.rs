@@ -336,6 +336,16 @@ impl Selection {
             Self::None | Self::Item(_) => None,
         }
     }
+
+    /// Where the set this names is in `views`; for a texture, the set it is a member of.
+    pub(crate) fn set_index(&self, views: &[sets::SetView]) -> Option<usize> {
+        match self {
+            Self::Set(k) => views.iter().position(|v| !k.is_empty() && v.key == *k),
+            Self::SetId(id) => views.iter().position(|v| engine::sets::same_id(&v.id, id)),
+            Self::Item(k) => views.iter().position(|v| v.members.iter().any(|m| m == k)),
+            Self::None => None,
+        }
+    }
 }
 
 #[cfg(feature = "test-hooks")]
@@ -478,12 +488,7 @@ impl AppModel {
         }
         #[cfg(feature = "test-hooks")]
         count_identity_work();
-        let index = match &self.selection {
-            Selection::Set(k) => views.iter().position(|v| !k.is_empty() && v.key == *k),
-            Selection::SetId(id) => views.iter().position(|v| engine::sets::same_id(&v.id, id)),
-            Selection::Item(k) => views.iter().position(|v| v.members.iter().any(|m| m == k)),
-            Selection::None => None,
-        };
+        let index = self.selection.set_index(&views);
         let hit = self.build_resolution(views, index);
         self.view_cache().borrow_mut().active = Some(hit.clone());
         hit
@@ -1494,7 +1499,7 @@ pub struct AppModel {
     /// (AG128).
     pub stats: std::cell::RefCell<shell::StatCache>,
     /// Note FC8: clicks and keys that waited one frame for a focused text field to commit (`ui::after_commit`); run
-    /// first thing next frame, by `ui::actions::keys`.
+    /// first thing next frame, by `ui::run_deferred`.
     pub after_commit: Vec<AfterCommit>,
     /// Note NF4: the follow-ups queued for the settled plan, each with the history merge key of the step that queued it
     /// (`history::Follow`): a Format reset over an own BC1/BC3 weights pick, a preset switch's pins (Note NC5). The

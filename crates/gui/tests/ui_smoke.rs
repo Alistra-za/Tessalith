@@ -1211,8 +1211,9 @@ fn in_3d_the_preview_takes_the_drawers_width() {
         let (m, s) = h.state_mut();
         s.set3d.poll(&*m);
     }
+    let (m, s) = h.state();
     assert!(
-        h.state().1.set3d.enabled && sdc_gui::ui::set_preview::wanted(&h.state().0),
+        sdc_gui::ui::set_preview::mesh_shown(m, &s.set3d, &m.selection),
         "the set is shown in 3D"
     );
     let c = sdc_gui::ui::centre_rect(&h.ctx).expect("the centre is drawn");

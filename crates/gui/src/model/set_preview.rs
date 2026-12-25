@@ -2044,6 +2044,12 @@ impl SetPreview {
         self.enc.mode()
     }
 
+    /// Whether this app can draw a mesh at all. `SdcApp` always enables its preview, so without a graphics device only
+    /// `gpu_available` says no.
+    pub fn can_draw(&self, m: &AppModel) -> bool {
+        self.enabled && m.gpu_available
+    }
+
     /// Encoded / Source (not persisted): only the encodes change, the meshes stay. With both variants encoded this
     /// is a `SetTextureVariant` per path and nothing else; otherwise the new mode encodes as before and its bytes
     /// are swapped in when they land. The viewport cannot take it yet (no load of this scene sent): push the scene.

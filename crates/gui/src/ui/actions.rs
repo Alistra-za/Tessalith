@@ -712,10 +712,7 @@ fn dispatch(a: &Action, model: &mut AppModel, ctx: &egui::Context) -> Option<&'s
 /// (`set_modal`) is open, and only Ctrl+K and Ctrl+S while a widget has the keyboard focus (Task 2's guard; Ctrl+S
 /// commits the field first, Note FC8). Returns the id of the action that ran.
 pub fn keys(ctx: &egui::Context, model: &mut AppModel, set_modal: bool) -> Option<&'static str> {
-    // Note FC8: what waited last frame for a text field to commit; the field drew since, so it has.
-    for f in std::mem::take(&mut model.after_commit) {
-        f(model);
-    }
+    super::run_deferred(model);
     // egui drops the focus on Esc before any widget runs, so a field focused at the last frame's start still owns
     // this frame's Esc (it only leaves the field).
     let seen = focus_id();

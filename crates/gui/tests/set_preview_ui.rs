@@ -192,7 +192,8 @@ fn nothing_but_a_hint_without_a_followed_set() {
     let mut h = harness(m, SetPreview::new(None, DEFAULT_CAP));
     h.run_steps(4);
     h.get_by_label("Select a set to preview it in 3D.");
-    assert!(!sdc_gui::ui::set_preview::wanted(&h.state().0));
+    let (m, s) = h.state();
+    assert!(!sdc_gui::ui::set_preview::mesh_shown(m, s, &m.selection));
 }
 
 /// Open the mesh ComboBox and pick `name` from its list.
