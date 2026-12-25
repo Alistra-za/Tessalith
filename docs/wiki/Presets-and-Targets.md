@@ -53,9 +53,10 @@ Every built-in preset inherits the `interface` and `sky` mip exclusions: any fil
 ![The Presets tab.](../img/gui/Presets-and-Targets/presets-tab.png)
 
 - **Built-in presets are read-only.** **Duplicate** makes an editable copy.
-- **One row per type**, in two families: **PBR / Community Shaders** and **Vanilla**. Open a row for its Compression, Resize & mips, Alpha, Channel remap and Packing fills. Each field hints the base's value; **↺** drops your change. When an unscoped `[defaults]` mip filter can't apply to a type, its **Mip filter** row names the filter with its fallback, so under `cs-max` it reads "Kaiser (uses Box)" (a Tent row would read "Tent (uses Box)"), and the hover gives the reason (`CFG-FILTER-IGNORED`). Where a rule of the preset may reach the type and set the mip filter itself, or another format, colour or alpha (whatever else it matches on: a path, set, alpha or bit depth, such as `cs-max`'s BC6H rules), it reads "Kaiser (Box unless a rule applies)": the files that rule matches may keep Kaiser or use the rule's filter. Compression has the texture panel's [BC1/BC3 weighting](GUI-Texture-Panel.md#bc7-weighting-against-bc3) dropdown on a BC1 or BC3 type and a **Perceptual** tick on BC7. <!-- D:NF4 --> **DDS tag** sits under **Format**; while the preset sets the Format here, the Format's **↺** resets both. <!-- D:NS11 -->
+- **All colour maps**, **All normal maps** and **All data maps** come first. Each has the mipmap settings with an effect on its types; hover over a row to see which types those are. A type's own setting wins, also one that a base preset has for the type, and a type's hint names the row its value comes from: "All colour maps: 3 levels". Under **All colour maps**, **Cutout filter**, **Blend filter** and **Cutout + blend filter** give see-through maps a filter of their own; "As Mip filter" means they have none. <!-- D:RC6 -->
+- **One row per type**, in two families: **PBR / Community Shaders** and **Vanilla**. Open a row for its Compression, Resize & mips, Alpha, Channel remap and Packing fills. Each field hints the base's value; **↺** drops your change. When a type's files use another mip filter than the one set, **Mip filter** shows both and the hover gives the reason: "Kaiser (uses Box)" for a filter the type can't take (`CFG-FILTER-IGNORED`), "Kaiser (uses Tent)" where the preset has a filter for the type's alpha policy. Where a rule of the preset may reach the type and set the mip filter itself, or another format, colour or alpha (whatever else it matches on: a path, set, alpha or bit depth, such as `cs-max`'s BC6H rules), it reads "Kaiser (Box unless a rule applies)": the files that rule matches may keep Kaiser or use the rule's filter. Compression has the texture panel's [BC1/BC3 weighting](GUI-Texture-Panel.md#bc7-weighting-against-bc3) dropdown on a BC1 or BC3 type and a **Perceptual** tick on BC7. <!-- D:NF4 --> **DDS tag** sits under **Format**; while the preset sets the Format here, the Format's **↺** resets both. <!-- D:NS11 -->
 - **A format a type can't use is fixed when the preset opens.** A user preset that gives `skin_sk` BC7 opens with BC4 set and a note in the editor saying so; **Save preset** writes the fix. Grey maps are BC4 or R8 in the GUI: [texture panel](GUI-Texture-Panel.md).
-- **A setting Tessalith can't use stays in the file.** The rows leave it out, and **Save preset** writes it back as it was. <!-- D:PV13 -->
+- **A setting Tessalith can't use stays in the file.** The editor lists it above the rows with the reason, and **Save preset** writes it back as it was. <!-- D:PV13 -->
 - **A preset that wouldn't load is never written.** The creator loads it through the same loader as the presets folder before saving, edits your file in place (comments kept), and re-reads the folder, so the preset appears in the **Preset** menu without a restart.
 - **A preset that `sdc.toml` names but is gone** blocks the export: Problems shows "Preset <id> is not installed" with **Choose preset…**. On the command line that is an error: [CLI reference](CLI-Reference.md#target-and-preset-from-the-command-line).
 
@@ -108,7 +109,7 @@ base = "cs-max"
 target = "cs"
 description = "CS Max with tent on alpha-tested cutouts."
 
-[defaults]
+[categories.color]
 mips = { alpha_filter = { cutout = "tent" } }
 ```
 
@@ -119,11 +120,12 @@ Notice: blended and hair textures keep cs-max's Kaiser.
 | `schema_version` | yes | 1. |
 | `id` | yes | The preset's id. Must not clash with one already loaded, built-in or user. |
 | `version` | yes | Your version string. |
-| `base` | in practice | The preset this one inherits from, such as `cs-quality`. Every type's profile must resolve completely, so a preset without a `base` must supply every field itself; the load names what is missing. A cycle is an error. |
+| `base` | in practice | The preset this one inherits from, such as `cs-quality`. Every type's profile must resolve completely, so a preset without a `base` must supply every field itself, except `mips`; the load names what is missing. A cycle is an error. |
 | `target` | no | The preset's target, used when nothing else sets one. Leave it out for a target-neutral preset like `fast-preview`. |
 | `hidden` | no | `true` keeps the preset out of the preset lists. |
 | `description` | no | A one-line description, shown with the preset in lists. |
-| `[defaults]` | no | Partial profile for every type. |
+| `[defaults]` | no | Partial profile for every type, without `mips`: colour, normal and data maps need different mipmaps. <!-- D:RC2 --> |
+| `[categories.<id>]` | no | Partial profile for every colour (`color`), normal (`normal`) or data (`data`) map, `mips` included. HDR skies and cubemaps are colour, complex grass is data. <!-- D:RC1 --> |
 | `[subtypes.<id>]` | no | Partial profile for one type, keyed by its type id. |
 | `[[rules]]` | no | Same format as in `sdc.toml`: [rules](Project-Config.md#rules). |
 | `[suffix_aliases]` | no | Extra file-name suffixes, as `alias = "canonical suffix"`. |

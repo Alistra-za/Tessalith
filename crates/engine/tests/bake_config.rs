@@ -736,7 +736,14 @@ fn the_old_key_changes_nothing() {
         let mut req = switch_request(d.path(), Target::Cs, &[WALL_M]);
         req.project_config_inline = Some(ConfigFile::parse(&config, "sdc.toml").unwrap());
         let body = if place == "preset" {
-            format!("[defaults]\n{key}\n[subtypes.coat_normal]\n{key}\n")
+            [
+                "categories.color",
+                "categories.normal",
+                "categories.data",
+                "subtypes.coat_normal",
+            ]
+            .map(|table| format!("[{table}]\n{key}\n"))
+            .concat()
         } else {
             String::new()
         };

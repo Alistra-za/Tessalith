@@ -323,6 +323,34 @@ fn the_defaults_schema_offers_no_fill() {
     }
 }
 
+/// Note RC: a preset's `[categories]` has three names, each with a type's settings, and its `[defaults]` takes no
+/// `mips`. A config has no categories and takes `mips` for every type.
+#[test]
+fn only_the_preset_schema_has_categories() {
+    let read = |kind| -> serde_json::Value { serde_json::from_str(&schema_json(kind)).unwrap() };
+    let (preset, config) = (read(SchemaKind::Preset), read(SchemaKind::Config));
+    let defaults = |v: &serde_json::Value| {
+        let name = v["properties"]["defaults"]["$ref"].as_str().unwrap();
+        v.pointer(name.trim_start_matches('#')).unwrap()["properties"].clone()
+    };
+    assert!(defaults(&config).get("mips").is_some());
+    assert!(defaults(&preset).get("mips").is_none() && defaults(&preset).get("format").is_some());
+    assert!(config["properties"].get("categories").is_none());
+    let categories = &preset["properties"]["categories"];
+    assert_eq!(categories["additionalProperties"], false, "{categories}");
+    let names = categories["properties"].as_object().unwrap();
+    assert_eq!(
+        names.keys().collect::<Vec<_>>(),
+        ["color", "data", "normal"]
+    );
+    for table in names.values() {
+        assert_eq!(
+            table,
+            &preset["properties"]["subtypes"]["properties"]["rmaos"]
+        );
+    }
+}
+
 /// Audit REPORT #17 (Note BC): every settable field (`FIELD_PATHS`, which `[files]` entries accept) is in the
 /// config schema's `[files]` entry, including `reencode`; `subtype` is not a `[files]` field.
 #[test]

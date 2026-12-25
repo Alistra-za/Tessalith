@@ -11,9 +11,9 @@ macro_rules! cfg_enum {
     };
 }
 
-/// Declares `Subtype` with its serde names (`snake_case`, the variants' own names), `ALL` in declaration order, `id` and
-/// `from_id`, so the list is written once. Variant comments stay `//`: a `///` doc on a variant turns the schema into
-/// `oneOf` (Note JT4).
+/// Declares `Subtype` or `PresetCategory` with its serde names (`snake_case`, the variants' own names), `ALL` in
+/// declaration order, `id` and `from_id`, so the list is written once. Variant comments stay `//`: a `///` doc on a
+/// variant turns the schema into `oneOf` (Note JT4).
 macro_rules! subtype_enum {
     ($(#[$m:meta])* $name:ident { $($(#[$vm:meta])* $v:ident = $id:literal),+ $(,)? }) => {
         #[derive(
@@ -31,7 +31,7 @@ macro_rules! subtype_enum {
                 match self { $($name::$v => $id),+ }
             }
 
-            /// The sub-type whose [`id`](Self::id) is `s`, as `--set subtype=` and `--property` take it.
+            /// The variant whose [`id`](Self::id) is `s`, as `--set subtype=` and `--property` take a sub-type.
             pub fn from_id(s: &str) -> Option<$name> {
                 match s { $($id => Some($name::$v),)+ _ => None }
             }
@@ -89,6 +89,23 @@ Subtype {
     // only. Picked by hand or made by the Hair flow helper: no suffix or suggestion.
     HairNormalFlow = "hair_normal_flow",
 });
+subtype_enum!(
+/// The types that one table of a preset's `[categories]` is for (Note RC).
+PresetCategory {
+    Color = "color",
+    Normal = "normal",
+    Data = "data",
+});
+
+impl PresetCategory {
+    pub fn of(st: Subtype) -> PresetCategory {
+        match st.category() {
+            Category::Color | Category::Hdr => PresetCategory::Color,
+            Category::Normal => PresetCategory::Normal,
+            Category::Grayscale | Category::MixedPacked => PresetCategory::Data,
+        }
+    }
+}
 
 /// How a `Category::Normal` sub-type stores its vectors (Notes PQ, PR1). Unserialised: never in a profile or schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

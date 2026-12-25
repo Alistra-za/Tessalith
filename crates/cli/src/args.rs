@@ -76,6 +76,12 @@ pub enum Command {
     Uv(UvArgs),
     /// Fill the texels outside a _matid or _uvmask mask by push-pull, keeping the masked texels as they are.
     Dilate(DilateArgs),
+    /// Write the picture in a DDS as a PNG (an EXR for a float format), to check it by eye.
+    ///
+    /// What compression lost stays lost: the file shows the DDS, not the image it was made from. An export reads every
+    /// folder below its source, PNG and EXR alike, also where there is no sdc.toml, so give --out a folder outside your
+    /// source folder.
+    Png(PngArgs),
     /// Pack exported textures into Skyrim SE BSA archives.
     Pack(PackArgs),
     /// List, extract or create Skyrim SE BSA archives.
@@ -110,6 +116,38 @@ pub enum DilateKind {
     Colour,
     Normal,
     Data,
+}
+
+#[derive(Args)]
+pub struct PngArgs {
+    /// DDS files, folders (the DDS files directly in them) or globs on disk (`*` and `?` match within one name).
+    #[arg(required = true)]
+    pub patterns: Vec<String>,
+    /// Take the DDS files below a folder too.
+    #[arg(long)]
+    pub recursive: bool,
+    /// `split` writes one grey image per channel the format stores, <name>.r.png and so on, instead of one picture.
+    #[arg(long, value_enum)]
+    pub channels: Option<ChannelsArg>,
+    /// The mip level to write; 0 is the full size. Another level is named <name>.mip3.png.
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    pub mip: usize,
+    /// Write a BC6H or float DDS as an 8-bit PNG, with everything outside 0 to 1 cut off. Linear HDR values look
+    /// darker than in the game, since no curve is applied.
+    #[arg(long)]
+    pub clip: bool,
+    /// Where the images go, with the folders below the one you name (default: a `png` folder beside each DDS, which a
+    /// DDS in a project folder, one with sdc.toml, does not get).
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+    /// Replace an existing image (never an input of this run).
+    #[arg(long)]
+    pub overwrite: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ChannelsArg {
+    Split,
 }
 
 #[derive(Args)]

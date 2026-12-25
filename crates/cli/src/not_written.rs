@@ -31,7 +31,7 @@ pub fn section<'a>(list: &'a [NotWritten], hint: &str, max: usize) -> (String, V
     (t, shown.iter().map(|nw| &*nw.path).collect())
 }
 
-/// The last line of the section for `uv`, `dilate` and `cubemap-marker`, whose one flag replaces what they kept.
+/// The last line of the section for `uv`, `dilate`, `png` and `cubemap-marker`, whose one flag replaces what they kept.
 pub const OVERWRITE_HINT: &str = "run again with --overwrite";
 
 /// A file a command left alone because it was already there and the command was not told to replace it (its early
@@ -45,11 +45,12 @@ pub fn existing(path: &Path) -> NotWritten {
     }
 }
 
-/// Which input holds each output path of a `dilate` or `uv` run, under the engine's `publish::path_key` (absolute,
+/// Which input holds each output path of a `dilate`, `uv` or `png` run, under the engine's `publish::path_key` (absolute,
 /// `/` for `\`, case folded conservatively: it may join names a disk keeps apart; FS-C28 amended): two inputs must not
 /// write one file on a case-insensitive disk, and a refusal protects every case or separator alias of its destination
-/// for the rest of the run (FS-C25). These claims only block: where the fold over-matches, a distinct file is left
-/// unwritten and listed, never lost.
+/// for the rest of the run (FS-C25). Each path is held under its text and under the file it resolves to, since a
+/// junction or a short name (`LONGAR~1`) gives one file two paths (Note RK6). These claims only block: where the fold
+/// over-matches, a distinct file is left unwritten and listed, never lost.
 #[derive(Default)]
 pub struct Claims {
     /// Key → the input that wrote it and the identity of the file it wrote (FS-C34), when it could be read.
@@ -57,15 +58,35 @@ pub struct Claims {
     kept: HashMap<String, (PathBuf, NotWritten)>,
 }
 
+/// The keys of an output path: its text, and with the links and short names on the way resolved, as far as its folders
+/// are there (one can go while the run writes). A link at `dest` itself is not followed, because a write there never
+/// reaches its target.
+fn keys(dest: &Path) -> impl Iterator<Item = String> {
+    let there = std::fs::symlink_metadata(dest).is_ok_and(|m| !m.file_type().is_symlink());
+    let resolved = if there {
+        std::fs::canonicalize(dest).ok()
+    } else {
+        std::path::absolute(dest).ok().and_then(|full| {
+            full.ancestors().skip(1).find_map(|d| {
+                let real = std::fs::canonicalize(d).ok()?;
+                Some(real.join(full.strip_prefix(d).ok()?))
+            })
+        })
+    };
+    [Some(path_key(dest)), resolved.map(|p| path_key(&p))]
+        .into_iter()
+        .flatten()
+}
+
 impl Claims {
     /// The input that wrote `dest` or an alias of it, and the identity of the file it wrote.
     pub fn written_by(&self, dest: &Path) -> Option<&(PathBuf, Option<EntryId>)> {
-        self.written.get(&path_key(dest))
+        keys(dest).find_map(|k| self.written.get(&k))
     }
 
     /// The input whose refusal covers `dest` or an alias of it, and that refusal.
     pub fn kept_by(&self, dest: &Path) -> Option<&(PathBuf, NotWritten)> {
-        self.kept.get(&path_key(dest))
+        keys(dest).find_map(|k| self.kept.get(&k))
     }
 
     /// `src` just wrote `dest`. FS-C34: the claim keeps the identity of the file there now, read without following a
@@ -76,13 +97,17 @@ impl Claims {
         // shortcut: FS-C37 R8 - the claim keeps a file id, not an open handle; if the file is deleted and the volume
         // gives its id to a new file at an alias, that file passes as the one written (spec 3.7 R8; FS-T1 best effort).
         let id = entry_identity(dest).ok();
-        self.written.insert(path_key(dest), (src.to_path_buf(), id));
+        for k in keys(dest) {
+            self.written.insert(k, (src.to_path_buf(), id));
+        }
     }
 
     pub fn kept(&mut self, dest: &Path, src: &Path, nw: &NotWritten) {
-        self.kept
-            .entry(path_key(dest))
-            .or_insert_with(|| (src.to_path_buf(), nw.clone()));
+        for k in keys(dest) {
+            self.kept
+                .entry(k)
+                .or_insert_with(|| (src.to_path_buf(), nw.clone()));
+        }
     }
 
     /// Whether input `src` must not write `dest` because an earlier input holds it. An alias of a refused path gets
@@ -157,6 +182,42 @@ mod tests {
         assert_eq!(whole.lines().count(), 25, "{whole}");
         assert!(!whole.contains("more"), "{whole}");
         assert_eq!(section(&[], "the hint", 20).0, "");
+    }
+
+    /// `way` is a junction to `real`, so each file has two paths. Catches claims by the path's text, for an output
+    /// written and one refused, there or gone since. A link at the output itself claims only its own name.
+    #[test]
+    fn a_claim_covers_every_route_to_its_file() {
+        let d = tempfile::tempdir().unwrap();
+        let (real, way) = (d.path().join("real"), d.path().join("way"));
+        std::fs::create_dir_all(&real).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&way)
+            .arg(&real)
+            .output();
+        if !made.is_ok_and(|o| o.status.success()) {
+            eprintln!("skipped: a junction cannot be created here");
+            return;
+        }
+        let src = Path::new("a.dds");
+        std::fs::write(real.join("rock.png"), b"x").unwrap();
+        let mut c = Claims::default();
+        c.wrote(&real.join("rock.png"), src);
+        assert!(c.written_by(&way.join("rock.png")).is_some());
+        assert!(c.written_by(&way.join("other.png")).is_none());
+        for name in ["rock.png", "gone.png"] {
+            let mut c = Claims::default();
+            c.kept(&way.join(name), src, &existing(&way.join(name)));
+            assert!(c.kept_by(&real.join(name)).is_some(), "{name}");
+            assert!(c.kept_by(&real.join("other.png")).is_none(), "{name}");
+        }
+        let mut c = Claims::default();
+        c.kept(&way, src, &existing(&way));
+        assert!(
+            c.kept_by(&real).is_none(),
+            "the link's target is not claimed"
+        );
     }
 
     /// Review I5: the advice must not be a usage error in the mode it is given for. Catches one hint for all modes
