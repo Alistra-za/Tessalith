@@ -51,8 +51,9 @@ fn request(dir: &Path) -> BatchRequest {
     r
 }
 
-/// Note PX26: an output folder at or below a file of the project would become a folder of that name. Every spelling
-/// Windows reads as that file is refused, by the check, a plan, the list and each phase, before anything is made.
+/// Note PX26: an output folder at or below a file of the project would become a folder of that name, and one in its `_sdc`
+/// folder would lie among the records. Every spelling Windows reads as that name is refused, by the check, a plan, the list
+/// and each phase, before anything is made.
 #[test]
 fn an_output_folder_never_takes_a_project_files_place() {
     use engine::also::{run_also, AlsoSpec};
@@ -67,9 +68,19 @@ fn an_output_folder_never_takes_a_project_files_place() {
         root.join("sdc-project.toml/a/b"),
         root.join("armor/../sdc.toml/out"),
         verbatim.join("sdc.toml").join("out"),
+        root.join("_sdc"),
+        root.join("_sdc/generated.json"),
+        root.join("armor/../_sdc/a/b"),
+        verbatim.join("_sdc").join("out"),
     ];
     if cfg!(windows) {
-        let more = ["SDC.toml/out", "sdc.toml./out", "sdc.toml /out"];
+        let more = [
+            "SDC.toml/out",
+            "sdc.toml./out",
+            "sdc.toml /out",
+            "_SDC/out",
+            "_sdc. /out",
+        ];
         refused.extend(more.map(|n| root.join(n)));
         refused.push(verbatim.join("sdc.toml. ").join("out"));
     }
@@ -78,13 +89,18 @@ fn an_output_folder_never_takes_a_project_files_place() {
     let rep = || Reporter::new(Arc::new(NullSink), new_batch_id());
     let mut wrong = vec![];
     for out in &refused {
+        let records = out.to_string_lossy().to_lowercase().contains("_sdc");
+        let why = match records {
+            true => "Tessalith's records (_sdc)",
+            false => "project file",
+        };
         for dry_run in [false, true] {
             let mut req = request(d.path());
             req.set_export(out.clone());
             req.dry_run = dry_run;
             let mut said = |by: &str, e: Option<EngineError>| {
                 let e = e.map(|e| (e.exit_code(), e.to_string()));
-                if !matches!(&e, Some((2, text)) if text.contains("project file")) {
+                if !matches!(&e, Some((2, text)) if text.contains(why)) {
                     wrong.push(format!("{by} {out:?} {dry_run}: {e:?}"));
                 }
             };
@@ -112,7 +128,13 @@ fn an_output_folder_never_takes_a_project_files_place() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    for out in ["sdc.toml.d/out", "sub/sdc.toml/out", "sdc-project"] {
+    for out in [
+        "sdc.toml.d/out",
+        "sub/sdc.toml/out",
+        "sdc-project",
+        "_sdc2/out",
+        "sub/_sdc/out",
+    ] {
         let mut req = request(d.path());
         req.set_export(root.join(out));
         assert!(engine.check(req).is_ok(), "{out}");

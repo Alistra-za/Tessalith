@@ -173,11 +173,14 @@ fn norm(p: &Path) -> String {
         .to_lowercase()
 }
 
-/// The files a project holds beside its sources.
-const PROJECT_FILES: [&str; 2] = ["sdc.toml", "sdc-project.toml"];
+/// The project's folder of records (`generated.json`, `nif-edits`).
+const RECORDS: &str = "_sdc";
+/// What a project holds beside its sources.
+const PROJECT_FILES: [&str; 3] = ["sdc.toml", "sdc-project.toml", RECORDS];
 
-/// Note PX26: `export` is, or lies in, a project file of the opened folder `root`: a folder made there would keep the
-/// project from being opened or saved. Every spelling that Windows reads as that file counts.
+/// Note PX26: `export` is, or lies in, a project file of the opened folder `root` or its folder of records: a folder made
+/// in a file's place would keep the project from being opened or saved, and exports would lie among the records. Every
+/// spelling that Windows reads as that name counts.
 pub(crate) fn project_file_problem(root: &Path, export: &Path) -> Option<String> {
     let export = std::path::absolute(export).unwrap_or_else(|_| export.to_path_buf());
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| norm(p).into());
@@ -191,14 +194,19 @@ pub(crate) fn project_file_problem(root: &Path, export: &Path) -> Option<String>
     let mut found = export
         .ancestors()
         .filter_map(|p| Some((named(p)?, p.parent()?)));
-    let (file, _) = found.find(|(_, folder)| real(folder) == real(root))?;
+    let (name, _) = found.find(|(_, folder)| real(folder) == real(root))?;
+    let what = match name {
+        RECORDS => format!("the project's folder of Tessalith's records ({name})"),
+        file => format!("the project file {file}"),
+    };
     Some(format!(
-        "The export folder must not be the project file {file} or lie in it. Choose another folder."
+        "The export folder must not be {what} or lie in it. Choose another folder."
     ))
 }
 
 /// Review Focus 2: discovery skips everything under the output root, so the export folder must not be the opened
-/// folder or contain it. A subfolder of the opened folder is fine, unless it takes a project file's place.
+/// folder or contain it. A subfolder of the opened folder is fine, unless it takes a project file's place or lies among
+/// the records.
 pub fn export_folder_problem(root: &Path, export: &Path) -> Option<String> {
     let (r, e) = (norm(root), norm(export));
     (r == e || r.starts_with(&format!("{e}/"))).then(|| {
