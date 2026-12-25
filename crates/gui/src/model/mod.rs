@@ -1528,6 +1528,8 @@ pub struct AppModel {
     /// Note FC1 (AM14): `Choose preset…` was clicked on this pass (`ctx.cumulative_pass_nr`); the header opens its
     /// Preset menu if it draws within two passes, and drops a stale request.
     pub choose_preset: Option<u64>,
+    /// Note RH2: the palette asked for the header's MO2… menu, at this `Context::cumulative_pass_nr`.
+    pub open_mo2: Option<u64>,
     /// The most recent automatic recording, shown under Notes.
     pub(crate) auto_note: Option<auto_record::AutoNote>,
     /// Fuzz-8: the settled plan after an open clears a `skin_albedo` recorded only because of a fuzz map. On by
@@ -2005,6 +2007,7 @@ impl AppModel {
             meshes_rows_loading: false,
             nif_tab_request: None,
             choose_preset: None,
+            open_mo2: None,
             auto_note: None,
             switch_fuzz_on_open: true,
             fuzz_switch: None,
@@ -5372,7 +5375,9 @@ impl AppModel {
             .and_then(|k| self.item(k))
             .filter(|i| !self.is_no_set(&i.key))
             .and_then(|i| i.set_key.clone());
+        // In a multi-selection the entries that are left take over (`prune_selection`).
         let selected_expanded = self.expanded.is_some()
+            && !self.in_bulk()
             && self.selection == Selection::Item(self.expanded.clone().unwrap_or_default());
         // Resolve the filter under the old plan before moving its key to the new root.
         let filter_names_an_id = self.set_filter_names_an_id();
@@ -6169,8 +6174,14 @@ impl AppModel {
         self.reveal_centre = true;
     }
 
+    /// Open the large preview of `key`, which selects it. Two or more selected entries stay selected instead, for
+    /// `collapse` to come back to (Note RH5).
     pub fn expand(&mut self, key: &str) {
-        self.select_item(key);
+        if self.in_bulk() {
+            self.centre_tab = CentreTab::Selection;
+        } else {
+            self.select_item(key);
+        }
         self.expanded = Some(key.to_string());
         self.view.mip = 0;
         self.preview_open(key);
@@ -6902,6 +6913,17 @@ impl AppModel {
                 self.dialog = Some(Dialog::Error(why));
                 return;
             }
+            // Note RH3: before the snapshot, which is compared with the baseline.
+            if let Some(p) = self.project.as_mut() {
+                let auto = p.forget_auto(&cf.key, &auto_record::AUTO_FIELDS);
+                let step = self.history.redo.last_mut();
+                if let Some(f) = step.and_then(|s| s.created_file.as_mut()) {
+                    f.auto = auto;
+                }
+            }
+            let line = format!("{}: ", items::key_file_name(&cf.key));
+            self.auto_note
+                .take_if(|n| n.lines.iter().any(|l| l.starts_with(&line)));
         }
         self.apply_snapshot(&c, false);
         self.history
@@ -7122,6 +7144,9 @@ impl AppModel {
                     self.dialog = Some(Dialog::Error(why));
                     return;
                 }
+            }
+            if let Some(p) = self.project.as_mut() {
+                p.remember_auto(&cf.auto);
             }
         }
         self.apply_snapshot(&c, true);
@@ -8570,6 +8595,8 @@ mod tests {
             source: dir.path().join("source.png"),
             path: path.clone(),
             sha256,
+            key: "copy.png".into(),
+            auto: Default::default(),
         };
         assert!(remove_created(&copy).unwrap_err().contains("undo keeps it"));
         assert_eq!(std::fs::read(path).unwrap(), b"foreign");

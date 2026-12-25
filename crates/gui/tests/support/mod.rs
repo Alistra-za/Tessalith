@@ -240,6 +240,66 @@ pub fn accept_drop(
     }
 }
 
+/// One frame that holds `key` (down and up) and a click on the button `label`: a pointer click, or an AccessKit one.
+/// kittest runs one frame per queued event, so the events go straight into the frame's input.
+pub fn click_with_key<S>(
+    h: &mut egui_kittest::Harness<'_, S>,
+    label: &str,
+    key: egui::Key,
+    accesskit: bool,
+) {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let at = h.get_by_role_and_label(Role::Button, label).rect().center();
+    let mut events = Vec::new();
+    for pressed in [true, false] {
+        events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    if accesskit {
+        h.input_mut().events.extend(events);
+        h.get_by_role_and_label(Role::Button, label)
+            .click_accesskit();
+    } else {
+        events.push(egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.input_mut().events.extend(events);
+    }
+    h.step();
+}
+
+/// Focuses the button `label` and checks that it took the focus.
+pub fn focus_button<S>(h: &mut egui_kittest::Harness<'_, S>, label: &str) {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    h.get_by_role_and_label(Role::Button, label).focus();
+    h.run();
+    assert!(
+        h.get_by_role_and_label(Role::Button, label).is_focused(),
+        "{label} is focused"
+    );
+}
+
+/// Every pairing of a key egui turns into a click with a click by pointer (false) or AccessKit (true).
+pub const KEY_AND_CLICK: [(egui::Key, bool); 4] = [
+    (egui::Key::Enter, false),
+    (egui::Key::Enter, true),
+    (egui::Key::Space, false),
+    (egui::Key::Space, true),
+];
+
 pub fn shapes<S>(h: &egui_kittest::Harness<'_, S>) -> Vec<egui::Shape> {
     fn flat(s: &egui::Shape, out: &mut Vec<egui::Shape>) {
         match s {
@@ -1780,4 +1840,53 @@ pub fn held_edit(
         std::thread::sleep(Duration::from_millis(5));
     }
     (partial.unwrap(), full.unwrap())
+}
+
+/// The set of `full_rows`.
+pub const FULL: &str = "architecture/weathered_mountain_rock_face_large01";
+
+/// A PBR set whose slot rows are the widest there are: long file names, a size and an alpha of the diffuse's own, a packed
+/// RMAOS with a fill of its own, a height map borrowed from `architecture/plain`, a pinned slot 8, and `matches` rows
+/// in the Match row (1 to 7).
+pub fn full_rows(dir: &Path, matches: u8) -> AppModel {
+    let files: Vec<String> = ["", "_normal", "_roughness", "_ao"]
+        .iter()
+        .map(|s| format!("{FULL}{s}.png"))
+        .chain(["", "_n", "_p"].map(|s| format!("architecture/plain{s}.png")))
+        .collect();
+    let toml = format!(
+        "[files.\"{FULL}.png\"]\nsubtype = \"pbr_albedo\"\n[files.\"{FULL}_normal.png\"]\nsubtype = \"pbr_normal\"\n"
+    );
+    let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+    let mut m = textures_fixture(dir, &refs, &toml);
+    for id in [FULL, "architecture/plain"] {
+        m.set_shader(id, Some(engine::shader::Shader::Pbr));
+        idle(&mut m);
+    }
+    m.edit_docs("Borrow height", None, true, |_, s| {
+        s.set_borrow(FULL, 4, Some("architecture/plain"))
+    });
+    idle(&mut m);
+    m.set_field(&format!("{FULL}.png"), "resize", serde_json::json!("half"));
+    idle(&mut m);
+    m.set_alpha(&format!("{FULL}.png"), AlphaPolicy::Blend);
+    idle(&mut m);
+    m.set_pack_fill(
+        &format!("{FULL}_rmaos"),
+        engine::config::RawMap::Specular,
+        Some(200),
+    );
+    idle(&mut m);
+    m.set_slot_lock(FULL, 8, true).unwrap();
+    for n in 2..=matches {
+        m.set_json_value(
+            FULL,
+            &format!("match{n}"),
+            Some(serde_json::json!(format!(
+                r"architecture\weathered_mountain_rock_face_large01_{n}"
+            ))),
+        );
+    }
+    idle(&mut m);
+    m
 }

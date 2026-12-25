@@ -204,6 +204,36 @@ fn a_drop_on_a_slot_card_fills_it_and_an_outside_file_shows_the_error_line() {
     assert_ne!(h.state().0.root.as_deref(), Some(other.path()));
 }
 
+/// Note RI2: the one line of an empty slot takes a drop anywhere, not only on its name.
+#[test]
+fn a_compact_empty_row_takes_a_drop_on_its_free_end() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    let views = set_views(&m);
+    let key = &views.iter().find(|v| v.id == LEAF).unwrap().key;
+    m.select_set(key);
+    let mut h = harness(m);
+    h.set_size(eframe::egui::vec2(1000.0, 900.0));
+    h.run();
+    let assign = |h: &Harness<'static, (AppModel, State)>, y: f32| {
+        let all = h.query_all_by_label("Assign…").map(|n| n.rect());
+        all.into_iter()
+            .find(|r| r.y_range().contains(y))
+            .expect("the row's Assign…, so it is one line")
+    };
+    let y = slot_rect(&h, "Normal (slot 2)").center().y;
+    let free = eframe::egui::pos2(assign(&h, y).max.x + 20.0, y);
+    h.hover_at(free);
+    h.run();
+    let p = file(&h.state().0, NORMAL);
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(p)));
+    h.run();
+    idle(&mut h.state_mut().0);
+    assert!(members(&h.state().0, LEAF).contains(&NORMAL.to_string()));
+}
+
 #[test]
 fn a_replace_asked_by_a_drop_shows_its_prompt_with_the_sets_column_hidden() {
     let d = tempfile::tempdir().unwrap();

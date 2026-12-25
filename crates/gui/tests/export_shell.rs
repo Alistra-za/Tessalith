@@ -306,6 +306,12 @@ fn review_splits_will_be_written_from_up_to_date() {
     assert_eq!(writes.outputs.len(), 1);
     assert!(writes.outputs[0].path.ends_with("g/a.dds") && writes.outputs[0].marked);
     assert_eq!(writes.current.len(), 3);
+    // Note RH1: a write the export still decides is counted, and said to be uncertain.
+    assert_eq!(
+        m.written_text(),
+        "Will be written (up to 1) · Up to date (3)"
+    );
+    assert_eq!(m.review_button_text(), "Export 4 files");
     // With the same source change and an empty destination, the replacement is definite.
     std::fs::remove_file(&writes.outputs[0].path).unwrap();
     m.close_review();
@@ -332,6 +338,22 @@ fn review_splits_will_be_written_from_up_to_date() {
             .any(|w| &w.path == path && !w.marked));
     }
     export_and_compare(&mut m, d.path());
+}
+
+/// Note RH1: a first export, whose folder is not there yet, counts every file its list names.
+#[test]
+fn a_first_export_counts_every_file_the_list_names() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    m.open_review();
+    idle_long(&mut m);
+    let writes = m.review_writes();
+    assert_eq!(writes.outputs.len(), 4);
+    assert!(writes.outputs.iter().all(|o| o.marked), "{writes:?}");
+    assert_eq!(m.written_text(), "Will be written (4)");
+    assert_eq!(m.review_button_text(), "Export 4 files");
+    export_and_compare(&mut m, d.path());
+    assert_eq!(m.export.result.as_ref().unwrap().primary.written, 4);
 }
 
 #[test]
@@ -407,10 +429,12 @@ fn a_stale_preview_result_is_dropped() {
             (0, 4)
         };
         m.set_reencode_all(change == "re-encode");
-        assert_eq!(
-            m.written_text(),
-            format!("Will be written (0) · Up to date ({})", expected.1)
-        );
+        let text = if change == "re-encode" {
+            "Will be written (4)"
+        } else {
+            "Will be written (0) · Up to date (4)"
+        };
+        assert_eq!(m.written_text(), text);
         let writes = m.review_writes();
         assert_eq!(writes.outputs.len(), expected.0);
         assert!(writes.outputs.iter().all(|o| o.marked));
@@ -915,7 +939,7 @@ fn a_foreign_dds_is_protected_in_review_and_not_written_in_the_result() {
     idle_long(&mut m);
     assert_eq!(
         m.written_text(),
-        "Will be written (3) · Up to date (0) · Not Tessalith's (1)"
+        "Will be written (3) · Not Tessalith's (1)"
     );
     export_and_compare(&mut m, d.path());
     assert_eq!(std::fs::read(path).unwrap(), b"foreign");

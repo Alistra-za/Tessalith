@@ -1,6 +1,6 @@
 //! Items 5 and 19: one action list. The F1 shortcut sheet, the Ctrl+K command palette and the key handling all read
 //! [`actions`]; a menu that shows a shortcut takes its text from here ([`keys_text`]). DECISIONS AG22-AG26.
-use crate::model::nav::{Palette, Pick};
+use crate::model::nav::{rank, Hit, Palette, Pick, SCATTERED};
 use crate::model::picker::PickerPurpose;
 use crate::model::AppModel;
 use eframe::egui::{self, Key, Modifiers};
@@ -251,7 +251,7 @@ pub static ACTIONS: &[Action] = &[
     ),
     when(
         a("export", "Export", Global, &[], |m, _| m.header_export_clicked()),
-        AppModel::can_export,
+        |m| m.export_off().is_none(),
     ),
     when(
         a("undo", "Undo", Global, &[ctrl(Key::Z)], |m, ctx| {
@@ -284,6 +284,21 @@ pub static ACTIONS: &[Action] = &[
             });
         },
     ),
+    a("textures", "Textures", Global, &[], |m, ctx| {
+        super::header::show_view(ctx, m, Some(false));
+    }),
+    a("meshes", "Meshes", Global, &[], |m, ctx| {
+        super::header::show_view(ctx, m, Some(true));
+    }),
+    a("archives", "Archives", Global, &[], |m, ctx| {
+        super::header::show_view(ctx, m, None);
+    }),
+    a("settings", "Settings…", Global, &[], |m, ctx| {
+        super::after_commit(ctx, m, AppModel::open_settings_tab);
+    }),
+    a("mo2", "MO2…", Global, &[], |m, ctx| {
+        m.open_mo2 = Some(ctx.cumulative_pass_nr());
+    }),
     a(
         "set-3d",
         "Switch the set view between 2D and 3D",
@@ -412,14 +427,14 @@ pub static ACTIONS: &[Action] = &[
         "prev-texture",
         "Previous texture",
         Preview,
-        &[key(Key::OpenBracket)],
+        &[key(Key::OpenBracket), key(Key::ArrowLeft)],
         |m, _| m.expand_step(-1),
     ),
     a(
         "next-texture",
         "Next texture",
         Preview,
-        &[key(Key::CloseBracket)],
+        &[key(Key::CloseBracket), key(Key::ArrowRight)],
         |m, _| m.expand_step(1),
     ),
     a(
@@ -609,10 +624,13 @@ pub(super) fn history_step(ctx: &egui::Context, model: &mut AppModel, undo: bool
 
 /// Whether action `a` can run now. A20: Undo / Redo follow the NIF history while its editor is visible.
 fn enabled(a: &Action, model: &AppModel, ctx: &egui::Context) -> bool {
-    match (a.id, nif_history(ctx, model)) {
-        ("undo", Some(t)) => t.can_undo,
-        ("redo", Some(t)) => t.can_redo,
-        _ => (a.enabled)(model),
+    let nif = matches!(a.id, "undo" | "redo")
+        .then(|| nif_history(ctx, model))
+        .flatten();
+    match nif {
+        Some(t) if a.id == "undo" => t.can_undo,
+        Some(t) => t.can_redo,
+        None => (a.enabled)(model),
     }
 }
 
@@ -670,7 +688,7 @@ fn off_in_archives(a: &Action) -> bool {
     a.area != Area::Global
         || matches!(
             a.id,
-            "messages" | "export" | "undo" | "redo" | "set-3d" | "live"
+            "messages" | "export" | "undo" | "redo" | "set-3d" | "live" | "mo2"
         )
 }
 
@@ -738,6 +756,7 @@ pub fn keys(ctx: &egui::Context, model: &mut AppModel, set_modal: bool) -> Optio
         .iter()
         .filter(|a| {
             a.run.is_some()
+                && !a.keys.is_empty()
                 && live(a.area, model, meshes)
                 && !(archives && off_in_archives(a))
                 && (!text || a.id == PALETTE || a.id == "save")
@@ -765,12 +784,13 @@ fn keep_disabled_shadows<T>(pairs: &mut Vec<(T, Shortcut, bool)>) {
     pairs.retain(|p| p.2 || (live.iter().any(|s| s.key == p.1.key) && !live.contains(&p.1)));
 }
 
-/// The sheet and the palette, while open. Drawn with the dialogs, so both views have them.
+/// The sheet and the palette, while open. Drawn with the dialogs, so both views have them. The palette waits while one
+/// of those is open (Note RH2): it reads the arrows itself, and they are the dialog's.
 pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
     if model.nav.sheet {
         sheet(ctx, model);
     }
-    if model.nav.palette.is_some() {
+    if model.nav.palette.is_some() && model.dialog.is_none() {
         palette(ctx, model);
     }
 }
@@ -817,7 +837,7 @@ fn sheet(ctx: &egui::Context, model: &mut AppModel) {
                         });
                 }
             });
-        ui.weak("Ctrl+K command palette: Enter runs the highlighted result once you type or move with the arrows.");
+        ui.weak("Ctrl+K command palette: Enter runs the highlighted result; the arrows move the highlight.");
         close = ui.button("Close").clicked();
     });
     if close || k.cancel || k.enter {
@@ -825,12 +845,12 @@ fn sheet(ctx: &egui::Context, model: &mut AppModel) {
     }
 }
 
-/// The actions the palette offers now: enabled, in an area that applies, not the palette itself.
+/// The palette's actions in an area that applies: those that are on, and those that are off.
 fn palette_actions(
     model: &AppModel,
-    meshes_view: bool,
     ctx: &egui::Context,
-) -> Vec<(&'static str, &'static str, String)> {
+) -> (Vec<&'static Action>, Vec<&'static Action>) {
+    let meshes_view = super::header::meshes_view_active(ctx);
     let archives = super::header::archives_view_active(ctx);
     actions()
         .iter()
@@ -839,10 +859,56 @@ fn palette_actions(
                 && a.run.is_some()
                 && live(a.area, model, meshes_view)
                 && !(archives && off_in_archives(a))
-                && enabled(a, model, ctx)
         })
-        .map(|a| (a.id, a.label, keys_text(a.id)))
-        .collect()
+        .partition(|a| enabled(a, model, ctx))
+}
+
+/// Note RH2: the action of `off` that matches `query` better than `first`, the best result: its greyed row, with the
+/// reason.
+fn best_off(
+    model: &AppModel,
+    off: &[&'static Action],
+    query: &str,
+    first: Option<&Hit>,
+) -> Option<Hit> {
+    if query.trim().is_empty() {
+        return None;
+    }
+    let (mut hit, a) = off
+        .iter()
+        .filter_map(|a| {
+            let hit = Hit {
+                rank: rank(query, a.label).filter(|r| *r < SCATTERED)?,
+                group: 0,
+                label: a.label.into(),
+                detail: String::new(),
+                pick: Pick::Action(a.id),
+            };
+            Some((hit, a))
+        })
+        .min_by_key(|(h, _)| h.order())?;
+    if first.is_some_and(|f| f.order() <= hit.order()) {
+        return None;
+    }
+    hit.label = format!("{}: {}", a.label, why_off(a.id, model));
+    Some(hit)
+}
+
+/// Why the palette's action `id`, which is off, can't run.
+fn why_off(id: &str, model: &AppModel) -> String {
+    match id {
+        "undo" => "nothing to undo".into(),
+        "redo" => "nothing to redo".into(),
+        "save" => "nothing to save".into(),
+        "open-preview" => "select a texture first".into(),
+        "open" => crate::model::picker::BUSY_HOVER.into(),
+        "json-editor" => super::header::shows_json_editor(model)
+            .err()
+            .unwrap_or_default()
+            .into(),
+        "export" => model.export_off().unwrap_or_default().into(),
+        _ => "not available now".into(),
+    }
 }
 
 /// The Ctrl+K palette: a search field over the actions, the textures and the sets.
@@ -850,8 +916,11 @@ fn palette(ctx: &egui::Context, model: &mut AppModel) {
     let Some(mut p) = model.nav.palette.clone() else {
         return;
     };
-    let meshes = super::header::meshes_view_active(ctx);
-    let offered = palette_actions(model, meshes, ctx);
+    let (on, off) = palette_actions(model, ctx);
+    let offered: Vec<_> = on
+        .iter()
+        .map(|a| (a.id, a.label, keys_text(a.id)))
+        .collect();
     let messages_block = messages_block(ctx, model);
     let mut chosen = None;
     let k = super::dialogs::modal_keys(ctx, "palette", true, false, |ui| {
@@ -891,22 +960,38 @@ fn palette(ctx: &egui::Context, model: &mut AppModel) {
                 },
             )
         });
-        if r.changed() {
-            p.sel = 0;
-            p.moved = false;
+        let open = p.seen.as_ref() != Some(&p.query);
+        let mut hits = model.palette_hits(&p.query, &offered);
+        let off = best_off(model, &off, &p.query, hits.first());
+        // The rows from here on can be picked.
+        let first = usize::from(off.is_some());
+        hits.splice(0..0, off);
+        // Notes FI8, RH2: an empty query, a scattered match and an action that is off give no default row, so Enter never
+        // runs something by chance.
+        let named = !p.query.trim().is_empty()
+            && first == 0
+            && hits.first().is_some_and(|h| h.rank < SCATTERED);
+        // An Enter of the frame an action came on in was not meant for its row, which was not on screen yet.
+        let unseen = open && named && !r.changed();
+        let mut at = if open {
+            named.then_some(0)
+        } else {
+            let kept = |pick: &Pick| hits[first..].iter().position(|h| h.pick == *pick);
+            p.pick.as_ref().and_then(kept).map(|i| i + first)
+        };
+        if (up || down) && first < hits.len() {
+            at = Some(match at {
+                None => first,
+                Some(i) if up => i.saturating_sub(1).max(first),
+                Some(i) => (i + 1).min(hits.len() - 1),
+            });
         }
-        let hits = model.palette_hits(&p.query, &offered);
-        let last = hits.len().saturating_sub(1);
-        if up {
-            p.sel = p.sel.saturating_sub(1);
+        if open {
+            p.seen = at.map(|_| p.query.clone());
         }
-        if down {
-            p.sel = (p.sel + 1).min(last);
+        if p.pick.as_ref() != at.map(|i| &hits[i].pick) {
+            p.pick = at.map(|i| hits[i].pick.clone());
         }
-        p.sel = p.sel.min(last);
-        p.moved |= up || down;
-        // Note FI8: an empty palette has no default row, so Enter never starts Export by chance.
-        let active = !p.query.trim().is_empty() || p.moved;
         if hits.is_empty() {
             ui.weak("Nothing matches.");
         }
@@ -917,15 +1002,19 @@ fn palette(ctx: &egui::Context, model: &mut AppModel) {
             .show_rows(ui, row, hits.len(), |ui, range| {
                 for i in range {
                     let h = &hits[i];
+                    if i < first {
+                        ui.add_enabled(false, egui::Button::selectable(false, &h.label));
+                        continue;
+                    }
                     let text = format!("{}   {}", h.label, h.detail);
-                    let selected = active && i == p.sel;
+                    let selected = at == Some(i);
                     let r = match (h.pick == Pick::Action("messages"), messages_block) {
                         (true, Some(why)) => ui
                             .add_enabled(false, egui::Button::selectable(selected, text))
                             .on_disabled_hover_text(why),
                         _ => ui.selectable_label(selected, text),
                     };
-                    if active && i == p.sel && (up || down) {
+                    if selected && (up || down) {
                         r.scroll_to_me(None);
                     }
                     if r.clicked() {
@@ -933,10 +1022,10 @@ fn palette(ctx: &egui::Context, model: &mut AppModel) {
                     }
                 }
             });
-        if enter && active {
+        if enter && at.is_some() && !unseen {
             chosen = chosen
                 .take()
-                .or_else(|| hits.get(p.sel).map(|h| h.pick.clone()))
+                .or_else(|| p.pick.clone())
                 .filter(|pick| *pick != Pick::Action("messages") || messages_block.is_none());
         }
     });

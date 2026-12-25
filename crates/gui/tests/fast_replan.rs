@@ -79,6 +79,31 @@ fn the_borrowed_slot_warning_follows_partial_plans() {
     assert_eq!(unused_rows(&m), [other]);
 }
 
+/// Note RH5: the fast re-plan alone, then the full plan behind it, keep the textures selected behind the open preview.
+#[test]
+fn a_partial_keeps_the_selection_behind_the_preview() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |_| {});
+    let two = [
+        "landscape/rock01.png".to_string(),
+        "landscape/rock01_normal.png".to_string(),
+    ];
+    m.click_item(&two[0], false, false);
+    m.click_item(&two[1], true, false);
+    m.open_active();
+    let kept = |m: &AppModel| {
+        assert_eq!(m.expanded.as_ref(), Some(&two[1]));
+        assert_eq!(m.selected_items(), two);
+    };
+    kept(&m);
+    m.set_field(&two[1], "mips.levels", json!("none"));
+    let (partials, full) = collect(&mut m, 1, 1);
+    deliver(&mut m, partials);
+    kept(&m);
+    finish(&mut m, full);
+    kept(&m);
+}
+
 /// The support fixture plus `extra`, opened with its export folder chosen, then holding plan results.
 fn open(dir: &Path, extra: impl FnOnce(&Path)) -> AppModel {
     let root = mod_folder(dir);

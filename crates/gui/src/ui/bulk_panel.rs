@@ -2,8 +2,9 @@
 //! model call, made after drawing.
 use super::group::{collapsing_group, GroupHead};
 use super::settings_panel::{
-    editor, field_label, likely_buttons, offered_groups, own_name_after_link, reach_combo,
-    reset_button, reset_name, set_group_open, subtype_label, switch_hover, waiting_button, RowEdit,
+    column_widths, control_slot, editor, field_label, likely_buttons, offered_groups,
+    own_name_after_link, reach_combo, reset_button, reset_name, set_group_open, subtype_label,
+    switch_hover, waiting_button, RowEdit,
 };
 use crate::look::Combo036 as _;
 use crate::model::bulk::{
@@ -289,6 +290,8 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
                 ui.add_enabled_ui(!read_only, |ui| {
                     egui::Grid::new("bulk-first-screen")
                         .num_columns(4)
+                        // Note RH6: a grid gives the ↺ column 40 px or more, which widens the panel past its edge.
+                        .min_col_width(0.0)
                         .show(ui, |ui| {
                             for f in panel_groups::FIRST_SCREEN {
                                 for r in rows.iter().filter(|r| r.field == f) {
@@ -315,6 +318,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
                         }
                         egui::Grid::new(("bulk-grid", g.id()))
                             .num_columns(4)
+                            .min_col_width(0.0)
                             .show(ui, |ui| {
                                 for r in rows
                                     .iter()
@@ -401,7 +405,8 @@ fn row(
     } else {
         field_help(r.field)
     };
-    let label = field_label(ui, false, r.label, help);
+    // Note RH6: the columns of the single panel (HI1), which leave the note its room.
+    let label = field_label(ui, true, r.label, help);
     {
         let view = FieldView {
             field: r.field,
@@ -411,8 +416,9 @@ fn row(
             edited: r.edited > 0,
             lock: None,
         };
-        let (set, control) = ui
-            .add_enabled_ui(r.applies > 0, |ui| {
+        let width = column_widths(ui).1;
+        let (set, control) = control_slot(ui, width, |ui| {
+            ui.add_enabled_ui(r.applies > 0, |ui| {
                 let mixed = r.value.is_none() && r.applies > 0;
                 // Note NS9: mixed formats offer the shared rungs, each with its own reach.
                 if r.formats_differ {
@@ -445,7 +451,8 @@ fn row(
                 }
                 editor(ui, id, target, job, busy, &view, mixed)
             })
-            .inner;
+            .inner
+        });
         // Review finding 16: a combo's text is its value, so the control takes the row's label as its name; the
         // threshold slider keeps its own (E28).
         let control = own_name_after_link(control.labelled_by(label.id), r.field);
@@ -454,14 +461,26 @@ fn row(
             edit = Some(RowEdit::Set(v));
         }
     }
-    // E14: the note names options and counts, so it can outgrow the column: truncated, the whole text on hover with
-    // the skip reasons under it (rule 3.4).
+    // E14: the note names options and counts, so it can outgrow its cell: truncated, the whole text on hover with the
+    // skip reasons under it (rule 3.4). Note RH6: a grid offers a cell no more than its column's last width, so the
+    // note asks for the row's free width itself. In a narrow window it gives way to the ↺ after it, which must stay in
+    // sight.
     let text = r.hover.lines().next().unwrap_or_default();
-    let note = ui.add(
-        egui::Label::new(egui::RichText::new(text).small())
-            .truncate()
-            .show_tooltip_when_elided(false),
-    );
+    let s = ui.spacing();
+    let size_y = s.interact_size.y;
+    let right = ui.clip_rect().right().min(ui.max_rect().right());
+    let reset = size_y + 2.0 * s.button_padding.x;
+    let width = (right - ui.cursor().min.x - s.item_spacing.x - reset).max(0.0);
+    let note = ui
+        .allocate_ui(egui::vec2(width, size_y), |ui| {
+            ui.set_max_width(width);
+            ui.add(
+                egui::Label::new(egui::RichText::new(text).small())
+                    .truncate()
+                    .show_tooltip_when_elided(false),
+            )
+        })
+        .inner;
     if !text.is_empty() {
         note.on_hover_text(r.hover.as_str())
             .on_disabled_hover_text(r.hover.as_str());

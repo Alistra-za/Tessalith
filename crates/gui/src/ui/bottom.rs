@@ -110,11 +110,12 @@ pub fn draw(
     let want = chosen_height(ui.ctx())
         .unwrap_or_else(|| (ui.ctx().content_rect().height() / 3.0).max(240.0));
     let available = ui.available_height();
-    // Note FI18 (GH6/N6, ruling R3): room for the 3D frame's 160 px; the default height obeys it too.
+    // Note FI18 (GH6/N6, ruling R3): room for the 3D frame's 160 px; the default height obeys it too. Note RB7: any other
+    // view keeps room to scroll in.
     let max = if nif_preview {
         (available - NIF_ROOM).max(120.0)
     } else {
-        f32::INFINITY
+        (available - CENTRE_ROOM).max(MIN_HEIGHT)
     };
     // Note RB1: egui stores the height it drew, a limit's too, so the panel is given the wanted one every frame.
     super::panel_ids::restore_size(ui.ctx(), PANEL, want);
@@ -168,6 +169,10 @@ pub fn draw(
 /// The Meshes view's 3D frame minimum (GH6's `PREVIEW_MIN_H`, private to ui/meshes.rs) plus the lines, bars and
 /// spacing around it down to the bottom panel, measured at 1536x864 (Note FI18, ruling R3).
 const NIF_ROOM: f32 = 160.0 + 211.0;
+
+/// Note RB7: what the panel leaves the view above it: the set editor's two lines of reasons (`set_editor::SHORT_CENTRE`)
+/// and about seven rows of controls to scroll through.
+const CENTRE_ROOM: f32 = 240.0;
 
 fn open_top_id() -> egui::Id {
     egui::Id::unique("bottom-open-top")

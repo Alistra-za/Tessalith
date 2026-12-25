@@ -6,7 +6,7 @@ use super::AppModel;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-/// Set membership filter: the combo next to the "Not in a set" toggle.
+/// Set membership filter: the combo that offers the "On its own" pill's filter too (Note RH7).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SetFilter {
     #[default]
@@ -32,7 +32,7 @@ impl SetFilter {
         match self {
             SetFilter::Any => "Any",
             SetFilter::In => "In a set",
-            SetFilter::NotIn => "Not in a set",
+            SetFilter::NotIn => "On its own",
         }
     }
 }
@@ -419,7 +419,7 @@ impl AppModel {
         self.search.clear();
     }
 
-    /// How many textures the "Not in a set" filter would show.
+    /// How many textures the "On its own" filter would show: alone in a one-file set, or in no set.
     pub fn not_in_set_count(&self) -> usize {
         let multi = self.multi_sets();
         self.items

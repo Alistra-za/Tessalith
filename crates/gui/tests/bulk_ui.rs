@@ -47,6 +47,39 @@ fn ctrl_click_on_tiles_selects_both_and_the_heading_counts_them() {
     assert_eq!(h.query_all_by_label("2 selected").count(), 1);
 }
 
+/// Note RH5: Enter and Esc go from the bulk panel to the preview and back, also with a filter that hides a selected
+/// tile, and Ctrl+A then selects what is shown.
+#[test]
+fn a_look_at_the_preview_comes_back_to_the_bulk_panel() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(opened(d.path()));
+    h.run();
+    tile(&h, ROCK).click();
+    h.run();
+    tile(&h, LEAF).click_modifiers(Modifiers::COMMAND);
+    h.run();
+    h.get_by_label("2 textures selected");
+    h.state_mut().search = "leaf".into();
+    h.run();
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().expanded.as_deref(), Some(LEAF));
+    assert!(h.query_by_label("2 textures selected").is_none());
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    assert_eq!(h.state().expanded, None);
+    h.get_by_label("2 textures selected");
+    h.get_by_label("2 selected (1 hidden by filter)");
+    h.state_mut().search.clear();
+    h.run_steps(4);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(4);
+    assert_eq!(
+        h.state().selected_items().len(),
+        h.state().visible_items().len()
+    );
+}
+
 /// Pins today's behaviour (Unconfirmed 1): Shift-click on a drawn tile selects the range from the last click.
 #[test]
 fn shift_click_on_tiles_selects_the_range() {
@@ -1318,6 +1351,107 @@ fn a_long_reach_note_stays_inside_the_panel_with_its_text_on_hover() {
             .x
     });
     assert!(r.width() < full - 1.0, "cut: {} of {full}", r.width());
+}
+
+/// Note RH6: the note and the ↺ after it have a column of 120 px or more, also with the centre at its floor of 360 px (a
+/// 960 px window), and a note is cut only where it fills its part of that column.
+#[test]
+fn a_bulk_note_takes_the_free_width_of_its_row() {
+    for width in [960.0, 1100.0, 1280.0, 1600.0, 2200.0] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, keys) = reach_fixture(d.path(), 4);
+        for (field, v) in [
+            (sdc_gui::model::fields::WEIGHTING, "alpha2"),
+            (sdc_gui::model::fields::FILTER_FIELD.0, "tent"),
+        ] {
+            m.set_field(&keys[3], field, serde_json::json!(v));
+        }
+        assert!(m.wait_idle(WAIT));
+        open_texture_groups(&mut m);
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(eframe::egui::vec2(width, 1500.0))
+            .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+        h.run();
+        let resets: Vec<f32> = h
+            .query_all_by_label("↺")
+            .map(|n| n.rect().right())
+            .collect();
+        assert!(resets.len() >= 2, "{width}: {resets:?}");
+        assert!(
+            resets.iter().all(|x| *x <= width - 8.0),
+            "{width}: {resets:?}"
+        );
+        if width == 960.0 {
+            let heading = h.get_by_label("4 textures selected").rect().left();
+            assert!((599.0..=601.0).contains(&heading), "guard: the floor");
+        }
+        let mut cut = None;
+        let font = eframe::egui::TextStyle::Small.resolve(&h.ctx.global_style());
+        let mut seen = 0;
+        // The Green row is no grid row: its note stands after the buttons, so it has no column of 120 px.
+        let green = h.get_by_label("Treat as DirectX").rect().y_range();
+        for n in h.query_all_by_label_contains("applies to ") {
+            let text = n.accesskit_node().value().unwrap_or_default();
+            let full = h.ctx.fonts_mut(|f| {
+                f.layout_no_wrap(text.clone(), font.clone(), eframe::egui::Color32::WHITE)
+                    .size()
+                    .x
+            });
+            let r = n.rect();
+            assert!(
+                r.left() + 120.0 <= width - 7.0 || green.contains(r.center().y),
+                "{width}: {text:?} at {r:?}"
+            );
+            if r.width() < full - 1.0 {
+                assert!(width < 1200.0, "{width}: {text:?} is cut to {r:?}");
+                // The column less the gap, the ↺ and the part of a word before the "…".
+                assert!(r.width() > 60.0, "{width}: {text:?} is cut to {r:?}");
+                cut = Some(text.clone());
+            }
+            assert!(r.right() <= width - 8.0, "{width}: {text:?} ends at {r:?}");
+            seen += 1;
+        }
+        assert!(seen >= 3, "{width}: {seen} notes");
+        if width == 960.0 {
+            let cut = cut.expect("a mixed row's note is cut at the floor");
+            instant_tips(&h.ctx);
+            h.query_all_by_label(&cut).next().unwrap().hover();
+            h.run();
+            assert!(h.query_all_by_label(&cut).count() >= 2, "whole on hover");
+        }
+    }
+}
+
+/// Note RH6: the closed Compression group says "Effort" once.
+#[test]
+fn a_mixed_effort_is_named_once_in_the_groups_summary() {
+    use sdc_gui::model::panel_groups::PanelGroup;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, keys) = reach_fixture(d.path(), 2);
+    let summary = |m: &mut AppModel| {
+        let v = m.bulk_view();
+        let (_, s) = v
+            .groups
+            .iter()
+            .find(|(g, _)| *g == PanelGroup::Compression)
+            .unwrap();
+        s.text.clone()
+    };
+    assert!(
+        summary(&mut m).contains("Effort Default"),
+        "{}",
+        summary(&mut m)
+    );
+    m.set_field(&keys[0], "encoder.effort", serde_json::json!("fast"));
+    assert!(m.wait_idle(WAIT));
+    let s = summary(&mut m);
+    assert!(
+        s.contains("Effort: mixed") && !s.contains("Effort Effort"),
+        "{s}"
+    );
 }
 
 /// E14: the unit of the note's wording: groups by equal reach, two at most, then "others vary".

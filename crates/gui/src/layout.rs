@@ -6,8 +6,8 @@ use crate::model::view::{Channel, ViewState};
 use crate::model::viewport3d::Look;
 use crate::model::Filter;
 use crate::settings::{
-    LayoutSettings, LookSettings, WindowSettings, DETAILS_NAMES, HIDE_HELPERS, WIDTH_IDS,
-    WIDTH_RANGE,
+    width_range, LayoutSettings, LookSettings, WindowSettings, DETAILS_NAMES, HIDE_HELPERS,
+    WIDTH_IDS,
 };
 use crate::ui::panel_ids;
 use eframe::egui::{self, pos2, vec2, Rect};
@@ -328,9 +328,7 @@ pub fn capture(
     let mut l = prev.clone();
     l.window = window_now(ctx, prev.window);
     for name in WIDTH_IDS {
-        let Some(w) =
-            panel_width(ctx, name).filter(|w| (WIDTH_RANGE.0..=WIDTH_RANGE.1).contains(w))
-        else {
+        let Some(w) = panel_width(ctx, name).filter(|w| width_range(name).contains(w)) else {
             continue;
         };
         if prev.widths.get(name).is_none_or(|p| (p - w).abs() >= 0.5) {

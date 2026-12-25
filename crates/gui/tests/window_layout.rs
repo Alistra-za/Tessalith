@@ -1298,7 +1298,7 @@ fn the_column_lines_stop_at_the_bottom_panel() {
     }
 }
 
-/// Note RJ8: in the smallest window with a set open, the Textures column keeps its whole title and the link to the
+/// Note RJ8: in the smallest window with a set open, a Textures column dragged to its minimum keeps its whole title and the link to the
 /// undecided rows (FB13), as its count alone but under its whole name. Catches a link that takes the title's room, one
 /// that is left out, and a bare number for a screen reader.
 #[test]
@@ -1311,6 +1311,8 @@ fn the_textures_title_is_whole_in_the_smallest_window() {
     let mut h = egui_kittest::Harness::builder()
         .with_context_setup(|ctx| {
             sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            let id = sdc_gui::ui::panel_ids::chosen_width_id("textures");
+            ctx.data_mut(|d| d.insert_persisted(id, sdc_gui::ui::columns::TEXTURES_MIN));
         })
         .with_size(egui::vec2(960.0, 600.0))
         .build_ui_state(

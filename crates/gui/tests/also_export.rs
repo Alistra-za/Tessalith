@@ -905,9 +905,7 @@ fn reviews_footer_counts_the_pbr_folder_and_names_the_vanilla_folder() {
         let d = tempfile::tempdir().unwrap();
         let h = reviewing(d.path(), w);
         let n = h.state().export_files();
-        let line = format!(
-            "Will be written ({n}) · Up to date (0) in the PBR folder, plus the Vanilla folder"
-        );
+        let line = format!("Will be written ({n}) in the PBR folder, plus the Vanilla folder");
         assert!(has_label(&h, &line), "{w}: {line}");
         assert!(has_label(&h, &format!("Export {n} files + Vanilla folder")));
     }

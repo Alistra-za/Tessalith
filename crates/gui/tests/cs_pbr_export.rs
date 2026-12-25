@@ -653,6 +653,7 @@ fn a_project_with_only_a_material_object_file_exports_it() {
     assert!(m.items.is_empty(), "fixture: no texture");
     m.open_review();
     assert_eq!(m.review_json().len(), 1, "Review lists the file");
+    assert_eq!(m.review_button_text(), "Export 1 JSON file");
     assert_eq!(m.review_gate(), Ok((0, 0)));
     let prepared = m.json_due_builds();
     for _ in 0..20 {

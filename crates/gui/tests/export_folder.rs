@@ -713,6 +713,68 @@ fn a_nif_edit_not_read_yet_opens_review() {
     }
 }
 
+/// Note RH1: a NIF edit whose file on disk the user keeps is not written, so Review lists it as skipped and counts it
+/// nowhere; with nothing else to write its Export is off.
+#[test]
+fn a_kept_nif_file_is_not_counted_as_written() {
+    use sdc_gui::model::meshes::export::GuardChoice;
+    let row = |answer| sdc_gui::model::meshes::NifReviewRow {
+        foreign: Some([1; 32]),
+        answer,
+        ..nif_row(None)
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut m = decided_with_folder(d.path());
+    let f = files(&m);
+    m.set_nif_review_rows(vec![row(Some(GuardChoice::KeepTheirs))]);
+    assert_eq!(
+        m.review_button_text(),
+        format!("Export {f} (skip 1 NIF edit)")
+    );
+    assert!(m.review_gate().is_ok(), "the textures still export");
+    m.open_review();
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1500.0, 1080.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+    h.run();
+    h.get_by_label("NIF edits skipped (1)");
+    h.get_by_label_contains("you kept the file on disk");
+    assert!(h.query_by_label("NIF edits (1)").is_none());
+    assert!(h.query_all_by_label_contains("written to").next().is_none());
+
+    let mut m = AppModel::new(
+        GuiSettings {
+            export_folder: Some(d.path().join("out")),
+            ..GuiSettings::default()
+        },
+        None,
+        session(),
+    );
+    m.set_nif_review_rows(vec![row(None)]);
+    assert!(m.review_gate().unwrap_err().starts_with("Answer Keep"));
+    m.set_nif_review_rows(vec![row(Some(GuardChoice::KeepTheirs))]);
+    assert_eq!(m.review_gate(), Err("Nothing to export".into()));
+    assert_eq!(
+        m.review_button_text(),
+        "Export 0 NIF edits (skip 1 NIF edit)"
+    );
+    m.set_nif_review_rows(vec![
+        row(Some(GuardChoice::Overwrite)),
+        row(Some(GuardChoice::KeepTheirs)),
+    ]);
+    assert_eq!(m.review_gate(), Ok((0, 0)));
+    assert_eq!(
+        m.review_button_text(),
+        "Export 1 NIF edit (skip 1 NIF edit)"
+    );
+    m.set_nif_review_rows(vec![row(Some(GuardChoice::Overwrite))]);
+    assert_eq!(m.review_gate(), Ok((0, 0)));
+    assert_eq!(m.review_button_text(), "Export 1 NIF edit");
+}
+
 /// Note GH8: a fresh start (no project, no folder, no edit) still says "Open a folder first", not the folder reason.
 #[test]
 fn fresh_start_with_no_folder_says_open_a_folder_first() {

@@ -312,6 +312,8 @@ mod rename_scale;
 mod rename_slots;
 #[path = "../render.rs"]
 mod render;
+#[path = "../render_nif.rs"]
+mod render_nif;
 #[path = "../report_save.rs"]
 mod report_save;
 #[path = "../resize_field.rs"]
@@ -370,6 +372,8 @@ mod settings_tab;
 mod shader_diffuse;
 #[path = "../shown_text.rs"]
 mod shown_text;
+#[path = "../side_columns.rs"]
+mod side_columns;
 #[path = "../skin_card.rs"]
 mod skin_card;
 #[path = "../skipped_settings.rs"]

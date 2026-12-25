@@ -1607,8 +1607,8 @@ fn slot_row_values_read_in_full_under_a_heading() {
                 head.max.y <= fmt.min.y && head.min.x < fmt.max.x && head.max.x > fmt.min.x,
                 "{w}: the heading sits over the Format column"
             );
-            // Final wave Group 6 (ledger 140): "Slot" and "File" are on the heading's line, left of "Format", in
-            // that order.
+            // Final wave Group 6 (ledger 140): "Slot" and, where the file has a column (Note RI2), "File" are on the
+            // heading's line, left of "Format", in that order.
             let on_line = |l: &str| {
                 h.query_all_by_label(l)
                     .map(|n| n.rect())
@@ -1627,11 +1627,18 @@ fn slot_row_values_read_in_full_under_a_heading() {
                 }),
                 "{w}: empty heading cells have no label"
             );
-            let (slot, file, size) = (on_line("Slot"), on_line("File"), on_line("Size"));
+            let (slot, size) = (on_line("Slot"), on_line("Size"));
             assert!(
-                slot.max.x <= file.min.x && file.max.x <= size.min.x && size.max.x <= head.min.x,
-                "{w}: Slot {slot:?}, File {file:?}, Size {size:?}, Format {head:?} in order"
+                slot.max.x <= size.min.x && size.max.x <= head.min.x,
+                "{w}: Slot {slot:?}, Size {size:?}, Format {head:?} in order"
             );
+            if w >= 1536.0 {
+                let file = on_line("File");
+                assert!(
+                    slot.max.x <= file.min.x && file.max.x <= size.min.x,
+                    "{w}: Slot {slot:?}, File {file:?}, Size {size:?} in order"
+                );
+            }
         }
     }
 }
@@ -1666,8 +1673,8 @@ fn suffix_set(
 /// Rulings A2-1…A2-4 (probe P2d), Note PA2: every channel picker of an output has one x, paints one text that egui did
 /// not elide, ending in the file's whole `_suffix.png` (the whole name, or "…" and its end), or "value"; a file's picker
 /// is 130 px wide and a value's 86, with its 40 px box 4 px after it and its reset 4 px after that; and no control ends
-/// past the visible centre. In a slot row (`row`) the pickers start where the format combos do and the names end 6 px
-/// left of them, clear of the other cells; under the rows the names start the lines.
+/// past the visible centre. In a slot row (`row`) the pickers start where the row's format combo does (every row's, but in
+/// a centre too narrow for the alpha combo beside them, Note RI2) and the names end 6 px left of them, clear of the other cells; under the rows the names start the lines.
 fn pickers_line_up(tag: &str, h: &Harness<'static, AppModel>, row: bool) {
     let vis = sdc_gui::ui::centre_rect(&h.ctx)
         .unwrap()
@@ -1719,9 +1726,15 @@ fn pickers_line_up(tag: &str, h: &Harness<'static, AppModel>, row: bool) {
                 let l = n.accesskit_node().label().unwrap_or_default();
                 l.ends_with(" format")
             });
-            let formats: Vec<f32> = formats.map(|n| n.rect().min.x).collect();
+            let formats: Vec<egui::Rect> = formats.map(|n| n.rect()).collect();
+            let own = formats
+                .iter()
+                .filter(|f| f.max.y <= pickers[0].2.min.y)
+                .max_by(|a, b| a.min.y.total_cmp(&b.min.y))
+                .unwrap_or_else(|| panic!("{tag}: the row's format combo"));
+            assert!(near(own.min.x, x0), "{tag}: {own:?}, pickers at {x0}");
             assert!(
-                !formats.is_empty() && formats.iter().all(|x| near(*x, x0)),
+                vis.width() < 400.0 || formats.iter().all(|f| near(f.min.x, x0)),
                 "{tag}: {formats:?}"
             );
             for kind in [Role::ComboBox, Role::Button, Role::Image] {
@@ -2009,7 +2022,7 @@ fn a_closed_format_leaves_its_description_to_the_hover() {
     }
 }
 
-/// At the editor floor the R8 value reads whole, and its full text is on hover, with the reason on a disabled combo.
+/// In rows on one line the R8 value reads whole, and its full text is on hover, with the reason on a disabled combo.
 #[test]
 fn a_format_value_has_its_full_text_on_hover() {
     const VALUE: &str = "R8 · linear (one channel, uncompressed)";
@@ -2053,7 +2066,7 @@ fn a_format_value_has_its_full_text_on_hover() {
         s.interaction.show_tooltips_only_when_still = false;
     });
     h.run_steps(4);
-    let floor = sdc_gui::ui::set_editor::ROWS_MIN;
+    let floor = 724.0;
     let centre = |h: &Harness<'static, AppModel>| {
         sdc_gui::ui::centre_rect(&h.ctx)
             .unwrap()

@@ -215,6 +215,54 @@ fn a_drag_on_one_tab_holds_on_every_tab() {
     }
 }
 
+/// Notes RB4, RB7: the height the user chose outlives windows too low for it, a save and a restart in one of them.
+#[test]
+fn the_users_height_survives_a_low_window_and_a_restart() {
+    let d = tempfile::tempdir().unwrap();
+    let size = |height| egui::vec2(1280.0, height);
+    let height = |h: &Harness<'static, AppModel>| outer(h, "bottom").height();
+    let mut h = one_height_harness(d.path(), size(864.0), BottomTab::Review);
+    sdc_gui::ui::bottom::restore_height(&h.ctx, 500.0);
+    h.run_steps(4);
+    assert_eq!(height(&h), 500.0, "premise");
+    let low = |h: &mut Harness<'static, AppModel>| {
+        for window in [600.0, 200.0, 600.0] {
+            h.set_size(size(window));
+            h.run_steps(4);
+            assert!(height(h) < 500.0, "premise: {window} px is too low");
+        }
+    };
+    let saved = |h: &Harness<'static, AppModel>| {
+        let m = h.state();
+        let layout = sdc_gui::layout::capture(
+            &h.ctx,
+            &Default::default(),
+            &m.filter,
+            &m.prefs,
+            &m.sets_filter,
+            &m.view,
+            (&Default::default(), &Default::default()),
+        );
+        let file = d.path().join("gui.toml");
+        let settings = sdc_gui::settings::GuiSettings {
+            layout,
+            ..Default::default()
+        };
+        settings.save(&file).unwrap();
+        sdc_gui::settings::GuiSettings::load(&file).0.layout
+    };
+    low(&mut h);
+    let layout = saved(&h);
+    assert_eq!(layout.bottom_height, Some(500.0), "gui.toml");
+    let mut h = one_height_harness(d.path(), size(600.0), BottomTab::Review);
+    sdc_gui::layout::restore_ctx(&h.ctx, &layout, true);
+    low(&mut h);
+    assert_eq!(saved(&h).bottom_height, Some(500.0), "saved again");
+    h.set_size(size(864.0));
+    h.run_steps(4);
+    assert_eq!(height(&h), 500.0, "back in a tall window");
+}
+
 /// Note RB: the lowest height a drag reaches is 160 px on every tab, and Review's footer still fits in it.
 #[test]
 fn the_lowest_height_is_the_same_on_every_tab() {
