@@ -1046,6 +1046,356 @@
             "description": "Slot 8",
             "type": "string"
           },
+          "slot_links": {
+            "additionalProperties": false,
+            "properties": {
+              "slot1": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "file": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "file"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "pack": {
+                        "enum": [
+                          "rmaos",
+                          "p",
+                          "m"
+                        ],
+                        "type": "string"
+                      },
+                      "set": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "set",
+                      "pack"
+                    ]
+                  }
+                ],
+                "description": "The texture the slot follows. It counts while path is the set's own path for the slot.",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              },
+              "slot2": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "file": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "file"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "pack": {
+                        "enum": [
+                          "rmaos",
+                          "p",
+                          "m"
+                        ],
+                        "type": "string"
+                      },
+                      "set": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "set",
+                      "pack"
+                    ]
+                  }
+                ],
+                "description": "The texture the slot follows. It counts while path is the set's own path for the slot.",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              },
+              "slot3": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "file": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "file"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "pack": {
+                        "enum": [
+                          "rmaos",
+                          "p",
+                          "m"
+                        ],
+                        "type": "string"
+                      },
+                      "set": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "set",
+                      "pack"
+                    ]
+                  }
+                ],
+                "description": "The texture the slot follows. It counts while path is the set's own path for the slot.",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              },
+              "slot4": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "file": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "file"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "pack": {
+                        "enum": [
+                          "rmaos",
+                          "p",
+                          "m"
+                        ],
+                        "type": "string"
+                      },
+                      "set": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "set",
+                      "pack"
+                    ]
+                  }
+                ],
+                "description": "The texture the slot follows. It counts while path is the set's own path for the slot.",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              },
+              "slot5": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "file": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "file"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "pack": {
+                        "enum": [
+                          "rmaos",
+                          "p",
+                          "m"
+                        ],
+                        "type": "string"
+                      },
+                      "set": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "set",
+                      "pack"
+                    ]
+                  }
+                ],
+                "description": "The texture the slot follows. It counts while path is the set's own path for the slot.",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              },
+              "slot6": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "file": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "file"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "pack": {
+                        "enum": [
+                          "rmaos",
+                          "p",
+                          "m"
+                        ],
+                        "type": "string"
+                      },
+                      "set": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "set",
+                      "pack"
+                    ]
+                  }
+                ],
+                "description": "The texture the slot follows. It counts while path is the set's own path for the slot.",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              },
+              "slot7": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "file": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "file"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "pack": {
+                        "enum": [
+                          "rmaos",
+                          "p",
+                          "m"
+                        ],
+                        "type": "string"
+                      },
+                      "set": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "set",
+                      "pack"
+                    ]
+                  }
+                ],
+                "description": "The texture the slot follows. It counts while path is the set's own path for the slot.",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              },
+              "slot8": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "file": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "file"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "pack": {
+                        "enum": [
+                          "rmaos",
+                          "p",
+                          "m"
+                        ],
+                        "type": "string"
+                      },
+                      "set": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "set",
+                      "pack"
+                    ]
+                  }
+                ],
+                "description": "The texture the slot follows. It counts while path is the set's own path for the slot.",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
           "smooth_angle": {
             "description": "Smooth angle (clamped to ≥ 0)",
             "type": "number"

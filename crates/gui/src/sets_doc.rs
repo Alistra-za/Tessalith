@@ -646,7 +646,7 @@ pub enum PackFamily {
 }
 
 impl PackFamily {
-    const ALL: [PackFamily; 3] = [PackFamily::Rmaos, PackFamily::P, PackFamily::M];
+    pub(crate) const ALL: [PackFamily; 3] = [PackFamily::Rmaos, PackFamily::P, PackFamily::M];
 
     /// The word `[sets.slot_links]` stores.
     pub fn word(self) -> &'static str {
@@ -694,6 +694,27 @@ impl SlotSource {
 pub struct SlotRef {
     pub source: SlotSource,
     pub path: String,
+}
+
+impl SlotRef {
+    /// The line whose key `k` holds the text `text(k)`; `None` for one that names no texture or no path. What else it
+    /// holds counts for nothing.
+    pub(crate) fn read<'a>(text: impl Fn(&str) -> Option<&'a str>) -> Option<SlotRef> {
+        let source = match text("file") {
+            Some(file) => SlotSource::File(file.into()),
+            None => SlotSource::Pack {
+                set: text("set")?.into(),
+                family: PackFamily::of_suffix(text("pack")?)?,
+            },
+        };
+        let path = text("path")?.into();
+        Some(SlotRef { source, path })
+    }
+
+    pub(crate) fn of_item(line: &Item) -> Option<SlotRef> {
+        let line = line.as_table_like()?;
+        SlotRef::read(|k| line.get(k)?.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -1004,7 +1025,7 @@ fn strings(item: Option<&Item>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The number of a slot's name in `borrow`, `txst`, `lock` and `no_fill`, `slot02` included.
+/// The number of a slot's name in `borrow`, `txst`, `slot_links`, `lock` and `no_fill`, `slot02` included.
 pub(crate) fn slot_no(name: &str) -> Option<u8> {
     name.strip_prefix("slot")?.parse().ok()
 }
@@ -1076,18 +1097,8 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
         .map(|b| {
             b.iter()
                 .filter_map(|(k, v)| {
-                    let n: u8 = k.strip_prefix("slot")?.parse().ok()?;
-                    let v = v.as_table_like().filter(|_| (1..=8).contains(&n))?;
-                    let text = |k: &str| v.get(k).and_then(Item::as_str).map(str::to_string);
-                    let source = match text("file") {
-                        Some(file) => SlotSource::File(file),
-                        None => SlotSource::Pack {
-                            set: text("set")?,
-                            family: PackFamily::of_suffix(&text("pack")?)?,
-                        },
-                    };
-                    let path = text("path")?;
-                    Some((n, SlotRef { source, path }))
+                    let n = slot_no(k).filter(|n| (1..=8).contains(n))?;
+                    Some((n, SlotRef::of_item(v)?))
                 })
                 .collect()
         })

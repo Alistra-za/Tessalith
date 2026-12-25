@@ -11,9 +11,12 @@ use sdc_gui::model::command::check::{check, Checked};
 use sdc_gui::model::command::inventory::{inspect, Inspected, ObservedFile};
 use sdc_gui::model::cs_pbr::Kind;
 use sdc_gui::model::export_mode::ExportMode;
+use sdc_gui::model::pbr_export::json_entries;
 use sdc_gui::model::review::DiskState;
 use sdc_gui::model::set_groups::GroupTarget;
+use sdc_gui::model::sets::member_game_path;
 use sdc_gui::model::AppModel;
+use sdc_gui::sets_doc::SlotSource;
 use sdc_gui::settings::GuiSettings;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -529,6 +532,80 @@ fn each_block_names_its_key() {
             }
         }
     }
+}
+
+/// `ROCK` with its slot 7 at `path`, following the texture `file`.
+fn linked(d: &Path, path: &str, file: &str) -> AppModel {
+    let mut m = support::pbr_ready(d);
+    let source = SlotSource::File(file.into());
+    m.edit_docs("link", None, true, |_, s| {
+        s.set_slot(ROCK, 7, Some(path), Some(&source))
+    });
+    m
+}
+
+/// Note RG2: the window leaves the set's entry out and says so; a command's caller may not look. Each half of the fix ends
+/// it. Catches a link that is said twice or not at all, and one of a set outside the run.
+#[test]
+fn a_link_to_a_texture_that_is_gone_is_a_block() {
+    let d = tempfile::tempdir().unwrap();
+    let root = saved(linked(
+        d.path(),
+        r"textures\gone_f.dds",
+        "landscape/gone_f.png",
+    ));
+    let one = block(d.path(), &root);
+    assert_eq!(one.sets, [ROCK]);
+    has(
+        &one.text,
+        &[ROCK, "slot 7", "gone_f.png is no longer in this project"],
+    );
+    has(
+        &one.fix,
+        &[
+            "In sdc-project.toml, ",
+            &format!("id = {ROCK:?}"),
+            "slot7",
+            "[sets.slot_links]",
+        ],
+    );
+    let file = root.join("sdc-project.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let blocks = |text: String| {
+        std::fs::write(&file, text).unwrap();
+        look(d.path(), &root, None).1.blocks
+    };
+    let other = text.replace("landscape/gone_f.png", "landscape/rock01.png");
+    assert_ne!(other, text);
+    assert_eq!(blocks(other), []);
+    let lines = text.lines().filter(|l| !l.starts_with("slot7 = "));
+    let without: String = lines.map(|l| format!("{l}\n")).collect();
+    assert!(!without.contains("gone_f"), "{without}");
+    assert_eq!(blocks(without), []);
+    let out = format!("{text}\n[[groups]]\nname = \"g\"\nexcluded = true\nsets = [{ROCK:?}]\n");
+    assert_eq!(blocks(out), []);
+}
+
+/// Note RG1: the string in `slotN` is only a guard and may be old; the path that counts is the texture's own, now. Here the
+/// old one could not be written at all. Catches a check, or a cleaner, that goes by the string.
+#[test]
+fn a_followed_path_counts_as_it_is_now() {
+    let d = tempfile::tempdir().unwrap();
+    let old = r"..\old_f.dds";
+    let root = saved(linked(d.path(), old, "landscape/rock01.png"));
+    let m = headless(&root, None);
+    assert_eq!(m.project_cleaned, Default::default());
+    let now = member_game_path(&m, "landscape/rock01.png").unwrap();
+    let entries = json_entries(&m);
+    let e = entries.iter().find(|(v, _)| v.id == ROCK).unwrap();
+    assert_eq!(e.0.settings["slot7"], json!(now));
+    let (_, said) = look_at(d.path(), &m);
+    assert_eq!((said.usage, said.blocks), (None, vec![]));
+
+    let file = root.join("sdc-project.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("path = ", "path = 'p', was = ")).unwrap();
+    has(&block(d.path(), &root).text, &["slot7: "]);
 }
 
 /// A texture on a set's own output path. The names of both are said.

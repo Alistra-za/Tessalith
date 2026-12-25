@@ -12,7 +12,9 @@ use sdc_gui::pgp::schema::{spec, Group, KEYS};
 use sdc_gui::pgp::settings::FEATURE_KEYS;
 use sdc_gui::pgp::validate::{validate, validate_cm, validate_xpmf};
 use sdc_gui::pgp::writer::{document, entry_node, EntryInput};
-use sdc_gui::sets_doc::{HashTable, IntendedKey, SetEntry, SetsDoc, TxstMap};
+use sdc_gui::sets_doc::{
+    HashTable, IntendedKey, PackFamily, SetEntry, SetsDoc, SlotSource, TxstMap,
+};
 use serde_json::{json, Map, Value as Json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -314,6 +316,10 @@ fn samples() -> Vec<Json> {
         json!(["x", "y", "z"]),
         json!({ "a": 1 }),
         json!({ "enabled": true }),
+        json!({ "file": "a.png", "path": "p" }),
+        json!({ "set": "a", "pack": "m", "path": "p" }),
+        json!({ "set": "a", "pack": "n", "path": "p" }),
+        json!({ "file": "a.png" }),
     ]
 }
 
@@ -559,9 +565,15 @@ fn another_spelling_finds_its_key() {
     for k in keys() {
         assert_eq!(found(k.table, k.name), Some((k.table, k.name)));
     }
-    for (block, last) in [("borrow", 10), ("txst", 8)] {
+    let line = json!({ "file": "a.png", "path": "p" });
+    for (block, last, good) in [
+        ("borrow", 10, json!("b")),
+        ("txst", 8, json!("b")),
+        ("slot_links", 8, line),
+    ] {
         let table = format!("sets.{block}");
-        let read = |name: &str| entry(&json!({ "id": "a", block: { name: "b" } }));
+        let read = |name: &str| entry(&json!({ "id": "a", block: { name: good } }));
+        assert_ne!(read("slot1"), entry(&json!({ "id": "a", block: {} })));
         for n in 1..=last {
             let plain = format!("slot{n}");
             for other in [format!("slot0{n}"), format!("slot+{n}")] {
@@ -610,6 +622,14 @@ fn another_spelling_finds_its_key() {
             assert_eq!(slots, BTreeMap::from([(2, "x".into())]), "{block}: {last}");
         }
     }
+    let link = |file: &str| format!("{{ file = \"{file}\", path = \"p\" }}");
+    for (last, kept) in [(link("y"), "y"), ("5".to_string(), "x")] {
+        let first = link("x");
+        let e = both(&format!(
+            "slot_links = {{ slot2 = {first}, slot02 = {last} }}\n"
+        ));
+        assert_eq!(e.slot_links[&2].source, SlotSource::File(kept.into()));
+    }
     let nested = |n: i32| format!("glint = {{ screen_space_scale = {n} }}\n");
     let quoted = |n: i32| format!("\"glint.screen_space_scale\" = {n}\n");
     for body in [nested(1) + &quoted(2), quoted(1) + &nested(2)] {
@@ -621,6 +641,7 @@ fn another_spelling_finds_its_key() {
         ("sets.borrow", "slot0"),
         ("sets.borrow", "slot11"),
         ("sets.txst", "slot9"),
+        ("sets.slot_links", "slot9"),
         ("sets", "slot02"),
         ("sets", "match01"),
         ("sets", "skin.Roughness"),
@@ -629,6 +650,39 @@ fn another_spelling_finds_its_key() {
     ] {
         assert_eq!(found(table, name), None, "{table}: {name}");
     }
+}
+
+/// Note RG1: a line of `slot_links` counts as a whole or not at all, so the list takes exactly what the reader takes.
+#[test]
+fn a_slot_link_is_taken_as_its_reader_takes_it() {
+    let k = key("sets.slot_links", "slot8");
+    assert!(k.stops && !k.written_by_tessalith);
+    let mut said = vec![];
+    for line in [
+        json!({ "file": "a.png", "path": "p" }),
+        json!({ "set": "a", "pack": "rmaos", "path": "p" }),
+        json!({ "set": "a", "pack": "rfaos", "path": "p" }),
+        json!({ "set": "a", "pack": "p", "path": "" }),
+        json!({ "set": "a", "pack": "m", "path": "p", "more": 1 }),
+        json!({ "file": 5, "set": "a", "pack": "m", "path": "p" }),
+        json!({ "file": "a.png", "set": 5, "path": "p" }),
+        json!({ "file": "a.png" }),
+        json!({ "file": "a.png", "path": 5 }),
+        json!({ "path": "p" }),
+        json!({ "set": "a", "path": "p" }),
+        json!({ "pack": "m", "path": "p" }),
+        json!({ "set": "a", "pack": "n", "path": "p" }),
+        json!({ "set": "a", "pack": "RMAOS", "path": "p" }),
+        json!({}),
+        json!("a.png"),
+        json!(["a.png", "p"]),
+    ] {
+        let e = entry(&json!({ "id": "a", "slot_links": { "slot8": line } }));
+        let takes = k.accepts(&line).is_ok();
+        assert_eq!(e.slot_links.contains_key(&8), takes, "{line}");
+        said.push(takes);
+    }
+    assert_eq!(said.iter().filter(|t| **t).count(), 7, "{said:?}");
 }
 
 /// The schema and `accepts` give one answer for each key and sample. Left out are the places where they differ on purpose: an
@@ -672,7 +726,7 @@ fn the_keys_that_stop_an_export() {
         ),
         (
             "sets",
-            "id created renamed_from add remove share borrow shader lock no_fill output_name txst cs_txst cs_mato \
+            "id created renamed_from add remove share borrow slot_links shader lock no_fill output_name txst cs_txst cs_mato \
              skin cm xpmf path_contains match1 match2 match3 match4 match5 match6 match7 match8 nif_filter rename \
              slot1 slot2 slot3 slot4 slot5 slot6 slot7 slot8 lock_diffuse lock_normal lock_emissive \
              lock_parallax lock_rmaos lock_cnr lock_subsurface texture match_diffuse"
@@ -688,6 +742,12 @@ fn the_keys_that_stop_an_export() {
         (
             "sets.txst",
             "plugin formid edid base slot1 slot2 slot3 slot4 slot5 slot6 slot7 slot8"
+                .split(' ')
+                .collect(),
+        ),
+        (
+            "sets.slot_links",
+            "slot1 slot2 slot3 slot4 slot5 slot6 slot7 slot8"
                 .split(' ')
                 .collect(),
         ),
@@ -840,6 +900,13 @@ fn what_the_window_writes_validates() {
     s.remove_member("a", "x/c.png");
     s.add_share("a", "x/d.png");
     s.set_borrow("a", 10, Some("b"));
+    let pack = SlotSource::Pack {
+        set: "b".into(),
+        family: PackFamily::Rmaos,
+    };
+    let file = SlotSource::File("x/a_f.png".into());
+    s.set_slot("a", 8, Some(r"textures\b_rmaos.dds"), Some(&pack));
+    s.set_slot("a", 7, Some(r"textures\a_f.dds"), Some(&file));
     s.set_shader("a", Some(Shader::PbrLandscape));
     s.set_lock("a", 9, true);
     s.set_no_fill("a", 2, true);
@@ -899,7 +966,16 @@ fn what_the_window_writes_validates() {
         assert!(project.contains_key(k.name), "{}", k.name);
     }
     assert_eq!(project.len() + 2, keys_in("project"));
-    for table in ["borrow", "txst", "cs_txst", "cs_mato", "cm", "xpmf", "skin"] {
+    for table in [
+        "borrow",
+        "slot_links",
+        "txst",
+        "cs_txst",
+        "cs_mato",
+        "cm",
+        "xpmf",
+        "skin",
+    ] {
         assert!(v["sets"][0].get(table).is_some(), "{table}\n{text}");
     }
 }

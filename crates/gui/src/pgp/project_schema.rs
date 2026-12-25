@@ -10,7 +10,7 @@ use crate::model::sections::SECTION_KEYS;
 use crate::model::sets::{check_output_name, LAST_GAME_SLOT, LAST_SLOT};
 use crate::model::skin::{self, skin_value_problem, SkinField};
 use crate::model::xpmf_json;
-use crate::sets_doc::{diffuse_type, slot_no, HASH_KEYS, LAST_SHA, RESERVED};
+use crate::sets_doc::{diffuse_type, slot_no, PackFamily, SlotRef, HASH_KEYS, LAST_SHA, RESERVED};
 use engine::config::Subtype;
 use engine::shader::Shader;
 use serde_json::{json, Map, Value};
@@ -61,6 +61,8 @@ pub enum ValueKind {
     TypeRecords,
     /// `intended`: a list of tables with `code`, `subject` and `sentence`.
     Marks,
+    /// A line of `slot_links`: the texture a slot follows, and the path it was stored with. Judged as a whole, as it is read.
+    SlotLink,
     Pgp(&'static KeySpec),
     Cs(&'static cs_pbr::Field),
     Cm(&'static CmKey),
@@ -79,13 +81,13 @@ pub fn keys() -> &'static [ProjectKey] {
     LIST.get_or_init(list)
 }
 
-/// The key that a reader takes `name` in `table` for: by its own name, by another spelling of a slot's number in `borrow`
-/// and `txst` (`slot02`), or as a set's dotted PGPatcher key in quotes (`"glint.screen_space_scale"`). Of two spellings of a
+/// The key that a reader takes `name` in `table` for: by its own name, by another spelling of a slot's number in `borrow`,
+/// `txst` and `slot_links` (`slot02`), or as a set's dotted PGPatcher key in quotes (`"glint.screen_space_scale"`). Of two spellings of a
 /// slot in one table the last that can be read counts.
 pub fn find(table: &str, name: &str) -> Option<&'static ProjectKey> {
     let listed = |table: &str, name: &str| keys_of(table).find(|k| k.name == name);
     listed(table, name).or_else(|| match table {
-        "sets.borrow" | "sets.txst" => {
+        "sets.borrow" | "sets.txst" | "sets.slot_links" => {
             let at = usize::from(slot_no(name)?).checked_sub(1)?;
             listed(table, SLOTS.get(at)?)
         }
@@ -143,6 +145,7 @@ fn list() -> Vec<ProjectKey> {
             "cm" => V::Table("sets.cm"),
             "xpmf" => V::Table("sets.xpmf"),
             "skin" => V::Table("sets.skin"),
+            "slot_links" => V::Table("sets.slot_links"),
             _ => unreachable!("{name} is reserved in [[sets]] but has no kind here"),
         };
         add("sets", name, value, true);
@@ -180,6 +183,7 @@ fn list() -> Vec<ProjectKey> {
     }
     for name in &SLOTS[..usize::from(LAST_GAME_SLOT)] {
         add("sets.txst", name, V::Text, true);
+        add("sets.slot_links", name, V::SlotLink, true);
     }
     for (kind, table, glint) in [
         (
@@ -391,6 +395,11 @@ impl ProjectKey {
                 let ok = v.as_array().is_some_and(|a| a.iter().all(mark));
                 is(ok, "a list of code, subject and sentence")
             }
+            V::SlotLink => {
+                let link = SlotRef::read(|k| v.get(k)?.as_str());
+                let what = "a table of path and either file, or set with pack (rmaos, p or m)";
+                is(link.is_some(), what)
+            }
             V::Pgp(k) if mesh_fallback(k.key, v) => Ok(()),
             V::Pgp(k) => match k.kind {
                 KeyKind::OnlyTrue | KeyKind::Tri => is(v.is_boolean(), "true or false"),
@@ -414,7 +423,7 @@ impl ProjectKey {
     }
 
     /// The key's schema: what to write. [`Self::accepts`] is wider where a reader or writer lets a thing pass: an unknown key
-    /// in a table, an empty XPMF value of any kind, whatever follows a PGPatcher colour's third number, and the other
+    /// in a table, `pack = "rfaos"`, an empty XPMF value of any kind, whatever follows a PGPatcher colour's third number, and the other
     /// spellings of [`find`] and of a slot in a list. It is stricter on `output_name`.
     fn schema(&self) -> Value {
         let text = || json!({ "type": "string" });
@@ -477,6 +486,22 @@ impl ProjectKey {
                     "properties": { "code": text(), "subject": text(), "sentence": text() },
                     "required": ["code", "subject", "sentence"],
                 },
+            }),
+            // Beside a `file`, the reader doesn't look at `set` and `pack`.
+            V::SlotLink => json!({
+                "type": "object",
+                "properties": { "path": text() },
+                "required": ["path"],
+                "anyOf": [
+                    { "required": ["file"], "properties": { "file": text() } },
+                    {
+                        "required": ["set", "pack"],
+                        "properties": {
+                            "set": text(),
+                            "pack": { "type": "string", "enum": PackFamily::ALL.map(PackFamily::word) },
+                        },
+                    },
+                ],
             }),
             V::Pgp(k) => {
                 let own = match k.kind {
@@ -563,6 +588,9 @@ impl ProjectKey {
             }
             V::Cm(k) => format!("Not set: {}", k.hint),
             V::Xpmf(f) => format!("Not set: {}", f.default?),
+            V::SlotLink => {
+                "The texture the slot follows. It counts while path is the set's own path for the slot.".into()
+            }
             _ => return None,
         })
     }

@@ -1,13 +1,14 @@
 //! Takes out of `sdc-project.toml`'s document what no reader knows or can use, and lists it (Note PX27), as
 //! `engine::config_clean` does for `sdc.toml`. What a key takes and whether it stops an export is `project_schema`'s to say.
+use crate::model::sets::LAST_GAME_SLOT;
 use crate::pgp::project_schema::{find, keys, ProjectKey, ValueKind as V};
 use crate::pgp::schema::REMOVED;
 use crate::project::{comment_lines, item_json, remove_element};
-use crate::sets_doc::{records_of_picks, slot_no, DiffuseRecord, FILE_NAME, SKIN_KEYS};
+use crate::sets_doc::{records_of_picks, slot_no, DiffuseRecord, SlotRef, FILE_NAME, SKIN_KEYS};
 use engine::config_clean::Skipped;
 use engine::nearest::{did_you_mean, nearest};
 use serde_json::{json, Value as Json};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, RawString, Table, TableLike, Value};
 
 /// What of an `sdc-project.toml` can't be used.
@@ -24,6 +25,7 @@ pub fn clean(doc: &mut DocumentMut) -> Cleaned {
     let mut c = Cleaner {
         out: Cleaned::default(),
         torn: torn_records(file),
+        paths: BTreeMap::new(),
     };
     // The readers take these lists as `[[sets]]` tables alone.
     for k in keys().iter().filter(|k| matches!(k.value, V::Tables(_))) {
@@ -37,6 +39,8 @@ struct Cleaner {
     out: Cleaned,
     /// See [`torn_records`].
     torn: BTreeSet<String>,
+    /// The `slotN` texts of the set at hand, by slot.
+    paths: BTreeMap<u8, String>,
 }
 
 impl Cleaner {
@@ -45,7 +49,10 @@ impl Cleaner {
         let names: Vec<String> = t.iter().map(|(name, _)| name.to_string()).collect();
         // The slots that some spelling gives, by the reader's own rule.
         let read: HashSet<u8> = match table {
-            "sets.borrow" | "sets.txst" => t.iter().filter_map(slot_read).collect(),
+            "sets.borrow" | "sets.txst" | "sets.slot_links" => t
+                .iter()
+                .filter_map(|e| slot_read(e, table == "sets.slot_links"))
+                .collect(),
             _ => HashSet::new(),
         };
         for name in &names {
@@ -114,7 +121,8 @@ impl Cleaner {
                     };
                     let value = written(item);
                     // Nothing is lost with a spelling the reader passes over for another one.
-                    let lost = !slot_no(name).is_some_and(|n| read.contains(&n));
+                    let lost = !slot_no(name).is_some_and(|n| read.contains(&n))
+                        && !(matches!(kind, V::SlotLink) && self.counts_for_nothing(name, item));
                     self.fault(t, path, value, why + owner, k.stops && lost);
                 }
             }
@@ -147,7 +155,18 @@ impl Cleaner {
                 }
             }
         }
+        self.paths = (1..=LAST_GAME_SLOT)
+            .filter_map(|n| Some((n, t.get(&format!("slot{n}"))?.as_str()?.to_owned())))
+            .collect();
         self.table(t, table, at, &owner);
+    }
+
+    /// Whether the line `name` of `slot_links` is passed over whatever texture it names, because it wasn't stored with the
+    /// path its slot has now (Note RG1).
+    fn counts_for_nothing(&self, name: &str, line: &Item) -> bool {
+        let now = slot_no(name).and_then(|n| self.paths.get(&n));
+        let stored = line.as_table_like().and_then(|t| t.get("path")?.as_str());
+        now.is_none_or(|now| stored.is_some_and(|s| s != now))
     }
 
     /// Tessalith's own records, each judged alone: with all of a kind gone, every file of it would count as someone else's.
@@ -313,11 +332,15 @@ fn show_empty(item: &mut Item) {
     }
 }
 
-/// The slot that the entry `name = item` of `borrow` or `txst` gives, as `sets_doc` reads it.
-fn slot_read((name, item): (&str, &Item)) -> Option<u8> {
+/// The slot that the entry `name = item` of `borrow` or `txst`, or of `slot_links` (`link`), gives, as `sets_doc` reads it.
+fn slot_read((name, item): (&str, &Item), link: bool) -> Option<u8> {
     #[cfg(feature = "test-hooks")]
     crate::model::hot(crate::model::Hot::CleanedValues);
-    item.as_str().and_then(|_| slot_no(name))
+    let read = match link {
+        true => SlotRef::of_item(item).is_some(),
+        false => item.is_str(),
+    };
+    slot_no(name).filter(|_| read)
 }
 
 fn child(at: &[String], key: &str) -> Vec<String> {

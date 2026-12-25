@@ -432,13 +432,16 @@ fn an_inline_list_keeps_its_comments_and_its_place() {
 #[test]
 fn many_spellings_of_a_slot_cost_one_look_each() {
     use sdc_gui::model::{hot_calls, Hot};
-    for block in ["borrow", "txst"] {
-        for last in ["5", "\"a\""] {
+    let link = "{ file = \"a.png\", path = \"p\" }";
+    for (block, good) in [("borrow", "\"a\""), ("txst", "\"a\""), ("slot_links", link)] {
+        for last in ["5", good] {
             let bad: Vec<_> = (1..400)
                 .map(|n| format!("slot{}2 = 5\n", "0".repeat(n)))
                 .collect();
             let bad = bad.concat();
-            let text = format!("[[sets]]\nid = \"a\"\n[sets.{block}]\n{bad}slot2 = {last}\n");
+            let text = format!(
+                "[[sets]]\nid = \"a\"\nslot2 = \"p\"\n[sets.{block}]\n{bad}slot2 = {last}\n"
+            );
             let before = hot_calls(Hot::CleanedValues);
             let (_, what) = cleaned(&text);
             let looks = hot_calls(Hot::CleanedValues) - before;
@@ -460,6 +463,7 @@ fn samples() -> Vec<Json> {
         json!({ "landscape/rock01.png": "diffuse" }),
         json!({ "landscape/rock01.png": { "now": "diffuse", "before": "pbr_albedo" } }),
         json!([{ "code": "C", "subject": "s", "sentence": "s" }]),
+        json!({ "file": "landscape/rock01.png", "path": "x" }),
         json!([]),
     ]
 }
@@ -518,6 +522,10 @@ fn the_stop_settings_stop() {
             sample(k, false)
         };
         let mut doc = small();
+        if k.table == "sets.slot_links" {
+            // A link counts for a slot that has a path.
+            put(&mut doc, "sets", k.name, json!("x"));
+        }
         put(&mut doc, k.table, k.name, bad);
         let text = toml::to_string(&doc).unwrap();
         let (after, what) = cleaned(&text);
@@ -629,6 +637,48 @@ fn the_last_spelling_that_can_be_read_wins() {
         let (_, what) = cleaned(&text);
         assert_eq!((what.skipped.len(), what.stops.len()), (0, 2), "{text}");
     }
+    let good = "{ file = \"a.png\", path = \"p\" }";
+    for (first, last, want) in [(good, "5", (1, 0)), ("5", good, (1, 0)), ("5", "6", (0, 2))] {
+        let text = format!(
+            "[[sets]]\nid = \"a\"\nslot2 = \"p\"\nslot_links = {{ slot2 = {first}, slot02 = {last} }}\n"
+        );
+        let (_, what) = cleaned(&text);
+        assert_eq!((what.skipped.len(), what.stops.len()), want, "{text}");
+    }
+}
+
+/// Note RG1: a link counts only beside the `slotN` it was stored with. One that can't be read stops the export where it
+/// could count, because the path in `slotN` may be out of date; where the reader passes over it whatever it says, it is
+/// only left out. Catches a stop for a line nobody reads, and one that is skipped although its texture may have moved.
+#[test]
+fn a_link_that_cant_be_read_stops_only_where_it_could_count() {
+    let slot = "slot8 = \"p\"\n";
+    for (slot, line, want) in [
+        (slot, "{ file = \"a.png\", path = \"p\" }", (0, 0)),
+        (slot, "{ file = \"a.png\", path = \"old\" }", (0, 0)),
+        (slot, "{ file = 5, path = \"p\" }", (0, 1)),
+        (slot, "{ set = \"a\", pack = \"n\", path = \"p\" }", (0, 1)),
+        (slot, "{ file = \"a.png\" }", (0, 1)),
+        (slot, "{ file = \"a.png\", path = 5 }", (0, 1)),
+        (slot, "\"a.png\"", (0, 1)),
+        (slot, "{ file = 5, path = \"old\" }", (1, 0)),
+        ("", "{ file = 5, path = \"p\" }", (1, 0)),
+        ("", "\"a.png\"", (1, 0)),
+        ("slot8 = \"\"\n", "{ file = 5, path = \"p\" }", (1, 0)),
+        ("slot7 = \"p\"\n", "5", (1, 0)),
+    ] {
+        let text = format!("[[sets]]\nid = \"a\"\n{slot}[sets.slot_links]\nslot8 = {line}\n");
+        let (after, what) = cleaned(&text);
+        assert_eq!((what.skipped.len(), what.stops.len()), want, "{text}");
+        for s in what.skipped.iter().chain(&what.stops) {
+            assert_eq!(s.path, ["sets", "0", "slot_links", "slot8"], "{text}");
+        }
+        assert_eq!(after == read(&text), want.0 == 0, "{text}");
+    }
+    // Each set by its own paths.
+    let text = "[[sets]]\nid = \"a\"\nslot8 = \"p\"\n[[sets]]\nid = \"b\"\nslot_links.slot8 = 5\n";
+    let (_, what) = cleaned(text);
+    assert_eq!((what.skipped.len(), what.stops.len()), (1, 0), "{what:?}");
 }
 
 fn export_mode() -> ExportMode {

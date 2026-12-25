@@ -1490,30 +1490,25 @@ pub fn json_issues(m: &AppModel, entry_ids: &[&str]) -> JsonIssues {
     for i in set_asks(m).iter().cloned() {
         place(i, false);
     }
-    // Note RG2: never a block, but the file does not get the entry shown.
-    for v in views
-        .iter()
-        .filter(|v| v.linked.values().any(|l| l.broken.is_some()))
-    {
-        let gone = v
-            .linked
-            .iter()
-            .filter_map(|(n, l)| Some((n, l.broken.as_ref()?)));
-        for (n, why) in gone {
-            place(
-                issue(
-                    v,
-                    format!("{}: left out of the JSON: slot {n}: {why}", v.id),
-                    format!(
-                        "remove slot{n} and its line in [sets.slot_links], or name in that line a texture the export \
-                         writes"
-                    ),
-                ),
-                false,
-            );
-        }
+    for i in views.iter().flat_map(broken_links) {
+        place(i, false);
     }
     out
+}
+
+/// Note RG2: the slots of `v` whose texture is not written. The window never blocks on one, but the file doesn't get the
+/// set's entry; a command is stopped (Note PX).
+pub(super) fn broken_links(v: &SetView) -> impl Iterator<Item = ExportIssue> + '_ {
+    v.linked.iter().filter_map(move |(n, l)| {
+        let why = l.broken.as_ref()?;
+        Some(issue(
+            v,
+            format!("{}: left out of the JSON: slot {n}: {why}", v.id),
+            format!(
+                "remove slot{n} and its line in [sets.slot_links], or name in that line a texture the export writes"
+            ),
+        ))
+    })
 }
 
 #[cfg(test)]

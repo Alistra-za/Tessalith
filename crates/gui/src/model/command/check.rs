@@ -1,7 +1,9 @@
 //! What stops an `sdc export`, each with what to change in which file (Note PX). It asks what the window asks before its
 //! Export, and what the window only finds out by the files an export leaves out.
 use super::super::items::{alpha_asked, Decision, ItemStatus};
-use super::super::pbr_export::{export_asks, export_blocks, ExportIssue, ON_SKIN_CARD};
+use super::super::pbr_export::{
+    broken_links, export_asks, export_blocks, ExportIssue, ON_SKIN_CARD,
+};
 use super::super::review::{REVIEW_NOTHING, REVIEW_PLANNING};
 use super::super::sets::views;
 use super::super::target_mod::{overlaps, resolve_review_directory};
@@ -216,6 +218,9 @@ fn plan_failure(m: &AppModel) -> Issue {
 
 fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
     let mut out: Vec<Issue> = export_blocks(m).iter().map(of_model).collect();
+    let views = views(m);
+    let in_run = views.iter().filter(|v| m.view_in_run(v));
+    out.extend(in_run.flat_map(broken_links).map(|i| of_model(&i)));
     if m.inputs_unsettled() {
         out.push(general(
             "The sets changed while planning: two outputs may share one path",
