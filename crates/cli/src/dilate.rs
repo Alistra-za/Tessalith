@@ -1,8 +1,8 @@
 //! `sdc dilate`: fills the texels outside a `_matid` or `_uvmask` mask by push-pull, keeping the masked texels as
 //! they are (Note IB).
 use crate::args::{DilateArgs, DilateKind};
+use crate::files::{self, encode_png};
 use crate::not_written::{existing, Claims, OVERWRITE_HINT};
-use crate::uv::glob;
 use engine::api::EngineError;
 use engine::config::{Category, Subtype, Target};
 use engine::presets::{AlphaContent, PresetRegistry};
@@ -46,90 +46,13 @@ fn is_image(p: &Path) -> bool {
     })
 }
 
-/// The images in `dir` (and below it with `recursive`).
-fn images_in(dir: &Path, recursive: bool, out: &mut BTreeSet<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in rd.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            if recursive {
-                images_in(&p, true, out);
-            }
-        } else if is_image(&p) {
-            out.insert(p);
-        }
-    }
-}
-
-/// Walks `rest` (path components, some with `*` or `?`) below `base`.
-fn walk(base: PathBuf, rest: &[std::ffi::OsString], out: &mut Vec<PathBuf>) {
-    let Some((first, tail)) = rest.split_first() else {
-        if base.exists() {
-            out.push(base);
-        }
-        return;
-    };
-    let name = first.to_string_lossy().to_ascii_lowercase();
-    if !name.contains(['*', '?']) {
-        let p = base.join(first);
-        if p.exists() {
-            walk(p, tail, out);
-        }
-        return;
-    }
-    let Ok(rd) = std::fs::read_dir(&base) else {
-        return;
-    };
-    for e in rd.flatten() {
-        if glob(&name, &e.file_name().to_string_lossy().to_ascii_lowercase()) {
-            walk(e.path(), tail, out);
-        }
-    }
-}
-
 /// The input images a PATTERN names: a file, a folder, or a glob on disk; skipped names removed.
 /// Returns whether the pattern matched any image.
 fn expand(pat: &str, recursive: bool, out: &mut BTreeSet<PathBuf>) -> bool {
-    let path = Path::new(pat);
-    let mut hits = vec![];
-    let root = if path.exists() {
-        hits.push(path.to_path_buf());
-        path.to_path_buf()
-    } else {
-        let comps: Vec<_> = path.components().collect();
-        let k = comps
-            .iter()
-            .position(|c| c.as_os_str().to_string_lossy().contains(['*', '?']))
-            .unwrap_or(comps.len());
-        let base: PathBuf = comps[..k].iter().collect();
-        let base = if base.as_os_str().is_empty() {
-            PathBuf::from(".")
-        } else {
-            base
-        };
-        let rest: Vec<_> = comps[k..]
-            .iter()
-            .map(|c| c.as_os_str().to_owned())
-            .collect();
-        walk(base.clone(), &rest, &mut hits);
-        base
-    };
-    let mut found = BTreeSet::new();
-    for h in hits {
-        if h.is_dir() {
-            images_in(&h, recursive, &mut found);
-        } else if is_image(&h) {
-            found.insert(h);
-        }
-    }
-    let kept: Vec<_> = found
-        .into_iter()
-        .filter(|p| !is_skipped(p, &root))
-        .collect();
-    let any = !kept.is_empty();
-    out.extend(kept);
+    let (root, mut found) = files::expand(pat, recursive, &is_image);
+    found.retain(|p| !is_skipped(p, &root));
+    let any = !found.is_empty();
+    out.extend(found);
     any
 }
 
@@ -209,9 +132,10 @@ fn valid_of(mask: &engine::image::Rgba32F, uv: bool) -> Vec<bool> {
         .collect()
 }
 
-fn encode_png(codes: &[u16], w: u32, h: u32, channels: u8, depth: u8) -> Result<Vec<u8>, String> {
-    use image::{ExtendedColorType as E, ImageEncoder};
-    let ct = match (channels, depth) {
+/// The PNG colour type of `channels` samples of `depth` bits.
+fn png_type(channels: u8, depth: u8) -> Result<image::ExtendedColorType, String> {
+    use image::ExtendedColorType as E;
+    Ok(match (channels, depth) {
         (1, 8) => E::L8,
         (2, 8) => E::La8,
         (3, 8) => E::Rgb8,
@@ -225,17 +149,7 @@ fn encode_png(codes: &[u16], w: u32, h: u32, channels: u8, depth: u8) -> Result<
                 "{channels} channels at {depth} bits is not handled"
             ))
         }
-    };
-    let bytes: Vec<u8> = if depth == 8 {
-        codes.iter().map(|&c| c as u8).collect()
-    } else {
-        codes.iter().flat_map(|c| c.to_ne_bytes()).collect()
-    };
-    let mut out = vec![];
-    image::codecs::png::PngEncoder::new(&mut out)
-        .write_image(&bytes, w, h, ct)
-        .map_err(|e| e.to_string())?;
-    Ok(out)
+    })
 }
 
 /// Where the filled copy of `src` goes: `<stem>.png` in `--out`, or in a `dilated` folder beside the input.
@@ -248,6 +162,36 @@ fn dest_of(src: &Path, a: &DilateArgs) -> PathBuf {
         "{}.png",
         src.file_stem().unwrap_or_default().to_string_lossy()
     ))
+}
+
+/// What `dest` holds that `src` must not write over, looked at before the encode: `Ok(Some)` is a file kept without
+/// `--overwrite`, `Err((code, message))` what `--overwrite` would not change. `inputs` are the run's, canonicalized.
+pub fn kept_at(
+    src: &Path,
+    dest: &Path,
+    overwrite: bool,
+    inputs: &HashSet<PathBuf>,
+) -> Result<Option<NotWritten>, (i32, String)> {
+    // A folder at the output is a write failure (spec C4, FS-C3), not a file to retry with `--overwrite`.
+    if dest.is_dir() {
+        return Err((
+            3,
+            format!("{}: {} is a folder", dest.display(), dest.display()),
+        ));
+    }
+    // Note HS10: no output replaces any input of the run (or the explicit mask), `--overwrite` or not. Before the
+    // exists check, so such an output is never offered `--overwrite` (Note NW6).
+    if std::fs::canonicalize(dest).is_ok_and(|d| inputs.contains(&d)) {
+        return Err((
+            1,
+            format!(
+                "{}: the output {} would replace an input of this run",
+                src.display(),
+                dest.display()
+            ),
+        ));
+    }
+    Ok((dest.exists() && !overwrite).then(|| existing(dest)))
 }
 
 /// Publish an encoded image at `dest` (spec C4). `first` is what `dest` held before the encode. A file that appeared
@@ -280,7 +224,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Test seam: run `f` in `process` after the destination was observed and before the image is encoded.
+/// Test seam: run `f` in `process` (and `sdc png`'s `write`) after the destination was observed and before the image is
+/// encoded.
 #[cfg(test)]
 #[must_use = "the hook is removed when this guard drops"]
 pub struct EncodeHook;
@@ -304,7 +249,7 @@ thread_local! {
     static PIXEL_COPIES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-fn encode_start() {
+pub fn encode_start() {
     #[cfg(test)]
     ENCODE_START.with(|h| {
         if let Some(f) = &*h.borrow() {
@@ -370,23 +315,8 @@ fn process(
     });
     let valid = valid_of(&mask, uv);
     let dest = dest_of(src, a);
-    // A folder at the output is a write failure (spec C4, FS-C3), not a file to retry with `--overwrite`.
-    if dest.is_dir() {
-        return Err((
-            3,
-            format!("{}: {} is a folder", dest.display(), dest.display()),
-        ));
-    }
-    // Note HS10: no output replaces any input of the run (or the explicit mask), `--overwrite` or not. Before the
-    // exists check, so such an output is never offered `--overwrite` (Note NW6).
-    if std::fs::canonicalize(&dest).is_ok_and(|d| inputs.contains(&d)) {
-        return Err(skip(format!(
-            "the output {} would replace an input of this run",
-            dest.display()
-        )));
-    }
-    if dest.exists() && !a.overwrite {
-        return Ok(Done::Kept(existing(&dest)));
+    if let Some(nw) = kept_at(src, &dest, a.overwrite, inputs)? {
+        return Ok(Done::Kept(nw));
     }
     // Looked at once, before the encode: what `write_output` judges the file against (spec C4, review r2 I2).
     let first = publish::observe(&dest);
@@ -454,14 +384,14 @@ fn process(
             _ => codes.extend(p.map(code)),
         }
     }
-    let bytes = encode_png(
-        &codes,
-        work.width,
-        work.height,
-        info.channels,
-        info.bit_depth,
-    )
-    .map_err(|e| (3, format!("{}: {e}", dest.display())))?;
+    let samples: Vec<u8> = if info.bit_depth == 8 {
+        codes.iter().map(|&c| c as u8).collect()
+    } else {
+        codes.iter().flat_map(|c| c.to_ne_bytes()).collect()
+    };
+    let bytes = png_type(info.channels, info.bit_depth)
+        .and_then(|ct| encode_png(&samples, work.width, work.height, ct))
+        .map_err(|e| (3, format!("{}: {e}", dest.display())))?;
     if let Some(nw) = write_output(&dest, &bytes, a.overwrite, first).map_err(|e| (3, e))? {
         return Ok(Done::Kept(nw));
     }

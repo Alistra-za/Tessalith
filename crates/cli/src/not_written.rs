@@ -31,7 +31,7 @@ pub fn section<'a>(list: &'a [NotWritten], hint: &str, max: usize) -> (String, V
     (t, shown.iter().map(|nw| &*nw.path).collect())
 }
 
-/// The last line of the section for `uv`, `dilate` and `cubemap-marker`, whose one flag replaces what they kept.
+/// The last line of the section for `uv`, `dilate`, `png` and `cubemap-marker`, whose one flag replaces what they kept.
 pub const OVERWRITE_HINT: &str = "run again with --overwrite";
 
 /// A file a command left alone because it was already there and the command was not told to replace it (its early
@@ -45,7 +45,7 @@ pub fn existing(path: &Path) -> NotWritten {
     }
 }
 
-/// Which input holds each output path of a `dilate` or `uv` run, under the engine's `publish::path_key` (absolute,
+/// Which input holds each output path of a `dilate`, `uv` or `png` run, under the engine's `publish::path_key` (absolute,
 /// `/` for `\`, case folded conservatively: it may join names a disk keeps apart; FS-C28 amended): two inputs must not
 /// write one file on a case-insensitive disk, and a refusal protects every case or separator alias of its destination
 /// for the rest of the run (FS-C25). These claims only block: where the fold over-matches, a distinct file is left

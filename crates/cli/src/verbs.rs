@@ -53,7 +53,7 @@ fn carries_alpha(f: DdsPixelFormat) -> bool {
 }
 
 /// `("Bc7", Some(false))`: the format's name and, where it has one, its `_SRGB` tag.
-fn format_name(f: DdsPixelFormat) -> (String, Option<bool>) {
+pub(crate) fn format_name(f: DdsPixelFormat) -> (String, Option<bool>) {
     match serde_json::to_value(f) {
         Ok(Value::String(s)) => (s, None),
         Ok(Value::Object(m)) => m.into_iter().next().map_or_else(

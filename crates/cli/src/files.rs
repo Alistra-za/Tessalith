@@ -1,0 +1,126 @@
+//! Shared by the commands that write images (`uv`, `dilate`, `png`): the files a PATTERN names, the output folder below
+//! `--out`, and the PNG bytes.
+use crate::uv::glob;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+/// The files in `dir` (and below it with `recursive`) that `wanted` takes.
+fn files_in(
+    dir: &Path,
+    recursive: bool,
+    wanted: &dyn Fn(&Path) -> bool,
+    out: &mut BTreeSet<PathBuf>,
+) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if recursive {
+                files_in(&p, true, wanted, out);
+            }
+        } else if wanted(&p) {
+            out.insert(p);
+        }
+    }
+}
+
+/// Walks `rest` (path components, some with `*` or `?`) below `base`.
+fn walk(base: PathBuf, rest: &[std::ffi::OsString], out: &mut Vec<PathBuf>) {
+    let Some((first, tail)) = rest.split_first() else {
+        if base.exists() {
+            out.push(base);
+        }
+        return;
+    };
+    let name = first.to_string_lossy().to_ascii_lowercase();
+    if !name.contains(['*', '?']) {
+        let p = base.join(first);
+        if p.exists() {
+            walk(p, tail, out);
+        }
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(&base) else {
+        return;
+    };
+    for e in rd.flatten() {
+        if glob(&name, &e.file_name().to_string_lossy().to_ascii_lowercase()) {
+            walk(e.path(), tail, out);
+        }
+    }
+}
+
+/// The files a PATTERN (a file, a folder, or a glob on disk) names that `wanted` takes, and the pattern's root: the
+/// file or folder itself, or the folders of a glob before its first `*` or `?`.
+pub fn expand(
+    pat: &str,
+    recursive: bool,
+    wanted: &dyn Fn(&Path) -> bool,
+) -> (PathBuf, BTreeSet<PathBuf>) {
+    let path = Path::new(pat);
+    let mut hits = vec![];
+    let root = if path.exists() {
+        hits.push(path.to_path_buf());
+        path.to_path_buf()
+    } else {
+        let comps: Vec<_> = path.components().collect();
+        let k = comps
+            .iter()
+            .position(|c| c.as_os_str().to_string_lossy().contains(['*', '?']))
+            .unwrap_or(comps.len());
+        let base: PathBuf = comps[..k].iter().collect();
+        let base = if base.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            base
+        };
+        let rest: Vec<_> = comps[k..]
+            .iter()
+            .map(|c| c.as_os_str().to_owned())
+            .collect();
+        walk(base.clone(), &rest, &mut hits);
+        base
+    };
+    let mut found = BTreeSet::new();
+    for h in hits {
+        if h.is_dir() {
+            files_in(&h, recursive, wanted, &mut found);
+        } else if wanted(&h) {
+            found.insert(h);
+        }
+    }
+    (root, found)
+}
+
+/// `root` with the folders `parts` below it. One that is there as a link (symlink or junction) is refused: the publish
+/// step checks only the destination entry, so it would follow the link out of `root` (Note NW6).
+pub fn below(
+    root: &Path,
+    parts: impl IntoIterator<Item = impl AsRef<Path>>,
+) -> Result<PathBuf, String> {
+    let mut dir = root.to_path_buf();
+    for part in parts {
+        dir.push(part);
+        if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!("{} is a link", dir.display()));
+        }
+    }
+    Ok(dir)
+}
+
+/// A PNG of `bytes` (samples in native byte order), with no gamma or profile chunk.
+pub fn encode_png(
+    bytes: &[u8],
+    w: u32,
+    h: u32,
+    ct: image::ExtendedColorType,
+) -> Result<Vec<u8>, String> {
+    use image::ImageEncoder;
+    let mut out = vec![];
+    image::codecs::png::PngEncoder::new(&mut out)
+        .write_image(bytes, w, h, ct)
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}

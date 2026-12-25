@@ -557,15 +557,6 @@ fn paint(mask: &[bool], w: u32, l: u32, pad: u32) -> Image {
 
 // ---- the command ----
 
-fn png(img: &Image, w: u32, l: u32) -> Result<Vec<u8>, String> {
-    use image::ImageEncoder;
-    let mut out = vec![];
-    image::codecs::png::PngEncoder::new(&mut out)
-        .write_image(&img.pixels, w, l, image::ExtendedColorType::L8)
-        .map_err(|e| e.to_string())?;
-    Ok(out)
-}
-
 #[cfg(test)]
 thread_local! {
     /// Test seam: the texture whose `Meshes::shapes` fails, as a scan database query can.
@@ -618,19 +609,11 @@ pub fn run(a: UvArgs) -> Result<i32, EngineError> {
 
 /// Where a texture's mask goes: the folders of `segs` below `base`, under `out_root`. The texture path comes from a
 /// NIF, so the whole path (the pattern's folders too) is checked, and a part like `..` or `c:` is refused rather than
-/// written outside `--out`. A folder already under `out_root` that is a link (symlink or junction) is refused too: the
-/// publish step checks only the destination entry, so it would follow the link out (Note NW6).
+/// written outside `--out`. A folder already under `out_root` that is a link is refused too (`files::below`).
 fn mask_path(out_root: &Path, segs: &[&str], base: usize, stem: &str) -> Result<PathBuf, String> {
     let name = format!("{stem}_uvmask.png");
     vfs::archive::safe_rel(&segs[..segs.len() - 1].join("/"), &name).map_err(|e| e.to_string())?;
-    let mut dir = out_root.to_path_buf();
-    for part in &segs[base..segs.len() - 1] {
-        dir.push(part);
-        if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(format!("{} is a link", dir.display()));
-        }
-    }
-    Ok(dir.join(name))
+    Ok(crate::files::below(out_root, &segs[base..segs.len() - 1])?.join(name))
 }
 
 /// The run itself; `kept` fills as it goes, so a failure part way leaves the refusals so far in it.
@@ -737,7 +720,7 @@ fn collect(a: UvArgs, kept: &mut Vec<NotWritten>) -> Result<i32, EngineError> {
         }
         let img = paint(&mask, w, l, pad);
         // A write failure is this texture's (exit 3); the rest are still written, as `sdc dilate` does.
-        let written = png(&img, w, l)
+        let written = crate::files::encode_png(&img.pixels, w, l, image::ExtendedColorType::L8)
             .and_then(|bytes| crate::dilate::write_output(&dest, &bytes, a.overwrite, first));
         match written {
             Ok(None) => claims.wrote(&dest, src),
