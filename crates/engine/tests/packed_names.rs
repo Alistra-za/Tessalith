@@ -763,6 +763,32 @@ fn a_refused_output_is_no_size_reference() {
     }
 }
 
+/// The same for a recipe that fails for its sources' shapes, in a project without set edits. A pre-packed `_rmaos` that is
+/// kept beside it is the one map in slot 6.
+#[test]
+fn a_failed_recipe_is_no_size_reference() {
+    for (prepacked, side) in [(false, 32), (true, 16)] {
+        let toml = "[files.\"a/rock.png\"]\nresize = \"half\"\nresize_relative_to = \"slot6\"\nresize_floor = 4\n\
+                    [files.\"a/rock_rmaos\"]\npacking.prefer = \"raw\"\n";
+        let d = project(&[("a/rock.png", 10)], toml);
+        let mut maps = vec![("rock_roughness.png", 16, 16), ("rock_ao.png", 64, 32)];
+        if prepacked {
+            maps.push(("rock_rmaos.png", 32, 32));
+        }
+        for (f, w, h) in maps {
+            let at = d.path().join("in/a").join(f);
+            image::RgbImage::from_pixel(w, h, image::Rgb([90, 90, 90]))
+                .save(at)
+                .unwrap();
+        }
+        let (p, _) = plan_events(request(&d, Target::Cs, &[]));
+        convert_but(p, 1);
+        let dds = std::fs::read(d.path().join("out/a/rock.dds")).unwrap();
+        let dds = engine::dds::read_dds(&dds).unwrap();
+        assert_eq!((dds.width, dds.height), (side, side), "{prepacked}");
+    }
+}
+
 /// A refused output's first source can be a map of the set it is shared from. Catches the output taken for that set's own
 /// `_rmaos`, so that its shader misses no map.
 #[test]
