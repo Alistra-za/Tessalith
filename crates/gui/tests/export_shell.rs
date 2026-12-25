@@ -2458,7 +2458,7 @@ fn a_deferred_click_on_a_pending_plan_never_survives_a_dialog() {
 }
 
 /// `link` becomes a directory junction (Windows; a symlink elsewhere) to `target`. Neither needs admin rights.
-fn dir_link(link: &std::path::Path, target: &std::path::Path) {
+pub(crate) fn dir_link(link: &std::path::Path, target: &std::path::Path) {
     try_dir_link(link, target).unwrap();
 }
 

@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use support::*;
 
 /// One kind of file, and a project whose export writes one.
-struct Case {
-    kind: FileKind,
-    set: Option<&'static str>,
-    open: fn(&Path) -> AppModel,
-    path: fn(&AppModel) -> PathBuf,
+pub(crate) struct Case {
+    pub(crate) kind: FileKind,
+    pub(crate) set: Option<&'static str>,
+    pub(crate) open: fn(&Path) -> AppModel,
+    pub(crate) path: fn(&AppModel) -> PathBuf,
     /// An edit that gives the file another text.
     change: fn(&mut AppModel),
 }
@@ -34,7 +34,7 @@ fn xpmf(dir: &Path) -> AppModel {
     m
 }
 
-const CASES: [Case; 7] = [
+pub(crate) const CASES: [Case; 7] = [
     Case {
         kind: FileKind::PgPatcher,
         set: None,
@@ -95,7 +95,7 @@ const CASES: [Case; 7] = [
     },
 ];
 
-fn export(m: &mut AppModel) {
+pub(crate) fn export(m: &mut AppModel) {
     idle_long(m);
     export_through(m);
     assert!(

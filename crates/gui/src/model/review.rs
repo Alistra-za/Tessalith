@@ -72,6 +72,8 @@ pub struct Review {
 
 /// Note NW8: the gate's reason while a plan runs.
 pub const REVIEW_PLANNING: &str = "Planning…";
+/// Note RJ7: the gate's reason for a folder with no texture and no JSON to write.
+pub const REVIEW_NOTHING: &str = "Nothing to export";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsonKind {
@@ -109,21 +111,35 @@ pub struct JsonLine {
 
 /// What is at `path` against the hash recorded for Tessalith's last write there.
 pub fn disk_state(path: &Path, recorded: Option<&str>) -> DiskState {
-    match std::fs::read(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => DiskState::New,
-        Err(_) => DiskState::Unreadable,
-        Ok(b) if recorded == Some(engine::publish::sha256_hex(&b).as_str()) => DiskState::Ours,
-        Ok(_) => DiskState::Edited,
-    }
+    look_at(path, recorded, false).0
 }
 
 /// The state Review shows for a JSON row (FS-C50): `Link` when `link` (the entry itself, `engine::publish::link_at`,
 /// asked by the caller), else `disk_state`. The link check comes first, so a dangling link is never `New`.
 pub fn row_state(path: &Path, recorded: Option<&str>, link: bool) -> DiskState {
+    look_at(path, recorded, link).0
+}
+
+/// `row_state` with the hash of the bytes it judged, from the same read: an approval names them (Note PX).
+pub(super) fn look_at(
+    path: &Path,
+    recorded: Option<&str>,
+    link: bool,
+) -> (DiskState, Option<String>) {
     if link {
-        DiskState::Link
-    } else {
-        disk_state(path, recorded)
+        return (DiskState::Link, None);
+    }
+    match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (DiskState::New, None),
+        Err(_) => (DiskState::Unreadable, None),
+        Ok(b) => {
+            let sha = engine::publish::sha256_hex(&b);
+            let state = match recorded == Some(sha.as_str()) {
+                true => DiskState::Ours,
+                false => DiskState::Edited,
+            };
+            (state, Some(sha))
+        }
     }
 }
 
@@ -1607,7 +1623,7 @@ impl AppModel {
             }
             if !self.nif_rows_written() {
                 let none = match self.nif_due.open {
-                    true => "Nothing to export",
+                    true => REVIEW_NOTHING,
                     false => "Open a folder first",
                 };
                 return Err(self.nif_due.unread.unwrap_or(none).into());
@@ -1627,7 +1643,7 @@ impl AppModel {
             && unanswered().is_empty()
             && !self.json_due()
         {
-            return Err(nif.unread.unwrap_or("Nothing to export").into());
+            return Err(nif.unread.unwrap_or(REVIEW_NOTHING).into());
         }
         // Note FB1: never write to a folder nobody chose (the `sdc-out` fallback is only a name).
         if self.export_folder_chosen().is_none() {

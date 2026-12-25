@@ -9,6 +9,7 @@ pub mod bulk;
 pub mod checks;
 pub mod cm_json;
 pub mod code_text;
+pub mod command;
 pub mod cs_pbr;
 pub mod cs_pbr_export;
 pub mod cs_skin_json;

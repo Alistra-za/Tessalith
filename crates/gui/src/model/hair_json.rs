@@ -328,6 +328,22 @@ impl PendingHair {
         rows.filter_map(|r| data_rel(&self.root, &r.json)).collect()
     }
 
+    /// Each JSON the export can write as far as the disk tells before the run, with its set (Note PX): those Review lists,
+    /// and that of each normal on disk with a packed flow, one only the manifest names included. A normal that can't be
+    /// read counts, since the run can still read it.
+    pub(super) fn foreseen(&self) -> Vec<(Option<String>, PathBuf)> {
+        let entries = Manifest::at(&self.manifest_root).read().unwrap_or_default();
+        let recorded = self.recorded_packed(&entries);
+        let packed = |r: &HairRow| {
+            let on_disk = self.on_disk(&entries, &r.normal);
+            matches!(on_disk, Ok(Some(Subtype::HairNormalFlow)) | Err(_))
+        };
+        let rows = self.rows.iter().chain(&recorded);
+        rows.filter(|r| r.expected || packed(r))
+            .map(|r| (r.set.as_deref().map(str::to_owned), r.json.clone()))
+            .collect()
+    }
+
     /// Packed normals the manifest records that no row names: one the run found after Review, or one an earlier export
     /// left beside a set that has no flow any more. Not one that another record of the same file (a name that differs only
     /// in case) calls another type with the same bytes: the hash cannot tell which of the two was written last.

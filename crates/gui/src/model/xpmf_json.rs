@@ -489,9 +489,34 @@ fn vanilla_keeps(m: &AppModel, v: &SetView) -> bool {
         })
 }
 
+/// The other landscape sets with a profile whose file name is `name`, `e`'s. Sets that are not landscape write nothing,
+/// so they cannot clash (M2).
+pub(super) fn name_clashes<'a>(
+    vs: &[SetView],
+    entries: &'a [SetEntry],
+    e: &SetEntry,
+    name: &str,
+) -> Vec<&'a str> {
+    let landscape = |id: &str| {
+        vs.iter()
+            .any(|v| same_id(&v.id, id) && !v.members.is_empty() && is_landscape(v))
+    };
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(i, o)| {
+            o.xpmf.is_some()
+                && !same_id(&o.id, &e.id)
+                && !entries[..*i].iter().any(|x| same_id(&x.id, &o.id))
+                && file_name(&o.id).is_ok_and(|n| n == name)
+                && landscape(&o.id)
+        })
+        .map(|(_, o)| o.id.as_str())
+        .collect()
+}
+
 /// What refuses a built profile `doc` of `e` (M1; `prepare` and the card both ask): a file name that folds like another
-/// landscape set's, then the schema. `Ok` is the file's text. Sets that are not landscape write nothing, so they
-/// cannot clash (M2).
+/// landscape set's, then the schema. `Ok` is the file's text.
 fn refusal(
     vs: &[SetView],
     entries: &[SetEntry],
@@ -500,22 +525,7 @@ fn refusal(
 ) -> Result<String, String> {
     let name =
         file_name(&e.id).map_err(|why| format!("{}: XPMF profile not written: {why}", e.id))?;
-    let landscape = |id: &str| {
-        vs.iter()
-            .any(|v| same_id(&v.id, id) && !v.members.is_empty() && is_landscape(v))
-    };
-    let others: Vec<&str> = entries
-        .iter()
-        .enumerate()
-        .filter(|(i, o)| {
-            o.xpmf.is_some()
-                && !same_id(&o.id, &e.id)
-                && !entries[..*i].iter().any(|x| same_id(&x.id, &o.id))
-                && file_name(&o.id).as_ref() == Ok(&name)
-                && landscape(&o.id)
-        })
-        .map(|(_, o)| o.id.as_str())
-        .collect();
+    let others = name_clashes(vs, entries, e, &name);
     if !others.is_empty() {
         return Err(format!(
             "{}: XPMF profile not written: {name} is also the file of {}",

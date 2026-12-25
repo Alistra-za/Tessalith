@@ -390,7 +390,13 @@ pub fn malformed_colours(s: &Settings) -> impl Iterator<Item = &'static str> + '
 
 /// Warnings that are never "corrected" (owner, 2026-10-09; F1 DECISIONS V4).
 pub fn pitfalls(s: &Settings, derived: &str) -> Vec<String> {
-    let mut out = vec![];
+    let all = pitfalls_and_keys(s, derived).into_iter();
+    all.map(|(text, _)| text).collect()
+}
+
+/// `pitfalls`, each with what to change in the set's `[[sets]]` table to end it (Note PX).
+pub fn pitfalls_and_keys(s: &Settings, derived: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
     // PGPatcher takes the prefix from whichever match hits, so matches that disagree split the outputs. A rename
     // names the set's own files, but a slot it leaves empty still comes from that prefix (HJ3).
     let mut prefixes: Vec<String> = active_matches(s, derived)
@@ -399,21 +405,24 @@ pub fn pitfalls(s: &Settings, derived: &str) -> Vec<String> {
         .collect();
     prefixes.dedup();
     if prefixes.len() > 1 {
-        out.push(
+        out.push((
             "match slots point at different textures; the entry applies to whichever hits first; edit the match \
              paths so they point at the same texture"
                 .into(),
-        );
+            "correct match1 to match8, so that all name the same texture".into(),
+        ));
     }
     // DECISIONS AN6: PGPatcher applies slotN after the locks, so a slot command undoes the lock.
     for n in (1..=8u8).filter(|n| pgp_locked(s, *n) && s.contains_key(&format!("slot{n}"))) {
-        out.push(format!(
-            "slot{n} overrides the lock (PGPatcher applies slotN last)"
+        out.push((
+            format!("slot{n} overrides the lock (PGPatcher applies slotN last)"),
+            format!("remove slot{n} or {}", lock_key(n).unwrap_or_default()),
         ));
     }
     if matches_nothing(s, derived) {
-        out.push(format!(
-            "{NO_MATCH}, so it is left out of the PGPatcher JSON"
+        out.push((
+            format!("{NO_MATCH}, so it is left out of the PGPatcher JSON"),
+            "set match1 to the diffuse path of the meshes, or path_contains".into(),
         ));
     }
     let on = |k: &str| s.get(k).is_some_and(|v| v.as_bool() == Some(true));
@@ -422,23 +431,29 @@ pub fn pitfalls(s: &Settings, derived: &str) -> Vec<String> {
             .iter()
             .any(|k| s.get(*k).is_some_and(|v| *v != json!(false)))
         {
-            out.push("Delete wins; the other alpha keys of this entry do nothing".into());
+            out.push((
+                "Delete wins; the other alpha keys of this entry do nothing".into(),
+                "remove alphaprop_delete, or alphaprop_flags, alphaprop_thresh and alphaprop_create"
+                    .into(),
+            ));
         }
     } else if (s.contains_key("alphaprop_flags") || s.contains_key("alphaprop_thresh"))
         && !on("alphaprop_create")
     {
-        out.push(
+        out.push((
             "alphaprop_flags and alphaprop_thresh: only changes shapes that already have an NiAlphaProperty; turn on \
              Create NiAlphaProperty if missing to add one to shapes without"
                 .into(),
-        );
+            "set alphaprop_create = true to add the property to shapes without one".into(),
+        ));
     }
     if let Some(v) = text(s, "match8") {
         if strip_ext(&v.to_lowercase()).ends_with("_s") {
-            out.push(
+            out.push((
                 "match8 does not strip _s (its list is the old backlight one); use match7 for a subsurface map"
                     .into(),
-            );
+                "name the file in match7 and remove match8".into(),
+            ));
         }
     }
     out

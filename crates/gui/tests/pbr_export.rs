@@ -243,7 +243,10 @@ fn fuzz_texture_row_and_a_filled_slot() {
     s.insert("fuzz.texture".into(), json!(true));
     assert_eq!(
         missing_texture_texts("a/b", &s, |_| false),
-        vec!["a/b: fuzz texture is on but the set has no fuzz texture (_f)".to_string()]
+        vec![(
+            "a/b: fuzz texture is on but the set has no fuzz texture (_f)".to_string(),
+            "fuzz.texture"
+        )]
     );
     assert!(missing_texture_texts("a/b", &s, |k| k == SlotKind::Fuzz).is_empty());
 }

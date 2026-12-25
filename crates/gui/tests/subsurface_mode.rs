@@ -338,7 +338,7 @@ fn foliage_without_an_s_texture_blocks_the_export() {
     let on = s(&[("subsurface_foliage", json!(true))]);
     let t = missing_texture_texts("a/b", &on, |_| false);
     assert_eq!(t.len(), 1);
-    assert!(t[0].contains("subsurface foliage"));
+    assert!(t[0].0.contains("subsurface foliage"));
     assert!(missing_texture_texts("a/b", &on, |k| k == SlotKind::Subsurface).is_empty());
     // Hair blocks the Subsurface feature, so no texture is asked for.
     let hair = s(&[("subsurface_foliage", json!(true)), ("hair", json!(true))]);

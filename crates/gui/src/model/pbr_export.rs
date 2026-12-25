@@ -10,8 +10,8 @@ use super::sets::{
 use super::txst_map::{record_entries, slot_path_key};
 use super::{AppModel, SetTarget, TextureItem};
 use crate::pgp::prefix::{
-    check_file_name, check_json_path, default_prefix, matches_nothing, output_rel, pitfalls,
-    subsurface_pitfalls,
+    check_file_name, check_json_path, default_prefix, matches_nothing, output_rel,
+    pitfalls_and_keys, subsurface_pitfalls,
 };
 use crate::pgp::settings::{blocked_by, feature_key, feature_on, Feature, Settings, FEATURE_KEYS};
 use crate::pgp::validate::validate;
@@ -33,23 +33,34 @@ pub struct ExportIssue {
     pub text: String,
     /// Note FC3: the Problems row's action (P13 `Fix path`, P26 `Turn {feature} off`).
     pub fix: Option<Fix>,
+    /// Note PX: where in `sdc-project.toml` and what to change there, for `sdc export`.
+    pub toml: String,
+    /// The other set of a clash.
+    pub other: Option<String>,
 }
 
-fn issue(v: &SetView, text: String) -> ExportIssue {
+fn issue(v: &SetView, text: String, toml: impl std::fmt::Display) -> ExportIssue {
     ExportIssue {
         set_id: v.id.clone(),
         set_key: v.key.clone(),
         text,
         fix: None,
+        toml: format!(
+            "in the [[sets]] table with id = {:?} (add it if there is none), {toml}",
+            v.id
+        ),
+        other: None,
     }
 }
 
-fn general(text: String) -> ExportIssue {
+fn general(text: String, toml: &str) -> ExportIssue {
     ExportIssue {
         set_id: String::new(),
         set_key: String::new(),
         text,
         fix: None,
+        toml: toml.into(),
+        other: None,
     }
 }
 
@@ -418,16 +429,18 @@ fn clash(v: &SetView, a: SlotKind, b: SlotKind) -> bool {
     json_keeps_fill(v, a) && json_keeps_fill(v, b)
 }
 
-/// The "feature is on but its texture is missing" blocks of one PBR set; `has` says whether a slot is filled.
+/// The "feature is on but its texture is missing" blocks of one PBR set, each with the setting that is on; `has` says
+/// whether a slot is filled.
 pub fn missing_texture_texts(
     id: &str,
     s: &Settings,
     has: impl Fn(SlotKind) -> bool,
-) -> Vec<String> {
+) -> Vec<(String, &'static str)> {
     let mut out = vec![];
     for (f, slot, name, what) in NEEDS {
         if feature_on(s, f) && blocked_by(s, f).is_none() && !has(slot) {
-            out.push(format!("{id}: {name} is on but the set has no {what}"));
+            let text = format!("{id}: {name} is on but the set has no {what}");
+            out.push((text, feature_key(f)));
         }
     }
     // Foliage reads the same `_s` slot 8 as Standard (AG101).
@@ -435,24 +448,27 @@ pub fn missing_texture_texts(
         && blocked_by(s, Feature::Subsurface).is_none()
         && !has(SlotKind::Subsurface)
     {
-        out.push(format!(
-            "{id}: subsurface foliage is on but the set has no subsurface texture (_s)"
+        out.push((
+            format!("{id}: subsurface foliage is on but the set has no subsurface texture (_s)"),
+            crate::pgp::settings::FOLIAGE_KEY,
         ));
     }
     if feature_on(s, Feature::Multilayer)
         && s.get("coat_normal") == Some(&Value::Bool(true))
         && !has(SlotKind::Coat)
     {
-        out.push(format!(
-            "{id}: coat normal is on but the set has no coat normal texture (_cnr)"
+        out.push((
+            format!("{id}: coat normal is on but the set has no coat normal texture (_cnr)"),
+            "coat_normal",
         ));
     }
     if feature_on(s, Feature::Fuzz)
         && s.get("fuzz.texture") == Some(&Value::Bool(true))
         && !has(SlotKind::Fuzz)
     {
-        out.push(format!(
-            "{id}: fuzz texture is on but the set has no fuzz texture (_f)"
+        out.push((
+            format!("{id}: fuzz texture is on but the set has no fuzz texture (_f)"),
+            "fuzz.texture",
         ));
     }
     out
@@ -482,12 +498,16 @@ pub(super) fn drop_blocks(m: &AppModel) {
     m.whole_cache.take();
 }
 
+/// The end of a skin value's text, for the window alone.
+pub(super) const ON_SKIN_CARD: &str = " Fix it on the skin card.";
+
 fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
     let mut out = vec![];
-    // Note HL: an export folder picked after the target mod, or a hand-edited `target_mod`, still overlaps it.
+    // Note HL: an export folder picked after the target mod, or a hand-edited `target_mod`, still overlaps it. `sdc export`
+    // checks the folders it writes as they resolve on disk, before it reads one (`command::check`).
     let target = m.sets_doc.as_ref().and_then(|d| d.target_mod());
-    if target.is_some_and(|t| m.export_overlaps(&t)) {
-        out.push(general(super::target_mod::TARGET_IS_EXPORT.into()));
+    if m.export_mode.is_none() && target.is_some_and(|t| m.export_overlaps(&t)) {
+        out.push(general(super::target_mod::TARGET_IS_EXPORT.into(), ""));
     }
     // Note HF9: a set outside the run gates nothing; the project-wide checks below still block.
     for v in set_views(m).iter().filter(|v| m.view_in_run(v)) {
@@ -497,8 +517,9 @@ fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
                 out.push(issue(
                     v,
                     format!(
-                        "Skin value {k} is {why}; CS would reject the whole material file. Fix it on the skin card."
+                        "Skin value {k} is {why}; CS would reject the whole material file.{ON_SKIN_CARD}"
                     ),
+                    format!("in [sets.skin], correct {k} or remove it"),
                 ));
             }
         }
@@ -526,18 +547,25 @@ fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
                     .filter(|v| v.json && m.pgp_entry_wanted(v) && m.view_in_run(v))
                 {
                     for text in unresolved_texts(v, &views, &paths, m) {
-                        out.push(issue(v, text));
+                        out.push(issue(
+                            v,
+                            text,
+                            "take the slot out of [sets.borrow], or name a file for it with slot1 to slot8",
+                        ));
                     }
                 }
             }
             if let Some(why) = json_name_problem(&json_name(m)) {
-                out.push(general(why));
+                out.push(general(
+                    why,
+                    "in [project], set json_name to a file name without its .json",
+                ));
             }
             if let Err(errs) = validate(&document(&entries).to_value()) {
-                out.push(general(format!(
-                    "PGPatcher JSON does not validate: {}",
-                    errs[0]
-                )));
+                out.push(general(
+                    format!("PGPatcher JSON does not validate: {}", errs[0]),
+                    "correct the key it names, in the [[sets]] or [[pgp_sections]] table that has it",
+                ));
             }
         }
     }
@@ -567,18 +595,23 @@ fn unresolved_texts(
 /// errors. Export reads them for the sets in the run, and `prepare` for the entries it keeps from outside it (3b-F7).
 fn set_blocks(m: &AppModel, v: &SetView) -> Vec<ExportIssue> {
     let mut out = vec![];
+    const ONE_OF_TWO: &str =
+        "leave one of the two textures out: name its file in remove, or take its slot out of [sets.borrow]";
     if clash(v, SlotKind::Coat, SlotKind::Fuzz) {
-        out.push(issue(v, format!("{}: _cnr and _f both use slot 7", v.id)));
+        let text = format!("{}: _cnr and _f both use slot 7", v.id);
+        out.push(issue(v, text, ONE_OF_TWO));
     }
     if clash(v, SlotKind::Emissive, SlotKind::SkinSk) {
-        out.push(issue(v, format!("{}: _g and _sk both use slot 3", v.id)));
+        let text = format!("{}: _g and _sk both use slot 3", v.id);
+        out.push(issue(v, text, ONE_OF_TWO));
     }
     if m.target != Target::Cs || !v.json {
         return out;
     }
     let s = &v.settings;
-    for text in missing_texture_texts(&v.id, s, |k| has(v, k)) {
-        out.push(issue(v, text));
+    for (text, key) in missing_texture_texts(&v.id, s, |k| has(v, k)) {
+        let toml = format!("set {key} = false, or put the texture beside the set's others");
+        out.push(issue(v, text, toml));
     }
     for (f, _) in FEATURE_KEYS {
         if let Some(b) = feature_on(s, f).then(|| blocked_by(s, f)).flatten() {
@@ -590,25 +623,29 @@ fn set_blocks(m: &AppModel, v: &SetView) -> Vec<ExportIssue> {
                     feature_key(b).trim_end_matches("_on")
                 );
                 // P26, owner 2026-11-04 (Note FN5): the row offers to turn off either one.
+                let toml = format!(
+                    "set {} = false or {} = false",
+                    feature_key(f),
+                    feature_key(b)
+                );
                 out.push(ExportIssue {
                     fix: Some(Fix::FeatureClash(v.id.clone(), f, b)),
-                    ..issue(v, text)
+                    ..issue(v, text, toml)
                 });
             }
         }
     }
     // Note FC3 (P13): every path error starts with its field's key; the row goes to that field when it has a box
     // to focus, else it keeps Go to set.
-    let fix_path = |e: &str| {
-        let field = e.split_once(':').map_or(e, |(f, _)| f);
-        // `rename` has its box in the Advanced group, `match1`-`match8` theirs in the Match row.
-        crate::pgp::prefix::is_path_key(field)
-            .then(|| Fix::FixPath(SetTarget::view(v), field.to_string()))
-    };
     if let Some(e) = &v.prefix_error {
+        let field = e.split_once(':').map_or(e.as_str(), |(f, _)| f);
+        // `rename` has its box in the Advanced group, `match1`-`match8` theirs in the Match row.
+        let fix = crate::pgp::prefix::is_path_key(field)
+            .then(|| Fix::FixPath(SetTarget::view(v), field.to_string()));
+        let toml = format!("correct {field} or remove it");
         out.push(ExportIssue {
-            fix: fix_path(e),
-            ..issue(v, format!("{}: {e}", v.id))
+            fix,
+            ..issue(v, format!("{}: {e}", v.id), toml)
         });
     }
     for n in 1..=8u8 {
@@ -616,7 +653,8 @@ fn set_blocks(m: &AppModel, v: &SetView) -> Vec<ExportIssue> {
             if !p.is_empty() {
                 if let Err(e) = check_json_path(p, &format!("slot{n}")) {
                     // Slot paths have no focusable box (the JSON editor holds them): the row offers Go to set.
-                    out.push(issue(v, format!("{}: {}", v.id, e.0)));
+                    let toml = format!("correct slot{n} or remove it");
+                    out.push(issue(v, format!("{}: {}", v.id, e.0), toml));
                 }
             }
         }
@@ -694,6 +732,9 @@ pub(super) fn new_collision(m: &AppModel, id: &str, then: &[SetView]) -> Option<
     })
 }
 
+const OTHER_PATH: &str =
+    "a path of its own in its [[sets]] table: another rename (a file name without .dds), match1 or [sets.txst]";
+
 /// Two outputs on one path. Owned outputs are compared before `engine_inputs` drops the second, so the engine never
 /// sees the collision (Review focus 2). An owned output is also compared with the mirrored path of every output that
 /// has no explicit path: the engine does not re-check those (Task 10 review, Minor 8).
@@ -728,6 +769,8 @@ pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
                     name(k)
                 ),
                 fix: None,
+                toml: format!("give {owner} or {first_owner} {OTHER_PATH}"),
+                other: Some(first_owner.clone()),
             }),
             None => {
                 seen.insert(path_lower(p), (owner.clone(), k.clone()));
@@ -746,6 +789,8 @@ pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
                     it.key
                 ),
                 fix: None,
+                toml: format!("give {owner} {OTHER_PATH}, or rename the file {}", it.key),
+                other: None,
             });
         }
     }
@@ -782,13 +827,14 @@ fn build_asks(m: &AppModel) -> Vec<ExportIssue> {
         .filter(|v| v.json && m.view_in_run(v))
         .flat_map(|v| {
             let derived = v.derived_match.as_deref().unwrap_or("");
-            pitfalls(&v.settings, derived)
+            let tree_anim = crate::model::auto_flags::hint(m, v).tree_anim;
+            let subsurface = subsurface_pitfalls(&v.settings, tree_anim).into_iter();
+            const MODES: &str = "keep one of subsurface and subsurface_foliage: subsurface_foliage for meshes with \
+                                 Tree Anim, subsurface for the others";
+            pitfalls_and_keys(&v.settings, derived)
                 .into_iter()
-                .chain(subsurface_pitfalls(
-                    &v.settings,
-                    crate::model::auto_flags::hint(m, v).tree_anim,
-                ))
-                .map(move |w| issue(v, format!("{}: {w}", v.id)))
+                .chain(subsurface.map(|w| (w, MODES.to_string())))
+                .map(move |(w, toml)| issue(v, format!("{}: {w}", v.id), toml))
         })
         .collect()
 }

@@ -82,6 +82,8 @@ mod color_fields;
 mod column_stats;
 #[path = "../column_widths.rs"]
 mod column_widths;
+#[path = "../command_check.rs"]
+mod command_check;
 #[path = "../complex_grass.rs"]
 mod complex_grass;
 #[path = "../contrast.rs"]

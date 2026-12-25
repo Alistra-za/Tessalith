@@ -332,7 +332,12 @@ impl Reporter {
 
 /// The current time as RFC 3339 UTC with millisecond precision, e.g. `2026-10-09T12:34:56.789Z`.
 pub fn now_rfc3339() -> String {
-    humantime::format_rfc3339_millis(std::time::SystemTime::now()).to_string()
+    rfc3339(std::time::SystemTime::now())
+}
+
+/// `at` as [`now_rfc3339`] writes a time; one before 1970, which `humantime` can't write, as 1970.
+pub fn rfc3339(at: std::time::SystemTime) -> String {
+    humantime::format_rfc3339_millis(at.max(std::time::UNIX_EPOCH)).to_string()
 }
 
 /// `<ms since epoch>-<pid>-<n>`: the process-local counter `n` keeps two batches started in the same millisecond
