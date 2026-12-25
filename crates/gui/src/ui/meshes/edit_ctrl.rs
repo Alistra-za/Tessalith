@@ -10,7 +10,6 @@ use crate::look::Combo036 as _;
 use crate::model::meshes::nif_edit::{NifEdit, Playing};
 use crate::model::meshes::MeshesModel;
 use crate::model::viewport3d::Clock;
-use crate::ui::status::AMBER;
 use eframe::egui;
 use nif::ctrl::{Sequence, TimeCtrl};
 use nif::edit::validate::{ctrl_title, var_label, Target, ENV_SCALE_PBR};
@@ -169,14 +168,20 @@ fn chain(
             locked = true;
             let text =
                 format!("Shared by {users} shapes: split the alpha to edit its controllers.");
-            ui.add(egui::Label::new(egui::RichText::new(text).color(AMBER)).wrap());
+            ui.add(
+                egui::Label::new(egui::RichText::new(text).color(ui.visuals().warn_fg_color))
+                    .wrap(),
+            );
             if ui.button("Split alpha").clicked() {
                 let at = anchor_shape(&e.model, shape.block);
                 act.push(vec![Op::SplitAlpha { at }], None);
             }
         } else {
             let text = format!("Shared by {users} shapes: controller edits change all of them.");
-            ui.add(egui::Label::new(egui::RichText::new(text).color(AMBER)).wrap());
+            ui.add(
+                egui::Label::new(egui::RichText::new(text).color(ui.visuals().warn_fg_color))
+                    .wrap(),
+            );
         }
     }
     if prop.ctrls.is_empty() {

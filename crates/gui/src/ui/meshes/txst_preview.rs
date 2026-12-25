@@ -3,7 +3,6 @@
 use crate::look::Combo036 as _;
 use crate::model::meshes::txst_preview::TxstChoice;
 use crate::model::meshes::MeshesModel;
-use crate::ui::status::AMBER;
 use eframe::egui;
 use modscan::plugin_store::record_label;
 use modscan::store::ShapeView;
@@ -64,11 +63,14 @@ pub fn row(ui: &mut egui::Ui, m: &MeshesModel, s: &ShapeView) -> Option<Option<u
     if let Some((_, slots)) = picked {
         ui.indent(("shape-txst-slots", s.block), |ui| {
             for (i, p) in slots.iter().enumerate().filter(|(_, p)| !p.is_empty()) {
-                ui.weak(format!("slot {}: {p}", i + 1));
+                ui.label(format!("slot {}: {p}", i + 1));
             }
             if slots.iter().all(String::is_empty) {
-                ui.colored_label(AMBER, "This texture set has no textures")
-                    .on_hover_text("The plugin's texture set (TXST) lists no texture files.");
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "This texture set has no textures",
+                )
+                .on_hover_text("The plugin's texture set (TXST) lists no texture files.");
             }
         });
     }
@@ -107,7 +109,7 @@ fn users(ui: &mut egui::Ui, m: &MeshesModel, s: &ShapeView, c: &TxstChoice) {
         ui.label(format!("{rec}, as \"{name}\""));
         if name != here {
             ui.colored_label(
-                AMBER,
+                ui.visuals().warn_fg_color,
                 format!("The record names \"{name}\", this shape is \"{here}\": the game goes by the 3D index"),
             );
         }

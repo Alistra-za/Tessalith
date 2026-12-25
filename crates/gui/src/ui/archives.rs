@@ -185,8 +185,9 @@ fn pointer_click(ui: &egui::Ui, r: &egui::Response) -> bool {
 }
 
 /// The page's accent button (Note IN13): the accent fill, two rows tall, for the one control the state is about.
-fn accent<'a>(ui: &egui::Ui, content: impl egui::IntoAtoms<'a>) -> egui::Button<'a> {
-    super::accent_fill(ui, egui::Button::new(content))
+fn accent(ui: &egui::Ui, text: impl Into<String>) -> egui::Button<'static> {
+    // Strong: the plain text colour is 3.6:1 on the accent in the dark theme (Note KH1).
+    super::accent_fill(ui, egui::Button::new(egui::RichText::new(text).strong()))
         .min_size(egui::vec2(0.0, super::accent_height(ui)))
 }
 

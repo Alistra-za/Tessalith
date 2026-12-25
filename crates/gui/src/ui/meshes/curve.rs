@@ -398,7 +398,7 @@ pub(super) fn curve(
         );
     }
     let font = egui::TextStyle::Small.resolve(ui.style());
-    let weak = visuals.weak_text_color();
+    let (ink, weak) = (visuals.text_color(), visuals.weak_text_color());
     // Value extents inside the plot's left edge; time extents in the strip under it.
     for (pos, align, v) in [
         (plot.left_top(), egui::Align2::LEFT_TOP, vhi),
@@ -414,7 +414,7 @@ pub(super) fn curve(
             hi,
         ),
     ] {
-        painter.text(pos, align, format!("{v:.3}"), font.clone(), weak);
+        painter.text(pos, align, format!("{v:.3}"), font.clone(), ink);
     }
 
     // One draggable handle; returns its drag delta in (time, value) units.
