@@ -232,7 +232,15 @@ fn color(
 ) {
     let mut x = v;
     let (mut done, mut changed) = (false, false);
-    ui.horizontal(|ui| {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let gap = ui.spacing().item_spacing.x;
+    // Three numbers of five decimals (166/255 is 0.65098) beside the swatch, or on a line of their own. By the panel's
+    // width alone: a drag that changes a number's length must not move the box under the pointer.
+    let number = super::text_width(ui, "0.65098", &font) + 2.0 * ui.spacing().button_padding.x;
+    let numbers = 3.0 * number.max(ui.spacing().interact_size.x) + 2.0 * gap;
+    let one_line =
+        LABEL_W + ui.spacing().interact_size.x + 2.0 * gap + numbers <= ui.available_width();
+    ui.horizontal_wrapped(|ui| {
         row_label(ui, name);
         // egui writes the picker's colour back through HSV every frame (not bit-exact): use it only on a change.
         let lin = v.map(egui::ecolor::linear_from_gamma);
@@ -255,6 +263,10 @@ fn color(
         if r.changed() {
             x = from_picker(v, lin, picked);
             changed = true;
+        }
+        if !one_line {
+            ui.end_row();
+            ui.add_space(LABEL_W);
         }
         for (i, c) in ["R", "G", "B"].into_iter().enumerate() {
             let mut f = x[i];

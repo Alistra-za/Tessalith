@@ -17,7 +17,7 @@ Your own choices in `sdc.toml` win over scan evidence.
 
 ## Choosing what to scan
 
-The scan source is behind the **MO2…** button in the header, in every view (Textures, Meshes and Archives). **Scan** starts it, **Cancel** stops it. Until you choose an instance or a folder, the row reads **Scan: choose an instance first**. If no profile is selected or the selected profile is missing, it reads **Scan: choose a profile first**. While scanning, hover the disabled **Choose…** or **Scan a folder…** for the reason. <!-- D:LD9 -->
+The scan source is behind the **MO2…** button in the header, in the Textures and Meshes views. **Scan** starts it, **Cancel** stops it. Until you choose an instance or a folder, the row reads **Scan: choose an instance first**. If no profile is selected or the selected profile is missing, it reads **Scan: choose a profile first**. While scanning, hover the disabled **Choose…** or **Scan a folder…** for the reason. <!-- D:LD9 -->
 
 ![The MO2… popup.](../img/gui/Mod-Scanning/mo2-popup.png)
 
@@ -56,11 +56,12 @@ The NIFs column names the scan behind the list, for example “From the scan of 
 - **Search paths and mods** matches the path or mod name. ASCII case doesn't matter, `\` reads as `/` and a leading `meshes/` is ignored.
 - **Any mod** picks one mod and lists all of its copies, including the ones that lose. PGPatcher's output mod isn't offered.
 - **Show all in Meshes** under a texture's **Used by {n} meshes** list opens this view with a **Uses <texture> ✕** chip, so only the meshes that use that texture are listed ([Used by meshes](GUI-Texture-Panel.md#used-by-meshes)). **✕** shows them all again.
+- When nothing matches, **Clear search and filters** brings the list back. A mod you picked stays picked.
 - Filters never deselect: when the selected NIF is hidden by them, the count line says so.
 
 ### Mesh detail
 
-Select a mesh to see its copy (**In game**, or **Source** for a PGPatcher-patched one), the **Plugin overrides** (every winning plugin record that uses it) and what overrides it. **Edit** opens it for editing ([Editing a NIF](GUI-NIF-Edit.md)).
+Select a mesh to see its copy (**In game**, or **Source** for a PGPatcher-patched one), the **Plugin overrides** (every winning plugin record that uses it) and what overrides it. **Edit** opens it for editing ([Editing a NIF](GUI-NIF-Edit.md)); it is off for a file that could not be read, and the red **Problem** line says why.
 
 ### Shape cards
 

@@ -543,14 +543,21 @@ struct FitCache {
 const FIT_CACHE_MAX: usize = 1024;
 
 /// `fit_middle` of `text`, kept: a settled frame fits no path, and the shown label is what `fit_middle` returns.
-fn fit_cached(ui: &egui::Ui, text: &str, font: &egui::FontId, width: f32) -> Arc<str> {
+/// One cache per `list`: each has its own width.
+pub(super) fn fit_cached(
+    ui: &egui::Ui,
+    list: &'static str,
+    text: &str,
+    font: &egui::FontId,
+    width: f32,
+) -> Arc<str> {
     let stamp = (
         width.to_bits(),
         font.clone(),
         ui.pixels_per_point().to_bits(),
         crate::fonts::generation(ui.ctx()),
     );
-    let id = egui::Id::unique("meshes-fitted-paths");
+    let id = egui::Id::unique(("fitted-paths", list));
     // The layout runs outside the data lock: it takes the context's own.
     let kept = ui.data_mut(|d| {
         let c = d.get_temp_mut_or_insert_with(id, FitCache::default);
@@ -570,6 +577,28 @@ fn fit_cached(ui: &egui::Ui, text: &str, font: &egui::FontId, width: f32) -> Arc
     })
 }
 
+/// `text` on one line, cut in the middle where it does not fit, so a path keeps its file name. The whole text is its
+/// name, and its hover when cut (rule 3.4).
+pub(super) fn middle_label(
+    ui: &mut egui::Ui,
+    list: &'static str,
+    text: &str,
+    style: egui::TextStyle,
+    strong: bool,
+) {
+    let font = style.resolve(ui.style());
+    let shown = fit_cached(ui, list, text, &font, ui.available_width());
+    let t = egui::RichText::new(&*shown).font(font);
+    let label = egui::Label::new(if strong { t.strong() } else { t });
+    let r = ui.add(label.truncate().show_tooltip_when_elided(false));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    if *shown != *text {
+        r.on_hover_ui(|ui| {
+            ui.label(text);
+        });
+    }
+}
+
 /// The width the Mod column needs for the longest mod name, cached by scan and font size (the names change only with
 /// a scan).
 fn widest_mod(ui: &egui::Ui, m: &MeshesModel, font: &egui::FontId) -> f32 {
@@ -587,6 +616,11 @@ fn widest_mod(ui: &egui::Ui, m: &MeshesModel, font: &egui::FontId) -> f32 {
         .fold(0.0, f32::max);
     ui.data_mut(|d| d.insert_temp(key, (stamp, w)));
     w
+}
+
+/// A filter over the list: framed while off too, else it reads as plain text (rule 6.5).
+fn filter_button<'a>(on: bool, text: impl egui::IntoAtoms<'a>) -> egui::Button<'a> {
+    egui::Button::selectable(on, text).frame_when_inactive(true)
 }
 
 /// One cell of a list row: `width` wide, its text cut to fit (rule 3.6), drawn left to right.
@@ -676,7 +710,10 @@ fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) {
         // Note GH3: the This project pill comes first; it combines with the chips, the picker and the search.
         if let Some((pm, nifs)) = &project {
             let r = ui
-                .selectable_label(m.project_on, format!("This project {}", nifs.len()))
+                .add(filter_button(
+                    m.project_on,
+                    format!("This project {}", nifs.len()),
+                ))
                 .on_hover_ui(|ui| {
                     ui.label(match pm {
                         Some(name) => format!("Only the NIFs with a copy in {name}"),
@@ -692,7 +729,7 @@ fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) {
             if f == crate::model::meshes::NifFilter::Wins && m.selected_mod.is_none() {
                 continue;
             }
-            let r = ui.selectable_label(m.filter == f, f.label());
+            let r = ui.add(filter_button(m.filter == f, f.label()));
             if f == crate::model::meshes::NifFilter::Wins {
                 r.clone()
                     .on_hover_text("NIFs where this mod's copy is the one the game loads.");
@@ -741,6 +778,16 @@ fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) {
             counted(m.listed(), "NIF", "NIFs")
         )
     });
+    if visible.is_empty() && m.listed() > 0 {
+        ui.label("No mesh matches the search and the filters.");
+        if ui.button("Clear search and filters").clicked() {
+            m.search.clear();
+            m.filter = crate::model::meshes::NifFilter::All;
+            m.project_on = false;
+            m.set_tex_filter(None);
+        }
+        return;
+    }
     let row_h = ui.spacing().interact_size.y;
     // Rule 3.7: a few pixels short of the column, so a full row never flips the scroll bar.
     let gap = ui.spacing().item_spacing.x;
@@ -748,8 +795,15 @@ fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) {
     let font = egui::TextStyle::Body.resolve(ui.style());
     // Review E23: the Mod column takes what its longest name needs, up to the old cap; the Path takes the rest.
     let pad = 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
-    let mod_w = (0.25 * w).min(180.0).min(widest_mod(ui, m, &font) + pad);
-    let chips_w = (0.25 * w).min(200.0);
+    // Under Any mod no row has the Wins chip (Note KF), so the mod names get that room.
+    let (mod_share, chip_share) = match m.selected_mod {
+        None => (0.3, 0.2),
+        Some(_) => (0.25, 0.25),
+    };
+    let mod_w = (mod_share * w)
+        .min(720.0 * mod_share)
+        .min(widest_mod(ui, m, &font) + pad);
+    let chips_w = (chip_share * w).min(800.0 * chip_share);
     let path_w = (w - mod_w - chips_w).max(0.0);
     let text_w = (path_w - 2.0 * ui.spacing().button_padding.x).max(0.0);
     // Note GH3: with the pill on, a project row names the project mod, and the path's winner on hover when another
@@ -766,10 +820,15 @@ fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) {
                 let (n, origin) = m.nif_at(i);
                 ui.horizontal(|ui| {
                     let r = cell(ui, path_w, |ui| {
-                        let shown = fit_cached(ui, &n.path, &font, text_w);
+                        let shown = fit_cached(ui, "meshes", &n.path, &font, text_w);
                         let on = m.selected_nif == Some(n.copy_id);
-                        let b = egui::Button::selectable(on, nif_label(ui, &shown))
-                            .min_size(egui::vec2(path_w, 0.0));
+                        // The growing part keeps the path at the left edge.
+                        let b = egui::Button::selectable(
+                            on,
+                            (nif_label(ui, &shown), egui::Atom::grow()),
+                        )
+                        .gap(0.0)
+                        .min_size(egui::vec2(path_w, 0.0));
                         let r = ui.add(b);
                         // The name stays the full path when the shown text is cut (rule 3.4, 8.1).
                         r.widget_info(|| {
@@ -978,7 +1037,10 @@ fn row_chips(
     }
     let status = n.status_label();
     if n.wins {
-        v.push((GREEN, status, status));
+        // Under Any mod every row wins (Note GC7).
+        if m.selected_mod.is_some() {
+            v.push((GREEN, status, status));
+        }
     } else if n.patched_in_game {
         v.push((BLUE, "In game", status));
     } else {
@@ -1012,6 +1074,9 @@ fn chips_cell(ui: &mut egui::Ui, m: &MeshesModel, n: &NifRow, origin: &str) {
         ui.scope_id().with("row-chips"),
         egui::Sense::hover(),
     );
+    if chips.is_empty() && n.n_copies < 2 {
+        return;
+    }
     cover.on_hover_ui(|ui| {
         for &(color, _, full) in &chips {
             ui.label(egui::RichText::new(full).color(color));
@@ -1031,6 +1096,11 @@ fn detail(ui: &mut egui::Ui, m: &mut MeshesModel) {
     let row = m.selected_row().cloned();
     if row.is_none() && m.edit.is_none() && m.shapes.is_empty() {
         ui.centered_and_justified(|ui| ui.label("Select a NIF."));
+        return;
+    }
+    // A file that could not be read: its problem stands over the frame's place, no empty 3D view (Note KF).
+    if m.edit.is_none() && row.as_ref().is_some_and(|n| unreadable(m, n)) {
+        detail_head(ui, m, row.as_ref());
         return;
     }
     // B-P33: non-finite controller times get no clock and no slider, only a line.
@@ -1095,6 +1165,12 @@ fn head_cap(ui: &egui::Ui, anim: bool) -> f32 {
     (ui.available_height() - PREVIEW_MIN_H - around - ui.spacing().item_spacing.y).max(HEAD_MIN_H)
 }
 
+/// Whether the scan could not read `n`, the selected NIF. A problem alone does not say so: a texture set with too many
+/// slots is one, and that NIF has shapes and can be edited.
+fn unreadable(m: &MeshesModel, n: &NifRow) -> bool {
+    n.problem.is_some() && m.shapes.is_empty()
+}
+
 /// The title, the warnings and the In game / Source toggle above the 3D view.
 fn detail_head(ui: &mut egui::Ui, m: &mut MeshesModel, row: Option<&NifRow>) {
     if let Some(path) = row
@@ -1103,16 +1179,22 @@ fn detail_head(ui: &mut egui::Ui, m: &mut MeshesModel, row: Option<&NifRow>) {
     {
         let editing = m.edit.is_some();
         let mut toggle = false;
+        let off = !editing && row.is_some_and(|n| unreadable(m, n));
         egui::Sides::new().shrink_left().truncate().show(
             ui,
             |ui| {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(display_path(path)).heading()).truncate(),
+                middle_label(
+                    ui,
+                    "mesh-heading",
+                    display_path(path),
+                    egui::TextStyle::Heading,
+                    false,
                 );
             },
             |ui| {
                 toggle = ui
-                    .add(egui::Button::new("Edit").selected(editing))
+                    .add_enabled(!off, egui::Button::new("Edit").selected(editing))
+                    .on_disabled_hover_text("This file could not be read, so it can't be edited.")
                     .on_hover_text(if editing {
                         "Close the NIF edit panel"
                     } else {
@@ -1661,10 +1743,11 @@ fn shape(
     });
     match s.alpha_flags {
         Some(a) => {
-            ui.label(alpha_line(a, s.alpha_threshold.unwrap_or(0)))
-                .on_hover_ui(|ui| {
-                    ui.label(format!("flags 0x{a:04X} ({a})"));
-                });
+            // Wrapped: the threshold is at the line's end.
+            let line = alpha_line(a, s.alpha_threshold.unwrap_or(0));
+            ui.add(egui::Label::new(line).wrap()).on_hover_ui(|ui| {
+                ui.label(format!("flags 0x{a:04X} ({a})"));
+            });
         }
         None => {
             ui.label("No NiAlphaProperty");

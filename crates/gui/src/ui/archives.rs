@@ -1007,7 +1007,8 @@ fn facts_label(ui: &mut egui::Ui, o: &Opened) {
 
 /// The **Details** control: hovering it shows the archive's flags.
 fn details_label(ui: &mut egui::Ui, o: &Opened) {
-    ui.add(egui::Label::new("Details").sense(egui::Sense::hover()))
+    // Weak, as it only answers a hover (Note KF).
+    ui.add(egui::Label::new(egui::RichText::new("Details").weak()).sense(egui::Sense::hover()))
         .on_hover_text(o.details());
 }
 
@@ -2217,12 +2218,22 @@ fn file_table(
                     cell(ui, folder_w, |ui| {
                         folder_cell = ui.max_rect();
                         let shown = below_selection(o, full);
+                        // Cut in the middle: long folders differ at their end (Note KF).
+                        let font = egui::TextStyle::Body.resolve(ui.style());
+                        let fit = super::meshes::fit_cached(
+                            ui,
+                            "archive-folders",
+                            shown,
+                            &font,
+                            folder_w,
+                        );
                         let r = ui.add(
-                            egui::Label::new(shown)
+                            egui::Label::new(&*fit)
                                 .truncate()
                                 .show_tooltip_when_elided(false),
                         );
-                        if r.hovered() && is_cut(ui, shown, egui::TextStyle::Body, folder_w) {
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, shown));
+                        if r.hovered() && *fit != *shown {
                             r.on_hover_text(o.archive.stored_name(i));
                         }
                     });

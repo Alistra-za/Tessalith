@@ -192,12 +192,12 @@ fn open_shows_facts_and_tree() {
     let fx = Fx::new();
     let h = open_done(five(&fx));
     let facts = h
-        .query_all_by_label_contains("five.bsa · ")
+        .query_all_by_label_contains("5 files · ")
         .filter_map(|n| n.value())
         .collect::<Vec<_>>();
     assert_eq!(facts.len(), 1, "{facts:?}");
     let f = &facts[0];
-    assert!(f.starts_with("five.bsa · 5 files · "), "{f}");
+    assert!(f.starts_with("5 files · "), "{f}");
     assert!(f.ends_with(" · LZ4"), "{f}");
     assert!(!f.contains("flags"), "{f}");
     // Each row is named by its whole path; `meshes` is implied by its subfolders.
@@ -538,7 +538,7 @@ fn a_second_open_wins() {
     assert_eq!(o.archive.path(), b.as_path());
     assert_eq!(row_names(&h), ["textures\\p.dds", "textures\\q.dds"]);
     let facts: Vec<String> = h
-        .query_all_by_label_contains(" · 2 files · ")
+        .query_all_by_label_contains("2 files · ")
         .filter_map(|n| n.value())
         .collect();
     assert_eq!(facts.len(), 1);
@@ -1711,6 +1711,31 @@ fn sizes_still_pending_sort_after_the_known_ones() {
     }
 }
 
+/// Note KF: folders that differ only at their end stay apart in the Folder column.
+#[test]
+fn a_long_folder_keeps_its_last_part() {
+    let fx = Fx::new();
+    let base = "textures\\actors\\character\\dragonscale armour overhaul\\variants\\heavy\\female";
+    let folders = [format!("{base}\\set00"), format!("{base}\\set01")];
+    let recs: Vec<Rec> = folders
+        .iter()
+        .map(|f| rec(f.as_bytes(), b"a.dds", b"x", false))
+        .collect();
+    let mut h = open_done(fx.put("long.bsa", &build(&recs, false, false, 0x2)));
+    h.set_size(egui::vec2(900.0, 700.0));
+    h.run_steps(4);
+    for end in ["set00", "set01"] {
+        let shown = h.output().shapes.iter().any(|c| match &c.shape {
+            egui::Shape::Text(t) => {
+                let text: String = t.galley.rows.iter().map(|r| r.text()).collect();
+                text.contains('…') && text.ends_with(end)
+            }
+            _ => false,
+        });
+        assert!(shown, "{end} is cut off");
+    }
+}
+
 /// The facts line reads in words with no folder count, and the flags sit behind a Details label.
 #[test]
 fn the_facts_line_speaks_words_and_hides_flags_behind_details() {
@@ -1721,10 +1746,7 @@ fn the_facts_line_speaks_words_and_hides_flags_behind_details() {
     let len = std::fs::metadata(&p).unwrap().len();
     assert_eq!(
         o.facts(),
-        format!(
-            "five.bsa · 5 files · {} · LZ4",
-            sdc_gui::model::out_size::human(len)
-        )
+        format!("5 files · {} · LZ4", sdc_gui::model::out_size::human(len))
     );
     let details =
         "flags 0x7 (folder names, file names, compressed) · file flags 0x3 (meshes, textures)";
@@ -1822,12 +1844,12 @@ fn the_facts_line_names_a_stored_archive_with_embedded_names() {
     );
     let h = open_done(p);
     let facts: Vec<String> = h
-        .query_all_by_label_contains("e.bsa · ")
+        .query_all_by_label_contains("1 file · ")
         .filter_map(|n| n.value())
         .collect();
     assert_eq!(facts.len(), 1, "{facts:?}");
     let f = &facts[0];
-    assert!(f.starts_with("e.bsa · 1 file · "), "{f}");
+    assert!(f.starts_with("1 file · "), "{f}");
     assert!(f.ends_with(" · not compressed"), "{f}");
     assert_eq!(
         open_of(&h).details(),
@@ -3205,14 +3227,11 @@ fn create_writes_the_archive_and_shows_the_summary() {
     wait(&mut h, "the created archive", done);
     assert_eq!(h.state().tab, PageTab::Browse);
     assert_eq!(open_of(&h).archive.path(), dest.join("MyMod.bsa"));
-    let facts = h
-        .get_by_label_contains("MyMod.bsa · 7 files · ")
-        .value()
-        .unwrap();
+    let facts = h.get_by_label_contains("7 files · ").value().unwrap();
     assert!(facts.ends_with(" · LZ4"), "{facts}");
     // The Browse row keeps the result's way back and still carries the facts line's hovers.
     let (facts_rect, details_rect) = (
-        h.get_by_label_contains("MyMod.bsa · 7 files · ").rect(),
+        h.get_by_label_contains("7 files · ").rect(),
         h.get_by_label("Details").rect(),
     );
     h.get_by_role_and_label(Role::Button, "Show the result");
@@ -6883,7 +6902,7 @@ fn the_result_band_has_a_mark_a_headline_and_a_dismiss() {
     h.state_mut().extract_dest = Some(dest.clone());
     h.run();
     assert!(
-        h.query_by_label_contains("five.bsa · 5 files · ").is_some(),
+        h.query_by_label_contains("5 files · ").is_some(),
         "the facts line"
     );
     h.get_by_role_and_label(Role::Button, "Extract all 5 files")
@@ -6897,7 +6916,7 @@ fn the_result_band_has_a_mark_a_headline_and_a_dismiss() {
         Some((Mark::Done, headline.as_str()))
     );
     assert!(
-        h.query_by_label_contains("five.bsa · 5 files · ").is_none(),
+        h.query_by_label_contains("5 files · ").is_none(),
         "the band takes the facts line's row"
     );
     h.get_by_role_and_label(Role::Button, "Open folder");
@@ -6907,7 +6926,7 @@ fn the_result_band_has_a_mark_a_headline_and_a_dismiss() {
     assert_eq!(h.state().result_headline(), None);
     assert!(h.query_by_label(&headline).is_none());
     assert!(
-        h.query_by_label_contains("five.bsa · 5 files · ").is_some(),
+        h.query_by_label_contains("5 files · ").is_some(),
         "the facts line returns"
     );
 }
@@ -10264,7 +10283,7 @@ fn one_term_for_compression() {
     let fx = Fx::new();
     let h = open_done(five(&fx));
     let facts: Vec<String> = h
-        .query_all_by_label_contains(" · 5 files · ")
+        .query_all_by_label_contains("5 files · ")
         .filter_map(|n| n.value())
         .collect();
     assert_eq!(facts.len(), 1);

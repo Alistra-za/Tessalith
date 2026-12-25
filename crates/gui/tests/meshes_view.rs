@@ -1347,6 +1347,99 @@ fn a_long_nif_path_keeps_its_file_name_and_full_name() {
     );
 }
 
+/// Note KF: every row's path starts at one left edge, whatever its length.
+#[test]
+fn the_paths_start_at_one_left_edge() {
+    let paths = ["meshes/a.nif", "meshes/clutter/a much longer name.nif"];
+    let mut m = model_with(None);
+    m.selected_mod = None;
+    let rows = paths.iter().zip(1..);
+    m.winners = Arc::new(rows.map(|(p, i)| (nif(i, p), "A".to_string())).collect());
+    let h = tree_view(m);
+    let x = |path: &str| {
+        let shapes = &h.output().shapes;
+        let hit = shapes.iter().find_map(|c| match &c.shape {
+            eframe::egui::Shape::Text(t) if t.galley.job.text == path => Some(t.pos.x),
+            _ => None,
+        });
+        hit.unwrap_or_else(|| panic!("{path} is not painted"))
+    };
+    let (short, long) = (x(paths[0]), x(paths[1]));
+    assert!((short - long).abs() < 1.0, "{short} and {long}");
+}
+
+/// Note KF: under Any mod every row wins, so no row says it; a picked mod's rows do.
+#[test]
+fn no_row_says_wins_under_any_mod() {
+    let (_d, m) = scanned();
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("meshes/rock.nif");
+    assert!(h.query_by_role_and_label(Role::Label, "Wins").is_none());
+    let a = h.state().mods.iter().find(|r| r.name == "A").unwrap().id;
+    h.state_mut().select_mod(a);
+    h.run();
+    h.get_by_role_and_label(Role::Label, "Wins");
+}
+
+/// Note KF: an off filter button has a frame, so it does not read as plain text.
+#[test]
+fn an_off_filter_button_has_a_frame() {
+    let (_d, m) = scanned();
+    let mut h = harness(m);
+    h.run();
+    let r = h.get_by_role_and_label(Role::Button, "Overridden").rect();
+    let framed = h.output().shapes.iter().any(|c| match &c.shape {
+        eframe::egui::Shape::Rect(b) => {
+            b.fill.a() > 0
+                && (b.rect.center() - r.center()).length() < 2.0
+                && b.rect.width() <= r.width() + 4.0
+        }
+        _ => false,
+    });
+    assert!(framed, "no frame at {r:?}");
+}
+
+/// Note KF: a search without a match says so, and one click lists the meshes again.
+#[test]
+fn a_search_without_a_match_says_so_and_offers_the_way_back() {
+    let (_d, mut m) = scanned();
+    m.search = "no such mesh".into();
+    m.filter = NifFilter::Problems;
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("No mesh matches the search and the filters.");
+    h.get_by_label("Clear search and filters").click();
+    h.run();
+    assert_eq!(h.state().search, "");
+    assert_eq!(h.state().filter, NifFilter::All);
+    h.get_by_label("meshes/rock.nif");
+    assert!(h.query_by_label_contains("No mesh matches").is_none());
+}
+
+/// Note KF: a file that could not be read offers neither Edit nor an empty 3D frame, and says why.
+#[test]
+fn an_unreadable_nif_has_no_edit_and_no_empty_3d_frame() {
+    let (_d, mut m) = scanned_with(Some(b"not a nif"));
+    let row = |m: &MeshesModel, path: &str| {
+        let hit = m.winners.iter().find(|(n, _)| n.path == path);
+        hit.unwrap().0.clone()
+    };
+    let bad = row(&m, "meshes/tree/oak.nif");
+    let why = bad.problem.clone().expect("a problem");
+    m.select_nif(bad.copy_id);
+    let mut h = harness(m);
+    h.run_steps(4);
+    assert!(h.get_by_label("Edit").accesskit_node().is_disabled());
+    h.get_by_label(&format!("Problem: {why}"));
+    assert!(h.query_by_label("View ▾").is_none(), "no 3D controls");
+    let good = row(h.state(), "meshes/rock.nif").copy_id;
+    h.state_mut().select_nif(good);
+    h.run_steps(4);
+    assert!(!h.get_by_label("Edit").accesskit_node().is_disabled());
+    h.get_by_label("View ▾");
+}
+
 /// Review E23: short mod names leave the width to the path.
 #[test]
 fn short_mod_names_give_the_width_to_the_path() {

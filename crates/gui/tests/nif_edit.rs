@@ -12259,6 +12259,59 @@ fn specular_scene(v: [f32; 3]) -> (MeshesModel, u32) {
     (m, a)
 }
 
+/// Note KF: at the edit panel's default width all three numbers of a colour are whole; 0.65098 is 166/255.
+#[test]
+fn a_colours_three_numbers_fit_the_default_panel() {
+    let (m, _) = specular_scene([0.65098, 0.65098, 0.65098]);
+    let mut h = view(m);
+    // Short enough for the scroll bar, which takes room from the row.
+    h.set_size(egui::vec2(1400.0, 600.0));
+    h.run_steps(4);
+    h.get_by_label("Specular colour B").scroll_to_me();
+    h.run_steps(4);
+    let bar = h.get_by_role(AkRole::ScrollBar).rect();
+    for c in ["R", "G", "B"] {
+        let r = h.get_by_label(&format!("Specular colour {c}")).rect();
+        assert!(
+            r.right() <= bar.left(),
+            "{c} {r:?} is under the bar {bar:?}"
+        );
+        assert!(r.width() > 50.0, "{c} {r:?} is too narrow for 0.65098");
+    }
+}
+
+/// Note KF: the mesh's name over the 3D view and in the edit panel keeps its file name when it is cut.
+#[test]
+fn a_long_mesh_path_keeps_its_file_name_in_both_headings() {
+    let path = format!(
+        "meshes/{}cuirass_final_1.nif",
+        "a long folder name/".repeat(6)
+    );
+    let mut m = MeshesModel::empty();
+    let bytes = scenes::shared_alpha_and_set();
+    m.edit = Some(NifEdit::open(bytes, copy("A", 1, false), &path, None, None, None).unwrap());
+    let mut h = view(m);
+    h.run_steps(4);
+    let shown: Vec<String> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.job.text.contains("a long folder") => {
+                Some(t.galley.rows.iter().map(|r| r.text()).collect())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(shown.len() >= 2, "{shown:?}");
+    for t in &shown {
+        assert!(
+            t.contains('…') && t.ends_with("cuirass_final_1.nif"),
+            "{t:?}"
+        );
+    }
+}
+
 /// C-P25: a Shader tab colour outside 0-1 (or NaN) gets a disabled swatch with the reason on hover, like the key
 /// swatch; the picker would clamp it.
 #[test]

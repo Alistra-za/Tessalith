@@ -22,10 +22,10 @@ A new note goes at the end of this file and adds its letter to the index line of
 - CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV
 - GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC, LY, NH, LP, NK, NP, NR, NS, NU, NW, NX, NZ, PA, PB, PJ, PM, PN, PP, PQ, PR, PT, PU, PX, PW
 - GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM, PN, PP, PQ, IZ, PS, PU, PV, RB
-- GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN, IY, KB, KC, KD, PV, RB, KE
+- GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN, IY, KB, KC, KD, PV, RB, KE, KF
 - GUI Preview and 3D: N, IW, AG, AQ, AU, BS, CE, CJ, CL, CM, DT, FA, GD, GG, GH, GJ, GK, GL, GM, FM, FO, GQ, FS, FT, FY, FZ, GR, GT, GU, GX, GZ, IB, HS, HX, IH, JH, JI, JJ, JL, JO, JR, JT, JV, JY, LQ, NC, NL, IO, NW, NX, PA, PB, PC, IX, PP, PQ, PR
 - GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO, NP, IQ, NQ, NS, NW, NX, IV, PB, PJ, PN, PP, PX, PV, PW, RB
-- GUI Archives: IL, IM, IN, IQ, IS, IW, NS, NW, PB, PH, IY
+- GUI Archives: IL, IM, IN, IQ, IS, IW, NS, NW, PB, PH, IY, KF
 - modscan: BE, IW, BQ, BT, BU, BW, BY, CK, CM, CN, CV, CW, DA, GA, GB, GC, GD, GJ, GO, GP, GQ, HK, IB, IG, IT, IU, LY, NR, IX, IY, KA
 - vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, IW, PH, IX, IY, PO
 - lz4f: IJ, LP, PO
@@ -3944,3 +3944,13 @@ Opus and Fable tried to break the GUI; the owner picked what to fix.
 - **KE2 A refused texture path stays in its field**, with "Not applied: <reason>" under it. A new text there takes the refused edit's place (two undo steps: the removal, the new path); the file's own path only removes it. The export stays blocked until then, as before. What is typed belongs to one shape of one session, though shapes can share a texture set, and the refused edit is found by the shape its anchor means now (a refused edit is not re-anchored when the source moves the shape).
 - **KE3 A failed row of the pending list wraps**, so its reason is read in full. `nif::text::win1252` names the character first and shows the text as typed, not Rust-escaped.
 - Tests: `nif_edit::a_refused_path_stays_in_its_field_and_says_why`, `a_refused_path_of_one_shape_does_not_reach_another_with_its_set`, `a_refused_path_follows_its_shape_to_another_block`, `a_row_button_pressed_out_of_a_corrected_path_acts_on_its_own_row`, `a_narrowed_window_gives_the_edit_panel_its_width_back`; `meshes_view::the_list_has_its_width_before_and_after_the_first_scan`, `a_narrowed_window_gives_the_lists_width_back`.
+
+## Note KF - Meshes and Archives views: the smaller faults of the UI break run (owner, 2026-12-24)
+
+The owner asked for the rest of the findings to be fixed too ("may aswell fix"). How is an agent ruling.
+
+- **KF1 The mesh list.** Paths start at the left edge. Under **Any mod** no row has the *Wins* chip, since every row there wins (as GC7 already says of the filter), and the mod names get that room (30 % of the row, the chips 20 %; 25 % each with a mod picked, as GC4). The filter buttons have a frame while off. A search or filter that leaves no row says so and offers **Clear search and filters**, which keeps the picked mod.
+- **KF2 Paths are cut in the middle** in the mesh heading, the edit panel's path line and the Archives **Folder** column, as in the mesh list, so what differs stays in sight; the whole text is the accessible name and the hover. A shape card's Alpha line wraps, as its threshold is at the end.
+- **KF3 A NIF the scan could not read** (a problem and no shapes) has **Edit** greyed with the reason and no 3D frame. A problem alone is not enough: a texture set with too many slots is one, and that NIF can be edited.
+- **KF4 A colour's three numbers** go on a line of their own when the panel has no room for three of five decimals beside the swatch. The panel's width alone decides, so a drag that changes a number's length never moves the box under the pointer.
+- **KF5 Archives** (amends IN9 and IN12). The facts line leaves out the file name, which is the heading above it; the full path stays its hover. **Details** is drawn weak, as it only answers a hover. The header draws no separator before its first tab.
