@@ -4610,6 +4610,232 @@ fn a_red_row_opens_the_pending_list_and_rows_read_as_words() {
     h.get(row(": Shader flags 1"));
 }
 
+/// A path a NIF can't hold: the row says why before the long path and in full, the field keeps the typed text with the
+/// reason under it, and correcting it there replaces the refused edit.
+#[test]
+fn a_refused_path_stays_in_its_field_and_says_why() {
+    let (_d, mut m) = export_session();
+    m.open_edit();
+    let (shape, _) = lit_shape(m.edit.as_ref().unwrap());
+    m.select_edit(Selection::Shape(shape));
+    let mut h = view(m);
+    h.run_steps(3);
+    let bad = format!(
+        "textures\\armor\\{}\\ża\u{142}oba.dds",
+        "a_long_folder_name".repeat(4)
+    );
+    let field = "Diffuse path (slot 1)";
+    let typed = |h: &mut Harness<'static, MeshesModel>, path: &str| {
+        type_path(h, path);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+    };
+    let shown = |h: &Harness<'static, MeshesModel>| {
+        h.get_by_role_and_label(AkRole::TextInput, field).value()
+    };
+    typed(&mut h, &bad);
+    let refused = |h: &Harness<'static, MeshesModel>| {
+        let e = h.state().edit.as_ref().unwrap();
+        e.outcomes
+            .iter()
+            .filter(|o| matches!(o, nif::edit::Outcome::Refused(_)))
+            .count()
+    };
+    assert_eq!(refused(&h), 1);
+    assert_eq!(shown(&h).as_deref(), Some(&*bad), "the typed text is kept");
+    let row = h.get(row(": Texture slot 1: ")).rect();
+    let text = support::painted_in(&h, row).replace('\n', "");
+    let why = text.find('ż').expect("the character is named");
+    assert!(why < text.find("textures").unwrap(), "{text}");
+    assert!(
+        !text.contains('…') && text.contains("oba.dds"),
+        "cut: {text}"
+    );
+    assert!(!text.contains("\\\\"), "escaped: {text}");
+    // Under the field, too.
+    let at = h.get_by_role_and_label(AkRole::TextInput, field).rect();
+    let below = h.get_by_label_contains("Not applied: ").rect();
+    assert!(
+        below.min.y >= at.max.y - 1.0 && below.min.y < at.max.y + 30.0,
+        "{at:?} {below:?}"
+    );
+    // One letter fixed: the refused edit is gone, not left beside the new one.
+    typed(&mut h, "textures\\armor\\zaloba.dds");
+    assert_eq!(refused(&h), 0);
+    assert_eq!(ops(h.state()).len(), 1);
+    assert!(h.query_by_label_contains("Not applied: ").is_none());
+    // The file's own path typed over a refused one takes the edit away.
+    h.state_mut().undo_edit();
+    h.state_mut().undo_edit();
+    h.run_steps(3);
+    assert_eq!((refused(&h), shown(&h).as_deref()), (1, Some(&*bad)));
+    let e = h.state().edit.as_ref().unwrap();
+    let set = e.model.lighting[&lit_shape(e).1].texture_set.unwrap();
+    let own = nif::text::lossy(&e.model.texsets[&set].raw.slots[0]);
+    typed(&mut h, &own);
+    assert!(ops(h.state()).is_empty());
+}
+
+/// The width a drag of the edit panel leaves (Note KE1).
+fn drag_edit_panel_to(ctx: &egui::Context, width: f32) {
+    let id = sdc_gui::ui::panel_ids::chosen_width_id("meshes-edit");
+    ctx.data_mut(|d| d.insert_persisted(id, width));
+}
+
+/// A refused path edit of `shape`'s slot 1.
+fn refuse_path(m: &mut MeshesModel, shape: u32, path: &str) {
+    let e = m.edit.as_ref().unwrap();
+    let set = e.model.lighting[&e.model.shape(shape).unwrap().shader.unwrap()].texture_set;
+    let base = nif::text::lossy(&e.model.texsets[&set.unwrap()].raw.slots[0]);
+    let at = nif::edit::anchor_shape(&e.model, shape);
+    let op = Op::SetTexturePath {
+        at,
+        slot: 0,
+        path: path.into(),
+        base,
+    };
+    m.edit_push(vec![op], None);
+    let e = m.edit.as_ref().unwrap();
+    assert!(
+        matches!(e.outcomes.last(), Some(nif::edit::Outcome::Refused(_))),
+        "{:?}",
+        e.outcomes
+    );
+}
+
+fn slot_1<'a>(h: &'a Harness<'static, MeshesModel>) -> egui_kittest::Node<'a> {
+    h.get_by_role_and_label(AkRole::TextInput, "Diffuse path (slot 1)")
+}
+
+/// Two shapes with one texture set: what is typed for the one never reaches the other.
+#[test]
+fn a_refused_path_of_one_shape_does_not_reach_another_with_its_set() {
+    let mut m = direct(scenes::shared_alpha_and_set());
+    let a = select(&mut m, "A");
+    refuse_path(&mut m, a, "textures\\\u{142}.dds");
+    let before = ops(&m);
+    let mut h = view(m);
+    h.run_steps(3);
+    assert_eq!(slot_1(&h).value().as_deref(), Some("textures\\\u{142}.dds"));
+    slot_1(&h).focus();
+    h.run_steps(2);
+    select(h.state_mut(), "B");
+    h.run_steps(3);
+    assert_eq!(ops(h.state()), before);
+    assert_eq!(slot_1(&h).value().as_deref(), Some("textures\\a.dds"));
+    assert!(h.query_by_label_contains("Not applied: ").is_none());
+}
+
+/// A new source with the shape in another block: the refused path is still that shape's.
+#[test]
+fn a_refused_path_follows_its_shape_to_another_block() {
+    let file = |swap: bool| {
+        let mut n = builder::Nif::new(100);
+        let (a, b) = (n.string("A"), n.string("B"));
+        let (x, y) = if swap { (b, a) } else { (a, b) };
+        n.block("BSTriShape", one_tri(x, 2));
+        n.block("BSTriShape", one_tri(y, 3));
+        n.block("BSLightingShaderProperty", scenes::lsp(0, 4));
+        n.block("BSLightingShaderProperty", scenes::lsp(0, 4));
+        n.block("BSShaderTextureSet", scenes::texset(&["textures\\a.dds"]));
+        n.bytes()
+    };
+    let mut m = direct(file(false));
+    let a = select(&mut m, "A");
+    refuse_path(&mut m, a, "textures\\\u{142}.dds");
+    m.edit_with(|e| e.reload_source(file(true)).unwrap());
+    let moved = select(&mut m, "A");
+    assert_ne!(moved, a);
+    let mut h = view(m);
+    h.run_steps(3);
+    assert_eq!(slot_1(&h).value().as_deref(), Some("textures\\\u{142}.dds"));
+    type_path(&mut h, "textures\\l.dds");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(ops(h.state()).len(), 1);
+    assert!(has_path(h.state(), "textures\\l.dds"));
+}
+
+/// The click that ends the typing may be a Revert: it acts on the row that was clicked, though the corrected path
+/// took a row away before it.
+#[test]
+fn a_row_button_pressed_out_of_a_corrected_path_acts_on_its_own_row() {
+    for (button, left) in [("Revert 1", 2), ("Revert 2", 1)] {
+        let mut m = direct(scenes::shared_alpha_and_set());
+        let a = select(&mut m, "A");
+        refuse_path(&mut m, a, "textures\\\u{142}.dds");
+        gloss(&mut m, 12.5);
+        let mut h = view(m);
+        h.run_steps(3);
+        type_path(&mut h, "textures\\l.dds");
+        let row = h.get_by(|n| {
+            n.role() == AkRole::Button && n.label().is_some_and(|l| l.starts_with(button))
+        });
+        row.click();
+        h.run_steps(4);
+        assert!(has_path(h.state(), "textures\\l.dds"), "{button}");
+        assert!(!has_path(h.state(), "textures\\\u{142}.dds"), "{button}");
+        assert_eq!(ops(h.state()).len(), left, "{button}: {:?}", ops(h.state()));
+    }
+}
+
+/// The edit panel, too, gets back what a narrow window took, by way of any width; at its default and dragged.
+#[test]
+fn a_narrowed_window_gives_the_edit_panel_its_width_back() {
+    let (_d, m) = export_session();
+    let mut m = m;
+    m.open_edit();
+    let mut h = view(m);
+    h.run_steps(4);
+    let rect = |h: &Harness<'static, MeshesModel>, id: &str| support::panel(&h.ctx, id);
+    let sizes = |h: &mut Harness<'static, MeshesModel>, ws: &[f32]| {
+        for w in ws {
+            h.set_size(egui::vec2(*w, 900.0));
+            h.run_steps(5);
+        }
+        [
+            rect(h, "meshes-tree").width(),
+            rect(h, "meshes-edit").width(),
+        ]
+    };
+    let check = |h: &mut Harness<'static, MeshesModel>| {
+        for w in [1000.0, 1100.0, 1400.0] {
+            let straight = sizes(h, &[1400.0, w]);
+            let detour = sizes(h, &[1400.0, 700.0, w]);
+            let off = (straight[0] - detour[0])
+                .abs()
+                .max((straight[1] - detour[1]).abs());
+            assert!(
+                off < 1.0,
+                "{w}: {straight:?} straight, {detour:?} by way of 700"
+            );
+        }
+        sizes(h, &[1400.0])[1]
+    };
+    assert!((check(&mut h) - 380.0).abs() < 17.0);
+    let r = rect(&h, "meshes-edit");
+    let mouse = |h: &mut Harness<'static, MeshesModel>, x: f32, press: Option<bool>| {
+        let pos = egui::pos2(x, r.center().y);
+        h.event(egui::Event::PointerMoved(pos));
+        if let Some(pressed) = press {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        h.run_steps(1);
+    };
+    mouse(&mut h, r.left(), None);
+    mouse(&mut h, r.left(), Some(true));
+    mouse(&mut h, r.left() - 100.0, None);
+    mouse(&mut h, r.left() - 100.0, Some(false));
+    h.run_steps(3);
+    let dragged = check(&mut h);
+    assert!((dragged - r.width() - 100.0).abs() < 12.0, "{dragged}");
+}
+
 /// Meshes UI T3: without an export folder Review… stays on. Note GH5: an untouched session reads the idle "No edits" line,
 /// not a red block (an edit with no folder reads "Skipped until an export folder is chosen", pinned below).
 #[test]
@@ -17969,7 +18195,7 @@ fn the_head_keeps_its_own_48_px_floor_at_1280x720() {
 fn a_horizontal_bar_stays_above_the_footer_at_1280x720() {
     use sdc_gui::model::bottom::BottomTab;
     let (_d, mut h) = slot_list_session(egui::vec2(1280.0, 720.0), BottomTab::Review);
-    sdc_gui::ui::panel_ids::restore_size(&h.ctx, "meshes-edit", 300.0);
+    drag_edit_panel_to(&h.ctx, 300.0);
     h.run_steps(6);
     let r = sdc_gui::ui::meshes::layout_rects(&h.ctx).unwrap();
     let bars: Vec<_> = h
@@ -18719,7 +18945,7 @@ fn the_saved_line_builds_its_text_once_for_one_path_and_width() {
         "no rebuild"
     );
     // another width cuts the line again, the same path does not rebuild its full text
-    sdc_gui::ui::panel_ids::restore_size(&h.ctx, "meshes-edit", 300.0);
+    drag_edit_panel_to(&h.ctx, 300.0);
     h.run_steps(6);
     assert!(
         sdc_gui::ui::meshes::draft_text_builds() > first,

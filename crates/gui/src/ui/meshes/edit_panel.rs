@@ -367,11 +367,17 @@ fn op_row(ui: &mut egui::Ui, e: &NifEdit, i: usize, label: &str, failed: bool, a
         (true, Some(Outcome::Refused(s))) => (format!("{label}: {s}"), false),
         (true, _) => (format!("{label}: not applied"), false),
     };
-    egui::Sides::new().shrink_left().truncate().show(
+    // The reason of a failed row is read in full.
+    let wrap = match failed {
+        true => egui::TextWrapMode::Wrap,
+        false => egui::TextWrapMode::Truncate,
+    };
+    egui::Sides::new().shrink_left().wrap_mode(wrap).show(
         ui,
         |ui| {
             let t = egui::RichText::new(&text);
-            let r = ui.add(egui::Label::new(if failed { t.color(RED) } else { t }).truncate());
+            let t = if failed { t.color(RED) } else { t };
+            let r = ui.add(egui::Label::new(t).wrap_mode(wrap));
             // Note GH7: the row says "Texture slot N" (1-based); the NIF's own index is on hover.
             if let Some(nif::edit::Op::SetTexturePath { slot, .. }) =
                 e.doc.ops.get(i).map(|d| &d.op)
@@ -758,9 +764,21 @@ fn apply(m: &mut MeshesModel, mut act: Act) {
     // One guarded call for everything that changes the draft: a save retry by one push could finish a project switch,
     // and a later push or a row action (its index is the original session's) would land on the destination's draft.
     let pushed = act.path.is_some() || !act.pushes.is_empty();
+    // The row's own button on the refused path that was corrected has nothing left to do; later rows move up.
+    if let Some(gone) = act.refused_path {
+        let rows = [&mut act.keep_mine, &mut act.take_source, &mut act.revert];
+        for row in rows {
+            *row = row
+                .filter(|i| *i != gone)
+                .map(|i| i - usize::from(i > gone));
+        }
+    }
     let rows = act.keep_mine.is_some() || act.take_source.is_some() || act.revert.is_some();
-    if pushed || act.flush || rows {
+    if pushed || act.flush || rows || act.refused_path.is_some() {
         m.edit_with(|e| {
+            if let Some(i) = act.refused_path {
+                e.revert(i);
+            }
             for (ops, merge) in act.path.into_iter().chain(act.pushes) {
                 e.push(ops, merge);
             }

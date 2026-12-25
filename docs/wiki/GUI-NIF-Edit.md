@@ -38,7 +38,7 @@ Values are never clamped. A value outside the range the game expects, or a flag 
 
 ## Pending edits, undo and source changes
 
-**Pending edits (N).** Every edit is a row in this list under the file name, named in words ("BodyMesh: Shader flags 1"). A slider drag is one row. **Revert** removes that edit. A row in red did not apply, with the reason.
+**Pending edits (N).** Every edit is a row in this list under the file name, named in words ("BodyMesh: Shader flags 1"). A slider drag is one row. **Revert** removes that edit. A row in red did not apply, with the reason. A texture path that did not apply also stays in its slot's field, with the reason under it: correct it there and the red row goes.
 
 **Undo.** With the NIF editor visible, **Undo NIF edit** and **Redo NIF edit** act on that NIF. Hover either for the step's full name. With no NIF edit open, or when a docked tool covers Meshes, the header, command palette and **Ctrl+Z** / **Ctrl+Y** use the shared project history, and the status line names the step. If your last project edit changed a texture, **Undo** in Settings reverses it. <!-- D:JY13,JY15,JY20 -->
 
