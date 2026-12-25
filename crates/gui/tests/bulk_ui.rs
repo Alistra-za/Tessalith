@@ -1353,8 +1353,8 @@ fn a_long_reach_note_stays_inside_the_panel_with_its_text_on_hover() {
     assert!(r.width() < full - 1.0, "cut: {} of {full}", r.width());
 }
 
-/// Note RH6: a note is cut only where the row has no room left for it (960 is the narrowest window), and the ↺ after it
-/// stays on screen.
+/// Note RH6: the note and the ↺ after it have a column of 120 px or more, also with the centre at its floor of 360 px (a
+/// 960 px window), and a note is cut only where it fills its part of that column.
 #[test]
 fn a_bulk_note_takes_the_free_width_of_its_row() {
     for width in [960.0, 1100.0, 1280.0, 1600.0, 2200.0] {
@@ -1380,12 +1380,19 @@ fn a_bulk_note_takes_the_free_width_of_its_row() {
             .map(|n| n.rect().right())
             .collect();
         assert!(resets.len() >= 2, "{width}: {resets:?}");
-        assert!(resets.iter().all(|x| *x <= width), "{width}: {resets:?}");
-        if width < 1100.0 {
-            continue;
+        assert!(
+            resets.iter().all(|x| *x <= width - 8.0),
+            "{width}: {resets:?}"
+        );
+        if width == 960.0 {
+            let heading = h.get_by_label("4 textures selected").rect().left();
+            assert!((599.0..=601.0).contains(&heading), "guard: the floor");
         }
+        let mut cut = None;
         let font = eframe::egui::TextStyle::Small.resolve(&h.ctx.global_style());
         let mut seen = 0;
+        // The Green row is no grid row: its note stands after the buttons.
+        let green = h.get_by_label("Treat as DirectX").rect().y_range();
         for n in h.query_all_by_label_contains("applies to ") {
             let text = n.accesskit_node().value().unwrap_or_default();
             let full = h.ctx.fonts_mut(|f| {
@@ -1394,16 +1401,30 @@ fn a_bulk_note_takes_the_free_width_of_its_row() {
                     .x
             });
             let r = n.rect();
-            // What is left beside a cut note holds the ↺ and less than a word.
-            let no_room = width < 1200.0 && r.right() > width - 68.0;
+            if green.contains(r.center().y) {
+                continue;
+            }
             assert!(
-                r.width() >= full - 1.0 || no_room,
-                "{width}: {text:?} is cut to {r:?}"
+                r.left() + 120.0 <= width - 7.0,
+                "{width}: {text:?} at {r:?}"
             );
+            if r.width() < full - 1.0 {
+                assert!(width < 1200.0, "{width}: {text:?} is cut to {r:?}");
+                // The column less the gap, the ↺ and the part of a word before the "…".
+                assert!(r.width() > 60.0, "{width}: {text:?} is cut to {r:?}");
+                cut = Some(text.clone());
+            }
             assert!(r.right() <= width - 8.0, "{width}: {text:?} ends at {r:?}");
             seen += 1;
         }
         assert!(seen >= 3, "{width}: {seen} notes");
+        if width == 960.0 {
+            let cut = cut.expect("a mixed row's note is cut at the floor");
+            instant_tips(&h.ctx);
+            h.query_all_by_label(&cut).next().unwrap().hover();
+            h.run();
+            assert!(h.query_all_by_label(&cut).count() >= 2, "whole on hover");
+        }
     }
 }
 

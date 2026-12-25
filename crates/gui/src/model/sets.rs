@@ -4813,7 +4813,7 @@ impl AppModel {
                     source: src,
                     sha256,
                     key,
-                    auto: vec![],
+                    auto: Default::default(),
                 });
                 Ok(())
             }

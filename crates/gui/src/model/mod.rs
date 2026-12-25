@@ -7070,7 +7070,7 @@ impl AppModel {
                 }
             }
             if let Some(p) = self.project.as_mut() {
-                p.write_baselines(&cf.auto);
+                p.remember_auto(&cf.auto);
             }
         }
         self.apply_snapshot(&c, true);
@@ -8513,7 +8513,7 @@ mod tests {
             path: path.clone(),
             sha256,
             key: "copy.png".into(),
-            auto: vec![],
+            auto: Default::default(),
         };
         assert!(remove_created(&copy).unwrap_err().contains("undo keeps it"));
         assert_eq!(std::fs::read(path).unwrap(), b"foreign");

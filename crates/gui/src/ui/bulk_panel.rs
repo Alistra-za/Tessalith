@@ -2,8 +2,9 @@
 //! model call, made after drawing.
 use super::group::{collapsing_group, GroupHead};
 use super::settings_panel::{
-    editor, field_label, likely_buttons, offered_groups, own_name_after_link, reach_combo,
-    reset_button, reset_name, set_group_open, subtype_label, switch_hover, waiting_button, RowEdit,
+    column_widths, control_slot, editor, field_label, likely_buttons, offered_groups,
+    own_name_after_link, reach_combo, reset_button, reset_name, set_group_open, subtype_label,
+    switch_hover, waiting_button, RowEdit,
 };
 use crate::look::Combo036 as _;
 use crate::model::bulk::{
@@ -401,7 +402,8 @@ fn row(
     } else {
         field_help(r.field)
     };
-    let label = field_label(ui, false, r.label, help);
+    // Note RH6: the columns of the single panel (HI1), which leave the note its room.
+    let label = field_label(ui, true, r.label, help);
     {
         let view = FieldView {
             field: r.field,
@@ -411,8 +413,9 @@ fn row(
             edited: r.edited > 0,
             lock: None,
         };
-        let (set, control) = ui
-            .add_enabled_ui(r.applies > 0, |ui| {
+        let width = column_widths(ui).1;
+        let (set, control) = control_slot(ui, width, |ui| {
+            ui.add_enabled_ui(r.applies > 0, |ui| {
                 let mixed = r.value.is_none() && r.applies > 0;
                 // Note NS9: mixed formats offer the shared rungs, each with its own reach.
                 if r.formats_differ {
@@ -445,7 +448,8 @@ fn row(
                 }
                 editor(ui, id, target, job, busy, &view, mixed)
             })
-            .inner;
+            .inner
+        });
         // Review finding 16: a combo's text is its value, so the control takes the row's label as its name; the
         // threshold slider keeps its own (E28).
         let control = own_name_after_link(control.labelled_by(label.id), r.field);

@@ -737,14 +737,10 @@ impl AppModel {
                                     &promoted,
                                 )
                             };
-                        if !absent.is_empty() {
-                            let writes = super::normal_follow::allowed_writes(replay, &protected);
-                            let writes = writes.as_deref().unwrap_or(replay);
-                            state.apply_present(writes, skipped, absent);
-                            protected.extend(absent.iter().cloned());
-                        } else if let Some(writes) =
+                        if let Some(mut writes) =
                             super::normal_follow::allowed_writes(replay, &protected)
                         {
+                            writes.retain(|w| !absent.contains(&w.key));
                             state.sdc_toml = crate::project::apply_auto_beside(
                                 &state.sdc_toml,
                                 skipped,
@@ -753,6 +749,7 @@ impl AppModel {
                         } else {
                             apply(&mut state.sdc_toml);
                         }
+                        protected.extend(absent.iter().cloned());
                         let allowed =
                             super::normal_follow::allowed_listing(&old_listing, &prior, &protected);
                         let mut removed = BTreeMap::new();

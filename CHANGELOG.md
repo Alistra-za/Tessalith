@@ -90,7 +90,9 @@
 - Fixed: Undo of **Duplicate the source for this set** left the deleted copy's recorded type in `sdc.toml`, with a Problems row about a missing file.
 - Fixed: Enter in a fresh **Move to…** moved the set to position 1. The dialog now opens on the set's own place, and Enter waits until you type or press an arrow key.
 - Opening the large preview keeps several selected textures selected: **Enter** opens the tile the keyboard is on, **Left** and **Right** step through the textures, and **Esc** comes back to the same selection.
-- Fixed: the bulk panel cut its notes, such as "applies to 4 of 4", in the middle of free space, and a folded group read "Effort Effort: mixed".
+- Fixed: the bulk panel cut its notes, such as "applies to 4 of 4", in the middle of free space, and a folded group read "Effort Effort: mixed". Its labels and controls now line up as in the panel of one texture.
+- Fixed: Review counted a NIF edit as written although you chose to keep the file on disk. It is now listed under **NIF edits skipped**.
+- Fixed: Review's button said **Export 0 files** for a project that only writes JSON files. It now says **Export 1 JSON file**.
 - Fixed: with no folder open, the command palette said that **Export** was off while the header offered it for NIF edits.
 - The Textures filter **Not in a set** is now called **On its own**. It lists what it did: textures alone in a one-file set, and textures in no set.
 

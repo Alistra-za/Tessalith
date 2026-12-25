@@ -1003,6 +1003,39 @@ fn a_duplicate_saved_before_its_type_is_recorded_stays_clean() {
     assert!(!m.unsaved());
 }
 
+/// Note RH3: Redo puts the copy's entry back in its old place, so types recorded after it, before the undo and while it
+/// was undone, make no unsaved edit.
+#[test]
+fn a_redone_duplicate_is_as_clean_as_before_beside_later_types() {
+    use sdc_gui::model::sets::DropChoice;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = iron_and_gold(d.path(), "");
+    let root = m.root.clone().unwrap();
+    let add = |m: &mut AppModel, name: &str| {
+        rgb(&root, name, [128, 128, 255]);
+        m.reload_changed();
+        assert!(m.wait_idle(WAIT));
+        assert_eq!(subtype(m, name), Some(json!("normal")));
+    };
+    support::accept_drop(&mut m, "a/iron_n.png", "b/gold", DropChoice::Duplicate).unwrap();
+    m.save().unwrap();
+    assert!(m.wait_idle(WAIT));
+    add(&mut m, "a/z_n.png");
+    let clean = |m: &AppModel| {
+        assert_copy(m);
+        assert!(!m.unsaved(), "{}", text(m));
+        assert!(m.recovery_snapshot().is_empty());
+    };
+    clean(&m);
+    undo(&mut m);
+    redo(&mut m);
+    clean(&m);
+    undo(&mut m);
+    add(&mut m, "a/zz_n.png");
+    redo(&mut m);
+    clean(&m);
+}
+
 /// Note RH3: an entry the user has for that name stays theirs, with its Problems row; only what Tessalith added goes.
 #[test]
 fn undoing_a_duplicate_keeps_the_users_own_entry() {
