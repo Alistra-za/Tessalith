@@ -467,6 +467,31 @@ fn two_ticked_names_with_one_key_are_overwritten_one_at_a_time() {
     assert_eq!((ticks(m), said(m)), (vec![false, true], 1));
 }
 
+/// The same two names as real files: the one approved is replaced, the other keeps its bytes until it is chosen alone.
+#[test]
+fn only_the_approved_one_of_two_files_with_one_key_is_replaced() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["\u{3c3}", "\u{3c2}"]);
+    export_and_wait(&mut m);
+    for name in ["\u{3c3}", "\u{3c2}"] {
+        std::fs::write(output(&m, name), FOREIGN).unwrap();
+    }
+    export_and_wait(&mut m);
+    let [first, second] = &m.export.not_written[..] else {
+        panic!("guard: both are listed");
+    };
+    let (first, second) = (first.entry.path.clone(), second.entry.path.clone());
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    idle_long(&mut m);
+    assert!(is_dds(&first), "the first in the list is written");
+    assert!(read(&second) == FOREIGN, "the other is not");
+    tick_only(&mut m, &second);
+    m.overwrite_not_written().unwrap();
+    idle_long(&mut m);
+    assert!(is_dds(&second));
+}
+
 // ---- What drops it ----
 
 /// A cancel through the button, and one that only sets the token: the engine's summary names no cancelled file then.

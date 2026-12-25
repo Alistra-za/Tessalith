@@ -261,6 +261,8 @@ pub(crate) struct ReviewedNif {
     pub(crate) rev: Option<u64>,
     /// The data path of the NIF it writes; `None` when Review listed none to write.
     pub(crate) nif: Option<String>,
+    /// Note RD: the overwrite approvals the press carried; they answer for this one export.
+    pub(crate) approvals: Option<super::Approvals>,
 }
 
 impl ReviewWrites {
@@ -603,15 +605,12 @@ impl AppModel {
     }
 
     /// `open_review` for an overwrite (Note LY): Review holds `intent` (an open Review's earlier one is replaced) and
-    /// previews what its approvals do. An approval of a NIF row becomes that row's Overwrite answer for the hash it
-    /// showed (`app.rs` passes it to `MeshesModel::approve_nif_overwrites`), so Review's gate does not ask it again.
+    /// previews what its approvals do. While it waits here, a NIF row it approves reads as answered (`take_nif_review`),
+    /// so Review's gate does not ask it again.
     pub(crate) fn open_review_with(&mut self, intent: Option<super::ExportIntent>) {
         let unwritable = self.also_toml_unwritable();
         if self.review.is_none() {
             self.currency.reconciled = false;
-        }
-        if let Some(i) = &intent {
-            self.nif_approvals = Some((i.approvals.clone(), false));
         }
         let review = self.review.get_or_insert_with(Review::default);
         review.toml_unwritable = unwritable;
@@ -1550,7 +1549,13 @@ impl AppModel {
 
     /// Note IV: the NIF rows and the revision of the edit they list, always together.
     pub(crate) fn take_nif_review(&mut self, meshes: &super::meshes::MeshesModel) {
-        self.set_nif_review_rows(meshes.nif_review_rows());
+        let approvals = self.nif_approvals_of(self.review_intent());
+        let rows = meshes.nif_review_rows_with(approvals);
+        let approved = (meshes.approved_nifs(approvals).into_iter())
+            .map(|(path, _)| path)
+            .collect();
+        self.set_nif_review_rows(rows);
+        self.nif_rows_approved = approved;
         self.nif_edit_rev = meshes.nif_edit_rev();
     }
 
@@ -1572,6 +1577,7 @@ impl AppModel {
             self.nif_rows_rev += 1;
         }
         self.nif_rows = rows;
+        self.nif_rows_approved.clear();
     }
 
     pub fn nif_review_rows(&self) -> &[super::meshes::NifReviewRow] {
@@ -1595,12 +1601,18 @@ impl AppModel {
             GuardChoice::KeepTheirs
         };
         self.nif_answer_request = Some((path.to_string(), choice, sha256));
+        self.nif_answered_in_review(path);
     }
 
-    /// Note IV2: the NIF edit Review's rows show now, approved for the files `paths`.
-    pub(super) fn reviewed_nif(&self, paths: Vec<PathBuf>) -> ReviewedNif {
+    /// Note IV2: the NIF edit Review's rows show now, approved for the files `paths`, with the press's `approvals`.
+    pub(super) fn reviewed_nif(
+        &self,
+        paths: Vec<PathBuf>,
+        approvals: Option<super::Approvals>,
+    ) -> ReviewedNif {
         ReviewedNif {
             paths,
+            approvals,
             rev: self.nif_edit_rev,
             nif: (self.nif_rows.iter().find(|r| nif_row_written(r))).map(|r| r.path.clone()),
         }

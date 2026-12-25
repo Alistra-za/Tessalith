@@ -11,6 +11,7 @@ use super::{db_err, texture_sources, MeshesModel, ScanTarget};
 use crate::model::review::ReviewedNif;
 use crate::model::sets::{slot_name, SlotNames};
 use crate::model::viewport3d::{read_file, Clock, Content, FileSource};
+use crate::model::{approved_hash, Approvals};
 use modscan::mo2::Instance;
 use modscan::store::{PathCopy, ShapeView, KIND_BSA};
 use nif::anim::{apply_anim, clip_tracks_in, free_tracks_in, Track};
@@ -4257,6 +4258,11 @@ impl MeshesModel {
     /// Note GD2: one row per NIF with pending edits (`reviewed_edit`), for the Review. Reads the export
     /// path's state from disk when the edit revision, ownership, expected hashes or file metadata change.
     pub fn nif_review_rows(&self) -> Vec<NifReviewRow> {
+        self.nif_review_rows_with(None)
+    }
+
+    /// `nif_review_rows` as an export that carries `approvals` judges them (Note RD).
+    pub(crate) fn nif_review_rows_with(&self, approvals: Option<&Approvals>) -> Vec<NifReviewRow> {
         let Some(e) = self.reviewed_edit() else {
             return vec![];
         };
@@ -4280,12 +4286,13 @@ impl MeshesModel {
             });
         }
         let mut answer = None;
-        if let (Some(f), Some((c, h))) = (
-            foreign,
-            self.nif_answers.get(&e.data_path.to_ascii_lowercase()),
-        ) {
-            match *h == f {
-                true => answer = Some(*c),
+        let given = match approved_hash(approvals, &e.export_path) {
+            Some(h) => Some((GuardChoice::Overwrite, h)),
+            None => (self.nif_answers.get(&e.data_path.to_ascii_lowercase())).copied(),
+        };
+        if let (Some(f), Some((c, h))) = (foreign, given) {
+            match h == f {
+                true => answer = Some(c),
                 false => {
                     blocked.get_or_insert(NIF_CHANGED_SINCE.into());
                 }
@@ -4386,40 +4393,21 @@ impl MeshesModel {
     /// Note GD2: Review's answer for the file at `path`'s export path, given for the file with hash `sha256`. It
     /// counts only while the file still has that hash, and for one export.
     pub fn set_nif_answer(&mut self, path: &str, choice: GuardChoice, sha256: [u8; 32]) {
-        let key = path.to_ascii_lowercase();
-        self.nif_approved.remove(&key);
-        self.nif_answers.insert(key, (choice, sha256));
+        self.nif_answers
+            .insert(path.to_ascii_lowercase(), (choice, sha256));
     }
 
-    /// FS-C122 F1 (C8, FS-C30): another Export click discards the not-written list's approvals that became NIF rows'
-    /// answers (`approve_nif_overwrites`); answers given in Review itself stay.
-    pub fn drop_nif_approvals(&mut self) {
-        for key in self.nif_approved.drain() {
-            self.nif_answers.remove(&key);
-        }
-    }
-
-    /// Note LY: the not-written list's Overwrite for NIF rows. An approval of the open edit's export path (its
-    /// `publish::path_key`, and the exact path the row named, FS-C18) becomes the row's Overwrite answer for the hash
-    /// the row showed, which the write applies only while the file still has that hash (`set_nif_answer`). The export
-    /// path it answered, if any.
-    pub fn approve_nif_overwrites(
-        &mut self,
-        approvals: &crate::model::Approvals,
-    ) -> Option<PathBuf> {
-        let e = self
-            .edit
-            .as_ref()
-            .filter(|e| !e.export_path.as_os_str().is_empty())?;
-        let (exact, sha) = approvals.get(&engine::publish::path_key(&e.export_path))?;
-        let mut hash = [0; 32];
-        if *exact != e.export_path || hex::decode_to_slice(sha, &mut hash).is_err() {
-            return None;
-        }
-        let (path, answered) = (e.data_path.clone(), e.export_path.clone());
-        self.set_nif_answer(&path, GuardChoice::Overwrite, hash);
-        self.nif_approved.insert(path.to_ascii_lowercase());
-        Some(answered)
+    /// Notes LY, RD: each NIF edit whose export path `approvals` name: its data path and the hash they allow it to
+    /// replace. Never stored as an answer: it counts for the export that carries `approvals`, over an older answer
+    /// given in Review.
+    pub(crate) fn approved_nifs(&self, approvals: Option<&Approvals>) -> Vec<(String, [u8; 32])> {
+        self.edit
+            .iter()
+            .filter_map(|e| {
+                let hash = approved_hash(approvals, &e.export_path)?;
+                Some((e.data_path.clone(), hash))
+            })
+            .collect()
     }
 
     /// Note LY: the NIF exports refused since the last call, each an `ExportOutcome::Foreign` (its export path, the
@@ -4510,7 +4498,7 @@ impl MeshesModel {
         if !keep_snapshot {
             self.freeze_current_move_asides();
         }
-        self.quick_export_result = Some(self.write_reviewed_nif_edits(None, keep_snapshot));
+        self.quick_export_result = Some(self.write_reviewed_nif_edits(None, None, keep_snapshot));
     }
 
     /// Note GD29: drops every Review answer, so each foreign row asks again. Review calls it when it closes and when
@@ -4524,7 +4512,6 @@ impl MeshesModel {
     /// The answers alone: an open Review keeps the backup names it shows.
     pub fn drop_nif_answers(&mut self) {
         self.nif_answers.clear();
-        self.nif_approved.clear();
     }
 
     /// Note GD2: the block diff for the Review row's Diff…: the file on disk against what the
@@ -4554,7 +4541,7 @@ impl MeshesModel {
     /// Overwrite for the bytes on disk now (read again here). The answers are used up. Ok(written) when nothing was
     /// skipped, else Err listing each skipped NIF and why. Each write is a line in Messages, with its placement.
     pub fn export_nif_edits(&mut self) -> Result<usize, String> {
-        self.export_reviewed_nif_edits(None)
+        self.export_reviewed_nif_edits(None, None)
     }
 
     pub fn freeze_move_asides(&mut self) {
@@ -4582,9 +4569,12 @@ impl MeshesModel {
         }
     }
 
+    /// `export_nif_edits` for what Review approved (`approved`). `approvals`: the overwrite approvals this one export
+    /// carries (Note RD).
     pub(crate) fn export_reviewed_nif_edits(
         &mut self,
         approved: Option<&ReviewedNif>,
+        approvals: Option<&Approvals>,
     ) -> Result<usize, String> {
         let keep_snapshot = self.move_asides_frozen && approved.is_none();
         if self.move_asides_frozen {
@@ -4592,12 +4582,13 @@ impl MeshesModel {
         } else {
             self.freeze_move_asides();
         }
-        self.write_reviewed_nif_edits(approved, keep_snapshot)
+        self.write_reviewed_nif_edits(approved, approvals, keep_snapshot)
     }
 
     fn write_reviewed_nif_edits(
         &mut self,
         approved: Option<&ReviewedNif>,
+        approvals: Option<&Approvals>,
         keep_snapshot: bool,
     ) -> Result<usize, String> {
         self.foreign_cache.take(); // check again at write time
@@ -4629,9 +4620,11 @@ impl MeshesModel {
                 None => None,
             };
         }
-        let rows = self.nif_review_rows();
-        let answers = std::mem::take(&mut self.nif_answers);
-        self.nif_approved.clear();
+        let rows = self.nif_review_rows_with(approvals);
+        let mut answers = std::mem::take(&mut self.nif_answers);
+        for (path, hash) in self.approved_nifs(approvals) {
+            answers.insert(path.to_ascii_lowercase(), (GuardChoice::Overwrite, hash));
+        }
         let (mut written, mut skipped) = (0, vec![]);
         if let Some((path, why)) = &refused {
             skipped.push(format!("{path}: {why}"));

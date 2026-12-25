@@ -660,10 +660,6 @@ impl eframe::App for SdcApp {
         if std::mem::take(&mut self.model.nif_clear_answers_request) {
             self.meshes.clear_nif_answers();
         }
-        // FS-C122 F1: before any newer approvals below, so those stand.
-        if self.model.take_nif_drop_approvals() {
-            self.meshes.drop_nif_approvals();
-        }
         if let Some((path, choice, sha)) = self.model.nif_answer_request.take() {
             self.meshes.set_nif_answer(&path, choice, sha);
         }
@@ -686,18 +682,17 @@ impl eframe::App for SdcApp {
             let due = !approved.paths.is_empty();
             written.push(match due.then(|| self.nif_export_refused()).flatten() {
                 Some(why) => Err(why),
-                None => self.meshes.export_reviewed_nif_edits(Some(&approved)),
+                None => (self.meshes)
+                    .export_reviewed_nif_edits(Some(&approved), approved.approvals.as_ref()),
             });
         }
-        // Note LY: an overwrite's approvals become the NIF rows' Overwrite answers; with no project the NIF export runs
-        // now, and only when an approval names the open edit's export path (`AppModel::nif_overwrite_started`).
-        if let Some((approvals, now)) = self.model.take_nif_approvals() {
-            let answered = self.meshes.approve_nif_overwrites(&approvals).is_some();
-            if now {
-                self.model.nif_overwrite_started(answered);
-                if answered {
-                    written.push(self.meshes.export_reviewed_nif_edits(None));
-                }
+        // Note LY: an overwrite with no project: the NIF export runs now, and only when an approval names the open
+        // edit's export path (`AppModel::nif_overwrite_started`).
+        if let Some(approvals) = self.model.take_nif_approvals() {
+            let answered = !self.meshes.approved_nifs(Some(&approvals)).is_empty();
+            self.model.nif_overwrite_started(answered);
+            if answered {
+                written.push((self.meshes).export_reviewed_nif_edits(None, Some(&approvals)));
             }
         }
         written.extend(self.meshes.quick_export_result.take());
