@@ -606,3 +606,56 @@ fn the_start_screen_scrolls_in_the_smallest_window() {
         h.query_by_label(HINT).map(|n| n.rect())
     });
 }
+
+/// Notes RJ7, KG: a folder without textures and a closed NIF edit. The edit exports, and one that is not read yet keeps
+/// the buttons on, as the export reads it; without an export folder that is the reason, not the missing textures.
+/// Catches an empty-folder gate that counts only the edits ready to write.
+#[test]
+fn an_empty_folder_with_a_closed_nif_edit_exports_it() {
+    use sdc_gui::model::meshes::nif_edit::{CLOSED_UNSCANNED, CLOSED_WAITS};
+    use sdc_gui::model::review::NO_EXPORT_FOLDER;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    std::fs::create_dir_all(&root).unwrap();
+    let row = |blocked: Option<&str>| sdc_gui::model::meshes::NifReviewRow {
+        blocked: blocked.map(str::to_owned),
+        ..support::nif_row("meshes/a.nif", None)
+    };
+    let mut m = model();
+    m.open_folder(root.clone());
+    support::idle(&mut m);
+    m.set_nif_review_rows(vec![row(Some(NO_EXPORT_FOLDER))]);
+    assert_eq!(m.review_gate(), Err(NO_EXPORT_FOLDER.into()));
+
+    let mut m = support::opened_as_the_app(root, d.path().join("export"));
+    m.open_review();
+    for (blocked, gate) in [
+        (
+            Some("Resolve the conflicts first."),
+            Err("Nothing to export".to_string()),
+        ),
+        (Some(CLOSED_WAITS), Ok((0, 0))),
+        (Some(CLOSED_UNSCANNED), Ok((0, 0))),
+        (None, Ok((0, 0))),
+    ] {
+        m.set_nif_review_rows(vec![row(blocked)]);
+        assert_eq!(m.review_gate(), gate, "{blocked:?}");
+    }
+    let mut h = harness(m);
+    h.run_steps(4);
+    for name in [
+        "Review 0 files + 1 NIF edit…",
+        "Export 0 files + 1 NIF edit",
+    ] {
+        let b = h.get_by_role_and_label(egui::accesskit::Role::Button, name);
+        assert!(
+            !egui_kittest::kittest::NodeT::accesskit_node(&b).is_disabled(),
+            "{name}"
+        );
+    }
+    let m = h.state_mut();
+    m.export_from_review();
+    assert!(m.wait_export_done_queued(Duration::from_secs(60)));
+    m.poll();
+    assert!(m.take_nif_export_due(), "the app writes the NIF edit now");
+}

@@ -1547,7 +1547,13 @@ impl AppModel {
         if let Some(why) = self.toml_read_only_reason() {
             return Err(why);
         }
-        if self.folder_empty() && !self.nif_rows_written() && !self.json_due() {
+        // Note KG: a NIF edit that only waits, to be read or for an export folder, is something to export.
+        let nif_due = || {
+            let no_folder =
+                |r: &super::meshes::NifReviewRow| r.blocked.as_deref() == Some(NO_EXPORT_FOLDER);
+            self.nif_rows_wait() || self.nif_rows.iter().any(no_folder)
+        };
+        if self.folder_empty() && !nif_due() && !self.json_due() {
             return Err("Nothing to export".into());
         }
         // Note FB1: never write to a folder nobody chose (the `sdc-out` fallback is only a name).
