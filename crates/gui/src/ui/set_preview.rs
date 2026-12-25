@@ -28,6 +28,8 @@ const SLSF1_EMISSIVE: u32 = 1 << 29;
 pub const CENTRE_MIN: f32 = 360.0;
 /// The 3D settings window's width when it has no saved rect (it can be resized narrower; egui sets no minimum).
 pub const SETTINGS_WINDOW_W: f32 = 460.0;
+/// Its height, in a centre that has the room.
+const SETTINGS_WINDOW_H: f32 = 620.0;
 /// The tallest the shape warnings above the frame get.
 const LIST_MAX: f32 = 80.0;
 
@@ -72,6 +74,8 @@ pub fn view_switch(ui: &mut egui::Ui, m: &mut AppModel) {
 
 pub fn draw(ui: &mut egui::Ui, m: &mut AppModel, s: &mut SetPreview) {
     s.shown = true;
+    let top = ui.available_rect_before_wrap().top();
+    ui.data_mut(|d| d.insert_temp(top_id(), top));
     // Edits arrive as keys, text or clicks; pointer moves and drags (the orbit) keep the throttle.
     if ui.ctx().input(|i| {
         i.events.iter().any(|e| {
@@ -436,6 +440,25 @@ pub fn settings_window_id() -> egui::Id {
     egui::Id::unique("set-3d-settings-window")
 }
 
+/// Where the 3D view starts, under the set editor's header rows, as of this frame.
+fn top_id() -> egui::Id {
+    egui::Id::unique("set-3d-top")
+}
+
+/// Where the settings window first opens (Note RA6): at the centre's right edge, under the header rows. A centre
+/// narrower than the window keeps the right edge.
+fn first_window_rect(ctx: &egui::Context) -> egui::Rect {
+    let centre = super::centre_rect(ctx).unwrap_or_else(|| ctx.content_rect());
+    let top = ctx
+        .data(|d| d.get_temp::<f32>(top_id()))
+        .unwrap_or(centre.top());
+    let height = (centre.bottom() - top).min(SETTINGS_WINDOW_H);
+    egui::Rect::from_min_size(
+        egui::pos2(centre.right() - SETTINGS_WINDOW_W, top),
+        egui::vec2(SETTINGS_WINDOW_W, height),
+    )
+}
+
 /// What the settings window's size has been doing since it was first drawn this session (Note FM31).
 #[derive(Clone, Copy)]
 struct SizeFit {
@@ -557,11 +580,8 @@ pub fn settings_window(ctx: &egui::Context, m: &mut AppModel, three_d: bool) {
         ),
         None => "TruePBR settings".to_string(),
     };
-    let rect = m.settings.layout.settings_window.map_or(
-        egui::Rect::from_min_size(
-            egui::pos2(120.0, 120.0),
-            egui::vec2(SETTINGS_WINDOW_W, 620.0),
-        ),
+    let rect = m.settings.layout.settings_window.map_or_else(
+        || first_window_rect(ctx),
         |[x, y, w, h]| egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)),
     );
     let mut open = true;

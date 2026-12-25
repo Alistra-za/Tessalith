@@ -11,7 +11,7 @@ use sdc_gui::model::set_preview::{SetPreview, DEFAULT_CAP};
 use sdc_gui::model::sets::{views, SetView, SlotCommand, SlotFill, SlotKind};
 use sdc_gui::model::viewport3d::FRAME_LABEL;
 use sdc_gui::model::{AppModel, Selection, SetTarget};
-use sdc_gui::ui::set_preview::{settings_window_id, PREPARING};
+use sdc_gui::ui::set_preview::{settings_window_id, PREPARING, SETTINGS_BUTTON};
 use sdc_gui::ui::State;
 use serde_json::json;
 use support::*;
@@ -304,6 +304,36 @@ fn a_picture_keeps_the_mesh_and_opens_its_settings_in_the_window() {
     idle(&mut h.state_mut().0);
     rest(&mut h);
     assert_picked(&h, ROCK, "rock01.png");
+}
+
+/// With no saved place. `set_preview_layout::a_saved_window_size_reopens_at_the_same_size` pins a saved one.
+#[test]
+fn the_settings_window_first_opens_over_the_centre() {
+    for w in [1100.0, 1280.0, 1600.0] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = on_mesh(d.path(), false);
+        m.settings.layout.settings_window = None;
+        let mut h = harness(m, w);
+        chip(&h, ROCK, "D").click();
+        rest(&mut h);
+        assert_picked(&h, ROCK, "rock01.png");
+        let (win, centre) = (window(&h), sdc_gui::ui::centre_rect(&h.ctx).unwrap());
+        assert!(
+            (win.right() - centre.right()).abs() < 0.5,
+            "{w}: {win:?} at the right edge of {centre:?}"
+        );
+        let button = h.get_by_label(SETTINGS_BUTTON).rect();
+        assert!(
+            win.top() >= button.bottom() && win.bottom() <= centre.bottom() + 0.5,
+            "{w}: {win:?} under {button:?}, inside {centre:?}"
+        );
+        assert!(!win.intersects(panel(&h.ctx, "textures")), "{w}: {win:?}");
+        if centre.width() >= win.width() {
+            assert!(!win.intersects(panel(&h.ctx, "sets")), "{w}: {win:?}");
+        } else {
+            assert!(w < 1200.0, "{w}: the centre has room for the window");
+        }
+    }
 }
 
 fn click_at(h: &mut H, pos: egui::Pos2) {
