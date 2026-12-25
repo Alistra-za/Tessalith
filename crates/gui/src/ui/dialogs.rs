@@ -599,8 +599,8 @@ fn external_change(ctx: &egui::Context, model: &mut AppModel, which: Option<DocK
             }
             ui.label("Another program changed sdc.toml or sdc-project.toml after it was opened.");
             ui.label(
-                "Your unsaved input names are in one and the set changes that go with them in the other, so this is \
-                 for both files. Reload drops all your unsaved changes in both, and Undo.",
+                "Your unsaved changes in the two files can belong together, so this is for both. Reload drops all of \
+                 them, and Undo.",
             );
         },
     );

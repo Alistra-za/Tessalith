@@ -8139,9 +8139,9 @@ impl AppModel {
         }
     }
 
-    /// Whether both project files hold a part of an unsaved rename: the input names are in `sdc.toml`, and the ids they
-    /// give the sets in `sdc-project.toml`.
-    // shortcut: unsaved names beside any unsaved change of the sets count, made by them or not; compare the ids if the
+    /// Whether both project files hold a part of an unsaved rename: the input names and the Also export opt-outs are in
+    /// `sdc.toml`, and the ids that go with them in `sdc-project.toml`.
+    // shortcut: a change of the one beside any change of the sets counts, made by a rename or not; compare the ids if the
     // question for both files comes up too often.
     fn rename_unsaved(&self) -> bool {
         self.project.as_ref().is_some_and(ProjectDoc::names_unsaved)

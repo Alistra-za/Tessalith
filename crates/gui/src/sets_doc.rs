@@ -1411,13 +1411,14 @@ impl SetsDoc {
         !self.read_only()
             && (self.is_dirty() || self.sidecar_pending_save || self.text() != self.saved_text())
     }
-    /// Whether a set, a group or their order differs from what the file has. The other settings of `[project]` name no set
-    /// that a new input name could move.
+    /// Whether what `rename_refs` and `retarget_autos` can change differs from what the file has: the sets, the groups,
+    /// their order and the intended marks. The other settings of `[project]` hold no set id.
     pub(crate) fn sets_unsaved(&self) -> bool {
         let sets = |text: &str| {
             let mut all: toml::Table = toml::from_str(text).ok()?;
             let project = all.remove("project");
-            Some((all, project.and_then(|p| p.get("order").cloned())))
+            let of = |key| project.as_ref()?.get(key).cloned();
+            Some((all, of("order"), of("intended")))
         };
         sets(self.saved_text()) != sets(&self.text())
     }

@@ -2013,10 +2013,11 @@ impl ProjectDoc {
         p
     }
 
-    /// Whether an `[inputs]` name differs from what the file has.
+    /// Whether the part of a rename that is in this file differs from what the file has: the `[inputs]` names, and the
+    /// set ids of the Also export opt-outs.
     pub(crate) fn names_unsaved(&self) -> bool {
-        Self::from_snapshot(&self.f.saved_text)
-            .is_none_or(|saved| saved.read_as_all() != self.read_as_all())
+        let names = |p: &Self| (p.read_as_all(), p.with_export_config(|c| c.skip.clone()));
+        Self::from_snapshot(&self.f.saved_text).is_none_or(|saved| names(&saved) != names(self))
     }
 
     /// Every `[inputs]` alias, by the key as written: the table the engine validates all at once.

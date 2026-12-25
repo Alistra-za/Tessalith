@@ -1138,3 +1138,42 @@ fn a_reload_of_both_files_brings_back_no_crash_edits() {
         assert!(!again.unsaved(), "{what}");
     }
 }
+
+/// A rename is in both files too where only a mark or an **Also export** opt-out names the set.
+#[test]
+fn a_rename_that_moves_a_mark_or_an_opt_out_is_in_both_files() {
+    let rows: [Route; 2] = [
+        ("a mark", |m| {
+            let key = IntendedKey {
+                code: "X".into(),
+                subject: "set:landscape/rock01".into(),
+                sentence: "s".into(),
+            };
+            m.mark_intended(key, true, "row");
+            m.save().unwrap();
+            assert!(rename_inputs(m, &[(ROCK, "landscape/x.png")]));
+        }),
+        ("an opt-out", |m| {
+            m.set_skip_also("landscape/rock01", true);
+            m.save().unwrap();
+            m.rename_set("landscape/rock01", "landscape/x").unwrap();
+        }),
+    ];
+    let mut apart = vec![];
+    for (what, rename) in rows {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        rename(&mut m);
+        idle_long(&mut m);
+        let dirty = |m: &AppModel| {
+            m.project.as_ref().unwrap().is_dirty() && m.sets_doc.as_ref().unwrap().is_dirty()
+        };
+        assert!(dirty(&m), "{what}, premise: it is in both");
+        by_hand(&m.root.clone().unwrap().join(DocKind::Project.file()));
+        assert!(m.save().is_err(), "{what}");
+        if m.dialog != Some(Dialog::RenameConflict) || !dirty(&m) {
+            apart.push(format!("{what}: {:?}", m.dialog));
+        }
+    }
+    assert!(apart.is_empty(), "{apart:?}");
+}

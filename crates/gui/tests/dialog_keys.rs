@@ -1320,7 +1320,7 @@ fn the_question_for_both_files_answers_for_both() {
         let mut h = harness(m);
         h.run();
         h.get_by_label("A project file changed on disk");
-        h.get_by_label_contains("Reload drops all your unsaved changes in both");
+        h.get_by_label_contains("Reload drops all of them, and Undo.");
         h.get_by_label(button).click();
         h.run();
         assert!(h.state().dialog.is_none(), "{button}");

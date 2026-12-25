@@ -658,19 +658,24 @@ fn two_spellings_that_differ_stop_a_rename() {
             format!("sdc.toml sets mips.levels differently for {png} and {lower}"),
         ),
     ];
+    let mut made = vec![];
     for (what, tables, why) in cases {
         let d = tempfile::tempdir().unwrap();
         let mut m = pbr_opened(d.path());
         with_tables(&mut m, &tables);
         let before = (texts(&m), m.history.undo.len());
         let pick = m.pick_match(SET, 2, "textures/landscape/eave_n");
-        assert_eq!(pick, Err(why.clone()), "{what}");
+        if pick != Err(why.clone()) {
+            made.push(format!("{what}: {pick:?}"));
+            continue;
+        }
         let name = m.set_input_name(SET, "textures/landscape/eave");
         assert_eq!(name, Err(why.clone()), "{what}");
         assert!(!read_all_as(&mut m, "landscape/eave"), "{what}");
         assert!(m.status_line.contains(&why), "{what}: {}", m.status_line);
         assert_eq!((texts(&m), m.history.undo.len()), before, "{what}");
     }
+    assert!(made.is_empty(), "{made:#?}");
 }
 
 /// A packed file whose own base looks like a packed file with an extension is another set's: a rename of `rock` leaves
