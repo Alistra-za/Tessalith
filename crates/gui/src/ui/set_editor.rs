@@ -32,7 +32,7 @@ use crate::model::txst_map::record_fill_blocked;
 use crate::model::AppModel;
 use crate::pgp::prefix::{lock_key, pgp_locked};
 use crate::sets_doc::IntendedKey;
-use eframe::egui::{self, AtomExt as _};
+use eframe::egui;
 use engine::config::{AlphaPolicy, ColorTag, Format, RawMap, ResizeMode, ResizeRelativeTo, Target};
 use engine::events::RecipeReport;
 use engine::pack::RecipeKind;
@@ -205,6 +205,14 @@ fn reason_subject<'a>(shown: &[Reason], r: &'a Reason) -> Option<&'a str> {
     }
 }
 
+/// `text` for a button, in at most `lines` lines of `width`, ended with "…" where they can't hold it.
+fn cut_to_lines(ui: &egui::Ui, text: String, width: f32, lines: usize) -> Arc<egui::Galley> {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::simple(text, font, egui::Color32::PLACEHOLDER, width);
+    job.wrap.max_rows = lines;
+    ui.painter().layout_job(job)
+}
+
 /// Review E4: the editor's first line, **Ready** or "Not ready:" and up to three reasons, each a button to its fix.
 fn status_line(ui: &mut egui::Ui, model: &AppModel, v: &SetView) -> Option<Act> {
     let reasons = cached_set_reasons(model, v);
@@ -269,22 +277,26 @@ fn status_line(ui: &mut egui::Ui, model: &AppModel, v: &SetView) -> Option<Act> 
         } else {
             (shown.len(), f32::INFINITY)
         };
+        // Note RJ14: two lines of the centre, or in a short one what `reasons_that_fit` leaves.
+        let (text_w, lines) = if text_w.is_finite() {
+            (text_w, 1)
+        } else {
+            let pad = 2.0 * ui.spacing().button_padding.x;
+            (ui.available_width() - pad - 1.0, 2)
+        };
         for (i, (r, text)) in shown.iter().zip(texts).take(count).enumerate() {
             if i > 0 {
                 ui.weak("·");
             }
-            let whole = text_w.is_infinite();
-            let text = egui::RichText::new(text);
-            let b = if whole {
-                ui.button(text)
-            } else {
-                ui.button(text.atom_max_width(text_w))
-            };
+            let mut text = cut_to_lines(ui, text, text_w, lines);
+            if let Some(s) = reason_subject(shown, r).filter(|_| text.elided) {
+                // The cut takes the end, and the subject tells the reason from its twin.
+                text = cut_to_lines(ui, format!("{s}: {}", r.text), text_w, lines);
+            }
+            let whole = !text.elided;
+            let b = ui.button(egui::WidgetText::from(text));
             // Rule 3.4: a cut text is named by the whole one.
-            let name = format!(
-                "{} — go to the fix",
-                with_subject(r, r.full.as_deref().unwrap_or(&r.text))
-            );
+            let name = format!("{} — go to the fix", with_subject(r, &r.text));
             b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
             // Hiding never changes readiness, so a hidden kind's row is still a reason.
             let tip = match &r.go {
@@ -294,8 +306,8 @@ fn status_line(ui: &mut egui::Ui, model: &AppModel, v: &SetView) -> Option<Act> 
                 _ => "Go to the control that fixes this.",
             };
             let b = b.on_hover_ui(|ui| {
-                if let Some(full) = r.full.as_ref().or((!whole).then_some(&r.text)) {
-                    ui.label(full);
+                if !whole {
+                    ui.label(&r.text);
                 }
                 if let Some(s) = reason_subject(shown, r) {
                     ui.label(s);

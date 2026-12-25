@@ -4454,8 +4454,9 @@ enum NameAnswer {
 
 /// The dialog of Rename and of the group names: one text box named `field_name`, the refusal `error` under it in red,
 /// Cancel and OK. The box takes focus when it has none, and Enter in it submits only after it lost focus, so the
-/// Enter that opened the dialog does not answer it. Only Esc or Cancel cancels: a click outside could lose the typed
-/// name (AG11). The caller says what a submit does.
+/// Enter that opened the dialog does not answer it. It opens with the text selected, so typing replaces an old name (Note
+/// RJ14). Only Esc or Cancel cancels: a click outside could lose the typed name (AG11). The caller says what a submit
+/// does.
 fn name_prompt(
     ctx: &egui::Context,
     id: &str,
@@ -4468,11 +4469,25 @@ fn name_prompt(
     let mut submit = false;
     // The field's own Enter accepts, so no button is the Default.
     let buttons = [("Cancel", Role::Plain, true), ("OK", Role::Plain, true)];
+    // Not on a later frame that gives the box its focus back: the user may be in the middle of the name.
+    let pass = ctx.cumulative_pass_nr();
+    let drawn = ctx.data_mut(|d| {
+        let last = d.get_temp_mut_or_default::<u64>(egui::Id::unique(("name-prompt-drawn", id)));
+        std::mem::replace(last, pass)
+    });
+    let opened = drawn + 1 < pass;
     let (keys, clicked) = super::dialogs::dialog(ctx, id, false, 420.0, title, &buttons, |ui| {
         let field = super::name_input(
             crate::look::text_box(ui, egui::TextEdit::singleline(text)),
             field_name,
         );
+        if opened {
+            use egui::text::{CCursor, CCursorRange};
+            let all = CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()));
+            let mut state = egui::TextEdit::load_state(ctx, field.id).unwrap_or_default();
+            state.cursor.set_char_range(Some(all));
+            state.store(ctx, field.id);
+        }
         if !field.has_focus() && !field.lost_focus() {
             field.request_focus();
         }

@@ -14,7 +14,7 @@ Readiness stays above the slot rows as you scroll. See [what counts against Read
 
 - "Ready: nothing in this set needs you." with a green dot.
 - "Ready: left out of the PGPatcher JSON, as intended." for a set that [matches nothing](GUI-PGPatcher-JSON.md#matching) and that you marked.
-- "Not ready:" with an amber dot, up to three reasons as buttons, then "+k more in Problems" for the rest.
+- "Not ready:" with an amber dot, up to three reasons as buttons, then "+k more in Problems" for the rest. A reason longer than two lines is cut; hover it for the whole text. <!-- D:RJ14 -->
 - A red dot instead means the set blocks the export, as on its card. <!-- D:JO7 -->
 - "Not ready: this set has no files yet." with no reason buttons, for a set you created that has nothing in it yet. A set whose entries match no file lists what is wrong instead, such as "No file matches …". <!-- D:JO7 -->
 

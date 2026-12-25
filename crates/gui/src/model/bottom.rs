@@ -2395,9 +2395,8 @@ fn in_set(p: &Problem, s: &Scope) -> bool {
 /// Review E4: one reason a set is not ready, as the set editor's first line names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reason {
+    /// The whole sentence: the line that draws it cuts it to its room (Note RJ14).
     pub text: String,
-    /// The whole sentence when `text` is cut (rule 3.4: the button's name and hover hold it).
-    pub full: Option<String>,
     pub go: ReasonGo,
 }
 
@@ -2514,18 +2513,13 @@ fn reason(v: &sets::SetView, p: &Problem, drawn: &[sets::SlotKind]) -> Reason {
         {
             Reason {
                 text: format!("no {} (Assign…)", unnested(v.slot_label(*kind))),
-                full: None,
                 go: ReasonGo::Slot(*kind),
             }
         }
-        _ => {
-            let (text, full) = reason_text(p);
-            Reason {
-                text,
-                full,
-                go: ReasonGo::Row(Box::new(p.clone())),
-            }
-        }
+        _ => Reason {
+            text: reason_text(p).to_string(),
+            go: ReasonGo::Row(Box::new(p.clone())),
+        },
     }
 }
 
@@ -2538,24 +2532,14 @@ fn unnested(label: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// A row reason's words: its code's sentence up to " — ", or a code-less row's text cut at 60 characters with "…";
-/// then the whole text when it was cut.
-fn reason_text(p: &Problem) -> (String, Option<String>) {
-    const MAX: usize = 60;
+/// A row reason's words: its code's sentence up to " — ", or a code-less row's text.
+fn reason_text(p: &Problem) -> &str {
     match p.code {
-        Some(c) => (
-            code_text::code_line(c)
-                .split(" — ")
-                .next()
-                .unwrap_or_default()
-                .to_string(),
-            None,
-        ),
-        None if p.text.chars().count() > MAX => {
-            let cut: String = p.text.chars().take(MAX).collect();
-            (format!("{cut}…"), Some(p.text.clone()))
-        }
-        None => (p.text.clone(), None),
+        Some(c) => code_text::code_line(c)
+            .split(" — ")
+            .next()
+            .unwrap_or_default(),
+        None => &p.text,
     }
 }
 
@@ -2659,10 +2643,10 @@ mod tests {
         assert_eq!(texts, ["problem", "note"]);
     }
 
-    /// Review E4: a reason names a code's row by its sentence up to " — ", and a code-less row by its text, cut at 60
-    /// characters with "…"; a cut text keeps the whole one beside it (final review Important 1).
+    /// Review E4: a reason names a code's row by its sentence up to " — ", and a code-less row by its whole text (Note
+    /// RJ14).
     #[test]
-    fn a_reason_is_the_sentence_before_its_dash_or_the_text_cut_at_60() {
+    fn a_reason_is_the_sentence_before_its_dash_or_the_whole_text() {
         let row = |text: &str, code| Problem {
             level: Level::Warning,
             at: At::Project,
@@ -2680,15 +2664,10 @@ mod tests {
         };
         assert_eq!(
             reason_text(&row("mip 3", Some(Code::ValMipError))),
-            ("A mip level strays from its source".to_string(), None)
+            "A mip level strays from its source"
         );
-        let long = "é".repeat(61);
-        assert_eq!(
-            reason_text(&row(&long, None)),
-            (format!("{}…", "é".repeat(60)), Some(long.clone()))
-        );
-        let sixty = "a".repeat(60);
-        assert_eq!(reason_text(&row(&sixty, None)), (sixty, None));
+        let long = format!("{} — do this", "é".repeat(61));
+        assert_eq!(reason_text(&row(&long, None)), long);
     }
 
     /// Pins the engine's IN-UNREADABLE message shape (`skipped: <path>: <error>`) that `unreadable_folder` parses.
