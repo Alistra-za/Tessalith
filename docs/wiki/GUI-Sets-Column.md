@@ -30,7 +30,7 @@ The card's right-click menu holds **Export set** ([Exporting part of the project
 
 ## Finding a set
 
-The search box matches a set's id or label, never its key. The pills *Not ready*, *Ready* and *No JSON* and **Filter ▾** (by shader) narrow the list, and they combine. Hover *Ready* or *Not ready* for what Ready means. A filter only hides: the selection, the editor and the bulk panel stay. **Go to set** from Problems on a hidden set tells you it is hidden and offers **Clear filter**. Only the shader is remembered in `gui.toml`; the pills and the search start off each time Tessalith starts. <!-- D:LM12 -->
+The search box matches a set's id or label, never its key. The pills *Not ready*, *Ready* and *No JSON* and **Filter ▾** (by shader) narrow the list, and they combine, except that *Ready* and *Not ready* turn each other off. <!-- D:RJ11 --> Hover *Ready* or *Not ready* for what Ready means. A filter only hides: the selection, the editor and the bulk panel stay. **Go to set** from Problems on a hidden set tells you it is hidden and offers **Clear filter**. Only the shader is remembered in `gui.toml`; the pills and the search start off each time Tessalith starts. <!-- D:LM12 -->
 
 ## Groups
 

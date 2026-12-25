@@ -22,6 +22,7 @@ use crate::model::sets::{
     DropChoice, DropOutcome, FillProposal, Missing, SetView, SlotFill, SlotKind, SlotLink,
     SlotShown, EDIT_MATCH_OFF,
 };
+use crate::model::sets_filter::{with_part, Part};
 use crate::model::target_mod::{FileBase, MeshPath};
 use crate::model::txst_map::TargetPick;
 use crate::model::{AppModel, Selection, SetTarget};
@@ -1643,22 +1644,26 @@ fn filter_rows(ui: &mut egui::Ui, model: &mut AppModel) {
     let c = model.set_counts();
     ui.horizontal_wrapped(|ui| {
         let f = &mut model.sets_filter;
+        let mut turned_on = None;
         // The hover is (lead, what ready means), joined only when it shows.
-        for (on, text, n, hover) in [
+        for (on, part, text, n, hover) in [
             (
                 &mut f.attention,
+                Part::Attention,
                 format!("Not ready {}", c.attention),
                 c.attention,
                 ("Only sets that are not ready.", Some(NOT_READY_MEANS)),
             ),
             (
                 &mut f.ready,
+                Part::Ready,
                 format!("Ready {}", c.ready),
                 c.ready,
                 ("Only sets that are ready.", Some(READY_MEANS)),
             ),
             (
                 &mut f.no_json,
+                Part::NoJson,
                 format!("No JSON {}", c.no_json),
                 c.no_json,
                 ("Only sets that write no JSON", None),
@@ -1685,7 +1690,11 @@ fn filter_rows(ui: &mut egui::Ui, model: &mut AppModel) {
                 .clicked()
             {
                 *on = !*on;
+                turned_on = on.then_some(part);
             }
+        }
+        if let Some(p) = turned_on {
+            *f = with_part(f, p);
         }
         let (text, name) = match f.shader {
             None => ("Filter ▾", "Filter, Sets shader filter".to_string()),
