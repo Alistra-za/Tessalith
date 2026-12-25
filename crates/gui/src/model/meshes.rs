@@ -135,7 +135,7 @@ pub fn display_path(p: &str) -> &str {
     }
 }
 
-/// `s` in lower case for the search. `İ` becomes `i` and a separate dot, which is left out: "ist" finds "İstanbul".
+/// `s` in lower case for the search. A dotted capital I (U+0130) becomes `i` and a separate dot, which is left out.
 fn fold(s: &str) -> String {
     s.to_lowercase().replace('\u{307}', "")
 }
