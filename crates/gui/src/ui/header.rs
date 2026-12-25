@@ -205,7 +205,8 @@ fn row(
     // Note JI1: the Mode control is in the Settings tab (FI16); MO2… stands alone, where the app has a scan model.
     if let Some(m) = scan.as_deref_mut().filter(|_| !moved.mo2) {
         fit(ui, widths.mo2);
-        super::meshes::mo2_button(ui, m);
+        let button = super::meshes::mo2_button(ui, m);
+        requested_mo2_menu(ui, model, m, &button);
     }
     if !moved.preset {
         preset_combo(ui, model, preset);
@@ -225,14 +226,14 @@ fn row(
 fn overflow_menu(
     ui: &mut egui::Ui,
     model: &mut AppModel,
-    scan: Option<&mut crate::model::meshes::MeshesModel>,
+    mut scan: Option<&mut crate::model::meshes::MeshesModel>,
     moved: &Overflow,
 ) {
     let more = crate::look::menu_button_036(ui, "⋯", |ui| {
         if moved.tools {
             tools_menu(ui, model);
         }
-        if let Some(scan) = scan.filter(|_| moved.mo2) {
+        if let Some(scan) = scan.as_deref_mut().filter(|_| moved.mo2) {
             super::meshes::mo2_button(ui, scan);
         }
         if moved.preset {
@@ -245,6 +246,25 @@ fn overflow_menu(
     if moved.preset {
         requested_preset_menu(ui, model, &more);
     }
+    if let Some(scan) = scan.filter(|_| moved.mo2) {
+        requested_mo2_menu(ui, model, scan, &more);
+    }
+}
+
+/// Note RH2: the palette's MO2… opens the button's menu under whichever header control currently holds it.
+fn requested_mo2_menu(
+    ui: &egui::Ui,
+    model: &mut AppModel,
+    scan: &mut crate::model::meshes::MeshesModel,
+    anchor: &egui::Response,
+) {
+    let now = ui.ctx().cumulative_pass_nr();
+    let request = model.open_mo2.take().is_some_and(|at| now <= at + 2);
+    egui::Popup::menu(anchor)
+        .id(egui::Id::unique("mo2_requested_menu"))
+        .open_memory(request.then_some(egui::SetOpenCommand::Bool(true)))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| super::meshes::mo2_menu(ui, scan));
 }
 
 /// Note JI1: "Settings…" where the column eyes were (they are the Settings tab's Columns group now), after the view
@@ -1012,15 +1032,21 @@ fn view_toggle(ui: &mut egui::Ui, model: &mut AppModel) {
             let r = view_tab(ui, on, text, name);
             super::blur_on_press(ui, r.rect);
             if r.clicked() {
-                super::navigate(ui.ctx(), model, move |ctx, m| match target {
-                    Some(t) => {
-                        m.centre_over_meshes = false;
-                        set_meshes_view(ctx, t);
-                    }
-                    None => set_archives_view(ctx, true),
-                });
+                show_view(ui.ctx(), model, target);
             }
         }
+    });
+}
+
+/// Show the Textures (`Some(false)`), Meshes (`Some(true)`) or Archives (`None`) view: its tab's click and its palette
+/// action.
+pub(super) fn show_view(ctx: &egui::Context, model: &mut AppModel, target: Option<bool>) {
+    super::navigate(ctx, model, move |ctx, m| match target {
+        Some(meshes) => {
+            m.centre_over_meshes = false;
+            set_meshes_view(ctx, meshes);
+        }
+        None => set_archives_view(ctx, true),
     });
 }
 

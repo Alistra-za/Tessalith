@@ -560,7 +560,7 @@ Rules still in force, one or two lines each, with the 1.x IDs (in `.claude/DECIS
 - The set editor's first line says whether the set is ready and why not (JO7); a Textures-column "{n} undecided" count and a set's warning badge open Problems narrowed. [CA18, JO7]
 - With no export folder chosen, nothing shows an `sdc-out` path. Each header history slot fits the longest Undo or Redo label for its view. [FI5, JY13]
 - The header's `Review …` counts every pending NIF edit; an `Export …` text counts only what it writes. [FI7]
-- Enter in the command palette runs a result only after the user typed a query or moved the highlight. [FI8]
+- Enter in the command palette runs a result only after the user moved the highlight, or typed a query that matches it other than by scattered letters. [FI8, RH2]
 - The rename dialog ignores Enter on the frame it opens. [BY2]
 - The Also gate names the project as the engine does (`engine::also::project_name`). Encode now during an export waits for it and runs when it ends. [CV12, CV22]
 - Cancel an open while opening; Recent. [AG92, AG93]
@@ -4124,3 +4124,8 @@ Findings 10 and 13 of the UI break run ("yeah may aswell fix"), our part of Note
 The NIF team's agents tried to break the interface; the owner approved these points. Texts and layouts are the agent's.
 
 - **RH1 The number beside Will be written counts the DDS files the list names** (`ReviewWrites::dds_writes`, taken from the finished list), the uncertain ones too. It reads `up to 1` when one of them is uncertain and other files are already up to date, kept or not Tessalith's; with every file in the list the plain number stands, as on a first export. A group with no file is not named. `Output.marked` keeps the strict meaning of a certain write (JY8) for the rows. The groups add up to the number on Review's Export button, which stays the whole run (JY8). Tests `export_shell::{a_first_export_counts_every_file_the_list_names, review_splits_will_be_written_from_up_to_date, a_repeat_export_with_nothing_changed_lists_only_marked_entries}`.
+- **RH2 The command palette (amends AG26, FI8).**
+  - It has **Textures**, **Meshes**, **Archives**, **Settings…** and **MO2…**, each what the header's own control does. **MO2…** opens the button's menu under the button, or under **⋯** where that holds it (`AppModel::open_mo2`, as `choose_preset`), and is left out in Archives, whose header has none.
+  - A result is highlighted, and Enter runs it, when it starts with the query, holds it in one piece, or has a word starting with each word of the query, in that order (`nav::rank`). A match by scattered letters is listed after those and never highlighted by itself: Enter does nothing until an arrow key, whose first press highlights the first row, or a click picks it.
+  - An action that is off stays hidden, except when it matches the query better than every result (never by scattered letters): then it is the first row, greyed, with the reason ("Redo: nothing to redo"), and Enter does nothing. Actions of another view stay hidden.
+  - Tests `keyboard::{settings_can_be_opened_from_the_palette, a_scattered_match_waits_for_an_arrow, an_action_that_is_off_says_why_when_it_matches_best, words_that_start_the_names_words_are_a_real_match}`, `app_shell::the_palette_opens_the_views_and_mo2`.

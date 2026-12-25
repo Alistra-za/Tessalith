@@ -76,8 +76,8 @@ pub struct Palette {
     pub sel: usize,
     /// The search field takes the focus on the frame the palette opens.
     pub focus: bool,
-    /// An arrow key moved the highlight since the query last changed. With an empty query nothing is highlighted
-    /// and Enter does nothing until then (Note FI8).
+    /// An arrow key moved the highlight since the query last changed. With an empty query (Note FI8), or none but
+    /// scattered matches (Note RH2), nothing is highlighted and Enter does nothing until then.
     pub moved: bool,
 }
 
@@ -92,7 +92,7 @@ pub enum Pick {
 /// One palette result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
-    /// 0 prefix, 1 substring, 2 subsequence.
+    /// As [`rank`] gives it.
     pub rank: u8,
     /// 0 action, 1 texture, 2 set.
     pub group: u8,
@@ -102,28 +102,46 @@ pub struct Hit {
     pub pick: Pick,
 }
 
-/// How `name` matches `query`, case-insensitively: 0 prefix, 1 substring, 2 subsequence ("fuzzy-lite"), `None` no
-/// match. An empty query matches everything as a prefix.
+impl Hit {
+    /// The order results are listed in.
+    pub fn order(&self) -> (u8, u8, String) {
+        (self.rank, self.group, self.label.to_lowercase())
+    }
+}
+
+/// The [`rank`] of a match by scattered letters: listed, but never picked by itself (Note RH2).
+pub const SCATTERED: u8 = 2;
+
+/// How `name` matches `query`, case-insensitively: 0 prefix, 1 in one piece or word by word (`starts_words`),
+/// [`SCATTERED`] its letters in order, `None` no match. An empty query matches everything as a prefix.
 pub fn rank(query: &str, name: &str) -> Option<u8> {
     let (q, n) = (query.to_lowercase(), name.to_lowercase());
     if n.starts_with(&q) {
         return Some(0);
     }
-    if n.contains(&q) {
+    if n.contains(&q) || starts_words(&q, &n) {
         return Some(1);
     }
     let mut rest = n.chars();
-    q.chars().all(|c| rest.any(|m| m == c)).then_some(2)
+    q.chars().all(|c| rest.any(|m| m == c)).then_some(SCATTERED)
+}
+
+/// Each word of `q` starts a word of `n`, in order: "open pre" and "Open the expanded preview".
+fn starts_words(q: &str, n: &str) -> bool {
+    let mut words = n.split(|c: char| !c.is_alphanumeric());
+    !q.trim().is_empty()
+        && q.split_whitespace()
+            .all(|w| words.any(|n| n.starts_with(w)))
 }
 
 fn sort_cap(hits: &mut Vec<Hit>) {
-    hits.sort_by_cached_key(|h| (h.rank, h.group, h.label.to_lowercase()));
+    hits.sort_by_cached_key(Hit::order);
     hits.truncate(PALETTE_CAP);
 }
 
 impl AppModel {
     /// The palette's results for `query`: `actions` (id, label, keys), then textures by name, then sets by name, each
-    /// ranked prefix, substring, subsequence; at most [`PALETTE_CAP`]. The textures and sets are searched again only
+    /// in the order of [`rank`]; at most [`PALETTE_CAP`]. The textures and sets are searched again only
     /// when the query or the plan changed, not every frame.
     pub fn palette_hits(
         &mut self,

@@ -1317,6 +1317,9 @@ ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
 ARCHIVED (wording before the edit; superseded in part by Note RB, 2026-12-24)
 - Review opens at 40 % of the window height (`bottom-review`); under 1200 pt its sections stack in one scroll area. Headings carry counts (`Blockers (n)`, `Undecided (n)`; a missing export folder is a blocker). The footer's NIF and JSON lists share one scroll area of at most a third of the tab (`show_rows`). Also export as, folder names and Skip these sets are under Options. [FB10, FB4, FC14, JY5]
 
+ARCHIVED (wording before the edit; superseded in part by Note RH, 2026-12-25)
+- Enter in the command palette runs a result only after the user typed a query or moved the highlight. [FI8]
+
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
 ARCHIVED (superseded by Note GT, 2026-11-06)

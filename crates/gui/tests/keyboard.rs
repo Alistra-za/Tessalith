@@ -833,16 +833,105 @@ fn arrow_then_enter_runs_the_highlight() {
     h.run();
     h.run();
     assert!(h.state().nav.palette.is_none(), "Enter runs it and closes");
-    // The second row is Export, not the first row (Clear the selection).
-    assert_eq!(
-        h.state().selected_items().len(),
-        1,
-        "the first row did not run"
-    );
     assert!(
-        h.state().review.is_some() || h.state().dialog.is_some(),
-        "the second row, Export, ran"
+        sdc_gui::ui::header::archives_view_active(&h.ctx),
+        "the first row, Archives, ran"
     );
+    assert_eq!(h.state().selected_items().len(), 1, "and no other row");
+}
+
+/// The palette's row whose name starts with `start`.
+fn palette_row<'a>(
+    h: &'a Harness<'static, AppModel>,
+    start: &'a str,
+) -> Option<egui_kittest::Node<'a>> {
+    h.query_all_by_role(egui::accesskit::Role::Button)
+        .find(|n| {
+            let a = n.accesskit_node();
+            a.label().is_some_and(|l| l.starts_with(start))
+        })
+}
+
+/// `palette_app` with `query` typed.
+fn palette_with(d: &std::path::Path, query: &str) -> Harness<'static, AppModel> {
+    let mut h = palette_app(d);
+    h.state_mut().nav.palette.as_mut().unwrap().query = query.into();
+    h.run();
+    h.run();
+    h
+}
+
+/// Note RH2: "settings" opened nothing and selected every texture, by letters scattered over the long label of Ctrl+A.
+#[test]
+fn settings_can_be_opened_from_the_palette() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = palette_with(d.path(), "settings");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert!(h.state().nav.palette.is_none());
+    assert_eq!(
+        h.state().centre_front(),
+        sdc_gui::model::CentreTab::Settings
+    );
+    assert_eq!(h.state().selected_items(), ["landscape/leaf.png"]);
+}
+
+/// Note RH2: a match by scattered letters is listed, and only an arrow key or a click picks it.
+#[test]
+fn a_scattered_match_waits_for_an_arrow() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = palette_with(d.path(), "clslc");
+    assert!(palette_row(&h, "Clear the selection").is_some(), "listed");
+    assert_eq!(palette_rows_selected(&h), 0, "nothing is highlighted");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert!(h.state().nav.palette.is_some(), "the palette stays open");
+    assert_eq!(h.state().selected_items().len(), 1, "no action ran");
+    h.key_press(Key::ArrowDown);
+    h.run();
+    assert_eq!(palette_rows_selected(&h), 1);
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert!(h.state().nav.palette.is_none());
+    assert!(h.state().selected_items().is_empty(), "the first row ran");
+}
+
+/// Note RH2: an action that is off is the greyed top row when it matches best, and Enter does nothing on it.
+#[test]
+fn an_action_that_is_off_says_why_when_it_matches_best() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = palette_with(d.path(), "redo");
+    assert!(!h.state().can_redo());
+    let row = palette_row(&h, "Redo: nothing to redo").expect("the row");
+    assert!(row.accesskit_node().is_disabled());
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert!(h.state().nav.palette.is_some(), "the palette stays open");
+    assert!(!h.state().json_editor_open);
+    // A better match than the action that is off leaves it out.
+    h.state_mut().nav.palette.as_mut().unwrap().query = "leaf.png".into();
+    h.run();
+    h.run();
+    assert_eq!(palette_rows_selected(&h), 1);
+    h.state_mut().nav.palette.as_mut().unwrap().query = "edo".into();
+    h.state_mut().items[0].name = "edo.png".into();
+    h.state_mut().invalidate_views();
+    h.run();
+    h.run();
+    assert!(palette_row(&h, "Redo:").is_none(), "edo.png matches better");
+}
+
+/// Note RH2: each word of the query at the start of a word of the name, in order, is a match like a substring.
+#[test]
+fn words_that_start_the_names_words_are_a_real_match() {
+    assert_eq!(rank("open pre", "Open the expanded preview"), Some(1));
+    assert_eq!(rank("op pr", "wall_open-preview.png"), Some(1));
+    assert_eq!(rank("pre open", "Open the preview"), None, "in order");
+    assert_eq!(rank("open view", "Open the preview"), Some(2));
 }
 
 /// Backlog T22: with a docked Presets tab in front, the preview keys do not run on the hidden preview.

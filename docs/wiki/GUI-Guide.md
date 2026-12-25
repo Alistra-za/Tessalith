@@ -38,7 +38,7 @@ Anything that needs a decision is a [dialog](#dialogs), not a toast.
 
 ## Keyboard
 
-Press **F1** or **?** for the list of shortcuts, grouped by where they work. **Ctrl+K** opens the command palette: type part of an action's, a texture's or a set's name, and Enter runs it or selects it. A fresh palette highlights nothing, so Enter never starts Export by chance.
+Press **F1** or **?** for the list of shortcuts, grouped by where they work. **Ctrl+K** opens the command palette: type part of an action's, a texture's or a set's name, and Enter runs it or selects it. It also opens the views, **Settings…** and **MO2…**. Enter acts only on a highlighted result, so it never starts Export by chance: a fresh palette highlights nothing, nor does a query whose letters are only scattered through a name. An arrow key or a click picks one of those. The best match can be greyed, with the reason why it is off. <!-- D:RH2 -->
 
 ### Keys in text fields
 

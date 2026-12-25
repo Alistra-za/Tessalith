@@ -2017,6 +2017,51 @@ fn the_header_hides_more_export_options_in_archives() {
     assert!(more(&h), "back in Textures");
 }
 
+/// Note RH2: the palette reaches each view and MO2…, wherever the header has it.
+#[test]
+fn the_palette_opens_the_views_and_mo2() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(support::opened(d.path()));
+    app_harness::settle(&mut h, 3);
+    let pick = |h: &mut app_harness::H, query: &str| {
+        palette_search(h, query);
+        h.key_press(Key::Enter);
+        app_harness::settle(h, 3);
+        assert!(h.state().model.nav.palette.is_none(), "{query}");
+    };
+    for (query, tab) in [
+        ("meshes", "Meshes view"),
+        ("archives", ARCHIVES_VIEW),
+        ("textures", "Textures view"),
+        ("archives", ARCHIVES_VIEW),
+    ] {
+        pick(&mut h, query);
+        assert_eq!(selected_tabs(&h), [tab]);
+    }
+    palette_search(&mut h, "mo2");
+    assert_eq!(palette_rows(&h, "MO2…"), 0, "Archives has no MO2…");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    pick(&mut h, "settings");
+    assert!(!archives_on(&h), "as the header's Settings…");
+    // Wide, and where MO2… sits in the header's overflow menu.
+    for width in [1600.0, 1100.0] {
+        h.set_size(egui::vec2(width, 800.0));
+        app_harness::settle(&mut h, 3);
+        assert_eq!(
+            h.query_by_label("More header items").is_some(),
+            width < 1200.0,
+            "premise: {width}"
+        );
+        pick(&mut h, "mo2");
+        assert!(h.query_by_label("Scan a folder…").is_some(), "{width}");
+        h.key_press(Key::Escape);
+        app_harness::settle(&mut h, 3);
+        assert!(h.query_by_label("Scan a folder…").is_none(), "{width}");
+    }
+}
+
 #[test]
 fn the_palette_offers_no_export_in_archives() {
     app_data();
