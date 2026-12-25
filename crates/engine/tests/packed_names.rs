@@ -9,6 +9,7 @@ use engine::policy::ResolvedJob;
 use engine::sets::SetEdit;
 use image::{ImageBuffer, Luma};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::Path;
 use tempfile::TempDir;
 
@@ -713,7 +714,7 @@ fn packs_of(ends: [&[(&str, u8)]; 2], entries: &str) -> (BTreeMap<String, [u8; 4
     }
     for (end, v) in ends[1] {
         files.push((format!("src/stone_{end}"), *v));
-        toml += &format!("[inputs.\"src/stone_{end}\"]\nas = \"b/rock_{end}\"\n");
+        writeln!(toml, "[inputs.\"src/stone_{end}\"]\nas = \"b/rock_{end}\"").unwrap();
     }
     let files: Vec<_> = files.iter().map(|(f, v)| (f.as_str(), *v)).collect();
     let d = project(&files, &format!("{toml}{entries}"));
