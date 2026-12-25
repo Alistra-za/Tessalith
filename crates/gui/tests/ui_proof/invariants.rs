@@ -28,6 +28,10 @@ pub trait Entry {
     fn name(&self) -> &str;
     /// What only this screen shows; no other entry's screen may satisfy it.
     fn marker(&self) -> &'static [Needle];
+    /// The window the walk visits in place of its `size`, for a screen that needs a taller one to show its marker.
+    fn window(&self, size: Vec2) -> Vec2 {
+        size
+    }
     /// The frame of the screen at `size`, or why it cannot be had (the walk names the screen and size).
     fn at(&mut self, size: Vec2) -> Result<Snapshot, String>;
 
@@ -1002,6 +1006,7 @@ pub fn walk(
     for e in entries.iter_mut() {
         let mut kept = None;
         for (i, size) in SIZES.into_iter().enumerate() {
+            let size = e.window(size);
             let snap = match e
                 .at(size)
                 .and_then(|snap| no_stray_dialog(&snap, e.dialog()).map(|()| snap))
@@ -1061,7 +1066,8 @@ pub fn walk(
         // The key step runs wherever the walk does, so the proof tests that put the real start screen in their list run it
         // on that screen too (a second or so each); their assertions do not read it.
         if e.takes_keys() {
-            press_keys(&mut **e, SIZES[1], &mut walked);
+            let size = e.window(SIZES[1]);
+            press_keys(&mut **e, size, &mut walked);
         }
         // the pairwise marker check below reads only the kept middle frame and the marker
         e.release();

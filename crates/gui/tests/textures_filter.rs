@@ -339,9 +339,21 @@ fn the_filter_pills_show_their_counts() {
     let mut h = app_harness(m);
     h.run();
     h.run();
-    for l in ["Undecided 2", "Warnings 1", "Failed 1", "Not in a set 6"] {
+    for l in ["Undecided 2", "Warnings 1", "Failed 1", "On its own 6"] {
         h.get_by_label(l);
     }
+    // Note RH7: the hover says what counts as on its own; the combo in Filter has the same name for it.
+    h.ctx.global_style_mut(|s| {
+        s.interaction.tooltip_delay = 0.0;
+        s.interaction.show_tooltips_only_when_still = false;
+    });
+    h.get_by_label("On its own 6").hover();
+    h.run();
+    h.get_by_label("Only textures on their own: alone in a one-file set, or in no set");
+    assert_eq!(
+        SetFilter::ALL.map(SetFilter::label),
+        ["Any", "In a set", "On its own"]
+    );
     // A pill toggles its filter and hides, never deselects.
     h.get_by_label("Failed 1").click();
     h.run();

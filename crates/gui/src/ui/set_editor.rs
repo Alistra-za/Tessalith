@@ -1,6 +1,6 @@
 //! The set editor (M3b spec §4): one scrolling column (Note FB2), the name box, the slot rows (layout v2 A2) at full
 //! width, then the Material / Also export tabs and groups. Drawing only: every change is a model call, made after drawing.
-use super::columns::{border_of, bulk_menu, status_colour, status_word, AMBER};
+use super::columns::{border_of, bulk_menu, fit_name, status_colour, status_word, AMBER};
 use super::sets_column::{DropState, Pending, SlotNote};
 use super::settings_panel::{alpha_choice, RESIZE_OPTIONS};
 use super::slot_commands::SlotCmdState;
@@ -8,7 +8,7 @@ use super::status::{dot, shared_stroke, Status};
 use super::thumbs::ThumbCache;
 use crate::model::bottom::{
     cached_set_reasons, flagged, hidden_reason_kinds, is_hidden, matches_nothing_row, no_files_yet,
-    scope_key, tile_ready, Problem, ProblemsFilter, ReasonGo,
+    scope_key, tile_ready, Problem, ProblemsFilter, Reason, ReasonGo,
 };
 use crate::model::bulk::MenuAction;
 use crate::model::fields::{
@@ -32,7 +32,7 @@ use crate::model::txst_map::record_fill_blocked;
 use crate::model::AppModel;
 use crate::pgp::prefix::{lock_key, pgp_locked};
 use crate::sets_doc::IntendedKey;
-use eframe::egui;
+use eframe::egui::{self, AtomExt as _};
 use engine::config::{AlphaPolicy, ColorTag, Format, RawMap, ResizeMode, ResizeRelativeTo, Target};
 use engine::events::RecipeReport;
 use engine::pack::RecipeKind;
@@ -45,13 +45,6 @@ use std::sync::Arc;
 /// Review M2: a lock key on a set that writes no JSON.
 pub const PGP_LOCK_UNWRITTEN: &str = "lock stored, not written (no PGPatcher entry)";
 
-/// Notes FB2, NZ3: the centre's floor while the 2D set editor is shown, so its slot rows fit without clipping: Slot
-/// `SLOT_W`, thumbnail 56, Size `SIZE_MIN`, Alpha `ALPHA_W`, Format about 155 (an RMAOS row's fill lines with a ↺), Status
-/// 8, six gaps, the scroll bar reserve and the centre panel's 16 px of margin leave File about 145 px, of which a longer
-/// format value takes what it needs down to `FILE_MIN` (`slot_size::rows_min_leaves_room_for_the_file_names`). A 1024 px
-/// window gives the centre no more than this.
-pub const ROWS_MIN: f32 = 724.0;
-
 /// Note JI5: the slot row's alpha dropdown, wide enough for `Cutout + Blend` (the longest `alpha_label`) uncut plus
 /// the combo's arrow. Measured by `slot_alpha::alpha_w_fits_the_longest_label`, which fails when the fonts say otherwise.
 pub const ALPHA_W: f32 = 114.0;
@@ -61,11 +54,19 @@ pub const ALPHA_W: f32 = 114.0;
 pub const SIZE_W: f32 = 106.0;
 pub const SIZE_MIN: f32 = 92.0;
 
-/// Note NZ3: the Slot column's title width in narrow rows: a longer title takes a second line.
+/// Note NZ3: the Slot column's title width in narrow rows: a longer title takes a second line. Note RI: the least width
+/// of a cell that holds the file's name too.
 const SLOT_W: f32 = 108.0;
 /// The width of the rows from which no title wraps and the size combo has its full width. The fullest rows then still
 /// give File more than `FILE_MIN` with the longest title, pinned ("🔒 Subsurface / Coat diffuse (slot 8)"), on one line.
-const WIDE_ROWS: f32 = 830.0;
+const WIDE_ROWS: f32 = 820.0;
+/// The Status cell: the dot's diameter, and what the ⓘ of a lock that is not written adds.
+const STATUS_W: f32 = 8.0;
+const LOCK_NOTE_W: f32 = 24.0;
+/// The least width of the rows: Size, Alpha and Format on their second line. A centre with less scrolls sideways.
+const ROWS_LEAST: f32 = SIZE_MIN + ALPHA_W + COMBO_W + 2.0 * SPACING;
+/// The width of the Material tab below which its cards are set closer.
+const NARROW_TAB: f32 = 400.0;
 
 const THUMB: f32 = 56.0;
 /// Owner A1-5 (Note DQ2): the hover of the packed row's title on an Advanced Skin set that keeps `_rmaos` because
@@ -76,8 +77,9 @@ pub const KEEPS_RMAOS: &str =
 /// The format combo (A5).
 pub(super) const COMBO_W: f32 = 96.0;
 /// The File cell is the stretchy one (it truncates); a Grid column sizes itself from its content, so it gets what the
-/// row's other cells leave of the column, and at least this.
-const FILE_MIN: f32 = 60.0;
+/// row's other cells leave of the column, and at least this: about 20 characters. With less it goes under the slot's
+/// name (Note RI).
+const FILE_MIN: f32 = 100.0;
 /// Between the row cells.
 const SPACING: f32 = 4.0;
 /// Seconds a single click waits for its second click (a little over egui's double-click delay).
@@ -126,12 +128,80 @@ const ASSIGN_FOCUS: &str = "set-editor-assign-focus";
 
 /// The reasons the status line names; the rest are "+k more in Problems".
 const STATUS_REASONS: usize = 3;
+/// Note RI5: a centre lower than this is short: the reasons, which don't scroll, take two lines there at most.
+const SHORT_CENTRE: f32 = 400.0;
 
 /// A slot row's id: by slot number, so the two kinds of a shared card are one row; the XPMF maps (no number) by kind.
 fn slot_row_id(set_id: &str, slot: SlotKind) -> egui::Id {
     match slot.slot_number() {
         Some(n) => egui::Id::unique(("slot-row", set_id, n)),
         None => egui::Id::unique(("slot-row", set_id, slot)),
+    }
+}
+
+/// Note RI5: how many of the reasons `names` fit on two lines with the rest of the status line, of `total` in all, and
+/// the most width a reason's text gets: one always shows, cut where it must be. `mark` is the mark button's text.
+fn reasons_that_fit(
+    ui: &egui::Ui,
+    names: &[String],
+    total: usize,
+    mark: Option<&str>,
+) -> (usize, f32) {
+    let s = ui.spacing();
+    let (gap, pad) = (s.item_spacing.x, 2.0 * s.button_padding.x);
+    // A pixel for the rounding of the places.
+    let width = ui.available_width() - 1.0;
+    let button = egui::TextStyle::Button.resolve(ui.style());
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let text = |font: &egui::FontId, t: &str| {
+        super::paint_cached(ui.ctx(), super::font_key(ui, font).with(t), || {
+            super::text_width(ui, t, font)
+        })
+    };
+    let lead = super::status::DOT_SIZE + gap + text(&body, NOT_READY) + gap;
+    for n in (1..=names.len()).rev() {
+        let (mut x, mut lines) = (lead, 1);
+        let mut put = |w: f32| {
+            if x + w > width {
+                // A text wider than a line wraps inside its button.
+                lines += if w > width { 2 } else { 1 };
+                x = 0.0;
+            }
+            x += w + gap;
+        };
+        for (i, name) in names[..n].iter().enumerate() {
+            if i > 0 {
+                put(text(&body, "·"));
+            }
+            put(text(&button, name) + pad);
+        }
+        if total > n {
+            put(text(&body, &more_text(total - n)));
+        }
+        if let Some(t) = mark {
+            put(text(&button, t) + pad);
+        }
+        if lines <= 2 {
+            return (n, f32::INFINITY);
+        }
+    }
+    (1, (width - lead - pad).max(0.0))
+}
+
+const NOT_READY: &str = "Not ready:";
+
+fn more_text(n: usize) -> String {
+    format!("+{n} more in Problems")
+}
+
+/// Two `shown` reasons with one text are told apart by their row's subject, in the words, the name and the hover; a unique
+/// text keeps its plain name. A Slot reason has no row: its twin (the same set's same slot) is the same place.
+fn reason_subject<'a>(shown: &[Reason], r: &'a Reason) -> Option<&'a str> {
+    match &r.go {
+        ReasonGo::Row(p) if shown.iter().filter(|o| o.text == r.text).count() > 1 => {
+            Some(super::problems::row_subject(p))
+        }
+        _ => None,
     }
 }
 
@@ -143,6 +213,7 @@ fn status_line(ui: &mut egui::Ui, model: &AppModel, v: &SetView) -> Option<Act> 
     // A set the export blocks on has the card's red dot (`sets_column`), whatever its words say.
     let blocked = export_blocks(model).iter().any(|i| i.set_id == v.id);
     let mut act = None;
+    let short = ui.available_height() < SHORT_CENTRE;
     ui.horizontal_wrapped(|ui| {
         // Note JP5 (B3-17): a set with no key and no row of its own; amber, as its card. A key-less set with a row
         // reads its reasons below.
@@ -183,31 +254,36 @@ fn status_line(ui: &mut egui::Ui, model: &AppModel, v: &SetView) -> Option<Act> 
                 Status::Warning
             },
         );
-        ui.label("Not ready:");
+        ui.label(NOT_READY);
         let hidden = model.hidden_kinds();
         let shown = &reasons[..reasons.len().min(STATUS_REASONS)];
-        for (i, r) in shown.iter().enumerate() {
+        let with_subject = |r: &Reason, t: &str| match reason_subject(shown, r) {
+            Some(s) => format!("{t} ({s})"),
+            None => t.to_string(),
+        };
+        let texts: Vec<String> = shown.iter().map(|r| with_subject(r, &r.text)).collect();
+        let (count, text_w) = if short {
+            let mark = left_out.as_ref().filter(|p| p.mark.is_some());
+            let mark = mark.map(|p| mark_text(p.intended));
+            reasons_that_fit(ui, &texts, reasons.len(), mark)
+        } else {
+            (shown.len(), f32::INFINITY)
+        };
+        for (i, (r, text)) in shown.iter().zip(texts).take(count).enumerate() {
             if i > 0 {
                 ui.weak("·");
             }
-            // Two shown reasons with one text are told apart by their row's subject, in the words, the name and the
-            // hover; a unique text keeps its plain name. A Slot reason has no row: its twin (the same set's same slot)
-            // is the same place.
-            let subject = match &r.go {
-                ReasonGo::Row(p) if shown.iter().filter(|o| o.text == r.text).count() > 1 => {
-                    Some(super::problems::row_subject(p))
-                }
-                _ => None,
+            let whole = text_w.is_infinite();
+            let text = egui::RichText::new(text);
+            let b = if whole {
+                ui.button(text)
+            } else {
+                ui.button(text.atom_max_width(text_w))
             };
-            let with_subject = |t: &str| match subject {
-                Some(s) => format!("{t} ({s})"),
-                None => t.to_string(),
-            };
-            let b = ui.button(with_subject(&r.text));
             // Rule 3.4: a cut text is named by the whole one.
             let name = format!(
                 "{} — go to the fix",
-                with_subject(r.full.as_deref().unwrap_or(&r.text))
+                with_subject(r, r.full.as_deref().unwrap_or(&r.text))
             );
             b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
             // Hiding never changes readiness, so a hidden kind's row is still a reason.
@@ -218,10 +294,10 @@ fn status_line(ui: &mut egui::Ui, model: &AppModel, v: &SetView) -> Option<Act> 
                 _ => "Go to the control that fixes this.",
             };
             let b = b.on_hover_ui(|ui| {
-                if let Some(full) = &r.full {
+                if let Some(full) = r.full.as_ref().or((!whole).then_some(&r.text)) {
                     ui.label(full);
                 }
-                if let Some(s) = subject {
+                if let Some(s) = reason_subject(shown, r) {
                     ui.label(s);
                 }
                 ui.label(tip);
@@ -230,18 +306,39 @@ fn status_line(ui: &mut egui::Ui, model: &AppModel, v: &SetView) -> Option<Act> 
                 act = Some(Act::Reason(r.go.clone()));
             }
         }
-        let more = reasons.len().saturating_sub(STATUS_REASONS);
-        if more > 0 && ui.link(format!("+{more} more in Problems")).clicked() {
+        let more = reasons.len() - count;
+        if more > 0 && ui.link(more_text(more)).clicked() {
             act = Some(Act::Problems);
         }
-        if marked {
-            ui.label("Left out of the PGPatcher JSON, as intended.");
+        let left_out_text = "Left out of the PGPatcher JSON, as intended.";
+        if marked && !short {
+            ui.label(left_out_text);
         }
         if let Some(a) = left_out.and_then(|p| mark_button(ui, model, v, &p)) {
             act = Some(a);
         }
+        if marked && short {
+            // In what the line has left; its hover has the whole text.
+            let size = egui::vec2(
+                ui.available_size_before_wrap().x,
+                ui.spacing().interact_size.y,
+            );
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(size, layout, |ui| {
+                ui.add(egui::Label::new(left_out_text).truncate())
+            });
+        }
     });
     act
+}
+
+/// The mark button's text on a row, by whether it is marked.
+fn mark_text(marked: bool) -> &'static str {
+    if marked {
+        "Undo mark"
+    } else {
+        "That's intended"
+    }
 }
 
 /// **That's intended** on the row `p`, which says that set `v` matches nothing, or **Undo mark** once it is marked: what
@@ -249,18 +346,17 @@ fn status_line(ui: &mut egui::Ui, model: &AppModel, v: &SetView) -> Option<Act> 
 fn mark_button(ui: &mut egui::Ui, model: &AppModel, v: &SetView, p: &Problem) -> Option<Act> {
     let key = p.mark.as_ref()?;
     let row = super::problems::row_name(p);
-    let (text, name, tip) = if p.intended {
+    let (name, tip) = if p.intended {
         let name = format!("Undo mark for {}", v.id);
-        ("Undo mark", name, "Move this row back to Problems.")
+        (name, "Move this row back to Problems.")
     } else {
         (
-            "That's intended",
             format!("That's intended: {row}"),
             "Keep it as it is: this set is left out of the PGPatcher JSON.",
         )
     };
     let off = model.mark_off_reason();
-    let b = ui.add_enabled(off.is_none(), egui::Button::new(text));
+    let b = ui.add_enabled(off.is_none(), egui::Button::new(mark_text(p.intended)));
     b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, off.is_none(), &name));
     super::off_or_tip(b, off.as_deref(), tip)
         .clicked()
@@ -364,9 +460,15 @@ pub fn draw(
     let why = off.unwrap_or_default();
     // Note FB2 (amendment C): one column, as the texture settings panel: the name box, the slot rows at full width,
     // then the tabs and groups. Nothing sits beside the rows, so nothing can cover them. ui-rules 3.2 (CC21, Note JI7):
-    // a bar drawn without hover.
+    // a bar drawn without hover. Note RI: sideways too, for a centre narrower than a card or the rows.
     ui.spacing_mut().scroll = crate::look::thin_scroll();
-    let mut area = egui::ScrollArea::vertical()
+    // The rows' width as it is beside the vertical bar, shown or not, so the bar can't change the layout that makes it
+    // come and go. The bar senses its full width over the content's right edge: the Status dot keeps clear of it, or its
+    // hover would go to the bar.
+    let bar = &ui.spacing().scroll;
+    let bar_w = bar.allocated_width() + bar.bar_width + bar.bar_outer_margin;
+    let rows_w = (ui.available_width() - bar_w).max(ROWS_LEAST);
+    let mut area = egui::ScrollArea::both()
         .id_salt("centre-set")
         .auto_shrink([false, false]);
     // Go to set's scroll to its row (`row_reveal`) still wins: egui applies this offset as the area begins and a
@@ -377,7 +479,15 @@ pub fn draw(
     let out = area.show(ui, |ui| {
         head(ui, model, v, view);
         outputs(ui, model, v);
-        rows(ui, model, v, thumbs, &mut acts, drop_at, &sizes);
+        rows(
+            ui,
+            model,
+            v,
+            (&mut *thumbs, &mut acts),
+            drop_at,
+            &sizes,
+            rows_w,
+        );
         slot_note(ui, drops, &v.id);
         unslotted_packed(ui, model, v, &mut acts);
         shared_rows(ui, model, v, thumbs, &why, &mut acts);
@@ -758,6 +868,13 @@ fn tabs(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, noise_uv: Option<f
         super::also_tab::body(ui, model, v);
         return;
     }
+    // Note RI4: by the centre's least width the EDID box and the Advanced skin rows are a little wider than the tab.
+    if ui.available_width() < NARROW_TAB {
+        let s = ui.spacing_mut();
+        s.text_edit_width = 240.0;
+        s.item_spacing.x = SPACING;
+        s.indent = 12.0;
+    }
     super::cs_pbr::card(ui, model, v);
     super::xpmf::card(ui, model, v, noise_uv);
     // K12: on a JSON set that is not PBR Landscape the CS PBR records sit between the visual and the Advanced TruePBR
@@ -858,77 +975,137 @@ fn recipe(ui: &mut egui::Ui, r: &RecipeReport) {
     }
 }
 
-/// Layout v2 A2, Note NZ3: one row per slot, in PGPatcher slot order: Slot · thumbnail · File ·
-/// Size · Alpha · Format · Status.
+/// Note RI: how the slot rows stand in the width there is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum RowShape {
+    /// Slot · thumbnail · File · Size · Alpha · Format · Status.
+    Line,
+    /// The file under the slot's name.
+    Stacked,
+    /// Thumbnail, name, file and status; Size, Alpha and Format on a second line.
+    TwoLines,
+}
+
+/// The shape of rows `width` wide whose controls and status take `right` with the gaps between them. It asks nothing a shape
+/// changes (what the rows drew, the scroll bar), so a width has one shape and the frame it comes in decides it.
+fn row_shape(width: f32, right: f32) -> RowShape {
+    let stacked = SLOT_W + THUMB + right + 2.0 * SPACING;
+    if width >= stacked + FILE_MIN + SPACING {
+        RowShape::Line
+    } else if width >= stacked {
+        RowShape::Stacked
+    } else {
+        RowShape::TwoLines
+    }
+}
+
+/// Layout v2 A2, Notes NZ3, RI: one row per slot, in PGPatcher slot order, `width` wide.
 fn rows(
     ui: &mut egui::Ui,
     model: &AppModel,
     v: &SetView,
-    thumbs: &mut ThumbCache,
-    acts: &mut Vec<Act>,
+    (thumbs, acts): (&mut ThumbCache, &mut Vec<Act>),
     drop_at: Option<egui::Pos2>,
     sizes: &HashMap<String, SizeEst>,
+    width: f32,
 ) {
-    // The File cell takes what the other columns leave: their widest content last frame, plus the spacing.
-    let others_id = egui::Id::unique(("slot-rows-others", &v.id));
+    // The skin `_wet` and `_detail_n` cards belong to an Advanced skin set only (`editor_cells`).
+    let cells = editor_cells(v);
+    let has_job = |c: &SlotCell| own_item(model, v, c).is_some_and(|i| i.job.is_some());
+    let first_job = cells.iter().position(has_job);
+    // Only the Diffuse row has an alpha combo (`row`).
+    let alpha = cells
+        .iter()
+        .any(|c| c.kind == SlotKind::Diffuse && has_job(c));
+    let packed = cells
+        .iter()
+        .any(|c| has_job(c) && own_item(model, v, c).is_some_and(|i| i.kind == ItemKind::Packed));
+    // A packed output's channel names stand in the Alpha column (Note PA2).
+    let alpha_w = if alpha || packed { ALPHA_W } else { 0.0 };
+    let size_w = if first_job.is_some() { SIZE_MIN } else { 0.0 };
+    let format_w = if packed { FILL_LINE_W } else { COMBO_W };
+    let noted = cells.iter().any(|c| lock_unwritten(model, v, c.kind));
+    let status_w = STATUS_W + if noted { LOCK_NOTE_W } else { 0.0 };
+    let right = size_w + alpha_w + format_w + status_w + 3.0 * SPACING;
+    let shape = row_shape(width, right);
+    let wide = width >= WIDE_ROWS;
+    // What the last frame's rows teach the next is kept per layout: a wide title next to a File cell sized without it would
+    // be a frame too wide.
+    let layout = (&v.id, shape, wide);
+    // One Grid for every layout: egui draws a new one disabled for a pass, which would end what is being typed. The pass
+    // that still has the other layout's column widths is not shown.
+    let layout_id = egui::Id::unique(("slot-rows-layout", &v.id));
+    let was = ui.data(|d| d.get_temp::<(RowShape, bool)>(layout_id));
+    let changed = was.is_some_and(|w| w != (shape, wide));
+    if was != Some((shape, wide)) {
+        ui.data_mut(|d| d.insert_temp(layout_id, (shape, wide)));
+    }
+    if changed {
+        ui.request_discard("another layout of the slot rows");
+    }
+    // The stretchy cell and its least width: the File cell, or the one that holds the slot's name and its file.
+    let (columns, least, row_gap) = match shape {
+        RowShape::Line => (7, FILE_MIN, 4.0),
+        RowShape::Stacked => (6, SLOT_W, 4.0),
+        RowShape::TwoLines => (1, SLOT_W, 8.0),
+    };
+    let gaps = (columns - 1) as f32 * SPACING;
+    // It takes what the other columns leave: their widest content last frame, plus the spacing.
+    let others_id = egui::Id::unique(("slot-rows-others", layout));
     let others = ui.data(|d| d.get_temp::<[f32; 6]>(others_id));
-    // The column's floating scroll bar senses its full width over the content's right edge: the Status dot keeps
-    // clear of it, or its hover would go to the bar.
-    let bar = ui.spacing().scroll.bar_width + ui.spacing().scroll.bar_outer_margin;
-    let file_w = others.map_or(FILE_MIN, |w| {
-        (ui.available_width() - w.iter().sum::<f32>() - 6.0 * SPACING - bar).max(FILE_MIN)
-    });
+    let file_w = others.map_or(least, |w| (width - w.iter().sum::<f32>() - gaps).max(least));
     // The format cells' base widths (the combo at `COMBO_W`) of last frame: what a combo may widen into never reads
     // the widths a widened combo made, so a frame's widths do not feed back into themselves.
-    let base_id = egui::Id::unique(("slot-rows-base", &v.id));
+    let base_id = egui::Id::unique(("slot-rows-base", layout));
     let base = ui.data(|d| d.get_temp::<[f32; 6]>(base_id));
     let free = base.map_or(0.0, |b| {
-        (ui.available_width() - b.iter().sum::<f32>() - 6.0 * SPACING - bar - FILE_MIN).max(0.0)
+        (width - b.iter().sum::<f32>() - gaps - least).max(0.0)
     });
     let room = RowRoom {
+        shape,
+        width,
         file_w,
         free,
         format_base: base.map_or(0.0, |b| b[4]),
-        wide: ui.available_width() >= WIDE_ROWS,
+        alpha_w,
+        status_w,
+        wide,
+        headed: false,
     };
     let mut widths = [0.0f32; 6];
     let mut base_widths = [0.0f32; 6];
-    // The skin `_wet` and `_detail_n` cards belong to an Advanced skin set only (`editor_cells`).
-    let cells = editor_cells(v);
+    // In a `Ui` of its own, so the discarded pass doesn't tell the scroll area how wide its rows were: the area would show
+    // its sideways bar in the pass that is shown.
+    let mut grid = ui.new_child(egui::UiBuilder::new());
     egui::Grid::new(("slot-rows", &v.id))
-        .num_columns(7)
+        .num_columns(columns)
         .striped(true)
-        .spacing([SPACING, 4.0])
+        .spacing([SPACING, row_gap])
         .min_col_width(0.0)
-        .show(ui, |ui| {
+        .show(&mut grid, |ui| {
             // The row takes the right-click; its labels are not selectable, so they do not take it.
             ui.style_mut().interaction.selectable_labels = false;
             // E17: the labels of the columns, in one line above the rows. No row with a format combo, no heading.
-            let has_job = |c: &SlotCell| own_item(model, v, c).is_some_and(|i| i.job.is_some());
-            if cells.iter().any(has_job) {
-                let head = |ui: &mut egui::Ui, text: &str| {
-                    if text.is_empty() {
-                        ui.allocate_space(egui::Vec2::ZERO);
-                    } else {
-                        ui.label(egui::RichText::new(text).small());
-                    }
-                };
-                head(ui, "Slot");
-                head(ui, "");
-                head(ui, "File");
-                head(ui, "Size");
-                // Only the Diffuse row has an alpha combo (`row`).
-                let alpha = cells
-                    .iter()
-                    .any(|c| c.kind == SlotKind::Diffuse && has_job(c));
-                head(ui, if alpha { "Alpha" } else { "" });
-                head(ui, "Format");
-                head(ui, "");
+            if first_job.is_some() && shape != RowShape::TwoLines {
+                heading(ui, "Slot");
+                heading(ui, "");
+                if shape == RowShape::Line {
+                    heading(ui, "File");
+                }
+                heading(ui, "Size");
+                heading(ui, if alpha { "Alpha" } else { "" });
+                heading(ui, "Format");
+                heading(ui, "");
                 ui.end_row();
             }
-            for cell in &cells {
+            for (n, cell) in cells.iter().enumerate() {
                 let size = cell.fill.item().and_then(|i| sizes.get(i));
-                let w = row(ui, model, v, cell, thumbs, acts, drop_at, size, room);
+                let room = RowRoom {
+                    headed: first_job == Some(n),
+                    ..room
+                };
+                let s = SlotRow::of(model, v, cell, size);
+                let w = row(ui, &s, thumbs, acts, drop_at, room);
                 for (a, b) in widths.iter_mut().zip(w.widths) {
                     *a = a.max(b);
                 }
@@ -937,11 +1114,25 @@ fn rows(
                 }
             }
         });
+    let mut used = grid.min_rect();
+    if changed {
+        used.max.x = used.max.x.min(used.min.x + width);
+    }
+    ui.advance_cursor_after_rect(used);
     ui.data_mut(|d| {
         d.insert_temp(others_id, widths);
         d.insert_temp(base_id, base_widths);
     });
     link_only_rows_ui(ui, model, v, &cells, acts);
+}
+
+/// The label of a column of the slot rows.
+fn heading(ui: &mut egui::Ui, text: &str) {
+    if text.is_empty() {
+        ui.allocate_space(egui::Vec2::ZERO);
+    } else {
+        ui.label(egui::RichText::new(text).small());
+    }
 }
 
 /// Note NS14: a stored `slotN` link or clear that no card displays gets a line with **Unlink** (or **Restore**), after
@@ -1038,17 +1229,25 @@ fn link_only_rows_ui(
         });
     }
 }
-/// What a slot row has to size its cells by, from last frame (`rows`).
+/// What a slot row has to size its cells by, from the rows' width and the last frame's widths (`rows`).
 #[derive(Clone, Copy)]
 struct RowRoom {
-    /// The File cell's width.
+    shape: RowShape,
+    /// The rows' width.
+    width: f32,
+    /// The width of the cell that holds the file's name.
     file_w: f32,
-    /// What the row's cells can still take beyond their base widths before the File cell goes under `FILE_MIN`.
+    /// What the row's cells can still take beyond their base widths before that cell goes under its least width.
     free: f32,
     /// The Format column's base width.
     format_base: f32,
+    /// The Alpha and the Status column's widths where the controls have a line of their own.
+    alpha_w: f32,
+    status_w: f32,
     /// The rows are `WIDE_ROWS` wide.
     wide: bool,
+    /// The first row with controls: where they have a line of their own, their headings stand over it.
+    headed: bool,
 }
 
 /// The widths a row drew: its cells' (`widths`, the Format cell with its combo as drawn) and the same with every
@@ -1070,68 +1269,256 @@ fn own_item<'a>(model: &'a AppModel, v: &SetView, cell: &SlotCell) -> Option<&'a
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the Ui and the model it reads, the set view and the slot's cell, the thumbnail cache and act queue it writes, and the drop position, size estimate and room of one row; they come from the grid loop's own locals, so a struct would be built per row only to be taken apart here"
-)]
+fn pgp_keeps(v: &SetView, slot: SlotKind) -> bool {
+    slot.game_slot().is_some_and(|n| pgp_locked(&v.settings, n))
+}
+
+/// A4: only a set that writes JSON gives PGPatcher the lock (review M2); otherwise the row has a note.
+fn lock_unwritten(model: &AppModel, v: &SetView, slot: SlotKind) -> bool {
+    pgp_keeps(v, slot) && !is_json_set(v, model.target)
+}
+
+/// A slot row as its cells read it.
+struct SlotRow<'a> {
+    model: &'a AppModel,
+    v: &'a SetView,
+    cell: &'a SlotCell,
+    /// Review E1: what the exported JSON carries. A linked texture belongs to the other set, so a `Linked` row has no
+    /// item: no thumbnail, format, alpha or status of its own, and no row to reveal.
+    shown: SlotShown<'a>,
+    title: &'static str,
+    item_key: Option<&'a str>,
+    item: Option<&'a TextureItem>,
+    /// The set a borrowed file comes from.
+    borrowed: Option<&'a str>,
+    /// The slot's own item, while the row draws its controls.
+    own_job: Option<(&'a TextureItem, &'a ResolvedJob)>,
+    size: Option<&'a SizeEst>,
+    /// PGPatcher keeps the slot's texture.
+    lock_cross: bool,
+    id: egui::Id,
+}
+
+impl<'a> SlotRow<'a> {
+    fn of(
+        model: &'a AppModel,
+        v: &'a SetView,
+        cell: &'a SlotCell,
+        size: Option<&'a SizeEst>,
+    ) -> Self {
+        let slot = cell.kind;
+        let shown = slot_shown(v, slot);
+        let (item_key, borrowed) = match &cell.fill {
+            _ if matches!(shown, SlotShown::Linked(_)) => (None, None),
+            SlotFill::Own { item } => (Some(item.as_str()), None),
+            SlotFill::Borrowed { from, item } => (Some(item.as_str()), Some(from.as_str())),
+            SlotFill::Empty => (None, None),
+        };
+        Self {
+            model,
+            v,
+            cell,
+            title: v.row_title(slot, &shown),
+            shown,
+            item_key,
+            item: item_key.and_then(|k| model.item(k)),
+            borrowed,
+            own_job: own_item(model, v, cell).and_then(|i| Some((i, i.job.as_ref()?))),
+            size,
+            lock_cross: pgp_keeps(v, slot) && is_json_set(v, model.target),
+            id: slot_row_id(&v.id, slot),
+        }
+    }
+
+    /// Nothing to show: no file, no link, no record's path, and no PGPatcher lock, which is drawn on the thumbnail.
+    fn is_empty(&self) -> bool {
+        matches!(self.shown, SlotShown::Empty) && !self.lock_cross
+    }
+}
+
 fn row(
     ui: &mut egui::Ui,
-    model: &AppModel,
-    v: &SetView,
-    cell: &SlotCell,
+    s: &SlotRow,
     thumbs: &mut ThumbCache,
     acts: &mut Vec<Act>,
     drop_at: Option<egui::Pos2>,
-    size: Option<&SizeEst>,
     room: RowRoom,
 ) -> RowWidths {
-    let file_w = room.file_w;
-    let slot = cell.kind;
-    let fill = &cell.fill;
+    let (v, slot) = (s.v, s.cell.kind);
     // K1: a Grid cell cannot hold the whole row, so last frame's row rect takes the right-click (F3a Task 8) and the
     // Explorer drop (item 17). It is registered before the cells, so they keep their own clicks.
-    let row_id = slot_row_id(&v.id, slot);
-    if let Some(r) = ui.data(|d| d.get_temp::<egui::Rect>(row_id)) {
-        let resp = ui.interact(r, row_id, egui::Sense::click());
-        slot_menu(&resp, model, v, slot, acts);
+    if let Some(r) = ui.data(|d| d.get_temp::<egui::Rect>(s.id)) {
+        let resp = ui.interact(r, s.id, egui::Sense::click());
+        slot_menu(&resp, s.model, v, slot, acts);
         // The clipped rect: a row scrolled out of view takes no drop (trace-debug #51).
         if drop_at.is_some_and(|p| resp.interact_rect.contains(p)) {
             acts.push(Act::FileDrop(v.id.clone(), slot));
         }
     }
     let top = ui.cursor().min;
-    let locked = slot.slot_number().is_some_and(|n| v.locks.contains(&n));
-    // Review E1: what the exported JSON carries. A linked texture belongs to the other set, so a `Linked` row has no
-    // item: no thumbnail, format, alpha or status of its own, and no row to reveal.
-    let shown = slot_shown(v, slot);
-    let title = v.row_title(slot, &shown);
-    let (item_key, borrowed) = match fill {
-        _ if matches!(shown, SlotShown::Linked(_)) => (None, None),
-        SlotFill::Own { item } => (Some(item.clone()), None),
-        SlotFill::Borrowed { from, item } => (Some(item.clone()), Some(from.clone())),
-        SlotFill::Empty => (None, None),
+    let fills = s
+        .own_job
+        .filter(|(i, _)| i.kind == ItemKind::Packed)
+        .map(|(i, _)| fill_rows(s.model, &i.key))
+        .unwrap_or_default();
+    let names_w = names_width(ui, &fills);
+    let mut slot_w = 0.0;
+    let named = |ui: &mut egui::Ui, w: f32, thumbs: &mut ThumbCache, acts: &mut Vec<Act>| {
+        ui.vertical(|ui| {
+            ui.set_width(w);
+            title_cell(ui, s, Some(w));
+            file_cell(ui, s, w, thumbs, acts);
+        });
     };
-    let item = item_key.as_deref().and_then(|k| model.item(k));
+    let ([size_w, alpha_w, format_w, format_base_w], status_w) = match room.shape {
+        RowShape::Line => {
+            slot_w = title_cell(ui, s, (!room.wide).then_some(SLOT_W));
+            thumbnail(ui, s, thumbs, acts);
+            ui.vertical(|ui| {
+                ui.set_width(room.file_w);
+                file_cell(ui, s, room.file_w, thumbs, acts);
+            });
+            let controls = controls(ui, s, (fills, names_w), room, [0.0; 2], acts);
+            (controls, status_cell(ui, s))
+        }
+        RowShape::Stacked => {
+            if s.is_empty() {
+                empty_cells(ui, s, room.file_w);
+            } else {
+                named(ui, room.file_w, thumbs, acts);
+                thumbnail(ui, s, thumbs, acts);
+            }
+            let controls = controls(ui, s, (fills, names_w), room, [0.0; 2], acts);
+            (controls, status_cell(ui, s))
+        }
+        RowShape::TwoLines => {
+            ui.vertical(|ui| {
+                ui.set_width(room.width);
+                // A row without a file has one button, which stays beside the name: Assign… in line with the Format combos,
+                // and Unlink at the right, as a link's file and set need the room.
+                let button = s.item.is_none();
+                let button_w = if button { COMBO_W + SPACING } else { 0.0 };
+                let mut w = room.width - THUMB - button_w - room.status_w - 2.0 * SPACING;
+                if button && !matches!(s.shown, SlotShown::Linked(_)) {
+                    w = w.min((SIZE_MIN + room.alpha_w - THUMB).max(SLOT_W));
+                }
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = SPACING;
+                    if s.is_empty() {
+                        empty_cells(ui, s, w);
+                    } else {
+                        thumbnail(ui, s, thumbs, acts);
+                        named(ui, w, thumbs, acts);
+                    }
+                    if button {
+                        ui.vertical(|ui| {
+                            ui.set_width(COMBO_W);
+                            format_cell(ui, s, (vec![], 0.0), room, acts);
+                        });
+                    }
+                    status_cell(ui, s);
+                });
+                if s.own_job.is_some() {
+                    second_line(ui, s, (fills, names_w), room, acts);
+                }
+            });
+            ([0.0; 4], 0.0)
+        }
+    };
+    let rect = egui::Rect::from_min_max(top, ui.min_rect().max);
+    ui.end_row();
+    ui.data_mut(|d| d.insert_temp(s.id, rect));
+    // A filled slot the shader cannot use stays at its place, outlined, and says why (F1 spec §5).
+    if !s.cell.usable {
+        ui.painter().rect_stroke(
+            rect,
+            2.0,
+            egui::Stroke::new(2.0, AMBER),
+            egui::StrokeKind::Outside,
+        );
+    }
+    super::row_reveal::on_row(ui, &v.id, slot, s.item_key, rect);
+    RowWidths {
+        widths: [slot_w, THUMB, size_w, alpha_w, format_w, status_w],
+        base_widths: [slot_w, THUMB, size_w, alpha_w, format_base_w, status_w],
+    }
+}
 
-    // Slot: the title, dim when empty.
+/// Note RI2: an empty slot's name in `w` and "empty" in the thumbnail's width, so the row is no taller than its name.
+fn empty_cells(ui: &mut egui::Ui, s: &SlotRow, w: f32) {
+    ui.vertical(|ui| {
+        ui.set_width(w);
+        title_cell(ui, s, Some(w));
+    });
+    ui.horizontal(|ui| {
+        ui.set_width(THUMB);
+        ui.weak("empty");
+    });
+}
+
+/// Size, Alpha and Format on a line of their own, `room.width` wide, under their headings in the first such row.
+fn second_line(
+    ui: &mut egui::Ui,
+    s: &SlotRow,
+    fills: (Vec<FillRow>, f32),
+    room: RowRoom,
+    acts: &mut Vec<Act>,
+) {
+    let left = room.width - SIZE_MIN - 2.0 * SPACING;
+    // The fill lines keep their width; their names keep theirs in what is left.
+    let alpha_w = if fills.0.is_empty() {
+        room.alpha_w
+    } else {
+        room.alpha_w.min(left - FILL_LINE_W)
+    };
+    let room = RowRoom {
+        free: left - alpha_w - COMBO_W,
+        format_base: COMBO_W,
+        ..room
+    };
+    if room.headed {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = SPACING;
+            let alpha = if s.cell.kind == SlotKind::Diffuse {
+                "Alpha"
+            } else {
+                ""
+            };
+            for (text, w) in [("Size", SIZE_MIN), (alpha, alpha_w), ("Format", COMBO_W)] {
+                ui.vertical(|ui| {
+                    ui.set_width(w);
+                    heading(ui, text);
+                });
+            }
+        });
+    }
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = SPACING;
+        controls(ui, s, fills, room, [SIZE_MIN, alpha_w], acts);
+    });
+}
+
+/// The Slot cell: the title, dim when empty, wrapped at `wrap`. Returns its width.
+fn title_cell(ui: &mut egui::Ui, s: &SlotRow, wrap: Option<f32>) -> f32 {
+    let (model, v, cell, slot, title) = (s.model, s.v, s.cell, s.cell.kind, s.title);
+    let locked = slot.slot_number().is_some_and(|n| v.locks.contains(&n));
     let text = if locked {
         format!("🔒 {title}")
     } else {
         title.to_string()
     };
     let text = egui::RichText::new(text);
-    let text = if shown.is_filled() {
+    let text = if s.shown.is_filled() {
         text.strong()
     } else {
         text.weak()
     };
     // Laid out first: the cell is as tall as the title, or the Grid would centre a wrapped one by its first line.
-    let (wrap, max) = if room.wide {
-        (egui::TextWrapMode::Extend, f32::INFINITY)
-    } else {
-        (egui::TextWrapMode::Wrap, SLOT_W)
+    let (mode, max) = match wrap {
+        None => (egui::TextWrapMode::Extend, f32::INFINITY),
+        Some(w) => (egui::TextWrapMode::Wrap, w),
     };
-    let text = egui::WidgetText::from(text).into_galley(ui, Some(wrap), max, egui::TextStyle::Body);
+    let text = egui::WidgetText::from(text).into_galley(ui, Some(mode), max, egui::TextStyle::Body);
     let title_size = egui::vec2(
         text.size().x,
         text.size().y.max(ui.spacing().interact_size.y),
@@ -1160,12 +1547,11 @@ fn row(
         && v.shader
             .as_ref()
             .is_some_and(|p| p.shader == Shader::AdvancedSkin)
-        && item
+        && s.item
             .and_then(|i| i.job.as_ref())
             .and_then(|j| j.pack.as_ref())
             .is_some_and(|pk| pk.kind == RecipeKind::Rmaos)
-        && item_key
-            .as_deref()
+        && s.item_key
             .is_some_and(|k| model.rfaos_unbuildable(k).is_some())
     {
         t.clone().on_hover_text(KEEPS_RMAOS);
@@ -1181,17 +1567,19 @@ fn row(
             p.shader.label(),
         ));
     }
+    slot_w
+}
 
-    // Thumbnail.
+/// The thumbnail: a click selects the texture, a double click expands it.
+fn thumbnail(ui: &mut egui::Ui, s: &SlotRow, thumbs: &mut ThumbCache, acts: &mut Vec<Act>) {
+    let (model, v, slot, title, item) = (s.model, s.v, s.cell.kind, s.title, s.item);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(THUMB, THUMB), egui::Sense::click());
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Image, true, format!("{title} thumbnail"))
     });
     slot_menu(&resp, model, v, slot, acts);
     // A PGPatcher-locked slot has one hover, the lock's, in place of the thumbnail's path.
-    let lock_cross = slot.game_slot().is_some_and(|n| pgp_locked(&v.settings, n))
-        && is_json_set(v, model.target);
-    let resp = if lock_cross {
+    let resp = if s.lock_cross {
         pgp_lock_hover(resp, model, v, slot, acts)
     } else {
         resp
@@ -1206,12 +1594,12 @@ fn row(
                 egui::StrokeKind::Inside,
             );
         }
-        if lock_cross {
+        if s.lock_cross {
             pgp_lock_mark(ui, rect, resp.id.with("pgp-lock"));
         }
     }
-    if let Some(i) = item.filter(|_| borrowed.is_none()) {
-        let resp = if lock_cross {
+    if let Some(i) = item.filter(|_| s.borrowed.is_none()) {
+        let resp = if s.lock_cross {
             resp
         } else {
             resp.on_hover_text(&i.key)
@@ -1222,319 +1610,323 @@ fn row(
             acts.push(Act::Select(i.key.clone()));
         }
     }
+}
 
-    let own = own_item(model, v, cell);
-    let own_job = own.and_then(|i| i.job.as_ref().map(|j| (i, j)));
-    // File: the name (truncated; full name and size on hover) and a weak line of its weight, or "empty"; a clashing slot
-    // lists both members under it.
-    ui.vertical(|ui| {
-        ui.set_width(file_w);
-        match (&shown, item) {
-            (SlotShown::Linked(link), _) => linked_cell(ui, model, v, slot, link, acts),
-            (_, Some(i)) => {
-                let estimate = size;
-                let size =
-                    size.map(|e| format!("{}×{} · {}", e.width, e.height, human(e.file_bytes())));
-                let hover = match &size {
-                    Some(s) => format!("{}\n{s}", i.name),
-                    None => i.name.clone(),
-                };
-                ui.add(egui::Label::new(egui::RichText::new(&i.name).small()).truncate())
-                    .on_hover_text(hover);
-                // The Size column holds an own file's dimensions.
-                let line = match (size, estimate) {
-                    (Some(_), Some(e)) if own_job.is_some() => Some(human(e.file_bytes())),
-                    (s, _) => s,
-                };
-                if let Some(s) = line {
-                    ui.add(egui::Label::new(egui::RichText::new(s).small()).truncate());
-                }
-                if matches!(shown, SlotShown::Cleared { .. }) {
-                    let off = slot.game_slot().and_then(|n| model.slot_command_off(v, n));
-                    cleared_cell(ui, v, slot, &i.name, off.as_deref(), acts);
-                }
+/// The file's name, `w` wide (cut in the middle, the whole of it on hover), and a line of its weight, or "empty"; a
+/// clashing slot lists both members under it.
+fn file_cell(ui: &mut egui::Ui, s: &SlotRow, w: f32, thumbs: &mut ThumbCache, acts: &mut Vec<Act>) {
+    let (model, v, cell, slot, shown) = (s.model, s.v, s.cell, s.cell.kind, &s.shown);
+    match (shown, s.item) {
+        (SlotShown::Linked(link), _) => linked_cell(ui, model, v, slot, link, acts),
+        (_, Some(i)) => {
+            let estimate = s.size;
+            let size = s
+                .size
+                .map(|e| format!("{}×{} · {}", e.width, e.height, human(e.file_bytes())));
+            let hover = match &size {
+                Some(s) => format!("{}\n{s}", i.name),
+                None => i.name.clone(),
+            };
+            let cut = fit_name(ui, "slot-files", &i.name, w);
+            ui.add(egui::Label::new(egui::RichText::new(&*cut).small()).truncate())
+                .on_hover_text(hover)
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &i.name));
+            // The Size column holds an own file's dimensions.
+            let line = match (size, estimate) {
+                (Some(_), Some(e)) if s.own_job.is_some() => Some(human(e.file_bytes())),
+                (s, _) => s,
+            };
+            if let Some(s) = line {
+                ui.add(egui::Label::new(egui::RichText::new(s).small()).truncate());
             }
-            // Note HG: a slot the set's record names that no set in the project writes counts as supplied.
-            (_, None) => match slot.slot_number().and_then(|n| v.record_supplied.get(&n)) {
-                Some(path) => {
-                    let name = path.rsplit('/').next().unwrap_or(path);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(format!("From record: {name}")).weak(),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(path);
-                }
-                None => {
-                    ui.weak("empty");
-                }
-            },
+            if matches!(shown, SlotShown::Cleared { .. }) {
+                let off = slot.game_slot().and_then(|n| model.slot_command_off(v, n));
+                cleared_cell(ui, v, slot, &i.name, off.as_deref(), acts);
+            }
         }
-        // Note AO7: both kinds of a shared slot (slot 7: `_cnr` and `_f`) are a conflict, not a silent pick: the row
-        // names and shows both, and either can be taken out of the set here.
-        if slot_clash_text(cell).is_some() {
-            clash_rows(ui, model, v, cell, thumbs, acts);
+        // Note HG: a slot the set's record names that no set in the project writes counts as supplied.
+        (_, None) => match slot.slot_number().and_then(|n| v.record_supplied.get(&n)) {
+            Some(path) => {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(format!("From record: {name}")).weak())
+                        .truncate(),
+                )
+                .on_hover_text(path);
+            }
+            None => {
+                ui.weak("empty");
+            }
+        },
+    }
+    // Note AO7: both kinds of a shared slot (slot 7: `_cnr` and `_f`) are a conflict, not a silent pick: the row
+    // names and shows both, and either can be taken out of the set here.
+    if slot_clash_text(cell).is_some() {
+        clash_rows(ui, model, v, cell, thumbs, acts);
+    }
+}
+
+/// The `name` cell of slot row `s`. Note RI6: its ids hang on the slot, whatever the layout, so what is being typed there,
+/// the focus and an open list outlive a change of layout.
+fn input_cell<R>(
+    ui: &mut egui::Ui,
+    s: &SlotRow,
+    name: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let cell = egui::UiBuilder::new()
+        .scope_id(s.id.with(name))
+        .layout(egui::Layout::top_down(egui::Align::Min));
+    ui.scope_builder(cell, add)
+}
+
+/// Size, Alpha and Format, each a cell of the layout they are drawn in, Size and Alpha at least `least` wide. Returns
+/// their widths, and Format's with its combo at `COMBO_W`.
+fn controls(
+    ui: &mut egui::Ui,
+    s: &SlotRow,
+    (fills, names_w): (Vec<FillRow>, f32),
+    room: RowRoom,
+    least: [f32; 2],
+    acts: &mut Vec<Act>,
+) -> [f32; 4] {
+    let size = input_cell(ui, s, "size", |ui| {
+        ui.set_min_width(least[0]);
+        if let Some(own) = s.own_job {
+            ui.spacing_mut().combo_width = if room.wide { SIZE_W } else { SIZE_MIN };
+            size_cell(ui, s.model, s.v, s.cell.kind, own, s.size, acts);
         }
     });
+    let alpha = input_cell(ui, s, "alpha", |ui| {
+        ui.set_min_width(least[1]);
+        if let Some(own) = s.own_job.filter(|_| s.cell.kind == SlotKind::Diffuse) {
+            alpha_cell(ui, s.model, s.v, own, acts);
+        }
+        // A packed output is never the Diffuse, so its channel names have the cell to themselves (Note PA2).
+        if !fills.is_empty() {
+            ui.allocate_space(egui::vec2(names_w + NAME_GAP - SPACING, 0.0));
+        }
+    });
+    let [size_w, alpha_w] = [size, alpha].map(|r| r.response.rect.width());
+    let (format_w, base_w) = format_cell(ui, s, (fills, names_w), room, acts);
+    [size_w, alpha_w, format_w, base_w]
+}
 
-    let size_w = ui
-        .vertical(|ui| {
-            if let Some((i, job)) = own_job {
-                ui.spacing_mut().combo_width = if room.wide { SIZE_W } else { SIZE_MIN };
-                size_cell(ui, model, v, slot, (i, job), size, acts);
-            }
-        })
-        .response
-        .rect
-        .width();
-
-    let fills = own_job
-        .filter(|(i, _)| i.kind == ItemKind::Packed)
-        .map(|(i, _)| fill_rows(model, &i.key))
-        .unwrap_or_default();
-    let names_w = names_width(ui, &fills);
-    let alpha_w = ui
-        .vertical(|ui| {
-            if let Some((i, job)) = own_job.filter(|_| slot == SlotKind::Diffuse) {
-                alpha_cell(ui, model, v, (i, job), acts);
-            }
-            // A packed output is never the Diffuse, so its channel names have the cell to themselves (Note PA2).
-            if !fills.is_empty() {
-                ui.allocate_space(egui::vec2(names_w + NAME_GAP - SPACING, 0.0));
-            }
-        })
-        .response
-        .rect
-        .width();
-
-    // Format, or Assign… on an empty slot (R13: the slot's own menu); a packed output's fills under it.
+/// Format, or Assign… on an empty slot (R13: the slot's own menu); a packed output's fills under it. Returns the cell's
+/// width, and the same with the combo at `COMBO_W`.
+fn format_cell(
+    ui: &mut egui::Ui,
+    s: &SlotRow,
+    (fills, names_w): (Vec<FillRow>, f32),
+    room: RowRoom,
+    acts: &mut Vec<Act>,
+) -> (f32, f32) {
+    let (model, v, slot) = (s.model, s.v, s.cell.kind);
     let toml_read_only = model.toml_read_only_reason();
-    // The widest thing in the Format cell that is not the format combo (`RowRoom::format_base`).
+    // The widest thing in the cell that is not the format combo (`RowRoom::format_base`).
     let mut other_w = 0.0f32;
     let mut combo_drawn = false;
-    let format_w = ui
-        .vertical(|ui| {
-            if let (SlotShown::Linked(_), Some(n)) = (&shown, slot.game_slot()) {
-                // Review E1: the link is what the slot gives; Unlink removes the stored `slotN` and nothing else, so
-                // what is under it shows again (ruling 3b-W1: a borrow line stays). Refused like the slot menu's
-                // entries: a read-only `sdc-project.toml`, a pinned slot.
-                let off = model.slot_command_off(v, n);
-                let r = ui
-                    .add_enabled(off.is_none(), egui::Button::new("Unlink"))
-                    .on_hover_text("Remove the link. The slot goes back to what this set gives.")
-                    .on_disabled_hover_text(off.as_deref().unwrap_or_default());
-                other_w = other_w.max(r.rect.width());
-                r.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::Button,
-                        r.enabled(),
-                        format!("Unlink {}", v.slot_label(slot)),
-                    )
-                });
-                if r.clicked() {
-                    acts.push(Act::Slot(MenuAction::Slot {
-                        set: v.id.clone(),
-                        n,
-                        cmd: SlotCommand::RemoveSlotKey,
-                    }));
-                }
-            } else if item.is_none() {
-                // Review E4: salted by the row, so a status line reason can ask this button for focus.
-                let assign_id = row_id.with("assign");
-                let menu = ui
-                    .push_id(assign_id, |ui| {
-                        crate::look::menu_button_036(ui, "Assign…", |ui| {
-                            // C14: the slot label once ("Emissive (slot 3)").
-                            bulk_menu(ui, v.slot_label(slot), &model.slot_menu(&v.id, slot))
-                        })
-                    })
-                    .inner;
-                other_w = other_w.max(menu.response.rect.width());
-                let focus_key = egui::Id::unique(ASSIGN_FOCUS);
-                if ui.data(|d| d.get_temp::<egui::Id>(focus_key)) == Some(assign_id) {
-                    ui.data_mut(|d| d.remove::<egui::Id>(focus_key));
-                    menu.response.request_focus();
-                }
-                if let Some(Some(a)) = menu.inner {
-                    acts.push(Act::Slot(a));
-                }
-            }
-            let Some((i, job)) = own_job else { return };
-            let current = requested_pair(&job.profile);
-            let marked = job.profile.stores_bc3_colour_as_bc1();
-            // Format and Opaque write `sdc.toml`: a read-only one would drop the edit silently.
-            let lock = toml_read_only
-                .clone()
-                .or(field_lock(model.target, &job.profile, "format")
-                    .or_else(|| model.row_owns(&i.key).format_off)
-                    .map(str::to_string));
-            let mut choice = current;
-            // E17: a value reads in full where the row has room: the combo takes what its cell and the File cell
-            // leave, up to the painted value. The values are short fixed strings; `truncate` is the floor's answer.
-            let key = button_fit_key(ui).with(("slot-format", current, marked));
-            // `full`: what the hover gives where the closed text leaves something out (Note PA6).
-            let (value, want, full) = super::paint_cached(ui.ctx(), key, || {
-                #[cfg(feature = "test-hooks")]
-                super::paint_counts::Work::Format.built();
-                let (text, full) = if marked {
-                    (BC3_STORAGE_LABEL.to_string(), BC3_STORAGE_LABEL.to_string())
-                } else {
-                    (
-                        closed_format_label(current.0, current.1),
-                        format_label(current.0, current.1),
-                    )
-                };
-                let want = combo_want(ui, &text);
-                let text = Arc::new(egui::RichText::new(text));
-                (text, want, Arc::<str>::from(full))
+    let format_w = input_cell(ui, s, "format", |ui| {
+        if let (SlotShown::Linked(_), Some(n)) = (&s.shown, slot.game_slot()) {
+            // Review E1: the link is what the slot gives; Unlink removes the stored `slotN` and nothing else, so
+            // what is under it shows again (ruling 3b-W1: a borrow line stays). Refused like the slot menu's
+            // entries: a read-only `sdc-project.toml`, a pinned slot.
+            let off = model.slot_command_off(v, n);
+            let r = ui
+                .add_enabled(off.is_none(), egui::Button::new("Unlink"))
+                .on_hover_text("Remove the link. The slot goes back to what this set gives.")
+                .on_disabled_hover_text(off.as_deref().unwrap_or_default());
+            other_w = other_w.max(r.rect.width());
+            r.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    r.enabled(),
+                    format!("Unlink {}", v.slot_label(slot)),
+                )
             });
-            // Its cell's slack: the column is `format_base` wide whatever this combo does.
-            let slack = (room.format_base - COMBO_W).max(0.0);
-            let w = combo_w(room.free + slack, want, COMBO_W);
-            combo_drawn = true;
-            ui.add_enabled_ui(lock.is_none(), |ui| {
-                let r = super::helper_panel::combo(
-                    ui,
-                    ("slot-format", &v.id, slot.label()),
-                    value.clone(),
-                    w,
-                    |ui| {
-                        // Note NC5: a format the source cannot take is shown off, with its reason.
-                        let alpha = i.analysis.as_ref().map(|a| a.alpha);
-                        let retype = model.retype_for(&i.key);
-                        let mut list: Vec<_> = texture_encodings(
-                            model.target,
-                            job,
-                            i.analysis.as_deref(),
-                            retype != Retype::No,
-                        )
-                        .into_iter()
-                        .map(|(e, label)| (bpp(e.0, Some(&job.profile)), e, label))
-                        .collect();
-                        list.sort_by_key(|x| x.0);
-                        for (bits, e, label) in list {
-                            let st = job.profile.subtype;
-                            let b = super::settings_panel::format_button(choice == e, label, bits);
-                            match format_option_lock(
-                                model.target,
-                                st,
-                                i.source.as_ref(),
-                                alpha,
-                                e.0,
-                            )
+            if r.clicked() {
+                acts.push(Act::Slot(MenuAction::Slot {
+                    set: v.id.clone(),
+                    n,
+                    cmd: SlotCommand::RemoveSlotKey,
+                }));
+            }
+        } else if s.item.is_none() {
+            // Review E4: salted by the row, so a status line reason can ask this button for focus.
+            let assign_id = s.id.with("assign");
+            let menu = ui
+                .push_id(assign_id, |ui| {
+                    crate::look::menu_button_036(ui, "Assign…", |ui| {
+                        // C14: the slot label once ("Emissive (slot 3)").
+                        bulk_menu(ui, v.slot_label(slot), &model.slot_menu(&v.id, slot))
+                    })
+                })
+                .inner;
+            other_w = other_w.max(menu.response.rect.width());
+            let focus_key = egui::Id::unique(ASSIGN_FOCUS);
+            if ui.data(|d| d.get_temp::<egui::Id>(focus_key)) == Some(assign_id) {
+                ui.data_mut(|d| d.remove::<egui::Id>(focus_key));
+                menu.response.request_focus();
+            }
+            if let Some(Some(a)) = menu.inner {
+                acts.push(Act::Slot(a));
+            }
+        }
+        let Some((i, job)) = s.own_job else { return };
+        let current = requested_pair(&job.profile);
+        let marked = job.profile.stores_bc3_colour_as_bc1();
+        // Format and Opaque write `sdc.toml`: a read-only one would drop the edit silently.
+        let lock = toml_read_only
+            .clone()
+            .or(field_lock(model.target, &job.profile, "format")
+                .or_else(|| model.row_owns(&i.key).format_off)
+                .map(str::to_string));
+        let mut choice = current;
+        // E17: a value reads in full where the row has room: the combo takes what its cell and the File cell
+        // leave, up to the painted value. The values are short fixed strings; `truncate` is the floor's answer.
+        let key = button_fit_key(ui).with(("slot-format", current, marked));
+        // `full`: what the hover gives where the closed text leaves something out (Note PA6).
+        let (value, want, full) = super::paint_cached(ui.ctx(), key, || {
+            #[cfg(feature = "test-hooks")]
+            super::paint_counts::Work::Format.built();
+            let (text, full) = if marked {
+                (BC3_STORAGE_LABEL.to_string(), BC3_STORAGE_LABEL.to_string())
+            } else {
+                (
+                    closed_format_label(current.0, current.1),
+                    format_label(current.0, current.1),
+                )
+            };
+            let want = combo_want(ui, &text);
+            let text = Arc::new(egui::RichText::new(text));
+            (text, want, Arc::<str>::from(full))
+        });
+        // Its cell's slack: the column is `format_base` wide whatever this combo does.
+        let slack = (room.format_base - COMBO_W).max(0.0);
+        let w = combo_w(room.free + slack, want, COMBO_W);
+        combo_drawn = true;
+        ui.add_enabled_ui(lock.is_none(), |ui| {
+            let r = super::helper_panel::combo(
+                ui,
+                ("slot-format", &v.id, slot.label()),
+                value.clone(),
+                w,
+                |ui| {
+                    // Note NC5: a format the source cannot take is shown off, with its reason.
+                    let alpha = i.analysis.as_ref().map(|a| a.alpha);
+                    let retype = model.retype_for(&i.key);
+                    let mut list: Vec<_> = texture_encodings(
+                        model.target,
+                        job,
+                        i.analysis.as_deref(),
+                        retype != Retype::No,
+                    )
+                    .into_iter()
+                    .map(|(e, label)| (bpp(e.0, Some(&job.profile)), e, label))
+                    .collect();
+                    list.sort_by_key(|x| x.0);
+                    for (bits, e, label) in list {
+                        let st = job.profile.subtype;
+                        let b = super::settings_panel::format_button(choice == e, label, bits);
+                        match format_option_lock(model.target, st, i.source.as_ref(), alpha, e.0)
                             .or_else(|| {
                                 landscape_bc1_lock(job, i.analysis.as_deref(), e.0)
                                     .map(String::from)
                             })
                             .or_else(|| retype.off(e.0).map(String::from))
-                            {
-                                Some(why) => {
-                                    ui.add_enabled(false, b).on_disabled_hover_text(why);
-                                }
-                                None => {
-                                    if ui.add(b).clicked() {
-                                        choice = e;
-                                    }
+                        {
+                            Some(why) => {
+                                ui.add_enabled(false, b).on_disabled_hover_text(why);
+                            }
+                            None => {
+                                if ui.add(b).clicked() {
+                                    choice = e;
                                 }
                             }
                         }
-                    },
-                );
-                let r = super::name_input(r, &format!("{} format", slot.label()));
-                // A value that is cut, by its label or for want of room, has its full text on hover (rule 3.4), and on a
-                // disabled combo it leads the reason's line (as the pickers' hover does).
-                if w + 0.01 < want || value.text() != &*full {
-                    // what the hover shows, for a screen reader too (final wave Group 5)
-                    ui.ctx()
-                        .accesskit_node_builder(r.id, |b| b.set_description(&*full));
-                    let why = lock.as_deref();
-                    r.on_hover_ui(|ui| {
+                    }
+                },
+            );
+            let r = super::name_input(r, &format!("{} format", slot.label()));
+            // A value that is cut, by its label or for want of room, has its full text on hover (rule 3.4), and on a
+            // disabled combo it leads the reason's line (as the pickers' hover does).
+            if w + 0.01 < want || value.text() != &*full {
+                // what the hover shows, for a screen reader too (final wave Group 5)
+                ui.ctx()
+                    .accesskit_node_builder(r.id, |b| b.set_description(&*full));
+                let why = lock.as_deref();
+                r.on_hover_ui(|ui| {
+                    ui.label(&*full);
+                })
+                .on_disabled_hover_ui(|ui| {
+                    if let Some(why) = why {
+                        ui.label(format!("{full}\n{why}"));
+                    } else {
                         ui.label(&*full);
-                    })
-                    .on_disabled_hover_ui(|ui| {
-                        if let Some(why) = why {
-                            ui.label(format!("{full}\n{why}"));
-                        } else {
-                            ui.label(&*full);
-                        }
-                    });
-                }
-            })
-            .response
-            .on_disabled_hover_text(lock.unwrap_or_default());
-            if choice != current {
-                acts.push(Act::Format(i.key.clone(), choice.0, choice.1));
-            }
-            if !fills.is_empty() {
-                let why = toml_read_only.as_deref();
-                let used = packed_controls(ui, model, &i.key, (fills, names_w), why, acts);
-                other_w = other_w.max(used);
+                    }
+                });
             }
         })
         .response
-        .rect
-        .width();
-    // The same cell with the combo at `COMBO_W` (a row with no combo has none to widen).
-    let format_base_w = if combo_drawn {
+        .on_disabled_hover_text(lock.unwrap_or_default());
+        if choice != current {
+            acts.push(Act::Format(i.key.clone(), choice.0, choice.1));
+        }
+        if !fills.is_empty() {
+            let why = toml_read_only.as_deref();
+            let used = packed_controls(ui, model, &i.key, (fills, names_w), why, acts);
+            other_w = other_w.max(used);
+        }
+    })
+    .response
+    .rect
+    .width();
+    // A row with no combo has none to widen.
+    let base_w = if combo_drawn {
         other_w.max(COMBO_W)
     } else {
         format_w
     };
+    (format_w, base_w)
+}
 
-    // Status: the texture's dot (K3), with the short lines (K4: the title's hovers keep the long forms) on its hover.
-    let status_w = ui
-        .horizontal(|ui| {
-            let mut lines = vec![];
-            if let Some(from) = &borrowed {
-                lines.push(format!("borrowed from {from}"));
-                if slot == SlotKind::Normal && model.target == Target::Cs {
-                    lines.push("If that set has several normals, the roughness bake can use a different one from the file shown here.".into());
-                }
+/// Status: the texture's dot (K3), with the short lines (K4: the title's hovers keep the long forms) on its hover.
+/// Returns its width.
+fn status_cell(ui: &mut egui::Ui, s: &SlotRow) -> f32 {
+    let (model, v, cell, slot) = (s.model, s.v, s.cell, s.cell.kind);
+    ui.horizontal(|ui| {
+        let mut lines = vec![];
+        if let Some(from) = s.borrowed {
+            lines.push(format!("borrowed from {from}"));
+            if slot == SlotKind::Normal && model.target == Target::Cs {
+                lines.push("If that set has several normals, the roughness bake can use a different one from the file shown here.".into());
             }
-            if let (false, Some(p)) = (cell.usable, &v.shader) {
-                lines.push(format!("not used by {}", p.shader.label()));
+        }
+        if let (false, Some(p)) = (cell.usable, &v.shader) {
+            lines.push(format!("not used by {}", p.shader.label()));
+        }
+        if let Some(i) = s.item {
+            let status = match i.status {
+                ItemStatus::Failed(_) | ItemStatus::Error(_) => Status::Blocks,
+                _ if tile_ready(model, i) => Status::Ready,
+                _ => Status::Warning,
+            };
+            let r = dot(ui, status);
+            if !lines.is_empty() {
+                r.on_hover_text(lines.join("\n"));
             }
-            if let Some(i) = item {
-                let s = match i.status {
-                    ItemStatus::Failed(_) | ItemStatus::Error(_) => Status::Blocks,
-                    _ if tile_ready(model, i) => Status::Ready,
-                    _ => Status::Warning,
-                };
-                let r = dot(ui, s);
-                if !lines.is_empty() {
-                    r.on_hover_text(lines.join("\n"));
-                }
-            }
-            // A4: only a set that writes JSON gives PGPatcher the lock (review M2); otherwise a note.
-            if slot.game_slot().is_some_and(|n| pgp_locked(&v.settings, n)) && !lock_cross {
-                let r = ui
-                    .add(egui::Label::new(egui::RichText::new("ⓘ").weak()))
-                    .on_hover_text(PGP_LOCK_UNWRITTEN);
-                ui.ctx()
-                    .accesskit_node_builder(r.id, |b| b.set_value(PGP_LOCK_UNWRITTEN));
-            }
-        })
-        .response
-        .rect
-        .width();
-    let rect = egui::Rect::from_min_max(top, ui.min_rect().max);
-    ui.end_row();
-    ui.data_mut(|d| d.insert_temp(row_id, rect));
-    // A filled slot the shader cannot use stays at its place, outlined, and says why (F1 spec §5).
-    if !cell.usable {
-        ui.painter().rect_stroke(
-            rect,
-            2.0,
-            egui::Stroke::new(2.0, AMBER),
-            egui::StrokeKind::Outside,
-        );
-    }
-    super::row_reveal::on_row(ui, &v.id, slot, item_key.as_deref(), rect);
-    RowWidths {
-        widths: [slot_w, THUMB, size_w, alpha_w, format_w, status_w],
-        base_widths: [slot_w, THUMB, size_w, alpha_w, format_base_w, status_w],
-    }
+        }
+        if lock_unwritten(model, v, slot) {
+            let r = ui
+                .add(egui::Label::new(egui::RichText::new("ⓘ").weak()))
+                .on_hover_text(PGP_LOCK_UNWRITTEN);
+            ui.ctx()
+                .accesskit_node_builder(r.id, |b| b.set_value(PGP_LOCK_UNWRITTEN));
+        }
+    })
+    .response
+    .rect
+    .width()
 }
 
 /// The ↺ of a slot row's own value: under its combo, so it takes no width. True when clicked.
@@ -2189,6 +2581,8 @@ const SOURCE_W: f32 = 130.0;
 /// kinds of line end at one x. The box is egui's own width for a `DragValue`, which holds "255".
 const FILL_W: f32 = 40.0;
 const VALUE_W: f32 = SOURCE_W - SPACING - FILL_W;
+/// The widest fill line: a "value" line with its ↺.
+const FILL_LINE_W: f32 = SOURCE_W + SPACING + 20.0;
 /// Between a channel name and its picker, where the names stand left of the column (Note PA2).
 const NAME_GAP: f32 = 6.0;
 
@@ -2389,7 +2783,10 @@ fn fill_controls(
                     // The lines run past the scope that `packed_controls` disables them under, so the box and Reset
                     // each answer for themselves with the reason (a scope's response covers the box, as a DragValue's
                     // `settled_drag` does not hand its own back).
-                    let drag = ui.scope(|ui| {
+                    // Note RI6: its id is the channel's own, so a value that is being typed stays in its box.
+                    let id = egui::Id::unique(("fill-value", key, role));
+                    let own_id = egui::UiBuilder::new().scope_id(id);
+                    let drag = ui.scope_builder(own_id, |ui| {
                         if off.is_some() {
                             ui.disable();
                         }
@@ -2596,13 +2993,15 @@ fn clash_rows(
             if let Some(t) = thumbs.get(ui.ctx(), i) {
                 ui.add(egui::Image::new(&t).fit_to_exact_size(egui::vec2(20.0, 20.0)));
             }
+            let cut = fit_name(ui, "clash-files", &i.name, ui.available_width());
             let r = ui
                 .add(
-                    egui::Label::new(egui::RichText::new(&i.name).small())
+                    egui::Label::new(egui::RichText::new(&*cut).small())
                         .truncate()
                         .sense(egui::Sense::click()),
                 )
                 .on_hover_text(&i.key);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &i.name));
             if r.double_clicked() {
                 acts.push(Act::Expand(i.key.clone()));
             } else if r.clicked() {

@@ -22,8 +22,8 @@ pub struct Nav {
     /// Tiles per row in the Textures grid as drawn last frame: Up and Down move by this many. 0: the grid is not on
     /// screen (not drawn yet, or its column is hidden), and Up and Down do nothing.
     pub cols: usize,
-    /// The texture the arrow keys last moved to. Shift+arrow keeps the active texture as the anchor (F3a D1), so the
-    /// moving end of the range is kept here.
+    /// The texture the keyboard is on: the one last clicked or moved to. A Shift range keeps the active texture as the
+    /// anchor (F3a D1), so its moving end is kept here.
     pub cursor: Option<String>,
     /// A texture or set to scroll into view in its column on the next frame.
     pub reveal_item: Option<String>,
@@ -69,16 +69,18 @@ pub struct RevealField {
 /// How many passes a [`RevealField`] waits for its row (the Pick-a-role focus request's `FOCUS_PASSES`).
 pub const REVEAL_FIELD_PASSES: u64 = 10;
 
-/// The palette's search field and the highlighted row.
+/// The palette's search field and the highlighted result.
 #[derive(Debug, Clone, Default)]
 pub struct Palette {
     pub query: String,
-    pub sel: usize,
     /// The search field takes the focus on the frame the palette opens.
     pub focus: bool,
-    /// An arrow key moved the highlight since the query last changed. With an empty query nothing is highlighted
-    /// and Enter does nothing until then (Note FI8).
-    pub moved: bool,
+    /// The highlighted result, kept by what it is: the list changes under it as work ends. `None` until an arrow key
+    /// when the query is empty (Note FI8) or has none but scattered matches (Note RH2), and once the result is gone.
+    pub pick: Option<Pick>,
+    /// The query a result was highlighted for, also once that result is gone. A query that had none yet still takes its
+    /// first match when an action comes on (Note RH2).
+    pub seen: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,7 +94,7 @@ pub enum Pick {
 /// One palette result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
-    /// 0 prefix, 1 substring, 2 subsequence.
+    /// As [`rank`] gives it.
     pub rank: u8,
     /// 0 action, 1 texture, 2 set.
     pub group: u8,
@@ -102,28 +104,46 @@ pub struct Hit {
     pub pick: Pick,
 }
 
-/// How `name` matches `query`, case-insensitively: 0 prefix, 1 substring, 2 subsequence ("fuzzy-lite"), `None` no
-/// match. An empty query matches everything as a prefix.
+impl Hit {
+    /// The order results are listed in.
+    pub fn order(&self) -> (u8, u8, String) {
+        (self.rank, self.group, self.label.to_lowercase())
+    }
+}
+
+/// The [`rank`] of a match by scattered letters: listed, but never picked by itself (Note RH2).
+pub const SCATTERED: u8 = 2;
+
+/// How `name` matches `query`, case-insensitively: 0 prefix, 1 in one piece or word by word (`starts_words`),
+/// [`SCATTERED`] its letters in order, `None` no match. An empty query matches everything as a prefix.
 pub fn rank(query: &str, name: &str) -> Option<u8> {
     let (q, n) = (query.to_lowercase(), name.to_lowercase());
     if n.starts_with(&q) {
         return Some(0);
     }
-    if n.contains(&q) {
+    if n.contains(&q) || starts_words(&q, &n) {
         return Some(1);
     }
     let mut rest = n.chars();
-    q.chars().all(|c| rest.any(|m| m == c)).then_some(2)
+    q.chars().all(|c| rest.any(|m| m == c)).then_some(SCATTERED)
+}
+
+/// Each word of `q` starts a word of `n`, in order: "open pre" and "Open the expanded preview".
+fn starts_words(q: &str, n: &str) -> bool {
+    let mut words = n.split(|c: char| !c.is_alphanumeric());
+    !q.trim().is_empty()
+        && q.split_whitespace()
+            .all(|w| words.any(|n| n.starts_with(w)))
 }
 
 fn sort_cap(hits: &mut Vec<Hit>) {
-    hits.sort_by_cached_key(|h| (h.rank, h.group, h.label.to_lowercase()));
+    hits.sort_by_cached_key(Hit::order);
     hits.truncate(PALETTE_CAP);
 }
 
 impl AppModel {
     /// The palette's results for `query`: `actions` (id, label, keys), then textures by name, then sets by name, each
-    /// ranked prefix, substring, subsequence; at most [`PALETTE_CAP`]. The textures and sets are searched again only
+    /// in the order of [`rank`]; at most [`PALETTE_CAP`]. The textures and sets are searched again only
     /// when the query or the plan changed, not every frame.
     pub fn palette_hits(
         &mut self,
@@ -217,8 +237,8 @@ impl AppModel {
                 if self.item(k).is_some_and(|i| i.kind == ItemKind::Helper) {
                     self.filter.hide_helpers = false;
                 }
+                self.close_other_preview(k);
                 self.click_item(k, false, false);
-                self.nav.cursor = Some(k.clone());
                 self.nav.reveal_item = Some(k.clone());
             }
             Pick::Set(k) => {
@@ -228,9 +248,8 @@ impl AppModel {
         }
     }
 
-    /// Where the arrow keys start in `order`: the texture they last moved to while it is still selected, else the
-    /// active texture.
-    fn grid_from(&self, order: &[String]) -> Option<usize> {
+    /// The texture the keyboard is on while it is still selected, then the active texture.
+    fn keyboard_on(&self) -> impl Iterator<Item = &str> {
         let cursor = self
             .nav
             .cursor
@@ -240,9 +259,12 @@ impl AppModel {
             Selection::Item(k) => Some(k.as_str()),
             _ => None,
         };
-        cursor
-            .into_iter()
-            .chain(active)
+        cursor.into_iter().chain(active)
+    }
+
+    /// Where the arrow keys start in `order`.
+    fn grid_from(&self, order: &[String]) -> Option<usize> {
+        self.keyboard_on()
             .find_map(|k| order.iter().position(|o| o == k))
     }
 
@@ -320,14 +342,15 @@ impl AppModel {
         self.nav.cols > 0
     }
 
-    /// Enter or Space in the grid: the expanded preview of the active texture.
+    /// Enter or Space in the grid: the expanded preview of the texture the keyboard is on.
     pub fn open_active(&mut self) {
-        if let Selection::Item(k) = self.selection.clone() {
+        let on = self.keyboard_on().next().map(str::to_string);
+        if let Some(k) = on {
             self.expand(&k);
         }
     }
 
-    /// `[` and `]` in the expanded preview: the previous or next texture in the displayed order.
+    /// Left and Right, or `[` and `]`, in the expanded preview: the previous or next texture in the displayed order.
     pub fn expand_step(&mut self, step: isize) {
         let Some(cur) = self.expanded.clone() else {
             return;

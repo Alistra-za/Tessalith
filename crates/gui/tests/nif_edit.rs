@@ -17432,7 +17432,7 @@ fn meshes_only_without_a_folder_writes_nothing() {
     assert!(h.query_all_by_label("No export folder chosen").count() >= 1);
     let before = tree(d.path());
     assert!(h
-        .get_by_role_and_label(AkRole::Button, "Export 0 NIF edits")
+        .get_by_role_and_label(AkRole::Button, "Export 0 NIF edits (skip 1 NIF edit)")
         .accesskit_node()
         .is_disabled());
     h.state_mut().model.export_from_review();
@@ -18142,10 +18142,11 @@ fn the_meshes_side_gets_a_new_output_path_on_the_next_frame() {
 }
 
 /// Note FI18 (2; HANDOFF owed item 2, GH6/N6; ruling R3): in the Meshes view with a NIF selected, the bottom panel
-/// stops where the 3D frame keeps its 160 px (GH6). A Review dragged to 600 px at 1536x864 is cut down so the frame
-/// keeps 160 px, fully above the panel; in the Textures view (NIF still selected) it stays 600.
+/// stops where the 3D frame keeps its 160 px (GH6). A Review dragged to 500 px at 1536x864 is cut down so the frame
+/// keeps 160 px, fully above the panel; in the Textures view (NIF still selected) it stays 500, and 600 px stop at the
+/// limit every view has (Note RB7), 240 px under the header.
 #[test]
-fn the_bottom_panel_is_capped_only_in_the_meshes_view_with_a_nif() {
+fn the_meshes_view_with_a_nif_has_the_tighter_limit_for_the_bottom_panel() {
     let (w, hgt) = (1536.0, 864.0);
     app_data();
     let t = tempfile::tempdir().unwrap();
@@ -18158,28 +18159,27 @@ fn the_bottom_panel_is_capped_only_in_the_meshes_view_with_a_nif() {
         .get_by_label(sdc_gui::model::viewport3d::FRAME_LABEL)
         .rect();
     assert!(frame.height() >= 159.5, "default height: preview {frame:?}");
-    let tall = |h: &mut AppH| {
-        set_review_rect(h, (w, hgt), 600.0);
+    let tall = |h: &mut AppH, height: f32| {
+        set_review_rect(h, (w, hgt), height);
         h.run_steps(8);
     };
-    tall(&mut h);
+    tall(&mut h, 500.0);
     let capped = review_height(&h);
-    assert!(capped < 600.0, "Meshes view: Review {capped}");
+    assert!(capped < 500.0, "Meshes view: Review {capped}");
     let frame = h
         .get_by_label(sdc_gui::model::viewport3d::FRAME_LABEL)
         .rect();
     let top = hgt - capped;
-    assert!(frame.height() >= 159.5, "600 px Review: preview {frame:?}");
+    assert!(frame.height() >= 159.5, "500 px Review: preview {frame:?}");
     assert!(frame.max.y <= top + 0.5, "{frame:?} under Review at {top}");
-    // The Textures view, the NIF still selected: the panel is not capped.
+    // The Textures view, the NIF still selected: only the general limit holds.
     sdc_gui::ui::header::set_meshes_view(&h.ctx, false);
-    tall(&mut h);
+    tall(&mut h, 500.0);
     assert!(h.state().meshes.selected_nif.is_some());
-    assert_eq!(
-        review_height(&h),
-        600.0,
-        "the Textures view's Review is uncapped"
-    );
+    assert_eq!(review_height(&h), 500.0, "Textures view: under its limit");
+    tall(&mut h, 600.0);
+    let above = support::panel(&h.ctx, "textures").height();
+    assert!((above - 240.0).abs() <= 1.0, "Textures view: {above} left");
 }
 
 /// UI-D final review Minor 7: `NIF_ROOM`'s 211 px was measured at 1536x864; at 1280x720 a capped Review still leaves
@@ -18621,7 +18621,7 @@ fn every_tab_has_one_height_in_the_meshes_view_too() {
     let same = |e: [f32; 4]| e.iter().all(|x| (x - e[0]).abs() <= 1.0);
     let fresh = edges(&mut h);
     assert!(same(fresh), "at the default height: {fresh:?}");
-    for height in [200.0, 600.0] {
+    for height in [200.0, 500.0] {
         set_review_rect(&h, (w, hgt), height);
         let meshes = edges(&mut h);
         assert!(same(meshes), "{height} px in Meshes: {meshes:?}");
@@ -18650,8 +18650,8 @@ fn reviews_default_height_obeys_the_meshes_cap() {
     assert!((120.0..239.0).contains(&r), "Review opened at {r}");
 }
 
-/// Note FI18 (2; review minor 1): the cap is the Meshes view's limit, not the user's height. A Review set to 600 px in
-/// the Textures view is capped for frames in the Meshes view and is 600 px again back in the Textures view (the
+/// Note FI18 (2; review minor 1): the cap is the Meshes view's limit, not the user's height. A Review set to 500 px in
+/// the Textures view is capped for frames in the Meshes view and is 500 px again back in the Textures view (the
 /// panel state is written once, as a drag would, and not re-injected).
 #[test]
 fn the_meshes_cap_keeps_the_users_review_height() {
@@ -18663,25 +18663,25 @@ fn the_meshes_cap_keeps_the_users_review_height() {
     h.state_mut().model.open_review();
     sdc_gui::ui::header::set_meshes_view(&h.ctx, false);
     h.run_steps(4);
-    set_review_rect(&h, (w, hgt), 600.0);
+    set_review_rect(&h, (w, hgt), 500.0);
     h.run_steps(4);
-    assert_eq!(review_height(&h), 600.0, "Textures view: Review");
+    assert_eq!(review_height(&h), 500.0, "Textures view: Review");
     sdc_gui::ui::header::set_meshes_view(&h.ctx, true);
     h.run_steps(4);
-    assert!(review_height(&h) < 600.0, "Meshes view: capped");
+    assert!(review_height(&h) < 500.0, "Meshes view: capped");
     h.get_by_label("Settings…").click();
     h.run_steps(4);
     h.get_by_label("Back to meshes");
-    assert_eq!(review_height(&h), 600.0, "Settings covers the NIF preview");
+    assert_eq!(review_height(&h), 500.0, "Settings covers the NIF preview");
     h.get_by_label("Back to meshes").click();
     h.run_steps(4);
     assert!(
-        review_height(&h) < 600.0,
+        review_height(&h) < 500.0,
         "Back restores the NIF preview cap"
     );
     sdc_gui::ui::header::set_meshes_view(&h.ctx, false);
     h.run_steps(4);
-    assert_eq!(review_height(&h), 600.0, "back in the Textures view");
+    assert_eq!(review_height(&h), 500.0, "back in the Textures view");
 }
 
 /// Note RB1: two caps in a row, the second tighter, leave the user's height as it was, and so does a window too low for
@@ -18696,28 +18696,28 @@ fn caps_in_a_row_keep_the_users_height() {
     h.state_mut().model.open_review();
     sdc_gui::ui::header::set_meshes_view(&h.ctx, false);
     h.run_steps(4);
-    set_review_rect(&h, (size.x, size.y), 600.0);
+    set_review_rect(&h, (size.x, size.y), 500.0);
     h.run_steps(4);
-    assert_eq!(review_height(&h), 600.0, "guard: the user's height");
+    assert_eq!(review_height(&h), 500.0, "guard: the user's height");
     sdc_gui::ui::header::set_meshes_view(&h.ctx, true);
     h.run_steps(4);
     let first = review_height(&h);
     h.set_size(egui::vec2(size.x, 720.0));
     h.run_steps(4);
     let second = review_height(&h);
-    assert!(second < first && first < 600.0, "{second} {first}");
+    assert!(second < first && first < 500.0, "{second} {first}");
     h.set_size(size);
     h.run_steps(4);
     assert_eq!(review_height(&h), first, "the first cap again");
     sdc_gui::ui::header::set_meshes_view(&h.ctx, false);
     h.run_steps(4);
-    assert_eq!(review_height(&h), 600.0, "back in the Textures view");
+    assert_eq!(review_height(&h), 500.0, "back in the Textures view");
     h.set_size(egui::vec2(size.x, 500.0));
     h.run_steps(4);
-    assert!(review_height(&h) < 600.0, "guard: the window is lower");
+    assert!(review_height(&h) < 500.0, "guard: the window is lower");
     h.set_size(size);
     h.run_steps(4);
-    assert_eq!(review_height(&h), 600.0, "after the low window");
+    assert_eq!(review_height(&h), 500.0, "after the low window");
 }
 
 /// Note RB2: under the lowest Meshes cap, 120 px, every tab's list ends inside the panel, Review's above its footer, and

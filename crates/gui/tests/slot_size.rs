@@ -952,12 +952,12 @@ fn fullest(dir: &Path) -> AppModel {
     m
 }
 
-/// Slot, thumbnail, File, Size, Alpha, Format, Status, under their headings, at every width and with a long file name; no
-/// control of a row overlaps another or the status dot.
+/// Slot, thumbnail, File, Size, Alpha, Format, Status, under their headings, at every width that holds one line; no control
+/// of a row overlaps another or the status dot. The narrower layouts: `side_columns`.
 #[test]
 fn the_columns_stand_in_order_and_clear_of_each_other() {
     // 1520: the rows are just wide enough for one-line titles (`WIDE_ROWS`).
-    for w in [1024.0, 1100.0, 1280.0, 1520.0, 1600.0] {
+    for w in [ONE_LINE, 1520.0, 1600.0] {
         let d = tempfile::tempdir().unwrap();
         let mut m = fullest(d.path());
         m.set_alpha(ROCK, engine::config::AlphaPolicy::Blend);
@@ -1059,29 +1059,27 @@ fn the_columns_stand_in_order_and_clear_of_each_other() {
     }
 }
 
-/// In a window that gives the centre exactly `ROWS_MIN`, the fullest rows (a fill's ↺, the alpha combo) leave the
-/// File cell about 145 px: the Format cell is as wide as its fill lines, whose names take no room in it.
+/// The narrowest window whose fullest rows stand on one line.
+const ONE_LINE: f32 = 1350.0;
+
+/// At `ONE_LINE` the fullest rows (a fill's ↺, the alpha combo) leave the File cell its least width: the Format cell is
+/// as wide as its fill lines, whose names take no room in it.
 #[test]
-fn rows_min_leaves_room_for_the_file_names() {
+fn the_narrowest_one_line_rows_leave_room_for_the_file_names() {
     let d = tempfile::tempdir().unwrap();
-    let h = harness_at(fullest(d.path()), 1100.0);
-    let centre = sdc_gui::ui::centre_rect(&h.ctx)
-        .unwrap()
-        .intersect(h.ctx.content_rect());
-    assert!(
-        (centre.width() - sdc_gui::ui::set_editor::ROWS_MIN).abs() <= 0.5,
-        "{centre:?}"
-    );
+    let h = harness_at(fullest(d.path()), ONE_LINE);
     let reset = h.get_by_label("Reset specular fill").rect();
     let format = combo(&h, "RMAOS format").rect();
     let used = reset.max.x - format.min.x;
-    assert!((150.0..=170.0).contains(&used), "Format is {used} px wide");
+    // `FILL_LINE_W`, which decides the layout.
+    assert!((150.0..=154.0).contains(&used), "Format is {used} px wide");
     let thumb = h
         .get_by_role_and_label(Role::Image, "Diffuse thumbnail")
         .rect();
     let file = combo(&h, "Diffuse size").rect().min.x - thumb.max.x - 8.0;
+    // `FILE_MIN`, and what "Diffuse" leaves of the 108 px a wrapped title may take.
     assert!(
-        (138.0..=150.0).contains(&file),
+        (100.0..=110.0).contains(&file),
         "the File cell is {file} px wide"
     );
 }

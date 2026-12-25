@@ -254,95 +254,99 @@ pub const SCAN_RUNNING_HOVER: &str = "A scan is running. Wait for it, or cancel 
 
 /// The header's "MO2…" button (Note AM): a popup with the instance and its Choose…, the profiles, Scan a folder…
 /// and Scan or Cancel. A click inside keeps it open; a click outside or Esc closes it.
-pub fn mo2_button(ui: &mut egui::Ui, m: &mut MeshesModel) {
+pub fn mo2_button(ui: &mut egui::Ui, m: &mut MeshesModel) -> egui::Response {
     let hover = m.source_text();
-    let r = super::path_picker::menu(ui, "MO2…", |ui| {
-        let (idle, busy) = (!m.scanning(), m.picker.busy());
-        let pick = |ui: &mut egui::Ui, label: &str| {
-            let r = ui.add_enabled(idle && !busy, egui::Button::new(label));
-            (if busy {
-                r.on_disabled_hover_text(picker::BUSY_HOVER)
-            } else if !idle {
-                r.on_disabled_hover_text(SCAN_RUNNING_HOVER)
-            } else {
-                r
-            })
-            .clicked()
+    super::path_picker::menu(ui, "MO2…", |ui| mo2_menu(ui, m))
+        .response
+        .on_hover_text(hover)
+}
+
+/// What the "MO2…" button's popup holds.
+pub(super) fn mo2_menu(ui: &mut egui::Ui, m: &mut MeshesModel) {
+    let (idle, busy) = (!m.scanning(), m.picker.busy());
+    let pick = |ui: &mut egui::Ui, label: &str| {
+        let r = ui.add_enabled(idle && !busy, egui::Button::new(label));
+        (if busy {
+            r.on_disabled_hover_text(picker::BUSY_HOVER)
+        } else if !idle {
+            r.on_disabled_hover_text(SCAN_RUNNING_HOVER)
+        } else {
+            r
+        })
+        .clicked()
+    };
+    ui.horizontal(|ui| {
+        let shown = match &m.target {
+            Some(ScanTarget::Mo2 { root, .. }) => format!("Instance: {}", root.display()),
+            _ => "Instance: none".into(),
         };
-        ui.horizontal(|ui| {
-            let shown = match &m.target {
-                Some(ScanTarget::Mo2 { root, .. }) => format!("Instance: {}", root.display()),
-                _ => "Instance: none".into(),
-            };
-            ui.label(shown);
-            if pick(ui, "Choose…") {
-                m.picker.request(
-                    ui.ctx(),
-                    PickerPurpose::ChooseMo2,
-                    None,
-                    PickerSpec::folder(),
-                );
-            }
-        });
-        if let Some(ScanTarget::Mo2 { root, profile }) = m.target.clone() {
-            ui.label("Profile:");
-            let mut picked = None;
-            ui.add_enabled_ui(idle, |ui| {
-                for p in m.profiles() {
-                    if ui.selectable_label(*p == profile, p).clicked() && *p != profile {
-                        picked = Some(p.clone());
-                    }
-                }
-            });
-            if let Some(p) = picked {
-                m.use_instance(root, p);
-            }
-        }
-        ui.separator();
-        if pick(ui, "Scan a folder…") {
+        ui.label(shown);
+        if pick(ui, "Choose…") {
             m.picker.request(
                 ui.ctx(),
-                PickerPurpose::ScanFolder,
+                PickerPurpose::ChooseMo2,
                 None,
                 PickerSpec::folder(),
             );
         }
-        if m.scanning() {
-            if ui.button("Cancel").clicked() {
-                m.cancel_scan();
-            }
-        } else {
-            // The row's name is its text, so the disabled rows are named for what is missing.
-            let (label, why) = match &m.target {
-                None => (
-                    SCAN_NEEDS_SOURCE,
-                    Some("Choose an MO2 instance, or scan a folder, then scan."),
-                ),
-                Some(ScanTarget::Mo2 { profile, .. })
-                    if profile.is_empty()
-                        || !m.profiles().iter().any(|p| p.eq_ignore_ascii_case(profile)) =>
-                {
-                    (
-                        SCAN_NEEDS_PROFILE,
-                        Some("Pick one of the instance's profiles above, then scan."),
-                    )
-                }
-                Some(_) => ("Scan", None),
-            };
-            let r = ui.add_enabled(
-                why.is_none(),
-                egui::Button::new(egui::RichText::new(label).strong()),
-            );
-            let r = match why {
-                Some(why) => r.on_disabled_hover_text(why),
-                None => r,
-            };
-            if r.clicked() {
-                m.request_scan();
-            }
-        }
     });
-    r.response.on_hover_text(hover);
+    if let Some(ScanTarget::Mo2 { root, profile }) = m.target.clone() {
+        ui.label("Profile:");
+        let mut picked = None;
+        ui.add_enabled_ui(idle, |ui| {
+            for p in m.profiles() {
+                if ui.selectable_label(*p == profile, p).clicked() && *p != profile {
+                    picked = Some(p.clone());
+                }
+            }
+        });
+        if let Some(p) = picked {
+            m.use_instance(root, p);
+        }
+    }
+    ui.separator();
+    if pick(ui, "Scan a folder…") {
+        m.picker.request(
+            ui.ctx(),
+            PickerPurpose::ScanFolder,
+            None,
+            PickerSpec::folder(),
+        );
+    }
+    if m.scanning() {
+        if ui.button("Cancel").clicked() {
+            m.cancel_scan();
+        }
+    } else {
+        // The row's name is its text, so the disabled rows are named for what is missing.
+        let (label, why) = match &m.target {
+            None => (
+                SCAN_NEEDS_SOURCE,
+                Some("Choose an MO2 instance, or scan a folder, then scan."),
+            ),
+            Some(ScanTarget::Mo2 { profile, .. })
+                if profile.is_empty()
+                    || !m.profiles().iter().any(|p| p.eq_ignore_ascii_case(profile)) =>
+            {
+                (
+                    SCAN_NEEDS_PROFILE,
+                    Some("Pick one of the instance's profiles above, then scan."),
+                )
+            }
+            Some(_) => ("Scan", None),
+        };
+        let r = ui.add_enabled(
+            why.is_none(),
+            egui::Button::new(egui::RichText::new(label).strong()),
+        );
+        let r = match why {
+            Some(why) => r.on_disabled_hover_text(why),
+            None => r,
+        };
+        if r.clicked() {
+            m.request_scan();
+        }
+    }
 }
 
 /// The scan's progress and ETA with its Cancel, while a scan runs: shared by the Meshes view's bar and the Textures

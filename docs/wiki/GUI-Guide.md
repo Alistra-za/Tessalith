@@ -26,7 +26,7 @@ The line under the header is the [status line](GUI-Main-Window.md#status-line-an
 
 ## The bottom panel
 
-Click a tab to open the panel on it. Click the tab that is showing, or the **▼** at the right, to collapse it. Drag its top edge to resize: every tab has the same height, and Tessalith keeps it after a restart. <!-- D:RB1,RB4 -->
+Click a tab to open the panel on it. Click the tab that is showing, or the **▼** at the right, to collapse it. Drag its top edge to resize: every tab has the same height, and Tessalith keeps it after a restart. In a small window the panel is lower, so the view above it keeps room; a taller window gives your height back. <!-- D:RB1,RB4,RB7 -->
 
 ### Messages
 
@@ -38,7 +38,7 @@ Anything that needs a decision is a [dialog](#dialogs), not a toast.
 
 ## Keyboard
 
-Press **F1** or **?** for the list of shortcuts, grouped by where they work. **Ctrl+K** opens the command palette: type part of an action's, a texture's or a set's name, and Enter runs it or selects it. A fresh palette highlights nothing, so Enter never starts Export by chance.
+Press **F1** or **?** for the list of shortcuts, grouped by where they work. **Ctrl+K** opens the command palette: type part of an action's, a texture's or a set's name, and Enter runs it or selects it. It also opens the views, **Settings…** and **MO2…**. Enter acts only on a highlighted result, so it never starts Export by chance: a fresh palette highlights nothing, nor does a query whose letters are only scattered through a name. An arrow key or a click picks one of those. The best match can be greyed, with the reason why it is off. <!-- D:RH2 -->
 
 ### Keys in text fields
 
@@ -71,8 +71,8 @@ For Ctrl+A in Textures and Sets, see [Selecting several](GUI-Bulk-and-Rename.md#
 | Textures grid | Shift+Down | Extend the selection down a row |
 | Textures grid | Enter or Space | Open the expanded preview of the active texture |
 | Preview | Esc | Close the preview |
-| Preview | [ | Previous texture |
-| Preview | ] | Next texture |
+| Preview | [ or Left | Previous texture |
+| Preview | ] or Right | Next texture |
 | Preview | L | Magnifier lens on or off |
 | Preview | T | Tile the picture 3×3 on or off |
 | Preview | 1 | Show RGBA |

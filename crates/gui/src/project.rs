@@ -276,8 +276,42 @@ pub struct EntryMove {
     pub copy: bool,
 }
 
+/// Note RH3: what an Undo took out of the baselines.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Forgotten {
+    writes: Vec<AutoWrite>,
+    /// Each baseline without the writes, and with them.
+    texts: Vec<(String, String)>,
+}
+
+/// `text` with what `with` has and `without` lacks, one run of whole lines, in its old place. `None` where that place
+/// isn't found.
+fn put_back(text: &str, without: &str, with: &str) -> Option<String> {
+    if text == without {
+        return Some(with.to_owned());
+    }
+    let same = std::iter::zip(without.bytes(), with.bytes()).take_while(|(a, b)| a == b);
+    let line = without.as_bytes()[..same.count()]
+        .iter()
+        .rposition(|b| *b == b'\n');
+    let (head, tail) = without.split_at(line.map_or(0, |i| i + 1));
+    let taken = with[head.len()..].strip_suffix(tail)?;
+    let first = |s: &str| s.lines().find(|l| !l.trim().is_empty()).map(str::to_owned);
+    let next = first(tail);
+    let rest = text.strip_prefix(head).filter(|rest| match &next {
+        Some(_) => first(rest) == next,
+        None => first(rest).is_none_or(|l| l.starts_with('[')),
+    });
+    let at = match rest {
+        Some(_) => head.len(),
+        None => text.find(&format!("\n{}", next.filter(|l| l.starts_with('['))?))? + 1,
+    };
+    let back = format!("{}{taken}{}", &text[..at], &text[at..]);
+    back.parse::<DocumentMut>().is_ok().then_some(back)
+}
+
 /// A planner decision may fill an absent field or replace a particular previously recorded value.
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoWrite {
     pub key: String,
     pub field: &'static str,
@@ -959,22 +993,73 @@ impl ProjectDoc {
     }
 
     pub(crate) fn touch_auto(&mut self, writes: &[AutoWrite], baseline: &[AutoWrite]) {
-        if let Some(before) = &mut self.f.before_switch {
-            *before = apply_auto_beside(before, &self.saved_skipped, baseline);
+        self.write_baselines(baseline);
+        self.record_writes(writes);
+    }
+
+    pub(crate) fn write_baselines(&mut self, writes: &[AutoWrite]) {
+        let switch = self.f.before_switch.iter_mut();
+        for text in switch.chain([&mut self.f.baseline_text]) {
+            *text = apply_auto_beside(text, &self.saved_skipped, writes);
         }
-        self.record_baseline(writes, baseline);
+    }
+
+    /// Note RH3: Undo deleted the texture `key` names, so what the recorder put in the baselines for it (`fields`) goes
+    /// back to what the saved text holds. A Redo hands the result to [`Self::remember_auto`].
+    pub(crate) fn forget_auto(&mut self, key: &str, fields: &[&'static str]) -> Forgotten {
+        let read = |text: &str| Self::from_state(text, &self.saved_skipped);
+        let (Some(held), Some(saved)) = (read(&self.f.baseline_text), read(&self.f.saved_text))
+        else {
+            return Forgotten::default();
+        };
+        let (mut out, mut writes) = (vec![], vec![]);
+        for &field in fields {
+            let (now, was) = (held.file_value(key, field), saved.file_value(key, field));
+            if now != was {
+                let write = |value: &Option<Json>, only_if: &Option<Json>| AutoWrite {
+                    key: key.to_string(),
+                    field,
+                    value: value.clone().unwrap_or(Json::Null),
+                    only_if: only_if.clone(),
+                };
+                out.push(write(&was, &now));
+                writes.push(write(&now, &was));
+            }
+        }
+        if writes.is_empty() {
+            return Forgotten::default();
+        }
+        let texts = |f: &TomlFile| -> Vec<String> {
+            let switch = f.before_switch.iter();
+            switch.chain([&f.baseline_text]).cloned().collect()
+        };
+        let with = texts(&self.f);
+        self.write_baselines(&out);
+        let texts = std::iter::zip(texts(&self.f), with).collect();
+        Forgotten { writes, texts }
+    }
+
+    /// Note RH3: the baselines hold what [`Self::forget_auto`] took again, in its old place: they are compared with the
+    /// redone state as text. In a baseline a Save changed around that place it goes to the end.
+    pub(crate) fn remember_auto(&mut self, was: &Forgotten) {
+        if was.writes.is_empty() {
+            return;
+        }
+        let switch = self.f.before_switch.iter_mut();
+        for text in switch.chain([&mut self.f.baseline_text]) {
+            let mut kept = was.texts.iter();
+            *text = kept
+                .find_map(|(without, with)| put_back(text, without, with))
+                .unwrap_or_else(|| apply_auto_beside(text, &self.saved_skipped, &was.writes));
+        }
     }
 
     pub(crate) fn touch_switch(&mut self, writes: &[AutoWrite]) {
         self.f
             .before_switch
             .get_or_insert_with(|| self.f.baseline_text.clone());
-        self.record_baseline(writes, writes);
-    }
-
-    fn record_baseline(&mut self, writes: &[AutoWrite], baseline: &[AutoWrite]) {
         self.f.baseline_text =
-            apply_auto_beside(&self.f.baseline_text, &self.saved_skipped, baseline);
+            apply_auto_beside(&self.f.baseline_text, &self.saved_skipped, writes);
         self.record_writes(writes);
     }
 

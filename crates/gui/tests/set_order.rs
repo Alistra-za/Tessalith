@@ -275,6 +275,102 @@ fn move_to_out_of_range_or_no_match_moves_nothing() {
     );
 }
 
+/// The dialog's highlighted row.
+fn highlighted(h: &Harness<'static, AppModel>) -> Option<String> {
+    h.query_all_by_label_contains("  ")
+        .find(|n| n.accesskit_node().toggled() == Some(Toggled::True))
+        .and_then(|n| n.accesskit_node().label())
+}
+
+/// Note RH4: the set's own place is the highlighted one, and Enter waits for a query or an arrow key (FI8).
+#[test]
+fn enter_moves_nothing_before_a_query_or_an_arrow() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(opened_checked(d.path()));
+    h.run();
+    let before = order_text(&h);
+    open_move_to(&mut h, "landscape/rock01");
+    let own = Some("3  landscape/rock01".to_string());
+    assert_eq!(highlighted(&h), own);
+    enter(&mut h);
+    assert!(dialog_open(&h), "the dialog stays open");
+    assert_eq!(order_text(&h), before);
+    // A query that is emptied again is no query.
+    type_query(&mut h, "1");
+    assert_eq!(highlighted(&h).as_deref(), Some("1  landscape/leaf"));
+    h.key_press(Key::Backspace);
+    h.run();
+    assert_eq!(highlighted(&h), own);
+    enter(&mut h);
+    assert!(dialog_open(&h));
+    assert_eq!(order_text(&h), before);
+    // An arrow moves on from the set's own place.
+    h.key_press(Key::ArrowUp);
+    h.run();
+    assert_eq!(highlighted(&h).as_deref(), Some("2  landscape/odd"));
+    enter(&mut h);
+    assert!(!dialog_open(&h));
+    assert_eq!(
+        ids(h.state()),
+        ["landscape/leaf", "landscape/rock01", "landscape/odd"]
+    );
+}
+
+/// Note RH4: at the ends of the list an arrow is no step, so the next one the other way moves the highlight.
+#[test]
+fn an_arrow_past_the_end_of_move_to_is_no_step() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(opened_checked(d.path()));
+    h.run();
+    open_move_to(&mut h, "landscape/rock01");
+    for key in [Key::ArrowDown, Key::ArrowDown, Key::ArrowUp] {
+        h.key_press(key);
+        h.run();
+    }
+    assert_eq!(highlighted(&h).as_deref(), Some("2  landscape/odd"));
+}
+
+/// Note RH4: far down a long list the set's own row is in sight from the start.
+#[test]
+fn move_to_opens_scrolled_to_the_sets_own_place() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_checked(d.path());
+    for i in 0..60 {
+        let id = format!("extra/s{i:02}");
+        m.edit_docs("t", None, true, move |_, s| s.create_set(&id));
+    }
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let at = ids(&m)
+        .iter()
+        .position(|i| i == "landscape/rock01")
+        .unwrap()
+        + 1;
+    assert!(at > 40, "far down");
+    // Its card scrolls into sight for the right-click.
+    m.nav.reveal_set = Some(sdc_gui::model::SetTarget::Id("landscape/rock01".into()));
+    let mut h = big_harness(m);
+    h.run();
+    open_move_to(&mut h, "landscape/rock01");
+    h.run();
+    assert_eq!(highlighted(&h), Some(format!("{at}  landscape/rock01")));
+    let row = h.get_by_label(&format!("{at}  landscape/rock01")).rect();
+    let field = field(&h).rect();
+    let cancel = h.get_by_label("Cancel").rect();
+    assert!(
+        row.top() >= field.bottom() && row.bottom() <= cancel.top(),
+        "{row:?} is outside the list"
+    );
+    // What a query highlights is in sight too.
+    type_query(&mut h, "extra");
+    h.run();
+    let first = views(h.state())
+        .iter()
+        .position(|v| v.id.starts_with("extra/"))
+        .unwrap();
+    let first = format!("{}  {}", first + 1, ids(h.state())[first]);
+    assert_eq!(highlighted(&h), Some(first));
+}
+
 #[test]
 fn a_number_past_the_end_never_picks_a_set_named_with_it() {
     // I1, review failure case 2: "13" with 12 sets, one named armor_13.

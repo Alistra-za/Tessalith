@@ -702,6 +702,15 @@ impl Entry for ScreenEntry {
         self.screen.marker
     }
 
+    /// 1100x800 doesn't show both the set's name box and the Material tab's body.
+    fn window(&self, size: Vec2) -> Vec2 {
+        if self.screen.name == "pgp material tab" && size.x < 1280.0 {
+            Vec2::new(size.x, 1000.0)
+        } else {
+            size
+        }
+    }
+
     fn at(&mut self, size: Vec2) -> Result<Snapshot, String> {
         if !self.screen.transient {
             if let Some((_, h)) = &mut self.open {
