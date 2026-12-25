@@ -141,6 +141,8 @@ pub struct Scene {
     /// [`Scene::neutral`]: an off frame draws no light pass or mask and keeps no map; it still writes `VPOSOffset`,
     /// which CS reads only with the mask.
     pub shadows: bool,
+    /// Shapes with an effect shader are drawn (Note KM).
+    pub effects: bool,
 }
 
 pub(crate) fn norm(v: [f32; 3]) -> [f32; 3] {
@@ -207,6 +209,7 @@ impl Scene {
             env_yaw: 0.0,
             time: 1.0,
             shadows: false,
+            effects: true,
         }
     }
 }
@@ -313,6 +316,20 @@ pub fn inverse4(m: &Mat4) -> Mat4 {
 }
 
 impl View {
+    /// This view with its depth range opened up to hold the spheres too.
+    pub(crate) fn holding(mut self, spheres: impl Iterator<Item = ([f32; 3], f32)>) -> View {
+        for (c, r) in spheres {
+            let d = sub(self.eye, c);
+            let dist = dot(d, d).sqrt();
+            self.near = self.near.min((dist - r).max(self.near * 0.1));
+            self.far = self.far.max(dist + r);
+        }
+        let q = self.far / (self.far - self.near);
+        (self.proj[2][2], self.proj[2][3]) = (q, -q * self.near);
+        self.view_proj = mul4(&self.proj, &self.view);
+        self
+    }
+
     /// `bounds` = (centre, radius) of the loaded model; `None` (nothing loaded) looks at the origin.
     pub fn new(camera: &Camera, bounds: Option<([f32; 3], f32)>, width: u32, height: u32) -> View {
         let (centre, radius) = bounds.unwrap_or(([0.0; 3], 1.0));

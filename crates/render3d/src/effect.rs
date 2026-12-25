@@ -1,0 +1,181 @@
+//! Shapes with a `BSEffectShaderProperty`, drawn by CS's `Effect.hlsl` (Note KM). Which switches a mesh asks for and
+//! what the constants hold was read from draws the game made (`plan/effects`, RenderDoc captures of CS 1.9.0).
+use crate::cbuffer::CbWriter;
+use crate::material::pipe;
+use crate::parse::ParsedEffect;
+use crate::permutation::{Defines, Stage};
+use crate::scene::{srgb_to_linear, View};
+
+pub const SOURCE: &str = "Effect.hlsl";
+/// `TexDepthSamplerEffect`: the scene depth behind a soft effect.
+pub const DEPTH_REGISTER: u32 = 3;
+/// The texture registers of an effect: the source and the greyscale palette.
+pub const SOURCE_REGISTER: u32 = 0;
+pub const PALETTE_REGISTER: u32 = 4;
+
+// `ShaderCache::EffectShaderFlags`, the engine's technique bits.
+const VC: u32 = 1 << 0;
+const TEXCOORD: u32 = 1 << 1;
+const SKINNED: u32 = 1 << 3;
+const NORMALS: u32 = 1 << 4;
+const TEXTURE: u32 = 1 << 6;
+const FALLOFF: u32 = 1 << 8;
+const ADD_BLEND: u32 = 1 << 10;
+const MULT_BLEND: u32 = 1 << 11;
+const BLOOD: u32 = 1 << 14;
+const LIGHTING: u32 = 1 << 16;
+const SOFT: u32 = 1 << 18;
+const GREY_TO_COLOUR: u32 = 1 << 19;
+const GREY_TO_ALPHA: u32 = 1 << 20;
+
+const NAMES: [(u32, &str); 13] = [
+    (VC, "VC"),
+    (TEXCOORD, "TEXCOORD"),
+    (SKINNED, "SKINNED"),
+    (NORMALS, "NORMALS"),
+    (TEXTURE, "TEXTURE"),
+    (FALLOFF, "FALLOFF"),
+    (ADD_BLEND, "ADDBLEND"),
+    (MULT_BLEND, "MULTBLEND"),
+    (BLOOD, "BLOOD"),
+    (LIGHTING, "LIGHTING"),
+    (SOFT, "SOFT"),
+    (GREY_TO_COLOUR, "GRAYSCALE_TO_COLOR"),
+    (GREY_TO_ALPHA, "GRAYSCALE_TO_ALPHA"),
+];
+
+const fn bit(v: u32, b: u32) -> bool {
+    v & (1 << b) != 0
+}
+
+/// The engine's technique bits for `e`.
+pub fn descriptor(e: &ParsedEffect) -> u32 {
+    let (f1, f2) = (e.effect.slsf1, e.effect.slsf2);
+    let falloff = bit(f1, 6) && !e.mesh.normals.is_empty();
+    let blend = pipe(&e.state).blend;
+    [
+        (bit(f2, 5) && e.state.has_vertex_colors, VC),
+        (true, TEXCOORD),
+        (e.state.skinned, SKINNED),
+        (falloff, NORMALS | FALLOFF),
+        (!e.effect.source.norm.is_empty(), TEXTURE),
+        (blend == Some((6, 0)), ADD_BLEND),
+        (blend == Some((4, 1)), MULT_BLEND),
+        (bit(f2, 17), BLOOD),
+        (bit(f2, 30), LIGHTING),
+        (bit(f1, 30), SOFT),
+        (bit(f1, 4), GREY_TO_COLOUR),
+        (bit(f1, 5), GREY_TO_ALPHA),
+    ]
+    .iter()
+    .filter(|(on, _)| *on)
+    .fold(0, |d, (_, b)| d | b)
+}
+
+pub fn is_soft(e: &ParsedEffect) -> bool {
+    descriptor(e) & SOFT != 0
+}
+
+/// The game draws a decal (SLSF1.26, .27) a little nearer, so it does not fight with the surface it lies on.
+pub fn is_decal(e: &ParsedEffect) -> bool {
+    bit(e.effect.slsf1, 26) || bit(e.effect.slsf1, 27)
+}
+
+/// CS gives both stages the same list.
+pub fn defines(e: &ParsedEffect, stage: Stage, features: &[&str]) -> Defines {
+    let d = descriptor(e);
+    let stage = match stage {
+        Stage::Vertex => "VSHADER",
+        Stage::Pixel => "PSHADER",
+    };
+    let own = NAMES.iter().filter(|(b, _)| d & b != 0).map(|(_, n)| *n);
+    Defines(
+        std::iter::once(stage)
+            .chain(own)
+            .chain(features.iter().copied())
+            .map(|n| match n.split_once('=') {
+                Some((k, v)) => (k.to_string(), v.to_string()),
+                None => (n.to_string(), "1".to_string()),
+            })
+            .collect(),
+    )
+}
+
+/// The constants that come from the mesh alone. Call after the static block: it writes some of the same names.
+pub fn write(w: &mut CbWriter, e: &ParsedEffect, linear_lighting: bool) {
+    let (d, p) = (descriptor(e), &e.effect.params);
+    let [r, g, b, a] = p.base_color;
+    // The palette is looked up by the raw colour, and its colour scaled in the shader.
+    let base = match d & GREY_TO_COLOUR != 0 {
+        true => [r, g, b],
+        false if linear_lighting && d & BLOOD == 0 => {
+            [r, g, b].map(|c| srgb_to_linear(c) * p.base_color_scale)
+        }
+        false => [r, g, b].map(|c| c * p.base_color_scale),
+    };
+    w.set("BaseColor", &[base[0], base[1], base[2], a]);
+    w.set("BaseColorScale", &[p.base_color_scale, 0.0, 0.0, 0.0]);
+    w.set("PropertyColor", &[1.0; 4]);
+    let [u, v] = p.uv_offset;
+    w.set("TexcoordOffset", &[u, v, p.uv_scale[0], p.uv_scale[1]]);
+    w.set("FalloffData", &p.falloff);
+    w.set(
+        "SoftMateralVSParams",
+        &[p.soft_falloff_depth, 0.0, 0.0, 0.0],
+    );
+    // The game scales every effect's colour by this; there is no fog here to fade it further.
+    w.set("FogNearColor", &[0.0, 0.0, 0.0, 1.0 / 1.2]);
+    let tested = e.state.alpha.filter(|a| a.test());
+    let threshold = tested.map_or(0.0, |a| f32::from(a.threshold) / 255.0);
+    w.set("AlphaTestRefRS", &[threshold]);
+    let pixel = GREY_TO_COLOUR | GREY_TO_ALPHA;
+    w.set_u32("PixelShaderDescriptor", &[d & pixel]);
+    w.set_u32("VertexShaderDescriptor", &[d & !pixel]);
+    // CS's SourceAlphaBlend. Its InWorld stays off: that reads shadow maps the preview does not make.
+    let over = matches!(pipe(&e.state).blend, Some((6, 0 | 7))) && !bit(e.effect.slsf2, 19);
+    w.set_u32("ExtraShaderDescriptor", &[u32::from(over) << 8]);
+}
+
+/// The constants a soft effect compares depths with, which follow the camera.
+pub fn write_depth(w: &mut CbWriter, e: &ParsedEffect, near: f32, far: f32) -> bool {
+    let p = &e.effect.params;
+    // A depth of 0 would divide by it.
+    let soft = p.soft_falloff_depth.max(1e-3);
+    let influence = f32::from(p.lighting_influence) / 255.0;
+    let a = w.set(
+        "LightingInfluence",
+        &[influence, near * far / soft, 0.0, 0.0],
+    );
+    let b = w.set("CameraDataEffect", &[0.0, near, far - near, 1.0 / 1.2]);
+    a || b
+}
+
+/// The bounding sphere of `e`; `None` when its place is no finite number.
+pub fn sphere(e: &ParsedEffect) -> Option<([f32; 3], f32)> {
+    let at = |p: &[f32; 3]| match e.state.skinned {
+        true => *p,
+        false => [0, 1, 2].map(|r| {
+            let t = &e.world[r];
+            t[0] * p[0] + t[1] * p[1] + t[2] * p[2] + t[3]
+        }),
+    };
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for q in e.mesh.positions.iter().map(at) {
+        // Room for the camera, which squares distances.
+        if q.iter().any(|v| v.is_nan() || v.abs() >= 1e15) {
+            return None;
+        }
+        for k in 0..3 {
+            (lo[k], hi[k]) = (lo[k].min(q[k]), hi[k].max(q[k]));
+        }
+    }
+    let c = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    let half = [0, 1, 2].map(|k| (hi[k] - lo[k]) / 2.0);
+    Some((c, crate::scene::dot(half, half).sqrt()))
+}
+
+/// How far `at` is from the eye, squared.
+pub(crate) fn distance(view: &View, at: [f32; 3]) -> f32 {
+    let d = crate::scene::sub(at, view.eye);
+    crate::scene::dot(d, d)
+}

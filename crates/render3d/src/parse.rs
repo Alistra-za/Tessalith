@@ -2,6 +2,7 @@
 //! thread keeps drawing. A shape's `world` is the root..parent NiNode chain x its own transform (`Mesh.transform`, local); a block
 //! with no parent entry keeps its own transform.
 use nif::material::MaterialState;
+use nif::scan::Shader;
 use std::sync::Arc;
 
 /// Stable for the life of a load: the NIF block index of the shape (`nif::scan::ShapeRow.block`). Built-in
@@ -22,6 +23,19 @@ pub struct ParsedShape {
     pub material: MaterialState,
 }
 
+/// A shape with a `BSEffectShaderProperty` (smoke, haze, glow). Particle systems are not among them.
+#[derive(Debug, Clone)]
+pub struct ParsedEffect {
+    pub id: ShapeId,
+    pub name: Arc<str>,
+    pub mesh: Arc<nif::geom::Mesh>,
+    /// As [`ParsedShape::world`].
+    pub world: [[f32; 4]; 3],
+    pub effect: Arc<nif::props::Effect>,
+    /// Flags, alpha property, skinning and vertex colours, which draw as a lighting shape's do. The rest is unused.
+    pub state: MaterialState,
+}
+
 /// A whole NIF, parsed. `skipped` lists every scanned shape that is not in `shapes`, with its reason; the same
 /// text is also a `warnings` line (not a Lighting shape) or an `errors` line (geometry), exactly as P0's
 /// `LoadReport` printed them, so a load can copy `warnings` / `errors` unchanged.
@@ -30,6 +44,8 @@ pub struct ParsedNif {
     /// BSVER 83: nothing is parsed further (LE meshes are not rendered, 00 §6.5).
     pub le_mesh: bool,
     pub shapes: Vec<ParsedShape>,
+    /// The shapes with an effect shader: drawn, but no material to edit (Note KM).
+    pub effects: Vec<ParsedEffect>,
     pub skipped: Vec<(ShapeId, String)>,
     pub warnings: Vec<String>,
     pub errors: Vec<String>,
@@ -73,14 +89,14 @@ pub fn parse(nif_bytes: &[u8]) -> ParsedNif {
             .unwrap_or_else(|| format!("block {}", row.block).into());
         // messages are kept per shape: a short label, not the whole name (Note GA7)
         let short = nif::text::label(&label);
-        let nif::scan::Shader::Lighting(lighting, slots) = &row.shader else {
-            let why = format!(
-                "{short}: not drawn, it has no lighting shader (an effect, particles or a helper shape)"
-            );
+        use nif::shape_head::ShapeKind::{BSStripParticleSystem, NiParticleSystem};
+        let particles = matches!(row.head.kind, NiParticleSystem | BSStripParticleSystem);
+        if particles || !matches!(row.shader, Shader::Lighting(..) | Shader::Effect(_)) {
+            let why = format!("{short}: not drawn (particles, or a shape without a shader)");
             out.warnings.push(why.clone());
             out.skipped.push((id, why));
             continue;
-        };
+        }
         let mesh = match nif::geom::read_shape(&header, nif_bytes, row.block as usize) {
             Ok(m) => m,
             Err(e) => {
@@ -102,13 +118,31 @@ pub fn parse(nif_bytes: &[u8]) -> ParsedNif {
             ));
         }
         let world = nif::graph::world(&graph, row.block, &mesh.transform);
-        out.shapes.push(ParsedShape {
-            id,
-            name: label,
-            world,
-            mesh: Arc::new(mesh),
-            material: MaterialState::from_lighting(&row.head, lighting, slots, row.alpha),
-        });
+        let mesh = Arc::new(mesh);
+        match &row.shader {
+            Shader::Lighting(lighting, slots) => out.shapes.push(ParsedShape {
+                id,
+                name: label,
+                world,
+                mesh,
+                material: MaterialState::from_lighting(&row.head, lighting, slots, row.alpha),
+            }),
+            Shader::Effect(e) => {
+                let mut state = MaterialState::builtin_default();
+                (state.slsf1, state.slsf2, state.alpha) = (e.slsf1, e.slsf2, row.alpha);
+                (state.skinned, state.has_vertex_colors) =
+                    (row.head.skinned, !mesh.colors.is_empty());
+                out.effects.push(ParsedEffect {
+                    id,
+                    name: label,
+                    mesh,
+                    world,
+                    effect: e.clone(),
+                    state,
+                });
+            }
+            _ => {}
+        }
     }
     out
 }
