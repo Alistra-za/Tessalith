@@ -10,7 +10,9 @@ use crate::cube::plan::face_tag;
 use crate::discover::{apply_read_as, canonicalise_outputs, InputFile, InputKind};
 use crate::group::{fold, split_suffix_with, TextureSet};
 use crate::manifest::output_key;
-use crate::overrides::{project_rel, KeyForms, Scope, SetOverride, RECIPE_FIELD, SUBTYPE_FIELD};
+use crate::overrides::{
+    project_rel, FileScopes, KeyForms, Scope, SetOverride, RECIPE_FIELD, SUBTYPE_FIELD,
+};
 use crate::pack::plan::{key_clashes, key_refused, pack_keys, raw_role, set_edited, source_base};
 use crate::policy::{subtype_override, JobStatus, ResolveCtx};
 use crate::presets::ReadAs;
@@ -73,6 +75,17 @@ pub struct Regrouped {
     pub auto: Vec<(String, TextureSet)>,
     /// The sets by id.
     pub sets: Vec<(String, TextureSet)>,
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static GROUPINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The times this thread grouped every file for [`Skeleton::regroup`].
+#[cfg(feature = "test-hooks")]
+pub fn groupings() -> usize {
+    GROUPINGS.get()
 }
 
 impl Regrouped {
@@ -518,7 +531,7 @@ impl Skeleton {
     }
 
     /// The sets a full plan would make of this skeleton's files with `inputs`, `set_edits` and `set_shaders` in place of
-    /// its request's. It reads no disk.
+    /// its request's. It reads no disk, and groups nothing when they are its request's.
     pub fn regroup(
         &self,
         inputs: &BTreeMap<String, ReadAs>,
@@ -526,6 +539,16 @@ impl Skeleton {
         set_shaders: BTreeMap<String, Shader>,
     ) -> Result<Regrouped, EngineError> {
         let p = &self.prepared;
+        let own = p.project_config.as_ref().map(|c| &c.inputs);
+        if own.map_or(inputs.is_empty(), |own| own == inputs)
+            && p.req.set_edits == set_edits
+            && p.req.set_shaders == set_shaders
+        {
+            let (joined, made) = (p.joined.to_vec(), p.made.to_vec());
+            return Ok(self.regrouped(&p.files, joined, made, &p.file_scopes));
+        }
+        #[cfg(feature = "test-hooks")]
+        GROUPINGS.set(GROUPINGS.get() + 1);
         let mut req = p.req.clone();
         req.set_edits = set_edits;
         req.set_shaders = set_shaders;
@@ -552,7 +575,18 @@ impl Skeleton {
             },
             &files,
         )?;
-        let id = |key: &str| set_id(&req.output_root, key);
+        Ok(self.regrouped(&files, g.joined, g.sets, &g.file_scopes))
+    }
+
+    fn regrouped(
+        &self,
+        files: &[InputFile],
+        joined: Vec<TextureSet>,
+        sets: Vec<TextureSet>,
+        scopes: &FileScopes,
+    ) -> Regrouped {
+        let root = scopes.root.as_deref();
+        let id = |key: &str| set_id(&self.prepared.req.output_root, key);
         let named = |sets: Vec<TextureSet>| sets.into_iter().map(|s| (id(&s.key), s)).collect();
         let rel = |f| root.and_then(|r| project_rel(r, f)).unwrap_or_default();
         // As `virtual_input` names an output: the folder on disk, and the base of the name the file is read under.
@@ -561,14 +595,14 @@ impl Skeleton {
             format!("{dir}{}", source_base(&f.rel))
         };
         let rels: Vec<String> = files.iter().map(rel).collect();
-        let own = g.file_scopes.own_diffuses.iter();
-        Ok(Regrouped {
-            bases: rels.iter().zip(&files).map(|(r, f)| base(r, f)).collect(),
+        let own = scopes.own_diffuses.iter();
+        Regrouped {
+            bases: rels.iter().zip(files).map(|(r, f)| base(r, f)).collect(),
             own: own.map(|(key, f)| (id(key), base(&rel(f), f))).collect(),
             files: rels,
-            auto: named(g.joined),
-            sets: named(g.sets),
-        })
+            auto: named(joined),
+            sets: named(sets),
+        }
     }
 
     /// `hit` closed under the partners of R2 §2, repeated until nothing new is added: the sets of one cube (and a
@@ -748,9 +782,13 @@ mod tests {
     /// generated maps that lose to a real one, which leave theirs after the edits.
     fn regroups_as(s: &Skeleton, req: &BatchRequest) -> Regrouped {
         let inputs = &req.project_config_inline.as_ref().unwrap().inputs;
-        let got = s
-            .regroup(inputs, req.set_edits.clone(), req.set_shaders.clone())
-            .unwrap();
+        let ask = |s: &Skeleton| s.regroup(inputs, req.set_edits.clone(), req.set_shaders.clone());
+        let before = groupings();
+        let got = ask(s).unwrap();
+        let grouped = groupings() - before;
+        // The plan of `req` has them already, a generated map that loses included.
+        assert_eq!(ask(&skeleton(req)).unwrap(), got);
+        assert_eq!(groupings() - before, grouped, "nothing is grouped again");
         let p = prepare(req);
         let root = p.file_scopes.root.as_deref().unwrap();
         let rels: Vec<_> = p

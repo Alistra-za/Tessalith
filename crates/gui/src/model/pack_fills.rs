@@ -9,7 +9,7 @@
 //! `rfaos` it suggests `skin_albedo` and `skin_sk` for the members whose sub-type is inferred, so nothing else is
 //! written and a member the user set stays put.
 use super::file_tables::{table_value, unusable, RowTables};
-use super::items::key_of;
+use super::items::{key_of, ItemKind};
 use super::AppModel;
 use crate::project::{without_ext, EntryMove, ProjectDoc};
 use engine::config::{PackRecipe, RawMap, Target};
@@ -288,11 +288,12 @@ impl AppModel {
         }
     }
 
-    /// Whether `[files]` has an entry that can be a packed output's.
+    /// Whether `[files]` has an entry that can be a packed output's: spelled like one, and not a texture's own.
     pub(super) fn has_packed_entries(&self) -> bool {
         let keys = self.project.as_ref().map(ProjectDoc::file_keys);
         let keys = keys.unwrap_or_default().into_iter();
-        keys.filter_map(PackedEntry::of).next().is_some()
+        let loose = |key: &str| self.item(key).is_some_and(|i| i.kind != ItemKind::Packed);
+        keys.filter_map(PackedEntry::of).any(|e| !loose(&e.key))
     }
 
     /// The names of the packed outputs once the sets `now` are `then`. A landed one follows its first source.

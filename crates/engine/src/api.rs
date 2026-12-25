@@ -2584,6 +2584,8 @@ pub(crate) struct Prepared {
     pub(crate) grouped: Arc<Vec<TextureSet>>,
     /// The sets after [`join_members`], before set edits.
     pub(crate) joined: Arc<Vec<TextureSet>>,
+    /// The sets of [`group_files`], before a generated map that loses to a real one leaves its set.
+    pub(crate) made: Arc<Vec<TextureSet>>,
     /// Final membership, before the predicted packing suffixes. Sorted by key: `set_by_key` and the joins search it,
     /// so every producer (grouping, set edits, scope filters) must keep that order.
     pub(crate) sets: Arc<Vec<TextureSet>>,
@@ -3429,6 +3431,7 @@ impl Engine {
             },
             &files,
         )?;
+        let made = sets.clone();
         for s in &stale {
             rep.emit(
                 None,
@@ -3557,6 +3560,7 @@ impl Engine {
             files: Arc::new(files),
             grouped: Arc::new(grouped),
             joined: Arc::new(joined),
+            made: Arc::new(made),
             sets: Arc::new(sets),
             file_scopes,
             hand: Arc::new(hand),

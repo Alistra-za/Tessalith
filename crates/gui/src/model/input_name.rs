@@ -968,7 +968,8 @@ impl AppModel {
         to.filter(|to| *to != old).map(|to| (old, to))
     }
 
-    /// Why the set names can't change: they follow the aliases (AB1), so either file read-only refuses (#33).
+    /// Why the set names can't change: they follow the aliases (AB1), so either file read-only refuses (#33), and the names
+    /// go to the files the last plan has in the set, which an edit since can have moved to another one.
     fn name_off(&self) -> Result<(), String> {
         if self.project.as_ref().is_some_and(|p| p.read_only()) {
             return Err("sdc.toml is read-only".into());
@@ -976,7 +977,10 @@ impl AppModel {
         if self.sets_doc.as_ref().is_some_and(|d| d.read_only()) {
             return Err("sdc-project.toml is read-only".into());
         }
-        self.renaming().map_or(Ok(()), |why| Err(why.into()))
+        match self.renaming() {
+            Some(why) => Err(why.into()),
+            None => self.landed_wait(),
+        }
     }
 
     /// Give set `set_id` the input name `chosen` (see `input_name_plan`): one undo step and one plan.
@@ -1069,6 +1073,8 @@ impl AppModel {
     /// The plan of the pick `path` for match `n` of set `v`, whose files take the names of `rows`; or what is in the way.
     /// The pick is made on copies of the documents, and the engine's own grouping of every planned file must then
     /// differ in this set's id alone.
+    // shortcut: it runs in the window's own thread: 0.04 s for 1,000 files, 0.5 s for 10,000 (test build). Run it on a
+    // worker (backlog) once a click is felt to hang.
     fn try_pick(
         &self,
         v: &SetView,
@@ -1108,7 +1114,8 @@ impl AppModel {
         if let Some(read) = rows.iter().find(|r| r.key == diffuse) {
             let value = picked_match(v, n, path);
             let proposed = proposed_view(v, &format!("match{n}"), value, &read.new);
-            let views = with_proposed(&views(self), &proposed, new_id, doc.as_ref());
+            let views = views(self);
+            let views = with_proposed(&views, &proposed, &read.new, new_id, doc.as_ref());
             if let Some(why) = super::pbr_export::new_collision(self, &v.id, &views) {
                 return Err(why);
             }

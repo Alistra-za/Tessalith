@@ -7,7 +7,9 @@ use engine::config::Subtype;
 use sdc_gui::model::bottom::{reason_scans, set_ready, ProblemsFilter};
 use sdc_gui::model::input_name::MatchPick;
 use sdc_gui::model::pbr_export::json_entries;
-use sdc_gui::model::sets::{free_slots, views, DropChoice, DropOutcome, SetView, SlotKind};
+use sdc_gui::model::sets::{
+    free_slots, views, DropChoice, DropOutcome, SetView, SlotFill, SlotKind,
+};
 use sdc_gui::model::{AppModel, Selection, SetTarget};
 use sdc_gui::pgp::writer::{document, entry_node, to_text};
 use sdc_gui::sets_doc::{IntendedKey, TxstMap};
@@ -1510,8 +1512,21 @@ fn a_fast_re_plan_leaves_the_move_to_the_full_plan() {
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
-    type_name_held(&mut h, "textures/landscape/rock02");
+    // The name box would wait for the full plan; Rename inputs doesn't.
     let m = &mut h.state_mut().0;
+    let own = view(m, ROCK).members;
+    let own = own.iter().filter(|k| k.ends_with(".png"));
+    let names: Vec<_> = own
+        .map(|k| (k.clone(), k.replace("rock01", "rock02")))
+        .collect();
+    let names: Vec<_> = (names.iter())
+        .map(|(k, n)| (k.as_str(), n.as_str()))
+        .collect();
+    assert!(rename_inputs(m, &names), "premise");
+    h.step();
+    let m = &mut h.state_mut().0;
+    assert!(m.busy(), "premise: the plan is out");
+    assert_eq!(view(m, ROCK).id, ROCK, "premise: not landed");
     m.handle_held(partial);
     assert_eq!(width(m), 6, "the fast plan is on screen");
     assert_eq!(selected(m).as_deref(), Some(ROCK));
@@ -2151,7 +2166,41 @@ fn a_borrowed_normal(dir: &Path) -> AppModel {
     m
 }
 
-fn refusals() -> [Refusal; 20] {
+/// `arch/leaf` borrows the diffuse of `arch/rock`, through `arch/mid` with `through`, and `arch/tile` writes its own normal
+/// to a record's `textures/pbr/arch/ash_n.dds`: where the leaf's goes once the rock is named `ash`.
+fn a_borrowed_diffuse(dir: &Path, through: bool) -> AppModel {
+    let files = [
+        ("rock.png", [120, 90, 60], Subtype::PbrAlbedo),
+        ("tile_n.png", [128, 128, 255], Subtype::PbrNormal),
+    ];
+    let mut m = no_albedo_pair_with(dir, &files);
+    m.edit_docs("t", None, true, |_, s| {
+        if through {
+            s.create_set("arch/mid");
+            s.set_borrow("arch/mid", 1, Some(ARCH));
+        }
+        let lender = if through { "arch/mid" } else { ARCH };
+        s.set_borrow("arch/leaf", 1, Some(lender));
+    });
+    let tile = TxstMap {
+        plugin: "a.esp".into(),
+        formid: "000800".into(),
+        edid: "Tile".into(),
+        slots: [(2, "textures/pbr/arch/ash_n.dds".to_string())].into(),
+        base: None,
+    };
+    m.map_record("arch/tile", tile).unwrap();
+    idle(&mut m);
+    let (rock, leaf) = (view(&m, ARCH), view(&m, "arch/leaf"));
+    assert_eq!(leaf.prefix, rock.prefix, "premise");
+    let normal = leaf.slots.get(&SlotKind::Normal);
+    assert!(matches!(normal, Some(SlotFill::Own { .. })), "premise");
+    let clashes = sdc_gui::model::pbr_export::path_collisions(&m);
+    assert!(clashes.is_empty(), "premise: {clashes:?}");
+    m
+}
+
+fn refusals() -> [Refusal; 22] {
     const OTHER_SET: &str = "arch/eave is another set already";
     const SETTINGS: &str = "arch/eave already has settings of its own";
     [
@@ -2359,6 +2408,20 @@ fn refusals() -> [Refusal; 20] {
         ),
         (
             a_borrowed_normal,
+            ARCH,
+            3,
+            "textures/arch/ash_g",
+            "arch/tile already writes textures/pbr/arch/ash_n.dds",
+        ),
+        (
+            |d| a_borrowed_diffuse(d, false),
+            ARCH,
+            3,
+            "textures/arch/ash_g",
+            "arch/tile already writes textures/pbr/arch/ash_n.dds",
+        ),
+        (
+            |d| a_borrowed_diffuse(d, true),
             ARCH,
             3,
             "textures/arch/ash_g",
@@ -3114,4 +3177,92 @@ fn the_mark_works_in_3d_and_waits_while_sdc_toml_is_unusable() {
     make_unusable(&mut h.state_mut().0);
     h.run();
     assert!(h.get_by_label(undo).accesskit_node().is_disabled());
+}
+
+/// The cards show the sets of the last plan, so a set takes no name while a file of it is on its way to another set.
+#[test]
+fn a_set_takes_no_name_while_a_file_leaves_it() {
+    const NORMAL: &str = "arch/rock_n.png";
+    let d = tempfile::tempdir().unwrap();
+    let lid = [("lid.png", [90, 60, 40], Subtype::PbrAlbedo)];
+    let mut m = with_rock(d.path(), "rock.png", &lid);
+    known(&mut m, &[("textures/arch/ash_g", 2)]);
+    let mut h = harness(m, ARCH);
+    menu_to(&mut h, ARCH, 3);
+    let m = &mut h.state_mut().0;
+    m.hold_plan_results = true;
+    let moved = m.drop_choice(NORMAL, "arch/lid", DropChoice::Move);
+    assert_eq!(moved, DropOutcome::Joined, "premise");
+    h.run();
+    let docs = documents(&h);
+    open_list(&mut h);
+    h.get_by_role_and_label(Role::Button, "textures/arch/ash_g")
+        .click();
+    h.run();
+    let why = "Tessalith is still planning. Try again in a moment.";
+    assert!(h.query_by_label(why).is_some(), "the list says why");
+    let m = &mut h.state_mut().0;
+    let named = m.set_input_name(ARCH, "textures/arch/ash");
+    assert_eq!(named, Err(why.into()), "the name box");
+    assert_eq!(documents(&h), docs);
+    let m = &mut h.state_mut().0;
+    m.hold_plan_results = false;
+    m.take_held();
+    m.replan();
+    settle(&mut h);
+    let m = &mut h.state_mut().0;
+    assert_eq!(view(m, "arch/lid").members, ["arch/lid.png", NORMAL]);
+    m.pick_match(ARCH, 3, "textures/arch/ash_g").unwrap();
+    assert_eq!(
+        m.read_as_of("arch/rock.png").as_deref(),
+        Some("arch/ash.png")
+    );
+    assert_eq!(m.read_as_of(NORMAL), None, "the lid's");
+}
+
+/// A trial groups every file, so not for the sets as they are, which the last plan has.
+#[test]
+fn a_pick_groups_the_files_twice_and_the_name_box_once() {
+    use engine::skeleton::groupings;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_rock(d.path(), "rock.png", &[]);
+    let before = groupings();
+    m.pick_match(ARCH, 2, EAVE_N).unwrap();
+    assert_eq!(groupings() - before, 2, "a pick");
+    idle(&mut m);
+    let before = groupings();
+    m.set_input_name(EAVE, "textures/arch/ash").unwrap();
+    assert_eq!(groupings() - before, 1, "the name box");
+}
+
+/// The engine takes an alias without the file's extension, and a dot in a name is no extension.
+#[test]
+fn a_name_stored_without_an_extension_keeps_none_and_gets_one() {
+    use sdc_gui::model::rename::{plan_rename, RenameDialog, RenameMode};
+    for old in ["arch/old", "arch/old.v2"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = with_rock(d.path(), "rock.png", &[]);
+        m.edit_docs("t", None, true, |p, _| {
+            p.set_read_as("arch/rock.png", Some(old));
+            p.set_read_as("arch/rock_n.png", Some(&format!("{old}_n.png")));
+        });
+        idle(&mut m);
+        let id = view(&m, old).id;
+        assert_eq!(view(&m, old).members.len(), 2, "{old}: premise");
+        let d = RenameDialog {
+            mode: RenameMode::Inputs,
+            keys: vec!["arch/rock.png".into(), "arch/rock_n.png".into()],
+            ..RenameDialog::default()
+        };
+        let rows = plan_rename(&m, &d).rows;
+        let new: Vec<_> = rows.iter().map(|r| r.new.clone()).collect();
+        assert_eq!(new, [format!("{old}.png"), format!("{old}_n.png")]);
+        assert!(!rows.iter().any(|r| r.writes()), "{old}: {rows:?}");
+        m.pick_match(&id, 2, EAVE_N).unwrap();
+        idle(&mut m);
+        let read = ["arch/rock.png", "arch/rock_n.png"].map(|k| m.read_as_of(k));
+        let want = ["arch/eave.png", "arch/eave_n.png"].map(|n| Some(n.to_string()));
+        assert_eq!(read, want, "{old}");
+        assert_eq!(view(&m, EAVE).members.len(), 2, "{old}");
+    }
 }

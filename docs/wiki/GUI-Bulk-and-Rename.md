@@ -60,7 +60,7 @@ Unless you tick *Whole path*, the dialog changes only the base name, the part be
 
 ## Input name box
 
-The set editor's heading shows the path the set's textures are read as, without the diffuse's suffix (`body` for `body_albedo.png`). Type a new one and press Enter, or click away: every member of the set gets an `[inputs]` alias as one undo step, and its TruePBR settings, pins and borrows follow. On a TruePBR set the PGPatcher match key follows too, so the entry matches the meshes that use the new name, and the outputs move under `textures\pbr\` with it. <!-- D:JH1 -->
+The set editor's heading shows the path the set's textures are read as, without the diffuse's suffix (`body` for `body_albedo.png`). Type a new one and press Enter, or click away: every member of the set gets an `[inputs]` alias as one undo step, and its TruePBR settings, pins and borrows follow. So do the settings of its packed file, unless `sdc.toml` already has some under the new name: then the name is refused. <!-- D:PZ8 --> On a TruePBR set the PGPatcher match key follows too, so the entry matches the meshes that use the new name, and the outputs move under `textures\pbr\` with it. <!-- D:JH1 -->
 
 A grey completion follows what you type, drawn from the last scan and this project's diffuse paths. Amber means the name is unknown, which only warns. A red outline means it can't be used, with the reason on hover.
 
@@ -76,6 +76,6 @@ On a TruePBR set the **Match** menu beside it picks the slot that list works on.
 
 - The line above the list says what a pick does before you click.
 - A cubemap (**Match 5**), or a texture without one of the slot's suffixes, sets the match and leaves the name.
-- When another set, its settings or its files have the name, the click changes nothing and the list says which set is in the way. <!-- D:PZ4 -->
+- When another set, its settings or its files have the name, the click changes nothing and the list says which set is in the way. It does the same while Tessalith is still planning. <!-- D:PZ4 -->
 
 To set a match without renaming, use the [Match row](GUI-PGPatcher-JSON.md#matching).

@@ -2184,6 +2184,11 @@ pub(super) fn proposed_view(v: &SetView, key: &str, value: Option<Value>, read: 
         Some(value) => v.settings.insert(key.into(), value),
         None => v.settings.remove(key),
     };
+    view_read_as(v, read)
+}
+
+/// `v` with the match and the output prefix it derives from its diffuse once that is read as `read`.
+fn view_read_as(mut v: SetView, read: &str) -> SetView {
     set_match(&mut v, Some(read));
     let prefix = prefix_of(&v.settings, v.derived_match.as_deref().unwrap_or(""));
     v.prefix_error = prefix.as_ref().err().map(|e| e.0.clone());
@@ -2191,15 +2196,22 @@ pub(super) fn proposed_view(v: &SetView, key: &str, value: Option<Value>, read: 
     v
 }
 
-/// `views` with `proposed` in the place of its set, in the order the next plan gives them: there it has the id `new_id`,
-/// which `doc` has already. The view keeps the id of the documents as they are.
+/// `views` with `proposed`, whose diffuse is read as `read`, in the place of its set, in the order the next plan gives
+/// them: there it has the id `new_id`, which `doc` has already. The view keeps the id of the documents as they are. A set
+/// that borrows the diffuse, through another set too, is named after it as well.
 pub(super) fn with_proposed(
     views: &[SetView],
     proposed: &SetView,
+    read: &str,
     new_id: &str,
     doc: Option<&SetsDoc>,
 ) -> Vec<SetView> {
     let mut then = views.to_vec();
+    let of = |v: &SetView| (v.slots.get(&SlotKind::Diffuse)?.item()).map(str::to_string);
+    let diffuse = of(proposed);
+    for v in then.iter_mut().filter(|v| of(v) == diffuse) {
+        *v = view_read_as(v.clone(), read);
+    }
     if let Some(v) = then.iter_mut().find(|v| v.id == proposed.id) {
         *v = proposed.clone();
         v.id = new_id.into();
@@ -3773,7 +3785,7 @@ impl AppModel {
 
     /// Note PB9: why an edit that decides from the last plan waits: a full plan or a scan-database read is out, or the
     /// last plan failed. An idle project never waits, even with inputs the plan has not settled: no plan is coming.
-    fn landed_wait(&self) -> Result<(), String> {
+    pub(super) fn landed_wait(&self) -> Result<(), String> {
         if self.full_plan_pending() {
             return Err(STILL_PLANNING.into());
         }

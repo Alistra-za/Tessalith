@@ -327,13 +327,12 @@ fn input_rows(m: &AppModel, d: &RenameDialog, re: Option<&Regex>) -> Vec<RenameR
         .filter(|v| v.tails() != Tails::Plain)
         .flat_map(|v| v.members.iter().map(|k| (k.as_str(), v.tails())))
         .collect();
-    let project = m.project.as_ref();
     let mut out = vec![];
     for key in &d.keys {
         let tails = tails_of.get(key.as_str()).copied().unwrap_or(Tails::Plain);
         let Some(it) = m.item(key) else { continue };
-        let current = project
-            .and_then(|p| p.read_as(key))
+        let current = m
+            .read_as_of(key)
             .map_or_else(|| key.clone(), |a| a.replace('\\', "/"));
         let mut r = row(key, current.clone());
         if it.kind == ItemKind::Packed {
@@ -428,7 +427,7 @@ fn input_collisions(m: &AppModel, rows: &mut [RenameRow]) {
     for it in m.items.iter().filter(|i| i.kind != ItemKind::Packed) {
         taken.insert(lower(&it.key), it.key.clone());
         if !changing.contains(&it.key) {
-            if let Some(a) = m.project.as_ref().and_then(|p| p.read_as(&it.key)) {
+            if let Some(a) = m.read_as_of(&it.key) {
                 taken.insert(lower(&a), it.key.clone());
             }
         }
@@ -936,8 +935,10 @@ impl AppModel {
         })
     }
 
-    /// The name texture `key` is read as, when an `[inputs]` alias renames it.
+    /// The name texture `key` is read as, when an `[inputs]` alias renames it: with its extension, which the alias may
+    /// leave out. An alias the engine refuses is as written.
     pub fn read_as_of(&self, key: &str) -> Option<String> {
-        self.project.as_ref()?.read_as(key)
+        let alias = self.project.as_ref()?.read_as(key)?;
+        Some(engine::discover::read_as_name(&alias, key).unwrap_or(alias))
     }
 }

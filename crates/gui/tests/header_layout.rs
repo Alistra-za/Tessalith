@@ -1553,6 +1553,7 @@ fn the_set_header_input_name_box_never_overlaps() {
         }
         let name = format!("textures/landscape/{}", "n".repeat(181));
         assert_eq!(name.len(), 200);
+        idle(&mut m);
         m.set_input_name(SET, &name).unwrap();
         idle(&mut m);
         let key = sdc_gui::model::sets::views(&m)

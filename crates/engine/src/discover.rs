@@ -457,8 +457,14 @@ struct ReadAsTarget {
 /// Whether the engine refuses `alias` for the file at project-relative path `rel` whatever the other files are named:
 /// the part of `read_as_target` that needs no folder. The GUI uses it to find the alias in use (Note NW3).
 pub fn read_as_refused(alias: &str, rel: &str) -> bool {
+    read_as_name(alias, rel).is_err()
+}
+
+/// The name `alias` gives the file at project-relative path `rel`, with the file's own extension, which the alias may leave
+/// out; or why it gives none ([`read_as_refused`]).
+pub fn read_as_name(alias: &str, rel: &str) -> Result<String, String> {
     let ext = Path::new(rel).extension().unwrap_or_default();
-    read_as_path(alias, &ext.to_string_lossy()).is_err()
+    read_as_path(alias, &ext.to_string_lossy())
 }
 
 /// `alias` as a '/'-separated path with the file's own extension `real_ext`, or why it names no place for the file.
