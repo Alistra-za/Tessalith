@@ -253,8 +253,8 @@ fn selecting_a_set_shows_its_recipe() {
     model.select_set(&key);
     let mut h = harness(model);
     h.run();
-    // The recipe line names the packed output and its status; the Sets column's pill says only "rmaos: run".
-    h.get_by_label_contains("rock01_rmaos.dds: run");
+    // Note RJ13: the recipe line says what happens to the packed output, not the plan's word for it.
+    h.get_by_label("rock01_rmaos.dds: packed on export");
 }
 
 fn settle(h: &mut Harness<'static, AppModel>) {

@@ -1224,7 +1224,8 @@ fn filter_popup(ui: &mut egui::Ui, model: &mut AppModel) {
 
 pub(super) fn status_word(s: RecipeStatus) -> &'static str {
     match s {
-        RecipeStatus::Run => "run",
+        // The recipe is planned as a job (Note RJ13).
+        RecipeStatus::Run => "packed on export",
         RecipeStatus::Conflict => "conflict",
         RecipeStatus::Failed => "failed",
         RecipeStatus::Disabled => "disabled",

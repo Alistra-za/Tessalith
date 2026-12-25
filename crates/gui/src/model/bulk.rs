@@ -2580,31 +2580,27 @@ impl AppModel {
                     .any(|(f, _)| copy_value(p, job, k, f).is_some())
             })
         });
-        let copy_off = (n < 2)
-            .then(|| "select two or more textures".to_string())
-            .or_else(|| locked.clone())
+        let copy_off = locked
+            .clone()
             .or_else(|| (!has_fields).then(|| format!("{name} has no settings of its own")));
-        vec![
-            MenuEntry {
-                action: MenuAction::EditSettings,
-                label: format!("Edit settings for {n} selected"),
-                disabled: None,
-            },
-            MenuEntry {
-                action: MenuAction::CopyFromActive,
-                label: format!(
-                    "Copy settings from {name} to {} selected…",
-                    n.saturating_sub(1)
-                ),
-                disabled: copy_off,
-            },
-            MenuEntry {
-                action: MenuAction::ResetAll,
-                label: format!("Reset all settings for {n} selected…"),
-                disabled: locked,
-            },
-        ]
+        // Note RJ13: one texture has no other to copy to.
+        let copy = (n >= 2).then(|| MenuEntry {
+            action: MenuAction::CopyFromActive,
+            label: format!("Copy settings from {name} to {} selected…", n - 1),
+            disabled: copy_off,
+        });
+        [MenuEntry {
+            action: MenuAction::EditSettings,
+            label: format!("Edit settings for {n} selected"),
+            disabled: None,
+        }]
         .into_iter()
+        .chain(copy)
+        .chain([MenuEntry {
+            action: MenuAction::ResetAll,
+            label: format!("Reset all settings for {n} selected…"),
+            disabled: locked,
+        }])
         .chain(self.rename_entries(false))
         .chain(active.filter(|_| n == 1).map(|k| self.show_entry(k)))
         .chain(
