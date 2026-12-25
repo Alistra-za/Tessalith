@@ -1446,6 +1446,10 @@ impl SetsDoc {
         self.f.changed_on_disk()
     }
 
+    pub(crate) fn accept_disk(&mut self) {
+        self.f.accept_disk();
+    }
+
     pub fn text(&self) -> String {
         debug_assert!(
             !self.lists.as_ref().is_some_and(HeldLists::changed),

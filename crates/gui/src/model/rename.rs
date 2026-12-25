@@ -841,7 +841,7 @@ impl AppModel {
         self.clear_rename_cache();
         let moves = self.id_moves(&retargets);
         let retargets = self.split_kept_entries(retargets);
-        self.rename_edit(&label, moves, |m| {
+        self.rename_edit(&label, moves, retargets.clone(), |m| {
             // In one pass over the whole mapping, so a chain moves each set and Also opt-out once (Notes FT1, NW2).
             m.edit_docs(&label, None, true, |p, d| {
                 p.rename_skips_also(&d.retarget_autos(&retargets));
@@ -927,7 +927,7 @@ impl AppModel {
         };
         let moves = self.id_moves(&retargets);
         let retargets = self.split_kept_entries(retargets);
-        self.rename_edit(&label, moves, |m| {
+        self.rename_edit(&label, moves, retargets.clone(), |m| {
             m.edit_docs(&label, None, true, |p, d| {
                 p.rename_skips_also(&d.retarget_autos(&retargets));
             });

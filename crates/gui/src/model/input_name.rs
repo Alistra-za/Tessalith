@@ -10,7 +10,7 @@ use super::sets::{
     free_slots, has_match_row, member_tail, membership_edits, proposed_view, set_shaders,
     slot_matches, views, with_proposed, SetView, SlotFill, SlotKind, SlotMatch, PLAN_AGAIN,
 };
-use super::{AppModel, Dialog, Selection};
+use super::{AppModel, Dialog, DocKind, Selection};
 use crate::pgp::prefix::{
     active_matches, match_toggle, name_without_suffix, slot_suffixes, stored_set_match,
 };
@@ -276,12 +276,13 @@ impl AppModel {
     }
 
     /// `edit`, whose documents give each set of `moves` its new id, as one undo step and one plan (`batch_edit`, not
-    /// inside another batch): the selection and the view state follow, on Undo and Redo too. True when it changed
-    /// anything.
+    /// inside another batch): the selection and the view state follow, on Undo and Redo too. `retargets` are the automatic
+    /// ids that its new input names change. True when it changed anything.
     pub(super) fn rename_edit(
         &mut self,
         label: &str,
         moves: SetMoves,
+        retargets: SetMoves,
         edit: impl FnOnce(&mut Self),
     ) -> bool {
         let recorded = self.batch_edit(label, |m| {
@@ -293,8 +294,36 @@ impl AppModel {
             self.move_sets(reversed(&moves));
         } else if let Some(step) = self.history.undo.last_mut() {
             step.set_moves = moves;
+            step.retargets.clone_from(&retargets);
+            self.note_moved_ids(&retargets);
         }
         recorded
+    }
+
+    /// The documents give the automatic sets of `moves` new ids.
+    pub(super) fn note_moved_ids(&mut self, moves: &[(String, String)]) {
+        for of in &mut self.moved_ids {
+            *of = chained(of, moves);
+        }
+    }
+
+    /// `which` was read again and the other file was not: the ids of `sdc-project.toml` go with the names `sdc.toml` has
+    /// now.
+    pub(super) fn follow_reload(&mut self, which: DocKind) {
+        let moves = match which {
+            DocKind::SdcToml => reversed(&std::mem::take(&mut self.moved_ids[0])),
+            DocKind::Project => self.moved_ids[1].clone(),
+        };
+        if moves.is_empty() {
+            return;
+        }
+        let moves = self.split_kept_entries(moves);
+        if let Some(d) = self.sets_doc.as_mut() {
+            d.retarget_autos(&moves);
+        }
+        if which == DocKind::SdcToml {
+            self.moved_ids[1] = chained(&self.moved_ids[1], &moves);
+        }
     }
 
     /// The documents give each set of `moves` its new id. A set the landed plan has keeps its old id on screen until the
@@ -962,7 +991,12 @@ impl AppModel {
     fn name_set(&mut self, label: &str, plan: &InputNamePlan, first: impl FnOnce(&mut Self)) {
         self.note_kept_entries(plan.retarget.as_slice());
         let moves = self.id_moves(plan.retarget.as_slice());
-        self.rename_edit(label, moves, |m| {
+        let doc = self.sets_doc.as_ref();
+        let own = doc.map(|d| {
+            d.split_retargets(plan.retarget.clone().into_iter().collect())
+                .0
+        });
+        self.rename_edit(label, moves, own.unwrap_or_default(), |m| {
             first(m);
             let names = plan.rows.iter().map(|r| (r.key.as_str(), r.new.as_str()));
             m.read_files_as(label, names, &plan.packed);
@@ -1129,6 +1163,19 @@ pub(super) fn reversed(moves: &[(String, String)]) -> SetMoves {
         .iter()
         .map(|(from, to)| (to.clone(), from.clone()))
         .collect()
+}
+
+/// `first`, then `second`.
+fn chained(first: &[(String, String)], second: &[(String, String)]) -> SetMoves {
+    let next = |id: &String| second.iter().find(|(from, _)| same_id(from, id));
+    let mut all: SetMoves = first
+        .iter()
+        .map(|(from, to)| (from.clone(), next(to).map_or(to, |(_, to)| to).clone()))
+        .collect();
+    let known = |id: &str| first.iter().any(|(a, b)| same_id(a, id) || same_id(b, id));
+    all.extend(second.iter().filter(|(from, _)| !known(from)).cloned());
+    all.retain(|(from, to)| !same_id(from, to));
+    all
 }
 
 /// Note AO: the paths of `paths` that start with `typed` (case-insensitive, `\` read as `/`), in list order.

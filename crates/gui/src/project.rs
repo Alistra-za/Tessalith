@@ -206,6 +206,13 @@ impl TomlFile {
         SourceStamp::of(&self.path) != self.disk
     }
 
+    /// The user lets a save replace the file as it is on disk now.
+    pub(crate) fn accept_disk(&mut self) {
+        self.disk = SourceStamp::of(&self.path);
+        let bytes = std::fs::read(&self.path).ok();
+        self.disk_sha256 = bytes.as_deref().map(engine::publish::sha256_hex);
+    }
+
     /// Write the document (atomically: a temporary file, then rename).
     pub(crate) fn save(&mut self, force: bool) -> Result<(), SaveError> {
         if self.read_only() {
@@ -2231,6 +2238,10 @@ impl ProjectDoc {
 
     pub fn changed_on_disk(&self) -> bool {
         self.f.changed_on_disk()
+    }
+
+    pub(crate) fn accept_disk(&mut self) {
+        self.f.accept_disk();
     }
 
     /// Write the document (atomically: a temporary file, then rename). One the engine refuses is never written.

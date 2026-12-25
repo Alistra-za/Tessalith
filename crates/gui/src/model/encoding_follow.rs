@@ -289,6 +289,7 @@ impl AppModel {
                 follow,
                 auto_fixed: judged,
                 set_moves: Vec::new(),
+                retargets: Vec::new(),
             }),
         }
         pending.step = self.history.pushes;

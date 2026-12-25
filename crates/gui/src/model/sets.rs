@@ -4820,7 +4820,7 @@ impl AppModel {
         }
         let (a, b) = (v.id, new_id);
         let label = format!("Rename {a}");
-        self.rename_edit(&label, vec![(a.clone(), b.clone())], |m| {
+        self.rename_edit(&label, vec![(a.clone(), b.clone())], vec![], |m| {
             // TA31: the Also export opt-out (`[export] skip`, set ids) follows, in the same step.
             m.edit_docs(&label, None, true, |p, s| {
                 s.rename_set(&a, &b);

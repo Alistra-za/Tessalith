@@ -792,6 +792,7 @@ impl AppModel {
                 follow: Vec::new(),
                 auto_fixed: Vec::new(),
                 set_moves: Vec::new(),
+                retargets: Vec::new(),
             });
         }
         if let Some(k) = join {

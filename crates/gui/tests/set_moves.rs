@@ -2,7 +2,7 @@
 //! lands, and what is held by id then goes along.
 use crate::support;
 use engine::config::Subtype;
-use sdc_gui::model::rename::{RenameDialog, RenameMode};
+use sdc_gui::model::rename::RenameMode;
 use sdc_gui::model::set_groups::GroupTarget;
 use sdc_gui::model::sets::{views, DropChoice, SetView, SlotCommand};
 use sdc_gui::model::{Answer, AppModel, Dialog, DocKind, Selection, SetTarget};
@@ -70,22 +70,6 @@ fn texts(m: &AppModel) -> (String, String) {
         m.project.as_ref().unwrap().text(),
         m.sets_doc.as_ref().unwrap().text(),
     )
-}
-
-/// Reads `files` under other names, as Rename inputs does. Its plan is left out.
-fn rename_inputs(m: &mut AppModel, files: &[(&str, &str)]) -> bool {
-    m.dialog = Some(Dialog::Rename(RenameDialog {
-        mode: RenameMode::Inputs,
-        keys: files.iter().map(|(k, _)| k.to_string()).collect(),
-        typed: files
-            .iter()
-            .map(|(k, to)| (k.to_string(), to.to_string()))
-            .collect(),
-        ..RenameDialog::default()
-    }));
-    let applied = m.apply_rename();
-    m.dialog = None;
-    applied
 }
 
 /// `a` and `b` swap ids; the plan is out and its result held back.
@@ -878,4 +862,107 @@ fn export_set_follows_the_set() {
     assert_eq!(scope(&m), Some([key].into()));
     let label = m.export_scope().map(|s| s.label.clone());
     assert_eq!(label.as_deref(), Some("Export set landscape/x"));
+}
+
+fn own_levels(m: &AppModel, what: &str) {
+    let of = |file| level(m, &shown(m, file));
+    assert_eq!((of(ROCK), of(LEAF)), (Some(0.5), Some(0.25)), "{what}");
+}
+
+/// The project as the files on disk have it.
+fn reopened(m: &AppModel) -> AppModel {
+    let mut again = AppModel::new(m.settings.clone(), None, session());
+    again.open_folder(m.root.clone().unwrap());
+    idle_long(&mut again);
+    again
+}
+
+fn by_hand(at: &Path) {
+    let text = std::fs::read_to_string(at).unwrap();
+    std::fs::write(at, format!("{text}\n# by hand\n")).unwrap();
+}
+
+/// A change from outside in one of the two files stops a save before it writes the other, and no answer gives a set the
+/// settings of another.
+#[test]
+fn a_save_conflict_never_gives_a_set_the_settings_of_another() {
+    let states: [Route; 5] = [
+        ("not landed", swap_held),
+        ("renamed again", |m| {
+            swap_held(m);
+            land(m);
+            assert!(rename_inputs(m, &[(ROCK, "landscape/x.png")]));
+            idle_long(m);
+        }),
+        ("landed", |m| {
+            swap_held(m);
+            land(m);
+        }),
+        ("saved and taken back", |m| {
+            swap_held(m);
+            land(m);
+            m.save().unwrap();
+            m.undo();
+            idle_long(m);
+        }),
+        ("taken back and redone", |m| {
+            swap_held(m);
+            land(m);
+            m.undo();
+            idle_long(m);
+            m.redo();
+            idle_long(m);
+        }),
+    ];
+    for (state, make) in states {
+        for which in [DocKind::SdcToml, DocKind::Project] {
+            for overwrite in [false, true] {
+                let what = format!("{state}, {which:?}, overwrite {overwrite}");
+                let d = tempfile::tempdir().unwrap();
+                let mut m = a_and_b(d.path());
+                make(&mut m);
+                let root = m.root.clone().unwrap();
+                by_hand(&root.join(which.file()));
+                let files = [DocKind::SdcToml, DocKind::Project].map(|k| root.join(k.file()));
+                let read = || files.clone().map(|f| std::fs::read_to_string(f).unwrap());
+                let disk = read();
+                assert!(m.save().is_err(), "{what}");
+                assert_eq!(m.dialog, Some(Dialog::ExternalChange(which)), "{what}");
+                assert_eq!(read(), disk, "{what}: nothing is written");
+                m.resolve_external_change(which, overwrite);
+                land(&mut m);
+                own_levels(&m, &what);
+                if overwrite {
+                    own_levels(&reopened(&m), &format!("{what}: on disk"));
+                }
+                m.save().unwrap();
+                own_levels(&reopened(&m), &format!("{what}: saved"));
+            }
+        }
+    }
+}
+
+/// With a change in both files each is asked about before either is written.
+#[test]
+fn a_save_asks_about_both_files_before_it_writes_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    swap_held(&mut m);
+    land(&mut m);
+    let root = m.root.clone().unwrap();
+    let files = [DocKind::SdcToml, DocKind::Project].map(|k| root.join(k.file()));
+    files.iter().for_each(|f| by_hand(f));
+    let read = || files.clone().map(|f| std::fs::read_to_string(f).unwrap());
+    let disk = read();
+    assert!(m.save().is_err());
+    assert_eq!(m.dialog, Some(Dialog::ExternalChange(DocKind::SdcToml)));
+    m.resolve_external_change(DocKind::SdcToml, true);
+    assert_eq!(m.dialog, Some(Dialog::ExternalChange(DocKind::Project)));
+    assert_eq!(read(), disk, "nothing is written");
+    m.resolve_external_change(DocKind::Project, false);
+    land(&mut m);
+    own_levels(&m, "read again");
+    m.save().unwrap();
+    assert_eq!(read().map(|t| t.contains("# by hand")), [false, true]);
+    own_levels(&reopened(&m), "saved");
 }

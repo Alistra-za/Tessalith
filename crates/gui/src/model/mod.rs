@@ -1456,6 +1456,12 @@ pub struct AppModel {
     set_moves: HashMap<String, String>,
     /// A set's new id waits for the plan (`renaming`). It outlives `set_moves` when the documents are read again.
     ids_wait: bool,
+    /// For `sdc.toml` and for `sdc-project.toml`: the automatic ids that new input names changed since the file was last
+    /// read or written. The first holds the names and the second the ids, so a reload of one alone changes the ids of
+    /// the other (`follow_reload`).
+    // shortcut: unsaved names that a crash recovery brings back are not in it, so a reload of one file alone can still
+    // part them; store the changes with the recovery if that happens to someone.
+    moved_ids: [input_name::SetMoves; 2],
     /// Moves when the sets on screen change ids: what holds one is dropped.
     pub ids_epoch: u64,
     pub export: export::ExportModel,
@@ -1914,6 +1920,7 @@ impl AppModel {
             all_slots: Default::default(),
             set_moves: Default::default(),
             ids_wait: false,
+            moved_ids: Default::default(),
             ids_epoch: 0,
             export: export::ExportModel::default(),
             reencode_all: false,
@@ -2156,6 +2163,7 @@ impl AppModel {
         self.pending_diffuse.clear();
         self.set_moves.clear();
         self.ids_wait = false;
+        self.moved_ids = Default::default();
         self.all_slots.clear();
         self.preview_close();
         // The drawer shows the folder it ran on; another folder starts with an empty one.
@@ -4674,6 +4682,7 @@ impl AppModel {
             self.drop_follow_ups();
             self.drop_undo_note();
             self.forget_set_moves();
+            self.follow_reload(DocKind::SdcToml);
             match &self.project {
                 Some(p) if was_unusable => self.history.clear_onto(&p.text()),
                 _ => self.history.clear(),
@@ -6278,6 +6287,7 @@ impl AppModel {
             follow,
             auto_fixed: Vec::new(),
             set_moves: Vec::new(),
+            retargets: Vec::new(),
         });
         self.auto_replans = 0;
         self.doc_edits += 1;
@@ -6684,11 +6694,15 @@ impl AppModel {
             }
             d.restore_keeping_json_sha(&s.project);
         }
-        self.move_sets(if redo {
-            command.set_moves.clone()
-        } else {
-            input_name::reversed(&command.set_moves)
-        });
+        let of_step = |moves: &[(String, String)]| {
+            if redo {
+                moves.to_vec()
+            } else {
+                input_name::reversed(moves)
+            }
+        };
+        self.move_sets(of_step(&command.set_moves));
+        self.note_moved_ids(&of_step(&command.retargets));
         // An undo or redo changes the project like an edit (AF11), without the edit's type-follow bookkeeping.
         self.replan_changed(files_edit, PlanCause::Other);
     }
@@ -8064,6 +8078,7 @@ impl AppModel {
         self.drop_follow_ups();
         self.drop_undo_note();
         self.forget_set_moves();
+        self.moved_ids = Default::default();
         self.history.clear();
         // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
         self.reset_fuzz_switch();
@@ -8106,9 +8121,24 @@ impl AppModel {
         }
     }
 
+    /// The first project file a save would write that changed outside. One whose ids or names an unsaved rename changed
+    /// counts too: the other file alone would not fit it.
+    fn changed_outside(&self) -> Option<DocKind> {
+        let toml = self.project.as_ref();
+        let sets = self.sets_doc.as_ref();
+        let [names, ids] = [0, 1].map(|n| !self.moved_ids[n].is_empty());
+        if toml.is_some_and(|p| (p.needs_save() || names) && p.changed_on_disk()) {
+            Some(DocKind::SdcToml)
+        } else if sets.is_some_and(|s| (s.needs_save() || ids) && s.changed_on_disk()) {
+            Some(DocKind::Project)
+        } else {
+            None
+        }
+    }
+
     /// Save pending edits to `sdc.toml`, then persist any pending sets text, including an automatic listing.
     /// Return the first write error and show its dialog. With an unusable `sdc.toml` neither is written, nor a crash
-    /// recovery dropped (Note PV).
+    /// recovery dropped (Note PV); nor is either while one of them has a change from outside to ask about (Note PZ9).
     pub fn save(&mut self) -> Result<(), SaveError> {
         let pending = self.project.as_ref().is_some_and(ProjectDoc::needs_save)
             || self
@@ -8117,6 +8147,11 @@ impl AppModel {
                 .is_some_and(crate::sets_doc::SetsDoc::needs_save);
         if pending {
             self.refuse_unusable_save()?;
+            if let Some(which) = self.changed_outside() {
+                let e = SaveError::ChangedOnDisk;
+                self.save_failed(which, &e);
+                return Err(e);
+            }
         }
         let user_save = self.unsaved();
         let type_alpha = self.project.as_ref().and_then(|p| p.type_alpha_edit);
@@ -8128,6 +8163,7 @@ impl AppModel {
             }
             // Wave 2 #3: only a user's save holds the recovered edits, so only it drops the recovery files.
             let path = p.path().to_path_buf();
+            self.moved_ids[0].clear();
             self.discard_saved_recovery(&path);
             wrote = true;
         }
@@ -8144,6 +8180,7 @@ impl AppModel {
             wrote = true;
         }
         if wrote {
+            self.moved_ids = Default::default();
             self.saved_set_moves();
             self.refresh_banner();
             if user_save {
@@ -8181,8 +8218,20 @@ impl AppModel {
 
     pub fn resolve_external_change(&mut self, which: DocKind, overwrite: bool) {
         self.dialog = None;
-        if overwrite && self.refuse_unusable_save().is_err() {
-            return;
+        if overwrite {
+            if self.refuse_unusable_save().is_err() {
+                return;
+            }
+            match which {
+                DocKind::SdcToml => self.project.as_mut().map(ProjectDoc::accept_disk),
+                DocKind::Project => {
+                    (self.sets_doc.as_mut()).map(crate::sets_doc::SetsDoc::accept_disk)
+                }
+            };
+            if let Some(other) = self.changed_outside() {
+                self.dialog = Some(Dialog::ExternalChange(other));
+                return;
+            }
         }
         match which {
             DocKind::SdcToml => {
@@ -8201,6 +8250,11 @@ impl AppModel {
                             p.type_alpha_edit = pending_claim;
                             let path = p.path().to_path_buf();
                             self.discard_saved_recovery(&path);
+                            self.moved_ids[0].clear();
+                            // The names written need the ids that go with them.
+                            if !self.moved_ids[1].is_empty() {
+                                let _ = self.save();
+                            }
                         }
                         Err(e) => self.save_failed(which, &e),
                     }
@@ -8210,6 +8264,7 @@ impl AppModel {
                     self.drop_follow_ups();
                     self.drop_undo_note();
                     self.forget_set_moves();
+                    self.follow_reload(which);
                     self.history.clear();
                     // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
                     self.reset_fuzz_switch();
@@ -8227,6 +8282,9 @@ impl AppModel {
                             let path = s.path().to_path_buf();
                             self.discard_saved_recovery(&path);
                             self.saved_set_moves();
+                            self.moved_ids[1].clear();
+                            // The save that asked had `sdc.toml` to write too.
+                            let _ = self.save();
                         }
                         Err(e) => self.save_failed(which, &e),
                     }
@@ -8236,6 +8294,7 @@ impl AppModel {
                     self.say_dropped_pgp_keys();
                     self.drop_undo_note();
                     self.forget_set_moves();
+                    self.follow_reload(which);
                     self.history.clear_keeping_switch();
                     self.refresh_banner();
                     self.replan();
