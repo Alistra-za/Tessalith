@@ -208,6 +208,33 @@ fn each_unusable_part_is_skipped_once() {
     assert_eq!((doc, what), (read(text), Cleaned::default()));
 }
 
+/// The readers take a list however it is laid out. Catches an element judged with the line break or the comment before it.
+#[test]
+fn a_list_over_several_lines_keeps_its_elements() {
+    let mark = r#"{ code = "C", subject = "s", sentence = "t" }"#;
+    for (head, list, good) in [
+        ("[project]\n", "auto_pbr", "\"m/rock01.png\""),
+        ("[project]\n", "auto_data", "\"m/rock01.png\""),
+        ("[project]\n", "intended", mark),
+        (
+            "[[sets]]\nid = \"a\"\n",
+            "cs_txst.unsynced",
+            "\"coatColor\"",
+        ),
+    ] {
+        let text = |bad: &str| {
+            format!("{head}{list} = [\n    {good}, # one\n{bad}    # two\n    {good} # its own\n    ,\n]\n")
+        };
+        let (doc, what) = cleaned(&text(""));
+        assert_eq!((doc, what), (read(&text("")), Cleaned::default()), "{list}");
+        let (doc, what) = cleaned(&text("    # bad\n    5,\n"));
+        assert_eq!(doc, read(&text("")), "{list}");
+        let places: Vec<_> = what.skipped.iter().map(|s| s.path.last()).collect();
+        assert_eq!(places, [Some(&"1".to_string())], "{list}");
+        assert_eq!(what.stops, [], "{list}");
+    }
+}
+
 /// Two spellings of one key: each text names its own.
 #[test]
 fn a_key_in_quotes_is_told_from_the_table() {

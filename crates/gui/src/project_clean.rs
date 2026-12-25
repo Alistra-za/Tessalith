@@ -181,10 +181,12 @@ impl Cleaner {
             V::Marks => "code, subject and sentence",
             _ => "a text",
         };
+        // Without the line break and the comments around it, which are no part of the element.
+        let bare = |v: &Value| Item::Value(v.clone().decorated("", ""));
         let bad: Vec<(usize, Item)> = list
             .iter()
             .enumerate()
-            .map(|(n, v)| (n, Item::Value(v.clone())))
+            .map(|(n, v)| (n, bare(v)))
             .filter(|(_, v)| k.accepts(&json!([json(v)])).is_err())
             .collect();
         for (n, v) in &bad {
