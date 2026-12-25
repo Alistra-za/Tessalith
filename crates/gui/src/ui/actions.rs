@@ -780,9 +780,17 @@ fn sheet(ctx: &egui::Context, model: &mut AppModel) {
     let mut close = false;
     let k = super::dialogs::modal_keys(ctx, "keys-sheet", true, false, |ui| {
         ui.heading("Keyboard shortcuts");
+        ui.spacing_mut().scroll = crate::look::thin_scroll();
         egui::ScrollArea::vertical()
             .max_height(520.0)
             .show(ui, |ui| {
+                // Note RJ1: each section is its own grid, so the longest key of all sets the column of each.
+                let mono = egui::TextStyle::Monospace.resolve(ui.style());
+                let keys_w = actions()
+                    .iter()
+                    .filter(|a| !a.keys.is_empty())
+                    .map(|a| super::text_width(ui, &keys_text(a.id), &mono))
+                    .fold(0.0, f32::max);
                 for area in Area::ALL {
                     ui.add_space(6.0);
                     ui.label(egui::RichText::new(area.title()).strong());
@@ -794,7 +802,10 @@ fn sheet(ctx: &egui::Context, model: &mut AppModel) {
                                 .iter()
                                 .filter(|a| a.area == area && !a.keys.is_empty())
                             {
-                                ui.monospace(keys_text(a.id));
+                                ui.horizontal(|ui| {
+                                    ui.set_min_width(keys_w);
+                                    ui.monospace(keys_text(a.id));
+                                });
                                 ui.label(a.label);
                                 ui.end_row();
                             }
