@@ -592,6 +592,47 @@ fn what_is_done_on_the_frame_the_plan_lands_wins_over_the_waiting_path() {
     }
 }
 
+/// The first path written starts the plan the second one waits for.
+#[test]
+fn two_waiting_paths_are_both_written() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = waiting(d.path());
+    let (m, st) = h.state_mut();
+    let set = STEEL.to_string();
+    slot_commands::run(m, st, MenuAction::SlotPath { set, n: 7 });
+    h.run();
+    apply_path(&mut h, 7, RIGHT);
+    land(&mut h.state_mut().0);
+    for _ in 0..3 {
+        h.run();
+        settle(&mut h.state_mut().0);
+    }
+    let (m, st) = h.state();
+    assert_eq!((&st.error[6], &st.error[7]), (&None, &None));
+    follows(m, STEEL, 7, PACK, "slot 7");
+    follows(m, STEEL, 8, PACK, "slot 8");
+}
+
+/// No other plan is started for it: with inputs that never settle that would be one a frame.
+#[test]
+fn a_waiting_path_ends_when_its_plan_lands_out_of_date() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = waiting(d.path());
+    let (m, _) = h.state_mut();
+    land(m);
+    m.edit_docs("Lock", None, false, |_, d| d.set_lock(STEEL, 2, true));
+    let stale = !m.full_plan_pending() && m.pick_waits().is_some();
+    assert!(stale, "premise: out of date, and none runs");
+    let plans = m.generation();
+    h.run();
+    let (m, st) = h.state();
+    assert_eq!(m.generation(), plans);
+    assert_eq!(view(m, STEEL).settings.get("slot8"), None);
+    assert_eq!(st.text[7], RIGHT);
+    let why = st.error[7].as_deref().unwrap_or_default();
+    assert!(why.contains("Apply it again"), "{why:?}");
+}
+
 /// A waiting path belongs to the documents and the set it was applied on. Read again, undone, their plan failed or the
 /// set gone: it is not written, then or by a later plan. The text stays for another Apply.
 #[test]
