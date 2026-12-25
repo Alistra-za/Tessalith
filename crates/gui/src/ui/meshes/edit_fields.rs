@@ -7,7 +7,6 @@ use crate::model::meshes::nif_edit::{
 use crate::model::meshes::pg_entries::pg_ignore;
 use crate::model::meshes::{shader_type_name, MeshesModel, SHADER_TYPES};
 use crate::pgp::alpha::{AlphaFlags, BLEND_MODES, DEFAULT_FLAGS, DEFAULT_THRESH, TEST_FUNCS};
-use crate::ui::status::{AMBER, RED};
 use eframe::egui;
 use nif::edit::validate::{
     type_flag_errors, type_flag_lock, type_slsf2_fix, Level, Target, Warning,
@@ -81,10 +80,18 @@ pub(super) fn fit_width(ui: &egui::Ui, want: f32) -> f32 {
     want.min(right - ui.cursor().left()).max(40.0)
 }
 
+/// A warning's text colour: amber, red for errors.
+fn level_color(ui: &egui::Ui, level: Level) -> egui::Color32 {
+    match level {
+        Level::Error => ui.visuals().error_fg_color,
+        Level::Warn => ui.visuals().warn_fg_color,
+    }
+}
+
 /// Warnings of `target` under their field: amber, red for errors, with "Fix" when the warning carries a fix.
 pub(super) fn warnings(ui: &mut egui::Ui, e: &NifEdit, target: &Target, act: &mut Act) {
     for w in warnings_of(e, target) {
-        let color = if w.level == Level::Error { RED } else { AMBER };
+        let color = level_color(ui, w.level);
         ui.horizontal(|ui| {
             ui.add_space(LABEL_W);
             ui.add(egui::Label::new(egui::RichText::new(&w.text).color(color)).wrap());
@@ -362,7 +369,10 @@ pub(super) fn shader_tab(ui: &mut egui::Ui, m: &MeshesModel, e: &NifEdit, act: &
         return;
     };
     if pg_ignore(&e.model, shape) {
-        ui.colored_label(AMBER, "PGPatcher skips this shape (PG_IGNORE).");
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            "PGPatcher skips this shape (PG_IGNORE).",
+        );
     }
     let lit = shape
         .shader
@@ -379,7 +389,7 @@ pub(super) fn shader_tab(ui: &mut egui::Ui, m: &MeshesModel, e: &NifEdit, act: &
                 egui::RichText::new(format!(
                     "Shared by {users} shapes: shader edits change all of them."
                 ))
-                .color(AMBER),
+                .color(ui.visuals().warn_fg_color),
             )
             .wrap(),
         );
@@ -746,7 +756,7 @@ fn texture_slots(
                 egui::RichText::new(format!(
                     "Shared by {users} shapes: editing makes a copy for this shape."
                 ))
-                .color(AMBER),
+                .color(ui.visuals().warn_fg_color),
             )
             .wrap(),
         );
@@ -795,8 +805,7 @@ fn texture_slots(
                 .map(|w| w.level)
                 .max_by_key(|l| *l == Level::Error)
             {
-                Some(Level::Error) => ui.label(t.color(RED)),
-                Some(Level::Warn) => ui.label(t.color(AMBER)),
+                Some(level) => ui.label(t.color(level_color(ui, level))),
                 None => ui.label(t),
             };
             label.on_hover_text(if own == name {
@@ -805,7 +814,7 @@ fn texture_slots(
                 format!("NIF texture index {i}; the shader form's own name: {own}")
             });
             for w in slot_warnings() {
-                let color = if w.level == Level::Error { RED } else { AMBER };
+                let color = level_color(ui, w.level);
                 ui.label(egui::RichText::new(&w.text).small().color(color))
                     .on_hover_text(&w.text);
                 if let Some(fix) = &w.fix {
@@ -846,7 +855,7 @@ fn texture_slots(
         );
         if let Some((_, _, why)) = refused {
             let why = egui::RichText::new(format!("Not applied: {why}")).small();
-            ui.add(egui::Label::new(why.color(RED)).wrap());
+            ui.add(egui::Label::new(why.color(ui.visuals().error_fg_color)).wrap());
         }
         let Some(path) = commit.filter(|p| p != shown) else {
             continue;
@@ -868,7 +877,7 @@ fn texture_slots(
     for w in e.warnings.iter().filter(|w| {
         matches!(w.target, Target::Slot { set: s, slot } if s == set && slot as usize >= ts.raw.slots.len())
     }) {
-        let color = if w.level == Level::Error { RED } else { AMBER };
+        let color = level_color(ui, w.level);
         ui.add(egui::Label::new(egui::RichText::new(&w.text).color(color)).wrap());
     }
 }
@@ -1022,7 +1031,7 @@ pub(super) fn alpha_tab(ui: &mut egui::Ui, e: &NifEdit, act: &mut Act) {
         ui.add(
             egui::Label::new(
                 egui::RichText::new(format!("Shared by {users} shapes: editing will split."))
-                    .color(AMBER),
+                    .color(ui.visuals().warn_fg_color),
             )
             .wrap(),
         );

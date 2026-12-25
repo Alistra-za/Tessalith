@@ -19,6 +19,15 @@ pub(crate) fn text_colours(dark: bool) -> (egui::Color32, egui::Color32) {
     }
 }
 
+/// Note KH1: `GREEN` as text, 4.5:1 on the window of the theme.
+pub(crate) fn green_text(dark: bool) -> egui::Color32 {
+    if dark {
+        GREEN
+    } else {
+        egui::Color32::from_rgb(40, 120, 40)
+    }
+}
+
 /// Note JW3: the outline of anything shared from another set (a borrowed chip, a record fill, a shared-helper row):
 /// the strong text colour of the theme, so it never reads as amber ("needs a decision", V8).
 pub fn shared_stroke(vis: &egui::Visuals, width: f32) -> egui::Stroke {

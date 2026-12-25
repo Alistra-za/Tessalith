@@ -1,4 +1,5 @@
 //! The Meshes view (plan A Task 12): per-mod NIF list with PGPatcher-aware badges and texture slots.
+use crate::support;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
@@ -3718,4 +3719,69 @@ fn visible_paths_are_fitted_once_and_again_when_scale_or_fonts_change() {
         "new font definitions reused the fits"
     );
     assert_eq!(grown_in_a_frame(&mut h, meshes_ui::path_fits), 0);
+}
+
+/// Note KH1: every chip of the list, the banner and the 3D view's lines are readable in both themes, on a plain, a
+/// chosen and a pointed-at row. Catches the dots' colours used for text.
+#[test]
+fn the_mesh_list_is_readable_in_both_themes() {
+    use eframe::egui::Theme;
+    use sdc_gui::model::meshes::export::DocBadge;
+    for theme in [Theme::Dark, Theme::Light] {
+        let mut m = model_with(Some(Banner::PgpRunning));
+        m.mods = vec![
+            mod_row(1, "A", 1, false),
+            mod_row(2, "A.bsa", 2, false),
+            mod_row(3, "Data", 3, false),
+        ];
+        let rows = vec![
+            nif(1, "meshes/plain.nif"),
+            NifRow {
+                wins: false,
+                patched_in_game: true,
+                n_copies: 2,
+                ..nif(2, "meshes/patched.nif")
+            },
+            NifRow {
+                derived: true,
+                ..nif(3, "meshes/derived.nif")
+            },
+            NifRow {
+                wins: false,
+                overridden_by: Some("B".into()),
+                n_copies: 2,
+                le_mesh: true,
+                ..nif(4, "meshes/le.nif")
+            },
+            NifRow {
+                problem: Some("block 3: bad ref".into()),
+                ..nif(5, "meshes/bad.nif")
+            },
+            nif(6, "meshes/edited.nif"),
+            nif(7, "meshes/exported.nif"),
+            nif(8, "meshes/conflict.nif"),
+        ];
+        for (path, badge) in [
+            ("edited", DocBadge::Pending),
+            ("exported", DocBadge::Exported),
+            ("conflict", DocBadge::Conflict),
+        ] {
+            m.doc_badges.insert(format!("meshes/{path}.nif"), badge);
+        }
+        m.nifs = Arc::new(rows);
+        m.v3.notice = Some("The preview fell back to the software renderer".into());
+        let mut h = harness(m);
+        h.ctx.set_theme(theme);
+        h.run_steps(4);
+        support::readable::assert_readable(&h, 30, &format!("{theme:?}"));
+        for path in ["plain", "patched", "derived", "le", "bad", "edited"] {
+            let label = format!("meshes/{path}.nif");
+            h.get_by_role_and_label(Role::Button, &label).hover();
+            h.run_steps(4);
+            support::readable::assert_readable(&h, 30, &format!("{theme:?}, on {path}"));
+            h.get_by_role_and_label(Role::Button, &label).click();
+            h.run_steps(4);
+            support::readable::assert_readable(&h, 30, &format!("{theme:?}, {path} chosen"));
+        }
+    }
 }

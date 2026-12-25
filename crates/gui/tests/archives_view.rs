@@ -10359,3 +10359,23 @@ fn the_second_column_starts_at_the_threshold() {
     );
     assert!(!wide(hi - 1.0) && wide(hi));
 }
+
+/// Note KH1: the empty page with its Open archive… button is readable in both themes. Catches the plain text colour on
+/// the accent fill.
+#[test]
+fn the_archives_page_is_readable_in_both_themes() {
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let mut h = harness(ArchivesModel::default());
+        h.ctx.set_theme(theme);
+        for tab in [PageTab::Browse, PageTab::Create] {
+            h.state_mut().set_tab(tab);
+            h.run_steps(4);
+            crate::support::readable::assert_readable(&h, 3, &format!("{theme:?} {tab:?}"));
+        }
+        h.state_mut().set_tab(PageTab::Browse);
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, OPEN_BUTTON).hover();
+        h.run_steps(4);
+        crate::support::readable::assert_readable(&h, 3, &format!("{theme:?}, pointed at"));
+    }
+}

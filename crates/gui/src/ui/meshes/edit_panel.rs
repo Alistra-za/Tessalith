@@ -6,7 +6,7 @@ use super::{edit_ctrl, edit_extra, fit_middle, text_width};
 use crate::model::meshes::edit_doc::OpStatus;
 use crate::model::meshes::nif_edit::{NifEdit, PassMarker, Selection, NO_EDITS, NO_EXPORT_FOLDER};
 use crate::model::meshes::MeshesModel;
-use crate::ui::status::{self, Status, AMBER, GREEN, RED};
+use crate::ui::status::{self, Status};
 use eframe::egui;
 use nif::edit::{Op, Outcome};
 use nif::fields::Field;
@@ -306,10 +306,10 @@ fn top(ui: &mut egui::Ui, e: &NifEdit, act: &mut Act) {
     );
     ui.label(format!("Source: {}", e.source_copy.origin));
     if let Some(g) = &e.generated {
-        ui.add(egui::Label::new(egui::RichText::new(g).color(AMBER)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(g).color(ui.visuals().warn_fg_color)).wrap());
     }
     if e.le_mesh {
-        ui.colored_label(AMBER, "LE mesh: no 3D preview");
+        ui.colored_label(ui.visuals().warn_fg_color, "LE mesh: no 3D preview");
     }
     // Note GH2: no Undo / Redo here; the header's pair, the palette and Ctrl+Z / Ctrl+Y step the NIF history.
     let mut solo = e.solo;
@@ -318,7 +318,7 @@ fn top(ui: &mut egui::Ui, e: &NifEdit, act: &mut Act) {
     }
     if let Some((applied, conflicts)) = e.source_changed {
         ui.colored_label(
-            AMBER,
+            ui.visuals().warn_fg_color,
             format!("Source changed: {applied} applied, {conflicts} conflicts"),
         );
     }
@@ -382,7 +382,11 @@ fn op_row(ui: &mut egui::Ui, e: &NifEdit, i: usize, label: &str, failed: bool, a
         ui,
         |ui| {
             let t = egui::RichText::new(&text);
-            let t = if failed { t.color(RED) } else { t };
+            let t = if failed {
+                t.color(ui.visuals().error_fg_color)
+            } else {
+                t
+            };
             let r = ui.add(egui::Label::new(t).wrap_mode(wrap));
             // Note GH7: the row says "Texture slot N" (1-based); the NIF's own index is on hover.
             if let Some(nif::edit::Op::SetTexturePath { slot, .. }) =
@@ -443,7 +447,7 @@ fn export_block(
         |ui| match &e.blocked {
             None => {
                 status::dot(ui, Status::Ready);
-                ui.colored_label(GREEN, "Ready");
+                ui.colored_label(status::green_text(ui.visuals().dark_mode), "Ready");
             }
             // Review Minor 5: nothing edited yet is an idle state, not a block: a weak dot and weak text. Note GH5: so is
             // an edit with no export folder, as Review's footer lists it (`Skipped until an export folder is chosen`).
@@ -463,7 +467,7 @@ fn export_block(
             Some(why) => {
                 status::dot(ui, Status::Blocks);
                 ui.add(
-                    egui::Label::new(egui::RichText::new(format!("Blocked: {why}")).color(RED))
+                    egui::Label::new(egui::RichText::new(format!("Blocked: {why}")).color(ui.visuals().error_fg_color))
                         .truncate(),
                 );
             }

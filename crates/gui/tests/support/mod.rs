@@ -4,6 +4,8 @@
 )]
 //! A folder like a small mod: a diffuse with varying alpha (needs an alpha decision), a normal with no stated green
 //! convention, a 3 px diffuse (blocked by DIM-SMALL), a plain diffuse, and roughness + AO that pack `_rmaos`.
+pub mod readable;
+
 use eframe::egui;
 use engine::codes::Code;
 use engine::config::{AlphaPolicy, GreenConvention, Subtype};
