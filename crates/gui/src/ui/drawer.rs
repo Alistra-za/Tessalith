@@ -449,16 +449,13 @@ fn not_written_buttons(
     out
 }
 
-/// FS-C69: a click on `r` by pointer or AccessKit, never egui's click for Enter or Space on a focused button (rule
-/// 5.2, as `problems::click_only_button`); `off` is the disabled reason, shown on hover.
+/// FS-C69: [`super::pointer_click`] on `r`; `off` is the disabled reason, shown on hover.
 fn pointer_click(ui: &egui::Ui, r: egui::Response, off: Option<&str>) -> bool {
-    let by_key = r.has_focus()
-        && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
     let r = match off {
         Some(why) => super::disabled_reason(r, why),
         None => r,
     };
-    r.clicked() && !by_key
+    super::pointer_click(ui, &r)
 }
 
 /// The report text for `path`: `.md` is the Markdown report, anything else the JSON Lines event stream.

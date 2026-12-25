@@ -451,7 +451,7 @@ fn mark_button(ui: &mut egui::Ui, p: &Problem, off: Option<&str>) -> Option<Act>
         .then(|| Act::Mark(key.clone(), !p.intended, row_name(p)))
 }
 
-/// A button that writes to disk: a pointer click only, never Enter or Space on focus (FC5, Note FC10).
+/// A button that writes to disk: a pointer or AccessKit click only, never Enter or Space on focus (FC5, Notes FC10, KI).
 fn click_only_button(
     ui: &mut egui::Ui,
     b: egui::Button,
@@ -463,9 +463,7 @@ fn click_only_button(
     if let Some(name) = name {
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, r.enabled(), name));
     }
-    let by_key = r.has_focus()
-        && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
-    super::off_or_tip(r, off, tip).clicked() && !by_key
+    super::pointer_click(ui, &super::off_or_tip(r, off, tip))
 }
 
 /// What the button of `fix`, one of the row `p`'s fixes, asks for this frame (Note FC3), or `None`. Most ask for the
