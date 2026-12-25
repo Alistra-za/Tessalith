@@ -105,7 +105,7 @@ The pills *Undecided*, *Warnings*, *Failed* and *Not in a set* show how many tex
 ![Archives with nothing open.](../img/gui/GUI-Main-Window/archives-empty.png)
 
 1. Click **Open archive…**, one of the last five listed, or drop a `.bsa` on the window. <!-- D:IN14 -->
-2. The facts line: name, files, size, **LZ4** or **not compressed**; hover **Details** for flags. <!-- D:IN9 -->
+2. The facts line: files, size, **LZ4** or **not compressed**; hover **Details** for flags. <!-- D:IN9 -->
 3. Click a tree folder to list its files and below, or filter by part of a path; the footer counts the files shown. Click a row to select it (**Ctrl** adds, **Shift** a range); the footer adds the size. **Ctrl+A**, the arrows (**Shift** extends), **Home**, **End**, **Esc** and **Enter** (enters a folder) work. Click a heading to sort, again to reverse; double-click a **Folder** cell to enter it. <!-- D:IN10,IN11 -->
 4. Click **Extract**; it says what it writes: **Extract 2 files** (selected), **Extract 14 shown** (the filter), **Extract scripts (62 files)** (the clicked folder), else **Extract all 116 files**. **Enter** never writes; it says "Click to run". <!-- D:IN13 -->
 

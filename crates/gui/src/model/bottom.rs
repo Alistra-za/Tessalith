@@ -1211,7 +1211,14 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         let (text, also) = match &i.status {
             ItemStatus::Failed(r) => (format!("Failed: {r}"), vec![]),
             ItemStatus::Error(cs0) => {
-                let cs: Vec<_> = cs0.iter().map(|c| code_text::code_line(*c)).collect();
+                // Note PY7: the engine's text names the two files of an IN-DUPLICATE.
+                let own = |c: Code| {
+                    let mut ws = i.warnings.iter().filter(|_| c == Code::InDuplicate);
+                    ws.find(|w| w.code == c).map(|w| w.message.as_str())
+                };
+                let cs: Vec<_> = (cs0.iter())
+                    .map(|c| own(*c).unwrap_or(code_text::code_line(*c)))
+                    .collect();
                 (format!("Failed: {}", cs.join("; ")), cs0.clone())
             }
             _ => continue,
@@ -1311,7 +1318,11 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         .iter()
         .filter(|i| i.status != ItemStatus::NeedsDecision && m.item_in_run(i))
     {
-        for w in i.warnings.iter().filter(|w| makes_a_row(w)) {
+        // A refused output's IN-DUPLICATE is its Failed row above.
+        let refused = matches!(i.status, ItemStatus::Error(_));
+        for w in (i.warnings.iter())
+            .filter(|w| makes_a_row(w) && !(refused && w.code == Code::InDuplicate))
+        {
             let at = At::Texture(i.key.clone());
             if let Some(p) = note_row(&at, i.job.as_ref(), w) {
                 out.push(p);

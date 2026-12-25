@@ -586,7 +586,8 @@ fn a_shared_roughness_makes_a_cs_set_pbr() {
     assert_eq!(resolved(&ev, &c).0, ["slab.png"]);
 }
 
-/// Note HS2: the sharing set's packed output is keyed in the helper's folder under its own name, as policy reads it.
+/// Note PY7: the sharing set's packed output is keyed under its own set's name, as policy reads it, and an entry in the
+/// helper's folder is not its.
 #[test]
 fn a_files_key_on_a_shared_output_is_not_reported_unmatched() {
     let d = fixture(&[
@@ -596,7 +597,7 @@ fn a_files_key_on_a_shared_output_is_not_reported_unmatched() {
     ]);
     std::fs::write(
         d.path().join("in/sdc.toml"),
-        "[files.\"textures/a/slab_rmaos\"]\npacking.fill.ao = 200\n",
+        "[files.\"textures/c/slab_rmaos\"]\npacking.fill.ao = 200\n[files.\"textures/a/slab_rmaos\"]\npacking.fill.ao = 9\n",
     )
     .unwrap();
     let (p, ev) = plan_req(request(
@@ -612,11 +613,13 @@ fn a_files_key_on_a_shared_output_is_not_reported_unmatched() {
             code: 200
         }
     );
-    let unmatched: Vec<_> = ev
-        .iter()
-        .filter(|e| matches!(&e.kind, EventKind::Warning(w) if w.code == Code::CfgFileUnmatched))
+    let unmatched: Vec<_> = (ev.iter())
+        .filter_map(|e| match &e.kind {
+            EventKind::Warning(w) if w.code == Code::CfgFileUnmatched => w.data["key"].as_str(),
+            _ => None,
+        })
         .collect();
-    assert!(unmatched.is_empty(), "{unmatched:#?}");
+    assert_eq!(unmatched, ["textures/a/slab_rmaos"]);
 }
 
 /// Note HS2 pin (final review Issue 1): an output path never moves a packed output's `[files]` key. A renamed set

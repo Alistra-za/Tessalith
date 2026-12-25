@@ -3,7 +3,8 @@
 use engine::api::*;
 use engine::codes::Code;
 use engine::config::{
-    AlphaPolicy, Bc1Search, Effort, Format, MipFilter, SearchRadius, Subtype, Target,
+    AlphaPolicy, Bc1Search, Effort, Format, MipFilter, PresetCategory, SearchRadius, Subtype,
+    Target,
 };
 use engine::events::*;
 use engine::overrides::parse_set;
@@ -156,6 +157,11 @@ fn job<'a>(p: &'a Plan, name: &str) -> &'a ResolvedJob {
         .iter()
         .find(|j| j.input.file_name().unwrap() == name)
         .unwrap_or_else(|| panic!("no job for {name}: {:#?}", p.jobs))
+}
+
+/// Where `cs-max`'s Kaiser comes from.
+fn max_colour() -> Provenance {
+    Provenance::PresetCategory(PresetCategory::Color, "cs-max".into())
 }
 
 fn from_rule(j: &ResolvedJob, field: &str) -> bool {
@@ -454,9 +460,9 @@ fn max_keeps_a_landscape_mask_with_zero_specks_in_bc7() {
     assert_eq!(px[(y * w + x) as usize][3], 255, "opaque texel at {x},{y}");
 }
 
-/// The unscoped Kaiser: an opaque albedo (BC7 or BC6H) and a blended albedo keep it (Note NQ1), Ready and with no
-/// CFG-FILTER-IGNORED; a normal map falls back to box, Ready, with CFG-FILTER-IGNORED and no CFG-INVALID; a float glow
-/// above 1 takes tent with CFG-FILTER-RANGE (LZ2).
+/// Kaiser on colour maps (Note RC): an opaque albedo (BC7 or BC6H) and a blended albedo keep it (Note NQ1), Ready and
+/// with no CFG-FILTER-IGNORED; a normal map has box from `sdc-base` and says nothing; a float glow above 1 takes tent
+/// with CFG-FILTER-RANGE (LZ2).
 #[test]
 fn max_uses_kaiser_where_it_is_allowed() {
     let d = tempfile::tempdir().unwrap();
@@ -477,11 +483,7 @@ fn max_uses_kaiser_where_it_is_allowed() {
             (format, MipFilter::Kaiser),
             "{name}"
         );
-        assert_eq!(
-            j.provenance["mips.filter"],
-            Provenance::Preset("cs-max".into()),
-            "{name}"
-        );
+        assert_eq!(j.provenance["mips.filter"], max_colour(), "{name}");
         assert_eq!(j.status, JobStatus::Ready, "{name}: {:?}", j.warnings);
     }
     let veil = job(&p, "veil.png");
@@ -489,7 +491,7 @@ fn max_uses_kaiser_where_it_is_allowed() {
     assert_eq!(veil.profile.subtype, Subtype::PbrAlbedo);
     assert_eq!(
         (veil.profile.mips.filter, &veil.provenance["mips.filter"]),
-        (MipFilter::Kaiser, &Provenance::Preset("cs-max".into()))
+        (MipFilter::Kaiser, &max_colour())
     );
     assert!(
         !codes(veil).contains(&Code::CfgFilterIgnored),
@@ -501,15 +503,10 @@ fn max_uses_kaiser_where_it_is_allowed() {
     assert_eq!(wall.profile.subtype, Subtype::Normal);
     assert_eq!(
         (wall.profile.mips.filter, &wall.provenance["mips.filter"]),
-        (MipFilter::Box, &Provenance::Fallback)
+        (MipFilter::Box, &Provenance::Builtin)
     );
     assert!(
-        codes(wall).contains(&Code::CfgFilterIgnored),
-        "{:?}",
-        wall.warnings
-    );
-    assert!(
-        !codes(wall).contains(&Code::CfgInvalid),
+        !codes(wall).contains(&Code::CfgFilterIgnored),
         "{:?}",
         wall.warnings
     );
@@ -566,7 +563,7 @@ fn alpha_filter_picks_the_filter_per_policy() {
     assert_eq!(veil.profile.alpha.policy, AlphaPolicy::Blend);
     assert_eq!(
         (veil.profile.mips.filter, &veil.provenance["mips.filter"]),
-        (MipFilter::Kaiser, &Provenance::Preset("cs-max".into()))
+        (MipFilter::Kaiser, &max_colour())
     );
     assert_eq!(job(&p, "rock.png").profile.mips.filter, MipFilter::Kaiser);
     for j in &p.jobs {

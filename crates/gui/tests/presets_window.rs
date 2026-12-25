@@ -85,7 +85,7 @@ fn the_reset_arrow_drops_an_override() {
     assert!(h.query_by_label("Packing fills").is_none());
     h.get_by_label("Alpha");
     h.get_by_label_contains("base: None");
-    h.get_by_label("↺").click();
+    h.get_by_label("Reset Resize, Diffuse").click();
     h.run();
     assert_eq!(
         h.state_mut()
@@ -93,7 +93,7 @@ fn the_reset_arrow_drops_an_override() {
             .field(Subtype::Diffuse, "resize"),
         None
     );
-    assert!(h.query_by_label("↺").is_none());
+    assert_eq!(resets(&h).count(), 0);
 }
 
 /// Note FM20: the preset editor offers the 1-bit alpha box for a BC1 sub-type only, and ticking it sets the field.
@@ -159,13 +159,7 @@ fn the_perceptual_box_sets_and_clears_the_field() {
         field(&mut h, "encoder.perceptual"),
         Some(serde_json::json!(true))
     );
-    // Two overrides, two ↺: click the one on the Perceptual row's line.
-    let tick = h.get_by_role_and_label(Role::CheckBox, "Perceptual").rect();
-    let reset = h
-        .query_all_by_label("↺")
-        .find(|n| (n.rect().center().y - tick.center().y).abs() < 4.0)
-        .expect("the Perceptual row's ↺");
-    reset.click();
+    h.get_by_label("Reset Perceptual, Diffuse").click();
     h.run();
     assert_eq!(field(&mut h, "encoder.perceptual"), None);
     assert_eq!(field(&mut h, "resize"), Some(serde_json::json!("half")));
@@ -331,7 +325,7 @@ fn a_branch_shows_its_overrides_hints_the_sub_type_and_resets() {
     h.get_by_label("_d — BC7 · linear (overrides 1)").click();
     h.run();
     h.get_by_label_contains("inherits: None");
-    h.get_by_label("↺").click();
+    h.get_by_label("Reset Resize, Diffuse _d").click();
     h.run();
     assert_eq!(
         h.state_mut()
@@ -739,7 +733,7 @@ fn effort_combo<'a>(h: &'a Harness<'static, AppModel>) -> egui_kittest::Node<'a>
 
 fn reset_preset_effort(h: &mut Harness<'static, AppModel>) {
     let y = effort_combo(h).rect().center().y;
-    h.query_all_by_label("↺")
+    resets(h)
         .find(|n| (n.rect().center().y - y).abs() < 4.0)
         .expect("Reset on the Effort row")
         .click();
@@ -998,24 +992,45 @@ overrides = { encoder = { effort = 'max' } }
     assert!(h.query_by_label_contains("Set here: Ultra fast").is_none());
 }
 
-/// Note NC9: `cs-max` sets Kaiser in `[defaults]`; a normal map cannot use it, so every Normal job falls back to box.
-/// The editor's Normal row says so on its Mip filter combo ("Kaiser (uses Box)"); the stored preset is unchanged.
+/// Notes NC9, RC: a normal map can't use Kaiser, so its jobs use box, whichever table or rule of the preset set it. The
+/// editor says so on the Mip filter combo ("Kaiser (uses Box)"); the stored preset is unchanged. `cs-max` names Kaiser
+/// for colour maps, so its Normal row has a plain Box.
 #[test]
-fn an_unscoped_filter_a_row_cannot_use_shows_its_fallback() {
+fn a_preset_filter_a_row_cannot_use_shows_its_fallback() {
     use engine::config::{MipFilter, Subtype};
     let mut m = AppModel::placeholder(GuiSettings::default());
     m.open_presets();
     m.presets_model().select("cs-max");
-    let before = m.presets_model().toml_text();
     let normal = m.presets_model().row(Subtype::Normal).unwrap();
-    assert_eq!(
-        normal.profile.as_ref().unwrap().mips.filter,
-        MipFilter::Kaiser,
-        "the stored value is shown as stored"
-    );
-    let (shown, mut h) = kaiser_combos(m, Subtype::Normal);
-    assert_eq!(shown, ["Kaiser (uses Box)"], "{shown:?}");
-    assert_eq!(h.state_mut().presets_model().toml_text(), before);
+    let filter = normal.profile.as_ref().unwrap().mips.filter;
+    assert_eq!((filter, normal.filter_fallback), (MipFilter::Box, None));
+    let (shown, _) = kaiser_combos(m, Subtype::Normal);
+    assert_eq!(shown, [""; 0]);
+
+    let kaiser = "mips = { filter = \"kaiser\" }";
+    for (tables, row, branch) in [
+        (format!("[categories.normal]\n{kaiser}\n"), true, true),
+        (format!("[subtypes.normal]\n{kaiser}\n"), true, true),
+        (
+            format!("[[rules]]\nmatch = {{ suffix = \"n\", subtypes = [\"normal\"] }}\noverrides = {{ {kaiser} }}\n"),
+            false,
+            true,
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\ntarget = \"cs\"\n";
+        std::fs::write(d.path().join("mine.toml"), format!("{head}{tables}")).unwrap();
+        let mut m = AppModel::placeholder(GuiSettings::default());
+        m.user_presets = Some(d.path().to_path_buf());
+        m.open_presets();
+        m.presets_model().select("mine");
+        assert_eq!(m.presets_model().status(), &Ok(()));
+        let before = m.presets_model().toml_text();
+        let (shown, mut h) = kaiser_combos_in(m, Subtype::Normal, Some("n"));
+        let want = usize::from(row) + usize::from(branch);
+        assert_eq!(shown, vec!["Kaiser (uses Box)"; want], "{tables}");
+        assert_eq!(h.state_mut().presets_model().toml_text(), before);
+    }
 }
 
 /// Note NC9: a copy of `cs-max` whose diffuse is `color.content = "linear"` shows the Diffuse row as linear BC7, which
@@ -1044,7 +1059,7 @@ fn an_unscoped_filter_fallback_a_source_rule_can_change_is_qualified() {
 }
 
 /// Note NC9: a suffix branch's preview cannot know a file's path, so a rule scoped by a glob may still reach its files.
-/// A `cs-quality`-based preset with Kaiser in `[defaults]`, linear BC7 on Diffuse, and BC6H for diffuse maps under
+/// A `cs-quality`-based preset with Kaiser for colour maps, linear BC7 on Diffuse, and BC6H for diffuse maps under
 /// `**/armor/**` shows the Diffuse row and its `_d` branch qualified: an armour `_d` file in BC6H keeps Kaiser.
 #[test]
 fn a_branch_qualifies_the_fallback_for_a_rule_on_a_path() {
@@ -1053,7 +1068,7 @@ fn a_branch_qualifies_the_fallback_for_a_rule_on_a_path() {
     std::fs::write(
         d.path().join("armor.toml"),
         "schema_version = 1\nid = \"armor\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\ntarget = \"cs\"\n\n\
-[defaults]\nmips = { filter = \"kaiser\" }\n\n[subtypes.diffuse]\ncolor = { content = \"linear\" }\n\n\
+[categories.color]\nmips = { filter = \"kaiser\" }\n\n[subtypes.diffuse]\ncolor = { content = \"linear\" }\n\n\
 [[rules]]\nmatch = { glob = \"**/armor/**\", subtypes = [\"diffuse\"] }\n\
 overrides = { format = \"bc6h_uf16\", color = { tag = \"n/a\" } }\n",
     )
@@ -1205,10 +1220,331 @@ fn the_dds_tag_reset_never_leaves_an_invalid_inherited_pair() {
             .rect()
             .center()
             .y;
-        h.query_all_by_label("↺")
+        resets(h)
             .filter(|n| (n.rect().center().y - y).abs() < 4.0)
             .count()
     };
     assert_eq!(line(&h, "Format"), 1, "Format resets the pair");
     assert_eq!(line(&h, "DDS tag"), 0, "the tag never resets alone");
+}
+
+/// `text` as the preset `mine`, open in the editor.
+fn editor_of(dir: &std::path::Path, text: &str) -> AppModel {
+    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\ntarget = \"cs\"\n";
+    std::fs::write(dir.join("mine.toml"), format!("{head}{text}")).unwrap();
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.user_presets = Some(dir.to_path_buf());
+    m.open_presets();
+    m.presets_model().select("mine");
+    assert_eq!(m.presets_model().status(), &Ok(()));
+    m
+}
+
+const CATEGORY_ROWS: [(&str, &[&str]); 3] = [
+    (
+        "All colour maps",
+        &[
+            "Mip filter",
+            "Kaiser width",
+            "Cutout filter",
+            "Blend filter",
+            "Cutout + blend filter",
+            "Mip levels",
+            "Edge",
+        ],
+    ),
+    (
+        "All normal maps",
+        &["Mip levels", "Edge", "Normal base level"],
+    ),
+    ("All data maps", &["Mip levels", "Edge"]),
+];
+
+/// Every category's controls, by the names a screen reader gets.
+fn category_controls() -> impl Iterator<Item = String> {
+    CATEGORY_ROWS
+        .into_iter()
+        .flat_map(|(row, fields)| fields.iter().map(move |f| format!("{f}, {row}")))
+}
+
+/// The ↺ buttons, whose names begin alike.
+fn resets<'a>(h: &'a Harness<'_, AppModel>) -> impl Iterator<Item = egui_kittest::Node<'a>> {
+    h.query_all_by_label_contains("Reset ").filter(|n| {
+        n.accesskit_node()
+            .label()
+            .is_some_and(|l| l != "Reset preset")
+    })
+}
+
+fn open_categories(h: &mut Harness<'static, AppModel>) {
+    for (row, _) in CATEGORY_ROWS {
+        h.get_by_role_and_label(eframe::egui::accesskit::Role::DisclosureTriangle, row)
+            .click();
+        h.run();
+    }
+}
+
+/// Note RC6: one row for each category, once, above both families, with the settings that act on it. The hover names the
+/// types it reaches: HDR skies and cubemaps are colour, complex grass is data. Catches a row per family, and the editor's
+/// own groups in place of the engine's.
+#[test]
+fn each_category_has_one_row_above_the_families() {
+    use eframe::egui::accesskit::Role;
+    use engine::config::{PresetCategory, Subtype};
+    use sdc_gui::ui::settings_panel::subtype_label;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(editor_of(d.path(), ""));
+    h.run();
+    let family = h.get_by_label("PBR / Community Shaders").rect().top();
+    let rows: Vec<_> = CATEGORY_ROWS
+        .map(|(row, _)| {
+            h.get_by_role_and_label(Role::DisclosureTriangle, row)
+                .rect()
+        })
+        .into();
+    assert!(rows.windows(2).all(|r| r[0].bottom() <= r[1].top()));
+    assert!(rows[2].bottom() <= family, "{rows:?} {family}");
+    for (c, (row, _)) in PresetCategory::ALL.into_iter().zip(CATEGORY_ROWS) {
+        h.get_by_role_and_label(Role::DisclosureTriangle, row)
+            .hover();
+        h.run();
+        let tip = h.get_by_label_contains("Applies to ");
+        let tip = tip.accesskit_node().value().unwrap_or_default();
+        let named: Vec<&str> = tip["Applies to ".len()..]
+            .split('.')
+            .next()
+            .unwrap()
+            .split(", ")
+            .collect();
+        let types = Subtype::ALL
+            .into_iter()
+            .filter(|st| PresetCategory::of(*st) == c);
+        assert_eq!(named, types.map(subtype_label).collect::<Vec<_>>(), "{row}");
+    }
+    open_categories(&mut h);
+    for name in category_controls() {
+        h.get_by_role_and_label(Role::ComboBox, &name);
+    }
+    let combos = h.query_all_by_role(Role::ComboBox);
+    let own = combos.filter(|n| {
+        n.accesskit_node()
+            .label()
+            .is_some_and(|l| l.contains(", All "))
+    });
+    assert_eq!(own.count(), category_controls().count());
+}
+
+/// Note RC6: a pick in a category's row is stored for the category, its types name it in their hint, the row counts it, and
+/// ↺ drops it.
+#[test]
+fn a_pick_for_a_category_shows_in_its_types_and_resets() {
+    use eframe::egui::accesskit::Role;
+    use engine::config::PresetCategory::Color;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(editor_of(d.path(), ""));
+    h.run();
+    open_categories(&mut h);
+    let name = "Mip levels, All colour maps";
+    assert_eq!(
+        h.get_by_role_and_label(Role::ComboBox, name)
+            .accesskit_node()
+            .value()
+            .as_deref(),
+        Some("Full chain")
+    );
+    h.get_by_role_and_label(Role::ComboBox, name).click();
+    h.run();
+    h.get_by_label("3 levels").click();
+    h.run();
+    let own = |h: &mut Harness<'static, AppModel>, f: &str| {
+        h.state_mut().presets_model().category_field(Color, f)
+    };
+    assert_eq!(own(&mut h, "mips.levels"), Some(serde_json::json!(3)));
+    h.get_by_label("All colour maps (sets 1)");
+    h.get_by_label("PBR / Community Shaders").click();
+    h.run();
+    h.get_by_label("Diffuse — BC7 · linear").scroll_to_me();
+    h.run();
+    h.get_by_label("Diffuse — BC7 · linear").click();
+    h.run();
+    h.get_by_label("All colour maps: 3 levels");
+
+    // The entry for cutouts says that it follows the filter until it has one.
+    let cutout = "Cutout filter, All colour maps";
+    let shown = |h: &Harness<'static, AppModel>| {
+        h.get_by_role_and_label(Role::ComboBox, cutout)
+            .accesskit_node()
+            .value()
+            .map(|v| v.to_string())
+    };
+    assert_eq!(shown(&h).as_deref(), Some("As Mip filter"));
+    h.get_by_role_and_label(Role::ComboBox, cutout)
+        .scroll_to_me();
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, cutout).click();
+    h.run();
+    assert!(
+        h.query_by_label("Mitchell").is_none(),
+        "it can't be used there"
+    );
+    h.get_by_label("Tent").click();
+    h.run();
+    assert_eq!(
+        own(&mut h, "mips.alpha_filter.cutout"),
+        Some(serde_json::json!("tent"))
+    );
+    assert_eq!(shown(&h).as_deref(), Some("Tent"));
+    // Each names its own field and row, and drops that alone.
+    h.get_by_label("Reset Cutout filter, All colour maps")
+        .click();
+    h.run();
+    assert_eq!(own(&mut h, "mips.levels"), Some(serde_json::json!(3)));
+    h.get_by_label("Reset Mip levels, All colour maps").click();
+    h.run();
+    assert_eq!(resets(&h).count(), 0);
+    assert_eq!(own(&mut h, "mips.levels"), None);
+    assert_eq!(own(&mut h, "mips.alpha_filter.cutout"), None);
+    assert!(!h
+        .state_mut()
+        .presets_model()
+        .toml_text()
+        .contains("categories"));
+}
+
+/// Notes FB6, RC6: a built-in shows its category's settings and none can be changed.
+#[test]
+fn a_built_ins_categories_are_read_only() {
+    use eframe::egui::accesskit::Role;
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.open_presets();
+    m.presets_model().select("cs-max");
+    let mut h = harness(m);
+    h.run();
+    for (row, _) in [
+        ("All colour maps (sets 1)", 0),
+        ("All normal maps", 0),
+        ("All data maps", 0),
+    ] {
+        h.get_by_role_and_label(Role::DisclosureTriangle, row)
+            .click();
+        h.run();
+    }
+    for name in category_controls() {
+        let combo = h.get_by_role_and_label(Role::ComboBox, &name);
+        assert!(combo.accesskit_node().is_disabled(), "{name}");
+    }
+    let filter = h.get_by_role_and_label(Role::ComboBox, "Mip filter, All colour maps");
+    assert_eq!(filter.accesskit_node().value().as_deref(), Some("Kaiser"));
+    h.get_by_label("base: Box");
+}
+
+/// Note RC6: the hover of a filter that a row doesn't use says what is used and why: the preset's own entry for cutouts, or
+/// box for a type that can't take the filter. Neither says that it was set for every type.
+#[test]
+fn the_hover_of_a_replaced_filter_says_why() {
+    use engine::config::Subtype;
+    let cutout = "[categories.color]\nmips = { filter = \"mitchell\", alpha_filter = { cutout = \"tent\" } }\n[subtypes.diffuse]\nalpha.policy = \"cutout\"\n";
+    let normal = "[categories.normal]\nmips.filter = \"tent\"\n";
+    for (text, st, shown, says) in [
+        (
+            cutout,
+            Subtype::Diffuse,
+            "Mitchell (uses Tent)",
+            "The preset has a filter of its own for this type's alpha policy (mips.alpha_filter.cutout): its files use Tent.",
+        ),
+        (
+            normal,
+            Subtype::Normal,
+            "Tent (uses Box)",
+            "Normal map can't keep it as shown: tent, Mitchell and Kaiser are for sRGB colour only; this texture uses box. Its files use Box (CFG-FILTER-IGNORED).",
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut h) = kaiser_combos(editor_of(d.path(), text), st);
+        h.get_by_value(shown).hover();
+        h.run();
+        h.get_by_label(says);
+    }
+}
+
+/// Note RC6: what can't be used in the preset is named above the rows, and that it stays in the file.
+#[test]
+fn the_left_out_settings_are_named_in_the_editor() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(editor_of(d.path(), "[defaults]\nmips.levels = 3\n"));
+    h.run();
+    h.get_by_label("Not used, and kept in the file:");
+    h.get_by_label("mine.toml: skipped \"mips\": a preset sets its mipmaps in [categories.color], [categories.normal] and [categories.data], not for every texture");
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(editor_of(d.path(), ""));
+    h.run();
+    assert!(h.query_by_label_contains("Not used").is_none());
+}
+
+/// Note RC6: with a hint and a ↺ in each row, the categories fit the centre at the widths users have, and so does the text
+/// of what isn't used.
+#[test]
+fn the_category_rows_fit_the_centre() {
+    use eframe::egui::accesskit::Role;
+    let text = "[categories.color.mips]\nfilter = \"kaiser\"\nkaiser_width = 5\nalpha_filter = { cutout = \"tent\", blend = \"tent\", cutout_blend = \"tent\" }\nlevels = \"none\"\nedge = \"clamp\"\n[categories.normal.mips]\nlevels = \"none\"\nedge = \"clamp\"\nnormal_base = \"keep\"\n[categories.data.mips]\nlevels = \"none\"\nedge = \"clamp\"\n";
+    for width in [1100.0, 1280.0, 1600.0] {
+        let (d, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut m = support::opened(root.path());
+        std::fs::write(
+            d.path().join("mine.toml"),
+            format!("schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n[defaults]\nmips.levels = 3\n{text}"),
+        )
+        .unwrap();
+        m.user_presets = Some(d.path().to_path_buf());
+        m.open_presets();
+        m.presets_model().select("mine");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(eframe::egui::vec2(width, 900.0))
+            .build_ui_state(sdc_gui::ui::draw, m);
+        h.run();
+        for (row, n) in [
+            ("All colour maps", 7),
+            ("All normal maps", 3),
+            ("All data maps", 2),
+        ] {
+            let title = format!("{row} (sets {n})");
+            h.get_by_role_and_label(Role::DisclosureTriangle, &title)
+                .click();
+            h.run();
+        }
+        // The centre's own rect grows with a row that is too wide, so the window's edge is the limit.
+        let left = sdc_gui::ui::centre_rect(&h.ctx).unwrap().left();
+        let texts = h.query_all_by_role(Role::Label).filter(|n| {
+            let text = n.accesskit_node().value().unwrap_or_default();
+            text.starts_with("base: ") || text.contains("skipped \"mips\"")
+        });
+        let texts: Vec<_> = texts.map(|n| n.rect()).collect();
+        assert_eq!(texts.len(), category_controls().count() + 1, "{width}");
+        for r in texts {
+            assert!(r.left() >= left && r.right() <= width, "{width} {r:?}");
+        }
+        for name in category_controls() {
+            let r = h.get_by_role_and_label(Role::ComboBox, &name).rect();
+            assert!(
+                r.left() >= left && r.right() <= width,
+                "{width} {name} {r:?}"
+            );
+        }
+        for name in category_controls() {
+            let r = h.get_by_label(&format!("Reset {name}")).rect();
+            assert!(r.right() <= width, "{width} {name} {r:?}");
+        }
+        let target = h.get_by_role_and_label(Role::ComboBox, "Preset target");
+        assert!(
+            target.rect().right() <= width,
+            "{width} {:?}",
+            target.rect()
+        );
+        let label = h.get_by_role_and_label(Role::Label, "Target").rect();
+        let off = label.center().y - target.rect().center().y;
+        assert!(off.abs() < 4.0, "{width}: Target stands by its label");
+    }
 }

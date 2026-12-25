@@ -7,15 +7,16 @@ use crate::look::Combo036 as _;
 use crate::model::fields::{
     field_hidden, field_lock, filter_option_lock, format_label, format_name, is_cutout,
     weighting_value, weighting_writes, FieldView, BC1_ALPHA_HOVER, BC1_WEIGHTING,
-    BC1_WEIGHTING_LABEL, BC1_WEIGHTING_OPTIONS, EFFORT_FIELDS, NOT_VALID, PERCEPTUAL_HOVER,
+    BC1_WEIGHTING_LABEL, BC1_WEIGHTING_OPTIONS, EFFORT_FIELDS, FILTER_OPTIONS, NOT_VALID,
+    PERCEPTUAL_HOVER,
 };
 use crate::model::presets::{
-    is_data, layout, OwnEffort, PresetsModel, Row, FAMILIES, FILL_ROLES, ORM_EXAMPLE,
-    SWIZZLE_SOURCES,
+    category_title, is_data, layout, CategoryDrawn, CategoryRow, CategorySetting, OwnEffort,
+    PresetsModel, Row, FAMILIES, FILL_ROLES, ORM_EXAMPLE, SWIZZLE_SOURCES,
 };
 use crate::model::AppModel;
 use eframe::egui;
-use engine::config::{Format, MipFilter, Profile, Subtype, Target};
+use engine::config::{Format, MipFilter, PresetCategory, Profile, Subtype, Target};
 use serde_json::{json, Value};
 
 /// The view's heading and tab name.
@@ -35,6 +36,8 @@ enum Act {
     /// A field of a sub-type (`None`) or of one of its suffix branches (Note AP).
     Set(Subtype, Option<String>, &'static str, Value),
     Clear(Subtype, Option<String>, &'static str),
+    /// A field of a category, `None` to drop it (Note RC6).
+    Category(PresetCategory, &'static str, Option<Value>),
     AddAlias(Subtype, String, String),
     RemoveAlias(String),
     Save,
@@ -131,6 +134,13 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
                 match scope {
                     None => pm.clear_field(st, f),
                     Some(s) => pm.clear_branch_field(st, &s, f),
+                }
+                None
+            }
+            Act::Category(c, f, v) => {
+                match v {
+                    Some(v) => pm.set_category_field(c, f, v),
+                    None => pm.clear_category_field(c, f),
                 }
                 None
             }
@@ -289,6 +299,12 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
                 })
                 .response;
             super::name_input(r, "Base preset");
+            // A combo doesn't wrap by itself, and its label goes with it.
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let own_width = super::text_width(ui, "Target", &font) + ui.spacing().combo_width;
+            if width_in_view(ui) < own_width + 40.0 {
+                ui.end_row();
+            }
             ui.label("Target");
             let own = pm.own_target();
             let name = |t: Option<Target>| match t {
@@ -327,7 +343,7 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
             }
             if ui
                 .button("Reset preset")
-                .on_hover_text("Drop every type override, so the base shows through")
+                .on_hover_text("Drop every category and type override, so the base shows through")
                 .clicked()
             {
                 acts.push(Act::ResetAll);
@@ -421,6 +437,7 @@ fn target_text(t: Target) -> &'static str {
 
 fn body(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
     let ro = pm.draft.as_ref().is_some_and(|d| d.read_only);
+    left_out(ui, pm);
     // AP4: rules the creator does not own are kept as they are and shown read-only.
     let hand = pm.hand_rules();
     if !hand.is_empty() {
@@ -433,6 +450,9 @@ fn body(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
                     ui.separator();
                 }
             });
+    }
+    for row in pm.categories() {
+        category_row(ui, pm, row, ro, acts);
     }
     // AP9, Note AZ: PBR / CS, then Vanilla; inside each, the Colour, Normal, Data and Special groups it has.
     let layout = layout();
@@ -449,6 +469,151 @@ fn body(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
                     }
                 }
             });
+    }
+}
+
+/// What the preset holds and can't use (Note RC6), with the reason, which says where an older preset's mipmaps go.
+fn left_out(ui: &mut egui::Ui, pm: &PresetsModel) {
+    if pm.left_out().is_empty() {
+        return;
+    }
+    ui.colored_label(
+        ui.visuals().warn_fg_color,
+        "Not used, and kept in the file:",
+    );
+    ui.scope(|ui| {
+        ui.set_max_width(width_in_view(ui));
+        for text in pm.left_out_text() {
+            ui.label(egui::RichText::new(text).small());
+        }
+    });
+}
+
+/// From the cursor to the edge of what shows. A row that is too wide widens `available_width` past it.
+fn width_in_view(ui: &egui::Ui) -> f32 {
+    ui.clip_rect().right() - ui.cursor().left()
+}
+
+/// A category's row (Note RC6): its mipmap settings, over the base's and under those of its types.
+fn category_row(
+    ui: &mut egui::Ui,
+    pm: &PresetsModel,
+    row: &CategoryRow,
+    ro: bool,
+    acts: &mut Vec<Act>,
+) {
+    let c = row.category;
+    let r = egui::CollapsingHeader::new(&row.title)
+        .id_salt(("preset-category", c.id()))
+        .show(ui, |ui| match &row.settings {
+            Ok(settings) => {
+                ui.add_enabled_ui(!ro, |ui| {
+                    egui::Grid::new(("preset-category-grid", c.id()))
+                        .num_columns(4)
+                        .show(ui, |ui| {
+                            for s in settings {
+                                category_field_row(ui, pm, c, s, acts);
+                            }
+                        });
+                });
+            }
+            Err(e) => {
+                ui.colored_label(RED, e);
+            }
+        });
+    r.header_response.on_hover_ui(|ui| {
+        let types = Subtype::ALL.into_iter();
+        let types = types.filter(|st| PresetCategory::of(*st) == c);
+        let types: Vec<String> = types.map(subtype_label).collect();
+        ui.label(format!(
+            "Applies to {}. A type's own setting, here or in a base, comes first.",
+            types.join(", ")
+        ));
+    });
+}
+
+/// What an alpha filter shows while the Mip filter decides.
+const AS_FILTER: &str = "As Mip filter";
+
+fn category_field_row(
+    ui: &mut egui::Ui,
+    pm: &PresetsModel,
+    c: PresetCategory,
+    s: &CategorySetting,
+    acts: &mut Vec<Act>,
+) {
+    let drawn = s.drawn.get_or_init(|| category_drawn(pm, c, s));
+    let l = ui.label(s.label);
+    let (picked, r) = super::settings_panel::combo_locked(
+        s.field,
+        ui,
+        egui::Id::unique(("preset-category-field", c.id(), s.field)),
+        &s.value,
+        &drawn.options,
+        Some(egui::RichText::new(&drawn.value)),
+        |_| super::settings_panel::OptionExtra::default(),
+    );
+    super::name_input(r.labelled_by(l.id), &drawn.name);
+    if picked.is_some() {
+        acts.push(Act::Category(c, s.field, picked));
+    }
+    // Cut where the ↺ would leave a narrow centre. Laid out here: a `Ui` of its own in the cell takes the grid 8 frames to
+    // settle.
+    let width = (width_in_view(ui) - 2.0 * ui.spacing().interact_size.y).max(60.0);
+    let cut = egui::WidgetText::from(egui::RichText::new(&drawn.base).weak()).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        width,
+        egui::TextStyle::Body,
+    );
+    let elided = cut.elided;
+    let r = ui.label(cut);
+    if elided {
+        r.on_hover_text(&drawn.base)
+            .on_disabled_hover_text(&drawn.base);
+    }
+    if s.own && reset_button(ui, &drawn.reset) {
+        acts.push(Act::Category(c, s.field, None));
+    }
+    ui.end_row();
+}
+
+fn category_drawn(pm: &PresetsModel, c: PresetCategory, s: &CategorySetting) -> CategoryDrawn {
+    let options = category_options(pm, s);
+    let label = |v: &Value| match v {
+        Value::Null => AS_FILTER.to_string(),
+        v => label_of(&options, v),
+    };
+    let (value, base) = (label(&s.value), format!("base: {}", label(&s.base)));
+    // Rule 8.4: a type's row has controls of the same names.
+    let name = format!("{}, {}", s.label, category_title(c));
+    CategoryDrawn {
+        options,
+        value,
+        base,
+        reset: format!("Reset {name}"),
+        name,
+    }
+}
+
+fn category_options(pm: &PresetsModel, s: &CategorySetting) -> Options {
+    let filters = |mitchell: bool| {
+        FILTER_OPTIONS
+            .into_iter()
+            .map(|(f, l)| (f, json!(f), l))
+            .filter(|(f, v, _)| mitchell || *f != MipFilter::Mitchell || *v == s.value)
+            .map(|(_, v, l)| (v, l.to_string()))
+            .collect()
+    };
+    match s.field {
+        "mips.filter" => filters(true),
+        "mips.kaiser_width" => (3..=8).map(|n| (json!(n), n.to_string())).collect(),
+        // Mitchell can't be used on see-through colour.
+        f if f.starts_with("mips.alpha_filter.") => filters(false),
+        f => (pm.rows().iter())
+            .find_map(|r| r.profile.as_ref().ok())
+            .and_then(|p| options_of(f, pm.target, p))
+            .unwrap_or_default(),
     }
 }
 
@@ -585,10 +750,15 @@ fn grid(
         .show(ui, body);
 }
 
-/// What a field's hint shows: the base's profile for the sub-type; for a branch, what its files get without it (AP11).
-fn hint_profile<'a>(row: &'a Row, scope: Scope) -> (Option<&'a Profile>, &'static str) {
+/// What `field`'s hint shows: for the sub-type, the profile under its own table and where that has the value from; for a
+/// branch, what its files get without it (AP11).
+fn hint_profile<'a>(
+    row: &'a Row,
+    scope: Scope,
+    field: &str,
+) -> (Option<&'a Profile>, &'static str) {
     match scope {
-        None => (row.base.as_ref(), "base"),
+        None => (row.base.as_ref(), row.base_name(field)),
         Some(s) => (
             row.branches
                 .iter()
@@ -631,11 +801,13 @@ fn clear(st: Subtype, scope: Scope, field: &'static str) -> Act {
 }
 
 /// A field's value in `p`, as the options name it (the format as `[format, tag]`). Every field row calls it twice a
-/// frame; the two rows every type shows read the profile, since serialising it costs hundreds of allocations.
+/// frame; the rows every type shows first read the profile, since serialising it costs hundreds of allocations.
 pub fn value_of(p: &Profile, field: &str) -> Value {
     match field {
         "format" => return json!([p.format, p.color.tag]),
         "color.tag" => return json!(p.color.tag),
+        "mips.levels" => return json!(p.mips.levels),
+        "mips.filter" => return json!(p.mips.filter),
         crate::model::fields::VARIANCE_BAKE => return json!(p.bakes_variance()),
         _ => {}
     }
@@ -723,9 +895,9 @@ fn field_row(
         &value
     };
     let lock = field_lock(t, p, field);
-    // Note NC9: a filter an unscoped layer set that this type may not use shows what its jobs use instead, qualified
-    // when a rule the shown profile leaves out may change that for some files; the stored value and the options' own
-    // labels are unchanged (the hint column reads `opts`).
+    // Notes NC9, RC3: where the jobs use another filter than the stored one, the combo shows both, qualified when a rule the
+    // shown profile leaves out may change that for some files; the stored value and the options' own labels are unchanged
+    // (the hint column reads `opts`).
     let fallback = if field == "mips.filter" {
         match scope {
             None => row.filter_fallback,
@@ -779,11 +951,18 @@ fn field_row(
     } else if let Some(f) = fallback {
         r.response.on_hover_ui(|ui| {
             let to = label_of(&opts, &json!(f.to));
-            let mut text = format!(
-                "Set for every type, so {} can't keep it as shown: {}. Its files use {to} (CFG-FILTER-IGNORED)",
-                subtype_label(st),
-                f.why,
-            );
+            let st = subtype_label(st);
+            let own = format!("The preset has a filter of its own for this type's alpha policy ({})", f.key);
+            let mut text = match (f.key, f.why) {
+                ("mips.filter", why) => format!(
+                    "{st} can't keep it as shown: {}. Its files use {to} (CFG-FILTER-IGNORED)",
+                    why.unwrap_or_default(),
+                ),
+                (_, None) => format!("{own}: its files use {to}"),
+                (_, Some(why)) => format!(
+                    "{own}, but {st} can't use that one: {why}. Its files use {to} (CFG-FILTER-IGNORED)"
+                ),
+            };
             if f.unless_rule {
                 text.push_str(", except files a rule of this preset applies to (by path, set, alpha or bit depth) that sets the mip filter itself, or another format, colour or alpha: those may keep it or use the rule's filter.");
             } else {
@@ -799,7 +978,7 @@ fn field_row(
         ui.weak(own.map_or("", |own| own.hint.as_str()));
         own.is_some_and(|own| own.edited)
     } else {
-        let (h, name) = hint_profile(row, scope);
+        let (h, name) = hint_profile(row, scope, field);
         hint(
             ui,
             name,
@@ -813,7 +992,9 @@ fn field_row(
         own_value(pm, st, scope, field)
             && !(field == "color.tag" && own_value(pm, st, scope, "format"))
     };
-    reset(ui, edited, || acts.push(clear(st, scope, field)));
+    reset(ui, (st, scope, label), edited, || {
+        acts.push(clear(st, scope, field))
+    });
     ui.end_row();
 }
 
@@ -824,18 +1005,33 @@ fn hint(ui: &mut egui::Ui, name: &str, base: Option<String>) {
     };
 }
 
-fn reset(ui: &mut egui::Ui, edited: bool, clear: impl FnOnce()) {
-    if edited {
-        if ui
-            .small_button("↺")
-            .on_hover_text("Drop this override: the base's value shows through")
-            .clicked()
-        {
-            clear();
-        }
-    } else {
+/// ↺ of the row `label`, when `scope` sets it.
+fn reset(
+    ui: &mut egui::Ui,
+    (st, scope, label): (Subtype, Scope, &str),
+    edited: bool,
+    clear: impl FnOnce(),
+) {
+    if !edited {
         ui.label("");
+        return;
     }
+    let mut name = format!("Reset {label}, {}", subtype_label(st));
+    if let Some(suffix) = scope {
+        name.push_str(" _");
+        name.push_str(suffix);
+    }
+    if reset_button(ui, &name) {
+        clear();
+    }
+}
+
+/// Rule 8.4: `name` has the field and the row, since many of these show at once.
+fn reset_button(ui: &mut egui::Ui, name: &str) -> bool {
+    let r = ui
+        .small_button("↺")
+        .on_hover_text("Drop this override: the value beside it shows through");
+    super::name_input(r, name).clicked()
 }
 
 fn threshold_row(
@@ -853,9 +1049,10 @@ fn threshold_row(
     if super::name_input(r, "Alpha threshold").changed() {
         acts.push(set(st, scope, "alpha.threshold", json!(v)));
     }
-    let (h, name) = hint_profile(row, scope);
+    let (h, name) = hint_profile(row, scope, "alpha.threshold");
     hint(ui, name, h.map(|b| b.alpha.threshold.to_string()));
-    reset(ui, own_value(pm, st, scope, "alpha.threshold"), || {
+    let edited = own_value(pm, st, scope, "alpha.threshold");
+    reset(ui, (st, scope, "Alpha threshold"), edited, || {
         acts.push(clear(st, scope, "alpha.threshold"))
     });
     ui.end_row();
@@ -889,7 +1086,7 @@ fn weighting_row(
     let id = egui::Id::unique(("preset-field", st, scope, BC1_WEIGHTING));
     let (pick, c) = weighting_combo(ui, id, pm.target, p, &view, false);
     c.labelled_by(l.id);
-    let (h, name) = hint_profile(row, scope);
+    let (h, name) = hint_profile(row, scope, BC1_WEIGHTING);
     if let Some(w) = pick.as_ref().and_then(Value::as_str) {
         let own_p = scoped(pm, st, scope, "encoder.perceptual");
         let own_w = scoped(pm, st, scope, BC1_WEIGHTING);
@@ -931,7 +1128,7 @@ fn weighting_row(
     hint(ui, name, h.map(shown));
     let edited =
         own_value(pm, st, scope, "encoder.perceptual") || own_value(pm, st, scope, BC1_WEIGHTING);
-    reset(ui, edited, || {
+    reset(ui, (st, scope, label), edited, || {
         acts.push(clear(st, scope, "encoder.perceptual"));
         acts.push(clear(st, scope, BC1_WEIGHTING));
     });
@@ -984,10 +1181,11 @@ fn tick_row(
         acts.push(set(st, scope, t.field, json!(v)));
     }
     let on_off = |b: &Profile| if (t.get)(b) { "on" } else { "off" }.to_string();
-    let (h, name) = hint_profile(row, scope);
+    let (h, name) = hint_profile(row, scope, t.field);
     hint(ui, name, h.map(on_off));
     // ↺ stays reachable on a locked row, so an own value can always be cleared.
-    reset(ui, own_value(pm, st, scope, t.field), || {
+    let edited = own_value(pm, st, scope, t.field);
+    reset(ui, (st, scope, t.label), edited, || {
         acts.push(clear(st, scope, t.field))
     });
     ui.end_row();
@@ -1019,10 +1217,8 @@ fn fills(
             ui.label(role);
             let cur = get(p, role);
             let mut v = cur.unwrap_or(0) as u8;
-            let r = super::name_input(
-                ui.add(egui::DragValue::new(&mut v).range(0..=255)),
-                &format!("{} fill value", crate::model::labels::readable(role)),
-            );
+            let label = format!("{} fill value", crate::model::labels::readable(role));
+            let r = super::name_input(ui.add(egui::DragValue::new(&mut v).range(0..=255)), &label);
             if cur.is_none() {
                 r.clone()
                     .on_hover_text("Not set: the neutral default is used");
@@ -1030,7 +1226,7 @@ fn fills(
             if r.changed() {
                 acts.push(set(st, scope, field, json!(v)));
             }
-            let (h, name) = hint_profile(row, scope);
+            let (h, name) = hint_profile(row, scope, field);
             hint(
                 ui,
                 name,
@@ -1039,7 +1235,8 @@ fn fills(
                         .map_or("neutral default".into(), |v| v.to_string()),
                 ),
             );
-            reset(ui, own_value(pm, st, scope, field), || {
+            let edited = own_value(pm, st, scope, field);
+            reset(ui, (st, scope, &label), edited, || {
                 acts.push(clear(st, scope, field))
             });
             ui.end_row();
@@ -1221,13 +1418,14 @@ fn swizzle_row(
         if next != cur {
             acts.push(set(st, scope, field, json!(next)));
         }
-        let (h, name) = hint_profile(row, scope);
+        let (h, name) = hint_profile(row, scope, field);
         hint(
             ui,
             name,
             h.map(|b| b.channels.swizzle.clone().unwrap_or_else(|| "rgba".into())),
         );
-        reset(ui, own_value(pm, st, scope, field), || {
+        let edited = own_value(pm, st, scope, field);
+        reset(ui, (st, scope, "Channels"), edited, || {
             acts.push(clear(st, scope, field))
         });
         ui.end_row();

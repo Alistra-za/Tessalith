@@ -158,9 +158,11 @@ fn row(
     // and the export destination act on a project, which this view does not show.
     let archives = archives_view_active(ui.ctx());
     if archives {
-        // The separator before the tabs, as in the other views; it also sets the row's height, so the tabs and
-        // Settings… share one line.
-        ui.separator();
+        // Nothing stands before the tabs; a part of no width gives the row the height a separator does elsewhere, so
+        // the tabs and Settings… share one line.
+        let h = 2.0 * ui.spacing().interact_size.y;
+        ui.allocate_exact_size(egui::vec2(0.0, h), egui::Sense::hover());
+        ui.add_space(-ui.spacing().item_spacing.x);
         view_toggle(ui, model);
         settings_button(ui, model);
         return;

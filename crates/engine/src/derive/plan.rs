@@ -177,7 +177,11 @@ pub fn plan_derived(
     let keys: Vec<Option<String>> = d
         .sets
         .iter()
-        .map(|s| s.members.iter().find_map(|m| member_sets.get(m).cloned()))
+        .map(|s| {
+            // Its own maps first: a member can be a shared file, which another set has (Note PY7).
+            let own = s.albedo.iter().chain(&s.normal).chain(&s.members);
+            own.into_iter().find_map(|m| member_sets.get(m).cloned())
+        })
         .collect();
     let gone: BTreeSet<&Path> = d
         .sets

@@ -702,7 +702,7 @@ fn archives_view(dir: &Path) -> Frame {
     );
     let len = std::fs::metadata(dir.join("StoneWork.bsa")).unwrap().len();
     h.get_by_label(&format!(
-        "StoneWork.bsa · 7 files · {} · {}",
+        "7 files · {} · {}",
         sdc_gui::model::out_size::human(len),
         wiki("LZ4")
     ));

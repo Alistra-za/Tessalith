@@ -241,6 +241,10 @@ fn provenance_reads_as_prose() {
         provenance_text("preset:cs-quality"),
         "from preset cs-quality"
     );
+    assert_eq!(
+        provenance_text("category:color:cs-max"),
+        "from preset cs-max [categories.color]"
+    );
     assert_eq!(channel_text("default:0.5"), "default value 0.5");
     assert_eq!(channel_text("fill:255"), "fill value 255");
     assert_eq!(

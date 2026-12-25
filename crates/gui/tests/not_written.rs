@@ -2013,10 +2013,13 @@ fn an_idle_drawer_never_walks_the_whole_list() {
     const ALL: &str = "Select all files not written";
     h.get_by_role_and_label(Role::CheckBox, ALL).click();
     h.run();
-    assert_eq!(label(&h).as_deref(), Some("Overwrite 10000 selected files"));
+    assert_eq!(
+        label(&h).as_deref(),
+        Some("Overwrite 10,000 selected files")
+    );
     checkbox(&h, &path(0)).click();
     h.run();
-    assert_eq!(label(&h).as_deref(), Some("Overwrite 9999 selected files"));
+    assert_eq!(label(&h).as_deref(), Some("Overwrite 9,999 selected files"));
     let sel = h.get_by_role_and_label(Role::CheckBox, ALL);
     assert_ne!(
         sel.accesskit_node().toggled(),

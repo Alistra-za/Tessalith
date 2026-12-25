@@ -4913,6 +4913,15 @@ fn the_archives_header_is_one_row_at_1055() {
         .map(|(_, r)| r.center().y.round() as i32)
         .collect();
     assert_eq!(rows.len(), 1, "one header row: {ws:?}");
+    // Note KF: nothing stands before the first tab, so no separator is drawn there.
+    let first = ws.iter().map(|(_, r)| r.left()).fold(f32::MAX, f32::min);
+    let line = h.output().shapes.iter().any(|c| match &c.shape {
+        egui::Shape::LineSegment { points: [a, b], .. } => {
+            a.x == b.x && a.x < first && panel.contains(a.lerp(*b, 0.5))
+        }
+        _ => false,
+    });
+    assert!(!line, "a separator before the first tab at {first}");
 }
 
 /// The Extract row with a long folder: the destination button is cut, and nothing in the row overlaps or runs off the

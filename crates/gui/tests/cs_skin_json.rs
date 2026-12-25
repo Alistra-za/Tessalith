@@ -579,6 +579,31 @@ fn material_text_orders_keys_and_omits_empty_members() {
     );
 }
 
+/// Note PY7: a skin set whose roughness comes from another set names its own `_rfaos` in `controls`, and that file is there.
+#[test]
+fn controls_names_the_sets_own_rfaos_where_its_map_was_moved_in() {
+    use engine::shader::Shader;
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path().join("textures/x");
+    std::fs::create_dir_all(&r).unwrap();
+    for f in ["h.png", "k.png", "k_roughness.png"] {
+        colour(&r, f);
+    }
+    let mut m = opened_skin(d.path());
+    let id = id_of(&m, "x/h");
+    m.edit_docs("t", None, true, |_, s| {
+        s.add_member(&id, "textures/x/k_roughness.png");
+        s.set_shader(&id, Some(Shader::AdvancedSkin));
+    });
+    idle(&mut m);
+    m.set_skin_value(&id, "Roughness", Some(json!(0.62)));
+    export_and_wait(&mut m);
+    let j = read_json(&out(&m, "textures/x/h.csskin.json"));
+    assert_eq!(j["textures"]["controls"], json!("textures/x/h_rfaos.dds"));
+    assert!(out(&m, "textures/x/h_rfaos.dds").is_file());
+    assert!(!out(&m, "textures/x/k_rfaos.dds").exists());
+}
+
 #[test]
 fn export_writes_one_csskin_json_beside_the_diffuse() {
     let d = tempfile::tempdir().unwrap();

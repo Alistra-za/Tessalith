@@ -523,8 +523,8 @@ impl AppModel {
     /// The tables of the packed output `key`, planned or not, found by its name alone: its first source, whose extension
     /// the engine puts behind the name, is known only once it is planned (Note PU11). So a table counts without an
     /// extension or with that of any image, and an edit writes the one without, which the engine applies for each.
-    // shortcut: a first source in another folder (a shared helper) also moves the name to that folder; upgrade if a set
-    // that shares its maps loses a fill in a recipe switch.
+    // shortcut: in a set without a diffuse (Note PY7), a first source from another folder also moves the name there;
+    // upgrade if a set that shares its maps loses a fill in a recipe switch.
     pub(super) fn packed_tables(&self, key: &str) -> RowTables<'static> {
         let Some(doc) = &self.project else {
             return RowTables::Own(FileTables::default());

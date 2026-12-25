@@ -23,6 +23,9 @@ pub enum Scope {
     Set(String),
 }
 
+/// The recipe of a set's `_rmaos` or `_rfaos` (`pack::plan::chosen_recipe`).
+pub(crate) const RECIPE_FIELD: &str = "packing.recipe";
+
 /// Whether a `[files]` key names the file at project-relative path `rel` (DECISIONS N2): case-insensitively,
 /// `rel == key`, or `rel` without the last extension of its file name `== key` (a packed output's key).
 pub fn path_key_matches(key: &str, rel: &str) -> bool {
@@ -150,6 +153,9 @@ pub struct FileScopes {
     /// once in `prepare`, like `skin_typed`; safe because a `helper.role` edit plans in full
     /// (`skeleton::HELPER_ROLE_CHANGE`).
     pub(crate) hand_fuzz: BTreeSet<usize>,
+    /// Note PY7: by set key, the diffuse the packed outputs of the set are named after, as `pack::plan::own_diffuses`
+    /// gives it. Only sets a `SetEdit` gave a file from elsewhere are in it.
+    pub(crate) own_diffuses: BTreeMap<String, InputFile>,
     /// `overrides` and `allow` by lower-cased key (`index`); `None` until built. Valid only while `overrides` and
     /// `allow` change through `index` or `set_entry`: staleness is detected by their lengths only, so any other
     /// in-place key change needs `index` again.
@@ -223,6 +229,7 @@ impl FileScopes {
         skin_pinned: BTreeSet::new(),
         skin_typed: BTreeSet::new(),
         hand_fuzz: BTreeSet::new(),
+        own_diffuses: BTreeMap::new(),
         keys: None,
         globs: None,
     };
@@ -264,6 +271,29 @@ impl FileScopes {
         hits.sort_unstable();
         hits.dedup();
         hits.into_iter().map(|i| &self.overrides[i]).collect()
+    }
+
+    /// Note PY7: the keys, lower-cased, of the entries a packed output with the virtual name `input` reads: with `recipe`
+    /// those that set `packing.recipe`, which has a lookup of its own (`written_recipes`), else those that set any other
+    /// field of its profile or accept a code. A selector is read on an input file only.
+    pub(crate) fn keys_read(&self, input: &InputFile, recipe: bool) -> Vec<String> {
+        let Some(ix) = self.fresh_keys() else {
+            return vec![];
+        };
+        let Some(forms) = self.forms_of(input) else {
+            return vec![];
+        };
+        let takes = |f: &str| match recipe {
+            true => f == RECIPE_FIELD,
+            false => f != RECIPE_FIELD && f != SUBTYPE_FIELD && !is_selector(f),
+        };
+        let reads = |key: &&str| {
+            let mut set = ix.overrides.get(*key).into_iter().flatten();
+            let mut allow = ix.allow.get(*key).into_iter().flatten();
+            set.any(|&i| takes(&self.overrides[i].field))
+                || (!recipe && allow.any(|k| self.allow.get(k).is_some_and(|c| !c.is_empty())))
+        };
+        forms_iter(&forms).filter(reads).map(String::from).collect()
     }
 
     /// Whether the file with match forms `forms` has `code` acknowledged by its own `allow`.

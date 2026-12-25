@@ -369,3 +369,38 @@ fn a_new_built_in_branch_goes_after_every_hand_written_rule() {
     assert_eq!(r[1]["match"]["glob"].as_str(), Some("**/armor/**"));
     assert_eq!(r[2]["match"]["suffix"].as_str(), Some("d"));
 }
+
+/// Note RC6: a branch inherits what a base preset's rule for the same suffix sets, and ↺ shows just that.
+#[test]
+fn a_branch_inherits_its_bases_rule_for_the_suffix() {
+    use engine::config::MipFilter;
+    let d = tempfile::tempdir().unwrap();
+    let rule = |filter: &str| {
+        format!("[[rules]]\nmatch = {{ suffix = \"d\", subtypes = [\"diffuse\"] }}\noverrides = {{ mips = {{ filter = \"{filter}\" }} }}\n")
+    };
+    for (id, base, rest) in [
+        ("ground", "cs-quality", rule("tent")),
+        (
+            "mine",
+            "ground",
+            format!(
+                "[categories.color]\nmips.filter = \"kaiser\"\n{}",
+                rule("box")
+            ),
+        ),
+    ] {
+        let head =
+            format!("schema_version = 1\nid = \"{id}\"\nversion = \"1\"\nbase = \"{base}\"\n");
+        std::fs::write(d.path().join(format!("{id}.toml")), head + &rest).unwrap();
+    }
+    let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    pm.select("mine");
+    let filters = |pm: &PresetsModel| {
+        let row = pm.row(Subtype::Diffuse).unwrap();
+        let b = row.branches.iter().find(|b| b.suffix == "d").unwrap();
+        [&b.profile, &b.inherited].map(|p| p.as_ref().unwrap().mips.filter)
+    };
+    assert_eq!(filters(&pm), [MipFilter::Box, MipFilter::Tent]);
+    pm.clear_branch_field(Subtype::Diffuse, "d", "mips.filter");
+    assert_eq!(filters(&pm), [MipFilter::Tent; 2]);
+}

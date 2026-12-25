@@ -1,5 +1,5 @@
-//! The checks on a preset's or config's table before it is read (Notes FM, PV): its schema version, and the one setting
-//! refused by name, `[defaults] packing.fill`. Nothing is upgraded in place.
+//! The checks on a preset's or config's table before it is read (Notes FM, PV, RC): its schema version, and the
+//! settings refused by name, `[defaults] packing.fill` and a preset's `[defaults] mips`. Nothing is upgraded in place.
 use crate::presets::SCHEMA_VERSION as PRESET_SCHEMA;
 use toml::Value;
 
@@ -18,10 +18,15 @@ pub enum MigrateError {
     },
     #[error("defaults.packing.fill: {PROJECT_FILL}")]
     ProjectFill,
+    #[error("defaults.mips: {PRESET_MIPS}")]
+    PresetMips,
 }
 
 /// Why `[defaults] packing.fill` is refused (Note FM16). A profile holds the field, so nothing after this check would.
 pub(crate) const PROJECT_FILL: &str = "fills are set per set; delete the [defaults] packing.fill line by hand, then set each fill on its packed output's card";
+
+/// Why a preset's `[defaults] mips` is refused (Note RC). A profile holds the field, so nothing after this check would.
+pub(crate) const PRESET_MIPS: &str = "a preset sets its mipmaps in [categories.color], [categories.normal] and [categories.data], not for every texture";
 
 fn toml_version(v: &Value, key: &'static str, absent: Option<u32>) -> Result<u32, MigrateError> {
     match v.get(key) {
@@ -55,10 +60,15 @@ fn check(v: Value, from: u32, current: u32) -> Result<Value, MigrateError> {
     }
 }
 
-/// A preset file's table; `schema_version` is required.
-pub fn migrate_preset(v: Value) -> Result<Value, MigrateError> {
+/// A preset file's table; `schema_version` is required. `is_root`: it is the built-in base of all, which alone sets
+/// mipmaps for every type.
+pub fn migrate_preset(v: Value, is_root: bool) -> Result<Value, MigrateError> {
     let from = toml_version(&v, "schema_version", None)?;
-    check(v, from, PRESET_SCHEMA)
+    let v = check(v, from, PRESET_SCHEMA)?;
+    match v.get("defaults").and_then(|d| d.get("mips")) {
+        Some(_) if !is_root => Err(MigrateError::PresetMips),
+        _ => Ok(v),
+    }
 }
 
 /// A config file's table; an absent `schema_version` is 1.
@@ -78,6 +88,7 @@ mod tests {
     #[test]
     fn presets_need_a_version_and_refuse_a_newer_one() {
         let v1 = t("schema_version = 1\nid = \"x\"");
+        let migrate_preset = |v| migrate_preset(v, false);
         assert_eq!(migrate_preset(v1.clone()), Ok(v1));
         assert_eq!(
             migrate_preset(t("id = \"x\"")),

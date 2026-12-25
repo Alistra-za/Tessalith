@@ -111,6 +111,12 @@ const GLOB_RULES_EXTRA_CALLS_PER_FILE: u64 = 6;
 // Measured 2026-12-22 on the unmatched-globs test: 5 calls a file for 20 globs, the fold of its paths (5 * 1.10 = 6). A
 // `String` built for each glob would add 20.
 const UNMATCHED_GLOBS_CALLS_PER_FILE: u64 = 6;
+/// Extra calls a file for the first set edit: 13 measured, 12 of them in `apply_set_edits`. A look at every set's members
+/// for its diffuse makes it 38.
+const SET_EDIT_CALLS_PER_FILE: u64 = 15;
+/// Extra calls a file for the first `[files]` entry, a recipe: -69 measured, since the names are then worked out once for
+/// all lookups. Collecting the keys in the skin question too makes it +26.
+const RECIPE_ENTRY_CALLS_PER_FILE: i64 = -62;
 
 fn reporter() -> Reporter {
     Reporter::new(Arc::new(VecSink::default()), "t")
@@ -737,6 +743,55 @@ fn a_profile_layering_does_not_clone_the_config_tables() {
         with - bare
     );
 }
+
+/// Note RC: a preset without a base gets the built-in mipmaps where it has none. One whose own tables have them all pays
+/// nothing for that: the same preset without one of them costs a table more.
+#[test]
+fn a_complete_standalone_preset_layers_no_spare_mipmaps() {
+    use engine::policy::{layered_profile, FileFacts};
+    let _x = exclusive();
+    let (mut reg, _, input) = policy_ctx_fixture("format", "bc1", 1);
+    let whole = "color = { content = \"srgb\", tag = \"srgb\" }\nalpha = { policy = \"remove\", threshold = 127, compare = \"gt\", exact_opaque = false }\nchannels = { flip_green = false, reconstruct_z = false, grayscale_source = \"r\" }\nformat = \"bc7\"\nheader = \"auto\"\nencoder = { effort = \"default\", perceptual = false, bc45_search_radius = \"default\" }\npacking = { enabled = true, roughness_default = 0.5, prefer = \"prepacked\" }\n";
+    let mips = "levels = \"full\"\nfilter = \"box\"\nnormal = \"renormalize\"\nnormal_base = \"renormalize\"\nbake_clamp = 0.25\n";
+    // Each one that a profile can't be read without.
+    let needed =
+        "levels = \"full\"\nfilter = \"box\"\nnormal = \"renormalize\"\ncoverage = \"auto\"\n";
+    let all = format!("{mips}coverage = \"auto\"\n");
+    for (id, mips) in [("all", all.as_str()), ("needed", needed), ("most", mips)] {
+        reg.add_toml(&format!("schema_version = 1\nid = \"{id}\"\nversion = \"1\"\n[defaults]\n{whole}[subtypes.diffuse.mips]\n{mips}")).unwrap();
+    }
+    let allow = std::collections::BTreeSet::new();
+    let (info, analysis, set) = facts_parts();
+    let facts = FileFacts {
+        input: &input,
+        suffix: None,
+        alias: None,
+        set: &set,
+        analysis: &analysis,
+        info: &info,
+    };
+    let per_file = |preset: &'static str| {
+        let mut ctx = policy_ctx(&reg, &[], None, &allow);
+        ctx.preset = preset;
+        let layer = || layered_profile(&ctx, &facts, engine::config::Subtype::Diffuse).unwrap();
+        let first = layer().0;
+        (
+            first,
+            counted_here(|| (0..100).for_each(|_| drop(layer()))).1 / 100,
+        )
+    };
+    let ((of_all, all), (of_most, most)) = (per_file("all"), per_file("most"));
+    let (of_needed, needed) = per_file("needed");
+    eprintln!("layered_profile of a standalone preset: {all} allocation calls a file with all its mipmaps, {most} without one");
+    assert_eq!(
+        (&of_all.mips, &of_all.mips),
+        (&of_most.mips, &of_needed.mips)
+    );
+    assert!(needed <= all, "{all} and {needed} allocation calls a file");
+    assert!(all > 50, "the counter must see the layering: {all}");
+    assert!(most >= all + 10, "{all} and {most} allocation calls a file");
+}
+
 /// A file's glob rules share one fold of its paths, not one each (hot-path sweep E-H21). Over 100 distinct files, twenty
 /// rules whose globs miss cost each file the fold (a few calls), not three calls a rule; the same file again costs
 /// nothing.
@@ -930,4 +985,60 @@ fn a_bc7_call_of_up_to_64_blocks_allocates_nothing() {
         );
         assert!(out.iter().any(|&b| b != 0));
     }
+}
+
+/// One moved map costs its own sets and the index that finds it, not a second look at every file, and nor does one recipe
+/// entry: only the packing collects the keys it reads, not the skin question asked for each file (Note PY7).
+#[test]
+fn one_set_edit_in_a_large_project_costs_its_set_alone() {
+    let _x = exclusive();
+    let d = tempfile::tempdir().unwrap();
+    let t = d.path().join("in/a");
+    std::fs::create_dir_all(&t).unwrap();
+    const SETS: usize = 400;
+    for n in 0..SETS {
+        for end in ["", "_roughness"] {
+            image::GrayImage::from_pixel(4, 4, image::Luma([90]))
+                .save(t.join(format!("s{n:03}{end}.png")))
+                .unwrap();
+        }
+    }
+    let mut req = BatchRequest::new(
+        vec![d.path().join("in")],
+        d.path().join("out"),
+        engine::config::Target::Cs,
+    );
+    req.recursive = true;
+    req.jobs = 1;
+    let session = Session::new().unwrap();
+    let calls = |edits: Vec<engine::sets::SetEdit>, toml: &str| {
+        let mut r = req.clone();
+        r.set_edits = edits;
+        r.project_config_inline = Some(engine::presets::ConfigFile::parse(toml, "budget").unwrap());
+        let cancel = CancelToken::default();
+        session.plan(r.clone(), &reporter(), &cancel).unwrap();
+        let (plan, calls, _) = counted(|| session.plan(r, &reporter(), &cancel).unwrap());
+        assert!(plan.jobs.len() >= 2 * SETS - 2, "{}", plan.jobs.len());
+        calls
+    };
+    let one = engine::sets::SetEdit::Move {
+        file: "a/s000_roughness.png".into(),
+        to: "a/s001".into(),
+    };
+    let none = calls(vec![], "");
+    let edit = calls(vec![one], "");
+    let per_file = edit.saturating_sub(none) / (2 * SETS as u64);
+    eprintln!("one set edit: {none} -> {edit}, {per_file} calls a file");
+    assert!(
+        per_file <= SET_EDIT_CALLS_PER_FILE,
+        "{per_file} calls a file, budget {SET_EDIT_CALLS_PER_FILE}"
+    );
+    let recipe = "[files.\"a/s000_rmaos\"]\npacking.recipe = \"rmaos\"\n";
+    let entry = calls(vec![], recipe);
+    let per_file = (entry as i64 - none as i64) / (2 * SETS as i64);
+    eprintln!("one recipe entry: {none} -> {entry}, {per_file} calls a file");
+    assert!(
+        per_file <= RECIPE_ENTRY_CALLS_PER_FILE,
+        "{per_file} calls a file, budget {RECIPE_ENTRY_CALLS_PER_FILE}"
+    );
 }

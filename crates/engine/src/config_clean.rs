@@ -2,7 +2,7 @@
 //! [`judge`] refused: a file that loads never comes here, so whatever it holds keeps today's meaning. The strict code
 //! judges the cleaned table again, so a fault this walk misses still refuses the file.
 use crate::codes::{Code, Warning};
-use crate::config::{Subtype, Target};
+use crate::config::{PresetCategory, Subtype, Target};
 use crate::derive::recipe::LegacyParams;
 use crate::nearest::{nearest, types};
 use crate::overrides::{
@@ -224,9 +224,8 @@ fn table_of(path: &[String]) -> (String, usize) {
         ["defaults", ..] => (String::new(), 1),
         ["rules", n, ..] => (format!(" [[rules]] #{n}"), 2),
         [t @ ("files" | "inputs"), key, ..] => (format!(" [{t}.\"{key}\"]"), 2),
-        [t @ "subtypes", sub, _, ..] | [t @ "export", sub @ ("names" | "legacy"), _, ..] => {
-            (format!(" [{t}.{sub}]"), 2)
-        }
+        [t @ ("subtypes" | "categories"), sub, _, ..]
+        | [t @ "export", sub @ ("names" | "legacy"), _, ..] => (format!(" [{t}.{sub}]"), 2),
         [t, ..] => (format!(" [{t}]"), 1),
     }
 }
@@ -352,6 +351,9 @@ const ALLOW: &str = "allow";
 #[derive(Clone, Copy, PartialEq)]
 enum Place {
     Defaults,
+    /// A preset's, which takes no mipmap settings (Note RC).
+    PresetDefaults,
+    /// A preset's category takes what a type does.
     Subtype,
     Rule,
     File,
@@ -368,6 +370,9 @@ impl Place {
                 let per_file = *f == SUBTYPE_FIELD || *f == ALLOW || is_selector(f);
                 match self {
                     Place::Defaults => !per_file && !f.starts_with("packing.fill."),
+                    Place::PresetDefaults => {
+                        !per_file && !f.starts_with("packing.fill.") && !f.starts_with("mips.")
+                    }
                     Place::Subtype => !per_file,
                     Place::Rule => !per_file && !ALPHA_FILTERS.contains(f),
                     Place::File => !ALPHA_FILTERS.contains(f),
@@ -388,9 +393,12 @@ impl Place {
     /// Today's sentence for a key that this kind of table refuses by name.
     fn refusal(self, path: &str) -> Option<String> {
         match self {
-            Place::Defaults | Place::Subtype => {
-                if self == Place::Defaults && path == "packing.fill" {
+            Place::Defaults | Place::PresetDefaults | Place::Subtype => {
+                if self != Place::Subtype && path == "packing.fill" {
                     return Some(crate::migrate::PROJECT_FILL.into());
+                }
+                if self == Place::PresetDefaults && path == "mips" {
+                    return Some(crate::migrate::PRESET_MIPS.into());
                 }
                 PLANNER_KEYS
                     .iter()
@@ -490,7 +498,9 @@ struct Held {
     export: Vec<String>,
     folder_names: Vec<String>,
     defaults: Listed,
+    /// The tables of `[subtypes]`, and those of a preset's `[categories]`.
     subtypes: HashMap<String, Listed>,
+    categories: HashMap<String, Listed>,
     /// By lower-cased key, as the engine folds it. Only the entry of the same name covers a lost setting: whether another
     /// one is for the same file can't be told from the names.
     files: HashMap<String, Listed>,
@@ -521,13 +531,17 @@ impl Held {
                 *have = have.or(id);
             }
         }
+        let by_name = |head: &str| -> HashMap<String, Listed> {
+            (table(head).into_iter().flatten())
+                .map(|(id, t)| (id.clone(), listed(t)))
+                .collect()
+        };
         Held {
             export: export.map(keys).unwrap_or_default(),
             folder_names: names.map(keys).unwrap_or_default(),
             defaults: table("defaults").map(listed_in).unwrap_or_default(),
-            subtypes: (table("subtypes").into_iter().flatten())
-                .map(|(id, t)| (id.clone(), listed(t)))
-                .collect(),
+            subtypes: by_name("subtypes"),
+            categories: by_name("categories"),
             files,
             inputs: compared("inputs")
                 .filter(|(_, entry)| entry.get("as").is_some())
@@ -575,14 +589,23 @@ fn lost_settings(lost: &Value, there: Listed) -> Option<ChoiceId> {
     })
 }
 
-/// The choice that `key = v` below `[subtypes]` is, where the type that `key` means doesn't have the same setting there.
-fn lost_subtype(key: &str, v: &Value, held: &Held) -> Option<ChoiceId> {
-    match nearest(key, types()) {
-        Some(id) if v.is_table() => {
-            lost_settings(v, held.subtypes.get(id).copied().unwrap_or_default())
-        }
+/// The choice that `key = v` below `[subtypes]` or `[categories]` is, where the one of its `names` that `key` means
+/// doesn't have the same setting there (`held`).
+fn lost_named(
+    key: &str,
+    v: &Value,
+    names: impl Iterator<Item = &'static str>,
+    held: &HashMap<String, Listed>,
+) -> Option<ChoiceId> {
+    match nearest(key, names) {
+        Some(id) if v.is_table() => lost_settings(v, held.get(id).copied().unwrap_or_default()),
         _ => holds(&under(key, v)),
     }
+}
+
+/// Every category's id.
+fn categories() -> impl Iterator<Item = &'static str> {
+    PresetCategory::ALL.into_iter().map(PresetCategory::id)
 }
 
 /// Every value under `v` that is no table, or an empty one, with its keys.
@@ -752,10 +775,103 @@ pub fn judge_files(c: &ConfigFile) -> Result<(), PresetError> {
     Ok(())
 }
 
+/// The settings of `mips` and of `mips.alpha_filter` in the order serde takes them from a list, which is the one they are
+/// declared in (`config::MipSpec`, `config::AlphaFilters`).
+const MIP_KEYS: [&str; 12] = [
+    "levels",
+    "filter",
+    "edge",
+    "anti_ringing",
+    "kaiser_width",
+    "normal",
+    "normal_base",
+    "bake_clamp",
+    "variance_bake",
+    "coverage",
+    "coverage_rank",
+    "alpha_filter",
+];
+const ALPHA_FILTER_KEYS: [&str; 3] = ["cutout", "blend", "cutout_blend"];
+
+/// The names of the settings in `list`, in its order, when it is one written for `field` (`mips` or `mips.alpha_filter`)
+/// that is a value of it (Note RC7).
+pub fn list_keys(field: &str, list: &serde_json::Value) -> Option<&'static [&'static str]> {
+    let keys: &[&str] = match field {
+        "mips" => &MIP_KEYS,
+        "mips.alpha_filter" => &ALPHA_FILTER_KEYS,
+        _ => return None,
+    };
+    let len = list.as_array()?.len();
+    check_value(field, list).ok()?;
+    keys.get(..len)
+}
+
+/// `list`, written for `field`, as the table it stands for. `None` where [`list_keys`] is.
+pub fn named_list(field: &str, list: &serde_json::Value) -> Option<serde_json::Value> {
+    let keys = list_keys(field, list)?;
+    let named = keys.iter().zip(list.as_array()?).map(|(key, v)| {
+        let v = match *key {
+            "alpha_filter" => named_list("mips.alpha_filter", v),
+            _ => None,
+        }
+        .unwrap_or_else(|| v.clone());
+        (key.to_string(), v)
+    });
+    Some(serde_json::Value::Object(named.collect()))
+}
+
+/// Names the settings of `mips`, and of the `alpha_filter` in it, where they are lists: in a file's table, and in the entry
+/// that a re-plan gives.
+fn name_mips<V>(
+    mips: &mut V,
+    alpha_filter: fn(&mut V) -> Option<&mut V>,
+    named: fn(&str, &V) -> Option<V>,
+) {
+    if let Some(table) = named("mips", mips) {
+        *mips = table;
+    }
+    if let Some(filters) = alpha_filter(mips) {
+        if let Some(table) = named("mips.alpha_filter", filters) {
+            *filters = table;
+        }
+    }
+}
+
+/// [`name_lists`] for the `mips` of a `[files]` entry in JSON.
+pub(crate) fn name_json_mips(mips: &mut serde_json::Value) {
+    name_mips(mips, |mips| mips.get_mut("alpha_filter"), named_list);
+}
+
+/// Gives each mipmap setting in the file `table` its name where `mips` or `mips.alpha_filter` is a list (Note RC7). Every
+/// reader of a file runs it first: merging, origins and the editors go by the names.
+pub fn name_lists(table: &mut Table) {
+    let mut settings: Vec<&mut Value> = vec![];
+    for (key, v) in table.iter_mut() {
+        match (key.as_str(), v) {
+            ("defaults", v) => settings.push(v),
+            ("categories" | "subtypes" | "files", Value::Table(t)) => {
+                settings.extend(t.iter_mut().map(|(_, v)| v));
+            }
+            ("rules", Value::Array(rules)) => {
+                settings.extend(rules.iter_mut().filter_map(|r| r.get_mut("overrides")));
+            }
+            _ => {}
+        }
+    }
+    let named = |field: &str, v: &Value| {
+        let json = v.is_array().then(|| serde_json::to_value(v).ok())??;
+        Value::try_from(named_list(field, &json)?).ok()
+    };
+    for mips in settings.into_iter().filter_map(|t| t.get_mut("mips")) {
+        name_mips(mips, |mips| mips.get_mut("alpha_filter"), named);
+    }
+}
+
 /// Takes what can't be used out of `table`, a whole settings file, and lists it. `file` names the file in the texts. A
 /// table that this emptied goes too; one the user left empty stays. `schema_version`, and a preset's `id` and `version`,
 /// are not touched: without them the file can't be read at all.
 pub fn clean(table: &mut Table, origin: Origin, file: &str) -> Vec<Skipped> {
+    name_lists(table);
     let mut c = Cleaner {
         origin,
         file,
@@ -767,12 +883,12 @@ pub fn clean(table: &mut Table, origin: Origin, file: &str) -> Vec<Skipped> {
         if c.is_identity(&key) {
             continue;
         }
-        // The names in these are the user's or a type's.
+        // The names in these are the user's, a type's or a category's.
         let tables = CONFIG_KEYS.into_iter().chain(["suffix_aliases"]);
         let data = matches!(
             nearest(&key, tables),
             Some("files" | "inputs" | "subtypes" | "suffix_aliases")
-        );
+        ) || key_meant(origin, &key) == Some("categories");
         c.quoted(table, &[], &key, data);
     }
     c.top(table);
@@ -802,6 +918,37 @@ pub fn typed_preset(
     Ok((p, skipped))
 }
 
+/// Takes a preset's retired `[defaults] mips` (Note RC) out of `table` and nothing else, listed as [`clean`] lists it.
+pub fn clean_retired(table: &mut Table, file: &str) -> Vec<Skipped> {
+    let Some(Value::Table(defaults)) = table.get_mut("defaults") else {
+        return vec![];
+    };
+    let Some(mips) = defaults.remove("mips") else {
+        return vec![];
+    };
+    if defaults.is_empty() {
+        table.remove("defaults");
+    }
+    let mut alone = Table::from_iter([("defaults".to_string(), under("mips", &mips))]);
+    clean(&mut alone, Origin::Preset, file)
+}
+
+/// [`clean`] for a preset that `loads` refuses. One that loads without its retired mipmaps loses only those: the strict
+/// reading takes some spellings that the cleaner doesn't, such as `channels` written in order.
+pub fn clean_preset(
+    table: &mut Table,
+    file: &str,
+    loads: impl FnOnce(&Table) -> bool,
+) -> Vec<Skipped> {
+    let mut least = table.clone();
+    let skipped = clean_retired(&mut least, file);
+    if !skipped.is_empty() && loads(&least) {
+        *table = least;
+        return skipped;
+    }
+    clean(table, Origin::Preset, file)
+}
+
 /// Gives each rule behind a dropped one its number in the file.
 fn number_rules(rules: &mut [Rule], skipped: &[Skipped]) {
     let gone: BTreeSet<usize> = skipped
@@ -828,7 +975,7 @@ const CONFIG_KEYS: [&str; 9] = [
     "inputs",
     "export",
 ];
-const PRESET_KEYS: [&str; 11] = [
+const PRESET_KEYS: [&str; 12] = [
     "schema_version",
     "id",
     "version",
@@ -837,6 +984,7 @@ const PRESET_KEYS: [&str; 11] = [
     "hidden",
     "description",
     "defaults",
+    "categories",
     "subtypes",
     "rules",
     "suffix_aliases",
@@ -986,14 +1134,26 @@ impl Cleaner<'_> {
                 }
                 ("hidden", Origin::Preset) => wrong(value.is_bool(), None),
                 ("description", Origin::Preset) => wrong(value.is_str(), None),
-                ("defaults", _) => {
+                ("defaults", origin) => {
+                    let place = match origin {
+                        Origin::Preset => Place::PresetDefaults,
+                        Origin::Project | Origin::User => Place::Defaults,
+                    };
                     self.inside(table, &[], key, None, |c, t, at| {
-                        c.settings_alone(t, at, Place::Defaults);
+                        c.settings_alone(t, at, place);
                     });
                     continue;
                 }
                 ("subtypes", _) => {
-                    self.inside(table, &[], key, None, Self::subtypes);
+                    self.inside(table, &[], key, None, |c, t, at| {
+                        c.named(t, at, "type", types, |held| &held.subtypes);
+                    });
+                    continue;
+                }
+                ("categories", Origin::Preset) => {
+                    self.inside(table, &[], key, None, |c, t, at| {
+                        c.named(t, at, "category", categories, |held| &held.categories);
+                    });
                     continue;
                 }
                 ("rules", _) => {
@@ -1066,7 +1226,10 @@ impl Cleaner<'_> {
             }
             "defaults" => lost_settings(v, self.held.defaults),
             "subtypes" => lost.iter().fold(None, |id, (key, v)| {
-                stronger(id, lost_subtype(key, v, &self.held))
+                stronger(id, lost_named(key, v, types(), &self.held.subtypes))
+            }),
+            "categories" => lost.iter().fold(None, |id, (key, v)| {
+                stronger(id, lost_named(key, v, categories(), &self.held.categories))
             }),
             "files" => lost.iter().fold(None, |id, (name, v)| {
                 let there = self.held.files.get(&name.to_lowercase());
@@ -1094,15 +1257,24 @@ impl Cleaner<'_> {
         }
     }
 
-    fn subtypes(&mut self, table: &mut Table, at: &[String]) {
+    /// Cleans a table of settings tables, one under each of `names`. `what` a name is, for the text about an unknown
+    /// one.
+    fn named<N: Iterator<Item = &'static str>>(
+        &mut self,
+        table: &mut Table,
+        at: &[String],
+        what: &str,
+        names: fn() -> N,
+        held: fn(&Held) -> &HashMap<String, Listed>,
+    ) {
         for key in keys(table) {
-            if Subtype::from_id(&key).is_some() {
+            if names().any(|name| name == key) {
                 self.inside(table, at, &key, None, |c, t, at| {
                     c.settings_alone(t, at, Place::Subtype);
                 });
             } else if let Some(v) = table.remove(&key) {
-                let reason = format!("unknown type{}", hint(nearest(&key, types())));
-                let choice = lost_subtype(&key, &v, &self.held);
+                let reason = format!("unknown {what}{}", hint(nearest(&key, names())));
+                let choice = lost_named(&key, &v, names(), held(&self.held));
                 self.skip(Fault::key(child(at, &key), reason, choice));
             }
         }
@@ -1520,6 +1692,55 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Note RC7: the names are in serde's order, so a list reads as the named table does.
+    #[test]
+    fn a_list_names_every_mip_setting_in_order() {
+        use crate::config::{AlphaFilters, MipSpec};
+        use serde_json::{from_value, json};
+        let list = json!([
+            5,
+            "tent",
+            "clamp",
+            true,
+            4,
+            "renormalize",
+            "keep",
+            0.5,
+            true,
+            "off",
+            "tent",
+            ["box", "tent", "kaiser"]
+        ]);
+        let named = named_list("mips", &list).unwrap();
+        assert_eq!(named.as_object().unwrap().len(), MIP_KEYS.len());
+        let spec: MipSpec = from_value(named).unwrap();
+        assert_eq!(spec, from_value(list).unwrap());
+        let filters = json!(["box", "tent", "kaiser"]);
+        let by_name = named_list("mips.alpha_filter", &filters).unwrap();
+        let by_name: AlphaFilters = from_value(by_name).unwrap();
+        assert_eq!(by_name, from_value(filters).unwrap());
+        assert_eq!(by_name, spec.alpha_filter);
+        for bad in [json!(["full"]), json!("full"), json!([])] {
+            assert_eq!(named_list("mips", &bad), None);
+        }
+    }
+
+    /// Note RC7: the entry of a fast re-plan reads as in the file, where an empty list of alpha filters says nothing.
+    #[test]
+    fn a_replanned_entry_names_both_lists() {
+        use serde_json::json;
+        let read = |mips| crate::presets::file_entry("a/rock.png", &json!({ "mips": mips }));
+        for mips in [json!({ "alpha_filter": [] }), json!({ "alpha_filter": {} })] {
+            let (overrides, _) = read(mips).unwrap();
+            assert_eq!(overrides.len(), 0);
+        }
+        let bad = read(json!({ "alpha_filter": ["tent"] })).unwrap_err();
+        assert!(
+            bad.to_string().contains("'mips.alpha_filter.cutout'"),
+            "{bad}"
+        );
+    }
 
     /// A project holds thousands of entries with a few distinct values.
     #[test]
