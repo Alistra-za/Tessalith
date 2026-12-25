@@ -1298,8 +1298,9 @@ fn the_column_lines_stop_at_the_bottom_panel() {
     }
 }
 
-/// Note RJ8: in the smallest window with a set open, the Textures column keeps its whole title. Catches the
-/// "undecided" link, which its pill repeats, taking the title's room.
+/// Note RJ8: in the smallest window with a set open, the Textures column keeps its whole title and the link to the
+/// undecided rows (FB13), as its count alone but under its whole name. Catches a link that takes the title's room, one
+/// that is left out, and a bare number for a screen reader.
 #[test]
 fn the_textures_title_is_whole_in_the_smallest_window() {
     let d = tempfile::tempdir().unwrap();
@@ -1332,4 +1333,41 @@ fn the_textures_title_is_whole_in_the_smallest_window() {
         })
         .collect();
     assert_eq!(title, [false], "the title, cut or not");
+    use egui_kittest::kittest::Queryable;
+    let n = h.state().undecided();
+    let name = format!("{n} undecided");
+    let link = h.get_by_role_and_label(egui::accesskit::Role::Link, &name);
+    assert_eq!(support::painted_in(&h, link.rect()), n.to_string());
+    link.click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().bottom.filter,
+        Some(sdc_gui::model::bottom::ProblemsFilter::Undecided)
+    );
+}
+
+/// Note RJ8: a saved window whose monitor is gone opens in the middle of a small one at the minimum, not under it.
+/// Catches the 90 % of such a window taken after the minimum, and one centred before it grew.
+#[test]
+fn a_lost_window_on_a_small_monitor_opens_at_the_minimum() {
+    for (w, h, scale, ppp, size, pos) in [
+        (1024.0, 640.0, 1.0, 1.0, [960.0, 600.0], [32.0, 20.0]),
+        (1280.0, 800.0, 2.0, 2.0, [640.0, 400.0], [0.0, 0.0]),
+        // Saved at a larger scale than the monitor's: its title bar still starts on the screen.
+        (1024.0, 640.0, 1.0, 2.0, [960.0, 600.0], [0.0, 0.0]),
+    ] {
+        let lost = LayoutSettings {
+            window: Some(WindowSettings {
+                x: 9000.0,
+                y: 9000.0,
+                w: 500.0,
+                h: 400.0,
+                ppp,
+                maximized: false,
+            }),
+            ..Default::default()
+        };
+        let got = initial_window(&lost, &[(rect(0.0, 0.0, w, h), Some(scale))]);
+        assert_eq!((got.size, got.pos), (size, Some(pos)), "{w}x{h} at {ppp}");
+    }
 }

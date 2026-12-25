@@ -336,7 +336,7 @@ fn gl_bumpy(path: &Path) {
 /// A PBR set under `textures/test`: `wall.png`, a clean `wall_rmaos.png` and a `wall_n.png`, flat, or with `flipped`
 /// a bumpy one stored with the other green. With `flat_p` it also has a flat `wall_p.png`, which raises one
 /// CHK-PARALLAX row ("uses only 0/255 of its range"). Opened as the app opens a folder, shader Pbr, target cs.
-fn pbr_wall(dir: &Path, flat_p: bool, flipped: bool) -> AppModel {
+pub(crate) fn pbr_wall(dir: &Path, flat_p: bool, flipped: bool) -> AppModel {
     pbr_sets(dir, &[("wall", flat_p)], flipped)
 }
 
@@ -610,21 +610,17 @@ fn the_card_shows_check_results_on_an_info_badge_outside_the_warning_count() {
     h.run();
     let badge = h.get_by_role_and_label(egui::accesskit::Role::Button, "Check results: 1");
     let badge_rect = badge.rect();
-    // The visible text is "ⓘ 1", painted in the status pill's quiet colour (Note RJ9), not amber.
-    let quiet = h.ctx.global_style().visuals.widgets.inactive.text_color();
+    // The visible text is "ⓘ 1", painted in the weak colour, not amber.
+    let weak = h.ctx.global_style().visuals.weak_text_color();
     let painted = h.output().shapes.iter().any(|c| match &c.shape {
         egui::Shape::Text(t) => {
             t.galley.job.text == "ⓘ 1"
                 && badge_rect.contains_rect(t.visual_bounding_rect())
-                && t.galley
-                    .job
-                    .sections
-                    .iter()
-                    .all(|s| s.format.color == quiet)
+                && t.galley.job.sections.iter().all(|s| s.format.color == weak)
         }
         _ => false,
     });
-    assert!(painted, "\"ⓘ 1\" in the quiet colour on the badge");
+    assert!(painted, "\"ⓘ 1\" in the weak colour on the badge");
     assert!(
         h.query_all_by_label_contains("⚠").next().is_none(),
         "no ⚠ button"

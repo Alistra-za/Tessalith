@@ -383,9 +383,9 @@ pub fn open_export_warnings(m: &AppModel, r: &crate::model::export::Row) -> usiz
         .count()
 }
 
-/// Note RJ2: how many last-export rows have an open warning (`open_export_warnings`). It runs at every change of the
+/// Note RJ2: how many last-export rows have an open warning (`open_export_warnings`), and how many of them failed. It runs at every change of the
 /// export's rows, so the items are indexed once, and only when a warning can be marked.
-pub(super) fn rows_with_open_warnings(m: &AppModel) -> usize {
+pub(super) fn rows_with_open_warnings(m: &AppModel) -> (usize, usize) {
     let live = std::cell::OnceCell::new();
     let live_of = |job_key: &str| -> Option<&items::TextureItem> {
         let index = live.get_or_init(|| {
@@ -404,7 +404,12 @@ pub(super) fn rows_with_open_warnings(m: &AppModel) -> usize {
             .iter()
             .any(|w| !(has_mark_of(m, w.code) && marked_on(m, live_of(&r.job_key), &r.job_key, w)))
     };
-    m.export.rows.iter().filter(|r| open(r)).count()
+    let mut n = (0, 0);
+    for r in m.export.rows.iter().filter(|r| open(r)) {
+        n.0 += 1;
+        n.1 += usize::from(r.state.is_failed());
+    }
+    n
 }
 
 /// Review E4: a row the Checks pill counts and its filter lists: a check row not marked as intended (a marked one is

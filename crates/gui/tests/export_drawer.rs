@@ -385,7 +385,7 @@ fn the_filter_toggles_narrow_the_files_list() {
     // Rows 0, 10, 20 ... fail; the first screenful holds only those.
     assert!(h.query_by_label("t/f00001.dds").is_none());
     h.get_by_label("t/f00010.dds");
-    h.get_by_label("Has warnings 2500").click();
+    h.get_by_label("Has warnings 500").click();
     h.run();
     h.run();
     // Failed AND warned: 0, 20, 40 ...
@@ -699,8 +699,8 @@ fn the_drawer_forgets_its_file_checks_on_a_new_epoch() {
     assert_eq!(h.state().1.stats.stats, mid + 1, "asked again");
 }
 
-/// Note RJ2: the two Files filters are pills, as in the other columns, with how many files each lists. Catches the
-/// frameless toggles, a count of the filtered list, and the counts read again each frame.
+/// Note RJ2: the two Files filters are pills, as in the other columns, with how many files a click on each would list.
+/// Catches the frameless toggles, a count that leaves the other filter out, and the counts read again each frame.
 #[test]
 fn the_files_filters_are_pills_with_counts() {
     use eframe::egui::Shape;
@@ -716,9 +716,18 @@ fn the_files_filters_are_pills_with_counts() {
             "{name} has no pill behind it"
         );
     }
-    h.get_by_label("Failed only 1000").click();
-    h.run();
-    h.run();
-    h.get_by_label("Has warnings 2500");
+    // A count is what a click would list (HP4), and a pill that is on counts the list itself.
+    for (click, names) in [
+        ("Failed only 1000", ["Failed only 1000", "Has warnings 500"]),
+        ("Has warnings 500", ["Failed only 500", "Has warnings 500"]),
+        ("Failed only 500", ["Failed only 500", "Has warnings 2500"]),
+    ] {
+        h.get_by_label(click).click();
+        h.run();
+        h.run();
+        for n in names {
+            h.get_by_label(n);
+        }
+    }
     assert_eq!(h.state().1.index.counted, 1, "counted once, not per frame");
 }

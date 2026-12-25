@@ -135,3 +135,38 @@ fn the_main_window_text_is_readable_in_both_themes() {
         }
     }
 }
+
+/// Notes CL5, RJ9: the check badge's weak text and a pointed-at group heading are readable too. Catches the weak colour
+/// on the badge's own button fill, and on the fill a heading takes under the pointer.
+#[test]
+fn the_check_badge_and_a_hovered_group_are_readable_in_both_themes() {
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = crate::checks::pbr_wall(d.path(), true, true);
+        let id = sdc_gui::model::sets::views(&m)[0].id.clone();
+        m.move_to_group(
+            &[id],
+            sdc_gui::model::set_groups::GroupTarget::New("Walls".into()),
+        )
+        .unwrap();
+        m.set_group_excluded("Walls", true).unwrap();
+        support::idle(&mut m);
+        let mut h = Harness::builder()
+            .with_context_setup(move |ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+                ctx.set_theme(theme);
+            })
+            .with_size(egui::vec2(1600.0, 1000.0))
+            .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+        h.run_steps(6);
+        let badge = h.get_by_label("Check results: 1").rect();
+        assert!(support::painted_in(&h, badge).contains('ⓘ'), "fixture");
+        let mut bad = unreadable(&h).1;
+        h.get_by_label_contains("Group Walls, 1 set").hover();
+        h.run_steps(6);
+        bad.extend(unreadable(&h).1);
+        bad.sort();
+        bad.dedup();
+        assert!(bad.is_empty(), "{theme:?}:\n{}", bad.join("\n"));
+    }
+}

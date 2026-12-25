@@ -1296,8 +1296,8 @@ pub struct FilesIndex {
     indices: Vec<usize>,
     /// How many times the filter was computed (tests).
     pub computed: u32,
-    /// The last answer of `counts`, under `key` without its filter.
-    counts: Option<(RowRevs, (usize, usize))>,
+    /// The rows `counts` last found (failed, with open warnings, both), under `key` without its filter.
+    counts: Option<(RowRevs, [usize; 3])>,
     /// How many times the counts were computed (tests).
     pub counted: u32,
 }
@@ -1319,23 +1319,28 @@ impl FilesIndex {
         self.indices.len()
     }
 
-    /// Note RJ2: how many rows each filter lists by itself (failed, with open warnings); `None` while there is no row
-    /// (Note FI14: no counts of nothing before an export).
-    pub fn counts(&mut self, m: &AppModel) -> Option<(usize, usize)> {
+    /// Note RJ2: how many rows a click on each filter (failed, with open warnings) would list beside `f`'s other one;
+    /// for a filter that is on, how many it lists (HP4). `None` while there is no row (Note FI14: no counts of nothing
+    /// before an export).
+    pub fn counts(&mut self, m: &AppModel, f: FileFilter) -> Option<(usize, usize)> {
         if m.export.rows.is_empty() {
             return None;
         }
         let key = (m.export.revision, m.items_rev(), m.doc_rev());
-        if let Some((k, n)) = self.counts {
-            if k == key {
-                return Some(n);
+        let [failed, warned, both] = match self.counts {
+            Some((k, n)) if k == key => n,
+            _ => {
+                self.counted += 1;
+                let failed = m.export.rows.iter().filter(|r| r.state.is_failed()).count();
+                let (warned, both) = rows_with_open_warnings(m);
+                self.counts = Some((key, [failed, warned, both]));
+                [failed, warned, both]
             }
-        }
-        self.counted += 1;
-        let failed = m.export.rows.iter().filter(|r| r.state.is_failed()).count();
-        let n = (failed, rows_with_open_warnings(m));
-        self.counts = Some((key, n));
-        Some(n)
+        };
+        Some((
+            if f.has_warnings { both } else { failed },
+            if f.failed_only { both } else { warned },
+        ))
     }
 
     /// The `i`th row that passes `f`; call [`Self::len`] first in the frame.

@@ -670,7 +670,7 @@ pub fn textures(ui: &mut egui::Ui, model: &mut AppModel, thumbs: &mut ThumbCache
                 }
             },
             |ui| {
-                // Note RJ8: the title comes first; the Undecided pill has the count too.
+                // Notes FB13, RJ8: the link stays at every width, as its count alone where the title has no room beside it.
                 let text = format!("{n} undecided");
                 let w = |s: &str, style: egui::TextStyle| {
                     super::text_width(ui, s, &style.resolve(ui.style()))
@@ -678,10 +678,16 @@ pub fn textures(ui: &mut egui::Ui, model: &mut AppModel, thumbs: &mut ThumbCache
                 let gap = ui.spacing().item_spacing.x;
                 let both =
                     w("Textures", egui::TextStyle::Heading) + gap + w(&text, egui::TextStyle::Body);
-                if n > 0 && both <= ui.available_width() {
-                    open_undecided = ui
-                        .link(egui::RichText::new(text).color(ui.visuals().warn_fg_color))
-                        .clicked();
+                if n > 0 {
+                    let shown = if both <= ui.available_width() {
+                        text.clone()
+                    } else {
+                        n.to_string()
+                    };
+                    let color = ui.visuals().warn_fg_color;
+                    let link = ui.link(egui::RichText::new(shown).color(color));
+                    link.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &text));
+                    open_undecided = link.clicked();
                 }
             },
         );

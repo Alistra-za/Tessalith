@@ -39,7 +39,7 @@ pub fn files_tab(ui: &mut egui::Ui, model: &mut AppModel, state: &mut DrawerStat
             toolbar(ui, model, &mut state.stats);
             ui.separator();
             ui.horizontal(|ui| {
-                let counts = state.index.counts(model);
+                let counts = state.index.counts(model, state.filter);
                 let f = &mut state.filter;
                 for (on, text, n, hover) in [
                     (

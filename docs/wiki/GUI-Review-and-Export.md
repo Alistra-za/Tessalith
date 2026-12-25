@@ -79,7 +79,7 @@ A JSON edited outside Tessalith asks nothing here: the export keeps it and lists
 
 ## The Files tab
 
-The **Files** tab opens when Export starts, with one row per file and its state. **Failed only** and **Has warnings** narrow it and show how many files each lists, and **Show in Explorer** on a row selects the written output. <!-- D:RJ2 -->
+The **Files** tab opens when Export starts, with one row per file and its state. **Failed only** and **Has warnings** narrow it and show how many files a click would list, and **Show in Explorer** on a row selects the written output. <!-- D:RJ2 -->
 
 - **Save report…** writes the report as JSON Lines or Markdown, to the file the Save dialog confirmed. If another export runs while the dialog is open, or the chosen file changes before the write, nothing is written and the status line says to save again. <!-- D:LY11 -->
 - **Copy CLI command** copies the matching command line: [CLI reference](CLI-Reference.md#does-the-cli-use-my-gui-edits).

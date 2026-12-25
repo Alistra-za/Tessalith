@@ -48,6 +48,12 @@ const TITLE_BAR: f32 = 32.0;
 /// at its saved size, at most 90% of the monitor. One that shows enough stays where it is, except that a side bigger
 /// than all the monitors together shrinks to them and a title bar off every monitor moves onto one.
 pub fn fit_window(saved: Rect, monitors: &[Rect]) -> Rect {
+    fit_window_over(saved, monitors, egui::Vec2::ZERO)
+}
+
+/// `fit_window` where the centred window is no smaller than `min` (Note RJ8). One that then has more than the monitor
+/// starts at its top left, so the title bar is on it.
+fn fit_window_over(saved: Rect, monitors: &[Rect], min: egui::Vec2) -> Rect {
     let Some(primary) = monitors.first() else {
         return saved;
     };
@@ -59,8 +65,9 @@ pub fn fit_window(saved: Rect, monitors: &[Rect]) -> Rect {
         let size = vec2(
             saved.width().min(primary.width() * 0.9),
             saved.height().min(primary.height() * 0.9),
-        );
-        return Rect::from_center_size(primary.center(), size);
+        )
+        .max(min);
+        return Rect::from_min_size((primary.center() - size / 2.0).max(primary.min), size);
     }
     let all = monitors.iter().fold(*primary, |a, m| a.union(*m));
     let (mut min, mut size) = (saved.min, saved.size());
@@ -113,7 +120,7 @@ pub fn initial_window(layout: &LayoutSettings, monitors: &[(Rect, Option<f32>)])
         Some(w) => {
             let px = Rect::from_min_size(pos2(w.x, w.y) * ppp, vec2(w.w, w.h) * ppp);
             let areas: Vec<_> = monitors.iter().map(|(area, _)| *area).collect();
-            let r = fit_window(px, &areas);
+            let r = fit_window_over(px, &areas, egui::Vec2::from(min) * ppp);
             (
                 [r.width() / ppp, r.height() / ppp],
                 Some([r.min.x / ppp, r.min.y / ppp]),

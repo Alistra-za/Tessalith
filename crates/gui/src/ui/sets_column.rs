@@ -880,11 +880,9 @@ fn check_badge(
         return;
     }
     let (n, text) = check_badge_text(checks);
-    // On the card's fill, where the weak colour is under 4.5:1 (as the status pill, Note HP8).
-    let quiet = ui.visuals().widgets.inactive.text_color();
-    let r = ui.add(egui::Button::new(
-        egui::RichText::new(text).small().color(quiet),
-    ));
+    // Notes CL5, RJ9: the weak colour is under 4.5:1 on the card and on a button, so the badge has the window's ground.
+    let (weak, ground) = (ui.visuals().weak_text_color(), ui.visuals().panel_fill);
+    let r = ui.add(egui::Button::new(egui::RichText::new(text).small().color(weak)).fill(ground));
     r.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::Role::Button,
@@ -2040,9 +2038,9 @@ fn group_header(
     let over_set = editing.on
         && egui::DragAndDrop::has_payload_of_type::<DragSet>(ui.ctx())
         && resp.contains_pointer();
+    let hot = resp.hovered() || over_set;
     let (fill, accent) = {
         let v = ui.visuals();
-        let hot = resp.hovered() || over_set;
         (
             if hot {
                 v.widgets.hovered.weak_bg_fill
@@ -2063,6 +2061,8 @@ fn group_header(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     row.style_mut().interaction.selectable_labels = false;
+    // Note RJ9: the quiet colours are under 4.5:1 on the hovered fill.
+    let on_hot = hot.then(|| row.visuals().widgets.hovered.text_color());
     egui::Sides::new().shrink_left().truncate().show(
         &mut row,
         |ui| {
@@ -2074,8 +2074,11 @@ fn group_header(
         |ui| {
             super::status::dot(ui, h.status);
             ui.add(
-                egui::Label::new(egui::RichText::new(h.count_text()).weak())
-                    .wrap_mode(egui::TextWrapMode::Extend),
+                egui::Label::new(
+                    egui::RichText::new(h.count_text())
+                        .color(on_hot.unwrap_or(ui.visuals().weak_text_color())),
+                )
+                .wrap_mode(egui::TextWrapMode::Extend),
             );
             if h.excluded {
                 egui::Frame::NONE
@@ -2084,8 +2087,12 @@ fn group_header(
                     .inner_margin(egui::Margin::symmetric(4, 0))
                     .show(ui, |ui| {
                         ui.add(
-                            egui::Label::new(egui::RichText::new("Excluded").small())
-                                .wrap_mode(egui::TextWrapMode::Extend),
+                            egui::Label::new(
+                                egui::RichText::new("Excluded")
+                                    .small()
+                                    .color(on_hot.unwrap_or(ui.visuals().text_color())),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend),
                         )
                     });
             }
