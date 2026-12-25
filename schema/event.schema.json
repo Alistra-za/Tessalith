@@ -2482,6 +2482,13 @@
     },
     {
       "properties": {
+        "copied_from": {
+          "description": "The earlier output whose file was copied instead of encoding this one again (Note RE); absent for an\nencode.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "kind": {
           "const": "file_done",
           "type": "string"
@@ -2574,6 +2581,12 @@
           "type": "integer"
         },
         "converted": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "copied": {
+          "description": "Of `converted`, outputs copied from an earlier output's file instead of encoded (Note RE). Absent when 0,\nand in older streams.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"

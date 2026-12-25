@@ -332,6 +332,7 @@ The lists can hold more files than the totals: a raw map no recipe used is under
 ```text
 ok    <input> -> <output>
 ok    <input> -> <output>  [VALIDATION FAILED]
+ok    <input> -> <output> (copied from <old output>)
 skip  <input>: <CODE> <reason>
 skip  <input>: up to date; checked in place: failed validation
 FAIL  <input> -> <output> at <Stage>: <error>
@@ -341,6 +342,7 @@ error <input>: <CODE> <message>
 info  <input>: <CODE> <message>
 done: N converted, N up to date, N skipped (N on purpose), N failed, N failed validation, N cancelled
 done: N converted, N up to date, N skipped (N on purpose), N failed, validation off, N cancelled
+done: N converted (N copied instead of encoded), N up to date, ...
 done: ..., N failed, N failed validation (complex types only), N cancelled
 done: ..., N failed, N failed validation, N checked in place (N failed), N cancelled
 done: ..., N cancelled, N kept from an older encode version (--ev re-encodes), N kept at a higher target
@@ -363,7 +365,8 @@ done: ..., N cancelled, N kept at a higher target
 
 | `done` counter | Counts |
 |---|---|
-| converted | Files encoded and written in this run. |
+| converted | Files written in this run, copied ones included. |
+| copied instead of encoded | Of converted: outputs that only got a new name ([when](Validation-and-Output.md#re-runs-and-if-changed)). Shown only when above 0. |
 | up to date | Outputs left alone by `if-changed`. |
 | skipped | Files not converted for any other reason: unresolved, blocked, duplicate output, DDS input, an existing output that isn't Tessalith's ([Not written](#not-written)), `--on-existing skip`, a pre-packed file replaced under `packing.prefer = "raw"` (`PACK-CONFLICT`), a generated file replaced by a real map (`GEN-REPLACED`). |
 | on purpose | The part of skipped you asked for: DDS inputs not opted in (`IN-DDS-SKIPPED`), `--on-existing skip`, `PACK-CONFLICT` and `GEN-REPLACED`. |
@@ -1012,10 +1015,10 @@ These don't stop the run and don't change the exit code. `sdc` prints them befor
 | `file_started` | none. |
 | `progress` | `stage`, `done`, `total`. |
 | `warning` | `code`, `severity`, `message`, `data`. |
-| `file_done` | `output`, `validation` (`passed`, `levels`, `min_mip_psnr_db`, `alpha`, `coverage`, `bc6h_peak_ratio`, `skipped`: present, as `true`, only when the output was not checked). |
+| `file_done` | `output`, `validation` (`passed`, `levels`, `min_mip_psnr_db`, `alpha`, `coverage`, `bc6h_peak_ratio`, `skipped`: present, as `true`, only when the output was not checked), `copied_from` (the older output this file was copied from; absent for an encode). <!-- D:RE5 --> |
 | `file_skipped` | `skip`, `code`, `reason`. |
 | `file_failed` | `stage`, `error`. |
-| `batch_done` | `converted`, `up_to_date`, `skipped`, `skipped_intentional`, `failed`, `validation_failed`, `checked`, `checked_failed`, `cancelled` (list of inputs), `not_written` (list of `path` and `reason`, sorted by path; absent when empty). <!-- D:LY6 --> |
+| `batch_done` | `converted`, `copied` (how many of `converted` were copied instead of encoded; absent when 0), `up_to_date`, `skipped`, `skipped_intentional`, `failed`, `validation_failed`, `checked`, `checked_failed`, `cancelled` (list of inputs), `not_written` (list of `path` and `reason`, sorted by path; absent when empty). <!-- D:LY6 --> |
 
 **With `--json`, read stderr too.** These are on stderr only: <!-- D:PT6 -->
 

@@ -79,6 +79,8 @@ With `[export] also`, a run without `--ev` after such a release keeps a PBR file
 
 The CPU is not on either list. BC7 and BC6H bytes differ between a CPU with AVX-512, one with AVX2 and an older one (which runs the SSE2 path). AVX-512 against AVX2, the one pair measured, is at equal quality (PSNR within 0.002 dB). They can also differ between an Intel and an AMD CPU on the same path, as they did on the AVX2 path and, for BC6H, the SSE2 path of the Intel CPUs tested. A file is not re-encoded because the CPU changed: move a project to another PC and only files that are stale for another reason are encoded again, so one output folder can hold files from several CPUs. Each record's `isa` says which ISPC path BC7 and BC6H encode on (BC1, BC3, BC4 and BC5 are encoded in Rust, with the same bytes on every CPU). <!-- D:HZ2,JC1 -->
 
+**A renamed file is copied, not encoded again.** Rename a source or a set, and the output under the new name has no file yet. If an earlier output in the same export folder was encoded from the same sources with the same settings and encoder version, Tessalith copies that file's bytes and records them for the new name. The old file stays where it is; delete it yourself if you no longer want it. Any doubt means a normal encode: the old file is gone, was changed by hand or is a link, or this run validates and the old file was never validated. `--on-existing overwrite` and `skip` never copy. The checks of the run still apply to a copy, so a validating run decodes the source again. <!-- D:RE1,RE2,RE4 -->
+
 In the GUI, **Re-encode every output** encodes every recorded output again: [Review and Export](GUI-Review-and-Export.md#encoding-every-output-again).
 
 ## Files Tessalith didn't write

@@ -171,6 +171,7 @@ fn paths_use_forward_slashes_and_every_kind_round_trips() {
         EventKind::FileDone {
             output: "a.dds".into(),
             validation: Default::default(),
+            copied_from: Some("b.dds".into()),
         },
         EventKind::FileSkipped {
             kind: SkipKind::Duplicate,
@@ -184,6 +185,7 @@ fn paths_use_forward_slashes_and_every_kind_round_trips() {
         },
         EventKind::BatchDone {
             converted: 1,
+            copied: 1,
             up_to_date: 2,
             skipped: 3,
             skipped_intentional: 1,

@@ -50,6 +50,8 @@ pub enum Row {
     RankedLists,
     /// `policy::glob_match_input`: hashes of the compiled-glob cache's map, one per operation (`CountingHasher`).
     GlobProbes,
+    /// `reuse::Donors::index`: indexes built over the manifest's records.
+    DonorBuilds,
     /// `discover::find`: walks of the inputs.
     Discoveries,
 }

@@ -566,6 +566,49 @@ fn recheck(
     }
 }
 
+/// Note RE: the bytes of the file at `path` below `root`, read once, while they hash to `sha256`. `None` for anything
+/// else: a missing or unreadable file, other bytes, a folder, and a path that leaves `root` or meets a link below it.
+/// Nothing is locked: a file written meanwhile only fails the hash.
+pub(crate) fn read_recorded(root: &Path, path: &Path, sha256: &str) -> Option<Vec<u8>> {
+    let below = path.strip_prefix(root).ok()?;
+    let mut at = root.to_path_buf();
+    for part in below.components() {
+        let std::path::Component::Normal(part) = part else {
+            return None;
+        };
+        at.push(part);
+        if link_at(&at).ok()? {
+            return None;
+        }
+    }
+    // Asked again of the handle that is read: the entry can become a link after the walk.
+    let mut file = open_unfollowed(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if is_link(&file, path).ok()? || !meta.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).ok()?);
+    file.read_to_end(&mut bytes).ok()?;
+    (sha256_hex(&bytes) == sha256).then_some(bytes)
+}
+
+/// The entry at `path` itself for reading, shared with everyone; a link there is not followed.
+#[cfg(windows)]
+fn open_unfollowed(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn open_unfollowed(path: &Path) -> io::Result<File> {
+    // shortcut: non-Windows follows a link made since the walk; Windows is the supported target.
+    File::open(path)
+}
+
 /// The entry at `path` itself (a link there is not followed; a junction opens too) for reading, shared with readers
 /// only.
 #[cfg(windows)]
