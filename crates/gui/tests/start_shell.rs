@@ -458,6 +458,27 @@ fn a_folder_removed_while_another_opens_stays_removed_after_cancel() {
     assert_eq!(saved, [there]);
 }
 
+/// Note RJ6: the same for the folder Cancel goes back to: it opens again and stays out of Recent. Catches an open that
+/// lists its folder whoever asked for it.
+#[test]
+fn a_previous_folder_removed_while_another_opens_is_not_listed_again() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, gone, there) = with_recent(d.path());
+    m.open_folder(there.clone());
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(m.settings.recent, [there.clone(), gone.clone()], "fixture");
+    let opening = d.path().join("new");
+    support::write_undecided_pngs(&opening, 12);
+    m.open_folder(opening);
+    assert!(m.can_cancel_open(), "fixture: the open is in flight");
+    m.remove_recent(&there);
+    m.cancel_open();
+    assert_eq!(m.root.as_ref(), Some(&there), "it is open again");
+    assert_eq!(m.settings.recent, std::slice::from_ref(&gone));
+    let saved = GuiSettings::load(&d.path().join("gui.toml")).0.recent;
+    assert_eq!(saved, [gone]);
+}
+
 /// Note RJ6: Cancel goes back without a look on the window's thread; a previous folder that has gone meanwhile is the
 /// plan's to report. Catches a look before going back.
 #[test]
@@ -607,9 +628,10 @@ fn the_start_screen_scrolls_in_the_smallest_window() {
     });
 }
 
-/// Notes RJ7, KG: a folder without textures and a closed NIF edit. The edit exports, and one that is not read yet keeps
-/// the buttons on, as the export reads it; without an export folder that is the reason, not the missing textures.
-/// Catches an empty-folder gate that counts only the edits ready to write.
+/// Notes RJ7, KG: a folder without textures and a closed NIF edit. The edit exports. One that can't be read turns Review's
+/// Export off with the scan's reason while nothing else would be written, and the header still opens Review; without an
+/// export folder that is the reason. Catches a gate that calls the edit nothing, one that lets an export write nothing,
+/// and an unread edit that holds back a JSON file.
 #[test]
 fn an_empty_folder_with_a_closed_nif_edit_exports_it() {
     use sdc_gui::model::meshes::nif_edit::{CLOSED_UNSCANNED, CLOSED_WAITS};
@@ -634,25 +656,48 @@ fn an_empty_folder_with_a_closed_nif_edit_exports_it() {
             Some("Resolve the conflicts first."),
             Err("Nothing to export".to_string()),
         ),
-        (Some(CLOSED_WAITS), Ok((0, 0))),
-        (Some(CLOSED_UNSCANNED), Ok((0, 0))),
+        (Some(CLOSED_WAITS), Err(CLOSED_WAITS.to_string())),
+        (Some(CLOSED_UNSCANNED), Err(CLOSED_UNSCANNED.to_string())),
         (None, Ok((0, 0))),
     ] {
         m.set_nif_review_rows(vec![row(blocked)]);
         assert_eq!(m.review_gate(), gate, "{blocked:?}");
     }
     let mut h = harness(m);
-    h.run_steps(4);
-    for name in [
-        "Review 0 files + 1 NIF edit…",
-        "Export 0 files + 1 NIF edit",
-    ] {
-        let b = h.get_by_role_and_label(egui::accesskit::Role::Button, name);
-        assert!(
-            !egui_kittest::kittest::NodeT::accesskit_node(&b).is_disabled(),
-            "{name}"
-        );
+    let export = egui::accesskit::Role::Button;
+    let on = |h: &Harness<'static, AppModel>, start: &str| {
+        let b = h.get_by(|n| n.role() == export && n.label().is_some_and(|l| l.starts_with(start)));
+        !egui_kittest::kittest::NodeT::accesskit_node(&b).is_disabled()
+    };
+    let unread = vec![row(Some(CLOSED_UNSCANNED))];
+    for (rows, review_export) in [(unread.clone(), false), (vec![row(None)], true)] {
+        h.state_mut().set_nif_review_rows(rows);
+        h.run_steps(4);
+        assert!(on(&h, "Review 0 files + 1 NIF edit"), "the header");
+        assert_eq!(on(&h, "Export 0 files"), review_export);
+        let said = h.query_all_by_label_contains(CLOSED_UNSCANNED).next();
+        assert_eq!(said.is_none(), review_export);
     }
+
+    // Beside another file the unread edit is only skipped.
+    let json = d.path().join("json");
+    std::fs::create_dir_all(&json).unwrap();
+    let sets =
+        "schema_version = 1\n[[sets]]\nid = \"a/snow\"\n[sets.cs_mato]\nedids = [\"SnowMat1P\"]\n";
+    std::fs::write(json.join("sdc-project.toml"), sets).unwrap();
+    let mut other = support::opened_as_the_app(json, d.path().join("export2"));
+    other.open_review();
+    other.set_nif_review_rows(unread.clone());
+    assert_eq!(other.review_gate(), Ok((0, 0)));
+    // With no project the edit is all there is.
+    let settings = GuiSettings {
+        export_folder: Some(d.path().join("export3")),
+        ..GuiSettings::default()
+    };
+    let mut none = AppModel::new(settings, None, support::session());
+    none.set_nif_review_rows(unread);
+    assert_eq!(none.review_gate(), Err(CLOSED_UNSCANNED.into()));
+
     let m = h.state_mut();
     m.export_from_review();
     assert!(m.wait_export_done_queued(Duration::from_secs(60)));

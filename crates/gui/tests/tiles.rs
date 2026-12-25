@@ -179,13 +179,16 @@ fn two_long_suffixes_stay_apart_on_the_tiles() {
     let d = tempfile::tempdir().unwrap();
     let base = "scan_0001_baked_from_highpoly";
     let names: Vec<String> = [
-        "normalmaterial",
-        "heightmaterial",
-        "normalmaterialfromsubstancepainter",
-        "heightmaterialfromsubstancepainter",
+        (base, "normalmaterial"),
+        (base, "heightmaterial"),
+        (base, "normalmaterialfromsubstancepainter"),
+        (base, "heightmaterialfromsubstancepainter"),
+        // A base of one letter has nothing to cut.
+        ("a", "materialfromsubstancepainternormal"),
+        ("a", "materialfromsubstancepainterheight"),
     ]
     .iter()
-    .map(|s| format!("{base}_{s}.png"))
+    .map(|(b, s)| format!("{b}_{s}.png"))
     .collect();
     let files: Vec<&str> = names.iter().map(String::as_str).collect();
     let h = harness(folder(d.path(), &files, &[]));
@@ -199,9 +202,9 @@ fn two_long_suffixes_stay_apart_on_the_tiles() {
         .collect();
     assert!(shown[0].ends_with("_normalmaterial.png"), "{shown:?}");
     assert!(shown[1].ends_with("_heightmaterial.png"), "{shown:?}");
-    assert!(shown
-        .iter()
-        .all(|s| s.starts_with('s') && s.ends_with(".png")));
+    assert!(shown[..4].iter().all(|s| s.starts_with('s')), "{shown:?}");
+    assert!(shown[4..].iter().all(|s| s.starts_with("a_")), "{shown:?}");
+    assert!(shown.iter().all(|s| s.ends_with(".png")), "{shown:?}");
     let apart: std::collections::BTreeSet<_> = shown.iter().collect();
-    assert_eq!(apart.len(), 4, "{shown:?}");
+    assert_eq!(apart.len(), 6, "{shown:?}");
 }

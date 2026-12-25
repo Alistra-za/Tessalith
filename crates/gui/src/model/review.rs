@@ -552,6 +552,31 @@ fn also_labels(also: &[ReviewWrite], unchosen: Option<&Path>) -> Vec<AlsoLabel> 
         .collect()
 }
 
+/// Which of the NIF rows an export would write or waits for, by why a row is blocked.
+#[derive(Debug, Default)]
+pub(super) struct NifDue {
+    /// One is not blocked.
+    written: bool,
+    /// One waits for an export folder.
+    no_folder: bool,
+    /// Why one can't be read yet (Note KG).
+    unread: Option<&'static str>,
+}
+
+impl NifDue {
+    fn of(rows: &[super::meshes::NifReviewRow]) -> Self {
+        use super::meshes::nif_edit::{CLOSED_UNSCANNED, CLOSED_WAITS};
+        let any = |why: Option<&str>| rows.iter().any(|r| r.blocked.as_deref() == why);
+        NifDue {
+            written: any(None),
+            no_folder: any(Some(NO_EXPORT_FOLDER)),
+            unread: [CLOSED_UNSCANNED, CLOSED_WAITS]
+                .into_iter()
+                .find(|why| any(Some(why))),
+        }
+    }
+}
+
 fn nif_edits(n: usize) -> String {
     counted(n, "NIF edit", "NIF edits")
 }
@@ -1536,7 +1561,7 @@ impl AppModel {
                 return Err("An export is running".into());
             }
             if !self.nif_rows_written() {
-                return Err("Open a folder first".into());
+                return Err(self.nif_due.unread.unwrap_or("Open a folder first").into());
             }
             if let Some(name) = unanswered().first() {
                 return Err(format!("Answer Keep or Overwrite for {name}"));
@@ -1547,14 +1572,11 @@ impl AppModel {
         if let Some(why) = self.toml_read_only_reason() {
             return Err(why);
         }
-        // Note KG: a NIF edit that only waits, to be read or for an export folder, is something to export.
-        let nif_due = || {
-            let no_folder =
-                |r: &super::meshes::NifReviewRow| r.blocked.as_deref() == Some(NO_EXPORT_FOLDER);
-            self.nif_rows_wait() || self.nif_rows.iter().any(no_folder)
-        };
-        if self.folder_empty() && !nif_due() && !self.json_due() {
-            return Err("Nothing to export".into());
+        // Note RJ7: an edit that only waits for an export folder gets that reason below; one that can't be read (Note
+        // KG) would leave the export with nothing to write.
+        let nif = &self.nif_due;
+        if self.folder_empty() && !nif.written && !nif.no_folder && !self.json_due() {
+            return Err(nif.unread.unwrap_or("Nothing to export").into());
         }
         // Note FB1: never write to a folder nobody chose (the `sdc-out` fallback is only a name).
         if self.export_folder_chosen().is_none() {
@@ -1629,6 +1651,7 @@ impl AppModel {
                 }
             }
             self.nif_rows_rev += 1;
+            self.nif_due = NifDue::of(&rows);
         }
         self.nif_rows = rows;
         self.nif_rows_approved.clear();
@@ -1640,15 +1663,12 @@ impl AppModel {
 
     /// Note FC14: a NIF edit Review's Export would write (a blocked one is skipped, so it keeps nothing waiting).
     pub(crate) fn nif_rows_written(&self) -> bool {
-        self.nif_rows.iter().any(|r| r.blocked.is_none())
+        self.nif_due.written
     }
 
     /// `nif_rows_written`, or one that is not read yet (Note KG), which only Review can tell.
     pub(super) fn nif_rows_wait(&self) -> bool {
-        use super::meshes::nif_edit::{CLOSED_UNSCANNED, CLOSED_WAITS};
-        let unread = [Some(CLOSED_WAITS), Some(CLOSED_UNSCANNED)];
-        self.nif_rows_written()
-            || (self.nif_rows.iter()).any(|r| unread.contains(&r.blocked.as_deref()))
+        self.nif_due.written || self.nif_due.unread.is_some()
     }
 
     /// Note FC5: Review's Keep (false) or Overwrite (true) for the NIF at `path`, for the file with hash `sha256`;

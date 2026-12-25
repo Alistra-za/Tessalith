@@ -37,14 +37,20 @@ fn blend(over: Color32, under: Color32) -> Color32 {
 /// The Sets pills that would show nothing: greyed by the owner's answer (Note HP4), though they stay clickable.
 const EMPTY_PILLS: [&str; 3] = ["Not ready 0", "Ready 0", "No JSON 0"];
 
+/// How the check badge's text starts. It is weak by the owner's ruling (CL5), in the dark theme 3.1:1 on a button's fill,
+/// and keeps that fill: one of its own draws the eye more than the warning beside it.
+const CHECK_BADGE: char = 'ⓘ';
+
 /// The painted texts under 4.5:1, with their colour and ground. Left out: a text whose middle is on a picture or on a
-/// control that is off, and the `EMPTY_PILLS`.
+/// control that is off, the `EMPTY_PILLS` and, in the dark theme, the
+/// `CHECK_BADGE`.
 fn unreadable(h: &Harness<'_, AppModel>) -> (usize, Vec<String>) {
     let off: Vec<Rect> = h
         .query_all_by(|n| n.is_disabled())
         .map(|n| n.rect())
         .collect();
-    let window = h.ctx.global_style().visuals.panel_fill;
+    let style = h.ctx.global_style();
+    let (window, dark) = (style.visuals.panel_fill, style.visuals.dark_mode);
     let mut grounds: Vec<(Rect, Option<Color32>)> = vec![];
     let (mut seen, mut bad) = (0, vec![]);
     let mut visit = |s: &Shape, clip: Rect| match s {
@@ -57,6 +63,7 @@ fn unreadable(h: &Harness<'_, AppModel>) -> (usize, Vec<String>) {
             if !clip.contains(middle)
                 || text.is_empty()
                 || EMPTY_PILLS.contains(&text)
+                || (dark && text.starts_with(CHECK_BADGE))
                 || off.iter().any(|r| r.contains(middle))
             {
                 return;
@@ -136,10 +143,10 @@ fn the_main_window_text_is_readable_in_both_themes() {
     }
 }
 
-/// Notes CL5, RJ9: the check badge's weak text and a pointed-at group heading are readable too. Catches the weak colour
-/// on the badge's own button fill, and on the fill a heading takes under the pointer.
+/// Note RJ9: a pointed-at group heading is readable too. Catches the weak colour on the fill a heading takes under the
+/// pointer.
 #[test]
-fn the_check_badge_and_a_hovered_group_are_readable_in_both_themes() {
+fn a_hovered_group_is_readable_in_both_themes() {
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let d = tempfile::tempdir().unwrap();
         let mut m = crate::checks::pbr_wall(d.path(), true, true);
@@ -159,12 +166,9 @@ fn the_check_badge_and_a_hovered_group_are_readable_in_both_themes() {
             .with_size(egui::vec2(1600.0, 1000.0))
             .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
         h.run_steps(6);
-        let badge = h.get_by_label("Check results: 1").rect();
-        assert!(support::painted_in(&h, badge).contains('ⓘ'), "fixture");
-        let mut bad = unreadable(&h).1;
         h.get_by_label_contains("Group Walls, 1 set").hover();
         h.run_steps(6);
-        bad.extend(unreadable(&h).1);
+        let mut bad = unreadable(&h).1;
         bad.sort();
         bad.dedup();
         assert!(bad.is_empty(), "{theme:?}:\n{}", bad.join("\n"));

@@ -364,8 +364,9 @@ fn cant_read(ui: &egui::Ui, box_: egui::Rect) {
 }
 
 /// `name` as it is when `fits` takes it, else cut in the middle: its start, `…`, then its last `_part` (without one, the
-/// last 8 characters) and the extension. A part with no room is cut in its own middle, so two suffixes that differ at
-/// either end stay apart; then the extension stands alone. A name with no room for even that comes back whole.
+/// last 8 characters) and the extension. A part with no room is cut in its own middle, after as much of the start as fits
+/// (the whole of a short one), so two suffixes that differ at either end stay apart; then the extension stands alone. A
+/// name with no room for even that comes back whole.
 fn cut_name(name: &str, fits: impl Fn(&str) -> bool) -> String {
     if fits(name) {
         return name.to_string();
@@ -383,13 +384,14 @@ fn cut_name(name: &str, fits: impl Fn(&str) -> bool) -> String {
         let (a, b) = (&suffix[..=n], &suffix[suffix.len() - n..]);
         a.iter().chain(&['…']).chain(b).collect::<String>()
     });
-    let tails = std::iter::once((part, name[part..dot].to_string()))
-        .chain(cut_suffix.map(|s| (part, s)))
-        .chain(std::iter::once((dot, String::new())));
-    for (head, tail) in tails {
+    let tails = std::iter::once((part, name[part..dot].to_string(), false))
+        .chain(cut_suffix.map(|s| (part, s, true)))
+        .chain(std::iter::once((dot, String::new(), false)));
+    for (head, tail, whole) in tails {
         let cuts = name[..head].char_indices().skip(1).map(|(i, _)| i);
         let fit = cuts
             .map(|i| format!("{}…{tail}{ext}", &name[..i]))
+            .chain(whole.then(|| format!("{}{tail}{ext}", &name[..head])))
             .take_while(|s| fits(s))
             .last();
         if let Some(s) = fit {
@@ -680,12 +682,12 @@ pub fn textures(ui: &mut egui::Ui, model: &mut AppModel, thumbs: &mut ThumbCache
                     w("Textures", egui::TextStyle::Heading) + gap + w(&text, egui::TextStyle::Body);
                 if n > 0 {
                     let shown = if both <= ui.available_width() {
-                        text.clone()
+                        egui::RichText::new(&text)
                     } else {
-                        n.to_string()
+                        // Underlined, or a bare number doesn't look like a link.
+                        egui::RichText::new(n.to_string()).underline()
                     };
-                    let color = ui.visuals().warn_fg_color;
-                    let link = ui.link(egui::RichText::new(shown).color(color));
+                    let link = ui.link(shown.color(ui.visuals().warn_fg_color));
                     link.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &text));
                     open_undecided = link.clicked();
                 }

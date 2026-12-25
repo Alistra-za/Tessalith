@@ -880,9 +880,11 @@ fn check_badge(
         return;
     }
     let (n, text) = check_badge_text(checks);
-    // Notes CL5, RJ9: the weak colour is under 4.5:1 on the card and on a button, so the badge has the window's ground.
-    let (weak, ground) = (ui.visuals().weak_text_color(), ui.visuals().panel_fill);
-    let r = ui.add(egui::Button::new(egui::RichText::new(text).small().color(weak)).fill(ground));
+    // Notes CL5, RJ9: under 4.5:1 in the dark theme; a fill of its own would draw the eye more than a warning.
+    let weak = ui.visuals().weak_text_color();
+    let r = ui.add(egui::Button::new(
+        egui::RichText::new(text).small().color(weak),
+    ));
     r.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::Role::Button,

@@ -1337,7 +1337,18 @@ fn the_textures_title_is_whole_in_the_smallest_window() {
     let n = h.state().undecided();
     let name = format!("{n} undecided");
     let link = h.get_by_role_and_label(egui::accesskit::Role::Link, &name);
-    assert_eq!(support::painted_in(&h, link.rect()), n.to_string());
+    let painted: Vec<_> = support::shapes(&h)
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) if link.rect().contains(t.visual_bounding_rect().center()) => {
+                let underline = t.galley.job.sections[0].format.underline;
+                Some((t.galley.job.text.clone(), underline != egui::Stroke::NONE))
+            }
+            _ => None,
+        })
+        .collect();
+    // Underlined, or a bare number doesn't look like a link.
+    assert_eq!(painted, [(n.to_string(), true)]);
     link.click();
     h.run_steps(3);
     assert_eq!(

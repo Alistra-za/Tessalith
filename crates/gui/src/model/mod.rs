@@ -1313,6 +1313,8 @@ pub struct AppModel {
     /// E7 (ruling 3c-49): moves whenever `set_nif_review_rows` hands over rows that differ (a path, a block, a foreign
     /// file or an answer), so `review_writes`' key compares a number, not the rows.
     nif_rows_rev: u64,
+    /// What the gates ask of `nif_rows` each frame, taken when the rows change.
+    nif_due: review::NifDue,
     /// Note IV: `MeshesModel::nif_edit_rev`, handed over with the rows (`take_nif_review`) and before each poll.
     pub(crate) nif_edit_rev: Option<u64>,
     /// `MeshesModel::nif_edit_revs`, handed over with the rows.
@@ -1816,6 +1818,7 @@ impl AppModel {
             #[cfg(feature = "test-hooks")]
             review_writes_probe: Default::default(),
             nif_rows_rev: 0,
+            nif_due: Default::default(),
             nif_edit_rev: None,
             nif_row_revs: vec![],
             rename_cache: Default::default(),
@@ -2022,6 +2025,12 @@ impl AppModel {
     }
 
     pub fn open_folder(&mut self, root: PathBuf) {
+        self.open_folder_listed(root, true);
+    }
+
+    /// `open_folder`; `list` puts `root` first in Recent. Cancel goes back without it: it has put Recent back itself,
+    /// and the user may have removed that folder since (Note RJ6).
+    fn open_folder_listed(&mut self, root: PathBuf, list: bool) {
         self.recent.opened(&root);
         self.drop_queued_overwrite(dropped::FOLDER);
         self.next_step_pending = true;
@@ -2113,8 +2122,10 @@ impl AppModel {
         self.reset_fuzz_switch();
         self.refresh_banner();
         let recent = self.settings.recent.clone();
-        self.settings.push_recent(root.clone());
-        self.save_settings();
+        if list {
+            self.settings.push_recent(root.clone());
+            self.save_settings();
+        }
         let previous = self.root.replace(root);
         // A second open while the first is still planning goes back to the folder before both.
         if !(self.opening.is_some() && self.planning.is_some()) {
@@ -2830,7 +2841,7 @@ impl AppModel {
         self.save_settings();
         match previous {
             Some(previous) => {
-                self.open_folder(previous);
+                self.open_folder_listed(previous, false);
                 // Going back is not an open the user can cancel.
                 self.opening = None;
                 // Note FC12 (supersedes AG92's reset): the folder comes back with its undo history and selection. Its
