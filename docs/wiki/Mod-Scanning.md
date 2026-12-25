@@ -61,7 +61,7 @@ The NIFs column names the scan behind the list, for example “Scan data last wr
 
 ### Mesh detail
 
-Select a mesh to see its copy (**In game**, or **Source** for a PGPatcher-patched one), the **Plugin overrides** (every winning plugin record that uses it) and what overrides it. **Edit** opens it for editing ([Editing a NIF](GUI-NIF-Edit.md)); it is off for a file that could not be read, and the red **Problem** line says why.
+Select a mesh to see its copy (**In game**, or **Source** for a PGPatcher-patched one), the **Plugin overrides** (every winning plugin record that uses it) and what overrides it. **Edit** opens it for editing ([Editing a NIF](GUI-NIF-Edit.md)); it is off when the file it would open could not be read. Hover it for the reason.
 
 ### Shape cards
 

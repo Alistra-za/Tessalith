@@ -12302,6 +12302,49 @@ fn a_colours_three_numbers_stay_on_one_line() {
     }
 }
 
+/// Note KF: with a row wider than the panel the fields scroll sideways; the numbers keep their place under the swatch.
+#[test]
+fn scrolling_sideways_moves_no_colour_number_to_another_line() {
+    let (m, _) = specular_scene([0.65098, 0.65098, 0.65098]);
+    let mut h = view(m);
+    drag_edit_panel_to(&h.ctx, 300.0);
+    h.run_steps(4);
+    open_flags(&mut h);
+    h.get_by_label("Specular colour R").scroll_to_me();
+    h.run_steps(12);
+    let at = |h: &Harness<'static, MeshesModel>| {
+        let swatch = h
+            .get_by_role_and_label(AkRole::ColorWell, "Specular colour")
+            .rect();
+        (
+            swatch.min,
+            h.get_by_label("Specular colour R").rect().min - swatch.min,
+        )
+    };
+    let (start, place) = at(&h);
+    let panel = support::panel(&h.ctx, "meshes-edit");
+    h.event(egui::Event::PointerMoved(egui::pos2(
+        panel.center().x,
+        start.y,
+    )));
+    for _ in 0..4 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-20.0, 0.0),
+            source: egui::MouseWheelSource::Wheel,
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        });
+        h.run_steps(12);
+        let (now, after) = at(&h);
+        assert!(
+            (after - place).length() < 1.0,
+            "{place:?} became {after:?} at {now:?}"
+        );
+    }
+    assert!(at(&h).0.x < start.x - 20.0, "the fixture scrolls sideways");
+}
+
 /// Note KF: PGPatcher's copy of a mesh can't be read, but its source can: In game has no 3D frame, and Edit, which
 /// opens the source, stays on.
 #[test]

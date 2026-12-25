@@ -1180,12 +1180,7 @@ fn detail_head(ui: &mut egui::Ui, m: &mut MeshesModel, row: Option<&NifRow>) {
     {
         let editing = m.edit.is_some();
         let mut toggle = false;
-        let off = (!editing && m.edit_unreadable()).then(|| {
-            let why = row
-                .and_then(|n| n.problem.as_deref())
-                .unwrap_or("see Scan details");
-            format!("This file could not be read, so it can't be edited: {why}")
-        });
+        let off = m.edit_unreadable().filter(|_| !editing).map(str::to_owned);
         egui::Sides::new().shrink_left().truncate().show(
             ui,
             |ui| {

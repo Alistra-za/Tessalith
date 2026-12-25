@@ -1437,8 +1437,10 @@ fn the_search_ignores_the_case_of_accented_letters() {
     assert_eq!(rows_of(&mut m), [row("meshes/x.nif", "A")]);
     // Typed without an accent, against a letter whose lower case starts with a plain one.
     m.winners = Arc::new(vec![(nif(1, "meshes/İstanbul/a.nif"), "A".to_string())]);
-    m.search = "ist".into();
-    assert_eq!(rows_of(&mut m).len(), 1);
+    for typed in ["ist", "İST", "istanbul/a"] {
+        m.search = typed.into();
+        assert_eq!(rows_of(&mut m).len(), 1, "{typed}");
+    }
 }
 
 /// Note KF: large counts have separators, in the scan line and over the list.
@@ -1534,6 +1536,27 @@ fn a_valid_instance_clears_the_message_about_the_wrong_folder() {
     assert!(m.error.is_some());
     m.choose_instance(right.path().to_path_buf());
     assert_eq!(m.error, None);
+    // An error about something else stays.
+    m.error = Some("Scan database: it could not be opened".into());
+    m.choose_instance(right.path().to_path_buf());
+    assert!(m.error.is_some());
+}
+
+/// Note KF: after an unfinished scan the store has its mods disabled; another export folder must not turn Edit on.
+#[test]
+fn edit_stays_off_for_an_unreadable_nif_after_an_unfinished_scan() {
+    let (d, mut m) = scanned_with(Some(b"not a nif"));
+    let hit = (m.winners.iter()).find(|(n, _)| n.path == "meshes/tree/oak.nif");
+    let id = hit.unwrap().0.copy_id;
+    m.select_nif(id);
+    assert!(m.edit_unreadable().is_some());
+    let s = modscan::store::Store::open(&d.path().join("scan.db")).unwrap();
+    s.conn()
+        .execute("UPDATE origin SET enabled = 0", [])
+        .unwrap();
+    m.set_scanning_for_test(true);
+    m.set_nif_export_root(Some(d.path().join("out")));
+    assert!(m.edit_unreadable().is_some(), "the last answer stands");
 }
 
 /// Note KF: a problem that is not a failed read (a texture set with too many slots) keeps Edit and the 3D view.
@@ -1580,6 +1603,11 @@ fn an_unreadable_nif_has_no_edit_and_no_empty_3d_frame() {
     assert!(
         !says.contains("Edit this NIF"),
         "what the enabled button says: {says}"
+    );
+    let off = h.state().edit_unreadable().expect("a reason");
+    assert!(
+        off.starts_with("The copy in ") && off.ends_with(&why),
+        "{off}"
     );
     h.get_by_label(&format!("Problem: {why}"));
     assert!(h.query_by_label("View ▾").is_none(), "no 3D controls");

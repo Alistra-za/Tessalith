@@ -240,7 +240,8 @@ fn color(
     let numbers = 3.0 * number.max(ui.spacing().interact_size.x) + 2.0 * gap;
     // The width in sight, as `fit_width` has it: another row can make the scrolled content wider than the panel.
     let right = ui.max_rect().right().min(ui.clip_rect().right()) - gap;
-    let room = right - ui.cursor().left();
+    // Scrolled sideways, the row starts left of what is in sight.
+    let room = right - ui.cursor().left().max(ui.clip_rect().left());
     let one_line = LABEL_W + ui.spacing().interact_size.x + 2.0 * gap + numbers <= room;
     ui.horizontal_wrapped(|ui| {
         // The line ends only at `end_row`, never because a number got longer.
