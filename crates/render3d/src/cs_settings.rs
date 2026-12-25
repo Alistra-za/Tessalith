@@ -38,6 +38,8 @@ pub const PREVIEW_FEATURES: &[(&str, &str)] = &[
     // No master switch (Features/DynamicCubemaps.ini has only [Info]): loaded means on. Lighting and the deferred
     // composite get it together (D5 R1).
     ("DynamicCubemaps", "DYNAMIC_CUBEMAPS"),
+    // As in CS every shader gets it; only the skin code reads it (Note KL).
+    ("SubsurfaceScattering", "SSS"),
 ];
 
 /// The `Shaders/Features/*.ini` stems of the pinned CS (2.1.3): every feature counts as loaded in the

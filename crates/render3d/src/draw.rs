@@ -33,6 +33,29 @@ pub struct Cb {
     pub dirty: bool,
 }
 
+/// A compute pass's cbuffers for this frame, uploaded: the static block, the feature values, the lights and the camera,
+/// with the identity as its world ([`crate::Composite::write_frame`]).
+pub(crate) fn write_cbs(
+    gpu: &Gpu,
+    cbs: &mut [Cb],
+    f: &FrameInputs,
+    feature_values: &[(String, Vec<f64>)],
+) {
+    const IDENT: Mat3x4 = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    let world = world_rows(f.view, &IDENT);
+    for cb in cbs {
+        write_static(&mut cb.writer, feature_values);
+        cb.fields.write_lights(&mut cb.writer, f.lights);
+        cb.fields.write_point(&mut cb.writer, f.point);
+        cb.fields.write_view(&mut cb.writer, f.view_values, &world);
+        upload(gpu, cb);
+    }
+}
+
 /// One zero-initialised [`Cb`] per reflected cbuffer, scene fields resolved, marked dirty.
 pub fn cbuffers(gpu: &Gpu, r: &Reflection) -> Result<Vec<Cb>, String> {
     r.cbuffers

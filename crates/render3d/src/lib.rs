@@ -27,6 +27,7 @@ pub mod replay;
 pub mod scene;
 pub mod shadow;
 pub mod source;
+mod sss;
 pub mod textures;
 
 pub use builtin::{builtin_mesh, Builtin};
@@ -517,6 +518,9 @@ pub struct Renderer {
     /// CS's GPU env prefilter (Note GM1) and the defines it was built for; Err = it does not build from these shaders
     /// (the CPU [`hdri::specular_chain`] runs instead). Rebuilt with the composite's defines.
     prefilter: Option<(Vec<String>, Result<composite::Prefilter, String>)>,
+    /// The skin blur and the defines it was built for; None in it = it does not build from these shaders (said once),
+    /// and skin draws without it.
+    sss: Option<(Vec<String>, Option<sss::Sss>)>,
     /// Env cube builds (test hook).
     #[cfg(feature = "test-hooks")]
     env_builds: usize,
@@ -721,6 +725,7 @@ impl Renderer {
             composite_builds: 0,
             env: None,
             prefilter: None,
+            sss: None,
             #[cfg(feature = "test-hooks")]
             env_builds: 0,
             env_size: hdri::ENV_SIZE,
@@ -3008,6 +3013,29 @@ impl Renderer {
                 }
             }
         }
+        let skin = deferred_frame
+            && self.debug == DebugOutput::Lit
+            && self.features.iter().any(|f| f == "SSS")
+            && self.draw_order.iter().any(|id| {
+                self.shapes
+                    .get(id)
+                    .and_then(|s| s.draw.as_ref())
+                    .is_some_and(|d| d.deferred && matches!(d.built.shader_type, 4 | 5))
+            });
+        if skin {
+            let defines = self.composite_defines();
+            if self.sss.as_ref().is_none_or(|s| s.0 != defines) {
+                let s = match sss::Sss::new(&self.gpu, &self.sources, &defines, &self.cache_dir) {
+                    Ok(s) => Some(s),
+                    Err(e) if e.starts_with(device::DEVICE_REMOVED) => return Err(e),
+                    Err(e) => {
+                        eprintln!("render3d: skin without subsurface scattering: {e}");
+                        None
+                    }
+                };
+                self.sss = Some((defines, s));
+            }
+        }
         let view = View::new(&scene.camera, self.bounds, w, h);
         // Taken, so a failed frame leaves "unknown" and the next one writes everything.
         let (lights_changed, view_changed) = match self.last_frame.take() {
@@ -3169,6 +3197,14 @@ impl Renderer {
                         continue;
                     }
                     ctx.OMSetRenderTargets(None, &target.dsv);
+                }
+                if pass == Some(true) && skin {
+                    if let Some((_, Some(b))) = self.sss.as_mut() {
+                        let settings = (&self.settings, self.settings_rev, self.features_on);
+                        b.draw(gpu, target, &inputs, view.proj[0][0], settings)?;
+                        ctx.OMSetRenderTargets(Some(&[Some(target.rtv.clone())]), &target.dsv);
+                        bound_all = false;
+                    }
                 }
                 if pass == Some(true) && target.deferred() && self.debug == DebugOutput::Lit {
                     if let Some(c) = self.composite.as_mut() {

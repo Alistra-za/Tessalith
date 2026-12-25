@@ -81,7 +81,8 @@ fn bundled_defaults_give_the_expected_defines() {
             "DYNAMIC_CUBEMAPS",
             "ENABLE_LL",
             "EXTENDED_MATERIALS",
-            "EXTENDED_TRANSLUCENCY"
+            "EXTENDED_TRANSLUCENCY",
+            "SSS"
         ]
     );
     assert!(linear_lighting_on(s, false, true));
@@ -150,7 +151,8 @@ fn preview_defines_follow_loaded_and_switches() {
             "CS_SKIN",
             "DYNAMIC_CUBEMAPS",
             "EXTENDED_MATERIALS",
-            "EXTENDED_TRANSLUCENCY"
+            "EXTENDED_TRANSLUCENCY",
+            "SSS"
         ]
     );
     let ll_off = from_json(serde_json::json!({"Linear Lighting": {"enableLinearLighting": 0}}));

@@ -18,8 +18,8 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_UNORDERED_ACCESS_VIEW_DESC_0, D3D11_USAGE_DEFAULT, D3D11_USAGE_IMMUTABLE,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM,
-    DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 
 /// The Lighting.hlsl register a NIF texture-set slot (0-based) is bound to, or `None` when this
@@ -197,11 +197,14 @@ fn create_texture(
     init: &[D3D11_SUBRESOURCE_DATA],
 ) -> Result<ID3D11Texture2D, String> {
     let mut t = None;
-    // SAFETY: `init` holds `MipLevels × ArraySize` entries whose pointers reference memory that outlives the
+    // SAFETY: `init` is empty (no data) or holds `MipLevels × ArraySize` entries whose pointers reference memory that outlives the
     // call (the caller's byte buffers).
     unsafe {
-        gpu.device
-            .CreateTexture2D(desc, Some(init.as_ptr()), Some(&mut t))
+        gpu.device.CreateTexture2D(
+            desc,
+            (!init.is_empty()).then_some(init.as_ptr()),
+            Some(&mut t),
+        )
     }
     .map_err(|e| gpu.fail("CreateTexture2D", e))?;
     t.ok_or_else(|| "CreateTexture2D returned no texture".to_string())
@@ -417,6 +420,30 @@ pub fn cube_rw(
     let t = create_texture(gpu, &d, &init)?;
     let v = srv_from(gpu, &t.clone().into(), &view_cube(format, mips))?;
     Ok((t, v))
+}
+
+/// An uninitialised RGBA16F texture a compute pass writes and a later one reads.
+pub fn rgba16f_rw(
+    gpu: &Gpu,
+    w: u32,
+    h: u32,
+) -> Result<(ID3D11ShaderResourceView, ID3D11UnorderedAccessView), String> {
+    let f = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    let mut d = tex_desc(w, h, 1, 1, f);
+    d.Usage = D3D11_USAGE_DEFAULT;
+    d.BindFlags |= D3D11_BIND_UNORDERED_ACCESS.0 as u32;
+    let t = create_texture(gpu, &d, &[])?;
+    let mut uav = None;
+    // SAFETY: `t` belongs to `gpu.device`; the out-pointer is a local.
+    unsafe {
+        gpu.device
+            .CreateUnorderedAccessView(&t, None, Some(&mut uav))
+    }
+    .map_err(|e| gpu.fail("CreateUnorderedAccessView", e))?;
+    Ok((
+        srv_from(gpu, &t.into(), &view_2d(f, 1))?,
+        uav.ok_or("CreateUnorderedAccessView returned no view")?,
+    ))
 }
 
 /// A `RWTexture2DArray` view of level `mip` of every slice of `t`.
