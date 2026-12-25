@@ -2080,6 +2080,16 @@ impl Store {
             .optional()?)
     }
 
+    /// Whether the scan could not read copy `copy_id` at all: not a NIF, not Skyrim's, or broken. A copy with a smaller
+    /// problem (`PARSE_PARTIAL`) was read.
+    pub fn unreadable(&self, copy_id: i64) -> Result<bool, ScanError> {
+        let sql = "SELECT parse_status FROM nif_copy WHERE id = ?1";
+        let status: Option<i32> = (self.conn)
+            .query_row(sql, [copy_id], |r| r.get(0))
+            .optional()?;
+        Ok(status.is_some_and(|s| s >= PARSE_NOT_SKYRIM))
+    }
+
     /// The source copy (`nif_copy.source_copy_id`) of derived copy `copy_id`, `None` when the copy is missing or
     /// has none (Note IU).
     pub fn source_copy_of(&self, copy_id: i64) -> Result<Option<i64>, ScanError> {

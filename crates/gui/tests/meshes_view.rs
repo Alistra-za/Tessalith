@@ -1425,7 +1425,7 @@ fn the_search_ignores_the_case_of_accented_letters() {
     let rows = [("meshes/Ünï/ä.nif", "Żółw"), ("meshes/x.nif", "A")];
     let rows = rows.iter().zip(1..);
     m.winners = Arc::new(rows.map(|((p, o), i)| (nif(i, p), o.to_string())).collect());
-    for typed in ["ÜNÏ", "ünï", "ŻÓŁW", "żółw", "Ä.NIF"] {
+    for typed in ["ÜNÏ", "ünï", "ŻÓŁW", "żółw", "Ä.NIF", "ï/ä.nif"] {
         m.search = typed.into();
         assert_eq!(
             rows_of(&mut m),
@@ -1435,6 +1435,10 @@ fn the_search_ignores_the_case_of_accented_letters() {
     }
     m.search = "X.NIF".into();
     assert_eq!(rows_of(&mut m), [row("meshes/x.nif", "A")]);
+    // Typed without an accent, against a letter whose lower case starts with a plain one.
+    m.winners = Arc::new(vec![(nif(1, "meshes/İstanbul/a.nif"), "A".to_string())]);
+    m.search = "ist".into();
+    assert_eq!(rows_of(&mut m).len(), 1);
 }
 
 /// Note KF: large counts have separators, in the scan line and over the list.
@@ -1488,6 +1492,75 @@ fn the_scan_line_starts_with_its_date() {
     );
 }
 
+/// Note KF: the way back keeps the picked mod, and a This project pill that is not on show stays as it was.
+#[test]
+fn clearing_the_filters_keeps_the_picked_mod_and_a_hidden_project_pill() {
+    let (_d, mut m) = scanned();
+    let a = m.mods.iter().find(|r| r.name == "A").unwrap().id;
+    m.select_mod(a);
+    m.search = "no such mesh".into();
+    m.project_on = true;
+    m.tex_filter = Some(("textures/a.dds".into(), Some(Arc::default())));
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("Clear search and filters").click();
+    h.run();
+    let m = h.state();
+    assert_eq!((m.selected_mod, m.search.as_str()), (Some(a), ""));
+    assert!(m.tex_filter.is_none(), "the texture chip is a filter too");
+    assert!(m.project_on, "no pill was on show");
+}
+
+/// Note KF: with no losing copy, Overridden lists nothing and says so.
+#[test]
+fn an_empty_overridden_list_says_so_too() {
+    let mut m = model_with(None);
+    m.selected_mod = None;
+    m.winners = Arc::new(vec![(nif(1, "meshes/a.nif"), "A".to_string())]);
+    m.filter = NifFilter::Overridden;
+    let mut h = tree_view(m);
+    h.get_by_label("No mesh matches the search and the filters.");
+    h.get_by_label("Clear search and filters").click();
+    h.run();
+    h.get_by_label("meshes/a.nif");
+}
+
+/// Note KF: a valid choice takes the message about the wrong folder away.
+#[test]
+fn a_valid_instance_clears_the_message_about_the_wrong_folder() {
+    let (wrong, right) = (tempfile::tempdir().unwrap(), instance("+A\n"));
+    let mut m = MeshesModel::empty();
+    m.choose_instance(wrong.path().to_path_buf());
+    assert!(m.error.is_some());
+    m.choose_instance(right.path().to_path_buf());
+    assert_eq!(m.error, None);
+}
+
+/// Note KF: a problem that is not a failed read (a texture set with too many slots) keeps Edit and the 3D view.
+#[test]
+fn a_readable_nif_with_a_problem_keeps_edit() {
+    use builder::scenes;
+    let slots: Vec<String> = (0..11).map(|i| format!("textures\\t{i}.dds")).collect();
+    let slots: Vec<&str> = slots.iter().map(String::as_str).collect();
+    let mut n = builder::Nif::new(100);
+    let a = n.string("A");
+    n.block("BSTriShape", scenes::bstri_named(a, 1, -1));
+    n.block("BSLightingShaderProperty", scenes::lsp(0, 2));
+    n.block("BSShaderTextureSet", scenes::texset(&slots));
+    let (_d, mut m) = scanned_with(Some(&n.bytes()));
+    let hit = m
+        .winners
+        .iter()
+        .find(|(n, _)| n.path == "meshes/tree/oak.nif");
+    let row = hit.unwrap().0.clone();
+    assert!(row.problem.is_some(), "the fixture has a problem");
+    m.select_nif(row.copy_id);
+    let mut h = harness(m);
+    h.run_steps(4);
+    assert!(!h.get_by_label("Edit").accesskit_node().is_disabled());
+    h.get_by_label("View ▾");
+}
+
 /// Note KF: a file that could not be read offers neither Edit nor an empty 3D frame, and says why.
 #[test]
 fn an_unreadable_nif_has_no_edit_and_no_empty_3d_frame() {
@@ -1501,7 +1574,13 @@ fn an_unreadable_nif_has_no_edit_and_no_empty_3d_frame() {
     m.select_nif(bad.copy_id);
     let mut h = harness(m);
     h.run_steps(4);
-    assert!(h.get_by_label("Edit").accesskit_node().is_disabled());
+    let edit = h.get_by_label("Edit").accesskit_node();
+    assert!(edit.is_disabled());
+    let says = edit.description().unwrap_or_default();
+    assert!(
+        !says.contains("Edit this NIF"),
+        "what the enabled button says: {says}"
+    );
     h.get_by_label(&format!("Problem: {why}"));
     assert!(h.query_by_label("View ▾").is_none(), "no 3D controls");
     let good = row(h.state(), "meshes/rock.nif").copy_id;
@@ -1537,7 +1616,7 @@ fn the_visible_list_is_rebuilt_only_when_an_input_changes() {
     m.winners = Arc::new(rows.collect());
     let mut h = harness(m);
     h.run();
-    h.get_by_label_contains("10000 of 10000 NIFs");
+    h.get_by_label_contains("10,000 of 10,000 NIFs");
     let builds = |h: &Harness<'static, MeshesModel>| h.state().row_builds;
     let before = builds(&h);
     h.run_steps(3);
@@ -1546,7 +1625,7 @@ fn the_visible_list_is_rebuilt_only_when_an_input_changes() {
     h.state_mut().search = "m/0001".into();
     h.run_steps(3);
     assert_eq!(builds(&h), before + 1, "the search");
-    h.get_by_label_contains("10 of 10000 NIFs");
+    h.get_by_label_contains("10 of 10,000 NIFs");
     h.state_mut().filter = NifFilter::Problems;
     h.run_steps(3);
     assert_eq!(builds(&h), before + 2, "a chip");
@@ -1559,7 +1638,7 @@ fn the_visible_list_is_rebuilt_only_when_an_input_changes() {
         before + 3,
         "the chip back and the texture chip: one frame"
     );
-    h.get_by_label("1 of 10000 NIFs");
+    h.get_by_label("1 of 10,000 NIFs");
     let rows = (*h.state().winners).clone();
     h.state_mut().winners = Arc::new(rows);
     h.run_steps(3);
@@ -2728,18 +2807,6 @@ fn a_scan_that_stops_before_begin_scan_keeps_the_store_settled() {
             "Busy is not an untouched store"
         );
     }
-}
-#[test]
-fn the_path_filter_folds_ascii_only_like_stored_paths() {
-    let mut m = model_with(None);
-    m.nifs = Arc::new(vec![
-        nif(1, "meshes/Éclair/a.nif"),
-        nif(2, "meshes/eclair/b.nif"),
-    ]);
-    m.search = "Éclair".into();
-    assert_eq!(*m.visible_nifs(), [0]);
-    m.search = "éclair".into();
-    assert!(m.visible_nifs().is_empty(), "É and é are different paths");
 }
 
 // ---- Note GH3 (review D9): the This project pill ----

@@ -1733,6 +1733,9 @@ fn a_long_folder_keeps_its_last_part() {
             _ => false,
         });
         assert!(shown, "{end} is cut off");
+        let folder = format!("{base}\\{end}");
+        let cells = row_cells(&h, &format!("{folder}\\a.dds"));
+        assert_eq!(cells[0], folder, "the whole folder is the cell's name");
     }
 }
 

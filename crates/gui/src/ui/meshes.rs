@@ -561,7 +561,7 @@ pub(super) fn fit_cached(
     // The layout runs outside the data lock: it takes the context's own.
     let kept = ui.data_mut(|d| {
         let c = d.get_temp_mut_or_insert_with(id, FitCache::default);
-        if c.stamp.as_ref() != Some(&stamp) || c.fits.len() >= FIT_CACHE_MAX {
+        if c.stamp.as_ref() != Some(&stamp) {
             c.fits.clear();
             c.stamp = Some(stamp);
         }
@@ -571,6 +571,9 @@ pub(super) fn fit_cached(
         let fit: Arc<str> = fit_middle(ui, text, font, width).into();
         ui.data_mut(|d| {
             let c = d.get_temp_mut_or_insert_with(id, FitCache::default);
+            if c.fits.len() >= FIT_CACHE_MAX {
+                c.fits.clear();
+            }
             c.fits.insert(text.to_owned(), fit.clone());
         });
         fit
@@ -778,12 +781,13 @@ fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) {
             counted(m.listed(), "NIF", "NIFs")
         )
     });
-    if visible.is_empty() && m.listed() > 0 {
+    if visible.is_empty() && m.has_rows() {
         ui.label("No mesh matches the search and the filters.");
         if ui.button("Clear search and filters").clicked() {
             m.search.clear();
             m.filter = crate::model::meshes::NifFilter::All;
-            m.project_on = false;
+            // Only a pill on show was filtering.
+            m.project_on &= project.is_none();
             m.set_tex_filter(None);
         }
         return;
@@ -1098,17 +1102,17 @@ fn detail(ui: &mut egui::Ui, m: &mut MeshesModel) {
         ui.centered_and_justified(|ui| ui.label("Select a NIF."));
         return;
     }
-    // A file that could not be read: its problem stands over the frame's place, no empty 3D view (Note KF).
-    if m.edit.is_none() && row.as_ref().is_some_and(|n| unreadable(m, n)) {
-        detail_head(ui, m, row.as_ref());
-        return;
-    }
     // B-P33: non-finite controller times get no clock and no slider, only a line.
     let invalid = m.edit.as_ref().is_some_and(|e| e.anim_invalid());
     // No clock controls In game (simulated): the clock is paused there (F21).
     let anim = m.v3.nif_view && m.view_source && (m.v3.clock.is_some() || invalid);
     // Note GH6 (N6): the lines above the 3D view scroll when the window is short, so the frame keeps its minimum.
-    let cap = head_cap(ui, anim);
+    // A copy the scan could not read has no 3D frame: its problem stands there instead (Note KF).
+    let unreadable = m.edit.is_none() && m.shown_unreadable();
+    let cap = match unreadable {
+        true => ui.available_height(),
+        false => head_cap(ui, anim),
+    };
     ui.scope(|ui| {
         ui.spacing_mut().scroll = crate::look::thin_scroll();
         egui::ScrollArea::vertical()
@@ -1117,6 +1121,9 @@ fn detail(ui: &mut egui::Ui, m: &mut MeshesModel) {
             .auto_shrink([false, true])
             .show(ui, |ui| detail_head(ui, m, row.as_ref()));
     });
+    if unreadable {
+        return;
+    }
     // v2 B3: the controls first (a click this frame is ticked this frame), then the tick, then the 3D view, whose
     // request_frame then carries the new time and materials: one Render per frame.
     if anim {
@@ -1165,12 +1172,6 @@ fn head_cap(ui: &egui::Ui, anim: bool) -> f32 {
     (ui.available_height() - PREVIEW_MIN_H - around - ui.spacing().item_spacing.y).max(HEAD_MIN_H)
 }
 
-/// Whether the scan could not read `n`, the selected NIF. A problem alone does not say so: a texture set with too many
-/// slots is one, and that NIF has shapes and can be edited.
-fn unreadable(m: &MeshesModel, n: &NifRow) -> bool {
-    n.problem.is_some() && m.shapes.is_empty()
-}
-
 /// The title, the warnings and the In game / Source toggle above the 3D view.
 fn detail_head(ui: &mut egui::Ui, m: &mut MeshesModel, row: Option<&NifRow>) {
     if let Some(path) = row
@@ -1179,7 +1180,12 @@ fn detail_head(ui: &mut egui::Ui, m: &mut MeshesModel, row: Option<&NifRow>) {
     {
         let editing = m.edit.is_some();
         let mut toggle = false;
-        let off = !editing && row.is_some_and(|n| unreadable(m, n));
+        let off = (!editing && m.edit_unreadable()).then(|| {
+            let why = row
+                .and_then(|n| n.problem.as_deref())
+                .unwrap_or("see Scan details");
+            format!("This file could not be read, so it can't be edited: {why}")
+        });
         egui::Sides::new().shrink_left().truncate().show(
             ui,
             |ui| {
@@ -1192,15 +1198,12 @@ fn detail_head(ui: &mut egui::Ui, m: &mut MeshesModel, row: Option<&NifRow>) {
                 );
             },
             |ui| {
-                toggle = ui
-                    .add_enabled(!off, egui::Button::new("Edit").selected(editing))
-                    .on_disabled_hover_text("This file could not be read, so it can't be edited.")
-                    .on_hover_text(if editing {
-                        "Close the NIF edit panel"
-                    } else {
-                        "Edit this NIF's shaders, alpha and extra data"
-                    })
-                    .clicked();
+                let r = ui.add_enabled(off.is_none(), egui::Button::new("Edit").selected(editing));
+                let tip = match editing {
+                    true => "Close the NIF edit panel",
+                    false => "Edit this NIF's shaders, alpha and extra data",
+                };
+                toggle = super::off_or_tip(r, off.as_deref(), tip).clicked();
             },
         );
         if toggle {

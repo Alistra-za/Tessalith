@@ -135,21 +135,21 @@ pub fn display_path(p: &str) -> &str {
     }
 }
 
-/// The search `needle` (as `MeshesModel::needle` makes it) is in the row's shown path or its mod name, ASCII
-/// case-insensitive; an empty search keeps every row.
+/// The search `needle` (as `MeshesModel::needle` makes it) is in the row's shown path or its mod name, whatever
+/// the case; an empty search keeps every row.
 fn searched(row: &NifRow, origin: &str, needle: &str) -> bool {
-    // Letters outside ASCII need the slower comparison; most searches have none, and a list can hold 100,000 rows.
-    if !needle.is_ascii() {
-        let has = |hay: &str| hay.to_lowercase().contains(needle);
-        return has(display_path(&row.path)) || has(origin);
-    }
-    let needle = needle.as_bytes();
+    // Letters outside ASCII need the slower comparison; most rows have none, and a list can hold 100,000.
+    let ascii = needle.is_ascii();
+    let bytes = needle.as_bytes();
     let has = |hay: &str| {
-        needle.is_empty()
+        if !(ascii && hay.is_ascii()) {
+            return hay.to_lowercase().contains(needle);
+        }
+        bytes.is_empty()
             || hay
                 .as_bytes()
-                .windows(needle.len())
-                .any(|w| w.eq_ignore_ascii_case(needle))
+                .windows(bytes.len())
+                .any(|w| w.eq_ignore_ascii_case(bytes))
     };
     has(display_path(&row.path)) || has(origin)
 }
@@ -616,6 +616,9 @@ pub struct MeshesModel {
     pub resolved: HashMap<String, TexResolution>,
     /// Set when the selected NIF has a derived copy: the "In game | Source" toggle.
     pub pair: Option<CopyPair>,
+    /// The selected NIF's copies the scan could not read, and whether Edit's copy is one (`refresh_unreadable`).
+    unreadable: Vec<i64>,
+    edit_unreadable: bool,
     pub view_source: bool,
     pub banner: Option<Banner>,
     /// A texture path and its users (NIF path, slot, shader kind), after a click on the path.
@@ -797,6 +800,8 @@ impl MeshesModel {
             shapes: vec![],
             resolved: HashMap::new(),
             pair: None,
+            unreadable: vec![],
+            edit_unreadable: false,
             view_source: false,
             banner: None,
             tex_users: None,
@@ -911,6 +916,7 @@ impl MeshesModel {
 
     pub fn use_instance(&mut self, root: PathBuf, profile: String) {
         self.dialog = None;
+        self.error = None; // it may be about the folder chosen before
         self.settings.instance = Some(root.clone());
         self.settings.profile = Some(profile.clone());
         self.settings.folder = None;
@@ -967,13 +973,20 @@ impl MeshesModel {
                     root.display()
                 ));
             }
-            Err(e) => self.error = Some(format!("{}: {e}", root.display())),
+            Err(e) => {
+                let (root, why) = (root.display().to_string(), e.to_string());
+                self.error = Some(match why.contains(&root) {
+                    true => why,
+                    false => format!("{root}: {why}"),
+                });
+            }
         }
     }
 
     /// "Open a folder instead": one folder scanned as a single mod.
     pub fn use_folder(&mut self, folder: PathBuf) {
         self.dialog = None;
+        self.error = None;
         self.settings.instance = None;
         self.settings.profile = None;
         self.settings.folder = Some(folder.clone());
@@ -1364,6 +1377,7 @@ impl MeshesModel {
                         Ok(pair) => self.pair = pair,
                         Err(e) => self.error = Some(e),
                     }
+                    self.refresh_unreadable();
                 }
             }
             Ok(Err(e)) => {
@@ -1420,6 +1434,8 @@ impl MeshesModel {
         self.shapes.clear();
         self.resolved.clear();
         self.pair = None;
+        self.unreadable.clear();
+        self.edit_unreadable = false;
         self.view_source = false;
         self.tex_users = None;
         self.plugin_uses.clear();
@@ -1892,6 +1908,7 @@ impl MeshesModel {
             Ok(p) => self.pair = p,
             Err(e) => self.error = Some(e),
         }
+        self.refresh_unreadable();
         self.view_source = source;
         self.load_shapes();
         true
@@ -2000,6 +2017,7 @@ impl MeshesModel {
                 self.selected_nif = Some(r.copy_id);
                 self.selected_info = Some(row);
                 self.pair = pair;
+                self.refresh_unreadable();
                 if pair.is_some() {
                     self.set_view_source(source);
                 }
@@ -2082,6 +2100,51 @@ impl MeshesModel {
             }));
         }
         Ok(None)
+    }
+
+    /// Asks the store which copies of the selected NIF the scan could not read (Note KF); on a change of selection or of
+    /// the export folder, whose copy is never the source of an edit.
+    pub(super) fn refresh_unreadable(&mut self) {
+        self.unreadable.clear();
+        self.edit_unreadable = false;
+        let (Some(store), Some(row)) = (&self.store, self.selected_row()) else {
+            return;
+        };
+        let broken = |id: i64| store.unreadable(id).unwrap_or(false);
+        let shown = [
+            self.selected_nif,
+            self.pair.map(|p| p.game),
+            self.pair.map(|p| p.source),
+        ];
+        let unreadable = shown
+            .into_iter()
+            .flatten()
+            .filter(|&id| broken(id))
+            .collect();
+        let folder = self.edit_mod().unwrap_or_default();
+        let copies = store.copies_of_path(&row.path).unwrap_or_default();
+        let source = nif_edit::pick_source(&copies, &folder, &row.path);
+        self.edit_unreadable = source.is_some_and(|c| broken(c.copy_id));
+        self.unreadable = unreadable;
+    }
+
+    /// The scan could not read the copy on show: there is nothing to draw in 3D.
+    pub fn shown_unreadable(&self) -> bool {
+        self.shown_copy()
+            .is_some_and(|id| self.unreadable.contains(&id))
+    }
+
+    /// The scan could not read the copy that Edit would open.
+    pub fn edit_unreadable(&self) -> bool {
+        self.edit_unreadable
+    }
+
+    /// Whether the list has rows to filter: the picked mod's copies, else any copy.
+    pub fn has_rows(&self) -> bool {
+        match self.selected_mod {
+            Some(_) => !self.nifs.is_empty(),
+            None => !self.winners.is_empty(),
+        }
     }
 
     /// The copy whose shapes are shown: the chosen side of the pair, else the selected copy.
@@ -2387,8 +2450,8 @@ pub fn report_summary(r: &Report) -> String {
         super::thousands(r.parsed),
         super::thousands(r.reused),
         ms as f64 / 1000.0,
-        r.le_meshes,
-        r.not_skyrim,
+        super::thousands(r.le_meshes),
+        super::thousands(r.not_skyrim),
         counted(r.problems.len(), "problem", "problems"),
         counted(r.missing_mods.len(), "missing mod", "missing mods"),
         if r.tainted {

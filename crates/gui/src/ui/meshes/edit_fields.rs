@@ -238,9 +238,13 @@ fn color(
     // width alone: a drag that changes a number's length must not move the box under the pointer.
     let number = super::text_width(ui, "0.65098", &font) + 2.0 * ui.spacing().button_padding.x;
     let numbers = 3.0 * number.max(ui.spacing().interact_size.x) + 2.0 * gap;
-    let one_line =
-        LABEL_W + ui.spacing().interact_size.x + 2.0 * gap + numbers <= ui.available_width();
+    // The width in sight, as `fit_width` has it: another row can make the scrolled content wider than the panel.
+    let right = ui.max_rect().right().min(ui.clip_rect().right()) - gap;
+    let room = right - ui.cursor().left();
+    let one_line = LABEL_W + ui.spacing().interact_size.x + 2.0 * gap + numbers <= room;
     ui.horizontal_wrapped(|ui| {
+        // The line ends only at `end_row`, never because a number got longer.
+        ui.set_max_width(f32::from(u16::MAX));
         row_label(ui, name);
         // egui writes the picker's colour back through HSV every frame (not bit-exact): use it only on a change.
         let lin = v.map(egui::ecolor::linear_from_gamma);
@@ -266,7 +270,8 @@ fn color(
         }
         if !one_line {
             ui.end_row();
-            ui.add_space(LABEL_W);
+            // Under the swatch, or further left in a narrow panel.
+            ui.add_space(LABEL_W.min(room - numbers).max(0.0));
         }
         for (i, c) in ["R", "G", "B"].into_iter().enumerate() {
             let mut f = x[i];

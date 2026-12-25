@@ -12280,6 +12280,53 @@ fn a_colours_three_numbers_fit_the_default_panel() {
     }
 }
 
+/// Note KF: in the narrowest panel, too, the numbers stay on one line under the swatch, whatever their length.
+#[test]
+fn a_colours_three_numbers_stay_on_one_line() {
+    for v in [[0.65098, 0.65098, 0.65098], [-0.65098, 12.34567, 0.5]] {
+        let (m, _) = specular_scene(v);
+        let mut h = view(m);
+        for width in [300.0, 380.0, 400.0, 500.0] {
+            drag_edit_panel_to(&h.ctx, width);
+            h.run_steps(4);
+            let r = ["R", "G", "B"].map(|c| h.get_by_label(&format!("Specular colour {c}")).rect());
+            assert!(
+                r[0].center().y == r[1].center().y && r[1].center().y == r[2].center().y,
+                "{width} {v:?}: {r:?}"
+            );
+            assert!(
+                r[0].right() < r[1].left() && r[1].right() < r[2].left(),
+                "{width} {v:?}: {r:?}"
+            );
+        }
+    }
+}
+
+/// Note KF: PGPatcher's copy of a mesh can't be read, but its source can: In game has no 3D frame, and Edit, which
+/// opens the source, stays on.
+#[test]
+fn an_unreadable_pgpatcher_copy_keeps_edit_for_its_source() {
+    let d = files_pair(&two_named(false), b"not a nif");
+    let mut m = MeshesModel::new(Some(d.path().join("scan.db")), MeshesSettings::default());
+    m.procs = sdc_gui::model::meshes::no_procs;
+    scan_and_select(&mut m, d.path());
+    assert!(m.pair.is_some(), "x.nif has a PGPatcher copy");
+    assert!(
+        m.shapes.is_empty() && !m.view_source,
+        "In game shows the broken copy"
+    );
+    let mut h = view(m);
+    h.run_steps(4);
+    assert!(!h.get_by_label("Edit").accesskit_node().is_disabled());
+    assert!(h.query_by_label("View ▾").is_none(), "no 3D controls");
+    h.get_by_label("Source").click();
+    h.run_steps(4);
+    h.get_by_label("View ▾");
+    h.get_by_label("Edit").click();
+    h.run_steps(4);
+    assert!(h.state().edit.is_some(), "{:?}", h.state().error);
+}
+
 /// Note KF: the mesh's name over the 3D view and in the edit panel keeps its file name when it is cut.
 #[test]
 fn a_long_mesh_path_keeps_its_file_name_in_both_headings() {
@@ -12304,6 +12351,10 @@ fn a_long_mesh_path_keeps_its_file_name_in_both_headings() {
         })
         .collect();
     assert!(shown.len() >= 2, "{shown:?}");
+    // The whole path is the name of both, whatever is painted.
+    let whole = path.strip_prefix("meshes/").unwrap();
+    h.get_by_label(&path);
+    h.get_by_label(whole);
     for t in &shown {
         assert!(
             t.contains('…') && t.ends_with("cuirass_final_1.nif"),
