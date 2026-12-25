@@ -2,7 +2,7 @@
 
 Usage: python -I tools/cs-bundle.py <Shaders dir> <SettingsDefault.json> <out dir>
 
-Walks `#include "..."` from the three entry files, ignoring preprocessor
+Walks `#include "..."` from the entry files, ignoring preprocessor
 conditions (so the result is the union), resolves each include against the
 includer's folder and then the root, and copies the bytes unchanged. Prints the
 file count and total size; exits 1 on an unresolved include.
@@ -17,6 +17,8 @@ ENTRIES = [
     "Lighting.hlsl",
     "DeferredCompositeCS.hlsl",
     "DynamicCubemaps/SpecularIrradianceCS.hlsl",
+    "SubsurfaceScattering/DiffuseExtractionCS.hlsl",
+    "SubsurfaceScattering/SeparableSSSCS.hlsl",
 ]
 # shortcut: this walk and `includes::expand` differ on `..`/`.` segments and on `<...>` includes; this pin is
 # unaffected, and the closure tests catch a difference at the next pin update.
