@@ -375,6 +375,71 @@ fn a_second_also_export_of_baking_sets_writes_nothing() {
     assert_eq!(run(), (0, [0; 3]), "the second export");
 }
 
+/// Note RE: a derived output is held to all its sources until it is written: the roughness map its CM `_m` is made from
+/// is saved again while the `_m` is compressed.
+#[test]
+fn a_source_changed_while_a_derived_file_is_encoded_fails() {
+    const M: &str = "Mod CM/textures/arm/arm_m.dds";
+    struct Sink(std::path::PathBuf, VecSink);
+    impl EventSink for Sink {
+        fn emit(&self, event: &EngineEvent) {
+            let mip = matches!(
+                &event.kind,
+                EventKind::Progress {
+                    stage: Stage::Compress,
+                    done: 1,
+                    ..
+                }
+            );
+            if mip && event.job.as_deref() == Some(M) {
+                png(&self.0, 16, 16, [10; 4]);
+                // Dated later whatever the clock's step is.
+                let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+                let file = std::fs::File::options().append(true).open(&self.0);
+                file.unwrap().set_modified(later).unwrap();
+            }
+            self.1.emit(event);
+        }
+    }
+    let rough = "textures/pbr/arm/arm_roughness.png";
+    let (_d, m, loc) = project(|m| {
+        gradient(&m.join("textures/pbr/arm/arm.png"));
+        png(
+            &m.join("textures/pbr/arm/arm_n.png"),
+            16,
+            16,
+            [128, 128, 255, 255],
+        );
+        png(&m.join(rough), 16, 16, [90; 4]);
+        png(
+            &m.join("textures/pbr/arm/arm_metallic.png"),
+            16,
+            16,
+            [200; 4],
+        );
+    });
+    let sink = Arc::new(Sink(m.join(rough), VecSink::default()));
+    let s = also_with(
+        request(&m, &loc),
+        &spec(&loc, BOTH),
+        sink.clone(),
+        &CancelToken::default(),
+    );
+    let ev = sink.1.take();
+    assert_eq!(s.unwrap().combined().failed, 1, "{ev:#?}");
+    let failed = ev.iter().find_map(|e| match &e.kind {
+        EventKind::FileFailed { error, .. } => Some((e.job.as_deref(), error.as_str())),
+        _ => None,
+    });
+    let (job, error) = failed.unwrap();
+    assert_eq!(job, Some(M));
+    assert!(error.contains("source changed since planning"), "{error}");
+    let cm = loc.join("Mod CM");
+    assert!(!cm.join("textures/arm/arm_m.dds").exists());
+    let records = engine::manifest::Manifest::at(&cm).read().unwrap();
+    assert!(!records.contains_key("textures/arm/arm_m.dds"));
+}
+
 /// Note RE: renamed sets are copied in each of the three folders: a packed `_rmaos` that bakes and the derived Vanilla
 /// and CM files from their own old files, and a plain set's Vanilla files from their PBR twins, as always (Note PC5).
 #[test]

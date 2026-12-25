@@ -1040,7 +1040,7 @@ These don't stop the run and don't change the exit code. `sdc` prints them befor
 
 | Message | Cause and fix |
 |---|---|
-| `source changed since planning; re-run` and `size changed since planning; re-run` | A source file changed between planning and encoding. Run again. |
+| `source changed since planning; re-run` and `size changed since planning; re-run` | A source file changed after planning and before its output was written. Nothing is written for it. Run again. <!-- D:RE6 --> |
 | `sdc: internal error` | A crash inside `sdc` (exit 3). Report it with the input that caused it. |
 
 ## JSON event stream

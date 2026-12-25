@@ -3,6 +3,7 @@
 ## Unreleased
 
 - An output that only got a new name is copied from its old file instead of being encoded again, for example after you rename a set or its source files. The old file stays where it is. The **Files** tab, the reports, `sdc convert --verbose` and `--json` say which file it was copied from, and the totals say how many were copied. [When](docs/wiki/Validation-and-Output.md#re-runs-and-if-changed)
+- Fixed: an image saved again while Tessalith was converting it could leave a DDS of the new image recorded as made from the old one. Such a file now fails with `source changed since planning; re-run`, and nothing is written for it.
 - `--set format=rgba16f` under Vanilla is now refused before any work, with exit 2 (it failed each file with exit 1), as `bc6h_uf16` already is.
 - BSAs that Tessalith packs (**Pack…**, Archives **Create**, `sdc pack` and `sdc bsa create`) use a new compression setting. In a benchmark of compressed files from archives, files compressed this way unpacked about 10 % faster (one thread, from memory), were about 0.8 % larger and took about 1.5x as long to compress. Tessalith still recognises an archive that an older version packed, as long as the `_sdc` folder beside it is there and the archive has not been changed since. **Create** asks before it replaces an archive, as before.
 - RDO prices each texture with the archives' new compression. Under `if-changed`, an RDO output from an older version is kept until `--ev --property rdo` re-encodes it.

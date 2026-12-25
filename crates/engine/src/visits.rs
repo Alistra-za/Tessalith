@@ -52,6 +52,8 @@ pub enum Row {
     GlobProbes,
     /// `reuse::Donors::index`: indexes built over the manifest's records.
     DonorBuilds,
+    /// `reuse::Donors::find`: records looked at.
+    DonorVisits,
     /// `discover::find`: walks of the inputs.
     Discoveries,
 }

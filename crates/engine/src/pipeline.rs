@@ -793,15 +793,16 @@ pub fn process_file(
     // The hashes sit between the stamp check and the load: a source that cannot be hashed fails before it is decoded.
     let (source_sha256, sources) = {
         let _span = profile::span(Timing::HashSource);
-        (
-            sha256_file(&job.input).map_err(|e| fail(Stage::Load)(e.to_string()))?,
-            recorded_sources(job).map_err(fail(Stage::Load))?,
-        )
+        let input = sha256_file(&job.input).map_err(|e| fail(Stage::Load)(e.to_string()))?;
+        let sources = recorded_sources(job, &input).map_err(fail(Stage::Load))?;
+        (input, sources)
     };
+    let profile_sha256 = profile_sha256(p).map_err(|e| fail(Stage::Write)(e.to_string()))?;
     stop()?;
     let copy = donors
-        .and_then(|d| d.find(job, validated, &source_sha256, &sources))
+        .and_then(|d| d.find(job, &profile_sha256, &source_sha256, &sources, cancel))
         .and_then(Made::copied);
+    stop()?;
     let decode = copy.is_none() || validated || (detail && low_detail_profile_eligible(p));
     let prep = decode
         .then(|| prepare_stamped(job, cancel, tracker, Keep::Encode, detail))
@@ -932,7 +933,7 @@ pub fn process_file(
             isa: made.isa,
             preset: preset.clone(),
             profile: p.clone(),
-            profile_sha256: profile_sha256(p).map_err(|e| fail(Stage::Write)(e.to_string()))?,
+            profile_sha256,
             provenance: job.provenance.clone(),
             source: job.input.to_string_lossy().replace('\\', "/"),
             source_sha256,
@@ -950,6 +951,9 @@ pub fn process_file(
         }
     };
     stop()?;
+    // Again, after the last read of a source or an old file: a source saved since it was hashed would put this output
+    // beside the hash of another image, and a later export would take or copy it for that image (Note RE6).
+    timed_stamps(job)?;
 
     let published = {
         let _span = profile::span(Timing::Write);

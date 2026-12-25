@@ -566,10 +566,11 @@ fn recheck(
     }
 }
 
-/// Note RE: the bytes of the file at `path` below `root`, read once, while they hash to `sha256`. `None` for anything
-/// else: a missing or unreadable file, other bytes, a folder, and a path that leaves `root` or meets a link below it.
-/// Nothing is locked: a file written meanwhile only fails the hash.
-pub(crate) fn read_recorded(root: &Path, path: &Path, sha256: &str) -> Option<Vec<u8>> {
+/// Note RE: the first `size` bytes of the file at `path` below `root`, read once, while it is that long and they hash
+/// to `sha256`. `None` for anything else: a missing or unreadable file, other bytes, a folder, and a path that leaves
+/// `root` or meets a link below it. A file of another length is not read: it can be far larger than what the job
+/// reserved. Nothing is locked: a file written meanwhile only fails the hash.
+pub(crate) fn read_recorded(root: &Path, path: &Path, size: u64, sha256: &str) -> Option<Vec<u8>> {
     let below = path.strip_prefix(root).ok()?;
     let mut at = root.to_path_buf();
     for part in below.components() {
@@ -582,13 +583,15 @@ pub(crate) fn read_recorded(root: &Path, path: &Path, sha256: &str) -> Option<Ve
         }
     }
     // Asked again of the handle that is read: the entry can become a link after the walk.
-    let mut file = open_unfollowed(path).ok()?;
+    let file = open_unfollowed(path).ok()?;
     let meta = file.metadata().ok()?;
-    if is_link(&file, path).ok()? || !meta.is_file() {
+    if is_link(&file, path).ok()? || !meta.is_file() || meta.len() != size {
         return None;
     }
-    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).ok()?);
-    file.read_to_end(&mut bytes).ok()?;
+    run_hook(Kind::DonorRead, path);
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(usize::try_from(size).ok()?).ok()?;
+    file.take(size).read_to_end(&mut bytes).ok()?;
     (sha256_hex(&bytes) == sha256).then_some(bytes)
 }
 
@@ -1635,6 +1638,8 @@ enum Kind {
     BeforeCopies,
     WalkEntry,
     WalkFolder,
+    DonorRead,
+    Hash,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -1737,6 +1742,23 @@ pub fn on_before_copy_read(path: &Path, f: impl Fn() + Send + Sync + 'static) ->
 /// The `on_before_copy_read` seam, which `also`'s copies run.
 pub(crate) fn before_copy_read(path: &Path) {
     run_hook(Kind::BeforeCopyRead, path);
+}
+
+/// Run `f` in `read_recorded` right before the old file is read, keyed by its path.
+#[cfg(feature = "test-hooks")]
+pub fn on_donor_read(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
+    add_hook(Kind::DonorRead, path, f)
+}
+
+/// Run `f` each time `manifest::sha256_file` hashes the file at `path`.
+#[cfg(feature = "test-hooks")]
+pub fn on_hash(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
+    add_hook(Kind::Hash, path, f)
+}
+
+/// The `on_hash` seam.
+pub(crate) fn hashing(path: &Path) {
+    run_hook(Kind::Hash, path);
 }
 
 /// Run `f` in an Also export once its copies are chosen and before the first is made; keyed by the Vanilla output root.

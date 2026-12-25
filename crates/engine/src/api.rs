@@ -1525,10 +1525,6 @@ pub(crate) fn unresolved_code(job: &ResolvedJob) -> Code {
 /// Whether `e` records the source `source_sha256` and the list `now` (`manifest::recorded_sources`, in record order),
 /// each source by its hash and its bake, derive and fill identity.
 pub(crate) fn same_sources(e: &ManifestEntry, source_sha256: &str, now: &[SourceRef]) -> bool {
-    source_sha256 == e.source_sha256 && same_source_list(e, now)
-}
-
-fn same_source_list(e: &ManifestEntry, now: &[SourceRef]) -> bool {
     fn key(r: &SourceRef) -> [Option<&str>; 4] {
         [
             Some(&r.sha256),
@@ -1537,17 +1533,19 @@ fn same_source_list(e: &ManifestEntry, now: &[SourceRef]) -> bool {
             r.fill.as_deref(),
         ]
     }
-    now.iter().map(key).eq(e.sources.iter().map(key))
+    source_sha256 == e.source_sha256 && now.iter().map(key).eq(e.sources.iter().map(key))
 }
 
-/// [`same_sources`] of `job`'s files as they are now; the input is hashed only when the listed sources match. False
+/// [`same_sources`] of `job`'s files as they are now; the listed ones are hashed only when the input matches. False
 /// when one cannot be hashed.
 fn sources_unchanged(e: &ManifestEntry, job: &ResolvedJob) -> bool {
-    recorded_sources(job).is_ok_and(|now| same_source_list(e, &now)) && {
+    let input = {
         let _span = profile::span(Timing::CurrencyHash);
         sha256_file(&job.input)
-    }
-    .is_ok_and(|h| h == e.source_sha256)
+    };
+    input.is_ok_and(|h| {
+        h == e.source_sha256 && recorded_sources(job, &h).is_ok_and(|now| same_sources(e, &h, &now))
+    })
 }
 
 /// A packed job's sources fill the same roles, inverted the same way, as the record's (DECISIONS N7). A schema-1
@@ -1804,15 +1802,9 @@ fn stamp_matched(
 ) -> Currency {
     if req.on_existing == OnExisting::IfChanged {
         let ev = ev_covers(req, e, job);
-        currency_of(
-            e,
-            job,
-            encoders,
-            bc6h,
-            ev,
-            || true,
-            || sources_unchanged(e, job),
-        )
+        currency_of(e, job, encoders, bc6h, ev, None, || {
+            sources_unchanged(e, job)
+        })
     } else {
         Currency::Stale
     }
@@ -2135,26 +2127,25 @@ pub(crate) fn currency(
     bc6h: &Bc6hMaxNames,
     ev: bool,
 ) -> Currency {
-    currency_of(
-        e,
-        job,
-        encoders,
-        bc6h,
-        ev,
-        || e.output_stamp.is_some() && SourceStamp::of(&job.output) == e.output_stamp,
-        || sources_unchanged(e, job),
-    )
+    // Note Y1: metadata only, and before any hashing.
+    if e.output_stamp.is_none() || SourceStamp::of(&job.output) != e.output_stamp {
+        return Currency::Stale;
+    }
+    currency_of(e, job, encoders, bc6h, ev, None, || {
+        sources_unchanged(e, job)
+    })
 }
 
-/// [`currency`] with its two looks at the disk given: the output stamp check, which `classify_ready_jobs` has made
-/// already (`|| true`), and whether the record's sources are the job's.
+/// [`currency`] without a look at the output: `classify_ready_jobs` never asks about one that is no longer ours (Note
+/// LY), and a copy compares its bytes (Note RE). `profile_sha256` is the hash of the job's profile where the caller has
+/// it, and `sources` tells whether the record's sources are the job's.
 pub(crate) fn currency_of(
     e: &ManifestEntry,
     job: &ResolvedJob,
     encoders: &EncoderVersions,
     bc6h: &Bc6hMaxNames,
     ev: bool,
-    stamped: impl FnOnce() -> bool,
+    profile_sha256: Option<&str>,
     sources: impl FnOnce() -> bool,
 ) -> Currency {
     let Some(rec) = e.encoders.as_ref() else {
@@ -2164,11 +2155,6 @@ pub(crate) fn currency_of(
         || e.preset.is_none()
         || e.encode_version.as_deref().is_none_or(str::is_empty)
     {
-        return Currency::Stale;
-    }
-    // Note Y1: metadata only, and before any hashing. `classify_ready_jobs` never asks about such an output: it decides
-    // first whether the output is still ours (Note LY).
-    if !stamped() {
         return Currency::Stale;
     }
     let passed = e
@@ -2186,7 +2172,7 @@ pub(crate) fn currency_of(
     if older_encode && ev {
         return Currency::Stale;
     }
-    let Some(targets) = profile_targets(e, &job.profile) else {
+    let Some(targets) = profile_targets(e, &job.profile, profile_sha256) else {
         return Currency::Stale;
     };
     // Note NL4 (A1-C17): one comparison, at the effort the record was written at, so a pure effort drop keeps a
@@ -2234,8 +2220,12 @@ struct ProfileTargets {
 }
 
 /// A comparable profile with no target rise. Matching hashes avoid reading the stored Profile.
-fn profile_targets(e: &ManifestEntry, p: &Profile) -> Option<ProfileTargets> {
-    let now = profile_sha256(p).ok()?;
+/// `sha256` is `p`'s hash where the caller has it.
+fn profile_targets(e: &ManifestEntry, p: &Profile, sha256: Option<&str>) -> Option<ProfileTargets> {
+    let now = match sha256 {
+        Some(known) => known.to_owned(),
+        None => profile_sha256(p).ok()?,
+    };
     let f = p.format;
     let new = &p.encoder;
     if now == e.profile_sha256 {

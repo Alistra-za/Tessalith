@@ -8,13 +8,14 @@ use engine::events::*;
 use engine::manifest::Manifest;
 use engine::overrides::parse_set;
 use engine::policy::{AcceptSuggestions, SourceStamp};
-use engine::publish::{path_key, sha256_hex, NotWrittenReason};
+use engine::publish::{on_donor_read, on_hash, path_key, sha256_hex, NotWrittenReason};
 use engine::visits::{self, Row};
 use image::{ImageBuffer, Rgb};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 const OLD: &str = "textures/a/bake_1001_n.dds";
 const NEW: &str = "textures/a/head_n.dds";
@@ -30,6 +31,13 @@ fn put(dir: &Path, rel: &str, seed: u32) -> PathBuf {
     .save(&path)
     .unwrap();
     path
+}
+
+/// Saves another image over `rel`, dated later whatever the clock's step is.
+fn save_again(dir: &Path, rel: &str) {
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    let file = std::fs::File::options().append(true).open(put(dir, rel, 9));
+    file.unwrap().set_modified(later).unwrap();
 }
 
 fn rename(dir: &Path, from: &str, to: &str) {
@@ -360,6 +368,214 @@ fn an_old_file_that_is_not_the_recorded_one_is_encoded() {
     ]);
 }
 
+/// Its length alone says it is another file, so none of it is loaded: it can be far larger than what the job reserved.
+#[test]
+fn an_old_file_of_another_length_is_not_read() {
+    let d = renamed();
+    let old = out(d.path(), OLD);
+    let mut bytes = read(d.path(), OLD);
+    bytes.push(0);
+    std::fs::write(&old, bytes).unwrap();
+    let reads = Arc::new(AtomicU32::new(0));
+    let seen = reads.clone();
+    let _hook = on_donor_read(&old, move || {
+        seen.fetch_add(1, Ordering::Relaxed);
+    });
+    let req = request(d.path());
+    assert_encoded(vec![("longer", d, req)]);
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+}
+
+/// No more than the recorded length is read, also of a file that grows after its length was compared.
+#[test]
+fn an_old_file_that_grows_is_read_to_its_recorded_length() {
+    let d = renamed();
+    let old = out(d.path(), OLD);
+    let bytes = read(d.path(), OLD);
+    let grows = old.clone();
+    let _hook = on_donor_read(&old, move || {
+        use std::io::Write;
+        let mut f = std::fs::File::options().append(true).open(&grows).unwrap();
+        f.write_all(&[0; 4096]).unwrap();
+    });
+    let (s, ev) = run(request(d.path()));
+    assert_eq!((s.converted, copies(&s)), (1, 1), "{ev:#?}");
+    assert!(read(d.path(), NEW) == bytes);
+}
+
+/// The source is saved again while the old file is read: after its hash was taken, before it is decoded.
+#[test]
+fn a_source_changed_while_the_old_file_is_read_fails() {
+    for (what, edited) in [("the old file is refused", true), ("it is copied", false)] {
+        let d = renamed();
+        let d = d.path();
+        let (old, right) = (out(d, OLD), read(d, OLD));
+        if edited {
+            let mut bytes = right.clone();
+            *bytes.last_mut().unwrap() ^= 1;
+            std::fs::write(&old, bytes).unwrap();
+        }
+        let first = std::fs::read(d.join("in/textures/a/head_n.png")).unwrap();
+        let folder = d.to_path_buf();
+        let hook = on_donor_read(&old, move || {
+            save_again(&folder, "textures/a/head_n.png");
+        });
+        let (s, ev) = run(request(d));
+        drop(hook);
+        let records = Manifest::at(&d.join("out")).read().unwrap();
+        if let Some(r) = records.get(NEW) {
+            assert!(
+                r.source_sha256 != sha256_hex(&first) || read(d, NEW) == right,
+                "{what}: the record names the first image beside the second one's bytes"
+            );
+        }
+        assert_changed(&s, &ev, what);
+        assert!(
+            !out(d, NEW).exists() && !records.contains_key(NEW),
+            "{what}"
+        );
+
+        // What the fault did next: the first image under a third name got the second image's file.
+        let (s, _) = run(request(d));
+        assert_eq!((s.converted, s.failed), (1, 0), "{what}");
+        std::fs::write(d.join("in/textures/a/body_n.png"), first).unwrap();
+        run(request(d));
+        assert!(read(d, "textures/a/body_n.dds") == right, "{what}");
+    }
+}
+
+fn assert_changed(s: &BatchSummary, ev: &[EngineEvent], what: &str) {
+    assert_eq!(s.failed, 1, "{what}: {ev:#?}");
+    let said = ev.iter().any(|e| {
+        matches!(&e.kind, EventKind::FileFailed { error, .. } if error.contains("source changed since planning"))
+    });
+    assert!(said, "{what}: {ev:#?}");
+}
+
+/// Runs `change` when the first mip of the output `0` is compressed.
+struct OnFirstMip<F>(&'static str, Mutex<Option<F>>, VecSink);
+
+impl<F: FnOnce() + Send> EventSink for OnFirstMip<F> {
+    fn emit(&self, event: &EngineEvent) {
+        let mip = matches!(
+            &event.kind,
+            EventKind::Progress {
+                stage: Stage::Compress,
+                ..
+            }
+        );
+        if mip && event.job.as_deref() == Some(self.0) {
+            if let Some(change) = self.1.lock().unwrap().take() {
+                change();
+            }
+        }
+        self.2.emit(event);
+    }
+}
+
+const FACES: [&str; 6] = ["posx", "negx", "posy", "negy", "posz", "negz"];
+
+fn put_faces(d: &Path, stem: &str) -> Vec<PathBuf> {
+    let put_face = |(i, f): (usize, &&str)| put(d, &format!("textures/a/{stem}_{f}.png"), i as u32);
+    FACES.iter().enumerate().map(put_face).collect()
+}
+
+/// An encode is held to it too, for every file it is made from.
+#[test]
+fn a_source_changed_during_the_encode_fails() {
+    let (normal, ao) = ("textures/pbr/arm/arm_n.png", "textures/pbr/arm/arm_ao.png");
+    let rmaos = "textures/pbr/arm/arm_rmaos.dds";
+    let packed = |d: &Path| {
+        put(d, normal, 1);
+        put(d, ao, 2);
+        put(d, "textures/pbr/arm/arm_roughness.png", 3);
+    };
+    let plain = |d: &Path| {
+        put(d, "textures/a/head_n.png", 1);
+    };
+    let cube = |d: &Path| {
+        put_faces(d, "chrome_e");
+    };
+    type Build<'a> = &'a dyn Fn(&Path);
+    let cases: [(&str, &'static str, &'static str, Build); 4] = [
+        ("plain", NEW, "textures/a/head_n.png", &plain),
+        ("the second packed map", rmaos, ao, &packed),
+        ("the baked normal", rmaos, normal, &packed),
+        (
+            "the fourth cube face",
+            "textures/a/chrome_e.dds",
+            "textures/a/chrome_e_negy.png",
+            &cube,
+        ),
+    ];
+    let mut written = vec![];
+    for (what, output, changed, build) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let d = d.path();
+        build(d);
+        let mut req = request(d);
+        // One at a time, in order: the normal's own output is done when the packed one starts.
+        req.jobs = 1;
+        let folder = d.to_path_buf();
+        let change = move || {
+            save_again(&folder, changed);
+        };
+        let sink = OnFirstMip(output, Mutex::new(Some(change)), VecSink::default());
+        let sink = Arc::new(sink);
+        let rep = Reporter::new(sink.clone(), new_batch_id());
+        let e = Engine::new().unwrap();
+        let plan = e.plan(req, &rep, &CancelToken::default()).unwrap();
+        let s = e.run(plan, &rep, &CancelToken::default()).unwrap();
+        assert!(sink.1.lock().unwrap().is_none(), "{what}: it was changed");
+        let records = Manifest::at(&d.join("out")).read().unwrap();
+        if out(d, output).exists() || records.contains_key(output) {
+            written.push(what);
+            continue;
+        }
+        assert_changed(&s, &sink.2.take(), what);
+    }
+    assert!(written.is_empty(), "written all the same: {written:?}");
+}
+
+/// Each source is read for its hash once: by the first export, by one that finds the file current, and by a copy.
+#[test]
+fn each_source_is_hashed_once() {
+    let d = tempfile::tempdir().unwrap();
+    let d = d.path();
+    let export = |files: &[PathBuf], want: (u32, u32, u64)| {
+        let counts: Vec<_> = files.iter().map(|_| Arc::new(AtomicU32::new(0))).collect();
+        let _hooks: Vec<_> = files
+            .iter()
+            .zip(&counts)
+            .map(|(f, n)| {
+                let n = n.clone();
+                on_hash(f, move || {
+                    n.fetch_add(1, Ordering::Relaxed);
+                })
+            })
+            .collect();
+        let (s, ev) = run(request(d));
+        assert_eq!((s.converted, s.up_to_date, copies(&s)), want, "{ev:#?}");
+        counts
+            .iter()
+            .map(|n| n.load(Ordering::Relaxed))
+            .collect::<Vec<_>>()
+    };
+    let files = put_faces(d, "chrome_e");
+    let encoded = export(&files, (1, 0, 0));
+    let up_to_date = export(&files, (0, 1, 0));
+    for f in FACES {
+        let at = |stem: &str| format!("textures/a/{stem}_{f}.png");
+        rename(d, &at("chrome_e"), &at("sky_e"));
+    }
+    let files: Vec<_> = FACES
+        .iter()
+        .map(|f| d.join("in/textures/a").join(format!("sky_e_{f}.png")))
+        .collect();
+    let copied = export(&files, (1, 0, 1));
+    assert_eq!([encoded, up_to_date, copied], [[1; 6]; 3]);
+}
+
 /// The bytes behind the link are the recorded ones, so only the link itself keeps the file from being read.
 #[cfg(windows)]
 #[test]
@@ -400,7 +616,7 @@ fn an_old_file_behind_a_junction_is_encoded() {
 #[test]
 fn a_record_that_would_not_be_current_is_no_candidate() {
     type Edit = fn(&mut Value);
-    let edits: [(&str, Edit); 12] = [
+    let edits: [(&str, Edit); 13] = [
         ("encode version", |r| r["encode_version"] = "3.4.0".into()),
         ("no encode version", |r| {
             r.as_object_mut().unwrap().remove("encode_version");
@@ -423,6 +639,9 @@ fn a_record_that_would_not_be_current_is_no_candidate() {
         ),
         ("no hash", |r| {
             r.as_object_mut().unwrap().remove("output_sha256");
+        }),
+        ("no size", |r| {
+            r.as_object_mut().unwrap().remove("output_stamp");
         }),
         ("failed validation", |r| {
             r["validation"]["passed"] = false.into()
