@@ -145,7 +145,7 @@ struct Look {
     exports: Vec<Arc<Export>>,
     export: PathBuf,
     planned: Arc<HashSet<String>>,
-    borrowed: Vec<String>,
+    borrowed: HashSet<String>,
 }
 
 impl Look {
@@ -233,6 +233,8 @@ impl AppModel {
             }
         }
         self.old_names.exports.push(Arc::new(export));
+        // They may name what this export wrote again, which the window's plan doesn't know in the Vanilla and CM folders.
+        self.old_names.rows.clear();
         self.recheck_old_names();
     }
 
@@ -292,8 +294,8 @@ impl AppModel {
             self.old_names.forget(place);
             return true;
         }
-        let borrowed: Vec<String> = match self.target {
-            Target::Cs => vec![],
+        let borrowed: HashSet<String> = match self.target {
+            Target::Cs => HashSet::new(),
             _ => (sets::views(self).iter())
                 .flat_map(|v| pbr_export::borrowed_copies(self, v))
                 .map(|(_, copy, _)| path_key(&copy))

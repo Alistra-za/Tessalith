@@ -399,6 +399,33 @@ fn a_new_plan_takes_its_rows_at_once() {
     assert_eq!(rows(&h), [A_N]);
 }
 
+/// The frame that ends an export shows no row from before it. Catches rows that name the last export's names until the disk
+/// was asked, and a history that goes with the rows.
+#[test]
+fn an_ended_export_takes_the_rows_at_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = open(listed(d.path()));
+    let m = &mut h.state_mut().0;
+    rename(m, "head", "tip");
+    h.run();
+    assert_eq!(rows(&h), [A, A_N], "guard");
+    export_through(&mut h.state_mut().0);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    assert!(h.state().0.export.running.is_some(), "guard");
+    while h.state().0.export.running.is_some() {
+        assert!(std::time::Instant::now() < end, "the export did not end");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(rows(&h), [""; 0], "the frame that ends the export");
+    settle(&mut h);
+    let want = [
+        "textures/g/a.dds: now tip.dds",
+        "textures/g/a_n.dds: now tip_n.dds",
+    ];
+    assert_eq!(rows(&h), want);
+}
+
 /// Outside the cs mode an export copies a borrowed map to the borrower's own name, so that name is no old one. Catches a
 /// check of the converted files alone.
 #[test]
