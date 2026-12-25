@@ -3,6 +3,7 @@
 #[path = "../../vfs/tests/common/mod.rs"]
 mod bsa_fixture;
 
+use crate::support::click_with_key;
 use bsa_fixture::{build, compressible, noise, Rec};
 use eframe::egui::{self, accesskit::Role, Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -2574,38 +2575,6 @@ fn overwrite_acts_on_the_archive_it_listed() {
         !dest.join("textures").join("only_b.dds").exists(),
         "nothing of b"
     );
-}
-
-/// One frame that holds `key` (down and up) and a click on `label`: a pointer click, or an AccessKit one.
-fn click_with_key<S>(h: &mut Harness<'static, S>, label: &str, key: Key, accesskit: bool) {
-    let at = h.get_by_role_and_label(Role::Button, label).rect().center();
-    let mut events = Vec::new();
-    for pressed in [true, false] {
-        events.push(egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        });
-    }
-    if accesskit {
-        h.input_mut().events.extend(events);
-        h.get_by_role_and_label(Role::Button, label)
-            .click_accesskit();
-    } else {
-        events.push(egui::Event::PointerMoved(at));
-        for pressed in [true, false] {
-            events.push(egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            });
-        }
-        h.input_mut().events.extend(events);
-    }
-    h.step();
 }
 
 /// Note FC5 on the three Extract buttons and on Overwrite: Enter or Space on the focused button starts nothing; an

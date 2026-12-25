@@ -264,20 +264,9 @@ fn footer_button(
             r.on_disabled_hover_text(*h)
         };
     }
-    // Note FC5: egui turns Enter or Space on a focused button into a click; a Destructive one needs a pointer or
-    // AccessKit click (as CZ4's NIF guard did).
-    let by_key = role == Role::Destructive
-        && r.has_focus()
-        && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
-    if !r.clicked() || by_key {
-        return None;
-    }
-    // egui marks Enter or Space on focus and an AccessKit Click alike (a "fake" primary click), so the source is read
-    // from the click itself: a primary pointer click, or a Click request for this button.
-    Some(
-        !r.clicked_by(egui::PointerButton::Primary)
-            && !ui.input(|i| i.has_accesskit_action_request(r.id, egui::accesskit::Action::Click)),
-    )
+    // Note FC5: a Destructive button needs a pointer or AccessKit click (as CZ4's NIF guard did).
+    let key_click = !super::pointer_click(ui, &r);
+    (r.clicked() && !(role == Role::Destructive && key_click)).then_some(key_click)
 }
 
 /// `name` cut in the middle for a button label: its first 20 and last 16 characters around `…` when it is longer

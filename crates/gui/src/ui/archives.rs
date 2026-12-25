@@ -171,19 +171,6 @@ enum Act {
     OpenCreated(String),
 }
 
-/// Note FC5: a pointer click, or an AccessKit Click on this button. egui also turns Enter or Space on a focused button
-/// into a click; a button that leads to a write ignores that one (`dialogs::Keys::key_click`'s rule).
-pub(super) fn write_click(ui: &egui::Ui, r: &egui::Response) -> bool {
-    pointer_click(ui, r)
-}
-
-/// A click by the pointer or by AccessKit, not the Enter or Space egui turns into a click on a focused button.
-fn pointer_click(ui: &egui::Ui, r: &egui::Response) -> bool {
-    r.clicked()
-        && (r.clicked_by(egui::PointerButton::Primary)
-            || ui.input(|i| i.has_accesskit_action_request(r.id, egui::accesskit::Action::Click)))
-}
-
 /// The page's accent button (Note IN13): the accent fill, two rows tall, for the one control the state is about.
 fn accent(ui: &egui::Ui, text: impl Into<String>) -> egui::Button<'static> {
     // Strong: the plain text colour is 3.6:1 on the accent in the dark theme (Note KH1).
@@ -209,7 +196,7 @@ fn accent_write_click(ui: &mut egui::Ui, r: &egui::Response) -> bool {
     super::accent_focus_ring(ui, r);
     let id = r.id.with("click-to-run");
     let now = ui.input(|i| i.time);
-    let clicked = write_click(ui, r);
+    let clicked = super::pointer_click(ui, r);
     if clicked {
         ui.data_mut(|d| d.remove_temp::<f64>(id));
     } else if r.clicked() {
@@ -781,7 +768,7 @@ fn band(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             }
             if let Some(caption) = m.overwrite_caption() {
                 let r = ui.button(caption);
-                if write_click(ui, &r) {
+                if super::pointer_click(ui, &r) {
                     *act = Some(Act::Overwrite);
                 }
             }
@@ -2139,7 +2126,7 @@ fn file_table(
             if b.clicked() {
                 *act = Some(Act::Sort(c));
                 // A heading belongs to the table: a click keeps its keys, a key-press on the heading does not move focus.
-                if pointer_click(ui, &b) {
+                if super::pointer_click(ui, &b) {
                     ui.memory_mut(|m| m.request_focus(table_id));
                 }
             }
