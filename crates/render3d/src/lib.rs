@@ -244,6 +244,8 @@ struct EffectState {
     sphere: ([f32; 3], f32),
     draw: Option<ShapeDraw>,
     wanted: Option<Wanted>,
+    /// The program last asked for, whatever became of it.
+    key: Option<ProgramKey>,
 }
 
 /// The samplers and the decal rasterizer states of the effects, made with the first of them.
@@ -996,11 +998,17 @@ impl Renderer {
 
     /// [`Renderer::rewrite_static`] for the effects.
     fn rewrite_effects(&mut self) {
-        for i in 0..self.effects.len() {
-            if let Some(mut d) = self.effects[i].draw.take() {
-                self.write_effect(&mut d, &self.effects[i].parsed);
-                self.effects[i].draw = Some(d);
-            }
+        (0..self.effects.len()).for_each(|i| self.rewrite_effect(i));
+    }
+
+    fn rewrite_effect(&mut self, i: usize) {
+        // A draw kept until its successor lands holds the constants of its own features.
+        if self.effects[i].wanted.is_some() {
+            return;
+        }
+        if let Some(mut d) = self.effects[i].draw.take() {
+            self.write_effect(&mut d, &self.effects[i].parsed);
+            self.effects[i].draw = Some(d);
         }
     }
 
@@ -1957,6 +1965,12 @@ impl Renderer {
                     continue;
                 }
             };
+            // A debug view or the deferred switch changes no effect: no new draw, and no failure told again.
+            if self.effects[i].key.as_ref() == Some(&wanted.key) {
+                self.rewrite_effect(i);
+                continue;
+            }
+            self.effects[i].key = Some(wanted.key.clone());
             match self.lookup(&wanted) {
                 Lookup::Ready(p) => self.swap_effect(i, &p),
                 Lookup::Failed(e) => self.effect_failed(i, &e),
@@ -1966,8 +1980,10 @@ impl Renderer {
                             .push(wanted.job(&self.cache_dir, &self.load_epoch));
                     }
                     self.effects[i].wanted = Some(wanted);
+                    continue;
                 }
             }
+            self.effects[i].wanted = None;
         }
     }
 
@@ -2057,6 +2073,9 @@ impl Renderer {
     /// Points every effect that reads `path` at its texture as it is now.
     fn rebind_effects(&mut self, path: &str) -> Result<Vec<(ShapeId, u32)>, String> {
         let mut touched = vec![];
+        if path.is_empty() {
+            return Ok(touched);
+        }
         for i in 0..self.effects.len() {
             let Some(mut d) = self.effects[i].draw.take() else {
                 continue;
@@ -2350,6 +2369,7 @@ impl Renderer {
                 sphere,
                 draw: None,
                 wanted: None,
+                key: None,
             });
         }
         if !self.effects.is_empty() {
@@ -2402,9 +2422,9 @@ impl Renderer {
                 .values()
                 .filter(|s| s.status == ShapeStatus::Drawing)
                 .count();
-        let waiting = self.effects.iter().filter(|e| e.wanted.is_some()).count();
-        rep.pending += waiting;
-        rep.shapes += waiting + self.effects.iter().filter(|e| e.draw.is_some()).count();
+        // Not in `pending`: hosts wait for those until `shapes` says that they draw, and effects are not in it.
+        let drawn = |e: &&EffectState| e.wanted.is_some() || e.draw.is_some();
+        rep.shapes += self.effects.iter().filter(drawn).count();
         rep
     }
 
@@ -2773,6 +2793,21 @@ impl Renderer {
     /// Stores `entry` for `path` and points every draw that reads it at the entry's active texture (a 1×1 default
     /// when it has none). All kinds are checked before anything changes.
     fn rebind(&mut self, path: &str, entry: TexEntry) -> Result<Vec<(ShapeId, u32)>, String> {
+        for e in self.effects.iter().filter(|_| !path.is_empty()) {
+            for (reg, view) in e.draw.iter().flat_map(|d| &d.srvs) {
+                let kind = textures::view_kind(view);
+                let (Some(t), Some(kind)) = (entry.current(), kind) else {
+                    continue;
+                };
+                if effect::texture(&e.parsed, *reg) == path && t.kind != kind {
+                    let name = nif::text::label(&e.parsed.name);
+                    let is = t.kind;
+                    return Err(format!(
+                        "{path} is a {is:?} texture but {name} reads t{reg} as {kind:?}"
+                    ));
+                }
+            }
+        }
         let mut plan = vec![];
         for (id, reg, kind) in self.texture_targets(path) {
             let (shader_type, pbr, name) = {
@@ -2993,7 +3028,10 @@ impl Renderer {
         // SAFETY: plain context calls; the arrays are live locals of the length passed.
         unsafe {
             self.gpu.ctx.OMSetRenderTargets(None, None);
-            // An error-path `?` in render skips its end-of-frame t17 and t14 unbinds.
+            // An error-path `?` in render skips its end-of-frame t17, t14 and t3 unbinds.
+            self.gpu
+                .ctx
+                .PSSetShaderResources(effect::DEPTH_REGISTER, Some(&[None]));
             self.gpu
                 .ctx
                 .PSSetShaderResources(draw::DEPTH_TEXTURE, Some(&[None]));
@@ -3345,6 +3383,10 @@ impl Renderer {
             if self.effect_states.is_none() {
                 self.effect_states = Some(EffectStates::new(&self.gpu)?);
             }
+        } else {
+            // Not updated while they are off: the next frame that draws them writes everything.
+            let draws = self.effects.iter_mut().filter_map(|e| e.draw.as_mut());
+            draws.for_each(|d| d.stale = true);
         }
         let shapes: Vec<Item> = self.draw_order.iter().map(|id| Item::Shape(*id)).collect();
         // With effects, everything see-through is drawn far to near, as in game; without, in the file's order as ever.
@@ -3565,6 +3607,8 @@ impl Renderer {
                     f.draw(gpu, plane, scene, &view, maps, !self.encode_srgb);
                 }
                 if let (Some(true), true, Some((copy, _))) = (pass, soft, &target.depth_copy) {
+                    // An opaque shape that reads the depth may have left the copy bound.
+                    ctx.PSSetShaderResources(draw::DEPTH_TEXTURE, Some(&[None]));
                     ctx.CopyResource(copy, &target.depth);
                 }
                 let items = match pass == Some(true) && !blended.is_empty() {

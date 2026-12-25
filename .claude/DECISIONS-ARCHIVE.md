@@ -3881,3 +3881,8 @@ ARCHIVED (wording before the edit; superseded in part by Note RI, 2026-12-25)
 
 ARCHIVED (wording before the edit; superseded in part by Note RB7, 2026-12-25)
 - **RB4 A restart keeps the height the user dragged to:** `gui.toml` `[layout] bottom_height`, written when a drag ends. A height that only the default, the Meshes cap or a small window gave is not written.
+
+## Note KJ - NIF command: render (owner, 2026-12-25)
+
+ARCHIVED (wording before the edit; superseded in part by Note KM, 2026-12-25)
+  - A shape without a lighting shader (effects, particles) isn't drawn, as in the 3D view: a note names it.

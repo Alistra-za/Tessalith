@@ -134,7 +134,7 @@ pub fn toolbar(ui: &mut egui::Ui, v: &mut Viewport3d) {
     // The View menu holds sliders, a hex box and the colour popup: it keeps its own open state, so the popup does
     // not close it (Note GK).
     super::columns::combo_menu(ui, "viewport3d-view", VIEW_MENU, |ui| look_controls(ui, v))
-        .on_hover_text("Debug view, background, lights, deferred and Reset view");
+        .on_hover_text("Debug view, background, lights, deferred, effects and Reset view");
     let copy = ui
         .add_enabled(v.frame.is_some(), egui::Button::new("Copy image"))
         .on_hover_text(format!(

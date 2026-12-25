@@ -318,10 +318,11 @@ pub fn inverse4(m: &Mat4) -> Mat4 {
 impl View {
     /// This view with its depth range opened up to hold the spheres too.
     pub(crate) fn holding(mut self, spheres: impl Iterator<Item = ([f32; 3], f32)>) -> View {
+        let floor = self.near * 0.1;
         for (c, r) in spheres {
             let d = sub(self.eye, c);
             let dist = dot(d, d).sqrt();
-            self.near = self.near.min((dist - r).max(self.near * 0.1));
+            self.near = self.near.min((dist - r).max(floor));
             self.far = self.far.max(dist + r);
         }
         let q = self.far / (self.far - self.near);
@@ -832,6 +833,16 @@ pub fn write_static(w: &mut CbWriter, feature_values: &[(String, Vec<f64>)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_effects_around_the_eye_keep_the_depth_range() {
+        let v = View::new(&Camera::Auto, Some(([0.0; 3], 10.0)), 64, 64);
+        let (near, eye) = (v.near, v.eye);
+        let one = v.holding(std::iter::once((eye, 50.0)));
+        let many = v.holding(std::iter::repeat_n((eye, 50.0), 20));
+        assert!(one.near >= near * 0.099);
+        assert_eq!((one.near, one.far), (many.near, many.far));
+    }
 
     #[test]
     fn dalc_and_sh_match_capture_11178() {

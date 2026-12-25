@@ -160,10 +160,7 @@ fn the_constants_are_the_captured_ones() {
     let glow = fx(0xc000_0008, 0x20, ADD, PLAIN);
     let ps = writer(&glow, Stage::Pixel).written(&glow, 15.0, 371_648.13);
     near(&ps.floats("LightingInfluence")[..2], &[1.0, 557_472.2]);
-    near(
-        &ps.floats("CameraDataEffect")[1..],
-        &[15.0, 371_633.13, 0.83333],
-    );
+    near(&ps.floats("CameraDataEffect")[1..3], &[15.0, 371_633.13]);
     let vs = writer(&glow, Stage::Vertex).written(&glow, 15.0, 371_648.13);
     near(&vs.floats("SoftMateralVSParams")[..1], &[10.0]);
 }
@@ -290,6 +287,83 @@ fn render_an_effect_after_a_texture_swap_and_a_features_switch() {
     assert_eq!(on, swapped);
 }
 
+/// The game darkens every surface alike (`FogNearColor.w`), ours none, so an effect is not darker than its colour.
+#[test]
+fn render_an_opaque_effect_is_as_bright_as_its_texture() {
+    let px = middle(&frame(vec![fx(TEST, 0, None, PLAIN)], true));
+    // CS's LEGACY_TEXTURE_GAMMA is 1.8 and the frame is sRGB: 200 is shown as 210.
+    assert!((px[0] - 210).abs() <= 1, "{px:?}");
+}
+
+/// Switched off while the camera moves, then on again: drawn from where the camera is now.
+#[test]
+fn render_an_effect_that_was_off_while_the_camera_moved() {
+    let soft = || vec![fx(TEST | SOFT, 0, ADD, PLAIN)];
+    let (mut r, mut scene, _cache) = loaded(vec![], soft(), true);
+    r.render(&scene, SIZE, SIZE).unwrap();
+    scene.effects = false;
+    scene.camera = Camera::Orbit {
+        target: [0.8, 0.0, 0.0],
+        yaw: 0.4,
+        pitch: 0.2,
+        distance: 5.0,
+    };
+    r.render(&scene, SIZE, SIZE).unwrap();
+    scene.effects = true;
+    let again = r.render(&scene, SIZE, SIZE).unwrap();
+    let (mut fresh, _, _cache) = loaded(vec![], soft(), true);
+    assert!(again == fresh.render(&scene, SIZE, SIZE).unwrap());
+}
+
+/// A soft depth of 0 is a hard edge, not an effect that is gone.
+#[test]
+fn render_a_soft_effect_without_a_depth() {
+    let p = EffectParams {
+        soft_falloff_depth: 0.0,
+        ..PLAIN
+    };
+    let wall = middle(&frame(vec![], true))[0];
+    let px = middle(&frame(vec![fx(TEST | SOFT, 0, ADD, p)], true))[0];
+    assert!(px > wall + 30, "{px} over {wall}");
+}
+
+/// Effects don't show in `Renderer::shapes`, so a load must not say it waits for them: nothing would end the wait.
+#[test]
+fn an_effect_that_waits_for_its_shader_is_no_pending_shape() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = Renderer::with_source(ShaderSource::Bundled, cache.path().to_path_buf()).unwrap();
+    r.set_features_on(true);
+    r.set_async_compile(true);
+    let nif = ParsedNif {
+        effects: vec![fx(TEST, 0, ADD, PLAIN)],
+        ..Default::default()
+    };
+    let white = common::dds_rgba8(1, 1, &[[255; 4]]);
+    let rep = r.load_parsed(&nif, &|_| Some(white.clone()));
+    assert_eq!((rep.shapes, rep.pending), (1, 0));
+    let jobs = r.take_jobs();
+    assert_eq!(jobs.len(), 1);
+    for j in jobs {
+        assert!(r.apply_compiled(render3d::run_job(j)), "a new frame is due");
+    }
+    let px = r.render(&Scene::neutral(), SIZE, SIZE).unwrap();
+    assert!(middle(&px)[0] > 100, "{:?}", middle(&px));
+}
+
+#[test]
+fn a_cube_is_refused_for_an_effect_too() {
+    let (mut r, scene, _cache) = loaded(vec![], vec![fx(TEST, 0, OVER, PLAIN)], true);
+    let before = r.render(&scene, SIZE, SIZE).unwrap();
+    let cube = common::dds_cube_rgba8([0, 255, 0, 255]);
+    let v = render3d::Variant::Source;
+    assert!(r
+        .replace_texture("textures/test/source.dds", &cube, v)
+        .is_err());
+    assert!(before == r.render(&scene, SIZE, SIZE).unwrap());
+    let touched = r.replace_texture("", &[], v).unwrap();
+    assert!(touched.iter().all(|t| t.0 != ShapeId(9)), "{touched:?}");
+}
+
 /// The lich queen helmet's eyes: an ordinary see-through shape in front of a dark effect.
 #[test]
 fn render_blended_shapes_and_effects_far_to_near() {
@@ -340,6 +414,7 @@ fn render_a_skinned_effect_like_one_that_is_not() {
     mesh.bone_indices = vec![[0; 4]; 4];
     skinned.mesh = Arc::new(mesh);
     skinned.state.skinned = true;
+    skinned.world[0][3] = 100.0;
     let (a, b) = (frame(vec![plain], true), frame(vec![skinned], true));
     println!("plain {:?} skinned {:?}", middle(&a), middle(&b));
     assert_eq!(middle(&a), middle(&b));

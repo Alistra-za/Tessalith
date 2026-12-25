@@ -130,12 +130,9 @@ pub fn write(w: &mut CbWriter, e: &ParsedEffect, linear_lighting: bool) {
     let [u, v] = p.uv_offset;
     w.set("TexcoordOffset", &[u, v, p.uv_scale[0], p.uv_scale[1]]);
     w.set("FalloffData", &p.falloff);
-    w.set(
-        "SoftMateralVSParams",
-        &[p.soft_falloff_depth, 0.0, 0.0, 0.0],
-    );
-    // The game scales every effect's colour by this; there is no fog here to fade it further.
-    w.set("FogNearColor", &[0.0, 0.0, 0.0, 1.0 / 1.2]);
+    w.set("SoftMateralVSParams", &[soft_depth(e), 0.0, 0.0, 0.0]);
+    // The game has 1 / 1.2 here, for effects and surfaces alike; the preview scales neither.
+    w.set("FogNearColor", &[0.0, 0.0, 0.0, 1.0]);
     let tested = e.state.alpha.filter(|a| a.test());
     let threshold = tested.map_or(0.0, |a| f32::from(a.threshold) / 255.0);
     w.set("AlphaTestRefRS", &[threshold]);
@@ -147,17 +144,20 @@ pub fn write(w: &mut CbWriter, e: &ParsedEffect, linear_lighting: bool) {
     w.set_u32("ExtraShaderDescriptor", &[u32::from(over) << 8]);
 }
 
+/// Both stages divide by it.
+fn soft_depth(e: &ParsedEffect) -> f32 {
+    e.effect.params.soft_falloff_depth.max(1e-3)
+}
+
 /// The constants a soft effect compares depths with, which follow the camera.
 pub fn write_depth(w: &mut CbWriter, e: &ParsedEffect, near: f32, far: f32) -> bool {
     let p = &e.effect.params;
-    // A depth of 0 would divide by it.
-    let soft = p.soft_falloff_depth.max(1e-3);
     let influence = f32::from(p.lighting_influence) / 255.0;
     let a = w.set(
         "LightingInfluence",
-        &[influence, near * far / soft, 0.0, 0.0],
+        &[influence, near * far / soft_depth(e), 0.0, 0.0],
     );
-    let b = w.set("CameraDataEffect", &[0.0, near, far - near, 1.0 / 1.2]);
+    let b = w.set("CameraDataEffect", &[0.0, near, far - near, 0.0]);
     a || b
 }
 

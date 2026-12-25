@@ -54,7 +54,7 @@ pub struct ParsedNif {
     pub head_part: bool,
 }
 
-/// Scans the NIF and decodes the geometry of every BSLightingShaderProperty shape, in block order.
+/// Scans the NIF and decodes the geometry of every shape with a lighting or an effect shader, in block order.
 pub fn parse(nif_bytes: &[u8]) -> ParsedNif {
     let mut out = ParsedNif::default();
     let scan = match nif::scan::scan(nif_bytes) {
