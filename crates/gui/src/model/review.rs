@@ -346,6 +346,29 @@ pub(super) struct Prepared {
     hair: Option<hair_json::PendingHair>,
 }
 
+impl Prepared {
+    fn read(m: &AppModel) -> Self {
+        Prepared {
+            pgp: pbr_export::prepare(m),
+            cs: cs_pbr_export::prepare(m),
+            cm: cm_json::prepare(m),
+            xpmf: xpmf_json::prepare(m),
+            skin: cs_skin_json::prepare(m),
+            hair: hair_json::prepare(m, false),
+        }
+    }
+
+    /// Whether the export writes one of these files.
+    fn any(&self) -> bool {
+        (self.pgp.as_ref()).is_some_and(|p| !p.entries.is_empty())
+            || self.cs.as_ref().is_some_and(|p| !p.files.is_empty())
+            || self.cm.as_ref().is_some_and(|p| !p.files.is_empty())
+            || (self.xpmf.as_ref()).is_some_and(|p| p.folders().any(|f| !f.files.is_empty()))
+            || self.skin.as_ref().is_some_and(|p| !p.files.is_empty())
+            || self.hair.as_ref().is_some_and(|p| !p.expected().is_empty())
+    }
+}
+
 /// `review_json`'s cache: its view key and the Tree Anim evidence's revision (ruling 3c-51 (c), as the JSON editor's
 /// key) and the project revision its approvals were made for, when it was read, its lines and what it prepared.
 pub(super) type JsonCache = (
@@ -1255,14 +1278,7 @@ impl AppModel {
                 return (lines.clone(), prep.clone());
             }
         }
-        let prep = Arc::new(Prepared {
-            pgp: pbr_export::prepare(self),
-            cs: cs_pbr_export::prepare(self),
-            cm: cm_json::prepare(self),
-            xpmf: xpmf_json::prepare(self),
-            skin: cs_skin_json::prepare(self),
-            hair: hair_json::prepare(self, false),
-        });
+        let prep = Arc::new(Prepared::read(self));
         let approvals = self.review_approvals();
         let mut lines = vec![];
         // K13: vanilla (and a project without a PBR set) writes no PGPatcher JSON.
@@ -1431,6 +1447,28 @@ impl AppModel {
         self.items.is_empty() && self.landed_sig.is_some() && !self.full_plan_pending()
     }
 
+    /// Note RJ7: this export has a JSON file to write. The header asks each frame, so the answer is kept until the view,
+    /// the project or the evidence moves; unlike `review_json` no time ends it, as a preparation can read the disk.
+    fn json_due(&self) -> bool {
+        let revs = self.json_cache_revs();
+        super::cached(
+            self,
+            |c| c.json_due.filter(|(k, _)| *k == revs).map(|(_, due)| due),
+            |c, due| c.json_due = Some((revs, due)),
+            || {
+                #[cfg(feature = "test-hooks")]
+                self.json_due_builds.set(self.json_due_builds.get() + 1);
+                Prepared::read(self).any()
+            },
+        )
+    }
+
+    /// Tests: how many times `json_due` prepared the files.
+    #[cfg(feature = "test-hooks")]
+    pub fn json_due_builds(&self) -> u64 {
+        self.json_due_builds.get()
+    }
+
     /// K11: why Problems' and Review's fix buttons (and the texture panel's edit controls, Note FK) are off, or `None`
     /// when they work.
     pub fn fix_off(&self) -> Option<String> {
@@ -1510,7 +1548,7 @@ impl AppModel {
         if let Some(why) = self.toml_read_only_reason() {
             return Err(why);
         }
-        if self.folder_empty() && !self.nif_rows_written() {
+        if self.folder_empty() && !self.nif_rows_written() && !self.json_due() {
             return Err("Nothing to export".into());
         }
         // Note FB1: never write to a folder nobody chose (the `sdc-out` fallback is only a name).

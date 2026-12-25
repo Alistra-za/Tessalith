@@ -801,6 +801,8 @@ pub(crate) struct ViewCache {
     pub asks: Option<(u64, Arc<Vec<pbr_export::ExportIssue>>)>,
     /// `AppModel::export_files`, under the same key and `inner` tuple as `problems` (Task 6; ui-rules §9.1, §7.7).
     pub export_files: Option<(ProblemsKey, usize)>,
+    /// `AppModel::json_due`, under its `json_cache_revs`.
+    pub json_due: Option<((u64, u64), bool)>,
     /// The keys `bottom::set_ready` looks up; reset with every `problems` build.
     pub flagged: Option<Arc<bottom::Flagged>>,
     /// Note GI: the XPMF card's values of one set (by id), `xpmf_json::card_values`.
@@ -1390,6 +1392,8 @@ pub struct AppModel {
     pub(crate) scope_label_lookups: std::cell::Cell<u64>,
     #[cfg(feature = "test-hooks")]
     pub(crate) export_files_builds: std::cell::Cell<u64>,
+    #[cfg(feature = "test-hooks")]
+    pub(crate) json_due_builds: std::cell::Cell<u64>,
     /// E3 (ruling 3c-28): evaluations of the write-now rule (`writes_rule`); see `review::rule_reads`.
     #[cfg(feature = "test-hooks")]
     pub(crate) rule_reads: std::cell::Cell<u64>,
@@ -1865,6 +1869,8 @@ impl AppModel {
             scope_label_lookups: Default::default(),
             #[cfg(feature = "test-hooks")]
             export_files_builds: Default::default(),
+            #[cfg(feature = "test-hooks")]
+            json_due_builds: Default::default(),
             #[cfg(feature = "test-hooks")]
             rule_reads: Default::default(),
             #[cfg(feature = "test-hooks")]

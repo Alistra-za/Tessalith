@@ -518,7 +518,7 @@ fn category_row(
                 });
             }
             Err(e) => {
-                ui.colored_label(RED, e);
+                ui.colored_label(ui.visuals().error_fg_color, e);
             }
         });
     r.header_response.on_hover_ui(|ui| {
