@@ -153,15 +153,12 @@ fn png_type(channels: u8, depth: u8) -> Result<image::ExtendedColorType, String>
 }
 
 /// Where the filled copy of `src` goes: `<stem>.png` in `--out`, or in a `dilated` folder beside the input.
-fn dest_of(src: &Path, a: &DilateArgs) -> PathBuf {
+fn dest_of(src: &Path, stem: &str, a: &DilateArgs) -> PathBuf {
     let dir = match &a.out {
         Some(o) => o.clone(),
         None => src.parent().unwrap_or(Path::new(".")).join("dilated"),
     };
-    dir.join(format!(
-        "{}.png",
-        src.file_stem().unwrap_or_default().to_string_lossy()
-    ))
+    dir.join(format!("{stem}.png"))
 }
 
 /// A folder at the output is a write failure (spec C4, FS-C3), not a file to retry with `--overwrite`.
@@ -272,6 +269,7 @@ enum Done {
 /// One input. `Err((code, message))`: 1 nothing written for this input, 3 the write failed.
 fn process(
     src: &Path,
+    stem: &str,
     a: &DilateArgs,
     reg: &PresetRegistry,
     inputs: &HashSet<PathBuf>,
@@ -289,11 +287,6 @@ fn process(
             "{what} is refused: dilate reads 8- and 16-bit images"
         )));
     }
-    let stem = src
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
     let mask_path = match &a.mask {
         Some(m) => m.clone(),
         None => find_mask(src).ok_or_else(|| {
@@ -319,14 +312,14 @@ fn process(
             .ends_with("_uvmask")
     });
     let valid = valid_of(&mask, uv);
-    let dest = dest_of(src, a);
+    let dest = dest_of(src, stem, a);
     if let Some(nw) = kept_at(src, &dest, a.overwrite, inputs)? {
         return Ok(Done::Kept(nw));
     }
     // Looked at once, before the encode: what `write_output` judges the file against (spec C4, review r2 I2).
     let first = publish::observe(&dest);
     encode_start();
-    let (kind, what) = kind_of(&stem, reg, a.kind);
+    let (kind, what) = kind_of(stem, reg, a.kind);
 
     // The colour map's valid texels must come back as decoded, not through the linear round trip; the others are
     // never written by the fill, so work holds them.
@@ -415,7 +408,7 @@ fn process(
     )))
 }
 
-/// Exit codes: 0 every input written; 1 some input wrote nothing (no mask, size mismatch, float, an output that
+/// Exit codes: 0 every input written; 1 some input wrote nothing (a name that is not valid Unicode, no mask, size mismatch, float, an output that
 /// would replace an input, exists without `--overwrite` or changed while it was encoded); 2 a usage error, including
 /// patterns that match no image; 3 a write failed. Files kept are listed after the run.
 pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
@@ -451,12 +444,20 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     // The first input written to an output path keeps it; a later one is refused, `--overwrite` or not.
     let mut claims = Claims::default();
     for src in found {
-        let dest = dest_of(&src, &a);
+        let stem = match files::stem_of(&src) {
+            Ok(s) => s,
+            Err(e) => {
+                err!("{e}");
+                code = code.max(1);
+                continue;
+            }
+        };
+        let dest = dest_of(&src, stem, &a);
         if claims.skip(&src, &dest, &mut kept) {
             code = code.max(1);
             continue;
         }
-        match process(&src, &a, &reg, &inputs) {
+        match process(&src, stem, &a, &reg, &inputs) {
             Ok(Done::Wrote(line)) => {
                 claims.wrote(&dest, &src);
                 out!("{line}");

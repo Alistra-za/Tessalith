@@ -1,7 +1,7 @@
 //! `sdc png`: the picture in a DDS as a PNG, or as an EXR for a float format, to check a DDS by eye (Note RK).
 use crate::args::{ChannelsArg, PngArgs};
 use crate::dilate::{encode_start, folder_at, kept_at, write_output};
-use crate::files::{below, encode_png, expand, expand_glob, glob_shape};
+use crate::files::{below, encode_png, expand, expand_glob, glob_shape, stem_of};
 use crate::not_written::{Claims, OVERWRITE_HINT};
 use crate::verbs::format_name;
 use engine::api::EngineError;
@@ -295,14 +295,13 @@ fn collect(a: &PngArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let mut claims = Claims::default();
     let mut warned = false;
     for (src, root) in &found {
-        // A lossy name could be another file's.
-        let Some(stem) = src.file_stem().and_then(OsStr::to_str) else {
-            err!(
-                "{}: its name is not valid Unicode, so no image can be named after it: rename it",
-                src.display()
-            );
-            code = code.max(1);
-            continue;
+        let stem = match stem_of(src) {
+            Ok(s) => s,
+            Err(e) => {
+                err!("{e}");
+                code = code.max(1);
+                continue;
+            }
         };
         if a.out.is_none() {
             if let Some(project) = project_of(src.parent().unwrap_or(Path::new(""))) {

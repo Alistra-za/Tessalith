@@ -854,3 +854,38 @@ fn a_junction_to_the_same_folder_is_no_second_output() {
     assert_eq!(out.matches("wrote").count(), 1, "{out}");
     assert_eq!(read_png(&a.join("dilated").join("rock.png")).2[0], 10);
 }
+
+/// `rock` and an unpaired surrogate reads as `rock` and U+FFFD, which is the name of another file.
+#[cfg(windows)]
+#[test]
+fn a_name_that_is_no_unicode_is_refused() {
+    use std::os::windows::ffi::OsStringExt;
+    let d = dir();
+    let mut name: Vec<u16> = "rock".encode_utf16().collect();
+    name.push(0xD800);
+    name.extend(".png".encode_utf16());
+    let named = std::ffi::OsString::from_wide(&name);
+    write_png(&d.path().join(named), 4, 4, 1, 8, &[90; 16]);
+    write_png(&d.path().join("good.png"), 4, 4, 1, 8, &[90; 16]);
+    let mask = d.path().join("m_matid.png");
+    write_mask(&mask, 4, 4, |x, _| x < 2);
+    let out = d.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let theirs = out.join("rock\u{fffd}.png");
+    std::fs::write(&theirs, b"theirs").unwrap();
+    let (code, text, err) = run(&[
+        &s(d.path()),
+        "--mask",
+        &s(&mask),
+        "--out",
+        &s(&out),
+        "--overwrite",
+    ]);
+    assert_eq!((code, text.lines().count()), (1, 1), "{text}{err}");
+    assert!(
+        err.contains("rock\u{fffd}.png: its name is not valid Unicode"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+    assert!(out.join("good.png").is_file());
+}

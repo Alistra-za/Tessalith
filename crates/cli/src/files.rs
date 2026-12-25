@@ -123,6 +123,19 @@ fn files_of(
     found
 }
 
+/// The stem that names the output of `src`. One that is not valid Unicode is refused: its lossy text could be another
+/// file's name.
+pub fn stem_of(src: &Path) -> Result<&str, String> {
+    src.file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or_else(|| {
+            format!(
+                "{}: its name is not valid Unicode, so no image can be named after it: rename it",
+                src.display()
+            )
+        })
+}
+
 /// `root` with the folders `parts` below it. One that is there as a link (symlink or junction) is refused: the publish
 /// step checks only the destination entry, so it would follow the link out of `root` (Note NW6).
 pub fn below(
