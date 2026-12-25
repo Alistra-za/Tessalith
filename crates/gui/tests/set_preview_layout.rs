@@ -281,8 +281,54 @@ fn selection_lifetime_a_second_folder_starts_its_borrowers_mesh_at_auto() {
     assert_eq!(h.state().1.set3d.choice(), MeshChoice::Auto);
 }
 
+/// Five idle frames look no set up and resolve nothing again.
+fn idle_frames_look_nothing_up(h: &mut H, what: &str) {
+    use sdc_gui::model::{hot_calls, identity_work, Hot};
+    let counts = |h: &H| {
+        (
+            h.state().0.selection_builds.get(),
+            identity_work(),
+            hot_calls(Hot::SetKeyScans),
+        )
+    };
+    let before = counts(h);
+    for _ in 0..5 {
+        h.step();
+        let (m, state) = h.state_mut();
+        state.set3d.poll(m);
+    }
+    assert_eq!(counts(h), before, "{what}");
+}
+
+/// Pick the picture of `item` on `set`'s card: idle frames then cost nothing more (Note RA3).
+fn idle_pick(m: AppModel, set: &str, item: &str) {
+    let name = m.item(item).unwrap().name.clone();
+    let mut h = harness_of(m, egui::vec2(1400.0, 900.0), |m| {
+        let views = sdc_gui::model::sets::views(m);
+        let v = views.iter().find(|v| v.id == set).unwrap();
+        m.pick_card_picture(sdc_gui::model::SetTarget::view(v), item);
+    });
+    h.get_by_label(FRAME_LABEL);
+    h.get_by_label(&format!("{name} settings"));
+    idle_frames_look_nothing_up(&mut h, item);
+    assert_eq!(h.state().1.set3d.fp.as_ref().unwrap().label, set);
+}
+
 #[test]
 fn texture_follow_reuses_one_resolution_across_frames() {
+    for (borrowed, set, item) in [
+        (false, "landscape/rock01", "landscape/rock01.png"),
+        (true, "arch/moss", "arch/wall_n.png"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let m = if borrowed {
+            crate::preview_button::borrower_on_mesh(d.path())
+        } else {
+            pbr_opened(d.path())
+        };
+        idle_pick(m, set, item);
+    }
+
     let d = tempfile::tempdir().unwrap();
     let mut h = harness_on(pbr_opened(d.path()), egui::vec2(1400.0, 900.0), |m| {
         m.select_item("landscape/rock01.png");
@@ -353,6 +399,9 @@ fn vanilla_member_settings_reuse_the_complex_material_card_decision() {
 
 #[test]
 fn helper_follow_reuses_its_owner_in_the_settings_window() {
+    let d = tempfile::tempdir().unwrap();
+    let helper = "landscape/rock01_roughness.png";
+    idle_pick(pbr_opened(d.path()), "landscape/rock01", helper);
     let d = tempfile::tempdir().unwrap();
     let mut h = harness_on(pbr_opened(d.path()), egui::vec2(1400.0, 900.0), |m| {
         let key = "landscape/rock01_roughness.png";
@@ -557,6 +606,10 @@ fn harness_on(mut m: AppModel, size: egui::Vec2, prep: impl FnOnce(&mut AppModel
         .0
         .key;
     m.select_set(&key);
+    harness_of(m, size, prep)
+}
+
+fn harness_of(mut m: AppModel, size: egui::Vec2, prep: impl FnOnce(&mut AppModel)) -> H {
     m.settings.set_view_3d = true;
     prep(&mut m);
     let state = State {

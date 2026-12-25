@@ -430,6 +430,10 @@ impl AppModel {
                 return self.go_to_target(SetTarget::Key(key), None);
             }
         }
+        // Note RA2: here, as the columns take the click after this frame's own check for a new selection.
+        if !keys.is_empty() {
+            self.centre_tab = super::CentreTab::Selection;
+        }
         self.put_selection(keys, active, sets);
         self.new_selections += 1;
         self.bulk = BulkState::default();

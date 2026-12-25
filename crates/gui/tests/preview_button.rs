@@ -10,7 +10,7 @@ use sdc_gui::model::bulk::MenuAction;
 use sdc_gui::model::set_preview::{SetPreview, DEFAULT_CAP};
 use sdc_gui::model::sets::{views, SetView, SlotCommand, SlotFill, SlotKind};
 use sdc_gui::model::viewport3d::FRAME_LABEL;
-use sdc_gui::model::{AppModel, Selection, SetTarget};
+use sdc_gui::model::{AppModel, CentreTab, Selection, SetTarget};
 use sdc_gui::ui::set_preview::{settings_window_id, PREPARING, SETTINGS_BUTTON};
 use sdc_gui::ui::State;
 use serde_json::json;
@@ -187,7 +187,7 @@ fn on_mesh(dir: &std::path::Path, window: bool) -> AppModel {
 }
 
 /// moss borrows wall's normal, on its mesh. The two sets have different settings, and wall's files go elsewhere.
-fn borrower_on_mesh(dir: &std::path::Path) -> AppModel {
+pub(crate) fn borrower_on_mesh(dir: &std::path::Path) -> AppModel {
     let mut m = no_albedo_pair_with(dir, &[("moss.png", [60, 120, 60], Subtype::PbrAlbedo)]);
     m.edit_docs("t", None, true, |_, s| s.set_borrow(MOSS, 2, Some(WALL)));
     idle(&mut m);
@@ -371,6 +371,43 @@ fn a_borrowed_picture_keeps_the_cards_own_set() {
     assert_eq!(h.state().0.history.undo.len(), steps + 1, "one undo step");
     assert_picked(&h, MOSS, "wall_n.png");
 
+    // The set's settings under the texture's are the card's own set's.
+    let levels = |h: &H| {
+        let sets = h.state().0.sets_doc.as_ref().unwrap().entries();
+        [MOSS, WALL].map(|id| {
+            let set = sets.iter().find(|e| e.id == id).unwrap();
+            set.settings["specular_level"].clone()
+        })
+    };
+    let level = |h: &H| {
+        let n = widget(h, Role::SpinButton, "Specular level");
+        assert!(window(h).x_range().contains(n.rect().center().x));
+        n.accesskit_node().numeric_value().unwrap()
+    };
+    assert_eq!(levels(&h), [json!(0.2), json!(0.9)]);
+    assert!((level(&h) - 0.2).abs() < 1e-6, "the borrower's own value");
+    let (target_node, target_tree) = widget(&h, Role::SpinButton, "Specular level")
+        .accesskit_node()
+        .locate();
+    h.event(egui::Event::AccessKitActionRequest(
+        egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::SetValue,
+            target_node,
+            target_tree,
+            data: Some(egui::accesskit::ActionData::NumericValue(0.5)),
+        },
+    ));
+    h.run_steps(2);
+    idle(&mut h.state_mut().0);
+    rest(&mut h);
+    assert_eq!(levels(&h), [json!(0.5), json!(0.9)]);
+    assert!((level(&h) - 0.5).abs() < 1e-6);
+    h.state_mut().0.undo();
+    idle(&mut h.state_mut().0);
+    rest(&mut h);
+    assert_eq!(levels(&h), [json!(0.2), json!(0.9)]);
+    assert_picked(&h, MOSS, "wall_n.png");
+
     // A pinned slot, then an `sdc.toml` that can't be written: the tick is as in the full settings.
     h.state_mut().0.set_slot_lock(WALL, 2, true).unwrap();
     idle(&mut h.state_mut().0);
@@ -432,6 +469,13 @@ fn the_outline_is_on_the_picked_picture_alone() {
     rest(&mut h);
     // Off the pictures: a hovered one has a border of its own.
     h.hover_at(egui::pos2(1300.0, 5.0));
+    h.run_steps(2);
+    assert_eq!(all(&h), [false, true, false, false]);
+    // A docked tab in front hides the window.
+    h.state_mut().0.open_settings_tab();
+    h.run_steps(2);
+    assert_eq!(all(&h), [false; 4]);
+    h.state_mut().0.centre_tab = CentreTab::Selection;
     h.run_steps(2);
     assert_eq!(all(&h), [false, true, false, false]);
     // Its settings are closed.
@@ -555,6 +599,31 @@ fn a_picture_that_leaves_the_card_closes_its_settings() {
     gone(&mut h, "the same set of another project");
 }
 
+/// Undo, then Redo, with the Meshes view up: Textures draws no frame while the picture is off the card.
+#[test]
+fn a_plan_that_lands_unseen_ends_the_pick() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = borrower_on_mesh(d.path());
+    for lender in [None, Some(WALL)] {
+        m.edit_docs("t", None, true, |_, s| s.set_borrow(MOSS, 2, lender));
+        idle(&mut m);
+    }
+    let mut h = harness(m, 1400.0);
+    chip(&h, MOSS, "N").click();
+    rest(&mut h);
+    assert_picked(&h, MOSS, "wall_n.png");
+    let m = &mut h.state_mut().0;
+    m.undo();
+    idle(m);
+    assert!(!view(m, MOSS).slots.contains_key(&SlotKind::Normal));
+    m.redo();
+    idle(m);
+    assert!(view(m, MOSS).slots.contains_key(&SlotKind::Normal));
+    rest(&mut h);
+    assert_eq!(title(&h), SET_TITLE);
+    assert_set_on_mesh(&h, MOSS);
+}
+
 #[test]
 fn a_picture_on_another_card_moves_the_mesh_there() {
     for expanded in [false, true] {
@@ -600,6 +669,36 @@ fn ctrl_still_selects_several() {
     select(&mut h.state_mut().0, ROCK);
     rest(&mut h);
     assert_eq!(title(&h), SET_TITLE);
+}
+
+/// A docked tool in front: the frame that selects several already shows them.
+#[test]
+fn a_ctrl_click_brings_the_bulk_panel_over_a_docked_tab_at_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = on_mesh(d.path(), false);
+    m.open_presets();
+    let mut h = harness(m, 1400.0);
+    assert_eq!(h.state().0.centre_front(), CentreTab::Presets);
+    h.ctx
+        .options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
+    let at = chip(&h, LEAF, "D").rect().center();
+    h.hover_at(at);
+    h.run_steps(2);
+    // In one frame: a queued click takes a frame an event, so frames after the release would hide a stale one.
+    let modifiers = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    let changed = egui::Event::ModifiersChanged(modifiers);
+    h.input_mut().events.push(changed);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        });
+    }
+    h.step();
+    assert!(h.state().0.in_bulk(), "premise: the click selects both");
+    assert!(h.query_by_label("2 sets selected").is_some());
 }
 
 #[test]

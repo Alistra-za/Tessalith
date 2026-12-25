@@ -3701,13 +3701,6 @@ impl AppModel {
         view_with_member(&views(self), item).cloned()
     }
 
-    /// `set_of_item`'s engine key, for the callers that only open or reveal the set.
-    pub(crate) fn set_key_of_item(&self, item: &str) -> Option<String> {
-        #[cfg(feature = "test-hooks")]
-        super::count_identity_work();
-        self.set_of_item(item).map(|v| v.key)
-    }
-
     /// Whether the set edits are taken: `project_editable`, and no set's new id waits for its plan (`renaming`).
     pub(crate) fn sets_editable(&self) -> bool {
         self.renaming().is_none() && self.project_editable()

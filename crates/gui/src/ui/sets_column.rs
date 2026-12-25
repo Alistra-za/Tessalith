@@ -2499,7 +2499,9 @@ pub fn draw(
                         id,
                         mesh,
                         picked: model.card_item.as_deref().filter(|_| {
-                            mesh && model.settings.set_settings_open && active.index == Some(index)
+                            mesh && model.settings.set_settings_open
+                                && active.index == Some(index)
+                                && model.centre_front() == crate::model::CentreTab::Selection
                         }),
                     };
                     let out = pill(

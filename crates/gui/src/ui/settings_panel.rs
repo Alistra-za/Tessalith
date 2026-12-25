@@ -2868,16 +2868,12 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
     let reencoding = model.reencode_on(key);
     let mut actions = vec![];
     if !compact {
-        let active = model.resolved_selection();
+        let views = crate::model::sets::views(model);
         let set_key = model.item(key).and_then(|i| i.set_key.as_deref());
-        let owner = if matches!(&active.selection, crate::model::Selection::Item(k) if k == key) {
-            active
-                .view()
-                .map(|v| v.key.as_str())
-                .filter(|k| Some(*k) == set_key)
-        } else {
-            set_key.filter(|k| crate::model::sets::has_card(model, k))
-        };
+        let owner = model
+            .owner_index(key)
+            .map(|i| views[i].key.as_str())
+            .filter(|k| Some(*k) == set_key);
         if let Some(sk) = owner {
             let label = super::columns::set_label(&super::columns::export_prefix(model), sk);
             if ui.link(format!("← {label}")).clicked() {

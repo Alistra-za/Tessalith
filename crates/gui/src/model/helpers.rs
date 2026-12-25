@@ -155,6 +155,8 @@ pub fn docked(model: &AppModel, v: &SetView) -> Vec<Docked> {
 impl AppModel {
     /// The tails of the set a helper report belongs to (`SetView::tails`), `Plain` when the set is not listed.
     pub fn helper_tails(&self, h: &HelperReport) -> Tails {
+        #[cfg(feature = "test-hooks")]
+        super::count_identity_work();
         super::sets::views(self)
             .iter()
             .find(|s| s.key == h.set_key)

@@ -104,6 +104,26 @@ fn a_partial_keeps_the_selection_behind_the_preview() {
     kept(&m);
 }
 
+/// Note RA5: a partial that lands alone ends the pick of a picture its card shows no more.
+#[test]
+fn a_partial_ends_the_pick_of_a_picture_that_left_its_card() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair_with(d.path(), &[]);
+    let (wall, normal) = ("arch/wall", "arch/wall_n.png");
+    let target = sdc_gui::model::SetTarget::view(&view_of(&m, wall));
+    m.pick_card_picture(target, normal);
+    m.set_slot_command(wall, 2, SlotCommand::Clear).unwrap();
+    m.hold_plan_results = true;
+    m.decide(normal, Answer::Green(GreenConvention::Opengl)); // a partial over arch/wall
+    let (partials, full) = collect(&mut m, 1, 0);
+    assert_eq!(m.card_item.as_deref(), Some(normal), "premise");
+    let applied = m.applied_seq;
+    deliver(&mut m, partials);
+    assert!(m.applied_seq > applied, "premise: the partial landed");
+    assert_eq!(m.card_item, None);
+    finish(&mut m, full);
+}
+
 /// The support fixture plus `extra`, opened with its export folder chosen, then holding plan results.
 fn open(dir: &Path, extra: impl FnOnce(&Path)) -> AppModel {
     let root = mod_folder(dir);

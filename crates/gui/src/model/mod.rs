@@ -493,6 +493,25 @@ impl AppModel {
         self.view_cache().borrow_mut().active = Some(hit.clone());
         hit
     }
+
+    /// Where the set that has texture `key` as a member is in `sets::views`: looked up once per texture and view
+    /// revision, for the panel that shows it, whatever is selected (Note RA3). A no-set texture has none (Note HF1).
+    pub(crate) fn owner_index(&self, key: &str) -> Option<usize> {
+        let active = self.resolved_selection();
+        if matches!(&active.selection, Selection::Item(k) if k == key) {
+            return active.index;
+        }
+        let mut cache = self.view_cache().borrow_mut();
+        if let Some((_, index)) = cache.owner.as_ref().filter(|(k, _)| k == key) {
+            return *index;
+        }
+        #[cfg(feature = "test-hooks")]
+        count_identity_work();
+        let has = |v: &sets::SetView| v.members.iter().any(|m| m == key);
+        let index = active.views.iter().position(has);
+        cache.owner = Some((key.to_string(), index));
+        index
+    }
 }
 
 impl AppModel {
@@ -785,6 +804,8 @@ pub(crate) struct ViewCache {
     pub key: Option<ViewKey>,
     pub views: Option<Arc<Vec<sets::SetView>>>,
     active: Option<Arc<ResolvedSelection>>,
+    /// The texture [`AppModel::owner_index`] was last asked for that is not the selection, and its answer.
+    owner: Option<(String, Option<usize>)>,
     root_inputs: Option<RootInputs>,
     /// Note HF1: the set keys whose files are all in no set.
     pub no_set_sets: Option<Arc<std::collections::HashSet<String>>>,
@@ -5409,6 +5430,7 @@ impl AppModel {
             }
             _ => {}
         }
+        self.check_card_item();
         if let Some(k) = self.expanded.clone() {
             if self.item(&k).is_none() {
                 self.expanded = None;
@@ -5519,6 +5541,7 @@ impl AppModel {
             self.status_line.push_str(" · planning…");
         }
         self.prune_selection();
+        self.check_card_item();
         if expanded_in_scope {
             self.preview_after_plan();
         }
