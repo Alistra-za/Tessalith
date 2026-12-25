@@ -2467,6 +2467,38 @@ fn a_removed_export_folder_leaves_the_draft_alone() {
     );
 }
 
+/// Note RF: an old file deleted in Explorer leaves the Files tab's list when the window has the focus again.
+#[test]
+fn a_focus_regain_looks_at_the_old_files_again() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::ready_project(d.path(), &["a"]);
+    support::export_through(&mut m);
+    support::idle_long(&mut m);
+    let g = m.root.clone().unwrap().join("g");
+    let old = m.item("g/a.png").unwrap().job.as_ref().unwrap();
+    let old = old.output.clone();
+    for map in ["", "_n"] {
+        let at = |set: &str| g.join(format!("{set}{map}.png"));
+        std::fs::rename(at("a"), at("head")).unwrap();
+    }
+    m.replan();
+    support::idle_long(&mut m);
+    support::export_through(&mut m);
+    support::idle_long(&mut m);
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    h.get_by_label("Old names (2)");
+    std::fs::remove_file(old).unwrap();
+    app_harness::settle(&mut h, 3);
+    h.get_by_label("Old names (2)");
+    h.input_mut().focused = false;
+    h.run_steps(1);
+    h.input_mut().focused = true;
+    app_harness::settle(&mut h, 3);
+    h.get_by_label("Old names (1)");
+}
+
 /// Note IN16: while a Choose… dialog is open a drop and the link do nothing, so its answer is not undone by them
 /// and does not undo them.
 #[test]

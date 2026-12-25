@@ -1,6 +1,6 @@
 //! The Files tab of the bottom panel (M3a spec 2.5, layout v2 A1): progress and the report of the last export, by file.
-//! Open export folder, Show in Explorer, the progress line with pace, the Not written section (Note LY) and a
-//! virtualised Files list with filters.
+//! Open export folder, Show in Explorer, the progress line with pace, the Not written section (Note LY), the Old names
+//! section (Note RF) and a virtualised Files list with filters.
 //! DECISIONS AG34-AG37, CA16. A file's warnings show on hover of its row (R9).
 use crate::model::bottom::open_export_warnings;
 use crate::model::code_text::counted;
@@ -117,6 +117,7 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel, stats: &mut StatCache) {
     });
     // Spec C8: above Export details.
     not_written_section(ui, model);
+    old_names_section(ui, model);
     // Audit 08c-4: the Export details list can run to hundreds of lines ("not in JSON: …"), so it scrolls inside a capped area.
     if !model.export.notes.is_empty() {
         egui::CollapsingHeader::new(format!("Export details ({})", model.export.notes.len()))
@@ -459,6 +460,65 @@ fn pointer_click(ui: &egui::Ui, r: egui::Response, off: Option<&str>) -> bool {
         None => r,
     };
     r.clicked() && !by_key
+}
+
+const OLD_NAMES: &str = "These files got new names and are still in the export folder. Another mod or mesh may still use \
+                         them; delete them yourself when you're sure.";
+
+/// Note RF: the old files this session's exports copied to new names, a list and nothing more. Only the rows on screen are
+/// laid out, their texts built when the list was.
+pub fn old_names_section(ui: &mut egui::Ui, model: &mut AppModel) {
+    let rows = &model.old_names.rows;
+    if rows.is_empty() {
+        return;
+    }
+    let mut reveal = None;
+    egui::CollapsingHeader::new(format!("Old names ({})", rows.len()))
+        .id_salt("export_old_names")
+        .show(ui, |ui| {
+            ui.label(OLD_NAMES);
+            let row_h = ui.spacing().interact_size.y;
+            egui::ScrollArea::vertical()
+                .id_salt("export_old_names_scroll")
+                .max_height(160.0)
+                .auto_shrink([false, true])
+                .show_rows(ui, row_h, rows.len(), |ui, range| {
+                    for r in &rows[range] {
+                        let size = egui::vec2(ui.available_width(), row_h);
+                        let layout = egui::Layout::left_to_right(egui::Align::Center);
+                        ui.allocate_ui_with_layout(size, layout, |ui| {
+                            if old_name_row(ui, r) {
+                                reveal = Some(r.path.clone());
+                            }
+                        });
+                    }
+                });
+        });
+    if reveal.is_some_and(|p| model.reveal(&p).is_err()) {
+        model.recheck_old_names();
+    }
+}
+
+/// The old path, and on the right its new name with the size, and the button. Whether the button was clicked.
+fn old_name_row(ui: &mut egui::Ui, r: &crate::model::old_names::OldRow) -> bool {
+    let half = ui.available_width() / 2.0;
+    let ((), clicked) = egui::Sides::new().shrink_left().truncate().show(
+        ui,
+        |ui| {
+            ui.add(egui::Label::new(&r.shown).truncate());
+        },
+        |ui| {
+            // First: from right to left it starts the row at the right edge again (mistakes/gui.md 2026-12-25).
+            ui.set_max_width(half);
+            // Clear of the scroll bar (mistakes/gui.md 2026-11-09).
+            let scroll = ui.spacing().scroll;
+            ui.add_space(scroll.bar_width + scroll.bar_outer_margin + ui.spacing().item_spacing.x);
+            let b = ui.add(egui::Button::new("Show in Explorer").small());
+            ui.add(egui::Label::new(egui::RichText::new(&r.now).weak()).truncate());
+            super::name_input(b, &r.button).clicked()
+        },
+    );
+    clicked
 }
 
 /// The report text for `path`: `.md` is the Markdown report, anything else the JSON Lines event stream.

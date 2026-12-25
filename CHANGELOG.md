@@ -98,6 +98,7 @@
 - Selecting a set no longer moves or narrows the **Textures** and **Sets** columns: they change only when you drag or collapse them or resize the window. The set editor fits the room it has instead: file names are cut in the middle, then the file goes under the slot's name, then the dropdowns go to a second line, and an empty slot takes one line. From the smallest window up, nothing in it scrolls sideways. In a small window the bottom panel always leaves it room.
 - Fixed: a **Textures** or **Sets** column dragged narrower than 200 px went back to its default width after a restart.
 - Fixed: in **Advanced TruePBR settings** the **Mesh path contains** and **Rename** boxes were too narrow to read a path in.
+- After an export that copied files to new names, the **Files** tab lists the old files under **Old names**, each with its new name, its size and **Show in Explorer**. Tessalith doesn't move or delete them: another mod or mesh may still use one.
 
 ## 3.6.0
 

@@ -22,7 +22,7 @@ When the export opens Review, follow these steps.
 
 Export can't write into the folder it reads. With no export folder chosen, Review blocks the write. [Choose the destination](GUI-Main-Window.md#export-to).
 
-**IMPORTANT:** files an earlier export wrote that the project no longer produces stay in the export folder. Tessalith never deletes them.
+**IMPORTANT:** files an earlier export wrote that the project no longer produces stay in the export folder. Tessalith never deletes them. When an export copied a file to its new name, the Files tab lists the old one under **Old names (n)**. <!-- D:RF1 -->
 
 Discarding edits, a crash or a read-only `sdc-project.toml` never makes the next export take Tessalith's own JSON for one edited outside Tessalith. <!-- D:FC11 -->
 
@@ -33,9 +33,9 @@ Export encodes only what changed ([what counts as changed](Validation-and-Output
 1. Open **Tools ▾** in the header and tick **Re-encode every output**. The menu stays open.
 2. Start a whole-project or scoped export and confirm it if Review opens.
 
-- Tessalith re-encodes the outputs included in this export that the destination's manifest already records.
-- A file there that isn't Tessalith's is still kept and listed under [Not written](#not-written).
-- The tick is for one export: it clears itself when that export starts, so the next **Export** encodes only what changed again. It is off each time Tessalith opens and isn't saved. <!-- D:JA11,JA12 -->
+- This re-encodes the outputs of this export that the destination's manifest already records.
+- A file that isn't Tessalith's is still kept: [Not written](#not-written).
+- The tick is for one export: it clears itself when that export starts, and it isn't saved. <!-- D:JA11,JA12 -->
 
 When an export keeps outputs instead, its **Export details** in the Files tab say how many of each kind, for example `1 kept at a higher quality target`, and point you to this item.
 

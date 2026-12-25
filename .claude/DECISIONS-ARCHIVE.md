@@ -3846,3 +3846,8 @@ ARCHIVED (wording before the edit; superseded in part by Note RI, 2026-12-25)
 
 ARCHIVED (wording before the edit; superseded in part by Note RB7, 2026-12-25)
 - **RB4 A restart keeps the height the user dragged to:** `gui.toml` `[layout] bottom_height`, written when a drag ends. A height that only the default, the Meshes cap or a small window gave is not written.
+
+## Note RE - An output that only got a new name is copied from its old file (owner, 2026-12-24)
+
+ARCHIVED (wording before the edit; superseded in part by Note RF, 2026-12-25)
+- Old files that no set writes any more stay where they are.
