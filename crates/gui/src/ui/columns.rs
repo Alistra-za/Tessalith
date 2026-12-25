@@ -1093,8 +1093,8 @@ fn filter_row(ui: &mut egui::Ui, model: &mut AppModel) {
             ),
             (
                 &mut f.not_in_set,
-                format!("Not in a set {}", c.not_in_set),
-                "Only textures that are not a member of any set",
+                format!("{} {}", SetFilter::NotIn.label(), c.not_in_set),
+                "Only textures on their own: alone in a one-file set, or in no set",
             ),
         ] {
             if ui
@@ -1246,7 +1246,8 @@ fn filter_popup(ui: &mut egui::Ui, model: &mut AppModel) {
         pick(
             ui,
             ("Set membership", "Set membership filter"),
-            "Only textures in a set of more than one texture, or only those that are not",
+            "Only textures in a set of more than one texture, or only those on their own: alone in a one-file set, \
+             or in no set",
             &mut model.filter.set,
             &SetFilter::ALL.map(|s| (s, s.label().to_string())),
         )

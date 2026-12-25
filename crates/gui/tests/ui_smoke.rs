@@ -91,7 +91,7 @@ fn an_opened_folder_shows_items_filters_and_the_undecided_count() {
     let mut h = harness(opened(d.path()));
     h.run();
     // egui 0.37 also names each tile with its hover text ("landscape/leaf.png\nUndecided\n…"); only shown text counts.
-    for label in ["leaf.png", "rock01_normal.png", "Undecided", "Not in a set"] {
+    for label in ["leaf.png", "rock01_normal.png", "Undecided", "On its own"] {
         assert_eq!(shown_containing(&h, label).len(), 1, "{label}");
     }
     // The packed output's tile alone: the two raw maps' helper rows say "fills RMAOS R" without the file (Note HP).
