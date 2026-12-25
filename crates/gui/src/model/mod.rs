@@ -757,12 +757,14 @@ fn read_only_banner(project: &ProjectDoc, planned: bool) -> Option<String> {
 /// `(evidence_rev, project.rev(), export.revision, export running, history.pushes, scan_stamp)`.
 type ProblemsKey = (u64, u64, u64, bool, u64, cs_pbr::Stamp);
 
-/// `ViewCache::set_reasons`: (the `problems` build, the set key, the hidden kinds, the reasons).
+/// `ViewCache::set_reasons`: (the `problems` build, the set id, the hidden kinds, the reasons, the row that says the set
+/// matches nothing).
 pub(crate) type CachedReasons = (
     Arc<Vec<bottom::Problem>>,
     String,
     Vec<engine::codes::Code>,
     Arc<Vec<bottom::Reason>>,
+    Option<Arc<bottom::Problem>>,
 );
 
 type RootInputs = (Option<(u64, bool)>, Option<bool>, Option<PathBuf>);

@@ -4,12 +4,14 @@ use eframe::egui::{self, accesskit::Role, Key, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;
 use engine::config::Subtype;
+use sdc_gui::model::bottom::{reason_scans, set_ready, ProblemsFilter};
 use sdc_gui::model::input_name::MatchPick;
 use sdc_gui::model::pbr_export::json_entries;
 use sdc_gui::model::sets::{free_slots, views, DropChoice, DropOutcome, SetView, SlotKind};
 use sdc_gui::model::{AppModel, Selection, SetTarget};
 use sdc_gui::pgp::writer::{document, entry_node, to_text};
-use sdc_gui::sets_doc::TxstMap;
+use sdc_gui::sets_doc::{IntendedKey, TxstMap};
+use sdc_gui::ui::sets_column::NO_FILES_YET;
 use sdc_gui::ui::State;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -2924,4 +2926,192 @@ fn an_idle_open_list_plans_no_rename() {
         h.step();
     }
     assert_eq!(match_picks(), before + 1);
+}
+
+const LEFT_OUT: &str = "Ready: left out of the PGPatcher JSON, as intended.";
+const ALSO_LEFT_OUT: &str = "Left out of the PGPatcher JSON, as intended.";
+const EMPTY: &str = "landscape/empty";
+const OTHER: &str = "landscape/other";
+
+/// Takes the diffuse match of set `id` away: its entry then matches nothing.
+fn unmatch(m: &mut AppModel, id: &str) {
+    m.set_json_value(id, "match1", Some(json!("")));
+    idle(m);
+    assert!(!set_ready(m, &view(m, id)), "premise: {id} has a row");
+}
+
+/// A set that needs nothing but a match.
+fn matches_nothing(dir: &Path) -> AppModel {
+    let mut m = pbr_opened_plain(dir);
+    assert!(set_ready(&m, &view(&m, ROCK)), "premise");
+    unmatch(&mut m, ROCK);
+    m
+}
+
+fn intended(h: &H) -> Vec<IntendedKey> {
+    let doc = h.state().0.sets_doc.as_ref().unwrap();
+    doc.intended_keys().iter().cloned().collect()
+}
+
+/// Clicks the one button whose name starts with `name`, and draws what came of it.
+fn press(h: &mut H, name: &str) {
+    let all = h.query_all_by_label_contains(name);
+    let mut b = all.filter(|n| n.accesskit_node().role() == Role::Button);
+    b.next().unwrap_or_else(|| panic!("no {name}")).click();
+    assert!(b.next().is_none(), "one {name}");
+    drop(b);
+    h.run();
+}
+
+fn list(h: &mut H, f: ProblemsFilter) {
+    h.state_mut().0.open_problems(Some(f));
+    h.run();
+}
+
+#[test]
+fn the_mark_goes_from_the_heading_to_problems_and_back() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(matches_nothing(d.path()), ROCK);
+    let key = view(&h.state().0, ROCK).key;
+    let here = ("That's intended: ", "Undo mark for ");
+    let there = ("Mark as intended: ", "Undo mark: ");
+    let mut stored = vec![];
+    for (set, undo) in [(here, there), (there, here), (here, here), (there, there)] {
+        let case = format!("{} then {}", set.0, undo.1);
+        list(&mut h, ProblemsFilter::Set(key.clone()));
+        let (toml, before) = (documents(&h), steps(&h));
+        press(&mut h, set.0);
+        assert_eq!(steps(&h), before + 1, "{case}");
+        let marks = intended(&h);
+        assert_eq!(marks.len(), 1, "{case}");
+        let step = h.state().0.history.undo.last().unwrap().label.clone();
+        stored.push((marks, documents(&h).1, step));
+        assert!(h.query_by_label(LEFT_OUT).is_some(), "{case}");
+        list(&mut h, ProblemsFilter::SetNotes(key.clone()));
+        press(&mut h, undo.1);
+        assert_eq!(intended(&h), [], "{case}");
+        assert_eq!(documents(&h), toml, "{case}");
+        assert!(h.query_by_label("Not ready:").is_some(), "{case}");
+    }
+    assert!(stored.iter().all(|s| *s == stored[0]), "{stored:?}");
+}
+
+#[test]
+fn a_marked_set_reads_ready_and_says_it_is_left_out() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(matches_nothing(d.path()), ROCK);
+    press(&mut h, "That's intended: ");
+    h.get_by_label(LEFT_OUT);
+    assert!(set_ready(&h.state().0, &view(&h.state().0, ROCK)));
+
+    let m = &mut h.state_mut().0;
+    m.set_json_value(ROCK, "alphaprop_flags", Some(json!(4096)));
+    m.set_json_value(ROCK, "alphaprop_delete", Some(json!(true)));
+    idle(m);
+    h.run();
+    h.get_by_label("Not ready:");
+    h.get_by_label_contains("Delete wins");
+    h.get_by_label(ALSO_LEFT_OUT);
+    press(&mut h, "Undo mark for ");
+    assert!(h.query_by_label(ALSO_LEFT_OUT).is_none());
+    h.get_by_label_contains("That's intended: ");
+}
+
+/// A set whose only texture is borrowed has no files of its own, and none is missing once it is left out on purpose.
+#[test]
+fn a_set_that_only_borrows_can_be_marked_and_unmarked() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = key_less_json_sets(d.path());
+    unmatch(&mut m, EMPTY);
+    unmatch(&mut m, OTHER);
+    m.edit_docs("t", None, true, |_, s| s.create_set("landscape/none"));
+    idle(&mut m);
+    let mut h = harness(m, EMPTY);
+    let ready = |h: &H, id: &str| set_ready(&h.state().0, &view(&h.state().0, id));
+    press(&mut h, "That's intended: ");
+    h.get_by_label(LEFT_OUT);
+    h.get_by_label("Undo mark for landscape/empty");
+    assert!(ready(&h, EMPTY) && !ready(&h, OTHER));
+    show(&mut h, OTHER);
+    h.get_by_label("Not ready:");
+    show(&mut h, "landscape/none");
+    h.get_by_label(NO_FILES_YET);
+    show(&mut h, EMPTY);
+    press(&mut h, "Undo mark for ");
+    h.get_by_label("Not ready:");
+    assert!(!ready(&h, EMPTY));
+}
+
+#[test]
+fn the_heading_and_its_row_have_different_button_names() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(matches_nothing(d.path()), ROCK);
+    let key = view(&h.state().0, ROCK).key;
+    let names = |h: &H| {
+        let all = h.query_all_by_role(Role::Button);
+        let all = all.filter_map(|n| n.accesskit_node().label());
+        let mut l: Vec<String> = all
+            .filter(|l| {
+                let names = ["That's intended: ", "Mark as intended: ", "Undo mark"];
+                names.iter().any(|n| l.starts_with(n))
+            })
+            .collect();
+        l.sort();
+        l
+    };
+    let row = "landscape/rock01: landscape/rock01: this entry matches nothing, so it is left out of the PGPatcher JSON";
+    list(&mut h, ProblemsFilter::Set(key.clone()));
+    assert_eq!(
+        names(&h),
+        [
+            format!("Mark as intended: {row}"),
+            format!("That's intended: {row}")
+        ]
+    );
+    press(&mut h, "That's intended: ");
+    list(&mut h, ProblemsFilter::SetNotes(key));
+    assert_eq!(
+        names(&h),
+        [format!("Undo mark for {ROCK}"), format!("Undo mark: {row}")]
+    );
+}
+
+#[test]
+fn an_idle_frame_scans_no_rows() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(matches_nothing(d.path()), ROCK);
+    for name in ["That's intended: ", "Undo mark for "] {
+        h.get_by_label_contains(name);
+        let n = reason_scans(&h.state().0);
+        for _ in 0..5 {
+            h.step();
+        }
+        assert_eq!(reason_scans(&h.state().0), n, "{name}");
+        press(&mut h, name);
+        assert_eq!(reason_scans(&h.state().0), n + 1, "{name}");
+    }
+}
+
+#[test]
+fn no_offer_without_the_row() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(matches_nothing(d.path()), ROCK);
+    h.get_by_label_contains("That's intended: ");
+    h.state_mut().0.set_target(engine::config::Target::Vanilla);
+    settle(&mut h);
+    assert!(h.query_by_label_contains("That's intended").is_none());
+}
+
+/// Both buttons are in the 3D view too, and off with the reason while nothing can be saved.
+#[test]
+fn the_mark_works_in_3d_and_waits_while_sdc_toml_is_unusable() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = in_3d(matches_nothing(d.path()), ROCK);
+    press(&mut h, "That's intended: ");
+    h.get_by_label(LEFT_OUT);
+    let undo = "Undo mark for landscape/rock01";
+    assert!(!h.get_by_label(undo).accesskit_node().is_disabled());
+    make_unusable(&mut h.state_mut().0);
+    h.run();
+    assert!(h.get_by_label(undo).accesskit_node().is_disabled());
 }

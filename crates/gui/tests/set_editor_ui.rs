@@ -1252,13 +1252,13 @@ fn a_removed_match_warns_and_plus_brings_it_back() {
     h.run();
     click(&mut h, "Stop matching on Diffuse");
     assert_eq!(rock_settings(&h)["match1"], serde_json::json!(""));
-    // Review E4: the row is also a reason on the set editor's status line; the warning is the other node.
+    // Review E4: the row is also a reason on the set editor's status line, and in the name of the button that marks it;
+    // the warning is the other node.
+    let of_status_line =
+        |l: String| l.ends_with(" — go to the fix") || l.starts_with("That's intended: ");
     assert_eq!(
         h.query_all_by_label_contains("this entry matches nothing")
-            .filter(|n| !n
-                .accesskit_node()
-                .label()
-                .is_some_and(|l| l.ends_with(" — go to the fix")))
+            .filter(|n| !n.accesskit_node().label().is_some_and(of_status_line))
             .count(),
         1
     );

@@ -726,6 +726,22 @@ fn a_rename_copies_the_saved_match_choice() {
     assert_eq!(m.match_slot_start(&view(&m, A)), 4, "not saved: still a");
 }
 
+#[test]
+fn clearing_an_alias_copies_the_saved_match_choice() {
+    const X: &str = "landscape/x";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    assert!(rename_inputs(&mut m, &[(ROCK, "landscape/x.png")]));
+    idle_long(&mut m);
+    assert_eq!(shown(&m, ROCK), X, "premise");
+    m.set_match_slot(X, 4);
+    assert!(m.clear_input_alias(&[ROCK.to_string()]));
+    idle_long(&mut m);
+    let id = shown(&m, ROCK);
+    assert_ne!(id, X, "premise");
+    assert_eq!(m.match_slot_start(&view(&m, &id)), 4);
+}
+
 /// Save and close, or Save and open: the rename is in the project files, and its plan never lands here.
 #[test]
 fn a_save_during_a_rename_copies_the_saved_match_choice() {

@@ -700,6 +700,8 @@ pub struct Flagged {
     pub sets: HashSet<String>,
     /// Note JP5: the ids of key-less sets with a counted set row (`sets` holds keys only, so an id never meets a key).
     pub keyless: HashSet<String>,
+    /// The ids of key-less sets the user marked as left out of the PGPatcher JSON.
+    pub left_out: HashSet<String>,
     pub textures: HashSet<String>,
     /// Rows passing `counts_as_ready_problem` (the Export dot and its hover, K6).
     pub ready_rows: usize,
@@ -718,6 +720,11 @@ pub fn flagged(m: &AppModel) -> Arc<Flagged> {
     for p in all.iter() {
         if !counts_as_ready_problem(p) {
             f.check_rows += usize::from(counts_as_check(p));
+            if let At::Set { key, id } = &p.at {
+                if key.is_empty() && p.intended && matches_nothing(p) {
+                    f.left_out.insert(id.clone());
+                }
+            }
             continue;
         }
         f.ready_rows += 1;
@@ -733,11 +740,15 @@ pub fn flagged(m: &AppModel) -> Arc<Flagged> {
     f
 }
 
-/// A set card shows a green dot: a real set whose own rows and members' rows are all absent from Problems.
+/// A set card shows a green dot: a real set, or one without files that is left out on purpose, whose own rows and
+/// members' rows are all absent from Problems.
 pub fn set_ready_in(f: &Flagged, v: &sets::SetView) -> bool {
-    !v.key.is_empty()
-        && !f.sets.contains(&v.key)
-        && !v.members.iter().any(|t| f.textures.contains(t))
+    let open = if v.key.is_empty() {
+        !f.left_out.contains(&v.id) || f.keyless.contains(&v.id)
+    } else {
+        f.sets.contains(&v.key)
+    };
+    !open && !v.members.iter().any(|t| f.textures.contains(t))
 }
 
 /// Note JP5: an ordinary Problems filter names a set by its engine key or, for a key-less set, its document id.
@@ -750,9 +761,9 @@ pub fn scope_key(v: &sets::SetView) -> &str {
 }
 
 /// Note JP5 (B3-17): a set with no key and no counted row of its own, whose status line and card hover say it has no
-/// files yet.
+/// files yet. One that is left out on purpose needs none.
 pub fn no_files_yet(f: &Flagged, v: &sets::SetView) -> bool {
-    v.key.is_empty() && !f.keyless.contains(&v.id)
+    v.key.is_empty() && !f.keyless.contains(&v.id) && !f.left_out.contains(&v.id)
 }
 
 /// `set_ready_in` with its own `flagged` fetch; a loop over sets fetches once and calls `set_ready_in`.
@@ -2317,23 +2328,43 @@ fn reasons_for_view(v: &sets::SetView, rows: Vec<&Problem>) -> Vec<Reason> {
 
 /// The status line's reasons, cached by problems, resolved view id and hidden kinds. Rebuilding the views clears it.
 pub fn cached_set_reasons(m: &AppModel, v: &sets::SetView) -> Arc<Vec<Reason>> {
+    status_rows(m, v).0
+}
+
+/// The row of `v` that says it matches nothing: `mark` is its key and `intended` its state. Cached with
+/// `cached_set_reasons`.
+pub fn matches_nothing_row(m: &AppModel, v: &sets::SetView) -> Option<Arc<Problem>> {
+    status_rows(m, v).1
+}
+
+/// `p` says that its set's entry matches nothing ([`crate::pgp::prefix::NO_MATCH`]).
+fn matches_nothing(p: &Problem) -> bool {
+    let kind = p.mark.as_ref().map(|k| k.code.as_str());
+    kind == Some(kind::PGP_PITFALL) && p.text.contains(crate::pgp::prefix::NO_MATCH)
+}
+
+fn status_rows(m: &AppModel, v: &sets::SetView) -> (Arc<Vec<Reason>>, Option<Arc<Problem>>) {
     // Both before the borrow: `problems` writes the same cell.
     let all = problems(m);
     let hidden = m.hidden_kinds();
-    if let Some((.., r)) = m
+    if let Some((.., r, row)) = m
         .view_cache()
         .borrow()
         .set_reasons
         .as_ref()
-        .filter(|(p, k, h, _)| Arc::ptr_eq(p, &all) && k == &v.id && *h == hidden)
+        .filter(|(p, k, h, ..)| Arc::ptr_eq(p, &all) && k == &v.id && *h == hidden)
     {
-        return r.clone();
+        return (r.clone(), row.clone());
     }
     #[cfg(feature = "test-hooks")]
     m.reason_scans.set(m.reason_scans.get() + 1);
     let r = Arc::new(with_view_rows(m, v, reasons_for_view).unwrap_or_default());
-    m.view_cache().borrow_mut().set_reasons = Some((all, v.id.clone(), hidden, r.clone()));
-    r
+    let s = Scope::of(v);
+    let own = |p: &&Problem| matches!(p.at, At::Set { .. }) && in_set(p, &s) && matches_nothing(p);
+    let row = all.iter().find(own).cloned().map(Arc::new);
+    let cached = (all, v.id.clone(), hidden, r.clone(), row.clone());
+    m.view_cache().borrow_mut().set_reasons = Some(cached);
+    (r, row)
 }
 
 /// The hidden kinds among the resolved editor view's counted rows, including slot reasons.

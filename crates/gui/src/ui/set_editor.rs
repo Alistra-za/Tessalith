@@ -7,8 +7,8 @@ use super::slot_commands::SlotCmdState;
 use super::status::{dot, shared_stroke, Status};
 use super::thumbs::ThumbCache;
 use crate::model::bottom::{
-    cached_set_reasons, flagged, hidden_reason_kinds, is_hidden, no_files_yet, scope_key,
-    tile_ready, ProblemsFilter, ReasonGo,
+    cached_set_reasons, flagged, hidden_reason_kinds, is_hidden, matches_nothing_row, no_files_yet,
+    scope_key, tile_ready, Problem, ProblemsFilter, ReasonGo,
 };
 use crate::model::bulk::MenuAction;
 use crate::model::fields::{
@@ -30,6 +30,7 @@ use crate::model::sets::{
 use crate::model::txst_map::record_fill_blocked;
 use crate::model::AppModel;
 use crate::pgp::prefix::{lock_key, pgp_locked};
+use crate::sets_doc::IntendedKey;
 use eframe::egui;
 use engine::config::{AlphaPolicy, ColorTag, Format, RawMap, ResizeMode, ResizeRelativeTo, Target};
 use engine::events::RecipeReport;
@@ -114,6 +115,8 @@ enum Act {
     Reason(ReasonGo),
     /// Review E4: the status line's "+k more in Problems".
     Problems,
+    /// Mark a row as intended or take the mark off: its key, on or off, and its name for the undo step.
+    Mark(IntendedKey, bool, String),
 }
 
 /// Review E4: a Slot reason asks the empty slot's **Assign…** (by its id salt, `assign_id`) for focus; the row takes
@@ -134,6 +137,8 @@ fn slot_row_id(set_id: &str, slot: SlotKind) -> egui::Id {
 /// Review E4: the editor's first line, **Ready** or "Not ready:" and up to three reasons, each a button to its fix.
 fn status_line(ui: &mut egui::Ui, model: &AppModel, v: &SetView) -> Option<Act> {
     let reasons = cached_set_reasons(model, v);
+    let left_out = matches_nothing_row(model, v);
+    let marked = left_out.as_ref().is_some_and(|p| p.intended);
     // A set the export blocks on has the card's red dot (`sets_column`), whatever its words say.
     let blocked = export_blocks(model).iter().any(|i| i.set_id == v.id);
     let mut act = None;
@@ -161,7 +166,12 @@ fn status_line(ui: &mut egui::Ui, model: &AppModel, v: &SetView) -> Option<Act> 
                     Status::Ready
                 },
             );
-            ui.label("Ready: nothing in this set needs you.");
+            ui.label(if marked {
+                "Ready: left out of the PGPatcher JSON, as intended."
+            } else {
+                "Ready: nothing in this set needs you."
+            });
+            act = left_out.and_then(|p| mark_button(ui, model, v, &p));
             return;
         }
         dot(
@@ -223,8 +233,37 @@ fn status_line(ui: &mut egui::Ui, model: &AppModel, v: &SetView) -> Option<Act> 
         if more > 0 && ui.link(format!("+{more} more in Problems")).clicked() {
             act = Some(Act::Problems);
         }
+        if marked {
+            ui.label("Left out of the PGPatcher JSON, as intended.");
+        }
+        if let Some(a) = left_out.and_then(|p| mark_button(ui, model, v, &p)) {
+            act = Some(a);
+        }
     });
     act
+}
+
+/// **That's intended** on the row `p`, which says that set `v` matches nothing, or **Undo mark** once it is marked: what
+/// the row's own button in Problems does.
+fn mark_button(ui: &mut egui::Ui, model: &AppModel, v: &SetView, p: &Problem) -> Option<Act> {
+    let key = p.mark.as_ref()?;
+    let row = super::problems::row_name(p);
+    let (text, name, tip) = if p.intended {
+        let name = format!("Undo mark for {}", v.id);
+        ("Undo mark", name, "Move this row back to Problems.")
+    } else {
+        (
+            "That's intended",
+            format!("That's intended: {row}"),
+            "Keep it as it is: this set is left out of the PGPatcher JSON.",
+        )
+    };
+    let off = model.mark_off_reason();
+    let b = ui.add_enabled(off.is_none(), egui::Button::new(text));
+    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, off.is_none(), &name));
+    super::off_or_tip(b, off.as_deref(), tip)
+        .clicked()
+        .then(|| Act::Mark(key.clone(), !p.intended, row))
 }
 
 /// Review E4: what a status line click asks for, applied after drawing. `three_d`: the editor shows the 3D view.
@@ -257,6 +296,7 @@ fn status_act(ui: &egui::Ui, model: &mut AppModel, v: &SetView, act: Act, three_
             }
             model.open_problems(Some(ProblemsFilter::Set(scope_key(v).to_string())));
         }
+        Act::Mark(key, on, row) => model.mark_intended(key, on, &row),
         // `status_line` makes no other act.
         _ => {}
     }
@@ -412,7 +452,9 @@ pub fn draw(
                     });
                 }
             }
-            a @ (Act::Reason(_) | Act::Problems) => status_act(ui, model, v, a, false),
+            a @ (Act::Reason(_) | Act::Problems | Act::Mark(..)) => {
+                status_act(ui, model, v, a, false)
+            }
         }
     }
     select_or_expand(ui, model, &v.id, select, expand);
