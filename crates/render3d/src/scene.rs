@@ -428,12 +428,6 @@ pub const FEATURE_FLOATS: &[(&str, &[f32])] = &[
     ("linearLightingSettings.fireEffectCurve", &[1.0]),
     ("linearLightingSettings.diffuseCurve", &[1.448_227_6]),
     ("linearLightingSettings.diffuseWhiteReflectance", &[1.0]),
-    ("vanillaFresnelSettings.RoughnessMultiplier", &[1.0]),
-    ("vanillaFresnelSettings.SpecularRoughnessBlend", &[1.0]),
-    ("vanillaFresnelSettings.BaseF0Multiplier", &[0.32]),
-    ("vanillaFresnelSettings.MinF0", &[0.02]),
-    ("vanillaFresnelSettings.CubemapToF0Multiplier", &[1.0]),
-    ("vanillaFresnelSettings.ComplexMaterialF0Multiplier", &[1.0]),
     ("truePBRSettings.VertexAOStrength", &[1.0]),
     ("truePBRSettings.MicroShadowStrength", &[1.0]),
     ("hairSpecularSettings.HairGlossiness", &[70.0]),
@@ -459,8 +453,6 @@ pub const FEATURE_FLOATS: &[(&str, &[f32])] = &[
 ];
 /// CS 1.9 values observed in capture 11178 (see [`FEATURE_FLOATS`]).
 pub const FEATURE_UINTS: &[(&str, u32)] = &[
-    ("vanillaFresnelSettings.Enable", 1),
-    ("vanillaFresnelSettings.EnableEyeSpecialHandling", 1),
     ("truePBRSettings.EnableMicroShadows", 1),
     ("hairSpecularSettings.Enabled", 1),
     ("hairSpecularSettings.EnableTangentShift", 1),

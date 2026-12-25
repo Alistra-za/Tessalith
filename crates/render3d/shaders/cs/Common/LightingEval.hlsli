@@ -4,9 +4,12 @@
 
 #include "Common/BRDF.hlsli"
 #include "Common/ColorManagement.hlsli"
+#include "Common/LightDisk.hlsli"
 #include "Common/Math.hlsli"
-#if defined(TRUE_PBR)
+#if defined(TRUE_PBR) || defined(PBR_MATO)
 #	include "Common/PBR.hlsli"
+#elif defined(GRASS_LIGHTING)
+#	include "Common/PBRMath.hlsli"
 #endif
 #if defined(WETNESS_EFFECTS)
 #	include "WetnessEffects/WetnessEffects.hlsli"
@@ -28,6 +31,8 @@ DirectContext CreateDirectLightingContext(float3 worldNormal, float3 vertexNorma
 	context.detailedShadow = detailedShadow;
 	context.softShadow = softShadow;
 #if defined(TRUE_PBR)
+	context.frontTransmissionVisibility = 1.0f;
+	context.backTransmissionVisibility = 1.0f;
 	context.coatWorldNormal = normalize(coatWorldNormal);
 	context.coatViewDir = normalize(coatViewDir);
 	context.coatLightDir = normalize(coatLightDir);
@@ -44,6 +49,23 @@ DirectContext CreateDirectLightingContext(float3 worldNormal, float3 vertexNorma
 	return context;
 }
 
+#if defined(TRUE_PBR)
+DirectContext CreateGrassDirectContext(float3 worldNormal, float3 vertexNormal, float3 viewDir, float3 lightDir, float3 lightColor, float detailedShadow, float softShadow)
+{
+	DirectContext context = (DirectContext)0;
+	context.worldNormal = worldNormal;
+	context.vertexNormal = vertexNormal;
+	context.viewDir = viewDir;
+	context.lightDir = lightDir;
+	context.lightColor = lightColor;
+	context.detailedShadow = detailedShadow;
+	context.softShadow = softShadow;
+	context.frontTransmissionVisibility = 1.0f;
+	context.backTransmissionVisibility = 1.0f;
+	return context;
+}
+#endif
+
 IndirectContext CreateIndirectLightingContext(float3 worldNormal, float3 vertexNormal, float3 viewDir)
 {
 	IndirectContext context = (IndirectContext)0;
@@ -53,37 +75,37 @@ IndirectContext CreateIndirectLightingContext(float3 worldNormal, float3 vertexN
 	return context;
 }
 
-float3 VanillaSpecular(DirectContext context, float shininess, float2 uv, float2 uv_ddx, float2 uv_ddy)
+float3 VanillaSpecular(DirectContext context, float shininess, bool specular, float2 uv, float2 uv_ddx, float2 uv_ddy)
 {
 	const float3 N = context.worldNormal;
 	const float3 G = context.vertexNormal;
 	float3 V = context.viewDir;
-	const float3 L = context.lightDir;
-	const float3 H = context.halfVector;
 	float HdotN;
 #if defined(ANISO_LIGHTING)
 	const float3 AN = normalize(N * 0.5 + G);
-	float LdotAN = dot(AN, L);
-	float HdotAN = dot(AN, H);
-	HdotN = 1 - min(1, abs(LdotAN - HdotAN));
+	const float3 L = context.lightDir;
+	const float3 H = context.halfVector;
+	const float deviation = max(0.0, abs(dot(AN, L - H)) - sqrt(LightDisk::CosineVariance(dot(AN, L), context.lightDisk)));
+	HdotN = 1 - min(1, deviation);
 #else
+	const float3 L = LightDisk::SpecularDirection(N, V, context.lightDir, context.lightDisk);
+	const float3 H = context.lightDisk.x > 0.0 ? normalize(V + L) : context.halfVector;
 	HdotN = saturate(dot(H, N));
 #endif
 
-#if defined(SPECULAR)
-	float lightColorMultiplier = exp2(shininess * log2(HdotN));
-
-#elif defined(SPARKLE)
+#if defined(SPARKLE)
 	float lightColorMultiplier = 0;
 #else
 	float lightColorMultiplier = HdotN;
 #endif
+	if (specular)
+		lightColorMultiplier = (shininess > 0.0 ? pow(HdotN, shininess) : 1.0) * LightDisk::PowerLobeNormalization(0.25 * shininess, context.lightDisk);
 
 #if defined(ANISO_LIGHTING)
-	lightColorMultiplier *= 0.7 * max(0, L.z);
+	lightColorMultiplier *= 0.7 * LightDisk::DiffuseCosine(L.z, context.lightDisk);
 #endif
 
-#if defined(SPARKLE) && !defined(SNOW)
+#if defined(SPARKLE)
 	float3 sparkleUvScale = exp2(float3(1.3, 1.6, 1.9) * log2(abs(SparkleParams.x)).xxx);
 
 	float sparkleColor1 = TexProjDetail.SampleGrad(SampProjDetailSampler, uv * sparkleUvScale.xx, uv_ddx * sparkleUvScale.x, uv_ddy * sparkleUvScale.x).z;
@@ -92,38 +114,42 @@ float3 VanillaSpecular(DirectContext context, float shininess, float2 uv, float2
 	float sparkleColor = ProcessSparkleColor(sparkleColor1) + ProcessSparkleColor(sparkleColor2) + ProcessSparkleColor(sparkleColor3);
 	float VdotN = dot(V, N);
 	V += N * -(2 * VdotN);
-	float sparkleMultiplier = exp2(SparkleParams.w * log2(saturate(dot(V, -L)))) * (SparkleParams.z * sparkleColor);
+	float sparkleMultiplier = (SparkleParams.w > 0 ? LightDisk::PhongCosine(-V, context.lightDir, SparkleParams.w, context.lightDisk) : 1.0) * (SparkleParams.z * sparkleColor);
 	sparkleMultiplier = sparkleMultiplier >= 0.5 ? 1 : 0;
 	lightColorMultiplier += sparkleMultiplier * HdotN;
 #endif
 	return lightColorMultiplier;
 }
 
-float3 MicrofacetSpecular(DirectContext context, float3 F0, float roughness)
+#if defined(LIGHTING) && !defined(TRUE_PBR)
+float3 EvaluateSoftLighting(DirectContext context, MaterialProperties material, float NdotL)
 {
-	const float3 N = context.worldNormal;
-	const float3 V = context.viewDir;
-	const float3 L = context.lightDir;
-	const float3 H = context.halfVector;
-
-	float NdotL = clamp(dot(N, L), EPSILON_DOT_CLAMP, 1);
-	float NdotV = saturate(abs(dot(N, V)) + EPSILON_DOT_CLAMP);
-	float NdotH = saturate(dot(N, H));
-	float VdotH = saturate(dot(V, H));
-
-	float D = BRDF::D_GGX(roughness, NdotH);
-	float G = BRDF::Vis_SmithJointApprox(roughness, NdotV, NdotL);
-	float3 F = BRDF::F_Schlick(F0, VdotH);
-
-	return D * G * F * NdotL;
+	float3 lighting = 0.0;
+	if (HasSoftLighting()) {
+		float scatter = GetSoftLightMultiplier(NdotL);
+		if (context.lightDisk.x > 0.0) {
+			const float3 cosine = LightDisk::CosineSamples(NdotL, context.lightDisk);
+			scatter = 0.25 * (GetSoftLightMultiplier(cosine.x) + 2.0 * GetSoftLightMultiplier(cosine.y) + GetSoftLightMultiplier(cosine.z));
+		}
+		lighting += scatter * material.rimSoftLightColor;
+	}
+	if (HasRimLighting()) {
+		const float backlight = LightDisk::DiffuseCosine(-dot(context.viewDir, context.lightDir), context.lightDisk);
+		lighting += GetRimLightMultiplier(context.viewDir, context.worldNormal, backlight) * material.rimSoftLightColor;
+	}
+	if (HasBackLighting())
+		lighting += LightDisk::DiffuseCosine(-NdotL, context.lightDisk) * material.backLightColor;
+	return lighting * context.lightColor * context.softShadow;
 }
+#endif
 
-void EvaluateLighting(DirectContext context, MaterialProperties material, float3x3 tbnTr, float2 uv, float2 uv_ddx, float2 uv_ddy, out DirectLightingOutput lightingOutput)
+void EvaluateLighting(DirectContext context, MaterialProperties material,
+	float3x3 tbnTr, float2 uv, float2 uv_ddx, float2 uv_ddy, out DirectLightingOutput lightingOutput)
 {
 	lightingOutput = (DirectLightingOutput)0;
 #if defined(TRUE_PBR)
 	PBR::GetDirectLightInput(lightingOutput, context, material, tbnTr, uv);
-#else
+#elif defined(LIGHTING)
 #	if defined(CS_HAIR_SHADING)
 	if (SharedData::hairSpecularSettings.Enabled) {
 		Hair::GetHairDirectLight(lightingOutput, context, material, tbnTr, uv);
@@ -133,57 +159,23 @@ void EvaluateLighting(DirectContext context, MaterialProperties material, float3
 #	if defined(CS_SKIN_SHADING)
 	if (Skin::GetSkinData().skinParams.w > 0.0f) {
 		Skin::SkinDirectLightInput(lightingOutput, context, material);
-		float3 softLightColor = context.lightColor * context.softShadow;
-
 		// SSS fallback for forward skin rendering
 #		if !defined(DEFERRED)
 		const float NdotL = dot(context.worldNormal, context.lightDir);
-#			if defined(SOFT_LIGHTING)
-		lightingOutput.diffuse += softLightColor * GetSoftLightMultiplier(NdotL) * material.rimSoftLightColor;
-#			endif
-
-#			if defined(RIM_LIGHTING)
-		lightingOutput.diffuse += softLightColor * GetRimLightMultiplier(context.lightDir, context.viewDir, context.worldNormal) * material.rimSoftLightColor;
-#			endif
-
-#			if defined(BACK_LIGHTING)
-		lightingOutput.diffuse += softLightColor * saturate(-NdotL) * material.backLightColor;
-#			endif
+		lightingOutput.diffuse += EvaluateSoftLighting(context, material, NdotL);
 #		endif
 		return;
 	}
 #	endif
 	const float NdotL = dot(context.worldNormal, context.lightDir);
 	float3 diffuseLightColor = context.lightColor * context.detailedShadow;
-	float3 softLightColor = context.lightColor * context.softShadow;
-	lightingOutput.diffuse = saturate(NdotL) * diffuseLightColor * Color::BRDFScale;
-#	if defined(SOFT_LIGHTING)
-	lightingOutput.diffuse += softLightColor * GetSoftLightMultiplier(NdotL) * material.rimSoftLightColor * Color::BRDFScale;
-#	endif
-
-#	if defined(RIM_LIGHTING)
-	lightingOutput.diffuse += softLightColor * GetRimLightMultiplier(context.lightDir, context.viewDir, context.worldNormal) * material.rimSoftLightColor * Color::BRDFScale;
-#	endif
-
-#	if defined(BACK_LIGHTING)
-	lightingOutput.diffuse += softLightColor * saturate(-NdotL) * material.backLightColor * Color::BRDFScale;
-#	endif
-
-#	if defined(VANILLA_FRESNEL)
-	if (SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGX) {
-		lightingOutput.specular = diffuseLightColor * MicrofacetSpecular(context, material.F0, material.Roughness) * Color::PBRLightingCompensation * Color::PBRLightingScale;
-
-		float2 specularBRDF = BRDF::EnvBRDF(material.Roughness, saturate(dot(context.worldNormal, context.viewDir)));
-		lightingOutput.specular *= 1 + material.F0 * (1 / (specularBRDF.x + specularBRDF.y) - 1);
-		return;
-	}
-#	endif
-
-	lightingOutput.specular = VanillaSpecular(context, material.Shininess, uv, uv_ddx, uv_ddy) * material.SpecularColor * material.Glossiness * diffuseLightColor * Color::BRDFScale;
+	lightingOutput.diffuse = (LightDisk::DiffuseCosine(NdotL, context.lightDisk) * diffuseLightColor + EvaluateSoftLighting(context, material, NdotL)) * Color::BRDFScale;
+	lightingOutput.specular = VanillaSpecular(context, material.Shininess, HasSpecular(), uv, uv_ddx, uv_ddy) * material.SpecularColor * material.Glossiness * diffuseLightColor * Color::BRDFScale;
 #endif
 }
 
-void GetIndirectLobeWeights(out IndirectLobeWeights lobeWeights, IndirectContext context, MaterialProperties material, float2 uv)
+void GetIndirectLobeWeights(out IndirectLobeWeights lobeWeights, IndirectContext context, MaterialProperties material,
+	float2 uv)
 {
 	lobeWeights = (IndirectLobeWeights)0;
 #if defined(TRUE_PBR)
@@ -221,9 +213,13 @@ void GetIndirectLobeWeights(out IndirectLobeWeights lobeWeights, IndirectContext
 void EvaluateWetnessLighting(float3 wetnessNormal, DirectContext context, float roughness, inout DirectLightingOutput lightingOutput)
 {
 #	if defined(TRUE_PBR)
+	const float3 viewDir = context.coatViewDir;
+	const float3 lightDir = context.coatLightDir;
 	const float3 lightColor = context.coatLightColor;
 	const float specularScale = 1.0;
 #	else
+	const float3 viewDir = context.viewDir;
+	const float3 lightDir = context.lightDir;
 	const float3 lightColor = context.lightColor;
 	const float specularScale = context.detailedShadow * Color::PBRLightingCompensation * Color::PBRLightingScale;
 #	endif
@@ -231,14 +227,94 @@ void EvaluateWetnessLighting(float3 wetnessNormal, DirectContext context, float 
 	WetnessEffects::SurfaceWetnessState wetnessState = WetnessEffects::InitSurfaceWetnessState(wetnessNormal, roughness);
 
 	float3 wetnessSpecular = 0;
-	WetnessEffects::ApplySurfaceWetnessDirectLighting(wetnessState, context.viewDir, context.lightDir, lightColor, specularScale, lightingOutput.diffuse, lightingOutput.specular, wetnessSpecular);
+	float3 wetnessThroughput = WetnessEffects::ApplySurfaceWetnessDirectLighting(wetnessState, viewDir, lightDir, lightColor, specularScale, lightingOutput.diffuse, lightingOutput.specular, wetnessSpecular, context.lightDisk);
+#	if defined(TRUE_PBR)
+	if (PBR::IsThinSurfaceMaterial(PBRFlags))
+		lightingOutput.transmission *= wetnessThroughput;
+#	endif
 	lightingOutput.specular += wetnessSpecular;
 }
 
 float3 GetWetnessIndirectLobeWeights(inout IndirectLobeWeights lobeWeights, float3 wetnessNormal, float roughness, IndirectContext context)
 {
 	WetnessEffects::SurfaceWetnessState wetnessState = WetnessEffects::InitSurfaceWetnessState(wetnessNormal, roughness);
-	return WetnessEffects::ApplySurfaceWetnessIndirectLobeWeights(lobeWeights.diffuse, lobeWeights.specular, wetnessState, context.viewDir);
+	float3 wetnessReflectance = WetnessEffects::ApplySurfaceWetnessIndirectLobeWeights(lobeWeights.diffuse, lobeWeights.specular, wetnessState, context.viewDir);
+#	if defined(TRUE_PBR)
+	if (PBR::IsThinSurfaceMaterial(PBRFlags)) {
+		lobeWeights.frontTransmission *= 1.0 - wetnessReflectance;
+		lobeWeights.backTransmission *= 1.0 - wetnessReflectance;
+	}
+#	endif
+	return wetnessReflectance;
 }
 #endif
+
+#if defined(PBR_MATO)
+// Reuse light attenuation, disk and shadowing. The base light color has vanilla normalization.
+void AccumulateProjectedLight(inout ProjectedLayer layer, DirectContext context, float3x3 tbnTr, float2 uv)
+{
+	[branch] if (layer.weight > 0)
+	{
+		context.worldNormal = layer.normal;
+		DirectContext pbrContext = context;
+		pbrContext.lightColor *= Color::PBRLightingCompensation;
+
+		DirectLightingOutput lighting;
+		PBR::GetDirectLightInput(lighting, pbrContext, layer.material, tbnTr, uv);
+		lighting.specular *= Color::PBRLightingScale;
+
+#	if defined(WETNESS_EFFECTS)
+		// The non-TRUE_PBR wetness evaluator compensates the film's light color itself.
+		if (layer.wetRoughness < 1)
+			EvaluateWetnessLighting(layer.wetNormal, context, layer.wetRoughness, lighting);
+#	endif
+
+		layer.diffuse += lighting.diffuse;
+		layer.specular += lighting.specular;
+	}
+}
+#endif
+
+#if defined(LIGHTING)
+float3 GetAmbientLighting(float3 normal, float3 position, bool inWorld, bool inReflection)
+{
+	float3 ambient = Color::Ambient(max(0, mul(DirectionalAmbient, float4(normal, 1.0))));
+
+#	if defined(IBL)
+	if (SharedData::iblSettings.EnableIBL) {
+		if (SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection)
+			ambient = ImageBasedLighting::GetStaticDiffuseIBL(normal, SampColorSampler);
+		else
+			ambient = ImageBasedLighting::GetDiffuseIBL(ambient, -normal, position);
+	}
+#	endif
+
+	return ambient;
+}
+#endif
+
+// Only PBR materials and grass have thin surfaces.
+#if defined(TRUE_PBR) || defined(GRASS_LIGHTING)
+// Foliage uses its own opacity as a canopy proxy. An opacity of 1 treats occluders as opaque.
+float3 GetThinSurfaceTransmissionLighting(float3 ambientColor, float3 transmissionWeight, float3 transmissionNormal,
+	float3 worldPosition, float vertexAO, float skyOccluderOpacity
+#	if defined(SKYLIGHTING)
+	,
+	sh2 skylightingSH,
+	float fadeOutFactor = -1.0f
+#	endif
+)
+{
+	float3 transmittedAmbientColor = transmissionWeight * ambientColor;
+#	if defined(SKYLIGHTING)
+	// Sample the requested hemisphere so backlighting can use downward normals.
+	float fade = fadeOutFactor >= 0.0f ? fadeOutFactor : Skylighting::GetFadeOutFactor(worldPosition);
+	float skylightingDiffuse = SharedData::InInterior ? 1.0f : saturate(Skylighting::EvaluateDiffuse(skylightingSH, transmissionNormal, fade) / max(vertexAO, EPSILON_DIVISION));
+	float canopyVisibility = PBR::GetFoliageSkyVisibility(skylightingDiffuse, skyOccluderOpacity);
+	transmittedAmbientColor = Skylighting::ApplyAmbientOcclusion(transmittedAmbientColor, transmissionWeight, canopyVisibility);
+#	endif
+	return transmittedAmbientColor;
+}
+#endif
+
 #endif
