@@ -211,12 +211,14 @@ pub(crate) fn key_clashes(
     jobs: &[ResolvedJob],
     writes: impl Fn(&ResolvedJob) -> bool,
 ) -> Vec<(usize, PathBuf)> {
-    let packs = || (jobs.iter().enumerate()).filter(|(_, j)| writes(j));
+    let packs = || (jobs.iter().enumerate()).filter(|(_, j)| j.pack.is_some() && writes(j));
     // A name's key is only built where two outputs have the name: this runs over every packed output of a full plan.
     let mut names: HashMap<&str, bool> = HashMap::new();
-    for (_, j) in packs().filter(|(_, j)| one_key_each(req) && j.pack.is_some()) {
-        let seen = names.entry(key_name(j));
-        seen.and_modify(|t| *t = true).or_default();
+    if one_key_each(req) {
+        for (_, j) in packs() {
+            let seen = names.entry(key_name(j));
+            seen.and_modify(|t| *t = true).or_default();
+        }
     }
     let keys = |j| held_keys(j, names.get(key_name(j)).is_some_and(|t| *t));
     let mut twice: HashMap<Cow<str>, bool> = HashMap::new();
@@ -913,17 +915,18 @@ fn pass1_profile(
 /// the recipe decides, so both candidate keys (`<base>_rfaos`, `<base>_rmaos`) are read: an explicit non-auto
 /// value on either wins; if they disagree the `_rfaos` key wins and the notice names both. A project, preset or
 /// `--set` value applies to both keys alike. `rfaos` on a set with only a metallic map cannot build `_rfaos`
-/// (no metallic channel): it falls back to `auto` with a notice. Last, the keys of the entries that said it.
+/// (no metallic channel): it falls back to `auto` with a notice. `entries` as [`written_recipes`].
 fn chosen_recipe(
     ctx: &ResolveCtx,
     set: &TextureSet,
     member: &dyn Fn(&Path) -> InputFile,
     raw: &[RawInput],
     sel: &BTreeMap<PathBuf, crate::helper::HelperSel>,
-) -> (PackRecipe, Option<(Code, String)>, Vec<String>) {
+    entries: Option<&mut Vec<String>>,
+) -> (PackRecipe, Option<(Code, String)>) {
     // CO109: a pre-packed image keeps its own layout (`_rmaos` or `_rfaos`), whatever `packing.recipe` says.
     if ctx.target != Target::Cs || raw.iter().any(|r| r.role == RawMap::Rmaos) {
-        return (PackRecipe::Auto, None, vec![]);
+        return (PackRecipe::Auto, None);
     }
     // Note DY: a hand-set fill may build the `_rfaos`/`_rmaos` only under its own recipe (a lone `_specular` filling
     // `rfaos.a`), so those are probed after `auto`. Without hand-set fills they add nothing: their triggers are a
@@ -936,10 +939,10 @@ fn chosen_recipe(
             .find(|r| matches!(r.kind, RecipeKind::Rfaos | RecipeKind::Rmaos))
     });
     let Some(base) = probes.iter().flatten().next() else {
-        return (PackRecipe::Auto, None, vec![]);
+        return (PackRecipe::Auto, None);
     };
     let first = member(&base.sources()[0].0);
-    let ((on_rfaos, on_rmaos), entries) = written_recipes(ctx, set, &first);
+    let (on_rfaos, on_rmaos) = written_recipes(ctx, set, &first, entries);
     // Note DV1: a set whose chosen shader is Advanced Skin packs `_rfaos` unless a recipe is written; the user wrote
     // none, so a set that cannot build it keeps `auto` without a notice. Final review M2: a hand-set fill of it, under
     // either name (Note PY1), also builds it; the plain test runs first so a hand fill never takes an `_rfaos` away
@@ -957,7 +960,7 @@ fn chosen_recipe(
         } else {
             PackRecipe::Auto
         };
-        return (pick, None, entries);
+        return (pick, None);
     }
     let mut note = None;
     let pick = if on_rfaos != PackRecipe::Auto {
@@ -988,7 +991,7 @@ fn chosen_recipe(
     {
         // Trace-debug #34 (Note BQ): when `auto` builds the `_rfaos` anyway (a fuzz source), nothing was refused.
         if base.kind == RecipeKind::Rfaos {
-            return (PackRecipe::Auto, None, entries);
+            return (PackRecipe::Auto, None);
         }
         return (
             PackRecipe::Auto,
@@ -996,31 +999,31 @@ fn chosen_recipe(
                 "packing.recipe = rfaos needs a roughness, glossiness or AO source; built _{} instead",
                 base.kind.suffix()
             ))),
-            entries,
         );
     }
-    (pick, note, entries)
+    (pick, note)
 }
 
 /// The set's written `packing.recipe` at its two packed keys, `(on <base>_rfaos, on <base>_rmaos)`, read from the
-/// pass 1 profile of the packed output named after `first`, a raw member of the set (`chosen_recipe`), and the keys of the
-/// entries that hold them.
+/// pass 1 profile of the packed output named after `first`, a raw member of the set (`chosen_recipe`). The packing passes
+/// `entries` and gets the keys of the `[files]` entries that hold them; the skin question, asked for every file, doesn't.
 pub(crate) fn written_recipes(
     ctx: &ResolveCtx,
     set: &TextureSet,
     first: &InputFile,
-) -> ((PackRecipe, PackRecipe), Vec<String>) {
+    mut entries: Option<&mut Vec<String>>,
+) -> (PackRecipe, PackRecipe) {
     let (pa, pinfo) = placeholder();
-    let mut entries = vec![];
     let mut read = |kind| {
         let vin = virtual_input(first, kind);
-        entries.extend(ctx.files.keys_read(&vin, true));
+        if let Some(entries) = entries.as_deref_mut() {
+            entries.extend(ctx.files.keys_read(&vin, true));
+        }
         pass1_profile(ctx, set, &vin, kind, &pa, &pinfo)
             .packing
             .recipe
     };
-    let recipes = (read(RecipeKind::Rfaos), read(RecipeKind::Rmaos));
-    (recipes, entries)
+    (read(RecipeKind::Rfaos), read(RecipeKind::Rmaos))
 }
 
 /// Note DV1: the set's explicit shader (`ShaderOrigin::Set`) is Advanced Skin, so its diffuse reads `skin_albedo`
@@ -1081,7 +1084,7 @@ pub fn set_is_advanced_skin(ctx: &ResolveCtx, set: &TextureSet, this: &InputFile
     // Fuzz-5: the evidence that keeps a fuzz map the skin mask. Only in a set with a fuzz map, so no other set's
     // reading changes (a metallic-only set with a written `rfaos` stays `_rmaos`, DQ2).
     if has_fuzz_map(set) {
-        let ((on_rfaos, on_rmaos), _) = written_recipes(ctx, set, &renamed());
+        let (on_rfaos, on_rmaos) = written_recipes(ctx, set, &renamed(), None);
         if on_rfaos == PackRecipe::Rfaos || on_rmaos == PackRecipe::Rfaos {
             return true;
         }
@@ -1121,7 +1124,7 @@ pub fn set_is_advanced_skin(ctx: &ResolveCtx, set: &TextureSet, this: &InputFile
         return false;
     }
     let this = renamed();
-    let (choice, ..) = chosen_recipe(ctx, set, &|_| this.clone(), &raw, &BTreeMap::new());
+    let (choice, _) = chosen_recipe(ctx, set, &|_| this.clone(), &raw, &BTreeMap::new(), None);
     recipes_for_with(ctx.target, &raw, choice, false)
         .0
         .iter()
@@ -1453,12 +1456,14 @@ pub fn plan_packing(
         if raw.is_empty() {
             continue;
         }
-        let (choice, recipe_note, recipe_entries) = chosen_recipe(
+        let mut recipe_entries = vec![];
+        let (choice, recipe_note) = chosen_recipe(
             ctx,
             set,
             &|p| members[p].file.clone().into_owned(),
             &raw,
             &sel,
+            Some(&mut recipe_entries),
         );
         // Note AZ: a vanilla set whose shader pick is complex material packs the complex `_m`.
         let complex = ctx
