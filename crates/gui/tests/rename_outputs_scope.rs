@@ -145,19 +145,71 @@ fn a_mixed_texture_selection_counts_the_pbr_sets() {
     assert_eq!(label(&m).as_deref(), Some("Rename output…"));
 }
 
+fn key_of(m: &AppModel, id: &str) -> String {
+    let key = views(m).iter().find(|v| v.id == id).unwrap().key.clone();
+    key
+}
+
+fn app(m: AppModel) -> egui_kittest::Harness<'static, AppModel> {
+    egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1400.0, 900.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m)
+}
+
+/// Note RJ15: F2 on one set that renames no outputs opens the set's own Rename dialog. Catches a dialog for another set,
+/// and a request kept after it was answered (it would open again).
 #[test]
-fn f2_on_a_vanilla_set_opens_no_dialog_and_says_where_inputs_are_renamed() {
+fn f2_on_a_vanilla_set_opens_its_rename_dialog() {
+    use eframe::egui::Key;
+    use egui_kittest::kittest::Queryable;
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     let leaf = set_id_of(&m, LEAF);
-    let lk = views(&m).iter().find(|v| v.id == leaf).unwrap().key.clone();
-    m.click_set(&lk, false, false);
-    sdc_gui::ui::actions::run("rename", &mut m, &eframe::egui::Context::default());
-    assert_eq!(m.dialog, None);
-    assert_eq!(
-        m.status_line,
-        "Rename inputs in the Textures view: select the textures there and press F2"
-    );
+    let key = key_of(&m, &leaf);
+    m.click_set(&key, false, false);
+    let mut h = app(m);
+    h.run();
+    h.key_press(Key::F2);
+    h.run();
+    h.get_by_label(&format!("Rename {leaf}"));
+    assert_eq!(h.get_by_label("New set name").value(), Some(leaf.clone()));
+    assert_eq!(h.state().dialog, None, "not the inputs or outputs dialog");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.query_by_label("New set name").is_none());
+}
+
+/// Note RJ15: with several such sets selected, or a project that can't be edited, F2 says why in a passing message.
+#[test]
+fn f2_says_why_no_set_can_be_renamed() {
+    use egui_kittest::kittest::Queryable;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let two = [set_id_of(&m, LEAF), set_id_of(&m, "landscape/odd.png")].map(|id| key_of(&m, &id));
+    m.click_set(&two[0], false, false);
+    m.click_set(&two[1], true, false);
+    let mut h = app(m);
+    h.run();
+    let toasts = |h: &egui_kittest::Harness<'static, AppModel>| -> Vec<String> {
+        let shown = h.state().messages.toasts().iter();
+        shown.map(|t| t.text.clone()).collect()
+    };
+    h.key_press(eframe::egui::Key::F2);
+    h.run_steps(3);
+    assert!(h.query_by_label("New set name").is_none());
+    assert_eq!(toasts(&h), ["Select one set to rename it"]);
+    make_unusable(h.state_mut());
+    let one = two[0].clone();
+    h.state_mut().click_set(&one, false, false);
+    h.run_steps(3);
+    let why = h.state().sets_read_only_reason().expect("premise");
+    h.key_press(eframe::egui::Key::F2);
+    h.run_steps(3);
+    assert!(h.query_by_label("New set name").is_none());
+    assert!(toasts(&h).contains(&why), "{why}: {:?}", toasts(&h));
 }
 
 #[test]

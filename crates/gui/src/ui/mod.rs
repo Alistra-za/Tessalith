@@ -337,6 +337,13 @@ pub fn draw_with_scan(
     if let Some(f) = state.drops.file.take() {
         model.dropped(&f.paths);
     }
+    if let Some(id) = model.rename_set.take() {
+        state.drops.pending = Some(sets_column::Pending::Rename {
+            text: id.clone(),
+            id,
+            error: None,
+        });
+    }
     // Here, not in the Sets column: a hidden column must still show a drop's Replace prompt (item 17).
     sets_column::pending_modal(ui.ctx(), model, &mut state.drops);
     // Here, not in the set editor: a pill member's slot menu opens it while a texture is selected (F3a Task 8).

@@ -1550,6 +1550,8 @@ pub struct AppModel {
     pub choose_preset: Option<u64>,
     /// Note RH2: the palette asked for the header's MO2… menu, at this `Context::cumulative_pass_nr`.
     pub open_mo2: Option<u64>,
+    /// Note RJ15: F2 asked for the Rename dialog of the set with this id; the next frame opens it.
+    pub rename_set: Option<String>,
     /// The most recent automatic recording, shown under Notes.
     pub(crate) auto_note: Option<auto_record::AutoNote>,
     /// Fuzz-8: the settled plan after an open clears a `skin_albedo` recorded only because of a fuzz map. On by
@@ -2022,6 +2024,7 @@ impl AppModel {
             nif_tab_request: None,
             choose_preset: None,
             open_mo2: None,
+            rename_set: None,
             auto_note: None,
             switch_fuzz_on_open: true,
             fuzz_switch: None,

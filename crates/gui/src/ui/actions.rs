@@ -510,19 +510,24 @@ pub static ACTIONS: &[Action] = &[
     // Sets
     a(
         "rename",
-        "Rename the outputs of the selected PGPatcher PBR sets, or the inputs of the selected textures",
+        "Rename the selected set, the outputs of the selected PGPatcher PBR sets, or the inputs of the selected textures",
         Sets,
         &[key(Key::F2)],
-        |m, _| {
-            use crate::model::rename::{RenameMode, INPUTS_IN_TEXTURES};
-            // Note LJ3: a set selection renames outputs (Note HJ1); with no PGPatcher PBR set in it F2 says where
-            // inputs are renamed. A texture selection renames inputs.
-            if m.inputs_rename_offered() {
-                m.open_rename(RenameMode::Inputs);
-            } else if m.rename_keys(RenameMode::Outputs).is_empty() {
-                m.status_line = INPUTS_IN_TEXTURES.into();
+        |m, ctx| {
+            use crate::model::rename::RenameMode;
+            // Note LJ3: a set selection renames outputs (Note HJ1), or with no PGPatcher PBR set in it the set itself
+            // (Note RJ15). A texture selection renames inputs.
+            let mode = if m.inputs_rename_offered() {
+                RenameMode::Inputs
             } else {
-                m.open_rename(RenameMode::Outputs);
+                RenameMode::Outputs
+            };
+            if m.rename_keys(mode).is_empty() {
+                m.ask_set_rename();
+                // The palette runs this after the frame has drawn the set dialogs.
+                ctx.request_repaint();
+            } else {
+                m.open_rename(mode);
             }
         },
     ),
