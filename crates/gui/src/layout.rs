@@ -16,6 +16,18 @@ use std::time::{Duration, Instant};
 /// The window size of a first start, and of a `gui.toml` without a usable window.
 pub const DEFAULT_SIZE: [f32; 2] = [1400.0, 900.0];
 
+/// Note RJ8: the smallest window, in points. Half of a 1920 px screen is 960, so a window still snaps there.
+pub const MIN_SIZE: [f32; 2] = [960.0, 600.0];
+
+/// `MIN_SIZE`, or less where the smallest monitor (its work area, at its scale) has no room for it: the window
+/// manager would keep part of such a window off the screen.
+pub fn min_size(monitors: &[(Rect, Option<f32>)]) -> [f32; 2] {
+    monitors.iter().fold(MIN_SIZE, |[w, h], (area, scale)| {
+        let ppp = scale.unwrap_or(1.0);
+        [w.min(area.width() / ppp), h.min(area.height() / ppp)]
+    })
+}
+
 /// The largest window in whole egui points that fits the device's surface.
 pub fn surface_cap(max_dim: u32, ppp: f32) -> egui::Vec2 {
     egui::Vec2::splat((max_dim as f32 / ppp).floor())
@@ -90,7 +102,12 @@ pub struct InitialWindow {
 /// Fit the saved window at its saved scale, then cap it using the saved and reported monitor scales.
 pub fn initial_window(layout: &LayoutSettings, monitors: &[(Rect, Option<f32>)]) -> InitialWindow {
     let ppp = layout.window.map_or(1.0, |w| w.ppp);
-    let (size, pos) = match layout.window {
+    let min = min_size(monitors);
+    let (size, pos) = match layout.window.map(|w| WindowSettings {
+        w: w.w.max(min[0]),
+        h: w.h.max(min[1]),
+        ..w
+    }) {
         None => (DEFAULT_SIZE, None),
         Some(w) if monitors.is_empty() => ([w.w, w.h], None),
         Some(w) => {

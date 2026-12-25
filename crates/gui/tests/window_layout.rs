@@ -1220,3 +1220,116 @@ fn a_layout_capture_after_a_merging_save_keeps_the_other_windows_sort() {
     assert_eq!(saved.look, a_look, "the resize published the default look");
     assert_eq!(tile(&saved), Some(450.0), "this window's own change");
 }
+
+/// Note RJ8: a window saved smaller than the minimum opens at the minimum. Catches a minimum that only the window
+/// manager knows, which leaves the first frame at the saved size.
+#[test]
+fn a_window_saved_under_the_minimum_opens_at_it() {
+    let small = |ppp: f32| LayoutSettings {
+        window: Some(WindowSettings {
+            x: 100.0,
+            y: 100.0,
+            w: 500.0,
+            h: 400.0,
+            maximized: false,
+            ppp,
+        }),
+        ..Default::default()
+    };
+    for monitors in [vec![], vec![(rect(0.0, 0.0, 1920.0, 1080.0), Some(1.0))]] {
+        assert_eq!(initial_window(&small(1.0), &monitors).size, [960.0, 600.0]);
+    }
+    let big = [(rect(0.0, 0.0, 3840.0, 2160.0), Some(2.0))];
+    assert_eq!(initial_window(&small(2.0), &big).size, [960.0, 600.0]);
+}
+
+/// Note RJ8: the minimum is 960x600 points at any scale, and never more than the smallest monitor holds. Catches a
+/// minimum in pixels, and one that keeps part of the window off a small screen.
+#[test]
+fn the_minimum_fits_the_smallest_monitor() {
+    use sdc_gui::layout::min_size;
+    let screen = |w, h, ppp| (rect(0.0, 0.0, w, h), Some(ppp));
+    assert_eq!(min_size(&[]), [960.0, 600.0]);
+    assert_eq!(min_size(&[screen(1920.0, 1080.0, 1.0)]), [960.0, 600.0]);
+    assert_eq!(min_size(&[screen(3840.0, 2160.0, 2.0)]), [960.0, 600.0]);
+    let small = [screen(3840.0, 2160.0, 1.0), screen(1280.0, 800.0, 2.0)];
+    assert_eq!(min_size(&small), [640.0, 400.0]);
+}
+
+/// Note RJ8: the lines beside the columns end at the bottom panel, however small the window. Catches a separator
+/// painted over the whole height the column wanted.
+#[test]
+fn the_column_lines_stop_at_the_bottom_panel() {
+    use egui_kittest::kittest::Queryable;
+    let d = tempfile::tempdir().unwrap();
+    for size in [
+        egui::vec2(640.0, 480.0),
+        egui::vec2(720.0, 540.0),
+        egui::vec2(960.0, 600.0),
+    ] {
+        let mut m = support::opened(d.path());
+        m.show_tab(sdc_gui::model::bottom::BottomTab::Problems);
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(size)
+            .build_ui_state(
+                |ui, m: &mut sdc_gui::model::AppModel| sdc_gui::ui::draw(ui, m),
+                m,
+            );
+        h.run_steps(6);
+        assert!(h.query_all_by_label("Textures").next().is_some());
+        let bottom = support::panel(&h.ctx, "bottom").shrink(1.0);
+        let over: Vec<_> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::LineSegment { points: [a, b], .. } if a.x == b.x => {
+                    let line = egui::Rect::from_two_pos(*a, *b).expand(0.5);
+                    Some(line.intersect(c.clip_rect).intersect(bottom))
+                }
+                _ => None,
+            })
+            .filter(|r| r.is_positive() && r.height() > 30.0)
+            .collect();
+        assert!(over.is_empty(), "{size:?}: {over:?} in {bottom:?}");
+    }
+}
+
+/// Note RJ8: in the smallest window with a set open, the Textures column keeps its whole title. Catches the
+/// "undecided" link, which its pill repeats, taking the title's room.
+#[test]
+fn the_textures_title_is_whole_in_the_smallest_window() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(d.path());
+    assert!(m.undecided() > 0, "fixture");
+    let key = sdc_gui::model::sets::views(&m)[0].key.clone();
+    m.select_set(&key);
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(960.0, 600.0))
+        .build_ui_state(
+            |ui, m: &mut sdc_gui::model::AppModel| sdc_gui::ui::draw(ui, m),
+            m,
+        );
+    h.run_steps(8);
+    let column = support::panel(&h.ctx, "textures");
+    assert!(
+        column.width() < 200.0,
+        "fixture: a narrow column, {column:?}"
+    );
+    let title: Vec<bool> = support::shapes(&h)
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) if column.contains(t.pos) && t.galley.job.text == "Textures" => {
+                Some(t.galley.elided)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(title, [false], "the title, cut or not");
+}

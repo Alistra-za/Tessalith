@@ -413,3 +413,31 @@ fn an_empty_folder_has_nothing_to_export_unless_a_nif_edit_waits() {
     );
     assert_eq!(m.review_gate(), Ok((0, 0)));
 }
+/// Note RJ8: at the smallest window ten long Recent paths scroll, with a bar at rest, and the last line of the start
+/// screen can be reached. Catches a list that runs out of the window.
+#[test]
+fn the_start_screen_scrolls_in_the_smallest_window() {
+    const HINT: &str = "Or drag a folder onto the window.";
+    let mut m = model();
+    m.settings.recent = (0..10)
+        .map(|i| {
+            std::path::PathBuf::from(format!(
+                "D:\\Mods\\{}\\{i}\\textures",
+                "long name ".repeat(14)
+            ))
+        })
+        .collect();
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(960.0, 600.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+    h.run_steps(6);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 600.0));
+    let bars = support::bar_like(&support::filled_rects(&h.output().shapes), screen);
+    assert!(bars.iter().any(|(_, a)| *a > 0), "no bar: {bars:?}");
+    support::wheel_to(&mut h, screen.center(), (60.0, 600.0), HINT, |h| {
+        h.query_by_label(HINT).map(|n| n.rect())
+    });
+}

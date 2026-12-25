@@ -662,8 +662,17 @@ pub fn textures(ui: &mut egui::Ui, model: &mut AppModel, thumbs: &mut ThumbCache
                 }
             },
             |ui| {
-                let link = egui::RichText::new(format!("{n} undecided")).color(AMBER);
-                open_undecided = n > 0 && ui.link(link).clicked();
+                // Note RJ8: the title comes first; the Undecided pill has the count too.
+                let text = format!("{n} undecided");
+                let w = |s: &str, style: egui::TextStyle| {
+                    super::text_width(ui, s, &style.resolve(ui.style()))
+                };
+                let gap = ui.spacing().item_spacing.x;
+                let both =
+                    w("Textures", egui::TextStyle::Heading) + gap + w(&text, egui::TextStyle::Body);
+                if n > 0 && both <= ui.available_width() {
+                    open_undecided = ui.link(egui::RichText::new(text).color(AMBER)).clicked();
+                }
             },
         );
     });
