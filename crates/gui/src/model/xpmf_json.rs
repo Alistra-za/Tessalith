@@ -224,6 +224,9 @@ fn empty(v: &Value) -> bool {
     }
 }
 
+/// Why a profile without a record to name is not written.
+pub(super) const NO_EDIDS: &str = "no editorIds";
+
 /// The set's profile (X2-X9): the block's values over the defaults from the set, null and empty values dropped,
 /// `specularMult` dropped while `pbr` is on. `Err` is the export note.
 pub fn profile(m: &AppModel, set: &SetEntry) -> Result<Map<String, Value>, String> {
@@ -258,10 +261,7 @@ fn profile_in(
         doc.remove("specularMult");
     }
     if !doc.contains_key("editorIds") {
-        return Err(format!(
-            "{}: no editorIds; XPMF profile not written",
-            set.id
-        ));
+        return Err(format!("{}: {NO_EDIDS}; XPMF profile not written", set.id));
     }
     Ok(doc)
 }
@@ -704,6 +704,22 @@ fn missing_texture<'a>(
         .into_iter()
         .flatten()
         .find(|t| !on_disk(&p.root.join(t)))
+}
+
+impl PendingXpmf {
+    /// The profiles that name an output of this project which isn't there and won't be, by `ready`: the set and the texture
+    /// (Note PX).
+    pub(super) fn unready<'a>(
+        &'a self,
+        ready: &'a dyn Fn(&Path) -> bool,
+    ) -> impl Iterator<Item = (&'a str, PathBuf)> + 'a {
+        self.folders().flat_map(move |f| {
+            f.files.iter().filter_map(move |(rel, _)| {
+                let texture = missing_texture(f, rel, ready)?;
+                Some((f.sets.get(rel)?.as_str(), f.root.join(texture)))
+            })
+        })
+    }
 }
 
 /// After a clean export: write each profile whose own textures are on disk, unless it was edited outside Tessalith,

@@ -1267,6 +1267,12 @@ impl SetsDoc {
         self.side_link
     }
 
+    /// The last read saw something at `_sdc/generated.json` that takes no record: a link, bytes that are no JSON object, or
+    /// what can't be read.
+    pub(crate) fn sidecar_refused(&self) -> bool {
+        self.side_refused
+    }
+
     /// Note FC11: read the sidecar as the writer sees it (`see_sidecar`: the link check first, then one read).
     fn load_sidecar(&mut self) {
         let seen = see_sidecar(&self.sidecar_path());

@@ -8,11 +8,11 @@ use super::super::review::{REVIEW_NOTHING, REVIEW_PLANNING};
 use super::super::sets::views;
 use super::super::target_mod::{overlaps, resolve_review_directory};
 use super::super::{also, cs_pbr, cs_pbr_export, xpmf_json, AppModel};
-use super::inventory::Inspected;
+use super::inventory::{Inspected, ObservedFile};
 use crate::crash_log::{discover, Recovery};
 use engine::codes::Code;
 use engine::command_wire::{Issue, ScanState};
-use engine::inventory::{OutputState, PlannedOutput};
+use engine::inventory::{file_on_the_way, OutputState, PlannedOutput};
 use engine::outcome::FileKind;
 use engine::publish::path_key;
 use engine::sets::{same_id, set_id};
@@ -133,6 +133,7 @@ fn folders(m: &AppModel, root: &Path) -> Result<(), String> {
         })?;
     }
 
+    let own = root.join("_sdc");
     let resolve = |p: &Path| {
         resolve_review_directory(p).ok_or_else(|| {
             format!(
@@ -142,31 +143,47 @@ fn folders(m: &AppModel, root: &Path) -> Result<(), String> {
             )
         })
     };
+    let folder = |p: &Path| {
+        let Some(file) = file_on_the_way(p) else {
+            return resolve(p);
+        };
+        // The project's own stays where it is, whatever folder is chosen.
+        let other = match p == own {
+            true => String::new(),
+            false => format!(", or choose another folder: {WHERE}"),
+        };
+        Err(format!(
+            "{} is not a folder, and {} must be one. Move or rename it{other}",
+            file.display(),
+            p.display()
+        ))
+    };
     let written = match also {
         true => m.also_outputs(),
         false => vec![export.to_path_buf()],
     };
     let project = resolve(root)?;
     let mut roots = vec![];
-    for folder in written {
-        // The request's own root: below `folder` for a project opened inside `textures`.
-        let planned = m.planned_root(&folder).unwrap_or_else(|| folder.clone());
-        // Without the `\` it ends with when nothing is below `folder`.
+    for chosen in written {
+        // The request's own root: below `chosen` for a project opened inside `textures`.
+        let planned = m.planned_root(&chosen).unwrap_or_else(|| chosen.clone());
+        // Without the `\` it ends with when nothing is below `chosen`.
         let planned: PathBuf = planned.components().collect();
-        for p in [&folder, &planned] {
+        for p in [&chosen, &planned] {
             let problem = engine::also::export_folder_problem(root, p)
-                .or(engine::also::export_folder_problem(&project, &resolve(p)?));
+                .or(engine::also::export_folder_problem(&project, &folder(p)?));
             if let Some(why) = problem {
                 return Err(format!("{}: {why} It is set by {WHERE}", p.display()));
             }
         }
-        roots.extend([planned.join("_sdc"), planned]);
+        // The JSON files go below `chosen` itself.
+        roots.extend([chosen, planned.join("_sdc"), planned]);
     }
-    roots.push(root.join("_sdc"));
+    roots.push(own.clone());
     let target = m.sets_doc.as_ref().and_then(|d| d.target_mod());
     let real_target = target.as_deref().map(resolve).transpose()?;
     for p in &roots {
-        let real = resolve(p)?;
+        let real = folder(p)?;
         if real_target.as_ref().is_some_and(|t| overlaps(t, &real)) {
             return Err(format!(
                 "{} is the target mod, lies in it or holds it (target_mod in [project] of sdc-project.toml). Correct \
@@ -229,10 +246,13 @@ fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
         ));
     }
     out.extend(failed_looks(seen));
+    out.extend(blocked_files(seen));
+    out.extend(records(m, seen));
     out.extend(slot_clashes(m, seen));
     out.extend(shared_paths(m, seen));
     out.extend(cs_pbr_clashes(m));
     out.extend(xpmf_clashes(m));
+    out.extend(seen.refused.iter().cloned());
     if out.is_empty() {
         if let Err(why) = m.review_gate() {
             let fix = match why.as_str() {
@@ -250,26 +270,70 @@ fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
 /// once.
 fn failed_looks(seen: &Inspected) -> Vec<Issue> {
     let mut by_error: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+    if let Some(f) = &seen.failed {
+        by_error.insert(&f.message, vec![]);
+    }
     for o in &seen.outputs {
         if let OutputState::Failed(why) = &o.state {
             by_error.entry(why).or_default().push(o);
         }
     }
     let one = |(why, files): (&str, Vec<&PlannedOutput>)| {
-        let more = match files.len() {
-            1 => String::new(),
-            n => format!(" (and {} more)", n - 1),
+        let text = match &files[..] {
+            [] => why.to_string(),
+            [one] => format!("{}: {why}", one.output.display()),
+            [one, more @ ..] => {
+                format!("{} (and {} more): {why}", one.output.display(), more.len())
+            }
         };
         let sets: BTreeSet<&String> = files.iter().map(|o| &o.set).collect();
         Issue {
             sets: sets.into_iter().filter(|s| !s.is_empty()).cloned().collect(),
-            text: format!("{}{more}: {why}", files[0].output.display()),
+            text,
             fix: format!(
                 "Make the file it names readable and writable, or remove it, or choose another folder: {WHERE}"
             ),
         }
     };
     by_error.into_iter().map(one).collect()
+}
+
+/// The JSON files and copies whose write fails for what stands in their place, by that.
+fn blocked_files(seen: &Inspected) -> Vec<Issue> {
+    let mut by_place: BTreeMap<&Path, Vec<_>> = BTreeMap::new();
+    for f in &seen.json {
+        if let Some(at) = &f.in_the_way {
+            by_place.entry(at).or_default().push(f);
+        }
+    }
+    let one = |(at, files): (&Path, Vec<&ObservedFile>)| {
+        let sets: BTreeSet<&String> = files.iter().filter_map(|f| f.set.as_ref()).collect();
+        let file = files[0].path.display();
+        let at_text = at.display();
+        Issue {
+            sets: sets.into_iter().cloned().collect(),
+            text: match at == files[0].path {
+                true => format!("{file} is a folder, and the export writes a file there"),
+                false => {
+                    format!("{at_text} is not a folder, and the export writes {file} below it")
+                }
+            },
+            fix: format!("Move or rename {at_text}, or choose another folder: {WHERE}"),
+        }
+    };
+    by_place.into_iter().map(one).collect()
+}
+
+/// `_sdc/generated.json` can't take the hashes of the JSON files, so the next export would keep them as someone else's.
+fn records(m: &AppModel, seen: &Inspected) -> Option<Issue> {
+    let doc = m.sets_doc.as_ref();
+    let doc = doc.filter(|d| d.sidecar_refused() && !seen.json.is_empty())?;
+    let at = doc.sidecar_path();
+    let at = at.display();
+    Some(general(
+        format!("{at} can't take the records of the JSON files: it is a link, can't be read or holds no JSON object"),
+        format!("Repair, move or remove {at}"),
+    ))
 }
 
 /// One that wants a path: its set, what it is made from, and why it is not written there.

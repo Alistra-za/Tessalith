@@ -9,7 +9,7 @@ use engine::presets::AlsoTarget;
 use engine::publish::sha256_hex;
 use sdc_gui::model::command::check::{check, Checked};
 use sdc_gui::model::command::inventory::{inspect, Inspected, ObservedFile};
-use sdc_gui::model::cs_pbr::Kind;
+use sdc_gui::model::cs_pbr::{Kind, Statics};
 use sdc_gui::model::export_mode::ExportMode;
 use sdc_gui::model::pbr_export::json_entries;
 use sdc_gui::model::review::DiskState;
@@ -38,9 +38,13 @@ fn disk(dir: &Path) -> BTreeMap<PathBuf, (SystemTime, Option<String>)> {
     .collect()
 }
 
+/// `p` with the system's separators alone.
+fn own(p: &Path) -> PathBuf {
+    p.components().collect()
+}
+
 /// `mklink` takes a `/` in a path for a switch.
 fn dir_link(link: &Path, target: &Path) {
-    let own = |p: &Path| p.components().collect::<PathBuf>();
     crate::export_shell::dir_link(&own(link), &own(target));
 }
 
@@ -351,6 +355,41 @@ fn a_folder_in_the_target_mod_stops_it() {
     has(&text, &["out is the target mod, lies in it or holds it"]);
 }
 
+/// A project opened inside `textures`: its DDS files go to the export folder's own `textures`, and its JSON files beside
+/// that. Catches a check of the engine's folders alone.
+#[test]
+fn a_json_folder_in_the_target_mod_stops_it() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("Src/textures");
+    support::flat(&root.join("a/wall_n.png"));
+    let out = d.path().join("Out");
+    for (toml, target, named) in [
+        ("", "PBRTextureSets", "Out is the target mod"),
+        (
+            "[export]\nalso = [\"vanilla\"]\n[export.names]\nvanilla = \"Van\"\n",
+            "Van/SKSE",
+            "Van is the target mod",
+        ),
+    ] {
+        std::fs::write(root.join("sdc.toml"), toml).unwrap();
+        let toml = |target: &Path| {
+            let text = project("target_mod", target, "");
+            std::fs::write(root.join("sdc-project.toml"), text).unwrap();
+        };
+        toml(&out.join(target));
+        let text = stop(d.path(), &root, Some(&out));
+        has(&text, &[named, "Correct target_mod"]);
+        toml(&d.path().join("Other"));
+        let (seen, said) = look(d.path(), &root, Some(&out));
+        assert_eq!((said.usage, said.blocks), (None, vec![]));
+        let below = |o: &engine::inventory::PlannedOutput| {
+            let at = o.output.strip_prefix(&out).unwrap();
+            at.iter().any(|p| p == "textures")
+        };
+        assert!(!seen.outputs.is_empty() && seen.outputs.iter().all(below));
+    }
+}
+
 /// Exit 2: nobody can say which folder it would be. Catches a check that goes on with the part it could resolve.
 #[test]
 fn a_folder_that_cant_be_resolved_stops_it() {
@@ -365,6 +404,33 @@ fn a_folder_that_cant_be_resolved_stops_it() {
     dir_link(&root.join("_sdc"), &d.path().join("nowhere"));
     let text = stop(d.path(), &root, Some(&d.path().join("out")));
     has(&text, &["_sdc can't be resolved"]);
+}
+
+/// Exit 2: a file stands where the export needs a folder, so the run would fail after its first file. Only the project's
+/// own `_sdc` can't be mended with another export folder. Catches a check that takes whatever resolves for a folder.
+#[test]
+fn a_file_in_a_folders_place_stops_it() {
+    let other = "or choose another folder: -o, or export_folder";
+    for (file, out, mends) in [
+        ("mods/Mod/_sdc", "out", false),
+        ("out", "out", true),
+        ("out", "out/deep/er", true),
+        ("out/_sdc", "out", true),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let root = small(d.path(), "", "");
+        let file = own(&d.path().join(file));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"").unwrap();
+        let text = stop(d.path(), &root, Some(&d.path().join(out)));
+        let text = text.replace('/', "\\");
+        let file_name = file.display().to_string();
+        has(&text, &[&file_name, "is not a folder", "Move or rename it"]);
+        assert_eq!(text.contains(other), mends, "{text}");
+        std::fs::remove_file(&file).unwrap();
+        let (_, said) = look(d.path(), &root, Some(&d.path().join(out)));
+        assert_eq!((said.usage, said.blocks), (None, vec![]));
+    }
 }
 
 /// Allowed: a folder inside the project, and an Also location over the project and the target mod. Catches a check that
@@ -727,6 +793,216 @@ fn a_folder_that_cant_be_looked_at_is_a_block() {
     assert_eq!(one.sets, ["g/a", "g/b"]);
 }
 
+/// The same with no texture that is ready, so that no output shows the failure. Catches a look that ends there, without the
+/// questions.
+#[test]
+fn records_that_cant_be_read_are_a_block_without_outputs_too() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("Mod");
+    support::colour(&root.join("textures/mystery_1.png"), 9);
+    let out = d.path().join("out");
+    let records = own(&out.join("_sdc/manifest.jsonl"));
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::write(
+        root.join("sdc-project.toml"),
+        project("export_folder", &out, ""),
+    )
+    .unwrap();
+    let (_, said) = look(d.path(), &root, None);
+    let [one] = &said.blocks[..] else {
+        panic!("{said:#?}");
+    };
+    has(&one.text, &[&records.display().to_string()]);
+    has(&one.fix, &["-o, or export_folder"]);
+    assert_eq!(said.questions.len(), 1, "{said:#?}");
+    std::fs::remove_dir(&records).unwrap();
+    let (_, said) = look(d.path(), &root, None);
+    assert_eq!((said.blocks.len(), said.questions.len()), (0, 1));
+}
+
+/// Without the records of the JSON files the next export takes them for someone else's. Catches a look at the outputs alone.
+#[test]
+fn json_records_that_cant_be_kept_are_a_block() {
+    let d = tempfile::tempdir().unwrap();
+    let root = saved(support::pbr_ready(d.path()));
+    let records = own(&root.join("_sdc/generated.json"));
+    std::fs::create_dir_all(records.parent().unwrap()).unwrap();
+    std::fs::write(&records, b"{not json").unwrap();
+    let one = block(d.path(), &root);
+    let at = records.display().to_string();
+    has(&one.text, &[&at]);
+    has(&one.fix, &["Repair, move or remove", &at]);
+    assert!(one.sets.is_empty());
+    std::fs::remove_file(&records).unwrap();
+    assert_eq!(look(d.path(), &root, None).1.blocks, []);
+}
+
+/// What each writer knows before the run that it will not write, for a set in the run: the set, the key that ends it (the
+/// test writes it and looks again), and nothing for a set the user excluded. Catches a writer whose refusals are dropped,
+/// and a fix that mends nothing.
+#[test]
+fn a_file_no_run_can_write_is_a_block() {
+    type Make = fn(&Path) -> AppModel;
+    type Mend = fn(&str) -> String;
+    /// What it is, its project, the set, parts of the text and of the fix, and the fix applied to `sdc-project.toml`.
+    type Case<'a> = (&'a str, Make, &'a str, &'a str, &'a [&'a str], Mend);
+    fn leaf_borrows(m: &mut AppModel) {
+        m.set_field("landscape/leaf.png", "subtype", json!("pbr_albedo"));
+        m.edit_docs("borrow", None, true, |_, s| {
+            s.set_borrow("landscape/leaf", 2, Some(ROCK))
+        });
+        idle_long(m);
+    }
+    fn exclude(m: &mut AppModel, set: &str) {
+        m.move_to_group(&[set.into()], GroupTarget::New("Out".into()))
+            .unwrap();
+        m.set_group_excluded("Out", true).unwrap();
+    }
+    const LEAF: &str = "landscape/leaf";
+    let include: Mend = |t| t.replace("excluded = true", "excluded = false");
+    let cases: [Case; 8] = [
+        (
+            "an XPMF profile without an editor ID",
+            |d| {
+                let mut m = crate::xpmf_export::opened(d);
+                crate::xpmf_export::set_block(&mut m, Some(json!({"shelterFade": 40})));
+                m.set_cs_edids(ROCK, Kind::Mato, &[]);
+                m
+            },
+            ROCK,
+            "no editorIds",
+            &["editorIds in [sets.xpmf]", "edids in [sets.cs_mato]"],
+            |t| t.replace("[sets.xpmf]\n", "[sets.xpmf]\neditorIds = [\"Rock\"]\n"),
+        ),
+        (
+            "a profile with the texture of a set outside the run",
+            |d| {
+                let mut m = crate::xpmf_export::opened(d);
+                let block = json!({"diffuseTexture": "textures/landscape/leaf.dds"});
+                crate::xpmf_export::set_block(&mut m, Some(block));
+                m.set_field("landscape/leaf.png", "subtype", json!("diffuse"));
+                m.set_field("landscape/leaf.png", "alpha.policy", json!("cutout"));
+                exclude(&mut m, LEAF);
+                m
+            },
+            ROCK,
+            "leaf.dds",
+            &["[sets.xpmf]", "[[groups]]"],
+            include,
+        ),
+        (
+            "a complex material without its _m",
+            |d| {
+                let mut m = crate::cm_json::fixture(d, engine::config::Target::Cs);
+                m.set_cm_export("m/bolt", true);
+                m
+            },
+            "m/bolt",
+            "no complex _m",
+            &["export = false in [sets.cm]"],
+            |t| t.replace("export = true", "export = false"),
+        ),
+        (
+            "an entry that waits for a scan",
+            crate::cs_pbr_export::with_blocks,
+            ROCK,
+            "scan",
+            &["statics", "[sets.cs_txst]"],
+            |t| t.replace("[sets.cs_txst]\n", "[sets.cs_txst]\nstatics = \"never\"\n"),
+        ),
+        (
+            "an entry with a map of a set outside the run",
+            |d| {
+                let mut m = support::pbr_ready(d);
+                leaf_borrows(&mut m);
+                exclude(&mut m, ROCK);
+                m
+            },
+            LEAF,
+            "rock01",
+            &["[sets.borrow]", "[[groups]]"],
+            include,
+        ),
+        (
+            "a copy of a map of a set outside the run",
+            |d| {
+                let mut m = crate::pbr_export::vanilla_borrow(d).0;
+                exclude(&mut m, ROCK);
+                m
+            },
+            "landscape/leaf-2",
+            "rock01",
+            &["[sets.borrow]", "[[groups]]"],
+            include,
+        ),
+        (
+            "an entry whose packed file is refused",
+            crate::slot_links::refused_pack,
+            crate::slot_links::B,
+            "two packed files read one [files] key",
+            &[
+                "In sdc.toml",
+                "[inputs.\"textures/s/other.png\"] with as = \"textures/b/cape_2.png\"",
+                "\"textures/b/cape_2\"",
+            ],
+            |t| t.replace("\"textures/b/cape\"", "\"textures/b/cape_2\""),
+        ),
+        (
+            "a hair JSON whose flow map has no name",
+            crate::hair_json::refused_flow,
+            "hår/x",
+            "its flow map cannot be named",
+            &["\"hår/x_flow.png\"", "remove"],
+            |t| format!("{t}\n[[sets]]\nid = \"hår/x\"\nremove = [\"hår/x_flow.png\"]\n"),
+        ),
+    ];
+    let mut wrong = vec![];
+    for (what, make, set, text, fix, mend) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = make(d.path());
+        idle_long(&mut m);
+        let root = saved(m);
+        let out = d.path().join("out");
+        let toml = root.join("sdc-project.toml");
+        let had = std::fs::read_to_string(&toml).unwrap_or_default();
+        let blocks = |text: &str| {
+            std::fs::write(&toml, text).unwrap();
+            let (_, said) = look(d.path(), &root, Some(&out));
+            assert_eq!(said.usage, None, "{what}");
+            said.blocks
+        };
+        let all = blocks(&had);
+        let mine: Vec<_> = all.iter().filter(|b| b.sets == [set]).collect();
+        let [one] = mine[..] else {
+            wrong.push(format!("{what}: {all:#?}"));
+            continue;
+        };
+        let lacks = |text: &str, parts: &[&str]| parts.iter().any(|p| !text.contains(p));
+        if lacks(&one.text, &[set, text]) || lacks(&one.fix, fix) {
+            wrong.push(format!("{what}: {one:#?}"));
+            continue;
+        }
+        if what.contains("refused") {
+            let inputs = root.join("sdc.toml");
+            let text = std::fs::read_to_string(&inputs).unwrap();
+            std::fs::write(&inputs, text.replace("b/cape.png", "b/cape_2.png")).unwrap();
+        }
+        let left = blocks(&mend(&had));
+        if !left.is_empty() {
+            wrong.push(format!("{what}, mended: {left:#?}"));
+        }
+        if !had.contains("[[groups]]") && !what.contains("refused") {
+            let group =
+                format!("{had}\n[[groups]]\nname = \"Out\"\nexcluded = true\nsets = [{set:?}]\n");
+            let left = blocks(&group);
+            if !left.is_empty() {
+                wrong.push(format!("{what}, excluded: {left:#?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// The run lists it and writes the rest, as the window does. Catches a source that can't be read taken for an output that
 /// can't.
 #[test]
@@ -804,6 +1080,8 @@ fn two_sets_with_one_edid() {
     for (set, edid) in [(ROCK, "LandscapeRock"), (leaf, "landscaperock")] {
         m.add_cs_block(set, Kind::Txst);
         m.set_cs_edids(set, Kind::Txst, &[edid.into()]);
+        // Without a scan the entry of a set on Auto is a block of its own.
+        m.set_cs_statics(set, Statics::Always);
     }
     let [both, one, none] = runs(m, leaf, &[ROCK, leaf]);
     let clash = |root: &Path| {
@@ -1110,9 +1388,40 @@ fn every_file_of_the_finishers_is_looked_at() {
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         assert_eq!(file(&m), (DiskState::Unreadable, None));
+        // The write there fails, where a file that only can't be read is kept.
+        let blocked = |m: &AppModel, at: &Path, what: &str| {
+            let at = own(at).display().to_string();
+            let (_, mut said) = look_at(d.path(), m);
+            for b in &mut said.blocks {
+                b.text = b.text.replace('/', "\\");
+                b.fix = b.fix.replace('/', "\\");
+            }
+            let mine = said.blocks.iter().filter(|b| b.text.contains(&at));
+            let [one] = mine.collect::<Vec<_>>()[..] else {
+                panic!("{:?}: {:#?}", case.kind, said.blocks);
+            };
+            has(&one.text, &[what]);
+            has(&one.fix, &["Move or rename", &at, "-o, or export_folder"]);
+            assert_eq!(one.sets, Vec::from_iter(case.set), "{one:?}");
+        };
+        blocked(&m, &path, "is a folder");
         std::fs::remove_dir(&path).unwrap();
+        let blocks = |m: &AppModel| look_at(d.path(), m).1.blocks;
+        let free = blocks(&m);
+        assert!(free.iter().all(|b| !b.text.contains("is a folder")));
         dir_link(&path, d.path());
         assert_eq!(file(&m), (DiskState::Link, None));
+        assert_eq!(blocks(&m), free);
+        if matches!(
+            case.kind,
+            FileKind::PgPatcher | FileKind::CsPbr | FileKind::Xpmf
+        ) {
+            std::fs::remove_dir(&path).unwrap();
+            let folder = path.parent().unwrap();
+            std::fs::remove_dir_all(folder).unwrap();
+            std::fs::write(folder, b"").unwrap();
+            blocked(&m, folder, "is not a folder");
+        }
     }
     let d = tempfile::tempdir().unwrap();
     let mut m = crate::xpmf_export::opened(d.path());

@@ -852,17 +852,7 @@ impl AppModel {
             self.primary_items()
                 .filter_map(|i| i.job.as_ref().map(|j| (i, j)))
         };
-        // The Vanilla and CM folders of a whole-project Also run: the engine plans and writes their files.
-        let also_folders: Vec<PathBuf> = if self.also_runs() {
-            let folders = self.also_folders();
-            let cm = self.also_ticks().1;
-            [Some(folders[1].clone()), cm.then(|| folders[2].clone())]
-                .into_iter()
-                .flatten()
-                .collect()
-        } else {
-            vec![]
-        };
+        let also_folders = self.derived_folders();
         // A row for every job in the run, whatever its state (the engine reports each one). A dependency outside these
         // is decided now.
         let run_keys: std::collections::HashSet<String> = self
@@ -1257,6 +1247,25 @@ impl AppModel {
         let last = self.pgp_record(&p.path);
         let ours = super::history::recorded(approved.or(last.as_deref()));
         super::json_finish::preview_writes(&p.path, text.as_bytes(), link, ours)
+    }
+
+    /// The Vanilla and CM folders of a whole-project Also run: the engine plans and writes their files.
+    fn derived_folders(&self) -> Vec<PathBuf> {
+        if !self.also_runs() {
+            return vec![];
+        }
+        let folders = self.also_folders();
+        let cm = self.also_ticks().1;
+        [Some(folders[1].clone()), cm.then(|| folders[2].clone())]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// Whether the run may write the file at a path (`Produced`).
+    pub(super) fn run_writes(&self) -> impl Fn(&Path) -> bool {
+        let produced = self.produced(&self.derived_folders());
+        move |p| produced.has(p)
     }
 
     /// Ruling 3c-55: `Produced` before the copies: the output of every job in the run, whatever its state, and the

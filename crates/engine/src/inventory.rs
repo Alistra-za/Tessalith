@@ -353,7 +353,8 @@ impl Listing {
         let req = &plan.request;
         let root = &req.output_root;
         if let Some(file) = file_on_the_way(root) {
-            let text = format!("output root {}: {file} is not a folder", root.display());
+            let (root, file) = (root.display(), file.display());
+            let text = format!("output root {root}: {file} is not a folder");
             self.unreadable(phase, plan, EngineError::Fatal(text))?;
             return Ok(false);
         }
@@ -537,18 +538,18 @@ pub(crate) fn to_write(req: &BatchRequest, output: &Path) -> OutputState {
             kept(NotWrittenReason::ChangedSinceApproved)
         }
         Err(_) => match output.parent().and_then(file_on_the_way) {
-            Some(file) => OutputState::Failed(format!("{file} is not a folder")),
+            Some(file) => OutputState::Failed(format!("{} is not a folder", file.display())),
             None => OutputState::WillWrite { exists: false },
         },
     }
 }
 
 /// The nearest thing that exists at or above `folder`, when it is no folder.
-fn file_on_the_way(folder: &Path) -> Option<std::path::Display<'_>> {
+pub fn file_on_the_way(folder: &Path) -> Option<&Path> {
     // Without a trailing separator, which hides a file.
     let mut above = folder.components().as_path().ancestors();
     let (path, found) = above.find_map(|p| Some((p, std::fs::metadata(p).ok()?)))?;
-    (!found.is_dir()).then(|| path.display())
+    (!found.is_dir()).then_some(path)
 }
 
 #[cfg(test)]

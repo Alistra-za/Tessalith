@@ -45,12 +45,14 @@ fn issue(v: &SetView, text: String, toml: impl std::fmt::Display) -> ExportIssue
         set_key: v.key.clone(),
         text,
         fix: None,
-        toml: format!(
-            "in the [[sets]] table with id = {:?} (add it if there is none), {toml}",
-            v.id
-        ),
+        toml: in_table(&v.id, toml),
         other: None,
     }
+}
+
+/// `toml` as a change of the set `id` in `sdc-project.toml`.
+pub(super) fn in_table(id: &str, toml: impl std::fmt::Display) -> String {
+    format!("in the [[sets]] table with id = {id:?} (add it if there is none), {toml}")
 }
 
 fn general(text: String, toml: &str) -> ExportIssue {
@@ -855,6 +857,8 @@ pub struct JsonDependency {
     pub slot: Option<(u8, String)>,
     /// Note RG2: why the texture a slot follows is no file of this export; the entry waits, whatever ran.
     pub broken: Option<String>,
+    /// A packed output whose recipe is refused (Note PY7), so no run makes it.
+    pub refused: bool,
 }
 
 fn dependency(
@@ -879,6 +883,7 @@ fn dependency(
                 slot_file: None,
                 slot: None,
                 broken: link.broken.as_ref().map(|why| format!("slot {n}: {why}")),
+                refused: false,
             })
         }
     };
@@ -903,6 +908,7 @@ fn dependency(
         slot_file,
         slot,
         broken: None,
+        refused: engine::pack::plan::refused_name(job).is_some(),
     })
 }
 
@@ -929,6 +935,7 @@ fn refused_dependencies<'a>(
             slot_file: None,
             slot: None,
             broken: None,
+            refused: true,
         })
     })
 }

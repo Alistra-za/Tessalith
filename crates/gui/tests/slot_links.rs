@@ -407,6 +407,22 @@ fn the_json_names_the_packed_files_of_sets_that_swap_a_map() {
     }
 }
 
+/// `B` packs a map of another set whose key a set `S` keeps, so its packed file is refused (Note PY7).
+pub(crate) fn refused_pack(dir: &std::path::Path) -> AppModel {
+    const S: &str = "textures/s/cape";
+    let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n";
+    std::fs::write(dir.join("sdc.toml"), toml).unwrap();
+    cape_project(
+        dir,
+        &[
+            (S, &["", "_n", "_roughness"], ""),
+            ("textures/s/other", &["", "_n"], ""),
+            ("textures/s/stone", &["_roughness"], ""),
+            (B, &[], "add = [\"textures/s/stone_roughness.png\"]"),
+        ],
+    )
+}
+
 /// Note PY7: a set whose packed file is refused has no entry in the JSON, like any set with a failed file, and nor has one
 /// that borrows it, also where the first map is shared in and an earlier DDS lies where the entry would look. The set that
 /// keeps the key has its entry.
