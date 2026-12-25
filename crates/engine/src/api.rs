@@ -20,7 +20,7 @@ use crate::group::{
 use crate::image::SourceInfo;
 use crate::load::{load_image_meta, LoadError};
 use crate::manifest::{
-    bc6h_max_older, encode_version, output_key, output_record, profile_sha256, recorded_route,
+    bc6h_max_older, encode_version, output_key, planned_record, profile_sha256, recorded_route,
     recorded_sources, sha256_file, slash, tag_name, Bc6hMaxNames, EncoderVersions, Manifest,
     ManifestEntry, PresetRef, RecordedRoute, SourceRef, BC1_ENCODE_ID,
 };
@@ -1759,7 +1759,7 @@ fn classify_ready_jobs<'a>(
                     .map(|(r, call)| r.enter_job(call, &key));
                 let _span = profile::span(Timing::Currency);
                 let mut look = None;
-                let entry = output_record(existing, &req.output_root, &job.output);
+                let entry = planned_record(existing, req, &job.output);
                 let recorded = entry.map(|e| {
                     if cancel.is_cancelled() {
                         return Currency::Stale;
@@ -6973,7 +6973,7 @@ pub(crate) fn not_written_events(list: &[NotWritten]) -> Vec<crate::events::NotW
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::ENGINE_VERSION;
+    use crate::manifest::{output_record, ENGINE_VERSION};
 
     /// The reference for `explicit_shaders`: each choice tested against each set by folded id, then by the
     /// command line's bare-name tail.

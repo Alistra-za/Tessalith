@@ -19,7 +19,7 @@ use crate::events::{
 };
 use crate::inventory::{cancelled, state_of, to_write, Listing, OutputState};
 use crate::manifest::{
-    output_key, output_record, record_path, recorded_route, slash, EncoderVersions, Manifest,
+    output_key, planned_record, record_path, recorded_route, slash, EncoderVersions, Manifest,
     ManifestEntry, ManifestRecord, ManifestSpelling, RecordedRoute,
 };
 use crate::pack::{rmaos_channel, ChannelSource, RecipeKind, Slot};
@@ -927,7 +927,7 @@ fn copy_state(
     cancel: &CancelToken,
 ) -> Result<OutputState, EngineError> {
     let output = &c.job.output;
-    let mine = output_record(existing, &req.output_root, output);
+    let mine = planned_record(existing, req, output);
     let (presence, stamp, look) = look_at_copy(c, mine, req, encoders);
     let refresh = match look {
         CopyLook::Skip => return Ok(OutputState::Kept(SKIPPED_EXISTING.into())),
@@ -999,7 +999,7 @@ fn do_copies(
             sum.cancel(job);
             continue;
         }
-        let mine = output_record(existing, root, &job.output);
+        let mine = planned_record(existing, req, &job.output);
         let (presence, dest_stamp, look) = look_at_copy(c, mine, req, encoders);
         let skipped = |sum: &mut BatchSummary, kind: SkipKind, code, reason: String| {
             emit(EventKind::FileSkipped {
@@ -1599,7 +1599,7 @@ fn run_phases(
     // it. The run asks again, with ownership (Notes LY, NS20), so this decides only that the twin does not replace it.
     let own_stands = |j: &ResolvedJob| {
         vreq.on_existing == OnExisting::IfChanged
-            && output_record(&van_records, &vreq.output_root, &j.output).is_some_and(|e| {
+            && planned_record(&van_records, &vreq, &j.output).is_some_and(|e| {
                 e.copied_from.is_none()
                     && matches!(
                         currency(e, j, &encoders, &bc6h, ev_covers(&vreq, e, j)),
@@ -1644,7 +1644,7 @@ fn run_phases(
             }
         }
         let copy = twin.and_then(|t| {
-            let e = output_record(&pbr_records, pbr_out, &t.output)?;
+            let e = planned_record(&pbr_records, &pbr_req, &t.output)?;
             // TA25: only a current twin is copied, so a failed or stale PBR output is encoded instead. A twin
             // `if-changed` kept (older encode version, lower target; Note JA) is not copied either: this job
             // then goes through the run's verdict on its own record, which the run judges by the twin's record

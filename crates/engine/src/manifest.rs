@@ -1,4 +1,5 @@
 //! Batch manifest (spec §3.6): one JSON Lines file per output root, last record per output wins.
+use crate::api::BatchRequest;
 use crate::config::{NormalMips, Profile, RawMap, Subtype};
 use crate::encode::Bc7Route;
 use crate::policy::SourceStamp;
@@ -633,6 +634,31 @@ pub(crate) fn output_record<'a>(
     })
 }
 
+/// The record `record_path` stored by its full path, for an `output` outside `root`. Its exact spelling alone counts.
+fn outside_record<'a>(
+    entries: &'a BTreeMap<String, ManifestEntry>,
+    root: &Path,
+    output: &Path,
+) -> Option<&'a ManifestEntry> {
+    let spelling = output.to_str().filter(|s| !s.contains('\u{fffd}'))?;
+    (!output.starts_with(root)).then(|| entries.get(&normalize_spelling(spelling)))?
+}
+
+/// [`output_record`] for an output `req` plans. One can lie beside the output root and still in the export folder, as
+/// the PBR files of a project opened inside `textures` do (Note PX24); its record has the full path.
+pub(crate) fn planned_record<'a>(
+    entries: &'a BTreeMap<String, ManifestEntry>,
+    req: &BatchRequest,
+    output: &Path,
+) -> Option<&'a ManifestEntry> {
+    let normal = |c| matches!(c, std::path::Component::Normal(_));
+    output_record(entries, &req.output_root, output).or_else(|| {
+        let below = output.strip_prefix(req.export_root.as_ref()?).ok()?;
+        (below.components().all(normal))
+            .then(|| outside_record(entries, &req.output_root, output))?
+    })
+}
+
 /// Note PP: the sub-type of the file at `output`, when it is the very file `entries` (the manifest under `root`)
 /// records writing there: its bytes hash to the recorded `output_sha256`. `None` for a missing, edited or unrecorded
 /// file, a record without a hash, and a sub-type this version does not know. `Err`: the file could not be read.
@@ -643,12 +669,8 @@ pub fn written_subtype(
     root: &Path,
     output: &Path,
 ) -> io::Result<Option<Subtype>> {
-    let outside = || {
-        let spelling = output.to_str().filter(|s| !s.contains('\u{fffd}'))?;
-        (!output.starts_with(root)).then(|| entries.get(&normalize_spelling(spelling)))?
-    };
     let Some((st, sha)) = output_record(entries, root, output)
-        .or_else(outside)
+        .or_else(|| outside_record(entries, root, output))
         .and_then(|e| Some((e.subtype()?, e.output_sha256.as_deref()?)))
     else {
         return Ok(None);
@@ -1433,8 +1455,42 @@ mod tests {
         }
     }
 
-    /// Note PP: `record_path` stores an output outside `root` by its full path, and `written_subtype` finds it there;
-    /// `output_record` still does not, so what a run does with such a file is as it was.
+    /// Note PX24: only a planned output in the export folder is found by its full path, in the spelling recorded.
+    #[test]
+    fn a_planned_output_beside_the_output_root_is_found_in_the_export_folder_only() {
+        let d = tempfile::tempdir().unwrap();
+        let export = d.path().join("out");
+        let input = d.path().join("textures/armor");
+        std::fs::create_dir_all(&input).unwrap();
+        let mut req = BatchRequest::new(vec![input], export.clone(), Target::Cs);
+        assert_eq!(req.output_root, export.join("textures/armor"), "guard");
+        let find = |req: &BatchRequest, recorded: &Path, output: &Path| {
+            let record = record_path(&req.output_root, recorded);
+            let line = serde_json::json!({
+                "schema": MANIFEST_SCHEMA, "output": record, "spelling": "exact"
+            });
+            let entry = ManifestEntry::from_value(line, b"").unwrap();
+            let entries = [(record, entry)].into();
+            planned_record(&entries, req, output).is_some()
+        };
+        let pbr = export.join("textures/pbr/Iron.dds");
+        assert!(find(&req, &pbr, &pbr));
+        assert!(!find(&req, &pbr, &export.join("textures/pbr/iron.dds")));
+        assert!(!find(&req, &pbr, &export.join("textures/pbr/other.dds")));
+        let inside = req.output_root.join("Iron.dds");
+        assert!(find(&req, &inside, &inside));
+        for beside in [
+            d.path().join("other/Iron.dds"),
+            export.join("../other/Iron.dds"),
+        ] {
+            assert!(!find(&req, &beside, &beside), "{beside:?}");
+        }
+        req.export_root = None;
+        assert!(!find(&req, &pbr, &pbr), "the output root is the folder");
+    }
+
+    /// Note PP: `record_path` stores an output outside `root` by its full path, and `written_subtype` finds it there.
+    /// `output_record` alone does not, because it can't tell which folders count.
     #[test]
     fn written_subtype_finds_an_output_outside_the_manifest_root() {
         let d = tempfile::tempdir().unwrap();
