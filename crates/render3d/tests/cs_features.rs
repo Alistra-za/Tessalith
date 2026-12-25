@@ -36,11 +36,10 @@ fn bundled_settings() -> CsSettings {
     defaults().clone()
 }
 
-/// Whether the settings turn feature `name` on: CS loaded it and its own master switch (Vanilla Fresnel's
-/// `Enable`, Hair Specular's `Enabled`) is not 0.
+/// Whether the settings turn feature `name` on: CS loaded it and its own master switch (Hair
+/// Specular's `Enabled`) is not 0.
 fn enables(s: &CsSettings, name: &str) -> bool {
     let switch = match name {
-        "VanillaFresnel" => Some(("Vanilla Fresnel", "Enable")),
         "HairSpecular" => Some(("Hair Specular", "Enabled")),
         _ => None,
     };

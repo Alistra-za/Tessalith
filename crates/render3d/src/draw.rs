@@ -226,7 +226,7 @@ impl ShapeDraw {
         linear_lighting: bool,
         feature_values: &[(String, Vec<f64>)],
         fixed: bool,
-        projected: Option<&ProjectedLayer>,
+        projected: Option<(&ProjectedLayer, bool)>,
         shadows: bool,
     ) {
         let receives = shadows && shadow_receiver(m, fixed);
@@ -237,7 +237,7 @@ impl ShapeDraw {
                 m,
                 &self.bound,
                 linear_lighting,
-                projected.map(|l| (l, &self.model)),
+                projected.map(|(l, srgb)| (l, &self.model, srgb)),
                 receives,
             );
             write_static(&mut cb.writer, feature_values);

@@ -7,6 +7,7 @@
 #include "Common/Math.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
+#include "Common/ViewAtmosphere.hlsli"
 #include "PhysicalSky/ShadowVolume.hlsli"
 
 #if defined(CLOUD_SHADOWS)
@@ -45,14 +46,19 @@ namespace PhysSky
 	Texture3D<float4> TexApLut : register(t3);
 #	endif
 #elif defined(PS_DEFERRED_RSRCS)
-Texture3D<float4> TexApLut : register(t14);
-Texture2D<unorm float> TexApShadow : register(t15);
+Texture3D<float4> TexApLut : register(t16);
+Texture2D<unorm float> TexApShadow : register(t17);
 #else
 Texture2D<float4> TexTrLut : register(t61);
 Texture2D<float4> TexSvLut : register(t62);
 Texture3D<float4> TexApLut : register(t63);
 Texture2D<unorm float> TexApShadow : register(t64);
+// Bound only for shaders that define PHYSSKY_CACHED_DIRLIGHT_TR.
+Texture2D<float4> TexDirLightTr : register(t54);
+Texture2D<float4> TexSkyTail : register(t66);
 #endif
+
+#include "PhysicalSky/DiskPhase.hlsli"
 
 	static const float RCP_PI = 1 / Math::PI;  // PI
 	static const float AP_MAX_DIST = 40000.0f / GAME_UNIT_TO_M;
@@ -144,7 +150,10 @@ Texture2D<unorm float> TexApShadow : register(t64);
 		float2 uv = float2(
 			saturate((cosSunZenith - cosHorZenith) / (1 - cosHorZenith)),
 			saturate((r - data.rPlanet) / (data.rAtmosphere - data.rPlanet)));
-		uv = clamp(uv, float2(0.5 / 256.0, 0.5 / 64.0), float2(1.0 - 0.5 / 256.0, 1.0 - 0.5 / 64.0));
+		// Match PhysicalSky::kMsLutW/H (32x32), not the transmittance LUT.
+		// The reflection sampler wraps azimuth: keep its linear filter footprint
+		// inside this non-periodic LUT so night never blends with the midday edge.
+		uv = clamp(uv, 0.5 / 32.0, 1.0 - 0.5 / 32.0);
 		return uv;
 	}
 
@@ -181,18 +190,20 @@ Texture2D<unorm float> TexApShadow : register(t64);
 		mu = clamp(mu, -localHorizon / r, 1.0);
 	}
 
-	float3 SampleAtmosphereLightTr(Texture2D<float4> transmittance, SamplerState samp, float3 planetPos, float3 lightDir)
+	float3 SampleAtmosphereLightTr(Texture2D<float4> transmittance, SamplerState samp, float3 planetPos, float3 lightDir, float angularRadius = 0.0)
 	{
 		const float radius = length(planetPos);
 		const float sinHorizon = saturate(SharedData::physSkyData.rPlanet / max(radius, 1.0));
 		const float cosHorizon = -sqrt(max(0.0, 1.0 - sinHorizon * sinHorizon));
 		const float mu = dot(planetPos, lightDir) / max(radius, 1.0);
-		// Approximate the visible fraction of a solar disc (0.266 degree radius).
+		// Approximate the visible fraction of the emitter disc at the planet horizon.
 		// Keep planet visibility separate from the smooth, unoccluded LUT.
-		const float discWidth = max(0.00465 * sinHorizon, 1e-6);
+		const float discWidth = max(sin(angularRadius) * sinHorizon, 1e-6);
 		const float visibility = smoothstep(-discWidth, discWidth, mu - cosHorizon);
-		[branch] if (visibility <= 0.0 || radius < SharedData::physSkyData.rPlanet) return 0.0;
-		return transmittance.SampleLevel(samp, TrLutUv(radius, mu), 0).rgb * visibility;
+		float3 lightTransmittance = 0.0;
+		[branch] if (visibility > 0.0 && radius >= SharedData::physSkyData.rPlanet)
+			lightTransmittance = transmittance.SampleLevel(samp, TrLutUv(radius, mu), 0).rgb * visibility;
+		return lightTransmittance;
 	}
 
 	float2 TrLutUvPlanet(float3 pos, float3 sunDir)
@@ -202,21 +213,40 @@ Texture2D<unorm float> TexApShadow : register(t64);
 		return TrLutUv(r, dot(sunDir, up));
 	}
 
-	// cylinder map
-	float2 SkyViewLutUv(float3 rayDir)
+	float SkyViewHorizonZenith()
 	{
-		float azimuth = atan2(rayDir.y, rayDir.x);
-		float u = azimuth * .5 * RCP_PI;  // sampler wraps around so ok
-		float zenith = asin(rayDir.z);
-		float v = 0.5 - 0.5 * sign(zenith) * sqrt(abs(zenith) * 2 * RCP_PI);
-		v = max(v, 0.01);
-		return frac(float2(u, v));
+		const float radius = SharedData::physSkyData.rPlanet;
+		const float viewRadius = max(SharedData::physSkyData.zCameraPlanet, radius);
+		const float horizonDistance = sqrt(max(0.0, (viewRadius - radius) * (viewRadius + radius)));
+		return acos(clamp(-horizonDistance / viewRadius, -1.0, 0.0));
+	}
+
+	/** @brief Resolution-independent sky-view coordinate (wrapped azimuth, horizon-warped zenith); map it with SkyViewLutTexel. */
+	float2 SkyViewCoord(float3 rayDir)
+	{
+		const float u = atan2(rayDir.y, rayDir.x) * 0.5 * RCP_PI;
+		const float zenith = acos(clamp(rayDir.z, -1.0, 1.0));
+		const float horizon = SkyViewHorizonZenith();
+		const float v = zenith <= horizon ?
+		                    0.5 * (1.0 - sqrt(saturate(1.0 - zenith / horizon))) :
+		                    0.5 + 0.5 * sqrt(saturate((zenith - horizon) / (Math::PI - horizon)));
+		return float2(frac(u), v);
+	}
+
+	float2 SkyViewLutTexel(float2 skyCoord, uint lutHeight)
+	{
+		return float2(skyCoord.x, (0.5 + skyCoord.y * (lutHeight - 1.0)) / lutHeight);
+	}
+
+	float2 SkyViewLutUv(float3 rayDir, uint lutHeight)
+	{
+		return SkyViewLutTexel(SkyViewCoord(rayDir), lutHeight);
 	}
 
 	// url: http://www.physics.hmc.edu/faculty/esin/a101/limbdarkening.pdf
 	float3 LimbDarkenHestroffer(float norm_dist)
 	{
-		float mu = sqrt(1.0 - norm_dist * norm_dist);
+		float mu = sqrt(saturate(1.0 - norm_dist * norm_dist));
 
 		// coefficient for RGB wavelength (680, 550, 440)
 		float3 a0 = float3(0.34685, 0.26073, 0.15248);
@@ -235,11 +265,14 @@ Texture2D<unorm float> TexApShadow : register(t64);
 		return factor;
 	}
 
-	float3 InvSkyViewLutUv(float2 uv)
+	float3 InvSkyViewLutUv(float2 uv, uint lutHeight)
 	{
-		float azimuth = uv.x * 2 * Math::PI;
-		float vm = 1 - 2 * uv.y;
-		float zenith = Math::PI * .5 * (1 - sign(vm) * vm * vm);
+		const float azimuth = uv.x * 2.0 * Math::PI;
+		const float v = saturate((uv.y * lutHeight - 0.5) / (lutHeight - 1.0));
+		const float horizon = SkyViewHorizonZenith();
+		const float vm = 1.0 - 2.0 * v;
+		const float zenith = v <= 0.5 ? horizon * (1.0 - vm * vm) :
+		                                horizon + (Math::PI - horizon) * vm * vm;
 		return SphericalDir(azimuth, zenith);
 	}
 
@@ -305,13 +338,13 @@ Texture2D<unorm float> TexApShadow : register(t64);
 			float x2 = max(0., x - 2.45) / (Math::PI - 2.15);
 			float x3 = max(0., x - 2.95) / (Math::PI - 2.95);
 			float y = (exp(-max(x * 1.5 + 0.0, 0.0) * 30.0)         // front peak
-					   + smoothstep(1.7, 0., x) * 0.45 * 0.8        // front ramp
-					   + smoothbump(0.4, 0.5, cos_theta) * 0.02     // front bump middle
-					   - smoothstep(1., 0.2, x) * 0.06              // front ramp damp wave
-					   + smoothbump(2.18, 0.20, x) * 0.06           // first trail wave
-					   + smoothstep(2.28, 2.45, x) * 0.18           // trailing piece
-					   - powerful_scurve(x2 * 4.0, 3.5, 8.) * 0.04  // trail
-					   + x2 * -0.085 + x3 * x3 * 0.1);              // trail peak
+			           + smoothstep(1.7, 0., x) * 0.45 * 0.8        // front ramp
+			           + smoothbump(0.4, 0.5, cos_theta) * 0.02     // front bump middle
+			           - smoothstep(1., 0.2, x) * 0.06              // front ramp damp wave
+			           + smoothbump(2.18, 0.20, x) * 0.06           // first trail wave
+			           + smoothstep(2.28, 2.45, x) * 0.18           // trailing piece
+			           - powerful_scurve(x2 * 4.0, 3.5, 8.) * 0.04  // trail
+			           + x2 * -0.085 + x3 * x3 * 0.1);              // trail peak
 
 			float3 ret = y;
 			// spectralize a bit
@@ -358,13 +391,17 @@ Texture2D<unorm float> TexApShadow : register(t64);
 
 	float GetApShadow(uint2 pxCoord)
 	{
+		if (ViewAtmosphere::Enabled())
+			return 0.0;
 		return TexApShadow[pxCoord];
 	}
 
 #	ifndef PS_DEFERRED_RSRCS
 	float3 SampleSky(float3 viewDir, float shadow, SamplerState sampSv)
 	{
-		const float2 skyLutUv = SkyViewLutUv(viewDir);
+		uint2 skyDims;
+		TexSvLut.GetDimensions(skyDims.x, skyDims.y);
+		const float2 skyLutUv = SkyViewLutUv(viewDir, skyDims.y);
 		float3 skyColor = TexSvLut.SampleLevel(sampSv, skyLutUv, 0).rgb;
 
 		skyColor *= 1 - shadow;
@@ -377,20 +414,61 @@ Texture2D<unorm float> TexApShadow : register(t64);
 		return SampleSky(viewDir, GetApShadow(pxCoord), sampSv);
 	}
 
-	float3 SampleTr(float3 lightDir, SamplerState sampSv)
+	float3 SampleViewSky(float3 viewDir, float shadow, SamplerState samp)
+	{
+		if (!ViewAtmosphere::Enabled())
+			return SampleSky(viewDir, shadow, samp);
+		uint width, height;
+		TexSkyTail.GetDimensions(width, height);
+		return TexSkyTail.SampleLevel(samp, SkyViewLutUv(viewDir, height), 0).rgb;
+	}
+
+	float3 SampleTr(float3 lightDir, SamplerState sampSv, float angularRadius = 0.0)
 	{
 		SharedData::PhysSkyData data = SharedData::physSkyData;
 
 		if (data.trMix < 1e-8)
 			return 1;
 
-		float3 tr = SampleAtmosphereLightTr(TexTrLut, sampSv, float3(0, 0, data.zCameraPlanet), lightDir);
+		float3 tr = SampleAtmosphereLightTr(TexTrLut, sampSv, float3(0, 0, max(data.zCameraPlanet, data.rPlanet)), lightDir, angularRadius);
 		tr = lerp(1, tr, data.trMix);
 
 		return tr;
 	}
 
-#		if defined(CLOUD_SHADOWS) && defined(PS_SKY_SAMPLERS)
+	/// Direction to the body lighting the scene, not the shadow direction, which swings between bodies and holds above the horizon
+	float3 GetDirLightBodyDir()
+	{
+		const float3 bodyDir = SharedData::physSkyData.dirLightBodyDir;
+		return dot(bodyDir, bodyDir) > 1e-6 ? bodyDir : normalize(SharedData::DirLightDirection.xyz);
+	}
+
+	float3 SampleDirLightTr(SamplerState samp)
+	{
+		if (!SharedData::physSkyData.directionalLightEnabled)
+			return 1.0;
+#		if defined(PHYSSKY_CACHED_DIRLIGHT_TR) && !defined(PS_DEFERRED_RSRCS) && !defined(PS_PREPASS_RSRCS)
+		return TexDirLightTr.Load(int3(0, 0, 0)).rgb;
+#		else
+		return SampleTr(GetDirLightBodyDir(), samp, SharedData::physSkyData.diskAngularRadius.w);
+#		endif
+	}
+
+	float3 SampleViewCelestialTr(float3 direction, SamplerState samp)
+	{
+		if (ViewAtmosphere::ReflectionEnabled()) {
+			const ViewAtmosphere::Medium medium = ViewAtmosphere::SampleReflection(SkyViewLutUv(direction, 32u), AP_MAX_DIST, samp);
+			const float3 origin = float3(0, 0, max(SharedData::physSkyData.zCameraPlanet, SharedData::physSkyData.rPlanet));
+			return medium.transmittance * lerp(1.0, SampleAtmosphereLightTr(TexTrLut, samp, origin + direction * AP_MAX_DIST, direction), SharedData::physSkyData.trMix);
+		}
+		if (!ViewAtmosphere::Enabled())
+			return SampleTr(direction, samp);
+		const SharedData::PhysSkyData data = SharedData::physSkyData;
+		const float3 origin = float3(0, 0, max(data.zCameraPlanet, data.rPlanet));
+		return lerp(1.0, SampleAtmosphereLightTr(TexTrLut, samp, origin + direction * AP_MAX_DIST, direction), data.trMix);
+	}
+
+#		if defined(CLOUD_SHADOWS) && defined(CLOUDS) && defined(PS_SKY_SAMPLERS)
 	float3 RelightCloud(float4 baseColor, float3 viewDir, float3 cloudPosWS, SamplerState sampTr, SamplerState sampCube)
 	{
 		if (baseColor.w <= 0)
@@ -398,22 +476,21 @@ Texture2D<unorm float> TexApShadow : register(t64);
 
 		SharedData::PhysSkyData data = SharedData::physSkyData;
 
-		// TODO: use proper light Dir
-		float3 dirLightDir = SharedData::DirLightDirection.xyz;
+		float3 dirLightDir = GetDirLightBodyDir();
 		float3 dirLightColor = SharedData::DirLightColor;
 
 		// TODO: planet shadowing
 
-		float3 trAtmos = SampleAtmosphereLightTr(TexTrLut, sampTr, cloudPosWS + float3(0, 0, data.zCameraPlanet), dirLightDir);
+		float3 trAtmos = SampleAtmosphereLightTr(TexTrLut, sampTr, cloudPosWS + float3(0, 0, data.zCameraPlanet), dirLightDir, data.diskAngularRadius.w);
 		trAtmos = lerp(1, trAtmos, data.trMix);
 		dirLightColor *= trAtmos;
 
-		float u = dot(viewDir, dirLightDir);
+		const float4 discPhase = SampleLightDiscPhase(viewDir, data.dirLightDisc, data.dirLightDiskIndex);
 		float phaseCloud = Remap(
 							   baseColor.a,
 							   data.silverLiningSpread > 0 ? data.silverLiningSpread : 0,
 							   data.silverLiningSpread < 0 ? 1 + data.silverLiningSpread : 1,
-							   lerp(0.25 * RCP_PI, Phase::ThomasSchander(u), data.silverLiningMix),
+							   lerp(0.25 * RCP_PI, discPhase.x, data.silverLiningMix),
 							   0.25 * RCP_PI) *
 		                   2 * Math::PI * data.cloudRelightMix;
 
@@ -448,10 +525,7 @@ Texture2D<unorm float> TexApShadow : register(t64);
 			float directVisibility = 1.0 - saturate(dot(rayShadow, 0.25));
 
 			float cloudOpticalDepth = -log(max(1.0 - baseColor.a, 1e-3));
-			float forwardG = lerp(0.82, 0.94, saturate(1.0 - abs(data.silverLiningSpread)));
-			float forwardMieCore = max(0.0, Phase::HG(u, forwardG) - 0.25 * RCP_PI);
-			float forwardMieAureole = max(0.0, Phase::Draine(u, 0.78, 2.0) - 0.25 * RCP_PI);
-			float forwardMiePhase = forwardMieCore + 0.45 * forwardMieAureole;
+			float forwardMiePhase = max(0.0, discPhase.w - DISK_PHASE_ISOTROPIC.w);
 			float silverEdgeMask = smoothstep(0.08, 0.35, baseColor.a) * (1.0 - smoothstep(0.45, 0.85, baseColor.a));
 			float silverSingleScatter = 1.35 * silverEdgeMask * (1.0 - exp(-cloudOpticalDepth)) * exp(-0.5 * cloudOpticalDepth);
 			float directSingleScatter = 0.9 * cloudOpticalDepth * exp(-0.75 * cloudOpticalDepth);
@@ -468,7 +542,7 @@ Texture2D<unorm float> TexApShadow : register(t64);
 					linIblAmbient += ColorManagement::SceneToLinear(vanillaAmbient * SharedData::iblSettings.DALCAmount);
 				else
 					linIblAmbient += ImageBasedLighting::GetEnvIBLColor(cloudAmbientDir);
-				float3 linReflectionAmbient = ImageBasedLighting::GetSkyIBLColorOccluded(cloudAmbientDir, skyVisibility);
+				float3 linReflectionAmbient = ImageBasedLighting::GetSkyIBLColor(cloudAmbientDir) * skyVisibility;
 				linIblAmbient += linReflectionAmbient;
 				linIblAmbient = ImageBasedLighting::ApplyIBLReflectionFallback(linIblAmbient, linReflectionAmbient, cloudPosWS);
 
@@ -486,14 +560,16 @@ Texture2D<unorm float> TexApShadow : register(t64);
 #		endif
 #	endif
 
-	float4 SampleAp(float3 viewDir, float dist, float shadow, SamplerState sampSv)
+	// The skyCoord overloads let a caller share one SkyViewCoord: FXC does not merge copies across branches.
+	float4 SampleAp(float2 skyCoord, float dist, float shadow, SamplerState sampSv)
 	{
+		if (ViewAtmosphere::Enabled())
+			return float4(0, 0, 0, 1);
 		SharedData::PhysSkyData data = SharedData::physSkyData;
-
-		const float2 skyLutUv = SkyViewLutUv(viewDir);
 
 		uint3 apDims;
 		TexApLut.GetDimensions(apDims.x, apDims.y, apDims.z);
+		const float2 skyLutUv = SkyViewLutTexel(skyCoord, apDims.y);
 		const float depth_slice = ApDepthUv(dist, apDims.z);
 		float4 apColor = TexApLut.SampleLevel(sampSv, float3(skyLutUv, depth_slice), 0);
 		apColor.rgb *= 1.0 - saturate(shadow);
@@ -504,35 +580,54 @@ Texture2D<unorm float> TexApShadow : register(t64);
 		return apColor;
 	}
 
+	float4 SampleAp(float3 viewDir, float dist, float shadow, SamplerState sampSv)
+	{
+		if (ViewAtmosphere::Enabled())
+			return float4(0, 0, 0, 1);
+		return SampleAp(SkyViewCoord(viewDir), dist, shadow, sampSv);
+	}
+
 	float4 SampleAp(float3 viewDir, uint2 pxCoord, float dist, SamplerState sampSv)
 	{
+		if (ViewAtmosphere::Enabled())
+			return float4(0, 0, 0, 1);
 		return SampleAp(viewDir, dist, GetApShadow(pxCoord), sampSv);
 	}
 
 #	ifndef PS_PREPASS_RSRCS
+	Texture2D<float4> TexLightningChannels : register(t113);
+	TextureCube<float4> TexLightningReflection : register(t109);
 	// Volumetric cloud main-view result and shadow volume. Pixel shaders use t110-t112 to avoid feature texture conflicts.
 #		if defined(PS_DEFERRED_RSRCS)
-	Texture2D<float> TexVolTr : register(t16);
-	Texture2D<float4> TexVolLum : register(t17);
-	Texture3D<float> TexShadowVolume : register(t18);
+	Texture2D<float> TexVolTr : register(t18);
+	Texture2D<float4> TexVolLum : register(t19);
+	Texture3D<float> TexShadowVolume : register(t20);
 #		else
 	Texture2D<float> TexVolTr : register(t110);
 	Texture2D<float4> TexVolLum : register(t111);
 	Texture3D<float> TexShadowVolume : register(t112);
 	TextureCube<float> TexVolCubeTr : register(t114);
 	TextureCube<float4> TexVolCubeLum : register(t115);
+	TextureCube<float4> TexVolCubeDepth : register(t67);
 #		endif
 
+	// The screen-space cloud targets only exist while volumetric clouds are enabled.
 	float3 CompositeVolumetricClouds(float3 color, uint2 pxCoord)
 	{
+		if (!SharedData::physSkyData.enableVolumetricClouds)
+			return color;
 		const float4 cloud = TexVolLum[pxCoord];
-		return ColorManagement::SceneColor::ScaleAndAddLinear(color, TexVolTr[pxCoord], cloud.rgb);
+		const float3 channel = !ViewAtmosphere::Enabled() && SharedData::physSkyData.lightningColorIntensity.w > 0.0 ? TexLightningChannels[pxCoord].rgb : 0.0;
+		return ColorManagement::SceneColor::ScaleAndAddLinear(color, TexVolTr[pxCoord], cloud.rgb + channel);
 	}
 
 	float3 CompositeVolumetricCloudsUvDr(float3 color, float2 screenUvDr, SamplerState samp)
 	{
+		if (!SharedData::physSkyData.enableVolumetricClouds)
+			return color;
 		const float4 cloud = TexVolLum.SampleLevel(samp, screenUvDr, 0);
-		return ColorManagement::SceneColor::ScaleAndAddLinear(color, TexVolTr.SampleLevel(samp, screenUvDr, 0), cloud.rgb);
+		const float3 channel = !ViewAtmosphere::Enabled() && SharedData::physSkyData.lightningColorIntensity.w > 0.0 ? TexLightningChannels.SampleLevel(samp, screenUvDr, 0).rgb : 0.0;
+		return ColorManagement::SceneColor::ScaleAndAddLinear(color, TexVolTr.SampleLevel(samp, screenUvDr, 0), cloud.rgb + channel);
 	}
 
 	float3 CompositeVolumetricCloudsUv(float3 color, float2 screenUv, SamplerState samp)
@@ -542,50 +637,120 @@ Texture2D<unorm float> TexApShadow : register(t64);
 
 	float3 ApplyVolumetricCloudTransmittanceUv(float3 color, float2 screenUv, SamplerState samp)
 	{
+		if (!SharedData::physSkyData.enableVolumetricClouds)
+			return color;
 		const float3 volTr = TexVolTr.SampleLevel(samp, FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(screenUv), 0);
 		return ColorManagement::SceneColor::ScaleByLinear(color, volTr);
 	}
 
 #		ifndef PS_DEFERRED_RSRCS
+	float3 CompositeVolumetricCloudsCube(float3 color, float3 viewDir, float2 skyCoord, SamplerState samp)
+	{
+		// Celestial layers are drawn over the already-composited sky. Only occlude
+		// their emission; adding the cloud source again would duplicate its energy.
+		if (ViewAtmosphere::ReflectionEnabled())
+			return ColorManagement::SceneColor::ScaleByLinear(color, TexVolCubeTr.SampleLevel(samp, viewDir, 0));
+		const float4 cloud = TexVolCubeLum.SampleLevel(samp, viewDir, 0);
+		const float3 flash = SharedData::physSkyData.lightningColorIntensity.w > 0.0 ?
+		                         TexLightningReflection.SampleLevel(samp, viewDir, 0).rgb * SharedData::physSkyData.lightningColorIntensity.w :
+		                         0.0;
+		const float cloudT = TexVolCubeTr.SampleLevel(samp, viewDir, 0);
+		const float depth = TexVolCubeDepth.SampleLevel(samp, viewDir, 0).x * 1000.0 / GAME_UNIT_TO_M;
+		const float4 air = SampleAp(skyCoord, depth, 0.0, samp);
+		return ColorManagement::SceneColor::ScaleAndAddLinear(color, cloudT, (cloud.rgb + flash) * air.a + air.rgb * (1.0 - cloudT));
+	}
+
 	float3 CompositeVolumetricCloudsCube(float3 color, float3 viewDir, SamplerState samp)
 	{
-		const float4 cloud = TexVolCubeLum.SampleLevel(samp, viewDir, 0);
-		return ColorManagement::SceneColor::ScaleAndAddLinear(color, TexVolCubeTr.SampleLevel(samp, viewDir, 0), cloud.rgb);
+		return CompositeVolumetricCloudsCube(color, viewDir, SkyViewCoord(viewDir), samp);
+	}
+
+	ViewAtmosphere::Medium SampleReflectionMedium(float3 viewDir, float2 skyCoord, float distance, SamplerState samp, bool skyRay)
+	{
+		const float2 uv = SkyViewLutTexel(skyCoord, 32u);
+		ViewAtmosphere::Medium medium = ViewAtmosphere::SampleReflection(uv, distance, samp);
+		if (SharedData::physSkyData.enableVolumetricClouds) {
+			const float depth = TexVolCubeDepth.SampleLevel(samp, viewDir, 0).x * 1000.0 / GAME_UNIT_TO_M;
+			const float visibility = skyRay ? 1.0 : saturate((distance - depth) * GAME_UNIT_TO_M * 0.025);
+			const float cloudT = lerp(1.0, TexVolCubeTr.SampleLevel(samp, viewDir, 0), visibility);
+			const ViewAtmosphere::Medium front = ViewAtmosphere::SampleReflection(uv, min(depth, distance), samp);
+			const float3 flash = SharedData::physSkyData.lightningColorIntensity.w > 0.0 ?
+			                         TexLightningReflection.SampleLevel(samp, viewDir, 0).rgb * SharedData::physSkyData.lightningColorIntensity.w :
+			                         0.0;
+			const float3 cloudL = (TexVolCubeLum.SampleLevel(samp, viewDir, 0).rgb + flash) * visibility;
+			medium.luminance = lerp(front.luminance, medium.luminance, cloudT) + front.transmittance * cloudL;
+			medium.transmittance *= cloudT;
+		}
+		return medium;
+	}
+
+	ViewAtmosphere::Medium SampleReflectionMedium(float3 viewDir, float distance, SamplerState samp, bool skyRay)
+	{
+		return SampleReflectionMedium(viewDir, SkyViewCoord(viewDir), distance, samp, skyRay);
+	}
+
+	float3 CompositeReflectionMedium(float3 color, float3 viewDir, float2 skyCoord, float distance, SamplerState samp, bool skyRay)
+	{
+		const ViewAtmosphere::Medium medium = SampleReflectionMedium(viewDir, skyCoord, distance, samp, skyRay);
+		return ColorManagement::SceneColor::ScaleAndAddLinear(color, medium.transmittance, medium.luminance);
+	}
+
+	float3 CompositeReflectionMedium(float3 color, float3 viewDir, float distance, SamplerState samp, bool skyRay)
+	{
+		return CompositeReflectionMedium(color, viewDir, SkyViewCoord(viewDir), distance, samp, skyRay);
 	}
 #		endif
 
 	float3 CompositeAerialPerspective(float3 color, float3 viewDir, uint2 pxCoord, float dist, SamplerState sampSv)
 	{
+		if (ViewAtmosphere::Enabled())
+			return color;
 		const float4 apSample = SampleAp(viewDir, pxCoord, dist, sampSv);
 		color = color * apSample.w + apSample.xyz;
 
-		if (SharedData::physSkyData.enableVolumetricClouds && !SharedData::PostWaterComposite)
+		if (!SharedData::PostWaterComposite)
 			return CompositeVolumetricClouds(color, pxCoord);
+
+		return color;
+	}
+
+	float3 CompositeAerialPerspective(float3 color, float2 skyCoord, float2 screenPos, float2 screenUv, float dist, SamplerState sampSv)
+	{
+		if (ViewAtmosphere::Enabled())
+			return color;
+		const float4 apSample = SampleAp(skyCoord, dist, GetApShadow(uint2(screenPos)), sampSv);
+		color = color * apSample.w + apSample.xyz;
+
+		if (!SharedData::PostWaterComposite)
+			return CompositeVolumetricCloudsUv(color, screenUv, sampSv);
 
 		return color;
 	}
 
 	float3 CompositeAerialPerspective(float3 color, float3 viewDir, float2 screenPos, float2 screenUv, float dist, SamplerState sampSv)
 	{
-		const float4 apSample = SampleAp(viewDir, uint2(screenPos), dist, sampSv);
+		if (ViewAtmosphere::Enabled())
+			return color;
+		return CompositeAerialPerspective(color, SkyViewCoord(viewDir), screenPos, screenUv, dist, sampSv);
+	}
+
+#		ifndef PS_DEFERRED_RSRCS
+	float3 CompositeAerialPerspectiveReflection(float3 color, float3 viewDir, float2 skyCoord, float dist, SamplerState sampSv)
+	{
+		if (ViewAtmosphere::ReflectionEnabled())
+			return CompositeReflectionMedium(color, viewDir, skyCoord, dist, sampSv, false);
+		const float4 apSample = SampleAp(skyCoord, dist, 0.0, sampSv);
 		color = color * apSample.w + apSample.xyz;
 
-		if (SharedData::physSkyData.enableVolumetricClouds && !SharedData::PostWaterComposite)
-			return CompositeVolumetricCloudsUv(color, screenUv, sampSv);
+		if (SharedData::physSkyData.enableVolumetricClouds)
+			return CompositeVolumetricCloudsCube(color, viewDir, skyCoord, sampSv);
 
 		return color;
 	}
 
-#		ifndef PS_DEFERRED_RSRCS
 	float3 CompositeAerialPerspectiveReflection(float3 color, float3 viewDir, float dist, SamplerState sampSv)
 	{
-		const float4 apSample = SampleAp(viewDir, dist, 0.0, sampSv);
-		color = color * apSample.w + apSample.xyz;
-
-		if (SharedData::physSkyData.enableVolumetricClouds)
-			return CompositeVolumetricCloudsCube(color, viewDir, sampSv);
-
-		return color;
+		return CompositeAerialPerspectiveReflection(color, viewDir, SkyViewCoord(viewDir), dist, sampSv);
 	}
 #		endif
 
@@ -602,8 +767,24 @@ Texture2D<unorm float> TexApShadow : register(t64);
 		return lengthSq > 1e-6 ? direction * rsqrt(lengthSq) : SharedData::physSkyData.sunDir;
 	}
 
+	// Clouded / clear incident radiance, computed before reflection fog. This
+	// diffuse transport estimate is independent of the finite direct-shadow box.
+	Texture2D<float4> TexCloudDiffuseTransport : register(t70);
+	float3 GetCloudDiffuseTransmittance(float3 worldPosAbs)
+	{
+		const SharedData::PhysSkyData data = SharedData::physSkyData;
+		if (!data.enableVolumetricClouds || data.volCloudLowThickness <= 0.0)
+			return 1.0;
+		const float4 transport = TexCloudDiffuseTransport.Load(int3(0, 1, 0));
+		if (transport.w == 0.0)
+			return 1.0;
+		const float altitude = worldPosAbs.z - data.zBottom;
+		const float aboveCloud = smoothstep(data.volCloudLowBottom, data.volCloudLowBottom + data.volCloudLowThickness, altitude);
+		return lerp(saturate(transport.rgb), 1.0, aboveCloud);
+	}
+
 #if !defined(PS_DEFERRED_RSRCS) && (!defined(PS_PREPASS_RSRCS) || defined(PS_ENABLE_DIRLIGHT_TRANSMITTANCE))
-	float3 GetShadowVolumeUvw(float3 posRelative, float3 sunDir)
+	float4 GetShadowVolumeSample(float3 posRelative, float3 sunDir)
 	{
 		SharedData::PhysSkyData data = SharedData::physSkyData;
 		uint3 dimensions;
@@ -614,10 +795,10 @@ Texture2D<unorm float> TexApShadow : register(t64);
 		float3 boundsMin = float3(center - 0.5 * data.shadowVolumeRange, data.volCloudLowBottom);
 		float3 boundsMax = float3(center + 0.5 * data.shadowVolumeRange, data.volCloudLowBottom + data.volCloudLowThickness);
 
-		return CloudShadowVolume::GetSampleUvw(posRelative, sunDir, boundsMin, boundsMax);
+		return CloudShadowVolume::GetSample(posRelative, sunDir, boundsMin, boundsMax, dimensions.xy);
 	}
 
-	float3 GetDirlightTransmittance(float3 worldPosAbs, SamplerState samp)
+	float3 SampleCloudTransmittance(float3 worldPosAbs, SamplerState samp, bool useFarField = false)
 	{
 		SharedData::PhysSkyData data = SharedData::physSkyData;
 		float3 transmittance = 1.0;
@@ -628,21 +809,55 @@ Texture2D<unorm float> TexApShadow : register(t64);
 		float3 posRelative = worldPosAbs;
 		posRelative.z -= data.zBottom;
 
-		float3 uvw = GetShadowVolumeUvw(posRelative, GetCloudShadowLightDirection());
-		// The shadow volume has finite support. A ray outside it has no known cloud
-		// occluder; treating the missing path as an average-density cloud shell
-		// creates false full extinction for long, low-angle light paths.
+		float4 shadowSample = GetShadowVolumeSample(posRelative, GetCloudShadowLightDirection());
+		float meanTransmittance = 1.0;
+		float localWeight = 1.0;
+		if (useFarField) {
+			uint3 dimensions;
+			TexShadowVolume.GetDimensions(dimensions.x, dimensions.y, dimensions.z);
+			meanTransmittance = CloudShadowVolume::FarTransmittance(posRelative, GetCloudShadowLightDirection(), shadowSample, dimensions.xy, localWeight);
+			shadowSample.w *= localWeight;
+		}
 #	ifdef PS_LINEAR_SHADOW_SAMPLER
-		const float cloudTransmittance = CloudShadowVolume::SampleTransmittance(TexShadowVolume, samp, uvw);
+		const float cloudTransmittance = CloudShadowVolume::SampleTransmittance(TexShadowVolume, samp, shadowSample, meanTransmittance);
 #	else
-		const float cloudTransmittance = CloudShadowVolume::SampleTransmittance(TexShadowVolume, uvw);
+		const float cloudTransmittance = CloudShadowVolume::SampleTransmittance(TexShadowVolume, shadowSample, meanTransmittance);
 #	endif
 
 		return cloudTransmittance.xxx;
 	}
+
+	float3 GetDirlightTransmittance(float3 worldPosAbs, SamplerState samp, bool useFarField = false)
+	{
+		if (!SharedData::physSkyData.directionalLightEnabled)
+			return 1.0;
+		return SampleCloudTransmittance(worldPosAbs, samp, useFarField);
+	}
 #endif
+
+	float3 GetMediumPlanetPosition(float3 position)
+	{
+		return position + float3(0, 0, max(SharedData::physSkyData.zCameraPlanet, SharedData::physSkyData.rPlanet));
+	}
+
+	void GetMediumCoefficients(float3 position, out float3 rayleigh, out float3 mie, out float3 extinction)
+	{
+		const SharedData::PhysSkyData data = SharedData::physSkyData;
+		const float radius = length(GetMediumPlanetPosition(position));
+		if (radius < data.rPlanet || radius > data.rAtmosphere) {
+			rayleigh = mie = extinction = 0.0;
+			return;
+		}
+		float r, m, o;
+		SampleAtmosphere(max(radius - data.rPlanet, 0.0), r, m, o);
+		// Per-kilometre coefficients preserve weak sources in half precision.
+		rayleigh = r * data.rayleighScatter * (1000.0 / GAME_UNIT_TO_M);
+		mie = m * data.aerosolScatter * (1000.0 / GAME_UNIT_TO_M);
+		extinction = rayleigh + mie + (m * data.aerosolAbsorption + o * data.ozoneAbsorption) * (1000.0 / GAME_UNIT_TO_M);
+	}
 
 #ifndef OMIT_PS_NAMESPACE
 }
 #endif
+
 #endif

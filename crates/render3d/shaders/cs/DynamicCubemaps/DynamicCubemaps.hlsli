@@ -20,9 +20,9 @@ namespace DynamicCubemaps
 #if !defined(WATER)
 
 #	if defined(SKYLIGHTING)
-	float3 GetDynamicCubemapSpecularIrradiance(float3 N, float3 V, float roughness, sh2 skylighting)
+	float3 GetDynamicCubemapSpecularIrradiance(float3 N, float3 V, float roughness, float3 positionMS, sh2 skylighting, float skylightingFadeOut)
 #	else
-	float3 GetDynamicCubemapSpecularIrradiance(float3 N, float3 V, float roughness)
+	float3 GetDynamicCubemapSpecularIrradiance(float3 N, float3 V, float roughness, float3 positionMS)
 #	endif
 	{
 #	if defined(DEFERRED)
@@ -49,8 +49,10 @@ namespace DynamicCubemaps
 		if (!useStaticIBL) {
 #		if defined(SKYLIGHTING)
 			float skylightingSpecular = 0.0;
+			float skylightingVisibility = 1.0;
 			if (!SharedData::InInterior) {
-				skylightingSpecular = Skylighting::EvaluateSpecular(skylighting, SphericalHarmonics::FauxSpecularLobe(N, V, roughness));
+				skylightingSpecular = Skylighting::EvaluateSpecular(skylighting, SphericalHarmonics::FauxSpecularLobe(N, V, roughness), skylightingFadeOut);
+				skylightingVisibility = Skylighting::EvaluateVisibility(skylighting, skylightingFadeOut);
 			}
 #		endif
 
@@ -62,24 +64,32 @@ namespace DynamicCubemaps
 				float3 skySpecular = 0.0;
 
 				if (SharedData::iblSettings.DALCMode >= 2) {
-					// Mode 2: DALC-normalized env scaled by DALCAmount + sky overlay
+					// Mode 2/3: DALC-normalized env scaled by DALCAmount + sky overlay
 					float envLum = Color::RGBToLuminance(EnvTexture.SampleLevel(SampColorSampler, R, 15));
 					envSpecular = ColorManagement::SceneToLinear((envSample / max(envLum, 0.001)) * directionalAmbientColorSpecular) * SharedData::iblSettings.DALCAmount;
 					skySpecular = ColorManagement::SceneToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkyIBLScale;
+#			if defined(SKYLIGHTING)
+					envSpecular *= (SharedData::iblSettings.DALCMode == 3) ? skylightingVisibility : 1.0;
+					skySpecular *= skylightingSpecular;
+#			endif
 				} else {
 					// Mode 0/1: IBL ratio-based
-					float3 ratio = ImageBasedLighting::GetIBLRatio();
+					float3 ratio = ImageBasedLighting::GetCachedIBLRatio();
 					envSpecular = ColorManagement::SceneToLinear(envSample * ratio) * SharedData::iblSettings.EnvIBLScale;
 					skySpecular = ColorManagement::SceneToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkyIBLScale;
-				}
 #			if defined(SKYLIGHTING)
-				skySpecular *= skylightingSpecular;
+					skySpecular *= skylightingSpecular;
 #			endif
+				}
 				if (SharedData::InInterior) {
 					skySpecular = 0;
 				}
 
-				finalIrradiance = envSpecular + skySpecular;
+				float3 reflectionsSpecular = ColorManagement::SceneToLinear(fullSample) * SharedData::iblSettings.SkyIBLScale;
+#			if defined(SKYLIGHTING)
+				reflectionsSpecular *= skylightingSpecular;
+#			endif
+				finalIrradiance = ImageBasedLighting::ApplyAmbientReflectionFallback(envSpecular, skySpecular, reflectionsSpecular, positionMS);
 			} else
 #		endif
 			{
