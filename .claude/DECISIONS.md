@@ -3845,6 +3845,7 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
 **DDS files beside the output root**
 
 - **PX24 A run finds its own record of an output that lies in the export folder but outside the output root.** A project opened inside `textures` has such files: its PBR textures go to `textures\pbr` while the manifest lies in the folder of the opened one, so the record names them by their full path (`manifest::planned_record`). Only that exact spelling matches, and LY1's hash check stays.
+  - The record of such a file is its absolute path, and one or two slashes in front stay (`//server/mods/...`). Without them a share's path read as a path relative to the output root, and the record of a file there could own a file on the share. A manifest from before this rule lacks the slashes, so such a record counts as relative and the file on the share as not Tessalith's. An older Tessalith reads the new records as it read the old ones.
   - An export folder that was moved or renamed no longer matches, so those files are listed as not Tessalith's.
   - `output_record` alone stays for a DDS that is read as an input beside its source, which always lies in the output root.
 
