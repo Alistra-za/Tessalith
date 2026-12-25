@@ -89,18 +89,20 @@ Read the result in **Files** or **Messages**. Written, up-to-date, failed, kept,
 
 ### Not written
 
-When an export leaves files alone because they aren't Tessalith's ([the rule](Validation-and-Output.md#files-tessalith-didnt-write)), the **Files** tab shows a **Not written (n)** section above **Export details**, and the export's toast counts "n not written". Each row is a file and its reason; hover the reason for the whole line. <!-- D:LY8 -->
+When an export leaves files alone because they aren't Tessalith's ([the rule](Validation-and-Output.md#files-tessalith-didnt-write)), the **Files** tab shows a **Not written (n)** section above **Export details**, from the first such file on. The export's toast counts "n not written". Each row is a file and its reason; hover the reason for the whole line. <!-- D:LY8 -->
 
 ![The Files tab's Not written (4) section: Select all, four files with a box, the path and the reason (one ticked, one unreadable with its box off), then Overwrite 1 selected file and Keep these 4 files.](../img/gui/GUI-Review-and-Export/files-not-written.png)
 
 1. Tick the files to replace, or **Select all**.
 2. Click **Overwrite n selected files**. The same export runs again, for the same sets, and opens Review if it would anyway. (If you ticked only a `_sdc\generated.json` that couldn't be read as JSON, that file is rewritten at once and no export runs.) Each ticked file is written only while it still holds the bytes its row showed. If `sdc-project.toml` changed on disk, the **sdc-project.toml changed on disk** dialog can open first. Once you reload or overwrite there, export again to get a fresh list.
 
-Or click **Keep these n files**: the list clears and the files stay as they are. <!-- D:LY8 -->
+Or click **Keep these n files**: the list clears and the files stay as they are. An **Overwrite** still waiting, in Review too, ends. <!-- D:LY8,RD7 -->
+
+**Overwrite** clicked while the export runs starts when it has ended. The section then says "Overwrites n files when this export ends", with **Undo** beside it. To change the choice, tick other files and click **Overwrite** again. Nothing is overwritten if you cancel the export, change or reload the project, export again, open another folder or close the window, or if the export fails or needs a new plan first; **Messages** says why. `_sdc\generated.json` can be ticked only once the export has ended. <!-- D:RD2,RD3,RD5 -->
 
 - A ticked file that changes before the write is kept and listed again, "changed since you chose to overwrite it". One you delete is refused once; the next export writes it as a new file. <!-- D:LY4 -->
 - A file Tessalith can't read, or a row that says link, can't be ticked; hover its box for why. A link to a readable file that no record covers can still show a box you can tick, but Tessalith never writes through a link: the retry lists it again as a link.
-- After you edit the project the section says "The project changed since this export; export again to choose", and both buttons are off.
+- After you edit the project both buttons are off, and the section says why. If the export still runs, they come back when it has ended; otherwise export again.
 - Enter presses neither button.
 - When `_sdc\generated.json` is a link, a row says so from the moment the project opens, until a reload finds a plain file: Tessalith neither reads nor replaces it. <!-- D:LY13 -->
 

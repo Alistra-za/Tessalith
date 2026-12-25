@@ -5339,7 +5339,12 @@ impl Engine {
                 Some(&key(output)),
                 set,
                 Some(path),
-                EventKind::FileSkipped { kind, code, reason },
+                EventKind::FileSkipped {
+                    kind,
+                    code,
+                    reason,
+                    not_written: None,
+                },
             );
             s.skipped += 1;
         };
@@ -5407,6 +5412,7 @@ impl Engine {
                     kind: SkipKind::PackedSource,
                     code: None,
                     reason: format!("filled into {}", slash(output)),
+                    not_written: None,
                 },
             );
         }
@@ -5454,6 +5460,7 @@ impl Engine {
                         kind: SkipKind::PackedSource,
                         code: None,
                         reason: format!("{how} into {}", slash(&job.output)),
+                        not_written: None,
                     },
                 );
             }
@@ -5465,7 +5472,12 @@ impl Engine {
                 // Spec §4.4/§6.4 (DECISIONS Note M4): it does not make the batch partial.
                 JobStatus::PackingInput { .. } => {
                     let kind = SkipKind::PackingInput;
-                    let ended = EventKind::FileSkipped { kind, code, reason };
+                    let ended = EventKind::FileSkipped {
+                        kind,
+                        code,
+                        reason,
+                        not_written: None,
+                    };
                     rep.emit_job(Some(&key(&job.output)), set, path, ended);
                     continue;
                 }
@@ -5646,6 +5658,7 @@ impl Engine {
                         kind: SkipKind::UpToDate,
                         code: None,
                         reason,
+                        not_written: None,
                     },
                 );
                 continue;
@@ -5916,6 +5929,7 @@ pub(crate) fn report_not_written(
         kind: SkipKind::UnknownExisting,
         code: Some(code),
         reason,
+        not_written: Some(Box::new(nw.clone())),
     });
 }
 
@@ -5947,6 +5961,7 @@ fn check_one(
                 kind: SkipKind::UpToDate,
                 code: None,
                 reason: format!("up to date; {suffix}"),
+                not_written: None,
             });
             let mut s = lock(state);
             s.up_to_date += 1;
@@ -8970,6 +8985,39 @@ mod tests {
             export_over(&["a"], &[], OnExisting::IfChanged, |_| OverwriteScope::None);
         let line = done(events);
         assert!(!line.contains("not_written"), "{line}");
+    }
+
+    /// Note RD: the skip event of a kept output carries the summary's own refusal, hash included, to a sink in this
+    /// process, and its JSON line does not.
+    #[test]
+    fn a_kept_outputs_event_carries_the_refusal_outside_its_json() {
+        let (_dir, summary, events, _) =
+            export_over(&["a"], &[("a", b"foreign")], OnExisting::IfChanged, |_| {
+                OverwriteScope::None
+            });
+        let [kept] = &summary.not_written[..] else {
+            panic!("{summary:?}");
+        };
+        assert_eq!(
+            kept.disk_sha256,
+            Some(crate::publish::sha256_hex(b"foreign"))
+        );
+        let carried: Vec<_> = events
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EventKind::FileSkipped {
+                    not_written: Some(nw),
+                    ..
+                } => Some((&**nw, serde_json::to_value(e).unwrap())),
+                _ => None,
+            })
+            .collect();
+        let [(carried, json)] = &carried[..] else {
+            panic!("{carried:?}");
+        };
+        assert_eq!(*carried, kept);
+        assert_eq!(json["skip"], "unknown_existing");
+        assert_eq!(json.get("not_written"), None);
     }
 
     /// Note LY: a recorded output another program holds open with no sharing cannot be read, so it is listed as

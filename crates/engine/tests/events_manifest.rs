@@ -176,6 +176,7 @@ fn paths_use_forward_slashes_and_every_kind_round_trips() {
             kind: SkipKind::Duplicate,
             code: Some(Code::DimNpot),
             reason: "r".into(),
+            not_written: None,
         },
         EventKind::FileFailed {
             stage: Stage::Write,
@@ -812,6 +813,7 @@ fn a_job_key_and_a_skip_kind_have_an_exact_json_layout() {
             kind: SkipKind::PackedSource,
             code: None,
             reason: "packed into a_rmaos.dds".into(),
+            not_written: None,
         },
     };
     let text = serde_json::to_string(&ev).unwrap();

@@ -12,11 +12,11 @@ use support::*;
 
 const WAIT: Duration = Duration::from_secs(120);
 /// Bytes another program wrote over an output Tessalith wrote.
-const FOREIGN: &[u8] = b"not the DDS Tessalith wrote";
+pub const FOREIGN: &[u8] = b"not the DDS Tessalith wrote";
 const STALE: &str = "The project changed since this export; export again to choose";
 const NOTHING: &str = "Nothing that can be overwritten is selected.";
 
-fn export_and_wait(m: &mut AppModel) -> engine::api::BatchSummary {
+pub fn export_and_wait(m: &mut AppModel) -> engine::api::BatchSummary {
     m.export_clicked();
     assert!(m.export.running.is_some(), "{:?}", m.dialog);
     assert!(m.wait_idle(WAIT));
@@ -24,7 +24,7 @@ fn export_and_wait(m: &mut AppModel) -> engine::api::BatchSummary {
 }
 
 /// The DDS the plan writes for `textures/g/{name}.png`.
-fn output(m: &AppModel, name: &str) -> PathBuf {
+pub fn output(m: &AppModel, name: &str) -> PathBuf {
     m.item(&format!("g/{name}.png"))
         .and_then(|i| i.job.as_ref())
         .unwrap_or_else(|| panic!("no job for g/{name}.png"))
@@ -32,15 +32,15 @@ fn output(m: &AppModel, name: &str) -> PathBuf {
         .clone()
 }
 
-fn read(p: &Path) -> Vec<u8> {
+pub fn read(p: &Path) -> Vec<u8> {
     std::fs::read(p).unwrap()
 }
 
-fn is_dds(p: &Path) -> bool {
+pub fn is_dds(p: &Path) -> bool {
     read(p).starts_with(b"DDS ")
 }
 
-fn listed(m: &AppModel) -> Vec<(PathBuf, NotWrittenReason)> {
+pub fn listed(m: &AppModel) -> Vec<(PathBuf, NotWrittenReason)> {
     m.export
         .not_written
         .iter()
@@ -48,13 +48,13 @@ fn listed(m: &AppModel) -> Vec<(PathBuf, NotWrittenReason)> {
         .collect()
 }
 
-fn tick_all(m: &mut AppModel) {
+pub fn tick_all(m: &mut AppModel) {
     for r in &mut m.export.not_written {
         r.selected = true;
     }
 }
 
-fn finished_toasts(m: &AppModel) -> Vec<String> {
+pub fn finished_toasts(m: &AppModel) -> Vec<String> {
     m.messages
         .entries()
         .filter(|e| e.text.starts_with("Export finished:"))
@@ -74,7 +74,7 @@ fn changed_after_export(dir: &Path, names: &[&str], changed: &[&str]) -> AppMode
     m
 }
 
-fn nif_row(path: &str) -> NifReviewRow {
+pub fn nif_row(path: &str) -> NifReviewRow {
     NifReviewRow {
         path: path.into(),
         mod_name: "My Mod".into(),
@@ -94,7 +94,7 @@ fn nif_row(path: &str) -> NifReviewRow {
     }
 }
 
-fn key_of(m: &AppModel, id: &str) -> String {
+pub fn key_of(m: &AppModel, id: &str) -> String {
     sdc_gui::model::sets::set_views(m)
         .iter()
         .find(|v| v.id == id)
@@ -141,7 +141,8 @@ fn overwrite_selected_writes_the_file_with_the_bytes_seen() {
     assert!(m.export.running.is_some(), "a clean project starts at once");
     assert_eq!(
         m.overwrite_not_written(),
-        Err("An export is running.".to_string())
+        Err(NOTHING.to_string()),
+        "the new export has found nothing yet"
     );
     idle_long(&mut m);
     assert!(is_dds(&a), "the approved file holds Tessalith's DDS");
@@ -442,7 +443,8 @@ fn the_list_waits_for_the_nif_tail() {
         toasts,
         "no toast before the NIF edits"
     );
-    assert!(m.export.not_written.is_empty() && m.export.revision_at_end.is_none());
+    assert_eq!(m.export.not_written.len(), 1, "listed since the engine run");
+    assert!(m.export.revision_at_end.is_none(), "but not final");
     assert!(m.take_nif_export_due(), "guard: the NIF tail is due");
     m.nif_export_result(NifExportResult {
         written: 0,
@@ -538,7 +540,7 @@ fn overwrite_in_review(dir: &Path, names: &[&str]) -> AppModel {
 }
 
 /// Review's preview after the model settled: whether `p` is listed as written.
-fn previewed_written(m: &mut AppModel, p: &Path) -> bool {
+pub fn previewed_written(m: &mut AppModel, p: &Path) -> bool {
     idle_long(m);
     m.expire_review_json();
     let shown: PathBuf = p.components().collect();
@@ -677,9 +679,10 @@ fn a_dropped_second_review_press_cancels_the_queued_one() {
 }
 
 /// FS-C33 (T11 r1 review, controller answer): a Review press also drops the approval a queued plain export carries.
-/// Overwrite queues an approved export behind a scan-finished read; a Review press that a dialog drops still takes
-/// that approval, so once the dialog is dismissed and the read lands, the queued export runs without it and the
-/// foreign file is kept and listed. Catches a press that clears only the continuation and leaves `queued_intent`.
+/// Overwrite queues an approved export behind a scan-finished read; a Review press that a dialog drops still ends it,
+/// so once the dialog is dismissed and the read lands, nothing runs (Note RD7: a void approval leaves no ordinary
+/// export) and the foreign file is kept and listed. Catches a press that clears only the continuation, and one that
+/// takes the approval and leaves its export waiting.
 #[test]
 fn a_dropped_review_press_drops_a_queued_plain_export_approval() {
     let d = tempfile::tempdir().unwrap();
@@ -697,11 +700,13 @@ fn a_dropped_review_press_drops_a_queued_plain_export_approval() {
         m.export.running.is_none() && m.export_queued(),
         "guard: the approved export waits for the read"
     );
+    let starts = m.drawer_epoch;
     m.dialog = Some(Dialog::Error("a question".into()));
     m.export_from_review();
     m.dialog = None;
     idle_long(&mut m);
     assert!(read(&a) == FOREIGN, "the queued export kept the approval");
+    assert_eq!(m.drawer_epoch, starts, "an ordinary export ran");
     assert_eq!(listed(&m), [(a, NotWrittenReason::Changed)]);
 }
 
@@ -1516,7 +1521,7 @@ fn a_case_only_rename_with_unchanged_text_keeps_the_file() {
 
 /// `m`'s `_sdc/generated.json` made to hold `now`, and a ticked `Sidecar` row listing it as holding `listed`, with one
 /// pending CS PBR record.
-fn sidecar_row(m: &mut AppModel, listed: &[u8], now: &[u8]) -> PathBuf {
+pub fn sidecar_row(m: &mut AppModel, listed: &[u8], now: &[u8]) -> PathBuf {
     use sdc_gui::sets_doc::SideChanges;
     let side = m.sets_doc.as_ref().unwrap().sidecar_path();
     std::fs::create_dir_all(side.parent().unwrap()).unwrap();
@@ -1694,12 +1699,12 @@ use egui_kittest::Harness;
 use sdc_gui::model::bottom::{not_written_list_walks, not_written_rows_built, BottomTab};
 use sdc_gui::ui::drawer::DrawerState;
 
-type Drawer = Harness<'static, (AppModel, DrawerState)>;
+pub type Drawer = Harness<'static, (AppModel, DrawerState)>;
 
 const UNREADABLE_HOVER: &str = "This file could not be read, so it cannot be overwritten from here";
 
 /// The bottom panel on the Files tab at 1280x800, a size users have.
-fn drawer(mut m: AppModel) -> Drawer {
+pub fn drawer(mut m: AppModel) -> Drawer {
     m.show_tab(BottomTab::Files);
     Harness::builder()
         .with_context_setup(|ctx| {
@@ -1713,7 +1718,7 @@ fn drawer(mut m: AppModel) -> Drawer {
 }
 
 /// A row for `path` with `reason`; `sha` is the hash an overwrite is bound to (`None`: unreadable).
-fn listed_row(path: PathBuf, reason: NotWrittenReason, sha: Option<&str>) -> NotWrittenRow {
+pub fn listed_row(path: PathBuf, reason: NotWrittenReason, sha: Option<&str>) -> NotWrittenRow {
     NotWrittenRow {
         kind: RowKind::Dds,
         entry: NotWritten {
@@ -1726,7 +1731,7 @@ fn listed_row(path: PathBuf, reason: NotWrittenReason, sha: Option<&str>) -> Not
     }
 }
 
-fn shown(p: &Path) -> String {
+pub fn shown(p: &Path) -> String {
     p.display().to_string()
 }
 
@@ -1741,12 +1746,12 @@ fn row_box<'a, S>(h: &'a Harness<'static, S>, path: &Path) -> egui_kittest::Node
     node
 }
 
-fn checkbox<'a>(h: &'a Drawer, path: &Path) -> egui_kittest::Node<'a> {
+pub fn checkbox<'a>(h: &'a Drawer, path: &Path) -> egui_kittest::Node<'a> {
     row_box(h, path)
 }
 
 /// The `Overwrite …` checkboxes on screen, by name.
-fn row_boxes(h: &Drawer) -> Vec<String> {
+pub fn row_boxes(h: &Drawer) -> Vec<String> {
     h.query_all_by_role(Role::CheckBox)
         .filter_map(|n| n.accesskit_node().label())
         .filter(|l| l.starts_with("Overwrite "))
@@ -1754,7 +1759,7 @@ fn row_boxes(h: &Drawer) -> Vec<String> {
 }
 
 /// The `Overwrite …` button (its count changes with the ticks).
-fn overwrite_button(h: &Drawer) -> egui_kittest::Node<'_> {
+pub fn overwrite_button(h: &Drawer) -> egui_kittest::Node<'_> {
     h.query_all_by_role(Role::Button)
         .find(|n| {
             n.accesskit_node().label().is_some_and(|l| {

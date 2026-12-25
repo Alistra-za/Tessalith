@@ -4,6 +4,7 @@ use crate::config::Subtype;
 use crate::config::Target;
 use crate::policy::ResolvedJob;
 use crate::profile::{self, Stage as Timing};
+use crate::publish::NotWritten;
 use crate::validate::ValidationSummary;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -128,6 +129,10 @@ pub enum EventKind {
         kind: SkipKind,
         code: Option<Code>,
         reason: String,
+        // Note RD: the refusal itself, with the hash an overwrite is bound to, for a sink in this process. Never in the
+        // JSON or the schema.
+        #[serde(skip)]
+        not_written: Option<Box<NotWritten>>,
     },
     FileFailed {
         stage: Stage,
