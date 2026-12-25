@@ -94,6 +94,16 @@ fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
     }
 }
 
+fn pressed(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
 /// Without a graphics device nothing can draw a mesh, whatever the saved setting says.
 #[test]
 fn without_a_graphics_device_a_set_shows_its_slots() {
@@ -1174,6 +1184,88 @@ fn a_second_double_click_keeps_the_picture() {
     assert!(matches!(encoded, EncodedState::Done(_)), "{encoded:?}");
 }
 
+/// With Preview off, a double-click on the texture of a look over several finds its picture as it was: the first click
+/// shows that texture alone, but its picture waits for the second.
+#[test]
+fn a_double_click_on_a_looked_at_tile_keeps_its_picture() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = on_tile(d.path(), false, LEAF_PNG);
+    tile(&h, DIFFUSE).click_modifiers(CTRL);
+    rest(&mut h);
+    press(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    let m = &mut h.state_mut().0;
+    idle(m);
+    rest(&mut h);
+    let m = &mut h.state_mut().0;
+    (m.view.mip, m.view.zoom) = (2, 3.0);
+    m.encode_now();
+    rest(&mut h);
+    let look = |h: &H, what: &str| {
+        let m = &h.state().0;
+        assert_eq!(m.expanded.as_deref(), Some(DIFFUSE), "{what}");
+        assert_eq!((m.view.mip, m.view.zoom), (2, 3.0), "{what}");
+        let encoded = &m.preview.encoded;
+        let running = matches!(encoded, EncodedState::Encoding { .. });
+        assert!(running, "{what}: {encoded:?}");
+        assert!(!m.settings.set_view_3d, "{what}");
+    };
+    look(&h, "premise");
+    let at = tile(&h, DIFFUSE).rect().center();
+    for (n, selected) in [&[DIFFUSE] as &[&str], &[LEAF_PNG, DIFFUSE]]
+        .into_iter()
+        .enumerate()
+    {
+        h.hover_at(at);
+        for pressed in [true, false] {
+            h.event(button(at, pressed));
+        }
+        h.run_steps(4);
+        look(&h, &format!("click {n}"));
+        assert_eq!(h.state().0.selected_items(), selected);
+        if n == 0 {
+            // The app sleeps between events, and nothing else may come to close it.
+            let delay = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            assert!(delay.as_secs_f64() <= 0.3, "{delay:?}");
+        }
+    }
+    let m = &mut h.state_mut().0;
+    idle(m);
+    assert!(matches!(m.preview.encoded, EncodedState::Done(_)));
+    rest(&mut h);
+    // One click alone: the picture goes when no second one can follow.
+    click_tile(&mut h, DIFFUSE);
+    assert_settings_only(&h, DIFFUSE);
+}
+
+/// The tile's key waits a frame, and the plan that lands meanwhile has the texture no more.
+#[test]
+fn a_texture_gone_before_its_deferred_key_changes_nothing() {
+    let packed = "landscape/rock01_rmaos";
+    let d = tempfile::tempdir().unwrap();
+    let mut h = on_tile(d.path(), false, LEAF_PNG);
+    let at = tile(&h, packed).rect().center();
+    tab_to(&mut h, at);
+    h.input_mut().events.push(pressed(egui::Key::Enter));
+    h.step();
+    let m = &mut h.state_mut().0;
+    assert_eq!(m.after_commit.len(), 1, "premise: it waits");
+    m.after_commit
+        .push(Box::new(move |m| m.double_click_item(packed)));
+    m.after_commit
+        .push(Box::new(move |m| m.click_item(packed, false, false)));
+    m.edit_docs("Use no helper", None, true, |p, _| {
+        for map in ["roughness", "ao"] {
+            let key = format!("landscape/rock01_{map}.png");
+            p.set_file_value(&key, "helper.fills", &json!([]));
+        }
+    });
+    idle(m);
+    assert!(m.item(packed).is_none(), "premise");
+    rest(&mut h);
+    assert!(h.state().0.after_commit.is_empty());
+    assert_settings_only(&h, LEAF_PNG);
+}
+
 /// Right-clicks `at` and picks **Edit settings for `n` selected**.
 fn edit_settings(h: &mut H, at: egui::Pos2, n: usize) {
     h.hover_at(at);
@@ -1209,6 +1301,62 @@ fn edit_settings_for_one_shows_its_settings() {
     edit_settings(&mut h, at, 1);
     assert_settings_only(&h, DIFFUSE);
     assert!(!saved_on(&toml));
+}
+
+#[test]
+fn edit_settings_brings_the_selection_forward() {
+    for (n, on) in [(1, false), (1, true), (2, false), (2, true)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = on_tile(d.path(), on, DIFFUSE);
+        if n == 2 {
+            tile(&h, LEAF_PNG).click_modifiers(CTRL);
+            rest(&mut h);
+        }
+        h.state_mut().0.open_presets();
+        rest(&mut h);
+        assert_eq!(h.state().0.centre_front(), CentreTab::Presets, "premise");
+        let at = tile(&h, DIFFUSE).rect().center();
+        edit_settings(&mut h, at, n);
+        assert_eq!(h.state().0.centre_front(), CentreTab::Selection, "{n} {on}");
+        if n == 1 {
+            assert_settings_only(&h, DIFFUSE);
+        } else {
+            assert!(h.query_by_label("2 textures selected").is_some());
+        }
+    }
+}
+
+/// The active texture is the last of thousands: a search for it in every frame would show.
+#[test]
+fn an_idle_frame_searches_no_selection() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = on_mesh(d.path(), false);
+    let one = m.item(DIFFUSE).unwrap().clone();
+    for n in 0..3000 {
+        let mut more = one.clone();
+        more.name = format!("z{n:04}.png");
+        more.key = format!("landscape/{}", more.name);
+        m.items.push(more);
+    }
+    m.invalidate_views();
+    let shown = m.visible_items();
+    let last = m.items[*shown.last().unwrap()].key.clone();
+    m.click_item(&last, false, false);
+    m.select_all_visible();
+    assert!(m.selected_items().len() > 3000);
+    assert_eq!(m.selected_items().last(), Some(&last));
+    assert_eq!(m.selection, Selection::Item(last.clone()), "premise");
+    let mut h = harness(m, 1400.0);
+    for look in [false, true] {
+        if look {
+            h.state_mut().0.expand(&last);
+            h.run_steps(3);
+        }
+        let scans = h.state().0.bulk_membership_scans.get();
+        h.run_steps(5);
+        assert_eq!(h.state().0.bulk_membership_scans.get(), scans, "{look}");
+        assert!(h.state().0.in_bulk());
+    }
 }
 
 #[test]
@@ -1587,17 +1735,38 @@ fn esc_after_a_deferred_ctrl_click() {
     assert_eq!(h.state().0.after_commit.len(), 1, "premise: it waits");
     let events = &mut h.input_mut().events;
     events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-    events.push(egui::Event::Key {
-        key: egui::Key::Escape,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    });
+    events.push(pressed(egui::Key::Escape));
     h.step();
     assert_eq!(h.state().0.selected_sets().len(), 2);
     assert!(h.query_by_label("2 sets selected").is_some());
     assert!(h.state().0.settings.set_view_3d && saved_on(&toml));
+}
+
+/// The other way round: the deferred click leaves one set on its mesh, and the Esc of that frame turns it off.
+#[test]
+fn esc_after_a_deferred_click_that_brings_the_mesh() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, toml) = saving(d.path());
+    let mut h = harness(m, 1400.0);
+    chip(&h, LEAF, "D").click_modifiers(CTRL);
+    rest(&mut h);
+    assert_eq!(h.state().0.selected_sets().len(), 2, "premise");
+    let at = beside(&h, ROCK);
+    h.hover_at(at);
+    h.get_by_label("Open").focus();
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.input_mut().events.push(button(at, pressed));
+    }
+    h.step();
+    assert_eq!(h.state().0.after_commit.len(), 1, "premise: it waits");
+    assert!(!mesh_up(&h), "premise");
+    h.input_mut().events.push(pressed(egui::Key::Escape));
+    h.step();
+    rest(&mut h);
+    assert_eq!(h.state().0.resolved_selection().view().unwrap().id, ROCK);
+    assert!(slot_rows(&h) && !mesh_up(&h));
+    assert!(!saved_on(&toml));
 }
 
 #[test]

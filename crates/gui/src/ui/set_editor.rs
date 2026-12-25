@@ -362,14 +362,12 @@ fn mark_button(ui: &mut egui::Ui, model: &AppModel, v: &SetView, p: &Problem) ->
         .then(|| Act::Mark(key.clone(), !p.intended, row))
 }
 
-/// Review E4: what a status line click asks for, applied after drawing. `three_d`: the editor shows the 3D view.
-fn status_act(ui: &egui::Ui, model: &mut AppModel, v: &SetView, act: Act, three_d: bool) {
+/// Review E4: what a status line click asks for, applied after drawing.
+fn status_act(ui: &egui::Ui, model: &mut AppModel, v: &SetView, act: Act) {
     match act {
         Act::Reason(ReasonGo::Slot(kind)) => {
             // The mesh has no slot rows: the next frame draws them, the reveal and the Assign… focus.
-            if three_d {
-                model.set_preview_on(false);
-            }
+            model.set_preview_on(false);
             // Slot reasons come from warnings on a keyed plan set.
             model.go_to_set(&v.key, Some(SlotTarget::Slot(kind)));
             let id = slot_row_id(&v.id, kind).with("assign");
@@ -439,7 +437,7 @@ pub fn draw(
         // No slot rows here: a waiting Assign… focus is dropped.
         ui.data_mut(|d| d.remove::<egui::Id>(assign_focus));
         if let Some(a) = status {
-            status_act(ui, model, v, a, true);
+            status_act(ui, model, v, a);
         }
         return;
     }
@@ -560,9 +558,7 @@ pub fn draw(
                     });
                 }
             }
-            a @ (Act::Reason(_) | Act::Problems | Act::Mark(..)) => {
-                status_act(ui, model, v, a, false)
-            }
+            a @ (Act::Reason(_) | Act::Problems | Act::Mark(..)) => status_act(ui, model, v, a),
         }
     }
     select_or_expand(ui, model, &v.id, select, expand);

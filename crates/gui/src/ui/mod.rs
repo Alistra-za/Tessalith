@@ -262,6 +262,16 @@ pub fn draw_with_scan(
         sets_column::FileDrop { paths, pos }
     });
     run_deferred(model);
+    if model.before_click.is_some() {
+        let left = ui.ctx().options(|o| o.input_options.max_double_click_delay)
+            - f64::from(ui.input(|i| i.pointer.time_since_last_click()));
+        if left > 0.0 {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(left));
+        } else {
+            model.end_pending_click();
+        }
+    }
     model.follow_preview();
     // First, before any widget sees the keys (items 5 and 19).
     let mesh = mesh_up(model, &state.set3d);

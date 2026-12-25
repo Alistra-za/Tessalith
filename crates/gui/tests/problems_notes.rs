@@ -4033,6 +4033,24 @@ fn missing_normal() -> (tempfile::TempDir, AppModel, String) {
     (d, m, name)
 }
 
+/// Note RA9: also where nothing can draw a mesh, so the set already shows its slot rows, the jump saves Preview off.
+#[test]
+fn a_missing_map_reason_turns_preview_off_without_a_graphics_device() {
+    let (d, mut m, name) = missing_normal();
+    let toml = d.path().join("gui.toml");
+    m.settings_path = Some(toml.clone());
+    m.settings.set_view_3d = true;
+    m.save_settings();
+    m.gpu_available = false;
+    let key = rock01(&m).key;
+    m.select_set(&key);
+    let mut h = harness(m);
+    h.run();
+    click_and_settle(&mut h, &name);
+    assign_on_normal_row(&h);
+    assert!(!sdc_gui::settings::GuiSettings::load(&toml).0.set_view_3d);
+}
+
 /// Fix round 1: the set editor alone, `width` wide (no GPU: `View::three_d` is read from the settings, as
 /// `ui::draw` reads it when the 3D panel can show), and the column it was given.
 struct Editor {

@@ -117,8 +117,10 @@ fn every_shortcut_runs_its_action() {
 
 #[test]
 fn no_shortcut_fires_from_a_text_field_except_ctrl_k_and_ctrl_s() {
-    let mut m = AppModel::placeholder(GuiSettings::default());
-    m.expand("a");
+    const LEAF: &str = "landscape/leaf.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    m.expand(LEAF);
     let mut h = Harness::builder()
         .with_context_setup(|ctx| {
             sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
@@ -170,12 +172,12 @@ fn no_shortcut_fires_from_a_text_field_except_ctrl_k_and_ctrl_s() {
     assert_eq!(h.state().2, "hello", "Ctrl+K never reached the field");
     assert_eq!(
         h.state().0.selection,
-        Selection::Item("a".into()),
+        Selection::Item(LEAF.into()),
         "Esc left the field and did not clear the selection"
     );
     assert_eq!(
         h.state().0.expanded.as_deref(),
-        Some("a"),
+        Some(LEAF),
         "nor turn the preview off"
     );
 }

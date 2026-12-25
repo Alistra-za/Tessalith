@@ -1482,7 +1482,9 @@ pub struct AppModel {
     pub json_clip: Option<set_json_copy::JsonClip>,
     /// The texture whose picture the centre shows. Never saved; it follows the selection (`follow_preview`).
     pub expanded: Option<String>,
-    before_click: Option<bulk::BeforeClick>,
+    pub(crate) before_click: Option<bulk::BeforeClick>,
+    /// Where `multi_in_effect` last found the active entry in `multi.keys`.
+    multi_active_at: std::cell::Cell<usize>,
     /// Note RA3: the picture picked on the selected set's card: the texture whose settings the 3D view's settings window
     /// shows above the set's. Never saved. Every other selection clears it, as does its picture leaving the card.
     pub card_item: Option<String>,
@@ -1959,6 +1961,7 @@ impl AppModel {
             json_clip: None,
             expanded: None,
             before_click: None,
+            multi_active_at: Default::default(),
             card_item: None,
             match_menu: Default::default(),
             pending_diffuse: Default::default(),
@@ -6162,8 +6165,12 @@ impl AppModel {
     }
 
     /// The user opens the picture of `key`: it is selected and Preview goes on. Two or more selected entries stay
-    /// selected instead and Preview stays as it is: a look, for `collapse` to come back from (Note RH5).
+    /// selected instead and Preview stays as it is: a look, for `collapse` to come back from (Note RH5). A key can wait a
+    /// frame (Note FC8), so a texture that is in the plan no more changes nothing.
     pub fn expand(&mut self, key: &str) {
+        if self.item(key).is_none() {
+            return;
+        }
         if self.in_bulk() {
             self.centre_tab = CentreTab::Selection;
         } else {
@@ -6198,8 +6205,8 @@ impl AppModel {
     }
 
     /// Note RA7: the picture is the selected texture's while Preview is on, else none. Over several selected entries a
-    /// picture is a look the user asked for, and stays. Runs three times a frame: it allocates only when the picture
-    /// changes.
+    /// picture is a look the user asked for, and stays; a click on its tile, which ends that selection, leaves it until
+    /// no second click can follow. Runs three times a frame: it allocates only when the picture changes.
     pub fn follow_preview(&mut self) {
         let want = match &self.selection {
             Selection::Item(k) if self.settings.set_view_3d && self.root.is_some() => {
@@ -6207,7 +6214,10 @@ impl AppModel {
             }
             _ => None,
         };
-        if want == self.expanded.as_deref() || self.in_bulk() {
+        if want == self.expanded.as_deref()
+            || self.in_bulk()
+            || want.is_none() && self.click_holds_the_picture()
+        {
             return;
         }
         match want.filter(|k| self.item(k).is_some()).map(str::to_string) {

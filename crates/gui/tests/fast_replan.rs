@@ -133,12 +133,7 @@ fn a_texture_a_partial_drops_closes_its_picture() {
     m.expand(packed);
     assert!(m.wait_idle(Duration::from_secs(60)));
     m.hold_plan_results = true;
-    m.edit_docs("Use no helper", None, true, |p, _| {
-        for map in ["roughness", "ao"] {
-            let key = format!("landscape/rock01_{map}.png");
-            p.set_file_value(&key, "helper.fills", &json!([]));
-        }
-    });
+    no_helpers(&mut m);
     let (partials, full) = collect(&mut m, 1, 0);
     assert_eq!(m.expanded.as_deref(), Some(packed), "premise");
     deliver(&mut m, partials);
@@ -148,6 +143,74 @@ fn a_texture_a_partial_drops_closes_its_picture() {
     assert_eq!(m.expanded, None);
     assert!(m.settings.set_view_3d);
     finish(&mut m, full);
+}
+
+/// Note RA8: a plan that lands between the clicks of a double-click ends neither the selection nor Preview's state.
+#[test]
+fn a_plan_between_two_clicks_keeps_the_selection_they_come_back_to() {
+    for full in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = open(d.path(), |_| {});
+        m.set_preview_on(false);
+        m.click_item(ROCK, false, false);
+        m.click_item(LEAF, true, false);
+        m.bulk.report = Some("kept".into());
+        m.set_field(ROCK, "mips.levels", json!("none"));
+        let (partials, planned) = collect(&mut m, 1, 1);
+        let (between, after) = if full {
+            (planned, partials)
+        } else {
+            (partials, planned)
+        };
+        m.click_item(ROCK, false, false);
+        let generation = (m.generation(), m.applied_seq);
+        deliver(&mut m, between);
+        assert_ne!((m.generation(), m.applied_seq), generation, "premise");
+        m.double_click_item(ROCK);
+        assert_eq!(m.selected_items(), [ROCK, LEAF], "full {full}");
+        assert_eq!(m.selection, sdc_gui::model::Selection::Item(LEAF.into()));
+        assert_eq!(m.expanded.as_deref(), Some(ROCK));
+        assert_eq!(m.bulk.report.as_deref(), Some("kept"));
+        assert!(!m.settings.set_view_3d);
+        finish(&mut m, after);
+    }
+}
+
+/// The plan between the clicks can take a selected texture away, or the one that is clicked.
+#[test]
+fn a_texture_gone_between_two_clicks_is_not_selected_again() {
+    const PACKED: &str = "landscape/rock01_rmaos";
+    for clicked in [ROCK, PACKED] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened_plain(d.path());
+        m.set_preview_on(false);
+        m.click_item(ROCK, false, false);
+        m.click_item(LEAF, true, false);
+        m.click_item(PACKED, true, false);
+        m.click_item(clicked, false, false);
+        no_helpers(&mut m);
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert!(m.item(PACKED).is_none(), "premise: the plan dropped it");
+        m.double_click_item(clicked);
+        assert!(!m.settings.set_view_3d);
+        if clicked == ROCK {
+            assert_eq!(m.selected_items(), [ROCK, LEAF]);
+            assert_eq!(m.selection, sdc_gui::model::Selection::Item(LEAF.into()));
+            assert_eq!(m.expanded.as_deref(), Some(ROCK));
+        } else {
+            assert!(m.selected_items().is_empty() && m.expanded.is_none());
+        }
+    }
+}
+
+/// rock01's packed texture goes with the next plan.
+fn no_helpers(m: &mut AppModel) {
+    m.edit_docs("Use no helper", None, true, |p, _| {
+        for map in ["roughness", "ao"] {
+            let key = format!("landscape/rock01_{map}.png");
+            p.set_file_value(&key, "helper.fills", &json!([]));
+        }
+    });
 }
 
 /// The support fixture plus `extra`, opened with its export folder chosen, then holding plan results.

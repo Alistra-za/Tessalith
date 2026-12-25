@@ -42,7 +42,7 @@ pub struct MultiSelection {
 }
 
 /// The several selected textures a plain click on one of them ended, until the next click or selection.
-pub(super) struct BeforeClick {
+pub(crate) struct BeforeClick {
     key: String,
     /// `MultiSelection::selection_rev` right after the click: any later selection makes this stale.
     rev: u64,
@@ -245,12 +245,20 @@ impl AppModel {
     }
 
     fn multi_in_effect(&self) -> bool {
-        self.multi.keys.len() >= 2
+        let keys = &self.multi.keys;
+        keys.len() >= 2
             && self.active_of(self.multi.sets).is_some_and(|a| {
+                // Asked several times a frame: the place it was last found answers without a search.
+                let is_active = |k: &String| k == a;
+                if keys.get(self.multi_active_at.get()).is_some_and(is_active) {
+                    return true;
+                }
                 #[cfg(feature = "test-hooks")]
                 self.bulk_membership_scans
                     .set(self.bulk_membership_scans.get() + 1);
-                self.multi.keys.iter().any(|k| k == a)
+                let found = keys.iter().position(is_active);
+                self.multi_active_at.set(found.unwrap_or_default());
+                found.is_some()
             })
     }
 
@@ -344,7 +352,11 @@ impl AppModel {
     /// F3a D1: a click on texture `key`. Plain selects it alone; Ctrl toggles it; Shift selects the range from the
     /// active texture to it in the displayed order (search and filters applied). Shift with no active texture, or
     /// with the active one hidden, is a plain click.
+    /// A texture that is in the plan no more is no click: a click can wait a frame (Note FC8).
     pub fn click_item(&mut self, key: &str, ctrl: bool, shift: bool) {
+        if self.item(key).is_none() {
+            return;
+        }
         let order = self.shown_keys();
         let several = !ctrl && !shift && self.is_selected(key, false) && self.in_bulk();
         let before = several.then(|| {
@@ -367,13 +379,32 @@ impl AppModel {
     /// The second click of a double-click on texture `key`. On one of several selected textures the first click has
     /// ended the selection: it comes back, and the picture is a look over it (Note RH5).
     pub fn double_click_item(&mut self, key: &str) {
-        let rev = self.multi.selection_rev;
-        let before = self.before_click.take();
-        if let Some(b) = before.filter(|b| b.key == key && b.rev == rev) {
+        if self.item(key).is_none() {
+            return;
+        }
+        if let Some(b) = self.take_pending_click().filter(|b| b.key == key) {
             self.put_selection(b.keys, b.active, false);
             self.bulk = b.bulk;
         }
         self.expand(key);
+    }
+
+    /// The click that ended a selection of several, unless something else was selected since.
+    fn take_pending_click(&mut self) -> Option<BeforeClick> {
+        let rev = self.multi.selection_rev;
+        self.before_click.take().filter(|b| b.rev == rev)
+    }
+
+    /// No second click can follow any more: the picture the first one held may go.
+    pub(crate) fn end_pending_click(&mut self) {
+        self.before_click = None;
+    }
+
+    /// Whether a second click on the texture whose picture is open would find it open over several.
+    pub(super) fn click_holds_the_picture(&self) -> bool {
+        self.before_click.as_ref().is_some_and(|b| {
+            b.rev == self.multi.selection_rev && self.expanded.as_ref() == Some(&b.key)
+        })
     }
 
     /// F3a D1: the same over the Sets column, in its display order (search and filters applied, R17).
@@ -567,8 +598,25 @@ impl AppModel {
     }
 
     /// After a plan (F3a D1, design §2.4): keys whose item or set is gone leave the multi-selection, and a gone
-    /// active key hands over to the last remaining one. The chip and the report are kept.
+    /// active key hands over to the last remaining one. The chip and the report are kept. So is a selection that waits
+    /// for the second click of a double-click, without the textures that are gone.
     pub(super) fn prune_selection(&mut self) {
+        let pending = self.take_pending_click();
+        self.prune_multi();
+        self.before_click = pending
+            .filter(|b| self.item(&b.key).is_some())
+            .map(|mut b| {
+                b.rev = self.multi.selection_rev;
+                b.keys.retain(|k| self.item(k).is_some());
+                b.active = b
+                    .active
+                    .filter(|a| b.keys.contains(a))
+                    .or_else(|| b.keys.last().cloned());
+                b
+            });
+    }
+
+    fn prune_multi(&mut self) {
         if !self.multi_in_effect() {
             self.multi.selection_rev += 1;
             self.multi.keys.clear();
@@ -3129,6 +3177,7 @@ impl AppModel {
     pub fn run_menu(&mut self, a: MenuAction) -> Option<String> {
         match a {
             MenuAction::EditSettings => {
+                self.centre_tab = super::CentreTab::Selection;
                 self.collapse();
                 self.bulk.kind = None;
             }
