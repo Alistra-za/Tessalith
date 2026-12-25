@@ -91,7 +91,7 @@ fn bundled_defaults_give_the_expected_defines() {
     );
     assert!(preview_defines(s, false).is_empty());
     assert!(
-        s.merged["Disable at Boot"].is_null(),
+        !s.merged.contains_key("Disable at Boot"),
         "no feature is switched off"
     );
 }

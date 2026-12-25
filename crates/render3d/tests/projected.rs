@@ -590,13 +590,13 @@ fn render_projected_tints_up_faces() {
         "grey without the layer: {off:?}"
     );
     assert!(
-        on[0] > off[0],
-        "brighter toward white × scale: {off:?} → {on:?}"
+        on[0] < off[0],
+        "darker, toward white × scale (0.66 is a gamma value: 0.40 under the quad's 0.5): {off:?} → {on:?}"
     );
     assert!(on[0] > on[2], "red over blue (0.66 vs 0.63): {on:?}");
     assert_eq!(
         r.draw_cb_floats(ShapeId(0), "MaterialObjectRGBScale"),
-        Some(vec![0.66, 0.63, 0.63])
+        Some(vec![0.66, 0.63, 0.63, -1.0])
     );
     // A load keeps the layer and its textures; the fallbacks are not load-report missing textures (R1 lists them).
     let rep = r.load_parsed(&parsed, &grey_textures);
@@ -689,11 +689,39 @@ fn render_projected_rotated_static_and_coat() {
     coat11.shader_type = 11;
     let (off, on) = off_on(up_quad(0, coat));
     println!("coat off {off:?} on {on:?}");
-    assert!(on[0] > off[0] && on[0] > on[2], "{off:?} → {on:?}");
+    assert!(on[0] < off[0] && on[0] > on[2], "{off:?} → {on:?}");
     // A type 11 coat (its MultiLayer floats load only for type 11; Note GZ3) draws the same.
     let (off11, on11) = off_on(up_quad(0, coat11));
     println!("type 11 coat off {off11:?} on {on11:?}");
     assert_eq!((off11, on11), (off, on));
+}
+
+/// CS 2 decodes the projected diffuse itself unless its format already does: an sRGB file and a plain one with the
+/// same bytes draw the same.
+#[test]
+fn render_projected_srgb_diffuse_is_decoded_once() {
+    let cache = tempfile::tempdir().unwrap();
+    let Some(mut r) = cs_renderer(cache.path()) else {
+        return;
+    };
+    let parsed = render3d::ParsedNif {
+        shapes: vec![up_quad(0, grey_pbr())],
+        ..Default::default()
+    };
+    r.load_parsed(&parsed, &grey_textures);
+    let (w, h) = (128, 128);
+    let mut with = |srgb: bool| {
+        let bytes = common::dds_rgba8_dx10(1, 1, &[[188, 188, 188, 255]], srgb);
+        r.set_projected_layer(None, &|_| None);
+        r.set_projected_layer(Some(ash()), &|p| (p == DIFFUSE).then(|| bytes.clone()));
+        centre(&r.render(&top_scene(), w, h).unwrap(), w, h)
+    };
+    let (a, b) = (with(false), with(true));
+    println!("plain {a:?} sRGB {b:?}");
+    assert!(
+        (0..3).all(|c| (a[c] as i32 - b[c] as i32).abs() <= 1),
+        "{a:?} vs {b:?}"
+    );
 }
 
 #[test]

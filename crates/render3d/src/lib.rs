@@ -524,12 +524,16 @@ pub struct Renderer {
     env_size: u32,
     /// [`Renderer::set_projected_layer`]: the MATO layer every eligible shape compiles and writes. Not cleared by a load.
     projected: Option<ProjectedLayer>,
+    /// Its diffuse is an sRGB format, which the shader must not decode again.
+    projected_srgb: bool,
     /// The layer's textures that resolved, by register (bytes kept to re-upload on a new device).
     projected_tex: Vec<(u32, Arc<[u8]>, textures::Texture)>,
     /// [`Renderer::projected_missing`].
     projected_missing: Vec<String>,
     /// CS's glint noise map at t20 ([glint_noise]), uploaded on the first GLINT draw.
     glint_noise: Option<ID3D11ShaderResourceView>,
+    /// [`textures::height_pyramids`], uploaded on the first draw that reads it.
+    height_pyramids: Option<ID3D11ShaderResourceView>,
     /// The glint-noise failure was already logged ([glint_noise_or_fallback]).
     glint_noise_logged: bool,
     /// `Scene::shadows` of the last frame: what every material cbuffer's shadow bits were written for (Note IH3).
@@ -721,9 +725,11 @@ impl Renderer {
             env_builds: 0,
             env_size: hdri::ENV_SIZE,
             projected: None,
+            projected_srgb: false,
             projected_tex: vec![],
             projected_missing: vec![],
             glint_noise: None,
+            height_pyramids: None,
             glint_noise_logged: false,
             shadows: false,
             shadow: None,
@@ -897,7 +903,7 @@ impl Renderer {
                     ll,
                     &fv,
                     fixed,
-                    self.projected.as_ref(),
+                    self.projected.as_ref().map(|l| (l, self.projected_srgb)),
                     self.shadows,
                 );
             }
@@ -950,6 +956,10 @@ impl Renderer {
                     None => self.projected_missing.push(path.to_string()),
                 }
             }
+            self.projected_srgb = self
+                .projected_tex
+                .iter()
+                .any(|(r, _, t)| *r == 3 && textures::without_srgb(t.format) != t.format);
         }
         let shape = |l: &Option<ProjectedLayer>| l.as_ref().map(|l| l.glint.is_some());
         if shape(&old) != shape(&self.projected) {
@@ -1563,6 +1573,14 @@ impl Renderer {
                     continue;
                 }
             }
+            if *reg == 24 && *kind == SrvKind::Tex2DArray && srv_name.ends_with("TexHeightPyramids")
+            {
+                if self.height_pyramids.is_none() {
+                    self.height_pyramids = Some(textures::height_pyramids(&self.gpu)?);
+                }
+                srvs.extend(self.height_pyramids.clone().map(|v| (24, v)));
+                continue;
+            }
             // Not in `Bound`: no PBR flag or EnvmapData bit reads t3/t8/t10/t11.
             if let Some(v) = self.projected_srv(m, *reg, *kind)? {
                 srvs.push((*reg, v));
@@ -1665,7 +1683,9 @@ impl Renderer {
                 m,
                 &bound,
                 ll,
-                self.projected.as_ref().map(|l| (l, world)),
+                self.projected
+                    .as_ref()
+                    .map(|l| (l, world, self.projected_srgb)),
                 receives,
             );
             scene::write_static(&mut cb.writer, &fv);
@@ -1951,6 +1971,7 @@ impl Renderer {
         n.debug = self.debug;
         n.deferred = self.deferred;
         n.projected = self.projected.take();
+        n.projected_srgb = self.projected_srgb;
         n.shadow_sizes = self.shadow_sizes;
         n.projected_missing = std::mem::take(&mut self.projected_missing);
         for (reg, bytes, _) in std::mem::take(&mut self.projected_tex) {
@@ -2329,7 +2350,14 @@ impl Renderer {
             &d.fields,
             m,
         );
-        d.rewrite_material(m, ll, &fv, fixed, self.projected.as_ref(), self.shadows);
+        d.rewrite_material(
+            m,
+            ll,
+            &fv,
+            fixed,
+            self.projected.as_ref().map(|l| (l, self.projected_srgb)),
+            self.shadows,
+        );
         Ok(())
     }
 
@@ -2506,7 +2534,7 @@ impl Renderer {
                     ll,
                     &fv,
                     fixed,
-                    self.projected.as_ref(),
+                    self.projected.as_ref().map(|l| (l, self.projected_srgb)),
                     self.shadows,
                 );
             }

@@ -405,14 +405,14 @@ pub fn write_skin_flags(w: &mut CbWriter, m: &MaterialState, bound: &Bound) {
 /// Writes the material fields into one cbuffer of any stage. The writer must be zero (fresh from
 /// `CbWriter::new` or after `CbWriter::zero`): fields a branch does not write must read 0, never a previous
 /// material's value. `bound` = registers bound to a real texture in this draw. `projected`: the renderer's MATO
-/// layer and the shape's model, written when the layer applies to `m` ([`projected_eligible`]; the program then has
+/// layer, the shape's model and whether the layer's diffuse is an sRGB format, written when the layer applies to `m` ([`projected_eligible`]; the program then has
 /// `PROJECTED_UV`). `shadows`: the scene's shadows are on and `m` is a [`shadow_receiver`] (Note IH3).
 pub fn write_material(
     w: &mut CbWriter,
     m: &MaterialState,
     bound: &Bound,
     linear_lighting: bool,
-    projected: Option<(&ProjectedLayer, &Mat3x4)>,
+    projected: Option<(&ProjectedLayer, &Mat3x4, bool)>,
     shadows: bool,
 ) {
     let p = &m.params;
@@ -485,8 +485,11 @@ pub fn write_material(
     w.set("Bones", &bones);
     w.set("PreviousBones", &bones);
     // Last: it replaces MaterialObjectRGBScale and ORs into PBRFlags.
-    if let Some((l, model)) = projected.filter(|_| projected_eligible(m)) {
+    if let Some((l, model, srgb)) = projected.filter(|_| projected_eligible(m)) {
         write_projected(w, l, pbr, model);
+        if srgb {
+            w.or_u32("ExtraShaderDescriptor", 1 << 12); // ProjectedTextureIsSRGB
+        }
     }
 }
 
