@@ -564,7 +564,7 @@ fn a_partial_plan_shows_the_followed_texture_as_it_is_now() {
     let d = tempfile::tempdir().unwrap();
     let mut m = eye(d.path());
     let file = format!("{PLATE}_n.png");
-    borrow(&mut m, STEEL, 1, Some(PLATE));
+    // The link alone ties the two sets: a borrower is rebuilt with its lender anyway.
     pick(&mut m, STEEL, 2, &file);
     follows(&m, STEEL, 2, &file, "premise");
     let before = view(&m, STEEL).linked[&2].clone();
