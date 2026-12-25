@@ -993,6 +993,40 @@ fn the_slot_commands_dialog_looks_no_set_up_by_name() {
     );
 }
 
+/// Note RG7: an open slot menu lists the files of 10,000 other sets and 1,000 of its own set from the kept rows. A frame
+/// with it open copies none of them; the submenus are closed, so nothing else reads them.
+#[test]
+fn an_open_slot_menu_copies_none_of_its_file_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::many_sets(tmp.path(), 10_000);
+    let set = &mut m.sets[0];
+    let diffuse = set.members[0].clone();
+    set.members.extend(std::iter::repeat_n(diffuse, 1_000));
+    let key = set.key.clone();
+    m.invalidate_views();
+    m.select_set(&key);
+    let id = sdc_gui::model::sets::views(&m)[0].id.clone();
+    let kind = sdc_gui::model::sets::SlotKind::Diffuse;
+    let rows = m.slot_menu(&id, kind).len();
+    assert!(rows > 11_000, "premise: {rows} rows");
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    let closed = *five_frames(&mut h).iter().max().unwrap();
+    h.get_by_label("Diffuse thumbnail").click_secondary();
+    app_harness::quiet(&mut h);
+    h.get_by_label_contains("Link to a file in this set");
+    let open = *five_frames(&mut h).iter().max().unwrap();
+    eprintln!("a settled frame: {closed} calls, {open} with the slot menu open");
+    assert!(
+        open.saturating_sub(closed) <= SLOT_MENU_CALLS,
+        "the open menu made {open} - {closed} calls, budget {SLOT_MENU_CALLS}"
+    );
+}
+// Measured 2026-12-25: 45117 with the menu open, 44905 without, 212 for the menu; it made 33,270 with the rows copied.
+// 212 * 1.10 = 233.2, rounded up to two significant figures.
+const SLOT_MENU_CALLS: u64 = 240;
+
 /// H22 (Note PJ3): the shader filter's popup counts the sets of every shader in one pass over the views, folding each
 /// id against the search once, not once per shader. The counts are the ones `sets_with_shader` gives one by one.
 #[test]

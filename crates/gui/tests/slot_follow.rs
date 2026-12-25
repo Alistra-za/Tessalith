@@ -10,12 +10,15 @@ use sdc_gui::model::bulk::MenuAction;
 use sdc_gui::model::pbr_export::json_entries;
 use sdc_gui::model::set_groups::GroupTarget;
 use sdc_gui::model::sets::*;
-use sdc_gui::model::AppModel;
+use sdc_gui::model::{hot_calls, AppModel, Hot};
 use sdc_gui::pgp::writer::document;
 use sdc_gui::sets_doc::TxstMap;
-use sdc_gui::worker::WorkerMsg;
+use sdc_gui::ui::slot_commands::{self, SlotCmdState};
+use sdc_gui::worker::{PlanFailure, WorkerMsg};
 use serde_json::{json, Value};
 use std::path::Path;
+
+type SlotWindow = Harness<'static, (AppModel, SlotCmdState)>;
 
 /// A PBR set with no diffuse of its own, whose RMAOS is packed from its parts.
 const STEEL: &str = "textures/armor/steel";
@@ -472,7 +475,6 @@ fn a_slot_command_without_a_path_waits_for_no_plan() {
 /// its own Enter.
 #[test]
 fn a_path_typed_while_a_plan_runs_is_written_once_it_has_landed() {
-    use sdc_gui::ui::slot_commands::{self, SlotCmdState};
     let d = tempfile::tempdir().unwrap();
     let mut m = eye(d.path());
     let mut st = SlotCmdState::default();
@@ -484,6 +486,30 @@ fn a_path_typed_while_a_plan_runs_is_written_once_it_has_landed() {
     m.set_json_value(PLATE, "rename", Some(json!("stone")));
     assert!(m.full_plan_pending(), "premise: a plan is out");
     let steps = m.history.undo.len();
+    let mut h = slot_window(m, st);
+    for (n, text) in [(7, r"textures\other\x_f.dds"), (8, RIGHT)] {
+        apply_path(&mut h, n, text);
+    }
+    h.get_by_label("Slot 7 path").focus();
+    h.run();
+    h.get_by_label("Slot 7 path").type_text("x");
+    h.run();
+    let (m, st) = h.state_mut();
+    assert_eq!(st.text[7], RIGHT, "what was typed stays");
+    assert!(st.error[7].is_some(), "with the reason");
+    assert_eq!(m.history.undo.len(), steps, "a refusal is no step");
+    land(m);
+    h.run();
+    let (m, st) = h.state_mut();
+    settle(m);
+    follows(m, STEEL, 8, PACK, "written by itself");
+    assert_eq!(m.history.undo.len(), steps + 1);
+    assert_eq!((&st.error[7], &*st.text[7]), (&None, RIGHT));
+    assert_eq!(view(m, STEEL).settings.get("slot7"), None);
+    assert!(st.text[6].contains('x') && st.text[6] != r"textures\other\x_f.dds");
+}
+
+fn slot_window(m: AppModel, st: SlotCmdState) -> SlotWindow {
     let mut h = Harness::builder()
         .with_context_setup(|ctx| {
             sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
@@ -494,36 +520,127 @@ fn a_path_typed_while_a_plan_runs_is_written_once_it_has_landed() {
             (m, st),
         );
     h.run();
-    for (n, text) in [(7, r"textures\other\x_f.dds"), (8, RIGHT)] {
-        let label = format!("Slot {n} path");
-        h.get_by_label(&label).focus();
-        h.run();
-        h.get_by_label(&label).type_text(text);
-        h.run();
-        h.key_press(egui::Key::Enter);
-        h.run();
-    }
-    h.get_by_label("Slot 7 path").focus();
+    h
+}
+
+fn apply_path(h: &mut SlotWindow, n: u8, text: &str) {
+    let label = format!("Slot {n} path");
+    h.get_by_label(&label).focus();
     h.run();
-    h.get_by_label("Slot 7 path").type_text("x");
+    h.get_by_label(&label).type_text(text);
     h.run();
-    let (m, st) = h.state_mut();
-    assert_eq!(st.text[7], RIGHT, "what was typed stays");
-    assert!(st.error[7].is_some(), "with the reason");
-    assert_eq!(m.history.undo.len(), steps, "a refusal is no step");
+    h.key_press(egui::Key::Enter);
+    h.run();
+}
+
+/// The held plan lands.
+fn land(m: &mut AppModel) {
     m.hold_plan_results = false;
     for x in m.take_held() {
         m.sender().send(x).unwrap();
     }
     settle(m);
-    h.run();
-    let (m, st) = h.state_mut();
-    settle(m);
-    follows(m, STEEL, 8, PACK, "written by itself");
-    assert_eq!(m.history.undo.len(), steps + 1);
-    assert_eq!((&st.error[7], &*st.text[7]), (&None, RIGHT));
-    assert_eq!(view(m, STEEL).settings.get("slot7"), None);
-    assert!(st.text[6].contains('x') && st.text[6] != r"textures\other\x_f.dds");
+}
+
+/// **Slot commands…** of STEEL while a plan is out, with the path of its own RMAOS applied on slot 8 and waiting.
+fn waiting(dir: &Path) -> SlotWindow {
+    let mut m = eye(dir);
+    let mut st = SlotCmdState::default();
+    let set = STEEL.to_string();
+    slot_commands::run(&mut m, &mut st, MenuAction::SlotPath { set, n: 8 });
+    m.hold_plan_results = true;
+    m.set_json_value(PLATE, "rename", Some(json!("stone")));
+    let mut h = slot_window(m, st);
+    apply_path(&mut h, 8, RIGHT);
+    let (m, st) = h.state();
+    assert!(m.full_plan_pending() && st.error[7].is_some(), "premise");
+    h
+}
+
+/// What the user does in the window on the frame the plan lands wins over the path that waited for it.
+#[test]
+fn what_is_done_on_the_frame_the_plan_lands_wins_over_the_waiting_path() {
+    for case in ["edit", "clear", "close"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = waiting(d.path());
+        match case {
+            "edit" => h.get_by_label("Slot 8 path").focus(),
+            "clear" => h.get_by_label("Slot 8 command").click(),
+            _ => {}
+        }
+        h.run();
+        let (m, _) = h.state_mut();
+        let steps = m.history.undo.len();
+        land(m);
+        // One event each, so the frame that sees the landed plan sees it.
+        match case {
+            "edit" => h.get_by_label("Slot 8 path").type_text("x"),
+            "clear" => h.get_by_label("Clear").click_accesskit(),
+            _ => h.get_by_label("Close").click_accesskit(),
+        }
+        h.step();
+        let (m, st) = h.state_mut();
+        settle(m);
+        let slot = view(m, STEEL).settings.get("slot8").cloned();
+        let made = m.history.undo.len() - steps;
+        let want = match case {
+            "clear" => (Some(json!("")), 1),
+            _ => (None, 0),
+        };
+        assert_eq!((slot, made), want, "{case}");
+        assert_eq!(st.open.is_none(), case == "close", "{case}");
+    }
+}
+
+/// A waiting path belongs to the documents and the set it was applied on. Read again, undone, their plan failed or the
+/// set gone: it is not written, then or by a later plan. The text stays for another Apply.
+#[test]
+fn a_waiting_path_ends_with_its_document_its_plan_or_its_set() {
+    for case in ["reload", "undo", "redo", "failed plan", "set gone"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = waiting(d.path());
+        let (m, _) = h.state_mut();
+        match case {
+            "reload" => m.reload_documents(),
+            "undo" => m.undo(),
+            "redo" => {
+                m.undo();
+                m.redo();
+            }
+            "failed plan" => {
+                m.take_held();
+                m.hold_plan_results = false;
+                m.handle_held(WorkerMsg::Planned {
+                    generation: m.generation(),
+                    result: Err(PlanFailure {
+                        message: "no".into(),
+                        exit_code: 1,
+                    }),
+                });
+            }
+            _ => {
+                for part in PARTS {
+                    let file = d.path().join(format!("{STEEL}{part}.png"));
+                    std::fs::remove_file(file).unwrap();
+                }
+                m.edit_docs("Delete", None, true, |_, d| d.delete_set(STEEL, &[]));
+            }
+        }
+        let steps = m.history.undo.len();
+        land(m);
+        m.replan();
+        settle(m);
+        h.run();
+        let (m, st) = h.state_mut();
+        settle(m);
+        assert_eq!(m.history.undo.len(), steps, "{case}: no step");
+        let written = m.sets_doc.as_ref().unwrap().text().contains("slot8");
+        assert!(!written, "{case}: nothing is written");
+        assert_eq!(st.text[7], RIGHT, "{case}: the text stays");
+        let why = st.error[7].as_deref().unwrap_or_default();
+        assert!(why.contains("Apply it again"), "{case}: {why:?}");
+        h.get_by_label("Slot 8 path");
+    }
 }
 
 /// An unchanged frame with a followed slot and an offered path on show and the slot menu open builds no views, no rows
@@ -1457,6 +1574,38 @@ fn problems_offers_no_command_on_a_pinned_slot() {
     h.get_by_label(&names[0]).hover();
     h.run_steps(60);
     h.get_by_label(SLOT_LOCKED);
+}
+
+/// The rows of a project of 10,000 sets know whether their slot is pinned: a warm frame asks no set's view.
+#[test]
+fn a_warm_problems_frame_looks_no_set_up_for_its_slot_buttons() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        d.path(),
+        &[
+            (HELM, &["", "_n"], ""),
+            (PLATE, &["", "_n", "_rmaos"], ""),
+            (STEEL, PARTS, ""),
+        ],
+    );
+    type_path(&mut m, HELM, 8, WRONG);
+    scan(&mut m, d.path(), true, &[]);
+    let plate = m.sets.iter().find(|s| s.key.ends_with("plate"));
+    let plate = plate.unwrap().clone();
+    m.sets.extend((0..10_000).map(|i| {
+        let mut s = plate.clone();
+        s.key = format!("{}{i:05}", plate.key);
+        s
+    }));
+    m.invalidate_views();
+    assert!(views(&m).len() >= 10_000, "premise");
+    m.show_tab(BottomTab::Problems);
+    let mut h = harness(m, PLATE);
+    h.get_by_label(&format!("Use {RIGHT} for slot 8 of {HELM}"));
+    let asks = || hot_calls(Hot::SlotOffAsks);
+    let before = asks();
+    h.step();
+    assert_eq!(asks() - before, 0);
 }
 
 /// What an export really writes, after each way a followed file moves and each of its undos and redos: in an empty

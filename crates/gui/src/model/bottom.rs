@@ -489,10 +489,11 @@ pub enum Fix {
     RemoveMatch(String, u8),
     /// Note FC10 (T8): drop the `suffix_aliases` table of a skipped user preset file (the file, the preset's id).
     RemoveAliases(PathBuf, String),
-    /// Note RG2: take the stored `slotN` of the set (by id) away.
-    Unlink(String, u8),
-    /// Note RG6: **Use {path}** on a slot of the set (by id).
-    UsePath(String, u8, super::slot_paths::PathHint),
+    /// Note RG2: take the stored `slotN` of the set (by id) away. The last field: the slot is pinned, so the button is
+    /// off.
+    Unlink(String, u8, bool),
+    /// Note RG6: **Use {path}** on a slot of the set (by id), with `Unlink`'s last field.
+    UsePath(String, u8, super::slot_paths::PathHint, bool),
     /// Note HG: copy the winning record's current paths into the set's (by id) mapping.
     UseRecordPaths(String),
     /// Note JI6: remove these unmatched `[files]` entries, one undo step. The row carries every entry; its
@@ -1495,7 +1496,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         for (n, l) in &v.linked {
             let Some(why) = &l.broken else { continue };
             let p = Problem {
-                fix: Some(Fix::Unlink(v.id.clone(), *n)),
+                fix: Some(Fix::Unlink(v.id.clone(), *n, v.locks.contains(n))),
                 target: l.row.map(SlotTarget::Slot),
                 ..row(
                     Level::Warning,
@@ -1515,7 +1516,12 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         for (n, h) in of_set.filter(|(_, h)| h.missing) {
             let Some(l) = v.linked.get(n) else { continue };
             let p = Problem {
-                fix: Some(Fix::UsePath(v.id.clone(), *n, h.clone())),
+                fix: Some(Fix::UsePath(
+                    v.id.clone(),
+                    *n,
+                    h.clone(),
+                    v.locks.contains(n),
+                )),
                 target: l.row.map(SlotTarget::Slot),
                 ..row(
                     Level::Warning,

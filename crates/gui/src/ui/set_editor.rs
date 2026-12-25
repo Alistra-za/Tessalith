@@ -1758,7 +1758,8 @@ fn format_cell(
                 .push_id(assign_id, |ui| {
                     crate::look::menu_button_036(ui, "Assign…", |ui| {
                         // C14: the slot label once ("Emissive (slot 3)").
-                        bulk_menu(ui, v.slot_label(slot), &model.slot_menu(&v.id, slot))
+                        let (entries, links) = model.slot_menu_of(v, slot);
+                        bulk_menu(ui, v.slot_label(slot), &entries, &links)
                     })
                 })
                 .inner;
@@ -2407,7 +2408,8 @@ fn slot_menu(
         return;
     }
     resp.context_menu(|ui| {
-        if let Some(a) = bulk_menu(ui, v.slot_label(slot), &model.slot_menu(&v.id, slot)) {
+        let (entries, links) = model.slot_menu_of(v, slot);
+        if let Some(a) = bulk_menu(ui, v.slot_label(slot), &entries, &links) {
             acts.push(Act::Slot(a));
         }
     });

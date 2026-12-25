@@ -22,12 +22,16 @@ pub struct SlotCmdState {
     /// path has changed since (Note RG1), never over what the user typed or emptied.
     pub filled: [Option<String>; 8],
     /// Per slot: Apply came while a plan was out (Note RG4), so the text in the box is written once it has landed. An
-    /// edit of the text, or another choice, takes that back.
-    pub waits: [bool; 8],
+    /// edit of the text, or another choice, takes that back. The value is the `waits_epoch` it was applied in: in
+    /// another one the path is not written.
+    pub waits: [Option<u64>; 8],
 }
 
 /// Note RG4: beside a path that waits for the plan.
 const WAITS: &str = "Tessalith is still planning. This path is written when the plan has finished.";
+
+/// Note RG4: beside a path that waited for a plan and is not written.
+const NOT_WRITTEN: &str = "This path was not written: the project changed or the plan failed before it could be. Apply it again.";
 
 const CHOICES: [&str; 3] = ["From this set", "Path", "Clear"];
 
@@ -51,14 +55,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
         .map(|n| view.map_or_else(String::new, |v| slot_gives_of(model, v, n)))
         .collect();
     let mut apply: Vec<(u8, SlotCommand)> = vec![];
-    if st.waits.contains(&true) && model.pick_waits_cached().is_none() {
-        for (n, wait) in (1..).zip(&mut st.waits) {
-            if std::mem::take(wait) {
-                let text = st.text[usize::from(n - 1)].clone();
-                apply.push((n, SlotCommand::Path(text)));
-            }
-        }
-    }
+
     let mut lock: Vec<(u8, bool)> = vec![];
     let title = format!("Slot commands: {set}");
     // A2: Enter does nothing here, so Close is Plain; Esc and a click outside close it.
@@ -129,7 +126,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
                     .on_disabled_hover_text(&why);
                     if choice != before {
                         st.error[i] = None;
-                        st.waits[i] = false;
+                        st.waits[i] = None;
                         if choice == 1 {
                             st.mode[i] = Some(1);
                         } else {
@@ -149,7 +146,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
                             ui.add_enabled_ui(editable, |ui| {
                                 let edit = egui::TextEdit::singleline(&mut st.text[i]);
                                 let r = super::name_input(crate::look::text_box(ui, edit),&format!("Slot {n} path"));
-                                if r.changed() && std::mem::take(&mut st.waits[i]) {
+                                if r.changed() && st.waits[i].take().is_some() {
                                     st.error[i] = None;
                                 }
                                 let enter =
@@ -173,21 +170,41 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
                 }
             });
     });
+    let closed = clicked.is_some() || k.cancel;
+    // After the window's own input: what the user does on this frame wins.
+    if !closed && st.waits.iter().any(Option::is_some) {
+        let planning = model.full_plan_pending();
+        let settled = model.pick_waits_cached().is_none();
+        for (n, i) in (1..=8u8).zip(0..) {
+            let Some(epoch) = st.waits[i] else { continue };
+            if apply.iter().any(|(a, _)| *a == n) {
+                continue;
+            }
+            if epoch != model.waits_epoch || view.is_none() || !(planning || settled) {
+                (st.waits[i], st.error[i]) = (None, Some(NOT_WRITTEN.into()));
+            } else if settled {
+                apply.push((n, SlotCommand::Path(st.text[i].clone())));
+            }
+        }
+    }
     for (n, on) in lock {
         st.error[usize::from(n - 1)] = model.set_slot_lock(&set, n, on).err();
     }
     for (n, cmd) in apply {
         let i = usize::from(n - 1);
         let is_path = matches!(cmd, SlotCommand::Path(_));
+        st.waits[i] = None;
         st.error[i] = model.set_slot_command(&set, n, cmd).err();
         if is_path && st.error[i].is_none() {
             st.mode[i] = None;
         }
         if is_path && st.error[i].as_deref().is_some_and(is_plan_wait) {
-            (st.waits[i], st.error[i]) = (true, Some(WAITS.into()));
+            (st.waits[i], st.error[i]) = (Some(model.waits_epoch), Some(WAITS.into()));
+            // An undo of the slot's own path would take the box with the text away.
+            st.mode[i] = Some(1);
         }
     }
-    if clicked.is_some() || k.cancel {
+    if closed {
         *st = SlotCmdState::default();
     }
 }

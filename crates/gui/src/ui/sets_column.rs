@@ -1146,14 +1146,14 @@ fn slot_menu_ui(
     k: SlotKind,
     acts: &mut Vec<Act>,
 ) {
-    let entries = model.slot_menu(&v.id, k);
+    let (entries, links) = model.slot_menu_of(v, k);
     // The XPMF maps' slot menu is empty: the chip keeps only "Remove from set".
     if !entries.is_empty() {
         let title = match k.game_slot() {
             Some(n) => format!("Slot {n}: {}", v.slot_text(k)),
             None => v.slot_text(k).to_string(),
         };
-        if let Some(a) = bulk_menu(ui, &title, &entries) {
+        if let Some(a) = bulk_menu(ui, &title, &entries, &links) {
             acts.push(Act::Slot(a));
         }
     }
@@ -3477,7 +3477,12 @@ fn pill(
     if !member_menu {
         resp.context_menu(|ui| {
             if bulk {
-                if let Some(a) = bulk_menu(ui, &model.menu_title(true), &model.set_menu()) {
+                if let Some(a) = bulk_menu(
+                    ui,
+                    &model.menu_title(true),
+                    &model.set_menu(),
+                    &Default::default(),
+                ) {
                     acts.push(Act::Bulk(a));
                 }
             } else {

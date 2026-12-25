@@ -16,7 +16,7 @@ use super::labels::{green_name, UNORM_LABEL};
 use super::panel_groups::{bulk_summary, panel_group, GroupSummary, PanelGroup};
 use super::set_groups::GroupTarget;
 use super::sets::{
-    locked_items, member_game_path_in, output_roots, slot_gives, slot_of, writes_own_output,
+    locked_items, member_game_path_in, output_roots, slot_gives_of, slot_of, writes_own_output,
     SlotCommand, SlotKind, NOTHING, PLAN_AGAIN, SLOT_LOCKED,
 };
 use super::{AppModel, Dialog, Selection, SetTarget};
@@ -55,7 +55,7 @@ pub struct BulkState {
 pub(super) type LinkRowsKey = (bool, u64, Option<u64>, u64, u64, bool);
 
 /// The rows of a slot menu that link to a file: other sets', this set's own.
-pub(super) type LinkRows = (Vec<MenuEntry>, Vec<MenuEntry>);
+pub type LinkRows = (Vec<MenuEntry>, Vec<MenuEntry>);
 
 /// `AppModel::panel_cache_inputs`: items, inputs and sets-document revisions, the target, the project revision and
 /// whether a plan is in flight.
@@ -2780,6 +2780,8 @@ impl AppModel {
     /// Why a slot command on game slot `n` of `v` would be refused (a read-only project file, a pinned slot), or
     /// `None`. The slot menu disables its entries with it, and so do the row's **Unlink** and **Use this file**.
     pub fn slot_command_off(&self, v: &super::sets::SetView, n: u8) -> Option<String> {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::SlotOffAsks);
         self.sets_read_only_reason()
             .or_else(|| v.locks.contains(&n).then(|| SLOT_LOCKED.to_string()))
     }
@@ -2792,10 +2794,31 @@ impl AppModel {
         let Some(v) = views.iter().find(|v| same_id(&v.id, set)) else {
             return vec![];
         };
+        let (mut menu, links) = self.slot_menu_of(v, kind);
+        for (head, rows) in [
+            (MenuAction::FromAnotherSet, &links.0),
+            (MenuAction::FromOwnFiles, &links.1),
+        ] {
+            if let Some(at) = menu.iter().position(|e| e.action == head) {
+                menu.splice(at + 1..at + 1, rows.iter().cloned());
+            }
+        }
+        menu
+    }
+
+    /// `slot_menu` for a caller that has the set's view, with the rows that link to a file apart: there can be thousands,
+    /// and an open menu asks every frame.
+    pub fn slot_menu_of(
+        &self,
+        v: &super::sets::SetView,
+        kind: SlotKind,
+    ) -> (Vec<MenuEntry>, std::sync::Arc<LinkRows>) {
+        let mut links = std::sync::Arc::default();
         // The XPMF maps have no PGPatcher slot, so no slot command, borrow or lock.
         let Some(n) = kind.slot_number() else {
-            return vec![];
+            return (vec![], links);
         };
+        let views = super::sets::views(self);
         let id = v.id.clone();
         let locked = v.locks.contains(&n);
         let read_only = self.sets_read_only_reason();
@@ -2809,7 +2832,8 @@ impl AppModel {
             .get(&kind)
             .is_some_and(super::sets::SlotFill::is_filled);
         let mut menu = if game {
-            self.slot_command_entries(v, &views, kind, n, &off)
+            links = self.slot_link_rows(v, &views, n);
+            self.slot_command_entries(v, &links, kind, n, &off)
         } else if empty && (v.skin || v.shared) {
             self.skin_slot_entries(v, &views, kind, &off)
         } else if matches!(
@@ -2871,7 +2895,7 @@ impl AppModel {
             disabled: read_only.clone(),
         });
         if !game {
-            return menu;
+            return (menu, links);
         }
         // Note AN: PGPatcher's own lock keeps the mesh's texture in this slot (slot 5 has none: AN5).
         if let Some(on) =
@@ -2889,7 +2913,7 @@ impl AppModel {
                 }),
             });
         }
-        menu
+        (menu, links)
     }
 
     /// Note JD: an empty skin `_wet` or `_detail_n` slot's entries. First each file of the set's folder of that slot's
@@ -2974,7 +2998,7 @@ impl AppModel {
         moves
     }
 
-    /// The rows of `slot_command_entries` that link game slot `n` of `v` to a file: other sets', then this set's own.
+    /// The rows of the menu's two link lists, which link game slot `n` of `v` to a file: other sets', then this set's own.
     /// Kept until something they read changes: an open menu asks each frame, and the rows take a walk over every set's
     /// members and a path for each one listed. The click checks again (`set_slot_command`).
     fn slot_link_rows(
@@ -3067,13 +3091,13 @@ impl AppModel {
         (links, own_links)
     }
 
-    /// The slot commands of a game slot's menu (From this set, Path…, Clear, From another set with its links, Link to a
-    /// file in this set with the files this set writes: any kind, in a slot or not, Note RG7); `off` is why they are off
-    /// (read-only or pinned).
+    /// The slot commands of a game slot's menu: From this set, Path…, Clear, and the heads of the two lists in `links`,
+    /// From another set and Link to a file in this set (the files this set writes: any kind, in a slot or not, Note RG7).
+    /// `off` is why they are off (read-only or pinned).
     fn slot_command_entries(
         &self,
         v: &super::sets::SetView,
-        views: &[super::sets::SetView],
+        (links, own_links): &LinkRows,
         kind: SlotKind,
         n: u8,
         off: &Option<String>,
@@ -3085,12 +3109,10 @@ impl AppModel {
             n,
             cmd,
         };
-        let rows = self.slot_link_rows(v, views, n);
-        let (links, own_links) = &*rows;
-        let gives = slot_gives(self, &id, n);
+        let gives = slot_gives_of(self, v, n);
         // Note HC7: on a borrowed slot From this set and Clear both drop the borrow, so both are on.
         let borrowed = v.borrows_slot(n);
-        let mut menu = vec![
+        vec![
             MenuEntry {
                 action: cmd(SlotCommand::FromSet),
                 label: format!("From this set ({gives})"),
@@ -3130,19 +3152,16 @@ impl AppModel {
                     })
                 }),
             },
-        ];
-        menu.extend(links.iter().cloned());
-        menu.push(MenuEntry {
-            action: MenuAction::FromOwnFiles,
-            label: "Link to a file in this set".into(),
-            disabled: off.clone().or_else(|| {
-                own_links
-                    .is_empty()
-                    .then(|| "this set writes no file".into())
-            }),
-        });
-        menu.extend(own_links.iter().cloned());
-        menu
+            MenuEntry {
+                action: MenuAction::FromOwnFiles,
+                label: "Link to a file in this set".into(),
+                disabled: off.clone().or_else(|| {
+                    own_links
+                        .is_empty()
+                        .then(|| "this set writes no file".into())
+                }),
+            },
+        ]
     }
 
     /// Review E1: the Messages line of a slot picked from another set, written for the menu and the Slot commands

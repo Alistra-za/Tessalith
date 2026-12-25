@@ -13,7 +13,7 @@ use crate::model::code_text;
 use crate::model::items::{alpha_asked, Decision};
 use crate::model::meshes::NifTab;
 use crate::model::nav::SlotTarget;
-use crate::model::sets::{shader_options, Missing, SlotCommand};
+use crate::model::sets::{shader_options, Missing, SlotCommand, SLOT_LOCKED};
 use crate::model::shell::ShellRequest;
 use crate::model::{Answer, AppModel, SetTarget};
 use crate::pgp::settings::feature_key;
@@ -600,11 +600,9 @@ pub(super) fn fix_click(
         return unmatched_buttons(ui, m, keys, off);
     }
     let slot_off = match fix {
-        Fix::Unlink(id, n) | Fix::UsePath(id, n, _) => {
-            let all = crate::model::sets::views(m);
-            let v = all.iter().find(|v| v.id == *id);
-            v.and_then(|v| m.slot_command_off(v, *n))
-        }
+        Fix::Unlink(.., pinned) | Fix::UsePath(.., pinned) => m
+            .sets_read_only_reason()
+            .or_else(|| pinned.then(|| SLOT_LOCKED.to_string())),
         _ => None,
     };
     let clicked = match fix {
@@ -741,14 +739,14 @@ pub(super) fn fix_click(
             sets_off,
         ),
         // FC5: a removal runs on a pointer click only.
-        Fix::Unlink(id, n) => click_only_button(
+        Fix::Unlink(id, n, _) => click_only_button(
             ui,
             egui::Button::new("Unlink"),
             Some(&format!("Unlink slot {n} of {id}")),
             "Remove the link. The slot goes back to what this set gives.",
             slot_off.as_deref(),
         ),
-        Fix::UsePath(set, n, offer) => click_only_button(
+        Fix::UsePath(set, n, offer, _) => click_only_button(
             ui,
             egui::Button::new(format!("Use {}", offer.now)),
             Some(&format!("Use {} for slot {n} of {set}", offer.now)),
@@ -1467,12 +1465,12 @@ fn apply_fix(ctx: &egui::Context, model: &mut AppModel, fix: Fix, at: At) {
         Fix::TagAsGrass(k) => model.tag_as_grass(&k),
         Fix::StraightAlpha(k) => model.set_field(&k, "alpha.exr_straight", json!(true)),
         Fix::RemoveMatch(id, n) => model.set_json_value(&id, &format!("match{n}"), None),
-        Fix::Unlink(set, n) => model.menu_picked(MenuAction::Slot {
+        Fix::Unlink(set, n, _) => model.menu_picked(MenuAction::Slot {
             set,
             n,
             cmd: SlotCommand::RemoveSlotKey,
         }),
-        Fix::UsePath(set, n, offer) => model.menu_picked(MenuAction::UsePath { set, n, offer }),
+        Fix::UsePath(set, n, offer, _) => model.menu_picked(MenuAction::UsePath { set, n, offer }),
         Fix::UseRecordPaths(id) => {
             if let Err(why) = model.use_record_paths(&id) {
                 model.status_line = why;

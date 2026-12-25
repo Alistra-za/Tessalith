@@ -414,11 +414,13 @@ pub enum Hot {
     PresetScans,
     /// The records of shader picks looked through for the one behind a record that goes.
     RecordVisits,
+    /// `AppModel::slot_command_off`, for which the caller has to find the set's view.
+    SlotOffAsks,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 20] = const { [const { std::cell::Cell::new(0) }; 20] };
+    static HOT: [std::cell::Cell<u64>; 21] = const { [const { std::cell::Cell::new(0) }; 21] };
 }
 
 #[cfg(feature = "test-hooks")]
@@ -1483,6 +1485,9 @@ pub struct AppModel {
     ids_wait: bool,
     /// Moves when the sets on screen change ids: what holds one is dropped.
     pub ids_epoch: u64,
+    /// Note RG4: moves when what waits for a plan no longer applies: the documents were read again, a step was undone or
+    /// redone, or the plan failed.
+    pub waits_epoch: u64,
     pub export: export::ExportModel,
     /// Note JA11: **Re-encode every output** in the Tools menu. Off at start and never saved: the next export
     /// encodes every output that has a record again (`OnExisting::Reencode`), and clears it as it starts (JA12).
@@ -1948,6 +1953,7 @@ impl AppModel {
             set_moves: Default::default(),
             ids_wait: false,
             ids_epoch: 0,
+            waits_epoch: 0,
             export: export::ExportModel::default(),
             reencode_all: false,
             preview,
@@ -2770,6 +2776,7 @@ impl AppModel {
         // Review's preview shows the approval a waiting press carries; it is gone with the press.
         self.intent_dropped(carried || approval);
         self.plan_failed = true;
+        self.waits_epoch += 1;
         self.forget_new_sets();
     }
 
@@ -6718,6 +6725,7 @@ impl AppModel {
             &command.before
         };
         self.dropped_fills.clear();
+        self.waits_epoch += 1;
         if self
             .auto_note
             .as_ref()
