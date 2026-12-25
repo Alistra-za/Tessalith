@@ -8,7 +8,7 @@ use super::status::{dot, shared_stroke, Status};
 use super::thumbs::ThumbCache;
 use crate::model::bottom::{
     cached_set_reasons, flagged, hidden_reason_kinds, is_hidden, matches_nothing_row, no_files_yet,
-    scope_key, tile_ready, Problem, ProblemsFilter, ReasonGo,
+    scope_key, tile_ready, Problem, ProblemsFilter, Reason, ReasonGo,
 };
 use crate::model::bulk::MenuAction;
 use crate::model::fields::{
@@ -31,7 +31,7 @@ use crate::model::txst_map::record_fill_blocked;
 use crate::model::AppModel;
 use crate::pgp::prefix::{lock_key, pgp_locked};
 use crate::sets_doc::IntendedKey;
-use eframe::egui;
+use eframe::egui::{self, AtomExt as _};
 use engine::config::{AlphaPolicy, ColorTag, Format, RawMap, ResizeMode, ResizeRelativeTo, Target};
 use engine::events::RecipeReport;
 use engine::pack::RecipeKind;
@@ -127,12 +127,80 @@ const ASSIGN_FOCUS: &str = "set-editor-assign-focus";
 
 /// The reasons the status line names; the rest are "+k more in Problems".
 const STATUS_REASONS: usize = 3;
+/// Note RI5: a centre lower than this is short: the reasons, which don't scroll, take two lines there at most.
+const SHORT_CENTRE: f32 = 400.0;
 
 /// A slot row's id: by slot number, so the two kinds of a shared card are one row; the XPMF maps (no number) by kind.
 fn slot_row_id(set_id: &str, slot: SlotKind) -> egui::Id {
     match slot.slot_number() {
         Some(n) => egui::Id::unique(("slot-row", set_id, n)),
         None => egui::Id::unique(("slot-row", set_id, slot)),
+    }
+}
+
+/// Note RI5: how many of the reasons `names` fit on two lines with the rest of the status line, of `total` in all, and
+/// the most width a reason's text gets: one always shows, cut where it must be. `mark` is the mark button's text.
+fn reasons_that_fit(
+    ui: &egui::Ui,
+    names: &[String],
+    total: usize,
+    mark: Option<&str>,
+) -> (usize, f32) {
+    let s = ui.spacing();
+    let (gap, pad) = (s.item_spacing.x, 2.0 * s.button_padding.x);
+    // A pixel for the rounding of the places.
+    let width = ui.available_width() - 1.0;
+    let button = egui::TextStyle::Button.resolve(ui.style());
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let text = |font: &egui::FontId, t: &str| {
+        super::paint_cached(ui.ctx(), super::font_key(ui, font).with(t), || {
+            super::text_width(ui, t, font)
+        })
+    };
+    let lead = super::status::DOT_SIZE + gap + text(&body, NOT_READY) + gap;
+    for n in (1..=names.len()).rev() {
+        let (mut x, mut lines) = (lead, 1);
+        let mut put = |w: f32| {
+            if x + w > width {
+                // A text wider than a line wraps inside its button.
+                lines += if w > width { 2 } else { 1 };
+                x = 0.0;
+            }
+            x += w + gap;
+        };
+        for (i, name) in names[..n].iter().enumerate() {
+            if i > 0 {
+                put(text(&body, "·"));
+            }
+            put(text(&button, name) + pad);
+        }
+        if total > n {
+            put(text(&body, &more_text(total - n)));
+        }
+        if let Some(t) = mark {
+            put(text(&button, t) + pad);
+        }
+        if lines <= 2 {
+            return (n, f32::INFINITY);
+        }
+    }
+    (1, (width - lead - pad).max(0.0))
+}
+
+const NOT_READY: &str = "Not ready:";
+
+fn more_text(n: usize) -> String {
+    format!("+{n} more in Problems")
+}
+
+/// Two `shown` reasons with one text are told apart by their row's subject, in the words, the name and the hover; a unique
+/// text keeps its plain name. A Slot reason has no row: its twin (the same set's same slot) is the same place.
+fn reason_subject<'a>(shown: &[Reason], r: &'a Reason) -> Option<&'a str> {
+    match &r.go {
+        ReasonGo::Row(p) if shown.iter().filter(|o| o.text == r.text).count() > 1 => {
+            Some(super::problems::row_subject(p))
+        }
+        _ => None,
     }
 }
 
@@ -144,6 +212,7 @@ fn status_line(ui: &mut egui::Ui, model: &AppModel, v: &SetView) -> Option<Act> 
     // A set the export blocks on has the card's red dot (`sets_column`), whatever its words say.
     let blocked = export_blocks(model).iter().any(|i| i.set_id == v.id);
     let mut act = None;
+    let short = ui.available_height() < SHORT_CENTRE;
     ui.horizontal_wrapped(|ui| {
         // Note JP5 (B3-17): a set with no key and no row of its own; amber, as its card. A key-less set with a row
         // reads its reasons below.
@@ -184,31 +253,36 @@ fn status_line(ui: &mut egui::Ui, model: &AppModel, v: &SetView) -> Option<Act> 
                 Status::Warning
             },
         );
-        ui.label("Not ready:");
+        ui.label(NOT_READY);
         let hidden = model.hidden_kinds();
         let shown = &reasons[..reasons.len().min(STATUS_REASONS)];
-        for (i, r) in shown.iter().enumerate() {
+        let with_subject = |r: &Reason, t: &str| match reason_subject(shown, r) {
+            Some(s) => format!("{t} ({s})"),
+            None => t.to_string(),
+        };
+        let texts: Vec<String> = shown.iter().map(|r| with_subject(r, &r.text)).collect();
+        let (count, text_w) = if short {
+            let mark = left_out.as_ref().filter(|p| p.mark.is_some());
+            let mark = mark.map(|p| mark_text(p.intended));
+            reasons_that_fit(ui, &texts, reasons.len(), mark)
+        } else {
+            (shown.len(), f32::INFINITY)
+        };
+        for (i, (r, text)) in shown.iter().zip(texts).take(count).enumerate() {
             if i > 0 {
                 ui.weak("·");
             }
-            // Two shown reasons with one text are told apart by their row's subject, in the words, the name and the
-            // hover; a unique text keeps its plain name. A Slot reason has no row: its twin (the same set's same slot)
-            // is the same place.
-            let subject = match &r.go {
-                ReasonGo::Row(p) if shown.iter().filter(|o| o.text == r.text).count() > 1 => {
-                    Some(super::problems::row_subject(p))
-                }
-                _ => None,
+            let whole = text_w.is_infinite();
+            let text = egui::RichText::new(text);
+            let b = if whole {
+                ui.button(text)
+            } else {
+                ui.button(text.atom_max_width(text_w))
             };
-            let with_subject = |t: &str| match subject {
-                Some(s) => format!("{t} ({s})"),
-                None => t.to_string(),
-            };
-            let b = ui.button(with_subject(&r.text));
             // Rule 3.4: a cut text is named by the whole one.
             let name = format!(
                 "{} — go to the fix",
-                with_subject(r.full.as_deref().unwrap_or(&r.text))
+                with_subject(r, r.full.as_deref().unwrap_or(&r.text))
             );
             b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
             // Hiding never changes readiness, so a hidden kind's row is still a reason.
@@ -219,10 +293,10 @@ fn status_line(ui: &mut egui::Ui, model: &AppModel, v: &SetView) -> Option<Act> 
                 _ => "Go to the control that fixes this.",
             };
             let b = b.on_hover_ui(|ui| {
-                if let Some(full) = &r.full {
+                if let Some(full) = r.full.as_ref().or((!whole).then_some(&r.text)) {
                     ui.label(full);
                 }
-                if let Some(s) = subject {
+                if let Some(s) = reason_subject(shown, r) {
                     ui.label(s);
                 }
                 ui.label(tip);
@@ -231,18 +305,39 @@ fn status_line(ui: &mut egui::Ui, model: &AppModel, v: &SetView) -> Option<Act> 
                 act = Some(Act::Reason(r.go.clone()));
             }
         }
-        let more = reasons.len().saturating_sub(STATUS_REASONS);
-        if more > 0 && ui.link(format!("+{more} more in Problems")).clicked() {
+        let more = reasons.len() - count;
+        if more > 0 && ui.link(more_text(more)).clicked() {
             act = Some(Act::Problems);
         }
-        if marked {
-            ui.label("Left out of the PGPatcher JSON, as intended.");
+        let left_out_text = "Left out of the PGPatcher JSON, as intended.";
+        if marked && !short {
+            ui.label(left_out_text);
         }
         if let Some(a) = left_out.and_then(|p| mark_button(ui, model, v, &p)) {
             act = Some(a);
         }
+        if marked && short {
+            // In what the line has left; its hover has the whole text.
+            let size = egui::vec2(
+                ui.available_size_before_wrap().x,
+                ui.spacing().interact_size.y,
+            );
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(size, layout, |ui| {
+                ui.add(egui::Label::new(left_out_text).truncate())
+            });
+        }
     });
     act
+}
+
+/// The mark button's text on a row, by whether it is marked.
+fn mark_text(marked: bool) -> &'static str {
+    if marked {
+        "Undo mark"
+    } else {
+        "That's intended"
+    }
 }
 
 /// **That's intended** on the row `p`, which says that set `v` matches nothing, or **Undo mark** once it is marked: what
@@ -250,18 +345,17 @@ fn status_line(ui: &mut egui::Ui, model: &AppModel, v: &SetView) -> Option<Act> 
 fn mark_button(ui: &mut egui::Ui, model: &AppModel, v: &SetView, p: &Problem) -> Option<Act> {
     let key = p.mark.as_ref()?;
     let row = super::problems::row_name(p);
-    let (text, name, tip) = if p.intended {
+    let (name, tip) = if p.intended {
         let name = format!("Undo mark for {}", v.id);
-        ("Undo mark", name, "Move this row back to Problems.")
+        (name, "Move this row back to Problems.")
     } else {
         (
-            "That's intended",
             format!("That's intended: {row}"),
             "Keep it as it is: this set is left out of the PGPatcher JSON.",
         )
     };
     let off = model.mark_off_reason();
-    let b = ui.add_enabled(off.is_none(), egui::Button::new(text));
+    let b = ui.add_enabled(off.is_none(), egui::Button::new(mark_text(p.intended)));
     b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, off.is_none(), &name));
     super::off_or_tip(b, off.as_deref(), tip)
         .clicked()
@@ -933,6 +1027,21 @@ fn rows(
     let status_w = STATUS_W + if noted { LOCK_NOTE_W } else { 0.0 };
     let right = size_w + alpha_w + format_w + status_w + 3.0 * SPACING;
     let shape = row_shape(width, right);
+    let wide = width >= WIDE_ROWS;
+    // What the last frame's rows teach the next is kept per layout: a wide title next to a File cell sized without it would
+    // be a frame too wide.
+    let layout = (&v.id, shape, wide);
+    // One Grid for every layout: egui draws a new one disabled for a pass, which would end what is being typed. The pass
+    // that still has the other layout's column widths is not shown.
+    let layout_id = egui::Id::unique(("slot-rows-layout", &v.id));
+    let was = ui.data(|d| d.get_temp::<(RowShape, bool)>(layout_id));
+    let changed = was.is_some_and(|w| w != (shape, wide));
+    if was != Some((shape, wide)) {
+        ui.data_mut(|d| d.insert_temp(layout_id, (shape, wide)));
+    }
+    if changed {
+        ui.request_discard("another layout of the slot rows");
+    }
     // The stretchy cell and its least width: the File cell, or the one that holds the slot's name and its file.
     let (columns, least, row_gap) = match shape {
         RowShape::Line => (7, FILE_MIN, 4.0),
@@ -941,12 +1050,12 @@ fn rows(
     };
     let gaps = (columns - 1) as f32 * SPACING;
     // It takes what the other columns leave: their widest content last frame, plus the spacing.
-    let others_id = egui::Id::unique(("slot-rows-others", &v.id, shape));
+    let others_id = egui::Id::unique(("slot-rows-others", layout));
     let others = ui.data(|d| d.get_temp::<[f32; 6]>(others_id));
     let file_w = others.map_or(least, |w| (width - w.iter().sum::<f32>() - gaps).max(least));
     // The format cells' base widths (the combo at `COMBO_W`) of last frame: what a combo may widen into never reads
     // the widths a widened combo made, so a frame's widths do not feed back into themselves.
-    let base_id = egui::Id::unique(("slot-rows-base", &v.id, shape));
+    let base_id = egui::Id::unique(("slot-rows-base", layout));
     let base = ui.data(|d| d.get_temp::<[f32; 6]>(base_id));
     let free = base.map_or(0.0, |b| {
         (width - b.iter().sum::<f32>() - gaps - least).max(0.0)
@@ -959,17 +1068,20 @@ fn rows(
         format_base: base.map_or(0.0, |b| b[4]),
         alpha_w,
         status_w,
-        wide: width >= WIDE_ROWS,
+        wide,
         headed: false,
     };
     let mut widths = [0.0f32; 6];
     let mut base_widths = [0.0f32; 6];
-    egui::Grid::new(("slot-rows", &v.id, shape))
+    // In a `Ui` of its own, so the discarded pass doesn't tell the scroll area how wide its rows were: the area would show
+    // its sideways bar in the pass that is shown.
+    let mut grid = ui.new_child(egui::UiBuilder::new());
+    egui::Grid::new(("slot-rows", &v.id))
         .num_columns(columns)
         .striped(true)
         .spacing([SPACING, row_gap])
         .min_col_width(0.0)
-        .show(ui, |ui| {
+        .show(&mut grid, |ui| {
             // The row takes the right-click; its labels are not selectable, so they do not take it.
             ui.style_mut().interaction.selectable_labels = false;
             // E17: the labels of the columns, in one line above the rows. No row with a format combo, no heading.
@@ -1001,6 +1113,11 @@ fn rows(
                 }
             }
         });
+    let mut used = grid.min_rect();
+    if changed {
+        used.max.x = used.max.x.min(used.min.x + width);
+    }
+    ui.advance_cursor_after_rect(used);
     ui.data_mut(|d| {
         d.insert_temp(others_id, widths);
         d.insert_temp(base_id, base_widths);
@@ -1543,6 +1660,20 @@ fn file_cell(ui: &mut egui::Ui, s: &SlotRow, w: f32, thumbs: &mut ThumbCache, ac
     }
 }
 
+/// The `name` cell of slot row `s`. Note RI6: its ids hang on the slot, whatever the layout, so what is being typed there,
+/// the focus and an open list outlive a change of layout.
+fn input_cell<R>(
+    ui: &mut egui::Ui,
+    s: &SlotRow,
+    name: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let cell = egui::UiBuilder::new()
+        .scope_id(s.id.with(name))
+        .layout(egui::Layout::top_down(egui::Align::Min));
+    ui.scope_builder(cell, add)
+}
+
 /// Size, Alpha and Format, each a cell of the layout they are drawn in, Size and Alpha at least `least` wide. Returns
 /// their widths, and Format's with its combo at `COMBO_W`.
 fn controls(
@@ -1553,31 +1684,24 @@ fn controls(
     least: [f32; 2],
     acts: &mut Vec<Act>,
 ) -> [f32; 4] {
-    let size_w = ui
-        .vertical(|ui| {
-            ui.set_min_width(least[0]);
-            if let Some(own) = s.own_job {
-                ui.spacing_mut().combo_width = if room.wide { SIZE_W } else { SIZE_MIN };
-                size_cell(ui, s.model, s.v, s.cell.kind, own, s.size, acts);
-            }
-        })
-        .response
-        .rect
-        .width();
-    let alpha_w = ui
-        .vertical(|ui| {
-            ui.set_min_width(least[1]);
-            if let Some(own) = s.own_job.filter(|_| s.cell.kind == SlotKind::Diffuse) {
-                alpha_cell(ui, s.model, s.v, own, acts);
-            }
-            // A packed output is never the Diffuse, so its channel names have the cell to themselves (Note PA2).
-            if !fills.is_empty() {
-                ui.allocate_space(egui::vec2(names_w + NAME_GAP - SPACING, 0.0));
-            }
-        })
-        .response
-        .rect
-        .width();
+    let size = input_cell(ui, s, "size", |ui| {
+        ui.set_min_width(least[0]);
+        if let Some(own) = s.own_job {
+            ui.spacing_mut().combo_width = if room.wide { SIZE_W } else { SIZE_MIN };
+            size_cell(ui, s.model, s.v, s.cell.kind, own, s.size, acts);
+        }
+    });
+    let alpha = input_cell(ui, s, "alpha", |ui| {
+        ui.set_min_width(least[1]);
+        if let Some(own) = s.own_job.filter(|_| s.cell.kind == SlotKind::Diffuse) {
+            alpha_cell(ui, s.model, s.v, own, acts);
+        }
+        // A packed output is never the Diffuse, so its channel names have the cell to themselves (Note PA2).
+        if !fills.is_empty() {
+            ui.allocate_space(egui::vec2(names_w + NAME_GAP - SPACING, 0.0));
+        }
+    });
+    let [size_w, alpha_w] = [size, alpha].map(|r| r.response.rect.width());
     let (format_w, base_w) = format_cell(ui, s, (fills, names_w), room, acts);
     [size_w, alpha_w, format_w, base_w]
 }
@@ -1596,168 +1720,161 @@ fn format_cell(
     // The widest thing in the cell that is not the format combo (`RowRoom::format_base`).
     let mut other_w = 0.0f32;
     let mut combo_drawn = false;
-    let format_w = ui
-        .vertical(|ui| {
-            if let (SlotShown::Linked(_), Some(n)) = (&s.shown, slot.game_slot()) {
-                // Review E1: the link is what the slot gives; Unlink removes the stored `slotN` and nothing else, so
-                // what is under it shows again (ruling 3b-W1: a borrow line stays). Refused like the slot menu's
-                // entries: a read-only `sdc-project.toml`, a pinned slot.
-                let off = model.slot_command_off(v, n);
-                let r = ui
-                    .add_enabled(off.is_none(), egui::Button::new("Unlink"))
-                    .on_hover_text("Remove the link. The slot goes back to what this set gives.")
-                    .on_disabled_hover_text(off.as_deref().unwrap_or_default());
-                other_w = other_w.max(r.rect.width());
-                r.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::Button,
-                        r.enabled(),
-                        format!("Unlink {}", v.slot_label(slot)),
-                    )
-                });
-                if r.clicked() {
-                    acts.push(Act::Slot(MenuAction::Slot {
-                        set: v.id.clone(),
-                        n,
-                        cmd: SlotCommand::RemoveSlotKey,
-                    }));
-                }
-            } else if s.item.is_none() {
-                // Review E4: salted by the row, so a status line reason can ask this button for focus.
-                let assign_id = s.id.with("assign");
-                let menu = ui
-                    .push_id(assign_id, |ui| {
-                        crate::look::menu_button_036(ui, "Assign…", |ui| {
-                            // C14: the slot label once ("Emissive (slot 3)").
-                            bulk_menu(ui, v.slot_label(slot), &model.slot_menu(&v.id, slot))
-                        })
-                    })
-                    .inner;
-                other_w = other_w.max(menu.response.rect.width());
-                let focus_key = egui::Id::unique(ASSIGN_FOCUS);
-                if ui.data(|d| d.get_temp::<egui::Id>(focus_key)) == Some(assign_id) {
-                    ui.data_mut(|d| d.remove::<egui::Id>(focus_key));
-                    menu.response.request_focus();
-                }
-                if let Some(Some(a)) = menu.inner {
-                    acts.push(Act::Slot(a));
-                }
-            }
-            let Some((i, job)) = s.own_job else { return };
-            let current = requested_pair(&job.profile);
-            let marked = job.profile.stores_bc3_colour_as_bc1();
-            // Format and Opaque write `sdc.toml`: a read-only one would drop the edit silently.
-            let lock = toml_read_only
-                .clone()
-                .or(field_lock(model.target, &job.profile, "format")
-                    .or_else(|| model.row_owns(&i.key).format_off)
-                    .map(str::to_string));
-            let mut choice = current;
-            // E17: a value reads in full where the row has room: the combo takes what its cell and the File cell
-            // leave, up to the painted value. The values are short fixed strings; `truncate` is the floor's answer.
-            let key = button_fit_key(ui).with(("slot-format", current, marked));
-            // `full`: what the hover gives where the closed text leaves something out (Note PA6).
-            let (value, want, full) = super::paint_cached(ui.ctx(), key, || {
-                #[cfg(feature = "test-hooks")]
-                super::paint_counts::Work::Format.built();
-                let (text, full) = if marked {
-                    (BC3_STORAGE_LABEL.to_string(), BC3_STORAGE_LABEL.to_string())
-                } else {
-                    (
-                        closed_format_label(current.0, current.1),
-                        format_label(current.0, current.1),
-                    )
-                };
-                let want = combo_want(ui, &text);
-                let text = Arc::new(egui::RichText::new(text));
-                (text, want, Arc::<str>::from(full))
+    let format_w = input_cell(ui, s, "format", |ui| {
+        if let (SlotShown::Linked(_), Some(n)) = (&s.shown, slot.game_slot()) {
+            // Review E1: the link is what the slot gives; Unlink removes the stored `slotN` and nothing else, so
+            // what is under it shows again (ruling 3b-W1: a borrow line stays). Refused like the slot menu's
+            // entries: a read-only `sdc-project.toml`, a pinned slot.
+            let off = model.slot_command_off(v, n);
+            let r = ui
+                .add_enabled(off.is_none(), egui::Button::new("Unlink"))
+                .on_hover_text("Remove the link. The slot goes back to what this set gives.")
+                .on_disabled_hover_text(off.as_deref().unwrap_or_default());
+            other_w = other_w.max(r.rect.width());
+            r.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    r.enabled(),
+                    format!("Unlink {}", v.slot_label(slot)),
+                )
             });
-            // Its cell's slack: the column is `format_base` wide whatever this combo does.
-            let slack = (room.format_base - COMBO_W).max(0.0);
-            let w = combo_w(room.free + slack, want, COMBO_W);
-            combo_drawn = true;
-            ui.add_enabled_ui(lock.is_none(), |ui| {
-                let r = super::helper_panel::combo(
-                    ui,
-                    ("slot-format", &v.id, slot.label()),
-                    value.clone(),
-                    w,
-                    |ui| {
-                        // Note NC5: a format the source cannot take is shown off, with its reason.
-                        let alpha = i.analysis.as_ref().map(|a| a.alpha);
-                        let retype = model.retype_for(&i.key);
-                        let mut list: Vec<_> = texture_encodings(
-                            model.target,
-                            job,
-                            i.analysis.as_deref(),
-                            retype != Retype::No,
-                        )
-                        .into_iter()
-                        .map(|(e, label)| (bpp(e.0, Some(&job.profile)), e, label))
-                        .collect();
-                        list.sort_by_key(|x| x.0);
-                        for (bits, e, label) in list {
-                            let st = job.profile.subtype;
-                            let b = super::settings_panel::format_button(choice == e, label, bits);
-                            match format_option_lock(
-                                model.target,
-                                st,
-                                i.source.as_ref(),
-                                alpha,
-                                e.0,
-                            )
+            if r.clicked() {
+                acts.push(Act::Slot(MenuAction::Slot {
+                    set: v.id.clone(),
+                    n,
+                    cmd: SlotCommand::RemoveSlotKey,
+                }));
+            }
+        } else if s.item.is_none() {
+            // Review E4: salted by the row, so a status line reason can ask this button for focus.
+            let assign_id = s.id.with("assign");
+            let menu = ui
+                .push_id(assign_id, |ui| {
+                    crate::look::menu_button_036(ui, "Assign…", |ui| {
+                        // C14: the slot label once ("Emissive (slot 3)").
+                        bulk_menu(ui, v.slot_label(slot), &model.slot_menu(&v.id, slot))
+                    })
+                })
+                .inner;
+            other_w = other_w.max(menu.response.rect.width());
+            let focus_key = egui::Id::unique(ASSIGN_FOCUS);
+            if ui.data(|d| d.get_temp::<egui::Id>(focus_key)) == Some(assign_id) {
+                ui.data_mut(|d| d.remove::<egui::Id>(focus_key));
+                menu.response.request_focus();
+            }
+            if let Some(Some(a)) = menu.inner {
+                acts.push(Act::Slot(a));
+            }
+        }
+        let Some((i, job)) = s.own_job else { return };
+        let current = requested_pair(&job.profile);
+        let marked = job.profile.stores_bc3_colour_as_bc1();
+        // Format and Opaque write `sdc.toml`: a read-only one would drop the edit silently.
+        let lock = toml_read_only
+            .clone()
+            .or(field_lock(model.target, &job.profile, "format")
+                .or_else(|| model.row_owns(&i.key).format_off)
+                .map(str::to_string));
+        let mut choice = current;
+        // E17: a value reads in full where the row has room: the combo takes what its cell and the File cell
+        // leave, up to the painted value. The values are short fixed strings; `truncate` is the floor's answer.
+        let key = button_fit_key(ui).with(("slot-format", current, marked));
+        // `full`: what the hover gives where the closed text leaves something out (Note PA6).
+        let (value, want, full) = super::paint_cached(ui.ctx(), key, || {
+            #[cfg(feature = "test-hooks")]
+            super::paint_counts::Work::Format.built();
+            let (text, full) = if marked {
+                (BC3_STORAGE_LABEL.to_string(), BC3_STORAGE_LABEL.to_string())
+            } else {
+                (
+                    closed_format_label(current.0, current.1),
+                    format_label(current.0, current.1),
+                )
+            };
+            let want = combo_want(ui, &text);
+            let text = Arc::new(egui::RichText::new(text));
+            (text, want, Arc::<str>::from(full))
+        });
+        // Its cell's slack: the column is `format_base` wide whatever this combo does.
+        let slack = (room.format_base - COMBO_W).max(0.0);
+        let w = combo_w(room.free + slack, want, COMBO_W);
+        combo_drawn = true;
+        ui.add_enabled_ui(lock.is_none(), |ui| {
+            let r = super::helper_panel::combo(
+                ui,
+                ("slot-format", &v.id, slot.label()),
+                value.clone(),
+                w,
+                |ui| {
+                    // Note NC5: a format the source cannot take is shown off, with its reason.
+                    let alpha = i.analysis.as_ref().map(|a| a.alpha);
+                    let retype = model.retype_for(&i.key);
+                    let mut list: Vec<_> = texture_encodings(
+                        model.target,
+                        job,
+                        i.analysis.as_deref(),
+                        retype != Retype::No,
+                    )
+                    .into_iter()
+                    .map(|(e, label)| (bpp(e.0, Some(&job.profile)), e, label))
+                    .collect();
+                    list.sort_by_key(|x| x.0);
+                    for (bits, e, label) in list {
+                        let st = job.profile.subtype;
+                        let b = super::settings_panel::format_button(choice == e, label, bits);
+                        match format_option_lock(model.target, st, i.source.as_ref(), alpha, e.0)
                             .or_else(|| {
                                 landscape_bc1_lock(job, i.analysis.as_deref(), e.0)
                                     .map(String::from)
                             })
                             .or_else(|| retype.off(e.0).map(String::from))
-                            {
-                                Some(why) => {
-                                    ui.add_enabled(false, b).on_disabled_hover_text(why);
-                                }
-                                None => {
-                                    if ui.add(b).clicked() {
-                                        choice = e;
-                                    }
+                        {
+                            Some(why) => {
+                                ui.add_enabled(false, b).on_disabled_hover_text(why);
+                            }
+                            None => {
+                                if ui.add(b).clicked() {
+                                    choice = e;
                                 }
                             }
                         }
-                    },
-                );
-                let r = super::name_input(r, &format!("{} format", slot.label()));
-                // A value that is cut, by its label or for want of room, has its full text on hover (rule 3.4), and on a
-                // disabled combo it leads the reason's line (as the pickers' hover does).
-                if w + 0.01 < want || value.text() != &*full {
-                    // what the hover shows, for a screen reader too (final wave Group 5)
-                    ui.ctx()
-                        .accesskit_node_builder(r.id, |b| b.set_description(&*full));
-                    let why = lock.as_deref();
-                    r.on_hover_ui(|ui| {
+                    }
+                },
+            );
+            let r = super::name_input(r, &format!("{} format", slot.label()));
+            // A value that is cut, by its label or for want of room, has its full text on hover (rule 3.4), and on a
+            // disabled combo it leads the reason's line (as the pickers' hover does).
+            if w + 0.01 < want || value.text() != &*full {
+                // what the hover shows, for a screen reader too (final wave Group 5)
+                ui.ctx()
+                    .accesskit_node_builder(r.id, |b| b.set_description(&*full));
+                let why = lock.as_deref();
+                r.on_hover_ui(|ui| {
+                    ui.label(&*full);
+                })
+                .on_disabled_hover_ui(|ui| {
+                    if let Some(why) = why {
+                        ui.label(format!("{full}\n{why}"));
+                    } else {
                         ui.label(&*full);
-                    })
-                    .on_disabled_hover_ui(|ui| {
-                        if let Some(why) = why {
-                            ui.label(format!("{full}\n{why}"));
-                        } else {
-                            ui.label(&*full);
-                        }
-                    });
-                }
-            })
-            .response
-            .on_disabled_hover_text(lock.unwrap_or_default());
-            if choice != current {
-                acts.push(Act::Format(i.key.clone(), choice.0, choice.1));
-            }
-            if !fills.is_empty() {
-                let why = toml_read_only.as_deref();
-                let used = packed_controls(ui, model, &i.key, (fills, names_w), why, acts);
-                other_w = other_w.max(used);
+                    }
+                });
             }
         })
         .response
-        .rect
-        .width();
+        .on_disabled_hover_text(lock.unwrap_or_default());
+        if choice != current {
+            acts.push(Act::Format(i.key.clone(), choice.0, choice.1));
+        }
+        if !fills.is_empty() {
+            let why = toml_read_only.as_deref();
+            let used = packed_controls(ui, model, &i.key, (fills, names_w), why, acts);
+            other_w = other_w.max(used);
+        }
+    })
+    .response
+    .rect
+    .width();
     // A row with no combo has none to widen.
     let base_w = if combo_drawn {
         other_w.max(COMBO_W)
@@ -2605,7 +2722,10 @@ fn fill_controls(
                     // The lines run past the scope that `packed_controls` disables them under, so the box and Reset
                     // each answer for themselves with the reason (a scope's response covers the box, as a DragValue's
                     // `settled_drag` does not hand its own back).
-                    let drag = ui.scope(|ui| {
+                    // Note RI6: its id is the channel's own, so a value that is being typed stays in its box.
+                    let id = egui::Id::unique(("fill-value", key, role));
+                    let own_id = egui::UiBuilder::new().scope_id(id);
+                    let drag = ui.scope_builder(own_id, |ui| {
                         if off.is_some() {
                             ui.disable();
                         }

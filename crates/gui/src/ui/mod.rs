@@ -446,6 +446,12 @@ pub(crate) fn text_width(ui: &egui::Ui, text: &str, font: &egui::FontId) -> f32 
         .x
 }
 
+/// What the width of a text in `font` depends on besides the text: a key for widths kept by `paint_cached`.
+fn font_key(ui: &egui::Ui, font: &egui::FontId) -> egui::Id {
+    let generation = crate::fonts::generation(ui.ctx());
+    egui::Id::unique((font, ui.pixels_per_point().to_bits(), generation))
+}
+
 /// The disabled hover with `off` as the reason; an enabled control keeps its hover. Unlike [`disabled_reason`] it sets
 /// no AccessKit description (Note NX8 keeps that to five controls).
 fn off_hover(r: egui::Response, off: Option<&str>) -> egui::Response {

@@ -20,8 +20,17 @@ pub const FILTER_NAMES: [&str; 5] = [
 ];
 /// The Sets column pill names the loader accepts from an old file; they are read and ignored (review E19).
 pub const SETS_FILTER_NAMES: [&str; 3] = ["attention", "ready", "no-json"];
-/// A saved panel width outside this range (points) is ignored.
-pub const WIDTH_RANGE: (f32, f32) = (200.0, 8000.0);
+/// The widths (points) panel `name` can be saved at; any other is ignored. A side column can be drawn at its own least
+/// width, less the part of a pixel egui rounds away.
+pub fn width_range(name: &str) -> std::ops::RangeInclusive<f32> {
+    use crate::ui::columns::{SETS_MIN, TEXTURES_MIN};
+    let least = match name {
+        "textures" => TEXTURES_MIN - 1.0,
+        "sets" => SETS_MIN - 1.0,
+        _ => 200.0,
+    };
+    least..=8000.0
+}
 
 /// Reads `T` out of any TOML value; a value of the wrong shape gives `T::default()` instead of failing the file.
 pub(super) fn lenient<
@@ -256,9 +265,8 @@ impl LayoutSettings {
                 && sane(w.y, -32000.0, 32000.0)
                 && sane(w.ppp, 0.5, 8.0)
         });
-        self.widths.retain(|k, w| {
-            WIDTH_IDS.contains(&k.as_str()) && sane(*w, WIDTH_RANGE.0, WIDTH_RANGE.1)
-        });
+        self.widths
+            .retain(|k, w| WIDTH_IDS.contains(&k.as_str()) && width_range(k).contains(w));
         self.bottom_height = self.bottom_height.filter(|h| sane(*h, 100.0, 8000.0));
         let mut seen: Vec<String> = vec![];
         self.filters.retain(|f| {

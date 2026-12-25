@@ -6,6 +6,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use sdc_gui::model::set_preview::{SetPreview, DEFAULT_CAP};
 use sdc_gui::model::{AppModel, SetTarget};
+use sdc_gui::pgp::schema::KeyKind;
 use sdc_gui::ui::{panel_ids, State};
 use support::*;
 
@@ -190,6 +191,49 @@ fn a_dragged_width_holds_after_a_restart_with_a_set_open() {
     }
 }
 
+/// Both columns drawn under 200 px come back from `gui.toml` as they were, also when the window squeezed them before the
+/// save.
+#[test]
+fn a_narrow_width_survives_gui_toml() {
+    use sdc_gui::ui::columns::{SETS_MIN, TEXTURES_MIN};
+    for (t, s) in [(150.0, 180.0), (TEXTURES_MIN, SETS_MIN)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = harness(full_rows(d.path(), 1), 1100.0, 800.0);
+        choose(&mut h, "textures", t);
+        choose(&mut h, "sets", s);
+        select(&mut h, FULL);
+        let want = columns(&h).map(|r| r.width());
+        assert!((want[0] - t).abs() <= 1.0 && (want[1] - s).abs() <= 1.0);
+        h.set_size(window(640.0, 800.0));
+        h.run_steps(4);
+        let m = &h.state().0;
+        let layout = sdc_gui::layout::capture(
+            &h.ctx,
+            &Default::default(),
+            &m.filter,
+            &m.prefs,
+            &m.sets_filter,
+            &m.view,
+            (&Default::default(), &Default::default()),
+        );
+        let path = d.path().join("gui.toml");
+        let settings = sdc_gui::settings::GuiSettings {
+            layout,
+            ..Default::default()
+        };
+        settings.save(&path).unwrap();
+        let (saved, why) = sdc_gui::settings::GuiSettings::load(&path);
+        assert_eq!(why, None);
+        let d = tempfile::tempdir().unwrap();
+        let mut h = harness(full_rows(d.path(), 1), 1100.0, 800.0);
+        sdc_gui::layout::restore_ctx(&h.ctx, &saved.layout, true);
+        h.run_steps(4);
+        for (now, was) in columns(&h).iter().zip(want) {
+            assert!((now.width() - was).abs() <= 0.5, "{now:?} was {was}");
+        }
+    }
+}
+
 /// The controls between the head's top and Slot commands…, each with its whole rect and the part of it that takes a click.
 fn controls(h: &H) -> Vec<(String, Rect, Rect)> {
     let c = centre(h);
@@ -345,6 +389,15 @@ fn centre_only(matches: u8, w: f32, h: f32) -> (H, tempfile::TempDir) {
     (h, d)
 }
 
+/// What a frame shows of the rows: the layout, the scroll bars and the controls' places.
+fn frame(h: &H) -> (u8, Vec<Rect>, Vec<(String, Rect)>) {
+    let c = centre(h);
+    let bars = h.query_all_by_role(Role::ScrollBar).map(|n| n.rect());
+    let bars = bars.filter(|r| c.intersects(*r)).collect();
+    let places = controls(h).into_iter().map(|c| (c.0, c.1)).collect();
+    (shape(h), bars, places)
+}
+
 /// As the room shrinks the File cell narrows, then goes under the slot's name, then the controls take a line of their own.
 /// Each width gives one layout: the same on the way down and up, with and without the vertical scroll bar, and still.
 #[test]
@@ -357,6 +410,7 @@ fn each_width_has_one_layout() {
         h.set_size(window(w as f32, 700.0));
         h.step();
         let first = shape(&h);
+        assert_eq!(sideways_bars(&h), 0, "{w}: a bar flashes on the way down");
         h.run_steps(2);
         let (now, file) = (shape(&h), file_label(&h, DIFFUSE_FILE));
         assert_eq!(first, now, "{w}: one frame decides the layout");
@@ -366,31 +420,35 @@ fn each_width_has_one_layout() {
             assert!(file.width() <= last.1 + 0.5, "{w}: the File cell grew");
         }
         last = (now, file.width(), file.min.x);
-        let drawn: Vec<_> = controls(&h).into_iter().map(|c| (c.0, c.1)).collect();
-        h.run_steps(2);
-        let still: Vec<_> = controls(&h).into_iter().map(|c| (c.0, c.1)).collect();
-        assert_eq!(drawn, still, "{w}: the layout has settled");
-        down.insert(w, (now, drawn));
+        let drawn = frame(&h);
+        for n in 1..=3 {
+            h.step();
+            assert_eq!(frame(&h), drawn, "{w}: {n} frames after it settled");
+        }
+        down.insert(w, drawn);
     }
     let seen: std::collections::BTreeSet<u8> = down.values().map(|v| v.0).collect();
     assert_eq!(seen.into_iter().collect::<Vec<_>>(), [1, 2, 3]);
     for w in range {
         h.set_size(window(w as f32, 700.0));
-        h.run_steps(3);
-        let now: Vec<_> = controls(&h).into_iter().map(|c| (c.0, c.1)).collect();
-        assert_eq!((shape(&h), &now), (down[&w].0, &down[&w].1), "{w}: way up");
+        h.step();
+        assert_eq!(sideways_bars(&h), 0, "{w}: a bar flashes on the way up");
+        h.run_steps(2);
+        assert_eq!(frame(&h), down[&w], "{w}: way up");
     }
     // A window so tall that nothing scrolls. Its bar is gone, the layout is not.
     let (mut tall, _d) = centre_only(3, 900.0, 4000.0);
-    assert_eq!(
-        tall.query_all_by_role(Role::ScrollBar).count(),
-        0,
-        "premise"
-    );
-    for (w, (want, _)) in &down {
+    for (w, (want, bars, _)) in &down {
         tall.set_size(window(*w as f32, 4000.0));
         tall.step();
         assert_eq!(shape(&tall), *want, "{w}: without the vertical bar");
+        assert!(!bars.is_empty(), "premise: {w} has a bar at 700 px");
+        tall.step();
+        let bars = frame(&tall).1;
+        assert!(
+            bars.is_empty(),
+            "premise: {w} has none at 4000 px: {bars:?}"
+        );
     }
 }
 
@@ -438,19 +496,53 @@ fn a_centre_too_narrow_for_the_rows_scrolls_sideways() {
     assert_eq!(sideways_bars(&h), 1);
 }
 
-/// Opens every closed group of the centre, the ones an opened group shows too.
-fn open_groups(h: &mut H) {
+/// Opens every closed group of the centre, the ones an opened group shows too, and gives their titles. A group's header is
+/// its arrow, a node without a role, and its title. It has no state in AccessKit: one whose click left fewer nodes was
+/// open, and is clicked again.
+fn open_groups(h: &mut H) -> Vec<String> {
+    let mut opened: Vec<String> = vec![];
     loop {
-        let c = centre(h);
-        let closed = h
-            .query_all_by_role(Role::DisclosureTriangle)
-            .filter(|n| n.rect().min.x >= c.min.x)
-            .find(|n| n.accesskit_node().data().is_expanded() != Some(true))
-            .map(|n| n.click());
-        if closed.is_none() {
-            return;
+        let left = centre(h).min.x;
+        let arrows: Vec<Rect> = h
+            .query_all_by_role(Role::Unknown)
+            .filter(|n| n.accesskit_node().raw_bounds().is_some())
+            .map(|n| n.rect())
+            .filter(|r| r.min.x >= left && r.width() < 20.0 && r.height() < 20.0)
+            .collect();
+        let next = h.query_all_by_role(Role::Label).find_map(|n| {
+            let (title, r) = (n.accesskit_node().value()?, n.rect());
+            let headed = arrows.iter().any(|a| {
+                (0.0..=8.0).contains(&(r.min.x - a.max.x)) && r.y_range().contains(a.center().y)
+            });
+            (headed && !opened.contains(&title)).then(|| (title, r.center()))
+        });
+        let Some((title, at)) = next else {
+            return opened;
+        };
+        let nodes = |h: &H| h.root().children_recursive().count();
+        let before = nodes(h);
+        for _ in 0..2 {
+            click_at(h, at);
+            h.run_steps(20);
+            if nodes(h) >= before {
+                break;
+            }
         }
-        h.run_steps(20);
+        opened.push(title);
+    }
+}
+
+fn click_at(h: &mut H, pos: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(pos));
+    h.step();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
     }
 }
 
@@ -459,7 +551,8 @@ fn open_groups(h: &mut H) {
 #[test]
 fn no_open_group_scrolls_sideways() {
     use engine::shader::Shader;
-    for shader in Shader::ALL {
+    let runs = Shader::ALL.into_iter().map(|s| (s, false));
+    for (shader, invalid) in runs.chain([(Shader::Pbr, true), (Shader::PbrLandscape, true)]) {
         let d = tempfile::tempdir().unwrap();
         let mut m = full_rows(d.path(), 3);
         m.set_shader(FULL, Some(shader));
@@ -473,20 +566,39 @@ fn no_open_group_scrolls_sideways() {
         ] {
             m.set_json_value(FULL, k, Some(v));
         }
+        if invalid {
+            for spec in sdc_gui::pgp::schema::KEYS {
+                if matches!(spec.kind, KeyKind::Number(_)) {
+                    m.set_json_value(FULL, spec.key, Some(serde_json::json!(-1234.5)));
+                }
+            }
+        }
         idle(&mut m);
         let mut h = harness(m, 1600.0, 6000.0);
         select(&mut h, FULL);
-        open_groups(&mut h);
+        let opened = open_groups(&mut h);
+        assert!(opened.iter().any(|t| t == "Output files"), "{opened:?}");
         if shader == Shader::Pbr {
+            for title in ["NiAlphaProperty", "Advanced TruePBR settings"] {
+                assert!(opened.iter().any(|t| t == title), "{title}: {opened:?}");
+            }
             assert!(h.query_by_label("Coat colour red").is_some(), "premise");
             assert!(h.query_by_label("Emissive colour red").is_some(), "premise");
+        }
+        if invalid {
+            let notes = h
+                .query_all_by_label_contains("is not valid; clamped")
+                .count();
+            assert_eq!(notes, 2, "premise: the two alpha numbers");
+            assert!(h.query_all_by_label_contains("clamped to").count() > 5);
         }
         for w in [
             960.0, 1000.0, 1050.0, 1100.0, 1180.0, 1240.0, 1280.0, 1600.0,
         ] {
             h.set_size(window(w, 6000.0));
-            h.run_steps(5);
-            let at = format!("{shader:?}, {w} px");
+            // From 1600 to 960 px the cards' Grids need five frames.
+            h.run_steps(6);
+            let at = format!("{shader:?}, invalid {invalid}, {w} px");
             assert_eq!(sideways_bars(&h), 0, "{at}: scrolls sideways");
             let edge = centre(&h).max.x - 8.0;
             let mut fields = vec![];
@@ -509,6 +621,10 @@ fn no_open_group_scrolls_sideways() {
                     other != name && both.width() > 0.5 && both.height() > 0.5
                 });
                 assert!(over.is_none(), "{at}: {name:?} {r:?} under {over:?}");
+            }
+            for n in h.query_all_by_label_contains("clamped to") {
+                let r = n.rect();
+                assert!(r.max.x <= edge, "{at}: a note {r:?} ends past {edge}");
             }
             for (letter, channel) in [("R", "red"), ("G", "green"), ("B", "blue")] {
                 for n in h.query_all_by_label_contains(&format!(" colour {channel}")) {
@@ -592,4 +708,284 @@ fn the_names_of_a_slot_clash_are_cut_in_the_middle() {
             .unwrap_or_else(|| panic!("the clash line of {name}"));
         assert_middle_cut(&h, label, name);
     }
+}
+
+fn ctrl_a_and_type(h: &mut H, text: &str) {
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    for c in text.chars() {
+        h.event(egui::Event::Text(c.into()));
+        h.step();
+    }
+}
+
+/// What the project holds of the set: its JSON values and `sdc.toml`.
+fn stored(m: &AppModel) -> String {
+    let views = sdc_gui::model::sets::views(m);
+    let v = views.iter().find(|v| v.id == FULL).unwrap();
+    let toml = m.project.as_ref().unwrap().text();
+    format!("{}\n{toml}", serde_json::json!(v.settings))
+}
+
+/// A full set with a coat and an emissive colour, open in a window so tall that nothing of it scrolls.
+fn typing(d: &std::path::Path, w: f32) -> H {
+    let mut m = full_rows(d, 3);
+    for k in ["multilayer", "emissive"] {
+        m.set_json_value(FULL, k, Some(serde_json::json!(true)));
+        idle(&mut m);
+    }
+    let mut h = harness(m, w, 3000.0);
+    select(&mut h, FULL);
+    h
+}
+
+/// The one input `name` right of the side columns.
+fn input<'h>(h: &'h H, role: Role, name: &'h str) -> egui_kittest::Node<'h> {
+    let c = centre(h);
+    let mut all = h.query_all_by_role(role).filter(|n| {
+        n.rect().min.x >= c.min.x && n.accesskit_node().label().as_deref() == Some(name)
+    });
+    let one = all.next().unwrap_or_else(|| panic!("no {role:?} {name}"));
+    assert!(all.next().is_none(), "one {name}");
+    one
+}
+
+/// What is being typed when the window's width changes the rows' layout stays in its box, and leaving the box writes it
+/// as one undo step.
+#[test]
+fn a_layout_change_keeps_what_is_being_typed() {
+    use Role::{SpinButton, TextInput};
+    for (role, name, text, want) in [
+        (SpinButton, "metallic fill", "77", "77"),
+        (SpinButton, "specular fill", "66", "66"),
+        (SpinButton, "Specular level", "0.25", "0.25"),
+        (SpinButton, "Coat colour green", "0.375", "0.375"),
+        (TextInput, "Coat colour hex colour", "#102030", "0.12549"),
+        (
+            TextInput,
+            "Emissive colour hex colour",
+            "#102030",
+            "0.12549",
+        ),
+        (
+            TextInput,
+            "Normal match path",
+            r"architecture\other",
+            "other",
+        ),
+    ] {
+        for (from, to) in [(1600.0, 1100.0), (1100.0, 1280.0), (1280.0, 960.0)] {
+            let at = format!("{name}, {from} to {to} px");
+            let d = tempfile::tempdir().unwrap();
+            let mut h = typing(d.path(), from);
+            let before = stored(&h.state().0);
+            let was = shape(&h);
+            input(&h, role, name).focus();
+            h.run_steps(2);
+            ctrl_a_and_type(&mut h, text);
+            h.set_size(window(to, 3000.0));
+            h.run_steps(4);
+            assert_ne!(shape(&h), was, "{at}: premise");
+            let node = input(&h, role, name);
+            assert!(node.accesskit_node().is_focused(), "{at}: lost the focus");
+            let shown = painted_in(&h, node.rect().expand(2.0));
+            assert!(shown.contains(text), "{at}: shows {shown:?}");
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+            idle(&mut h.state_mut().0);
+            h.run_steps(3);
+            let now = stored(&h.state().0);
+            assert!(now.contains(want) && now != before, "{at}: {now}");
+            h.state_mut().0.undo();
+            idle(&mut h.state_mut().0);
+            assert_eq!(stored(&h.state().0), before, "{at}: one undo step");
+        }
+    }
+}
+
+/// A number whose label starts to wrap keeps what is being typed too.
+#[test]
+fn a_label_that_wraps_keeps_what_is_being_typed() {
+    let name = "Vertex colour luminance ×";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = full_rows(d.path(), 3);
+    m.set_shader(FULL, Some(engine::shader::Shader::PbrLandscape));
+    idle(&mut m);
+    let mut h = harness(m, 1280.0, 6000.0);
+    select(&mut h, FULL);
+    open_groups(&mut h);
+    let before = stored(&h.state().0);
+    let label = |h: &H| {
+        let mut all = h.query_all_by_role(Role::Label);
+        let n = all.find(|n| n.accesskit_node().value().as_deref() == Some(name));
+        n.expect("the label").rect().height()
+    };
+    let line = label(&h);
+    input(&h, Role::SpinButton, name).focus();
+    h.run_steps(2);
+    ctrl_a_and_type(&mut h, "0.625");
+    h.set_size(window(960.0, 6000.0));
+    h.run_steps(6);
+    assert!(label(&h) > 1.5 * line, "premise: the label wraps");
+    let node = input(&h, Role::SpinButton, name);
+    assert!(node.accesskit_node().is_focused());
+    assert!(painted_in(&h, node.rect().expand(2.0)).contains("0.625"));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    idle(&mut h.state_mut().0);
+    assert!(stored(&h.state().0).contains("0.625"));
+    h.state_mut().0.undo();
+    idle(&mut h.state_mut().0);
+    assert_eq!(stored(&h.state().0), before, "one undo step");
+}
+
+/// The name box and the Slot commands paths keep their text over a layout change too.
+#[test]
+fn a_layout_change_keeps_a_typed_name_and_a_slot_path() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = typing(d.path(), 1600.0);
+    input(&h, Role::TextInput, "Input name").focus();
+    h.run_steps(2);
+    ctrl_a_and_type(&mut h, "textures/a/b");
+    h.set_size(window(960.0, 3000.0));
+    h.run_steps(4);
+    let node = input(&h, Role::TextInput, "Input name");
+    assert!(node.accesskit_node().is_focused());
+    assert!(painted_in(&h, node.rect().expand(2.0)).contains("textures/a/b"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.set_size(window(1600.0, 3000.0));
+    h.run_steps(3);
+    h.state_mut().1.slot_cmds.open = Some(FULL.into());
+    h.state_mut().1.slot_cmds.mode[4] = Some(1);
+    h.run_steps(4);
+    let path = |h: &H| {
+        let mut all = h.query_all_by_role(Role::TextInput);
+        let n = all.find(|n| {
+            let l = n.accesskit_node().label().unwrap_or_default();
+            l.starts_with("Slot 5")
+        });
+        let n = n.expect("the path box of slot 5");
+        (n.accesskit_node().is_focused(), n.rect())
+    };
+    let r = path(&h).1;
+    h.get_all_by_role(Role::TextInput)
+        .find(|n| n.rect() == r)
+        .unwrap()
+        .focus();
+    h.run_steps(2);
+    ctrl_a_and_type(&mut h, "cubemaps/x.dds");
+    h.set_size(window(960.0, 3000.0));
+    h.run_steps(4);
+    assert!(path(&h).0, "the slot path keeps the focus");
+    assert_eq!(h.state().1.slot_cmds.text[4], "cubemaps/x.dds");
+}
+
+/// An open list of a slot row stays open when the layout changes, at its combo, and Esc closes it.
+#[test]
+fn a_layout_change_keeps_an_open_list() {
+    for (role, name) in [
+        (Role::ComboBox, "Diffuse size"),
+        (Role::ComboBox, "Slot alpha type: Blend"),
+        (Role::ComboBox, "Diffuse format"),
+        (Role::ComboBox, "RMAOS format"),
+        (Role::ComboBox, "metallic channel source"),
+        (Role::Button, "Assign…"),
+    ] {
+        for (from, to) in [(1600.0, 1100.0), (1280.0, 960.0)] {
+            let at = format!("{name}, {from} to {to} px");
+            let d = tempfile::tempdir().unwrap();
+            let mut h = typing(d.path(), from);
+            let c = centre(&h);
+            h.query_all_by_role(role)
+                .filter(|n| n.rect().min.x >= c.min.x)
+                .find(|n| n.accesskit_node().label().as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("no {name}"))
+                .click();
+            h.run_steps(3);
+            assert!(egui::Popup::is_any_open(&h.ctx), "{at}: premise");
+            h.set_size(window(to, 3000.0));
+            h.run_steps(4);
+            assert!(egui::Popup::is_any_open(&h.ctx), "{at}: closed");
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+            assert!(!egui::Popup::is_any_open(&h.ctx), "{at}: Esc closes it");
+        }
+    }
+}
+
+/// The rect of the text `name` right of `left`.
+fn header_at<S>(h: &Harness<'_, S>, name: &str, left: f32) -> Option<Rect> {
+    let mut all = h.query_all_by_label(name).map(|n| n.rect());
+    all.find(|r| r.min.x >= left)
+}
+
+/// In the smallest window a bottom panel dragged tall leaves the centre room to scroll in, whatever it shows; the
+/// height the user chose comes back with a taller window.
+#[test]
+fn a_tall_review_leaves_the_centre_room() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = full_rows(d.path(), 3);
+    m.open_review();
+    let mut h = harness(m, 960.0, 600.0);
+    sdc_gui::ui::bottom::restore_height(&h.ctx, 420.0);
+    h.run_steps(4);
+    let room = |h: &H| panel(&h.ctx, "bottom").top() - centre(h).top();
+    let m = |h: &mut H, f: &dyn Fn(&mut AppModel)| {
+        f(&mut h.state_mut().0);
+        h.run_steps(4);
+    };
+    type Show = fn(&mut AppModel);
+    let shows: [(&str, Show); 4] = [
+        ("nothing", |m| m.clear_selection()),
+        ("a texture", |m| m.select_item("architecture/plain.png")),
+        ("several", |m| m.select_all_visible()),
+        ("the JSON editor", |m| m.open_json_editor()),
+    ];
+    for (what, show) in shows {
+        m(&mut h, &show);
+        assert!(room(&h) >= 239.0, "{what} has {} px", room(&h));
+    }
+    select(&mut h, FULL);
+    assert!(h.state().0.review.is_some(), "premise: Review is open");
+    assert!(room(&h) >= 239.0, "the set has {} px", room(&h));
+    // The reasons take two lines at most, and the link counts the ones they leave out.
+    let left = centre(&h).min.x;
+    let first = header_at(&h, "Not ready:", left).expect("the status line");
+    let reasons: Vec<Rect> = h
+        .query_all_by_label_contains("— go to the fix")
+        .map(|n| n.rect())
+        .collect();
+    let m = &h.state().0;
+    let views = sdc_gui::model::sets::views(m);
+    let key = &views.iter().find(|v| v.id == FULL).unwrap().key;
+    let all = sdc_gui::model::bottom::set_reasons(m, key).len();
+    let more = header_at(
+        &h,
+        &format!("+{} more in Problems", all - reasons.len()),
+        left,
+    );
+    let more = more.expect("the link to the rest");
+    assert!(!reasons.is_empty() && reasons.len() < all);
+    for r in reasons.iter().chain([&more]) {
+        assert!(r.max.y <= first.min.y + 48.0, "{r:?} under {first:?}");
+    }
+    // The last control of the editor is reached with the wheel and takes a click.
+    let last = "Advanced TruePBR settings";
+    let (at, bottom) = (centre(&h), panel(&h.ctx, "bottom").top());
+    let over = egui::pos2(at.center().x, bottom - 40.0);
+    let top = reasons.iter().map(|r| r.max.y).fold(0.0, f32::max);
+    wheel_to(&mut h, over, (top, bottom), last, |h| {
+        header_at(h, last, at.min.x)
+    });
+    let pos = header_at(&h, last, at.min.x).unwrap().center();
+    assert!(header_at(&h, "Smooth angle", at.min.x).is_none(), "premise");
+    click_at(&mut h, pos);
+    h.run_steps(20);
+    let open = header_at(&h, "Smooth angle", at.min.x).is_some();
+    assert!(open, "the click opened {last}");
+    h.set_size(window(960.0, 1000.0));
+    h.run_steps(4);
+    let height = panel(&h.ctx, "bottom").height();
+    assert!((height - 420.0).abs() <= 1.0, "the chosen height: {height}");
 }

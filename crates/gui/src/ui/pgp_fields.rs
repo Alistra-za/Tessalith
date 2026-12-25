@@ -537,6 +537,10 @@ pub(crate) fn disabled_reason(k: &KeySpec, c: &Ctx) -> Option<String> {
 
 /// The room a wrapping control leaves for its row's reset, set or not, so a reset that comes moves nothing.
 const RESET_W: f32 = 48.0;
+/// The room a label leaves for its row's control: the widest that doesn't wrap, "not set | on | off".
+const CONTROL_W: f32 = 100.0;
+/// With less room than this (a 3D settings window dragged narrow) a label stays on one line and its card scrolls.
+const LABEL_LEAST: f32 = 100.0;
 
 /// One row: label, control, and reset, up to `right`. A disabled control says why on hover.
 fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, right: f32, edits: &mut Vec<Edit>) {
@@ -548,7 +552,22 @@ fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, right: f32, edits: &mut Vec<Edit
         // The checkbox carries the label, so the label is the clickable part.
         ui.label("");
     } else {
-        let r = ui.label(k.label);
+        // Note RI4: in the narrowest cards the longest labels wrap.
+        let least = CONTROL_W + RESET_W + 2.0 * ui.spacing().item_spacing.x;
+        let room = right - ui.cursor().left() - least;
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let w = super::paint_cached(ui.ctx(), super::font_key(ui, &font).with(k.label), || {
+            super::text_width(ui, k.label, &font)
+        });
+        let r = if w > room && room >= LABEL_LEAST {
+            ui.vertical(|ui| {
+                ui.set_max_width(room);
+                ui.label(k.label)
+            })
+            .inner
+        } else {
+            ui.label(k.label)
+        };
         match label_hover(k.key) {
             Some(t) => r.on_hover_text(t),
             None => r.on_hover_text(k.key),
@@ -560,13 +579,18 @@ fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, right: f32, edits: &mut Vec<Edit
             // An unset value shows what applies, greyed.
             ui.style_mut().visuals.override_text_color = Some(ui.visuals().weak_text_color());
         }
-        let field = if matches!(k.kind, KeyKind::Rgb | KeyKind::Rgba) {
+        let colour = matches!(k.kind, KeyKind::Rgb | KeyKind::Rgba);
+        let field = if colour || matches!(k.kind, KeyKind::Number(_)) {
             // Note RI4. A Grid gives a cell the width it had last frame, so the room is measured here; and it centres the
-            // first line, so the lines start in a column of their own.
+            // first line, so the lines (a colour's, a number's note under it) start in a column of their own.
             ui.vertical(|ui| {
-                ui.set_max_width(right - RESET_W - ui.max_rect().left());
-                ui.horizontal_wrapped(|ui| control(ui, k, own.cloned(), c, edits))
-                    .inner
+                ui.set_max_width((right - RESET_W - ui.max_rect().left()).max(CONTROL_W));
+                if colour {
+                    ui.horizontal_wrapped(|ui| control(ui, k, own.cloned(), c, edits))
+                        .inner
+                } else {
+                    control(ui, k, own.cloned(), c, edits)
+                }
             })
             .inner
         } else {
@@ -701,6 +725,19 @@ pub(crate) fn control(
                 // No default to show: say so rather than a 0.0 that looks like one.
                 drag = drag.custom_formatter(|_, _| "not set".to_string());
             }
+            // Under the box in a column (the set editor's rows), beside it in a line (the JSON editor's pill).
+            let below = ui.layout().is_vertical();
+            let stored_outside = stored.is_some_and(|s| range.clamp(s) != s);
+            let note = |ui: &mut egui::Ui| {
+                // `Any` has no note and never clamps.
+                if (typed_outside.get() || stored_outside) && !range.note().is_empty() {
+                    ui.label(
+                        egui::RichText::new(range.note())
+                            .small()
+                            .color(ui.visuals().warn_fg_color),
+                    );
+                }
+            };
             let r = ui
                 .horizontal(|ui| {
                     let r = super::name_input(ui.add(drag), k.label);
@@ -709,19 +746,16 @@ pub(crate) fn control(
                         None if unset_unknown => r.on_hover_text(UNSET_HOVER),
                         None => r,
                     };
-                    let stored_outside = stored.is_some_and(|s| range.clamp(s) != s);
-                    // `Any` has no note and never clamps.
-                    if (typed_outside.get() || stored_outside) && !range.note().is_empty() {
-                        ui.label(
-                            egui::RichText::new(range.note())
-                                .small()
-                                .color(ui.visuals().warn_fg_color),
-                        );
+                    if !below {
+                        note(ui);
                     }
                     mesh_button(ui, k, edits);
                     r
                 })
                 .inner;
+            if below {
+                note(ui);
+            }
             // An equal value is no edit: `SetsDoc::set_value` marks the project dirty even then.
             if r.changed() && stored != Some(x) {
                 edits.push((key, Some(json!(x))));
@@ -769,6 +803,18 @@ pub(crate) fn control(
                 .unwrap_or([0.0; 3]);
             let mut changed = false;
             let wrap = ui.layout().main_wrap;
+            // A letter and its box at its highest number.
+            let pair = wrap.then(|| {
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let key = super::font_key(ui, &font).with("rgb-pair");
+                let [letter, number] = super::paint_cached(ui.ctx(), key, || {
+                    let w = |t: &str| super::text_width(ui, t, &font);
+                    [w("R").max(w("G")).max(w("B")), w(&format!("{RGB_MAX:.3}"))]
+                });
+                let s = ui.spacing();
+                let number = (number + 2.0 * s.button_padding.x).max(s.interact_size.x);
+                letter + s.item_spacing.x + number
+            });
             let mut fields = |ui: &mut egui::Ui| {
                 // Swatch + hex (AG2) show the colour clamped to 1.0; only a change made through them writes, as
                 // 0-1 values, so a stored 1.25 survives opening the picker.
@@ -782,16 +828,9 @@ pub(crate) fn control(
                     .into_iter()
                     .enumerate()
                 {
-                    // The letter goes to the next line with its box, as wide as its highest number.
-                    if wrap {
-                        let font = egui::TextStyle::Body.resolve(ui.style());
-                        let number = super::text_width(ui, &format!("{RGB_MAX:.3}"), &font);
-                        let s = ui.spacing();
-                        let number = (number + 2.0 * s.button_padding.x).max(s.interact_size.x);
-                        let pair = super::text_width(ui, l, &font) + s.item_spacing.x + number;
-                        if ui.available_size_before_wrap().x < pair {
-                            ui.end_row();
-                        }
+                    // The letter goes to the next line with its box.
+                    if pair.is_some_and(|w| ui.available_size_before_wrap().x < w) {
+                        ui.end_row();
                     }
                     ui.label(l);
                     let r = ui.add(
@@ -889,7 +928,7 @@ fn alpha_reset(ui: &mut egui::Ui, c: &Ctx, key: &str, edits: &mut Vec<Edit>) {
     }
 }
 
-/// A key whose stored value is not a whole number in range says so beside its control.
+/// A key whose stored value is not a whole number in range says so, on lines of its own under its controls (Note RI4).
 fn alpha_invalid_note(ui: &mut egui::Ui, c: &Ctx, key: &str, max: u32, valid: bool) {
     if let Some(v) = c.own.get(key).filter(|_| !valid) {
         ui.label(
@@ -944,8 +983,8 @@ fn alpha_section(ui: &mut egui::Ui, c: &Ctx, edits: &mut Vec<Edit>) {
                         edits.push(("alphaprop_flags".into(), on.then_some(json!(DEFAULT_FLAGS))));
                     }
                     alpha_reset(ui, c, "alphaprop_flags", edits);
-                    alpha_invalid_note(ui, c, "alphaprop_flags", 65535, cur.is_some());
                 });
+                alpha_invalid_note(ui, c, "alphaprop_flags", 65535, cur.is_some());
                 ui.add_enabled_ui(flags_set, |ui| {
                     let f = AlphaFlags::from_raw(cur.unwrap_or(DEFAULT_FLAGS));
                     alpha_flag_controls(ui, c, f, edits);
@@ -972,8 +1011,8 @@ fn alpha_section(ui: &mut egui::Ui, c: &Ctx, edits: &mut Vec<Edit>) {
                         }
                     });
                     alpha_reset(ui, c, "alphaprop_thresh", edits);
-                    alpha_invalid_note(ui, c, "alphaprop_thresh", 255, thresh.is_some());
                 });
+                alpha_invalid_note(ui, c, "alphaprop_thresh", 255, thresh.is_some());
                 ui.horizontal(|ui| {
                     let mut create = flag("alphaprop_create");
                     if ui
