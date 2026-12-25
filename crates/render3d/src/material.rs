@@ -102,7 +102,8 @@ pub fn projected_uv_params_3(l: &ProjectedLayer) -> [f32; 4] {
 }
 
 /// The layer's constants as the capture shows them (mato-capture-results.md). `ProjectedUVParams.z` is the noise
-/// UV scale's inverse, 0 when the scale is not positive. PBR only: `MaterialObjectRGBScale`, `ParallaxOccData`
+/// UV scale's inverse, 0 when the scale is not positive. An ordinary shape gets the PBR values in `MaterialObject`
+/// (CS 2, `PBR_MATO`). PBR only: `MaterialObjectRGBScale`, `ParallaxOccData`
 /// (roughness, specular level) and, with glint, `SparkleParams` and `PBRFlags` |= ProjectedGlint (ORed into what
 /// `write_pbr` wrote). Fields a layout lacks are skipped (`CbWriter::set`). `model`: the shape's NIF transform, for
 /// `TextureProj` row 2.
@@ -126,7 +127,21 @@ pub fn write_projected(w: &mut CbWriter, l: &ProjectedLayer, pbr: bool, model: &
             0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, up[0], up[1], up[2], 0.0,
         ],
     );
+    let glint = l.glint.as_ref().map(|g| {
+        [
+            g.screen_space_scale,
+            40.0 - g.log_microfacet_density,
+            g.microfacet_roughness,
+            g.density_randomization,
+        ]
+    });
     if !pbr {
+        // The `MaterialObject` cbuffer of PBR_MATO.
+        w.set("ProjectedColorScale", &l.base_color_scale);
+        w.set("ProjectedRoughness", &[l.roughness]);
+        w.set("ProjectedSpecularLevel", &[l.specular_level]);
+        w.set_u32("ProjectedGlintEnabled", &[glint.is_some() as u32]);
+        w.set("ProjectedGlintParameters", &glint.unwrap_or_default());
         return;
     }
     w.set("MaterialObjectRGBScale", &l.base_color_scale);
@@ -134,16 +149,8 @@ pub fn write_projected(w: &mut CbWriter, l: &ProjectedLayer, pbr: bool, model: &
         "ParallaxOccData",
         &[l.roughness, l.specular_level, 0.0, 0.0],
     );
-    if let Some(g) = &l.glint {
-        w.set(
-            "SparkleParams",
-            &[
-                g.screen_space_scale,
-                40.0 - g.log_microfacet_density,
-                g.microfacet_roughness,
-                g.density_randomization,
-            ],
-        );
+    if let Some(g) = glint {
+        w.set("SparkleParams", &g);
         w.or_u32("PBRFlags", PBR_PROJECTED_GLINT);
     }
 }
