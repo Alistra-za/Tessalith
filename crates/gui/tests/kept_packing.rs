@@ -614,3 +614,150 @@ fn the_types_from_before_keep_their_comments() {
         assert_eq!(p.auto_skin().len(), 3 + usize::from(s.is_some()), "{now}");
     }
 }
+
+/// Notes PV and PY7: two sets that hold each other's roughness, with unusable text under one of their packed names. It
+/// refuses the switch of the set it is named after and stays; the other set's switch goes through and leaves it alone.
+#[test]
+fn unusable_text_under_a_swapped_sets_own_key_refuses_its_switch_alone() {
+    const SETS: [&str; 2] = ["south/old_ear", "north/ear"];
+    for (sfx, text, field) in [
+        ("rmaos", "packing.fill.ao = \"x\" # mine", "packing.fill.ao"),
+        ("rfaos", "packing.fill.ao = \"x\" # mine", "packing.fill.ao"),
+        (
+            "rfaos",
+            "packing.recipe = \"rfoas\" # mine",
+            "packing.recipe",
+        ),
+    ] {
+        for (of, other) in [(0, 1), (1, 0)] {
+            let (own, other) = (SETS[of], SETS[other]);
+            let d = tempfile::tempdir().unwrap();
+            let files: Vec<String> = (SETS.iter())
+                .flat_map(|s| [format!("{s}.png"), format!("{s}_roughness.png")])
+                .collect();
+            let files: Vec<&str> = files.iter().map(String::as_str).collect();
+            let typed = SETS.map(|s| format!("[files.\"{s}.png\"]\nsubtype = \"pbr_albedo\"\n"));
+            let toml = format!("{}[files.\"{own}_{sfx}\"]\n{text}\n", typed.concat());
+            let mut m = support::textures_fixture(d.path(), &files, &toml);
+            m.edit_docs("t", None, true, |_, s| {
+                s.add_member(SETS[0], "north/ear_roughness.png");
+                s.add_member(SETS[1], "south/old_ear_roughness.png");
+            });
+            idle(&mut m);
+            for s in SETS {
+                assert!(m.item(&format!("{s}_rmaos")).is_some(), "premise: {s}");
+            }
+            let place = format!("files.{own}_{sfx}.{field}");
+            let skipped = skipped_paths(&m);
+            assert_eq!(skipped.len(), 1, "premise");
+            assert_eq!(skipped[0].join("."), place, "premise");
+            let before = both(&m);
+            let skin = json!(Subtype::SkinAlbedo);
+            m.set_field(&format!("{own}.png"), "subtype", skin.clone());
+            assert_eq!(both(&m), before, "{place}");
+            let said = last_message(&m);
+            assert!(said.contains(&format!("\"{place}\"")), "{place}: {said}");
+            if field != "packing.recipe" {
+                let why = m.set_packing_recipe(&format!("{own}_rmaos"), PackRecipe::Rfaos);
+                assert!(why.as_ref().is_some_and(|w| w.contains(&place)), "{why:?}");
+                assert_eq!(both(&m), before, "{place}");
+            }
+
+            m.set_field(&format!("{other}.png"), "subtype", skin);
+            idle(&mut m);
+            assert!(m.item(&format!("{other}_rfaos")).is_some(), "{place}");
+            assert!(m.item(&format!("{own}_rmaos")).is_some(), "{place}");
+            assert!(text_of(&m).contains(text), "{}", text_of(&m));
+        }
+    }
+}
+
+/// A helper's list in the entry without its extension, beside an entry under its full name that holds another setting.
+/// Catches the list read from one of them alone: a channel edit then drops the target that didn't land.
+#[test]
+fn a_channel_edit_keeps_the_list_of_a_helper_with_two_entries() {
+    let d = tempfile::tempdir().unwrap();
+    let stem = ROUGH.strip_suffix(".png").unwrap();
+    let more = format!("[files.\"{stem}\"]\nhelper.fills = [\"rmaos.r\", \"cnr.a\"]\n[files.\"{ROUGH}\"]\nhelper.invert = true\n");
+    let mut m = zinc_of(d.path(), &ENDS, &typed("pbr_albedo", &more));
+    let before = both(&m);
+    m.set_channel_helper(RMAOS, 0, None);
+    idle(&mut m);
+    let p = m.project.as_ref().unwrap();
+    let list = p.effective_value(ROUGH, "helper.fills");
+    assert_eq!(list, Some(json!(["cnr.a"])), "{}", text_of(&m));
+    let invert = p.effective_value(ROUGH, "helper.invert");
+    assert_eq!(invert, Some(json!(true)));
+    m.undo();
+    idle(&mut m);
+    assert_eq!(both(&m), before);
+}
+
+/// The same where the map's own set was refused for its `[files]` key, so the map has no helper report (Note PY7).
+#[test]
+fn a_channel_edit_names_the_unusable_list_of_a_refused_packs_map() {
+    const LENT: &str = "maps/stone_roughness.png";
+    let d = tempfile::tempdir().unwrap();
+    let toml = format!("[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"{LENT}\"]\nhelper.fills = [\"rmaos.r\", \"?\"] # mine\n");
+    let files = [
+        "src/rock.png",
+        "src/rock_roughness.png",
+        "src/other.png",
+        LENT,
+        "c/slab.png",
+        "c/slab_ao.png",
+    ];
+    let mut m = support::textures_fixture(d.path(), &files, &toml);
+    m.edit_docs("t", None, true, |_, s| {
+        s.add_member("b/rock", LENT);
+        s.add_share("c/slab", LENT);
+    });
+    idle(&mut m);
+    let lent = m.item(LENT).expect("the map");
+    assert!(lent.helper.is_none(), "premise: {:?}", lent.status);
+    let job = m.item("c/slab_rmaos").unwrap().job.as_ref().unwrap();
+    let from = &job.pack.as_ref().unwrap().channels[0];
+    assert!(
+        matches!(from, engine::pack::ChannelSource::Source { path, .. } if path.ends_with(LENT)),
+        "premise: {from:?}"
+    );
+    let before = both(&m);
+    for pick in [Some("c/slab_ao.png"), None] {
+        m.set_channel_helper("c/slab_rmaos", 0, pick);
+        assert_eq!(both(&m), before, "{pick:?}");
+        let said = last_message(&m);
+        assert!(
+            said.contains(&format!("files.{LENT}.helper.fills")),
+            "{said}"
+        );
+    }
+}
+
+/// A borrowed map feeds a channel on its suggestion, because its own list can't be used and its own set packs nothing.
+/// Catches another source, or none, picked over that list without a word.
+#[test]
+fn a_channel_edit_names_the_unusable_list_of_a_borrowed_map() {
+    const LENT: &str = "a/rock_roughness.png";
+    let d = tempfile::tempdir().unwrap();
+    let toml = format!("[files.\"a/rock_rmaos\"]\npacking.enabled = false\n[files.\"{LENT}\"]\nhelper.fills = [\"rmaos.r\", \"?\"] # mine\n");
+    let files = ["a/rock.png", LENT, "b/stone.png", "b/stone_ao.png"];
+    let mut m = support::textures_fixture(d.path(), &files, &toml);
+    m.edit_docs("t", None, true, |_, s| s.add_share("b/stone", LENT));
+    idle(&mut m);
+    let job = m.item("b/stone_rmaos").unwrap().job.as_ref().unwrap();
+    let from = &job.pack.as_ref().unwrap().channels[0];
+    assert!(
+        matches!(from, engine::pack::ChannelSource::Source { path, .. } if path.ends_with(LENT)),
+        "premise: {from:?}"
+    );
+    let before = both(&m);
+    for pick in [Some("b/stone_ao.png"), None] {
+        m.set_channel_helper("b/stone_rmaos", 0, pick);
+        assert_eq!(both(&m), before, "{pick:?}");
+        let said = last_message(&m);
+        assert!(
+            said.contains(&format!("files.{LENT}.helper.fills")),
+            "{said}"
+        );
+    }
+}

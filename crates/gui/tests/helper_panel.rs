@@ -1814,3 +1814,53 @@ fn the_reset_all_question_names_what_a_packed_normal_keeps() {
         h.get_by_label_contains("acknowledged warnings are kept");
     }
 }
+
+/// Note PY: a stored target reads under the name of the output the set packs, and so does what an edit writes. Green is
+/// another map there, so it keeps its name and its reason. Catches the stored name shown, offered a second time or left
+/// behind by the ✕.
+#[test]
+fn a_target_under_the_other_name_reads_as_the_packed_output() {
+    use engine::shader::Shader;
+    const ROUGH: &str = "x_roughness.png";
+    let d = tempfile::tempdir().unwrap();
+    let toml =
+        "[files.\"x_roughness.png\"]\nhelper.fills = [\"rmaos.r\", \"rfaos.r\", \"rmaos.g\"]\n";
+    let files = ["x.png", ROUGH, "x_ao.png"];
+    let mut m = support::flat_fixture(d.path(), &files, toml);
+    m.set_shader("x", Some(Shader::AdvancedSkin));
+    idle(&mut m);
+    assert!(m.item("x_rfaos").is_some(), "premise: it packs _rfaos");
+    let mut h = app(m, ROUGH);
+    let count = |h: &H, name: &str| h.query_all_by_role_and_label(Role::Button, name).count();
+    assert_eq!(count(&h, "Stop filling RFAOS R"), 1);
+    assert_eq!(count(&h, "Stop filling RMAOS R"), 0);
+    assert_eq!(count(&h, "Stop filling RMAOS G"), 1);
+    assert!(h.query_all_by_label_contains("RFAOS R  x_rfaos").count() >= 1);
+    assert!(h
+        .query_by_label_contains("Skipped RMAOS G: the set packs _rfaos, whose G is fuzz")
+        .is_some());
+    let below = irect(&h, Role::ComboBox, "Add fill target").max.y;
+    h.get_by_role_and_label(Role::ComboBox, "Add fill target")
+        .click();
+    h.run();
+    let offered = |name: &str| {
+        h.query_all_by_role_and_label(Role::Button, name)
+            .any(|n| n.rect().min.y >= below - 1.0)
+    };
+    assert!(offered("RFAOS A  x_rfaos"), "premise: the list is open");
+    assert!(!offered("RFAOS R  x_rfaos"), "R is filled");
+    h.key_press(egui::Key::Escape);
+    h.run();
+
+    let before = toml_text(&h);
+    click(&mut h, "Stop filling RFAOS R");
+    assert_eq!(value(&h, ROUGH, "helper.fills"), Some(json!(["rmaos.g"])));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    settle(&mut h);
+    assert_eq!(toml_text(&h), before);
+    pick(&mut h, "Add fill target", "RFAOS A  x_rfaos");
+    assert_eq!(
+        value(&h, ROUGH, "helper.fills"),
+        Some(json!(["rfaos.r", "rmaos.g", "rfaos.a"]))
+    );
+}

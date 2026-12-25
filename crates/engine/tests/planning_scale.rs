@@ -60,6 +60,8 @@ fn job(f: &InputFile, set: &str, subtype: Subtype, status: JobStatus) -> Resolve
         derive: None,
         cube: None,
         fill: None,
+        named: None,
+        entries: vec![],
         unknown_suffix: false,
         format_from_preset: false,
         bc1_alpha_before_storage: None,

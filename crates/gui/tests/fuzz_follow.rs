@@ -1430,6 +1430,11 @@ fn the_recipe_key_is_read_in_the_diffuses_folder() {
             "[files.\"m/sub/stone_rfaos\".packing]\nrecipe = \"rfaos\"\n",
             false,
         ),
+        // Note PY7: the key follows the name the diffuse is read under.
+        (
+            "[inputs.\"m/sub/stone.png\"]\nas = \"m/sub/slab.png\"\n[inputs.\"m/sub/stone_roughness.png\"]\nas = \"m/sub/slab_roughness.png\"\n[inputs.\"m/sub/stone_fuzz.png\"]\nas = \"m/sub/slab_fuzz.png\"\n[files.\"m/sub/slab_rfaos\".packing]\nrecipe = \"rfaos\"\n",
+            false,
+        ),
     ] {
         let d = tempfile::tempdir().unwrap();
         let sub = d.path().join("m/sub");

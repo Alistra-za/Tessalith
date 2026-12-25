@@ -211,6 +211,10 @@ pub const ALSO_ONLY: &str = "read only by Also export as (Vanilla / Complex mate
 /// The PACK-UNUSED-INPUT reason of a helper with `helper.fills = []`.
 const NO_FILLS: &str = "helper.fills is empty: not used";
 
+/// Why green under the other name is refused (Note PY3).
+const GREEN_IS_FUZZ: &str = "the set packs _rfaos, whose G is fuzz, not metallic; use rfaos.g for fuzz, or set the packing recipe to rmaos for metallic";
+const GREEN_IS_METALLIC: &str = "the set packs _rmaos, whose G is metallic, not fuzz; use rmaos.g for metallic, or pick the Advanced Skin shader for fuzz";
+
 /// Why a raw map of `role` takes part in no recipe of `target` (DECISIONS Note M2); `complex` is a vanilla set
 /// that packs the complex `_m` (Note AZ).
 fn unused_reason(
@@ -304,7 +308,8 @@ pub(crate) fn slot_of(kind: RecipeKind, ch: usize) -> Option<Slot> {
 /// [`recipes_for_with`] with each raw input's hand-set `helper.*` selectors (DECISIONS Note DY; empty = today).
 /// An input with `helper.fills` takes no suggested slot (the next file of its role may, M13) and fills the packed
 /// channels it names, creating that recipe when the set would build none; among inputs naming one channel the first
-/// by path wins. `helper.read` and `helper.invert` apply wherever an input lands, suggested or hand-set.
+/// by path wins. `helper.read` and `helper.invert` apply wherever an input lands, suggested or hand-set. On cs an
+/// `rmaos` and an `rfaos` target of R, B or A are the same (Note PY1).
 pub fn recipes_for_sel(
     target: Target,
     raw: &[RawInput],
@@ -312,6 +317,29 @@ pub fn recipes_for_sel(
     complex: bool,
     sel: &BTreeMap<PathBuf, crate::helper::HelperSel>,
 ) -> (Vec<Recipe>, Vec<Unused>) {
+    let r = set_recipes(target, raw, pack_recipe, complex, sel, false);
+    (r.recipes, r.unused)
+}
+
+/// What [`set_recipes`] plans for one set.
+pub(crate) struct SetRecipes {
+    pub recipes: Vec<Recipe>,
+    pub unused: Vec<Unused>,
+    /// Each input's hand-set packed targets that got no channel, with the reason (Note PY4), whether another landed or
+    /// not.
+    pub skipped: Vec<(PathBuf, Vec<(crate::helper::FillTarget, String)>)>,
+}
+
+/// [`recipes_for_sel`], and with `as_written` a cs target fills only the output it names: how `chosen_recipe` finds the
+/// key of a written recipe (Note PY2).
+pub(crate) fn set_recipes(
+    target: Target,
+    raw: &[RawInput],
+    pack_recipe: PackRecipe,
+    complex: bool,
+    sel: &BTreeMap<PathBuf, crate::helper::HelperSel>,
+    as_written: bool,
+) -> SetRecipes {
     use crate::helper::FillTarget;
     use ChannelNeed::{MirrorR, Missing, Opaque};
     use RawMap::*;
@@ -391,29 +419,38 @@ pub fn recipes_for_sel(
             RecipeKind::Rmaos
         },
     );
+    let named = |t: &FillTarget| {
+        if target == Target::Cs && !as_written {
+            t.named_for(cs_pack.suffix())
+        } else {
+            *t
+        }
+    };
     // A hand-set target's recipe and channel; `Err(None)` for an alpha target (not packing's).
-    let packed_target = |t: &FillTarget| -> Result<(RecipeKind, usize), Option<String>> {
-        let FillTarget::Packed { suffix, channel } = *t else {
+    let packed_target = |t: FillTarget| -> Result<(RecipeKind, usize), Option<String>> {
+        let FillTarget::Packed { suffix, channel } = t else {
             return Err(None);
         };
         let kind = match (target, suffix) {
             (Target::Cs, "p") => Ok(RecipeKind::Parallax),
             (Target::Cs, "rmaos" | "rfaos") if suffix == cs_pack.suffix() => Ok(cs_pack),
-            (Target::Cs, "rmaos" | "rfaos") => Err(format!("the set packs _{}", cs_pack.suffix())),
+            (Target::Cs, "rmaos" | "rfaos") if cs_pack == RecipeKind::Rfaos => {
+                Err(GREEN_IS_FUZZ.into())
+            }
+            (Target::Cs, "rmaos" | "rfaos") => Err(GREEN_IS_METALLIC.into()),
             (Target::Vanilla, "m") if complex => Ok(RecipeKind::CpmM),
             (Target::Vanilla, "m") if channel == 0 => Ok(RecipeKind::VanillaM),
             (Target::Vanilla, "m") => Err("the env-mask _m has only R".into()),
             (Target::Cs, _) => Err(format!("the cs target packs no _{suffix}")),
             (Target::Vanilla, _) => Err(format!("the vanilla target packs no _{suffix}")),
         };
-        kind.map(|k| (k, usize::from(channel)))
-            .map_err(|e| Some(format!("{}: {e}", t.id())))
+        kind.map(|k| (k, usize::from(channel))).map_err(Some)
     };
     // Recipes a hand-set fill builds even when the set's suggested sources start none.
     let forced: BTreeSet<RecipeKind> = hand
         .iter()
         .flat_map(|(_, fills)| fills.iter())
-        .filter_map(|t| packed_target(t).ok().map(|(k, _)| k))
+        .filter_map(|t| packed_target(named(t)).ok().map(|(k, _)| k))
         .collect();
     let mut recipes = vec![];
     match target {
@@ -532,30 +569,39 @@ pub fn recipes_for_sel(
     // Hand-set fills, in path order: an assigned source replaces what the channel holds (DECISIONS Note DY).
     let mut winner: BTreeMap<(RecipeKind, usize), &Path> = BTreeMap::new();
     let mut displaced: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut skipped = vec![];
     for (r, fills) in &hand {
         let mut landed = false;
-        let mut why = vec![];
-        for t in fills.iter() {
+        // Each target, what joins its id to the reason in the unused message, and the reason.
+        let mut why: Vec<(FillTarget, &str, String)> = vec![];
+        // The list can name a channel twice (Note PY1). A bit for each channel of each recipe.
+        let mut asked = 0u32;
+        for t in fills.iter().map(named) {
             let (kind, ch) = match packed_target(t) {
                 Ok(k) => k,
                 Err(None) => continue,
                 Err(Some(e)) => {
-                    why.push(e);
+                    why.push((t, ": ", e));
                     continue;
                 }
             };
+            let bit = 1 << (kind as u32 * 4 + ch as u32);
+            if asked & bit != 0 {
+                continue;
+            }
+            asked |= bit;
             if let Some(w) = winner.get(&(kind, ch)) {
-                why.push(format!("{} is filled by {}", t.id(), file_name(w)));
+                why.push((t, " is ", format!("filled by {}", file_name(w))));
                 continue;
             }
             let Some(recipe) = recipes.iter_mut().find(|x| x.kind == kind) else {
-                why.push(format!("{}: no _{} is planned", t.id(), kind.suffix()));
+                why.push((t, ": ", format!("no _{} is planned", kind.suffix())));
                 continue;
             };
             // A hand-set role that took this slot is assigned too: the first by path keeps it (Ruling 8).
             if let ChannelNeed::Source { path: held, .. } = &recipe.channels[ch] {
                 if assigned(held) && *held < r.path {
-                    why.push(format!("{} is filled by {}", t.id(), file_name(held)));
+                    why.push((t, " is ", format!("filled by {}", file_name(held))));
                     continue;
                 }
             }
@@ -580,18 +626,20 @@ pub fn recipes_for_sel(
             landed = true;
         }
         if !landed {
-            let reason = why.into_iter().next().unwrap_or_else(|| {
-                if fills.is_empty() {
-                    NO_FILLS.into()
-                } else {
-                    "helper.fills names no packed channel".into()
-                }
-            });
+            let reason = match why.first() {
+                Some((t, joint, e)) => format!("{}{joint}{e}", t.id()),
+                None if fills.is_empty() => NO_FILLS.into(),
+                None => "helper.fills names no packed channel".into(),
+            };
             unused.push(Unused {
                 path: r.path.clone(),
                 role: r.role,
                 reason,
             });
+        }
+        if !why.is_empty() {
+            let why = why.into_iter().map(|(t, _, e)| (t, e)).collect();
+            skipped.push((r.path.clone(), why));
         }
     }
     // `helper.read` and `helper.invert` apply wherever a selected source landed.
@@ -630,7 +678,11 @@ pub fn recipes_for_sel(
         }
     }
     unused.sort_by(|a, b| a.path.cmp(&b.path));
-    (recipes, unused)
+    SetRecipes {
+        recipes,
+        unused,
+        skipped,
+    }
 }
 
 /// The suffixes a set's recipes would add (spec §6.4 "Set membership", DECISIONS Note M7), from the raw roles

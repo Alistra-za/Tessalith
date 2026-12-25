@@ -112,15 +112,15 @@ slot4 = "textures/b/cape_p.dds""#,
             && p.output.ends_with("textures/e/cape_p.dds")),
         "{producers:?}"
     );
-    let pack = "textures/a/cape_p".to_owned();
-    assert!(cape_view(&m, A).members.contains(&pack));
-    assert!(!v.members.contains(&pack));
-    assert_eq!(v.filled.get(&4).map(String::as_str), Some(B));
+    // Note PY7: each set's pack is its own item, so the set shows its own file and the record fills nothing.
+    let pack = "textures/e/cape_p".to_owned();
+    assert!(!cape_view(&m, A).members.contains(&pack));
+    assert!(v.members.contains(&pack));
+    assert_eq!(v.filled.get(&4), None);
     assert!(
-        matches!(v.slots.get(&SlotKind::Height), Some(SlotFill::Borrowed { from, item })
-        if from == B && item == "textures/b/cape_p.png")
+        matches!(v.slots.get(&SlotKind::Height), Some(SlotFill::Own { item }) if *item == pack)
     );
-    assert!(unused_rows(&m).is_empty(), "TXST fill");
+    assert!(unused_rows(&m).is_empty(), "no borrow");
 
     let dir = tempfile::tempdir().unwrap();
     let mut m = cape_project(

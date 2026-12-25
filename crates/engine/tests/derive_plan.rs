@@ -985,6 +985,46 @@ fn one_terminal_event_each(mode: DeriveMode) {
     }
 }
 
+/// Note PY7: the files of a derived set belong to it, also when a map shared from another set comes first by path.
+#[test]
+fn a_derived_set_with_a_shared_map_keeps_its_own_key() {
+    let d = tempfile::tempdir().unwrap();
+    let (inp, out) = (d.path().join("in"), d.path().join("out"));
+    let px = [120, 120, 120, 255];
+    for f in [
+        "a/rock.png",
+        "a/rock_ao.png",
+        "textures/pbr/c/slab.png",
+        "textures/pbr/c/slab_roughness.png",
+    ] {
+        png(&inp.join(f), 16, 16, px);
+    }
+    png(
+        &inp.join("textures/pbr/c/slab_n.png"),
+        16,
+        16,
+        [128, 128, 255, 255],
+    );
+    let share = engine::sets::SetEdit::Share {
+        file: "a/rock_ao.png".into(),
+        to: "textures/pbr/c/slab".into(),
+    };
+    for mode in [DeriveMode::Vanilla, DeriveMode::Cm] {
+        let (p, _) = cs_then(mode, &inp, &out, |r, _| r.set_edits = vec![share.clone()]);
+        let of_slab = |j: &&ResolvedJob| j.derive.is_some() && slash(&j.input).contains("/c/");
+        let derived: Vec<_> = p.jobs.iter().filter(of_slab).collect();
+        assert!(!derived.is_empty(), "{mode:?}: {:?}", p.skipped);
+        for j in derived {
+            assert!(
+                j.set_key.ends_with("c/slab"),
+                "{mode:?}: {} {:?}",
+                j.set_key,
+                j.output
+            );
+        }
+    }
+}
+
 /// Review M1: DERIVE-NO-ALBEDO is a note on the `_n` under Vanilla, only with a CM diffuse under CM, and a skip
 /// for a set with no albedo and no `_n`.
 #[test]

@@ -15,7 +15,7 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 
 | Code | Severity | Meaning | Fix |
 |---|---|---|---|
-| `IN-DUPLICATE` | blocking | Two inputs would write one output (two raw maps of one name write nothing, so they don't count), or two outputs land on one path (for example two packed outputs after a raw map moved to another set). The first keeps the path. | Exclude or rename one, or change an output path. |
+| `IN-DUPLICATE` | blocking | Two inputs would write one output (two raw maps of one name write nothing, so they don't count), or two outputs land on one path (for example two packed outputs after a raw map moved to another set). The first keeps the path. Or two packed files read the settings under one `[files]` name. In a project whose sets you changed, one name is enough. | Exclude or rename one, or change an output path. For one `[files]` name, give one of the two another name with **Rename inputs** (`[inputs]`). |
 | `IN-DDS-SKIPPED` | info | A DDS input isn't re-encoded by default. | Use the source, or set `reencode = true`. |
 | `IN-PACKING-INPUT` | warning | A raw map isn't packed because its recipe is off (`packing.enabled = false`). | Enable packing, or give the file a type. |
 | `IN-GREEN-UNSTATED` | info | A plain `_normal`/`_nrm`/`_norm` doesn't state its green convention; it was converted as DirectX. | Set `channels.green_convention = "opengl"` if it is an OpenGL map. |

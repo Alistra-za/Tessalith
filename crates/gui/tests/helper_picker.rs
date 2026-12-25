@@ -441,3 +441,43 @@ fn a_hair_flows_target_reads_n_blue_and_alpha() {
     assert_eq!(fill_slot(t), Some(sdc_gui::model::sets::SlotKind::Normal));
     assert_eq!(target_file(h, t, m.helper_tails(h)), "x_n");
 }
+
+/// Note PY: the picker finds a stored target under the other name. Catches a second source left on the channel, and a
+/// value that never shows because the old target stays.
+#[test]
+fn the_picker_replaces_a_target_under_the_other_name() {
+    const RFAOS: &str = "x_rfaos";
+    let (rough, mask) = ("x_roughness.png", "x_zmask.png");
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[files.\"x_roughness.png\"]\nhelper.fills = [\"rmaos.r\", \"rmaos.a\"]\n[files.\"x_zmask.png\"]\nhelper.role = \"roughness\"\n";
+    let mut m = support::flat_fixture(d.path(), &["x.png", rough, "x_ao.png", mask], toml);
+    m.set_shader("x", Some(engine::shader::Shader::AdvancedSkin));
+    idle(&mut m);
+    let from = |m: &AppModel, c: usize| {
+        let pk = m.item(RFAOS)?.job.as_ref()?.pack.as_ref()?;
+        match &pk.channels[c] {
+            ChannelSource::Source { path, .. } => {
+                Some(path.file_name()?.to_string_lossy().into_owned())
+            }
+            _ => None,
+        }
+    };
+    let list = |m: &AppModel, k: &str| m.project.as_ref().unwrap().file_value(k, "helper.fills");
+    let text = |m: &AppModel| m.project.as_ref().unwrap().text();
+    let before = text(&m);
+    assert_eq!(from(&m, 0).as_deref(), Some(rough));
+    m.set_channel_helper(RFAOS, 0, Some(mask));
+    idle(&mut m);
+    assert_eq!(from(&m, 0).as_deref(), Some(mask));
+    assert_eq!(list(&m, rough), Some(json!(["rfaos.a"])));
+    assert_eq!(list(&m, mask), Some(json!(["rfaos.r"])));
+    assert_eq!(from(&m, 3).as_deref(), Some(rough));
+    m.undo();
+    idle(&mut m);
+    assert_eq!(text(&m), before);
+    m.set_channel_helper(RFAOS, 0, None);
+    idle(&mut m);
+    // The mask's own suggestion takes the channel once the fixed target is gone.
+    assert_eq!(list(&m, rough), Some(json!(["rfaos.a"])));
+    assert_eq!(from(&m, 0).as_deref(), Some(mask));
+}
