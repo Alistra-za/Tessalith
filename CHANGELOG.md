@@ -50,6 +50,7 @@
   - An edit of a project leaves other settings that can't be used as they are, with their comments, or says which one is in the way.
 - The bottom panel has one height for all its tabs, so it no longer jumps when you switch between Problems, Review, Messages and Files. A height you drag it to is kept after a restart.
 - **Show in Explorer** now selects a file whose path has a space. It opened Documents instead.
+- Files listed under **Not written** can be chosen for **Overwrite** while the export still runs. They are overwritten when it has ended, or not at all if it is cancelled, fails or the project changes; Messages says so then. **Undo** takes the choice back.
 
 ## 3.6.0
 

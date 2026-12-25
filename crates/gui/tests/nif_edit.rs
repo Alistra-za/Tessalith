@@ -21359,6 +21359,179 @@ fn with_no_project_a_nif_changed_since_listing_is_listed_with_its_new_hash() {
     assert_eq!(nif_rows_listed(&h), [(out_path, Some(sha256_hex(b"B")))]);
 }
 
+// ---- Note RD, fix round 2: a drawer approval belongs to its export press ----
+
+/// `review_app` with its NIF refused once and chosen for Overwrite in the list: Review is open and shows the row
+/// answered. `direct` is an answer given in Review itself before that. Returns the temp dirs, the app, the data path,
+/// the export path and the bytes the export writes.
+fn drawer_approved(
+    direct: Option<bool>,
+) -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    AppH,
+    String,
+    std::path::PathBuf,
+    Vec<u8>,
+) {
+    let (t, d, mut h) = review_app();
+    let (path, out_path, out) = nif_out(&h);
+    let hook = replaced_at_swap(&out_path, b"other");
+    export_from_review(&mut h);
+    drop(hook);
+    if let Some(overwrite) = direct {
+        h.state_mut().model.export_clicked();
+        h.run_steps(4);
+        let m = &mut h.state_mut().model;
+        m.answer_review_nif(&path, overwrite, sha(b"other"));
+        h.run_steps(4);
+        assert!(row_answer(&h).is_some(), "premise: Review's own answer");
+    }
+    overwrite_listed_nifs(&mut h);
+    frames_until(&mut h, |h| h.state().model.review.is_some());
+    assert_eq!(
+        row_answer(&h),
+        Some(GuardChoice::Overwrite),
+        "premise: Review shows what the waiting approval writes"
+    );
+    (t, d, h, path, out_path, out)
+}
+
+fn row_answer(h: &AppH) -> Option<GuardChoice> {
+    h.state().model.nif_review_rows()[0].answer
+}
+
+/// Frames until nothing runs or waits any more, the NIF edits after a run included.
+fn exports_end(h: &mut AppH) {
+    frames_until(h, |h| {
+        let m = &h.state().model;
+        m.export.running.is_none() && !m.export_queued()
+    });
+}
+
+/// The row asks, and no export was started by a press that meant to write the NIF.
+fn asks_again(h: &AppH, starts: u64) {
+    let m = &h.state().model;
+    assert!(m.review.is_some(), "Review stays or opens");
+    assert_eq!(row_answer(h), None);
+    assert!(!m.unanswered_overwrites().is_empty(), "the row asks");
+    assert_eq!(m.drawer_epoch, starts, "no export started");
+}
+
+/// The project's revision voids a waiting approval (LY8), its NIF part included.
+#[test]
+fn a_project_change_ends_a_drawer_approval_of_a_nif() {
+    let (_t, _d, mut h, _path, out_path, _out) = drawer_approved(None);
+    let starts = h.state().model.drawer_epoch;
+    h.state_mut().model.set_export_without_review(true);
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    exports_end(&mut h);
+    assert!(holds(&out_path, b"other"), "the file is not replaced");
+    asks_again(&h, starts);
+}
+
+/// Review's Export pressed twice while a scan read is out: the second press replaces the first and carries nothing.
+/// The rows drawn last still show the first press's approval when the read lands.
+#[test]
+fn a_second_review_press_carries_no_drawer_approval_of_a_nif() {
+    let (_t, _d, mut h, _path, out_path, _out) = drawer_approved(None);
+    let m = &mut h.state_mut().model;
+    let starts = m.drawer_epoch;
+    let _read = support::scan_read_pending(m);
+    m.export_from_review();
+    assert!(m.export_queued(), "guard: the first press waits");
+    m.export_from_review();
+    assert!(m.export_queued(), "guard: the second press waits");
+    // The read lands before the app hands over new rows.
+    let end = Instant::now() + Duration::from_secs(60);
+    while m.votes_pending() {
+        assert!(Instant::now() < end, "the scan read did not land");
+        m.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    exports_end(&mut h);
+    assert!(holds(&out_path, b"other"), "the file is not replaced");
+    asks_again(&h, starts);
+}
+
+/// Export this NIF is another Export click: it takes no approval that waits in Review, and asks as usual.
+#[test]
+fn export_this_nif_takes_no_drawer_approval() {
+    let (_t, _d, mut h, _path, out_path, _out) = drawer_approved(None);
+    let starts = h.state().model.drawer_epoch;
+    h.state_mut().meshes.request_quick_export();
+    h.run_steps(6);
+    assert!(holds(&out_path, b"other"), "the file is not replaced");
+    asks_again(&h, starts);
+}
+
+/// Note RD: pressed while an approved Review Export waits for a scan read, Export this NIF ends that export too, before
+/// the read that is already done can start it.
+#[test]
+fn export_this_nif_ends_a_waiting_review_export() {
+    let (_t, _d, mut h, _path, out_path, _out) = drawer_approved(None);
+    let m = &mut h.state_mut().model;
+    let starts = m.drawer_epoch;
+    let _read = support::scan_read_pending(m);
+    m.export_from_review();
+    assert!(m.export_queued(), "guard: the press waits");
+    h.state_mut().meshes.request_quick_export();
+    // The read ends on its worker meanwhile, so the next frame's poll delivers it.
+    std::thread::sleep(Duration::from_millis(500));
+    frames_until(&mut h, |h| !h.state().model.votes_pending());
+    exports_end(&mut h);
+    assert!(holds(&out_path, b"other"), "the file is not replaced");
+    asks_again(&h, starts);
+}
+
+/// An answer given in Review outlives a drawer Overwrite that is taken back, by Keep or by another Export click.
+#[test]
+fn a_review_answer_is_back_when_the_drawer_approval_ends() {
+    let ends: [fn(&mut sdc_gui::model::AppModel); 2] = [
+        |m| m.keep_not_written(),
+        sdc_gui::model::AppModel::header_export_clicked,
+    ];
+    for (i, end) in ends.into_iter().enumerate() {
+        let (_t, _d, mut h, _path, _out_path, _out) = drawer_approved(Some(false));
+        end(&mut h.state_mut().model);
+        h.run_steps(4);
+        assert_eq!(row_answer(&h), Some(GuardChoice::KeepTheirs), "{i}");
+    }
+}
+
+/// The newer answer decides: a drawer Overwrite clicked after Review's Keep writes the NIF with its own press.
+#[test]
+fn a_drawer_overwrite_after_a_review_keep_writes_the_nif() {
+    let (_t, _d, mut h, _path, out_path, out) = drawer_approved(Some(false));
+    h.state_mut().model.export_from_review();
+    exports_end(&mut h);
+    assert!(holds(&out_path, &out), "the drawer's press wrote it");
+}
+
+/// The newer answer decides: Review's Keep after the drawer Overwrite, before the press and while the pressed export
+/// still runs.
+#[test]
+fn a_review_keep_after_a_drawer_overwrite_keeps_the_nif() {
+    for pressed in [false, true] {
+        let (_t, _d, mut h, path, out_path, _out) = drawer_approved(None);
+        if pressed {
+            let m = &mut h.state_mut().model;
+            m.export_from_review();
+            assert!(m.export.running.is_some(), "guard: the export runs");
+            m.open_review();
+        }
+        let m = &mut h.state_mut().model;
+        m.answer_review_nif(&path, false, sha(b"other"));
+        if !pressed {
+            h.run_steps(4);
+            assert_eq!(row_answer(&h), Some(GuardChoice::KeepTheirs));
+            h.state_mut().model.export_from_review();
+        }
+        exports_end(&mut h);
+        assert!(holds(&out_path, b"other"), "pressed {pressed}: kept");
+    }
+}
 // ---- Hot-path parity (H13, C01): shape rows are found by id, shape links by block and name ----
 
 /// `base` with its glossiness set to `g`, as a simulation row.

@@ -13,6 +13,7 @@ use eframe::egui::{self, Key, Modifiers, ViewportCommand};
 use egui_kittest::kittest::{NodeT, Queryable};
 use sdc_gui::{model::AppModel, ui::header};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const BANNER_OPEN: &str = "Open a texture folder from the Meshes banner";
@@ -3298,6 +3299,52 @@ fn a_close_after_a_queued_result_goes_through() {
         }
     }
     assert!(held.is_empty(), "closes held by an ended job: {held:#?}");
+}
+
+/// Note RD: the window is asked to close from the taskbar while an Overwrite chosen during the export waits and the
+/// export's end is already on the channel. The poll that takes that end, before the close is judged, starts nothing.
+#[test]
+fn a_minimized_close_starts_no_waiting_overwrite() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::ready_project(d.path(), &["a", "b"]);
+    let wait = Duration::from_secs(120);
+    m.export_clicked();
+    assert!(m.wait_idle(wait));
+    let out = |m: &AppModel, key: &str| m.item(key).unwrap().job.as_ref().unwrap().output.clone();
+    let (a, b) = (out(&m, "g/a.png"), out(&m, "g/b.png"));
+    std::fs::write(&a, b"not Tessalith's").unwrap();
+    std::fs::remove_file(&b).unwrap();
+    let (go, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let _hook = engine::publish::on_before_swap(&b, move || {
+        let _ = held.lock().unwrap().recv();
+    });
+    m.export_clicked();
+    let end = Instant::now() + wait;
+    while m.export.not_written.is_empty() {
+        assert!(
+            Instant::now() < end,
+            "the file is not listed during the run"
+        );
+        m.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    m.export.not_written[0].selected = true;
+    m.overwrite_not_written().unwrap();
+    let starts = m.drawer_epoch;
+    let mut h = app_harness::plain_harness(m);
+    drop(go);
+    let m = &mut h.state_mut().model;
+    assert!(m.export.running.is_some(), "guard: no poll took the end");
+    assert!(m.wait_export_done_queued(wait));
+    close_pass(&mut h, true);
+    let m = &h.state().model;
+    assert!(m.export.summary.is_some(), "guard: the pass took the end");
+    assert!(m.export.running.is_none() && m.review.is_none() && m.drawer_epoch == starts);
+    let said = "Not overwritten (1 file): the window was asked to close; if you keep exporting, click Overwrite again";
+    assert_eq!(m.messages.entries().filter(|e| e.text == said).count(), 1);
+    assert_eq!(std::fs::read(&a).unwrap(), b"not Tessalith's");
 }
 
 /// The close event's pass: a drawn frame, or eframe's minimized `App::logic` pass. Its root commands.

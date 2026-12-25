@@ -522,6 +522,10 @@ impl SdcApp {
     /// Note IV: the poll can run a Review Export that waited for a read, so it compares the NIF edit as it is now.
     fn poll_model(&mut self) {
         self.model.nif_edit_rev = self.meshes.nif_edit_rev();
+        // Note RD: before this poll can start the export that carries it.
+        if self.meshes.quick_export_requested() {
+            self.model.export_click_ends_overwrite();
+        }
         self.model.poll();
     }
 }
@@ -537,6 +541,7 @@ impl eframe::App for SdcApp {
         // next poll would replace the question it raised and swallow the close (Note IQ4). `ui` polls again on a drawn
         // frame, which takes only what arrived since.
         let running = self.jobs_running();
+        self.model.closing();
         self.poll_model();
         self.archives.poll();
         // A job this poll ended leaves work only `ui` does (Review's NIF writes, Open folder): the close waits for the
@@ -659,10 +664,6 @@ impl eframe::App for SdcApp {
         if std::mem::take(&mut self.model.nif_clear_answers_request) {
             self.meshes.clear_nif_answers();
         }
-        // FS-C122 F1: before any newer approvals below, so those stand.
-        if self.model.take_nif_drop_approvals() {
-            self.meshes.drop_nif_approvals();
-        }
         if let Some((path, choice, sha)) = self.model.nif_answer_request.take() {
             self.meshes.set_nif_answer(&path, choice, sha);
         }
@@ -685,18 +686,17 @@ impl eframe::App for SdcApp {
             let due = !approved.paths.is_empty();
             written.push(match due.then(|| self.nif_export_refused()).flatten() {
                 Some(why) => Err(why),
-                None => self.meshes.export_reviewed_nif_edits(Some(&approved)),
+                None => (self.meshes)
+                    .export_reviewed_nif_edits(Some(&approved), approved.approvals.as_ref()),
             });
         }
-        // Note LY: an overwrite's approvals become the NIF rows' Overwrite answers; with no project the NIF export runs
-        // now, and only when an approval names the open edit's export path (`AppModel::nif_overwrite_started`).
-        if let Some((approvals, now)) = self.model.take_nif_approvals() {
-            let answered = self.meshes.approve_nif_overwrites(&approvals).is_some();
-            if now {
-                self.model.nif_overwrite_started(answered);
-                if answered {
-                    written.push(self.meshes.export_reviewed_nif_edits(None));
-                }
+        // Note LY: an overwrite with no project: the NIF export runs now, and only when an approval names the open
+        // edit's export path (`AppModel::nif_overwrite_started`).
+        if let Some(approvals) = self.model.take_nif_approvals() {
+            let answered = !self.meshes.approved_nifs(Some(&approvals)).is_empty();
+            self.model.nif_overwrite_started(answered);
+            if answered {
+                written.push((self.meshes).export_reviewed_nif_edits(None, Some(&approvals)));
             }
         }
         written.extend(self.meshes.quick_export_result.take());
