@@ -825,7 +825,7 @@ fn sets_reserved(hidden: bool, collapsed: bool, editor: bool, chosen: Option<f32
 }
 
 /// The width the user dragged panel `id` to (what `chosen_width_panel` stores), if any.
-fn chosen_width(ctx: &egui::Context, id: &str) -> Option<f32> {
+pub(crate) fn chosen_width(ctx: &egui::Context, id: &str) -> Option<f32> {
     ctx.data_mut(|d| d.get_persisted::<f32>(panel_ids::chosen_width_id(id)))
 }
 
