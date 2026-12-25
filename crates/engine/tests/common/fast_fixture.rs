@@ -95,8 +95,8 @@ fn put_normal(dir: &Path, name: &str) {
 /// - non-PBR `q` with a raw height `q_height` (packs `_p`) and `q_rough`, typed `diffuse`: untyped, it would make
 ///   `q` pack `_rmaos` and read as PBR;
 /// - `MixedCase.png`, a file name with upper-case letters;
-/// - a BV2 writer collision: `n` (`n`, raw `n_ao`) and `o`, with a set edit moving raw `n_rough.png` into `o`, so both
-///   sets pack a default `n_rmaos` (Note BV2);
+/// - a BV2 writer collision: `n` (`n`, raw `n_ao`) and `o` (`o_n`, no diffuse to name its packed file after, Note PY7),
+///   with a set edit moving raw `n_rough.png` into `o`, so both sets pack a default `n_rmaos` (Note BV2);
 /// - a second six-face cube `s_px` .. `s_nz` beside `s.png`, whose output the merged cube's clashes with;
 /// - `z.png`, a corrupt source (a load failure);
 /// - shared roughness on sets `e` and `q`;
@@ -154,7 +154,7 @@ pub fn fast_fixture() -> FastFixture {
     put_rgb(&d, "n.png", 110);
     put_grey(&d, "n_ao.png", 111);
     put_grey(&d, "n_rough.png", 112);
-    put_rgb(&d, "o.png", 113);
+    put_normal(&d, "o_n.png");
     for (n, face) in ["px", "nx", "py", "ny", "pz", "nz"].iter().enumerate() {
         put_rgb(&d, &format!("s_{face}.png"), 120 + n as u8);
     }

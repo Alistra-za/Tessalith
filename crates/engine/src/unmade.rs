@@ -224,7 +224,12 @@ pub(crate) fn outcome(job: &ResolvedJob) -> (Option<Code>, String) {
                 list(codes)
             ),
         ),
-        JobStatus::Error { codes } => (None, format!("resolve error: {}", list(codes))),
+        JobStatus::Error { codes } => {
+            // Note PY7: only the text names the two files.
+            let clash = job.warnings.iter().find(|w| w.code == Code::InDuplicate);
+            let why = clash.map_or_else(|| list(codes), |w| w.message.clone());
+            (None, format!("resolve error: {why}"))
+        }
     }
 }
 

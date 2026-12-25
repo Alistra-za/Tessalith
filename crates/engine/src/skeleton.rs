@@ -8,11 +8,11 @@ use crate::api::{
 use crate::config::Target;
 use crate::cube::plan::face_tag;
 use crate::discover::{InputFile, InputKind};
-use crate::group::{fold, TextureSet};
+use crate::group::{fold, split_suffix_with, TextureSet};
 use crate::manifest::output_key;
-use crate::overrides::{project_rel, KeyForms, Scope, SetOverride, SUBTYPE_FIELD};
-use crate::pack::plan::raw_role;
-use crate::policy::JobStatus;
+use crate::overrides::{project_rel, KeyForms, Scope, SetOverride, RECIPE_FIELD, SUBTYPE_FIELD};
+use crate::pack::plan::{key_clashes, key_refused, pack_keys, raw_role, set_edited};
+use crate::policy::{subtype_override, JobStatus, ResolveCtx};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -43,10 +43,15 @@ pub const DERIVE: &str = "derive request";
 pub const WRITER_CLASH: &str = "output writer clash";
 /// A `packing.recipe` edit renames a packed output (and the GUI's output paths follow the suffix).
 pub const RECIPE_CHANGE: &str = "packing.recipe change";
+/// Note PY7: a type that makes a member a set's diffuse, or no longer one, can rename the set's packed outputs.
+pub const DIFFUSE_CHANGE: &str = "diffuse type change";
 /// The partial plan was cancelled: some scope sets have no jobs.
 pub const CANCELLED: &str = "partial plan cancelled";
 
-const RECIPE_FIELD: &str = "packing.recipe";
+/// Note PY7: a packed output that is off is in no plan, so a partial can't see which entries it would read.
+pub const ENABLED_CHANGE: &str = "packing.enabled change";
+
+const ENABLED_FIELD: &str = "packing.enabled";
 
 /// The packed-output suffixes a `[files]` key can name (`RecipeKind::suffix`).
 const PACKED_SUFFIXES: [&str; 4] = ["rmaos", "rfaos", "p", "m"];
@@ -75,6 +80,8 @@ pub struct Skeleton {
     pub(crate) partners: Arc<Vec<BTreeSet<String>>>,
     /// Output key of each `Ready` job of the full plan → its set (index into `prepared.sets`).
     pub(crate) writers: Arc<HashMap<String, u32>>,
+    /// [`crate::pack::plan::pack_keys`] of the full plan.
+    pack_keys: Arc<HashMap<String, String>>,
     /// Keys of the sets in a BV2 writer collision of the full plan, winners and losers alike.
     pub(crate) clash_sets: Arc<BTreeSet<String>>,
     /// Two files fold to one output path: only then can which image writes nothing change a duplicate verdict.
@@ -131,8 +138,8 @@ impl Skeleton {
                     continue;
                 };
                 let virt = InputFile {
-                    path: j.input.clone(),
-                    rel: j.output.file_name().unwrap_or_default().into(),
+                    path: crate::pack::plan::name_path(j).to_path_buf(),
+                    rel: format!("{}.dds", crate::pack::plan::files_stem(j, pk.kind)).into(),
                     game_path: String::new(),
                     output: j.output.clone(),
                     kind: InputKind::Image,
@@ -176,6 +183,12 @@ impl Skeleton {
                 clash_sets.insert(prepared.sets[w as usize].key.clone());
             }
         }
+        // The refused output's key is not in `plan`, so every set that packs plans in full while there is such a clash.
+        if plan.jobs.iter().any(key_refused) {
+            let packs = (plan.jobs.iter()).filter(|j| j.pack.is_some() || key_refused(j));
+            clash_sets.extend(packs.map(|j| j.set_key.clone()));
+        }
+        let pack_keys = pack_keys(&prepared.req, &plan.jobs);
         let mut outs = HashSet::new();
         let shared_output = !prepared.files.iter().all(|f| outs.insert(fold(&f.output)));
         Skeleton {
@@ -190,14 +203,23 @@ impl Skeleton {
             f_sets: Arc::new(f_sets),
             patched: false,
             writers: Arc::new(writers),
+            pack_keys: Arc::new(pack_keys),
             clash_sets: Arc::new(clash_sets),
         }
     }
 
     /// Whether `plan` (a partial over `scope`) writes an output another job writes in the next full plan: twice
-    /// itself, or one the last full plan wrote from a set outside the scope (BV2, which a partial does not run).
+    /// itself, or one the last full plan wrote from a set outside the scope (BV2, which a partial does not run). The same
+    /// for a `[files]` key of a packed output (Note PY7).
     pub(crate) fn writer_clash(&self, scope: &BTreeSet<String>, plan: &Plan) -> bool {
         let root = &self.prepared.req.output_root;
+        let req = &self.prepared.req;
+        let mut keys = pack_keys(req, &plan.jobs).into_keys();
+        if keys.any(|k| (self.pack_keys.get(&k)).is_some_and(|set| !scope.contains(set)))
+            || !key_clashes(req, &plan.jobs, |_| true).is_empty()
+        {
+            return true;
+        }
         let mut seen = BTreeSet::new();
         plan.jobs
             .iter()
@@ -228,8 +250,9 @@ impl Skeleton {
     /// A clone with each `(key, entry)` set in its `[files]` layer (`None` removes the key), and the keys of the
     /// sets those keys hit. `NeedsFull` when an edit could change membership, outputs or duplicates (R2 §2).
     /// Checks, first hit wins: a patched skeleton; per key, a key that hits nothing, then a bad entry; per hit file, a
-    /// `reencode` change, then a `helper.role` change; the membership joins; a sub-type edit in a set with a fuzz map;
-    /// a sub-type edit on a PBR set's member; a hit set whose PBR status flips.
+    /// `reencode` change, then a `helper.role` change, then a diffuse type change in a set the set edits changed; the
+    /// membership joins; a sub-type edit in a set with a fuzz map; a sub-type edit on a PBR set's member; a hit set
+    /// whose PBR status flips.
     pub fn patch(
         &self,
         changed: &[(String, Option<toml::Table>)],
@@ -245,7 +268,7 @@ impl Skeleton {
         let mut hit_sets: BTreeSet<u32> = BTreeSet::new();
         let mut hit_files: BTreeSet<usize> = BTreeSet::new();
         let mut subtype_sets: BTreeSet<u32> = BTreeSet::new();
-        let mut recipe_changed = false;
+        let mut packing_changed = None;
         for (key, entry) in changed {
             let sets = self
                 .key_sets
@@ -294,7 +317,14 @@ impl Skeleton {
             let differs = |field| {
                 values(&p.file_scopes.overrides, field) != values(&n.file_scopes.overrides, field)
             };
-            recipe_changed |= differs(RECIPE_FIELD);
+            for (field, why) in [
+                (RECIPE_FIELD, RECIPE_CHANGE),
+                (ENABLED_FIELD, ENABLED_CHANGE),
+            ] {
+                if differs(field) {
+                    packing_changed.get_or_insert(why);
+                }
+            }
             if differs(SUBTYPE_FIELD) {
                 subtype_sets.extend(sets.iter().copied());
             }
@@ -332,6 +362,19 @@ impl Skeleton {
                 let hand = hand_role(&new_ctx, f);
                 if hand != p.hand[i] {
                     return Err(NeedsFull(HELPER_ROLE_CHANGE));
+                }
+                let set = p.sets.get(self.set_of[i] as usize);
+                if set.is_some_and(|s| set_edited(s, &p.joined)) {
+                    let other = |ctx: &ResolveCtx| {
+                        subtype_override(ctx, f).is_some_and(|st| !st.is_diffuse())
+                    };
+                    let stem = f.rel.file_stem().unwrap_or_default().to_string_lossy();
+                    let split = split_suffix_with(&stem, p.registry.alias_table());
+                    if matches!(split.suffix.as_deref(), None | Some("d"))
+                        && other(&old_ctx) != other(&new_ctx)
+                    {
+                        return Err(NeedsFull(DIFFUSE_CHANGE));
+                    }
                 }
                 if is_typed(&new_ctx, f, hand) {
                     typed.insert(i);
@@ -438,8 +481,8 @@ impl Skeleton {
             }
         }
         // Last, so the more specific reasons above win (a recipe that unmakes skin is a membership change).
-        if recipe_changed {
-            return Err(NeedsFull(RECIPE_CHANGE));
+        if let Some(why) = packing_changed {
+            return Err(NeedsFull(why));
         }
         let keys = hit_sets
             .iter()

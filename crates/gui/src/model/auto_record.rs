@@ -169,8 +169,10 @@ impl AppModel {
                 .into_owned()
         };
         // A recipe written on the set's packed key, `<folder>/<base>_rfaos` (or `_rmaos`), built from `key` as the
-        // engine's `set_is_advanced_skin` builds it from the file it resolves; `explicit_recipe` reads both keys.
-        let base = split_suffix_with(&stem(key), &self.suffix_aliases).base;
+        // engine names a set's packed output after its diffuse (Note PY7); `explicit_recipe` reads both keys.
+        let read = self.read_as_of(key);
+        let name = stem(read.as_deref().unwrap_or(key));
+        let base = split_suffix_with(&name, &self.suffix_aliases).base;
         let packed = match key.rsplit_once('/') {
             Some((dir, _)) => format!("{dir}/{base}_rfaos"),
             None => format!("{base}_rfaos"),
