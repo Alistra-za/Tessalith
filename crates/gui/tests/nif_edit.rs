@@ -4270,15 +4270,17 @@ fn pending_list_and_chips() {
     m.select_nif(x.copy_id);
     m.open_edit();
     gloss(&mut m, 12.5);
-    assert_eq!(export(&mut m), Ok(1));
+    m.quick_export(); // the open one only
+    assert_eq!(m.quick_export_result.take(), Some(Ok(1)));
     assert_eq!(badge_of(&m, "x.nif"), Some(DocBadge::Exported));
     assert_eq!(chip_of(&m, "y.nif"), Some(DocBadge::Pending));
-    assert_eq!(
-        badge_of(&m, "y.nif"),
-        None,
+    assert!(
+        !tomls_under(&export_root(&d))
+            .iter()
+            .any(|p| p.ends_with("y.nif.sdc-nifedit.toml")),
         "Review E6: an edit not exported has no record in the export folder"
     );
-    // A new session on the same store reads the chips from the records, without a scan or an open edit.
+    // A new session on the same store reads the chips from the records and the drafts, without a scan or an open edit.
     let mut fresh = MeshesModel::new(
         Some(d.path().join("scan.db")),
         MeshesSettings {
@@ -4299,7 +4301,7 @@ fn pending_list_and_chips() {
             .map(|(_, b)| *b)
     };
     assert_eq!(chips("x.nif"), Some(DocBadge::Exported));
-    assert_eq!(chips("y.nif"), None, "a draft is read when its NIF opens");
+    assert_eq!(chips("y.nif"), Some(DocBadge::Pending));
     // Meshes UI T2: the column is locked on the shapes while Edit is open; the chips are in the NIF list.
     m.close_edit();
     let mut h = view(m);
@@ -4324,9 +4326,9 @@ fn undo_after_export_makes_it_pending_again() {
         "undo keeps the export record"
     );
     assert_eq!(chip_of(&m, "x.nif"), Some(DocBadge::Pending));
-    assert_eq!(
-        badge_of(&m, "x.nif"),
-        Some(DocBadge::Exported),
+    let record = load(&nif_doc(&export_root(&d))).unwrap().unwrap();
+    assert!(
+        !record.pending(),
         "the record in the export folder is what the last export wrote"
     );
     // Our own file is replaced without asking.
@@ -8689,8 +8691,9 @@ mod task9 {
         assert!(m.edit.as_ref().unwrap().pending());
         assert_eq!(chip_of(&m, "x.nif"), Some(DocBadge::Pending));
         m.close_edit();
-        assert_eq!(badge_of(&m, "x.nif"), Some(DocBadge::Exported));
-        assert_eq!(chip_of(&m, "x.nif"), Some(DocBadge::Exported));
+        // Note KG: closed, it still has something to export, so the chip and the row stay.
+        assert_eq!(chip_of(&m, "x.nif"), Some(DocBadge::Pending));
+        assert_eq!(review_row(&m).path, "meshes/x.nif");
     }
 
     #[test]
@@ -17062,23 +17065,31 @@ fn an_undo_before_the_no_project_write_is_not_written() {
     assert!(line.contains("changed after you pressed Export"), "{line}");
 }
 
-/// Note IV2: the NIF Review listed was closed while the texture run went, so there is nothing to write: a line says it.
+/// Notes IV2, KG: the NIF Review listed is written though it was closed while the texture run went; one undone and closed
+/// has nothing to write any more, and a line says it.
 #[test]
-fn a_nif_closed_during_the_texture_run_is_said_to_be_skipped() {
-    let (_t, _d, mut h) = review_app();
-    let out_path = nif_out(&h).1;
-    h.state_mut().model.open_review();
-    h.run_steps(4);
-    h.state_mut().model.export_from_review();
-    assert!(
-        h.state().model.export.running.is_some(),
-        "guard: the run is going"
-    );
-    h.state_mut().meshes.close_edit();
-    finish_reviews_export(&mut h);
-    assert!(!out_path.exists());
-    let line = nif_skip_line(&h);
-    assert!(line.contains("closed or undone"), "{line}");
+fn a_nif_closed_during_the_texture_run_is_written_and_an_undone_one_is_said_to_be_skipped() {
+    for undone in [false, true] {
+        let (_t, _d, mut h) = review_app();
+        let out_path = nif_out(&h).1;
+        h.state_mut().model.open_review();
+        h.run_steps(4);
+        h.state_mut().model.export_from_review();
+        assert!(
+            h.state().model.export.running.is_some(),
+            "guard: the run is going"
+        );
+        if undone {
+            while h.state_mut().meshes.undo_edit() {}
+        }
+        h.state_mut().meshes.close_edit();
+        finish_reviews_export(&mut h);
+        assert_eq!(out_path.exists(), !undone);
+        if undone {
+            let line = nif_skip_line(&h);
+            assert!(line.contains("undone after you pressed Export"), "{line}");
+        }
+    }
 }
 
 /// Note IV1: the NIF's file on disk went away while Export was held down, which makes its "Keep" row one that would be
@@ -17661,6 +17672,7 @@ fn a_user_config_that_went_bad_refuses_the_nif() {
 #[test]
 fn a_texture_export_from_review_asks_nothing_for_a_nif() {
     let (t, _d, mut h) = user_config_app("", false);
+    while h.state_mut().meshes.undo_edit() {}
     h.state_mut().meshes.close_edit();
     h.run_steps(4);
     let m = &mut h.state_mut().model;
@@ -22456,4 +22468,272 @@ fn a_fact_from_a_pass_that_skipped_the_panel_is_not_used_later() {
     let reads = review_observations();
     assert!(h.state().meshes.review_foreign(), "the file is foreign now");
     assert_eq!(review_observations() - reads, 1, "one fresh observation");
+}
+
+// ---- Note KG: closed edits in Review and the export ----
+
+/// Edits mod A's `name` (x.nif or y.nif): its glossiness becomes `v`. The edit stays open.
+fn edit_nif(m: &mut MeshesModel, name: &str, v: f32) {
+    let id = m.nifs.iter().find(|n| n.path.ends_with(name)).unwrap();
+    m.select_nif(id.copy_id);
+    m.open_edit();
+    assert_eq!(m.error, None);
+    gloss(m, v);
+}
+
+fn review_paths(m: &MeshesModel) -> Vec<String> {
+    let mut v: Vec<_> = m.nif_review_rows().into_iter().map(|r| r.path).collect();
+    v.sort();
+    v
+}
+
+/// Where the session's export folder gets mod A's `name`.
+fn exported_nif(d: &tempfile::TempDir, name: &str) -> std::path::PathBuf {
+    export_root(d).join("meshes").join(name)
+}
+
+const BOTH: [&str; 2] = ["meshes/x.nif", "meshes/y.nif"];
+
+/// Note KG: a closed edit keeps its Review row, and Review's Export writes it with the open one.
+#[test]
+fn closed_edits_are_listed_and_exported_with_the_open_one() {
+    let (d, mut m) = export_session();
+    edit_nif(&mut m, "x.nif", 12.5);
+    edit_nif(&mut m, "y.nif", 21.5);
+    assert_eq!(review_paths(&m), BOTH, "one closed, one open");
+    m.close_edit();
+    assert_eq!(review_paths(&m), BOTH, "both closed");
+    assert_eq!(m.export_nif_edits(), Ok(2));
+    assert!(exported_nif(&d, "x.nif").exists() && exported_nif(&d, "y.nif").exists());
+    assert!(m.nif_review_rows().is_empty(), "nothing is left to export");
+    for name in ["x.nif", "y.nif"] {
+        assert_eq!(chip_of(&m, name), Some(DocBadge::Exported), "{name}");
+    }
+    // Each file holds its own edit.
+    for (name, v) in [("x.nif", 12.5), ("y.nif", 21.5)] {
+        let id = m
+            .nifs
+            .iter()
+            .find(|n| n.path.ends_with(name))
+            .unwrap()
+            .copy_id;
+        m.select_nif(id);
+        m.open_edit();
+        assert_eq!(op_values(&m)[0].1, v, "{name}");
+        let out = m.edit.as_ref().unwrap().out.clone();
+        assert_eq!(
+            std::fs::read(exported_nif(&d, name)).unwrap(),
+            *out,
+            "{name}"
+        );
+    }
+}
+
+/// Note KG: the edits of an earlier run are listed too, with a project or without one.
+#[test]
+fn edits_of_an_earlier_run_are_listed_and_exported() {
+    for project in [true, false] {
+        let (d, mut m) = export_session();
+        let p = project_folder(&d, "P");
+        let root = project.then_some(p.as_path());
+        m.set_project_root(root);
+        edit_nif(&mut m, "x.nif", 12.5);
+        edit_nif(&mut m, "y.nif", 21.5);
+        m.close_edit();
+        drop(m);
+        let mut m = MeshesModel::new(Some(d.path().join("scan.db")), MeshesSettings::default());
+        m.procs = sdc_gui::model::meshes::no_procs;
+        scan_and_select(&mut m, d.path());
+        m.set_project_root(root);
+        m.freeze_move_asides(); // what Review's opening does
+        assert_eq!(review_paths(&m), BOTH, "project {project}");
+        for name in ["x.nif", "y.nif"] {
+            assert_eq!(chip_of(&m, name), Some(DocBadge::Pending), "{name}");
+        }
+        assert_eq!(m.export_nif_edits(), Ok(2), "project {project}");
+        assert!(m.nif_review_rows().is_empty());
+    }
+}
+
+/// Note KG: a closed edit that can't be written is skipped with its reason; the others are written.
+#[test]
+fn one_closed_edit_that_waits_for_an_answer_stops_no_other() {
+    let (d, mut m) = export_session();
+    let theirs = exported_nif(&d, "x.nif");
+    std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    std::fs::write(&theirs, b"junk").unwrap();
+    edit_nif(&mut m, "x.nif", 12.5);
+    edit_nif(&mut m, "y.nif", 21.5);
+    m.close_edit();
+    let foreign = |m: &MeshesModel| -> Vec<(String, bool)> {
+        let rows = m.nif_review_rows().into_iter();
+        rows.map(|r| (r.path, r.foreign.is_some())).collect()
+    };
+    assert_eq!(
+        foreign(&m),
+        [(BOTH[0].to_string(), true), (BOTH[1].to_string(), false)]
+    );
+    let why = m.export_nif_edits().unwrap_err();
+    assert_eq!(
+        why,
+        format!("NIF edits skipped: meshes/x.nif: {NIF_UNANSWERED}")
+    );
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"junk");
+    assert!(exported_nif(&d, "y.nif").exists());
+    assert_eq!(review_paths(&m), [BOTH[0]]);
+    // Its answer is its own, and closing another edit does not take it away.
+    m.set_nif_answer(BOTH[0], GuardChoice::Overwrite, sha(b"junk"));
+    edit_nif(&mut m, "y.nif", 33.5);
+    m.close_edit();
+    assert_eq!(m.export_nif_edits(), Ok(2));
+    assert_ne!(std::fs::read(&theirs).unwrap(), b"junk");
+}
+
+/// Note KG: the 3D view's Export this NIF writes the open edit only.
+#[test]
+fn export_this_nif_leaves_the_closed_edits() {
+    let (d, mut m) = export_session();
+    edit_nif(&mut m, "x.nif", 12.5);
+    edit_nif(&mut m, "y.nif", 21.5);
+    m.quick_export();
+    assert_eq!(m.quick_export_result.take(), Some(Ok(1)));
+    assert!(exported_nif(&d, "y.nif").exists());
+    assert!(!exported_nif(&d, "x.nif").exists());
+    assert_eq!(review_paths(&m), [BOTH[0]], "x.nif still waits");
+    assert_eq!(
+        m.quick_export_block().as_deref(),
+        Some("No edits to export."),
+        "the open NIF has nothing left"
+    );
+}
+
+/// Note KG: an edit undone before the close has no row; one opened again and undone loses it.
+#[test]
+fn a_closed_edit_with_nothing_to_export_has_no_row() {
+    let (_d, mut m) = export_session();
+    edit_nif(&mut m, "x.nif", 12.5);
+    assert!(m.undo_edit());
+    m.close_edit();
+    assert!(m.nif_review_rows().is_empty());
+    edit_nif(&mut m, "x.nif", 12.5);
+    m.close_edit();
+    assert_eq!(review_paths(&m), [BOTH[0]]);
+    m.open_edit();
+    assert_eq!(review_paths(&m), [BOTH[0]], "open again: one row, not two");
+    m.edit.as_mut().unwrap().revert(0);
+    m.close_edit();
+    assert!(m.nif_review_rows().is_empty());
+}
+
+/// Note KG: another project lists its own edits only, and coming back lists the first one's again.
+#[test]
+fn closed_edits_belong_to_their_project() {
+    let (d, mut m, a) = session_in_project("A1", None);
+    edit_nif(&mut m, "x.nif", 12.5);
+    m.close_edit();
+    let b = project_folder(&d, "B1");
+    m.set_project_root(Some(&b));
+    m.freeze_move_asides();
+    assert!(m.nif_review_rows().is_empty(), "{:?}", review_paths(&m));
+    edit_nif(&mut m, "y.nif", 21.5);
+    m.close_edit();
+    m.set_project_root(Some(&a));
+    m.freeze_move_asides();
+    assert_eq!(review_paths(&m), [BOTH[0]]);
+    assert_eq!(m.export_nif_edits(), Ok(1));
+    assert!(!exported_nif(&d, "y.nif").exists());
+}
+
+/// Note KG: a draft whose mesh is not in the scan is a blocked row that says so.
+#[test]
+fn a_draft_with_no_mesh_in_the_scan_is_a_blocked_row() {
+    let (d, mut m, p) = session_in_project("P", None);
+    edit_nif(&mut m, "x.nif", 12.5);
+    edit_nif(&mut m, "y.nif", 21.5);
+    m.close_edit();
+    drop(m);
+    std::fs::remove_file(d.path().join("mods/A/meshes/y.nif")).unwrap();
+    let mut m = MeshesModel::new(Some(d.path().join("scan.db")), MeshesSettings::default());
+    m.procs = sdc_gui::model::meshes::no_procs;
+    scan_and_select(&mut m, d.path());
+    m.set_project_root(Some(&p));
+    m.freeze_move_asides();
+    let rows = m.nif_review_rows();
+    let y = rows.iter().find(|r| r.path == BOTH[1]).expect("y's row");
+    assert_eq!(
+        y.blocked.as_deref(),
+        Some("No source copy of meshes/y.nif to edit.")
+    );
+    let why = m.export_nif_edits().unwrap_err();
+    assert!(why.contains("No source copy of meshes/y.nif"), "{why}");
+    assert!(exported_nif(&d, "x.nif").exists());
+}
+
+/// Note KG: the drafts of an earlier run are read a few per frame, without Review being opened.
+#[test]
+fn polling_reads_the_drafts_of_closed_edits() {
+    let (_d, mut m) = export_session();
+    edit_nif(&mut m, "x.nif", 12.5);
+    edit_nif(&mut m, "y.nif", 21.5);
+    m.close_edit();
+    m.reload(); // what a finished scan does
+    assert!(m.closed_loading());
+    let t = Instant::now();
+    while m.closed_loading() || m.rows_loading() {
+        assert!(t.elapsed() < Duration::from_secs(60), "the drafts are read");
+        m.poll();
+    }
+    let rows = m.nif_review_rows();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r.blocked.is_none()), "{rows:?}");
+}
+
+/// Note KG: a draft that changed on disk while its edit was closed is exported as it is there.
+#[test]
+fn a_closed_edits_draft_is_read_again_before_the_export() {
+    let (d, mut m, p) = session_in_project("P", None);
+    edit_nif(&mut m, "x.nif", 12.5);
+    m.close_edit();
+    let doc = with_value(load(&draft(&p)).unwrap().unwrap(), 77.25);
+    save(&draft(&p), &doc).unwrap();
+    assert_eq!(m.export_nif_edits(), Ok(1));
+    let record = nif_doc(&export_root(&d));
+    assert_eq!(doc_values(&record), [77.25]);
+}
+
+/// Notes IV2, KG: that change after Review's Export was pressed is not what Review showed: it is not written.
+#[test]
+fn a_closed_edits_draft_changed_during_the_texture_run_is_not_exported() {
+    let (_t, _d, mut h) = review_app();
+    let out_path = nif_out(&h).1;
+    let draft = h.state().meshes.edit.as_ref().unwrap().draft_path.clone();
+    h.state_mut().meshes.close_edit();
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    assert!(h.state().model.export.running.is_some(), "guard");
+    let doc = with_value(load(&draft).unwrap().unwrap(), 77.25);
+    save(&draft, &doc).unwrap();
+    finish_reviews_export(&mut h);
+    assert!(!out_path.exists());
+    let line = nif_skip_line(&h);
+    assert!(line.contains("changed after you pressed Export"), "{line}");
+}
+
+/// Note KG: Overwrite on the not-written list writes the NIF it names, though its edit is closed, and no other one.
+#[test]
+fn an_overwrite_writes_only_the_nif_it_names() {
+    let (d, mut m) = export_session();
+    for (name, v) in [("x.nif", 12.5), ("y.nif", 21.5)] {
+        let theirs = exported_nif(&d, name);
+        std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+        std::fs::write(theirs, b"junk").unwrap();
+        edit_nif(&mut m, name, v);
+    }
+    m.close_edit();
+    let x = exported_nif(&d, "x.nif");
+    assert_eq!(m.export_approved_for_test(&x, sha(b"junk")), Ok(1));
+    assert_ne!(std::fs::read(&x).unwrap(), b"junk");
+    assert_eq!(std::fs::read(exported_nif(&d, "y.nif")).unwrap(), b"junk");
+    assert_eq!(review_paths(&m), [BOTH[1]]);
 }

@@ -586,8 +586,8 @@ pub type Approvals = BTreeMap<String, (PathBuf, String)>;
 
 /// Note LY: the NIF-only Overwrite (no project) found no ticked NIF at the open NIF edit's export path.
 pub const NIF_NOT_OPEN: &str =
-    "Nothing was overwritten: the NIF edit open now does not write the ticked NIF. \
-     Open that NIF's edit and press Overwrite again.";
+    "Nothing was overwritten: no pending NIF edit writes the ticked NIF. \
+     Open that NIF, make its edit again and press Overwrite again.";
 
 /// Note LY: Overwrite on the not-written list. It is passed as a value through the one export it starts and is never
 /// read by a later one. `approvals` is `OverwriteScope::Approved`'s map: `publish::path_key` of each output to the
@@ -1309,6 +1309,8 @@ pub struct AppModel {
     nif_rows_rev: u64,
     /// Note IV: `MeshesModel::nif_edit_rev`, handed over with the rows (`take_nif_review`) and before each poll.
     pub(crate) nif_edit_rev: Option<u64>,
+    /// `MeshesModel::nif_edit_revs`, handed over with the rows.
+    nif_row_revs: Vec<(String, u64)>,
     /// The rename dialog's last plan, for drawing only (Note FA).
     rename_cache: std::cell::RefCell<Option<rename::PlanCache>>,
     pub unmatched_keys: Vec<String>,
@@ -1806,6 +1808,7 @@ impl AppModel {
             review_writes_probe: Default::default(),
             nif_rows_rev: 0,
             nif_edit_rev: None,
+            nif_row_revs: vec![],
             rename_cache: Default::default(),
             sets: vec![],
             producers: BTreeMap::new(),
@@ -4129,7 +4132,7 @@ impl AppModel {
         self.nif_approvals = Some(approvals);
     }
 
-    /// Note LY: `app.rs` took the NIF-only route's approvals; `answered` when one named the open NIF edit's export
+    /// Note LY: `app.rs` took the NIF-only route's approvals; `answered` when one named a pending NIF edit's export
     /// path, and the NIF export runs now (its result settles the rows, `nif_export_result`); otherwise nothing is
     /// written, the rows stay, and Messages say why.
     pub(crate) fn nif_overwrite_started(&mut self, answered: bool) {
