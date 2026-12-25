@@ -51,9 +51,15 @@ where
 
 /// `s` as a NIF stores it.
 pub fn win1252(s: &str) -> Result<Vec<u8>, String> {
-    let (b, _, bad) = encoding_rs::WINDOWS_1252.encode(s);
+    let cp = encoding_rs::WINDOWS_1252;
+    let (b, _, bad) = cp.encode(s);
     if bad {
-        return Err(format!("{s:?} cannot be written in Windows-1252"));
+        // The character first: a long path after it may be cut where it is shown.
+        let c = s.chars().find(|c| cp.encode(c.encode_utf8(&mut [0; 4])).2);
+        let c = c.unwrap_or_default();
+        return Err(format!(
+            "a NIF cannot hold \"{c}\" (Windows-1252 text only): {s}"
+        ));
     }
     Ok(b.into_owned())
 }
