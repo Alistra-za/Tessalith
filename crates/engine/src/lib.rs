@@ -63,6 +63,7 @@ pub mod quantize;
 pub mod rdo;
 pub mod reports;
 pub mod resize;
+pub(crate) mod reuse;
 pub mod schemas;
 pub mod session;
 pub mod sets;

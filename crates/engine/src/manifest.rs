@@ -331,9 +331,13 @@ pub struct SourceRef {
 impl SourceRef {
     /// `path` ('/'-separated, as the record's `source`) and its SHA-256; no role.
     pub fn of(path: &Path) -> io::Result<SourceRef> {
-        Ok(SourceRef {
+        Ok(SourceRef::hashed(path, sha256_file(path)?))
+    }
+
+    fn hashed(path: &Path, sha256: String) -> SourceRef {
+        SourceRef {
             path: path.to_string_lossy().replace('\\', "/"),
-            sha256: sha256_file(path)?,
+            sha256,
             role: None,
             invert: false,
             bake: None,
@@ -341,70 +345,36 @@ impl SourceRef {
             derive_role: None,
             cube_face: None,
             fill: None,
-        })
-    }
-
-    /// A helper that fills this output's alpha, with its `FillJob::identity` (Note DY).
-    pub fn of_fill(path: &Path, identity: String) -> io::Result<SourceRef> {
-        Ok(SourceRef {
-            fill: Some(identity),
-            ..SourceRef::of(path)?
-        })
-    }
-
-    /// A packed output's source with the role it fills (DECISIONS N7).
-    pub fn of_pack(path: &Path, role: RawMap, invert: bool) -> io::Result<SourceRef> {
-        Ok(SourceRef {
-            role: Some(role),
-            invert,
-            ..SourceRef::of(path)?
-        })
-    }
-
-    /// The `_n` a roughness member bakes from, with its bake identity (DECISIONS R12).
-    pub fn of_bake(path: &Path, identity: String) -> io::Result<SourceRef> {
-        Ok(SourceRef {
-            bake: Some(identity),
-            ..SourceRef::of(path)?
-        })
-    }
-
-    /// A derived job's source, with the slots it fills and the job's identity (Note CN12).
-    pub fn of_derive(path: &Path, role: &str, identity: String) -> io::Result<SourceRef> {
-        Ok(SourceRef {
-            derive: Some(identity),
-            derive_role: Some(role.into()),
-            ..SourceRef::of(path)?
-        })
-    }
-
-    /// One face file of a six-file cube, with its face name (`posx` .. `negz`, DECISIONS DS8).
-    pub fn of_cube(path: &Path, face: usize) -> io::Result<SourceRef> {
-        Ok(SourceRef {
-            cube_face: Some(crate::cube::FACES[face].into()),
-            ..SourceRef::of(path)?
-        })
+        }
     }
 }
 
 /// Every recorded source of `job`, in record order: the pack sources, a derived job's sources, a six-file cube's
 /// faces, the baked `_n`, then the helper that fills the alpha. `process_file` records this list and `if-changed`
-/// compares against it (`api::current_sources`), so the two never drift. Empty for an ordinary file; the error is
+/// compares against it (`api::sources_unchanged`), so the two never drift. Empty for an ordinary file; the error is
 /// `"<path>: <error>"` for the first source that cannot be hashed, or whose bake identity cannot be read.
-pub(crate) fn recorded_sources(job: &crate::policy::ResolvedJob) -> Result<Vec<SourceRef>, String> {
-    fn at(p: &Path) -> impl FnOnce(io::Error) -> String + '_ {
-        move |e| format!("{}: {e}", p.display())
-    }
+/// `input_sha256` is the SHA-256 of `job.input`, which most recipes list again and which is not read a second time.
+pub(crate) fn recorded_sources(
+    job: &crate::policy::ResolvedJob,
+    input_sha256: &str,
+) -> Result<Vec<SourceRef>, String> {
+    let of = |p: &Path| {
+        if p == job.input {
+            return Ok(SourceRef::hashed(p, input_sha256.into()));
+        }
+        SourceRef::of(p).map_err(|e| format!("{}: {e}", p.display()))
+    };
     // Spec §6.4 "Provenance": a packed output records every source (its first source is `job.input`, Note M8).
     let mut sources = match &job.pack {
         Some(pk) => pk
             .sources
             .iter()
             .map(|s| {
-                let invert = crate::pack::invert_of(pk, &s.path);
                 Ok(SourceRef {
+                    role: Some(s.role),
+                    invert: crate::pack::invert_of(pk, &s.path),
                     fill: Some(crate::pack::source_fill(pk, s)),
-                    ..SourceRef::of_pack(&s.path, s.role, invert).map_err(at(&s.path))?
+                    ..of(&s.path)?
                 })
             })
             .collect::<Result<Vec<_>, String>>()?,
@@ -414,9 +384,11 @@ pub(crate) fn recorded_sources(job: &crate::policy::ResolvedJob) -> Result<Vec<S
     if let Some(dj) = &job.derive {
         let identity = dj.identity_sha256();
         for s in &dj.sources {
-            sources.push(
-                SourceRef::of_derive(&s.path, &s.role, identity.clone()).map_err(at(&s.path))?,
-            );
+            sources.push(SourceRef {
+                derive: Some(identity.clone()),
+                derive_role: Some(s.role.clone()),
+                ..of(&s.path)?
+            });
         }
     }
     // DECISIONS DS8: a six-file cube records every face, in face order (`source_sha256` covers a one-file cube).
@@ -426,15 +398,24 @@ pub(crate) fn recorded_sources(job: &crate::policy::ResolvedJob) -> Result<Vec<S
         .filter(|c| c.sources.len() > 1)
         .flat_map(|c| &c.sources)
     {
-        sources.push(SourceRef::of_cube(&s.path, s.face.unwrap_or(0)).map_err(at(&s.path))?);
+        sources.push(SourceRef {
+            cube_face: Some(crate::cube::FACES[s.face.unwrap_or(0)].into()),
+            ..of(&s.path)?
+        });
     }
     // DECISIONS R12: the baked `_n`, with the identity of its decode settings.
     if let Some(b) = &job.bake {
-        sources.push(SourceRef::of_bake(&b.normal, b.identity_sha256()?).map_err(at(&b.normal))?);
+        sources.push(SourceRef {
+            bake: Some(b.identity_sha256()?),
+            ..of(&b.normal)?
+        });
     }
     // Note DY: the helper that fills the alpha, with its read and invert, so `if-changed` re-encodes on either.
     if let Some(f) = &job.fill {
-        sources.push(SourceRef::of_fill(&f.source.path, f.identity()).map_err(at(&f.source.path))?);
+        sources.push(SourceRef {
+            fill: Some(f.identity()),
+            ..of(&f.source.path)?
+        });
     }
     Ok(sources)
 }
@@ -990,6 +971,7 @@ fn with_locks<T>(dir: &Path, wait: Duration, f: impl FnOnce() -> T) -> io::Resul
 }
 
 pub fn sha256_file(path: &Path) -> io::Result<String> {
+    crate::publish::hashing(path);
     let mut f = std::fs::File::open(path)?;
     let mut h = Sha256::new();
     io::copy(&mut f, &mut h)?;

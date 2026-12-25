@@ -8,9 +8,12 @@
 //! thread count, so the written bytes are identical for any `--jobs`.
 use crate::api::{BatchRequest, CancelToken, LowDetailMode};
 use crate::bake::NormalVariance;
+use crate::checks::low_detail_profile_eligible;
 use crate::config::{Format, Profile, RdoLevel, Subtype};
 use crate::coverage::{coverage_fraction, fit_coverage};
-use crate::dds::{dds_bytes, dds_bytes_cube, resolve_header, DdsDesc};
+use crate::dds::{
+    dds_bytes, dds_bytes_cube, read_dds_header, resolve_header, DdsDesc, DDS_HEADER_MAX,
+};
 use crate::encode::{encode_prepared_level, Bc6hRoute, Bc7Route, EncodeCtx};
 use crate::events::{EventKind, Reporter, Stage};
 use crate::image::Rgba32F;
@@ -28,6 +31,7 @@ use crate::profile::{self, Stage as Timing};
 use crate::publish::{Claim, NotWritten, Observation, Outcome, Written};
 use crate::quantize::{prepare_encoder_levels, Bc6hMipRef, EncoderInput};
 use crate::rdo;
+use crate::reuse::{Donor, Donors};
 use crate::session::first_level_within;
 use crate::validate::{
     always_validated, validate, ValidationInput, ValidationReport, ValidationSummary,
@@ -57,6 +61,8 @@ impl std::fmt::Display for FileError {
 pub struct FileOutcome {
     pub output: PathBuf,
     pub report: ValidationReport,
+    /// The earlier output whose bytes were published instead of an encode (Note RE).
+    pub copied_from: Option<PathBuf>,
 }
 
 /// What `process_file` did with a file it converted: wrote (or adopted) its output, or kept the file found there
@@ -344,20 +350,24 @@ pub(crate) fn prepare(
     tracker: &FileTracker,
     keep: Keep,
 ) -> Result<Prepared, FileError> {
-    prepare_then(job, cancel, tracker, keep, false, || Ok(())).map(|(prep, ())| prep)
+    tracker.stage.set(Stage::Load);
+    timed_stamps(job)?;
+    prepare_stamped(job, cancel, tracker, keep, false)
 }
 
-/// `prepare`, running `after_stamps` once the stamp check has passed and before anything is decoded (the export
-/// hashes its sources there, so a source that cannot be hashed still fails before it is loaded). `detail`
-/// measures check 3's ratio on an eligible chain.
-fn prepare_then<T>(
+fn timed_stamps(job: &ResolvedJob) -> Result<(), FileError> {
+    let _span = profile::span(Timing::StampCheck);
+    check_stamps(job)
+}
+
+/// `prepare` of a job whose stamps the caller has checked. `detail` measures check 3's ratio on an eligible chain.
+fn prepare_stamped(
     job: &ResolvedJob,
     cancel: &CancelToken,
     tracker: &FileTracker,
     keep: Keep,
     detail: bool,
-    after_stamps: impl FnOnce() -> Result<T, FileError>,
-) -> Result<(Prepared, T), FileError> {
+) -> Result<Prepared, FileError> {
     let enter = |st: Stage| tracker.stage.set(st);
     let p = &job.profile;
     let stop = || {
@@ -368,23 +378,10 @@ fn prepare_then<T>(
         }
     };
     enter(Stage::Load);
-    {
-        let _span = profile::span(Timing::StampCheck);
-        check_stamps(job)?
-    };
-    let extra = {
-        let _span = profile::span(Timing::HashSource);
-        after_stamps()?
-    };
     // DECISIONS DS10: a cube job builds its faces and mips in direction space.
     if let Some(cj) = &job.cube {
-        return Ok((
-            {
-                let _span = profile::span(Timing::CubePrepare);
-                crate::cube::run::prepare(job, cj, keep, cancel, tracker)?
-            },
-            extra,
-        ));
+        let _span = profile::span(Timing::CubePrepare);
+        return crate::cube::run::prepare(job, cj, keep, cancel, tracker);
     }
     // Spec §6.2–6.3 (DECISIONS R4): a roughness member decodes its `_n` first and keeps only the footprint lengths,
     // so the two images are never held together.
@@ -528,28 +525,58 @@ fn prepare_then<T>(
     let domain = work.domain;
     drop(work);
     stop()?;
-    Ok((
-        Prepared {
-            #[cfg(test)]
-            alpha_present,
-            #[cfg(test)]
-            weighted,
-            #[cfg(test)]
-            weight_alpha,
-            first_level,
-            dims,
-            chain,
-            domain,
-            inputs,
-            bc6h,
-            base_coverage,
-            source_peak,
-            detail_ratio,
-            faces: 1,
-            alpha_zero,
-        },
-        extra,
-    ))
+    Ok(Prepared {
+        #[cfg(test)]
+        alpha_present,
+        #[cfg(test)]
+        weighted,
+        #[cfg(test)]
+        weight_alpha,
+        first_level,
+        dims,
+        chain,
+        domain,
+        inputs,
+        bc6h,
+        base_coverage,
+        source_peak,
+        detail_ratio,
+        faces: 1,
+        alpha_zero,
+    })
+}
+
+/// The bytes one output is published from, and what its record says of the encode that made them: this run's, or that
+/// of the earlier output they were read from (Note RE), as an Also copy keeps its twin's.
+struct Made {
+    bytes: Vec<u8>,
+    dims: (u32, u32),
+    /// Mips per face.
+    levels: u32,
+    encoders: EncoderVersions,
+    engine_version: String,
+    engine_commit: String,
+    isa: String,
+    copied_from: Option<PathBuf>,
+}
+
+impl Made {
+    /// `None` when the donor's file or record cannot say all of it.
+    fn copied(donor: Donor) -> Option<Made> {
+        let head = &donor.bytes[..donor.bytes.len().min(DDS_HEADER_MAX)];
+        let dds = read_dds_header(head, donor.bytes.len() as u64).ok()?;
+        let text = |k: &str| donor.record.raw.get(k)?.as_str().map(str::to_owned);
+        Some(Made {
+            dims: (dds.width, dds.height),
+            levels: dds.mip_count,
+            encoders: donor.record.encoders.clone()?,
+            engine_version: donor.record.engine_version.clone(),
+            engine_commit: text("engine_commit")?,
+            isa: text("isa")?,
+            bytes: donor.bytes,
+            copied_from: Some(donor.path),
+        })
+    }
 }
 
 pub(crate) fn dds_desc(p: &Profile, width: u32, height: u32) -> DdsDesc {
@@ -700,9 +727,13 @@ pub(crate) fn encode_levels(
 ///
 /// Check 3 (`req.low_detail`): a flagged texture is written in full and carries the warning in its report under
 /// `Warn`.
+///
+/// Note RE: with `donors`, an output an earlier one already holds is published from that file's bytes and not
+/// compressed. Its sources are still decoded and its mips built where a check of this run reads them (validation, check
+/// 3); every other refusal follows from the sources, identities, profile and route the record was matched by.
 #[allow(
     clippy::too_many_arguments,
-    reason = "one file's whole conversion: the job, request, preset, cancel token, reporter, manifest, claim and first observation from the batch worker, and the tracker its caller reads after a panic, each with a different owner"
+    reason = "one file's whole conversion: the job, request, preset, cancel token, reporter, manifest, claim, first observation and donors from the batch worker, and the tracker its caller reads after a panic, each with a different owner"
 )]
 pub fn process_file(
     job: &ResolvedJob,
@@ -715,6 +746,7 @@ pub fn process_file(
     claim: &Claim,
     first: Option<Observation>,
     bc6h: &Bc6hMaxNames,
+    donors: Option<&Donors>,
 ) -> Result<FileResult, FileError> {
     let enter = |st: Stage| tracker.stage.set(st);
     enter(Stage::Load);
@@ -756,72 +788,111 @@ pub fn process_file(
             })
     };
     let detail = req.low_detail != LowDetailMode::Off;
-    // The hashes sit between the stamp check and the load, as they always have: a source that cannot be hashed
-    // fails here, before it is decoded.
-    let (prep, (source_sha256, sources)) =
-        prepare_then(job, cancel, tracker, Keep::Encode, detail, || {
-            let source_sha256 =
-                sha256_file(&job.input).map_err(|e| fail(Stage::Load)(e.to_string()))?;
-            let sources = recorded_sources(job).map_err(fail(Stage::Load))?;
-            Ok((source_sha256, sources))
-        })?;
-    let low_detail = flagged(&prep);
-    let (width, height) = prep.dims[0];
+    let validated = req.validate || always_validated(p.subtype);
+    timed_stamps(job)?;
+    // The hashes sit between the stamp check and the load: a source that cannot be hashed fails before it is decoded.
+    let (source_sha256, sources) = {
+        let _span = profile::span(Timing::HashSource);
+        let input = sha256_file(&job.input).map_err(|e| fail(Stage::Load)(e.to_string()))?;
+        let sources = recorded_sources(job, &input).map_err(fail(Stage::Load))?;
+        (input, sources)
+    };
+    let profile_sha256 = profile_sha256(p).map_err(|e| fail(Stage::Write)(e.to_string()))?;
+    stop()?;
+    let copy = donors
+        .and_then(|d| d.find(job, &profile_sha256, &source_sha256, &sources, cancel))
+        .and_then(Made::copied);
+    stop()?;
+    let decode = copy.is_none() || validated || (detail && low_detail_profile_eligible(p));
+    let prep = decode
+        .then(|| prepare_stamped(job, cancel, tracker, Keep::Encode, detail))
+        .transpose()?;
+    let low_detail = prep.as_ref().and_then(flagged);
 
-    enter(Stage::Compress);
     // Decided once per file: the encode and the record's `bc7e_fixes` name take this one value (Note NL4).
     let route = crate::encode::route(job);
-    let levels = {
-        let _span = profile::span(Timing::Encode);
-        encode_levels(
-            &prep,
-            p,
-            route,
-            job.data_alpha,
-            true,
-            cancel,
-            rep,
-            &key,
-            set,
-            path,
-        )?
-    };
-    let total = levels_per_face(&prep);
-
-    enter(Stage::Write);
-    let desc = dds_desc(p, width, height);
-    let bytes = {
-        let _span = profile::span(Timing::DdsAssemble);
-        if prep.faces == 6 {
-            dds_bytes_cube(&desc, &levels)
-        } else {
-            dds_bytes(&desc, &levels)
+    let made = match (copy, &prep) {
+        (Some(copy), prep) => {
+            if let Some(prep) = prep {
+                check_opaque(prep, route, job.data_alpha)?;
+            }
+            copy
         }
-    }
-    .map_err(|e| fail(Stage::Write)(e.to_string()))?;
-    drop(levels);
+        (None, None) => unreachable!("a file without a copy is decoded"),
+        (None, Some(prep)) => {
+            enter(Stage::Compress);
+            let levels = {
+                let _span = profile::span(Timing::Encode);
+                encode_levels(
+                    prep,
+                    p,
+                    route,
+                    job.data_alpha,
+                    true,
+                    cancel,
+                    rep,
+                    &key,
+                    set,
+                    path,
+                )?
+            };
+            enter(Stage::Write);
+            let desc = dds_desc(p, prep.dims[0].0, prep.dims[0].1);
+            let bytes = {
+                let _span = profile::span(Timing::DdsAssemble);
+                if prep.faces == 6 {
+                    dds_bytes_cube(&desc, &levels)
+                } else {
+                    dds_bytes(&desc, &levels)
+                }
+            }
+            .map_err(|e| fail(Stage::Write)(e.to_string()))?;
+            // Note NN5: the record names the Max BC6H routes this output's mips took.
+            let took = |route| prep.bc6h.iter().any(|mip| mip.route == route);
+            let (ir, hdr) = (took(Bc6hRoute::MaxValue), took(Bc6hRoute::MaxPeak));
+            Made {
+                bytes,
+                dims: prep.dims[0],
+                levels: levels_per_face(prep),
+                encoders: EncoderVersions {
+                    bc6h_max: (ir || hdr).then(|| bc6h.record_tag(ir, hdr)).flatten(),
+                    ..EncoderVersions::current(route)
+                },
+                engine_version: ENGINE_VERSION.into(),
+                engine_commit: engine_commit().into(),
+                isa: dispatched_isa().into(),
+                copied_from: None,
+            }
+        }
+    };
 
     // Validate the exact bytes about to be written: `validate` parses them with the engine's DDS reader (spec §5.8).
     // Skipped, it only reads, so the bytes written are the same.
-    let validated = req.validate || always_validated(p.subtype);
-    let mut report = if validated {
-        enter(Stage::Validate);
-        let _span = profile::span(Timing::Validate);
-        validate_prepared(&bytes, p, &prep)
-    } else {
-        ValidationReport {
-            summary: ValidationSummary::not_run(total),
-            warnings: vec![],
+    let mut report = match &prep {
+        Some(prep) if validated => {
+            enter(Stage::Validate);
+            let _span = profile::span(Timing::Validate);
+            validate_prepared(&made.bytes, p, prep)
         }
+        _ => ValidationReport {
+            summary: ValidationSummary::not_run(made.levels),
+            warnings: vec![],
+        },
     };
     // Test hook (Note DM, `test-hooks` only): record this output's encode-input hash for the encode-version guard.
     #[cfg(feature = "test-hooks")]
-    if let Some(dir) = std::env::var_os("SDC_TEST_ENCODE_INPUT_DIR") {
+    if let (Some(dir), Some(prep), None) = (
+        std::env::var_os("SDC_TEST_ENCODE_INPUT_DIR"),
+        &prep,
+        &made.copied_from,
+    ) {
         if let Some(e) = hook_dir_refusal(Path::new(&dir)) {
             panic!("SDC_TEST_ENCODE_INPUT_DIR: {e}");
         }
-        let header = crate::dds::header_bytes_with(&desc, total, prep.faces == 6).expect("header");
-        let sha256 = encode_input_sha256(&header, &prep, p, report.summary.passed);
+        let desc = dds_desc(p, made.dims.0, made.dims.1);
+        let header =
+            crate::dds::header_bytes_with(&desc, made.levels, prep.faces == 6).expect("header");
+        let sha256 = encode_input_sha256(&header, prep, p, report.summary.passed);
         let json = serde_json::json!({ "subtype": p.subtype.id(), "sha256": sha256 });
         let file = Path::new(&dir).join(format!("{}.json", key.replace('/', "~")));
         std::fs::write(file, json.to_string()).expect("encode input hook");
@@ -839,18 +910,10 @@ pub fn process_file(
             .to_owned(),
         packed: job.pack.is_some(),
         baked: job.bake.is_some(),
-        width,
-        height,
-        levels: total,
+        width: made.dims.0,
+        height: made.dims.1,
+        levels: made.levels,
     });
-    // Note NN5: the record names the Max BC6H routes this output's mips took.
-    let took = |route| prep.bc6h.iter().any(|mip| mip.route == route);
-    let (ir, hdr) = (took(Bc6hRoute::MaxValue), took(Bc6hRoute::MaxPeak));
-    let bc6h_max = if ir || hdr {
-        bc6h.record_tag(ir, hdr)
-    } else {
-        None
-    };
     drop(prep);
     // Note K: the hook fails a validation, so it runs only when one ran.
     #[cfg(feature = "test-hooks")]
@@ -863,17 +926,14 @@ pub fn process_file(
         ManifestRecord {
             schema: MANIFEST_SCHEMA,
             ts: now_rfc3339(),
-            engine_version: ENGINE_VERSION.into(),
+            engine_version: made.engine_version,
             encode_version: Some(crate::manifest::encode_version(p.subtype).into()),
-            engine_commit: engine_commit().into(),
-            encoders: EncoderVersions {
-                bc6h_max,
-                ..EncoderVersions::current(route)
-            },
-            isa: dispatched_isa().into(),
+            engine_commit: made.engine_commit,
+            encoders: made.encoders,
+            isa: made.isa,
             preset: preset.clone(),
             profile: p.clone(),
-            profile_sha256: profile_sha256(p).map_err(|e| fail(Stage::Write)(e.to_string()))?,
+            profile_sha256,
             provenance: job.provenance.clone(),
             source: job.input.to_string_lossy().replace('\\', "/"),
             source_sha256,
@@ -891,13 +951,16 @@ pub fn process_file(
         }
     };
     stop()?;
+    // Again, after the last read of a source or an old file: a source saved since it was hashed would put this output
+    // beside the hash of another image, and a later export would take or copy it for that image (Note RE6).
+    timed_stamps(job)?;
 
     let published = {
         let _span = profile::span(Timing::Write);
-        crate::publish::publish(&job.output, &bytes, claim, first)
+        crate::publish::publish(&job.output, &made.bytes, claim, first)
             .map_err(|e| fail(Stage::Write)(e.to_string()))?
     };
-    drop(bytes);
+    drop(made.bytes);
     let (kind, sha256, stamp) = match published {
         Outcome::Done {
             kind,
@@ -924,6 +987,7 @@ pub fn process_file(
     Ok(FileResult::Written(FileOutcome {
         output: job.output.clone(),
         report,
+        copied_from: made.copied_from,
     }))
 }
 

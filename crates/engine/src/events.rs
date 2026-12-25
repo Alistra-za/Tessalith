@@ -122,6 +122,10 @@ pub enum EventKind {
     FileDone {
         output: String,
         validation: ValidationSummary,
+        /// The earlier output whose file was copied instead of encoding this one again (Note RE); absent for an
+        /// encode.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copied_from: Option<String>,
     },
     FileSkipped {
         /// Serialised as `skip`: `kind` is the event tag.
@@ -140,6 +144,10 @@ pub enum EventKind {
     },
     BatchDone {
         converted: u32,
+        /// Of `converted`, outputs copied from an earlier output's file instead of encoded (Note RE). Absent when 0,
+        /// and in older streams.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        copied: u32,
         up_to_date: u32,
         /// Of `up_to_date`, outputs checked in place during this run.
         #[serde(default)]
@@ -161,6 +169,17 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         not_written: Vec<NotWrittenEvent>,
     },
+}
+
+pub(crate) fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// `from`, an output a file was copied from (`copied_from`), as a line about `output` names it: its file name beside
+/// `output`, else its whole path. Both are '/'-separated.
+pub fn copied_name<'a>(output: &str, from: &'a str) -> &'a str {
+    let folder = output.rfind('/').map_or("", |i| &output[..=i]);
+    from.strip_prefix(folder).unwrap_or(from)
 }
 
 /// One file a batch did not write, as `batch_done` lists it (Note LY).

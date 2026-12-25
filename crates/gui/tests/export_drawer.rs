@@ -513,6 +513,7 @@ fn done_rows_remember_the_output_the_engine_wrote() {
                 passed: true,
                 ..Default::default()
             },
+            copied_from: None,
         },
     ));
     assert_eq!(

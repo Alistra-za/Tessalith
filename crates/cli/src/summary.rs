@@ -1359,6 +1359,7 @@ mod tests {
         let kind = EventKind::FileDone {
             output: "out/d.dds".into(),
             validation: Default::default(),
+            copied_from: None,
         };
         s.emit(&event(Some("in/d.png"), None, kind));
         assert_eq!(at(120), "still working: 2 files done, 120 s");
