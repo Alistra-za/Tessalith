@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The 3D view uses the shaders of Community Shaders 2.1.3 (it was 1.9.0). Metal looks shinier, and a PBR snow or ash layer looks darker and is PBR on ordinary meshes too, as in the game with that version. The mesh editor names two more PBR flags, **Thin surface** and **Foliage**.
+- The 3D view uses the shaders of Community Shaders 2.1.3 (it was 1.9.0). Metal looks shinier, and a PBR snow or ash layer looks darker and is PBR on ordinary meshes too, as in the game with that version. Glass, cobwebs and other blended meshes without a skeleton no longer get the fabric look that Community Shaders gives clothes. The mesh editor names two more PBR flags, **Thin surface** and **Foliage**.
 - An output that only got a new name is copied from its old file instead of being encoded again, for example after you rename a set or its source files. The old file stays where it is. The **Files** tab, the reports, `sdc convert --verbose` and `--json` say which file it was copied from, and the totals say how many were copied. [When](docs/wiki/Validation-and-Output.md#re-runs-and-if-changed)
 - Fixed: an image saved again while Tessalith was converting it could leave a DDS of the new image recorded as made from the old one. Such a file now fails with `source changed since planning; re-run`, and nothing is written for it.
 - `--set format=rgba16f` under Vanilla is now refused before any work, with exit 2 (it failed each file with exit 1), as `bc6h_uf16` already is.

@@ -166,6 +166,7 @@ const FIELDS: &[(&str, u32)] = &[
     ("emissiveMult", 4),
     ("MaterialObjectRGBScale", 16),
     ("LightingEffectParams", 16),
+    ("ExtraFeatureDescriptor", 4),
 ];
 
 fn writer() -> CbWriter {
@@ -220,6 +221,51 @@ fn a_pbr_shape_takes_the_defaults_of_cs_2() {
     m.slsf2 = 0;
     let w = written(&m, &[], true);
     assert_eq!(floats(&w, "LightingEffectParams"), [0.85, 0.2, 0.0, 0.0]);
+}
+
+/// The last float of a type 11 trailer is the fuzz's roughness when it is below 1; at 1 and above, below 0 and not a
+/// number it is the surface's own.
+#[test]
+fn a_type_11_shape_names_its_fuzz_roughness() {
+    for (strength, want) in [
+        (0.5, 0.5),
+        (0.0, 0.0),
+        (1.0, -1.0),
+        (2.0, -1.0),
+        (-0.5, -1.0),
+        (f32::NAN, -1.0),
+    ] {
+        let mut m = pbr(&[25]);
+        m.shader_type = 11;
+        m.params.trailer = LightingTrailer::MultiLayer {
+            inner_thickness: 0.0,
+            refraction_scale: 0.0,
+            inner_texture_scale: [0.0; 2],
+            envmap_strength: strength,
+        };
+        let w = written(&m, &[], true);
+        assert_eq!(floats(&w, "MaterialObjectRGBScale")[3], want, "{strength}");
+    }
+}
+
+/// CS turns the fabric opacity of Extended Translucency off (model 7) for every draw but a blended or faded skinned one.
+#[test]
+fn only_skinned_transparent_shapes_get_the_fabric_opacity() {
+    let model = |skinned: bool, blend: bool, alpha: f32| {
+        let mut m = MaterialState::builtin_default();
+        m.skinned = skinned;
+        m.params.alpha = alpha;
+        m.alpha = blend.then_some(Alpha {
+            flags: 0x10ED,
+            threshold: 0,
+        });
+        floats(&written(&m, &[], true), "ExtraFeatureDescriptor")[0].to_bits() >> 6
+    };
+    assert_eq!(model(true, true, 1.0), 0);
+    assert_eq!(model(true, false, 0.5), 0);
+    assert_eq!(model(true, false, 1.0), 7);
+    assert_eq!(model(false, true, 1.0), 7);
+    assert_eq!(model(false, false, 0.5), 7);
 }
 
 #[test]

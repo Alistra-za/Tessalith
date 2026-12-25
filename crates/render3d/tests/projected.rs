@@ -176,7 +176,7 @@ fn an_ordinary_mesh_compiles_the_pbr_layer() {
         assert_eq!(has("PBR_MATO"), has("GLINT") && !has("TRUE_PBR"), "{d:?}");
         has("PBR_MATO")
     };
-    for t in [0, 1, 2] {
+    for t in [0, 1, 2, 12, 13, 15] {
         assert!(has(t, 0, true, Stage::Pixel), "type {t}");
         assert!(!has(t, 0, true, Stage::Vertex), "type {t}");
         assert!(!has(t, 0, false, Stage::Pixel), "type {t}, no layer");
@@ -186,6 +186,42 @@ fn an_ordinary_mesh_compiles_the_pbr_layer() {
         !has(0, 1 << 23, true, Stage::Pixel),
         "a PBR shape has its own"
     );
+}
+
+/// Under EXTENDED_MATERIALS a projected type 11 reads its inner layer from t7. No layer reaches that type here, so it
+/// compiles without the projection and keeps the layer at t8, as CS does while it has no combined shader.
+#[test]
+fn a_multilayer_shape_keeps_its_inner_layer() {
+    let mut m = MaterialState::builtin_default();
+    m.slsf1 |= 1 << 23;
+    for (t, want) in [(0, true), (11, false)] {
+        m.shader_type = t;
+        for stage in [Stage::Pixel, Stage::Vertex] {
+            let d = defines(&perm_material(&m), stage, &["EXTENDED_MATERIALS"], true);
+            assert_eq!(names(&d).contains(&"PROJECTED_UV"), want, "type {t}: {d:?}");
+        }
+    }
+}
+
+/// CS gives the layer's glint only to a PBR shape without coat, hair or fuzz.
+#[test]
+fn a_coat_hair_or_fuzz_takes_no_projected_glint() {
+    for (bits, want) in [(0, true), (24, false), (27, false), (25, false)] {
+        let mut m = pbr();
+        if bits != 0 {
+            m.slsf2 |= 1 << bits;
+        }
+        let mut w = writer();
+        render3d::material::write_material(
+            &mut w,
+            &m,
+            &render3d::Bound::default(),
+            true,
+            Some((&snow(), &IDENT, false)),
+            false,
+        );
+        assert_eq!(flags(&w) & (1 << 12) != 0, want, "SLSF2.{bits}");
+    }
 }
 
 /// A synthetic layout with every field `write_projected` writes, one 16-byte register each (TextureProj: three).
@@ -753,8 +789,13 @@ fn render_projected_srgb_diffuse_is_decoded_once() {
         shapes: vec![up_quad(0, grey_pbr())],
         ..Default::default()
     };
-    r.load_parsed(&parsed, &grey_textures);
+    let rep = r.load_parsed(&parsed, &grey_textures);
+    assert!(
+        rep.errors.is_empty() && rep.compile_errors.is_empty(),
+        "{rep:?}"
+    );
     let (w, h) = (128, 128);
+    let off = centre(&r.render(&top_scene(), w, h).unwrap(), w, h);
     let mut with = |srgb: bool| {
         let bytes = common::dds_rgba8_dx10(1, 1, &[[188, 188, 188, 255]], srgb);
         r.set_projected_layer(None, &|_| None);
@@ -767,6 +808,31 @@ fn render_projected_srgb_diffuse_is_decoded_once() {
         (0..3).all(|c| (a[c] as i32 - b[c] as i32).abs() <= 1),
         "{a:?} vs {b:?}"
     );
+    assert!(a[0] + 20 < off[0], "the layer is drawn: {a:?} vs {off:?}");
+}
+
+/// An edit between a type the layer is PBR on and one it isn't changes the program.
+#[test]
+fn render_projected_type_edit_compiles_the_pbr_layer() {
+    let cache = tempfile::tempdir().unwrap();
+    let Some(mut r) = cs_renderer(cache.path()) else {
+        return;
+    };
+    let mut m = MaterialState::builtin_default();
+    let parsed = render3d::ParsedNif {
+        shapes: vec![up_quad(0, m.clone())],
+        ..Default::default()
+    };
+    r.set_projected_layer(Some(ash()), &|_| None);
+    r.load_parsed(&parsed, &grey_textures);
+    for t in [7, 0, 9, 13] {
+        m.shader_type = t;
+        assert_eq!(
+            r.set_material(ShapeId(0), m.clone(), &|_| None),
+            Ok(render3d::EditKind::Permutation),
+            "type {t}"
+        );
+    }
 }
 
 /// The layer's roughness reaches an ordinary mesh: a smooth one shines where a rough one does not.

@@ -2210,10 +2210,16 @@ impl Renderer {
                 self.deferred && !self.fixed_pipeline,
             );
             // `classify` cannot see the layer: an edit that makes it apply or stop applying (type 0 ↔ 14, SLSF2.24)
-            // changes PROJECTED_UV without any other define.
+            // changes PROJECTED_UV without any other define, and type 0 ↔ 7 PBR_MATO.
             let kind = if self.projected.is_some()
                 && kind != EditKind::Same
-                && projected_eligible(&state.material) != projected_eligible(&m)
+                && [&state.material, &m]
+                    .map(|m| {
+                        let on = projected_eligible(m);
+                        (on, on && material::projected_pbr_type(m.shader_type))
+                    })
+                    .windows(2)
+                    .any(|w| w[0] != w[1])
             {
                 EditKind::Permutation
             } else {

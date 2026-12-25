@@ -74,6 +74,12 @@ pub fn projected_eligible(m: &MaterialState) -> bool {
         && !bit(m.slsf1, 12)
 }
 
+/// CS compiles the layer's PBR material (`PBR_MATO`) for a non-PBR shape of this type: default, env map, glow, tree and
+/// LOD objects. The others use its texture slots themselves or are left out by CS (TruePBR.cpp, GetRenderPasses).
+pub fn projected_pbr_type(shader_type: u32) -> bool {
+    matches!(shader_type, 0..=2 | 12 | 13 | 15)
+}
+
 /// `ProjectedUVParams.z`: the noise UV scale's inverse, 0 when the scale is not positive.
 fn inv_noise(l: &ProjectedLayer) -> f32 {
     if l.noise_uv_scale > 0.0 {
@@ -444,8 +450,22 @@ pub fn write_material(
         false => [p.lighting_effect_1, p.lighting_effect_2, 0.0, 0.0],
     };
     w.set("LightingEffectParams", &effects);
-    // The last one is the fuzz's roughness: negative takes the surface's, 0 would be a mirror.
-    w.set("MaterialObjectRGBScale", &[1.0, 1.0, 1.0, -1.0]);
+    // The last one is the fuzz's roughness: negative takes the surface's, 0 would be a mirror. A type 11 trailer names
+    // it with its last float when that is below 1 (BSLightingShaderMaterialPBR::LoadBinary).
+    let fuzz_roughness = match (m.shader_type, &p.trailer) {
+        (
+            11,
+            LightingTrailer::MultiLayer {
+                envmap_strength, ..
+            },
+        ) if (0.0..1.0).contains(envmap_strength) => *envmap_strength,
+        _ => -1.0,
+    };
+    w.set("MaterialObjectRGBScale", &[1.0, 1.0, 1.0, fuzz_roughness]);
+    // Extended Translucency (ExtendedTranslucency.cpp): 0 takes the settings' fabric model, 7 none. The bundled settings
+    // have SkinnedOnly on.
+    let fabric = m.skinned && (m.blend() || p.alpha < 0.999);
+    w.set_u32("ExtraFeatureDescriptor", &[if fabric { 0 } else { 7 << 6 }]);
     // EmitColor: "sRGB by default, linear if LL on" (iLH ~2595).
     // - Vanilla (P0 rule): only Own_Emit (SLSF1.22) shapes get the NIF colour × multiple [Inference: every
     //   captured vanilla EmitColor was 0].
@@ -494,6 +514,9 @@ pub fn write_material(
     // Last: it replaces MaterialObjectRGBScale and ORs into PBRFlags.
     if let Some((l, model, srgb)) = projected.filter(|_| projected_eligible(m)) {
         write_projected(w, l, pbr, model);
+        if pbr_flags(m, bound) & (PBR_TWO_LAYER | PBR_HAIR_MARSCHNER | PBR_FUZZ) != 0 {
+            w.set_bits_u32("PBRFlags", PBR_PROJECTED_GLINT, false);
+        }
         if srgb {
             w.or_u32("ExtraShaderDescriptor", 1 << 12); // ProjectedTextureIsSRGB
         }

@@ -70,7 +70,8 @@ pub fn defines(m: &Material, stage: Stage, features: &[&str], deferred: bool) ->
     if bit(m.slsf1, 12) {
         out.push("MODELSPACENORMALS");
     }
-    if bit(m.slsf1, 23) || m.projected {
+    // No layer reaches a non-PBR type 11 here, and with the projection its shader reads the inner layer from t7.
+    if (bit(m.slsf1, 23) && (m.shader_type != 11 || bit(m.slsf2, 23))) || m.projected {
         out.push("PROJECTED_UV");
     }
     if !ps && bit(m.slsf2, 5) && m.has_vertex_colors {
@@ -101,9 +102,8 @@ pub fn defines(m: &Material, stage: Stage, features: &[&str], deferred: bool) ->
     } else if ps && !pbr && bit(m.slsf2, 21) {
         out.push("ANISO_LIGHTING");
     }
-    // The layer's PBR material on an ordinary mesh, PS only and always with GLINT; other techniques use its texture
-    // slots themselves or are left out by CS (TruePBR.cpp, GetRenderPasses).
-    if ps && !pbr && m.projected && matches!(m.shader_type, 0..=2) {
+    // The layer's PBR material on an ordinary mesh, PS only and always with GLINT.
+    if ps && !pbr && m.projected && crate::material::projected_pbr_type(m.shader_type) {
         out.extend(["PBR_MATO", "GLINT"]);
     }
     // Compile-time in installed CS 1.9, PS only, and not under TruePBR (answers.md Q4.1/Q4.2).
