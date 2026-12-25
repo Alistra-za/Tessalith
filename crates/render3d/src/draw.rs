@@ -33,7 +33,6 @@ pub struct Cb {
     pub dirty: bool,
 }
 
-/// One zero-initialised [`Cb`] per reflected cbuffer, scene fields resolved, marked dirty.
 /// A compute pass's cbuffers for this frame, uploaded: the static block, the feature values, the lights and the camera,
 /// with the identity as its world ([`crate::Composite::write_frame`]).
 pub(crate) fn write_cbs(
@@ -57,6 +56,7 @@ pub(crate) fn write_cbs(
     }
 }
 
+/// One zero-initialised [`Cb`] per reflected cbuffer, scene fields resolved, marked dirty.
 pub fn cbuffers(gpu: &Gpu, r: &Reflection) -> Result<Vec<Cb>, String> {
     r.cbuffers
         .iter()
