@@ -10,7 +10,8 @@ use crate::model::sections::SECTION_KEYS;
 use crate::model::sets::{check_output_name, LAST_GAME_SLOT, LAST_SLOT};
 use crate::model::skin::{self, skin_value_problem, SkinField};
 use crate::model::xpmf_json;
-use crate::sets_doc::RESERVED;
+use crate::sets_doc::{diffuse_type, slot_no, HASH_KEYS, LAST_SHA, RESERVED};
+use engine::config::Subtype;
 use engine::shader::Shader;
 use serde_json::{json, Map, Value};
 use std::sync::OnceLock;
@@ -40,6 +41,8 @@ pub enum ValueKind {
     /// A list of tables, each with the entries of [`keys`] with this `table`.
     Tables(&'static str),
     Bool,
+    /// `true` alone: the reader takes the key for `true` whatever it says.
+    True,
     Text,
     /// A text without which the table is not read at all.
     Id,
@@ -52,7 +55,9 @@ pub enum ValueKind {
     OutputName,
     /// Any name → text.
     TextMap,
-    /// `auto_type`: any name → `now` with `before` or `inferred`.
+    /// `auto_skin`: any name → a diffuse's type, or "".
+    SkinTypes,
+    /// `auto_type`: any name → `now` with `before` or `inferred`, each a diffuse's type.
     TypeRecords,
     /// `intended`: a list of tables with `code`, `subject` and `sentence`.
     Marks,
@@ -72,6 +77,24 @@ const SLOTS: [&str; LAST_SLOT as usize] = [
 pub fn keys() -> &'static [ProjectKey] {
     static LIST: OnceLock<Vec<ProjectKey>> = OnceLock::new();
     LIST.get_or_init(list)
+}
+
+/// The key that a reader takes `name` in `table` for: by its own name, by another spelling of a slot's number in `borrow`
+/// and `txst` (`slot02`), or as a set's dotted PGPatcher key in quotes (`"glint.screen_space_scale"`). Of two spellings in
+/// one table the readers take the later one.
+pub fn find(table: &str, name: &str) -> Option<&'static ProjectKey> {
+    let listed = |table: &str, name: &str| keys_of(table).find(|k| k.name == name);
+    listed(table, name).or_else(|| match table {
+        "sets.borrow" | "sets.txst" => {
+            let at = usize::from(slot_no(name)?).checked_sub(1)?;
+            listed(table, SLOTS.get(at)?)
+        }
+        "sets" => {
+            let (block, name) = spec(name)?.key.split_once('.')?;
+            listed(&format!("sets.{block}"), name)
+        }
+        _ => None,
+    })
 }
 
 fn keys_of(table: &str) -> impl Iterator<Item = &'static ProjectKey> + '_ {
@@ -111,8 +134,7 @@ fn list() -> Vec<ProjectKey> {
             "add" | "remove" | "share" => V::Texts,
             "borrow" => V::Table("sets.borrow"),
             "shader" => V::Choice(Shader::ALL.map(Shader::id).to_vec()),
-            "lock" => V::Slots(LAST_SLOT),
-            "no_fill" => V::Slots(LAST_GAME_SLOT),
+            "lock" | "no_fill" => V::Slots(LAST_SLOT),
             "output_name" => V::OutputName,
             "txst" => V::Table("sets.txst"),
             "cs_txst" => V::Table("sets.cs_txst"),
@@ -135,15 +157,18 @@ fn list() -> Vec<ProjectKey> {
             "fuzz" => V::Table("sets.fuzz"),
             _ => V::Pgp(k),
         };
-        let stops = matches!(k.group, Group::Match | Group::Slots);
+        // A lock keeps a borrowed file's path out of the entry.
+        let stops = matches!(k.group, Group::Match | Group::Slots | Group::Locks);
         add(table, name, value, stops);
     }
     for (_, name) in FEATURE_KEYS.iter().filter(|(_, k)| spec(k).is_none()) {
         add("sets", name, V::Bool, false);
     }
-    // Older matches, which only the lookup in the mesh scan still reads (`cs_pbr::set_key`). `delete` is a section's.
+    // Older matches, which only the lookup in the mesh scan still reads (`cs_pbr::set_key`). An unusable `texture` or
+    // `match_diffuse` hides the set's own match there, and without a match statics Auto writes the entry with no scan. An
+    // unusable `match_normal` is passed over. `delete` is a section's.
     for name in NOT_EXPOSED.iter().filter(|k| **k != "delete") {
-        add("sets", name, V::Text, false);
+        add("sets", name, V::Text, *name != "match_normal");
     }
 
     for name in SLOTS {
@@ -203,28 +228,22 @@ fn list() -> Vec<ProjectKey> {
     add("groups", "sets", V::Texts, true);
     add("groups", "excluded", V::Bool, true);
     for name in SECTION_KEYS {
-        let value = if name == "delete" { V::Bool } else { V::Text };
+        let value = if name == "delete" { V::True } else { V::Text };
         add("pgp_sections", name, value, true);
     }
 
-    let maps = [
-        "auto_normal",
-        "auto_skin",
-        "copy_sha256",
-        "pgp_json_sha256",
-        "cs_pbr_sha256",
-        "cm_json_sha256",
-        "xpmf_sha256",
-        "cs_skin_sha256",
-        "hair_json_sha256",
-    ];
     let own = [
         ("auto_pbr", V::Texts),
         ("auto_data", V::Texts),
+        ("auto_normal", V::TextMap),
+        ("auto_skin", V::SkinTypes),
         ("auto_type", V::TypeRecords),
-        ("last_json_sha256", V::Text),
     ];
-    let own = own.into_iter().chain(maps.map(|name| (name, V::TextMap)));
+    let hashes = HASH_KEYS.map(|name| match name {
+        LAST_SHA => (name, V::Text),
+        _ => (name, V::TextMap),
+    });
+    let own = own.into_iter().chain(hashes);
     out.extend(own.map(|(name, value)| ProjectKey {
         table: "project",
         name,
@@ -247,18 +266,29 @@ fn all_texts(v: &Value) -> bool {
     v.as_array().is_some_and(|a| a.iter().all(Value::is_string))
 }
 
+/// The types that a record of `auto_skin` and `auto_type` can name.
+fn diffuse_types() -> Vec<&'static str> {
+    let words = Subtype::ALL.map(Subtype::id);
+    words
+        .into_iter()
+        .filter(|w| diffuse_type(w).is_some())
+        .collect()
+}
+
 /// `v` as a table that has its `Id`, with every key of `table` it holds taken by that key's own rule. An unknown key is no
 /// fault of the table.
 fn table_takes(table: &str, v: &Value) -> Result<(), String> {
     let o = v.as_object().ok_or("not a table")?;
-    for k in keys_of(table) {
-        match o.get(k.name) {
-            Some(x) => k.accepts(x).map_err(|why| format!("{}: {why}", k.name))?,
-            None if matches!(k.value, V::Id) => return Err(format!("no {}", k.name)),
-            None => {}
+    for (name, x) in o {
+        if let Some(k) = find(table, name) {
+            k.accepts(x).map_err(|why| format!("{name}: {why}"))?;
         }
     }
-    Ok(())
+    let id = keys_of(table).find(|k| matches!(k.value, V::Id));
+    match id.filter(|k| !o.contains_key(k.name)) {
+        Some(k) => Err(format!("no {}", k.name)),
+        None => Ok(()),
+    }
 }
 
 /// By the rule of `xpmf_json::profile`, which drops an empty value as "XPMF's default" whatever the key takes.
@@ -306,6 +336,7 @@ impl ProjectKey {
                 tables.iter().try_for_each(|x| table_takes(t, x))
             }
             V::Bool => is(v.is_boolean(), "true or false"),
+            V::True => is(*v == json!(true), "true"),
             V::Text | V::Id => is(v.is_string(), "a text"),
             V::Texts => is(all_texts(v), "a list of texts"),
             V::Choice(words) => {
@@ -313,9 +344,11 @@ impl ProjectKey {
                 is(known, &format!("one of {}", words.join(", ")))
             }
             V::Slots(last) => {
-                // As `sets_doc` reads one: `slot02` is slot 2.
-                let slot = |v: &Value| v.as_str()?.strip_prefix("slot")?.parse::<u8>().ok();
-                let known = |v| slot(v).is_some_and(|n| (1..=*last).contains(&n));
+                let known = |v: &Value| {
+                    v.as_str()
+                        .and_then(slot_no)
+                        .is_some_and(|n| (1..=*last).contains(&n))
+                };
                 let ok = v.as_array().is_some_and(|a| a.iter().all(known));
                 is(ok, &format!("a list of slot1 to slot{last}"))
             }
@@ -329,12 +362,25 @@ impl ProjectKey {
                     .is_some_and(|o| o.values().all(Value::is_string));
                 is(ok, "a table of texts")
             }
+            V::SkinTypes => {
+                let known = |x: &Value| {
+                    x.as_str()
+                        .is_some_and(|w| w.is_empty() || diffuse_type(w).is_some())
+                };
+                let ok = v.as_object().is_some_and(|o| o.values().all(known));
+                is(ok, "a table of diffuse types")
+            }
             V::TypeRecords => {
-                let typed = |r: &Value, k| r.get(k).is_some_and(Value::is_string);
-                let record =
-                    |r: &Value| typed(r, "now") && (typed(r, "before") || typed(r, "inferred"));
+                let typed = |x: Option<&Value>| x?.as_str().and_then(diffuse_type);
+                let record = |r: &Value| {
+                    let was = r.get("before").or(r.get("inferred"));
+                    typed(r.get("now")).is_some() && typed(was).is_some()
+                };
                 let ok = v.as_object().is_some_and(|o| o.values().all(record));
-                is(ok, "a table of now with before or inferred")
+                is(
+                    ok,
+                    "a table of now with before or inferred, each a diffuse type",
+                )
             }
             V::Marks => {
                 let mark = |m: &Value| {
@@ -367,8 +413,8 @@ impl ProjectKey {
     }
 
     /// The key's schema: what to write. [`Self::accepts`] is wider where a reader or writer lets a thing pass: an unknown key
-    /// in a table, an empty XPMF value of any kind, whatever follows a PGPatcher colour's third number, and `slot02`. It is
-    /// stricter on `output_name`.
+    /// in a table, an empty XPMF value of any kind, whatever follows a PGPatcher colour's third number, and the other
+    /// spellings of [`find`] and of a slot in a list. It is stricter on `output_name`.
     fn schema(&self) -> Value {
         let text = || json!({ "type": "string" });
         let flag = || json!({ "type": "boolean" });
@@ -390,6 +436,7 @@ impl ProjectKey {
             }
             V::Tables(t) => json!({ "type": "array", "items": table_schema(t) }),
             V::Bool => flag(),
+            V::True => json!({ "const": true }),
             V::Text | V::Id | V::OutputName => text(),
             V::Texts => texts(),
             V::Choice(words) => json!({ "type": "string", "enum": words }),
@@ -398,15 +445,30 @@ impl ProjectKey {
                 "items": { "type": "string", "enum": SLOTS[..usize::from(*last)] },
             }),
             V::TextMap => json!({ "type": "object", "additionalProperties": text() }),
-            V::TypeRecords => json!({
-                "type": "object",
-                "additionalProperties": {
+            V::SkinTypes => {
+                let mut words = diffuse_types();
+                words.push("");
+                json!({
                     "type": "object",
-                    "properties": { "now": text(), "before": text(), "inferred": text() },
-                    "required": ["now"],
-                    "anyOf": [{ "required": ["before"] }, { "required": ["inferred"] }],
-                },
-            }),
+                    "additionalProperties": { "type": "string", "enum": words },
+                })
+            }
+            V::TypeRecords => {
+                let word = json!({ "type": "string", "enum": diffuse_types() });
+                // Beside a `before`, the reader doesn't look at `inferred`.
+                json!({
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "object",
+                        "properties": { "now": word, "before": word },
+                        "required": ["now"],
+                        "anyOf": [
+                            { "required": ["before"] },
+                            { "required": ["inferred"], "properties": { "inferred": word } },
+                        ],
+                    },
+                })
+            }
             V::Marks => json!({
                 "type": "array",
                 "items": {

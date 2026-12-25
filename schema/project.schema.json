@@ -32,7 +32,7 @@
         "additionalProperties": false,
         "properties": {
           "delete": {
-            "type": "boolean"
+            "const": true
           },
           "match1": {
             "type": "string"
@@ -101,6 +101,14 @@
         },
         "auto_skin": {
           "additionalProperties": {
+            "enum": [
+              "diffuse",
+              "landscape_diffuse",
+              "pbr_albedo",
+              "skin_albedo",
+              "complex_grass",
+              ""
+            ],
             "type": "string"
           },
           "description": "Written by Tessalith; do not edit.",
@@ -116,6 +124,18 @@
                 ]
               },
               {
+                "properties": {
+                  "inferred": {
+                    "enum": [
+                      "diffuse",
+                      "landscape_diffuse",
+                      "pbr_albedo",
+                      "skin_albedo",
+                      "complex_grass"
+                    ],
+                    "type": "string"
+                  }
+                },
                 "required": [
                   "inferred"
                 ]
@@ -123,12 +143,23 @@
             ],
             "properties": {
               "before": {
-                "type": "string"
-              },
-              "inferred": {
+                "enum": [
+                  "diffuse",
+                  "landscape_diffuse",
+                  "pbr_albedo",
+                  "skin_albedo",
+                  "complex_grass"
+                ],
                 "type": "string"
               },
               "now": {
+                "enum": [
+                  "diffuse",
+                  "landscape_diffuse",
+                  "pbr_albedo",
+                  "skin_albedo",
+                  "complex_grass"
+                ],
                 "type": "string"
               }
             },
@@ -787,7 +818,9 @@
                 "slot5",
                 "slot6",
                 "slot7",
-                "slot8"
+                "slot8",
+                "slot9",
+                "slot10"
               ],
               "type": "string"
             },

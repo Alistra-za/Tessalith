@@ -3802,8 +3802,11 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
 
 - **PX16 One list, `pgp::project_schema::keys()`,** says for each key what it takes, whether Tessalith wrote it as a record, and whether an export stops when its value can't be used (`stops`). `schema/project.schema.json` is made from it. The GUI crate holds the generator, and the engine includes the committed file, so `sdc presets schema project` needs no `tessalith.exe`. Nothing skips or stops by the list yet.
   - `ProjectKey::accepts` goes by the rule of the key's own writer for one value: a PGPatcher number outside its range is taken, because the writer clamps it; one of a skin or an XPMF key is refused. A bad path, or two features that exclude each other, stays a block of the export.
-  - `stops` is for what a set holds, a path, an exclusion, and whether a file or an entry is written. In `[sets.xpmf]` those are the lists of patterns and the four textures. A complex material's `disabled` is a value like any other and doesn't stop.
-  - `texture`, `match_diffuse` and `match_normal` are known keys of a set: the lookup in the mesh scan reads them, no file is written from them.
+  - `stops` is for what a set holds, a path, an exclusion, and whether a file or an entry is written. In `[sets.xpmf]` those are the lists of patterns and the four textures. A PGPatcher lock stops too, because it keeps a borrowed file's path out of the entry. A complex material's `disabled` is a value like any other and doesn't stop.
+  - `texture`, `match_diffuse` and `match_normal` are known keys of a set, read only by the lookup in the mesh scan. The first two stop: an unusable one hides the set's own match, and a set without a match on statics Auto gets its entry even with no scan. An unusable `match_normal` is passed over for the next match, so it doesn't stop.
+  - A delete section takes only `delete = true`, because it is written as one whatever the key says.
+  - `project_schema::find` gives the key for every spelling a reader takes: `slot02` in `borrow` and `txst`, and a set's dotted key in quotes (`"glint.screen_space_scale"`). When a table holds two spellings of one key, the readers keep the later one, but `accepts` checks both, so an unusable earlier one is refused too.
+  - The schema says what to write, so it refuses some things a reader takes: those spellings, `slot02` in a `lock` or `no_fill` list, an unknown key in a table, an empty XPMF value of another kind, and what follows a PGPatcher colour's third number when it is no number. It doesn't check that an `output_name` can be used; `accepts` does.
 
 ## Note KB - NIF commands: info, check, diff, set (owner, 2026-12-23)
 

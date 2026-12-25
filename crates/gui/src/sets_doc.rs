@@ -105,6 +105,11 @@ pub struct DiffuseRecord {
     pub now: Subtype,
 }
 
+/// The type `word` names in a [`DiffuseRecord`]: a diffuse's, else `None`.
+pub(crate) fn diffuse_type(word: &str) -> Option<Subtype> {
+    Subtype::from_id(word).filter(|st| slot_kind(*st) == Some(SlotKind::Diffuse))
+}
+
 impl DiffuseRecord {
     /// The entry of `auto_skin`, for the `now` that has one.
     fn string(self) -> Option<Value> {
@@ -121,10 +126,7 @@ impl DiffuseRecord {
     /// Its entries in the two tables. A 3.6 that runs in between changes `auto_skin` alone, so that one decides: `auto_type`
     /// counts where both agree. `None` for anything that is no diffuse's type.
     fn read(string: Option<&Value>, facts: Option<&Value>) -> Option<DiffuseRecord> {
-        let typed = |v: &Value| {
-            let st = serde_json::from_value::<Subtype>(v.as_str()?.into()).ok()?;
-            (slot_kind(st) == Some(SlotKind::Diffuse)).then_some(st)
-        };
+        let typed = |v: &Value| diffuse_type(v.as_str()?);
         let facts = facts.and_then(Value::as_inline_table).and_then(|t| {
             Some(DiffuseRecord {
                 before: typed(t.get("before").or(t.get("inferred"))?)?,
@@ -139,7 +141,7 @@ impl DiffuseRecord {
             Some(DiffuseRecord {
                 before: match was {
                     "" => Subtype::Diffuse,
-                    was => typed(&was.into())?,
+                    was => diffuse_type(was)?,
                 },
                 written: !was.is_empty(),
                 now: Subtype::SkinAlbedo,
@@ -571,7 +573,7 @@ const CS_SKIN_SHA: &str = "cs_skin_sha256";
 /// Note PP: `[project] hair_json_sha256` (and the sidecar table), absolute path as written (`history::record_key`) →
 /// hash of the `<normal>.json` sdc last wrote there.
 const HAIR_SHA: &str = "hair_json_sha256";
-const HASH_KEYS: [&str; 8] = [
+pub(crate) const HASH_KEYS: [&str; 8] = [
     COPY_SHA,
     LAST_SHA,
     PGP_SHA,
@@ -890,7 +892,7 @@ fn strip_removed_keys(doc: &mut toml_edit::DocumentMut) -> Vec<&'static str> {
 }
 
 /// Note FC11: the `[project]` key of the current PGPatcher JSON's hash (also a sidecar key).
-const LAST_SHA: &str = "last_json_sha256";
+pub(crate) const LAST_SHA: &str = "last_json_sha256";
 
 /// Flatten a table into `prefix.key` paths; values only (nested tables recurse).
 fn flatten(t: &dyn TableLike, prefix: &str, out: &mut Settings) {
@@ -926,6 +928,11 @@ fn strings(item: Option<&Item>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The number of a slot's name in `borrow`, `txst`, `lock` and `no_fill`, `slot02` included.
+pub(crate) fn slot_no(name: &str) -> Option<u8> {
+    name.strip_prefix("slot")?.parse().ok()
 }
 
 fn entry_of(t: &Table) -> Option<SetEntry> {
@@ -964,10 +971,7 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
         .and_then(Item::as_table_like)
         .map(|b| {
             b.iter()
-                .filter_map(|(k, v)| {
-                    let n: u8 = k.strip_prefix("slot")?.parse().ok()?;
-                    Some((n, v.as_str()?.to_string()))
-                })
+                .filter_map(|(k, v)| Some((slot_no(k)?, v.as_str()?.to_string())))
                 .collect()
         })
         .unwrap_or_default();
@@ -986,7 +990,7 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
             slots: b
                 .iter()
                 .filter_map(|(k, v)| {
-                    let n: u8 = k.strip_prefix("slot")?.parse().ok()?;
+                    let n = slot_no(k)?;
                     (1..=8).contains(&n).then_some((n, v.as_str()?.to_string()))
                 })
                 .collect(),
@@ -1009,12 +1013,12 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
             .and_then(|s| serde_json::from_value(Json::String(s.to_string())).ok()),
         lock: strings(t.get("lock"))
             .iter()
-            .filter_map(|s| s.strip_prefix("slot")?.parse().ok())
+            .filter_map(|s| slot_no(s))
             .collect(),
         txst,
         no_fill: strings(t.get("no_fill"))
             .iter()
-            .filter_map(|s| s.strip_prefix("slot")?.parse().ok())
+            .filter_map(|s| slot_no(s))
             .collect(),
         output_name: t
             .get("output_name")

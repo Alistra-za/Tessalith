@@ -1,9 +1,13 @@
 //! Note PX16: the known keys of `sdc-project.toml`, what each takes, and the published schema.
 use crate::support;
+use engine::config::Subtype;
 use engine::shader::Shader;
 use sdc_gui::model::set_groups::GroupTarget;
-use sdc_gui::model::{cm_json, cs_pbr, cs_pbr_export, cs_skin_json, sections, skin, xpmf_json};
-use sdc_gui::pgp::project_schema::{keys, schema, ProjectKey, ValueKind};
+use sdc_gui::model::{
+    cm_json, cs_pbr, cs_pbr_export, cs_skin_json, sections, sets, skin, xpmf_json,
+};
+use sdc_gui::pgp::prefix::lock_key;
+use sdc_gui::pgp::project_schema::{find, keys, schema, ProjectKey, ValueKind};
 use sdc_gui::pgp::schema::{spec, Group, KEYS};
 use sdc_gui::pgp::settings::FEATURE_KEYS;
 use sdc_gui::pgp::validate::{validate, validate_cm, validate_xpmf};
@@ -53,6 +57,7 @@ fn faults(s: &Json, v: &Json, at: &str) -> Vec<String> {
                 },
                 &format!("not {x}"),
             ),
+            "const" => must(v == x, &format!("not {x}")),
             "enum" => must(x.as_array().unwrap().contains(v), &format!("not in {x}")),
             "minimum" => must(v.as_f64() >= x.as_f64(), "too small"),
             "exclusiveMinimum" => must(v.as_f64() > x.as_f64(), "too small"),
@@ -374,7 +379,6 @@ fn accepts_agrees_with_the_writer() {
 #[test]
 fn accepts_goes_by_the_reader_for_the_other_keys() {
     let slots = |n: &str| json!([n]);
-    let base = entry(&json!({ "id": "a" }));
     for (name, good, bad) in [
         ("created", json!(true), json!("yes")),
         ("renamed_from", json!("b"), json!(1)),
@@ -382,10 +386,12 @@ fn accepts_goes_by_the_reader_for_the_other_keys() {
         ("remove", json!(["x.png"]), json!("x.png")),
         ("share", json!(["x.png"]), json!([5])),
         ("borrow", json!({ "slot9": "b" }), json!({ "slot9": 5 })),
+        ("borrow", json!({ "slot02": "b" }), json!({ "slot02": 5 })),
         ("shader", json!("pbr_grass"), json!("PBR")),
         ("lock", slots("slot10"), slots("slot11")),
         ("lock", slots("slot02"), json!("slot2")),
-        ("no_fill", slots("slot8"), slots("slot9")),
+        ("no_fill", slots("slot9"), slots("slot0")),
+        ("no_fill", slots("slot10"), slots("slot11")),
         ("output_name", json!("steel"), json!("steel_n")),
         ("output_name", json!("a.b"), json!("a/b")),
         ("txst", json!({ "slot8": "a" }), json!({ "slot8": 1 })),
@@ -402,12 +408,37 @@ fn accepts_goes_by_the_reader_for_the_other_keys() {
             json!({ "statics": "never" }),
             json!({ "statics": "Never" }),
         ),
+        (
+            "cs_mato",
+            json!({ "unsynced": ["glintParameters"] }),
+            json!({ "unsynced": [1] }),
+        ),
+        (
+            "xpmf",
+            json!({ "editorIds": ["E"] }),
+            json!({ "editorIds": "E" }),
+        ),
+        (
+            "skin",
+            json!({ "Roughness": 0.5 }),
+            json!({ "Roughness": "a" }),
+        ),
+        ("glint", json!({ "screen_space_scale": 2 }), json!(3)),
         ("cm", json!({ "export": true }), json!({ "export": "on" })),
     ] {
         let k = key("sets", name);
         assert_eq!(k.accepts(&good), Ok(()), "{name} = {good}");
         assert!(k.accepts(&bad).is_err(), "{name} = {bad}");
-        assert_ne!(entry(&json!({ "id": "a", name: good })), base, "{name}");
+        // Beside the same table with nothing in it, so that a reader which passes over the key inside fails here.
+        let mut base = json!({ "id": "a" });
+        if good.is_object() {
+            base[name] = json!({});
+        }
+        assert_ne!(
+            entry(&json!({ "id": "a", name: good })),
+            entry(&base),
+            "{name} = {good}"
+        );
     }
     // The reader passes over a set without an id and a group without a name, with everything in it.
     let unnamed = |name, v: Json| key("", name).accepts(&v).unwrap_err();
@@ -443,11 +474,157 @@ fn accepts_goes_by_the_reader_for_the_other_keys() {
         ("groups", "name", json!("g"), json!(1)),
         ("groups", "excluded", json!(true), json!("true")),
         ("pgp_sections", "match1", json!("a"), json!(["a"])),
-        ("pgp_sections", "delete", json!(true), json!("true")),
+        ("pgp_sections", "delete", json!(true), json!(false)),
     ] {
         let k = key(table, name);
         assert_eq!(k.accepts(&good), Ok(()), "{name} = {good}");
         assert!(k.accepts(&bad).is_err(), "{name} = {bad}");
+    }
+}
+
+/// `auto_skin` and `auto_type` take a word exactly when `SetsDoc::auto_skin` makes a record of it: a diffuse's type, and ""
+/// in `auto_skin` alone. Catches any text taken, and "" taken in both.
+#[test]
+fn a_diffuse_record_takes_the_types_its_reader_takes() {
+    let recorded = |project: Json| {
+        let d = tempfile::tempdir().unwrap();
+        let text = toml::to_string(&json!({ "project": project })).unwrap();
+        std::fs::write(d.path().join("sdc-project.toml"), text).unwrap();
+        SetsDoc::open(d.path()).auto_skin().len() == 1
+    };
+    let root = schema();
+    let mut taken = BTreeSet::new();
+    let words = Subtype::ALL.map(Subtype::id);
+    for w in words.into_iter().chain(["", "pbr_albedoo", "Diffuse"]) {
+        // `auto_type` counts only where `auto_skin` agrees, which holds the skin diffuses.
+        let strings = if w == "skin_albedo" {
+            json!({ "a.png": "diffuse" })
+        } else {
+            json!({})
+        };
+        for (name, value, beside) in [
+            ("auto_skin", json!(w), json!({})),
+            (
+                "auto_type",
+                json!({ "before": w, "now": "glow" }),
+                json!({}),
+            ),
+            (
+                "auto_type",
+                json!({ "before": w, "now": "diffuse" }),
+                json!({}),
+            ),
+            (
+                "auto_type",
+                json!({ "inferred": w, "now": "diffuse" }),
+                json!({}),
+            ),
+            (
+                "auto_type",
+                json!({ "before": "diffuse", "now": w }),
+                strings,
+            ),
+            (
+                "auto_type",
+                json!({ "before": w, "inferred": "diffuse", "now": "diffuse" }),
+                json!({}),
+            ),
+            (
+                "auto_type",
+                json!({ "before": "diffuse", "inferred": w, "now": "diffuse" }),
+                json!({}),
+            ),
+        ] {
+            let table = json!({ "a.png": value });
+            let mut project = json!({ "auto_skin": beside });
+            project[name] = table.clone();
+            let reads = recorded(project);
+            let k = key("project", name);
+            assert_eq!(k.accepts(&table).is_ok(), reads, "{name} = {table}");
+            let said = faults(part(&root, "project", name), &table, "");
+            assert_eq!(said.is_empty(), reads, "{name} = {table}: {said:?}");
+            if name == "auto_skin" && reads {
+                taken.insert(w);
+            }
+        }
+    }
+    assert!(taken.contains("") && taken.contains("pbr_albedo") && !taken.contains("normal"));
+}
+
+/// Each spelling of a key that a reader takes finds that key: a slot's number in `borrow` and `txst`, and a set's dotted
+/// PGPatcher key in quotes. Catches a lookup by the plain name alone, and one that takes `slot02` where the reader doesn't.
+#[test]
+fn another_spelling_finds_its_key() {
+    let found = |table: &str, name: &str| find(table, name).map(|k| (k.table, k.name));
+    for k in keys() {
+        assert_eq!(found(k.table, k.name), Some((k.table, k.name)));
+    }
+    for (block, last) in [("borrow", 10), ("txst", 8)] {
+        let table = format!("sets.{block}");
+        let read = |name: &str| entry(&json!({ "id": "a", block: { name: "b" } }));
+        for n in 1..=last {
+            let plain = format!("slot{n}");
+            for other in [format!("slot0{n}"), format!("slot+{n}")] {
+                assert_eq!(read(&other), read(&plain), "premise: {block}.{other}");
+                let k = find(&table, &other).unwrap_or_else(|| panic!("{block}.{other}"));
+                assert_eq!((k.table, k.name), (table.as_str(), plain.as_str()));
+                let bad = json!({ other: 5 });
+                assert!(key("sets", block).accepts(&bad).is_err(), "{block}: {bad}");
+            }
+        }
+    }
+    let mut quoted = 0;
+    for k in KEYS {
+        let Some((block, name)) = k.key.split_once('.') else {
+            continue;
+        };
+        assert_eq!(
+            entry(&json!({ "id": "a", k.key: 0.5 })),
+            entry(&json!({ "id": "a", block: { name: 0.5 } })),
+            "premise: {}",
+            k.key
+        );
+        let table = format!("sets.{block}");
+        assert_eq!(found("sets", k.key), Some((table.as_str(), name)));
+        quoted += 1;
+    }
+    assert!(quoted > 4, "{quoted}");
+    let set = json!([{ "id": "a", "glint.screen_space_scale": "x" }]);
+    assert!(key("", "sets").accepts(&set).is_err());
+    // Two spellings in one table: the readers keep the later one.
+    let both = |body: &str| {
+        let d = tempfile::tempdir().unwrap();
+        let text = format!("[[sets]]\nid = \"a\"\n{body}");
+        std::fs::write(d.path().join("sdc-project.toml"), text).unwrap();
+        SetsDoc::open(d.path()).entries()[0].clone()
+    };
+    for block in ["borrow", "txst"] {
+        for (first, last) in [("slot2", "slot02"), ("slot02", "slot2")] {
+            let e = both(&format!(
+                "{block} = {{ {first} = \"x\", {last} = \"y\" }}\n"
+            ));
+            let slots = e.txst.map_or(e.borrow, |t| t.slots);
+            assert_eq!(slots, BTreeMap::from([(2, "y".into())]), "{block}: {last}");
+        }
+    }
+    let nested = |n: i32| format!("glint = {{ screen_space_scale = {n} }}\n");
+    let quoted = |n: i32| format!("\"glint.screen_space_scale\" = {n}\n");
+    for body in [nested(1) + &quoted(2), quoted(1) + &nested(2)] {
+        let e = both(&body);
+        assert_eq!(e.settings["glint.screen_space_scale"], json!(2), "{body}");
+    }
+    // Not read under these names.
+    for (table, name) in [
+        ("sets.borrow", "slot0"),
+        ("sets.borrow", "slot11"),
+        ("sets.txst", "slot9"),
+        ("sets", "slot02"),
+        ("sets", "match01"),
+        ("sets", "skin.Roughness"),
+        ("sets.glint", "glint.screen_space_scale"),
+        ("sets.cs_txst", "glintParameters.enabled"),
+    ] {
+        assert_eq!(found(table, name), None, "{table}: {name}");
     }
 }
 
@@ -475,7 +652,8 @@ fn the_schema_and_accepts_agree() {
     );
 }
 
-/// Design 10's list, and what it lacked: the lists of patterns and the textures of an XPMF profile.
+/// Design 10's list, and what it lacked: the lists of patterns and the textures of an XPMF profile, the PGPatcher locks and
+/// two older matches.
 #[test]
 fn the_keys_that_stop_an_export() {
     let mut stops: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -493,7 +671,8 @@ fn the_keys_that_stop_an_export() {
             "sets",
             "id created renamed_from add remove share borrow shader lock no_fill output_name txst cs_txst cs_mato \
              skin cm xpmf path_contains match1 match2 match3 match4 match5 match6 match7 match8 nif_filter rename \
-             slot1 slot2 slot3 slot4 slot5 slot6 slot7 slot8"
+             slot1 slot2 slot3 slot4 slot5 slot6 slot7 slot8 lock_diffuse lock_normal lock_emissive \
+             lock_parallax lock_rmaos lock_cnr lock_subsurface texture match_diffuse"
                 .split_whitespace()
                 .collect(),
         ),
@@ -526,6 +705,94 @@ fn the_keys_that_stop_an_export() {
         names.sort_unstable();
     }
     assert_eq!(stops, want);
+}
+
+/// A PGPatcher lock keeps a path out of the entry, and a value that is no lock lets it in.
+#[test]
+fn a_lock_decides_whether_a_path_is_written() {
+    let slots: BTreeMap<u8, String> = (1..=8).map(|n| (n, format!("t{n}.dds"))).collect();
+    let mut locks = 0;
+    for n in 1..=8 {
+        let Some(lock) = lock_key(n) else { continue };
+        let writes = |v: Json| {
+            let e = EntryInput {
+                settings: BTreeMap::from([(lock.to_string(), v)]),
+                slots: slots.clone(),
+                derived_match: "a".into(),
+                ..Default::default()
+            };
+            entry_node(&e).to_value().get(format!("slot{n}")).is_some()
+        };
+        assert!(!writes(json!(true)) && writes(json!("true")), "{lock}");
+        let k = key("sets", lock);
+        assert!(k.accepts(&json!("true")).is_err() && k.stops, "{lock}");
+        locks += 1;
+    }
+    assert_eq!(locks, 7);
+}
+
+/// A set on statics Auto without a scan gets no PGPatcher entry, unless its older match is unusable: then it counts as a
+/// set no mesh uses, and the entry is written. An unusable `match_normal` is passed over for the next match.
+#[test]
+fn an_older_match_decides_whether_an_entry_is_written() {
+    const ROCK: &str = "landscape/rock01";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened_plain(d.path());
+    m.add_cs_block(ROCK, cs_pbr::Kind::Txst);
+    m.scan_db = None;
+    let mut wanted = |name: &str, v: Option<Json>| {
+        m.edit_docs("t", None, true, |_, s| s.set_value(ROCK, name, v));
+        support::idle(&mut m);
+        let views = sets::set_views(&m);
+        m.pgp_entry_wanted(views.iter().find(|v| v.id == ROCK).unwrap())
+    };
+    for (name, decides) in [
+        ("texture", true),
+        ("match_diffuse", true),
+        ("match_normal", false),
+    ] {
+        assert!(!wanted(name, None), "premise: no scan, no entry");
+        assert_eq!(wanted(name, Some(json!(42))), decides, "{name}");
+        wanted(name, None);
+        assert_eq!(key("sets", name).stops, decides, "{name}");
+    }
+}
+
+/// A delete section is written as one whatever its `delete` says, so `false` is no value for it.
+#[test]
+fn a_delete_section_can_not_be_turned_off() {
+    let d = tempfile::tempdir().unwrap();
+    let text = "[[pgp_sections]]\nmatch1 = \"a\"\ndelete = false\n";
+    std::fs::write(d.path().join("sdc-project.toml"), text).unwrap();
+    let section = SetsDoc::open(d.path()).sections().remove(0);
+    assert!(sections::written(&section));
+    let of = |settings, section| EntryInput {
+        settings,
+        derived_match: "b".into(),
+        section,
+        ..Default::default()
+    };
+    let doc = document(&[of(BTreeMap::new(), false), of(section, true)]).to_value();
+    assert_eq!(doc["entries"][1]["delete"], json!(true), "{doc}");
+    let k = key("pgp_sections", "delete");
+    assert!(k.stops && k.accepts(&json!(false)).is_err());
+    let said = faults(part(&schema(), k.table, k.name), &json!(false), "");
+    assert!(!said.is_empty());
+}
+
+/// Clear on a skin set's `_wet` that a record fills writes `no_fill = ["slot9"]`.
+#[test]
+fn a_cleared_skin_fill_validates() {
+    use crate::txst_map::{r, M};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = r(d.path());
+    m.clear_slot_borrow(M, 9).unwrap();
+    support::idle(&mut m);
+    let text = m.sets_doc.as_ref().unwrap().text();
+    assert!(text.contains("no_fill = [\"slot9\"]"), "{text}");
+    assert_validates("Clear", &text);
+    let v: Json = toml::from_str(&text).unwrap();
+    assert_eq!(key("", "sets").accepts(&v["sets"]), Ok(()));
 }
 
 /// Each edit the window makes in the file, by every setter of `SetsDoc`: the text validates, so no key it writes is missing
