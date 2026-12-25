@@ -558,10 +558,10 @@ impl AppModel {
 
 use super::sets::SetView;
 use modscan::plugin_store::WinRec;
-use modscan::store::{MatchRow, Store, TexKey};
+use modscan::store::{MatchRow, Store, TexKey, TexResolution, KIND_BSA, KIND_DATA};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -593,6 +593,18 @@ impl ScanRecords {
     }
 }
 
+/// Note RG6: what the scan knows of the file at a game path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Supply {
+    /// No finished scan of a whole game, so an unknown path proves nothing.
+    Unknown,
+    Nothing,
+    /// One loose copy, in this folder.
+    Loose(PathBuf),
+    /// An archive, or more than one copy.
+    Other,
+}
+
 /// The scan database file's (mtime, length); `None` without one.
 pub(crate) type Stamp = Option<(Option<SystemTime>, u64)>;
 
@@ -610,6 +622,9 @@ pub(crate) fn stamp(db: Option<&Path>) -> Stamp {
 pub struct CsPbrScan {
     pub facts: RefCell<HashMap<TexKey, Result<SetFacts, String>>>,
     pub records: RefCell<Option<Result<Arc<ScanRecords>, String>>>,
+    /// Note RG6: `Supply` by canonical path, and whether the scan covers a game's own files.
+    supply: RefCell<HashMap<String, Supply>>,
+    whole_game: RefCell<Option<bool>>,
     /// The database stamp the cached reads came from.
     stamp: RefCell<Stamp>,
     /// This frame's open database (dropped by `new_frame`, so the file is never held across frames).
@@ -728,6 +743,26 @@ pub fn statics_of(
     Ok(statics)
 }
 
+/// Whether the scan read a game (its Data folder or archives, not one folder by itself) and has its textures.
+fn read_whole_game(s: &Store) -> Result<bool, String> {
+    let mods = s.mods().map_err(|e| e.to_string())?;
+    let game = mods.iter().any(|o| matches!(o.kind, KIND_DATA | KIND_BSA));
+    // A scan that overlapped PGPatcher leaves no texture list.
+    Ok(game && !(s.texture_paths("", 1).map_err(|e| e.to_string())?).is_empty())
+}
+
+fn read_supply(s: &Store, norm: &str) -> Result<Supply, String> {
+    let copies = match s.resolve_texture(norm).map_err(|e| e.to_string())? {
+        TexResolution::Missing => return Ok(Supply::Nothing),
+        TexResolution::Found { n_copies, .. } => n_copies,
+    };
+    let at = s.texture_location(norm).map_err(|e| e.to_string())?;
+    Ok(match at {
+        Some((kind, root)) if copies == 1 && kind != KIND_BSA => Supply::Loose(root.into()),
+        _ => Supply::Other,
+    })
+}
+
 fn read_records(s: &Store) -> Result<Arc<ScanRecords>, String> {
     let w = |sig: &str| s.winning_records(sig).map_err(|e| e.to_string());
     Ok(Arc::new(ScanRecords {
@@ -791,7 +826,29 @@ impl CsPbrScan {
     pub fn refresh(&self) {
         self.facts.borrow_mut().clear();
         *self.records.borrow_mut() = None;
+        self.supply.borrow_mut().clear();
+        *self.whole_game.borrow_mut() = None;
         *self.store.borrow_mut() = None;
+    }
+
+    fn supply(&self, db: Option<&Path>, now: Stamp, norm: &str) -> Supply {
+        self.sync(now);
+        let known = *self.whole_game.borrow();
+        let whole = known.unwrap_or_else(|| {
+            let w = self.with_store(db, read_whole_game).unwrap_or(false);
+            *self.whole_game.borrow_mut() = Some(w);
+            w
+        });
+        if !whole {
+            return Supply::Unknown;
+        }
+        if let Some(s) = self.supply.borrow().get(norm) {
+            return s.clone();
+        }
+        let s = self.with_store(db, |s| read_supply(s, norm));
+        let s = s.unwrap_or(Supply::Unknown);
+        self.supply.borrow_mut().insert(norm.into(), s.clone());
+        s
     }
 }
 
@@ -800,6 +857,14 @@ impl AppModel {
     pub fn scan_facts(&self, key: &TexKey) -> Result<SetFacts, String> {
         self.cs_pbr
             .facts(self.scan_db.as_deref(), self.scan_stamp, key)
+    }
+
+    /// Note RG6: who supplies the file at game path `norm` (canonical), by the last finished scan.
+    pub(super) fn scan_supply(&self, norm: &str) -> Supply {
+        if self.scan_store_unsettled {
+            return Supply::Unknown;
+        }
+        (self.cs_pbr).supply(self.scan_db.as_deref(), self.scan_stamp, norm)
     }
 
     pub fn scan_records(&self) -> Result<Arc<ScanRecords>, String> {

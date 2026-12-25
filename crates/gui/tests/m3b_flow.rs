@@ -64,6 +64,7 @@ fn build_sets_export_and_reexport_unchanged() {
         DropOutcome::Joined
     );
     m.reorder_set("landscape/rock01", 0);
+    idle_long(&mut m);
     m.set_slot_command(
         "landscape/rock01",
         3,

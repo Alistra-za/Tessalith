@@ -82,7 +82,7 @@ fn bundled_defaults_give_the_expected_defines() {
             "ENABLE_LL",
             "EXTENDED_MATERIALS",
             "EXTENDED_TRANSLUCENCY",
-            "VANILLA_FRESNEL"
+            "SSS"
         ]
     );
     assert!(linear_lighting_on(s, false, true));
@@ -92,7 +92,7 @@ fn bundled_defaults_give_the_expected_defines() {
     );
     assert!(preview_defines(s, false).is_empty());
     assert!(
-        s.merged["Disable at Boot"].is_null(),
+        !s.merged.contains_key("Disable at Boot"),
         "no feature is switched off"
     );
 }
@@ -144,7 +144,6 @@ fn preview_defines_follow_loaded_and_switches() {
     assert_eq!(preview_defines(&CsSettings::default(), true), ["ENABLE_LL"]);
     let mut off = s.clone();
     off.merged.get_mut("Hair Specular").unwrap()["Enabled"] = 0.into();
-    off.merged.get_mut("Vanilla Fresnel").unwrap()["Enable"] = 0.into();
     off.linear_lighting = false;
     assert_eq!(
         preview_defines(&off, true),
@@ -152,7 +151,8 @@ fn preview_defines_follow_loaded_and_switches() {
             "CS_SKIN",
             "DYNAMIC_CUBEMAPS",
             "EXTENDED_MATERIALS",
-            "EXTENDED_TRANSLUCENCY"
+            "EXTENDED_TRANSLUCENCY",
+            "SSS"
         ]
     );
     let ll_off = from_json(serde_json::json!({"Linear Lighting": {"enableLinearLighting": 0}}));

@@ -6,16 +6,16 @@ use super::known_paths::TxstRecord;
 use super::pbr_export::writes_entry;
 use super::sets::{
     entry_of, has_slot_clear, has_slot_link, link_row_kind, linked_map_slot, member_output_key,
-    missing_map_slot, projected_slot, renamed_output, slot_of, slot_string, DefaultOutputs,
-    SetView, SlotFill, SlotKind, SlotLink, LAST_GAME_SLOT,
+    missing_map_slot, projected_slot, recipe_suffix, renamed_output, slot_of, slot_string,
+    DefaultOutputs, SetView, SlotFill, SlotKind, SlotLink, LAST_GAME_SLOT,
 };
 use super::target_mod::{FileBase, MeshPath};
 use super::AppModel;
 use crate::pgp::prefix::check_rel_path;
-use crate::sets_doc::{SetEntry, TxstMap};
+use crate::sets_doc::{PackFamily, SetEntry, SlotSource, TxstMap};
 use engine::codes::Code;
 use engine::config::{Subtype, Target};
-use engine::sets::{same_id, OutputKey};
+use engine::sets::{fold_id, same_id, OutputKey};
 use engine::shader::Shader;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -347,16 +347,155 @@ pub(super) fn fill_from_records(
 /// belongs to the slot (a typed path's, or another kind's, is `link_row_kind`). A source is found in the index of every
 /// planned output (`written_outputs`), so the opened folder does not matter; the first set in display order that
 /// writes a path keeps it. Then each `SHADER-MISSING-MAP` warning of a slot that holds a link is dropped: the JSON
-/// names a file for it. Runs after `finish_view` and the short names.
+/// names a file for it. Runs after `finish_view` and the short names. Note RG1: a `slotN` that follows a texture
+/// (`SetView::slot_refs`) is resolved by that texture, not by its string, and `settings` takes the path it has now.
 pub(super) fn link_slots(m: &AppModel, views: &mut [SetView]) {
     let any_link = views.iter().any(|v| has_slot_link(&v.settings));
     if !any_link && !views.iter().any(|v| has_slot_clear(&v.settings)) {
         return;
     }
     if any_link {
-        set_links(m, views);
+        let followed = follow(m, views);
+        for (v, found) in views.iter_mut().zip(&followed) {
+            for (n, f) in found {
+                if let Ok(f) = f {
+                    v.settings
+                        .insert(format!("slot{n}"), f.path.as_str().into());
+                }
+            }
+        }
+        set_links(m, views, &followed);
     }
     set_features(m, views);
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// Item keys folded on this thread to find a followed file by a key that differs in case.
+    pub static KEYS_FOLDED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The texture a `slotN` follows: the view that holds it, its item key and the game path it is written to.
+struct Followed {
+    view: usize,
+    item: String,
+    path: String,
+}
+
+/// Note RG1, RG2: for each view, its `slot_refs` resolved by identity, or why the export writes no such file. The
+/// indexes are built only when some slot follows a texture.
+fn follow(m: &AppModel, views: &[SetView]) -> Vec<BTreeMap<u8, Result<Followed, String>>> {
+    if views.iter().all(|v| v.slot_refs.is_empty()) {
+        return views.iter().map(|_| BTreeMap::new()).collect();
+    }
+    let roots = super::sets::output_roots(m);
+    let mut holder: HashMap<&str, usize> = HashMap::new();
+    let mut by_id: HashMap<String, usize> = HashMap::new();
+    for (i, v) in views.iter().enumerate() {
+        by_id.entry(fold_id(m.doc_id(&v.id))).or_insert(i);
+        for k in &v.members {
+            holder.entry(k).or_insert(i);
+        }
+    }
+    // A key written by hand can differ in case. One pass over the items serves every slot whose exact key is gone.
+    let folded: std::cell::OnceCell<HashMap<String, &TextureItem>> = Default::default();
+    let by_fold = || {
+        let mut all = HashMap::with_capacity(m.items.len());
+        for i in &m.items {
+            #[cfg(feature = "test-hooks")]
+            KEYS_FOLDED.with(|c| c.set(c.get() + 1));
+            all.entry(fold_id(&i.key)).or_insert(i);
+        }
+        all
+    };
+    let file = |key: &str| {
+        let any_case = || folded.get_or_init(by_fold).get(&fold_id(key)).copied();
+        m.item(key).or_else(any_case)
+    };
+    let of = |source: &SlotSource| -> Result<Followed, String> {
+        let (view, it) = match source {
+            SlotSource::File(key) => {
+                let name = key.rsplit('/').next().unwrap_or(key);
+                let it = file(key).ok_or_else(|| format!("{name} is no longer in this project"))?;
+                let view = holder
+                    .get(it.key.as_str())
+                    .ok_or_else(|| format!("{name} is in no set, so it is not exported"))?;
+                (*view, it)
+            }
+            SlotSource::Pack { set, family } => {
+                let view = by_id
+                    .get(&fold_id(set))
+                    .ok_or_else(|| format!("{set} is no longer in this project"))?;
+                let pack = views[*view]
+                    .members
+                    .iter()
+                    .filter_map(|k| m.item(k))
+                    .find(|i| pack_family(i) == Some(*family));
+                let what = match family {
+                    PackFamily::Rmaos => "RMAOS",
+                    PackFamily::P => "height map (_p)",
+                    PackFamily::M => "complex material map (_m)",
+                };
+                let it = pack.ok_or_else(|| format!("{set} no longer packs its {what}"))?;
+                (*view, it)
+            }
+        };
+        let key = member_output_key(&views[view], it);
+        let path = super::sets::member_game_path_in(m, &roots, it, key.as_ref())?;
+        Ok(Followed {
+            view,
+            item: it.key.clone(),
+            path,
+        })
+    };
+    views
+        .iter()
+        .map(|v| {
+            (v.slot_refs.iter())
+                .map(|(n, r)| (*n, of(&r.source)))
+                .collect()
+        })
+        .collect()
+}
+
+/// The family of the packed output `it`; `None` for any other item.
+fn pack_family(it: &TextureItem) -> Option<PackFamily> {
+    (it.kind == ItemKind::Packed)
+        .then(|| recipe_suffix(it))
+        .flatten()
+        .and_then(|s| PackFamily::of_suffix(&s))
+}
+
+/// Note RG: what a slot stores to follow `item`: its key, or for a packed output the set that packs it.
+pub(super) fn source_of(m: &AppModel, item: &str) -> Option<SlotSource> {
+    let it = m.item(item)?;
+    if it.kind != ItemKind::Packed {
+        return Some(SlotSource::File(it.key.clone()));
+    }
+    let views = super::sets::views(m);
+    let v = views.iter().find(|v| v.members.contains(&it.key))?;
+    Some(SlotSource::Pack {
+        set: m.doc_id(&v.id).to_string(),
+        family: pack_family(it)?,
+    })
+}
+
+/// Note RG: every texture the plan writes at the game path `path` (`slot_path_key`'s rule), which a typed path follows
+/// when it is the only one.
+pub(super) fn sources_at(m: &AppModel, path: &str) -> Vec<SlotSource> {
+    let want = slot_path_key(path);
+    let roots = super::sets::output_roots(m);
+    let views = super::sets::views(m);
+    let mut items: Vec<&str> = vec![];
+    for v in views.iter() {
+        for it in v.members.iter().filter_map(|k| m.item(k)) {
+            let at = projected_slot(m, &roots, it, member_output_key(v, it).as_ref());
+            if at.is_some_and(|p| p.eq_ignore_ascii_case(&want)) && !items.contains(&&*it.key) {
+                items.push(&it.key);
+            }
+        }
+    }
+    items.iter().filter_map(|k| source_of(m, k)).collect()
 }
 
 /// Review E1 (Task 15a): the path PGPatcher puts in a game slot for a `slotN` string, folded for comparison: its
@@ -424,12 +563,17 @@ pub fn written_output_index(m: &AppModel) -> Vec<(String, String, String)> {
     out
 }
 
-/// Fills `linked` (see `link_slots`).
-fn set_links(m: &AppModel, views: &mut [SetView]) {
-    let written = written_outputs(m, views);
+/// Fills `linked` (see `link_slots`); `followed` is `follow`'s answer for these views.
+fn set_links(
+    m: &AppModel,
+    views: &mut [SetView],
+    followed: &[BTreeMap<u8, Result<Followed, String>>],
+) {
+    let written = std::cell::OnceCell::new();
     let found: Vec<BTreeMap<u8, SlotLink>> = views
         .iter()
-        .map(|v| {
+        .zip(followed)
+        .map(|(v, followed)| {
             // The cheap test first: `writes_entry` reads the set's statics.
             if !has_slot_link(&v.settings) || !writes_entry(m, v) {
                 return BTreeMap::new();
@@ -437,7 +581,27 @@ fn set_links(m: &AppModel, views: &mut [SetView]) {
             (1..=LAST_GAME_SLOT)
                 .filter_map(|n| {
                     let path = slot_string(&v.settings, n).filter(|p| !p.is_empty())?;
-                    let source = written.get(&slot_path_key(path));
+                    let mut broken = None;
+                    let source = match followed.get(&n) {
+                        Some(Ok(f)) => {
+                            let from = &views[f.view];
+                            m.item(&f.item).map(|it| Written {
+                                from: &from.id,
+                                short: &from.short,
+                                item: &it.key,
+                                kind: slot_of(it),
+                                shader: from.shader.as_ref().map(|p| p.shader),
+                            })
+                        }
+                        Some(Err(why)) => {
+                            broken = Some(why.clone());
+                            None
+                        }
+                        None => written
+                            .get_or_init(|| written_outputs(m, views))
+                            .get(&slot_path_key(path))
+                            .copied(),
+                    };
                     let (from, from_short, item, kind) = match source {
                         Some(w) => (
                             Some(w.from.to_string()),
@@ -466,6 +630,7 @@ fn set_links(m: &AppModel, views: &mut [SetView]) {
                             kind,
                             row,
                             title,
+                            broken,
                         },
                     ))
                 })
@@ -489,11 +654,12 @@ fn set_links(m: &AppModel, views: &mut [SetView]) {
 
 /// Fills `features` of every set that writes an entry (`writes_entry`): a copy of `slots` that the exported `slotN`
 /// values override.
-/// A game slot holding a link from another set (a source set, an item and a kind; a typed path that names no set output
-/// counts for nothing) loses its own and borrowed fills and gets the file under the row the link fills (`row`), so the
-/// feature is the slot's, whatever the file was called in its source set. A cleared game slot (`slotN = ""`) over an
+/// A game slot holding a link to a file of the project (a set, an item, and a kind unless the slot follows the file,
+/// Note RG7; a typed path that names no set output counts for nothing) loses its own and borrowed fills and gets the
+/// file under the row the link fills (`row`), so the feature is the slot's, whatever the file was called in its source set. A cleared game slot (`slotN = ""`) over an
 /// own or borrowed file loses that fill and gets none. The fills are dropped from `slots` first and the links'
-/// rows inserted after, so a slot's link or clear never touches what another slot's link gives. A view's `features`
+/// rows inserted after, so a slot's link or clear never touches what another slot's link gives. A link whose texture is
+/// gone (`SlotLink::broken`) takes the slot's fills away and gives none. A view's `features`
 /// is `None` when no link counts and no game slot is cleared over an own or borrowed file (ledger 240).
 fn set_features(m: &AppModel, views: &mut [SetView]) {
     for v in views.iter_mut() {
@@ -501,7 +667,10 @@ fn set_features(m: &AppModel, views: &mut [SetView]) {
         if !(has_slot_link(s) || has_slot_clear(s)) || !writes_entry(m, v) {
             continue;
         }
-        let counts = |l: &SlotLink| l.from.is_some() && l.item.is_some() && l.kind.is_some();
+        let counts = |n: u8, l: &SlotLink| {
+            let kindless = l.row.is_some() && v.slot_refs.contains_key(&n);
+            l.from.is_some() && l.item.is_some() && (l.kind.is_some() || kindless)
+        };
         let cleared = |n: u8| {
             slot_string(&v.settings, n) == Some("")
                 && v.slots.iter().any(|(k, f)| {
@@ -509,14 +678,17 @@ fn set_features(m: &AppModel, views: &mut [SetView]) {
                         && matches!(f, SlotFill::Own { .. } | SlotFill::Borrowed { .. })
                 })
         };
-        let drops = |n: u8| v.linked.get(&n).is_some_and(counts) || cleared(n);
+        let drops = |n: u8| {
+            let link = v.linked.get(&n);
+            link.is_some_and(|l| counts(n, l) || l.broken.is_some()) || cleared(n)
+        };
         if !(1..=LAST_GAME_SLOT).any(drops) {
             v.features = None;
             continue;
         }
         let mut features = v.slots.clone();
         features.retain(|k, _| !k.game_slot().is_some_and(drops));
-        for l in v.linked.values().filter(|l| counts(l)) {
+        for (_, l) in v.linked.iter().filter(|(n, l)| counts(**n, l)) {
             // shortcut: a link on game slot 5 with no kind of the set on it has no row, so it turns no feature on;
             // upgrade when slot 5 has a feature key.
             if let (Some(row), Some(from), Some(item)) = (l.row, &l.from, &l.item) {

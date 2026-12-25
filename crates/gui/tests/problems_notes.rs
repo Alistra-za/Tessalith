@@ -6800,6 +6800,8 @@ fn the_stored_mark_kinds_never_change() {
             "READ-ONLY-FLAG",
             "CFG-PRESET-SKIPPED",
             "CFG-SKIPPED",
+            "SLOT-LINK-GONE",
+            "SLOT-PATH-MISSING",
         ]
     );
     assert_eq!(

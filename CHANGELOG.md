@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The 3D view shows Community Shaders' Subsurface Scattering on skin.
+- The 3D view uses the shaders of Community Shaders 2.1.3 (it was 1.9.0). Metal looks shinier, and a PBR snow or ash layer looks darker and is PBR on ordinary meshes too, as in the game with that version. Glass, cobwebs and other blended meshes without a skeleton no longer get the fabric look that Community Shaders gives clothes. The mesh editor names two more PBR flags, **Thin surface** and **Foliage**.
 - An output that only got a new name is copied from its old file instead of being encoded again, for example after you rename a set or its source files. The old file stays where it is. The **Files** tab, the reports, `sdc convert --verbose` and `--json` say which file it was copied from, and the totals say how many were copied. [When](docs/wiki/Validation-and-Output.md#re-runs-and-if-changed)
 - Fixed: an image saved again while Tessalith was converting it could leave a DDS of the new image recorded as made from the old one. Such a file now fails with `source changed since planning; re-run`, and nothing is written for it.
 - `--set format=rgba16f` under Vanilla is now refused before any work, with exit 2 (it failed each file with exit 1), as `bc6h_uf16` already is.
@@ -88,6 +90,11 @@
 - A set that matches nothing has **That's intended** at the top of its editor. It then reads ready and stays out of the PGPatcher JSON; **Undo mark** takes it back.
 - Fixed: after a rename through the name box or **Rename inputs**, a set could lose its PGPatcher settings when its diffuse had a suffix (`rock_d.png`). The renamed set also stays selected, with its Match choice, and an edit made while the rename is still being planned can no longer reach another set.
 - Planning a project with many files and many `[inputs]` names is faster: about 4 seconds less with 10,000 files and 2,000 names, in a test build.
+- **A slot path that names one of your project's own textures now follows it.** Pick it with **From another set**, or type its path: when the file moves, after a rename, a mapping, or a change of match, diffuse or shader, the slot names the new path. Before, it kept the old one. If the texture is no longer written, the slot and **Problems** say so, with **Unlink**, and the set stays out of the PGPatcher JSON. Paths to other files stay as typed.
+  - Paths stored by an earlier version stay as they are. To make one follow, **Unlink** it and pick or type it again.
+- **Link to a file in this set** in a slot's menu links slots 1 to 8 to any file the set writes, for example its own `_rmaos` in slot 8.
+- A slot path that names no file of your project offers **Use {path}** when the project writes one file of that name in another folder. After a mod scan in the same session, **Problems** warns too if the game has no file at the path you typed.
+- A slot takes a file or a path only once the plan has finished. A path applied in **Slot commands…** before that waits in its box and is then written by itself.
 - Fixed: Review said **Will be written (0)** before a first export. It now counts every DDS file it lists, and says *up to* when some of them may turn out to be up to date.
 - The command palette (**Ctrl+K**) has **Textures**, **Meshes**, **Archives**, **Settings…** and **MO2…**. Enter no longer runs a result whose name only holds the typed letters scattered: "settings" used to select every texture. An action that is off is shown greyed with the reason when it matches best.
 - Fixed: Undo of **Duplicate the source for this set** left the deleted copy's recorded type in `sdc.toml`, with a Problems row about a missing file.

@@ -1,7 +1,7 @@
 //! The Textures and Sets columns (M3a spec §2.2–2.3). Drawing only: every click is a call on the model.
 use super::thumbs::ThumbCache;
 use crate::look::Combo036 as _;
-use crate::model::bulk::{MenuAction, MenuEntry};
+use crate::model::bulk::{LinkRows, MenuAction, MenuEntry};
 use crate::model::items::{ItemKind, ItemStatus, TextureItem};
 use crate::model::texture_view::{ColumnPrefs, SetFilter, SortKey};
 use crate::model::AppModel;
@@ -519,7 +519,12 @@ fn tile(
     }
     let mut picked = None;
     resp.context_menu(|ui| {
-        picked = bulk_menu(ui, &model.menu_title(false), &model.item_menu());
+        picked = bulk_menu(
+            ui,
+            &model.menu_title(false),
+            &model.item_menu(),
+            &LinkRows::default(),
+        );
     });
     if let Some(a) = picked {
         model.menu_picked(a);
@@ -1431,12 +1436,14 @@ pub(super) fn group_submenu(
 }
 
 /// F3a D4: a right-click menu drawn from `entries` under its count title; the members-of-kind entries go in a
-/// "Select members of kind" submenu, the slot menu's links in "From another set", the group choices in "Move to
-/// group". The menus are lists so F3b can append. Returns the clicked action.
+/// "Select members of kind" submenu, the slot menu's `links` (`AppModel::slot_menu_of`) in "From another set" and "Link
+/// to a file in this set", the group choices in "Move to group". The menus are lists so F3b can append. Returns the
+/// clicked action.
 pub(super) fn bulk_menu(
     ui: &mut egui::Ui,
     title: &str,
     entries: &[MenuEntry],
+    links: &LinkRows,
 ) -> Option<MenuAction> {
     let mut picked = None;
     ui.label(egui::RichText::new(title).strong());
@@ -1444,14 +1451,10 @@ pub(super) fn bulk_menu(
     let (kinds, rest): (Vec<&MenuEntry>, Vec<&MenuEntry>) = entries
         .iter()
         .partition(|e| matches!(e.action, MenuAction::SelectMembersOfKind(_)));
-    // F3a Task 8: the `SlotLink` entries (`SlotBorrow` on slots 9 and 10, Note JD2) go in the "From another set"
-    // submenu, which their header entry draws.
-    let (links, rest): (Vec<&MenuEntry>, Vec<&MenuEntry>) = rest.into_iter().partition(|e| {
-        matches!(
-            e.action,
-            MenuAction::SlotLink { .. } | MenuAction::SlotBorrow { .. }
-        )
-    });
+    // Note JD2: the files slots 9 and 10 borrow go in the "From another set" submenu, which its header entry draws.
+    let (borrows, rest): (Vec<&MenuEntry>, Vec<&MenuEntry>) = rest
+        .into_iter()
+        .partition(|e| matches!(e.action, MenuAction::SlotBorrow { .. }));
     // Note HF6: the group choices go in the "Move to group" submenu, which its header entry draws.
     let (groups, rest): (Vec<&MenuEntry>, Vec<&MenuEntry>) = rest.into_iter().partition(|e| {
         matches!(
@@ -1469,11 +1472,16 @@ pub(super) fn bulk_menu(
             picked = p.or(picked);
             continue;
         }
-        if e.action == MenuAction::FromAnotherSet {
+        let submenu = match e.action {
+            MenuAction::FromAnotherSet => Some((&borrows[..], &links.0)),
+            MenuAction::FromOwnFiles => Some((&[][..], &links.1)),
+            _ => None,
+        };
+        if let Some((borrows, links)) = submenu {
             let r = ui
                 .add_enabled_ui(e.disabled.is_none(), |ui| {
                     crate::look::menu_button_036(ui, &e.label, |ui| {
-                        for l in &links {
+                        for l in borrows.iter().copied().chain(links) {
                             let r =
                                 ui.add_enabled(l.disabled.is_none(), egui::Button::new(&l.label));
                             let r = super::off_hover(r, l.disabled.as_deref());

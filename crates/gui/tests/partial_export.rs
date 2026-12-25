@@ -1205,6 +1205,7 @@ fn guard_project(dir: &Path) -> AppModel {
     idle_long(&mut m);
     m.add_cs_block("arch/iron", CsKind::Txst);
     m.set_cs_statics("arch/iron", Statics::Never);
+    idle_long(&mut m);
     m.set_json_value(
         "arch/stone",
         "slot5",

@@ -932,6 +932,7 @@ fn a_borrow_refuses_a_coat_link_activated_by_sharing_fuzz() {
     m.edit_docs("Share fuzz", None, true, |_, s| {
         s.set_borrow(dest, 7, Some(MOSS))
     });
+    settle(&mut m);
     m.set_slot_command(dest, 7, SlotCommand::Path(path.clone()))
         .unwrap();
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
@@ -1390,7 +1391,8 @@ fn a_linked_slot_is_filled_in_the_view_and_clears_the_albedo_check() {
             item: Some(WALL_ALBEDO.into()),
             kind: Some(SlotKind::Diffuse),
             row: Some(SlotKind::Diffuse),
-            title: "Diffuse"
+            title: "Diffuse",
+            broken: None,
         }
     );
     assert!(slot_shown(&v, SlotKind::Diffuse).is_filled());
@@ -1532,16 +1534,18 @@ fn undo_after_a_fast_replan_unlinks_the_slot() {
     assert!(needs_albedo(&m));
 }
 
-/// `job_key` in `view_reads`: when the source's output path moves, the link no longer names that set.
+/// `job_key` in `view_reads`: when the source's output path moves, a stored path that follows no texture (an older
+/// project's, Note RG3) no longer names that set. `slot_follow` has the path that does.
 #[test]
-fn a_moved_source_output_unresolves_the_link() {
+fn a_moved_source_output_unresolves_a_path_that_follows_nothing() {
     let d = tempfile::tempdir().unwrap();
     let mut m = no_albedo_pair(d.path());
-    m.run_menu(MenuAction::SlotLink {
-        set: LEAF.into(),
-        n: 1,
-        item: WALL_ALBEDO.into(),
+    let path = member_game_path(&m, WALL_ALBEDO).unwrap();
+    m.edit_docs("An older project", None, false, |_, s| {
+        s.set_value(LEAF, "slot1", Some(json!(path)))
     });
+    let v = views(&m).iter().find(|v| v.id == LEAF).unwrap().clone();
+    assert!(v.linked[&1].from.is_some(), "premise: resolved by its path");
     m.set_json_value("arch/wall", "rename", Some(serde_json::json!("stone"))); // re-plans (replans(), sets.rs l.2106)
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     let v = views(&m).iter().find(|v| v.id == LEAF).unwrap().clone();
@@ -2570,7 +2574,7 @@ fn leaf(m: &AppModel) -> SetView {
     views(m).iter().find(|v| v.id == LEAF).unwrap().clone()
 }
 
-fn block_texts(m: &AppModel) -> Vec<String> {
+pub(crate) fn block_texts(m: &AppModel) -> Vec<String> {
     sdc_gui::model::pbr_export::export_blocks(m)
         .iter()
         .map(|i| i.text.clone())
@@ -4043,6 +4047,7 @@ fn unlink_replans_the_record_normal_before_export() {
         "textures/r/rock_n.png",
         Answer::Green(GreenConvention::Directx),
     );
+    settle(&mut m);
     m.set_slot_command(
         REC_LEAF,
         2,
@@ -4309,6 +4314,62 @@ fn the_output_index_holds_where_each_file_is_written() {
     }
 }
 
+/// Note RG6: what an earlier export left is evidence that a path has its file, wherever that export wrote it: straight
+/// under the export folder, or under a mod's own `textures` folder. Also when the project writes nothing there now.
+#[test]
+fn a_file_an_earlier_export_left_is_not_reported_missing() {
+    for (name, folder) in [
+        ("output mapped to another folder", ""),
+        (r"output mapped under mod_a\textures", "mod_a"),
+    ] {
+        let layout = LAYOUTS.iter().find(|l| l.name == name).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let mut m = layout_project(d.path(), layout);
+        export_through(&mut m);
+        assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+        let real = layout.real.unwrap();
+        let left = m.export_root().join(folder).join(real);
+        assert!(left.is_file(), "{name}: premise: {}", left.display());
+        // The next project of this folder writes that name somewhere else, straight under the export folder.
+        let export = m.export_root();
+        drop(m);
+        std::fs::remove_file(d.path().join(layout.files[0])).unwrap();
+        let new = Layout {
+            files: &["textures/k/new.png"],
+            toml: "",
+            ..*layout
+        };
+        let stem = layout.out_name.trim_end_matches(".dds");
+        let mut m = layout_project(d.path(), &new);
+        assert_eq!(m.export_root(), export, "{name}: premise");
+        m.edit_docs("Name", None, true, |_, s| {
+            s.set_output_name("textures/k/new", Some(stem))
+        });
+        settle(&mut m);
+        m.set_slot_command(CONSUMER, 8, SlotCommand::Path(real.into()))
+            .unwrap();
+        settle(&mut m);
+        crate::slot_follow::scan(&mut m, d.path(), true, &[]);
+        let rows = crate::slot_follow::no_file_rows(&m);
+        assert_eq!(rows, [""; 0], "{name}: the file is there");
+        // Its own export keeps the file, and what it says of the folder.
+        export_through(&mut m);
+        assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+        assert!(left.is_file(), "{name}: premise: an export leaves it");
+        let rows = crate::slot_follow::no_file_rows(&m);
+        assert_eq!(rows, [""; 0], "{name}: after another export");
+        std::fs::remove_file(&left).unwrap();
+        crate::slot_follow::scan(
+            &mut m,
+            d.path(),
+            true,
+            &[("textures/z/z.dds", d.path(), true)],
+        );
+        let rows = crate::slot_follow::no_file_rows(&m);
+        assert_eq!(rows.len(), 1, "{name}: gone: {rows:?}");
+    }
+}
+
 /// Ruling 3b-F14: the slot menu's From another set list builds the export inputs once per call, as main did, never
 /// once per listed member: three heights in three sets cost one build, and a menu drawn again costs one more.
 #[test]
@@ -4506,8 +4567,8 @@ fn the_click_checks_the_plan_again_without_the_rows_cache() {
 }
 
 /// Rulings 3b-F21 and 3b-F24: with an Also tick on CS (where the output folder is made of the export configuration and
-/// the export folder), a warm menu with members reads each twice, for the rows' cache key and `output_roots`.
-/// Warm views add no root read, whatever the number of listed members or items. The uncached
+/// the export folder), a warm menu reads neither and works out no path: its rows are kept until something they depend
+/// on changes. Warm views add no root read, whatever the number of listed members or items. The uncached
 /// settled check reads the same on a bigger project, and the link index reads them once beside its views. While a plan
 /// is out the list adds no read beyond the views lookups and builds no export inputs.
 #[test]
@@ -4533,12 +4594,12 @@ fn the_menu_and_the_index_read_the_folders_once_whatever_the_members() {
     let mut listed = 0;
     let menu = reads_of(|| listed = height_links(&m));
     assert!(listed >= 3, "premise: three heights listed");
-    assert_eq!(
-        menu,
-        (none_listed.0 + 2, none_listed.1 + 2),
-        "a warm menu with members: its cache key and `output_roots` beside the views lookups"
-    );
-    assert_eq!(menu, (2, 2), "only the menu key and output roots");
+    assert_eq!(menu, none_listed, "nothing more for other sets' files");
+    assert_eq!(menu, (0, 0), "a warm menu reads no folder");
+    let paths = || sdc_gui::model::sets::SLOT_PATHS.with(std::cell::Cell::get);
+    let before = paths();
+    assert!(height_links(&m) >= 3);
+    assert_eq!(paths(), before, "and works out no path");
     let views_alone = reads_of(|| {
         let _ = views(&m);
     });
@@ -4594,7 +4655,8 @@ fn the_menu_and_the_index_read_the_folders_once_whatever_the_members() {
     );
 }
 
-/// Ruling 3b-F16: a link resolved against a mapped output is not carried across the plan that moves the output back.
+/// Ruling 3b-F16: a stored path (one that follows no texture, Note RG3) resolved against a mapped output is not carried
+/// across the plan that moves the output back.
 /// `textures/İ/plain` is mapped to `textures\i\u{307}\plain.dds` (the same job key once Unicode-lowercased) and the
 /// consumer names that file; after the mapping is removed and the new plan lands, the file is written at
 /// `textures\İ\plain.dds`, so the consumer's slot names no written file: an external path, with no dependency.
@@ -4630,7 +4692,9 @@ fn a_link_is_recomputed_when_the_plan_moves_its_output_back() {
         "premise: the mapped output: {:?}",
         producer.job.as_ref().map(|j| &j.output)
     );
-    m.set_json_value(CONSUMER, "slot1", Some(json!(old)));
+    m.edit_docs("An older project", None, false, |_, s| {
+        s.set_value(CONSUMER, "slot1", Some(json!(old)))
+    });
     let link =
         |m: &AppModel| views(m).iter().find(|v| v.id == CONSUMER).unwrap().linked[&1].clone();
     assert!(
@@ -5307,8 +5371,8 @@ fn the_no_entry_sentence_names_a_record_only_when_one_could_fill_the_slot() {
             };
             s.set_txst(set, Some(&map));
         });
+        settle(&mut m);
     }
-    settle(&mut m);
     let wall = cape_view(&m, "arch/wall");
     assert!(wall.txst.is_some() && !m.pgp_written(&wall), "premise");
     select_set(&mut m, "arch/wall");

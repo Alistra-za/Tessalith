@@ -851,6 +851,7 @@ fn fp_of(entry: Option<EntryInput>, sig: &str) -> SetFingerprint {
         rebuilds_z: false,
         entry,
         prefix: Some(r"textures\pbr\x\rock".into()),
+        rowless: vec![],
         members: vec![MemberSlot {
             kind: SlotKind::Diffuse,
             item: "x/rock.png".into(),
@@ -1290,6 +1291,41 @@ fn exists_accepts_sdc_outputs_and_any_vfs_winner_including_bsa_only_textures() {
         "sdc's own output"
     );
     assert!(!s.exists(r"textures\clutter\nothing.dds"));
+}
+
+/// A link on game slot 5, which has no row, to a file the project writes where the game has none yet: the shape is
+/// patched as with a file in a row. A file that can't be encoded, and one that moves on, count as they are.
+#[test]
+fn a_linked_file_on_a_slot_without_a_row_is_there_for_the_preview() {
+    use sdc_gui::model::sets::SlotCommand;
+    const HELM: &str = "textures/armor/helm";
+    const PLATE: &str = "textures/armor/plate";
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = crate::slot_links::cape_project(
+        dir.path(),
+        &[(HELM, &["", "_n", "_rmaos"], ""), (PLATE, &["", "_n"], "")],
+    );
+    let file = format!("{PLATE}_n.png");
+    let old = member_game_path(&m, &file).unwrap();
+    m.set_slot_command(HELM, 5, SlotCommand::Path(old.clone()))
+        .unwrap();
+    m.set_json_value(PLATE, "rename", Some(json!("stone")));
+    crate::slot_links::settle(&mut m);
+    let now = member_game_path(&m, &file).unwrap();
+    assert_ne!(now, old, "premise: it moved");
+    m.select_target(sdc_gui::model::SetTarget::Id(HELM.into()));
+    let db = scan_db(dir.path(), &[r"textures\other\rock.dds"]);
+    let mut s = SetPreview::new(Some(db), DEFAULT_CAP);
+    run(&mut s, &m);
+    let entry = s.fp.as_ref().and_then(|f| f.entry.as_ref()).unwrap();
+    assert_eq!(entry.slots.get(&5), Some(&now), "premise");
+    assert!(s.exists(&now), "the project writes it");
+    assert!(!s.exists(&old), "and no longer there");
+    assert!(
+        matches!(s.rows[0].outcome, Outcome::Patched { .. }),
+        "{:?}",
+        s.rows
+    );
 }
 
 #[test]
