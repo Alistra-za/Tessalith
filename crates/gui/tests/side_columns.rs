@@ -437,3 +437,159 @@ fn a_centre_too_narrow_for_the_rows_scrolls_sideways() {
     let (h, _d) = centre_only(3, 240.0, 1600.0);
     assert_eq!(sideways_bars(&h), 1);
 }
+
+/// Opens every closed group of the centre, the ones an opened group shows too.
+fn open_groups(h: &mut H) {
+    loop {
+        let c = centre(h);
+        let closed = h
+            .query_all_by_role(Role::DisclosureTriangle)
+            .filter(|n| n.rect().min.x >= c.min.x)
+            .find(|n| n.accesskit_node().data().is_expanded() != Some(true))
+            .map(|n| n.click());
+        if closed.is_none() {
+            return;
+        }
+        h.run_steps(20);
+    }
+}
+
+/// From the smallest window up nothing in the set editor needs sideways scrolling, whichever groups are open; a colour's
+/// R, G or B stands on its number box's line, and no other field covers one of its fields.
+#[test]
+fn no_open_group_scrolls_sideways() {
+    use engine::shader::Shader;
+    for shader in Shader::ALL {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = full_rows(d.path(), 3);
+        m.set_shader(FULL, Some(shader));
+        idle(&mut m);
+        // Colours of the set's own, so their rows have a reset.
+        for (k, v) in [
+            ("multilayer", serde_json::json!(true)),
+            ("emissive", serde_json::json!(true)),
+            ("coat_color", serde_json::json!([1.25, 0.5, 0.25])),
+            ("emissive_color", serde_json::json!([1.25, 0.5, 0.25])),
+        ] {
+            m.set_json_value(FULL, k, Some(v));
+        }
+        idle(&mut m);
+        let mut h = harness(m, 1600.0, 6000.0);
+        select(&mut h, FULL);
+        open_groups(&mut h);
+        if shader == Shader::Pbr {
+            assert!(h.query_by_label("Coat colour red").is_some(), "premise");
+            assert!(h.query_by_label("Emissive colour red").is_some(), "premise");
+        }
+        for w in [
+            960.0, 1000.0, 1050.0, 1100.0, 1180.0, 1240.0, 1280.0, 1600.0,
+        ] {
+            h.set_size(window(w, 6000.0));
+            h.run_steps(5);
+            let at = format!("{shader:?}, {w} px");
+            assert_eq!(sideways_bars(&h), 0, "{at}: scrolls sideways");
+            let edge = centre(&h).max.x - 8.0;
+            let mut fields = vec![];
+            for role in [
+                Role::Button,
+                Role::SpinButton,
+                Role::TextInput,
+                Role::CheckBox,
+            ] {
+                let named = h.query_all_by_role(role);
+                fields.extend(named.map(|n| (n.accesskit_node().label(), n.rect())));
+            }
+            let colours = fields.iter().filter(|f| {
+                let name = f.0.as_deref().unwrap_or_default();
+                name.starts_with("Coat colour") || name.starts_with("Emissive colour")
+            });
+            for (name, r) in colours {
+                let over = fields.iter().find(|(other, q)| {
+                    let both = r.intersect(*q);
+                    other != name && both.width() > 0.5 && both.height() > 0.5
+                });
+                assert!(over.is_none(), "{at}: {name:?} {r:?} under {over:?}");
+            }
+            for (letter, channel) in [("R", "red"), ("G", "green"), ("B", "blue")] {
+                for n in h.query_all_by_label_contains(&format!(" colour {channel}")) {
+                    let r = n.rect();
+                    assert!(r.max.x <= edge, "{at}: {channel} {r:?} ends past {edge}");
+                    let beside = h.query_all_by_label(letter).map(|l| l.rect()).any(|l| {
+                        (l.center().y - r.center().y).abs() <= 2.0
+                            && (0.0..=12.0).contains(&(r.min.x - l.max.x))
+                    });
+                    assert!(beside, "{at}: {letter} is not beside {r:?}");
+                }
+            }
+        }
+    }
+}
+
+/// In the two narrower layouts an empty slot takes one line: its name, "empty" and Assign…. A long name may take two.
+#[test]
+fn an_empty_slot_takes_one_line_in_the_narrow_layouts() {
+    let (mut h, _d) = centre_only(3, 900.0, 1600.0);
+    let least = h.ctx.global_style().spacing.interact_size.y;
+    for (w, layout) in [(600.0, 2), (440.0, 3), (360.0, 3)] {
+        h.set_size(window(w, 1600.0));
+        h.run_steps(5);
+        assert_eq!(shape(&h), layout, "{w}: premise");
+        for (name, lines) in [
+            ("Emissive (slot 3)", 1.0),
+            ("Coat normal / Fuzz (slot 7)", 2.0),
+            ("\u{1f512} Subsurface / Coat diffuse (slot 8)", 2.0),
+        ] {
+            let title = h.get_by_label(name).rect();
+            let row = title.expand2(egui::vec2(f32::INFINITY, 4.0));
+            let on_line = |label: &str| {
+                let mut all = h.query_all_by_label(label).map(|n| n.rect());
+                all.find(|r| row.contains(r.center()))
+                    .unwrap_or_else(|| panic!("{w}: no {label:?} beside {name}, {title:?}"))
+            };
+            let (empty, assign) = (on_line("empty"), on_line("Assign…"));
+            assert!(
+                title.max.x <= empty.min.x && empty.max.x <= assign.min.x,
+                "{w}: {name} {title:?}, empty {empty:?}, Assign… {assign:?}"
+            );
+            // The row's own rect takes the drop and the right-click: the narrowest widget round both ends.
+            let round = title.union(assign);
+            let hit = h.ctx.viewport(|v| {
+                let all = v.this_pass.widgets.layers().flat_map(|(_, ws)| ws);
+                all.map(|w| w.rect)
+                    .filter(|r| r.contains_rect(round))
+                    .min_by(|a, b| a.area().total_cmp(&b.area()))
+                    .unwrap()
+            });
+            assert!(
+                hit.height() >= least && hit.height() <= lines * least + 4.0,
+                "{w}: {name} is {} px high, a line {least}",
+                hit.height()
+            );
+        }
+    }
+}
+
+/// Note AO7: a slot clash's two file names are cut as the row's own is.
+#[test]
+fn the_names_of_a_slot_clash_are_cut_in_the_middle() {
+    let d = tempfile::tempdir().unwrap();
+    let names = ["_cnr", "_f"].map(|s| format!("{FULL}{s}.png"));
+    let base = format!("{FULL}.png");
+    let refs = [base.as_str(), &names[0], &names[1]];
+    let toml = format!("[files.\"{base}\"]\nsubtype = \"pbr_albedo\"\n");
+    let mut m = textures_fixture(d.path(), &refs, &toml);
+    m.set_shader(FULL, Some(engine::shader::Shader::Pbr));
+    idle(&mut m);
+    (m.settings.textures_hidden, m.settings.sets_hidden) = (true, true);
+    let mut h = harness(m, 560.0, 1600.0);
+    select(&mut h, FULL);
+    for name in names.iter().map(|n| n.rsplit('/').next().unwrap()) {
+        let x = h.get_by_label(&format!("Remove {name}")).rect();
+        let label = h
+            .query_all_by_label(name)
+            .map(|n| n.rect())
+            .find(|r| (r.center().y - x.center().y).abs() <= 4.0)
+            .unwrap_or_else(|| panic!("the clash line of {name}"));
+        assert_middle_cut(&h, label, name);
+    }
+}

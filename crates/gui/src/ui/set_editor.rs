@@ -64,6 +64,8 @@ const STATUS_W: f32 = 8.0;
 const LOCK_NOTE_W: f32 = 24.0;
 /// The least width of the rows: Size, Alpha and Format on their second line. A centre with less scrolls sideways.
 const ROWS_LEAST: f32 = SIZE_MIN + ALPHA_W + COMBO_W + 2.0 * SPACING;
+/// The width of the Material tab below which its cards are set closer.
+const NARROW_TAB: f32 = 400.0;
 
 const THUMB: f32 = 56.0;
 /// Owner A1-5 (Note DQ2): the hover of the packed row's title on an Advanced Skin set that keeps `_rmaos` because
@@ -771,6 +773,13 @@ fn tabs(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, noise_uv: Option<f
         super::also_tab::body(ui, model, v);
         return;
     }
+    // Note RI4: by the centre's least width the EDID box and the Advanced skin rows are a little wider than the tab.
+    if ui.available_width() < NARROW_TAB {
+        let s = ui.spacing_mut();
+        s.text_edit_width = 240.0;
+        s.item_spacing.x = SPACING;
+        s.indent = 12.0;
+    }
     super::cs_pbr::card(ui, model, v);
     super::xpmf::card(ui, model, v, noise_uv);
     // K12: on a JSON set that is not PBR Landscape the CS PBR records sit between the visual and the Advanced TruePBR
@@ -1197,6 +1206,11 @@ impl<'a> SlotRow<'a> {
             id: slot_row_id(&v.id, slot),
         }
     }
+
+    /// Nothing to show: no file, no link, no record's path, and no PGPatcher lock, which is drawn on the thumbnail.
+    fn is_empty(&self) -> bool {
+        matches!(self.shown, SlotShown::Empty) && !self.lock_cross
+    }
 }
 
 fn row(
@@ -1245,8 +1259,12 @@ fn row(
             (controls, status_cell(ui, s))
         }
         RowShape::Stacked => {
-            named(ui, room.file_w, thumbs, acts);
-            thumbnail(ui, s, thumbs, acts);
+            if s.is_empty() {
+                empty_cells(ui, s, room.file_w);
+            } else {
+                named(ui, room.file_w, thumbs, acts);
+                thumbnail(ui, s, thumbs, acts);
+            }
             let controls = controls(ui, s, (fills, names_w), room, [0.0; 2], acts);
             (controls, status_cell(ui, s))
         }
@@ -1263,8 +1281,12 @@ fn row(
                 }
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = SPACING;
-                    thumbnail(ui, s, thumbs, acts);
-                    named(ui, w, thumbs, acts);
+                    if s.is_empty() {
+                        empty_cells(ui, s, w);
+                    } else {
+                        thumbnail(ui, s, thumbs, acts);
+                        named(ui, w, thumbs, acts);
+                    }
                     if button {
                         ui.vertical(|ui| {
                             ui.set_width(COMBO_W);
@@ -1297,6 +1319,18 @@ fn row(
         widths: [slot_w, THUMB, size_w, alpha_w, format_w, status_w],
         base_widths: [slot_w, THUMB, size_w, alpha_w, format_base_w, status_w],
     }
+}
+
+/// Note RI2: an empty slot's name in `w` and "empty" in the thumbnail's width, so the row is no taller than its name.
+fn empty_cells(ui: &mut egui::Ui, s: &SlotRow, w: f32) {
+    ui.vertical(|ui| {
+        ui.set_width(w);
+        title_cell(ui, s, Some(w));
+    });
+    ui.horizontal(|ui| {
+        ui.set_width(THUMB);
+        ui.weak("empty");
+    });
 }
 
 /// Size, Alpha and Format on a line of their own, `room.width` wide, under their headings in the first such row.

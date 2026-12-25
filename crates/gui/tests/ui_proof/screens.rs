@@ -449,8 +449,6 @@ pub const SCREENS: &[Screen] = &[
         open: |h| {
             model(h).save().expect("saved material editor fixture");
             select_set(h, "architecture/stone/cobble");
-            // The rows on one line, so the walk sees the name box and the tab's body without scrolling.
-            model(h).settings.textures_hidden = true;
         },
         steps: &[],
         act: None,
@@ -512,11 +510,7 @@ pub const SCREENS: &[Screen] = &[
     Screen {
         name: "landscape card",
         fixture: "demo",
-        open: |h| {
-            material_tab(h, "pbr/metal", engine::shader::Shader::PbrLandscape);
-            // The rows on one line, so the walk sees the name box and the card's body without scrolling.
-            model(h).settings.textures_hidden = true;
-        },
+        open: |h| material_tab(h, "pbr/metal", engine::shader::Shader::PbrLandscape),
         steps: &[],
         act: None,
         // a line of the card's body: "PBR Landscape" is also the Sets column's shader value and its card's label, and
@@ -706,6 +700,15 @@ impl Entry for ScreenEntry {
 
     fn marker(&self) -> &'static [Needle] {
         self.screen.marker
+    }
+
+    /// 1100x800 doesn't show both the set's name box and the Material tab's body.
+    fn window(&self, size: Vec2) -> Vec2 {
+        if self.screen.name == "pgp material tab" && size.x < 1280.0 {
+            Vec2::new(size.x, 1000.0)
+        } else {
+            size
+        }
     }
 
     fn at(&mut self, size: Vec2) -> Result<Snapshot, String> {

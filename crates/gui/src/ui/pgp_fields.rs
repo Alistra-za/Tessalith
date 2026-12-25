@@ -477,11 +477,12 @@ fn key_grid(
     keys: &[&KeySpec],
     edits: &mut Vec<Edit>,
 ) {
+    let right = ui.max_rect().right();
     egui::Grid::new((salt, g as u8, c.set))
         .num_columns(3)
         .show(ui, |ui| {
             for k in keys {
-                row(ui, k, c, edits);
+                row(ui, k, c, right, edits);
                 ui.end_row();
             }
         });
@@ -534,8 +535,11 @@ pub(crate) fn disabled_reason(k: &KeySpec, c: &Ctx) -> Option<String> {
         .map(|b| format!("off: {} is on", feature_name(b)))
 }
 
-/// One row: label, control, and reset. A disabled control says why on hover.
-fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, edits: &mut Vec<Edit>) {
+/// The room a wrapping control leaves for its row's reset, set or not, so a reset that comes moves nothing.
+const RESET_W: f32 = 48.0;
+
+/// One row: label, control, and reset, up to `right`. A disabled control says why on hover.
+fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, right: f32, edits: &mut Vec<Edit>) {
     let key = edit_key(k.key);
     let auto = c.auto.iter().find(|(a, _)| *a == key).map(|(_, why)| *why);
     let auto_true = json!(true);
@@ -556,7 +560,19 @@ fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, edits: &mut Vec<Edit>) {
             // An unset value shows what applies, greyed.
             ui.style_mut().visuals.override_text_color = Some(ui.visuals().weak_text_color());
         }
-        if let Some(field) = control(ui, k, own.cloned(), c, edits) {
+        let field = if matches!(k.kind, KeyKind::Rgb | KeyKind::Rgba) {
+            // Note RI4. A Grid gives a cell the width it had last frame, so the room is measured here; and it centres the
+            // first line, so the lines start in a column of their own.
+            ui.vertical(|ui| {
+                ui.set_max_width(right - RESET_W - ui.max_rect().left());
+                ui.horizontal_wrapped(|ui| control(ui, k, own.cloned(), c, edits))
+                    .inner
+            })
+            .inner
+        } else {
+            control(ui, k, own.cloned(), c, edits)
+        };
+        if let Some(field) = field {
             take_focus(ui, &field, c.set, k.key);
         }
     });
@@ -579,7 +595,8 @@ fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, edits: &mut Vec<Edit>) {
     }
 }
 
-/// Returns the text field so the main set editor can handle Fix path on its own row.
+/// Returns the text field so the main set editor can handle Fix path on its own row. A colour wraps in a wrapping layout
+/// and is one line in any other (the JSON editor's pill, which wraps as a whole).
 pub(crate) fn control(
     ui: &mut egui::Ui,
     k: &KeySpec,
@@ -751,7 +768,8 @@ pub(crate) fn control(
                 .or(rgb_default(k.key))
                 .unwrap_or([0.0; 3]);
             let mut changed = false;
-            ui.horizontal(|ui| {
+            let wrap = ui.layout().main_wrap;
+            let mut fields = |ui: &mut egui::Ui| {
                 // Swatch + hex (AG2) show the colour clamped to 1.0; only a change made through them writes, as
                 // 0-1 values, so a stored 1.25 survives opening the picker.
                 let shown = rgb.map(|x| super::color::unit_to_u8(x as f32));
@@ -764,6 +782,17 @@ pub(crate) fn control(
                     .into_iter()
                     .enumerate()
                 {
+                    // The letter goes to the next line with its box, as wide as its highest number.
+                    if wrap {
+                        let font = egui::TextStyle::Body.resolve(ui.style());
+                        let number = super::text_width(ui, &format!("{RGB_MAX:.3}"), &font);
+                        let s = ui.spacing();
+                        let number = (number + 2.0 * s.button_padding.x).max(s.interact_size.x);
+                        let pair = super::text_width(ui, l, &font) + s.item_spacing.x + number;
+                        if ui.available_size_before_wrap().x < pair {
+                            ui.end_row();
+                        }
+                    }
                     ui.label(l);
                     let r = ui.add(
                         egui::DragValue::new(&mut rgb[i])
@@ -775,7 +804,12 @@ pub(crate) fn control(
                     changed |= super::name_input(r, &format!("{} {channel}", k.label)).changed();
                 }
                 mesh_button(ui, k, edits);
-            });
+            };
+            if wrap {
+                fields(ui);
+            } else {
+                ui.horizontal(fields);
+            }
             if changed {
                 edits.push((key, Some(json!(rgb))));
             }
