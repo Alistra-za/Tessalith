@@ -522,6 +522,10 @@ impl SdcApp {
     /// Note IV: the poll can run a Review Export that waited for a read, so it compares the NIF edit as it is now.
     fn poll_model(&mut self) {
         self.model.nif_edit_rev = self.meshes.nif_edit_rev();
+        // Note RD: before this poll can start the export that carries it.
+        if self.meshes.quick_export_requested() {
+            self.model.export_click_ends_overwrite();
+        }
         self.model.poll();
     }
 }

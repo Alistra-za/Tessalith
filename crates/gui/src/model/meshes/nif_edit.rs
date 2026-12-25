@@ -4478,10 +4478,17 @@ impl MeshesModel {
         self.quick_export_request = self.edit.as_ref().map(|e| e.data_path.clone());
     }
 
-    /// Whether the click waits for the edit that is open now; asked once per click.
+    /// Whether the click waits for the edit that is open now.
+    pub(crate) fn quick_export_requested(&self) -> bool {
+        let asked = self.quick_export_request.as_ref();
+        asked.is_some_and(|path| self.edit.as_ref().is_some_and(|e| e.data_path == *path))
+    }
+
+    /// `quick_export_requested`, asked once per click.
     pub(crate) fn take_quick_export_request(&mut self) -> bool {
-        let asked = self.quick_export_request.take();
-        asked.is_some_and(|path| self.edit.as_ref().is_some_and(|e| e.data_path == path))
+        let asked = self.quick_export_requested();
+        self.quick_export_request = None;
+        asked
     }
 
     /// Export the open NIF, or open Review if the installed file needs a hash-bound answer.

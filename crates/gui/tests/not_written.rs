@@ -679,9 +679,10 @@ fn a_dropped_second_review_press_cancels_the_queued_one() {
 }
 
 /// FS-C33 (T11 r1 review, controller answer): a Review press also drops the approval a queued plain export carries.
-/// Overwrite queues an approved export behind a scan-finished read; a Review press that a dialog drops still takes
-/// that approval, so once the dialog is dismissed and the read lands, the queued export runs without it and the
-/// foreign file is kept and listed. Catches a press that clears only the continuation and leaves `queued_intent`.
+/// Overwrite queues an approved export behind a scan-finished read; a Review press that a dialog drops still ends it,
+/// so once the dialog is dismissed and the read lands, nothing runs (Note RD7: a void approval leaves no ordinary
+/// export) and the foreign file is kept and listed. Catches a press that clears only the continuation, and one that
+/// takes the approval and leaves its export waiting.
 #[test]
 fn a_dropped_review_press_drops_a_queued_plain_export_approval() {
     let d = tempfile::tempdir().unwrap();
@@ -699,11 +700,13 @@ fn a_dropped_review_press_drops_a_queued_plain_export_approval() {
         m.export.running.is_none() && m.export_queued(),
         "guard: the approved export waits for the read"
     );
+    let starts = m.drawer_epoch;
     m.dialog = Some(Dialog::Error("a question".into()));
     m.export_from_review();
     m.dialog = None;
     idle_long(&mut m);
     assert!(read(&a) == FOREIGN, "the queued export kept the approval");
+    assert_eq!(m.drawer_epoch, starts, "an ordinary export ran");
     assert_eq!(listed(&m), [(a, NotWrittenReason::Changed)]);
 }
 

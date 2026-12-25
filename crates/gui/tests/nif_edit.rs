@@ -21413,6 +21413,25 @@ fn export_this_nif_takes_no_drawer_approval() {
     asks_again(&h, starts);
 }
 
+/// Note RD: pressed while an approved Review Export waits for a scan read, Export this NIF ends that export too, before
+/// the read that is already done can start it.
+#[test]
+fn export_this_nif_ends_a_waiting_review_export() {
+    let (_t, _d, mut h, _path, out_path, _out) = drawer_approved(None);
+    let m = &mut h.state_mut().model;
+    let starts = m.drawer_epoch;
+    let _read = support::scan_read_pending(m);
+    m.export_from_review();
+    assert!(m.export_queued(), "guard: the press waits");
+    h.state_mut().meshes.request_quick_export();
+    // The read ends on its worker meanwhile, so the next frame's poll delivers it.
+    std::thread::sleep(Duration::from_millis(500));
+    frames_until(&mut h, |h| !h.state().model.votes_pending());
+    exports_end(&mut h);
+    assert!(holds(&out_path, b"other"), "the file is not replaced");
+    asks_again(&h, starts);
+}
+
 /// An answer given in Review outlives a drawer Overwrite that is taken back, by Keep or by another Export click.
 #[test]
 fn a_review_answer_is_back_when_the_drawer_approval_ends() {

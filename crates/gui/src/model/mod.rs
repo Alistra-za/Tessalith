@@ -3685,6 +3685,12 @@ impl AppModel {
             return;
         };
         let key = engine::publish::path_key(&path);
+        // The key may be another file's (RD8).
+        let end = |approvals: &mut Approvals| {
+            if approvals.get(&key).is_some_and(|(exact, _)| *exact == path) {
+                approvals.remove(&key);
+            }
+        };
         let pressed = match &mut self.continue_after_plan {
             Some(Continue::Review { intent, .. }) => intent.as_mut(),
             None => None,
@@ -3692,11 +3698,11 @@ impl AppModel {
         let held = self.review.as_mut().and_then(|r| r.intent.as_mut());
         let queued = [self.export.queued.as_mut(), self.queued_intent.as_mut()];
         for i in queued.into_iter().chain([held, pressed]).flatten() {
-            i.nif_approvals.remove(&key);
+            end(&mut i.nif_approvals);
         }
         let run = [&mut self.nif_export_queued, &mut self.nif_export_due];
         for approvals in run.into_iter().flatten().flat_map(|n| &mut n.approvals) {
-            approvals.remove(&key);
+            end(approvals);
         }
     }
 
@@ -3717,13 +3723,19 @@ impl AppModel {
         self.nif_rows_rev += 1;
     }
 
+    /// Note RD: the one step every Export click starts with, whatever happens to the click after it: Export and Export
+    /// set or group (`drop_intents`), Review's Export, and Export this NIF.
+    pub(crate) fn export_click_ends_overwrite(&mut self) {
+        if let Some(files) = self.end_overwrite() {
+            self.say_overwrite_dropped(files, dropped::EXPORT);
+        }
+    }
+
     /// Note LY, FS-C30: another Export click supersedes every export still waiting for a plan: the queued click and
     /// Review's queued Export are cancelled with their overwrites, so neither runs under the newer click's scope (an
     /// unchanged scope included), and the overwrite held by Review is dropped.
     fn drop_intents(&mut self) {
-        if let Some(files) = self.end_overwrite() {
-            self.say_overwrite_dropped(files, dropped::EXPORT);
-        }
+        self.export_click_ends_overwrite();
         self.export_after_plan = false;
         self.continue_after_plan = None;
     }
@@ -9462,7 +9474,7 @@ mod tests {
 
     /// Two NIFs' data paths, and an approval of each at its export path in `m`.
     fn two_nif_approvals(m: &AppModel) -> ([&'static str; 2], Approvals) {
-        let nifs = [r"meshes\a.nif", r"meshes\b.nif"];
+        let nifs = ["meshes\\\u{3c3}.nif", r"meshes\b.nif"];
         let approvals = nifs.map(|n| {
             let path = meshes::edit_doc::export_path(&m.output_root(), n).unwrap();
             (engine::publish::path_key(&path), (path, "ab".repeat(32)))
@@ -9511,22 +9523,27 @@ mod tests {
             approves(&m, m.nif_approvals_of(m.review_intent()), a),
             "guard"
         );
-        m.answer_review_nif(a, false, [0; 32]);
-        let Some(Continue::Review {
-            intent: pressed, ..
-        }) = &m.continue_after_plan
-        else {
-            panic!("the press stays");
+        let approving = |m: &AppModel, nif: &str| -> Vec<bool> {
+            let Some(Continue::Review {
+                intent: pressed, ..
+            }) = &m.continue_after_plan
+            else {
+                panic!("the press stays");
+            };
+            let held = &m.review.as_ref().unwrap().intent;
+            let waiting = [&m.export.queued, &m.queued_intent, held, pressed];
+            let waiting = waiting.map(|i| m.nif_approvals_of(i.as_ref()));
+            let runs = [&m.nif_export_queued, &m.nif_export_due];
+            let runs = runs.map(|n| n.as_ref().unwrap().approvals.as_ref());
+            let all = waiting.into_iter().chain(runs);
+            all.map(|approvals| approves(m, approvals, nif)).collect()
         };
-        let held = &m.review.as_ref().unwrap().intent;
-        let waiting = [&m.export.queued, &m.queued_intent, held, pressed];
-        let waiting = waiting.map(|i| m.nif_approvals_of(i.as_ref()));
-        let runs = [&m.nif_export_queued, &m.nif_export_due];
-        let runs = runs.map(|n| n.as_ref().unwrap().approvals.as_ref());
-        for (i, approvals) in waiting.into_iter().chain(runs).enumerate() {
-            assert!(!approves(&m, approvals, a), "{i}: the answered NIF");
-            assert!(approves(&m, approvals, b), "{i}: the other NIF");
-        }
+        // Another file with the key of `a` (a final sigma for a small one).
+        m.answer_review_nif("meshes\\\u{3c2}.nif", false, [0; 32]);
+        assert_eq!(approving(&m, a), [true; 6], "the other name");
+        m.answer_review_nif(a, false, [0; 32]);
+        assert_eq!(approving(&m, a), [false; 6], "the answered NIF");
+        assert_eq!(approving(&m, b), [true; 6], "the other NIF");
     }
 
     /// Note RD9: at a press, only the rows an approval answered and the press does not carry ask again.
@@ -9535,7 +9552,7 @@ mod tests {
         use meshes::export::GuardChoice::Overwrite;
         let mut m = bare_model();
         let ([a, b], mut carried) = two_nif_approvals(&m);
-        carried.pop_last();
+        carried.retain(|_, (path, _)| !path.ends_with("b.nif"));
         let row = |path: &str| meshes::NifReviewRow {
             export_note: None,
             draft_removals: vec![],
