@@ -1,10 +1,11 @@
 //! Shapes with a `BSEffectShaderProperty`, drawn by CS's `Effect.hlsl` (Note KM). Which switches a mesh asks for and
 //! what the constants hold was read from draws the game made (`plan/effects`, RenderDoc captures of CS 1.9.0).
 use crate::cbuffer::CbWriter;
-use crate::material::pipe;
+use crate::material::{pipe, write_bones};
 use crate::parse::ParsedEffect;
 use crate::permutation::{Defines, Stage};
 use crate::scene::{srgb_to_linear, View};
+use nif::geom::Mesh;
 
 pub const SOURCE: &str = "Effect.hlsl";
 /// `TexDepthSamplerEffect`: the scene depth behind a soft effect.
@@ -116,6 +117,7 @@ pub fn write(w: &mut CbWriter, e: &ParsedEffect, linear_lighting: bool) {
     w.set("BaseColor", &[base[0], base[1], base[2], a]);
     w.set("BaseColorScale", &[p.base_color_scale, 0.0, 0.0, 0.0]);
     w.set("PropertyColor", &[1.0; 4]);
+    write_bones(w);
     let [u, v] = p.uv_offset;
     w.set("TexcoordOffset", &[u, v, p.uv_scale[0], p.uv_scale[1]]);
     w.set("FalloffData", &p.falloff);
@@ -150,17 +152,17 @@ pub fn write_depth(w: &mut CbWriter, e: &ParsedEffect, near: f32, far: f32) -> b
     a || b
 }
 
-/// The bounding sphere of `e`; `None` when its place is no finite number.
-pub fn sphere(e: &ParsedEffect) -> Option<([f32; 3], f32)> {
-    let at = |p: &[f32; 3]| match e.state.skinned {
+/// The bounding sphere of a shape; `None` when its place is no finite number.
+pub fn sphere(mesh: &Mesh, world: &[[f32; 4]; 3], skinned: bool) -> Option<([f32; 3], f32)> {
+    let at = |p: &[f32; 3]| match skinned {
         true => *p,
         false => [0, 1, 2].map(|r| {
-            let t = &e.world[r];
+            let t = &world[r];
             t[0] * p[0] + t[1] * p[1] + t[2] * p[2] + t[3]
         }),
     };
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-    for q in e.mesh.positions.iter().map(at) {
+    for q in mesh.positions.iter().map(at) {
         // Room for the camera, which squares distances.
         if q.iter().any(|v| v.is_nan() || v.abs() >= 1e15) {
             return None;

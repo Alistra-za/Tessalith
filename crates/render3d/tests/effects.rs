@@ -170,6 +170,10 @@ fn the_constants_are_the_captured_ones() {
 
 /// A grey wall at the origin with `effects` in front of it.
 fn frame(effects: Vec<ParsedEffect>, on: bool) -> Vec<u8> {
+    frame_with(vec![], effects, on)
+}
+
+fn frame_with(glass: Vec<ParsedShape>, effects: Vec<ParsedEffect>, on: bool) -> Vec<u8> {
     let cache = tempfile::tempdir().unwrap();
     let mut r = Renderer::with_source(ShaderSource::Bundled, cache.path().to_path_buf()).unwrap();
     r.set_features_on(true);
@@ -185,7 +189,10 @@ fn frame(effects: Vec<ParsedEffect>, on: bool) -> Vec<u8> {
             mesh: Arc::new(quad(0.0, 2.0)),
             world: common::IDENT,
             material: wall,
-        }],
+        }]
+        .into_iter()
+        .chain(glass)
+        .collect(),
         effects,
         ..Default::default()
     };
@@ -253,6 +260,54 @@ fn render_a_soft_effect_fades_at_a_surface() {
     let (whole, faint) = (at(0.1), at(10.0));
     println!("wall {wall} whole {whole} faint {faint}");
     assert!(whole > wall + 30 && faint > wall && faint < wall + (whole - wall) / 2);
+}
+
+/// The lich queen helmet's eyes: an ordinary see-through shape in front of a dark effect.
+#[test]
+fn render_blended_shapes_and_effects_far_to_near() {
+    let mut material = MaterialState::builtin_default();
+    material.slsf1 |= TEST;
+    material.slsf2 = 0;
+    material.alpha = OVER;
+    material.set_slot_raw(0, r"textures\test\source.dds");
+    let glass = |y| ParsedShape {
+        id: ShapeId(2),
+        name: "glass".into(),
+        mesh: Arc::new(quad(y, 1.0)),
+        world: common::IDENT,
+        material: material.clone(),
+    };
+    let black = EffectParams {
+        base_color: [0.0, 0.0, 0.0, 1.0],
+        ..PLAIN
+    };
+    // The effect is at -1; the camera at -6.
+    let at = |y| {
+        middle(&frame_with(
+            vec![glass(y)],
+            vec![fx(TEST, 0, OVER, black.clone())],
+            true,
+        ))
+    };
+    let (front, behind) = (at(-2.0), at(-0.5));
+    println!("in front {front:?} behind {behind:?}");
+    assert!(front[0] > 40, "the glass covers the effect: {front:?}");
+    assert!(behind[0] < 10, "the effect covers the glass: {behind:?}");
+}
+
+/// The lich queen helmet's eye smoke: a skinned shape is placed by its bones alone.
+#[test]
+fn render_a_skinned_effect_like_one_that_is_not() {
+    let plain = fx(TEST, 0, ADD, PLAIN);
+    let mut skinned = plain.clone();
+    let mut mesh = (*skinned.mesh).clone();
+    mesh.bone_weights = vec![[1.0, 0.0, 0.0, 0.0]; 4];
+    mesh.bone_indices = vec![[0; 4]; 4];
+    skinned.mesh = Arc::new(mesh);
+    skinned.state.skinned = true;
+    let (a, b) = (frame(vec![plain], true), frame(vec![skinned], true));
+    println!("plain {:?} skinned {:?}", middle(&a), middle(&b));
+    assert_eq!(middle(&a), middle(&b));
 }
 
 #[test]

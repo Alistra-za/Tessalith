@@ -231,6 +231,13 @@ impl Wanted {
     }
 }
 
+/// What a pass draws: a shape, or an effect by its place in `Renderer::effects`.
+#[derive(Clone, Copy)]
+enum Item {
+    Shape(ShapeId),
+    Effect(usize),
+}
+
 /// A loaded effect shape (Note KM).
 struct EffectState {
     parsed: ParsedEffect,
@@ -515,6 +522,8 @@ pub struct Renderer {
     draw_order: Vec<ShapeId>,
     effects: Vec<EffectState>,
     effect_states: Option<EffectStates>,
+    /// The middle of every ordinary shape of a load that has effects, to sort the see-through ones among them.
+    centres: HashMap<ShapeId, [f32; 3]>,
     /// Textures resolved or swapped in since the last load, by canonical path.
     tex_cache: HashMap<String, TexEntry>,
     /// Missing slot paths whose texture-less entry an edit evicted (so the resolver is asked again); a later
@@ -838,6 +847,7 @@ impl Renderer {
             draw_order: vec![],
             effects: vec![],
             effect_states: None,
+            centres: HashMap::new(),
             tex_cache: HashMap::new(),
             evicted_missing: HashSet::new(),
             load_variant: Variant::Source,
@@ -2251,6 +2261,7 @@ impl Renderer {
         self.shapes.clear();
         self.draw_order.clear();
         self.effects.clear();
+        self.centres.clear();
         self.tex_cache.clear();
         self.evicted_missing.clear();
         self.bounds = None;
@@ -2295,7 +2306,7 @@ impl Renderer {
             }
         }
         for e in &parsed.effects {
-            let Some(sphere) = effect::sphere(e) else {
+            let Some(sphere) = effect::sphere(&e.mesh, &e.world, e.state.skinned) else {
                 rep.warnings.push(format!(
                     "{}: not drawn, its transform puts it too far away",
                     nif::text::label(&e.name)
@@ -2313,6 +2324,11 @@ impl Renderer {
                 draw: None,
                 wanted: None,
             });
+        }
+        if !self.effects.is_empty() {
+            let middle = |s: &ParsedShape| effect::sphere(&s.mesh, &s.world, s.material.skinned);
+            let all = parsed.shapes.iter();
+            self.centres = all.filter_map(|s| Some((s.id, middle(s)?.0))).collect();
         }
         self.begin_effects();
         if sync {
@@ -3282,8 +3298,7 @@ impl Renderer {
             }
         }
         let mut view = View::new(&scene.camera, self.bounds, w, h);
-        // The effects of this frame, the farthest first.
-        let mut effects: Vec<usize> = match scene.effects && self.debug == DebugOutput::Lit {
+        let effects: Vec<usize> = match scene.effects && self.debug == DebugOutput::Lit {
             true => (0..self.effects.len())
                 .filter(|i| self.effects[*i].draw.is_some())
                 .collect(),
@@ -3291,15 +3306,30 @@ impl Renderer {
         };
         if !effects.is_empty() {
             view = view.holding(effects.iter().map(|i| self.effects[*i].sphere));
-            let far = |i: &usize| effect::distance(&view, self.effects[*i].sphere.0);
-            // Decals lie on a surface: before what floats in front of it.
-            effects.sort_by(|a, b| {
-                let decal = |i: &usize| !effect::is_decal(&self.effects[*i].parsed);
-                decal(a).cmp(&decal(b)).then(far(b).total_cmp(&far(a)))
-            });
             if self.effect_states.is_none() {
                 self.effect_states = Some(EffectStates::new(&self.gpu)?);
             }
+        }
+        let shapes: Vec<Item> = self.draw_order.iter().map(|id| Item::Shape(*id)).collect();
+        // With effects, everything see-through is drawn far to near, as in game; without, in the file's order as ever.
+        let mut blended: Vec<Item> = vec![];
+        if !effects.is_empty() {
+            blended.extend_from_slice(&shapes);
+            blended.extend(effects.iter().map(|i| Item::Effect(*i)));
+            blended.sort_by_cached_key(|item| {
+                let (floats, at) = match item {
+                    Item::Shape(id) => (true, self.centres.get(id).copied()),
+                    Item::Effect(i) => {
+                        let e = &self.effects[*i];
+                        // Decals lie on a surface: before what floats in front of it.
+                        let floats = !effect::is_decal(&e.parsed) && e.parsed.state.blend();
+                        (floats, Some(e.sphere.0))
+                    }
+                };
+                let far = at.map_or(0.0, |c| effect::distance(&view, c));
+                // Distances are not negative, so their bits sort as they do.
+                (floats, std::cmp::Reverse(far.to_bits()))
+            });
         }
         let soft = effects
             .iter()
@@ -3498,7 +3528,78 @@ impl Renderer {
                     let maps = self.shadow.as_ref().filter(|_| shadows).map(|s| &s.maps);
                     f.draw(gpu, plane, scene, &view, maps, !self.encode_srgb);
                 }
-                for id in &self.draw_order {
+                if let (Some(true), true, Some((copy, _))) = (pass, soft, &target.depth_copy) {
+                    ctx.CopyResource(copy, &target.depth);
+                }
+                let items = match pass == Some(true) && !blended.is_empty() {
+                    true => &blended,
+                    false => &shapes,
+                };
+                for item in items {
+                    let id = match item {
+                        Item::Shape(id) => id,
+                        Item::Effect(i) => {
+                            let e = &mut self.effects[*i];
+                            let (Some(s), Some(states)) = (e.draw.as_mut(), &self.effect_states)
+                            else {
+                                continue;
+                            };
+                            if bound_all {
+                                ctx.OMSetRenderTargets(
+                                    Some(&[Some(target.rtv.clone())]),
+                                    &target.dsv,
+                                );
+                                bound_all = false;
+                            }
+                            if colour_inputs.view_changed || s.stale {
+                                for cb in &mut s.ps_cbs {
+                                    cb.dirty |= effect::write_depth(
+                                        &mut cb.writer,
+                                        &e.parsed,
+                                        view.near,
+                                        view.far,
+                                    );
+                                }
+                            }
+                            uploads += s.update(gpu, &colour_inputs);
+                            bind_shape(ctx, s, &states.samplers[0]);
+                            if s.samplers.contains(&effect::SOURCE_REGISTER) {
+                                let clamp =
+                                    usize::from(e.parsed.effect.params.texture_clamp_mode & 3);
+                                let sampler = Some(states.samplers[clamp].clone());
+                                ctx.PSSetSamplers(effect::SOURCE_REGISTER, Some(&[sampler]));
+                            }
+                            if let (true, Some((_, depth))) =
+                                (effect::is_soft(&e.parsed), &target.depth_copy)
+                            {
+                                ctx.PSSetShaderResources(
+                                    effect::DEPTH_REGISTER,
+                                    Some(&[Some(depth.clone())]),
+                                );
+                            }
+                            ctx.RSSetState(match (effect::is_decal(&e.parsed), s.pipe.cull_back) {
+                                (true, back) => &states.decal[usize::from(back)],
+                                (false, true) => &self.raster_back,
+                                (false, false) => &self.raster,
+                            });
+                            ctx.OMSetDepthStencilState(
+                                &self.depth_states
+                                    [s.pipe.z_test as usize | (s.pipe.z_write as usize) << 1],
+                                0,
+                            );
+                            match s.pipe.blend {
+                                Some(pair) => ctx.OMSetBlendState(
+                                    blend_state(gpu, &mut self.blend_states, pair)?,
+                                    None,
+                                    0xffff_ffff,
+                                ),
+                                None => ctx.OMSetBlendState(None, None, 0xffff_ffff),
+                            }
+                            ctx.DrawIndexed(s.mesh.index_count, 0, 0);
+
+                            continue;
+                        }
+                    };
                     let Some(s) = self.shapes.get_mut(id).and_then(|st| st.draw.as_mut()) else {
                         continue;
                     };
@@ -3673,54 +3774,7 @@ impl Renderer {
                     ctx.OMSetRenderTargets(Some(&[Some(target.rtv.clone())]), &target.dsv);
                 }
             }
-            if let (false, Some(states)) = (effects.is_empty(), &self.effect_states) {
-                if let (true, Some((copy, _))) = (soft, &target.depth_copy) {
-                    ctx.CopyResource(copy, &target.depth);
-                }
-                ctx.OMSetRenderTargets(Some(&[Some(target.rtv.clone())]), &target.dsv);
-                for i in effects {
-                    let e = &mut self.effects[i];
-                    let Some(s) = e.draw.as_mut() else { continue };
-                    if colour_inputs.view_changed || s.stale {
-                        for cb in &mut s.ps_cbs {
-                            cb.dirty |=
-                                effect::write_depth(&mut cb.writer, &e.parsed, view.near, view.far);
-                        }
-                    }
-                    uploads += s.update(gpu, &colour_inputs);
-                    bind_shape(ctx, s, &states.samplers[0]);
-                    if s.samplers.contains(&effect::SOURCE_REGISTER) {
-                        let clamp = usize::from(e.parsed.effect.params.texture_clamp_mode & 3);
-                        let sampler = Some(states.samplers[clamp].clone());
-                        ctx.PSSetSamplers(effect::SOURCE_REGISTER, Some(&[sampler]));
-                    }
-                    if let (true, Some((_, depth))) =
-                        (effect::is_soft(&e.parsed), &target.depth_copy)
-                    {
-                        ctx.PSSetShaderResources(
-                            effect::DEPTH_REGISTER,
-                            Some(&[Some(depth.clone())]),
-                        );
-                    }
-                    ctx.RSSetState(match (effect::is_decal(&e.parsed), s.pipe.cull_back) {
-                        (true, back) => &states.decal[usize::from(back)],
-                        (false, true) => &self.raster_back,
-                        (false, false) => &self.raster,
-                    });
-                    ctx.OMSetDepthStencilState(
-                        &self.depth_states[s.pipe.z_test as usize | (s.pipe.z_write as usize) << 1],
-                        0,
-                    );
-                    match s.pipe.blend {
-                        Some(pair) => ctx.OMSetBlendState(
-                            blend_state(gpu, &mut self.blend_states, pair)?,
-                            None,
-                            0xffff_ffff,
-                        ),
-                        None => ctx.OMSetBlendState(None, None, 0xffff_ffff),
-                    }
-                    ctx.DrawIndexed(s.mesh.index_count, 0, 0);
-                }
+            if soft {
                 // The depth copy, like the views below.
                 ctx.PSSetShaderResources(effect::DEPTH_REGISTER, Some(&[None]));
             }
