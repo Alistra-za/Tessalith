@@ -793,18 +793,14 @@ fn an_output_never_replaces_an_input() {
     }
 }
 
-/// A junction at `link` to `target`; false, with the reason printed, where none can be made.
+/// A junction at `link` to `target`; false where none can be made.
 fn junction(link: &Path, target: &Path) -> bool {
     let made = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
         .arg(link)
         .arg(target)
         .output();
-    let ok = made.is_ok_and(|o| o.status.success());
-    if !ok {
-        eprintln!("skipped: a junction cannot be created here");
-    }
-    ok
+    made.is_ok_and(|o| o.status.success())
 }
 
 /// Catches a write that follows a junction below the output root, and one through a `png` folder that is one.
@@ -824,6 +820,7 @@ fn a_link_below_the_output_root_is_refused() {
         std::fs::write(away.join(n), b"theirs").unwrap();
     }
     if !junction(&out.join("armor"), &away) || !junction(&tex.join("png"), &away) {
+        eprintln!("skipped: a junction cannot be created here");
         return;
     }
     let (code, text, err) = run(&[&s(&tex), "--recursive", "--overwrite", "--out", &s(&out)]);
@@ -1046,6 +1043,7 @@ fn a_project_is_found_through_a_junction_either_way() {
     if !junction(&proj.join("textures"), &store)
         || !junction(&d.path().join("way in"), &proj.join("own"))
     {
+        eprintln!("skipped: a junction cannot be created here");
         return;
     }
     for p in [
