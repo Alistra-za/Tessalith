@@ -2820,14 +2820,18 @@ fn take_comments(t: &mut dyn TableLike, key: &str, out: &mut String) {
     }
 }
 
+/// The comments in `text`, which stands between two values, each on its own line.
+pub(crate) fn comment_lines(text: &str, out: &mut String) {
+    for line in text.lines().filter(|l| l.contains('#')) {
+        out.push_str(line.trim());
+        out.push('\n');
+    }
+}
+
 /// The comments between the brackets of `v`, each on its own line.
 fn inner_comments(v: &Value, out: &mut String) {
     fn lines(raw: Option<&RawString>, out: &mut String) {
-        let text = raw.and_then(RawString::as_str).unwrap_or_default();
-        for line in text.lines().filter(|l| l.contains('#')) {
-            out.push_str(line.trim());
-            out.push('\n');
-        }
+        comment_lines(raw.and_then(RawString::as_str).unwrap_or_default(), out);
     }
     fn whole(v: &Value, out: &mut String) {
         lines(v.decor().prefix(), out);

@@ -62,45 +62,41 @@ fn an_output_folder_never_takes_a_project_files_place() {
     fixtures(d.path());
     let root = d.path().join("textures");
     let verbatim = std::fs::canonicalize(&root).unwrap();
+    let (file, records) = ("project file", "Tessalith's records (_sdc)");
     let mut refused = vec![
-        root.join("sdc.toml"),
-        root.join("sdc.toml/out"),
-        root.join("sdc-project.toml/a/b"),
-        root.join("armor/../sdc.toml/out"),
-        verbatim.join("sdc.toml").join("out"),
-        root.join("_sdc"),
-        root.join("_sdc/generated.json"),
-        root.join("armor/../_sdc/a/b"),
-        verbatim.join("_sdc").join("out"),
+        (root.join("sdc.toml"), file),
+        (root.join("sdc.toml/out"), file),
+        (root.join("sdc-project.toml/a/b"), file),
+        (root.join("armor/../sdc.toml/out"), file),
+        (verbatim.join("sdc.toml").join("out"), file),
+        (root.join("_sdc"), records),
+        (root.join("_sdc/generated.json"), records),
+        (root.join("armor/../_sdc/a/b"), records),
+        (verbatim.join("_sdc").join("out"), records),
     ];
     if cfg!(windows) {
         let more = [
-            "SDC.toml/out",
-            "sdc.toml./out",
-            "sdc.toml /out",
-            "_SDC/out",
-            "_sdc. /out",
+            ("SDC.toml/out", file),
+            ("sdc.toml./out", file),
+            ("sdc.toml /out", file),
+            ("_SDC/out", records),
+            ("_sdc. /out", records),
         ];
-        refused.extend(more.map(|n| root.join(n)));
-        refused.push(verbatim.join("sdc.toml. ").join("out"));
+        refused.extend(more.map(|(n, why)| (root.join(n), why)));
+        refused.push((verbatim.join("sdc.toml. ").join("out"), file));
     }
     let (engine, cache) = (Engine::new().unwrap(), Default::default());
     let cancel = CancelToken::default();
     let rep = || Reporter::new(Arc::new(NullSink), new_batch_id());
     let mut wrong = vec![];
-    for out in &refused {
-        let records = out.to_string_lossy().to_lowercase().contains("_sdc");
-        let why = match records {
-            true => "Tessalith's records (_sdc)",
-            false => "project file",
-        };
+    for (out, why) in &refused {
         for dry_run in [false, true] {
             let mut req = request(d.path());
             req.set_export(out.clone());
             req.dry_run = dry_run;
             let mut said = |by: &str, e: Option<EngineError>| {
                 let e = e.map(|e| (e.exit_code(), e.to_string()));
-                if !matches!(&e, Some((2, text)) if text.contains(why)) {
+                if !matches!(&e, Some((2, text)) if text.contains(*why)) {
                     wrong.push(format!("{by} {out:?} {dry_run}: {e:?}"));
                 }
             };

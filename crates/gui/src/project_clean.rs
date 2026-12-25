@@ -2,13 +2,13 @@
 //! `engine::config_clean` does for `sdc.toml`. What a key takes and whether it stops an export is `project_schema`'s to say.
 use crate::pgp::project_schema::{find, keys, ProjectKey, ValueKind as V};
 use crate::pgp::schema::REMOVED;
-use crate::project::{item_json, remove_element};
-use crate::sets_doc::{records_of_picks, DiffuseRecord, FILE_NAME, SKIN_KEYS};
+use crate::project::{comment_lines, item_json, remove_element};
+use crate::sets_doc::{records_of_picks, slot_no, DiffuseRecord, FILE_NAME, SKIN_KEYS};
 use engine::config_clean::Skipped;
 use engine::nearest::{did_you_mean, nearest};
 use serde_json::{json, Value as Json};
-use std::collections::BTreeSet;
-use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value};
+use std::collections::{BTreeSet, HashSet};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, RawString, Table, TableLike, Value};
 
 /// What of an `sdc-project.toml` can't be used.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -27,13 +27,7 @@ pub fn clean(doc: &mut DocumentMut) -> Cleaned {
     };
     // The readers take these lists as `[[sets]]` tables alone.
     for k in keys().iter().filter(|k| matches!(k.value, V::Tables(_))) {
-        if !file.get(k.name).is_some_and(Item::is_array) {
-            continue;
-        }
-        // Taken out first: a comment above the key would end up inside the `[[ ]]`.
-        let list = file.remove(k.name).unwrap_or_default();
-        let tables = list.into_array_of_tables().map(Item::ArrayOfTables);
-        file.insert(k.name, tables.unwrap_or_else(|list| list));
+        list_to_tables(file, k.name);
     }
     c.table(file, "", &[], "");
     c.out
@@ -49,6 +43,11 @@ impl Cleaner {
     /// Cleans the table `table` of [`keys`] at `at`. `owner` ends the texts about it.
     fn table(&mut self, t: &mut dyn TableLike, table: &str, at: &[String], owner: &str) {
         let names: Vec<String> = t.iter().map(|(name, _)| name.to_string()).collect();
+        // The slots that some spelling gives, by the reader's own rule.
+        let read: HashSet<u8> = match table {
+            "sets.borrow" | "sets.txst" => t.iter().filter_map(slot_read).collect(),
+            _ => HashSet::new(),
+        };
         for name in &names {
             let path = child(at, name);
             let Some(k) = find(table, name) else {
@@ -114,13 +113,9 @@ impl Cleaner {
                         continue;
                     };
                     let value = written(item);
-                    // The reader takes the last spelling it can read, so nothing is lost with this one.
-                    let read = names.iter().any(|other| {
-                        other != name
-                            && find(table, other).is_some_and(|o| std::ptr::eq(o, k))
-                            && t.get(other).is_some_and(|i| k.accepts(&json(i)).is_ok())
-                    });
-                    self.fault(t, path, value, why + owner, k.stops && !read);
+                    // Nothing is lost with a spelling the reader passes over for another one.
+                    let lost = !slot_no(name).is_some_and(|n| read.contains(&n));
+                    self.fault(t, path, value, why + owner, k.stops && lost);
                 }
             }
         }
@@ -242,6 +237,67 @@ fn torn_records(file: &Table) -> BTreeSet<String> {
     torn.map(|(file, _)| file.to_string()).collect()
 }
 
+/// The filled inline list of tables `name` as `[[name]]` tables in its place, each with the comments beside and above it;
+/// what stands behind the last goes above it. Any other value stays.
+fn list_to_tables(file: &mut Table, name: &str) {
+    let Some(Item::Value(Value::Array(list))) = file.get(name) else {
+        return;
+    };
+    if list.is_empty() || !list.iter().all(Value::is_inline_table) {
+        return;
+    }
+    let text = |raw: Option<&RawString>| raw.and_then(RawString::as_str).unwrap_or("").to_owned();
+    let mut above: Vec<String> = list.iter().map(comments_at).collect();
+    let behind = text(Some(list.trailing())) + &text(list.decor().suffix());
+    if let Some(last) = above.last_mut() {
+        comment_lines(&behind, last);
+    }
+    if let Some(mut key) = file.key_mut(name) {
+        above[0].insert_str(0, &text(key.leaf_decor().prefix()));
+        key.leaf_decor_mut().clear();
+    }
+    let Some(item) = file.get_mut(name) else {
+        return;
+    };
+    if let Ok(mut tables) = std::mem::take(item).into_array_of_tables() {
+        for (n, (t, above)) in tables.iter_mut().zip(above).enumerate() {
+            // Without a prefix it gets the blank line that belongs above a table.
+            t.decor_mut().clear();
+            if n > 0 || !above.is_empty() {
+                let line = if n == 0 { "" } else { "\n" };
+                t.decor_mut().set_prefix(format!("{line}{above}"));
+            }
+        }
+        *item = Item::ArrayOfTables(tables);
+    }
+}
+
+/// The comments that the inline table `v` loses when it becomes a table: around it and around its keys and their values.
+/// Those inside a value stay there.
+fn comments_at(v: &Value) -> String {
+    let mut out = String::new();
+    let mut lines = |raw: Option<&RawString>| {
+        comment_lines(raw.and_then(RawString::as_str).unwrap_or(""), &mut out);
+    };
+    lines(v.decor().prefix());
+    if let Some(t) = v.as_inline_table() {
+        for (name, v) in t {
+            for d in t
+                .key(name)
+                .map(|k| k.leaf_decor())
+                .into_iter()
+                .chain([v.decor()])
+            {
+                lines(d.prefix());
+                lines(d.suffix());
+            }
+        }
+        lines(Some(t.trailing()));
+    }
+    lines(v.decor().suffix());
+    out
+}
+
 /// Keeps the emptied block `item` in the text. A dotted table, or one that only the header of an inner table names, prints
 /// nothing when it is empty; but a reader can ask whether the block is there (`cs_txst` makes a set PBR Landscape).
 fn show_empty(item: &mut Item) {
@@ -255,12 +311,21 @@ fn show_empty(item: &mut Item) {
     }
 }
 
+/// The slot that the entry `name = item` of `borrow` or `txst` gives, as `sets_doc` reads it.
+fn slot_read((name, item): (&str, &Item)) -> Option<u8> {
+    #[cfg(feature = "test-hooks")]
+    crate::model::hot(crate::model::Hot::CleanedValues);
+    item.as_str().and_then(|_| slot_no(name))
+}
+
 fn child(at: &[String], key: &str) -> Vec<String> {
     at.iter().cloned().chain([key.to_string()]).collect()
 }
 
 /// The value of `item`; an object, which only a table takes, where JSON has none.
 fn json(item: &Item) -> Json {
+    #[cfg(feature = "test-hooks")]
+    crate::model::hot(crate::model::Hot::CleanedValues);
     item_json(item).unwrap_or_else(|| json!({}))
 }
 

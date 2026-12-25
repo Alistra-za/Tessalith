@@ -3865,7 +3865,8 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
   - `auto_skin` and `auto_type` say together whose a type is (PW). An unusable `auto_skin` entry that hides a readable `auto_type` record of the same file stops, and the text names both: without it that record would count again, and the fuzz switch and the files would differ from the window's.
   - An unusable spelling of a slot that another spelling gives (`slot2 = "a"`, `slot02 = 5`) is only skipped, because no reader uses it.
   - A setting PGPatcher dropped (`schema::REMOVED`) is skipped under that reason and never taken for a misspelt one. `cubemap` and `lock_cubemap` in `[[sets]]` and `[[pgp_sections]]` tables are gone before that, as in the window (IO1).
-  - `sets`, `groups` and `pgp_sections` written as inline lists of tables are read as `[[...]]` tables, and `[[project.intended]]` tables as the inline list. The window reads neither.
+  - `sets`, `groups` and `pgp_sections` written as inline lists of tables are read as `[[...]]` tables, and `[[project.intended]]` tables as the inline list. The window reads neither. A list is turned into tables where it stands, with its comments; an empty one stays as it is.
+  - The texts put a key with a dot in it in quotes (`"glint.screen_space_scale"`), so that it can be told from the key of a table.
   - A reload in export mode reads the file again without cleaning it. `sdc export` opens the folder anew instead.
 
 ## Note KB - NIF commands: info, check, diff, set (owner, 2026-12-23)

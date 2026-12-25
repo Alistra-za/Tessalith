@@ -81,19 +81,19 @@ const PARTS: &[Part] = &[
         "[project]\npgp_json_sha256 = { \"a.json\" = \"00\"@ }\n",
         ", \"b.json\" = 5",
         "project|pgp_json_sha256|b.json",
-        r#"[project]: skipped "pgp_json_sha256.b.json = 5": not a text"#,
+        r#"[project]: skipped "pgp_json_sha256."b.json" = 5": not a text"#,
     ),
     (
         "[project.auto_skin]\n\"a.png\" = \"\"\n@",
         "\"b.png\" = \"normal\"\n",
         "project|auto_skin|b.png",
-        r#"[project]: skipped "auto_skin.b.png = normal": not a diffuse's type"#,
+        r#"[project]: skipped "auto_skin."b.png" = normal": not a diffuse's type"#,
     ),
     (
         "[project]\nauto_type.\"a.png\" = { now = \"pbr_albedo\", before = \"diffuse\" }\n@",
         "auto_type.\"b.png\" = { now = \"pbr_albedo\" }\n",
         "project|auto_type|b.png",
-        r#"[project]: skipped "auto_type.b.png = { now = "pbr_albedo" }": not now with before or inferred, each a diffuse's type"#,
+        r#"[project]: skipped "auto_type."b.png" = { now = "pbr_albedo" }": not now with before or inferred, each a diffuse's type"#,
     ),
     (
         "[project]\njson_name = \"x\"\n@",
@@ -137,7 +137,7 @@ const PARTS: &[Part] = &[
         "[[sets]]\nid = \"a\"\n@",
         "\"glint.screen_space_scale\" = \"x\"\n",
         "sets|0|glint.screen_space_scale",
-        r#"[[sets]] #0: skipped "glint.screen_space_scale = x": not a number (set a)"#,
+        r#"[[sets]] #0: skipped ""glint.screen_space_scale" = x": not a number (set a)"#,
     ),
     (
         "[[sets]]\nid = \"a\"\nfuzz = { weight = 0.5@ }\n",
@@ -206,6 +206,22 @@ fn each_unusable_part_is_skipped_once() {
     let text = "[[sets]]\nid = \"a\"\nspecular_level = -3\nxpmf.maxAngle = \"\"\nglint = {}\n";
     let (doc, what) = cleaned(text);
     assert_eq!((doc, what), (read(text), Cleaned::default()));
+}
+
+/// Two spellings of one key: each text names its own.
+#[test]
+fn a_key_in_quotes_is_told_from_the_table() {
+    let (_, what) = cleaned(
+        "[[sets]]\nid = \"a\"\n\"glint.screen_space_scale\" = \"x\"\nglint.screen_space_scale = \"x\"\n",
+    );
+    let texts: Vec<_> = said(&what.skipped).into_iter().map(|s| s.1).collect();
+    assert_eq!(
+        texts,
+        [
+            r#"[[sets]] #0: skipped ""glint.screen_space_scale" = x": not a number (set a)"#,
+            r#"[[sets]] #0: skipped "glint.screen_space_scale = x": not a number (set a)"#,
+        ]
+    );
 }
 
 /// The ways to write the one key `name` of a set's block.
@@ -363,6 +379,49 @@ fn a_glint_without_a_key_goes() {
     }
 }
 
+/// An inline list becomes tables where it stands, with every comment of its own; an empty one is left as it is.
+#[test]
+fn an_inline_list_keeps_its_comments_and_its_place() {
+    let same = "# Keep these sets together\nsets = [] # none\nproject = { json_name = \"rock\" }\n";
+    for (text, want) in [
+        (same, same),
+        (
+            "# Keep these sets together\nsets = [ # two\n  # the rock\n  { id = \"a\" }, # beside a\n  \
+             { id = \"b\", add = [\n    \"x.png\", # in a list\n  ] },\n  # the end\n] # after\n\
+             groups = [{ name = \"g\", sets = [\"a\"] }]\n\n[project]\njson_name = \"rock\"\n",
+            "# Keep these sets together\n# two\n# the rock\n[[sets]]\nid = \"a\"\n\n# beside a\n# the end\n# after\n\
+             [[sets]]\nid = \"b\"\nadd = [\n    \"x.png\", # in a list\n  ]\n\n\
+             [[groups]]\nname = \"g\"\nsets = [\"a\"]\n\n[project]\njson_name = \"rock\"\n",
+        ),
+    ] {
+        let mut doc: toml_edit::DocumentMut = text.parse().unwrap();
+        assert_eq!(clean(&mut doc), Cleaned::default());
+        assert_eq!(doc.to_string(), want);
+        assert_eq!(read(&doc.to_string()), read(text));
+    }
+}
+
+/// Catches a search through the whole table for each unusable spelling of a slot.
+#[test]
+fn many_spellings_of_a_slot_cost_one_look_each() {
+    use sdc_gui::model::{hot_calls, Hot};
+    for block in ["borrow", "txst"] {
+        for last in ["5", "\"a\""] {
+            let bad: Vec<_> = (1..400)
+                .map(|n| format!("slot{}2 = 5\n", "0".repeat(n)))
+                .collect();
+            let bad = bad.concat();
+            let text = format!("[[sets]]\nid = \"a\"\n[sets.{block}]\n{bad}slot2 = {last}\n");
+            let before = hot_calls(Hot::CleanedValues);
+            let (_, what) = cleaned(&text);
+            let looks = hot_calls(Hot::CleanedValues) - before;
+            let want = if last == "5" { (0, 400) } else { (399, 0) };
+            assert_eq!((what.skipped.len(), what.stops.len()), want);
+            assert!((400..1_000).contains(&looks), "{looks}");
+        }
+    }
+}
+
 /// The values tried for a key, the ones that turn something on first.
 fn samples() -> Vec<Json> {
     vec![
@@ -512,7 +571,7 @@ fn the_stop_settings_stop() {
         (
             "[[sets]]\nid = \"a\"\n\"cm.export\" = false\n",
             "sets|0|cm.export",
-            r#"[[sets]] #0: skipped "cm.export": unknown setting; did you mean 'cm.export'? (set a)"#,
+            r#"[[sets]] #0: skipped ""cm.export"": unknown setting; did you mean 'cm.export'? (set a)"#,
         ),
     ] {
         let (after, what) = cleaned(text);

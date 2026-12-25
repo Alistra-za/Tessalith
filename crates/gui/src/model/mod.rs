@@ -414,11 +414,13 @@ pub enum Hot {
     PresetScans,
     /// The records of shader picks looked through for the one behind a record that goes.
     RecordVisits,
+    /// The values `project_clean` looks at.
+    CleanedValues,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 20] = const { [const { std::cell::Cell::new(0) }; 20] };
+    static HOT: [std::cell::Cell<u64>; 21] = const { [const { std::cell::Cell::new(0) }; 21] };
 }
 
 #[cfg(feature = "test-hooks")]

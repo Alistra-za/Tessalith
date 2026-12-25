@@ -152,19 +152,25 @@ pub struct Skipped {
 
 impl Skipped {
     /// A fault at `path` of a file with a cleaner of its own (`sdc-project.toml`, Note PX27). `value`: what the key has, when
-    /// that is the fault and not the key itself.
+    /// that is the fault and not the key itself. A key with a dot in it is quoted, so that it can be told from the keys of a
+    /// table.
     pub fn at(file: &str, path: Vec<String>, value: Option<&str>, reason: String) -> Skipped {
-        let mut f = Fault::key(path.clone(), reason, None);
+        let quoted = |key: &String| match key.contains('.') {
+            true => format!("\"{key}\""),
+            false => key.clone(),
+        };
+        let within: Vec<String> = path[table_of(&path).1..].iter().map(quoted).collect();
+        let mut written = brief(&within.join("."));
         if let Some(value) = value {
-            f.written = format!("{} = {}", f.written, brief(value));
+            written = format!("{written} = {}", brief(value));
         }
         Skipped {
             origin: Origin::Project,
             file: file.to_string(),
+            cause: path.clone(),
             path,
-            cause: f.cause,
-            written: f.written,
-            reason: f.reason,
+            written,
+            reason,
             choice: None,
             settled: false,
         }
