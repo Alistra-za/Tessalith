@@ -244,8 +244,6 @@ struct EffectState {
     sphere: ([f32; 3], f32),
     draw: Option<ShapeDraw>,
     wanted: Option<Wanted>,
-    /// The program last asked for, whatever became of it.
-    key: Option<ProgramKey>,
 }
 
 /// The samplers and the decal rasterizer states of the effects, made with the first of them.
@@ -946,6 +944,7 @@ impl Renderer {
         if old == new {
             self.rewrite_static();
         } else {
+            self.begin_effects();
             self.begin_all();
         }
     }
@@ -998,17 +997,15 @@ impl Renderer {
 
     /// [`Renderer::rewrite_static`] for the effects.
     fn rewrite_effects(&mut self) {
-        (0..self.effects.len()).for_each(|i| self.rewrite_effect(i));
-    }
-
-    fn rewrite_effect(&mut self, i: usize) {
-        // A draw kept until its successor lands holds the constants of its own features.
-        if self.effects[i].wanted.is_some() {
-            return;
-        }
-        if let Some(mut d) = self.effects[i].draw.take() {
-            self.write_effect(&mut d, &self.effects[i].parsed);
-            self.effects[i].draw = Some(d);
+        for i in 0..self.effects.len() {
+            // A draw kept until its successor lands holds the constants of its own features.
+            if self.effects[i].wanted.is_some() {
+                continue;
+            }
+            if let Some(mut d) = self.effects[i].draw.take() {
+                self.write_effect(&mut d, &self.effects[i].parsed);
+                self.effects[i].draw = Some(d);
+            }
         }
     }
 
@@ -1026,7 +1023,6 @@ impl Renderer {
         for (id, m) in todo {
             self.begin(id, &m, &|_| None, &mut scratch);
         }
-        self.begin_effects();
         self.sort_draw_order();
         if !self.async_compile {
             self.settle();
@@ -1965,12 +1961,6 @@ impl Renderer {
                     continue;
                 }
             };
-            // A debug view or the deferred switch changes no effect: no new draw, and no failure told again.
-            if self.effects[i].key.as_ref() == Some(&wanted.key) {
-                self.rewrite_effect(i);
-                continue;
-            }
-            self.effects[i].key = Some(wanted.key.clone());
             match self.lookup(&wanted) {
                 Lookup::Ready(p) => self.swap_effect(i, &p),
                 Lookup::Failed(e) => self.effect_failed(i, &e),
@@ -1980,11 +1970,18 @@ impl Renderer {
                             .push(wanted.job(&self.cache_dir, &self.load_epoch));
                     }
                     self.effects[i].wanted = Some(wanted);
-                    continue;
                 }
             }
-            self.effects[i].wanted = None;
         }
+    }
+
+    /// How many effects draw (or would, were they switched on), and how many wait for their first or next program.
+    /// [`Renderer::shapes`] doesn't list effects, so a host that waits for a load needs this too.
+    pub fn effect_counts(&self) -> (usize, usize) {
+        let waiting = self.effects.iter().filter(|e| e.wanted.is_some()).count();
+        let all = self.effects.iter();
+        let drawing = all.filter(|e| e.wanted.is_none() && e.draw.is_some());
+        (drawing.count(), waiting)
     }
 
     /// The effect is left out and a note says why: the model is still worth seeing.
@@ -2369,7 +2366,6 @@ impl Renderer {
                 sphere,
                 draw: None,
                 wanted: None,
-                key: None,
             });
         }
         if !self.effects.is_empty() {
@@ -2422,9 +2418,9 @@ impl Renderer {
                 .values()
                 .filter(|s| s.status == ShapeStatus::Drawing)
                 .count();
-        // Not in `pending`: hosts wait for those until `shapes` says that they draw, and effects are not in it.
-        let drawn = |e: &&EffectState| e.wanted.is_some() || e.draw.is_some();
-        rep.shapes += self.effects.iter().filter(drawn).count();
+        let (drawing, waiting) = self.effect_counts();
+        rep.pending += waiting;
+        rep.shapes += drawing + waiting;
         rep
     }
 

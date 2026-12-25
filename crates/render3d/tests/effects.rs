@@ -327,9 +327,9 @@ fn render_a_soft_effect_without_a_depth() {
     assert!(px > wall + 30, "{px} over {wall}");
 }
 
-/// Effects don't show in `Renderer::shapes`, so a load must not say it waits for them: nothing would end the wait.
+/// Effects don't show in `Renderer::shapes`: `effect_counts` tells a host when the wait is over.
 #[test]
-fn an_effect_that_waits_for_its_shader_is_no_pending_shape() {
+fn an_effect_that_waits_for_its_shader_is_counted() {
     let cache = tempfile::tempdir().unwrap();
     let mut r = Renderer::with_source(ShaderSource::Bundled, cache.path().to_path_buf()).unwrap();
     r.set_features_on(true);
@@ -340,12 +340,20 @@ fn an_effect_that_waits_for_its_shader_is_no_pending_shape() {
     };
     let white = common::dds_rgba8(1, 1, &[[255; 4]]);
     let rep = r.load_parsed(&nif, &|_| Some(white.clone()));
-    assert_eq!((rep.shapes, rep.pending), (1, 0));
+    assert_eq!((rep.shapes, rep.pending), (1, 1));
+    assert_eq!(r.effect_counts(), (0, 1));
     let jobs = r.take_jobs();
     assert_eq!(jobs.len(), 1);
     for j in jobs {
         assert!(r.apply_compiled(render3d::run_job(j)), "a new frame is due");
     }
+    assert_eq!(r.effect_counts(), (1, 0));
+    r.set_debug_output(render3d::DebugOutput::Albedo).unwrap();
+    r.set_debug_output(render3d::DebugOutput::Lit).unwrap();
+    assert!(
+        r.take_jobs().is_empty(),
+        "a debug view builds no effect again"
+    );
     let px = r.render(&Scene::neutral(), SIZE, SIZE).unwrap();
     assert!(middle(&px)[0] > 100, "{:?}", middle(&px));
 }
