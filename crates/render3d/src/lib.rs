@@ -2221,7 +2221,10 @@ impl Renderer {
                 && [&state.material, &m]
                     .map(|m| {
                         let on = projected_eligible(m);
-                        (on, on && material::projected_pbr_type(m.shader_type))
+                        (
+                            on,
+                            on && !m.is_pbr() && material::projected_pbr_type(m.shader_type),
+                        )
                     })
                     .windows(2)
                     .any(|w| w[0] != w[1])
