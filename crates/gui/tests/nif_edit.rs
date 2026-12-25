@@ -17432,7 +17432,7 @@ fn meshes_only_without_a_folder_writes_nothing() {
     assert!(h.query_all_by_label("No export folder chosen").count() >= 1);
     let before = tree(d.path());
     assert!(h
-        .get_by_role_and_label(AkRole::Button, "Export 0 NIF edits")
+        .get_by_role_and_label(AkRole::Button, "Export 0 NIF edits (skip 1 NIF edit)")
         .accesskit_node()
         .is_disabled());
     h.state_mut().model.export_from_review();

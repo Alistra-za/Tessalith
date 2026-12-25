@@ -960,10 +960,7 @@ fn palette(ctx: &egui::Context, model: &mut AppModel) {
                 },
             )
         });
-        let typed = p.seen.as_ref() != Some(&p.query);
-        if typed {
-            p.seen = Some(p.query.clone());
-        }
+        let open = p.seen.as_ref() != Some(&p.query);
         let mut hits = model.palette_hits(&p.query, &offered);
         let off = best_off(model, &off, &p.query, hits.first());
         // The rows from here on can be picked.
@@ -974,7 +971,9 @@ fn palette(ctx: &egui::Context, model: &mut AppModel) {
         let named = !p.query.trim().is_empty()
             && first == 0
             && hits.first().is_some_and(|h| h.rank < SCATTERED);
-        let mut at = if typed {
+        // An Enter of the frame an action came on in was not meant for its row, which was not on screen yet.
+        let unseen = open && named && !r.changed();
+        let mut at = if open {
             named.then_some(0)
         } else {
             let kept = |pick: &Pick| hits[first..].iter().position(|h| h.pick == *pick);
@@ -986,6 +985,9 @@ fn palette(ctx: &egui::Context, model: &mut AppModel) {
                 Some(i) if up => i.saturating_sub(1).max(first),
                 Some(i) => (i + 1).min(hits.len() - 1),
             });
+        }
+        if open {
+            p.seen = at.map(|_| p.query.clone());
         }
         if p.pick.as_ref() != at.map(|i| &hits[i].pick) {
             p.pick = at.map(|i| hits[i].pick.clone());
@@ -1020,7 +1022,7 @@ fn palette(ctx: &egui::Context, model: &mut AppModel) {
                     }
                 }
             });
-        if enter && at.is_some() {
+        if enter && at.is_some() && !unseen {
             chosen = chosen
                 .take()
                 .or_else(|| p.pick.clone())

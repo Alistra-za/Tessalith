@@ -391,6 +391,21 @@ fn nif_row_written(r: &super::meshes::NifReviewRow) -> bool {
     )
 }
 
+/// What Review's button says its Export leaves out: " (skip 2 undecided, 1 NIF edit)", or nothing.
+fn skip_text(undecided: usize, nifs: usize) -> String {
+    let mut skip = vec![];
+    if undecided > 0 {
+        skip.push(format!("{undecided} undecided"));
+    }
+    if nifs > 0 {
+        skip.push(nif_edits(nifs));
+    }
+    match skip.is_empty() {
+        true => String::new(),
+        false => format!(" (skip {})", skip.join(", ")),
+    }
+}
+
 /// Review lists and counts this row as one its Export writes (Note RH1): `nif_row_written`, or one whose question is
 /// still open, as Export waits for the answer.
 pub(crate) fn nif_row_due(r: &super::meshes::NifReviewRow) -> bool {
@@ -2097,16 +2112,14 @@ impl AppModel {
 
     /// "Export 20 files (skip 2 undecided)"; with an Also tick, "Export 20 files + Vanilla folder".
     pub fn review_button_text(&self) -> String {
-        // Note GH8: no project, no texture run: the button writes the NIF edits alone.
-        if self.root.is_none() {
-            let n = self.nif_rows.iter().filter(|r| nif_row_due(r)).count();
-            return format!("Export {}", nif_edits(n));
-        }
-        let files = self.export_files();
-        let skipped = self.undecided();
         // Note FI7 (rule 7.1): only the NIF edits this Export writes; the others are skipped.
         let nifs = self.nif_rows.iter().filter(|r| nif_row_due(r)).count();
         let nifs_skipped = self.nif_rows.len() - nifs;
+        // Note GH8: no project, no texture run: the button writes the NIF edits alone.
+        if self.root.is_none() {
+            return format!("Export {}{}", nif_edits(nifs), skip_text(0, nifs_skipped));
+        }
+        let files = self.export_files();
         // Note RH1: an export without a texture names the files it does write.
         let json = match files {
             0 => {
@@ -2130,16 +2143,7 @@ impl AppModel {
         if nifs > 0 && !(lead_nifs && self.export_scope().is_none()) {
             let _ = write!(t, " + {}", nif_edits(nifs));
         }
-        let mut skip = vec![];
-        if skipped > 0 {
-            skip.push(format!("{skipped} undecided"));
-        }
-        if nifs_skipped > 0 {
-            skip.push(nif_edits(nifs_skipped));
-        }
-        if !skip.is_empty() {
-            let _ = write!(t, " (skip {})", skip.join(", "));
-        }
+        t.push_str(&skip_text(self.undecided(), nifs_skipped));
         t
     }
 

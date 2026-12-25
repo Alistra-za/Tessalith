@@ -757,7 +757,19 @@ fn a_kept_nif_file_is_not_counted_as_written() {
     assert!(m.review_gate().unwrap_err().starts_with("Answer Keep"));
     m.set_nif_review_rows(vec![row(Some(GuardChoice::KeepTheirs))]);
     assert_eq!(m.review_gate(), Err("Nothing to export".into()));
-    assert_eq!(m.review_button_text(), "Export 0 NIF edits");
+    assert_eq!(
+        m.review_button_text(),
+        "Export 0 NIF edits (skip 1 NIF edit)"
+    );
+    m.set_nif_review_rows(vec![
+        row(Some(GuardChoice::Overwrite)),
+        row(Some(GuardChoice::KeepTheirs)),
+    ]);
+    assert_eq!(m.review_gate(), Ok((0, 0)));
+    assert_eq!(
+        m.review_button_text(),
+        "Export 1 NIF edit (skip 1 NIF edit)"
+    );
     m.set_nif_review_rows(vec![row(Some(GuardChoice::Overwrite))]);
     assert_eq!(m.review_gate(), Ok((0, 0)));
     assert_eq!(m.review_button_text(), "Export 1 NIF edit");

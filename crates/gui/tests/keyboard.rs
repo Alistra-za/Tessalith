@@ -996,6 +996,37 @@ fn the_palette_exports_nif_edits_without_a_folder() {
     assert!(h.state().review.is_some(), "Review opened");
 }
 
+/// Note RH2: a query with no result to pick yet takes its first match once an action comes on, but not for an Enter of
+/// that same frame.
+#[test]
+fn a_match_that_becomes_available_is_highlighted_and_an_enter_of_that_frame_does_nothing() {
+    let mut h = app_harness(AppModel::new(GuiSettings::default(), None, session()));
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.run();
+    // From a query that has a result, so what was highlighted before does not count for the new one.
+    for (query, selected) in [
+        ("keyboard", 1),
+        ("export", 0),
+        ("keyboard", 1),
+        ("export", 0),
+    ] {
+        h.state_mut().nav.palette.as_mut().unwrap().query = query.into();
+        h.run();
+        assert_eq!(palette_rows_selected(&h), selected, "{query}");
+    }
+    h.state_mut()
+        .set_nif_review_rows(vec![nif_row("meshes/a.nif", None)]);
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(h.state().review.is_none(), "the row was not on screen yet");
+    assert_eq!(palette_rows_selected(&h), 1);
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert!(h.state().review.is_some(), "Review opened");
+}
+
 /// Note RH2: under a dialog the palette waits: the arrows are the dialog's, and it is back when the dialog is gone.
 #[test]
 fn the_palette_waits_under_a_dialog() {

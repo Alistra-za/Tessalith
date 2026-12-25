@@ -78,7 +78,8 @@ pub struct Palette {
     /// The highlighted result, kept by what it is: the list changes under it as work ends. `None` until an arrow key
     /// when the query is empty (Note FI8) or has none but scattered matches (Note RH2), and once the result is gone.
     pub pick: Option<Pick>,
-    /// The query `pick` was made for.
+    /// The query a result was highlighted for, also once that result is gone. A query that had none yet still takes its
+    /// first match when an action comes on (Note RH2).
     pub seen: Option<String>,
 }
 
