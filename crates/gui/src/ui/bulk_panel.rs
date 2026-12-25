@@ -290,6 +290,8 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
                 ui.add_enabled_ui(!read_only, |ui| {
                     egui::Grid::new("bulk-first-screen")
                         .num_columns(4)
+                        // Note RH6: a grid gives the ↺ column 40 px or more, which widens the panel past its edge.
+                        .min_col_width(0.0)
                         .show(ui, |ui| {
                             for f in panel_groups::FIRST_SCREEN {
                                 for r in rows.iter().filter(|r| r.field == f) {
@@ -316,6 +318,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
                         }
                         egui::Grid::new(("bulk-grid", g.id()))
                             .num_columns(4)
+                            .min_col_width(0.0)
                             .show(ui, |ui| {
                                 for r in rows
                                     .iter()

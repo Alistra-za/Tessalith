@@ -1391,7 +1391,7 @@ fn a_bulk_note_takes_the_free_width_of_its_row() {
         let mut cut = None;
         let font = eframe::egui::TextStyle::Small.resolve(&h.ctx.global_style());
         let mut seen = 0;
-        // The Green row is no grid row: its note stands after the buttons.
+        // The Green row is no grid row: its note stands after the buttons, so it has no column of 120 px.
         let green = h.get_by_label("Treat as DirectX").rect().y_range();
         for n in h.query_all_by_label_contains("applies to ") {
             let text = n.accesskit_node().value().unwrap_or_default();
@@ -1401,11 +1401,8 @@ fn a_bulk_note_takes_the_free_width_of_its_row() {
                     .x
             });
             let r = n.rect();
-            if green.contains(r.center().y) {
-                continue;
-            }
             assert!(
-                r.left() + 120.0 <= width - 7.0,
+                r.left() + 120.0 <= width - 7.0 || green.contains(r.center().y),
                 "{width}: {text:?} at {r:?}"
             );
             if r.width() < full - 1.0 {

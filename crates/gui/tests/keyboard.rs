@@ -1015,6 +1015,10 @@ fn the_palette_waits_under_a_dialog() {
         0,
         "the arrow was not the palette's"
     );
+    h.event(egui::Event::Text("mo2".into()));
+    h.run();
+    let query = &h.state().nav.palette.as_ref().unwrap().query;
+    assert_eq!(query, "mo2", "the search field has the focus again");
 }
 
 /// Note RH2: a match by scattered letters is listed, and only an arrow key or a click picks it.
