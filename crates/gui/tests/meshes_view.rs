@@ -1417,6 +1417,77 @@ fn a_search_without_a_match_says_so_and_offers_the_way_back() {
     assert!(h.query_by_label_contains("No mesh matches").is_none());
 }
 
+/// Note KF: the search ignores case in every alphabet, in the path and in the mod name.
+#[test]
+fn the_search_ignores_the_case_of_accented_letters() {
+    let mut m = model_with(None);
+    m.selected_mod = None;
+    let rows = [("meshes/Ünï/ä.nif", "Żółw"), ("meshes/x.nif", "A")];
+    let rows = rows.iter().zip(1..);
+    m.winners = Arc::new(rows.map(|((p, o), i)| (nif(i, p), o.to_string())).collect());
+    for typed in ["ÜNÏ", "ünï", "ŻÓŁW", "żółw", "Ä.NIF"] {
+        m.search = typed.into();
+        assert_eq!(
+            rows_of(&mut m),
+            [row("meshes/Ünï/ä.nif", "Żółw")],
+            "{typed}"
+        );
+    }
+    m.search = "X.NIF".into();
+    assert_eq!(rows_of(&mut m), [row("meshes/x.nif", "A")]);
+}
+
+/// Note KF: large counts have separators, in the scan line and over the list.
+#[test]
+fn large_counts_have_separators() {
+    let r = modscan::scan::Report {
+        nifs: 102_517,
+        parsed: 2_517,
+        reused: 100_000,
+        ..Default::default()
+    };
+    let line = sdc_gui::model::meshes::report_summary(&r);
+    assert!(
+        line.starts_with("Scanned 102,517 NIFs (2,517 parsed, 100,000 reused)"),
+        "{line}"
+    );
+    let mut m = model_with(None);
+    m.selected_mod = None;
+    let rows = (1..=1200).map(|i| (nif(i, &format!("meshes/{i}.nif")), "A".to_string()));
+    m.winners = Arc::new(rows.collect());
+    let h = tree_view(m);
+    h.get_by_label("1,200 of 1,200 NIFs");
+}
+
+/// Note KF: a folder without ModOrganizer.ini is named once, with the folder to choose instead.
+#[test]
+fn a_folder_that_is_no_mo2_instance_says_which_folder_to_choose() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = MeshesModel::empty();
+    m.choose_instance(d.path().to_path_buf());
+    let e = m.error.clone().expect("an error");
+    assert_eq!(e.matches(&d.path().display().to_string()).count(), 1, "{e}");
+    assert!(
+        e.contains("ModOrganizer.ini") && e.contains("Choose the folder"),
+        "{e}"
+    );
+    assert!(!e.contains("os error"), "{e}");
+}
+
+/// Note KF: the date is before the folder, whose path may be cut off.
+#[test]
+fn the_scan_line_starts_with_its_date() {
+    let s = sdc_gui::model::meshes::ScanSource {
+        root: Some("C:/mo2".into()),
+        written: Some("2026-12-24".into()),
+    };
+    let line = sdc_gui::model::meshes::source_line(&s);
+    assert_eq!(
+        line,
+        "Scan data last written 2026-12-24. From the scan of C:/mo2."
+    );
+}
+
 /// Note KF: a file that could not be read offers neither Edit nor an empty 3D frame, and says why.
 #[test]
 fn an_unreadable_nif_has_no_edit_and_no_empty_3d_frame() {

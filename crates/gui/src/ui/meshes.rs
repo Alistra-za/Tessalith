@@ -768,13 +768,13 @@ fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) {
     ui.weak(if m.selection_hidden() {
         format!(
             "{} of {} (the selected NIF is hidden by the filters)",
-            visible.len(),
+            crate::model::thousands(visible.len()),
             counted(m.listed(), "NIF", "NIFs")
         )
     } else {
         format!(
             "{} of {}",
-            visible.len(),
+            crate::model::thousands(visible.len()),
             counted(m.listed(), "NIF", "NIFs")
         )
     });

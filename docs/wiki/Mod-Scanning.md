@@ -51,9 +51,9 @@ The **Meshes** tab shows what the scan found. **Scan details** on the scan row l
 
 ### Finding a mesh
 
-The NIFs column names the scan behind the list, for example “From the scan of G:\Acherus. Scan data last written 2026-11-10.” The date is the last write to the scan database. The NIFs column lists every mesh path once, with the copy that wins in game. Hover a row's chips for the details. Long paths shorten in the middle. Hover a path to read it in full. <!-- D:LD7,LD9 -->
+The NIFs column names the scan behind the list, for example “Scan data last written 2026-11-10. From the scan of G:\Acherus.” The date is the last write to the scan database. The NIFs column lists every mesh path once, with the copy that wins in game. Hover a row's chips for the details. Long paths shorten in the middle. Hover a path to read it in full. <!-- D:LD7,LD9 -->
 
-- **Search paths and mods** matches the path or mod name. ASCII case doesn't matter, `\` reads as `/` and a leading `meshes/` is ignored.
+- **Search paths and mods** matches the path or mod name. Upper and lower case don't matter, `\` reads as `/` and a leading `meshes/` is ignored.
 - **Any mod** picks one mod and lists all of its copies, including the ones that lose. PGPatcher's output mod isn't offered.
 - **Show all in Meshes** under a texture's **Used by {n} meshes** list opens this view with a **Uses <texture> ✕** chip, so only the meshes that use that texture are listed ([Used by meshes](GUI-Texture-Panel.md#used-by-meshes)). **✕** shows them all again.
 - When nothing matches, **Clear search and filters** brings the list back. A mod you picked stays picked.
@@ -80,5 +80,6 @@ A Face Tint or Skin Tint shape also has an **Advanced Skin preview** card, for t
 | PGPatcher is running | A scan won't read the instance while PGPatcher or PGTools runs. |
 | another scan is already running on this scan database | Another Tessalith window is scanning. |
 | scan database version N, this build reads M: scan again in the Meshes view | Another version wrote the database. Scan again. |
-| no MO2 instance: … | `ModOrganizer.ini` wasn't found, or the profile has no `modlist.txt`. |
+| … has no ModOrganizer.ini | The folder isn't an MO2 instance. Choose the one that holds `ModOrganizer.ini`. |
+| no MO2 instance: … | The profile has no `modlist.txt`, or `ModOrganizer.ini` could not be read. |
 | MO2 settings: gamePath missing / selected_profile missing | `ModOrganizer.ini` lacks a required setting. |

@@ -137,7 +137,13 @@ pub fn display_path(p: &str) -> &str {
 
 /// The search `needle` (as `MeshesModel::needle` makes it) is in the row's shown path or its mod name, ASCII
 /// case-insensitive; an empty search keeps every row.
-fn searched(row: &NifRow, origin: &str, needle: &[u8]) -> bool {
+fn searched(row: &NifRow, origin: &str, needle: &str) -> bool {
+    // Letters outside ASCII need the slower comparison; most searches have none, and a list can hold 100,000 rows.
+    if !needle.is_ascii() {
+        let has = |hay: &str| hay.to_lowercase().contains(needle);
+        return has(display_path(&row.path)) || has(origin);
+    }
+    let needle = needle.as_bytes();
     let has = |hay: &str| {
         needle.is_empty()
             || hay
@@ -463,8 +469,8 @@ pub fn source_line_builds() -> usize {
     SOURCE_LINE_BUILDS.with(std::cell::Cell::get)
 }
 
-/// The line over the list: "From the scan of {root}. Scan data last written {written}."
-/// With no root only the second sentence; with no time only the first; with neither, no line.
+/// The line over the list: "Scan data last written {written}. From the scan of {root}." The date is first, as a long
+/// folder is cut off. A missing part leaves its sentence out; with neither, no line.
 pub fn source_line(s: &ScanSource) -> String {
     #[cfg(feature = "test-hooks")]
     SOURCE_LINE_BUILDS.with(|n| n.set(n.get() + 1));
@@ -473,7 +479,7 @@ pub fn source_line(s: &ScanSource) -> String {
         .written
         .as_ref()
         .map(|w| format!("Scan data last written {w}."));
-    [from, at]
+    [at, from]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -955,6 +961,12 @@ impl MeshesModel {
     pub fn choose_instance(&mut self, root: PathBuf) {
         match Instance::load(&root, None) {
             Ok(inst) => self.use_instance(root, inst.profile),
+            Err(_) if !root.join("ModOrganizer.ini").is_file() => {
+                self.error = Some(format!(
+                    "{} has no ModOrganizer.ini. Choose the folder of the MO2 instance: the one that holds that file.",
+                    root.display()
+                ));
+            }
             Err(e) => self.error = Some(format!("{}: {e}", root.display())),
         }
     }
@@ -1526,9 +1538,9 @@ impl MeshesModel {
             .map_or("", |r| r.name.as_str())
     }
 
-    /// The search as compared with stored paths: `/` slashes, ASCII lower case, no `meshes/` prefix.
+    /// The search as compared with stored paths: `/` slashes, lower case, no `meshes/` prefix.
     fn needle(&self) -> String {
-        let t = self.search.trim().replace('\\', "/").to_ascii_lowercase();
+        let t = self.search.trim().replace('\\', "/").to_lowercase();
         display_path(&t).to_string()
     }
 
@@ -1832,7 +1844,6 @@ impl MeshesModel {
             self.row_builds += 1;
         }
         let needle = self.needle();
-        let n = needle.as_bytes();
         let tex = self
             .tex_filter
             .as_ref()
@@ -1841,7 +1852,7 @@ impl MeshesModel {
             self.filter.matches(row)
                 && tex.is_none_or(|u| u.contains(&row.path))
                 && in_project(row, origin, project, project_mod)
-                && searched(row, origin, n)
+                && searched(row, origin, &needle)
         };
         match self.selected_mod {
             Some(id) => {
@@ -2029,7 +2040,7 @@ impl MeshesModel {
         } else {
             NifFilter::Overridden
         };
-        if !searched(row, origin, self.needle().as_bytes()) {
+        if !searched(row, origin, &self.needle()) {
             self.search.clear();
         }
         let tex = self.tex_filter.as_ref().and_then(|(_, u)| u.as_ref());
@@ -2373,8 +2384,8 @@ pub fn report_summary(r: &Report) -> String {
     format!(
         "Scanned {} ({} parsed, {} reused) in {:.1} s · {} LE · {} not Skyrim · {} · {}{}",
         counted(r.nifs, "NIF", "NIFs"),
-        r.parsed,
-        r.reused,
+        super::thousands(r.parsed),
+        super::thousands(r.reused),
         ms as f64 / 1000.0,
         r.le_meshes,
         r.not_skyrim,
