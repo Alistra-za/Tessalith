@@ -1571,6 +1571,9 @@ impl ProjectDoc {
         let mut homeless = String::new();
         let written = (|| {
             let mut t = self.entry_mut_as(key, resolve)?;
+            if path.first() == Some(&"mips") {
+                name_mips(t);
+            }
             for part in path {
                 t = sub_table(t, part, dotted_table)?;
             }
@@ -1623,6 +1626,13 @@ impl ProjectDoc {
             .into_iter()
             .chain(field.split('.'))
             .collect();
+        let files = self.f.doc.get_mut("files");
+        let entry = files.and_then(|files| files.get_mut(table)?.as_table_like_mut());
+        if let Some(t) =
+            entry.filter(|t| field.starts_with("mips.") && field_value(*t, field).is_some())
+        {
+            name_mips(t);
+        }
         if own {
             self.take_own(&path, 1)
         } else {
@@ -1692,7 +1702,10 @@ impl ProjectDoc {
         let skips = self.skips();
         let mut path = vec!["files".to_string(), table];
         for (k, item) in self.entry(key).into_iter().flat_map(|t| t.iter()) {
-            if let Some(v) = item_json(item) {
+            let listed = (k == "mips")
+                .then(|| listed_mips(self.entry(key)?))
+                .flatten();
+            if let Some(v) = listed.or_else(|| item_json(item)) {
                 path.push(k.to_string());
                 walk(&skips, &mut path, v, &mut out);
                 path.pop();
@@ -2211,7 +2224,27 @@ fn walked() {
     KEY_WALKS.with(|c| c.set(c.get() + 1));
 }
 
+/// The settings of `entry`'s `mips` by name, when it is written as a list (Note RC7).
+fn listed_mips(entry: &dyn TableLike) -> Option<Json> {
+    let mips = entry.get("mips").filter(|i| i.is_array())?;
+    engine::config_clean::named_list("mips", &toml_to_json(mips)?)
+}
+
+/// Writes `t`'s `mips` by name where it is such a list, so that an edit of one setting in it keeps the others.
+fn name_mips(t: &mut dyn TableLike) {
+    let named = listed_mips(t).and_then(|v| toml::Value::try_from(v).ok());
+    let doc = named.and_then(|v| format!("mips = {v}").parse::<DocumentMut>().ok());
+    if let Some(Ok(v)) = doc.and_then(|mut d| Some(d.remove("mips")?.into_value())) {
+        set_value(t, "mips", v);
+    }
+}
+
 fn field_value(entry: &dyn TableLike, field: &str) -> Option<Json> {
+    if let Some(key) = field.strip_prefix("mips.") {
+        if let Some(mips) = listed_mips(entry) {
+            return mips.get(key).cloned();
+        }
+    }
     let mut parts = field.split('.');
     let mut item = entry.get(parts.next()?)?;
     for part in parts {
@@ -2968,5 +3001,26 @@ mod tests {
         p.clear_file_value("a/rock.png", "mips.levels");
         p.release();
         assert!(!p.user_dirty(), "the text is the saved one again");
+    }
+
+    /// Note RC7: a `[files]` entry's `mips` written as a list is read by its names. An edit writes all of it by name.
+    #[test]
+    fn a_listed_mips_of_a_file_is_read_and_edited_by_name() {
+        let d = tempfile::tempdir().unwrap();
+        let text = "[files.\"a/rock.png\"]\nmips = [\"full\", \"tent\", \"wrap\", false, 4, \"renormalize\", \"renormalize\", 0.25, true, \"auto\"] # mine\n";
+        std::fs::write(d.path().join("sdc.toml"), text).unwrap();
+        let key = "a/rock.png";
+        let mut p = ProjectDoc::open(d.path());
+        assert_eq!(p.file_value(key, "mips.filter"), Some(json!("tent")));
+        assert_eq!(p.entry_fields(key).len(), 10);
+        p.clear_file_value(key, "mips.alpha_filter");
+        assert!(!p.is_dirty(), "nothing there to drop");
+        p.set_file_value(key, "mips.levels", &json!(3));
+        p.clear_file_value(key, "mips.filter");
+        let fields = p.entry_fields(key);
+        assert_eq!(fields["mips.levels"], json!(3));
+        assert_eq!(fields["mips.kaiser_width"], json!(4));
+        assert!(fields.len() == 9 && !fields.contains_key("mips.filter"));
+        assert!(p.f.doc.to_string().contains("# mine"), "{}", p.f.doc);
     }
 }

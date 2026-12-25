@@ -53,6 +53,7 @@
   - A mip filter from a preset never blocks a texture: one that can't use it gets box, with a message. It used to be an error when the preset set the filter for a type or in a rule.
   - The preset editor has a row for each: **All colour maps**, **All normal maps** and **All data maps**, with their mipmap settings. It also lists what it can't use in a preset, with the reason. **Reset preset** clears these rows too.
   - `cs-max` sets Kaiser for colour maps only. The files are the same, and normal and data maps no longer say that their filter was ignored.
+- `mips` or `mips.alpha_filter` written as a list, such as `alpha_filter = ["tent"]`, now counts like the same settings by name, so a project or preset that has one can get other files. Before, a file's `mips` list was skipped with a message, and an `alpha_filter` list was ignored without one.
 - The bottom panel has one height for all its tabs, so it no longer jumps when you switch between Problems, Review, Messages and Files. A height you drag it to is kept after a restart.
 - **Show in Explorer** now selects a file whose path has a space. It opened Documents instead.
 

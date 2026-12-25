@@ -775,10 +775,81 @@ pub fn judge_files(c: &ConfigFile) -> Result<(), PresetError> {
     Ok(())
 }
 
+/// The settings of `mips` and of `mips.alpha_filter` in the order serde takes them from a list, which is the one they are
+/// declared in (`config::MipSpec`, `config::AlphaFilters`).
+const MIP_KEYS: [&str; 12] = [
+    "levels",
+    "filter",
+    "edge",
+    "anti_ringing",
+    "kaiser_width",
+    "normal",
+    "normal_base",
+    "bake_clamp",
+    "variance_bake",
+    "coverage",
+    "coverage_rank",
+    "alpha_filter",
+];
+const ALPHA_FILTER_KEYS: [&str; 3] = ["cutout", "blend", "cutout_blend"];
+
+/// `list`, written for `field` (`mips` or `mips.alpha_filter`), as the table it stands for (Note RC7). `None` when it is no
+/// list or no value of that setting.
+pub fn named_list(field: &str, list: &serde_json::Value) -> Option<serde_json::Value> {
+    let keys: &[&str] = match field {
+        "mips" => &MIP_KEYS,
+        _ => &ALPHA_FILTER_KEYS,
+    };
+    let items = list.as_array()?;
+    check_value(field, list).ok()?;
+    let named = keys.iter().zip(items).map(|(key, v)| {
+        let v = match *key {
+            "alpha_filter" => named_list("mips.alpha_filter", v),
+            _ => None,
+        }
+        .unwrap_or_else(|| v.clone());
+        (key.to_string(), v)
+    });
+    Some(serde_json::Value::Object(named.collect()))
+}
+
+/// Gives each mipmap setting in the file `table` its name where `mips` or `mips.alpha_filter` is a list (Note RC7). Every
+/// reader of a file runs it first: merging, origins and the editors go by the names.
+pub fn name_lists(table: &mut Table) {
+    let mut settings: Vec<&mut Value> = vec![];
+    for (key, v) in table.iter_mut() {
+        match (key.as_str(), v) {
+            ("defaults", v) => settings.push(v),
+            ("categories" | "subtypes" | "files", Value::Table(t)) => {
+                settings.extend(t.iter_mut().map(|(_, v)| v));
+            }
+            ("rules", Value::Array(rules)) => {
+                settings.extend(rules.iter_mut().filter_map(|r| r.get_mut("overrides")));
+            }
+            _ => {}
+        }
+    }
+    let name = |field: &str, v: &mut Value| {
+        let named = (v.is_array().then(|| serde_json::to_value(&*v)))
+            .and_then(|json| named_list(field, &json.ok()?))
+            .and_then(|named| Value::try_from(named).ok());
+        if let Some(named) = named {
+            *v = named;
+        }
+    };
+    for mips in settings.into_iter().filter_map(|t| t.get_mut("mips")) {
+        name("mips", mips);
+        if let Some(filters) = mips.get_mut("alpha_filter") {
+            name("mips.alpha_filter", filters);
+        }
+    }
+}
+
 /// Takes what can't be used out of `table`, a whole settings file, and lists it. `file` names the file in the texts. A
 /// table that this emptied goes too; one the user left empty stays. `schema_version`, and a preset's `id` and `version`,
 /// are not touched: without them the file can't be read at all.
 pub fn clean(table: &mut Table, origin: Origin, file: &str) -> Vec<Skipped> {
+    name_lists(table);
     let mut c = Cleaner {
         origin,
         file,
@@ -1599,6 +1670,39 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Note RC7: the names are in serde's order, so a list reads as the named table does.
+    #[test]
+    fn a_list_names_every_mip_setting_in_order() {
+        use crate::config::{AlphaFilters, MipSpec};
+        use serde_json::{from_value, json};
+        let list = json!([
+            5,
+            "tent",
+            "clamp",
+            true,
+            4,
+            "renormalize",
+            "keep",
+            0.5,
+            true,
+            "off",
+            "tent",
+            ["box", "tent", "kaiser"]
+        ]);
+        let named = named_list("mips", &list).unwrap();
+        assert_eq!(named.as_object().unwrap().len(), MIP_KEYS.len());
+        let spec: MipSpec = from_value(named).unwrap();
+        assert_eq!(spec, from_value(list).unwrap());
+        let filters = json!(["box", "tent", "kaiser"]);
+        let by_name = named_list("mips.alpha_filter", &filters).unwrap();
+        let by_name: AlphaFilters = from_value(by_name).unwrap();
+        assert_eq!(by_name, from_value(filters).unwrap());
+        assert_eq!(by_name, spec.alpha_filter);
+        for bad in [json!(["full"]), json!("full"), json!([])] {
+            assert_eq!(named_list("mips", &bad), None);
+        }
+    }
 
     /// A project holds thousands of entries with a few distinct values.
     #[test]

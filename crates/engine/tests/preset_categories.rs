@@ -406,8 +406,8 @@ fn cs_max_blocks_no_colour_map_that_kaiser_does_not_fit() {
     }
 }
 
-/// `mips.alpha_filter` written in order replaces the whole table, so what counts is who wrote that: the user's Mitchell
-/// stops the job though a preset had an entry there, and an entry that is gone decides nothing.
+/// `mips.alpha_filter` written as a list is the user's as the named one is: the user's Mitchell stops the job though a
+/// preset had an entry there, and an empty list takes nothing away.
 #[test]
 fn a_replaced_alpha_filter_is_its_writers_own() {
     let d = fixture();
@@ -439,8 +439,8 @@ fn a_replaced_alpha_filter_is_its_writers_own() {
         (MipFilter::Mitchell, "project_config".to_string())
     );
 
-    // The project empties what the user's config set for the type: the preset's filter decides, and falls back.
-    let mut r = request(d.path(), "mine", &[mine("mips.filter = \"mitchell\"\n")]);
+    let mut r = request(d.path(), "mine", &[]);
+    r.preset = Some("cs-quality".into());
     r.user_config = Some(put(
         d.path().join("config.toml"),
         "[subtypes.pbr_albedo]\nmips.alpha_filter.cutout = \"mitchell\"\n",
@@ -448,9 +448,100 @@ fn a_replaced_alpha_filter_is_its_writers_own() {
     r.project_config_inline = project("mips.alpha_filter = []\n");
     let (p, _) = plan(r);
     let j = job(&p, "leaf");
-    assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
-    assert_eq!(filter(&p, "leaf"), (MipFilter::Box, "fallback".to_string()));
-    assert_eq!(ignored(j).len(), 1);
+    let bad = j.warnings.iter().filter(|w| w.code == Code::CfgInvalid);
+    assert_eq!(bad.count(), 1, "{:?}", j.warnings);
+    assert_eq!(filter(&p, "leaf").1, "user_config");
+}
+
+/// `mips` and `mips.alpha_filter` written as a list count like the named ones, in every table and rule of a preset and
+/// of a project, also in a file with a fault, which is read by the cleaner.
+#[test]
+fn a_listed_mip_setting_counts_like_the_named_one() {
+    let d = fixture();
+    let alpha = [
+        "mips.alpha_filter = [\"tent\", \"kaiser\"]",
+        "mips.alpha_filter = { cutout = \"tent\", blend = \"kaiser\" }",
+    ];
+    let whole = [
+        "mips = [\"full\", \"mitchell\", \"wrap\", false, 3, \"renormalize\", \"renormalize\", 0.25, true, \"auto\"]",
+        "mips = { levels = \"full\", filter = \"mitchell\", edge = \"wrap\", anti_ringing = false, kaiser_width = 3, normal = \"renormalize\", normal_base = \"renormalize\", bake_clamp = 0.25, variance_bake = true, coverage = \"auto\" }",
+    ];
+    let st = "[subtypes.pbr_albedo]\n";
+    let rule = "[[rules]]\nmatch = { subtypes = [\"pbr_albedo\"] }\n[rules.overrides]\n";
+    let file = "[files.\"textures/pbr/leaf.png\"]\n";
+    let bogus = "[defaults]\nbogus = 1\n[subtypes.pbr_albedo]\n";
+    for (in_preset, head, pair) in [
+        (true, "[categories.color]\n", &alpha),
+        (true, "[categories.color]\n", &whole),
+        (true, st, &alpha),
+        (true, rule, &whole),
+        (true, bogus, &alpha),
+        (false, "[defaults]\n", &alpha),
+        (false, st, &alpha),
+        (false, st, &whole),
+        (false, rule, &whole),
+        (false, file, &whole),
+        (false, bogus, &alpha),
+    ] {
+        let [list, named] = pair.map(|line| {
+            let text = format!("{head}{line}\n");
+            let (own, project) = match in_preset {
+                true => (text.as_str(), ""),
+                false => ("", text.as_str()),
+            };
+            let mine = preset("mine", "cs-quality", own);
+            put(d.path().join("in/sdc.toml"), project);
+            let (p, said) = plan(request(d.path(), "mine", &[mine]));
+            let jobs: Vec<_> = (["leaf", "veil", "rock"].iter().map(|n| job(&p, n)))
+                .map(|j| (j.profile.clone(), j.provenance.clone(), j.warnings.clone()))
+                .collect();
+            (said, jobs)
+        });
+        assert_eq!(list, named, "{in_preset} {head}");
+        assert_eq!(list.0.len(), usize::from(head == bogus), "{:?}", list.0);
+        let (leaf, from) = (&list.1[0].0.mips, &list.1[0].1["mips.filter"]);
+        let want = match (pair == &alpha, in_preset) {
+            (true, _) => MipFilter::Tent,
+            (false, true) => MipFilter::Box,
+            (false, false) => MipFilter::Mitchell,
+        };
+        assert_eq!(leaf.filter, want, "{in_preset} {head} {from}");
+    }
+    // One that doesn't fit is no value, as before.
+    for line in [
+        "mips = [\"full\", \"box\"]",
+        "mips.alpha_filter = [\"cubic\"]",
+    ] {
+        put(d.path().join("in/sdc.toml"), "");
+        let mine = preset(
+            "mine",
+            "cs-quality",
+            &format!("[categories.color]\n{line}\n"),
+        );
+        let (_, said) = plan(request(d.path(), "mine", &[mine]));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("not a value for this setting"), "{said:?}");
+    }
+}
+
+/// A project's whole `mips` as a list, over a preset without a base that has a filter of its own for the type: the user's
+/// Mitchell stops the job.
+#[test]
+fn a_projects_listed_mips_are_the_users_own() {
+    let d = fixture();
+    let whole = "[defaults]\ncolor = { content = \"srgb\", tag = \"unorm\" }\nalpha = { policy = \"remove\", threshold = 127, compare = \"gt\", exact_opaque = false }\nchannels = { flip_green = false, reconstruct_z = false, grayscale_source = \"r\" }\nformat = \"bc7\"\nheader = \"auto\"\nencoder = { effort = \"default\", perceptual = false, bc45_search_radius = \"default\" }\npacking = { enabled = true, roughness_default = 0.5, prefer = \"prepacked\" }\n[subtypes.pbr_albedo]\nmips.filter = \"tent\"\n";
+    let mine = preset("mine", "", whole).replace("base = \"\"\n", "");
+    let mut r = request(d.path(), "mine", &[mine]);
+    let project = "[subtypes.pbr_albedo]\nalpha.policy = \"cutout\"\nmips = [\"full\", \"mitchell\", \"wrap\", false, 3, \"renormalize\", \"renormalize\", 0.25, true, \"auto\"]\n";
+    r.project_config_inline = Some(ConfigFile::parse(project, "sdc.toml").unwrap());
+    let (p, _) = plan(r);
+    let j = job(&p, "leaf");
+    let bad = j.warnings.iter().filter(|w| w.code == Code::CfgInvalid);
+    assert_eq!(bad.count(), 1, "{:?}", j.warnings);
+    assert_eq!(
+        filter(&p, "leaf"),
+        (MipFilter::Mitchell, "project_config".to_string())
+    );
 }
 
 /// An older preset with mipmaps in `[defaults]` loads without them and says so once, from the folder and given by

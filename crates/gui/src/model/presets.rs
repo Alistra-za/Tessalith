@@ -9,7 +9,9 @@ use super::fields::{
 };
 use super::labels::{bc3_custom_label, effort_choice};
 use engine::config::{AlphaPolicy, Category, MipFilter, PresetCategory, Profile, Subtype, Target};
-use engine::config_clean::{clean, clean_preset, clean_retired, ChoiceId, Origin, Skipped};
+use engine::config_clean::{
+    clean, clean_preset, clean_retired, name_lists, ChoiceId, Origin, Skipped,
+};
 use engine::policy::preset_filter;
 use engine::presets::{
     finish_profile, leaf_paths, merge_json, PresetError, PresetFile, PresetRegistry, PresetTable,
@@ -264,6 +266,17 @@ pub struct CategorySetting {
     pub base: Value,
     /// The draft's table sets it.
     pub own: bool,
+    /// What the row draws, made by its first frame and then kept until the draft changes.
+    pub(crate) drawn: std::sync::OnceLock<CategoryDrawn>,
+}
+
+pub(crate) struct CategoryDrawn {
+    pub options: Vec<(Value, String)>,
+    pub value: String,
+    pub base: String,
+    /// The names of the control and of its ↺.
+    pub name: String,
+    pub reset: String,
 }
 
 /// What `patches`, the tables that reach a category in order, give `field`. `probe` is any profile.
@@ -273,15 +286,12 @@ fn category_value(patches: &[&Value], field: &str, probe: &Profile) -> Value {
         merge_json(&mut doc, patch);
     }
     if let Some((policy, _)) = ALPHA_FILTERS.iter().find(|(_, f)| *f == field) {
-        // `preset_filter` reads the policy and the entries, and those have to be the ones of `patches`.
+        // Only the policy decides which key wins.
         let mut p = probe.clone();
         p.alpha.policy = *policy;
-        p.mips.alpha_filter = (doc.pointer("/mips/alpha_filter"))
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        let decides = preset_filter(&p, patches.iter().copied()).key == field;
-        let entry = p.mips.alpha_filter.get(*policy).filter(|_| decides);
-        return serde_json::json!(entry);
+        if preset_filter(&p, patches.iter().copied()).key != field {
+            return Value::Null;
+        }
     }
     doc.pointer(&format!("/{}", field.replace('.', "/")))
         .cloned()
@@ -297,7 +307,7 @@ pub struct Branch {
     /// What a file with this suffix gets (AP11): the row's document, then every rule a plan would apply to it in
     /// order (the chain's and the draft's, so a canonical suffix's branch under an alias's), this branch included.
     pub profile: Result<Profile, String>,
-    /// The same without this branch's own rule: what its fields' hints show.
+    /// The same without the draft's own rule for the branch, so what ↺ leaves: what its fields' hints show.
     pub inherited: Result<Profile, String>,
     /// Note NF4: `profile` with only the draft's own branch rule stripped of `encoder.perceptual` and
     /// `encoder.bc1_weights` (every other rule kept, a base's rule of the same shape included), which the BC1/BC3
@@ -421,22 +431,6 @@ impl BranchFacts<'_> {
             (k, _) => Some(k),
         }
     }
-
-    /// The branch's own rule (AP3's shape for this sub-type and suffix).
-    fn is_own(&self, r: &engine::presets::Rule) -> bool {
-        let m = &r.matcher;
-        let shape = r.subtype.is_none()
-            && m.subtypes == [self.st]
-            && m.set_has.is_none()
-            && m.alpha.is_none()
-            && m.source_alpha.is_none()
-            && m.min_bit_depth.is_none();
-        shape
-            && match self.alias {
-                Some(a) => m.suffix.is_none() && m.glob.as_deref() == Some(remap_glob(a).as_str()),
-                None => m.glob.is_none() && m.suffix.as_deref() == Some(self.canon),
-            }
-    }
 }
 
 /// The preset being shown.
@@ -481,6 +475,8 @@ pub struct PresetsModel {
     pub changed_on_disk: bool,
     /// Note PV: the settings of the draft that no row reads, since they can't be used.
     unusable: Vec<Skipped>,
+    /// The sentence for each of them.
+    unusable_text: Vec<String>,
     /// `suffixes_of` for every sub-type under `.0` (thousands of `suggest` calls, so once per target).
     suffixes: (Option<Target>, Vec<Vec<&'static str>>),
     /// Note JG4: what loading the draft changed so no row keeps a format its type does not allow, until the next load.
@@ -567,6 +563,7 @@ impl PresetsModel {
             error: None,
             changed_on_disk: false,
             unusable: vec![],
+            unusable_text: vec![],
             suffixes: (None, vec![]),
             note: None,
         };
@@ -633,7 +630,9 @@ impl PresetsModel {
         let source = read.and_then(|b| String::from_utf8(b).ok());
         let loaded = source.as_deref().and_then(|text| table_of(text, id));
         let sha256 = sha256.filter(|_| loaded.is_some());
-        let t = loaded.unwrap_or(t);
+        let mut t = loaded.unwrap_or(t);
+        // Note RC7: the rows and the edits go by the names. `output` leaves a list alone that no edit changed.
+        name_lists(&mut t);
         self.draft = Some(Draft {
             saved: t.clone(),
             table: t,
@@ -804,6 +803,11 @@ impl PresetsModel {
     /// Note PV: the settings of the draft that no row reads, since they can't be used. Save keeps their text.
     pub fn left_out(&self) -> &[Skipped] {
         &self.unusable
+    }
+
+    /// The sentence for each of [`Self::left_out`].
+    pub fn left_out_text(&self) -> &[String] {
+        &self.unusable_text
     }
 
     fn scoped_field(&self, st: Subtype, branch: Option<&str>, field: &str) -> Option<Value> {
@@ -1225,6 +1229,7 @@ impl PresetsModel {
             self.rows.clear();
             self.categories.clear();
             self.unusable.clear();
+            self.unusable_text.clear();
             self.status = Ok(());
             return;
         };
@@ -1235,6 +1240,11 @@ impl PresetsModel {
         } else {
             self.leave_out(&mut table)
         };
+        let file = self.source_file();
+        let file = (file.as_deref().map(std::path::Path::new))
+            .and_then(std::path::Path::file_name)
+            .map_or("this preset".into(), |n| n.to_string_lossy());
+        self.unusable_text = self.unusable.iter().map(|s| s.text_in(&file)).collect();
         // A built-in is shown read-only and none that can be shown has mipmaps in `[defaults]`.
         let parsed = PresetFile::from_table(table.clone(), "preset").map_err(|e| e.to_string());
         let base = self.base();
@@ -1343,9 +1353,9 @@ impl PresetsModel {
                             canon: &canon,
                             alias: alias.then_some(suffix.as_str()),
                         };
-                        // `with_own`: the own-shaped rules apply (AP11's hint leaves them all out); `strip`: the rule
-                        // at that index in `rules` applies without its two weighting keys (Note NF4).
-                        let layered = |with_own: bool, strip: Option<usize>| {
+                        // `without`: the rule at that index in `rules` doesn't apply; `strip`: the one there applies without
+                        // its two weighting keys (Note NF4).
+                        let layered = |without: Option<usize>, strip: Option<usize>| {
                             doc.clone().map(|mut d| {
                                 let mut by_alpha = false;
                                 for (i, r) in rules.iter().enumerate() {
@@ -1355,7 +1365,7 @@ impl PresetsModel {
                                             strip_weighting(&mut o);
                                             merge_json(&mut d, &o)
                                         }
-                                        Some(true) if with_own || !facts.is_own(r) => {
+                                        Some(true) if Some(i) != without => {
                                             merge_json(&mut d, &r.overrides)
                                         }
                                         None => by_alpha = true,
@@ -1365,7 +1375,7 @@ impl PresetsModel {
                                 (d, by_alpha)
                             })
                         };
-                        let with_own = layered(true, None);
+                        let with_own = layered(None, None);
                         let by_alpha = with_own.as_ref().is_ok_and(|(_, a)| *a);
                         // Only a branch rule that sets one of the two keys needs its own profile without them.
                         let weighting_inherited = own
@@ -1375,7 +1385,7 @@ impl PresetsModel {
                                     .is_some_and(|e| sets_weighting(|k| e.contains_key(k)))
                             })
                             .and_then(|(_, _, i, _)| {
-                                layered(true, Some(*i)).and_then(|(d, _)| finish(d)).ok()
+                                layered(None, Some(*i)).and_then(|(d, _)| finish(d)).ok()
                             });
                         // A rule this profile does not already hold may change the outcome for some files.
                         let unless_rule = rules.iter().any(|r| {
@@ -1387,7 +1397,8 @@ impl PresetsModel {
                             (tables.iter().map(|t| t.patch)).chain(applied.map(|r| &r.overrides));
                         let filter_fallback = (profile.as_ref().ok())
                             .and_then(|p| FilterFallback::of(p, patches, unless_rule));
-                        let inherited = layered(false, None).and_then(|(d, _)| finish(d));
+                        let own_rule = own.map(|(_, _, i, _)| *i);
+                        let inherited = layered(own_rule, None).and_then(|(d, _)| finish(d));
                         Branch {
                             overrides: own.map_or(0, |(_, _, _, t)| count_fields(t)),
                             own_effort: OwnEffort::resolve(
@@ -1481,6 +1492,7 @@ impl PresetsModel {
                 value: category_value(&with, field, probe),
                 base: category_value(below, field, probe),
                 own: self.category_field(c, field).is_some(),
+                drawn: std::sync::OnceLock::new(),
             })
             .collect()
     }
@@ -1943,7 +1955,8 @@ fn output(d: &Draft) -> Result<String, String> {
         return toml::to_string(&d.table).map_err(|e| e.to_string());
     };
     let mut doc: toml_edit::DocumentMut = src.parse().map_err(|e| format!("{e}"))?;
-    let old: toml::Table = toml::from_str(src).map_err(|e| e.to_string())?;
+    let mut old: toml::Table = toml::from_str(src).map_err(|e| e.to_string())?;
+    name_lists(&mut old);
     sync(doc.as_table_mut(), false, &old, &d.table)?;
     Ok(doc.to_string())
 }
@@ -1987,12 +2000,12 @@ fn sync(
             continue;
         }
         let item = item_of(k, v)?;
-        let item = if inline {
-            toml_edit::Item::Value(item.into_value().map_err(|_| format!("{k}: not a value"))?)
+        if inline || doc.get(k).is_some_and(toml_edit::Item::is_value) {
+            let v = item.into_value().map_err(|_| format!("{k}: not a value"))?;
+            crate::project::set_value(doc, k, v);
         } else {
-            item
-        };
-        doc.insert(k, item);
+            doc.insert(k, item);
+        }
     }
     Ok(())
 }

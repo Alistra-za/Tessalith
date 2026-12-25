@@ -747,8 +747,12 @@ fn a_complete_standalone_preset_layers_no_spare_mipmaps() {
     let (mut reg, _, input) = policy_ctx_fixture("format", "bc1", 1);
     let whole = "color = { content = \"srgb\", tag = \"srgb\" }\nalpha = { policy = \"remove\", threshold = 127, compare = \"gt\", exact_opaque = false }\nchannels = { flip_green = false, reconstruct_z = false, grayscale_source = \"r\" }\nformat = \"bc7\"\nheader = \"auto\"\nencoder = { effort = \"default\", perceptual = false, bc45_search_radius = \"default\" }\npacking = { enabled = true, roughness_default = 0.5, prefer = \"prepacked\" }\n";
     let mips = "levels = \"full\"\nfilter = \"box\"\nnormal = \"renormalize\"\nnormal_base = \"renormalize\"\nbake_clamp = 0.25\n";
-    for (id, last) in [("all", "coverage = \"auto\"\n"), ("most", "")] {
-        reg.add_toml(&format!("schema_version = 1\nid = \"{id}\"\nversion = \"1\"\n[defaults]\n{whole}[subtypes.diffuse.mips]\n{mips}{last}")).unwrap();
+    // Each one that a profile can't be read without.
+    let needed =
+        "levels = \"full\"\nfilter = \"box\"\nnormal = \"renormalize\"\ncoverage = \"auto\"\n";
+    let all = format!("{mips}coverage = \"auto\"\n");
+    for (id, mips) in [("all", all.as_str()), ("needed", needed), ("most", mips)] {
+        reg.add_toml(&format!("schema_version = 1\nid = \"{id}\"\nversion = \"1\"\n[defaults]\n{whole}[subtypes.diffuse.mips]\n{mips}")).unwrap();
     }
     let allow = std::collections::BTreeSet::new();
     let (info, analysis, set) = facts_parts();
@@ -771,8 +775,13 @@ fn a_complete_standalone_preset_layers_no_spare_mipmaps() {
         )
     };
     let ((of_all, all), (of_most, most)) = (per_file("all"), per_file("most"));
+    let (of_needed, needed) = per_file("needed");
     eprintln!("layered_profile of a standalone preset: {all} allocation calls a file with all its mipmaps, {most} without one");
-    assert_eq!(of_all.mips, of_most.mips);
+    assert_eq!(
+        (&of_all.mips, &of_all.mips),
+        (&of_most.mips, &of_needed.mips)
+    );
+    assert!(needed <= all, "{all} and {needed} allocation calls a file");
     assert!(all > 50, "the counter must see the layering: {all}");
     assert!(most >= all + 10, "{all} and {most} allocation calls a file");
 }

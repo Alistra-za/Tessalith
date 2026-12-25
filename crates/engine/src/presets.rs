@@ -2,7 +2,8 @@
 use crate::codes::{Code, Warning};
 use crate::config::*;
 use crate::config_clean::{
-    clean_retired, judge, typed_config, typed_preset, ChoiceId, Origin, Skipped,
+    clean_retired, judge, name_lists, named_list, typed_config, typed_preset, ChoiceId, Origin,
+    Skipped,
 };
 use crate::group::SUFFIXES;
 use crate::overrides::{Scope, SetOverride};
@@ -215,7 +216,12 @@ impl PresetFile {
     }
 
     /// The checks of `migrate`, then deserialised. `is_root` as in `migrate_preset`.
-    fn checked(raw: toml::Table, label: &str, is_root: bool) -> Result<PresetFile, PresetError> {
+    fn checked(
+        mut raw: toml::Table,
+        label: &str,
+        is_root: bool,
+    ) -> Result<PresetFile, PresetError> {
+        name_lists(&mut raw);
         let checked = crate::migrate::migrate_preset(toml::Value::Table(raw), is_root).map_err(
             |e| match e {
                 crate::migrate::MigrateError::Newer { found, .. } => {
@@ -414,7 +420,11 @@ impl ConfigFile {
     }
 
     /// The checks of `migrate`, then deserialised.
-    pub(crate) fn from_table(raw: toml::Table, origin: &str) -> Result<ConfigFile, PresetError> {
+    pub(crate) fn from_table(
+        mut raw: toml::Table,
+        origin: &str,
+    ) -> Result<ConfigFile, PresetError> {
+        name_lists(&mut raw);
         let bad = |m: String| PresetError::Parse(format!("{origin}: {m}"));
         let checked =
             crate::migrate::migrate_config(toml::Value::Table(raw)).map_err(|e| match e {
@@ -525,6 +535,12 @@ pub(crate) fn file_entry(
     let obj = entry
         .as_object_mut()
         .ok_or_else(|| bad("expected a table".into()))?;
+    // A re-plan gives the entry as the document has it.
+    if let Some(mips) = obj.get_mut("mips") {
+        if let Some(named) = named_list("mips", mips) {
+            *mips = named;
+        }
+    }
     if let Some(a) = obj.remove("allow") {
         let list = a
             .as_array()
@@ -839,6 +855,23 @@ fn builtin_mips() -> &'static Value {
     MIPS.get_or_init(|| {
         let base = embedded().get(BASE_ID).expect("the base is built in");
         serde_json::json!({ "mips": base.defaults["mips"] })
+    })
+}
+
+/// The keys of [`builtin_mips`] that make a difference: a profile without one of the others reads as with it.
+fn needed_mips() -> &'static [String] {
+    static NEEDED: OnceLock<Vec<String>> = OnceLock::new();
+    NEEDED.get_or_init(|| {
+        let mips = &builtin_mips()["mips"];
+        let read = |v: &Value| serde_json::from_value::<MipSpec>(v.clone()).ok();
+        let keys = mips.as_object().into_iter().flat_map(Map::keys);
+        keys.filter(|key| {
+            let mut less = mips.clone();
+            less.as_object_mut().expect("a table").remove(*key);
+            read(&less) != read(mips)
+        })
+        .cloned()
+        .collect()
     })
 }
 
@@ -1746,8 +1779,8 @@ impl PresetRegistry {
             .chain(chain.iter().filter_map(of(TablePlace::Subtype(subtype))))
     }
 
-    /// [`Self::tables_of`] for a job. The built-in mipmaps under a chain that sets each of them itself change nothing, so
-    /// they are left out: a job copies every table it layers.
+    /// [`Self::tables_of`] for a job. The built-in mipmaps under a chain that sets each needed one itself change nothing,
+    /// so they are left out: a job copies every table it layers.
     pub(crate) fn job_tables<'a: 'c, 'c>(
         chain: &'c [&'a PresetFile],
         subtype: Subtype,
@@ -1761,9 +1794,7 @@ impl PresetRegistry {
             })
         };
         let spare = chain.first().is_some_and(|root| root.id != BASE_ID)
-            && builtin_mips()["mips"]
-                .as_object()
-                .is_some_and(|mips| mips.keys().all(|key| sets(key)));
+            && needed_mips().iter().all(|key| sets(key));
         Self::tables_of(chain, subtype).skip(usize::from(spare))
     }
 

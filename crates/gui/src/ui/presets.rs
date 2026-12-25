@@ -12,8 +12,8 @@ use crate::model::fields::{
     PERCEPTUAL_HOVER,
 };
 use crate::model::presets::{
-    category_title, is_data, layout, CategoryRow, CategorySetting, OwnEffort, PresetsModel, Row,
-    FAMILIES, FILL_ROLES, ORM_EXAMPLE, SWIZZLE_SOURCES,
+    category_title, is_data, layout, CategoryDrawn, CategoryRow, CategorySetting, OwnEffort,
+    PresetsModel, Row, FAMILIES, FILL_ROLES, ORM_EXAMPLE, SWIZZLE_SOURCES,
 };
 use crate::model::AppModel;
 use eframe::egui;
@@ -300,6 +300,12 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
                 })
                 .response;
             super::name_input(r, "Base preset");
+            // A combo doesn't wrap by itself, and its label goes with it.
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let own_width = super::text_width(ui, "Target", &font) + ui.spacing().combo_width;
+            if width_in_view(ui) < own_width + 40.0 {
+                ui.end_row();
+            }
             ui.label("Target");
             let own = pm.own_target();
             let name = |t: Option<Target>| match t {
@@ -476,14 +482,10 @@ fn left_out(ui: &mut egui::Ui, pm: &PresetsModel) {
         ui.visuals().warn_fg_color,
         "Not used, and kept in the file:",
     );
-    let file = pm.source_file();
-    let file = (file.as_deref().map(std::path::Path::new))
-        .and_then(std::path::Path::file_name)
-        .map_or("this preset".into(), |n| n.to_string_lossy());
     ui.scope(|ui| {
         ui.set_max_width(width_in_view(ui));
-        for s in pm.left_out() {
-            ui.label(egui::RichText::new(s.text_in(&file)).small());
+        for text in pm.left_out_text() {
+            ui.label(egui::RichText::new(text).small());
         }
     });
 }
@@ -541,32 +543,25 @@ fn category_field_row(
     s: &CategorySetting,
     acts: &mut Vec<Act>,
 ) {
-    let opts = category_options(pm, s);
-    let label = |v: &Value| match v {
-        Value::Null => AS_FILTER.to_string(),
-        v => label_of(&opts, v),
-    };
+    let drawn = s.drawn.get_or_init(|| category_drawn(pm, c, s));
     let l = ui.label(s.label);
     let (picked, r) = super::settings_panel::combo_locked(
         s.field,
         ui,
         egui::Id::unique(("preset-category-field", c.id(), s.field)),
         &s.value,
-        &opts,
-        Some(label(&s.value).into()),
+        &drawn.options,
+        Some(egui::RichText::new(&drawn.value)),
         |_| super::settings_panel::OptionExtra::default(),
     );
-    // Rule 8.4: a type's row has controls of the same names.
-    let name = format!("{}, {}", s.label, category_title(c));
-    super::name_input(r.labelled_by(l.id), &name);
+    super::name_input(r.labelled_by(l.id), &drawn.name);
     if picked.is_some() {
         acts.push(Act::Category(c, s.field, picked));
     }
     // Cut where the ↺ would leave a narrow centre. Laid out here: a `Ui` of its own in the cell takes the grid 8 frames to
     // settle.
-    let text = format!("base: {}", label(&s.base));
     let width = (width_in_view(ui) - 2.0 * ui.spacing().interact_size.y).max(60.0);
-    let cut = egui::WidgetText::from(egui::RichText::new(&text).weak()).into_galley(
+    let cut = egui::WidgetText::from(egui::RichText::new(&drawn.base).weak()).into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
         width,
@@ -575,10 +570,31 @@ fn category_field_row(
     let elided = cut.elided;
     let r = ui.label(cut);
     if elided {
-        r.on_hover_text(&text).on_disabled_hover_text(&text);
+        r.on_hover_text(&drawn.base)
+            .on_disabled_hover_text(&drawn.base);
     }
-    reset(ui, s.own, || acts.push(Act::Category(c, s.field, None)));
+    if s.own && reset_button(ui, &drawn.reset) {
+        acts.push(Act::Category(c, s.field, None));
+    }
     ui.end_row();
+}
+
+fn category_drawn(pm: &PresetsModel, c: PresetCategory, s: &CategorySetting) -> CategoryDrawn {
+    let options = category_options(pm, s);
+    let label = |v: &Value| match v {
+        Value::Null => AS_FILTER.to_string(),
+        v => label_of(&options, v),
+    };
+    let (value, base) = (label(&s.value), format!("base: {}", label(&s.base)));
+    // Rule 8.4: a type's row has controls of the same names.
+    let name = format!("{}, {}", s.label, category_title(c));
+    CategoryDrawn {
+        options,
+        value,
+        base,
+        reset: format!("Reset {name}"),
+        name,
+    }
 }
 
 fn category_options(pm: &PresetsModel, s: &CategorySetting) -> Options {
@@ -977,7 +993,9 @@ fn field_row(
         own_value(pm, st, scope, field)
             && !(field == "color.tag" && own_value(pm, st, scope, "format"))
     };
-    reset(ui, edited, || acts.push(clear(st, scope, field)));
+    reset(ui, (st, scope, label), edited, || {
+        acts.push(clear(st, scope, field))
+    });
     ui.end_row();
 }
 
@@ -988,18 +1006,33 @@ fn hint(ui: &mut egui::Ui, name: &str, base: Option<String>) {
     };
 }
 
-fn reset(ui: &mut egui::Ui, edited: bool, clear: impl FnOnce()) {
-    if edited {
-        if ui
-            .small_button("↺")
-            .on_hover_text("Drop this override: the value beside it shows through")
-            .clicked()
-        {
-            clear();
-        }
-    } else {
+/// ↺ of the row `label`, when `scope` sets it.
+fn reset(
+    ui: &mut egui::Ui,
+    (st, scope, label): (Subtype, Scope, &str),
+    edited: bool,
+    clear: impl FnOnce(),
+) {
+    if !edited {
         ui.label("");
+        return;
     }
+    let mut name = format!("Reset {label}, {}", subtype_label(st));
+    if let Some(suffix) = scope {
+        name.push_str(" _");
+        name.push_str(suffix);
+    }
+    if reset_button(ui, &name) {
+        clear();
+    }
+}
+
+/// Rule 8.4: `name` has the field and the row, since many of these show at once.
+fn reset_button(ui: &mut egui::Ui, name: &str) -> bool {
+    let r = ui
+        .small_button("↺")
+        .on_hover_text("Drop this override: the value beside it shows through");
+    super::name_input(r, name).clicked()
 }
 
 fn threshold_row(
@@ -1019,7 +1052,8 @@ fn threshold_row(
     }
     let (h, name) = hint_profile(row, scope, "alpha.threshold");
     hint(ui, name, h.map(|b| b.alpha.threshold.to_string()));
-    reset(ui, own_value(pm, st, scope, "alpha.threshold"), || {
+    let edited = own_value(pm, st, scope, "alpha.threshold");
+    reset(ui, (st, scope, "Alpha threshold"), edited, || {
         acts.push(clear(st, scope, "alpha.threshold"))
     });
     ui.end_row();
@@ -1095,7 +1129,7 @@ fn weighting_row(
     hint(ui, name, h.map(shown));
     let edited =
         own_value(pm, st, scope, "encoder.perceptual") || own_value(pm, st, scope, BC1_WEIGHTING);
-    reset(ui, edited, || {
+    reset(ui, (st, scope, label), edited, || {
         acts.push(clear(st, scope, "encoder.perceptual"));
         acts.push(clear(st, scope, BC1_WEIGHTING));
     });
@@ -1151,7 +1185,8 @@ fn tick_row(
     let (h, name) = hint_profile(row, scope, t.field);
     hint(ui, name, h.map(on_off));
     // ↺ stays reachable on a locked row, so an own value can always be cleared.
-    reset(ui, own_value(pm, st, scope, t.field), || {
+    let edited = own_value(pm, st, scope, t.field);
+    reset(ui, (st, scope, t.label), edited, || {
         acts.push(clear(st, scope, t.field))
     });
     ui.end_row();
@@ -1183,10 +1218,8 @@ fn fills(
             ui.label(role);
             let cur = get(p, role);
             let mut v = cur.unwrap_or(0) as u8;
-            let r = super::name_input(
-                ui.add(egui::DragValue::new(&mut v).range(0..=255)),
-                &format!("{} fill value", crate::model::labels::readable(role)),
-            );
+            let label = format!("{} fill value", crate::model::labels::readable(role));
+            let r = super::name_input(ui.add(egui::DragValue::new(&mut v).range(0..=255)), &label);
             if cur.is_none() {
                 r.clone()
                     .on_hover_text("Not set: the neutral default is used");
@@ -1203,7 +1236,8 @@ fn fills(
                         .map_or("neutral default".into(), |v| v.to_string()),
                 ),
             );
-            reset(ui, own_value(pm, st, scope, field), || {
+            let edited = own_value(pm, st, scope, field);
+            reset(ui, (st, scope, &label), edited, || {
                 acts.push(clear(st, scope, field))
             });
             ui.end_row();
@@ -1391,7 +1425,8 @@ fn swizzle_row(
             name,
             h.map(|b| b.channels.swizzle.clone().unwrap_or_else(|| "rgba".into())),
         );
-        reset(ui, own_value(pm, st, scope, field), || {
+        let edited = own_value(pm, st, scope, field);
+        reset(ui, (st, scope, "Channels"), edited, || {
             acts.push(clear(st, scope, field))
         });
         ui.end_row();

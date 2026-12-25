@@ -124,6 +124,9 @@ const FRAME_CALLS: u64 = 3_100;
 // Measured 2026-12-24, 5 frames: 4624 calls in each, with the category rows (Note RC6). Now and then a frame makes 1 to 3
 // more, so the budget is the measured count plus a margin of 10 calls.
 const PRESET_FRAME_CALLS: u64 = 4_634;
+// Measured 2026-12-24: 662 calls more with the 12 rows of the categories open, 908 when each frame made their options and
+// labels. The same margin of 10 calls.
+const CATEGORY_ROWS_CALLS: u64 = 672;
 
 /// The demo's BC7 colour map the panel frame selects.
 const PANEL_KEY: &str = "architecture/stone/stonewall.png";
@@ -267,6 +270,53 @@ overrides = { encoder = { effort = 'max' } }
     assert!(
         largest <= PRESET_FRAME_CALLS,
         "the preset frame made {largest} allocation calls, budget {PRESET_FRAME_CALLS}"
+    );
+}
+
+/// Note RC6: the three category rows open, over an older preset whose mipmaps are left out. The options, labels and names
+/// that the rows draw, and the text of what is left out, change with the draft alone.
+#[test]
+fn a_settled_frame_of_open_categories_reuses_what_they_draw() {
+    use sdc_gui::{model::AppModel, settings::GuiSettings};
+
+    let dir = tempfile::tempdir().unwrap();
+    let text = "schema_version = 1\nid = \"mine\"\nversion = \"1\"\nbase = \"cs-max\"\n[defaults]\nmips.levels = 3\n[categories.color.mips]\nlevels = 4\n[categories.data.mips]\nedge = \"clamp\"\n";
+    std::fs::write(dir.path().join("mine.toml"), text).unwrap();
+    let mut model = AppModel::placeholder(GuiSettings::default());
+    model.user_presets = Some(dir.path().to_path_buf());
+    model.open_presets();
+    model.presets_model().select("mine");
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1400.0, 1000.0))
+        .build_ui_state(sdc_gui::ui::draw, model);
+    h.run();
+    let mut calls = [0, 0];
+    for calls in &mut calls {
+        *calls = (0..5).map(|_| counted(|| h.step()).1).max().unwrap();
+        for row in [
+            "All colour maps (sets 1)",
+            "All normal maps",
+            "All data maps (sets 1)",
+        ] {
+            h.get_by_label(row).click();
+            h.run();
+        }
+    }
+    let rows = calls[0].abs_diff(calls[1]);
+    eprintln!(
+        "settled preset frame: {} calls with the categories closed, {rows} more open",
+        calls[0]
+    );
+    assert!(
+        calls[1] > calls[0],
+        "the counter must see the rows: {calls:?}"
+    );
+    assert!(
+        rows <= CATEGORY_ROWS_CALLS,
+        "the open categories made {rows} allocation calls, budget {CATEGORY_ROWS_CALLS}"
     );
 }
 

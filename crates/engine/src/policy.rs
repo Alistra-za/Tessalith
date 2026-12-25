@@ -665,27 +665,21 @@ impl FilterWrites {
         let write = Some((self.layer, reach));
         if path == FILTER_KEY {
             self.filter = write;
-        } else if path == ALPHA_FILTER {
-            // A leaf when its entries are written in order: that replaces every entry before it.
-            self.alpha = [write; 3];
         } else if let Some(i) = ALPHA_FILTER_KEYS.iter().position(|k| *k == path) {
             self.alpha[i] = write;
         }
     }
 
-    /// The key that decides the filter of a texture with the finished profile `p`, and its reach (Note NQ5): the entry for
-    /// its alpha policy, unless a later layer set `mips.filter` (a tie goes to the entry). An entry that `p` doesn't have
-    /// was replaced since.
-    fn winner(&self, p: &Profile) -> Option<(&'static str, Reach)> {
-        let slot = match p.alpha.policy {
+    /// The key that decides the filter of a texture with `policy`, and its reach (Note NQ5): the entry for the policy,
+    /// unless a later layer set `mips.filter` (a tie goes to the entry).
+    fn winner(&self, policy: AlphaPolicy) -> Option<(&'static str, Reach)> {
+        let slot = match policy {
             AlphaPolicy::Cutout => Some(0),
             AlphaPolicy::Blend => Some(1),
             AlphaPolicy::CutoutBlend => Some(2),
             AlphaPolicy::Remove | AlphaPolicy::Data => None,
         };
-        let held = p.mips.alpha_filter.get(p.alpha.policy).is_some();
-        let entry =
-            (slot.filter(|_| held)).and_then(|i| Some((self.alpha[i]?, ALPHA_FILTER_KEYS[i])));
+        let entry = slot.and_then(|i| Some((self.alpha[i]?, ALPHA_FILTER_KEYS[i])));
         let filter = self.filter.map(|write| (write, FILTER_KEY));
         match (entry, filter) {
             (Some(((at, _), _)), Some(((later, _), _))) if later > at => filter,
@@ -723,16 +717,11 @@ fn apply(
         if p == "format" {
             sources.format_from_preset = sources.preset_layer;
         }
-        if p == ALPHA_FILTER {
-            prov.retain(|k, _| !k.starts_with(ALPHA_FILTER));
-        }
         prov.insert(p, source.clone());
     }
 }
 
 const FILTER_KEY: &str = "mips.filter";
-
-const ALPHA_FILTER: &str = "mips.alpha_filter";
 
 /// The `mips.alpha_filter` keys: cutout, blend, cutout_blend.
 const ALPHA_FILTER_KEYS: [&str; 3] = [
@@ -750,19 +739,18 @@ fn alpha_filter_applies(
     prov: &mut BTreeMap<String, Provenance>,
     writes: &FilterWrites,
 ) -> Option<(&'static str, Reach)> {
-    let winner = writes.winner(p);
+    let winner = writes.winner(p.alpha.policy);
     if let Some((key, _)) = winner.filter(|(key, _)| *key != FILTER_KEY) {
         if let Some(f) = p.mips.alpha_filter.get(p.alpha.policy) {
             p.mips.filter = f;
         }
-        let from = prov.get(key).or_else(|| prov.get(ALPHA_FILTER));
-        if let Some(from) = from.cloned() {
+        if let Some(from) = prov.get(key).cloned() {
             prov.insert(FILTER_KEY.into(), from);
         }
     }
     if !p.mips.alpha_filter.is_empty() {
         p.mips.alpha_filter = AlphaFilters::default();
-        prov.retain(|k, _| !k.starts_with(ALPHA_FILTER));
+        prov.retain(|k, _| !k.starts_with("mips.alpha_filter."));
     }
     winner
 }

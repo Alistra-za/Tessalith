@@ -1358,3 +1358,90 @@ fn a_types_own_alpha_filters_change_no_category_row() {
         assert_eq!(blend, (json!(null), json!(null)), "{of_type}");
     }
 }
+
+/// Note RC7: a list is read by its names and stays a list in the file until one of its settings is edited. The edit then
+/// writes every entry by name, here and after a new start, and so does a reset.
+#[test]
+fn an_edit_of_a_listed_setting_keeps_its_other_entries() {
+    use PresetCategory::{Color, Data};
+    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
+    let filters =
+        "[categories.color]\n# above\nmips.alpha_filter = [\"tent\", \"kaiser\"] # beside\n";
+    let whole = "[subtypes.glow]\nmips = [\"full\", \"tent\", \"wrap\", false, 4, \"renormalize\", \"renormalize\", 0.25, true, \"auto\"]\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = opened(d.path(), &format!("{head}{filters}{whole}"));
+    assert_eq!((pm.status(), pm.left_out().len()), (&Ok(()), 0));
+    assert!(!pm.dirty());
+    let (cutout, blend) = ("mips.alpha_filter.cutout", "mips.alpha_filter.blend");
+    let own = |pm: &PresetsModel| [cutout, blend].map(|f| pm.category_field(Color, f));
+    assert_eq!(own(&pm), [Some(json!("tent")), Some(json!("kaiser"))]);
+    let again = |pm: &mut PresetsModel| {
+        let text = std::fs::read_to_string(pm.save().expect("saved")).unwrap();
+        *pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+        pm.select("mine");
+        text
+    };
+
+    pm.set_category_field(Data, "mips.levels", json!(3));
+    let text = again(&mut pm);
+    assert!(text.contains(filters) && text.contains(whole), "{text}");
+
+    pm.set_category_field(Color, blend, json!("box"));
+    let text = again(&mut pm);
+    assert_eq!(
+        own(&pm),
+        [Some(json!("tent")), Some(json!("box"))],
+        "{text}"
+    );
+    assert!(
+        text.contains("# above\n") && text.contains("# beside\n"),
+        "{text}"
+    );
+    assert!(text.contains(whole), "{text}");
+    pm.clear_category_field(Color, blend);
+    let text = again(&mut pm);
+    assert_eq!(own(&pm), [Some(json!("tent")), None], "{text}");
+
+    pm.set_field(Subtype::Glow, "mips.levels", json!(5));
+    let text = again(&mut pm);
+    let glow = |pm: &PresetsModel| {
+        ["mips.levels", "mips.filter", "mips.kaiser_width"].map(|f| pm.field(Subtype::Glow, f))
+    };
+    assert_eq!(
+        glow(&pm),
+        [json!(5), json!("tent"), json!(4)].map(Some),
+        "{text}"
+    );
+    pm.clear_field(Subtype::Glow, "mips.levels");
+    let text = again(&mut pm);
+    assert_eq!(
+        glow(&pm),
+        [None, Some(json!("tent")), Some(json!(4))],
+        "{text}"
+    );
+}
+
+/// Note RC6: a changed value keeps the comments at it, and so do the settings around it.
+#[test]
+fn a_changed_value_keeps_its_comments() {
+    use PresetCategory::Color;
+    let text = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n[categories.color.mips] # the mips\n# far away\nlevels = 3 # keep it stable\n# the border\nedge = \"clamp\" # no wrap\n[subtypes.glow]\nmips = { levels = 5, edge = \"clamp\" } # both\n[[rules]]\nmatch = { suffix = \"d\", subtypes = [\"diffuse\"] }\noverrides.resize = \"half\" # small\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = opened(d.path(), text);
+    pm.set_category_field(Color, "mips.levels", json!(4));
+    pm.set_field(Subtype::Glow, "mips.levels", json!(6));
+    pm.set_branch_field(Subtype::Diffuse, "d", "resize", json!("quarter"));
+    assert_eq!(pm.status(), &Ok(()));
+    let saved = std::fs::read_to_string(pm.save().expect("saved")).unwrap();
+    let want = (text.replace("levels = 3", "levels = 4"))
+        .replace("levels = 5", "levels = 6")
+        .replace("half", "quarter");
+    assert_eq!(saved, want);
+    // A new setting beside dotted ones.
+    pm.set_field(Subtype::Glow, "mips.alpha_filter.cutout", json!("tent"));
+    pm.set_category_field(Color, "mips.alpha_filter.cutout", json!("tent"));
+    pm.save().expect("saved");
+    pm.select("mine");
+    let own = pm.category_field(Color, "mips.alpha_filter.cutout");
+    assert_eq!((pm.status(), own), (&Ok(()), Some(json!("tent"))));
+}

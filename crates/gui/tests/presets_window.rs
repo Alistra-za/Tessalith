@@ -85,7 +85,7 @@ fn the_reset_arrow_drops_an_override() {
     assert!(h.query_by_label("Packing fills").is_none());
     h.get_by_label("Alpha");
     h.get_by_label_contains("base: None");
-    h.get_by_label("↺").click();
+    h.get_by_label("Reset Resize, Diffuse").click();
     h.run();
     assert_eq!(
         h.state_mut()
@@ -93,7 +93,7 @@ fn the_reset_arrow_drops_an_override() {
             .field(Subtype::Diffuse, "resize"),
         None
     );
-    assert!(h.query_by_label("↺").is_none());
+    assert_eq!(resets(&h).count(), 0);
 }
 
 /// Note FM20: the preset editor offers the 1-bit alpha box for a BC1 sub-type only, and ticking it sets the field.
@@ -159,13 +159,7 @@ fn the_perceptual_box_sets_and_clears_the_field() {
         field(&mut h, "encoder.perceptual"),
         Some(serde_json::json!(true))
     );
-    // Two overrides, two ↺: click the one on the Perceptual row's line.
-    let tick = h.get_by_role_and_label(Role::CheckBox, "Perceptual").rect();
-    let reset = h
-        .query_all_by_label("↺")
-        .find(|n| (n.rect().center().y - tick.center().y).abs() < 4.0)
-        .expect("the Perceptual row's ↺");
-    reset.click();
+    h.get_by_label("Reset Perceptual, Diffuse").click();
     h.run();
     assert_eq!(field(&mut h, "encoder.perceptual"), None);
     assert_eq!(field(&mut h, "resize"), Some(serde_json::json!("half")));
@@ -331,7 +325,7 @@ fn a_branch_shows_its_overrides_hints_the_sub_type_and_resets() {
     h.get_by_label("_d — BC7 · linear (overrides 1)").click();
     h.run();
     h.get_by_label_contains("inherits: None");
-    h.get_by_label("↺").click();
+    h.get_by_label("Reset Resize, Diffuse _d").click();
     h.run();
     assert_eq!(
         h.state_mut()
@@ -739,7 +733,7 @@ fn effort_combo<'a>(h: &'a Harness<'static, AppModel>) -> egui_kittest::Node<'a>
 
 fn reset_preset_effort(h: &mut Harness<'static, AppModel>) {
     let y = effort_combo(h).rect().center().y;
-    h.query_all_by_label("↺")
+    resets(h)
         .find(|n| (n.rect().center().y - y).abs() < 4.0)
         .expect("Reset on the Effort row")
         .click();
@@ -1226,7 +1220,7 @@ fn the_dds_tag_reset_never_leaves_an_invalid_inherited_pair() {
             .rect()
             .center()
             .y;
-        h.query_all_by_label("↺")
+        resets(h)
             .filter(|n| (n.rect().center().y - y).abs() < 4.0)
             .count()
     };
@@ -1271,6 +1265,15 @@ fn category_controls() -> impl Iterator<Item = String> {
     CATEGORY_ROWS
         .into_iter()
         .flat_map(|(row, fields)| fields.iter().map(move |f| format!("{f}, {row}")))
+}
+
+/// The ↺ buttons, whose names begin alike.
+fn resets<'a>(h: &'a Harness<'_, AppModel>) -> impl Iterator<Item = egui_kittest::Node<'a>> {
+    h.query_all_by_label_contains("Reset ").filter(|n| {
+        n.accesskit_node()
+            .label()
+            .is_some_and(|l| l != "Reset preset")
+    })
 }
 
 fn open_categories(h: &mut Harness<'static, AppModel>) {
@@ -1391,11 +1394,14 @@ fn a_pick_for_a_category_shows_in_its_types_and_resets() {
         Some(serde_json::json!("tent"))
     );
     assert_eq!(shown(&h).as_deref(), Some("Tent"));
-    for left in [1, 0] {
-        h.query_all_by_label("↺").next().expect("a reset").click();
-        h.run();
-        assert_eq!(h.query_all_by_label("↺").count(), left);
-    }
+    // Each names its own field and row, and drops that alone.
+    h.get_by_label("Reset Cutout filter, All colour maps")
+        .click();
+    h.run();
+    assert_eq!(own(&mut h, "mips.levels"), Some(serde_json::json!(3)));
+    h.get_by_label("Reset Mip levels, All colour maps").click();
+    h.run();
+    assert_eq!(resets(&h).count(), 0);
     assert_eq!(own(&mut h, "mips.levels"), None);
     assert_eq!(own(&mut h, "mips.alpha_filter.cutout"), None);
     assert!(!h
@@ -1527,10 +1533,18 @@ fn the_category_rows_fit_the_centre() {
                 "{width} {name} {r:?}"
             );
         }
-        let resets: Vec<_> = h.query_all_by_label("↺").map(|n| n.rect()).collect();
-        assert_eq!(resets.len(), category_controls().count(), "{width}");
-        for r in resets {
-            assert!(r.right() <= width, "{width} {r:?}");
+        for name in category_controls() {
+            let r = h.get_by_label(&format!("Reset {name}")).rect();
+            assert!(r.right() <= width, "{width} {name} {r:?}");
         }
+        let target = h.get_by_role_and_label(Role::ComboBox, "Preset target");
+        assert!(
+            target.rect().right() <= width,
+            "{width} {:?}",
+            target.rect()
+        );
+        let label = h.get_by_role_and_label(Role::Label, "Target").rect();
+        let off = label.center().y - target.rect().center().y;
+        assert!(off.abs() < 4.0, "{width}: Target stands by its label");
     }
 }

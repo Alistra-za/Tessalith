@@ -555,6 +555,26 @@ fn a_category_is_the_source_that_show_and_inspect_name() {
     assert_eq!(from, "category:color:cs-max", "{planned}");
 }
 
+/// Note RC: `mips.alpha_filter` written as a list is shown by its names, each from the table that wrote it last.
+#[test]
+fn show_names_the_settings_of_a_list() {
+    let d = tempfile::tempdir().unwrap();
+    let given = d.path().join("given.toml");
+    std::fs::write(&given, format!("{MINE}mips.alpha_filter = [\"kaiser\"]\n[categories.color]\nmips.alpha_filter = {{ cutout = \"tent\", blend = \"tent\" }}\n")).unwrap();
+    let given = given.to_str().unwrap();
+    let show = ["show", "mine", "--subtype", "diffuse"];
+    let args = [&["presets", "--preset-file", given][..], &show].concat();
+    let (code, out, err) = sdc_in(d.path(), &args);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let filters = serde_json::json!({ "cutout": "kaiser", "blend": "tent" });
+    assert_eq!(v["profile"]["mips"]["alpha_filter"], filters);
+    let from = &v["provenance"];
+    assert_eq!(from["mips.alpha_filter.cutout"], "preset:mine", "{from}");
+    assert_eq!(from["mips.alpha_filter.blend"], "category:color:mine");
+    assert_eq!(from["mips.alpha_filter"], serde_json::Value::Null);
+}
+
 /// Note RC: a category is read for the types it reaches. A setting there that is written over at the end, such as
 /// `target`, is left out with a line too, though the profile it gives would pass.
 #[test]
