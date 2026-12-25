@@ -79,7 +79,7 @@ A link follows its texture: rename it, map it or change its matches, and the slo
 
 Where a typed path names none of your files, but one of them has that file name in another folder, the row says where it is written and offers **Use {path}**. Tessalith never changes the path by itself: another mod may have a file there. <!-- D:RG6 -->
 
-**Slot commands…** on a row is the same list plus *Pin slot N*.
+**Slot commands…** on a row is the same list plus *Pin slot N*. A path you apply there while Tessalith is planning is written when the plan has finished; keep the window open. <!-- D:RG4 -->
 
 ![The menu of the RMAOS row in the set editor.](../img/gui/GUI-Set-Editor/slot-menu.png)
 

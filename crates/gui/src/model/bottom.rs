@@ -491,13 +491,8 @@ pub enum Fix {
     RemoveAliases(PathBuf, String),
     /// Note RG2: take the stored `slotN` of the set (by id) away.
     Unlink(String, u8),
-    /// Note RG6: link slot `n` of `set` (by id) to `item`, whose file is written to `path`.
-    UsePath {
-        set: String,
-        n: u8,
-        item: String,
-        path: String,
-    },
+    /// Note RG6: **Use {path}** on a slot of the set (by id).
+    UsePath(String, u8, super::slot_paths::PathHint),
     /// Note HG: copy the winning record's current paths into the set's (by id) mapping.
     UseRecordPaths(String),
     /// Note JI6: remove these unmatched `[files]` entries, one undo step. The row carries every entry; its
@@ -743,8 +738,9 @@ pub(super) fn problems_inner(m: &AppModel) -> super::ProblemsKey {
         m.history.pushes,
         // Note HL6: the statics and texture-set rows read the scan database.
         m.scan_stamp,
-        // Note RG6: a scan that runs proves nothing.
+        // Note RG6: a scan that runs proves nothing, nor does one that could not read everything.
         m.scan_store_unsettled,
+        m.scan_read_all(),
     )
 }
 
@@ -1519,12 +1515,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         for (n, h) in of_set.filter(|(_, h)| h.missing) {
             let Some(l) = v.linked.get(n) else { continue };
             let p = Problem {
-                fix: Some(Fix::UsePath {
-                    set: v.id.clone(),
-                    n: *n,
-                    item: h.item.clone(),
-                    path: h.now.clone(),
-                }),
+                fix: Some(Fix::UsePath(v.id.clone(), *n, h.clone())),
                 target: l.row.map(SlotTarget::Slot),
                 ..row(
                     Level::Warning,

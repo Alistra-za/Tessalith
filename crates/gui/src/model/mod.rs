@@ -760,8 +760,9 @@ fn read_only_banner(project: &ProjectDoc, planned: bool) -> Option<String> {
     Some(format!("{error}{sep}{then}"))
 }
 
-/// `(evidence_rev, project.rev(), export.revision, export running, history.pushes, scan_stamp, scan_store_unsettled)`.
-type ProblemsKey = (u64, u64, u64, bool, u64, cs_pbr::Stamp, bool);
+/// `(evidence_rev, project.rev(), export.revision, export running, history.pushes, scan_stamp, scan_store_unsettled,
+/// scan_read_all())`.
+type ProblemsKey = (u64, u64, u64, bool, u64, cs_pbr::Stamp, bool, bool);
 
 /// `ViewCache::set_reasons`: (the `problems` build, the set id, the hidden kinds, the reasons, the row that says the set
 /// matches nothing).
@@ -790,6 +791,8 @@ pub(crate) struct ViewCache {
     pub hits: Option<Arc<Vec<sections::DeleteHit>>>,
     /// Keyed by `ProblemsKey` inside the view_key cell (K9).
     pub problems: Option<(ProblemsKey, Arc<Vec<bottom::Problem>>)>,
+    /// Note RG7: `AppModel::slot_link_rows` of one set (by id) and game slot, and what else than the view key they read.
+    slot_link_rows: Option<(String, u8, bulk::LinkRowsKey, Arc<bulk::LinkRows>)>,
     /// Note RG6: `slot_paths::path_hints`, under the same key.
     path_hints: Option<(ProblemsKey, Arc<slot_paths::PathHints>)>,
     /// Review E2: `bottom::cached_tab_counts`, keyed on the `problems` build it counted (held, so its address is never
@@ -1165,6 +1168,11 @@ pub struct AppModel {
     /// Trace-debug wave 2 #6: a Meshes scan is running, or the last one was cancelled or failed, so the store has every
     /// origin disabled and reads empty; the mesh evidence and "Used by meshes" keep what they have. Set by the app.
     pub scan_store_unsettled: bool,
+    /// Note RG6: the scan database this session's last scan filled with every mod and archive read. The database itself
+    /// has no record of what a scan could not open, so one from before this session is never here.
+    /// shortcut: a scan another program makes into the same database meanwhile is not seen; keep the coverage in the
+    /// database when the NIF team adds it there.
+    whole_scan: Option<PathBuf>,
     /// What `scan_store_unsettled` was when the running scan started (Note CW2: an error raised before `begin_scan` restores it).
     unsettled_before_scan: bool,
     /// Note FC13: a Meshes scan is running now, between `scan_started` and `scan_finished`; with
@@ -1768,6 +1776,7 @@ impl AppModel {
             scan_db: None,
             shader_cache: None,
             scan_store_unsettled: false,
+            whole_scan: None,
             unsettled_before_scan: false,
             scan_running: false,
             scan_stamp: None,
@@ -2488,6 +2497,22 @@ impl AppModel {
             self.refresh_known_paths();
         }
         self.known_reread = false;
+    }
+
+    /// `scan_finished` for the Meshes view's scan that just ended.
+    pub fn mesh_scan_finished(&mut self, scan: &meshes::MeshesModel) {
+        // A scan that never touched the store leaves the one before it standing.
+        if !scan.store_untouched {
+            let report = scan.report.as_ref().filter(|_| scan.scan_completed);
+            let whole = report.is_some_and(slot_paths::read_everything);
+            self.whole_scan = self.scan_db.clone().filter(|_| whole);
+        }
+        self.scan_finished(scan.scan_completed, scan.store_untouched);
+    }
+
+    /// Note RG6: whether a scan of this session read every mod and archive into the scan database in use.
+    fn scan_read_all(&self) -> bool {
+        self.whole_scan.is_some() && self.whole_scan == self.scan_db
     }
 
     /// The mesh keys `refresh_mesh_votes` reads: each colour member's (by `shader::colour_mesh_key`); while a tick

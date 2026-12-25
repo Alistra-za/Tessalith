@@ -51,6 +51,12 @@ pub struct BulkState {
     cache: Option<BulkCache>,
 }
 
+/// What `slot_link_rows` read besides the view key: whether a plan is out, and what `PickKey` lists after it.
+pub(super) type LinkRowsKey = (bool, u64, Option<u64>, u64, u64, bool);
+
+/// The rows of a slot menu that link to a file: other sets', this set's own.
+pub(super) type LinkRows = (Vec<MenuEntry>, Vec<MenuEntry>);
+
 /// `AppModel::panel_cache_inputs`: items, inputs and sets-document revisions, the target, the project revision and
 /// whether a plan is in flight.
 pub(crate) type PanelInputs = (u64, u64, u64, engine::config::Target, u64, bool);
@@ -2244,6 +2250,12 @@ pub enum MenuAction {
         n: u8,
         item: String,
     },
+    /// Note RG6: **Use {path}**: slot `n` of `set` follows the file `offer` names, while the offer still holds.
+    UsePath {
+        set: String,
+        n: u8,
+        offer: super::slot_paths::PathHint,
+    },
     /// Slot `n` of `set` follows `item` (`SlotCommand::Link`).
     SlotLink {
         set: String,
@@ -2959,27 +2971,44 @@ impl AppModel {
         moves
     }
 
-    /// The slot commands of a game slot's menu (From this set, Path…, Clear, From another set with its links, Link to a
-    /// file in this set with the files this set writes: any kind, in a slot or not, Note RG7); `off` is why they are off
-    /// (read-only or pinned).
-    fn slot_command_entries(
+    /// The rows of `slot_command_entries` that link game slot `n` of `v` to a file: other sets', then this set's own.
+    /// Kept until something they read changes: an open menu asks each frame, and the rows take a walk over every set's
+    /// members and a path for each one listed. The click checks again (`set_slot_command`).
+    fn slot_link_rows(
         &self,
         v: &super::sets::SetView,
         views: &[super::sets::SetView],
-        kind: SlotKind,
         n: u8,
-        off: &Option<String>,
-    ) -> Vec<MenuEntry> {
-        let id = v.id.clone();
-        let current = v.settings.get(&format!("slot{n}"));
-        let cmd = |cmd| MenuAction::Slot {
-            set: id.clone(),
-            n,
-            cmd,
-        };
+    ) -> std::sync::Arc<LinkRows> {
+        let key = (
+            self.full_plan_pending(),
+            self.generation,
+            self.project.as_ref().map(crate::project::ProjectDoc::rev),
+            self.evidence_rev,
+            self.mesh_rev,
+            self.plan_failed,
+        );
+        super::cached(
+            self,
+            |c| {
+                let (id, at, k, rows) = c.slot_link_rows.as_ref()?;
+                (*id == v.id && *at == n && *k == key).then(|| rows.clone())
+            },
+            |c, rows| c.slot_link_rows = Some((v.id.clone(), n, key, rows)),
+            || std::sync::Arc::new(self.build_slot_link_rows(v, views, n)),
+        )
+    }
+
+    fn build_slot_link_rows(
+        &self,
+        v: &super::sets::SetView,
+        views: &[super::sets::SetView],
+        n: u8,
+    ) -> LinkRows {
+        let id = &v.id;
         let members: Vec<(&super::sets::SetView, &String, &TextureItem)> = views
             .iter()
-            .filter(|o| !same_id(&o.id, &id))
+            .filter(|o| !same_id(&o.id, id))
             .flat_map(|o| o.members.iter().map(move |k| (o, k)))
             .filter_map(|(o, k)| {
                 let it = self
@@ -2990,8 +3019,7 @@ impl AppModel {
             .collect();
         // Ruling 3b-F21: a pick stores the path the settled plan writes. While the plan is not settled
         // (`pick_waits`) every row is off with one reason and no member's path is read; else the folders are read once
-        // per menu (`output_roots`), never once per listed member. Ruling 3b-F24: the rows read the cached check, so
-        // an open menu does no project-wide work on a frame where nothing changed; the click checks again uncached.
+        // per build (`output_roots`), never once per listed member.
         let own: Vec<&TextureItem> = (v.members.iter())
             .filter_map(|k| self.item(k).filter(|i| writes_own_output(i)))
             .collect();
@@ -3033,6 +3061,29 @@ impl AppModel {
                 })
             })
             .collect();
+        (links, own_links)
+    }
+
+    /// The slot commands of a game slot's menu (From this set, Path…, Clear, From another set with its links, Link to a
+    /// file in this set with the files this set writes: any kind, in a slot or not, Note RG7); `off` is why they are off
+    /// (read-only or pinned).
+    fn slot_command_entries(
+        &self,
+        v: &super::sets::SetView,
+        views: &[super::sets::SetView],
+        kind: SlotKind,
+        n: u8,
+        off: &Option<String>,
+    ) -> Vec<MenuEntry> {
+        let id = v.id.clone();
+        let current = v.settings.get(&format!("slot{n}"));
+        let cmd = |cmd| MenuAction::Slot {
+            set: id.clone(),
+            n,
+            cmd,
+        };
+        let rows = self.slot_link_rows(v, views, n);
+        let (links, own_links) = &*rows;
         let gives = slot_gives(self, &id, n);
         // Note HC7: on a borrowed slot From this set and Clear both drop the borrow, so both are on.
         let borrowed = v.borrows_slot(n);
@@ -3077,7 +3128,7 @@ impl AppModel {
                 }),
             },
         ];
-        menu.extend(links);
+        menu.extend(links.iter().cloned());
         menu.push(MenuEntry {
             action: MenuAction::FromOwnFiles,
             label: "Link to a file in this set".into(),
@@ -3087,7 +3138,7 @@ impl AppModel {
                     .then(|| "this set writes no file".into())
             }),
         });
-        menu.extend(own_links);
+        menu.extend(own_links.iter().cloned());
         menu
     }
 
@@ -3125,6 +3176,13 @@ impl AppModel {
             MenuAction::SelectMembersOfKind(k) => self.select_members_of_kind(k),
             MenuAction::Slot { set, n, cmd } => return self.set_slot_command(&set, n, cmd).err(),
             MenuAction::SlotPath { .. } | MenuAction::FromAnotherSet | MenuAction::FromOwnFiles => {
+            }
+            MenuAction::UsePath { set, n, offer } => {
+                if !super::slot_paths::still_offered(self, &set, n, &offer) {
+                    return None;
+                }
+                let item = offer.item;
+                return self.run_menu(MenuAction::SlotLink { set, n, item });
             }
             MenuAction::SlotLink { set, n, item } | MenuAction::OwnLink { set, n, item } => {
                 // Ruling 3b-F21: the click checks again that the plan is settled and reads the settled path, so a row

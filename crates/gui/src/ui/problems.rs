@@ -599,6 +599,14 @@ pub(super) fn fix_click(
     if let Fix::RemoveUnmatched(keys) = fix {
         return unmatched_buttons(ui, m, keys, off);
     }
+    let slot_off = match fix {
+        Fix::Unlink(id, n) | Fix::UsePath(id, n, _) => {
+            let all = crate::model::sets::views(m);
+            let v = all.iter().find(|v| v.id == *id);
+            v.and_then(|v| m.slot_command_off(v, *n))
+        }
+        _ => None,
+    };
     let clicked = match fix {
         // Note DU3: a set entry that matches no file is removed in place.
         Fix::RemoveMissing(miss) => {
@@ -738,14 +746,14 @@ pub(super) fn fix_click(
             egui::Button::new("Unlink"),
             Some(&format!("Unlink slot {n} of {id}")),
             "Remove the link. The slot goes back to what this set gives.",
-            sets_off,
+            slot_off.as_deref(),
         ),
-        Fix::UsePath { set, n, path, .. } => click_only_button(
+        Fix::UsePath(set, n, offer) => click_only_button(
             ui,
-            egui::Button::new(format!("Use {path}")),
-            Some(&format!("Use {path} for slot {n} of {set}")),
+            egui::Button::new(format!("Use {}", offer.now)),
+            Some(&format!("Use {} for slot {n} of {set}", offer.now)),
             "Link the slot to this file. It follows the file from then on.",
-            sets_off,
+            slot_off.as_deref(),
         ),
         Fix::UseRecordPaths(_) => button(
             ui,
@@ -1464,9 +1472,7 @@ fn apply_fix(ctx: &egui::Context, model: &mut AppModel, fix: Fix, at: At) {
             n,
             cmd: SlotCommand::RemoveSlotKey,
         }),
-        Fix::UsePath { set, n, item, .. } => {
-            model.menu_picked(MenuAction::SlotLink { set, n, item });
-        }
+        Fix::UsePath(set, n, offer) => model.menu_picked(MenuAction::UsePath { set, n, offer }),
         Fix::UseRecordPaths(id) => {
             if let Err(why) = model.use_record_paths(&id) {
                 model.status_line = why;

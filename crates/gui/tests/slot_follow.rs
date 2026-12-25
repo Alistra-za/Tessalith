@@ -2,7 +2,7 @@
 use crate::slot_links::{block_texts, cape_project, settle};
 use crate::support::*;
 use eframe::egui;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use engine::shader::Shader;
 use sdc_gui::model::bottom::{problems, At, BottomTab, Problem};
@@ -420,7 +420,8 @@ fn a_refused_slot_write_starts_the_plan_it_waits_for() {
     let mut m = eye(d.path());
     borrow(&mut m, STEEL, 1, Some(PLATE));
     pick(&mut m, STEEL, 8, PACK);
-    for cmd in [SlotCommand::RemoveSlotKey, SlotCommand::Clear] {
+    for path in [r"textures\black.dds", r"textures\white.dds"] {
+        let cmd = SlotCommand::Path(path.into());
         m.edit_docs("By hand", None, false, |_, s| {
             let on = s
                 .entries()
@@ -437,11 +438,96 @@ fn a_refused_slot_write_starts_the_plan_it_waits_for() {
         m.set_slot_command(STEEL, 8, cmd).unwrap();
         settle(&mut m);
     }
-    assert_eq!(entry(&m, STEEL)["slot8"], json!(""));
+    assert_eq!(entry(&m, STEEL)["slot8"], json!(r"textures\white.dds"));
 }
 
-/// An unchanged frame with a followed slot and an offered path on show builds no views and no rows, and reads the output
-/// folders no more often than a frame of the same set without them.
+/// Note RG4: clearing a slot, or taking its command away, names no texture, so it waits for no plan.
+#[test]
+fn a_slot_command_without_a_path_waits_for_no_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    let stored = |m: &AppModel| {
+        let entries = m.sets_doc.as_ref().unwrap().entries();
+        let e = entries.iter().find(|e| e.id == STEEL).unwrap();
+        e.settings.get("slot8").cloned()
+    };
+    pick(&mut m, STEEL, 8, PACK);
+    m.hold_plan_results = true;
+    m.set_json_value(PLATE, "rename", Some(json!("stone")));
+    assert!(m.full_plan_pending(), "premise: a plan is out");
+    m.set_slot_command(STEEL, 8, SlotCommand::Clear).unwrap();
+    assert_eq!(stored(&m), Some(json!("")));
+    m.set_slot_command(STEEL, 8, SlotCommand::RemoveSlotKey)
+        .unwrap();
+    assert_eq!(stored(&m), None);
+    m.set_json_value(STEEL, "slot8", Some(json!("")));
+    assert_eq!(stored(&m), Some(json!("")));
+    let level = ("specular_level".to_string(), Some(json!(0.06)));
+    m.set_json_values(STEEL, vec![("slot8".into(), None), level]);
+    assert_eq!(stored(&m), None);
+}
+
+/// Note RG4: a path typed in **Slot commands…** while a plan runs costs the user nothing. It stays in the box with the
+/// reason beside it, makes no undo step, and is written once the plan has landed. What is typed after Enter waits for
+/// its own Enter.
+#[test]
+fn a_path_typed_while_a_plan_runs_is_written_once_it_has_landed() {
+    use sdc_gui::ui::slot_commands::{self, SlotCmdState};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    let mut st = SlotCmdState::default();
+    for n in [7, 8] {
+        let set = STEEL.to_string();
+        slot_commands::run(&mut m, &mut st, MenuAction::SlotPath { set, n });
+    }
+    m.hold_plan_results = true;
+    m.set_json_value(PLATE, "rename", Some(json!("stone")));
+    assert!(m.full_plan_pending(), "premise: a plan is out");
+    let steps = m.history.undo.len();
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1000.0, 700.0))
+        .build_ui_state(
+            |ui, (m, st): &mut (AppModel, SlotCmdState)| slot_commands::draw(ui.ctx(), m, st),
+            (m, st),
+        );
+    h.run();
+    for (n, text) in [(7, r"textures\other\x_f.dds"), (8, RIGHT)] {
+        let label = format!("Slot {n} path");
+        h.get_by_label(&label).focus();
+        h.run();
+        h.get_by_label(&label).type_text(text);
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+    }
+    h.get_by_label("Slot 7 path").focus();
+    h.run();
+    h.get_by_label("Slot 7 path").type_text("x");
+    h.run();
+    let (m, st) = h.state_mut();
+    assert_eq!(st.text[7], RIGHT, "what was typed stays");
+    assert!(st.error[7].is_some(), "with the reason");
+    assert_eq!(m.history.undo.len(), steps, "a refusal is no step");
+    m.hold_plan_results = false;
+    for x in m.take_held() {
+        m.sender().send(x).unwrap();
+    }
+    settle(m);
+    h.run();
+    let (m, st) = h.state_mut();
+    settle(m);
+    follows(m, STEEL, 8, PACK, "written by itself");
+    assert_eq!(m.history.undo.len(), steps + 1);
+    assert_eq!((&st.error[7], &*st.text[7]), (&None, RIGHT));
+    assert_eq!(view(m, STEEL).settings.get("slot7"), None);
+    assert!(st.text[6].contains('x') && st.text[6] != r"textures\other\x_f.dds");
+}
+
+/// An unchanged frame with a followed slot and an offered path on show and the slot menu open builds no views, no rows
+/// and no path, and reads the output folders no more often than a frame of the same set without the two.
 #[test]
 fn a_followed_slot_and_an_offered_path_cost_nothing_per_frame() {
     let five_frames = |linked: bool| {
@@ -452,13 +538,15 @@ fn a_followed_slot_and_an_offered_path_cost_nothing_per_frame() {
             type_path(&mut m, STEEL, 8, WRONG);
         }
         let mut h = harness(m, STEEL);
+        h.get_by_label("RMAOS thumbnail").click_secondary();
         h.run_steps(10);
+        h.get_by_label_contains(OWN);
         let shown = |t: &str| h.query_by_label_contains(t).is_some();
         assert_eq!(shown("steel_rmaos.dds · from this set"), linked);
         assert_eq!(shown("This project writes steel_rmaos.dds"), linked);
         let builds = |m: &AppModel| {
             let rows = sdc_gui::model::bottom::problems_builds(m);
-            (view_builds(m), rows)
+            (view_builds(m), rows, SLOT_PATHS.with(std::cell::Cell::get))
         };
         let (built, read) = (builds(h.state()), root_reads());
         h.run_steps(5);
@@ -469,17 +557,23 @@ fn a_followed_slot_and_an_offered_path_cost_nothing_per_frame() {
     assert_eq!(five_frames(true), five_frames(false));
 }
 
-/// Note FL: the fast plan of an edit rebuilds the views from the texture, too.
+/// Note FL: the fast plan of an edit rebuilds the views from the texture, too: the followed file gets another type, and
+/// the slot shows it before the full plan lands, as a build from nothing does.
 #[test]
-fn a_partial_plan_keeps_the_slot_on_its_texture() {
+fn a_partial_plan_shows_the_followed_texture_as_it_is_now() {
     let d = tempfile::tempdir().unwrap();
     let mut m = eye(d.path());
+    let file = format!("{PLATE}_n.png");
     borrow(&mut m, STEEL, 1, Some(PLATE));
-    pick(&mut m, STEEL, 8, PACK);
-    borrow(&mut m, STEEL, 1, None);
-    follows(&m, STEEL, 8, PACK, "premise: moved out");
+    pick(&mut m, STEEL, 2, &file);
+    follows(&m, STEEL, 2, &file, "premise");
+    let before = view(&m, STEEL).linked[&2].clone();
+    assert_eq!(before.kind, Some(SlotKind::Normal), "premise");
     m.hold_plan_results = true;
-    m.set_field(PACK, "mips.filter", json!("box"));
+    m.decide(
+        &file,
+        sdc_gui::model::Answer::Subtype(engine::config::Subtype::SkinSk),
+    );
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let partial = loop {
         m.poll();
@@ -495,12 +589,12 @@ fn a_partial_plan_keeps_the_slot_on_its_texture() {
     };
     m.handle_held(partial);
     assert!(m.full_plan_pending(), "premise: only the partial landed");
-    let v = view(&m, STEEL);
-    assert_eq!(v.linked[&8].item.as_deref(), Some(PACK));
-    assert_eq!(
-        v.settings["slot8"],
-        json!(r"textures\armor\steel_rmaos.dds")
-    );
+    let after = view(&m, STEEL).linked[&2].clone();
+    assert_eq!(after.item.as_deref(), Some(&*file));
+    assert_ne!(after.kind, before.kind, "the file is no normal any more");
+    let partial = views(&m);
+    m.invalidate_views();
+    assert_eq!(*partial, *views(&m), "a build from nothing agrees");
 }
 
 /// A path that names no file of the project stays what was typed, and so does one that two files are written to.
@@ -682,14 +776,10 @@ fn a_slot_write_is_one_step_on_a_settled_plan() {
     m.edit_docs("Unborrow", None, true, |_, s| s.set_borrow(STEEL, 1, None));
     assert!(m.full_plan_pending(), "premise: a plan is out");
     let (before, steps) = (text(&m), m.history.undo.len());
-    for cmd in [
-        SlotCommand::Path(under.clone()),
-        SlotCommand::Clear,
-        SlotCommand::RemoveSlotKey,
-    ] {
-        let why = m.set_slot_command(STEEL, 8, cmd.clone()).unwrap_err();
-        assert!(why.contains("still planning"), "{cmd:?}: {why}");
-    }
+    let why = m
+        .set_slot_command(STEEL, 8, SlotCommand::Path(under.clone()))
+        .unwrap_err();
+    assert!(why.contains("still planning"), "{why}");
     m.set_json_value(STEEL, "slot8", Some(json!(under)));
     m.set_json_values(
         STEEL,
@@ -1040,8 +1130,35 @@ pub(crate) fn no_file_rows(m: &AppModel) -> Vec<String> {
 /// One texture of a scan: its path, the folder or archive that has it, and whether that is a BSA.
 pub(crate) type Scanned<'a> = (&'a str, &'a Path, bool);
 
-/// A scan of a game (`game`: with the base game's own archive) that found `textures`.
+/// A scan of a game (`game`: with the base game's own archive) that found `textures` and could read everything.
 pub(crate) fn scan(m: &mut AppModel, dir: &Path, game: bool, textures: &[Scanned]) {
+    store_scan(m, dir, game, textures);
+    scan_ended(m, dir, &report(&[]));
+}
+
+/// A finished scan's report that lists `problems`: where, and what.
+fn report(problems: &[(&str, &str)]) -> modscan::scan::Report {
+    let of = |(at, what): &(&str, &str)| (at.to_string(), what.to_string());
+    modscan::scan::Report {
+        problems: problems.iter().map(of).collect(),
+        ..Default::default()
+    }
+}
+
+/// The Meshes view's scan ended with `report`, in this session, over what the database at `dir` holds.
+fn scan_ended(m: &mut AppModel, dir: &Path, report: &modscan::scan::Report) {
+    let db = Some(dir.join("scan.db"));
+    let mut meshes = sdc_gui::model::meshes::MeshesModel::new(db, Default::default());
+    (meshes.scan_completed, meshes.report) = (true, Some(report.clone()));
+    m.scan_started();
+    m.mesh_scan_finished(&meshes);
+    drop(meshes);
+    m.poll();
+    settle(m);
+}
+
+/// What a scan leaves in the database, with no scan in this session.
+fn store_scan(m: &mut AppModel, dir: &Path, game: bool, textures: &[Scanned]) {
     use modscan::store::{OriginSpec, Store, KIND_BSA, KIND_MOD};
     // Drops the frame's open database, as the app's next frame does.
     m.poll();
@@ -1172,14 +1289,6 @@ fn a_path_nothing_is_at_is_a_warning_only_with_proof() {
     h.get_by_label(&format!("No file at {WRONG}."));
     h.get_by_label(&format!("This project writes steel_rmaos.dds at {RIGHT}."));
     let m = h.state_mut();
-    let old = m.export_root().join(&wrong);
-    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
-    std::fs::write(&old, b"an earlier export").unwrap();
-    m.export.revision += 1;
-    assert_eq!(no_file_rows(m), [""; 0], "the export has it");
-    std::fs::remove_file(&old).unwrap();
-    m.export.revision += 1;
-    assert_eq!(no_file_rows(m), warned);
     m.show_tab(BottomTab::Problems);
     h.run();
     let named = format!("Use {RIGHT} for slot 8 of {STEEL}");
@@ -1187,4 +1296,262 @@ fn a_path_nothing_is_at_is_a_warning_only_with_proof() {
     h.run();
     settle(h.state_mut());
     follows(h.state(), STEEL, 8, PACK, "used from Problems");
+}
+
+/// Note RG6: the warning goes by a scan of this session that could open every archive and folder. An older scan's
+/// database does not say what that scan missed, so it proves only what is there. A mesh that would not parse hides no
+/// texture.
+#[test]
+fn a_scan_that_could_not_read_everything_proves_nothing_missing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    type_path(&mut m, STEEL, 8, WRONG);
+    store_scan(&mut m, d.path(), true, &[]);
+    let missing = |m: &AppModel| !no_file_rows(m).is_empty();
+    assert!(!missing(&m), "no scan in this session");
+    let mesh = [("meshes/a/b.nif (Mod)", "bad block")];
+    scan_ended(&mut m, d.path(), &report(&mesh));
+    assert!(missing(&m), "every folder and archive was read");
+    let gaps = [
+        report(&[(r"C:\game\Data\Other.bsa", "in use")]),
+        report(&[mesh[0], (r"D:\mods\Other\textures", "access denied")]),
+        modscan::scan::Report {
+            missing_mods: vec!["Other".into()],
+            ..report(&[])
+        },
+        modscan::scan::Report {
+            tainted: true,
+            ..report(&[])
+        },
+    ];
+    for gap in &gaps {
+        scan_ended(&mut m, d.path(), gap);
+        assert!(!missing(&m), "{gap:?}");
+        scan_ended(&mut m, d.path(), &report(&[]));
+        assert!(missing(&m));
+    }
+    // PGPatcher runs: the scan stopped before it touched what the last one left.
+    let mut paused = sdc_gui::model::meshes::MeshesModel::new(None, Default::default());
+    paused.store_untouched = true;
+    m.scan_started();
+    m.mesh_scan_finished(&paused);
+    assert!(missing(&m), "the last scan still stands");
+    let h = harness(m, STEEL);
+    h.get_by_label(&format!("Use {RIGHT}"));
+    drop(h);
+}
+
+/// A record of the exports that can't be read proves nothing either.
+#[test]
+fn an_unreadable_export_record_proves_nothing_missing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    type_path(&mut m, STEEL, 8, WRONG);
+    std::fs::create_dir_all(m.export_root().join("_sdc/manifest.jsonl")).unwrap();
+    scan(&mut m, d.path(), true, &[]);
+    assert_eq!(no_file_rows(&m), [""; 0]);
+}
+
+/// **Use {path}** checks again at the click: the row was drawn before a file was put at the path in Explorer, or taken
+/// away again. A row that no longer holds changes nothing and goes.
+#[test]
+fn use_path_checks_again_at_the_click() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    type_path(&mut m, STEEL, 8, WRONG);
+    scan(&mut m, d.path(), true, &[]);
+    m.show_tab(BottomTab::Problems);
+    let file = m.export_root().join(WRONG.replace('\\', "/"));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let state = |m: &AppModel| (m.sets_doc.as_ref().unwrap().text(), m.history.undo.len());
+    let before = state(&m);
+    let mut h = harness(m, STEEL);
+    let named = format!("Use {RIGHT} for slot 8 of {STEEL}");
+    std::fs::write(&file, b"put back").unwrap();
+    h.run();
+    h.get_by_label(&named).click();
+    h.run();
+    assert_eq!(state(h.state()), before, "nothing changed");
+    assert!(h.query_by_label(&named).is_none(), "the row is gone");
+    assert_eq!(no_file_rows(h.state()), [""; 0]);
+    std::fs::remove_file(&file).unwrap();
+    // The next scan, plan or export reads the folder anew.
+    h.state_mut().replan();
+    settle(h.state_mut());
+    h.run();
+    h.get_by_label(&named).click();
+    h.run();
+    settle(h.state_mut());
+    follows(h.state(), STEEL, 8, PACK, "used");
+}
+
+/// The candidate is checked again too: the offer of a row drawn before is refused once it names another file, or none.
+#[test]
+fn an_offer_that_changed_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    type_path(&mut m, STEEL, 8, WRONG);
+    let offer = |stored: &str, now: &str, item: &str| MenuAction::UsePath {
+        set: STEEL.into(),
+        n: 8,
+        offer: sdc_gui::model::slot_paths::PathHint {
+            item: item.into(),
+            name: "steel_rmaos.dds".into(),
+            now: now.into(),
+            stored: stored.into(),
+            missing: false,
+        },
+    };
+    let text = |m: &AppModel| m.sets_doc.as_ref().unwrap().text();
+    let before = text(&m);
+    let plate = format!("{PLATE}_n.png");
+    for stale in [
+        offer(r"textures\x.dds", RIGHT, PACK),
+        offer(WRONG, r"textures\kit\steel_rmaos.dds", PACK),
+        offer(WRONG, RIGHT, &plate),
+    ] {
+        assert_eq!(m.run_menu(stale.clone()), None);
+        settle(&mut m);
+        assert_eq!(text(&m), before, "{stale:?}");
+    }
+    assert_eq!(m.run_menu(offer(WRONG, RIGHT, PACK)), None);
+    settle(&mut m);
+    follows(&m, STEEL, 8, PACK, "used");
+}
+
+/// A pinned slot takes no command: Problems says so on **Unlink** and **Use {path}** instead of refusing the click.
+#[test]
+fn problems_offers_no_command_on_a_pinned_slot() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        d.path(),
+        &[
+            (HELM, &["", "_n"], ""),
+            (PLATE, &["", "_f"], ""),
+            (STEEL, PARTS, ""),
+        ],
+    );
+    pick(&mut m, HELM, 7, "textures/armor/plate_f.png");
+    type_path(&mut m, HELM, 8, WRONG);
+    std::fs::remove_file(d.path().join("textures/armor/plate_f.png")).unwrap();
+    scan(&mut m, d.path(), true, &[]);
+    m.replan();
+    settle(&mut m);
+    m.show_tab(BottomTab::Problems);
+    let names = [
+        format!("Unlink slot 7 of {HELM}"),
+        format!("Use {RIGHT} for slot 8 of {HELM}"),
+    ];
+    let mut h = harness(m, HELM);
+    let off = |h: &Harness<AppModel>| {
+        let is_off = |n: &String| h.get_by_label(n).accesskit_node().is_disabled();
+        names.each_ref().map(is_off)
+    };
+    assert_eq!(off(&h), [false, false]);
+    for n in [7, 8] {
+        h.state_mut().set_slot_lock(HELM, n, true).unwrap();
+    }
+    settle(h.state_mut());
+    h.run();
+    assert_eq!(off(&h), [true, true]);
+    h.get_by_label(&names[0]).hover();
+    h.run_steps(60);
+    h.get_by_label(SLOT_LOCKED);
+}
+
+/// What an export really writes, after each way a followed file moves and each of its undos and redos: in an empty
+/// folder every time, the JSON's slot names a file that is there, and the exports' record says it was made from the
+/// followed texture.
+#[test]
+fn every_move_exports_the_slot_and_the_file_to_one_place() {
+    const FUZZ: &str = "textures/armor/plate_f.png";
+    const KIT: &str = "textures/kit/stone";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        d.path(),
+        &[
+            (HELM, &["", "_n"], ""),
+            (PLATE, &["", "_n", "_roughness", "_ao", "_f"], ""),
+            (KIT, &["", "_n"], ""),
+        ],
+    );
+    let pack = pack_of(&m, PLATE);
+    pick(&mut m, HELM, 6, &pack);
+    pick(&mut m, HELM, 7, FUZZ);
+    let mut runs = 0;
+    let mut exported = |m: &mut AppModel, when: &str| {
+        runs += 1;
+        m.set_export_folder(d.path().join(format!("out/{runs}")));
+        settle(m);
+        let (doc, notes) = export(m);
+        let doc = doc.unwrap_or_else(|| panic!("{when}: no JSON: {notes}"));
+        let record = engine::manifest::Manifest::at(&m.export_root());
+        let record = record.read().unwrap();
+        [(6, "plate_ao"), (7, "plate_f")].map(|(n, from)| {
+            let slot = on_disk(m, &doc, r"armor\helm.dds", n);
+            let made = record.values().find(|e| {
+                let at = e.output.replace('/', "\\");
+                at.eq_ignore_ascii_case(&slot)
+            });
+            let made = made.unwrap_or_else(|| panic!("{when}: no record of {slot}"));
+            assert!(made.raw.to_string().contains(from), "{when}: {}", made.raw);
+            slot
+        })
+    };
+    let moves: [Move; 7] = [
+        ("Rename outputs", |m| {
+            m.set_json_value(PLATE, "rename", Some(json!(r"textures\kit\iron")))
+        }),
+        ("another first match", |m| {
+            let first = ("match1".to_string(), Some(json!(r"kit\shield.dds")));
+            m.set_json_values(PLATE, vec![("rename".into(), None), first])
+        }),
+        ("no diffuse", |m| {
+            m.set_json_value(PLATE, "match1", None);
+            settle(m);
+            m.remove_member(PLATE, &format!("{PLATE}.png")).unwrap();
+        }),
+        ("a mapping", |m| {
+            let slots = [
+                (6, "textures/z/a_rmaos.dds".into()),
+                (7, "textures/z/a_f.dds".into()),
+            ];
+            let map = TxstMap {
+                plugin: "a.esp".into(),
+                formid: "1".into(),
+                edid: "S".into(),
+                slots: slots.into(),
+                base: None,
+            };
+            m.map_record(PLATE, map).unwrap()
+        }),
+        ("the file in another set", |m| {
+            let done = m.drop_choice(FUZZ, KIT, DropChoice::Move);
+            assert_eq!(done, DropOutcome::Joined);
+        }),
+        ("the mapping removed", |m| m.unmap_record(PLATE).unwrap()),
+        ("another recipe", |m| {
+            m.set_shader(PLATE, Some(Shader::AdvancedSkin))
+        }),
+    ];
+    let mut at = exported(&mut m, "picked");
+    for (what, go) in moves {
+        let steps = m.history.undo.len();
+        go(&mut m);
+        settle(&mut m);
+        let made = m.history.undo.len() - steps;
+        let then = exported(&mut m, what);
+        assert_ne!(then, at, "premise: {what} moves a file");
+        for _ in 0..made {
+            m.undo();
+            settle(&mut m);
+        }
+        assert_eq!(exported(&mut m, &format!("{what}, undone")), at, "{what}");
+        for _ in 0..made {
+            m.redo();
+            settle(&mut m);
+        }
+        assert_eq!(exported(&mut m, &format!("{what}, redone")), then, "{what}");
+        at = then;
+    }
 }

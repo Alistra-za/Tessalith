@@ -3,7 +3,7 @@
 use super::dialogs::{dialog, Role};
 use crate::look::Combo036 as _;
 use crate::model::bulk::MenuAction;
-use crate::model::sets::{slot_gives_of, slot_name, views, SlotCommand, SLOT_LOCKED};
+use crate::model::sets::{is_plan_wait, slot_gives_of, slot_name, views, SlotCommand, SLOT_LOCKED};
 use crate::model::AppModel;
 use eframe::egui;
 use engine::sets::same_id;
@@ -21,7 +21,13 @@ pub struct SlotCmdState {
     /// Per slot: the path the box was prefilled with. It is refilled only while it still holds that text and the slot's
     /// path has changed since (Note RG1), never over what the user typed or emptied.
     pub filled: [Option<String>; 8],
+    /// Per slot: Apply came while a plan was out (Note RG4), so the text in the box is written once it has landed. An
+    /// edit of the text, or another choice, takes that back.
+    pub waits: [bool; 8],
 }
+
+/// Note RG4: beside a path that waits for the plan.
+const WAITS: &str = "Tessalith is still planning. This path is written when the plan has finished.";
 
 const CHOICES: [&str; 3] = ["From this set", "Path", "Clear"];
 
@@ -45,6 +51,14 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
         .map(|n| view.map_or_else(String::new, |v| slot_gives_of(model, v, n)))
         .collect();
     let mut apply: Vec<(u8, SlotCommand)> = vec![];
+    if st.waits.contains(&true) && model.pick_waits_cached().is_none() {
+        for (n, wait) in (1..).zip(&mut st.waits) {
+            if std::mem::take(wait) {
+                let text = st.text[usize::from(n - 1)].clone();
+                apply.push((n, SlotCommand::Path(text)));
+            }
+        }
+    }
     let mut lock: Vec<(u8, bool)> = vec![];
     let title = format!("Slot commands: {set}");
     // A2: Enter does nothing here, so Close is Plain; Esc and a click outside close it.
@@ -115,6 +129,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
                     .on_disabled_hover_text(&why);
                     if choice != before {
                         st.error[i] = None;
+                        st.waits[i] = false;
                         if choice == 1 {
                             st.mode[i] = Some(1);
                         } else {
@@ -134,6 +149,9 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
                             ui.add_enabled_ui(editable, |ui| {
                                 let edit = egui::TextEdit::singleline(&mut st.text[i]);
                                 let r = super::name_input(crate::look::text_box(ui, edit),&format!("Slot {n} path"));
+                                if r.changed() && std::mem::take(&mut st.waits[i]) {
+                                    st.error[i] = None;
+                                }
                                 let enter =
                                     r.lost_focus() && ui.input(|k| k.key_pressed(egui::Key::Enter));
                                 if ui.small_button("Apply").clicked() || enter {
@@ -165,6 +183,9 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
         if is_path && st.error[i].is_none() {
             st.mode[i] = None;
         }
+        if is_path && st.error[i].as_deref().is_some_and(is_plan_wait) {
+            (st.waits[i], st.error[i]) = (true, Some(WAITS.into()));
+        }
     }
     if clicked.is_some() || k.cancel {
         *st = SlotCmdState::default();
@@ -179,6 +200,7 @@ pub fn run(model: &mut AppModel, st: &mut SlotCmdState, a: MenuAction) {
         | MenuAction::SlotPath { set, n }
         | MenuAction::SlotLink { set, n, .. }
         | MenuAction::OwnLink { set, n, .. }
+        | MenuAction::UsePath { set, n, .. }
         | MenuAction::SlotLock { set, n, .. } => (set.clone(), *n),
         _ => {
             model.menu_picked(a);

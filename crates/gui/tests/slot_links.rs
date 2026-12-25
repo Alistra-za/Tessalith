@@ -4561,8 +4561,8 @@ fn the_click_checks_the_plan_again_without_the_rows_cache() {
 }
 
 /// Rulings 3b-F21 and 3b-F24: with an Also tick on CS (where the output folder is made of the export configuration and
-/// the export folder), a warm menu with members reads each twice, for the rows' cache key and `output_roots`.
-/// Warm views add no root read, whatever the number of listed members or items. The uncached
+/// the export folder), a warm menu reads neither and works out no path: its rows are kept until something they depend
+/// on changes. Warm views add no root read, whatever the number of listed members or items. The uncached
 /// settled check reads the same on a bigger project, and the link index reads them once beside its views. While a plan
 /// is out the list adds no read beyond the views lookups and builds no export inputs.
 #[test]
@@ -4588,11 +4588,12 @@ fn the_menu_and_the_index_read_the_folders_once_whatever_the_members() {
     let mut listed = 0;
     let menu = reads_of(|| listed = height_links(&m));
     assert!(listed >= 3, "premise: three heights listed");
-    assert_eq!(
-        menu, none_listed,
-        "a warm menu with other sets' files reads what one with only its own set's does"
-    );
-    assert_eq!(menu, (2, 2), "only the menu key and output roots");
+    assert_eq!(menu, none_listed, "nothing more for other sets' files");
+    assert_eq!(menu, (0, 0), "a warm menu reads no folder");
+    let paths = || sdc_gui::model::sets::SLOT_PATHS.with(std::cell::Cell::get);
+    let before = paths();
+    assert!(height_links(&m) >= 3);
+    assert_eq!(paths(), before, "and works out no path");
     let views_alone = reads_of(|| {
         let _ = views(&m);
     });

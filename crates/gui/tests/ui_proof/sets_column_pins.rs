@@ -1975,6 +1975,8 @@ fn a_helper_whose_second_chip_is_linked_returns_to_the_trailing_row() {
                 m.edit_docs("Lock RMAOS", None, false, |_, s| s.set_lock(id, 6, true));
                 assert!(m.wait_idle(std::time::Duration::from_secs(60)));
                 m.set_pgp_lock(id, 6, true).unwrap();
+                // A path is written on a settled plan only (Note RG4), and the lock above asked for none.
+                m.replan();
                 assert!(m.wait_idle(std::time::Duration::from_secs(60)));
                 if linked {
                     m.set_slot_command(

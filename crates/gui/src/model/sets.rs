@@ -1585,6 +1585,12 @@ thread_local! {
     static ROOT_READS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// Tests: game paths worked out from a job's output on this thread (`projected_slot`).
+    pub static SLOT_PATHS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Count one read of the export configuration (`config`) or of the export folder.
 #[cfg(feature = "test-hooks")]
 pub(crate) fn count_root_read(config: bool) {
@@ -3312,6 +3318,11 @@ pub const PLAN_AGAIN: &str = "The plan must run again first.";
 /// Why an edit that reads the plan is off while a plan or a scan-database read is out.
 const STILL_PLANNING: &str = "Tessalith is still planning. Try again in a moment.";
 
+/// Whether a slot command was refused with `why` only because the plan was not there yet (Note RG4).
+pub fn is_plan_wait(why: &str) -> bool {
+    [STILL_PLANNING, PLAN_AGAIN].contains(&why)
+}
+
 /// Note RG4: why a slot takes no file of the project.
 const NO_SLOT_LINKS: &str = "This set's slot_links in sdc-project.toml is not a table, so the slot could not follow the file. Remove that line first.";
 
@@ -3523,6 +3534,8 @@ pub(crate) fn projected_slot(
     it: &TextureItem,
     key: Option<&OutputKey>,
 ) -> Option<String> {
+    #[cfg(feature = "test-hooks")]
+    SLOT_PATHS.with(|c| c.set(c.get() + 1));
     let job = it.job.as_ref().filter(|_| writes_own_output(it))?;
     if it.job_key.is_empty() {
         return None;
@@ -5745,13 +5758,13 @@ impl AppModel {
         );
         // Note RG: the slot rule reads the plan before the batch, whose own writes then unsettle it. A slot it refuses
         // refuses the whole batch, so none of it is half written.
-        if edits.iter().any(|(k, _)| game_slot_key(k).is_some()) {
-            let paths = edits.iter().filter(|(k, _)| game_slot_key(k).is_some());
-            let mut sources = paths.filter_map(|(_, v)| v.as_ref()?.as_str().map(strip_lead));
+        let slots = edits.iter().filter(|(k, _)| game_slot_key(k).is_some());
+        let paths = slots.filter_map(|(_, v)| v.as_ref()?.as_str().map(strip_lead));
+        let paths: Vec<&str> = paths.filter(|p| !p.is_empty()).collect();
+        if !paths.is_empty() {
+            let follow = |m: &Self, p: &str| m.can_follow(set, m.source_at(p).as_ref());
             let ready = self.slot_write_wait();
-            let ready = ready.and_then(|()| {
-                sources.try_for_each(|p| self.can_follow(set, self.source_at(p).as_ref()))
-            });
+            let ready = ready.and_then(|()| paths.iter().try_for_each(|p| follow(self, p)));
             if let Err(why) = ready {
                 return self.slot_write_refused(why);
             }
@@ -5812,8 +5825,8 @@ impl AppModel {
         self.batch_edit(&format!("Change {key}"), |m| m.set_json_value(set, key, v));
     }
 
-    /// Note RG4: why no `slotN` is written now: which texture a path names, and what a removed one uncovers, is known
-    /// only on the plan of these documents. A plan that is out of date (or failed) with none running is started here,
+    /// Note RG4: why no path is written in a slot now: which texture it names is known only on the plan of these
+    /// documents. A plan that is out of date (or failed) with none running is started here,
     /// or no later try would get through either.
     fn slot_write_wait(&mut self) -> Result<(), String> {
         match self.pick_waits() {
@@ -5852,8 +5865,8 @@ impl AppModel {
 
     /// Note RG4: the one write of a game slot's `slotN`: its string (`""` clears, `None` removes it) and the texture it
     /// follows, as one undo step. A `source` of `None` looks the string up: it follows the texture written there when
-    /// exactly one is, and stays text otherwise. Writing what the slot already follows is no edit. The caller has asked
-    /// `slot_write_wait`. Refused, with nothing written, when the set can't store the texture (`can_follow`).
+    /// exactly one is, and stays text otherwise. Writing what the slot already follows is no edit. For a path the caller
+    /// has asked `slot_write_wait`. Refused, with nothing written, when the set can't store the texture (`can_follow`).
     fn write_slot(
         &mut self,
         set: &str,
@@ -5909,12 +5922,12 @@ impl AppModel {
         };
         let merge = super::history::merge_key(v.as_ref(), format!("{set}:{key}"));
         if let (Some(n), None | Some(Value::String(_))) = (game_slot_key(key), &v) {
-            if !self.batch {
+            let path = v.and_then(|v| v.as_str().map(str::to_string));
+            if !self.batch && path.as_ref().is_some_and(|p| !p.is_empty()) {
                 if let Err(why) = self.slot_write_wait() {
                     return self.slot_write_refused(why);
                 }
             }
-            let path = v.and_then(|v| v.as_str().map(str::to_string));
             if let Err(why) = self.write_slot(set, n, path, None, merge, false) {
                 self.slot_write_refused(why);
             }
@@ -5927,8 +5940,8 @@ impl AppModel {
     }
 
     /// A slot command (spec §4.2). A path is checked first; the reason comes back when it is refused. One step each
-    /// (no merge: F3a Task 8), refused on a locked slot and, by the one rule for slot writes, until the plan is settled
-    /// (Note RG4).
+    /// (no merge: F3a Task 8), refused on a locked slot and, for a path or a link, until the plan is settled (Note RG4;
+    /// `is_plan_wait` knows that reason).
     pub fn set_slot_command(
         &mut self,
         set: &str,
@@ -5949,8 +5962,8 @@ impl AppModel {
             && self.borrow_line(set, slot).is_some()
         {
             self.line_wait()?;
-        } else if !matches!(cmd, SlotCommand::Link(_)) {
-            // A link asks with the menu's own words (`member_game_path`).
+        } else if matches!(cmd, SlotCommand::Path(_)) {
+            // A link asks with the menu's own words (`member_game_path`); a command without a path needs no plan.
             self.slot_write_wait()?;
         }
         let key = format!("slot{slot}");

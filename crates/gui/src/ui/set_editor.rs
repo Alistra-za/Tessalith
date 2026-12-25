@@ -1753,10 +1753,10 @@ fn path_hint(ui: &mut egui::Ui, model: &AppModel, v: &SetView, n: u8, acts: &mut
         ))
         .on_disabled_hover_text(off.as_deref().unwrap_or_default());
     if r.clicked() {
-        acts.push(Act::Slot(MenuAction::SlotLink {
+        acts.push(Act::Slot(MenuAction::UsePath {
             set: v.id.clone(),
             n,
-            item: h.item.clone(),
+            offer: h.clone(),
         }));
     }
 }
