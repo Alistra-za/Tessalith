@@ -402,8 +402,8 @@ fn no_window_edge_strip_in_any_state() {
             h.run();
         }
         assert_eq!(set_tabs(&h), want_tabs, "{name}: the set editor's tabs");
-        // The pin on `set_editor_shown`: with the selection in front it is true in 2D exactly when the tabs are drawn
-        // (it sets the editor's ROWS_MIN floor), and in 3D for the set's view (the 3D settings window).
+        // The pin on `set_editor_shown`: with the selection in front it is true in 2D exactly when the tabs are drawn, and
+        // in 3D for the set's view (the 3D settings window).
         let (m, s) = h.state();
         let now_3d = s.set3d.enabled && sdc_gui::ui::set_preview::wanted(m);
         assert_eq!(now_3d, three_d, "{name}: the 3D view");

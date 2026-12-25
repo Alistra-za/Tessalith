@@ -28,36 +28,6 @@ const PILL_CHROME: f32 = 2.0 * (6.0 + 1.0);
 /// The Textures column's narrowest width: its heading over one tile.
 pub const TEXTURES_MIN: f32 =
     TILE + 2.0 * (TILE_MARGIN + TILE_STROKE) + SCROLL_ALLOWANCE + PANEL_CHROME;
-/// Note HP12: the width one more tile column adds to the Textures column: a tile's outer width and the gap `gap`.
-pub fn tile_step(tile: f32, gap: f32) -> f32 {
-    tile.max(ColumnPrefs::TILE_RANGE.0) + 2.0 * (TILE_MARGIN + TILE_STROKE) + gap
-}
-
-/// Note HP12: the Textures width `max` (outer) rounded up to whole tile columns, when that stays within `cap`. A width
-/// that holds less than one tile, already a whole number of them, or whose next column is past `cap` is returned as it
-/// is: Sets gives its room only for a tile column it buys.
-pub fn round_up_to_tiles(ui: &egui::Ui, tile: f32, max: f32, cap: f32) -> f32 {
-    rounded_width(
-        tile_step(tile, ui.spacing().item_spacing.x),
-        ui.spacing().item_spacing.x,
-        max,
-        cap,
-    )
-}
-
-fn rounded_width(step: f32, gap: f32, max: f32, cap: f32) -> f32 {
-    let fit = (max - PANEL_CHROME - SCROLL_ALLOWANCE + gap) / step;
-    if fit < 1.0 {
-        return max;
-    }
-    let cols = (fit - 1e-3).ceil();
-    let rounded = cols * step - gap + SCROLL_ALLOWANCE + PANEL_CHROME;
-    if rounded <= cap {
-        rounded.max(max)
-    } else {
-        max
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -88,24 +58,6 @@ mod tests {
         assert_eq!(
             sorted_file_names(keys),
             s(&["a_ao.png", "a_ao.png", "B_rough.png", "b_Rough.png"])
-        );
-    }
-
-    /// Review fix: a cap below the next whole column leaves the width as it is (Sets keeps its room).
-    #[test]
-    fn rounding_does_not_take_room_for_a_column_it_cannot_reach() {
-        let (step, gap) = (tile_step(96.0, 8.0), 8.0);
-        let max = TEXTURES_MIN + 0.1 * step; // just over one column
-        let next = TEXTURES_MIN + step;
-        assert_eq!(rounded_width(step, gap, max, next - 1.0), max);
-        assert_eq!(rounded_width(step, gap, max, max), max);
-        assert!((rounded_width(step, gap, max, next) - next).abs() < 0.01);
-        assert!((rounded_width(step, gap, max, next + 50.0) - next).abs() < 0.01);
-        // already whole, or under one tile: unchanged
-        assert_eq!(rounded_width(step, gap, next, next + 50.0), next);
-        assert_eq!(
-            rounded_width(step, gap, TEXTURES_MIN - 5.0, 500.0),
-            TEXTURES_MIN - 5.0
         );
     }
 }
@@ -401,7 +353,7 @@ fn cut_name(name: &str, fits: impl Fn(&str) -> bool) -> String {
     name.to_string()
 }
 
-/// The fitted tile names of one tile width, font and pixel scale; cleared when one of them moves or at `NAMES_MAX`.
+/// The fitted names of one width, font and pixel scale; cleared when one of them moves or at `NAMES_MAX`.
 #[derive(Clone, Default)]
 struct FittedNames {
     stamp: Option<(u32, egui::FontId, u32, u64)>,
@@ -411,8 +363,9 @@ struct FittedNames {
 /// More than the tiles of a screen.
 const NAMES_MAX: usize = 2048;
 
-/// Note RJ5: `cut_name` to `width` in the tile's small font, kept, so a settled frame lays out no candidate.
-fn fit_name(ui: &egui::Ui, name: &str, width: f32) -> Arc<str> {
+/// Note RJ5: `cut_name` to `width` in the small font, kept, so a settled frame lays out no candidate. Each `place` keeps
+/// the names of one width.
+pub(super) fn fit_name(ui: &egui::Ui, place: &str, name: &str, width: f32) -> Arc<str> {
     let font = egui::TextStyle::Small.resolve(ui.style());
     let stamp = (
         width.to_bits(),
@@ -420,7 +373,7 @@ fn fit_name(ui: &egui::Ui, name: &str, width: f32) -> Arc<str> {
         ui.pixels_per_point().to_bits(),
         crate::fonts::generation(ui.ctx()),
     );
-    let id = egui::Id::unique("fitted-tile-names");
+    let id = egui::Id::unique(("fitted-names", place));
     let kept = ui.data_mut(|d| {
         let c = d.get_temp_mut_or_insert_with(id, FittedNames::default);
         if c.stamp.as_ref() != Some(&stamp) || c.names.len() >= NAMES_MAX {
@@ -493,7 +446,7 @@ fn tile(
                         }
                     }
                 }
-                let shown = fit_name(ui, &item.name, size);
+                let shown = fit_name(ui, "tiles", &item.name, size);
                 ui.add(egui::Label::new(egui::RichText::new(&*shown).small()).truncate())
                     .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &item.name));
                 let mut badges = vec![];

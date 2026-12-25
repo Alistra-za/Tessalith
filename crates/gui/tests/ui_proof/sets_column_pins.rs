@@ -8,8 +8,7 @@ use sdc_gui::model::items::{helper_target_text, ItemKind};
 use sdc_gui::model::labels::subtype_name;
 use sdc_gui::model::sets::{self, SlotFill, SlotKind};
 use sdc_gui::model::Selection;
-use sdc_gui::ui::columns::{tile_step, SETS_MIN, TEXTURES_MIN};
-use sdc_gui::ui::set_editor::ROWS_MIN;
+use sdc_gui::ui::columns::SETS_MIN;
 
 #[test]
 fn fill_targets_map_to_the_chip_they_fill() {
@@ -653,113 +652,13 @@ fn narrow_sets(h: &mut crate::app_harness::H) {
     sets_width(h, SETS_MIN);
 }
 
-/// (Sets width, Textures width, "Search sets" box width, centre width) of the last frame.
-fn widths(h: &crate::app_harness::H) -> (f32, f32, f32, f32) {
-    let panel = |id: &str| crate::support::panel(&h.ctx, id);
-    let search = h
-        .query_all_by_role(Role::TextInput)
-        .find(|n| n.accesskit_node().placeholder() == Some("Search sets"))
-        .expect("the Search sets box")
-        .rect()
-        .width();
-    let centre = h
-        .ctx
-        .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("centre-rect")))
-        .expect("the centre rect")
-        .width();
-    (
-        panel("sets").width(),
-        panel("textures").width(),
-        search,
-        centre,
-    )
-}
-
 fn resize_line(w: f32, h: f32) -> String {
     format!(r#"{{"op":"resize","w":{w},"h":{h}}}"#)
 }
 
-/// Note JI5: the editor's floor grew with the slot row's alpha cells, so the narrow windows these pins were drawn at
-/// (900, 1055 and 1100 px under the old 540 floor) move with it: the floor plus what the other columns and chrome
-/// took at that size.
-fn at_floor(others: f32) -> f32 {
-    ROWS_MIN + others
-}
-
-/// The old 1055 px window: the columns yield to the editor.
-fn narrow() -> f32 {
-    at_floor(515.0)
-}
-
-/// The old 900 px window: Textures is at its minimum and Sets keeps its own.
-fn tight() -> f32 {
-    at_floor(360.0)
-}
-
-/// The old 1100 px: from here Textures keeps its width when a set opens.
-fn narrow_limit() -> f32 {
-    at_floor(560.0)
-}
-
-#[test]
-fn opening_a_set_takes_the_editors_room_from_textures_first() {
-    for (w, h_px) in [(1055.0, 770.0), (1400.0, 790.0)] {
-        let resize = resize_line(w, h_px);
-        let (_d, mut h) =
-            crate::replay("demo", &[resize.as_str(), r#"{"op":"settle","frames":6}"#]);
-        let (s0, t0, q0, _) = widths(&h);
-        h.get_by_label("armor/gold").click();
-        crate::app_harness::settle(&mut h, 6);
-        let (s1, t1, q1, c1) = widths(&h);
-        let at = format!(
-            "at {w}x{h_px}: sets {s0}->{s1}, textures {t0}->{t1}, search {q0}->{q1}, centre {c1}"
-        );
-        // Note HP12: rounding Textures up adds less than one tile column, so Sets gives up less than one tile step.
-        let step = tile_step(
-            h.state().model.prefs.tile,
-            h.ctx.global_style().spacing.item_spacing.x,
-        );
-        assert!(
-            s1 >= SETS_MIN - 0.5 && s1 > s0 - step && q1 > q0 - step,
-            "{at}: Sets keeps its room (gives up under {step})"
-        );
-        assert!(c1 >= ROWS_MIN - 1.0, "{at}: the editor keeps its rows");
-        if w < 1100.0 {
-            assert!(
-                t0 - t1 >= 50.0 && t1 >= TEXTURES_MIN - 0.5,
-                "{at}: Textures yields"
-            );
-        } else {
-            assert!((t1 - t0).abs() <= 1.0, "{at}: Textures unchanged");
-        }
-    }
-}
-
-#[test]
-fn a_tight_window_takes_textures_to_its_minimum_before_sets() {
-    // Tight, the card's title is cut away and the card cannot be driven into view, so open it at the narrow size first.
-    let (open, tight) = (resize_line(narrow(), 770.0), resize_line(tight(), 770.0));
-    let (_d, h) = crate::replay(
-        "demo",
-        &[
-            open.as_str(),
-            r#"{"op":"click","at":{"label":"armor/gold"}}"#,
-            tight.as_str(),
-            r#"{"op":"settle","frames":6}"#,
-        ],
-    );
-    let (s, t, _, c) = widths(&h);
-    let at = format!("sets {s}, textures {t}, centre {c}");
-    assert!(
-        (t - TEXTURES_MIN).abs() <= 1.0,
-        "Textures at its minimum: {at}"
-    );
-    assert!(s >= SETS_MIN - 0.5 && c >= ROWS_MIN - 1.0, "{at}");
-}
-
-/// Textures' width at the narrow size with armor/gold open, Sets expanded or (`hide`: hidden / collapsed) not.
+/// Textures' width in a window that squeezes it, with armor/gold open, Sets expanded, hidden or collapsed.
 fn textures_with_gold_open(hidden: bool, collapsed: bool) -> f32 {
-    let resize = resize_line(narrow(), 770.0);
+    let resize = resize_line(760.0, 770.0);
     let before = |h: &mut crate::app_harness::H| {
         let s = &mut h.state_mut().model.settings;
         (s.sets_hidden, s.sets_collapsed) = (hidden, collapsed);
@@ -790,28 +689,6 @@ fn a_hidden_or_collapsed_sets_column_leaves_textures_only_sets_min_of_room() {
             "hidden {hidden} collapsed {collapsed}: Textures {t} vs {open} with Sets open"
         );
     }
-}
-
-#[test]
-fn closing_the_set_gives_textures_its_width_back() {
-    let resize = resize_line(1055.0, 770.0);
-    let (_d, mut h) = crate::replay("demo", &[resize.as_str(), r#"{"op":"settle","frames":6}"#]);
-    let t0 = widths(&h).1;
-    h.get_by_label("armor/gold").click();
-    crate::app_harness::settle(&mut h, 6);
-    assert!(widths(&h).1 < t0 - 50.0, "Textures yielded while open");
-    let key = {
-        let views = sets::views(&h.state().model);
-        let v = views.iter().find(|v| v.id == "armor/gold").unwrap();
-        let Some(SlotFill::Own { item }) = v.slots.get(&SlotKind::Diffuse) else {
-            panic!("armor/gold's colour chip")
-        };
-        item.clone()
-    };
-    h.state_mut().model.select_item(&key);
-    crate::app_harness::settle(&mut h, 6);
-    let t1 = widths(&h).1;
-    assert!((t1 - t0).abs() <= 1.0, "Textures back to {t0}, got {t1}");
 }
 
 /// The open card's rect and the Sets panel's outer rect.
@@ -1599,7 +1476,7 @@ fn the_shader_popup_counts_follow_the_search() {
 /// A filter change starts the list at its top: the old offset showed a set under the "hidden by filter" line (SC3).
 #[test]
 fn a_filter_change_starts_the_list_at_its_top() {
-    for (w, h_px) in [(narrow(), 770.0), (1400.0, 790.0), (narrow(), 400.0)] {
+    for (w, h_px) in [(1055.0, 770.0), (1400.0, 790.0), (1055.0, 400.0)] {
         let resize = resize_line(w, h_px);
         let open = resize_line(w, 790.0);
         let (_d, h) = crate::replay_mid(
@@ -2149,40 +2026,6 @@ fn a_short_title_keeps_its_status_pill_on_the_title_row() {
             title.min.y < pill.max.y && pill.min.y < title.max.y,
             "{w}x{h_px}: the pill {pill:?} shares the title's row {title:?}"
         );
-    }
-}
-
-/// Proof fix (SH4): when an open set takes Textures' room, Textures rounds up to whole tile columns, the extra room
-/// coming from Sets (never below SETS_MIN). At 1055 that is two tiles a row, not one beside a blank strip.
-#[test]
-fn a_shrunk_textures_column_holds_whole_tile_columns() {
-    for (w, h_px) in [(narrow(), 770.0), (1400.0, 790.0)] {
-        let resize = resize_line(w, h_px);
-        let (_d, mut h) =
-            crate::replay("demo", &[resize.as_str(), r#"{"op":"settle","frames":6}"#]);
-        let cols0 = h.state().model.nav.cols;
-        h.get_by_label("armor/gold").click();
-        crate::app_harness::settle(&mut h, 6);
-        let (s, t, _, c) = widths(&h);
-        let cols = h.state().model.nav.cols;
-        let at = format!(
-            "{w}x{h_px}: sets {s}, textures {t}, centre {c}, tiles a row {cols0} -> {cols}"
-        );
-        assert!(s >= SETS_MIN - 0.5 && c >= ROWS_MIN - 1.0, "{at}");
-        if w < narrow_limit() {
-            assert_eq!(cols, 2, "{at}");
-            let step = tile_step(
-                h.state().model.prefs.tile,
-                h.ctx.global_style().spacing.item_spacing.x,
-            );
-            let off = (t - TEXTURES_MIN) % step;
-            assert!(
-                off < 1.0 || step - off < 1.0,
-                "{at}: a whole number of tile columns"
-            );
-        } else {
-            assert_eq!(cols, cols0, "{at}: Textures unchanged");
-        }
     }
 }
 

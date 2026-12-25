@@ -1781,3 +1781,52 @@ pub fn held_edit(
     }
     (partial.unwrap(), full.unwrap())
 }
+
+/// The set of `full_rows`.
+pub const FULL: &str = "architecture/weathered_mountain_rock_face_large01";
+
+/// A PBR set whose slot rows are the widest there are: long file names, a size and an alpha of the diffuse's own, a packed
+/// RMAOS with a fill of its own, a height map borrowed from `architecture/plain`, a pinned slot 8, and `matches` rows
+/// in the Match row (1 to 7).
+pub fn full_rows(dir: &Path, matches: u8) -> AppModel {
+    let files: Vec<String> = ["", "_normal", "_roughness", "_ao"]
+        .iter()
+        .map(|s| format!("{FULL}{s}.png"))
+        .chain(["", "_n", "_p"].map(|s| format!("architecture/plain{s}.png")))
+        .collect();
+    let toml = format!(
+        "[files.\"{FULL}.png\"]\nsubtype = \"pbr_albedo\"\n[files.\"{FULL}_normal.png\"]\nsubtype = \"pbr_normal\"\n"
+    );
+    let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+    let mut m = textures_fixture(dir, &refs, &toml);
+    for id in [FULL, "architecture/plain"] {
+        m.set_shader(id, Some(engine::shader::Shader::Pbr));
+        idle(&mut m);
+    }
+    m.edit_docs("Borrow height", None, true, |_, s| {
+        s.set_borrow(FULL, 4, Some("architecture/plain"))
+    });
+    idle(&mut m);
+    m.set_field(&format!("{FULL}.png"), "resize", serde_json::json!("half"));
+    idle(&mut m);
+    m.set_alpha(&format!("{FULL}.png"), AlphaPolicy::Blend);
+    idle(&mut m);
+    m.set_pack_fill(
+        &format!("{FULL}_rmaos"),
+        engine::config::RawMap::Specular,
+        Some(200),
+    );
+    idle(&mut m);
+    m.set_slot_lock(FULL, 8, true).unwrap();
+    for n in 2..=matches {
+        m.set_json_value(
+            FULL,
+            &format!("match{n}"),
+            Some(serde_json::json!(format!(
+                r"architecture\weathered_mountain_rock_face_large01_{n}"
+            ))),
+        );
+    }
+    idle(&mut m);
+    m
+}

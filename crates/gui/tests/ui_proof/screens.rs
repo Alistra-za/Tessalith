@@ -449,6 +449,8 @@ pub const SCREENS: &[Screen] = &[
         open: |h| {
             model(h).save().expect("saved material editor fixture");
             select_set(h, "architecture/stone/cobble");
+            // The rows on one line, so the walk sees the name box and the tab's body without scrolling.
+            model(h).settings.textures_hidden = true;
         },
         steps: &[],
         act: None,
@@ -510,7 +512,11 @@ pub const SCREENS: &[Screen] = &[
     Screen {
         name: "landscape card",
         fixture: "demo",
-        open: |h| material_tab(h, "pbr/metal", engine::shader::Shader::PbrLandscape),
+        open: |h| {
+            material_tab(h, "pbr/metal", engine::shader::Shader::PbrLandscape);
+            // The rows on one line, so the walk sees the name box and the card's body without scrolling.
+            model(h).settings.textures_hidden = true;
+        },
         steps: &[],
         act: None,
         // a line of the card's body: "PBR Landscape" is also the Sets column's shader value and its card's label, and
