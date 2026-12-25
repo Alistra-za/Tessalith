@@ -191,7 +191,7 @@ fn ctrl_shift_z_with_nothing_to_redo_does_not_undo() {
         .with_size(egui::vec2(400.0, 300.0))
         .build_ui_state(
             |ui, m: &mut AppModel| {
-                sdc_gui::ui::actions::keys(ui.ctx(), m, false);
+                sdc_gui::ui::actions::keys(ui.ctx(), m, false, false);
             },
             with_a_step(d.path()),
         );
@@ -212,7 +212,7 @@ fn ctrl_z_waits_while_a_sets_column_box_is_open() {
         .with_size(egui::vec2(400.0, 300.0))
         .build_ui_state(
             |ui, (m, open): &mut (AppModel, bool)| {
-                sdc_gui::ui::actions::keys(ui.ctx(), m, *open);
+                sdc_gui::ui::actions::keys(ui.ctx(), m, *open, false);
             },
             (with_a_step(d.path()), true),
         );
@@ -274,7 +274,7 @@ fn ctrl_z_and_ctrl_y_work_in_the_meshes_view() {
         .with_size(egui::vec2(400.0, 300.0))
         .build_ui_state(
             |ui, m: &mut AppModel| {
-                sdc_gui::ui::actions::keys(ui.ctx(), m, false);
+                sdc_gui::ui::actions::keys(ui.ctx(), m, false, false);
             },
             with_a_step(d.path()),
         );

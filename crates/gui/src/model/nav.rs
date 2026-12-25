@@ -289,6 +289,20 @@ impl AppModel {
         self.nav.reveal_item = Some(key);
     }
 
+    /// A picture is open over several selected textures (Note RH5).
+    pub fn looks_over_several(&self) -> bool {
+        self.expanded.is_some() && self.in_bulk()
+    }
+
+    /// Left and Right: the tile beside it, or in a look over several textures the picture alone.
+    pub fn side_move(&mut self, step: isize) {
+        if self.looks_over_several() {
+            self.expand_step(step);
+        } else {
+            self.grid_move(step, false);
+        }
+    }
+
     /// Up and Down move by a row of the grid.
     pub fn grid_row_step(&self) -> isize {
         self.nav.cols as isize
@@ -341,7 +355,7 @@ impl AppModel {
         self.nav.cols > 0
     }
 
-    /// Enter or Space in the grid: the expanded preview of the texture the keyboard is on.
+    /// Enter or Space in the grid: Preview on for the texture the keyboard is on.
     pub fn open_active(&mut self) {
         let on = self.keyboard_on().next().map(str::to_string);
         if let Some(k) = on {
@@ -349,7 +363,7 @@ impl AppModel {
         }
     }
 
-    /// Left and Right, or `[` and `]`, in the expanded preview: the previous or next texture in the displayed order.
+    /// `[` and `]` on a picture: the previous or next texture in the displayed order.
     pub fn expand_step(&mut self, step: isize) {
         let Some(cur) = self.expanded.clone() else {
             return;

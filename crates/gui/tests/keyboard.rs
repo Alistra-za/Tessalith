@@ -20,7 +20,7 @@ fn keys_only(m: AppModel) -> Harness<'static, (AppModel, Option<&'static str>)> 
         .with_size(egui::vec2(400.0, 300.0))
         .build_ui_state(
             |ui, (m, fired): &mut (AppModel, Option<&'static str>)| {
-                if let Some(id) = actions::keys(ui.ctx(), m, false) {
+                if let Some(id) = actions::keys(ui.ctx(), m, false, false) {
                     *fired = Some(id);
                 }
             },
@@ -102,7 +102,8 @@ fn every_shortcut_runs_its_action() {
                 m.dialog = None;
                 m.nav.palette = None;
                 m.nav.sheet = false;
-                m.expanded = (a.area == Area::Preview).then(|| "x".to_string());
+                let picture = a.area == Area::Preview || a.id == "close-preview";
+                m.expanded = picture.then(|| "x".to_string());
             }
             // A key of a disabled action does nothing (the palette hides it as well).
             let want = (a.enabled)(&h.state().0).then_some(a.id);
@@ -117,7 +118,7 @@ fn every_shortcut_runs_its_action() {
 #[test]
 fn no_shortcut_fires_from_a_text_field_except_ctrl_k_and_ctrl_s() {
     let mut m = AppModel::placeholder(GuiSettings::default());
-    m.select_item("a");
+    m.expand("a");
     let mut h = Harness::builder()
         .with_context_setup(|ctx| {
             sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
@@ -125,7 +126,7 @@ fn no_shortcut_fires_from_a_text_field_except_ctrl_k_and_ctrl_s() {
         .with_size(egui::vec2(400.0, 300.0))
         .build_ui_state(
             |ui, (m, fired, text): &mut (AppModel, Option<&'static str>, String)| {
-                if let Some(id) = actions::keys(ui.ctx(), m, false) {
+                if let Some(id) = actions::keys(ui.ctx(), m, false, false) {
                     *fired = Some(id);
                 }
                 let r = ui.text_edit_singleline(text).accessible_name("Test field");
@@ -171,6 +172,11 @@ fn no_shortcut_fires_from_a_text_field_except_ctrl_k_and_ctrl_s() {
         h.state().0.selection,
         Selection::Item("a".into()),
         "Esc left the field and did not clear the selection"
+    );
+    assert_eq!(
+        h.state().0.expanded.as_deref(),
+        Some("a"),
+        "nor turn the preview off"
     );
 }
 
@@ -235,13 +241,14 @@ fn grid_arrows_move_in_the_displayed_order_and_shift_extends() {
     assert_eq!(sel(&h), vec![k(8)], "no row below");
     press(&mut h, Modifiers::NONE, Key::Enter);
     assert_eq!(h.state().0.expanded, Some(k(8)), "Enter opens the preview");
-    // Note RH5: in the preview Left and Right step it, as [ and ] do; Up and Down stay the grid's.
-    press(&mut h, Modifiers::NONE, Key::ArrowLeft);
-    assert_eq!(h.state().1, Some("prev-texture"));
-    assert_eq!(h.state().0.expanded, Some(k(6)));
-    assert_eq!(sel(&h), vec![k(6)], "one texture's selection follows");
-    press(&mut h, Modifiers::NONE, Key::ArrowUp);
-    assert_eq!(h.state().0.expanded, Some(k(6)));
+    // Note RA10: the arrows go on moving through the tiles, and the picture follows.
+    for (key, id, to) in [(Key::ArrowLeft, "left", 6), (Key::ArrowUp, "up", 2)] {
+        press(&mut h, Modifiers::NONE, key);
+        assert_eq!(h.state().1, Some(id));
+        assert_eq!(sel(&h), vec![k(to)]);
+        h.state_mut().0.follow_preview();
+        assert_eq!(h.state().0.expanded, Some(k(to)));
+    }
 }
 
 /// Note RH5: a look at one texture of several leaves them selected.
@@ -262,6 +269,8 @@ fn the_preview_keeps_a_multi_selection() {
     let m = &h.state().0;
     assert_eq!(m.expanded, Some(k(4)), "the arrows move the preview");
     assert_eq!(m.selected_items(), two);
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(h.state().1, None, "Down doesn't end the look");
     press(&mut h, Modifiers::NONE, Key::Escape);
     let m = &h.state().0;
     assert_eq!(m.expanded, None);
@@ -623,7 +632,7 @@ fn ctrl_s_in_a_field_saves() {
         .with_size(egui::vec2(400.0, 300.0))
         .build_ui_state(
             |ui, (m, text): &mut (AppModel, String)| {
-                actions::keys(ui.ctx(), m, false);
+                actions::keys(ui.ctx(), m, false, false);
                 let r = ui.text_edit_singleline(text).accessible_name("Test field");
                 if !r.has_focus() {
                     r.request_focus();
@@ -935,15 +944,15 @@ fn a_changed_list_never_moves_the_palettes_highlight_to_another_action() {
             .is_some_and(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
     };
     assert!(clear(&h), "guard: the second row");
-    // The grid's actions go off, and the preview's come, in the frame the Enter arrives in.
-    h.state_mut().expand("landscape/leaf.png");
+    // A docked tool in front: the grid's actions go off in the frame the Enter arrives in.
+    h.state_mut().open_presets();
     h.key_press(Key::Enter);
     h.run();
     h.run();
     assert!(h.state().nav.palette.is_some(), "nothing ran");
     assert_eq!(palette_rows_selected(&h), 0);
     // The rows before the highlighted one change.
-    h.state_mut().collapse();
+    h.state_mut().centre_tab = sdc_gui::model::CentreTab::Selection;
     h.run();
     while palette_row(&h, "Keyboard shortcuts")
         .is_none_or(|n| n.accesskit_node().toggled() != Some(egui::accesskit::Toggled::True))
@@ -951,7 +960,7 @@ fn a_changed_list_never_moves_the_palettes_highlight_to_another_action() {
         h.key_press(Key::ArrowDown);
         h.run();
     }
-    h.state_mut().expand("landscape/leaf.png");
+    h.state_mut().open_presets();
     h.key_press(Key::Enter);
     h.run();
     h.run();

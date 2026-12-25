@@ -264,7 +264,8 @@ pub fn draw_with_scan(
     run_deferred(model);
     model.follow_preview();
     // First, before any widget sees the keys (items 5 and 19).
-    actions::keys(ui.ctx(), model, state.drops.pending.is_some());
+    let mesh = mesh_up(model, &state.set3d);
+    actions::keys(ui.ctx(), model, state.drops.pending.is_some(), mesh);
     // Before the columns get their widths and the new picture is compared below.
     model.follow_preview();
     // The column sets it again if it draws; a hidden or collapsed column leaves Up and Down off.
@@ -334,12 +335,7 @@ pub fn draw_with_scan(
     model.check_card_item();
     // Note RA2: after every click of the columns, so the first frame with a new selection shows it.
     model.follow_preview();
-    let shown = if model.in_bulk() {
-        &Selection::None
-    } else {
-        &model.selection
-    };
-    let three_d = set_preview::mesh_shown(model, &state.set3d, shown);
+    let three_d = mesh_up(model, &state.set3d);
     let c = egui::CentralPanel::default().show(ui, |ui| centre(ui, model, state, three_d));
     ui.set_clip_rect(window_clip);
     ui.ctx()
@@ -366,6 +362,16 @@ pub fn draw_with_scan(
     columns::drag_ghost(ui.ctx(), model, &mut state.thumbs);
     // Note FB7: this view has the centre, so a view opened this frame is already shown.
     model.reveal_centre = false;
+}
+
+/// Whether the centre shows a set on its mesh, for the selection as it is now.
+fn mesh_up(model: &AppModel, s: &crate::model::set_preview::SetPreview) -> bool {
+    let shown = if model.in_bulk() {
+        &Selection::None
+    } else {
+        &model.selection
+    };
+    set_preview::mesh_shown(model, s, shown)
 }
 
 /// Note FC8: runs `f` now, or, while a text field had the focus at this frame's start, ends the edit (the field
@@ -437,8 +443,8 @@ pub(crate) fn accent_height(ui: &egui::Ui) -> f32 {
     2.0 * ui.spacing().interact_size.y
 }
 
-/// The ring a keyboard-focused accent button wears: 2 px in the selection stroke's colour, outside the button, since
-/// the button's own focus stroke is as light as the fill it sits on.
+/// The ring a keyboard-focused accent button or tile wears: 2 px in the selection stroke's colour, outside it, since the
+/// button's own focus stroke is as light as the fill it sits on, and a tile has none.
 pub(crate) fn accent_focus_ring(ui: &egui::Ui, r: &egui::Response) {
     if r.has_focus() {
         ui.painter().rect_stroke(

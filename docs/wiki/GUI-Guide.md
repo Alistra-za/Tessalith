@@ -69,10 +69,10 @@ For Ctrl+A in Textures and Sets, see [Selecting several](GUI-Bulk-and-Rename.md#
 | Textures grid | Shift+Right | Extend the selection to the right |
 | Textures grid | Shift+Up | Extend the selection up a row |
 | Textures grid | Shift+Down | Extend the selection down a row |
-| Textures grid | Enter or Space | Open the expanded preview of the active texture |
-| Preview | Esc | Close the preview |
-| Preview | [ or Left | Previous texture |
-| Preview | ] or Right | Next texture |
+| Textures grid | Enter or Space | Turn the preview on for the selected texture |
+| Textures grid | Esc | Turn the preview off |
+| Preview | [ | Previous texture |
+| Preview | ] | Next texture |
 | Preview | L | Magnifier lens on or off |
 | Preview | T | Tile the picture 3×3 on or off |
 | Preview | 1 | Show RGBA |

@@ -67,6 +67,8 @@ impl Area {
             && self != JsonEditor
             && other != JsonEditor
             && !both(Grid, Sets)
+            && !both(Grid, Preview)
+            && !both(Sets, Preview)
     }
 }
 
@@ -339,14 +341,14 @@ pub static ACTIONS: &[Action] = &[
         "Select the texture to the left",
         Grid,
         &[key(Key::ArrowLeft)],
-        |m, _| m.grid_move(-1, false),
+        |m, _| m.side_move(-1),
     )),
     unlisted(a(
         "right",
         "Select the texture to the right",
         Grid,
         &[key(Key::ArrowRight)],
-        |m, _| m.grid_move(1, false),
+        |m, _| m.side_move(1),
     )),
     when(
         unlisted(a(
@@ -356,7 +358,7 @@ pub static ACTIONS: &[Action] = &[
             &[key(Key::ArrowUp)],
             |m, _| m.row_move(false),
         )),
-        AppModel::can_step_rows,
+        |m| m.can_step_rows() && !m.looks_over_several(),
     ),
     when(
         unlisted(a(
@@ -366,7 +368,7 @@ pub static ACTIONS: &[Action] = &[
             &[key(Key::ArrowDown)],
             |m, _| m.row_move(true),
         )),
-        AppModel::can_step_rows,
+        |m| m.can_step_rows() && !m.looks_over_several(),
     ),
     unlisted(a(
         "extend-left",
@@ -405,33 +407,37 @@ pub static ACTIONS: &[Action] = &[
     when(
         a(
             "open-preview",
-            "Open the expanded preview of the active texture",
+            "Turn the preview on for the selected texture",
             Grid,
             &[key(Key::Enter), key(Key::Space)],
             |m, _| m.open_active(),
         ),
-        |m| matches!(m.selection, crate::model::Selection::Item(_)),
+        |m| matches!(m.selection, crate::model::Selection::Item(_)) && m.expanded.is_none(),
+    ),
+    // `keys` also runs it on a mesh. The palette has `set-3d`.
+    when(
+        unlisted(a(
+            CLOSE_PREVIEW,
+            "Turn the preview off",
+            Grid,
+            &[key(Key::Escape)],
+            |m, _| m.collapse(),
+        )),
+        |m| m.expanded.is_some(),
     ),
     // Preview
-    a(
-        "close-preview",
-        "Close the preview",
-        Preview,
-        &[key(Key::Escape)],
-        |m, _| m.collapse(),
-    ),
     a(
         "prev-texture",
         "Previous texture",
         Preview,
-        &[key(Key::OpenBracket), key(Key::ArrowLeft)],
+        &[key(Key::OpenBracket)],
         |m, _| m.expand_step(-1),
     ),
     a(
         "next-texture",
         "Next texture",
         Preview,
-        &[key(Key::CloseBracket), key(Key::ArrowRight)],
+        &[key(Key::CloseBracket)],
         |m, _| m.expand_step(1),
     ),
     a(
@@ -580,6 +586,9 @@ pub static ACTIONS: &[Action] = &[
 /// The palette's own id: the one key that works from a text field.
 pub const PALETTE: &str = "palette";
 
+/// Esc on a picture or a mesh: it works wherever the focus is, but for a text field (Note RA10).
+const CLOSE_PREVIEW: &str = "close-preview";
+
 /// An action by id.
 pub fn action(id: &str) -> Option<&'static Action> {
     actions().iter().find(|a| a.id == id)
@@ -637,9 +646,7 @@ fn live(area: Area, model: &AppModel, meshes_view: bool) -> bool {
         Area::Global => true,
         // Note FB7: a docked Presets or JSON tab in front owns the keys; the Selection under it stays put.
         Area::Grid | Area::Sets => {
-            !meshes_view
-                && model.expanded.is_none()
-                && model.centre_front() == crate::model::CentreTab::Selection
+            !meshes_view && model.centre_front() == crate::model::CentreTab::Selection
         }
         Area::Preview => {
             !meshes_view
@@ -650,8 +657,13 @@ fn live(area: Area, model: &AppModel, meshes_view: bool) -> bool {
     }
 }
 
+/// `(a widget had the focus, a text field had it)` when `keys` last ran.
 fn focus_id() -> egui::Id {
     egui::Id::unique("sdc-keys-focus")
+}
+
+fn focus_record(ctx: &egui::Context) -> (bool, bool) {
+    ctx.data(|d| d.get_temp(focus_id())).unwrap_or_default()
 }
 
 /// Note FC14: a text field has the keyboard focus (not any focused widget: a Problems row takes focus too). Save and
@@ -663,8 +675,7 @@ pub(crate) fn text_field_focused(ctx: &egui::Context) -> bool {
 
 /// Whether a widget had the keyboard focus when this frame's `keys` ran (its start).
 pub(crate) fn focused_at_start(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<bool>(focus_id()))
-        .unwrap_or(false)
+    focus_record(ctx).0
 }
 
 /// Run action `id` (the palette's pick).
@@ -707,16 +718,22 @@ fn dispatch(a: &Action, model: &mut AppModel, ctx: &egui::Context) -> Option<&'s
 /// reach a focused text field (egui's Ctrl+K deletes to the end of the line), and a key that runs an action is
 /// consumed so no widget acts on it too. Nothing fires while a dialog, a modal, a popup or a sets-column box
 /// (`set_modal`) is open, and only Ctrl+K and Ctrl+S while a widget has the keyboard focus (Task 2's guard; Ctrl+S
-/// commits the field first, Note FC8). Returns the id of the action that ran.
-pub fn keys(ctx: &egui::Context, model: &mut AppModel, set_modal: bool) -> Option<&'static str> {
+/// commits the field first, Note FC8), and Esc while that widget is no text field (Note RA10). `mesh`: the centre shows a
+/// set on its mesh. Returns the id of the action that ran.
+pub fn keys(
+    ctx: &egui::Context,
+    model: &mut AppModel,
+    set_modal: bool,
+    mesh: bool,
+) -> Option<&'static str> {
     super::run_deferred(model);
     // egui drops the focus on Esc before any widget runs, so a field focused at the last frame's start still owns
     // this frame's Esc (it only leaves the field).
-    let seen = focus_id();
-    let focused = ctx.egui_wants_keyboard_input();
-    let before = ctx.data(|d| d.get_temp::<bool>(seen)).unwrap_or(false);
-    ctx.data_mut(|d| d.insert_temp(seen, focused));
-    let text = focused || (before && ctx.input(|i| i.key_pressed(Key::Escape)));
+    let (focused, field) = (ctx.egui_wants_keyboard_input(), text_field_focused(ctx));
+    let before = focus_record(ctx);
+    ctx.data_mut(|d| d.insert_temp(focus_id(), (focused, field)));
+    let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+    let (text, in_field) = (focused || before.0 && esc, field || before.1 && esc);
     let blocked = set_modal
         || model.dialog.is_some()
         || egui::Popup::is_any_open(ctx)
@@ -727,7 +744,7 @@ pub fn keys(ctx: &egui::Context, model: &mut AppModel, set_modal: bool) -> Optio
     }
     // Note FC8 (supersedes AG23 and AG32's refusal): Ctrl+S in a text field ends the edit, which commits on its focus
     // loss this frame, and saves next frame if that left anything unsaved.
-    if text_field_focused(ctx) {
+    if field {
         let save = action("save").map_or(&[][..], |a| a.keys);
         if save
             .iter()
@@ -753,10 +770,13 @@ pub fn keys(ctx: &egui::Context, model: &mut AppModel, set_modal: bool) -> Optio
                 && !a.keys.is_empty()
                 && live(a.area, model, meshes)
                 && !(archives && off_in_archives(a))
-                && (!text || a.id == PALETTE || a.id == "save")
+                && (!text
+                    || a.id == PALETTE
+                    || a.id == "save"
+                    || a.id == CLOSE_PREVIEW && !in_field)
         })
         .flat_map(|a| {
-            let on = enabled(a, model, ctx);
+            let on = enabled(a, model, ctx) || mesh && a.id == CLOSE_PREVIEW;
             a.keys.iter().map(move |s| (a, *s, on))
         })
         .collect();
@@ -894,6 +914,7 @@ fn why_off(id: &str, model: &AppModel) -> String {
         "undo" => "nothing to undo".into(),
         "redo" => "nothing to redo".into(),
         "save" => "nothing to save".into(),
+        "open-preview" if model.expanded.is_some() => "it is on".into(),
         "open-preview" => "select a texture first".into(),
         "open" => crate::model::picker::BUSY_HOVER.into(),
         "json-editor" => super::header::shows_json_editor(model)

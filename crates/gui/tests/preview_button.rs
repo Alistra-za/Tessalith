@@ -125,11 +125,15 @@ fn without_a_graphics_device_a_set_shows_its_slots() {
     );
 }
 
-/// Clicks `set`'s card, beside its pictures, and stops at the first frame with the new selection. `focused`: a text field
-/// has the focus, so the click waits a frame.
+/// `set`'s card, beside its pictures.
+fn beside(h: &H, set: &str) -> egui::Pos2 {
+    card(h, set).left_top() + egui::vec2(30.0, 6.0)
+}
+
+/// Clicks at `at` and stops at the first frame with the new selection. `focused`: a text field has the focus, so the
+/// click waits a frame.
 #[track_caller]
-fn first_frame_after_a_click(h: &mut H, set: &str, focused: bool) {
-    let at = card(h, set).left_top() + egui::vec2(30.0, 6.0);
+fn first_frame_after_a_click(h: &mut H, at: egui::Pos2, focused: bool) {
     let before = h.state().0.selection.clone();
     if focused {
         h.get_by_role_and_label(Role::TextInput, "Search sets")
@@ -164,7 +168,8 @@ fn the_centre_changes_in_the_frame_of_the_click() {
         m.clear_selection();
         m.settings.set_view_3d = true;
         let mut h = harness(m, 1400.0);
-        first_frame_after_a_click(&mut h, ROCK, focused);
+        let at = beside(&h, ROCK);
+        first_frame_after_a_click(&mut h, at, focused);
         assert!(
             mesh_up(&h) && !slot_rows(&h),
             "focused {focused}: the first frame with the set shows its mesh"
@@ -932,12 +937,26 @@ fn from_a_picture_to_a_set_in_one_frame() {
         assert_eq!(old.as_deref(), Some(ROCK), "premise: another set's mesh");
         click_tile(&mut h, DIFFUSE);
         assert_picture(&h, DIFFUSE);
-        first_frame_after_a_click(&mut h, LEAF, focused);
+        let at = beside(&h, LEAF);
+        first_frame_after_a_click(&mut h, at, focused);
         assert!(!picture_up(&h) && !slot_rows(&h), "focused {focused}");
         assert!(h.query_by_label(PREPARING).is_some(), "focused {focused}");
         assert!(h.query_by_label(FRAME_LABEL).is_none(), "the old mesh");
         rest(&mut h);
         assert_set_on_mesh(&h, LEAF);
+    }
+}
+
+/// The other way round: never the texture's full settings or the old mesh first.
+#[test]
+fn from_a_set_to_a_picture_in_one_frame() {
+    for focused in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = harness(on_mesh(d.path(), false), 1400.0);
+        assert_set_on_mesh(&h, ROCK);
+        let at = tile(&h, DIFFUSE).rect().center();
+        first_frame_after_a_click(&mut h, at, focused);
+        assert_picture(&h, DIFFUSE);
     }
 }
 
@@ -1212,4 +1231,427 @@ fn an_idle_frame_opens_nothing() {
     }
     assert_eq!(h.state().0.view.mip, 2);
     assert!(std::sync::Arc::ptr_eq(&before, &result(&h)));
+}
+
+// ---- the keys while Preview is on ----
+
+/// The tile of `key` clicked, with Preview on or off.
+fn on_tile(dir: &std::path::Path, on: bool, key: &str) -> H {
+    let mut m = on_mesh(dir, false);
+    m.set_preview_on(on);
+    let mut h = harness(m, 1400.0);
+    click_tile(&mut h, key);
+    // The picture's mips are known when its source has been read.
+    idle(&mut h.state_mut().0);
+    h.run_steps(2);
+    h
+}
+
+/// The tiles as the grid shows them, and how many are in a row.
+fn grid(h: &H) -> (Vec<String>, usize) {
+    let m = &h.state().0;
+    let shown = m.visible_items();
+    let keys = shown.iter().map(|&i| m.items[i].key.clone()).collect();
+    (keys, m.nav.cols)
+}
+
+fn press(h: &mut H, mods: egui::Modifiers, key: egui::Key) {
+    h.key_press_modifiers(mods, key);
+    rest(h);
+}
+
+/// The first tile, or the last for a key that goes back; the grid has more than one row.
+fn start_for(h: &H, back: bool) -> (Vec<String>, usize, usize) {
+    let (keys, cols) = grid(h);
+    assert!(cols >= 2 && keys.len() > cols, "premise: {cols} a row");
+    let at = if back { keys.len() - 1 } else { 0 };
+    (keys, cols, at)
+}
+
+/// `key` moves by one tile, or by a row.
+#[track_caller]
+fn moves(key: egui::Key, back: bool, row: bool) {
+    for on in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = on_tile(d.path(), on, DIFFUSE);
+        let (keys, cols, at) = start_for(&h, back);
+        click_tile(&mut h, &keys[at]);
+        press(&mut h, egui::Modifiers::NONE, key);
+        let by = if row { cols } else { 1 };
+        let to = if back { at - by } else { at + by };
+        if on {
+            assert_picture(&h, &keys[to]);
+        } else {
+            assert_settings_only(&h, &keys[to]);
+        }
+    }
+}
+
+#[test]
+fn left_moves_to_the_tile_and_its_picture() {
+    moves(egui::Key::ArrowLeft, true, false);
+}
+
+#[test]
+fn right_moves_to_the_tile_and_its_picture() {
+    moves(egui::Key::ArrowRight, false, false);
+}
+
+#[test]
+fn up_moves_to_the_tile_and_its_picture() {
+    moves(egui::Key::ArrowUp, true, true);
+}
+
+#[test]
+fn down_moves_to_the_tile_and_its_picture() {
+    moves(egui::Key::ArrowDown, false, true);
+}
+
+/// Shift with `key` selects the range; `then`, alone, goes on from its far end to one picture.
+#[track_caller]
+fn extends(key: egui::Key, back: bool, row: bool, then: egui::Key) {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = on_tile(d.path(), true, DIFFUSE);
+    let (keys, cols, at) = start_for(&h, back);
+    click_tile(&mut h, &keys[at]);
+    assert_picture(&h, &keys[at]);
+    press(&mut h, egui::Modifiers::SHIFT, key);
+    let by = if row { cols } else { 1 };
+    let to = if back { at - by } else { at + by };
+    let range = &keys[at.min(to)..=at.max(to)];
+    let m = &h.state().0;
+    assert_eq!(m.selected_items(), range);
+    assert!(m.settings.set_view_3d && m.expanded.is_none() && !picture_up(&h));
+    let title = format!("{} textures selected", range.len());
+    assert!(h.query_by_label(&title).is_some());
+    press(&mut h, egui::Modifiers::NONE, then);
+    let next = if then == egui::Key::ArrowLeft {
+        to - 1
+    } else {
+        to + 1
+    };
+    assert_picture(&h, &keys[next]);
+}
+
+#[test]
+fn shift_left_extends() {
+    extends(egui::Key::ArrowLeft, true, false, egui::Key::ArrowLeft);
+}
+
+#[test]
+fn shift_right_extends() {
+    extends(egui::Key::ArrowRight, false, false, egui::Key::ArrowRight);
+}
+
+#[test]
+fn shift_up_extends() {
+    extends(egui::Key::ArrowUp, true, true, egui::Key::ArrowRight);
+}
+
+#[test]
+fn shift_down_extends() {
+    extends(egui::Key::ArrowDown, false, true, egui::Key::ArrowLeft);
+}
+
+#[test]
+fn ctrl_a_selects_all_visible() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = on_tile(d.path(), true, DIFFUSE);
+    let (keys, _) = grid(&h);
+    press(&mut h, egui::Modifiers::COMMAND, egui::Key::A);
+    let m = &h.state().0;
+    assert_eq!(m.selected_items(), keys);
+    assert!(m.settings.set_view_3d && !picture_up(&h));
+    let title = format!("{} textures selected", keys.len());
+    assert!(h.query_by_label(&title).is_some());
+}
+
+#[test]
+fn f2_opens_rename_for_the_texture() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = on_tile(d.path(), true, DIFFUSE);
+    press(&mut h, egui::Modifiers::NONE, egui::Key::F2);
+    match &h.state().0.dialog {
+        Some(sdc_gui::model::Dialog::Rename(r)) => assert_eq!(r.keys, [DIFFUSE]),
+        _ => panic!("no rename dialog"),
+    }
+}
+
+/// Tab until the focus is on the widget over `at`.
+fn tab_to(h: &mut H, at: egui::Pos2) {
+    for _ in 0..120 {
+        let focused = h.ctx.memory(|m| m.focused());
+        if focused
+            .and_then(|id| h.ctx.read_response(id))
+            .is_some_and(|r| r.rect.contains(at))
+        {
+            return;
+        }
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+    }
+    panic!("Tab never reached {at:?}");
+}
+
+#[track_caller]
+fn turns_preview_on(key: egui::Key) {
+    const NONE: egui::Modifiers = egui::Modifiers::NONE;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = on_tile(d.path(), false, DIFFUSE);
+    press(&mut h, NONE, key);
+    assert_picture(&h, DIFFUSE);
+    // On an open picture it changes nothing.
+    let view = &mut h.state_mut().0.view;
+    (view.mip, view.zoom) = (2, 3.0);
+    press(&mut h, NONE, key);
+    assert_picture(&h, DIFFUSE);
+    let view = &h.state().0.view;
+    assert_eq!((view.mip, view.zoom), (2, 3.0));
+
+    // A tile, then a helper's row, that has the focus while another texture is selected.
+    let helper = "landscape/rock01_ao.png";
+    for item in [DIFFUSE, helper] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = on_tile(d.path(), false, LEAF_PNG);
+        if item == helper {
+            h.get_by_label_contains("Helper rock01_ao.png").focus();
+            h.run_steps(2);
+        } else {
+            let at = tile(&h, item).rect().center();
+            tab_to(&mut h, at);
+            let ring = h.ctx.global_style().visuals.selection.stroke.color;
+            assert!(
+                shapes(&h).iter().any(|s| matches!(s, egui::Shape::Rect(r)
+                    if r.stroke == egui::Stroke::new(2.0, ring) && r.rect.contains(at))),
+                "the focus shows"
+            );
+        }
+        assert_settings_only(&h, LEAF_PNG);
+        press(&mut h, NONE, key);
+        assert_picture(&h, item);
+    }
+
+    // With Shift it is a Shift click.
+    let d = tempfile::tempdir().unwrap();
+    let mut h = on_tile(d.path(), false, LEAF_PNG);
+    let at = tile(&h, DIFFUSE).rect().center();
+    tab_to(&mut h, at);
+    press(&mut h, egui::Modifiers::SHIFT, key);
+    assert!(h.state().0.in_bulk() && h.state().0.expanded.is_none());
+
+    // Over several selected textures it is a look (Note RH5).
+    let d = tempfile::tempdir().unwrap();
+    let mut h = on_tile(d.path(), false, LEAF_PNG);
+    tile(&h, ODD_PNG).click_modifiers(CTRL);
+    rest(&mut h);
+    let at = tile(&h, DIFFUSE).rect().center();
+    tab_to(&mut h, at);
+    press(&mut h, NONE, key);
+    let m = &h.state().0;
+    assert_eq!(m.selected_items(), [LEAF_PNG, ODD_PNG]);
+    assert_eq!(m.expanded.as_deref(), Some(DIFFUSE));
+    assert!(!m.settings.set_view_3d);
+
+    // A picture on a card still opens its set.
+    let d = tempfile::tempdir().unwrap();
+    let mut h = on_tile(d.path(), true, LEAF_PNG);
+    let at = chip(&h, ROCK, "D").rect().center();
+    tab_to(&mut h, at);
+    press(&mut h, NONE, key);
+    assert_set_on_mesh(&h, ROCK);
+}
+
+#[test]
+fn enter_turns_preview_on() {
+    turns_preview_on(egui::Key::Enter);
+}
+
+#[test]
+fn space_turns_preview_on() {
+    turns_preview_on(egui::Key::Space);
+}
+
+/// On a picture after a click on its tile: `esc_turns_it_off_for_the_next_texture_too`.
+#[test]
+fn esc_turns_preview_off() {
+    const NONE: egui::Modifiers = egui::Modifiers::NONE;
+    let focus = |h: &mut H, name: &str| {
+        h.get_by_label(name).focus();
+        h.run_steps(2);
+        assert!(h.get_by_label(name).is_focused(), "premise: {name}");
+    };
+    // After a click in the picture, and with the focus on a button of it.
+    for button_focused in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = on_tile(d.path(), true, DIFFUSE);
+        if button_focused {
+            focus(&mut h, "1:1");
+        } else {
+            let label = h.get_by_label_contains("Not encoded").rect();
+            click_at(&mut h, label.center() + egui::vec2(0.0, 100.0));
+        }
+        assert_picture(&h, DIFFUSE);
+        press(&mut h, NONE, egui::Key::Escape);
+        assert_settings_only(&h, DIFFUSE);
+    }
+    // From the mesh.
+    for button_focused in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (m, toml) = saving(d.path());
+        let mut h = harness(m, 1400.0);
+        assert_set_on_mesh(&h, ROCK);
+        if button_focused {
+            focus(&mut h, SETTINGS_BUTTON);
+        }
+        press(&mut h, NONE, egui::Key::Escape);
+        assert!(slot_rows(&h) && !mesh_up(&h), "focus {button_focused}");
+        assert!(!saved_on(&toml));
+        assert_eq!(h.state().0.resolved_selection().view().unwrap().id, ROCK);
+    }
+    // A set's slots without a graphics device: there is nothing to turn off.
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, toml) = saving(d.path());
+    m.gpu_available = false;
+    let mut h = harness(m, 1400.0);
+    assert!(slot_rows(&h));
+    press(&mut h, NONE, egui::Key::Escape);
+    assert!(slot_rows(&h) && saved_on(&toml));
+}
+
+/// The click waits a frame for the focused button, and Esc comes in the frame that runs it: it finds no mesh any more.
+#[test]
+fn esc_after_a_deferred_ctrl_click() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, toml) = saving(d.path());
+    let mut h = harness(m, 1400.0);
+    let at = chip(&h, LEAF, "D").rect().center();
+    h.hover_at(at);
+    h.get_by_label(SETTINGS_BUTTON).focus();
+    h.run_steps(2);
+    let events = &mut h.input_mut().events;
+    events.push(egui::Event::ModifiersChanged(CTRL));
+    for pressed in [true, false] {
+        events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: CTRL,
+        });
+    }
+    h.step();
+    assert_eq!(h.state().0.after_commit.len(), 1, "premise: it waits");
+    let events = &mut h.input_mut().events;
+    events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    assert_eq!(h.state().0.selected_sets().len(), 2);
+    assert!(h.query_by_label("2 sets selected").is_some());
+    assert!(h.state().0.settings.set_view_3d && saved_on(&toml));
+}
+
+#[test]
+fn esc_belongs_to_the_field_menu_or_dialog_first() {
+    const NONE: egui::Modifiers = egui::Modifiers::NONE;
+    let search = |h: &mut H| {
+        h.get_by_role_and_label(Role::TextInput, "Search textures")
+            .click();
+        rest(h);
+        assert!(h.ctx.egui_wants_keyboard_input(), "premise: a field");
+    };
+    let list = |h: &mut H| {
+        let strip = panel(&h.ctx, "preview-settings");
+        h.query_all_by_role(Role::ComboBox)
+            .find(|n| strip.contains(n.rect().center()))
+            .expect("a list beside the picture")
+            .click();
+        rest(h);
+        assert!(egui::Popup::is_any_open(&h.ctx), "premise: a list");
+    };
+    let dialog = |h: &mut H| {
+        h.state_mut().0.dialog = Some(sdc_gui::model::Dialog::Error("Boom".into()));
+        rest(h);
+    };
+    let first: [&dyn Fn(&mut H); 3] = [&search, &list, &dialog];
+    for (n, open) in first.into_iter().enumerate() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = on_tile(d.path(), true, DIFFUSE);
+        open(&mut h);
+        press(&mut h, NONE, egui::Key::Escape);
+        assert_picture(&h, DIFFUSE);
+        assert!(!h.ctx.egui_wants_keyboard_input(), "{n}: the field is left");
+        assert!(!egui::Popup::is_any_open(&h.ctx), "{n}");
+        assert!(h.state().0.dialog.is_none(), "{n}");
+        press(&mut h, NONE, egui::Key::Escape);
+        assert_settings_only(&h, DIFFUSE);
+    }
+}
+
+#[test]
+fn the_picture_keys_still_work() {
+    use egui::Key;
+    use sdc_gui::model::view::Channel;
+    const NONE: egui::Modifiers = egui::Modifiers::NONE;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = on_tile(d.path(), true, DIFFUSE);
+    let (keys, _) = grid(&h);
+    let at = keys.iter().position(|k| k == DIFFUSE).unwrap();
+    press(&mut h, NONE, Key::OpenBracket);
+    assert_picture(&h, &keys[at - 1]);
+    press(&mut h, NONE, Key::CloseBracket);
+    assert_picture(&h, DIFFUSE);
+    idle(&mut h.state_mut().0);
+    h.run_steps(2);
+    let view = |h: &H| h.state().0.view.clone();
+    assert!(!view(&h).lens && !view(&h).tile);
+    press(&mut h, NONE, Key::L);
+    press(&mut h, NONE, Key::T);
+    assert!(view(&h).lens && view(&h).tile);
+    for (key, channel) in [
+        (Key::Num2, Channel::R),
+        (Key::Num3, Channel::G),
+        (Key::Num4, Channel::B),
+        (Key::Num5, Channel::A),
+        (Key::Num6, Channel::AlphaMask),
+        (Key::Num1, Channel::Rgba),
+    ] {
+        press(&mut h, NONE, key);
+        assert_eq!(view(&h).channel, channel, "{key:?}");
+    }
+    press(&mut h, NONE, Key::PageDown);
+    assert_eq!(view(&h).mip, 1);
+    press(&mut h, NONE, Key::PageUp);
+    assert_eq!(view(&h).mip, 0);
+    assert_picture(&h, DIFFUSE);
+}
+
+#[test]
+fn a_text_field_keeps_its_keys() {
+    use egui::Key;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = on_tile(d.path(), true, DIFFUSE);
+    h.get_by_role_and_label(Role::TextInput, "Search textures")
+        .click();
+    rest(&mut h);
+    let none = egui::Modifiers::NONE;
+    for (mods, key) in [
+        (none, Key::ArrowLeft),
+        (none, Key::ArrowRight),
+        (none, Key::ArrowUp),
+        (none, Key::ArrowDown),
+        (egui::Modifiers::SHIFT, Key::ArrowLeft),
+        (egui::Modifiers::COMMAND, Key::A),
+        (none, Key::F2),
+        (none, Key::Enter),
+    ] {
+        assert!(h.ctx.egui_wants_keyboard_input(), "before {key:?}");
+        press(&mut h, mods, key);
+        assert_picture(&h, DIFFUSE);
+        assert!(h.state().0.dialog.is_none(), "{key:?}");
+    }
 }
