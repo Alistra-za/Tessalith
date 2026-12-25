@@ -1750,3 +1750,19 @@ fn inspect_never_shows_its_temporary_folder() {
     );
     assert!(!t.contains("sdc-inspect-"), "{t}");
 }
+
+/// Note PY: green under the other packed output's name is refused with its reason, though the list's roughness lands.
+#[test]
+fn inspect_says_why_a_fixed_green_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    for (f, v) in [("x", 120), ("x_roughness", 90), ("x_ao", 200)] {
+        png(d.path(), &format!("mod/textures/a/{f}.png"), [v; 3]);
+    }
+    let entry = b"[files.\"textures/a/x_roughness\"]\nhelper.fills = [\"rmaos.r\", \"rmaos.g\"]\n";
+    write(d.path(), "mod/sdc.toml", entry);
+    let skin = ["--set", "set:textures/a/x.shader=advanced_skin"];
+    let t = inspected(d.path(), &[&["mod"], &HIGH[..], &skin].concat(), 0);
+    let want = "helper x_roughness.png: rmaos.g not filled: the set packs _rfaos, whose G is fuzz, not metallic; use rfaos.g for fuzz, or set the packing recipe to rmaos for metallic\n";
+    assert!(t.starts_with(want), "{t}");
+    assert_eq!(t.matches("not filled").count(), 1, "{t}");
+}

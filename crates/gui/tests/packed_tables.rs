@@ -661,7 +661,7 @@ fn the_format_cleanup_leaves_another_textures_format_alone() {
 }
 
 /// Makes `edit` and lands its fast re-plan alone; the full plan's results stay held back until `hold_plan_results` goes.
-fn fast_only(m: &mut AppModel, edit: impl FnOnce(&mut AppModel)) {
+pub(crate) fn fast_only(m: &mut AppModel, edit: impl FnOnce(&mut AppModel)) {
     m.hold_plan_results = true;
     edit(m);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -1287,18 +1287,18 @@ pub(crate) fn typed(st: &str, more: &str) -> String {
     format!("[files.\"pbr/zinc.png\"]\nsubtype = \"{st}\"\n{more}")
 }
 
-/// The requested fills of the set's helpers cannot start the other recipe, so the engine keeps the one there is. Catches
-/// fills moved to an output that is never built, in both directions, with the hand-set list in one table or two.
+/// The set's one map fills green, which is another map in the other output (Note PY), so the engine keeps the recipe.
+/// Catches fills moved to an output that is never built, in both directions, with the hand-set list in one table or two.
 #[test]
 fn a_type_change_leaves_the_fills_of_a_recipe_it_cannot_change() {
     let two = "[files.\"pbr/zinc_roughness\"]\nhelper.fills = [\"rmaos.r\", \"rfaos.r\"]\n";
     for (st, to, key, own, recipe) in [
-        ("pbr_albedo", Subtype::SkinAlbedo, RMAOS, "rmaos.r", ""),
+        ("pbr_albedo", Subtype::SkinAlbedo, RMAOS, "rmaos.g", ""),
         (
             "skin_albedo",
             Subtype::PbrAlbedo,
             RFAOS,
-            "rfaos.r",
+            "rfaos.g",
             "packing.recipe = \"rfaos\"\n",
         ),
     ] {
@@ -2236,4 +2236,147 @@ fn loose_and_plain_packed_textures_keep_their_tables() {
     m.reset_all_settings(&[IRON.to_string()]);
     idle(&mut m);
     assert_eq!(text(&m), before);
+}
+
+/// The file that feeds the landed channel `ch` of the packed output `key`.
+fn source(m: &AppModel, key: &str, ch: usize) -> Option<String> {
+    let job = m.item(key).and_then(|i| i.job.as_ref())?;
+    match &job.pack.as_ref()?.channels[ch] {
+        engine::pack::ChannelSource::Source { path, .. } => {
+            Some(path.file_name()?.to_string_lossy().into_owned())
+        }
+        _ => None,
+    }
+}
+
+const ROUGH: &str = "zinc_roughness.png";
+
+/// Note PY: a roughness fixed under either name starts either recipe, so a type change takes the output and its AO value
+/// along, from the row, in bulk and by Copy settings, and the list itself is not rewritten. Where the other output's name
+/// is a file's too, the change is refused whole. Catches the recipe judged by the target's name.
+#[test]
+fn a_type_change_takes_a_roughness_fixed_under_either_name() {
+    let copy: Retype = |m, _| {
+        m.apply_copy_settings(WALL, &[ZINC.to_string()], &["subtype".to_string()]);
+        idle(m);
+    };
+    let ways = || TYPE_PATHS.into_iter().chain([("copy", copy)]);
+    let mut failed = vec![];
+    for (st, to, key, new, recipe) in [
+        (Subtype::PbrAlbedo, Subtype::SkinAlbedo, RMAOS, RFAOS, ""),
+        (
+            Subtype::SkinAlbedo,
+            Subtype::PbrAlbedo,
+            RFAOS,
+            RMAOS,
+            "packing.recipe = \"rfaos\"\n",
+        ),
+    ] {
+        for list in ["rmaos.r", "rfaos.r"] {
+            let more = typed(
+                json!(st).as_str().unwrap(),
+                &format!("[files.\"pbr/{ROUGH}\"]\nhelper.fills = [\"{list}\"]\n[files.\"{key}.png\"]\n{recipe}packing.fill.ao = 40\n"),
+            );
+            let other = if key == RMAOS { "rfaos" } else { "rmaos" };
+            let taken = format!(
+                "[inputs.\"pbr/zinc_{other}.tga\"]\nas = \"pbr/copper_{other}.tga\"\n{more}"
+            );
+            for ((way, change), refused) in ways().flat_map(|w| [(w, false), (w, true)]) {
+                let what = format!("{way}, {key}, {list}, refused {refused}");
+                let d = tempfile::tempdir().unwrap();
+                let file = format!("{other}.tga");
+                let ends = [ROUGH.trim_start_matches("zinc_"), &file];
+                let mut m = if refused {
+                    zinc_of(d.path(), &ends, &taken)
+                } else {
+                    zinc_of(d.path(), &ends[..1], &more)
+                };
+                m.set_field(WALL, "subtype", json!(to));
+                idle(&mut m);
+                let held = |m: &AppModel, k: &str| (source(m, k, 0), code(m, k, 2));
+                let want = (Some(ROUGH.to_string()), Some(40));
+                assert_eq!(held(&m, key), want, "premise: {what}");
+                let (before, steps) = (text(&m), m.history.undo.len());
+                change(&mut m, to);
+                let landed = if refused { key } else { new };
+                let gone = if refused { new } else { key };
+                if held(&m, landed) != want || m.item(gone).is_some() {
+                    failed.push(format!("{what}:\n{}", text(&m)));
+                }
+                if refused {
+                    let said = m.messages.entries().any(|e| e.text == NAME_TAKEN)
+                        || (m.bulk.report.as_ref()).is_some_and(|r| r.contains(NAME_TAKEN));
+                    if text(&m) != before || !said {
+                        failed.push(format!("{what}: said {said}\n{}", text(&m)));
+                    }
+                    continue;
+                }
+                if !text(&m).contains(&format!("helper.fills = [\"{list}\"]")) {
+                    failed.push(format!("{what}: the list\n{}", text(&m)));
+                }
+                if m.history.undo.len() != steps + 1 {
+                    failed.push(format!("{what}: {} steps", m.history.undo.len() - steps));
+                }
+                m.undo();
+                idle(&mut m);
+                if text(&m) != before || held(&m, key) != want {
+                    failed.push(format!("{what}: Undo\n{}", text(&m)));
+                }
+            }
+        }
+    }
+    none_failed(failed);
+}
+
+/// Note PY: a shader pick from PBR to Advanced Skin and back keeps a fixed roughness in R at each step, read under the
+/// packed name each time, and so does the fast re-plan of an edit made there. Catches a target dropped by the step that
+/// changes the output, and one the fast re-plan drops.
+#[test]
+fn a_shader_pick_keeps_a_fixed_roughness_at_each_step() {
+    use engine::shader::Shader;
+    let rough = format!("pbr/{ROUGH}");
+    let d = tempfile::tempdir().unwrap();
+    let fills = format!("[files.\"{rough}\"]\nhelper.fills = [\"rmaos.r\"]\n");
+    let more = typed("pbr_albedo", &fills);
+    let mut m = zinc_of(d.path(), &["roughness.png", "ao.png"], &more);
+    let set = {
+        let views = sdc_gui::model::sets::views(&m);
+        let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
+        v.expect("premise: a set").id.clone()
+    };
+    let check = |m: &AppModel, key: &str, id: &str, what: &str| {
+        let what = format!("{what}: {}", text(m));
+        assert_eq!(source(m, key, 0).as_deref(), Some(ROUGH), "{what}");
+        assert_eq!(source(m, key, 2).as_deref(), Some("zinc_ao.png"), "{what}");
+        let h = m.item(&rough).and_then(|i| i.helper.clone()).unwrap();
+        let shown = m.current_fills(&rough, &h);
+        let shown: Vec<String> = shown.iter().map(|t| t.id()).collect();
+        assert_eq!(shown, [id], "{what}");
+    };
+    for (n, (shader, key, id)) in [
+        (Shader::Pbr, RMAOS, "rmaos.r"),
+        (Shader::AdvancedSkin, RFAOS, "rfaos.r"),
+        (Shader::Pbr, RMAOS, "rmaos.r"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        m.set_shader(&set, Some(shader));
+        idle(&mut m);
+        check(&m, key, id, "the full plan");
+        let invert = n % 2 == 0;
+        fast_only(&mut m, |m| m.set_helper_invert(&rough, invert));
+        let job = m.item(key).and_then(|i| i.job.as_ref()).unwrap();
+        let r = &job.pack.as_ref().unwrap().channels[0];
+        assert!(
+            matches!(r, engine::pack::ChannelSource::Source { invert: i, .. } if *i == invert),
+            "premise: the fast re-plan landed: {r:?}"
+        );
+        check(&m, key, id, "the fast re-plan");
+        m.hold_plan_results = false;
+        m.replan();
+        idle(&mut m);
+    }
+    let list = (m.project.as_ref().unwrap()).file_value(&rough, "helper.fills");
+    assert_eq!(list, Some(json!(["rmaos.r"])));
 }

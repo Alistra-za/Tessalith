@@ -54,7 +54,8 @@ pub struct FillPlan {
     pub used: BTreeSet<PathBuf>,
     /// Helper → why it fills no alpha (the first reason over its targets).
     pub not_used: BTreeMap<PathBuf, String>,
-    /// (Set key, helper) → the hand-set alpha targets that got no job in that set, with the reason. Per set, since a
+    /// (Set key, helper) → the hand-set targets that got no job in that set, with the reason: the alpha ones, then those
+    /// `plan_packing` could not place (Note PY4, `PackPlan::skipped_targets`, added by the caller). Per set, since a
     /// shared helper (Note HH1) can land in one set and miss in another.
     pub skipped_targets: BTreeMap<(String, PathBuf), Vec<(FillTarget, String)>>,
 }

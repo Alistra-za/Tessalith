@@ -3907,3 +3907,69 @@ fn a_format_aimed_at_the_vanilla_n_alone_is_written() {
     let van = std::fs::read(loc.join("Mod Vanilla/textures/arm/steel_n.dds")).unwrap();
     assert_eq!(read_dds(&van).unwrap().format, DdsPixelFormat::Bc5);
 }
+
+/// Note PY7: a pack refused for its `[files]` key failed, so Also makes nothing of its set (Note HS6). Catches a white
+/// metallic that ends as a nonmetallic diffuse and a CM map without metal. The control is the set under a name that
+/// clashes with none.
+#[test]
+fn a_set_refused_for_its_key_is_not_derived() {
+    let texel = |p: &Path| {
+        let f = std::fs::read(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        let f = engine::dds::read_dds(&f).unwrap();
+        let (w, h, range) = f.levels[0].clone();
+        match engine::decode::decode_level(f.format, w, h, &f.data[range]).unwrap() {
+            engine::decode::Decoded::Ldr(px) => px[0],
+            engine::decode::Decoded::Hdr(_) => panic!("{}: not LDR", p.display()),
+        }
+    };
+    for (base, clash) in [("rock", true), ("wall", false)] {
+        let (_d, m, loc) = project(|m| {
+            let at = |f: &str| m.join("textures/pbr").join(f);
+            for f in ["src/rock.png", "src/other.png"] {
+                png(&at(f), 16, 16, [200, 200, 200, 255]);
+            }
+            for f in ["src/rock_n.png", "src/other_n.png"] {
+                png(&at(f), 16, 16, [128, 128, 255, 255]);
+            }
+            for f in ["src/rock_roughness.png", "maps/stone_roughness.png"] {
+                png(&at(f), 16, 16, [128, 128, 128, 255]);
+            }
+            png(&at("src/rock_metallic.png"), 16, 16, [0, 0, 0, 255]);
+            png(&at("maps/stone_metallic.png"), 16, 16, [255, 255, 255, 255]);
+            let read_as = |f: &str, to: &str| {
+                format!("[inputs.\"textures/pbr/src/{f}.png\"]\nas = \"textures/pbr/b/{to}.png\"\n")
+            };
+            let toml = read_as("other", base) + &read_as("other_n", &format!("{base}_n"));
+            std::fs::write(m.join("sdc.toml"), toml).unwrap();
+        });
+        let mut req = request(&m, &loc);
+        req.set_edits = ["roughness", "metallic"]
+            .map(|r| engine::sets::SetEdit::Move {
+                file: format!("textures/pbr/maps/stone_{r}.png"),
+                to: format!("textures/pbr/b/{base}"),
+            })
+            .into();
+        let (s, _) = also(req, &spec(&loc, BOTH));
+        let s = s.unwrap();
+        assert_eq!(s.exit_code() != 0, clash, "{base}: {:?}", s.combined());
+        let derived = |folder: &str| dds_files(&loc.join(folder));
+        let (van, cm) = (derived("Mod Vanilla"), derived("Mod CM"));
+        let diffuse = |set: &str| texel(&loc.join(format!("Mod Vanilla/textures/{set}.dds")));
+        let metal = |set: &str| texel(&loc.join(format!("Mod CM/textures/{set}_m.dds")))[2];
+        assert!(metal("src/rock") < 8, "{base}: {}", metal("src/rock"));
+        if clash {
+            let of_set =
+                |f: &&String| f.contains("/b/") || f.contains("stone") || f.contains("other");
+            let made: Vec<_> = van.iter().chain(&cm).filter(of_set).collect();
+            let cm_metal = cm
+                .contains("textures/b/rock_m.dds")
+                .then(|| metal("b/rock"));
+            assert!(made.is_empty(), "{made:?}, metal {cm_metal:?}");
+            let why = |n: &SetNote| n.id.ends_with("b/rock") && n.why.contains("1 map failed");
+            assert!(s.sets.iter().any(why), "{:?}", s.sets);
+        } else {
+            assert!(metal("b/wall") > 247, "{}", metal("b/wall"));
+            assert_ne!(diffuse("b/wall"), diffuse("src/rock"));
+        }
+    }
+}

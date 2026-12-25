@@ -643,7 +643,7 @@ fn packed_job<'a>(m: &'a AppModel, name: &str) -> &'a engine::policy::ResolvedJo
         .unwrap_or_else(|| panic!("no packed job writes {name}"))
 }
 
-/// Note HS2: each set's packed output is its own item, keyed in the helper's folder under the set's name.
+/// Note PY7: each set's packed output is its own item, keyed under its own set's name.
 #[test]
 fn a_shared_roughness_gives_each_set_its_own_packed_item() {
     let d = tempfile::tempdir().unwrap();
@@ -654,7 +654,7 @@ fn a_shared_roughness_gives_each_set_its_own_packed_item() {
         i.job.as_ref().unwrap().output.clone()
     };
     assert!(out("a/rock_rmaos").ends_with("a/rock_rmaos.dds"));
-    let slab = out("a/slab_rmaos");
+    let slab = out("c/slab_rmaos");
     assert!(slab.ends_with("c/slab_rmaos.dds"), "{slab:?}");
     let members = |id: &str| view(&m, id).members;
     assert!(
@@ -663,12 +663,12 @@ fn a_shared_roughness_gives_each_set_its_own_packed_item() {
         members(A)
     );
     assert!(
-        !members(A).iter().any(|k| k == "a/slab_rmaos"),
+        !members(A).iter().any(|k| k == "c/slab_rmaos"),
         "{:?}",
         members(A)
     );
     assert!(
-        members("c/slab").iter().any(|k| k == "a/slab_rmaos"),
+        members("c/slab").iter().any(|k| k == "c/slab_rmaos"),
         "{:?}",
         members("c/slab")
     );
@@ -684,7 +684,7 @@ fn a_shared_roughness_gives_each_set_its_own_packed_item() {
 fn a_fill_on_a_sharing_sets_packed_output_reaches_the_engine() {
     let d = tempfile::tempdir().unwrap();
     let mut m = shared_roughness(d.path());
-    m.set_pack_fill("a/slab_rmaos", RawMap::Ao, Some(200));
+    m.set_pack_fill("c/slab_rmaos", RawMap::Ao, Some(200));
     idle(&mut m);
     assert_eq!(
         packed_job(&m, "c/slab_rmaos.dds")
@@ -699,13 +699,13 @@ fn a_fill_on_a_sharing_sets_packed_output_reaches_the_engine() {
     );
 }
 
-/// Note HS11 with HS2: the sharing set's packed item `a/slab_rmaos` names no file's automatic set, so it does not
+/// Note HS11 with HS2: the sharing set's packed item `c/slab_rmaos` names no file's automatic set, so it does not
 /// block renaming a set to `a/slab`.
 #[test]
 fn a_shared_packed_item_does_not_block_a_rename() {
     let d = tempfile::tempdir().unwrap();
     let mut m = shared_roughness(d.path());
-    assert!(m.item("a/slab_rmaos").is_some(), "precondition");
+    assert!(m.item("c/slab_rmaos").is_some(), "precondition");
     assert_eq!(m.rename_set(A, "a/slab"), Ok(()));
 }
 
@@ -1169,4 +1169,497 @@ fn a_failed_recipe_with_a_shared_first_source_shows_under_its_own_set() {
         failed(&plan),
         [(AO.to_string(), ItemKind::Helper, Some(own))]
     );
+}
+
+/// Note PY: a pick made in a set that borrows the helper finds the target under the borrower's name, while the helper's
+/// own set packs the other output. Catches the names compared as the home set packs them.
+#[test]
+fn a_borrowers_pick_finds_the_target_under_its_own_name() {
+    const ROUGH: &str = "a/rock_roughness.png";
+    const OWN: &str = "b/stone_ao.png";
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[files.\"a/rock_roughness.png\"]\nhelper.fills = [\"rmaos.r\", \"rmaos.b\"]\n";
+    let files = ["a/rock.png", ROUGH, "b/stone.png", OWN];
+    let mut m = support::textures_fixture(d.path(), &files, toml);
+    m.edit_docs("t", None, true, |_, s| s.add_share(B, ROUGH));
+    idle(&mut m);
+    m.set_shader(B, Some(engine::shader::Shader::AdvancedSkin));
+    idle(&mut m);
+    // The item's key follows its first source, so the output is found by its file.
+    let packed = |m: &AppModel, file: &str| {
+        let i = (m.items.iter())
+            .find(|i| {
+                i.job
+                    .as_ref()
+                    .is_some_and(|j| j.pack.is_some() && j.output.ends_with(file))
+            })
+            .unwrap_or_else(|| panic!("no {file}"));
+        let pk = i.job.as_ref().unwrap().pack.as_ref().unwrap();
+        let from = [0, 2].map(|c| match &pk.channels[c] {
+            ChannelSource::Source { path, .. } => path.file_name().unwrap().to_str().unwrap(),
+            _ => "",
+        });
+        (i.key.clone(), from.map(String::from))
+    };
+    let list = |m: &AppModel, k: &str| m.project.as_ref().unwrap().file_value(k, "helper.fills");
+    let ids = |v: &[&str]| Some(serde_json::json!(v));
+    let (rough, own) = ("rock_roughness.png", "stone_ao.png");
+    assert_eq!(packed(&m, "rock_rmaos.dds").1, [rough; 2], "premise");
+    let (key, from) = packed(&m, "stone_rfaos.dds");
+    assert_eq!(from, [rough; 2], "premise");
+    m.set_channel_helper(&key, 0, None);
+    idle(&mut m);
+    assert_eq!(list(&m, ROUGH), ids(&["rmaos.b"]));
+    assert_eq!(packed(&m, "stone_rfaos.dds").1, ["", rough]);
+    m.undo();
+    idle(&mut m);
+    m.set_channel_helper(&key, 0, Some(OWN));
+    idle(&mut m);
+    assert_eq!(list(&m, ROUGH), ids(&["rmaos.b"]));
+    assert_eq!(list(&m, OWN), ids(&["rfaos.r"]));
+    let (key, from) = packed(&m, "stone_rfaos.dds");
+    assert_eq!(from, [own, rough]);
+    // Back to the borrowed file: both sets read it, and its own set shows its own name.
+    m.set_channel_helper(&key, 0, Some(ROUGH));
+    idle(&mut m);
+    assert_eq!(packed(&m, "stone_rfaos.dds").1, [rough; 2]);
+    assert_eq!(packed(&m, "rock_rmaos.dds").1, [rough; 2]);
+    let h = m.item(ROUGH).unwrap().helper.clone().unwrap();
+    let shown: Vec<String> = (m.current_fills(ROUGH, &h).iter())
+        .map(|t| t.id())
+        .collect();
+    assert_eq!(shown, ["rmaos.b", "rmaos.r"]);
+}
+
+/// Note PY: the owner's report of 2026-12-24. The Advanced Skin set `south/old_ear` holds a roughness from another folder,
+/// read as `north/ear_roughness.png`, so its first source is named like the packed output of the set `north/ear`, whose
+/// entry says `rmaos`. `more` goes into `sdc.toml`.
+fn ears(dir: &Path, more: &str) -> AppModel {
+    let bake = "north/bake_Old_NorthEars.Mat_roughness.png";
+    let root = dir.join("textures");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("sdc-project.toml"),
+        format!("[[sets]]\nid = \"south/old_ear\"\nshader = \"advanced_skin\"\nadd = [\"{bake}\"]\nshare = [\"north/ear_ao.png\"]\n"),
+    )
+    .unwrap();
+    let toml = format!(
+        "[inputs.\"{bake}\"]\nas = \"north/ear_roughness.png\"\n[files.\"{bake}\"]\nhelper.fills = [\"rfaos.r\"]\n\
+         [files.\"north/ear_ao.png\"]\nhelper.fills = [\"rfaos.b\"]\n[files.\"south/old_ear.png\"]\nsubtype = \"skin_albedo\"\n{more}"
+    );
+    let files = [
+        "south/old_ear.png",
+        bake,
+        "north/ear.png",
+        "north/ear_ao.png",
+    ];
+    support::textures_fixture(dir, &files, &toml)
+}
+
+const OWN_RFAOS: &str = "[files.\"south/old_ear_rfaos\"]\npacking.recipe = \"rfaos\"\n";
+const OTHER_RMAOS: &str = "[files.\"north/ear_rmaos\"]\npacking.recipe = \"rmaos\"\n";
+
+/// The packed outputs of the set `id`: the recipe, and the files of R and B.
+fn packs_of(m: &AppModel, id: &str) -> Vec<(String, [String; 2])> {
+    let key = view(m, id).key;
+    let jobs = m.items.iter().filter(|i| i.set_key.as_ref() == Some(&key));
+    jobs.filter_map(|i| i.job.as_ref()?.pack.as_ref())
+        .map(|p| {
+            let from = [0, 2].map(|c| match &p.channels[c] {
+                ChannelSource::Source { path, .. } => {
+                    path.file_name().unwrap().to_string_lossy().into_owned()
+                }
+                _ => String::new(),
+            });
+            (p.kind.suffix().to_string(), from)
+        })
+        .collect()
+}
+
+const BAKE: &str = "bake_Old_NorthEars.Mat_roughness.png";
+
+fn from_other_folder(recipe: &str) -> Vec<(String, [String; 2])> {
+    vec![(recipe.into(), [BAKE, "ear_ao.png"].map(String::from))]
+}
+
+/// Note PY7. Catches the recipe read under the first source's name, which is another set's.
+#[test]
+fn a_sets_own_recipe_decides() {
+    let own_rmaos = "[files.\"south/old_ear_rmaos\"]\npacking.recipe = \"rmaos\"\n";
+    let other_rfaos = "[files.\"north/ear_rfaos\"]\npacking.recipe = \"rfaos\"\n";
+    for (what, more, want) in [
+        ("both", format!("{OWN_RFAOS}{OTHER_RMAOS}"), "rfaos"),
+        ("the other's alone", OTHER_RMAOS.to_string(), "rfaos"),
+        ("neither", String::new(), "rfaos"),
+        ("swapped", format!("{own_rmaos}{other_rfaos}"), "rmaos"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let m = ears(d.path(), &more);
+        assert_eq!(
+            packs_of(&m, "south/old_ear"),
+            from_other_folder(want),
+            "{what}"
+        );
+        let own = |k: &&String| k.starts_with("south/old_ear_");
+        assert_eq!(m.unmatched_keys.iter().find(own), None, "{what}");
+    }
+}
+
+/// A recipe left on the other suffix is reported.
+#[test]
+fn a_recipe_left_on_the_other_suffix_is_still_unmatched() {
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[files.\"a/x_rfaos\"]\npacking.recipe = \"rmaos\"\n";
+    let m = support::textures_fixture(d.path(), &["a/x.png", "a/x_ao.png"], toml);
+    assert!(m.item("a/x_rmaos").is_some(), "premise");
+    assert_eq!(m.unmatched_keys, ["a/x_rfaos"]);
+}
+
+/// Note PY7: the fast re-plan has this set alone in its scope and still knows the other set's name.
+#[test]
+fn a_fast_re_plan_leaves_another_sets_recipe_out() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ears(d.path(), OTHER_RMAOS);
+    m.edit_docs("t", None, true, |_, s| {
+        s.remove_share("south/old_ear", "north/ear_ao.png")
+    });
+    idle(&mut m);
+    let want = vec![("rfaos".to_string(), [BAKE.to_string(), String::new()])];
+    assert_eq!(packs_of(&m, "south/old_ear"), want, "premise");
+    let bake = format!("north/{BAKE}");
+    crate::packed_tables::fast_only(&mut m, |m| m.set_helper_invert(&bake, true));
+    assert_eq!(packs_of(&m, "south/old_ear"), want);
+}
+
+/// Note PY7: a renamed set's output keeps the name of its diffuse, and the recipe controls write there.
+#[test]
+fn a_renamed_sets_recipe_stays_on_its_output() {
+    use engine::config::PackRecipe;
+    for name in ["a/wall", "a/wall_n"] {
+        let d = tempfile::tempdir().unwrap();
+        let files = ["a/rock.png", "a/rock_roughness.png", "a/rock_ao.png"];
+        let mut m = support::textures_fixture(d.path(), &files, "");
+        m.edit_docs("t", None, true, |_, s| s.rename_set("a/rock", name));
+        idle(&mut m);
+        assert_eq!(
+            m.set_packing_recipe("a/rock_rmaos", PackRecipe::Rfaos),
+            None
+        );
+        idle(&mut m);
+        let p = m.project.as_ref().unwrap();
+        let on = p.file_value("a/rock_rfaos", "packing.recipe");
+        assert_eq!(on, Some(serde_json::json!("rfaos")), "{name}");
+        assert_eq!(packs_of(&m, name)[0].0, "rfaos", "{name}");
+        assert_eq!(m.unmatched_keys, Vec::<String>::new(), "{name}");
+    }
+}
+
+/// Note PY7: without a shader pick only the written recipe makes the `_rfaos`.
+#[test]
+fn a_sets_own_recipe_decides_under_an_automatic_shader() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ears(d.path(), &format!("{OWN_RFAOS}{OTHER_RMAOS}"));
+    m.edit_docs("t", None, true, |_, s| s.set_shader("south/old_ear", None));
+    idle(&mut m);
+    assert_eq!(packs_of(&m, "south/old_ear"), from_other_folder("rfaos"));
+}
+
+/// Note PY7: the recipe controls of an output whose map comes from another folder reach the entry the engine reads, and
+/// leave the other set's alone.
+#[test]
+fn the_recipe_controls_use_the_sets_own_name() {
+    use engine::config::PackRecipe;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ears(d.path(), &format!("{OWN_RFAOS}{OTHER_RMAOS}"));
+    let recipe = |m: &AppModel, k: &str| {
+        let p = m.project.as_ref().unwrap();
+        p.file_value(k, "packing.recipe")
+    };
+    let card = |m: &AppModel| {
+        let set = view(m, "south/old_ear").key;
+        let mut packed =
+            (m.items.iter()).filter(|i| i.job.as_ref().is_some_and(|j| j.pack.is_some()));
+        packed
+            .find(|i| i.set_key.as_ref() == Some(&set))
+            .unwrap()
+            .key
+            .clone()
+    };
+    let key = card(&m);
+    assert_eq!(m.explicit_recipe(&key), PackRecipe::Rfaos);
+    assert_eq!(m.set_packing_recipe(&key, PackRecipe::Rmaos), None);
+    idle(&mut m);
+    assert_eq!(
+        recipe(&m, "south/old_ear_rmaos"),
+        Some(serde_json::json!("rmaos"))
+    );
+    assert_eq!(recipe(&m, "south/old_ear_rfaos"), None);
+    m.undo();
+    idle(&mut m);
+    m.clear_packing_recipe(&card(&m));
+    idle(&mut m);
+    assert!(!m.recipe_written(&card(&m)));
+    assert_eq!(recipe(&m, "south/old_ear_rfaos"), None);
+    assert_eq!(
+        recipe(&m, "north/ear_rmaos"),
+        Some(serde_json::json!("rmaos"))
+    );
+    assert_eq!(packs_of(&m, "south/old_ear"), from_other_folder("rfaos"));
+}
+
+/// Note PY7: two sets that hold each other's roughness are two items with their own names, files, members and settings,
+/// and a fill edit lands on its set alone, in the fast re-plan as in the full plan.
+#[test]
+fn two_sets_that_swap_a_roughness_stay_apart() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [
+        "south/old_ear.png",
+        "south/old_ear_roughness.png",
+        "north/ear.png",
+        "north/ear_roughness.png",
+    ];
+    let toml = "[files.\"north/ear_rmaos\"]\npacking.fill.ao = 222\n";
+    let mut m = support::textures_fixture(d.path(), &files, toml);
+    m.edit_docs("t", None, true, |_, s| {
+        s.add_member("south/old_ear", "north/ear_roughness.png");
+        s.add_member("north/ear", "south/old_ear_roughness.png");
+    });
+    idle(&mut m);
+    let shown = |m: &AppModel| {
+        ["south/old_ear", "north/ear"].map(|id| {
+            let key = format!("{id}_rmaos");
+            let i = m.item(&key).unwrap_or_else(|| panic!("no {key}"));
+            let v = view(m, id);
+            assert_eq!(i.set_key.as_ref(), Some(&v.key), "{id}");
+            assert!(v.members.contains(&key), "{:?}", v.members);
+            let job = i.job.as_ref().unwrap();
+            assert!(
+                job.output.ends_with(format!("{key}.dds")),
+                "{:?}",
+                job.output
+            );
+            let channels = &job.pack.as_ref().unwrap().channels;
+            let ChannelSource::Source { path, .. } = &channels[0] else {
+                panic!("{id}: {:?}", channels[0]);
+            };
+            let b = match &channels[2] {
+                ChannelSource::Fill { code, .. } => Some(*code),
+                _ => None,
+            };
+            (path.file_name().unwrap().to_string_lossy().into_owned(), b)
+        })
+    };
+    let (north, south) = ("ear_roughness.png", "old_ear_roughness.png");
+    let want = |own: Option<u8>| [(north.to_string(), own), (south.to_string(), Some(222))];
+    assert_eq!(shown(&m), want(None));
+    crate::packed_tables::fast_only(&mut m, |m| {
+        m.set_pack_fill("south/old_ear_rmaos", RawMap::Ao, Some(11))
+    });
+    assert_eq!(shown(&m), want(Some(11)), "the fast re-plan");
+    m.hold_plan_results = false;
+    m.replan();
+    idle(&mut m);
+    assert_eq!(shown(&m), want(Some(11)), "the full plan");
+    let doc = m.project.as_ref().unwrap();
+    let on = |k: &str| doc.file_value(k, "packing.fill.ao");
+    assert_eq!(on("south/old_ear_rmaos"), Some(serde_json::json!(11)));
+    assert_eq!(on("north/ear_rmaos"), Some(serde_json::json!(222)));
+    assert_eq!(m.unmatched_keys, Vec::<String>::new());
+}
+
+/// Note PY7: an output name moves the file of a set whose roughness comes from elsewhere, and its key stays.
+#[test]
+fn an_output_name_moves_only_the_file_of_a_moved_in_map() {
+    // The second has the diffuse's base, so only the folder tells the two apart.
+    for map in ["b/stone_roughness.png", "b/rock_roughness.png"] {
+        let d = tempfile::tempdir().unwrap();
+        let files = ["a/rock.png", map];
+        let mut m = support::textures_fixture(d.path(), &files, "");
+        m.edit_docs("t", None, true, |_, s| {
+            s.add_member("a/rock", map);
+            s.set_shader("a/rock", Some(engine::shader::Shader::AdvancedSkin));
+            s.set_output_name("a/rock", Some("wall"));
+        });
+        idle(&mut m);
+        let job = m.item("a/rock_rfaos").and_then(|i| i.job.clone()).unwrap();
+        assert!(job.output.ends_with("a/wall_rfaos.dds"), "{:?}", job.output);
+    }
+}
+
+/// Note PY7: two folders below one parent, as the GUI edits them (engine `packed_names::the_ears_of_one_head_keep_their_names_and_settings`).
+#[test]
+fn the_ears_of_one_head_are_two_items() {
+    use engine::config::PackRecipe;
+    const SKIN: &str = "people/skin";
+    let at = |f: &str| format!("{SKIN}/{f}");
+    let pairs = [
+        ("south/ear", "north/old_ear_roughness.png"),
+        ("north/ear", "south/bake_roughness.png"),
+    ];
+    let shared = ["ear_ao.png", "ear_fuzz.png"];
+    let files: Vec<String> = (pairs.iter())
+        .flat_map(|(set, map)| [at(&format!("{set}.png")), at(map)])
+        .chain(shared.map(at))
+        .collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let toml: String = (pairs.iter())
+        .map(|(set, map)| {
+            format!(
+                "[inputs.\"{}\"]\nas = \"{}_roughness.png\"\n",
+                at(map),
+                at(set)
+            )
+        })
+        .collect();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::textures_fixture(d.path(), &files, &toml);
+    m.edit_docs("t", None, true, |_, s| {
+        for (set, map) in pairs {
+            s.add_member(&at(set), &at(map));
+            shared.iter().for_each(|f| s.add_share(&at(set), &at(f)));
+            s.set_shader(&at(set), Some(engine::shader::Shader::AdvancedSkin));
+        }
+    });
+    idle(&mut m);
+    let shown = |m: &AppModel| {
+        pairs.map(|(set, map)| {
+            let key = format!("{}_rfaos", at(set));
+            let i = m.item(&key).unwrap_or_else(|| panic!("no {key}"));
+            assert_eq!(i.set_key, Some(view(m, &at(set)).key), "{set}");
+            let job = i.job.as_ref().unwrap();
+            assert!(
+                job.output.ends_with(format!("{key}.dds")),
+                "{:?}",
+                job.output
+            );
+            assert!(job.input.ends_with(at(map)), "{:?}", job.input);
+            match &job.pack.as_ref().unwrap().channels[3] {
+                ChannelSource::Fill { code, .. } => Some(*code),
+                _ => None,
+            }
+        })
+    };
+    assert_eq!(shown(&m), [None, None]);
+    let key = format!("{}_rfaos", at("south/ear"));
+    crate::packed_tables::fast_only(&mut m, |m| {
+        m.set_pack_fill(&key, RawMap::Specular, Some(11))
+    });
+    assert_eq!(shown(&m), [Some(11), None]);
+    m.hold_plan_results = false;
+    m.replan();
+    idle(&mut m);
+    assert_eq!(shown(&m), [Some(11), None]);
+    assert_eq!(m.set_packing_recipe(&key, PackRecipe::Rmaos), None);
+    idle(&mut m);
+    assert!(m.item(&format!("{}_rmaos", at("south/ear"))).is_some());
+    assert!(m.item(&format!("{}_rfaos", at("north/ear"))).is_some());
+    assert_eq!(m.unmatched_keys, Vec::<String>::new());
+}
+
+/// Note PY7: the diffuse and the map are in one real folder, and `[inputs]` reads the diffuse in another. The map is
+/// moved in or shared. Catches the output name put on the folder of the map.
+#[test]
+fn an_output_name_stays_in_the_folder_the_diffuse_is_read_in() {
+    for shared in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let toml = "[inputs.\"a/rock.png\"]\nas = \"b/rock.png\"\n";
+        let files = ["a/rock.png", "a/rock_roughness.png"];
+        let mut m = support::textures_fixture(d.path(), &files, toml);
+        m.edit_docs("t", None, true, |_, s| {
+            if shared {
+                s.add_share("b/rock", "a/rock_roughness.png");
+            } else {
+                s.add_member("b/rock", "a/rock_roughness.png");
+            }
+            s.set_shader("b/rock", Some(engine::shader::Shader::AdvancedSkin));
+            s.set_output_name("b/rock", Some("wall"));
+        });
+        idle(&mut m);
+        // Both below one root, in the folder the diffuse is read in.
+        let outputs = |m: &AppModel, base: &str| {
+            let of = |k: &str| {
+                let i = m.item(k).unwrap_or_else(|| panic!("no {k}"));
+                i.job.as_ref().unwrap().output.clone()
+            };
+            let (diffuse, pack) = (of("a/rock.png"), of(&format!("a/{base}_rfaos")));
+            assert_eq!(pack, diffuse.with_file_name("wall_rfaos.dds"));
+            diffuse
+        };
+        let first = outputs(&m, "rock");
+        assert!(first.ends_with("b/wall.dds"), "{first:?}");
+
+        // A new alias after the plan has settled moves both.
+        m.set_input_name("b/rock", "textures/c/slab").unwrap();
+        idle(&mut m);
+        let second = outputs(&m, "slab");
+        let root = first.parent().unwrap().parent().unwrap();
+        assert_eq!(second, root.join("c/wall.dds"));
+    }
+}
+
+/// Note PY7: a pack refused for its sources' sizes keeps its entry; the one under the map's name is reported.
+#[test]
+fn a_refused_packs_entry_is_not_unmatched() {
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[files.\"a/rock_rmaos\"]\npacking.fill.metallic = 9\n[files.\"b/stone_rmaos\"]\npacking.fill.metallic = 9\n";
+    let files = ["a/rock.png", "a/rock_ao.png", "b/stone_roughness.png"];
+    let mut m = support::textures_fixture(d.path(), &files, toml);
+    let ao = m.root.clone().unwrap().join("a/rock_ao.png");
+    image::GrayImage::from_pixel(64, 16, image::Luma([90]))
+        .save(ao)
+        .unwrap();
+    m.edit_docs("t", None, true, |_, s| {
+        s.add_member("a/rock", "b/stone_roughness.png")
+    });
+    m.replan();
+    idle(&mut m);
+    assert!(m.item("a/rock_rmaos").is_none(), "premise: refused");
+    assert_eq!(m.unmatched_keys, ["b/stone_rmaos"]);
+}
+
+/// Note PY7: two packed files with one `[files]` key. The one that is not written has one row that names both, and its set
+/// says that the recipe failed. The map is moved in from another folder, or shared from the folder of both diffuses.
+#[test]
+fn a_refused_key_is_one_problem_with_both_files() {
+    use engine::events::RecipeStatus;
+    use sdc_gui::model::bottom::problems;
+    for (stone, shared) in [
+        ("maps/stone_roughness.png", false),
+        ("src/stone_roughness.png", true),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let toml = "[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n";
+        let files = [
+            "src/rock.png",
+            "src/rock_roughness.png",
+            "src/other.png",
+            stone,
+        ];
+        let mut m = support::textures_fixture(d.path(), &files, toml);
+        m.edit_docs("t", None, true, |_, s| {
+            if shared {
+                s.add_share("b/rock", stone);
+            } else {
+                s.add_member("b/rock", stone);
+            }
+        });
+        idle(&mut m);
+        let rows: Vec<String> = (problems(&m).iter())
+            .filter(|p| p.text.contains("b/rock_rmaos.dds"))
+            .map(|p| p.text.clone())
+            .collect();
+        assert_eq!(rows.len(), 1, "{stone}: {rows:?}");
+        assert!(rows[0].contains("src/rock_rmaos.dds"), "{}", rows[0]);
+        let key = view(&m, "b/rock").key;
+        let set = m.sets.iter().find(|s| s.key == key).unwrap();
+        assert_eq!(set.recipes[0].status, RecipeStatus::Failed, "{stone}");
+        assert_eq!(m.unmatched_keys, Vec::<String>::new());
+        if shared {
+            // The set it comes from packs it as before.
+            let h = m.item(stone).and_then(|i| i.helper.clone());
+            let h = h.expect("the shared map is still a helper");
+            assert_eq!(h.set_key, view(&m, "src/stone").key);
+            assert!(!h.fills.is_empty(), "{h:?}");
+        }
+    }
 }

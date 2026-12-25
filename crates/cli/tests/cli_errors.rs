@@ -395,6 +395,42 @@ fn an_inputs_alias_matches_under_its_new_name() {
     assert_eq!(notices(&o), [glob_line("**/x.png")], "{}", text(&o.stderr));
 }
 
+/// Two packed files with one `[files]` key and an entry under it: one fails like any recipe, and the text says how to go on
+/// (Note PY7).
+#[test]
+fn a_shared_files_key_fails_one_packed_file() {
+    let d = tempfile::tempdir().unwrap();
+    for f in ["rock", "rock_roughness", "other", "stone_roughness"] {
+        png(d.path(), &format!("in/src/{f}.png"));
+    }
+    let toml = "[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[inputs.\"src/stone_roughness.png\"]\nas = \"b/rock_roughness.png\"\n";
+    let args = [
+        "convert",
+        "in",
+        "--recursive",
+        "-o",
+        "out",
+        "--target",
+        "cs",
+        "--accept-suggestions",
+        "high",
+    ];
+    for (entry, exit) in [
+        ("", 0),
+        ("[files.\"src/rock_rmaos\"]\npacking.fill.ao = 11\n", 1),
+    ] {
+        std::fs::write(d.path().join("in/sdc.toml"), format!("{toml}{entry}")).unwrap();
+        let o = run_in(d.path(), &args);
+        let e = text(&o.stderr);
+        assert_eq!(code(&o), exit, "{e}\n{}", text(&o.stdout));
+        let said = ["src/rock_rmaos.dds", "b/rock_rmaos.dds", "Rename inputs"];
+        let all = format!("{e}{}", text(&o.stdout));
+        let line = all.lines().find(|l| said.iter().all(|s| l.contains(s)));
+        assert_eq!(line.is_some(), exit == 1, "{all}");
+        assert_eq!(all.contains("1 failed"), exit == 1, "{all}");
+    }
+}
+
 /// A DDS gets its header report only, whatever `reencode` says; the entries that match nothing are still reported, with
 /// or without an image beside it.
 #[test]

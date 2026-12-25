@@ -1727,7 +1727,7 @@ fn a_shared_source_lists_every_output_it_feeds() {
     );
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     let tip = |k: &str| sdc_gui::ui::columns::tile_tooltip(&m, m.item(k).unwrap(), false);
-    let outs: Vec<String> = ["a/rock_rmaos", "a/slab_rmaos"].map(tip).into();
+    let outs: Vec<String> = ["a/rock_rmaos", "c/slab_rmaos"].map(tip).into();
     // Why the two outputs sit in different folders: rock's own roughness makes its diffuse `pbr_albedo`, so its set
     // owns the `textures\pbr\a\rock` prefix (`SetView::pbr`, AG90); slab's diffuse stays a diffuse, a PBR pick with
     // no `pbr_albedo` (Note HL5), so its outputs keep their mirrored paths and its JSON entry names them by slot.

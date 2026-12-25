@@ -806,6 +806,18 @@ impl Subtype {
         )
     }
 
+    /// The type of a file that a game reads in a set's Diffuse slot.
+    pub fn is_diffuse(self) -> bool {
+        matches!(
+            self,
+            Subtype::Diffuse
+                | Subtype::PbrAlbedo
+                | Subtype::LandscapeDiffuse
+                | Subtype::SkinAlbedo
+                | Subtype::ComplexGrass
+        )
+    }
+
     /// An Advanced Skin member's sub-type: a set with a fuzz map and a member of one of these is skin (Fuzz-5). The
     /// engine's `FileScopes::skin_typed` and the GUI's switch predicate (`fuzz_recorded_skin`) read it.
     pub fn is_skin(self) -> bool {

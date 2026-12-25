@@ -2596,9 +2596,9 @@ pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, Pat
 /// Note HG: the default output key (`/`, lower case, relative to the export root) of every file when no output path
 /// is sent for it, from what is true now and as the engine accepts it: one `apply_read_as` over all the project's
 /// files with the project's `[inputs]` (so a refused alias leaves its file as it is, as in the plan), then
-/// `canonicalise_outputs`. A packed output is named after its first source by `pack::plan::virtual_input` (a shared
-/// or joined helper's after the set member it stands in for). No output
-/// name or record mapping can reach it. Built once per `output_name_paths` pass.
+/// `canonicalise_outputs`. A packed output is named after its first source by `pack::plan::virtual_input`, or after the
+/// diffuse that gives it its name (Note PY7, `ResolvedJob::named`). No output name or record mapping can reach it.
+/// Built once per `output_name_paths` pass.
 pub struct DefaultOutputs<'a> {
     out_root: &'a Path,
     root: &'a Path,
@@ -2652,12 +2652,15 @@ impl<'a> DefaultOutputs<'a> {
         let output = if item.kind == ItemKind::Packed {
             let job = item.job.as_ref()?;
             let pk = job.pack.as_ref()?;
+            if let Some(n) = &job.named {
+                let output = self.out_root.join(&n.rel).with_extension("dds");
+                return Some(engine::manifest::output_key(self.out_root, &output));
+            }
             let first = pk.sources.first()?.path.strip_prefix(self.root).ok()?;
             let first = self
                 .files
                 .get(first.to_string_lossy().replace('\\', "/").as_str())?;
-            // Note HS2: a shared or joined helper stands in for the set's member its output is named after (Note
-            // HH2), so the output takes that member's folder and name, not the helper's.
+            // Note HS2: a joined helper's output is named after the set's member it stands in for.
             let stem = files_stem(job, pk.kind).to_lowercase();
             let named = |f: &&engine::discover::InputFile| {
                 virtual_stem(&f.rel, pk.kind).to_lowercase() == stem
