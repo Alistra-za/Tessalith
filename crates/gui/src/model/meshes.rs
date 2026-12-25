@@ -711,7 +711,9 @@ pub struct MeshesModel {
     move_aside_shown: HashMap<String, PathBuf>,
     /// A Review or immediate export has captured its names. Closing Review clears them.
     move_asides_frozen: bool,
-    /// Note GD2: the export path's state for the Review row (it reads the disk), keyed on `nif_edit::ForeignKey`.
+    /// Note KG: the edits that are saved and closed with something to export, by `badge_key`. Never the open one.
+    closed: std::collections::BTreeMap<String, nif_edit::ClosedEdit>,
+    /// Note GD2: each export path's state for its Review row (it reads the disk).
     foreign_cache: std::cell::RefCell<nif_edit::ForeignCache>,
     /// H23: the edit panel's pass marker, and the review fact the running pass's row published for it (Note IX).
     review_pass: Option<Arc<nif_edit::PassMarker>>,
@@ -850,6 +852,7 @@ impl MeshesModel {
             nif_written: vec![],
             move_aside_shown: HashMap::new(),
             move_asides_frozen: false,
+            closed: Default::default(),
             foreign_cache: Default::default(),
             review_pass: None,
             review_fact: Default::default(),
@@ -1173,6 +1176,7 @@ impl MeshesModel {
             }
         }
         self.split_supplied();
+        changed |= self.load_closed(Some(std::time::Duration::from_millis(4)), true);
         changed
     }
 
@@ -1326,7 +1330,11 @@ impl MeshesModel {
         // A NIF an earlier reload still holds (its rows never landed) counts as the selection.
         let nif = self.selected_nif.or(self.reselect.take());
         // Ruling E6-C: an open edit that may not end keeps its NIF selected; the mod list and rows are read again
+        let had_edit = self.edit.is_some();
         let ended = self.clear_nif();
+        if had_edit && ended {
+            self.refresh_doc_badges(); // Note KG: the edit just closed is judged by the new scan too
+        }
         match keep {
             Some(id) => {
                 self.select_mod(id);
@@ -1670,6 +1678,7 @@ impl MeshesModel {
         if let Some(r) = root {
             self.project_on = self.project_seen.get(r).copied().unwrap_or(true);
         }
+        self.closed.clear(); // the old project's
         self.switch_project(root);
         self.refresh_doc_badges();
     }

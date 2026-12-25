@@ -557,15 +557,6 @@ fn paint(mask: &[bool], w: u32, l: u32, pad: u32) -> Image {
 
 // ---- the command ----
 
-fn png(img: &Image, w: u32, l: u32) -> Result<Vec<u8>, String> {
-    use image::ImageEncoder;
-    let mut out = vec![];
-    image::codecs::png::PngEncoder::new(&mut out)
-        .write_image(&img.pixels, w, l, image::ExtendedColorType::L8)
-        .map_err(|e| e.to_string())?;
-    Ok(out)
-}
-
 #[cfg(test)]
 thread_local! {
     /// Test seam: the texture whose `Meshes::shapes` fails, as a scan database query can.
@@ -618,19 +609,11 @@ pub fn run(a: UvArgs) -> Result<i32, EngineError> {
 
 /// Where a texture's mask goes: the folders of `segs` below `base`, under `out_root`. The texture path comes from a
 /// NIF, so the whole path (the pattern's folders too) is checked, and a part like `..` or `c:` is refused rather than
-/// written outside `--out`. A folder already under `out_root` that is a link (symlink or junction) is refused too: the
-/// publish step checks only the destination entry, so it would follow the link out (Note NW6).
+/// written outside `--out`. A folder already under `out_root` that is a link is refused too (`files::below`).
 fn mask_path(out_root: &Path, segs: &[&str], base: usize, stem: &str) -> Result<PathBuf, String> {
     let name = format!("{stem}_uvmask.png");
     vfs::archive::safe_rel(&segs[..segs.len() - 1].join("/"), &name).map_err(|e| e.to_string())?;
-    let mut dir = out_root.to_path_buf();
-    for part in &segs[base..segs.len() - 1] {
-        dir.push(part);
-        if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(format!("{} is a link", dir.display()));
-        }
-    }
-    Ok(dir.join(name))
+    Ok(crate::files::below(out_root, &segs[base..segs.len() - 1])?.join(name))
 }
 
 /// The run itself; `kept` fills as it goes, so a failure part way leaves the refusals so far in it.
@@ -674,15 +657,15 @@ fn collect(a: UvArgs, kept: &mut Vec<NotWritten>) -> Result<i32, EngineError> {
                 continue;
             }
         };
+        // Before the claims, which would list the folder as a file kept.
+        if let Err((c, m)) = crate::dilate::folder_at(&dest) {
+            err!("{m}");
+            code = code.max(c);
+            continue;
+        }
         let src = Path::new(&tex);
         if claims.skip(src, &dest, kept) {
             code = code.max(1);
-            continue;
-        }
-        // A folder at the output is a write failure (spec C4, FS-C3), not a file to retry with `--overwrite`.
-        if dest.is_dir() {
-            err!("{}: {} is a folder", dest.display(), dest.display());
-            code = code.max(3);
             continue;
         }
         if dest.exists() && !a.overwrite {
@@ -737,7 +720,7 @@ fn collect(a: UvArgs, kept: &mut Vec<NotWritten>) -> Result<i32, EngineError> {
         }
         let img = paint(&mask, w, l, pad);
         // A write failure is this texture's (exit 3); the rest are still written, as `sdc dilate` does.
-        let written = png(&img, w, l)
+        let written = crate::files::encode_png(&img.pixels, w, l, image::ExtendedColorType::L8)
             .and_then(|bytes| crate::dilate::write_output(&dest, &bytes, a.overwrite, first));
         match written {
             Ok(None) => claims.wrote(&dest, src),
@@ -1231,6 +1214,49 @@ mod tests {
                 (out.join("\u{e9}_uvmask.png"), appeared)
             ]
         );
+    }
+
+    /// The masks of `textures/É` and `textures/é` share a claim, and a case-sensitive folder holds both names. Catches
+    /// the claim judged first: the folder at the second would be listed as a file to overwrite (exit 1).
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_at_the_output_is_exit_3_though_its_claim_is_held() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let _ = std::process::Command::new("fsutil.exe")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(&out)
+            .arg("enable")
+            .output();
+        let theirs = out.join("\u{c9}_uvmask.png");
+        std::fs::write(&theirs, b"theirs").unwrap();
+        // fsutil can refuse with exit code zero, so the second name proves the folder holds both.
+        if let Err(e) = std::fs::create_dir(out.join("\u{e9}_uvmask.png")) {
+            eprintln!("skipped: case-sensitive folders unavailable ({e})");
+            return;
+        }
+        let meshes = d.path().join("meshes");
+        std::fs::create_dir_all(&meshes).unwrap();
+        // NIF strings are Windows-1252: 0xC9 is `É`, 0xE9 is `é`.
+        for (n, t) in [("a", b"textures/\xc9.dds"), ("b", b"textures/\xe9.dds")] {
+            std::fs::write(meshes.join(format!("{n}.nif")), wall_nif_raw(t)).unwrap();
+        }
+        let a = UvArgs {
+            pattern: "*".into(),
+            recursive: false,
+            s: Some(512),
+            w: None,
+            l: None,
+            meshes: Some(meshes),
+            scan: None,
+            out: Some(out),
+            overwrite: false,
+        };
+        let mut kept = vec![];
+        assert_eq!(collect(a, &mut kept).unwrap(), 3);
+        let rows: Vec<_> = kept.iter().map(|k| k.path.clone()).collect();
+        assert_eq!(rows, [theirs]);
     }
 
     /// The untouched path still writes (an `--overwrite` over an unchanged file replaces it), so the guard above
