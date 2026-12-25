@@ -12259,6 +12259,153 @@ fn specular_scene(v: [f32; 3]) -> (MeshesModel, u32) {
     (m, a)
 }
 
+/// Note KF: at the edit panel's default width all three numbers of a colour are whole; 0.65098 is 166/255.
+#[test]
+fn a_colours_three_numbers_fit_the_default_panel() {
+    let (m, _) = specular_scene([0.65098, 0.65098, 0.65098]);
+    let mut h = view(m);
+    // Short enough for the scroll bar, which takes room from the row.
+    h.set_size(egui::vec2(1400.0, 600.0));
+    h.run_steps(4);
+    h.get_by_label("Specular colour B").scroll_to_me();
+    h.run_steps(4);
+    let bar = h.get_by_role(AkRole::ScrollBar).rect();
+    for c in ["R", "G", "B"] {
+        let r = h.get_by_label(&format!("Specular colour {c}")).rect();
+        assert!(
+            r.right() <= bar.left(),
+            "{c} {r:?} is under the bar {bar:?}"
+        );
+        assert!(r.width() > 50.0, "{c} {r:?} is too narrow for 0.65098");
+    }
+}
+
+/// Note KF: in the narrowest panel, too, the numbers stay on one line under the swatch, whatever their length.
+#[test]
+fn a_colours_three_numbers_stay_on_one_line() {
+    for v in [[0.65098, 0.65098, 0.65098], [-0.65098, 12.34567, 0.5]] {
+        let (m, _) = specular_scene(v);
+        let mut h = view(m);
+        for width in [300.0, 380.0, 400.0, 500.0] {
+            drag_edit_panel_to(&h.ctx, width);
+            h.run_steps(4);
+            let r = ["R", "G", "B"].map(|c| h.get_by_label(&format!("Specular colour {c}")).rect());
+            assert!(
+                r[0].center().y == r[1].center().y && r[1].center().y == r[2].center().y,
+                "{width} {v:?}: {r:?}"
+            );
+            assert!(
+                r[0].right() < r[1].left() && r[1].right() < r[2].left(),
+                "{width} {v:?}: {r:?}"
+            );
+        }
+    }
+}
+
+/// Note KF: with a row wider than the panel the fields scroll sideways; the numbers keep their place under the swatch.
+#[test]
+fn scrolling_sideways_moves_no_colour_number_to_another_line() {
+    let (m, _) = specular_scene([0.65098, 0.65098, 0.65098]);
+    let mut h = view(m);
+    drag_edit_panel_to(&h.ctx, 300.0);
+    h.run_steps(4);
+    open_flags(&mut h);
+    h.get_by_label("Specular colour R").scroll_to_me();
+    h.run_steps(12);
+    let at = |h: &Harness<'static, MeshesModel>| {
+        let swatch = h
+            .get_by_role_and_label(AkRole::ColorWell, "Specular colour")
+            .rect();
+        (
+            swatch.min,
+            h.get_by_label("Specular colour R").rect().min - swatch.min,
+        )
+    };
+    let (start, place) = at(&h);
+    let panel = support::panel(&h.ctx, "meshes-edit");
+    h.event(egui::Event::PointerMoved(egui::pos2(
+        panel.center().x,
+        start.y,
+    )));
+    for _ in 0..4 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-20.0, 0.0),
+            source: egui::MouseWheelSource::Wheel,
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        });
+        h.run_steps(12);
+        let (now, after) = at(&h);
+        assert!(
+            (after - place).length() < 1.0,
+            "{place:?} became {after:?} at {now:?}"
+        );
+    }
+    assert!(at(&h).0.x < start.x - 20.0, "the fixture scrolls sideways");
+}
+
+/// Note KF: PGPatcher's copy of a mesh can't be read, but its source can: In game has no 3D frame, and Edit, which
+/// opens the source, stays on.
+#[test]
+fn an_unreadable_pgpatcher_copy_keeps_edit_for_its_source() {
+    let d = files_pair(&two_named(false), b"not a nif");
+    let mut m = MeshesModel::new(Some(d.path().join("scan.db")), MeshesSettings::default());
+    m.procs = sdc_gui::model::meshes::no_procs;
+    scan_and_select(&mut m, d.path());
+    assert!(m.pair.is_some(), "x.nif has a PGPatcher copy");
+    assert!(
+        m.shapes.is_empty() && !m.view_source,
+        "In game shows the broken copy"
+    );
+    let mut h = view(m);
+    h.run_steps(4);
+    assert!(!h.get_by_label("Edit").accesskit_node().is_disabled());
+    assert!(h.query_by_label("View ▾").is_none(), "no 3D controls");
+    h.get_by_label("Source").click();
+    h.run_steps(4);
+    h.get_by_label("View ▾");
+    h.get_by_label("Edit").click();
+    h.run_steps(4);
+    assert!(h.state().edit.is_some(), "{:?}", h.state().error);
+}
+
+/// Note KF: the mesh's name over the 3D view and in the edit panel keeps its file name when it is cut.
+#[test]
+fn a_long_mesh_path_keeps_its_file_name_in_both_headings() {
+    let path = format!(
+        "meshes/{}cuirass_final_1.nif",
+        "a long folder name/".repeat(6)
+    );
+    let mut m = MeshesModel::empty();
+    let bytes = scenes::shared_alpha_and_set();
+    m.edit = Some(NifEdit::open(bytes, copy("A", 1, false), &path, None, None, None).unwrap());
+    let mut h = view(m);
+    h.run_steps(4);
+    let shown: Vec<String> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.job.text.contains("a long folder") => {
+                Some(t.galley.rows.iter().map(|r| r.text()).collect())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(shown.len() >= 2, "{shown:?}");
+    // The whole path is the name of both, whatever is painted.
+    let whole = path.strip_prefix("meshes/").unwrap();
+    h.get_by_label(&path);
+    h.get_by_label(whole);
+    for t in &shown {
+        assert!(
+            t.contains('…') && t.ends_with("cuirass_final_1.nif"),
+            "{t:?}"
+        );
+    }
+}
+
 /// C-P25: a Shader tab colour outside 0-1 (or NaN) gets a disabled swatch with the reason on hover, like the key
 /// swatch; the picker would clamp it.
 #[test]

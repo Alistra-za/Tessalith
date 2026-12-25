@@ -239,7 +239,7 @@ fn rows() -> Vec<Row> {
         // Expected to fall back (R2 §6).
         row(
             "a set in the base's BV2 collision",
-            &[("dir/o.png", Some("alpha.policy = \"cutout\""))],
+            &[("dir/o_n.png", Some("resize = \"half\""))],
             NeedsFull(WRITER_CLASH),
             &[],
         ),

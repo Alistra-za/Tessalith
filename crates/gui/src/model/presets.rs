@@ -4,19 +4,25 @@
 //! kept, and it is loaded through the engine's preset loader (`PresetRegistry::add_toml` + `check_preset`, the path
 //! the presets folder takes) before any file is written.
 use super::fields::{
-    bc3_choice, bc3_pair, effort_field, effort_id, BC3_CHOICES, BC3_SEARCH, EFFORT_FIELDS,
+    bc3_choice, bc3_pair, effort_field, effort_id, unset_default, BC1_WEIGHTING, BC3_CHOICES,
+    BC3_SEARCH, EFFORT_FIELDS,
 };
 use super::labels::{bc3_custom_label, effort_choice};
-use engine::config::{Category, MipFilter, Profile, Subtype, Target};
-use engine::config_clean::{clean, ChoiceId, Origin, Skipped};
+use crate::project::{name_list, remove_key, set_key};
+use engine::config::{AlphaPolicy, Category, MipFilter, PresetCategory, Profile, Subtype, Target};
+use engine::config_clean::{
+    clean, clean_preset, clean_retired, name_lists, ChoiceId, Origin, Skipped,
+};
+use engine::policy::preset_filter;
 use engine::presets::{
-    finish_profile, merge_json, PresetError, PresetFile, PresetRegistry, RefusedPreset,
+    finish_profile, leaf_paths, merge_json, PresetError, PresetFile, PresetRegistry, PresetTable,
+    RefusedPreset, TablePlace,
 };
 use engine::publish::{
     publish, publish_new, remove_if, Claim, NewFile, NotWrittenReason, Outcome, Removed,
 };
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 /// The fill roles the creator edits (owner design §2).
@@ -168,16 +174,17 @@ fn sets_weighting(has: impl Fn(&str) -> bool) -> bool {
     WEIGHTING_KEYS.iter().any(|k| has(k))
 }
 
-/// One sub-type's row: the profile the draft resolves to and the base's, under the draft's target.
+/// One sub-type's row: the profile the draft resolves to and the one under it, under the draft's target.
 pub struct Row {
     pub subtype: Subtype,
     pub profile: Result<Profile, String>,
+    /// `profile` without the draft's own table for the type: what its fields' hints show.
     pub base: Option<Profile>,
+    /// The fields of `base` that the draft sets itself, in a category or its `[defaults]`, with the name of that place.
+    own_below: BTreeMap<String, &'static str>,
     pub(crate) own_effort: Option<OwnEffort>,
-    /// Note NC9: `profile`'s `mips.filter` came from an unscoped layer (a `[defaults]` table) and `profile` may not use
-    /// it, so its jobs use another filter (`policy::unscoped_filter_fallback`). The stored value is unchanged.
-    // shortcut: the editor does not read `mips.alpha_filter` (Note NQ5), so the Filter row's "Kaiser (uses Box)"
-    // qualifier ignores it; upgrade if a preset author reports the row label wrong.
+    /// The filter the jobs of `profile` use where it isn't the stored `mips.filter` (`policy::preset_filter`; Notes NC9,
+    /// RC3): the preset's entry for the alpha policy, or box for one the type can't take.
     pub filter_fallback: Option<FilterFallback>,
     /// Note NF4: `profile` without the sub-type's own `encoder.perceptual` and `encoder.bc1_weights` (the draft's
     /// `[defaults]` kept), which the BC1/BC3 weighting row writes over; `None` when the sub-type sets neither, or when
@@ -185,6 +192,114 @@ pub struct Row {
     pub weighting_inherited: Option<Profile>,
     /// Note AP: one branch per suffix that names the sub-type, built-in suffixes first, then the draft's aliases.
     pub branches: Vec<Branch>,
+}
+
+impl Row {
+    /// What `field`'s hint calls the place of the value in [`Row::base`]: "base", or where the draft has it itself.
+    pub fn base_name(&self, field: &str) -> &'static str {
+        base_name(&self.own_below, field)
+    }
+}
+
+/// [`Row::base_name`] over [`Row::own_below`]. The BC1/BC3 rows stand for two keys each.
+fn base_name(own_below: &BTreeMap<String, &'static str>, field: &str) -> &'static str {
+    let keys = match field {
+        BC3_SEARCH => ["encoder.bc1_search", "encoder.bc45_search_radius"],
+        BC1_WEIGHTING => ["encoder.perceptual", BC1_WEIGHTING],
+        field => [field, field],
+    };
+    keys.iter()
+        .find_map(|k| own_below.get(*k).copied())
+        .unwrap_or("base")
+}
+
+/// A category's title, also as the place a type's hint names.
+pub fn category_title(c: PresetCategory) -> &'static str {
+    match c {
+        PresetCategory::Color => "All colour maps",
+        PresetCategory::Normal => "All normal maps",
+        PresetCategory::Data => "All data maps",
+    }
+}
+
+/// The filter entries of a colour category, by the alpha policy each is for.
+const ALPHA_FILTERS: [(AlphaPolicy, &str); 3] = [
+    (AlphaPolicy::Cutout, "mips.alpha_filter.cutout"),
+    (AlphaPolicy::Blend, "mips.alpha_filter.blend"),
+    (AlphaPolicy::CutoutBlend, "mips.alpha_filter.cutout_blend"),
+];
+
+/// The mipmap settings with an effect on the types of a category, with their labels. Normal and data maps take box alone.
+fn category_fields(c: PresetCategory) -> &'static [(&'static str, &'static str)] {
+    match c {
+        PresetCategory::Color => &[
+            ("mips.filter", "Mip filter"),
+            ("mips.kaiser_width", "Kaiser width"),
+            (ALPHA_FILTERS[0].1, "Cutout filter"),
+            (ALPHA_FILTERS[1].1, "Blend filter"),
+            (ALPHA_FILTERS[2].1, "Cutout + blend filter"),
+            ("mips.levels", "Mip levels"),
+            ("mips.edge", "Edge"),
+        ],
+        PresetCategory::Normal => &[
+            ("mips.levels", "Mip levels"),
+            ("mips.edge", "Edge"),
+            ("mips.normal_base", "Normal base level"),
+        ],
+        PresetCategory::Data => &[("mips.levels", "Mip levels"), ("mips.edge", "Edge")],
+    }
+}
+
+/// The row of a category (Note RC6).
+pub struct CategoryRow {
+    pub category: PresetCategory,
+    /// [`category_title`], with the number of settings the draft has here.
+    pub title: String,
+    pub settings: Result<Vec<CategorySetting>, String>,
+}
+
+pub struct CategorySetting {
+    pub field: &'static str,
+    pub label: &'static str,
+    /// What the draft gives the category. Null: an `mips.alpha_filter` entry that doesn't decide, so `mips.filter` does.
+    pub value: Value,
+    /// The same without the draft's own table of the category.
+    pub base: Value,
+    /// The draft's table sets it.
+    pub own: bool,
+    /// What the row draws, made by its first frame and then kept until the draft changes.
+    pub(crate) drawn: std::sync::OnceLock<CategoryDrawn>,
+}
+
+pub(crate) struct CategoryDrawn {
+    pub options: Vec<(Value, String)>,
+    pub value: String,
+    pub base: String,
+    /// The names of the control and of its ↺.
+    pub name: String,
+    pub reset: String,
+}
+
+/// What `patches`, the tables that reach a category in order, give `field`. `probe` is any profile.
+fn category_value(patches: &[&Value], field: &str, probe: &Profile) -> Value {
+    let mut doc = Value::Object(Map::new());
+    for patch in patches {
+        merge_json(&mut doc, patch);
+    }
+    if let Some((policy, _)) = ALPHA_FILTERS.iter().find(|(_, f)| *f == field) {
+        // `preset_filter` reads the policy and the entries, and those have to be the ones of `patches`.
+        let mut p = probe.clone();
+        p.alpha.policy = *policy;
+        p.mips.alpha_filter = (doc.pointer("/mips/alpha_filter"))
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let decides = preset_filter(&p, patches.iter().copied()).key == field;
+        let entry = p.mips.alpha_filter.get(*policy).filter(|_| decides);
+        return serde_json::json!(entry);
+    }
+    doc.pointer(&format!("/{}", field.replace('.', "/")))
+        .cloned()
+        .unwrap_or_else(|| unset_default(field))
 }
 
 /// A suffix branch (Note AP): the sub-type's profile with the branch rule's overrides on top.
@@ -196,7 +311,7 @@ pub struct Branch {
     /// What a file with this suffix gets (AP11): the row's document, then every rule a plan would apply to it in
     /// order (the chain's and the draft's, so a canonical suffix's branch under an alias's), this branch included.
     pub profile: Result<Profile, String>,
-    /// The same without this branch's own rule: what its fields' hints show.
+    /// The same without the draft's own rule for the branch, so what ↺ leaves: what its fields' hints show.
     pub inherited: Result<Profile, String>,
     /// Note NF4: `profile` with only the draft's own branch rule stripped of `encoder.perceptual` and
     /// `encoder.bc1_weights` (every other rule kept, a base's rule of the same shape included), which the BC1/BC3
@@ -204,22 +319,41 @@ pub struct Branch {
     pub weighting_inherited: Option<Profile>,
     /// A rule on alpha content, the source's own alpha or its bit depth may also apply; it is left out of `profile`.
     pub by_alpha: bool,
-    /// [`Row::filter_fallback`] for `profile`: `None` when a rule this branch applies sets `mips.filter` (a rule is
-    /// scoped, so its filter is kept).
+    /// [`Row::filter_fallback`] for `profile`.
     pub filter_fallback: Option<FilterFallback>,
     /// The fields the branch sets (a format and its tag count once).
     pub overrides: usize,
 }
 
-/// The filter a row's or branch's jobs use in place of an unscoped `mips.filter` they may not use (Note NC9).
+/// The filter a row's or branch's jobs use in place of the stored `mips.filter`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FilterFallback {
     pub to: MipFilter,
-    /// Why the shown profile may not use its filter (`filter::filter_allowed`).
-    pub why: &'static str,
+    /// The key that supplied the filter: `mips.filter`, or the `mips.alpha_filter` entry of the alpha policy.
+    pub key: &'static str,
+    /// Why the shown profile may not use the filter under `key` (`filter::filter_allowed`); `None` when it uses it.
+    pub why: Option<&'static str>,
     /// A rule the shown profile leaves out may apply to some files and set their filter, format, colour or alpha, so
     /// those files may keep the filter or use another: the fallback holds only where no such rule applies.
     pub unless_rule: bool,
+}
+
+impl FilterFallback {
+    /// For the profile `p` that `patches` give, in order.
+    fn of<'a>(
+        p: &Profile,
+        patches: impl Iterator<Item = &'a Value>,
+        unless_rule: bool,
+    ) -> Option<FilterFallback> {
+        let f = preset_filter(p, patches);
+        let to = f.fallback.map_or(f.filter, |(to, _)| to);
+        (to != p.mips.filter).then_some(FilterFallback {
+            to,
+            key: f.key,
+            why: f.fallback.map(|(_, why)| why),
+            unless_rule,
+        })
+    }
 }
 
 /// Whether `r` may reach files of sub-type `st` (named with canonical suffix `canon`, for a branch) and set the filter
@@ -240,6 +374,37 @@ fn may_change_filter(r: &engine::presets::Rule, st: Subtype, canon: Option<&str>
             .iter()
             .any(|k| o.get(k).is_some())
             || o.pointer("/mips/filter").is_some())
+}
+
+/// [`Row::own_below`] for `below`, the tables under the draft `own`'s table for `st`. Its tables are told by address: while
+/// it is typed, its id can be any other preset's.
+fn own_fields(
+    own: &PresetFile,
+    st: Subtype,
+    below: &[PresetTable],
+) -> BTreeMap<String, &'static str> {
+    let c = PresetCategory::of(st);
+    let category = own.categories.get(&c);
+    let mut fields = BTreeMap::new();
+    if own.defaults.is_null() && category.is_none() {
+        return fields;
+    }
+    for t in below {
+        let place = if std::ptr::eq(t.patch, &own.defaults) {
+            Some("[defaults]")
+        } else {
+            (category.is_some_and(|own| std::ptr::eq(t.patch, own))).then(|| category_title(c))
+        };
+        let mut paths = vec![];
+        leaf_paths(t.patch, "", &mut paths);
+        for path in paths {
+            match place {
+                Some(place) => fields.insert(path, place),
+                None => fields.remove(&path),
+            };
+        }
+    }
+    fields
 }
 
 /// What is known of a file a branch addresses: its sub-type, its canonical suffix, and the alias it is named with.
@@ -269,22 +434,6 @@ impl BranchFacts<'_> {
             (true, true) => None,
             (k, _) => Some(k),
         }
-    }
-
-    /// The branch's own rule (AP3's shape for this sub-type and suffix).
-    fn is_own(&self, r: &engine::presets::Rule) -> bool {
-        let m = &r.matcher;
-        let shape = r.subtype.is_none()
-            && m.subtypes == [self.st]
-            && m.set_has.is_none()
-            && m.alpha.is_none()
-            && m.source_alpha.is_none()
-            && m.min_bit_depth.is_none();
-        shape
-            && match self.alias {
-                Some(a) => m.suffix.is_none() && m.glob.as_deref() == Some(remap_glob(a).as_str()),
-                None => m.glob.is_none() && m.suffix.as_deref() == Some(self.canon),
-            }
     }
 }
 
@@ -319,6 +468,7 @@ pub struct PresetsModel {
     pub draft: Option<Draft>,
     /// Recomputed after each change: the rows, and what loading the draft through the engine says.
     rows: Vec<Row>,
+    categories: Vec<CategoryRow>,
     status: Result<(), String>,
     /// The target the rows resolve under: the preset's, its base chain's, else `fallback`.
     pub target: Target,
@@ -329,6 +479,8 @@ pub struct PresetsModel {
     pub changed_on_disk: bool,
     /// Note PV: the settings of the draft that no row reads, since they can't be used.
     unusable: Vec<Skipped>,
+    /// The sentence for each of them.
+    unusable_text: Vec<String>,
     /// `suffixes_of` for every sub-type under `.0` (thousands of `suggest` calls, so once per target).
     suffixes: (Option<Target>, Vec<Vec<&'static str>>),
     /// Note JG4: what loading the draft changed so no row keeps a format its type does not allow, until the next load.
@@ -409,11 +561,13 @@ impl PresetsModel {
             fallback,
             draft: None,
             rows: vec![],
+            categories: vec![],
             status: Ok(()),
             target: fallback,
             error: None,
             changed_on_disk: false,
             unusable: vec![],
+            unusable_text: vec![],
             suffixes: (None, vec![]),
             note: None,
         };
@@ -480,7 +634,9 @@ impl PresetsModel {
         let source = read.and_then(|b| String::from_utf8(b).ok());
         let loaded = source.as_deref().and_then(|text| table_of(text, id));
         let sha256 = sha256.filter(|_| loaded.is_some());
-        let t = loaded.unwrap_or(t);
+        let mut t = loaded.unwrap_or(t);
+        // Note RC7: the rows and the edits go by the names. `output` leaves a list alone that no edit changed.
+        name_lists(&mut t);
         self.draft = Some(Draft {
             saved: t.clone(),
             table: t,
@@ -626,6 +782,38 @@ impl PresetsModel {
         self.scoped_field(st, Some(suffix), field)
     }
 
+    /// One row for each category (Note RC6).
+    pub fn categories(&self) -> &[CategoryRow] {
+        &self.categories
+    }
+
+    /// The draft's own value of `field` for the category `c`, when it sets one that can be used.
+    pub fn category_field(&self, c: PresetCategory, field: &str) -> Option<Value> {
+        let mut at = vec!["categories", c.id()];
+        at.extend(field.split('.'));
+        let own = get_at(&self.draft.as_ref()?.table, &at)?;
+        (!self.is_unusable(&at)).then(|| json_of(own))
+    }
+
+    pub fn set_category_field(&mut self, c: PresetCategory, field: &str, value: Value) {
+        self.edit_table(["categories", c.id()], |t| put_field(t, field, &value));
+    }
+
+    /// ↺: drop the draft's own `field` for the category `c`.
+    pub fn clear_category_field(&mut self, c: PresetCategory, field: &str) {
+        self.edit_table(["categories", c.id()], |t| drop_field(t, field));
+    }
+
+    /// Note PV: the settings of the draft that no row reads, since they can't be used. Save keeps their text.
+    pub fn left_out(&self) -> &[Skipped] {
+        &self.unusable
+    }
+
+    /// The sentence for each of [`Self::left_out`].
+    pub fn left_out_text(&self) -> &[String] {
+        &self.unusable_text
+    }
+
     fn scoped_field(&self, st: Subtype, branch: Option<&str>, field: &str) -> Option<Value> {
         let path: Vec<&str> = field.split('.').collect();
         let own = get_at(self.scope(st, branch)?, &path)?;
@@ -654,12 +842,27 @@ impl PresetsModel {
         let Some(d) = &self.draft else { return };
         let strict = toml::to_string(&d.table).map_err(|e| e.to_string());
         let opened = match strict.and_then(|text| self.loads(&text)) {
-            Err(_) if !d.read_only => clean(&mut d.table.clone(), Origin::Preset, ""),
+            Err(_) if !d.read_only => clean_preset(&mut d.table.clone(), "", |t| {
+                toml::to_string(t).is_ok_and(|text| self.loads(&text).is_ok())
+            }),
             _ => vec![],
         };
         if let Some(d) = &mut self.draft {
             d.opened = opened;
         }
+    }
+
+    /// Takes out of `table`, the draft's, what a plan leaves out of it. A draft that opened without its retired mipmaps
+    /// alone loses nothing else (`config_clean::clean_preset`).
+    fn leave_out(&self, table: &mut toml::Table) -> Vec<Skipped> {
+        let mut least = table.clone();
+        let retired = clean_retired(&mut least, "");
+        let opened = self.draft.as_ref().map(|d| &d.opened);
+        if !retired.is_empty() && opened == Some(&retired) {
+            *table = least;
+            return retired;
+        }
+        clean(table, Origin::Preset, "")
     }
 
     /// The table edits of `st` land in: `[subtypes.<id>]`, or the branch rule's `overrides`.
@@ -701,20 +904,25 @@ impl PresetsModel {
         self.edit_scope(st, Some(suffix), |sub| drop_field(sub, field));
     }
 
+    /// Run `f` on the draft's table at `path` (created as needed), then drop what it left empty.
+    fn edit_table(&mut self, path: [&str; 2], f: impl FnOnce(&mut toml::Table)) {
+        self.edit(|t| {
+            if let Some(sub) = table_at(t, &path, true) {
+                f(sub);
+                if sub.is_empty() {
+                    remove_at(t, &path);
+                }
+            }
+        });
+    }
+
     /// Run `f` on `st`'s scope table (created as needed), then drop what it left empty. A preset's matching rules layer in
     /// file order (AP10), so a new built-in suffix branch goes after the other rules and before the alias branches, and
     /// a new alias branch goes last: it adds to its canonical suffix's branch (AP2).
     fn edit_scope(&mut self, st: Subtype, branch: Option<&str>, f: impl FnOnce(&mut toml::Table)) {
         let id = st.id();
         let Some(sfx) = branch else {
-            return self.edit(|t| {
-                if let Some(sub) = table_at(t, &["subtypes", id], true) {
-                    f(sub);
-                    if sub.is_empty() {
-                        remove_at(t, &["subtypes", id]);
-                    }
-                }
-            });
+            return self.edit_table(["subtypes", id], f);
         };
         let alias = self.aliases().iter().any(|(a, _)| a == sfx);
         let at = self.branch_index(st, sfx);
@@ -843,7 +1051,7 @@ impl PresetsModel {
             .collect()
     }
 
-    /// Reset preset (AM9, AP5): drop every sub-type override (`[subtypes]`) and every branch rule; names, aliases and
+    /// Reset preset (AM9, AP5, RC6): drop `[categories]`, `[subtypes]` and every branch rule; names, aliases and
     /// other rules stay, and so does a rule that can't be used (Note PV).
     pub fn reset_all(&mut self) {
         let rules = self.rules().into_iter().enumerate();
@@ -852,6 +1060,7 @@ impl PresetsModel {
             .map(|(_, r)| r)
             .collect();
         self.edit(|t| {
+            t.remove("categories");
             t.remove("subtypes");
             if keep.is_empty() {
                 t.remove("rules");
@@ -987,7 +1196,7 @@ impl PresetsModel {
             return Err(e);
         }
         let mut table = d.table.clone();
-        let now = clean(&mut table, Origin::Preset, "");
+        let now = self.leave_out(&mut table);
         if let Some(new) = now
             .iter()
             .find(|n| !d.opened.iter().any(|o| same_fault(o, n)))
@@ -1022,7 +1231,9 @@ impl PresetsModel {
         self.changed_on_disk = false;
         let Some(d) = &self.draft else {
             self.rows.clear();
+            self.categories.clear();
             self.unusable.clear();
+            self.unusable_text.clear();
             self.status = Ok(());
             return;
         };
@@ -1031,11 +1242,15 @@ impl PresetsModel {
         self.unusable = if d.opened.is_empty() {
             vec![]
         } else {
-            clean(&mut table, Origin::Preset, "")
+            self.leave_out(&mut table)
         };
-        let parsed: Result<PresetFile, String> = toml::Value::Table(table.clone())
-            .try_into()
-            .map_err(|e: toml::de::Error| e.to_string());
+        let file = self.source_file();
+        let file = (file.as_deref().map(std::path::Path::new))
+            .and_then(std::path::Path::file_name)
+            .map_or("this preset".into(), |n| n.to_string_lossy());
+        self.unusable_text = self.unusable.iter().map(|s| s.text_in(&file)).collect();
+        // A built-in is shown read-only and none that can be shown has mipmaps in `[defaults]`.
+        let parsed = PresetFile::from_table(table.clone(), "preset").map_err(|e| e.to_string());
         let base = self.base();
         let chain = if base.is_empty() {
             Ok(vec![])
@@ -1082,48 +1297,44 @@ impl PresetsModel {
                 Some((st, suffix, draft_start + i, r.get("overrides")?.as_table()?))
             })
             .collect();
-        let rows = Subtype::ALL
+        let all: Result<(&PresetFile, Vec<&PresetFile>), String> = match (&parsed, &chain) {
+            (Ok(p), Ok(c)) => Ok((p, c.iter().copied().chain([p]).collect())),
+            (Err(e), _) | (_, Err(e)) => Err(e.clone()),
+        };
+        let rows: Vec<Row> = Subtype::ALL
             .into_iter()
             .map(|st| {
-                // Whether the layer that set `mips.filter` last is a `[defaults]` table (Note NC9).
-                let mut filter_unscoped = false;
                 let mut weighting_doc = None;
-                let doc = match (&parsed, &chain) {
-                    (Ok(p), Ok(c)) => {
-                        let mut all = c.clone();
-                        all.push(p);
-                        let layers = PresetRegistry::layers_of(&all, st);
-                        // `layers_of` gives every non-null `defaults` table first, then the sub-type tables.
-                        let generic = all.iter().filter(|x| !x.defaults.is_null()).count();
+                let mut base_doc = None;
+                let mut own_below = BTreeMap::new();
+                let mut tables: Vec<PresetTable> = vec![];
+                let doc = match &all {
+                    Ok((p, all)) => {
+                        tables.extend(PresetRegistry::tables_of(all, st));
+                        // The draft's own `[subtypes.<st>]` is the last table.
+                        let own = tables.split_last().filter(|_| p.subtypes.contains_key(&st));
+                        let below = own.map_or(&tables[..], |(_, below)| below);
                         let mut doc = Value::Object(Map::new());
-                        for (i, (_, patch)) in layers.iter().enumerate() {
-                            if patch.pointer("/mips/filter").is_some() {
-                                filter_unscoped = i < generic;
-                            }
-                            merge_json(&mut doc, patch);
+                        for t in below {
+                            merge_json(&mut doc, t.patch);
                         }
-                        // Note NF4: the draft's own `[subtypes.<st>]` is the last layer; layered again without its two
-                        // weighting keys only when it sets one.
-                        let own = p.subtypes.contains_key(&st).then(|| layers.len() - 1);
-                        let own_encoder = own
-                            .and_then(|i| layers[i].1.get("encoder"))
-                            .and_then(Value::as_object);
-                        if own_encoder.is_some_and(|e| sets_weighting(|k| e.contains_key(k))) {
-                            let mut without = Value::Object(Map::new());
-                            for (i, (_, patch)) in layers.iter().enumerate() {
-                                if Some(i) == own {
-                                    let mut patch = patch.clone();
-                                    strip_weighting(&mut patch);
-                                    merge_json(&mut without, &patch);
-                                } else {
-                                    merge_json(&mut without, patch);
-                                }
+                        own_below = own_fields(p, st, below);
+                        base_doc = Some(doc.clone());
+                        if let Some((own, _)) = own {
+                            // Note NF4: layered without its two weighting keys only when it sets one.
+                            let encoder = own.patch.get("encoder").and_then(Value::as_object);
+                            if encoder.is_some_and(|e| sets_weighting(|k| e.contains_key(k))) {
+                                let mut patch = own.patch.clone();
+                                strip_weighting(&mut patch);
+                                let mut without = doc.clone();
+                                merge_json(&mut without, &patch);
+                                weighting_doc = Some(without);
                             }
-                            weighting_doc = Some(without);
+                            merge_json(&mut doc, own.patch);
                         }
                         Ok(doc)
                     }
-                    (Err(e), _) | (_, Err(e)) => Err(e.clone()),
+                    Err(e) => Err(e.clone()),
                 };
                 let finish =
                     |doc: Value| finish_profile(doc, target, st).map_err(|e| e.to_string());
@@ -1146,9 +1357,9 @@ impl PresetsModel {
                             canon: &canon,
                             alias: alias.then_some(suffix.as_str()),
                         };
-                        // `with_own`: the own-shaped rules apply (AP11's hint leaves them all out); `strip`: the rule
-                        // at that index in `rules` applies without its two weighting keys (Note NF4).
-                        let layered = |with_own: bool, strip: Option<usize>| {
+                        // `without`: the rule at that index in `rules` doesn't apply; `strip`: the one there applies without
+                        // its two weighting keys (Note NF4).
+                        let layered = |without: Option<usize>, strip: Option<usize>| {
                             doc.clone().map(|mut d| {
                                 let mut by_alpha = false;
                                 for (i, r) in rules.iter().enumerate() {
@@ -1158,7 +1369,7 @@ impl PresetsModel {
                                             strip_weighting(&mut o);
                                             merge_json(&mut d, &o)
                                         }
-                                        Some(true) if with_own || !facts.is_own(r) => {
+                                        Some(true) if Some(i) != without => {
                                             merge_json(&mut d, &r.overrides)
                                         }
                                         None => by_alpha = true,
@@ -1168,7 +1379,7 @@ impl PresetsModel {
                                 (d, by_alpha)
                             })
                         };
-                        let with_own = layered(true, None);
+                        let with_own = layered(None, None);
                         let by_alpha = with_own.as_ref().is_ok_and(|(_, a)| *a);
                         // Only a branch rule that sets one of the two keys needs its own profile without them.
                         let weighting_inherited = own
@@ -1178,36 +1389,27 @@ impl PresetsModel {
                                     .is_some_and(|e| sets_weighting(|k| e.contains_key(k)))
                             })
                             .and_then(|(_, _, i, _)| {
-                                layered(true, Some(*i)).and_then(|(d, _)| finish(d)).ok()
+                                layered(None, Some(*i)).and_then(|(d, _)| finish(d)).ok()
                             });
-                        // A rule that sets the filter is scoped: its filter is kept, never replaced (S-mips-13).
-                        let rule_filter = rules.iter().any(|r| {
-                            facts.applies(r) == Some(true)
-                                && r.overrides.pointer("/mips/filter").is_some()
-                        });
                         // A rule this profile does not already hold may change the outcome for some files.
                         let unless_rule = rules.iter().any(|r| {
                             facts.applies(r) != Some(true) && may_change_filter(r, st, Some(&canon))
                         });
                         let profile = with_own.and_then(|(d, _)| finish(d));
-                        let filter_fallback = profile
-                            .as_ref()
-                            .ok()
-                            .filter(|_| filter_unscoped && !rule_filter)
-                            .and_then(engine::policy::unscoped_filter_fallback)
-                            .map(|(to, why)| FilterFallback {
-                                to,
-                                why,
-                                unless_rule,
-                            });
-                        let inherited = layered(false, None).and_then(|(d, _)| finish(d));
+                        let applied = rules.iter().filter(|r| facts.applies(r) == Some(true));
+                        let patches =
+                            (tables.iter().map(|t| t.patch)).chain(applied.map(|r| &r.overrides));
+                        let filter_fallback = (profile.as_ref().ok())
+                            .and_then(|p| FilterFallback::of(p, patches, unless_rule));
+                        let own_rule = own.map(|(_, _, i, _)| *i);
+                        let inherited = layered(own_rule, None).and_then(|(d, _)| finish(d));
                         Branch {
                             overrides: own.map_or(0, |(_, _, _, t)| count_fields(t)),
                             own_effort: OwnEffort::resolve(
                                 own.map(|(_, _, _, t)| *t),
                                 profile.as_ref().ok(),
                                 inherited.as_ref().ok(),
-                                "inherits",
+                                |_| "inherits",
                             ),
                             profile,
                             inherited,
@@ -1219,41 +1421,84 @@ impl PresetsModel {
                         }
                     })
                     .collect();
-                let base = (!base.is_empty())
-                    .then(|| self.registry.profile(&base, target, st).ok())
-                    .flatten();
+                let base = base_doc.and_then(|d| finish(d).ok());
                 let profile = doc.and_then(finish);
                 let weighting_inherited = weighting_doc.and_then(|d| finish(d).ok());
                 // The row's profile applies no rule, so any rule that may reach this sub-type may change the outcome.
                 let unless_rule = rules.iter().any(|r| may_change_filter(r, st, None));
-                let filter_fallback = profile
-                    .as_ref()
-                    .ok()
-                    .filter(|_| filter_unscoped)
-                    .and_then(engine::policy::unscoped_filter_fallback)
-                    .map(|(to, why)| FilterFallback {
-                        to,
-                        why,
-                        unless_rule,
-                    });
+                let patches = tables.iter().map(|t| t.patch);
+                let filter_fallback = (profile.as_ref().ok())
+                    .and_then(|p| FilterFallback::of(p, patches, unless_rule));
                 Row {
                     subtype: st,
                     own_effort: OwnEffort::resolve(
                         get_at(&table, &["subtypes", st.id()]).and_then(toml::Value::as_table),
                         profile.as_ref().ok(),
                         base.as_ref(),
-                        "base",
+                        |field| base_name(&own_below, field),
                     ),
                     profile,
                     base,
+                    own_below,
                     filter_fallback,
                     weighting_inherited,
                     branches,
                 }
             })
             .collect();
+        let probe = rows.iter().find_map(|r| r.profile.as_ref().ok());
+        let categories = PresetCategory::ALL
+            .map(|c| {
+                let settings = match (&all, probe) {
+                    (Ok((p, all)), Some(probe)) => Ok(self.category_settings(c, p, all, probe)),
+                    (Err(e), _) => Err(e.clone()),
+                    (Ok(_), None) => Err("no type of this preset loads".to_string()),
+                };
+                let own = settings.iter().flatten().filter(|s| s.own).count();
+                let title = category_title(c);
+                CategoryRow {
+                    category: c,
+                    title: match own {
+                        0 => title.to_string(),
+                        n => format!("{title} (sets {n})"),
+                    },
+                    settings,
+                }
+            })
+            .into();
         self.rows = rows;
+        self.categories = categories;
         self.status = self.validate().map(|_| ());
+    }
+
+    /// `chain` ends in the draft `own`; `probe` is any profile.
+    fn category_settings(
+        &self,
+        c: PresetCategory,
+        own: &PresetFile,
+        chain: &[&PresetFile],
+        probe: &Profile,
+    ) -> Vec<CategorySetting> {
+        let any = Subtype::ALL
+            .into_iter()
+            .find(|st| PresetCategory::of(*st) == c);
+        let with: Vec<&Value> = PresetRegistry::tables_of(chain, any.expect("a type of each"))
+            .filter(|t| !matches!(t.place, TablePlace::Subtype(_)))
+            .map(|t| t.patch)
+            .collect();
+        // The draft's own table is the last one.
+        let below = &with[..with.len() - usize::from(own.categories.contains_key(&c))];
+        category_fields(c)
+            .iter()
+            .map(|&(field, label)| CategorySetting {
+                field,
+                label,
+                value: category_value(&with, field, probe),
+                base: category_value(below, field, probe),
+                own: self.category_field(c, field).is_some(),
+                drawn: std::sync::OnceLock::new(),
+            })
+            .collect()
     }
 
     /// A user preset loaded from a file: Delete is offered.
@@ -1467,7 +1712,8 @@ fn table_of(text: &str, id: &str) -> Option<toml::Table> {
     }
     let raw: toml::Table = toml::from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).ok()?;
     let mut table = raw.clone();
-    let skipped = clean(&mut table, Origin::Preset, "");
+    let least = |t: &toml::Table| toml::to_string(t).is_ok_and(|text| loads(&text).is_some());
+    let skipped = clean_preset(&mut table, "", least);
     let asks = skipped
         .iter()
         .any(|s| s.choice.is_some_and(ChoiceId::refuses_preset));
@@ -1560,7 +1806,7 @@ impl OwnEffort {
         layer: Option<&toml::Table>,
         profile: Option<&Profile>,
         inherited: Option<&Profile>,
-        name: &str,
+        name: impl Fn(&str) -> &'static str,
     ) -> Option<Self> {
         let p = profile?;
         let authored = |f: &str| {
@@ -1595,6 +1841,7 @@ impl OwnEffort {
             };
             (own.is_some(), overridden, locked_label)
         };
+        let name = name(field);
         let mut hint = inherited.map_or_else(String::new, |base| {
             let id = effort_id(field, base);
             if let Some((_, label)) = effort_choice(field, id) {
@@ -1712,7 +1959,8 @@ fn output(d: &Draft) -> Result<String, String> {
         return toml::to_string(&d.table).map_err(|e| e.to_string());
     };
     let mut doc: toml_edit::DocumentMut = src.parse().map_err(|e| format!("{e}"))?;
-    let old: toml::Table = toml::from_str(src).map_err(|e| e.to_string())?;
+    let mut old: toml::Table = toml::from_str(src).map_err(|e| e.to_string())?;
+    name_lists(&mut old);
     sync(doc.as_table_mut(), false, &old, &d.table)?;
     Ok(doc.to_string())
 }
@@ -1738,9 +1986,16 @@ fn sync(
             continue;
         }
         if let (Some(toml::Value::Table(o)), toml::Value::Table(n)) = (old.get(k), v) {
-            let sub_inline = inline || doc.get(k).is_some_and(toml_edit::Item::is_value);
+            name_list(doc, k);
+            if let Some(t) = doc
+                .get_mut(k)
+                .and_then(toml_edit::Item::as_inline_table_mut)
+            {
+                sync_inline(t, o, n)?;
+                continue;
+            }
             if let Some(t) = doc.get_mut(k).and_then(toml_edit::Item::as_table_like_mut) {
-                sync(t, sub_inline, o, n)?;
+                sync(t, inline, o, n)?;
                 continue;
             }
         }
@@ -1756,12 +2011,43 @@ fn sync(
             continue;
         }
         let item = item_of(k, v)?;
-        let item = if inline {
-            toml_edit::Item::Value(item.into_value().map_err(|_| format!("{k}: not a value"))?)
+        if inline || doc.get(k).is_some_and(toml_edit::Item::is_value) {
+            let v = item.into_value().map_err(|_| format!("{k}: not a value"))?;
+            crate::project::set_value(doc, k, v);
         } else {
-            item
-        };
-        doc.insert(k, item);
+            doc.insert(k, item);
+        }
+    }
+    Ok(())
+}
+
+/// [`sync`] for an inline table. The comment beside a setting stands in the text of the next one there, so those around it
+/// have to be known.
+fn sync_inline(
+    doc: &mut toml_edit::InlineTable,
+    old: &toml::Table,
+    new: &toml::Table,
+) -> Result<(), String> {
+    for k in old.keys().filter(|k| !new.contains_key(*k)) {
+        remove_key(doc, k);
+    }
+    for (k, v) in new {
+        let was = old.get(k);
+        if was.is_some_and(|o| same(o, v)) {
+            continue;
+        }
+        if let (Some(toml::Value::Table(o)), toml::Value::Table(n)) = (was, v) {
+            name_list(doc, k);
+            if let Some(t) = doc
+                .get_mut(k)
+                .and_then(toml_edit::Value::as_inline_table_mut)
+            {
+                sync_inline(t, o, n)?;
+                continue;
+            }
+        }
+        let v = item_of(k, v)?.into_value();
+        set_key(doc, k, v.map_err(|_| format!("{k}: not a value"))?);
     }
     Ok(())
 }

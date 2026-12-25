@@ -1,7 +1,10 @@
 //! Presets (spec §3.5): versioned bundles of profile defaults plus ordered rules, with single inheritance.
 use crate::codes::{Code, Warning};
 use crate::config::*;
-use crate::config_clean::{judge, typed_config, typed_preset, ChoiceId, Origin, Skipped};
+use crate::config_clean::{
+    clean_retired, judge, name_json_mips, name_lists, typed_config, typed_preset, ChoiceId, Origin,
+    Skipped,
+};
 use crate::group::SUFFIXES;
 use crate::overrides::{Scope, SetOverride};
 use schemars::JsonSchema;
@@ -189,8 +192,13 @@ pub struct PresetFile {
     #[serde(default)]
     pub description: String,
     #[serde(default)]
-    #[schemars(schema_with = "crate::schemas::defaults_schema")]
+    #[schemars(schema_with = "crate::schemas::preset_defaults_schema")]
     pub defaults: Value,
+    /// Settings for every type of a category, over all `[defaults]` and under all `[subtypes]` (Note RC): `color` (HDR
+    /// skies and cubemaps too), `normal`, `data` (grey and packed maps).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(schema_with = "crate::schemas::categories_schema")]
+    pub categories: BTreeMap<PresetCategory, Value>,
     #[serde(default)]
     #[schemars(schema_with = "crate::schemas::subtypes_schema")]
     pub subtypes: BTreeMap<Subtype, Value>,
@@ -202,21 +210,33 @@ pub struct PresetFile {
 }
 
 impl PresetFile {
-    /// The checks of `migrate`, then deserialised. `label` names the file in errors.
-    pub(crate) fn from_table(raw: toml::Table, label: &str) -> Result<PresetFile, PresetError> {
-        let checked =
-            crate::migrate::migrate_preset(toml::Value::Table(raw)).map_err(|e| match e {
+    /// The strict reading of a user's preset, which one unusable setting refuses. `label` names the file in errors.
+    pub fn from_table(raw: toml::Table, label: &str) -> Result<PresetFile, PresetError> {
+        Self::checked(raw, label, false)
+    }
+
+    /// The checks of `migrate`, then deserialised. `is_root` as in `migrate_preset`.
+    fn checked(
+        mut raw: toml::Table,
+        label: &str,
+        is_root: bool,
+    ) -> Result<PresetFile, PresetError> {
+        name_lists(&mut raw);
+        let checked = crate::migrate::migrate_preset(toml::Value::Table(raw), is_root).map_err(
+            |e| match e {
                 crate::migrate::MigrateError::Newer { found, .. } => {
                     PresetError::NewerSchema(found)
                 }
                 e => PresetError::Parse(format!("{label}: {e}")),
-            })?;
+            },
+        )?;
         let mut p: PresetFile = checked
             .try_into()
             .map_err(|e: toml::de::Error| PresetError::Parse(e.to_string()))?;
         alias_tables(
             &format!("preset '{}' ({label})", p.id),
             &mut p.defaults,
+            &mut p.categories,
             &mut p.subtypes,
             p.rules.iter_mut().map(|r| &mut r.overrides),
         )?;
@@ -400,7 +420,11 @@ impl ConfigFile {
     }
 
     /// The checks of `migrate`, then deserialised.
-    pub(crate) fn from_table(raw: toml::Table, origin: &str) -> Result<ConfigFile, PresetError> {
+    pub(crate) fn from_table(
+        mut raw: toml::Table,
+        origin: &str,
+    ) -> Result<ConfigFile, PresetError> {
+        name_lists(&mut raw);
         let bad = |m: String| PresetError::Parse(format!("{origin}: {m}"));
         let checked =
             crate::migrate::migrate_config(toml::Value::Table(raw)).map_err(|e| match e {
@@ -416,6 +440,7 @@ impl ConfigFile {
         alias_tables(
             origin,
             &mut c.defaults,
+            &mut BTreeMap::new(),
             &mut c.subtypes,
             c.rules.iter_mut().map(|r| &mut r.overrides),
         )?;
@@ -461,17 +486,23 @@ fn bare_reason<'a>(file: &str, reason: &'a str) -> &'a str {
     r
 }
 
-/// `encoder.channel_guard.a` moved to `alpha.exact_opaque` in a file's `[defaults]`, each `[subtypes]` table and each
-/// rule's overrides (`overrides::alias_channel_guard_a`; Note LR, LR8), once at load. `at` names the file in the error.
+/// `encoder.channel_guard.a` moved to `alpha.exact_opaque` in a file's `[defaults]`, each `[categories]` and
+/// `[subtypes]` table and each rule's overrides (`overrides::alias_channel_guard_a`; Note LR, LR8), once at load. `at`
+/// names the file in the error.
 fn alias_tables<'a>(
     at: &str,
     defaults: &mut Value,
+    categories: &mut BTreeMap<PresetCategory, Value>,
     subtypes: &mut BTreeMap<Subtype, Value>,
     rules: impl Iterator<Item = &'a mut Value>,
 ) -> Result<(), PresetError> {
     let refuse =
         |table: &str, m: String| PresetError::Alias(format!("CFG-INVALID: {at} {table}: {m}"));
     crate::overrides::alias_channel_guard_a(defaults).map_err(|m| refuse("[defaults]", m))?;
+    for (c, v) in categories {
+        crate::overrides::alias_channel_guard_a(v)
+            .map_err(|m| refuse(&format!("[categories.{}]", c.id()), m))?;
+    }
     for (st, v) in subtypes {
         crate::overrides::alias_channel_guard_a(v)
             .map_err(|m| refuse(&format!("[subtypes.{}]", st.id()), m))?;
@@ -504,6 +535,10 @@ pub(crate) fn file_entry(
     let obj = entry
         .as_object_mut()
         .ok_or_else(|| bad("expected a table".into()))?;
+    // A re-plan gives the entry as the document has it.
+    if let Some(mips) = obj.get_mut("mips") {
+        name_json_mips(mips);
+    }
     if let Some(a) = obj.remove("allow") {
         let list = a
             .as_array()
@@ -550,14 +585,17 @@ pub(crate) fn file_entry(
 
 /// Where a resolved field value came from (spec §5.2). Declaration order is precedence order, lowest first.
 ///
-/// Serialises as a string: `builtin`, `preset:<id>`, `rule:<source>#<n>` (the `Rule` payload is the
-/// `<source>#<n>` part), `analysis:<fact>`, `shader:<id>`, `mesh:alpha`, `suffix:<term>`, `source:<file>`,
-/// `default:<value>`, `fill:<code>`, `recipe:<kind>`, and the snake_case variant name for the rest.
+/// Serialises as a string: `builtin`, `preset:<id>`, `category:<category>:<preset id>`, `rule:<source>#<n>` (the `Rule`
+/// payload is the `<source>#<n>` part), `analysis:<fact>`, `shader:<id>`, `mesh:alpha`, `suffix:<term>`,
+/// `source:<file>`, `default:<value>`, `fill:<code>`, `recipe:<kind>`, and the snake_case variant name for the rest.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, JsonSchema)]
 #[schemars(with = "String")]
 pub enum Provenance {
     Builtin,
+    /// A preset's `[defaults]` or `[subtypes.<type>]` table, by the preset's id.
     Preset(String),
+    /// A preset's `[categories.<category>]` table (Note RC). The id comes last: any text can be one.
+    PresetCategory(PresetCategory, String),
     UserConfig,
     ProjectConfig,
     Rule(String),
@@ -597,11 +635,22 @@ pub enum Provenance {
     Set,
 }
 
+impl Provenance {
+    /// The preset whose table (not rule) set the value; `None` for the hidden base, which is `Builtin`.
+    pub fn preset_id(&self) -> Option<&str> {
+        match self {
+            Provenance::Preset(id) | Provenance::PresetCategory(_, id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for Provenance {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Provenance::Builtin => f.write_str("builtin"),
             Provenance::Preset(id) => write!(f, "preset:{id}"),
+            Provenance::PresetCategory(c, id) => write!(f, "category:{}:{id}", c.id()),
             Provenance::UserConfig => f.write_str("user_config"),
             Provenance::ProjectConfig => f.write_str("project_config"),
             Provenance::Rule(src) => write!(f, "rule:{src}"),
@@ -628,6 +677,10 @@ impl std::str::FromStr for Provenance {
     fn from_str(s: &str) -> Result<Self, String> {
         if let Some(id) = s.strip_prefix("preset:") {
             return Ok(Provenance::Preset(id.to_string()));
+        }
+        if let Some((c, id)) = s.strip_prefix("category:").and_then(|s| s.split_once(':')) {
+            let c = PresetCategory::from_id(c).ok_or_else(|| format!("unknown category '{c}'"))?;
+            return Ok(Provenance::PresetCategory(c, id.to_string()));
         }
         if let Some(src) = s.strip_prefix("rule:") {
             return Ok(Provenance::Rule(src.to_string()));
@@ -794,6 +847,60 @@ pub(crate) fn alias_fault(alias: &str, canonical: &str) -> Option<String> {
     }
 }
 
+/// `{ mips = ... }` of the built-in base's `[defaults]`.
+fn builtin_mips() -> &'static Value {
+    static MIPS: OnceLock<Value> = OnceLock::new();
+    MIPS.get_or_init(|| {
+        let base = embedded().get(BASE_ID).expect("the base is built in");
+        serde_json::json!({ "mips": base.defaults["mips"] })
+    })
+}
+
+/// The keys of [`builtin_mips`] that make a difference: a profile without one of the others reads as with it.
+fn needed_mips() -> &'static [String] {
+    static NEEDED: OnceLock<Vec<String>> = OnceLock::new();
+    NEEDED.get_or_init(|| {
+        let mips = &builtin_mips()["mips"];
+        let read = |v: &Value| serde_json::from_value::<MipSpec>(v.clone()).ok();
+        let keys = mips.as_object().into_iter().flat_map(Map::keys);
+        keys.filter(|key| {
+            let mut less = mips.clone();
+            less.as_object_mut().expect("a table").remove(*key);
+            read(&less) != read(mips)
+        })
+        .cloned()
+        .collect()
+    })
+}
+
+/// Which table of a preset a [`PresetTable`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TablePlace {
+    Defaults,
+    Category(PresetCategory),
+    Subtype(Subtype),
+}
+
+/// One table of a preset that reaches a type ([`PresetRegistry::tables_of`]).
+#[derive(Debug, Clone, Copy)]
+pub struct PresetTable<'a> {
+    /// The id of the preset that holds it.
+    pub preset: &'a str,
+    pub place: TablePlace,
+    pub patch: &'a Value,
+}
+
+impl PresetTable<'_> {
+    /// The hidden base is `Builtin`.
+    pub fn provenance(&self) -> Provenance {
+        match self.place {
+            _ if self.preset == BASE_ID => Provenance::Builtin,
+            TablePlace::Category(c) => Provenance::PresetCategory(c, self.preset.into()),
+            TablePlace::Defaults | TablePlace::Subtype(_) => Provenance::Preset(self.preset.into()),
+        }
+    }
+}
+
 /// The built-in presets, read once.
 pub(crate) fn embedded() -> &'static PresetRegistry {
     static EMBEDDED: std::sync::OnceLock<PresetRegistry> = std::sync::OnceLock::new();
@@ -834,10 +941,22 @@ impl Cleaned {
     fn of(raw: &toml::Table, file: &str) -> Option<Cleaned> {
         #[cfg(feature = "test-hooks")]
         CLEANED.with(|n| n.set(n.get() + 1));
-        let (preset, mut skipped) = typed_preset(raw.clone(), file).ok()?;
+        let (preset, skipped) = typed_preset(raw.clone(), file).ok()?;
+        (!skipped.is_empty()).then(|| Cleaned::without(preset, skipped, file))
+    }
+
+    /// `raw` read strictly without its retired mipmaps (Note RC). `None` when it has none, or that isn't enough.
+    fn retired(raw: &toml::Table, file: &str) -> Option<Cleaned> {
+        let mut table = raw.clone();
+        let skipped = clean_retired(&mut table, file);
         if skipped.is_empty() {
             return None;
         }
+        let preset = PresetFile::from_table(table, file).ok()?;
+        Some(Cleaned::without(preset, skipped, file))
+    }
+
+    fn without(preset: PresetFile, mut skipped: Vec<Skipped>, file: &str) -> Cleaned {
         let asks = skipped
             .iter()
             .filter(|s| s.choice.is_some_and(ChoiceId::refuses_preset))
@@ -852,11 +971,11 @@ impl Cleaned {
         for s in &mut skipped {
             s.settled = s.choice.is_some();
         }
-        Some(Cleaned {
+        Cleaned {
             preset,
             skipped,
             asks,
-        })
+        }
     }
 }
 
@@ -868,6 +987,7 @@ struct Reading {
     /// Empty when the file is no TOML.
     raw: toml::Table,
     strict: Result<PresetFile, PresetError>,
+    retired: OnceLock<Option<Cleaned>>,
     cleaned: OnceLock<Option<Cleaned>>,
 }
 
@@ -893,8 +1013,14 @@ impl Reading {
             real,
             raw,
             strict,
+            retired: OnceLock::new(),
             cleaned: OnceLock::new(),
         }
+    }
+
+    fn retired(&self) -> Option<&Cleaned> {
+        let clean = || Cleaned::retired(&self.raw, &self.file.display().to_string());
+        self.retired.get_or_init(clean).as_ref()
     }
 
     fn cleaned(&self) -> Option<&Cleaned> {
@@ -1031,7 +1157,9 @@ impl PresetRegistry {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let raw: toml::Table =
             toml::from_str(text).map_err(|e| PresetError::Parse(e.to_string()))?;
-        let p = PresetFile::from_table(raw.clone(), source.label())?;
+        let id = raw.get("id").and_then(toml::Value::as_str);
+        let is_root = source == Source::Builtin && id == Some(BASE_ID);
+        let p = PresetFile::checked(raw.clone(), source.label(), is_root)?;
         self.insert(p, raw, source)
     }
 
@@ -1163,7 +1291,8 @@ impl PresetRegistry {
             }
             let r = Arc::new(Reading::of(f, real));
             // What the strict reading accepts asks only when it is used.
-            let cleaned = r.strict.is_err().then(|| r.cleaned()).flatten();
+            let least = || r.retired().or_else(|| r.cleaned());
+            let cleaned = r.strict.is_err().then(least).flatten();
             if let Some(c) = cleaned.filter(|c| !c.asks.is_empty()) {
                 asks.extend(c.asks.iter().cloned());
                 let e = PresetError::NeedsChoice(c.asks.clone());
@@ -1215,15 +1344,21 @@ impl PresetRegistry {
             };
         }
         let strict = self.register(r).and_then(|id| self.keep_checked(&id));
-        let Err(refusal) = strict else {
+        let Err(mut refusal) = strict else {
             return Ok(());
         };
-        let c = r.cleaned().ok_or(refusal)?;
-        if !c.asks.is_empty() {
-            return Err(PresetError::NeedsChoice(c.asks.clone()));
+        for reading in [Reading::retired, Reading::cleaned] {
+            let Some(c) = reading(r) else { continue };
+            if !c.asks.is_empty() {
+                return Err(PresetError::NeedsChoice(c.asks.clone()));
+            }
+            let loaded = self.register_cleaned(r, c);
+            match loaded.and_then(|id| self.keep_checked(&id)) {
+                Ok(()) => return Ok(()),
+                Err(e) => refusal = e,
+            }
         }
-        let id = self.register_cleaned(r, c)?;
-        self.keep_checked(&id)
+        Err(refusal)
     }
 
     fn keep_checked(&mut self, id: &str) -> Result<(), PresetError> {
@@ -1238,7 +1373,8 @@ impl PresetRegistry {
     /// all that the command uses, as it uses them (ids, root base first; of a chain with a base that isn't loaded, what
     /// there is). One that doesn't pass `passes` is read again without what can't be used: first its own preset, then base
     /// by base down to the root, until it passes. No preset of a chain that passes is touched, though another chain has
-    /// it too: it keeps its text and its hash. True when a preset was cleaned.
+    /// it too: it keeps its text and its hash. Nor is a built-in one, which the cleaner's rules aren't for. True when a
+    /// preset was cleaned.
     ///
     /// The error is every choice these presets need, and leaves the registry as it was.
     pub fn clean_failing(
@@ -1258,15 +1394,22 @@ impl PresetRegistry {
                 if works(&next, ids) {
                     break;
                 }
-                if kept.contains(id) || next.skipped.contains_key(id) {
+                if kept.contains(id) {
                     continue;
                 }
                 let (Some(raw), Some(source)) = (next.tables.get(id), next.sources.get(id)) else {
                     continue;
                 };
+                if *source == Source::Builtin {
+                    continue;
+                }
                 let Some(c) = Cleaned::of(raw, source.label()) else {
                     continue;
                 };
+                // It has lost all that already, not just its retired mipmaps.
+                if next.skipped.get(id) == Some(&c.skipped) {
+                    continue;
+                }
                 // Its id and its aliases passed the strict reading, so both stay.
                 next.presets.insert(id.clone(), c.preset);
                 next.skipped.insert(id.clone(), c.skipped);
@@ -1580,9 +1723,7 @@ impl PresetRegistry {
         Some(hex::encode(Sha256::digest(canon)))
     }
 
-    /// Patches in precedence order, lowest first: every `defaults` table (base to child), then every
-    /// `subtypes.<st>` table (base to child). A sub-type-specific setting at any level therefore beats a
-    /// generic default at any level. The hidden base preset is labelled `Builtin`.
+    /// The patches of [`PresetRegistry::tables_of`] with where each comes from.
     pub fn layers(
         &self,
         id: &str,
@@ -1593,32 +1734,66 @@ impl PresetRegistry {
 
     /// `layers` over an explicit chain (root base first), e.g. one from `alias_chain`.
     pub fn layers_of(chain: &[&PresetFile], subtype: Subtype) -> Vec<(Provenance, Value)> {
-        Self::layer_refs(chain, subtype)
-            .into_iter()
-            .map(|(label, patch)| (label, patch.clone()))
+        Self::tables_of(chain, subtype)
+            .map(|t| (t.provenance(), t.patch.clone()))
             .collect()
     }
 
-    /// [`PresetRegistry::layers_of`] with each table borrowed from the chain.
-    pub(crate) fn layer_refs<'a>(
-        chain: &[&'a PresetFile],
+    /// The tables of `chain` (root base first) that reach `subtype`, in precedence order, lowest first (Note RC): every
+    /// `[defaults]` (base to child), every table of its category (base to child), then every table of its own (base to
+    /// child). So a setting for the type at any level beats one for its category at any level, and that a default at
+    /// any level. Under a chain without the built-in base lie that base's mipmap defaults, which no preset can set
+    /// itself.
+    pub fn tables_of<'a: 'c, 'c>(
+        chain: &'c [&'a PresetFile],
         subtype: Subtype,
-    ) -> Vec<(Provenance, &'a Value)> {
-        let label = |p: &PresetFile| {
-            if p.id == BASE_ID {
-                Provenance::Builtin
-            } else {
-                Provenance::Preset(p.id.clone())
+    ) -> impl Iterator<Item = PresetTable<'a>> + 'c {
+        let category = PresetCategory::of(subtype);
+        let of = |place| {
+            move |p: &'c &'a PresetFile| {
+                let p: &'a PresetFile = p;
+                let patch = match place {
+                    TablePlace::Defaults => (!p.defaults.is_null()).then_some(&p.defaults),
+                    TablePlace::Category(c) => p.categories.get(&c),
+                    TablePlace::Subtype(st) => p.subtypes.get(&st),
+                }?;
+                let preset = &p.id;
+                Some(PresetTable {
+                    preset,
+                    place,
+                    patch,
+                })
             }
         };
-        let defaults = chain
-            .iter()
-            .filter(|p| !p.defaults.is_null())
-            .map(|p| (label(p), &p.defaults));
-        let specific = chain
-            .iter()
-            .filter_map(|p| p.subtypes.get(&subtype).map(|s| (label(p), s)));
-        defaults.chain(specific).collect()
+        let alone = chain.first().is_some_and(|root| root.id != BASE_ID);
+        let root = alone.then(|| PresetTable {
+            preset: BASE_ID,
+            place: TablePlace::Defaults,
+            patch: builtin_mips(),
+        });
+        root.into_iter()
+            .chain(chain.iter().filter_map(of(TablePlace::Defaults)))
+            .chain(chain.iter().filter_map(of(TablePlace::Category(category))))
+            .chain(chain.iter().filter_map(of(TablePlace::Subtype(subtype))))
+    }
+
+    /// [`Self::tables_of`] for a job. The built-in mipmaps under a chain that sets each needed one itself change nothing,
+    /// so they are left out: a job copies every table it layers.
+    pub(crate) fn job_tables<'a: 'c, 'c>(
+        chain: &'c [&'a PresetFile],
+        subtype: Subtype,
+    ) -> impl Iterator<Item = PresetTable<'a>> + 'c {
+        let category = PresetCategory::of(subtype);
+        let sets = |key: &str| {
+            chain.iter().any(|p| {
+                let tables = [p.categories.get(&category), p.subtypes.get(&subtype)];
+                let mut values = tables.into_iter().flatten().map(|t| &t["mips"][key]);
+                values.any(|v| !v.is_null())
+            })
+        };
+        let spare = chain.first().is_some_and(|root| root.id != BASE_ID)
+            && needed_mips().iter().all(|key| sets(key));
+        Self::tables_of(chain, subtype).skip(usize::from(spare))
     }
 
     /// Profile from presets alone (no config, rules, analysis or overrides). Used by tests and `presets show`.
@@ -1629,8 +1804,8 @@ impl PresetRegistry {
         subtype: Subtype,
     ) -> Result<Profile, PresetError> {
         let mut doc = Value::Object(Map::new());
-        for (_, patch) in self.layers(id, subtype)? {
-            merge_json(&mut doc, &patch);
+        for t in Self::tables_of(&self.chain(id)?, subtype) {
+            merge_json(&mut doc, t.patch);
         }
         finish_profile(doc, target, subtype)
     }
@@ -1640,8 +1815,8 @@ impl PresetRegistry {
 /// `[subtypes]` table for `st`.
 pub fn chain_doc(chain: &[&PresetFile], configs: &[&ConfigFile], st: Subtype) -> Value {
     let mut doc = Value::Object(Map::new());
-    for (_, patch) in PresetRegistry::layers_of(chain, st) {
-        merge_json(&mut doc, &patch);
+    for t in PresetRegistry::tables_of(chain, st) {
+        merge_json(&mut doc, t.patch);
     }
     for c in configs {
         merge_json(&mut doc, &c.defaults);
@@ -1672,6 +1847,28 @@ pub(crate) const PLANNER_KEYS: [(&str, &str); 6] = [
     ),
 ];
 
+/// Refuses a [`PLANNER_KEYS`] field in `table`, which `at` names.
+fn check_planner_keys(at: impl fmt::Display, table: &Value) -> Result<(), PresetError> {
+    match PLANNER_KEYS
+        .iter()
+        .find(|(key, _)| table.get(key).is_some())
+    {
+        Some((key, why)) => Err(PresetError::Invalid(format!(
+            "{at}: '{key}': {why}; remove it"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The part of [`check_chain`] that `st`'s settings alone need, for a command that reads no other type: every table of
+/// `chain` that reaches it, and the profile they give.
+pub fn check_type(chain: &[&PresetFile], target: Target, st: Subtype) -> Result<(), PresetError> {
+    for t in PresetRegistry::tables_of(chain, st) {
+        check_planner_keys(format_args!("preset '{}'", t.preset), t.patch)?;
+    }
+    finish_profile(chain_doc(chain, &[], st), target, st).map(|_| ())
+}
+
 /// Spec §3/§4/§8, audit EC-6 (Note BJ): the checks the batch and the GUI preset creator share. Every rule of `chain` and
 /// of `configs` compiles its glob (audit #7), leaves `subtype` out of its overrides (EC-4) and names only known
 /// fields; every sub-type's profile ([`chain_doc`]) deserialises under `target`, alone and with each rule applied.
@@ -1681,26 +1878,25 @@ pub fn check_chain(
     target: Target,
 ) -> Result<(), PresetError> {
     let invalid = PresetError::Invalid;
+    let none = BTreeMap::new();
     let tables = chain
         .iter()
-        .map(|p| (format!("preset '{}'", p.id), &p.defaults, &p.subtypes))
+        .map(|p| {
+            let at = format!("preset '{}'", p.id);
+            (at, &p.defaults, &p.categories, &p.subtypes)
+        })
         .chain(
             configs
                 .iter()
-                .map(|c| ("config".to_string(), &c.defaults, &c.subtypes)),
+                .map(|c| ("config".to_string(), &c.defaults, &none, &c.subtypes)),
         );
-    for (at, defaults, subtypes) in tables {
-        let each = std::iter::once(("[defaults]".to_string(), defaults)).chain(
-            subtypes
-                .iter()
-                .map(|(st, v)| (format!("[subtypes.{}]", st.id()), v)),
-        );
-        for (table, v) in each {
-            for (key, why) in PLANNER_KEYS {
-                if v.get(key).is_some() {
-                    return Err(invalid(format!("{at} {table}: '{key}': {why}; remove it")));
-                }
-            }
+    for (at, defaults, categories, subtypes) in tables {
+        check_planner_keys(format_args!("{at} [defaults]"), defaults)?;
+        for (c, v) in categories {
+            check_planner_keys(format_args!("{at} [categories.{}]", c.id()), v)?;
+        }
+        for (st, v) in subtypes {
+            check_planner_keys(format_args!("{at} [subtypes.{}]", st.id()), v)?;
         }
     }
     let rules: Vec<(String, &Rule)> = chain

@@ -1123,3 +1123,58 @@ fn the_match_fields_fit_at_1280() {
         }
     }
 }
+
+/// Note PY: a renamed PBR set with a written `rfaos` recipe and a roughness fixed to `rmaos.r`: the DDS on disk and the
+/// PGPatcher `slot6` name one file, which holds the roughness. An Advanced Skin set stays out of the JSON. Catches a
+/// packed output named after the target.
+#[test]
+fn a_fixed_target_under_the_other_name_keeps_slot6_on_the_written_file() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_chosen_decided(d.path());
+    m.edit_docs("t", None, true, |p, _| {
+        p.set_file_value(
+            "landscape/rock01_roughness.png",
+            "helper.fills",
+            &json!(["rmaos.r"]),
+        );
+        p.set_file_value("landscape/rock01_rfaos", "packing.recipe", &json!("rfaos"));
+        p.set_file_value("landscape/rock01_rfaos", "format", &json!("rgba8"));
+    });
+    m.set_json_value(SET, "rename", Some(json!("steel")));
+    idle(&mut m);
+    export_through(&mut m);
+    idle(&mut m);
+    let json: Value =
+        serde_json::from_str(&std::fs::read_to_string(pgp_json_path(&m)).unwrap()).unwrap();
+    let mut slots = json["entries"].as_array().unwrap().iter();
+    let slot6 = slots
+        .find_map(|e| e["slot6"].as_str())
+        .expect("a slot6")
+        .to_string();
+    assert_eq!(slot6, r"textures\pbr\landscape\steel_rfaos.dds");
+    let bytes = std::fs::read(m.export_root().join(&slot6)).expect("the file slot6 names");
+    let f = engine::dds::read_dds(&bytes).unwrap();
+    let (w, h, range) = f.levels[0].clone();
+    let engine::decode::Decoded::Ldr(px) =
+        engine::decode::decode_level(f.format, w, h, &f.data[range]).unwrap()
+    else {
+        panic!("not LDR");
+    };
+    assert_eq!(px[0], [120, 0, 200, 255], "roughness, no fuzz, AO");
+
+    let d = tempfile::tempdir().unwrap();
+    let files = ["a/rock.png", "a/rock_roughness.png", "a/rock_ao.png"];
+    let toml = "[files.\"a/rock_roughness.png\"]\nhelper.fills = [\"rmaos.r\"]\n";
+    let mut m = textures_fixture(d.path(), &files, toml);
+    let listed = |m: &AppModel| json_entries(m).iter().any(|(v, _)| v.id == "a/rock");
+    assert!(listed(&m), "premise: a PBR set");
+    m.set_shader("a/rock", Some(engine::shader::Shader::AdvancedSkin));
+    idle(&mut m);
+    let packed = m.item("a/rock_rfaos").and_then(|i| i.job.as_ref());
+    let r = &packed.unwrap().pack.as_ref().unwrap().channels[0];
+    assert!(
+        matches!(r, engine::pack::ChannelSource::Source { path, .. } if path.ends_with("rock_roughness.png")),
+        "{r:?}"
+    );
+    assert!(!listed(&m));
+}

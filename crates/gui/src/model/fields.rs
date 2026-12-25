@@ -1254,6 +1254,7 @@ pub fn field_view(target: Target, job: &ResolvedJob, field: &str) -> Option<Fiel
 pub(crate) fn unset_default(field: &str) -> Value {
     match field {
         "mips.edge" => Value::from("wrap"),
+        "mips.kaiser_width" => Value::from(engine::config::DEFAULT_KAISER_WIDTH),
         "resize" => Value::from("none"),
         "resize_relative_to" => Value::from("self"),
         "resize_floor" => Value::from(DEFAULT_RESIZE_FLOOR),
@@ -1411,6 +1412,10 @@ pub fn provenance_text(p: &str) -> String {
         "mesh:alpha" => "from the meshes that use this texture".into(),
         _ => match p.split_once(':') {
             Some(("preset", id)) => format!("from preset {id}"),
+            Some(("category", named)) => match named.split_once(':') {
+                Some((category, id)) => format!("from preset {id} [categories.{category}]"),
+                None => p.to_string(),
+            },
             Some(("rule", r)) => format!("from rule {r}"),
             Some(("analysis", fact)) => format!("from the image analysis ({fact})"),
             Some(("suffix", term)) => format!("from the file name ({term})"),

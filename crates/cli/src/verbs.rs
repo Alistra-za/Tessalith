@@ -1070,10 +1070,8 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
             let target = shown_target(*target, &chain);
             let ids = chain.iter().map(|p| p.id.clone()).collect();
             let passes = |chain: &[&PresetFile]| {
-                types.iter().all(|st| {
-                    let doc = engine::presets::chain_doc(chain, &[], *st);
-                    engine::presets::finish_profile(doc, target, *st).is_ok()
-                })
+                let mut types = types.iter();
+                types.all(|st| engine::presets::check_type(chain, target, *st).is_ok())
             };
             cleaned = reg.clean_failing(&[ids], passes).map_err(config);
             if let Ok(true) = cleaned {

@@ -135,15 +135,26 @@ pub fn display_path(p: &str) -> &str {
     }
 }
 
-/// The search `needle` (as `MeshesModel::needle` makes it) is in the row's shown path or its mod name, ASCII
-/// case-insensitive; an empty search keeps every row.
-fn searched(row: &NifRow, origin: &str, needle: &[u8]) -> bool {
+/// `s` in lower case for the search. A dotted capital I (U+0130) becomes `i` and a separate dot, which is left out.
+fn fold(s: &str) -> String {
+    s.to_lowercase().replace('\u{307}', "")
+}
+
+/// The search `needle` (as `MeshesModel::needle` makes it) is in the row's shown path or its mod name, whatever
+/// the case; an empty search keeps every row.
+fn searched(row: &NifRow, origin: &str, needle: &str) -> bool {
+    // Letters outside ASCII need the slower comparison; most rows have none, and a list can hold 100,000.
+    let ascii = needle.is_ascii();
+    let bytes = needle.as_bytes();
     let has = |hay: &str| {
-        needle.is_empty()
+        if !(ascii && hay.is_ascii()) {
+            return fold(hay).contains(needle);
+        }
+        bytes.is_empty()
             || hay
                 .as_bytes()
-                .windows(needle.len())
-                .any(|w| w.eq_ignore_ascii_case(needle))
+                .windows(bytes.len())
+                .any(|w| w.eq_ignore_ascii_case(bytes))
     };
     has(display_path(&row.path)) || has(origin)
 }
@@ -463,8 +474,8 @@ pub fn source_line_builds() -> usize {
     SOURCE_LINE_BUILDS.with(std::cell::Cell::get)
 }
 
-/// The line over the list: "From the scan of {root}. Scan data last written {written}."
-/// With no root only the second sentence; with no time only the first; with neither, no line.
+/// The line over the list: "Scan data last written {written}. From the scan of {root}." The date is first, as a long
+/// folder is cut off. A missing part leaves its sentence out; with neither, no line.
 pub fn source_line(s: &ScanSource) -> String {
     #[cfg(feature = "test-hooks")]
     SOURCE_LINE_BUILDS.with(|n| n.set(n.get() + 1));
@@ -473,7 +484,7 @@ pub fn source_line(s: &ScanSource) -> String {
         .written
         .as_ref()
         .map(|w| format!("Scan data last written {w}."));
-    [from, at]
+    [at, from]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -610,6 +621,11 @@ pub struct MeshesModel {
     pub resolved: HashMap<String, TexResolution>,
     /// Set when the selected NIF has a derived copy: the "In game | Source" toggle.
     pub pair: Option<CopyPair>,
+    /// The selected NIF's copies the scan could not read, and why Edit's copy is one (`refresh_unreadable`).
+    unreadable: Vec<i64>,
+    edit_unreadable: Option<String>,
+    /// The `error` that `choose_instance` set, which a valid choice takes away.
+    source_error: Option<String>,
     pub view_source: bool,
     pub banner: Option<Banner>,
     /// A texture path and its users (NIF path, slot, shader kind), after a click on the path.
@@ -791,6 +807,9 @@ impl MeshesModel {
             shapes: vec![],
             resolved: HashMap::new(),
             pair: None,
+            unreadable: vec![],
+            edit_unreadable: None,
+            source_error: None,
             view_source: false,
             banner: None,
             tex_users: None,
@@ -905,6 +924,7 @@ impl MeshesModel {
 
     pub fn use_instance(&mut self, root: PathBuf, profile: String) {
         self.dialog = None;
+        self.clear_source_error();
         self.settings.instance = Some(root.clone());
         self.settings.profile = Some(profile.clone());
         self.settings.folder = None;
@@ -953,15 +973,33 @@ impl MeshesModel {
 
     /// "Choose instance…": an MO2 instance folder (with `ModOrganizer.ini`), its selected profile.
     pub fn choose_instance(&mut self, root: PathBuf) {
-        match Instance::load(&root, None) {
-            Ok(inst) => self.use_instance(root, inst.profile),
-            Err(e) => self.error = Some(format!("{}: {e}", root.display())),
+        let why = match Instance::load(&root, None) {
+            Ok(inst) => return self.use_instance(root, inst.profile),
+            Err(e) => e.to_string(),
+        };
+        let ini = root.join("ModOrganizer.ini").is_file();
+        let root = root.display().to_string();
+        let text = match ini {
+            false => format!("{root} has no ModOrganizer.ini. Choose the folder of the MO2 instance: the one that holds that file."),
+            true if why.contains(&root) => why,
+            true => format!("{root}: {why}"),
+        };
+        self.source_error = Some(text.clone());
+        self.error = Some(text);
+    }
+
+    /// Takes the message about a wrong folder away; any other error stays.
+    fn clear_source_error(&mut self) {
+        let old = self.source_error.take();
+        if old.is_some() && self.error == old {
+            self.error = None;
         }
     }
 
     /// "Open a folder instead": one folder scanned as a single mod.
     pub fn use_folder(&mut self, folder: PathBuf) {
         self.dialog = None;
+        self.clear_source_error();
         self.settings.instance = None;
         self.settings.profile = None;
         self.settings.folder = Some(folder.clone());
@@ -1208,6 +1246,7 @@ impl MeshesModel {
         // A settled store again without a completed scan (a PGPatcher pause): a chip that went pending reads its
         // users now (Note GC20). After a completed scan the reload has read them.
         if !self.store_unsettled {
+            self.refresh_unreadable(); // the export folder may have changed meanwhile
             if let Some((t, None)) = &self.tex_filter {
                 let t = t.clone();
                 self.set_tex_filter(Some(t));
@@ -1342,16 +1381,15 @@ impl MeshesModel {
                 self.winners = Arc::new(winners);
                 self.losers = Arc::new(losers);
                 self.rows_current = true;
-                // A failed leave keeps the live edit and its preview. Its scan details still follow the new rows.
-                if let Some(copy) = self
-                    .selected_nif
-                    .filter(|_| self.edit.is_some() && self.store_settled())
-                {
+                // A failed leave keeps the live edit and its preview (the edit may have closed since). Its scan details
+                // still follow the new rows.
+                if let Some(copy) = self.selected_nif.filter(|_| self.store_settled()) {
                     self.selected_info = self.find_row(copy).cloned();
                     match self.find_pair(copy) {
                         Ok(pair) => self.pair = pair,
                         Err(e) => self.error = Some(e),
                     }
+                    self.refresh_unreadable();
                 }
             }
             Ok(Err(e)) => {
@@ -1408,6 +1446,8 @@ impl MeshesModel {
         self.shapes.clear();
         self.resolved.clear();
         self.pair = None;
+        self.unreadable.clear();
+        self.edit_unreadable = None;
         self.view_source = false;
         self.tex_users = None;
         self.plugin_uses.clear();
@@ -1526,9 +1566,9 @@ impl MeshesModel {
             .map_or("", |r| r.name.as_str())
     }
 
-    /// The search as compared with stored paths: `/` slashes, ASCII lower case, no `meshes/` prefix.
+    /// The search as compared with stored paths: `/` slashes, lower case, no `meshes/` prefix.
     fn needle(&self) -> String {
-        let t = self.search.trim().replace('\\', "/").to_ascii_lowercase();
+        let t = fold(&self.search.trim().replace('\\', "/"));
         display_path(&t).to_string()
     }
 
@@ -1832,7 +1872,6 @@ impl MeshesModel {
             self.row_builds += 1;
         }
         let needle = self.needle();
-        let n = needle.as_bytes();
         let tex = self
             .tex_filter
             .as_ref()
@@ -1841,7 +1880,7 @@ impl MeshesModel {
             self.filter.matches(row)
                 && tex.is_none_or(|u| u.contains(&row.path))
                 && in_project(row, origin, project, project_mod)
-                && searched(row, origin, n)
+                && searched(row, origin, &needle)
         };
         match self.selected_mod {
             Some(id) => {
@@ -1881,6 +1920,7 @@ impl MeshesModel {
             Ok(p) => self.pair = p,
             Err(e) => self.error = Some(e),
         }
+        self.refresh_unreadable();
         self.view_source = source;
         self.load_shapes();
         true
@@ -1989,6 +2029,7 @@ impl MeshesModel {
                 self.selected_nif = Some(r.copy_id);
                 self.selected_info = Some(row);
                 self.pair = pair;
+                self.refresh_unreadable();
                 if pair.is_some() {
                     self.set_view_source(source);
                 }
@@ -2029,7 +2070,7 @@ impl MeshesModel {
         } else {
             NifFilter::Overridden
         };
-        if !searched(row, origin, self.needle().as_bytes()) {
+        if !searched(row, origin, &self.needle()) {
             self.search.clear();
         }
         let tex = self.tex_filter.as_ref().and_then(|(_, u)| u.as_ref());
@@ -2071,6 +2112,56 @@ impl MeshesModel {
             }));
         }
         Ok(None)
+    }
+
+    /// Asks the store which copies of the selected NIF the scan could not read (Note KF); on a change of selection or of
+    /// the export folder, whose copy is never the source of an edit. An unsettled store has its origins disabled: the
+    /// last answer stands until a scan completes.
+    pub(super) fn refresh_unreadable(&mut self) {
+        if !self.store_settled() {
+            return;
+        }
+        self.unreadable.clear();
+        self.edit_unreadable = None;
+        let (Some(store), Some(row)) = (&self.store, self.selected_row()) else {
+            return;
+        };
+        let why = |id: i64| store.unreadable(id).ok().flatten();
+        let shown = [
+            self.selected_nif,
+            self.pair.map(|p| p.game),
+            self.pair.map(|p| p.source),
+        ];
+        let unreadable = shown.into_iter().flatten().filter(|&id| why(id).is_some());
+        let unreadable = unreadable.collect();
+        let folder = self.edit_mod().unwrap_or_default();
+        let copies = store.copies_of_path(&row.path).unwrap_or_default();
+        self.edit_unreadable = nif_edit::pick_source(&copies, &folder, &row.path).and_then(|c| {
+            let (origin, why) = (&c.origin, why(c.copy_id)?);
+            Some(format!(
+                "The copy in {origin} could not be read, so it can't be edited: {why}"
+            ))
+        });
+        self.unreadable = unreadable;
+    }
+
+    /// The scan could not read the copy on show: there is nothing to draw in 3D.
+    pub fn shown_unreadable(&self) -> bool {
+        self.shown_copy()
+            .is_some_and(|id| self.unreadable.contains(&id))
+    }
+
+    /// Why Edit is off: the scan could not read the copy it would open.
+    pub fn edit_unreadable(&self) -> Option<&str> {
+        self.edit_unreadable.as_deref()
+    }
+
+    /// Whether the list has rows to filter: the picked mod's copies, else any copy.
+    pub fn has_rows(&self) -> bool {
+        match self.selected_mod {
+            Some(_) => !self.nifs.is_empty(),
+            None => !self.winners.is_empty(),
+        }
     }
 
     /// The copy whose shapes are shown: the chosen side of the pair, else the selected copy.
@@ -2373,11 +2464,11 @@ pub fn report_summary(r: &Report) -> String {
     format!(
         "Scanned {} ({} parsed, {} reused) in {:.1} s · {} LE · {} not Skyrim · {} · {}{}",
         counted(r.nifs, "NIF", "NIFs"),
-        r.parsed,
-        r.reused,
+        super::thousands(r.parsed),
+        super::thousands(r.reused),
         ms as f64 / 1000.0,
-        r.le_meshes,
-        r.not_skyrim,
+        super::thousands(r.le_meshes),
+        super::thousands(r.not_skyrim),
         counted(r.problems.len(), "problem", "problems"),
         counted(r.missing_mods.len(), "missing mod", "missing mods"),
         if r.tainted {

@@ -1,9 +1,9 @@
 //! Note AM: the preset creator. Every test uses a temporary presets folder (or none); the real %APPDATA% is never
 //! read or written.
-use engine::config::{ResizeMode, Subtype, Target};
+use engine::config::{MipFilter, MipLevels, PresetCategory, ResizeMode, Subtype, Target};
 use engine::presets::PresetRegistry;
 use sdc_gui::model::presets::PresetsModel;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::path::Path;
 
 fn files(dir: &Path) -> Vec<String> {
@@ -1136,4 +1136,368 @@ fn a_pick_replaces_what_stands_in_its_place() {
     assert_eq!(pm.field(Subtype::Diffuse, "mips.levels"), Some(json!(5)));
     let own = pm.branch_field(Subtype::Diffuse, "d", "resize");
     assert_eq!(own, Some(json!("half")));
+}
+
+/// The value and the base's of `field` in the row of `c` (Note RC6).
+fn shown(pm: &PresetsModel, c: PresetCategory, field: &str) -> (Value, Value) {
+    let row = pm.categories().iter().find(|r| r.category == c);
+    let settings = row.expect("a row").settings.as_ref().expect("it loads");
+    let s = settings.iter().find(|s| s.field == field).expect(field);
+    (s.value.clone(), s.base.clone())
+}
+
+/// Note RC6: a category's setting reaches its types, with the category named as the origin of their hint, and a base's
+/// own setting for a type stays over it. Save edits the file in place, and ↺ takes the table out again.
+#[test]
+fn a_category_setting_reaches_its_types_and_saves_in_place() {
+    use PresetCategory::Color;
+    let d = tempfile::tempdir().unwrap();
+    let text = "# mine\nschema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\" # the base\n\n[subtypes.glow] # glow maps\nmips.levels = 5 # five\n\n[[rules]] # a rule\nmatch = { suffix = \"d\", subtypes = [\"diffuse\"] }\noverrides = { resize = \"half\" }\n";
+    let mut pm = opened(d.path(), text);
+    assert_eq!(
+        shown(&pm, Color, "mips.levels"),
+        (json!("full"), json!("full"))
+    );
+    pm.set_category_field(Color, "mips.levels", json!(3));
+    assert_eq!(pm.status(), &Ok(()));
+    assert_eq!(shown(&pm, Color, "mips.levels"), (json!(3), json!("full")));
+    assert_eq!(pm.category_field(Color, "mips.levels"), Some(json!(3)));
+    let levels = |st| {
+        let row = pm.row(st).unwrap();
+        let of = |p: &engine::config::Profile| p.mips.levels;
+        (
+            of(row.profile.as_ref().unwrap()),
+            of(row.base.as_ref().unwrap()),
+            row.base_name("mips.levels"),
+        )
+    };
+    let (three, full) = (MipLevels::Count(3), levels(Subtype::Normal).0);
+    let all = "All colour maps";
+    assert_eq!(levels(Subtype::Diffuse), (three, three, all));
+    assert_eq!(levels(Subtype::Glow), (MipLevels::Count(5), three, all));
+    assert_eq!(levels(Subtype::Normal), (full, full, "base"));
+    let (own, base, name) = levels(Subtype::UiSky);
+    assert_eq!(
+        serde_json::to_value([own, base]).unwrap(),
+        json!(["none", "none"])
+    );
+    assert_eq!(name, "base", "`sdc-base` has it for this type");
+    assert_eq!(
+        pm.row(Subtype::Diffuse).unwrap().base_name("format"),
+        "base"
+    );
+
+    let path = pm.save().expect("saved");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    for kept in [
+        "# mine\n",
+        "# the base\n",
+        "# glow maps\n",
+        "# five\n",
+        "# a rule\n",
+    ] {
+        assert!(saved.contains(kept), "{kept}: {saved}");
+    }
+    let loaded = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    let category = &loaded.registry().get("mine").unwrap().categories[&Color];
+    assert_eq!(category, &json!({ "mips": { "levels": 3 } }), "{saved}");
+
+    pm.set_category_field(Color, "mips.levels", json!(4));
+    pm.clear_category_field(Color, "mips.levels");
+    assert_eq!(pm.category_field(Color, "mips.levels"), None);
+    pm.save().expect("saved");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+/// Note RC6: a category's hint is what lies under the draft's own table, a base preset's category included, also while the
+/// draft has the base's id. An `alpha_filter` entry is shown where it decides (Note NQ5), else nothing.
+#[test]
+fn a_category_shows_its_base_and_the_filter_that_decides() {
+    use PresetCategory::Color;
+    let d = tempfile::tempdir().unwrap();
+    let ground = "schema_version = 1\nid = \"ground\"\nversion = \"1.0.0\"\nbase = \"cs-max\"\n[categories.color]\nmips.alpha_filter.cutout = \"tent\"\n";
+    std::fs::write(d.path().join("ground.toml"), ground).unwrap();
+    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"ground\"\n";
+    let mut pm = opened(d.path(), head);
+    let (filter, cutout, blend) = (
+        "mips.filter",
+        "mips.alpha_filter.cutout",
+        "mips.alpha_filter.blend",
+    );
+    let (kaiser, tent) = (json!("kaiser"), json!("tent"));
+    assert_eq!(shown(&pm, Color, filter), (kaiser.clone(), kaiser.clone()));
+    assert_eq!(shown(&pm, Color, cutout), (tent.clone(), tent.clone()));
+    assert_eq!(shown(&pm, Color, blend), (Value::Null, Value::Null));
+    assert_eq!(shown(&pm, Color, "mips.kaiser_width"), (json!(3), json!(3)));
+    assert_eq!(
+        shown(&pm, Color, "mips.edge"),
+        (json!("wrap"), json!("wrap"))
+    );
+
+    // A filter in a later table beats the base's entry, and an entry in that same table beats the filter.
+    pm.set_category_field(Color, filter, json!("box"));
+    assert_eq!(shown(&pm, Color, filter), (json!("box"), kaiser));
+    assert_eq!(shown(&pm, Color, cutout), (Value::Null, tent.clone()));
+    pm.set_category_field(Color, blend, tent.clone());
+    assert_eq!(shown(&pm, Color, blend), (tent, Value::Null));
+    pm.set_id("ground");
+    assert_eq!(shown(&pm, Color, filter), (json!("box"), json!("kaiser")));
+}
+
+/// Note RC6: the filter that a type's row and its branch show as used is the one the engine picks. A cutout takes the
+/// category's entry for cutouts, and a rule that sets the filter after it wins, with box where that one can't be used.
+#[test]
+fn a_row_shows_the_filter_the_engine_picks() {
+    let d = tempfile::tempdir().unwrap();
+    let text = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n[categories.color]\nmips = { filter = \"mitchell\", alpha_filter = { cutout = \"tent\" } }\n[subtypes.diffuse]\nalpha.policy = \"cutout\"\n[[rules]]\nmatch = { suffix = \"d\", subtypes = [\"diffuse\"] }\noverrides = { mips = { filter = \"mitchell\" } }\n";
+    let pm = opened(d.path(), text);
+    assert_eq!(pm.status(), &Ok(()));
+    let row = pm.row(Subtype::Diffuse).unwrap();
+    let branch = row.branches.iter().find(|b| b.suffix == "d").unwrap();
+    let used = |f: Option<sdc_gui::model::presets::FilterFallback>| f.map(|f| f.to);
+    assert_eq!(used(row.filter_fallback), Some(MipFilter::Tent));
+    assert_eq!(used(branch.filter_fallback), Some(MipFilter::Box));
+    let glow = pm.row(Subtype::Glow).unwrap();
+    assert_eq!(
+        glow.profile.as_ref().unwrap().mips.filter,
+        MipFilter::Mitchell
+    );
+    assert_eq!(used(glow.filter_fallback), None);
+}
+
+/// Note RC6: Reset preset drops the categories with the types.
+#[test]
+fn reset_all_drops_the_categories() {
+    let d = tempfile::tempdir().unwrap();
+    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
+    let mut pm = opened(
+        d.path(),
+        &format!("{head}[categories.data]\nmips.levels = 3\n"),
+    );
+    pm.reset_all();
+    assert_eq!(pm.toml_text(), head);
+}
+
+/// Notes RC2, RC6: what an older preset has in `[defaults] mips` is named in the editor, with where it goes, and an edit of
+/// a category leaves the text and its comment in the file. A value that can't be used is no value of the category.
+#[test]
+fn the_left_out_mips_of_an_older_preset_are_named_and_kept() {
+    let d = tempfile::tempdir().unwrap();
+    let old = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n[defaults]\nmips = { filter = \"tent\" } # my choice\n\n[categories.normal]\nmips.levels = \"ful\" # a slip\n";
+    let mut pm = opened(d.path(), old);
+    assert_eq!(pm.status(), &Ok(()));
+    let said = |pm: &PresetsModel| -> Vec<String> {
+        pm.left_out()
+            .iter()
+            .map(|s| s.text_in("mine.toml"))
+            .collect()
+    };
+    let before = said(&pm);
+    assert_eq!(before.len(), 2, "{before:?}");
+    assert!(
+        before[1].contains("skipped \"mips\": a preset sets its mipmaps in [categories.color]"),
+        "{before:?}"
+    );
+    assert_eq!(
+        pm.category_field(PresetCategory::Normal, "mips.levels"),
+        None
+    );
+    let full = shown(&pm, PresetCategory::Normal, "mips.levels");
+    assert_eq!(full, (json!("full"), json!("full")));
+
+    pm.set_category_field(PresetCategory::Color, "mips.filter", json!("tent"));
+    let path = pm.save().expect("saved");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("mips = { filter = \"tent\" } # my choice\n"),
+        "{text}"
+    );
+    assert!(text.contains("# a slip\n"), "{text}");
+    let mut again = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    again.select("mine");
+    assert_eq!(said(&again), before);
+    let own = again.category_field(PresetCategory::Color, "mips.filter");
+    assert_eq!(own, Some(json!("tent")));
+}
+
+/// Note RC: the editor reads an older preset as a run does, so channels written in order are in use and not left out.
+#[test]
+fn only_the_retired_mips_are_left_out() {
+    let d = tempfile::tempdir().unwrap();
+    let old = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n[defaults]\nmips.filter = \"box\"\n[subtypes.diffuse]\nchannels = [\"bgra\", false, false, \"r\"]\n";
+    let mut pm = opened(d.path(), old);
+    let paths = |pm: &PresetsModel| -> Vec<Vec<String>> {
+        pm.left_out().iter().map(|s| s.path.clone()).collect()
+    };
+    let mips = [["defaults", "mips"]];
+    assert_eq!(paths(&pm), mips);
+    let swizzle = |pm: &PresetsModel| {
+        let row = pm.row(Subtype::Diffuse).unwrap();
+        row.profile.as_ref().unwrap().channels.swizzle.clone()
+    };
+    assert!(swizzle(&pm).is_some());
+    pm.set_category_field(PresetCategory::Data, "mips.levels", json!(3));
+    assert_eq!(pm.status(), &Ok(()));
+    assert_eq!(paths(&pm), mips);
+    assert!(swizzle(&pm).is_some());
+}
+
+/// Note RC6: a category's row reads the category alone, whatever one of its types does with the same setting.
+#[test]
+fn a_types_own_alpha_filters_change_no_category_row() {
+    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n[categories.color]\nmips.alpha_filter.cutout = \"tent\"\n";
+    for of_type in ["[]", "[\"kaiser\", \"kaiser\"]"] {
+        let d = tempfile::tempdir().unwrap();
+        let text = format!("{head}[subtypes.diffuse]\nmips.alpha_filter = {of_type}\n");
+        let pm = opened(d.path(), &text);
+        assert_eq!(pm.status(), &Ok(()));
+        let row = |field| shown(&pm, PresetCategory::Color, field);
+        let cutout = row("mips.alpha_filter.cutout");
+        assert_eq!(cutout, (json!("tent"), json!(null)), "{of_type}");
+        let blend = row("mips.alpha_filter.blend");
+        assert_eq!(blend, (json!(null), json!(null)), "{of_type}");
+    }
+}
+
+/// Note RC7: a list is read by its names and stays a list in the file until one of its settings is edited. The edit then
+/// writes every entry by name, here and after a new start, and so does a reset.
+#[test]
+fn an_edit_of_a_listed_setting_keeps_its_other_entries() {
+    use PresetCategory::{Color, Data};
+    let head = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
+    let filters =
+        "[categories.color]\n# above\nmips.alpha_filter = [\"tent\", \"kaiser\"] # beside\n";
+    let whole = "[subtypes.glow]\nmips = [\"full\", \"tent\", \"wrap\", false, 4, \"renormalize\", \"renormalize\", 0.25, true, \"auto\"]\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = opened(d.path(), &format!("{head}{filters}{whole}"));
+    assert_eq!((pm.status(), pm.left_out().len()), (&Ok(()), 0));
+    assert!(!pm.dirty());
+    let (cutout, blend) = ("mips.alpha_filter.cutout", "mips.alpha_filter.blend");
+    let own = |pm: &PresetsModel| [cutout, blend].map(|f| pm.category_field(Color, f));
+    assert_eq!(own(&pm), [Some(json!("tent")), Some(json!("kaiser"))]);
+    let again = |pm: &mut PresetsModel| {
+        let text = std::fs::read_to_string(pm.save().expect("saved")).unwrap();
+        *pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+        pm.select("mine");
+        text
+    };
+
+    pm.set_category_field(Data, "mips.levels", json!(3));
+    let text = again(&mut pm);
+    assert!(text.contains(filters) && text.contains(whole), "{text}");
+
+    pm.set_category_field(Color, blend, json!("box"));
+    let text = again(&mut pm);
+    assert_eq!(
+        own(&pm),
+        [Some(json!("tent")), Some(json!("box"))],
+        "{text}"
+    );
+    assert!(
+        text.contains("# above\n") && text.contains("# beside\n"),
+        "{text}"
+    );
+    assert!(text.contains(whole), "{text}");
+    pm.clear_category_field(Color, blend);
+    let text = again(&mut pm);
+    assert_eq!(own(&pm), [Some(json!("tent")), None], "{text}");
+
+    pm.set_field(Subtype::Glow, "mips.levels", json!(5));
+    let text = again(&mut pm);
+    let glow = |pm: &PresetsModel| {
+        ["mips.levels", "mips.filter", "mips.kaiser_width"].map(|f| pm.field(Subtype::Glow, f))
+    };
+    assert_eq!(
+        glow(&pm),
+        [json!(5), json!("tent"), json!(4)].map(Some),
+        "{text}"
+    );
+    pm.clear_field(Subtype::Glow, "mips.levels");
+    let text = again(&mut pm);
+    assert_eq!(
+        glow(&pm),
+        [None, Some(json!("tent")), Some(json!(4))],
+        "{text}"
+    );
+}
+
+/// Note RC7: an edit in a list names its settings and keeps the others as written, each with its comments.
+#[test]
+fn an_edit_of_a_list_keeps_the_other_settings_as_written() {
+    use PresetCategory::Color;
+    let list = r#"mips = [
+    'full', 'tent', 'wrap', false, # no ringing
+    # Leave this one alone
+    0x04, # four is enough
+    'renormalize', 'renormalize',
+    2.50e-1, true, 'auto', # last
+]
+"#;
+    let named = r#"mips = {
+    levels = 3, filter = 'tent', edge = 'wrap', anti_ringing = false, # no ringing
+    # Leave this one alone
+    kaiser_width = 0x04, # four is enough
+    normal = 'renormalize', normal_base = 'renormalize',
+    bake_clamp = 2.50e-1, variance_bake = true, coverage = 'auto', # last
+}
+"#;
+    let filters = "mips.alpha_filter = [\n    'tent', # leaves\n    'kaiser', # glass\n]\n";
+    let text = |filters: &str, mips: &str| {
+        format!("schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n[categories.color]\n{filters}[subtypes.glow]\n{mips}")
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = opened(d.path(), &text(filters, list));
+    let save = |pm: &mut PresetsModel| std::fs::read_to_string(pm.save().expect("saved")).unwrap();
+
+    pm.set_field(Subtype::Glow, "mips.levels", json!(3));
+    assert_eq!(save(&mut pm), text(filters, named));
+    // Without a comma after the last one.
+    let bare = |t: &str| text("", &t.replace("'auto', # last", "'auto'"));
+    let other = tempfile::tempdir().unwrap();
+    let mut shown = opened(other.path(), &bare(list));
+    shown.set_field(Subtype::Glow, "mips.levels", json!(3));
+    assert_eq!(save(&mut shown), bare(named));
+
+    pm.set_category_field(Color, "mips.alpha_filter.blend", json!("box"));
+    let edited =
+        "mips.alpha_filter = {\n    cutout = 'tent', # leaves\n    blend = \"box\", # glass\n}\n";
+    assert_eq!(save(&mut pm), text(edited, named));
+
+    // A new setting comes after the comment of the last one, and a reset one leaves its neighbour's.
+    pm.set_category_field(Color, "mips.alpha_filter.cutout_blend", json!("tent"));
+    pm.clear_field(Subtype::Glow, "mips.normal");
+    let saved = save(&mut pm);
+    let more = "blend = \"box\", # glass\n    cutout_blend = \"tent\",";
+    assert!(saved.contains(more), "{saved}");
+    let width = "    # Leave this one alone\n    kaiser_width = 0x04, # four is enough\n";
+    assert!(
+        saved.contains(width) && !saved.contains("normal = "),
+        "{saved}"
+    );
+    assert_eq!(pm.status(), &Ok(()));
+}
+
+/// Note RC6: a changed value keeps the comments at it, and so do the settings around it.
+#[test]
+fn a_changed_value_keeps_its_comments() {
+    use PresetCategory::Color;
+    let text = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n[categories.color.mips] # the mips\n# far away\nlevels = 3 # keep it stable\n# the border\nedge = \"clamp\" # no wrap\n[subtypes.glow]\nmips = { levels = 5, edge = \"clamp\" } # both\n[[rules]]\nmatch = { suffix = \"d\", subtypes = [\"diffuse\"] }\noverrides.resize = \"half\" # small\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = opened(d.path(), text);
+    pm.set_category_field(Color, "mips.levels", json!(4));
+    pm.set_field(Subtype::Glow, "mips.levels", json!(6));
+    pm.set_branch_field(Subtype::Diffuse, "d", "resize", json!("quarter"));
+    assert_eq!(pm.status(), &Ok(()));
+    let saved = std::fs::read_to_string(pm.save().expect("saved")).unwrap();
+    let want = (text.replace("levels = 3", "levels = 4"))
+        .replace("levels = 5", "levels = 6")
+        .replace("half", "quarter");
+    assert_eq!(saved, want);
+    // A new setting beside dotted ones.
+    pm.set_field(Subtype::Glow, "mips.alpha_filter.cutout", json!("tent"));
+    pm.set_category_field(Color, "mips.alpha_filter.cutout", json!("tent"));
+    pm.save().expect("saved");
+    pm.select("mine");
+    let own = pm.category_field(Color, "mips.alpha_filter.cutout");
+    assert_eq!((pm.status(), own), (&Ok(()), Some(json!("tent"))));
 }

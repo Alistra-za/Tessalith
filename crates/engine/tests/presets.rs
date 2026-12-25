@@ -480,6 +480,11 @@ fn provenance_serialises_as_spec_strings() {
     let cases = [
         (Provenance::Builtin, "builtin"),
         (Provenance::Preset("cs-quality".into()), "preset:cs-quality"),
+        // Any text can be an id, a colon and another category included.
+        (
+            Provenance::PresetCategory(PresetCategory::Data, "a:normal:b".into()),
+            "category:data:a:normal:b",
+        ),
         (Provenance::UserConfig, "user_config"),
         (Provenance::ProjectConfig, "project_config"),
         (Provenance::Rule("sdc.toml#3".into()), "rule:sdc.toml#3"),
@@ -497,7 +502,21 @@ fn provenance_serialises_as_spec_strings() {
         assert_eq!(serde_json::to_value(&p).unwrap(), json!(s));
         assert_eq!(serde_json::from_value::<Provenance>(json!(s)).unwrap(), p);
     }
-    assert!(serde_json::from_value::<Provenance>(json!("bogus")).is_err());
+    for s in ["bogus", "category:colour:x", "category:color"] {
+        assert!(
+            serde_json::from_value::<Provenance>(json!(s)).is_err(),
+            "{s}"
+        );
+    }
+    let of = |s: &str| {
+        s.parse::<Provenance>()
+            .unwrap()
+            .preset_id()
+            .map(str::to_string)
+    };
+    assert_eq!(of("category:color:mine"), Some("mine".into()));
+    assert_eq!(of("preset:mine"), Some("mine".into()));
+    assert_eq!((of("builtin"), of("rule:mine#0")), (None, None));
     assert!(Provenance::Builtin < Provenance::Preset("a".into()));
     assert!(
         Provenance::Suggestion < Provenance::ProjectFile

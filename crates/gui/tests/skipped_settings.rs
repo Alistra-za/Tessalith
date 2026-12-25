@@ -1345,6 +1345,15 @@ fn files_of_each_old_version_open() {
             own.count(),
             "{v}"
         );
+        // One warning row each, the preset's too.
+        let rows = skipped_rows(&m);
+        assert_eq!(rows.len(), old.skipped.len(), "{v} {rows:#?}");
+        let of = |text: &str| usize::from(text.contains("[categories.color]"));
+        assert_eq!(
+            rows.iter().map(|r| of(&r.text)).sum::<usize>(),
+            old.skipped.iter().map(|s| of(s)).sum::<usize>(),
+            "{v} {rows:#?}"
+        );
         let file = d.path().join("textures/sdc.toml");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), old.project, "{v}");
         m.set_field("g/a.png", "mips.levels", serde_json::json!(2));

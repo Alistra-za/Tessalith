@@ -42,6 +42,19 @@ fn an_edit_takes_only_its_own_setting() {
     }
 }
 
+/// Note RC7: a setting in a list that counts is edited like a named one, also in a file with something else to skip.
+#[test]
+fn a_listed_mip_setting_is_edited_beside_a_skipped_key() {
+    let d = tempfile::tempdir().unwrap();
+    let list = "mips = [\"full\", \"tent\", \"wrap\", false, 4, \"renormalize\", \"renormalize\", 0.25, true, \"auto\"]";
+    let text =
+        format!("[defaults]\nbogus = 1\n\n[files.\"g/a.png\"]\nsubtype = \"diffuse\"\n{list}\n\n[files.\"g/a_n.png\"]\nsubtype = \"normal\"\n");
+    let mut m = project(d.path(), &text);
+    m.set_field("g/a.png", "mips.levels", serde_json::json!(3));
+    let named = "mips = { levels = 3, filter = \"tent\", edge = \"wrap\", anti_ringing = false, kaiser_width = 4, normal = \"renormalize\", normal_base = \"renormalize\", bake_clamp = 0.25, variance_bake = true, coverage = \"auto\" }";
+    assert_eq!(text_of(&m), text.replace(list, named));
+}
+
 /// An `allow` written as tables, or as one text, has no place for a code, so the pick says so. Catches a list written
 /// over it.
 #[test]

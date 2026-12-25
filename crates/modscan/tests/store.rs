@@ -277,6 +277,7 @@ fn more_than_nine_slots_is_recorded_as_a_problem() {
     assert_eq!(status, PARSE_PARTIAL);
     assert!(problem.unwrap().contains("11 slots"));
     assert_eq!(s.shapes_of(id).unwrap()[0].textures.len(), 9);
+    assert_eq!(s.unreadable(id).unwrap(), None, "it was read");
 }
 
 #[test]

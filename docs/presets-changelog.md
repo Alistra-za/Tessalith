@@ -11,6 +11,8 @@ profile and its encode version.
 - `cs-compact` and `vanilla-compact` halve `hair_normal_flow` like `normal`, with `resize_relative_to = "slot1"`.
 - `sdc-base`: `coat_normal` loses its `mips.normal` line, because that key is ignored. A `_cnr` still bakes by default
   (`mips.variance_bake`), and every preset resolves to the same bytes.
+- `cs-max` names its Kaiser for colour maps, in `[categories.color]`, not in `[defaults]`. Every texture keeps its filter.
+  Normal and data maps have box from `sdc-base` and no longer report an ignored Kaiser.
 
 ## 2026-12-12 - sdc 3.5.0 (presets stay at their versions)
 
