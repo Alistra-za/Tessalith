@@ -84,6 +84,8 @@ mod column_stats;
 mod column_widths;
 #[path = "../complex_grass.rs"]
 mod complex_grass;
+#[path = "../contrast.rs"]
+mod contrast;
 #[path = "../cs_pbr.rs"]
 mod cs_pbr;
 #[path = "../cs_pbr_export.rs"]

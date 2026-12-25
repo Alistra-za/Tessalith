@@ -1202,7 +1202,7 @@ fn status(ui: &mut egui::Ui, model: &mut AppModel) {
         });
         if let Some(b) = model.banner.clone() {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(super::status::AMBER, format!("⚠ {b}"));
+                ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {b}"));
                 if model.project.is_some() && ui.button("Reload").clicked() {
                     model.request_reload();
                 }

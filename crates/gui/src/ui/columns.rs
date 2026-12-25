@@ -506,8 +506,7 @@ fn tile(
                         super::status::dot(ui, super::status::Status::Ready);
                     }
                     ui.add(
-                        egui::Label::new(egui::RichText::new(badges.join("  ")).small().weak())
-                            .truncate(),
+                        egui::Label::new(egui::RichText::new(badges.join("  ")).small()).truncate(),
                     );
                 });
             });
@@ -671,7 +670,9 @@ pub fn textures(ui: &mut egui::Ui, model: &mut AppModel, thumbs: &mut ThumbCache
                 let both =
                     w("Textures", egui::TextStyle::Heading) + gap + w(&text, egui::TextStyle::Body);
                 if n > 0 && both <= ui.available_width() {
-                    open_undecided = ui.link(egui::RichText::new(text).color(AMBER)).clicked();
+                    open_undecided = ui
+                        .link(egui::RichText::new(text).color(ui.visuals().warn_fg_color))
+                        .clicked();
                 }
             },
         );
@@ -682,7 +683,10 @@ pub fn textures(ui: &mut egui::Ui, model: &mut AppModel, thumbs: &mut ThumbCache
     let changed = model.changed_on_disk_count();
     if changed > 0 {
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(AMBER, format!("{changed} changed on disk"));
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("{changed} changed on disk"),
+            );
             if ui.button("Reload").clicked() {
                 model.reload_changed();
             }
@@ -986,7 +990,7 @@ fn helper_row(
 /// A helper's role as a small framed chip; a role the user set reads "✎ <role>" in amber.
 fn role_chip(ui: &mut egui::Ui, role: &str, hand_set: bool) {
     let text = if hand_set {
-        egui::RichText::new(format!("✎ {role}")).color(AMBER)
+        egui::RichText::new(format!("✎ {role}")).color(ui.visuals().warn_fg_color)
     } else {
         egui::RichText::new(role)
     };
@@ -1242,15 +1246,22 @@ fn filter_popup(ui: &mut egui::Ui, model: &mut AppModel) {
     });
 }
 
-pub(super) fn status_text(s: RecipeStatus) -> (&'static str, Option<egui::Color32>) {
+pub(super) fn status_word(s: RecipeStatus) -> &'static str {
     match s {
-        RecipeStatus::Run => ("run", None),
-        RecipeStatus::Conflict => ("conflict", Some(AMBER)),
-        RecipeStatus::Failed => ("failed", Some(RED)),
-        RecipeStatus::Disabled => ("disabled", None),
+        RecipeStatus::Run => "run",
+        RecipeStatus::Conflict => "conflict",
+        RecipeStatus::Failed => "failed",
+        RecipeStatus::Disabled => "disabled",
     }
 }
 
+pub(super) fn status_colour(s: RecipeStatus, v: &egui::Visuals) -> Option<egui::Color32> {
+    match s {
+        RecipeStatus::Conflict => Some(v.warn_fg_color),
+        RecipeStatus::Failed => Some(v.error_fg_color),
+        RecipeStatus::Run | RecipeStatus::Disabled => None,
+    }
+}
 /// T7: the stroke of a tile or chip: `base` for a status colour (AMBER, RED), else the widget visuals' press or hover
 /// stroke. Instant, no animation.
 pub(super) fn interact_stroke(

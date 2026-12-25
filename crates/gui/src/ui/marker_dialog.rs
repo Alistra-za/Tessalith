@@ -79,14 +79,14 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
                         ""
                     }
                 )),
-                Err(e) => ui.colored_label(super::status::RED, e),
+                Err(e) => ui.colored_label(ui.visuals().error_fg_color, e),
             };
             // DT34: a kept or failed write says so here too, not only in the toast behind the backdrop.
             if let Some((sev, note)) = &note {
                 let c = if *sev == Severity::Error {
-                    super::status::RED
+                    ui.visuals().error_fg_color
                 } else {
-                    super::status::AMBER
+                    ui.visuals().warn_fg_color
                 };
                 ui.colored_label(c, note);
             }

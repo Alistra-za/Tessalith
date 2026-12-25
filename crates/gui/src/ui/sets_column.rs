@@ -2,7 +2,7 @@
 //! of textures onto sets (and onto an empty area for a new set), drag-to-reorder by the ≡ handle, and a context
 //! menu. Drawing only: every change is a model call, made after drawing.
 use super::columns::{
-    bulk_menu, member, status_text, AMBER, DOCK_GAP_X, DOCK_GAP_Y, DOCK_INSET, MEMBER_HINT, RED,
+    bulk_menu, member, status_word, DOCK_GAP_X, DOCK_GAP_Y, DOCK_INSET, MEMBER_HINT, RED,
 };
 use super::slot_commands::SlotCmdState;
 use super::status::{shared_stroke, Status};
@@ -717,7 +717,7 @@ pub fn pill_hover(model: &AppModel, flagged: &Flagged, v: &SetView, s: Status) -
             .map(|m| format!("no file matches {}", m.text())),
     );
     for r in &v.recipes {
-        let mut l = format!("{}: {}", subtype_name(r.subtype), status_text(r.status).0);
+        let mut l = format!("{}: {}", subtype_name(r.subtype), status_word(r.status));
         if let Some(reason) = &r.reason {
             let _ = write!(l, " ({reason})");
         }
@@ -738,7 +738,7 @@ fn warn_button(ui: &mut egui::Ui, v: &SetView, rows: &[(&str, &Warning)], acts: 
         .add(egui::Button::new(
             egui::RichText::new(warn_text(rows.len()))
                 .small()
-                .color(AMBER),
+                .color(ui.visuals().warn_fg_color),
         ))
         .on_hover_text(warning_tooltip(rows));
     if warn.clicked() {
@@ -880,9 +880,10 @@ fn check_badge(
         return;
     }
     let (n, text) = check_badge_text(checks);
-    let weak = ui.visuals().weak_text_color();
+    // On the card's fill, where the weak colour is under 4.5:1 (as the status pill, Note HP8).
+    let quiet = ui.visuals().widgets.inactive.text_color();
     let r = ui.add(egui::Button::new(
-        egui::RichText::new(text).small().color(weak),
+        egui::RichText::new(text).small().color(quiet),
     ));
     r.widget_info(|| {
         egui::WidgetInfo::labeled(
@@ -4310,7 +4311,7 @@ fn fill_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) {
         super::dialogs::dialog(ctx, "fill-names", false, 420.0, &title, &buttons, |ui| {
             ui.label("Each ticked file moves into the set's slot; nothing is copied.");
             if *changed {
-                ui.colored_label(AMBER, FILL_CHANGED);
+                ui.colored_label(ui.visuals().warn_fg_color, FILL_CHANGED);
             }
             egui::Grid::new("fill-names-grid")
                 .num_columns(2)
@@ -4431,7 +4432,7 @@ fn name_prompt(
             submit = true;
         }
         if let Some(e) = error {
-            ui.colored_label(RED, e);
+            ui.colored_label(ui.visuals().error_fg_color, e);
         }
     });
     if keys.cancel || clicked == Some(0) {
@@ -4825,7 +4826,7 @@ fn map_target_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
                 },
             );
             if let Some(e) = model.target_pick_error {
-                ui.colored_label(RED, e);
+                ui.colored_label(ui.visuals().error_fg_color, e);
             }
             if let Some(line) = no_records {
                 ui.weak(line);

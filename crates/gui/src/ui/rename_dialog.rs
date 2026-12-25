@@ -1,6 +1,5 @@
 //! M6 Track F3b (spec §5): the rename dialog. Drawing only: the rows come from `rename::plan_rename`, and Apply is
 //! one model call.
-use super::columns::{AMBER, RED};
 use super::dialogs::{dialog, Role};
 use crate::look::Combo036 as _;
 use crate::model::rename::{Case, RenameDialog, RenameMode, RenamePlan, RenameRow};
@@ -42,8 +41,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, mut d: RenameDialog) {
                 (RenameMode::Outputs, true) => "The folders and the base name change; the suffix and the extension stay. A new folder is written as PGPatcher slot commands.",
                 (RenameMode::Outputs, false) => "Only the base name changes. Tick Whole path to change the folders too. A new folder is written as PGPatcher slot commands.",
             })
-            .small()
-            .weak(),
+            .small(),
         );
         ui.add_space(4.0);
         egui::Grid::new("rename-recipe")
@@ -85,7 +83,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, mut d: RenameDialog) {
             });
         match &plan.error {
             Some(e) => {
-                ui.colored_label(RED, e);
+                ui.colored_label(ui.visuals().error_fg_color, e);
             }
             None if !d.recipe.find.is_empty() => {
                 let (k, m) = plan.matched();
@@ -283,9 +281,9 @@ fn row(
         let t = if r.skipped.is_some() {
             t.weak()
         } else if r.problem.is_some() {
-            t.color(RED)
+            t.color(ui.visuals().error_fg_color)
         } else {
-            t.color(AMBER)
+            t.color(ui.visuals().warn_fg_color)
         };
         cell(ui, t);
     };

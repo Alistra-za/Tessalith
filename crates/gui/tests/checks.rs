@@ -610,17 +610,21 @@ fn the_card_shows_check_results_on_an_info_badge_outside_the_warning_count() {
     h.run();
     let badge = h.get_by_role_and_label(egui::accesskit::Role::Button, "Check results: 1");
     let badge_rect = badge.rect();
-    // The visible text is "ⓘ 1", painted in the weak colour, not amber.
-    let weak = h.ctx.global_style().visuals.weak_text_color();
+    // The visible text is "ⓘ 1", painted in the status pill's quiet colour (Note RJ9), not amber.
+    let quiet = h.ctx.global_style().visuals.widgets.inactive.text_color();
     let painted = h.output().shapes.iter().any(|c| match &c.shape {
         egui::Shape::Text(t) => {
             t.galley.job.text == "ⓘ 1"
                 && badge_rect.contains_rect(t.visual_bounding_rect())
-                && t.galley.job.sections.iter().all(|s| s.format.color == weak)
+                && t.galley
+                    .job
+                    .sections
+                    .iter()
+                    .all(|s| s.format.color == quiet)
         }
         _ => false,
     });
-    assert!(painted, "\"ⓘ 1\" in the weak colour on the badge");
+    assert!(painted, "\"ⓘ 1\" in the quiet colour on the badge");
     assert!(
         h.query_all_by_label_contains("⚠").next().is_none(),
         "no ⚠ button"

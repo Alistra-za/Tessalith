@@ -1,7 +1,6 @@
 //! The cubemap section of a cube's settings (cubemap GUI step, Note DT7-DT12): one row per `cubemap.*` key, in four
 //! groups. Drawing only: the edits come back as (item key, dotted field, value) and the panel applies them through
 //! `AppModel::set_field` / `clear_field`, so sdc.toml stays the only place a setting is written.
-use super::columns::RED;
 use super::group::{collapsing_group, GroupHead};
 use super::settings_panel::{combo, options_of, Ctx, Options};
 use crate::model::code_text::not_a_cube;
@@ -208,12 +207,8 @@ impl Cx<'_> {
             );
         }
         match f.lock {
-            Some(why) => ui.label(egui::RichText::new(why).small().weak()),
-            None => ui.label(
-                egui::RichText::new(provenance_text(&f.provenance))
-                    .small()
-                    .weak(),
-            ),
+            Some(why) => ui.label(egui::RichText::new(why).small()),
+            None => ui.label(egui::RichText::new(provenance_text(&f.provenance)).small()),
         };
         if f.edited
             && ui
@@ -227,8 +222,11 @@ impl Cx<'_> {
         for e in self.errors(f.field) {
             ui.label("");
             // Truncated to the panel with the full engine text on hover, so a long line cannot widen the column.
-            ui.add(egui::Label::new(egui::RichText::new(e).color(RED)).truncate())
-                .on_hover_text(e);
+            ui.add(
+                egui::Label::new(egui::RichText::new(e).color(ui.visuals().error_fg_color))
+                    .truncate(),
+            )
+            .on_hover_text(e);
             ui.end_row();
         }
         edit
@@ -561,7 +559,7 @@ fn faces(
             put(field, Some((!is_default).then_some(value)));
         }
         for e in cx.errors(field) {
-            ui.colored_label(RED, e);
+            ui.colored_label(ui.visuals().error_fg_color, e);
         }
         if reset
             && ui

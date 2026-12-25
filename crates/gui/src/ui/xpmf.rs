@@ -1,7 +1,6 @@
 //! The set editor's XPMF profile card (Note GI, design X1, X3, X7, X9) on Landscape and PBR Landscape sets: the
 //! `Write XPMF profile` toggle, then one row per `xpmf_json::FIELDS` key, laid out as the CS PBR card's rows. Drawing
 //! only: every change is a model call made after drawing.
-use super::status::AMBER;
 use crate::model::labels::readable;
 use crate::model::sets::SetView;
 use crate::model::xpmf_json::{card_values, Field, FieldKind, FIELDS};
@@ -83,7 +82,7 @@ pub fn card(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, noise_uv: Opti
                 };
                 let c = card_values(m, &v.id);
                 if let Some(e) = c.profile.as_ref().err().or(c.refusal.as_ref()) {
-                    ui.colored_label(AMBER, e);
+                    ui.colored_label(ui.visuals().warn_fg_color, e);
                 }
                 if !shows(v) {
                     return;
@@ -179,7 +178,10 @@ fn row(
         });
         match cur {
             Some(c) if !typed(f.kind, c) => {
-                ui.colored_label(AMBER, "wrong type in sdc-project.toml; not written");
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "wrong type in sdc-project.toml; not written",
+                );
             }
             _ => match f.kind {
                 FieldKind::Bool => bool_value(ui, f, cur, dflt, acts),

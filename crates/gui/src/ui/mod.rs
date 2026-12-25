@@ -551,7 +551,7 @@ fn start_screen(ui: &mut egui::Ui, model: &mut AppModel) {
                 ui.add_space((room / 3.0).max(0.0));
                 ui.label(egui::RichText::new(model.empty_hint()).heading());
                 ui.add_space(12.0);
-                let b = egui::Button::new(egui::RichText::new("Open folder…").size(18.0))
+                let b = egui::Button::new(egui::RichText::new("Open folder…").size(18.0).strong())
                     .min_size(egui::vec2(240.0, 44.0))
                     .fill(ui.visuals().selection.bg_fill);
                 pick = crate::model::picker::button(ui, &model.picker, b);

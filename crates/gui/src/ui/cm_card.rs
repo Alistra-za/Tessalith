@@ -1,6 +1,5 @@
 //! The set editor's "PGPatcher complex material" card (complex material design 2026-10-14 §5). Drawing only: every
 //! change is a model call made after drawing (one `sets_doc` edit, one undo step).
-use super::columns::AMBER;
 use crate::model::cm_json::{card_warnings, first_value, shows_card, targets, CmKey, CmKind, KEYS};
 use crate::model::labels::readable;
 use crate::model::sets::SetView;
@@ -61,7 +60,7 @@ pub fn section(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView) {
                     key_row(ui, k, b.values.get(k.name), &mut acts);
                 }
                 for w in card_warnings(m, v, &ts) {
-                    ui.colored_label(AMBER, w);
+                    ui.colored_label(ui.visuals().warn_fg_color, w);
                 }
             })
             .response

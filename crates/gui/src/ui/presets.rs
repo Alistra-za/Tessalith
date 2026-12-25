@@ -1,6 +1,5 @@
 //! The preset creator (Note AM, owner design §2): a centre-column tab, or its own window when popped out (Note FB7).
 //! Drawing only: every edit is collected and applied to the `PresetsModel` after the view is drawn.
-use super::columns::RED;
 use super::settings_panel::{
     effort_value, options_of, picker_options, subtype_label, weighting_combo, Options,
 };
@@ -340,7 +339,7 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
             // Spec C12: the question holds the file and its hash from when it opened; Delete removes only those bytes.
             let asking = ui.data(|d| d.get_temp::<(String, String)>(id));
             if let Some((file, seen)) = asking {
-                ui.colored_label(RED, format!("Delete {file}?"));
+                ui.colored_label(ui.visuals().error_fg_color, format!("Delete {file}?"));
                 if ui.button("Delete the file").clicked() {
                     acts.push(Act::Delete(file, seen));
                     ui.data_mut(|d| d.remove::<(String, String)>(id));
@@ -363,12 +362,12 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
                 ui.weak(format!("Loads as a {} preset", target_text(pm.target)));
             }
             Err(e) => {
-                ui.colored_label(RED, e);
+                ui.colored_label(ui.visuals().error_fg_color, e);
             }
         }
     });
     if let Some(e) = &pm.error {
-        ui.colored_label(RED, e);
+        ui.colored_label(ui.visuals().error_fg_color, e);
     }
     // Note JG4: an Info line per row the load fixed (a format its type does not allow); Save writes it.
     if let Some(n) = pm.note() {
@@ -467,7 +466,7 @@ fn row_header(ui: &mut egui::Ui, pm: &PresetsModel, row: &Row, ro: bool, acts: &
                     .inner
             }
             Err(e) => {
-                ui.colored_label(RED, e);
+                ui.colored_label(ui.visuals().error_fg_color, e);
             }
         });
 }
@@ -1102,7 +1101,7 @@ fn suffixes(ui: &mut egui::Ui, pm: &PresetsModel, row: &Row, acts: &mut Vec<Act>
                     match &b.profile {
                         Ok(p) => tree(ui, pm, row, p, Some(&b.suffix), acts),
                         Err(e) => {
-                            ui.colored_label(RED, e);
+                            ui.colored_label(ui.visuals().error_fg_color, e);
                         }
                     }
                 });
@@ -1145,7 +1144,7 @@ fn suffixes(ui: &mut egui::Ui, pm: &PresetsModel, row: &Row, acts: &mut Vec<Act>
             text.clear();
         }
         if let Some(Err(e)) = check {
-            ui.colored_label(RED, e);
+            ui.colored_label(ui.visuals().error_fg_color, e);
         }
     });
     ui.data_mut(|d| {
@@ -1153,7 +1152,7 @@ fn suffixes(ui: &mut egui::Ui, pm: &PresetsModel, row: &Row, acts: &mut Vec<Act>
         d.insert_temp(cid, canon);
     });
     if let Some(e) = ui.data(|d| d.get_temp::<String>(add_error_id(st))) {
-        ui.colored_label(RED, e);
+        ui.colored_label(ui.visuals().error_fg_color, e);
     }
 }
 

@@ -1,7 +1,6 @@
 //! The Review tab (layout v2 B2, C2, C5; R1–R4, R11): blockers and undecided textures side by side, what the export
 //! writes, and one Export button. Not a dialog: Enter does nothing here (N3).
 use super::settings_panel::{alpha_question, subtype_label};
-use super::status::{AMBER, RED};
 use super::type_picker::{self, TypeKind};
 use crate::model::bottom::{choice_rows, At, Fix};
 use crate::model::code_text::{
@@ -317,7 +316,7 @@ fn overwrite_row(ui: &mut egui::Ui, text: &str, answer: Option<bool>) -> Option<
     let mut pick = None;
     ui.horizontal_wrapped(|ui| {
         match answer {
-            None => ui.colored_label(RED, text),
+            None => ui.colored_label(ui.visuals().error_fg_color, text),
             Some(_) => ui.label(text),
         };
         if ui
@@ -967,8 +966,10 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                                 let why = r.blocked.as_deref().unwrap_or_default();
                                 let t = format!("{}: {why}", r.path);
                                 ui.add(
-                                    egui::Label::new(egui::RichText::new(&t).color(AMBER))
-                                        .truncate(),
+                                    egui::Label::new(
+                                        egui::RichText::new(&t).color(ui.visuals().warn_fg_color),
+                                    )
+                                    .truncate(),
                                 )
                                 .on_hover_text(&t);
                             }
@@ -1084,7 +1085,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                                 || toml_row.as_deref() == Some(why.as_str())
                                 || hold.as_ref() == Some(why);
                             if !listed {
-                                ui.colored_label(RED, why);
+                                ui.colored_label(ui.visuals().error_fg_color, why);
                             }
                         }
                     }
@@ -1138,7 +1139,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
             // Note FB1: the export folder is a blocker until one is chosen for this project.
             if !folder_chosen {
                 ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(RED, NO_EXPORT_FOLDER);
+                    ui.colored_label(ui.visuals().error_fg_color, NO_EXPORT_FOLDER);
                     // Rule 5.4: the visible text is the accessible name.
                     let off = super::header::export_folder_off(m);
                     let r = ui.add_enabled(
@@ -1153,14 +1154,17 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 });
             }
             if let Some(why) = &toml_row {
-                ui.colored_label(RED, why);
+                ui.colored_label(ui.visuals().error_fg_color, why);
             }
             for why in [also_row, name_row].into_iter().flatten() {
-                ui.add(egui::Label::new(egui::RichText::new(why).color(RED)).wrap());
+                ui.add(
+                    egui::Label::new(egui::RichText::new(why).color(ui.visuals().error_fg_color))
+                        .wrap(),
+                );
             }
             for p in choices.iter() {
                 ui.horizontal_wrapped(|ui| {
-                    let l = ui.colored_label(RED, &p.text);
+                    let l = ui.colored_label(ui.visuals().error_fg_color, &p.text);
                     if let Some(h) = &p.detail {
                         l.on_hover_text(h);
                     }
@@ -1180,7 +1184,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
             }
             for b in blocks.iter() {
                 ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(RED, &b.text);
+                    ui.colored_label(ui.visuals().error_fg_color, &b.text);
                     // A project-wide issue has no set to go to.
                     if !b.set_key.is_empty() && ui.button("Go to set").clicked() {
                         act = Some(Act::GoTo(b.set_key.clone()));

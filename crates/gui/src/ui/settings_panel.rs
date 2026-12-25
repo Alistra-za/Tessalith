@@ -1,6 +1,6 @@
 //! The centre panel for a selected texture (M3a spec §2.4): the decisions it still needs, then its settings by group,
 //! each with where its value came from. Drawing only: every edit is a call on the model, applied after drawing.
-use super::columns::{AMBER, RED};
+use super::columns::AMBER;
 use super::status::code_hover;
 use super::type_picker::TypeKind;
 use crate::look::Combo036 as _;
@@ -1501,7 +1501,7 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
             .flatten()
         {
             // M6 Track E (Note U4): a sub-type an accepted High suggestion decided; hover says why.
-            ui.label(egui::RichText::new("(auto)").small().weak())
+            ui.label(egui::RichText::new("(auto)").small())
                 .on_hover_text(why);
         } else {
             hint_label(ui, &provenance_text(&f.provenance));
@@ -1558,7 +1558,7 @@ pub(super) fn focus_if(reveal: Option<&RevealField>, field: &str, r: &egui::Resp
 /// A row's hint, cut to the room left with the whole text on one tooltip (Note FI12, rule 3.4).
 fn hint_label(ui: &mut egui::Ui, text: &str) {
     ui.add(
-        egui::Label::new(egui::RichText::new(text).small().weak())
+        egui::Label::new(egui::RichText::new(text).small())
             .truncate()
             .show_tooltip_when_elided(false),
     )
@@ -2351,7 +2351,10 @@ fn decision_box(
         .inner_margin(8.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.colored_label(AMBER, egui::RichText::new("Undecided").strong());
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                egui::RichText::new("Undecided").strong(),
+            );
             // Note FK2: the answers wait for the plan; the reason is the box's hover, so nothing moves. Go to is
             // navigation, which a plan wait or a read-only file never blocks (LQ2), so it is drawn outside this scope.
             ui.scope(|ui| {
@@ -2666,7 +2669,7 @@ fn used_by(ui: &mut egui::Ui, model: &mut AppModel, key: &str, actions: &mut Vec
             return;
         };
         if let Some(e) = &u.error {
-            ui.colored_label(RED, e);
+            ui.colored_label(ui.visuals().error_fg_color, e);
         }
         if u.rows.is_empty() && u.error.is_none() {
             ui.weak(format!("No mesh of the latest scan uses {}.", u.tex));
@@ -2766,7 +2769,7 @@ fn used_by_group(
                 }
             }
             if c.decided_alpha {
-                ui.colored_label(AMBER, DECIDED_ALPHA)
+                ui.colored_label(ui.visuals().warn_fg_color, DECIDED_ALPHA)
                     .on_hover_text(DECIDED_ALPHA_HOVER);
             }
         });
@@ -3025,7 +3028,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                     ui.label(format!("Skipped: {r}"));
                 }
                 ItemStatus::Error(c) => {
-                    ui.colored_label(RED, error_text(c))
+                    ui.colored_label(ui.visuals().error_fg_color, error_text(c))
                         .on_hover_text(error_codes(c));
                 }
                 _ => {}
