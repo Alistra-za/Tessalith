@@ -2,12 +2,13 @@
 //! `engine::config_clean` does for `sdc.toml`. What a key takes and whether it stops an export is `project_schema`'s to say.
 use crate::pgp::project_schema::{find, keys, ProjectKey, ValueKind as V};
 use crate::pgp::schema::REMOVED;
-use crate::project::item_json;
-use crate::sets_doc::FILE_NAME;
+use crate::project::{item_json, remove_element};
+use crate::sets_doc::{records_of_picks, DiffuseRecord, FILE_NAME, SKIN_KEYS};
 use engine::config_clean::Skipped;
 use engine::nearest::{did_you_mean, nearest};
 use serde_json::{json, Value as Json};
-use toml_edit::{DocumentMut, Item, TableLike, Value};
+use std::collections::BTreeSet;
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 /// What of an `sdc-project.toml` can't be used.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -19,8 +20,11 @@ pub struct Cleaned {
 }
 
 pub fn clean(doc: &mut DocumentMut) -> Cleaned {
-    let mut out = Cleaned::default();
     let file = doc.as_table_mut();
+    let mut c = Cleaner {
+        out: Cleaned::default(),
+        torn: torn_records(file),
+    };
     // The readers take these lists as `[[sets]]` tables alone.
     for k in keys().iter().filter(|k| matches!(k.value, V::Tables(_))) {
         if !file.get(k.name).is_some_and(Item::is_array) {
@@ -31,16 +35,17 @@ pub fn clean(doc: &mut DocumentMut) -> Cleaned {
         let tables = list.into_array_of_tables().map(Item::ArrayOfTables);
         file.insert(k.name, tables.unwrap_or_else(|list| list));
     }
-    out.table(file, "", &[], "");
-    // `cm.glossiness = "x"` alone leaves an empty `cm` in the tree that the text doesn't have, and a block that is there
-    // counts even when it is empty.
-    if let Ok(read) = doc.to_string().parse() {
-        *doc = read;
-    }
-    out
+    c.table(file, "", &[], "");
+    c.out
 }
 
-impl Cleaned {
+struct Cleaner {
+    out: Cleaned,
+    /// See [`torn_records`].
+    torn: BTreeSet<String>,
+}
+
+impl Cleaner {
     /// Cleans the table `table` of [`keys`] at `at`. `owner` ends the texts about it.
     fn table(&mut self, t: &mut dyn TableLike, table: &str, at: &[String], owner: &str) {
         let names: Vec<String> = t.iter().map(|(name, _)| name.to_string()).collect();
@@ -60,8 +65,23 @@ impl Cleaned {
             }
             match (&k.value, item) {
                 (V::Table(inner) | V::TableWithAKey(inner), item) if item.is_table_like() => {
-                    if let Some(t) = item.as_table_like_mut() {
-                        self.table(t, inner, &path, owner);
+                    let was = written(item);
+                    let Some(sub) = item.as_table_like_mut() else {
+                        continue;
+                    };
+                    let had = !sub.is_empty();
+                    self.table(sub, inner, &path, owner);
+                    if !sub.is_empty() {
+                        continue;
+                    }
+                    if matches!(k.value, V::Table(_)) {
+                        show_empty(item);
+                    } else if had {
+                        // Its keys are told already.
+                        t.remove(name);
+                    } else {
+                        let why = format!("not a table with a known key{owner}");
+                        self.fault(t, path, was, why, k.stops);
                     }
                 }
                 (V::Tables(inner), Item::ArrayOfTables(tables)) => {
@@ -75,6 +95,9 @@ impl Cleaned {
                     }
                 }
                 (V::Tables(_), Item::Value(Value::Array(none))) if none.is_empty() => {}
+                (V::Texts | V::Marks, Item::Value(Value::Array(list))) if !k.stops => {
+                    self.elements(list, k, &path, owner);
+                }
                 (kind, item) => {
                     // No table, though JSON has a date as one.
                     let wants_table = matches!(
@@ -111,7 +134,7 @@ impl Cleaned {
         let mut owner = String::new();
         if let Some(k) = id {
             match t.get(k.name) {
-                None => self.stops.push(Skipped {
+                None => self.out.stops.push(Skipped {
                     cause: child(at, k.name),
                     written: String::new(),
                     ..Skipped::at(
@@ -145,7 +168,38 @@ impl Cleaned {
             .map(|(name, item)| (name.to_string(), written(item)))
             .collect();
         for (name, value) in bad {
-            self.fault(t, child(at, &name), value, format!("not {what}"), k.stops);
+            let torn = matches!(k.value, V::SkinTypes) && self.torn.contains(&name);
+            let why = match torn {
+                true => format!(
+                    "not {what}, and auto_type has a record of the same file that would count without it; remove both"
+                ),
+                false => format!("not {what}"),
+            };
+            self.fault(t, child(at, &name), value, why, torn || k.stops);
+        }
+    }
+
+    /// The elements of a list that stops nothing, each judged alone, as its reader does: a record or a mark that can be read
+    /// counts beside one that can't.
+    fn elements(&mut self, list: &mut Array, k: &ProjectKey, at: &[String], owner: &str) {
+        let what = match k.value {
+            V::Marks => "code, subject and sentence",
+            _ => "a text",
+        };
+        let bad: Vec<(usize, Item)> = list
+            .iter()
+            .enumerate()
+            .map(|(n, v)| (n, Item::Value(v.clone())))
+            .filter(|(_, v)| k.accepts(&json!([json(v)])).is_err())
+            .collect();
+        for (n, v) in &bad {
+            let path = child(at, &n.to_string());
+            let why = format!("not {what}{owner}");
+            let skipped = Skipped::at(FILE_NAME, path, written(v).as_deref(), why);
+            self.out.skipped.push(skipped);
+        }
+        for (n, _) in bad.iter().rev() {
+            remove_element(list, *n);
         }
     }
 
@@ -159,12 +213,45 @@ impl Cleaned {
         stops: bool,
     ) {
         if stops {
-            &mut self.stops
+            &mut self.out.stops
         } else {
             t.remove(path.last().map_or("", String::as_str));
-            &mut self.skipped
+            &mut self.out.skipped
         }
         .push(Skipped::at(FILE_NAME, path, value.as_deref(), why));
+    }
+}
+
+/// The files whose `auto_skin` entry can't be read and hides their `auto_type` record. The two are read together
+/// (`DiffuseRecord::read`), so without the bad one that record would count, and the type in `[files]` would be Tessalith's
+/// to change where it is the user's now.
+fn torn_records(file: &Table) -> BTreeSet<String> {
+    let [skin, types] = records_of_picks(file);
+    let [skin_key, type_key] = SKIN_KEYS.map(|name| find("project", name));
+    let good = |k: Option<&ProjectKey>, v: &Value| {
+        let v = json!({ "a": json(&Item::Value(v.clone())) });
+        k.is_some_and(|k| k.accepts(&v).is_ok())
+    };
+    let torn = |(file, was): &(&str, &Value)| {
+        let facts = types.get(file);
+        let left = facts.filter(|v| good(type_key, v));
+        !good(skin_key, was)
+            && DiffuseRecord::read(Some(was), facts) != DiffuseRecord::read(None, left)
+    };
+    let torn = skin.iter().filter(torn);
+    torn.map(|(file, _)| file.to_string()).collect()
+}
+
+/// Keeps the emptied block `item` in the text. A dotted table, or one that only the header of an inner table names, prints
+/// nothing when it is empty; but a reader can ask whether the block is there (`cs_txst` makes a set PBR Landscape).
+fn show_empty(item: &mut Item) {
+    let hidden = match &*item {
+        Item::Table(t) => t.is_dotted() || t.is_implicit(),
+        Item::Value(Value::InlineTable(t)) => t.is_dotted(),
+        _ => false,
+    };
+    if hidden {
+        *item = Item::Value(Value::InlineTable(InlineTable::new()));
     }
 }
 

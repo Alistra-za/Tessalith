@@ -53,10 +53,22 @@ const PARTS: &[Part] = &[
         r#"[project]: skipped "export_without_review = yes": not true or false"#,
     ),
     (
-        "project = { json_name = \"x\"@ }\n",
-        ", intended = [{ code = \"C\" }]",
-        "project|intended",
-        r#"[project]: skipped "intended = [{ code = "C" }]": not a list of code, subject and sentence"#,
+        "project = { intended = [{ code = \"C\", subject = \"s\", sentence = \"t\" }@] }\n",
+        ", { code = \"C\" }",
+        "project|intended|1",
+        r#"[project]: skipped "intended.1 = { code = "C" }": not code, subject and sentence"#,
+    ),
+    (
+        "[project]\nauto_pbr = [\"a.png\"@, \"b.png\"]\n",
+        ", 5",
+        "project|auto_pbr|1",
+        r#"[project]: skipped "auto_pbr.1 = 5": not a text"#,
+    ),
+    (
+        "[[sets]]\nid = \"a\"\ncs_txst.unsynced = [@\"coatColor\"]\n",
+        "true, ",
+        "sets|0|cs_txst|unsynced|0",
+        r#"[[sets]] #0: skipped "cs_txst.unsynced.0 = true": not a text (set a)"#,
     ),
     (
         "project.json_name = \"x\"\n@",
@@ -152,13 +164,13 @@ const PARTS: &[Part] = &[
         r#"[[sets]] #0: skipped "cs_mato.sparkle": unknown setting (set a)"#,
     ),
     (
-        "[[sets]]\nid = \"a\"\n@",
+        "[[sets]]\nid = \"a\"\ncm.export = true\n@",
         "cm.glossiness = \"x\"\n",
         "sets|0|cm|glossiness",
         r#"[[sets]] #0: skipped "cm.glossiness = x": not a number (set a)"#,
     ),
     (
-        "[[sets]]\nid = \"a\"\n@",
+        "[[sets]]\nid = \"a\"\nxpmf.editorIds = [\"E\"]\n@",
         "xpmf.maxAngle = 200\n",
         "sets|0|xpmf|maxAngle",
         r#"[[sets]] #0: skipped "xpmf.maxAngle = 200": 200, must be at most 180 (set a)"#,
@@ -172,8 +184,7 @@ const PARTS: &[Part] = &[
 ];
 
 /// Every table in every spelling. Catches a table passed over, a place without its position, a fault named twice (a table and
-/// the key in it), a comment taken for the value, one bad record that drops its whole table, and a dotted table that stays
-/// behind empty: `xpmf` would then write a profile.
+/// the key in it), a comment taken for the value, and one bad record or element that takes the others along.
 #[test]
 fn each_unusable_part_is_skipped_once() {
     for (around, part, place, text) in PARTS {
@@ -185,11 +196,6 @@ fn each_unusable_part_is_skipped_once() {
         assert_eq!(what.stops, [], "{part}");
         assert_eq!(doc, read(&around.replace('@', "")), "{part}");
     }
-    // A block counts when it is there, so an emptied one must be gone from the tree too, not only from its text.
-    let alone = "[[sets]]\nid = \"a\"\nxpmf.maxAngle = 200\n";
-    let mut doc: toml_edit::DocumentMut = alone.parse().unwrap();
-    clean(&mut doc);
-    assert!(doc["sets"][0].get("xpmf").is_none());
     let marks =
         "# mine\n[[project.intended]]\ncode = \"C\" # why\nsubject = \"s\"\nsentence = \"t\"\n";
     let mut doc: toml_edit::DocumentMut = marks.parse().unwrap();
@@ -200,6 +206,161 @@ fn each_unusable_part_is_skipped_once() {
     let text = "[[sets]]\nid = \"a\"\nspecular_level = -3\nxpmf.maxAngle = \"\"\nglint = {}\n";
     let (doc, what) = cleaned(text);
     assert_eq!((doc, what), (read(text), Cleaned::default()));
+}
+
+/// The ways to write the one key `name` of a set's block.
+fn alone(block: &str, name: &str, value: &str) -> [String; 4] {
+    [
+        format!("{block}.{name} = {value}\n"),
+        format!("{block} = {{ {name} = {value} }}\n"),
+        format!("[sets.{block}]\n{name} = {value}\n"),
+        format!("{block} = {{ {name}.x = {value} }}\n"),
+    ]
+}
+
+/// A reader can ask whether a block is there at all, so one whose only key goes stays, empty, in the tree and in the text.
+/// Catches a dotted block, and one that only the header of its inner table names: both print nothing when empty.
+#[test]
+fn an_emptied_block_is_still_there() {
+    for (block, name) in [
+        ("cs_txst", "roughnessScale"),
+        ("cs_mato", "roughness"),
+        ("cm", "glossiness"),
+        ("xpmf", "maxAngle"),
+        ("skin", "Roughness"),
+        ("txst", "nothing"),
+        ("borrow", "nothing"),
+        ("glint", "screen_space_scale"),
+    ] {
+        let mut texts: Vec<_> = alone(block, name, "\"bad\"").to_vec();
+        texts.push(format!("[sets.{block}.nothing]\nx = 1\n"));
+        let mut texts: Vec<_> = texts
+            .iter()
+            .map(|t| format!("[[sets]]\nid = \"a\"\n{t}"))
+            .collect();
+        texts.push(format!(
+            "sets = [{{ id = \"a\", {block}.{name} = \"bad\" }}]\n"
+        ));
+        for text in texts {
+            let mut doc: toml_edit::DocumentMut = text.parse().unwrap();
+            let what = clean(&mut doc);
+            assert_eq!((what.skipped.len(), what.stops.len()), (1, 0), "{text}");
+            let there = doc["sets"][0].get(block).is_some_and(|b| b.is_table_like());
+            assert!(there, "{text}");
+            let set = json!([{ "id": "a", block: {} }]);
+            let read = serde_json::to_value(&read(&doc.to_string())["sets"]).unwrap();
+            assert_eq!(read, set, "{text}");
+        }
+    }
+}
+
+/// A set outside a landscape folder is PBR Landscape for its CS PBR block alone, and only then gets its profile; a profile
+/// takes the material's EDIDs when its block is there. One bad key, the block's only one, changes neither.
+#[test]
+fn a_blocks_only_bad_key_changes_no_file() {
+    use engine::shader::Shader;
+    let d = tempfile::tempdir().unwrap();
+    let rocks = d.path().join("textures/rocks");
+    support::colour(&rocks.join("r.png"), 90);
+    support::flat(&rocks.join("r_n.png"));
+    let mut m = support::pbr_ready(d.path());
+    m.set_field("rocks/r.png", "subtype", json!("pbr_albedo"));
+    m.set_field("rocks/r_n.png", "subtype", json!("pbr_normal"));
+    let (root, text) = saved(m);
+    assert!(!text.contains("rocks/r"), "guard: {text}");
+    let run = |body: &str| {
+        let text = format!("{text}\n[[sets]]\nid = \"rocks/r\"\n{body}");
+        std::fs::write(root.join("sdc-project.toml"), text).unwrap();
+        let mut m = headless(&root);
+        assert_eq!(m.project_cleaned.stops, []);
+        let views = sdc_gui::model::sets::views(&m);
+        let r = views.iter().find(|v| v.id == "rocks/r").unwrap();
+        let shader = r.shader.as_ref().map(|p| p.shader);
+        let skipped = m.project_cleaned.skipped.len();
+        (skipped, shader, planned(&mut m))
+    };
+    let mut wrong = vec![];
+    for (beside, block, name, good, bad) in [
+        (
+            "xpmf.editorIds = [\"Rock\"]\n",
+            "cs_txst",
+            "roughnessScale",
+            "1.5",
+            "\"bad\"",
+        ),
+        (
+            "cs_txst.edids = [\"T\"]\ncs_mato.edids = [\"Rock\"]\n",
+            "xpmf",
+            "maxAngle",
+            "90",
+            "200",
+        ),
+    ] {
+        let want = run(&(beside.to_string() + &alone(block, name, good)[0]));
+        assert_eq!((want.0, want.1), (0, Some(Shader::PbrLandscape)), "guard");
+        let profile = |p: &PathBuf| p.ends_with("tessalith_r.json");
+        assert!(want.2.iter().any(profile), "guard: {:#?}", want.2);
+        let mut forms = alone(block, name, bad).to_vec();
+        if block == "cs_txst" {
+            forms.push("cs_txst.glintParameters = {}\n".into());
+            forms.push("[sets.cs_txst.glintParameters]\nsparkle = 1\n".into());
+        }
+        for form in forms {
+            let got = run(&(beside.to_string() + &form));
+            if got != (1, want.1, want.2.clone()) {
+                wrong.push(format!("{form}: {} {:?} {:#?}", got.0, got.1, got.2));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// `glintParameters` counts only with a key that is read, so one without goes, told once. Catches an empty one that comes
+/// through to the writer, which then complains about it.
+#[test]
+fn a_glint_without_a_key_goes() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, text) = saved(support::pbr_ready(d.path()));
+    let before = format!("{text}\n[[sets]]\nid = \"{ROCK}\"\n");
+    let whole = "cs_txst.glintParameters";
+    let empty = "not a table with a known key";
+    for (glint, says) in [
+        (
+            "glintParameters = {}\n",
+            format!("{whole} = {{}}\": {empty}"),
+        ),
+        (
+            "[sets.cs_txst.glintParameters]\n",
+            format!("{whole}\": {empty}"),
+        ),
+        (
+            "glintParameters = { sparkle = 1 }\n",
+            format!("{whole}.sparkle\": unknown setting"),
+        ),
+        (
+            "glintParameters.enabled = \"x\"\n",
+            format!("{whole}.enabled = x\": not true or false"),
+        ),
+    ] {
+        let text = format!("{before}[sets.cs_txst]\nedids = [\"T\"]\n{glint}");
+        std::fs::write(root.join("sdc-project.toml"), &text).unwrap();
+        let m = headless(&root);
+        let texts: Vec<_> = said(&m.project_cleaned.skipped)
+            .into_iter()
+            .map(|s| s.1)
+            .collect();
+        assert_eq!(texts.len(), 1, "{glint}: {texts:?}");
+        assert!(texts[0].contains(&says), "{glint}: {texts:?}");
+        let sets = m.sets_doc.as_ref().unwrap();
+        let entries = sets.entries();
+        let block = entries.last().unwrap().cs_txst.as_ref().unwrap();
+        assert!(
+            block.values.is_empty() && block.edids == ["T"],
+            "{glint}: {block:?}"
+        );
+        let notes = sdc_gui::model::cs_pbr_export::prepare(&m).unwrap().notes;
+        assert!(!notes.iter().any(|n| n.contains("wrong type")), "{notes:?}");
+    }
 }
 
 /// The values tried for a key, the ones that turn something on first.

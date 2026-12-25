@@ -1934,6 +1934,64 @@ fn an_export_queued_at_open_runs_on_the_switched_plan() {
     );
 }
 
+/// Note PX27: `auto_skin` and `auto_type` say together whose the type is. With an unusable `auto_skin` beside a pick of
+/// another type the window sees no record and switches the set. Taking the bad one out alone would bring that pick back, and
+/// the export would write the skin files instead, so it stops and leaves both.
+#[test]
+fn a_bad_half_of_a_type_record_never_changes_the_files() {
+    use sdc_gui::model::export_mode::ExportMode;
+    let toml = "[files.\"m/rock01.png\"]\nsubtype = \"skin_albedo\"\n";
+    let other = "{ now = \"pbr_albedo\", before = \"diffuse\" }";
+    let skin = "{ now = \"skin_albedo\", before = \"diffuse\" }";
+    for (auto_skin, auto_type, stops) in [
+        ("5", other, true),
+        ("\"bogus\"", other, true),
+        ("5", skin, false),
+        ("5", "{ now = 3 }", false),
+        ("\"diffuse\"", "{ now = 3 }", false),
+    ] {
+        let mut files = vec![];
+        for export in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let records = format!(
+                "[project]\nauto_skin = {{ \"m/rock01.png\" = {auto_skin} }}\n\
+                 auto_type = {{ \"m/rock01.png\" = {auto_type} }}\n"
+            );
+            std::fs::write(d.path().join("sdc-project.toml"), records).unwrap();
+            let m = open_with_hook(
+                d.path(),
+                &["rock01_roughness.png", "rock01_fuzz.png"],
+                toml,
+                AcceptSuggestions::High,
+                |m| {
+                    m.export_mode = export.then(|| ExportMode {
+                        out: Some(d.path().join("export")),
+                        cancel: Default::default(),
+                        events: None,
+                        foreign: false,
+                        approvals: Default::default(),
+                    })
+                },
+            );
+            let planned: BTreeSet<_> = m
+                .items
+                .iter()
+                .filter(|i| i.job.is_some())
+                .map(|i| i.job_key.clone())
+                .collect();
+            files.push(planned);
+            let stopped = &m.project_cleaned.stops;
+            assert_eq!(stopped.len(), usize::from(export && stops), "{stopped:?}");
+            if let [stop] = &stopped[..] {
+                assert_eq!(stop.path, ["project", "auto_skin", "m/rock01.png"]);
+                assert!(stop.text().contains("auto_type"), "{}", stop.text());
+            }
+        }
+        assert!(!files[0].is_empty());
+        assert_eq!(files[0], files[1], "{auto_skin} {auto_type}");
+    }
+}
+
 /// Fuzz-26: the switch clears only the Diffuse-slot `skin_albedo`; a `normal` the user wrote stays, and no SHADER row
 /// names it.
 #[test]

@@ -94,7 +94,7 @@ fn shas_value(shas: &BTreeMap<String, String>) -> Option<Value> {
 
 /// The `[project]` tables of what shader picks wrote (Note PW). `auto_skin` holds Advanced Skin's alone, as up to 3.6: the
 /// type written before ("" for none). `auto_type` holds `now` with `before`, or `inferred` where none was written.
-const SKIN_KEYS: [&str; 2] = ["auto_skin", "auto_type"];
+pub(crate) const SKIN_KEYS: [&str; 2] = ["auto_skin", "auto_type"];
 
 /// The type of a set's own diffuse before a shader pick changed it (Note PW). It counts while `[files]` still holds `now`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,7 +126,7 @@ impl DiffuseRecord {
 
     /// Its entries in the two tables. A 3.6 that runs in between changes `auto_skin` alone, so that one decides: `auto_type`
     /// counts where both agree. `None` for anything that is no diffuse's type.
-    fn read(string: Option<&Value>, facts: Option<&Value>) -> Option<DiffuseRecord> {
+    pub(crate) fn read(string: Option<&Value>, facts: Option<&Value>) -> Option<DiffuseRecord> {
         let typed = |v: &Value| diffuse_type(v.as_str()?);
         let facts = facts.and_then(Value::as_inline_table).and_then(|t| {
             Some(DiffuseRecord {
@@ -149,6 +149,16 @@ impl DiffuseRecord {
             })
         })
     }
+}
+
+/// The two tables of [`SKIN_KEYS`] in `file`, as [`DiffuseRecord::read`] takes their entries.
+pub(crate) fn records_of_picks(file: &Table) -> [toml_edit::InlineTable; 2] {
+    SKIN_KEYS.map(|name| {
+        let t = file.get("project").and_then(|p| p.get(name));
+        let v = t.cloned().and_then(|t| t.into_value().ok());
+        v.and_then(|v| v.as_inline_table().cloned())
+            .unwrap_or_default()
+    })
 }
 
 fn word(st: Subtype) -> Value {
@@ -2259,12 +2269,7 @@ impl SetsDoc {
 
     fn skin_tables(&self) -> [toml_edit::InlineTable; 2] {
         list_read();
-        SKIN_KEYS.map(|name| {
-            let t = self.f.doc.get("project").and_then(|p| p.get(name));
-            let v = t.cloned().and_then(|t| t.into_value().ok());
-            v.and_then(|v| v.as_inline_table().cloned())
-                .unwrap_or_default()
-        })
+        records_of_picks(&self.f.doc)
     }
 
     /// Note JS5 (N-17, N-27): the tangent-space normal sub-types Tessalith wrote, each with the word it wrote
