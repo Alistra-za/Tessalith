@@ -139,11 +139,15 @@ pub enum Pending {
         text: String,
         error: Option<String>,
     },
-    /// Note CF5: Move to…, the set, the typed number or name, and the highlighted row.
+    /// Note CF5: Move to…, the set and the typed number or name.
     MoveTo {
         id: String,
         query: String,
-        sel: usize,
+        /// The row a query or an arrow key picked. Until then the set's own row is highlighted and Enter does nothing
+        /// (Note RH4).
+        sel: Option<usize>,
+        /// The highlighted row is to be scrolled into sight.
+        reveal: bool,
     },
     /// Notes HG, HL4: Map to target…, the set, the typed query, the list `rows` (built for `seen`'s scan and target
     /// stamps), the hits of `seen` as indexes into `rows`, the used-by counts of the rows drawn so far, and the chosen
@@ -2694,7 +2698,8 @@ pub fn draw(
                 st.pending = Some(Pending::MoveTo {
                     id,
                     query: String::new(),
-                    sel: 0,
+                    sel: None,
+                    reveal: true,
                 })
             }
             Act::MapTarget(id) => {
@@ -4513,10 +4518,17 @@ fn group_name_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
     }
 }
 
-/// Move to… (R3, CF5): type a position or a name, the arrows move the highlight, Enter or a click picks it. Esc or
-/// Cancel closes; a click outside does not (it holds typed text). It moves in the full order, filter or not.
+/// Move to… (R3, CF5): type a position or a name, the arrows move the highlight, Enter or a click picks it. Enter waits
+/// for one of the two (Note RH4). Esc or Cancel closes; a click outside does not (it holds typed text). It moves in the
+/// full order, filter or not.
 fn move_to_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) {
-    let Some(Pending::MoveTo { id, query, sel }) = &mut st.pending else {
+    let Some(Pending::MoveTo {
+        id,
+        query,
+        sel,
+        reveal,
+    }) = &mut st.pending
+    else {
         return;
     };
     use super::dialogs::Role;
@@ -4560,46 +4572,52 @@ fn move_to_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) 
             // Never on the opening frame: the field had no focus to lose (BY2).
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if field.changed() {
-                *sel = 0;
+                *sel = (!query.trim().is_empty()).then_some(0);
+                *reveal = true;
             }
             let hits = move_to_hits(&views, query);
             let last = hits.rows.len().saturating_sub(1);
-            if up {
-                *sel = sel.saturating_sub(1);
+            // With nothing picked the query is blank, so the rows are the views, and `id` is one's own spelling.
+            let own = || views.iter().position(|v| v.id == *id).unwrap_or(0);
+            let mut at = sel.unwrap_or_else(own).min(last);
+            if up || down {
+                at = if up { at.saturating_sub(1) } else { at + 1 }.min(last);
+                *sel = Some(at);
             }
-            if down {
-                *sel = (*sel + 1).min(last);
-            }
-            *sel = (*sel).min(last);
             if hits.out_of_range {
                 ui.weak(format!("Positions are 1 to {}", views.len()));
             } else if hits.rows.is_empty() {
                 ui.weak("Nothing matches");
             }
             let row_h = ui.spacing().interact_size.y;
-            egui::ScrollArea::vertical()
+            let mut list = egui::ScrollArea::vertical()
                 .max_height(240.0)
-                .auto_shrink([false, true])
-                .show_rows(ui, row_h, hits.rows.len(), |ui, range| {
-                    for r in range {
-                        let i = hits.rows[r];
-                        ui.horizontal(|ui| {
-                            let text = format!("{}  {}", i + 1, views[i].id);
-                            let resp = ui.selectable_label(r == *sel, text);
-                            if r == *sel && (up || down) {
-                                resp.scroll_to_me(None);
-                            }
-                            if resp.clicked() {
-                                picked = Some(i);
-                            }
-                            if !visible.contains(&i) {
-                                ui.weak("(hidden by filter)");
-                            }
-                        });
-                    }
-                });
-            if enter {
-                picked = picked.or_else(|| hits.rows.get(*sel).copied());
+                .auto_shrink([false, true]);
+            if std::mem::take(reveal) {
+                // Four rows above it stay in sight.
+                let above = at.saturating_sub(4) as f32;
+                list = list.vertical_scroll_offset(above * (row_h + ui.spacing().item_spacing.y));
+            }
+            list.show_rows(ui, row_h, hits.rows.len(), |ui, range| {
+                for r in range {
+                    let i = hits.rows[r];
+                    ui.horizontal(|ui| {
+                        let text = format!("{}  {}", i + 1, views[i].id);
+                        let resp = ui.selectable_label(r == at, text);
+                        if r == at && (up || down) {
+                            resp.scroll_to_me(None);
+                        }
+                        if resp.clicked() {
+                            picked = Some(i);
+                        }
+                        if !visible.contains(&i) {
+                            ui.weak("(hidden by filter)");
+                        }
+                    });
+                }
+            });
+            if enter && sel.is_some() {
+                picked = picked.or_else(|| hits.rows.get(at).copied());
             }
         });
     if keys.cancel || clicked == Some(0) {

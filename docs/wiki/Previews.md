@@ -4,7 +4,7 @@ For checking textures before you export: the 2D preview puts a texture's source 
 
 ## Open a texture's preview
 
-Double-click a tile (or a set member), or select it and press **Enter** or **Space**. **Esc** or a double-click in a viewport closes it. The other preview keys are in the [GUI guide](GUI-Guide.md). The texture's settings sit in a panel on the right of the preview; in a narrow window it starts as a **Settings** strip you click to open.
+Double-click a tile (or a set member), or select it and press **Enter** or **Space**. **Left** and **Right** step to the texture before or after it. Several selected textures stay selected after **Enter** or **Space**, and closing the preview comes back to them. <!-- D:RH5 --> **Esc** or a double-click in a viewport closes it. The other preview keys are in the [GUI guide](GUI-Guide.md). The texture's settings sit in a panel on the right of the preview; in a narrow window it starts as a **Settings** strip you click to open.
 
 ![The preview of an encoded texture.](../img/gui/Previews/preview-encoded.png)
 

@@ -38,11 +38,11 @@ fn the_sets_column_shows_badges_and_the_new_set_area() {
 }
 
 #[test]
-fn the_textures_header_offers_the_not_in_a_set_filter() {
+fn the_textures_header_offers_the_on_its_own_filter() {
     let d = tempfile::tempdir().unwrap();
     let mut h = harness(pbr_opened(d.path()));
     h.run();
-    h.get_by_label_contains("Not in a set");
+    h.get_by_label_contains("On its own");
 }
 
 #[test]

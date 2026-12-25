@@ -714,10 +714,10 @@ fn awaiting_an_answer(dir: &std::path::Path, dt: f32) -> Harness<'static, AppMod
     h
 }
 
-/// Answer Keep with one model call, then step to the first frame the gate passes on.
+/// Answer Overwrite with one model call, then step to the first frame the gate passes on.
 fn answer_once(h: &mut Harness<'static, AppModel>) {
     h.state_mut()
-        .set_nif_review_rows(vec![answered_nif(Some(GuardChoice::KeepTheirs))]);
+        .set_nif_review_rows(vec![answered_nif(Some(GuardChoice::Overwrite))]);
     // The next frame is the first the gate passes.
     for _ in 0..6 {
         h.step();
@@ -767,7 +767,7 @@ fn a_press_on_the_first_enabled_frame_writes_nothing_and_the_next_one_works() {
     let text = h.state().review_button_text();
     assert!(disabled(&h, &text), "guard: never enabled yet");
     h.state_mut()
-        .set_nif_review_rows(vec![answered_nif(Some(GuardChoice::KeepTheirs))]);
+        .set_nif_review_rows(vec![answered_nif(Some(GuardChoice::Overwrite))]);
     assert!(h.state().review_gate().is_ok(), "guard: the gate passes");
     let before = h.state().export.summary.clone();
     h.get_by_label(&text).click_accesskit();

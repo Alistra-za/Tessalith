@@ -674,7 +674,11 @@ fn an_empty_folder_with_a_closed_nif_edit_exports_it() {
         h.state_mut().set_nif_review_rows(rows);
         h.run_steps(4);
         assert!(on(&h, "Review 0 files + 1 NIF edit"), "the header");
-        assert_eq!(on(&h, "Export 0 files"), review_export);
+        let button = match review_export {
+            true => "Export 1 NIF edit",
+            false => "Export 0 files (skip 1 NIF edit)",
+        };
+        assert_eq!(on(&h, button), review_export);
         let said = h.query_all_by_label_contains(CLOSED_UNSCANNED).next();
         assert_eq!(said.is_none(), review_export);
     }

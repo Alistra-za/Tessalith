@@ -4798,9 +4798,10 @@ impl AppModel {
             .map_err(|e| format!("could not copy {}: {e}", src.display()))?;
         let id = set.to_string();
         let before = self.sets_doc.as_ref().map(|d| d.text());
+        let member = key.clone();
         self.edit_docs(&format!("Duplicate into {id}"), None, true, move |_, s| {
             clear_slot(s, &id, slot, &existing);
-            s.add_member(&id, &key);
+            s.add_member(&id, &member);
         });
         // A changed document means `edit_docs` pushed a new step (no merge key): that step, and only it, carries
         // the file.
@@ -4811,6 +4812,8 @@ impl AppModel {
                     path: dst,
                     source: src,
                     sha256,
+                    key,
+                    auto: Default::default(),
                 });
                 Ok(())
             }

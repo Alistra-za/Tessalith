@@ -86,6 +86,19 @@
 - A set that matches nothing has **That's intended** at the top of its editor. It then reads ready and stays out of the PGPatcher JSON; **Undo mark** takes it back.
 - Fixed: after a rename through the name box or **Rename inputs**, a set could lose its PGPatcher settings when its diffuse had a suffix (`rock_d.png`). The renamed set also stays selected, with its Match choice, and an edit made while the rename is still being planned can no longer reach another set.
 - Planning a project with many files and many `[inputs]` names is faster: about 4 seconds less with 10,000 files and 2,000 names, in a test build.
+- Fixed: Review said **Will be written (0)** before a first export. It now counts every DDS file it lists, and says *up to* when some of them may turn out to be up to date.
+- The command palette (**Ctrl+K**) has **Textures**, **Meshes**, **Archives**, **Settings…** and **MO2…**. Enter no longer runs a result whose name only holds the typed letters scattered: "settings" used to select every texture. An action that is off is shown greyed with the reason when it matches best.
+- Fixed: Undo of **Duplicate the source for this set** left the deleted copy's recorded type in `sdc.toml`, with a Problems row about a missing file.
+- Fixed: Enter in a fresh **Move to…** moved the set to position 1. The dialog now opens on the set's own place, and Enter waits until you type or press an arrow key.
+- Opening the large preview keeps several selected textures selected: **Enter** opens the tile the keyboard is on, **Left** and **Right** step through the textures, and **Esc** comes back to the same selection.
+- Fixed: the bulk panel cut its notes, such as "applies to 4 of 4", in the middle of free space, and a folded group read "Effort Effort: mixed". Its labels and controls now line up as in the panel of one texture.
+- Fixed: Review counted a NIF edit as written although you chose to keep the file on disk. It is now listed under **NIF edits skipped**.
+- Fixed: Review's button said **Export 0 files** for a project that only writes JSON files. It now says **Export 1 JSON file**.
+- Fixed: with no folder open, the command palette said that **Export** was off while the header offered it for NIF edits.
+- The Textures filter **Not in a set** is now called **On its own**. It lists what it did: textures alone in a one-file set, and textures in no set.
+- Selecting a set no longer moves or narrows the **Textures** and **Sets** columns: they change only when you drag or collapse them or resize the window. The set editor fits the room it has instead: file names are cut in the middle, then the file goes under the slot's name, then the dropdowns go to a second line, and an empty slot takes one line. From the smallest window up, nothing in it scrolls sideways. In a small window the bottom panel always leaves it room.
+- Fixed: a **Textures** or **Sets** column dragged narrower than 200 px went back to its default width after a restart.
+- Fixed: in **Advanced TruePBR settings** the **Mesh path contains** and **Rename** boxes were too narrow to read a path in.
 - Fixed: a click on a button that only a click can press (a red dialog button such as **Discard and reload**, a fix in **Problems** such as **Remove match**, or **Overwrite** and **Keep** under **Not written**) did nothing when Enter or Space was pressed at the same moment. Enter and Space alone still do nothing on these buttons.
 
 ## 3.6.0

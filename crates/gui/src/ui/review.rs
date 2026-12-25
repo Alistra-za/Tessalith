@@ -7,10 +7,11 @@ use crate::model::code_text::{
     ack_label, ack_label_for_texture, alpha_confirm_text, change_line, code_line, not_a_cube,
 };
 use crate::model::items::{alpha_asked, Decision, TextureItem};
+use crate::model::meshes::nif_edit::NIF_KEPT;
 use crate::model::picker::{self, PickerPurpose, PickerSpec};
 use crate::model::review::{
-    DiskState, JsonKind, JsonLine, ReviewWrites, LINK_TEXT, NOT_CHOSEN_ROOT, NO_EXPORT_FOLDER,
-    SIDECAR_LINK_TEXT,
+    nif_row_due, DiskState, JsonKind, JsonLine, ReviewWrites, LINK_TEXT, NOT_CHOSEN_ROOT,
+    NO_EXPORT_FOLDER, SIDECAR_LINK_TEXT,
 };
 use crate::model::{also, pbr_export, sets, Answer, AppModel};
 use eframe::egui;
@@ -859,7 +860,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     };
     let nif_skipped: Vec<_> = nif_rows
         .iter()
-        .filter(|r| r.blocked.as_deref().is_some_and(|b| b != NO_EXPORT_FOLDER))
+        .filter(|r| !nif_row_due(r) && r.blocked.as_deref() != Some(NO_EXPORT_FOLDER))
         .collect();
     let mut act = None;
     let also_blocked = also_err.is_some();
@@ -876,8 +877,8 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     // only the buttons stay pinned.
     let low = ui.available_height() < 8.0 * stride;
     let lists = |ui: &mut egui::Ui| {
-        // Note FC5: the NIF edits sit above the files rows; a blocked one is listed under its own heading.
-        let nif_written: Vec<_> = nif_rows.iter().filter(|r| r.blocked.is_none()).collect();
+        // Note FC5: the NIF edits sit above the files rows; one that is skipped is listed under its own heading.
+        let nif_written: Vec<_> = nif_rows.iter().filter(|r| nif_row_due(r)).collect();
         let mut list = vec![];
         if !nif_written.is_empty() {
             list.push(Footer::Heading(format!(
@@ -898,7 +899,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
             )));
             list.extend(nif_waiting.iter().map(|r| Footer::NifWaiting(r)));
         }
-        // A blocked NIF edit is skipped, never a gate: its reason is listed here.
+        // A blocked NIF edit is skipped, never a gate, and so is one whose file on disk is kept: the reason is listed.
         if !nif_skipped.is_empty() {
             list.push(Footer::Heading(format!(
                 "NIF edits skipped ({})",
@@ -965,7 +966,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                                 .on_hover_text(&r.path);
                             }
                             Footer::NifSkipped(r) => {
-                                let why = r.blocked.as_deref().unwrap_or_default();
+                                let why = r.blocked.as_deref().unwrap_or(NIF_KEPT);
                                 let t = format!("{}: {why}", r.path);
                                 ui.add(
                                     egui::Label::new(

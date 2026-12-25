@@ -217,7 +217,7 @@ pub struct Output {
 }
 
 /// E7: every path the export touches. `outputs` are the DDS and JSON files; `also_updated` the rest, in the order
-/// the footer names them. No count is taken from a marked entry (ruling 3c-50).
+/// the footer names them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReviewWrites {
     pub outputs: Vec<Output>,
@@ -227,6 +227,8 @@ pub struct ReviewWrites {
     /// FS-C58, FS-C65: the record files the last read saw as links (`_sdc/generated.json`), listed after `protected`
     /// with `SIDECAR_LINK_TEXT`: Tessalith never replaces them, so they are never among the files it updates.
     pub links: Vec<PathBuf>,
+    /// The DDS files among `outputs`, and those of them that are certain to be written (not `marked`; Note JY8).
+    pub dds_writes: usize,
     pub known_writes: usize,
     pub also_updated: Vec<ReviewWrite>,
     /// Ruling 3c-49: the footer's text for each entry of `also_updated`, built with the list, so a frame formats none.
@@ -387,6 +389,27 @@ fn nif_row_written(r: &super::meshes::NifReviewRow) -> bool {
         (&r.blocked, r.foreign, r.answer),
         (Some(_), _, _) | (None, Some(_), None) | (None, Some(_), Some(GuardChoice::KeepTheirs))
     )
+}
+
+/// What Review's button says its Export leaves out: " (skip 2 undecided, 1 NIF edit)", or nothing.
+fn skip_text(undecided: usize, nifs: usize) -> String {
+    let mut skip = vec![];
+    if undecided > 0 {
+        skip.push(format!("{undecided} undecided"));
+    }
+    if nifs > 0 {
+        skip.push(nif_edits(nifs));
+    }
+    match skip.is_empty() {
+        true => String::new(),
+        false => format!(" (skip {})", skip.join(", ")),
+    }
+}
+
+/// Review lists and counts this row as one its Export writes (Note RH1): `nif_row_written`, or one whose question is
+/// still open, as Export waits for the answer.
+pub(crate) fn nif_row_due(r: &super::meshes::NifReviewRow) -> bool {
+    nif_row_written(r) || (r.blocked.is_none() && r.answer.is_none())
 }
 
 /// Ruling 3c-50: a write whose bytes this run decides can change the file at `path` only when the file is absent or
@@ -555,8 +578,10 @@ fn also_labels(also: &[ReviewWrite], unchosen: Option<&Path>) -> Vec<AlsoLabel> 
 /// Which of the NIF rows an export would write or waits for, by why a row is blocked.
 #[derive(Debug, Default)]
 pub(super) struct NifDue {
-    /// One is not blocked.
+    /// One is written.
     written: bool,
+    /// One is not blocked: written, or its file on disk was kept or is still asked about.
+    open: bool,
     /// One waits for an export folder.
     no_folder: bool,
     /// Why one can't be read yet (Note KG).
@@ -568,7 +593,8 @@ impl NifDue {
         use super::meshes::nif_edit::{CLOSED_UNSCANNED, CLOSED_WAITS};
         let any = |why: Option<&str>| rows.iter().any(|r| r.blocked.as_deref() == why);
         NifDue {
-            written: any(None),
+            written: rows.iter().any(nif_row_written),
+            open: any(None),
             no_folder: any(Some(NO_EXPORT_FOLDER)),
             unread: [CLOSED_UNSCANNED, CLOSED_WAITS]
                 .into_iter()
@@ -1042,10 +1068,7 @@ impl AppModel {
                     ) => writes.protected.push(path),
                     // An approved file the preview did not read: a write the hash check may still refuse.
                     Some(PreviewVerdict::WillWriteIfUnchanged) => return Some((path, true)),
-                    Some(PreviewVerdict::WillWrite) => {
-                        writes.known_writes += 1;
-                        return Some((path, false));
-                    }
+                    Some(PreviewVerdict::WillWrite) => return Some((path, false)),
                     None => return Some((path, true)),
                 }
                 None
@@ -1062,6 +1085,15 @@ impl AppModel {
         // One entry per path, unmarked when any finisher decides it exactly.
         outputs.sort_by(|a, b| (&a.path, a.marked).cmp(&(&b.path, b.marked)));
         outputs.dedup_by(|a, b| a.path == b.path);
+        // Counted from the list itself, so the count never differs from it (Note RH1).
+        for o in outputs.iter().filter(|o| {
+            o.path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("dds"))
+        }) {
+            writes.dds_writes += 1;
+            writes.known_writes += usize::from(!o.marked);
+        }
         let mut also: Vec<ReviewWrite> = vec![];
         let mut put = |kind, path: PathBuf, hover: &'static str, marked: bool| {
             also.push(ReviewWrite {
@@ -1459,11 +1491,22 @@ impl AppModel {
             )
     }
 
-    /// Export can start: a folder is open, no export runs, and `sdc.toml` can be used (M3a spec §7.4: an export
-    /// would not be the project's settings).
+    /// Export can start with a folder open.
     pub fn can_export(&self) -> bool {
-        let read_only = self.project.as_ref().is_some_and(|p| p.read_only());
-        self.root.is_some() && self.export.running.is_none() && !read_only
+        self.root.is_some() && self.export_off().is_none()
+    }
+
+    /// Why Export is off, in the header and the palette (Note RH2), or `None` when a click does something: no export
+    /// runs, `sdc.toml` can be used (M3a spec §7.4: an export would not be the project's settings), and a folder is open
+    /// or, without one, a NIF edit waits for Review (Note KG).
+    pub fn export_off(&self) -> Option<std::borrow::Cow<'static, str>> {
+        if self.export.running.is_some() {
+            return Some("an export is running".into());
+        }
+        if self.root.is_none() {
+            return (self.nif_rows.is_empty()).then(|| "open a folder first".into());
+        }
+        self.toml_read_only_reason().map(Into::into)
     }
 
     /// Note RJ7: the open folder's plan has landed and it holds no file Tessalith reads.
@@ -1560,11 +1603,15 @@ impl AppModel {
             if self.export.running.is_some() {
                 return Err("An export is running".into());
             }
-            if !self.nif_rows_written() {
-                return Err(self.nif_due.unread.unwrap_or("Open a folder first").into());
-            }
             if let Some(name) = unanswered().first() {
                 return Err(format!("Answer Keep or Overwrite for {name}"));
+            }
+            if !self.nif_rows_written() {
+                let none = match self.nif_due.open {
+                    true => "Nothing to export",
+                    false => "Open a folder first",
+                };
+                return Err(self.nif_due.unread.unwrap_or(none).into());
             }
             return Ok(());
         }
@@ -1575,7 +1622,12 @@ impl AppModel {
         // Note RJ7: an edit that only waits for an export folder gets that reason below; one that can't be read (Note
         // KG) would leave the export with nothing to write.
         let nif = &self.nif_due;
-        if self.folder_empty() && !nif.written && !nif.no_folder && !self.json_due() {
+        if self.folder_empty()
+            && !nif.written
+            && !nif.no_folder
+            && unanswered().is_empty()
+            && !self.json_due()
+        {
             return Err(nif.unread.unwrap_or("Nothing to export").into());
         }
         // Note FB1: never write to a folder nobody chose (the `sdc-out` fallback is only a name).
@@ -1661,14 +1713,14 @@ impl AppModel {
         &self.nif_rows
     }
 
-    /// Note FC14: a NIF edit Review's Export would write (a blocked one is skipped, so it keeps nothing waiting).
+    /// Note FC14: a NIF edit Review's Export would write (`nif_row_written`; the others are skipped).
     pub(crate) fn nif_rows_written(&self) -> bool {
         self.nif_due.written
     }
 
-    /// `nif_rows_written`, or one that is not read yet (Note KG), which only Review can tell.
+    /// A NIF edit that is not blocked, or one that is not read yet (Note KG), which only Review can tell.
     pub(super) fn nif_rows_wait(&self) -> bool {
-        self.nif_due.written || self.nif_due.unread.is_some()
+        self.nif_due.open || self.nif_due.unread.is_some()
     }
 
     /// Note FC5: Review's Keep (false) or Overwrite (true) for the NIF at `path`, for the file with hash `sha256`;
@@ -1773,8 +1825,8 @@ impl AppModel {
     }
 
     /// E3, the one rule (under the current scope): the project opted out of Review and nothing needs the user's
-    /// eyes, so Export writes at once. `unanswered_overwrites` is left out: it needs a written NIF row
-    /// (`nif_rows_written`), refused here. An edited PGPatcher JSON is no term (spec C9, FS-C41): the export keeps it
+    /// eyes, so Export writes at once. `unanswered_overwrites` is left out: it needs a NIF row that is not blocked
+    /// (`nif_rows_wait`), refused here. An edited PGPatcher JSON is no term (spec C9, FS-C41): the export keeps it
     /// and lists it as not written.
     pub fn writes_without_review(&self) -> bool {
         self.whole_rule(None, || self.review_gate().is_ok())
@@ -2017,7 +2069,9 @@ impl AppModel {
         t
     }
 
-    /// Review's count under What will be written: "20 DDS files". Note JF1: with an Also tick the count is the PBR
+    /// Review's count under What will be written: "20 DDS files", or once the preview has settled a count per group of
+    /// the list. Note RH1: "up to" where some of the listed writes may still turn out up to date; with every file listed
+    /// there is no such group beside them, so the plain count stands. Note JF1: with an Also tick the count is the PBR
     /// folder's and the other folders are named without one, "20 DDS files in the PBR folder, plus the Vanilla folder".
     pub fn written_text(&self) -> String {
         let n = self.export_files();
@@ -2025,13 +2079,16 @@ impl AppModel {
             format!("{} · checking which changed…", counted(n, "file", "files"))
         } else if self.currency.verdicts.is_some() {
             let w = self.review_writes();
-            let mut line = format!(
-                "Will be written ({}) · Up to date ({})",
-                w.known_writes,
-                w.current.len()
-            );
+            let settled = w.current.len() + w.kept.len() + w.protected.len();
+            let up_to = if w.known_writes < w.dds_writes && settled > 0 {
+                "up to "
+            } else {
+                ""
+            };
+            let mut line = format!("Will be written ({up_to}{})", w.dds_writes);
             // FS-C71: the group counts every row it lists, a linked sidecar included.
             for (name, count) in [
+                ("Up to date", w.current.len()),
                 ("Kept", w.kept.len()),
                 ("Not Tessalith's", w.protected.len() + w.links.len()),
             ] {
@@ -2055,38 +2112,38 @@ impl AppModel {
 
     /// "Export 20 files (skip 2 undecided)"; with an Also tick, "Export 20 files + Vanilla folder".
     pub fn review_button_text(&self) -> String {
+        // Note FI7 (rule 7.1): only the NIF edits this Export writes; the others are skipped.
+        let nifs = self.nif_rows.iter().filter(|r| nif_row_due(r)).count();
+        let nifs_skipped = self.nif_rows.len() - nifs;
         // Note GH8: no project, no texture run: the button writes the NIF edits alone.
         if self.root.is_none() {
-            let n = self.nif_rows.iter().filter(|r| r.blocked.is_none()).count();
-            return format!("Export {}", nif_edits(n));
+            return format!("Export {}{}", nif_edits(nifs), skip_text(0, nifs_skipped));
         }
         let files = self.export_files();
-        let skipped = self.undecided();
+        // Note RH1: an export without a texture names the files it does write.
+        let json = match files {
+            0 => {
+                let w = self.review_writes();
+                w.outputs.len() - w.dds_writes
+            }
+            _ => 0,
+        };
+        let lead_nifs = files == 0 && json == 0 && nifs > 0;
         // Note HF9: a scoped export's button says what Review is for (`Export group Armor`).
         let mut t = match self.export_scope() {
             Some(s) => s.label.clone(),
+            None if json > 0 => format!("Export {}", counted(json, "JSON file", "JSON files")),
+            None if lead_nifs => format!("Export {}", nif_edits(nifs)),
             None => format!("Export {}", counted(files, "file", "files")),
         };
         // Note JF1: the count is the PBR folder's; the folders copied or derived from it are named, not counted.
         if self.also_runs() {
             let _ = write!(t, " + {}", self.also_extra_folders());
         }
-        // Note FI7 (rule 7.1): only the NIF edits this Export writes; a blocked one is skipped.
-        let blocked = self.nif_rows.iter().filter(|r| r.blocked.is_some()).count();
-        let written = self.nif_rows.len() - blocked;
-        if written > 0 {
-            let _ = write!(t, " + {}", nif_edits(written));
+        if nifs > 0 && !(lead_nifs && self.export_scope().is_none()) {
+            let _ = write!(t, " + {}", nif_edits(nifs));
         }
-        let mut skip = vec![];
-        if skipped > 0 {
-            skip.push(format!("{skipped} undecided"));
-        }
-        if blocked > 0 {
-            skip.push(nif_edits(blocked));
-        }
-        if !skip.is_empty() {
-            let _ = write!(t, " (skip {})", skip.join(", "));
-        }
+        t.push_str(&skip_text(self.undecided(), nifs_skipped));
         t
     }
 

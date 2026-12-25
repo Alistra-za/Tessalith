@@ -235,12 +235,56 @@ fn grid_arrows_move_in_the_displayed_order_and_shift_extends() {
     assert_eq!(sel(&h), vec![k(8)], "no row below");
     press(&mut h, Modifiers::NONE, Key::Enter);
     assert_eq!(h.state().0.expanded, Some(k(8)), "Enter opens the preview");
+    // Note RH5: in the preview Left and Right step it, as [ and ] do; Up and Down stay the grid's.
     press(&mut h, Modifiers::NONE, Key::ArrowLeft);
-    assert_eq!(
-        sel(&h),
-        vec![k(8)],
-        "the arrows are the grid's, not the preview's"
-    );
+    assert_eq!(h.state().1, Some("prev-texture"));
+    assert_eq!(h.state().0.expanded, Some(k(6)));
+    assert_eq!(sel(&h), vec![k(6)], "one texture's selection follows");
+    press(&mut h, Modifiers::NONE, Key::ArrowUp);
+    assert_eq!(h.state().0.expanded, Some(k(6)));
+}
+
+/// Note RH5: a look at one texture of several leaves them selected.
+#[test]
+fn the_preview_keeps_a_multi_selection() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ten(d.path());
+    m.nav.cols = 2;
+    let mut h = keys_only(m);
+    press(&mut h, Modifiers::NONE, Key::ArrowRight);
+    press(&mut h, Modifiers::SHIFT, Key::ArrowRight);
+    let two = vec![k(0), k(2)];
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    let m = &h.state().0;
+    assert_eq!(m.expanded, Some(k(2)), "the texture the keyboard is on");
+    assert_eq!(m.selected_items(), two);
+    press(&mut h, Modifiers::NONE, Key::ArrowRight);
+    let m = &h.state().0;
+    assert_eq!(m.expanded, Some(k(4)), "the arrows move the preview");
+    assert_eq!(m.selected_items(), two);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    let m = &h.state().0;
+    assert_eq!(m.expanded, None);
+    assert_eq!(m.selected_items(), two);
+    assert!(m.in_bulk());
+    // A Ctrl+click takes the keyboard along.
+    let m = &mut h.state_mut().0;
+    m.click_item(&k(0), false, false);
+    m.click_item(&k(6), true, false);
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(h.state().0.expanded, Some(k(6)));
+    // A Shift+click's far end has the keyboard, while the anchor stays active.
+    let m = &mut h.state_mut().0;
+    m.collapse();
+    m.click_item(&k(0), false, false);
+    // Not `k(4)`: the arrow above left the keyboard there.
+    m.click_item(&k(8), false, true);
+    assert_eq!(m.selection, Selection::Item(k(0)));
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(h.state().0.expanded, Some(k(8)));
+    // A click on another tile selects it alone, as always.
+    h.state_mut().0.click_item(&k(2), false, false);
+    assert_eq!(h.state().0.selected_items(), vec![k(2)]);
 }
 
 #[test]
@@ -833,16 +877,236 @@ fn arrow_then_enter_runs_the_highlight() {
     h.run();
     h.run();
     assert!(h.state().nav.palette.is_none(), "Enter runs it and closes");
-    // The second row is Export, not the first row (Clear the selection).
-    assert_eq!(
-        h.state().selected_items().len(),
-        1,
-        "the first row did not run"
-    );
     assert!(
-        h.state().review.is_some() || h.state().dialog.is_some(),
-        "the second row, Export, ran"
+        sdc_gui::ui::header::archives_view_active(&h.ctx),
+        "the first row, Archives, ran"
     );
+    assert_eq!(h.state().selected_items().len(), 1, "and no other row");
+}
+
+/// The palette's row whose name starts with `start`.
+fn palette_row<'a>(
+    h: &'a Harness<'static, AppModel>,
+    start: &'a str,
+) -> Option<egui_kittest::Node<'a>> {
+    h.query_all_by_role(egui::accesskit::Role::Button)
+        .find(|n| {
+            let a = n.accesskit_node();
+            a.label().is_some_and(|l| l.starts_with(start))
+        })
+}
+
+/// `palette_app` with `query` typed.
+fn palette_with(d: &std::path::Path, query: &str) -> Harness<'static, AppModel> {
+    let mut h = palette_app(d);
+    h.state_mut().nav.palette.as_mut().unwrap().query = query.into();
+    h.run();
+    h.run();
+    h
+}
+
+/// Note RH2: "settings" opened nothing and selected every texture, by letters scattered over the long label of Ctrl+A.
+#[test]
+fn settings_can_be_opened_from_the_palette() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = palette_with(d.path(), "settings");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert!(h.state().nav.palette.is_none());
+    assert_eq!(
+        h.state().centre_front(),
+        sdc_gui::model::CentreTab::Settings
+    );
+    assert_eq!(h.state().selected_items(), ["landscape/leaf.png"]);
+}
+
+/// Note RH2: the highlight stays on the action it was put on while the list changes under it, and Enter does nothing
+/// once that action is gone.
+#[test]
+fn a_changed_list_never_moves_the_palettes_highlight_to_another_action() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = palette_app(d.path());
+    for _ in 0..2 {
+        h.key_press(Key::ArrowDown);
+        h.run();
+    }
+    let clear = |h: &Harness<'static, AppModel>| {
+        palette_row(h, "Clear the selection")
+            .is_some_and(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+    };
+    assert!(clear(&h), "guard: the second row");
+    // The grid's actions go off, and the preview's come, in the frame the Enter arrives in.
+    h.state_mut().expand("landscape/leaf.png");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert!(h.state().nav.palette.is_some(), "nothing ran");
+    assert_eq!(palette_rows_selected(&h), 0);
+    // The rows before the highlighted one change.
+    h.state_mut().collapse();
+    h.run();
+    while palette_row(&h, "Keyboard shortcuts")
+        .is_none_or(|n| n.accesskit_node().toggled() != Some(egui::accesskit::Toggled::True))
+    {
+        h.key_press(Key::ArrowDown);
+        h.run();
+    }
+    h.state_mut().expand("landscape/leaf.png");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert!(h.state().nav.palette.is_none());
+    assert!(h.state().nav.sheet, "the highlighted action ran");
+}
+
+/// Note RH2: a texture picked here is what the centre shows, also over another one's open preview.
+#[test]
+fn a_texture_picked_in_the_palette_closes_another_ones_preview() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ten(d.path());
+    m.click_item(&k(0), false, false);
+    m.click_item(&k(2), true, false);
+    m.open_active();
+    m.expand_step(1);
+    assert_eq!(m.expanded, Some(k(4)));
+    m.palette_pick(&Pick::Texture(k(4)));
+    assert_eq!(m.expanded, Some(k(4)), "its own stays");
+    m.palette_pick(&Pick::Texture(k(6)));
+    assert_eq!(m.selected_items(), vec![k(6)]);
+    assert_eq!(m.expanded, None);
+}
+
+/// Note RH2: Export is offered where the header offers it: with no folder open, for NIF edits.
+#[test]
+fn the_palette_exports_nif_edits_without_a_folder() {
+    let mut m = AppModel::new(GuiSettings::default(), None, session());
+    m.set_nif_review_rows(vec![nif_row("meshes/a.nif", None)]);
+    let mut h = app_harness(m);
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.run();
+    h.state_mut().nav.palette.as_mut().unwrap().query = "export".into();
+    h.run();
+    h.run();
+    assert_eq!(palette_rows_selected(&h), 1, "Export is on");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert!(h.state().review.is_some(), "Review opened");
+}
+
+/// Note RH2: a query with no result to pick yet takes its first match once an action comes on, but not for an Enter of
+/// that same frame.
+#[test]
+fn a_match_that_becomes_available_is_highlighted_and_an_enter_of_that_frame_does_nothing() {
+    let mut h = app_harness(AppModel::new(GuiSettings::default(), None, session()));
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.run();
+    // From a query that has a result, so what was highlighted before does not count for the new one.
+    for (query, selected) in [
+        ("keyboard", 1),
+        ("export", 0),
+        ("keyboard", 1),
+        ("export", 0),
+    ] {
+        h.state_mut().nav.palette.as_mut().unwrap().query = query.into();
+        h.run();
+        assert_eq!(palette_rows_selected(&h), selected, "{query}");
+    }
+    h.state_mut()
+        .set_nif_review_rows(vec![nif_row("meshes/a.nif", None)]);
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(h.state().review.is_none(), "the row was not on screen yet");
+    assert_eq!(palette_rows_selected(&h), 1);
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert!(h.state().review.is_some(), "Review opened");
+}
+
+/// Note RH2: under a dialog the palette waits: the arrows are the dialog's, and it is back when the dialog is gone.
+#[test]
+fn the_palette_waits_under_a_dialog() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = palette_app(d.path());
+    h.state_mut().dialog = Some(sdc_gui::model::Dialog::CloseUnsaved);
+    h.run();
+    h.key_press(Key::ArrowDown);
+    h.run();
+    assert_eq!(palette_rows_selected(&h), 0);
+    h.state_mut().dialog = None;
+    h.run();
+    h.run();
+    assert!(h.state().nav.palette.is_some());
+    assert_eq!(
+        palette_rows_selected(&h),
+        0,
+        "the arrow was not the palette's"
+    );
+    h.event(egui::Event::Text("mo2".into()));
+    h.run();
+    let query = &h.state().nav.palette.as_ref().unwrap().query;
+    assert_eq!(query, "mo2", "the search field has the focus again");
+}
+
+/// Note RH2: a match by scattered letters is listed, and only an arrow key or a click picks it.
+#[test]
+fn a_scattered_match_waits_for_an_arrow() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = palette_with(d.path(), "clslc");
+    assert!(palette_row(&h, "Clear the selection").is_some(), "listed");
+    assert_eq!(palette_rows_selected(&h), 0, "nothing is highlighted");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert!(h.state().nav.palette.is_some(), "the palette stays open");
+    assert_eq!(h.state().selected_items().len(), 1, "no action ran");
+    h.key_press(Key::ArrowDown);
+    h.run();
+    assert_eq!(palette_rows_selected(&h), 1);
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert!(h.state().nav.palette.is_none());
+    assert!(h.state().selected_items().is_empty(), "the first row ran");
+}
+
+/// Note RH2: an action that is off is the greyed top row when it matches best, and Enter does nothing on it.
+#[test]
+fn an_action_that_is_off_says_why_when_it_matches_best() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = palette_with(d.path(), "redo");
+    assert!(!h.state().can_redo());
+    let row = palette_row(&h, "Redo: nothing to redo").expect("the row");
+    assert!(row.accesskit_node().is_disabled());
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert!(h.state().nav.palette.is_some(), "the palette stays open");
+    assert!(!h.state().json_editor_open);
+    // A better match than the action that is off leaves it out.
+    h.state_mut().nav.palette.as_mut().unwrap().query = "leaf.png".into();
+    h.run();
+    h.run();
+    assert_eq!(palette_rows_selected(&h), 1);
+    h.state_mut().nav.palette.as_mut().unwrap().query = "edo".into();
+    h.state_mut().items[0].name = "edo.png".into();
+    h.state_mut().invalidate_views();
+    h.run();
+    h.run();
+    assert!(palette_row(&h, "Redo:").is_none(), "edo.png matches better");
+}
+
+/// Note RH2: each word of the query at the start of a word of the name, in order, is a match like a substring.
+#[test]
+fn words_that_start_the_names_words_are_a_real_match() {
+    assert_eq!(rank("open pre", "Open the expanded preview"), Some(1));
+    assert_eq!(rank("op pr", "wall_open-preview.png"), Some(1));
+    assert_eq!(rank("pre open", "Open the preview"), None, "in order");
+    assert_eq!(rank("open view", "Open the preview"), Some(2));
 }
 
 /// Backlog T22: with a docked Presets tab in front, the preview keys do not run on the hidden preview.

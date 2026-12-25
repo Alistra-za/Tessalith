@@ -834,7 +834,7 @@ fn a_foreign_output_is_listed_under_not_tessaliths() {
     idle_long(&mut m);
     assert_eq!(
         m.written_text(),
-        "Will be written (3) · Up to date (0) · Not Tessalith's (1)"
+        "Will be written (3) · Not Tessalith's (1)"
     );
     let mut h = Harness::builder()
         .with_context_setup(|ctx| {

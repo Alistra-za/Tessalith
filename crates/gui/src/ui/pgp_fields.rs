@@ -477,11 +477,30 @@ fn key_grid(
     keys: &[&KeySpec],
     edits: &mut Vec<Edit>,
 ) {
+    let (left, right) = (ui.cursor().left(), ui.max_rect().right());
+    // Note RI4: the text boxes of a group stand beside their labels, or all under them.
+    let texts = keys.iter().filter(|k| k.kind == KeyKind::Text);
+    let labels = texts.map(|k| label_width(ui, k)).fold(0.0, f32::max);
+    let gap = ui.spacing().item_spacing.x;
+    let beside = right - left - labels - gap - RESET_W;
+    let under = beside < TEXT_LEAST;
+    let width = if under {
+        // The Grid keeps its second column, empty then, as wide as a button.
+        right - left - gap - ui.spacing().interact_size.x - RESET_W
+    } else {
+        beside
+    };
+    let room = Room {
+        right,
+        // Whole, or egui rounds the box to another width when its text changes.
+        text_w: width.clamp(TEXT_LEAST, TEXT_W).floor(),
+        text_under: under,
+    };
     egui::Grid::new((salt, g as u8, c.set))
         .num_columns(3)
         .show(ui, |ui| {
             for k in keys {
-                row(ui, k, c, edits);
+                row(ui, k, c, room, edits);
                 ui.end_row();
             }
         });
@@ -534,8 +553,52 @@ pub(crate) fn disabled_reason(k: &KeySpec, c: &Ctx) -> Option<String> {
         .map(|b| format!("off: {} is on", feature_name(b)))
 }
 
-/// One row: label, control, and reset. A disabled control says why on hover.
-fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, edits: &mut Vec<Edit>) {
+/// The room a wrapping control leaves for its row's reset, set or not, so a reset that comes moves nothing.
+const RESET_W: f32 = 48.0;
+/// The room a label leaves for its row's control: the widest that doesn't wrap, "not set | on | off".
+const CONTROL_W: f32 = 100.0;
+/// With less room than this (a 3D settings window dragged narrow) a label stays on one line and its card scrolls.
+const LABEL_LEAST: f32 = 100.0;
+
+/// A text box's width, and the least that shows a readable part of a path.
+const TEXT_W: f32 = 160.0;
+const TEXT_LEAST: f32 = 120.0;
+
+/// What a group's rows have to size their cells by.
+#[derive(Clone, Copy)]
+struct Room {
+    right: f32,
+    text_w: f32,
+    /// The text boxes stand under their labels.
+    text_under: bool,
+}
+
+fn label_width(ui: &egui::Ui, k: &KeySpec) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    super::paint_cached(ui.ctx(), super::font_key(ui, &font).with(k.label), || {
+        super::text_width(ui, k.label, &font)
+    })
+}
+
+/// A row's label. Note RI4: in the narrowest cards the longest labels wrap.
+fn row_label(ui: &mut egui::Ui, k: &KeySpec, right: f32) {
+    let least = CONTROL_W + RESET_W + 2.0 * ui.spacing().item_spacing.x;
+    let room = right - ui.cursor().left() - least;
+    let r = if label_width(ui, k) > room && room >= LABEL_LEAST {
+        ui.vertical(|ui| {
+            ui.set_max_width(room);
+            ui.label(k.label)
+        })
+        .inner
+    } else {
+        ui.label(k.label)
+    };
+    r.on_hover_text(label_hover(k.key).unwrap_or(k.key));
+}
+
+/// One row: label, control, and reset, up to `room.right`. A disabled control says why on hover.
+fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, room: Room, edits: &mut Vec<Edit>) {
+    let right = room.right;
     let key = edit_key(k.key);
     let auto = c.auto.iter().find(|(a, _)| *a == key).map(|(_, why)| *why);
     let auto_true = json!(true);
@@ -543,25 +606,17 @@ fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, edits: &mut Vec<Edit>) {
     if matches!(k.kind, KeyKind::OnlyTrue | KeyKind::Object) {
         // The checkbox carries the label, so the label is the clickable part.
         ui.label("");
+    } else if k.kind == KeyKind::Text && room.text_under {
+        ui.vertical(|ui| {
+            row_label(ui, k, right);
+            row_control(ui, k, c, own, room, edits);
+        });
+        ui.label("");
     } else {
-        let r = ui.label(k.label);
-        match label_hover(k.key) {
-            Some(t) => r.on_hover_text(t),
-            None => r.on_hover_text(k.key),
-        };
+        row_label(ui, k, right);
     }
-    let reason = disabled_reason(k, c);
-    let r = ui.add_enabled_ui(reason.is_none(), |ui| {
-        if own.is_none() && matches!(k.kind, KeyKind::Number(_) | KeyKind::Rgb | KeyKind::Rgba) {
-            // An unset value shows what applies, greyed.
-            ui.style_mut().visuals.override_text_color = Some(ui.visuals().weak_text_color());
-        }
-        if let Some(field) = control(ui, k, own.cloned(), c, edits) {
-            take_focus(ui, &field, c.set, k.key);
-        }
-    });
-    if let Some(why) = reason {
-        r.response.on_disabled_hover_text(why);
+    if k.kind != KeyKind::Text || !room.text_under {
+        row_control(ui, k, c, own, room, edits);
     }
     if let (None, Some(why)) = (c.own.get(key), auto) {
         ui.label(egui::RichText::new("(auto)").small())
@@ -579,7 +634,60 @@ fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, edits: &mut Vec<Edit>) {
     }
 }
 
-/// Returns the text field so the main set editor can handle Fix path on its own row.
+/// A row's control, off with its reason on hover while the key can't be changed.
+fn row_control(
+    ui: &mut egui::Ui,
+    k: &KeySpec,
+    c: &Ctx,
+    own: Option<&Value>,
+    room: Room,
+    edits: &mut Vec<Edit>,
+) {
+    let right = room.right;
+    let reason = disabled_reason(k, c);
+    let r = ui.add_enabled_ui(reason.is_none(), |ui| {
+        if own.is_none() && matches!(k.kind, KeyKind::Number(_) | KeyKind::Rgb | KeyKind::Rgba) {
+            // An unset value shows what applies, greyed.
+            ui.style_mut().visuals.override_text_color = Some(ui.visuals().weak_text_color());
+        }
+        let colour = matches!(k.kind, KeyKind::Rgb | KeyKind::Rgba);
+        let field = if colour || matches!(k.kind, KeyKind::Number(_)) {
+            // Note RI4. A Grid gives a cell the width it had last frame, so the room is measured here; and it centres the
+            // first line, so the lines (a colour's, a number's note under it) start in a column of their own.
+            ui.vertical(|ui| {
+                ui.set_max_width((right - RESET_W - ui.max_rect().left()).max(CONTROL_W));
+                if colour {
+                    ui.horizontal_wrapped(|ui| control(ui, k, own.cloned(), c, edits))
+                        .inner
+                } else {
+                    control(ui, k, own.cloned(), c, edits)
+                }
+            })
+            .inner
+        } else if k.kind == KeyKind::Text {
+            // Note RI6: an id of its own, so what is being typed stays when the box goes under its label.
+            let cell = egui::UiBuilder::new()
+                .scope_id(egui::Id::unique(("pgp-text-cell", c.set, k.key)))
+                .layout(egui::Layout::top_down(egui::Align::Min));
+            ui.scope_builder(cell, |ui| {
+                ui.set_max_width(room.text_w);
+                control(ui, k, own.cloned(), c, edits)
+            })
+            .inner
+        } else {
+            control(ui, k, own.cloned(), c, edits)
+        };
+        if let Some(field) = field {
+            take_focus(ui, &field, c.set, k.key);
+        }
+    });
+    if let Some(why) = reason {
+        r.response.on_disabled_hover_text(why);
+    }
+}
+
+/// Returns the text field so the main set editor can handle Fix path on its own row. A colour wraps in a wrapping layout
+/// and is one line in any other (the JSON editor's pill, which wraps as a whole).
 pub(crate) fn control(
     ui: &mut egui::Ui,
     k: &KeySpec,
@@ -684,6 +792,19 @@ pub(crate) fn control(
                 // No default to show: say so rather than a 0.0 that looks like one.
                 drag = drag.custom_formatter(|_, _| "not set".to_string());
             }
+            // Under the box in a column (the set editor's rows), beside it in a line (the JSON editor's pill).
+            let below = ui.layout().is_vertical();
+            let stored_outside = stored.is_some_and(|s| range.clamp(s) != s);
+            let note = |ui: &mut egui::Ui| {
+                // `Any` has no note and never clamps.
+                if (typed_outside.get() || stored_outside) && !range.note().is_empty() {
+                    ui.label(
+                        egui::RichText::new(range.note())
+                            .small()
+                            .color(ui.visuals().warn_fg_color),
+                    );
+                }
+            };
             let r = ui
                 .horizontal(|ui| {
                     let r = super::name_input(ui.add(drag), k.label);
@@ -692,19 +813,16 @@ pub(crate) fn control(
                         None if unset_unknown => r.on_hover_text(UNSET_HOVER),
                         None => r,
                     };
-                    let stored_outside = stored.is_some_and(|s| range.clamp(s) != s);
-                    // `Any` has no note and never clamps.
-                    if (typed_outside.get() || stored_outside) && !range.note().is_empty() {
-                        ui.label(
-                            egui::RichText::new(range.note())
-                                .small()
-                                .color(ui.visuals().warn_fg_color),
-                        );
+                    if !below {
+                        note(ui);
                     }
                     mesh_button(ui, k, edits);
                     r
                 })
                 .inner;
+            if below {
+                note(ui);
+            }
             // An equal value is no edit: `SetsDoc::set_value` marks the project dirty even then.
             if r.changed() && stored != Some(x) {
                 edits.push((key, Some(json!(x))));
@@ -726,7 +844,7 @@ pub(crate) fn control(
                 ui,
                 egui::TextEdit::singleline(&mut text)
                     .hint_text(hint)
-                    .desired_width(160.0),
+                    .desired_width(TEXT_W),
             );
             let r = super::name_input(r, k.label);
             if r.changed() {
@@ -751,7 +869,20 @@ pub(crate) fn control(
                 .or(rgb_default(k.key))
                 .unwrap_or([0.0; 3]);
             let mut changed = false;
-            ui.horizontal(|ui| {
+            let wrap = ui.layout().main_wrap;
+            // A letter and its box at its highest number.
+            let pair = wrap.then(|| {
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let key = super::font_key(ui, &font).with("rgb-pair");
+                let [letter, number] = super::paint_cached(ui.ctx(), key, || {
+                    let w = |t: &str| super::text_width(ui, t, &font);
+                    [w("R").max(w("G")).max(w("B")), w(&format!("{RGB_MAX:.3}"))]
+                });
+                let s = ui.spacing();
+                let number = (number + 2.0 * s.button_padding.x).max(s.interact_size.x);
+                letter + s.item_spacing.x + number
+            });
+            let mut fields = |ui: &mut egui::Ui| {
                 // Swatch + hex (AG2) show the colour clamped to 1.0; only a change made through them writes, as
                 // 0-1 values, so a stored 1.25 survives opening the picker.
                 let shown = rgb.map(|x| super::color::unit_to_u8(x as f32));
@@ -764,6 +895,10 @@ pub(crate) fn control(
                     .into_iter()
                     .enumerate()
                 {
+                    // The letter goes to the next line with its box.
+                    if pair.is_some_and(|w| ui.available_size_before_wrap().x < w) {
+                        ui.end_row();
+                    }
                     ui.label(l);
                     let r = ui.add(
                         egui::DragValue::new(&mut rgb[i])
@@ -775,7 +910,12 @@ pub(crate) fn control(
                     changed |= super::name_input(r, &format!("{} {channel}", k.label)).changed();
                 }
                 mesh_button(ui, k, edits);
-            });
+            };
+            if wrap {
+                fields(ui);
+            } else {
+                ui.horizontal(fields);
+            }
             if changed {
                 edits.push((key, Some(json!(rgb))));
             }
@@ -855,7 +995,7 @@ fn alpha_reset(ui: &mut egui::Ui, c: &Ctx, key: &str, edits: &mut Vec<Edit>) {
     }
 }
 
-/// A key whose stored value is not a whole number in range says so beside its control.
+/// A key whose stored value is not a whole number in range says so, on lines of its own under its controls (Note RI4).
 fn alpha_invalid_note(ui: &mut egui::Ui, c: &Ctx, key: &str, max: u32, valid: bool) {
     if let Some(v) = c.own.get(key).filter(|_| !valid) {
         ui.label(
@@ -910,8 +1050,8 @@ fn alpha_section(ui: &mut egui::Ui, c: &Ctx, edits: &mut Vec<Edit>) {
                         edits.push(("alphaprop_flags".into(), on.then_some(json!(DEFAULT_FLAGS))));
                     }
                     alpha_reset(ui, c, "alphaprop_flags", edits);
-                    alpha_invalid_note(ui, c, "alphaprop_flags", 65535, cur.is_some());
                 });
+                alpha_invalid_note(ui, c, "alphaprop_flags", 65535, cur.is_some());
                 ui.add_enabled_ui(flags_set, |ui| {
                     let f = AlphaFlags::from_raw(cur.unwrap_or(DEFAULT_FLAGS));
                     alpha_flag_controls(ui, c, f, edits);
@@ -938,8 +1078,8 @@ fn alpha_section(ui: &mut egui::Ui, c: &Ctx, edits: &mut Vec<Edit>) {
                         }
                     });
                     alpha_reset(ui, c, "alphaprop_thresh", edits);
-                    alpha_invalid_note(ui, c, "alphaprop_thresh", 255, thresh.is_some());
                 });
+                alpha_invalid_note(ui, c, "alphaprop_thresh", 255, thresh.is_some());
                 ui.horizontal(|ui| {
                     let mut create = flag("alphaprop_create");
                     if ui
