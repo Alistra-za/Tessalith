@@ -22921,3 +22921,105 @@ fn an_undone_edit_loses_its_chip_without_a_project_or_a_folder() {
     assert_eq!(chip_of(&m, "x.nif"), None);
     assert!(m.nif_review_rows().is_empty());
 }
+
+/// Note KG3 (review 2): a draft rewritten with the same length and time is read again too.
+#[test]
+fn a_closed_edits_draft_is_compared_by_its_bytes() {
+    let (d, mut m, p) = session_in_project("P", None);
+    edit_nif(&mut m, "x.nif", 12.5);
+    m.close_edit();
+    let path = draft(&p);
+    let (old, time) = (
+        std::fs::read(&path).unwrap(),
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+    );
+    save(&path, &with_value(load(&path).unwrap().unwrap(), 13.5)).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap().len(), old.len(), "guard");
+    let f = std::fs::File::options().write(true).open(&path).unwrap();
+    f.set_modified(time).unwrap();
+    drop(f);
+    assert_eq!(m.export_nif_edits(), Ok(1));
+    assert_eq!(doc_values(&nif_doc(&export_root(&d))), [13.5]);
+}
+
+/// Note KG3 (review 2): Review opened while a scan ran; once the edit is read, its row names the backup its export makes.
+#[test]
+fn an_edit_read_after_review_opened_names_its_backup() {
+    for reopen in [false, true] {
+        let (d, mut m, p) = session_in_project("P", None);
+        edit_nif(&mut m, "x.nif", 12.5);
+        m.close_edit();
+        let rec = nif_doc(&export_root(&d));
+        std::fs::create_dir_all(rec.parent().unwrap()).unwrap();
+        save(&rec, &with_value(load(&draft(&p)).unwrap().unwrap(), 17.5)).unwrap();
+        m.refresh_docs_for_test(); // a reload was still reading when the scan started
+        m.set_scanning_for_test(true);
+        m.freeze_move_asides();
+        m.set_scanning_for_test(false);
+        if reopen {
+            m.open_edit();
+        } else {
+            m.poll();
+        }
+        assert!(
+            review_row(&m).record_move_aside.is_some(),
+            "reopen {reopen}"
+        );
+        assert_eq!(m.export_nif_edits(), Ok(1), "reopen {reopen}");
+    }
+}
+
+/// Note KG2 (review 2): the export folder's record of a mesh this scan does not hold brings its edit back no more.
+#[test]
+fn an_exported_edit_whose_mesh_left_the_scan_is_not_listed_without_a_project() {
+    let (d, mut m) = export_session();
+    edit_nif(&mut m, "y.nif", 12.5);
+    assert_eq!(export(&mut m), Ok(1));
+    gloss(&mut m, 13.5);
+    m.close_edit();
+    // Another instance, with the same export folder: neither its mods nor the exported file are in the scan.
+    std::fs::remove_file(d.path().join("mods/A/meshes/y.nif")).unwrap();
+    std::fs::remove_file(exported_nif(&d, "y.nif")).unwrap();
+    rescan(&d, &mut m);
+    m.freeze_move_asides();
+    assert!(m.nif_review_rows().is_empty(), "{:?}", m.nif_review_rows());
+    assert_ne!(chip_of(&m, "y.nif"), Some(DocBadge::Pending));
+}
+
+/// Note KG4 (review 1): a record that appeared after Review opened is not moved aside by the export: Review never named
+/// its backup.
+#[test]
+fn a_record_that_appeared_after_review_opened_stops_the_closed_edit() {
+    let (d, mut m, p) = session_in_project("P", None);
+    edit_nif(&mut m, "x.nif", 12.5);
+    m.close_edit();
+    m.freeze_move_asides();
+    let doc = load(&draft(&p)).unwrap().unwrap();
+    let rec = nif_doc(&export_root(&d));
+    std::fs::create_dir_all(rec.parent().unwrap()).unwrap();
+    save(&rec, &with_value(doc, 17.5)).unwrap();
+    let theirs = std::fs::read(&rec).unwrap();
+    let mut draft_text = std::fs::read(draft(&p)).unwrap();
+    draft_text.extend(b"\n"); // the same edit, read again
+    std::fs::write(draft(&p), draft_text).unwrap();
+    let why = m.export_nif_edits().unwrap_err();
+    assert!(why.contains("changed since Review opened"), "{why}");
+    assert_eq!(std::fs::read(&rec).unwrap(), theirs);
+}
+
+/// Notes E6-N, KG (review 1): an export of a closed edit that wrote its NIF and not its record finishes after a rescan
+/// without asking about its own file.
+#[test]
+fn a_closed_edits_partial_export_finishes_after_a_rescan() {
+    let (d, mut m) = export_session();
+    edit_nif(&mut m, "x.nif", 12.5);
+    m.fail_record_write_after_nif_for_test();
+    export_fails(&mut m, "is in place");
+    m.close_edit();
+    let rec = nif_doc(&export_root(&d));
+    let _ = std::fs::remove_file(&rec);
+    m.refresh_docs_for_test();
+    m.freeze_move_asides();
+    assert_eq!(review_row(&m).foreign, None);
+    assert_eq!(m.export_nif_edits(), Ok(1));
+}

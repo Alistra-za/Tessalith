@@ -414,9 +414,8 @@ struct Mo2Look {
     listed: std::cell::OnceCell<bool>,
 }
 
-type FileMeta = Option<(u64, Option<std::time::SystemTime>)>;
-/// The (length, modified time) of the draft, and of the file the session was opened from.
-type SavedMeta = (FileMeta, FileMeta);
+/// The hashes of the draft and of the file the session was opened from, `None` for one that is not there.
+type SavedMeta = [Option<String>; 2];
 
 /// Note KG: a closed edit while the last scan was cancelled or failed.
 pub const CLOSED_UNSCANNED: &str =
@@ -1763,13 +1762,17 @@ impl NifEdit {
     }
 
     fn saved_meta(&self) -> SavedMeta {
-        let from = self.held_at.as_deref();
-        (file_meta(&self.draft_path), from.and_then(file_meta))
+        let hash = |p: &Path| edit_doc::fingerprint(p).ok().flatten();
+        [
+            hash(&self.draft_path),
+            self.held_at.as_deref().and_then(hash),
+        ]
     }
 
     /// Note KG: this session was just read from disk; `old` is the one it replaces. The same edit keeps what only the
     /// session knew: its revision (an approval given for it still counts), and the backup name Review showed. False when the edit changed.
-    fn take_over(&mut self, old: &NifEdit) -> bool {
+    /// `review_open`: Review shows that name.
+    fn take_over(&mut self, old: &NifEdit, review_open: bool) -> bool {
         let same = same_ops(&old.doc.ops, &self.doc.ops)
             && old.doc.source.sha256 == self.doc.source.sha256
             && old.source_copy.root == self.source_copy.root
@@ -1777,7 +1780,9 @@ impl NifEdit {
             && old.draft_path == self.draft_path;
         if same {
             self.rev = old.rev;
-            self.draft_backup.clone_from(&old.draft_backup);
+            if review_open {
+                self.draft_backup.clone_from(&old.draft_backup);
+            }
         }
         self.refresh_blocked();
         same
@@ -3955,7 +3960,7 @@ impl MeshesModel {
                 let old = self.closed.remove(&badge_key(&e.data_path));
                 let same = old
                     .and_then(|c| c.session)
-                    .is_some_and(|old| e.take_over(&old));
+                    .is_some_and(|old| e.take_over(&old, self.move_asides_frozen));
                 self.edit = Some(e);
                 if self.move_asides_frozen && !same {
                     self.freeze_session(&row.path); // Review is open: its row names the backups at once
@@ -4145,10 +4150,13 @@ impl MeshesModel {
         let open = self.edit.as_ref().map(|e| badge_key(&e.data_path));
         let waits =
             |b: Option<&DocBadge>| matches!(b, Some(DocBadge::Pending | DocBadge::Conflict));
+        // With no project the record alone may be another instance's, with the same export folder.
+        let mut here: Vec<String> = self.closed.keys().cloned().collect();
+        here.retain(|key| self.project_root.is_some() || self.scan_holds(key));
         let badges = &mut self.doc_badges;
         self.closed.retain(|key, c| {
             let pending = c.session.as_ref().is_some_and(NifEdit::pending);
-            if pending && badges.get(key) == Some(&DocBadge::Exported) {
+            if pending && here.contains(key) && badges.get(key) == Some(&DocBadge::Exported) {
                 badges.insert(key.clone(), DocBadge::Pending);
             }
             waits(badges.get(key))
@@ -4185,7 +4193,9 @@ impl MeshesModel {
             let old = self.closed.remove(&key).and_then(|c| c.session);
             match read {
                 Ok(mut e) => {
-                    let same = old.as_ref().is_some_and(|old| e.take_over(old));
+                    let same = old
+                        .as_ref()
+                        .is_some_and(|old| e.take_over(old, self.move_asides_frozen));
                     if let Some(old) = old.filter(|_| same) {
                         // Still closed: its last result stands, and its own unfinished export asks nothing (E6-N).
                         (e.partial, e.export_note) = (old.partial, old.export_note);
@@ -4873,6 +4883,12 @@ impl MeshesModel {
         self.export_reviewed_nif_edits(None, None)
     }
 
+    /// The part of `reload` that reads the drafts and the export folder again.
+    #[cfg(feature = "test-hooks")]
+    pub fn refresh_docs_for_test(&mut self) {
+        self.refresh_doc_badges();
+    }
+
     /// What Overwrite on the not-written list runs, for the file at `path` with the hash `sha256`.
     #[cfg(feature = "test-hooks")]
     pub fn export_approved_for_test(
@@ -4888,6 +4904,10 @@ impl MeshesModel {
     /// Review opens: every edit as it is on disk now, and the backup names its export will use.
     pub fn freeze_move_asides(&mut self) {
         self.load_closed_now(false); // every name is worked out below
+                                     // One that waits for a scan gets its names once it is read, so it is read as a new one.
+        for c in self.closed.values_mut().filter(|c| c.stale) {
+            c.session = None;
+        }
         self.refresh_export_records();
         self.move_asides_frozen = true;
         self.move_aside_shown.clear();
@@ -5149,9 +5169,22 @@ impl MeshesModel {
         is_open(self)
     }
 
+    /// Whether the scan holds a copy of the NIF `key` that an edit could apply to.
+    fn scan_holds(&self, key: &str) -> bool {
+        match (&self.store, self.store_settled()) {
+            (Some(store), true) => {
+                let folder = self.edit_mod().unwrap_or_default();
+                let copies = store.copies_of_path(key).unwrap_or_default();
+                pick_source(&copies, &folder, key).is_some()
+            }
+            // An unfinished scan left the store's mods disabled: the rows on hand are from before it.
+            _ => self.winners.iter().any(|(n, _)| n.path == key),
+        }
+    }
+
     /// Note KG: with no project open, the plain autosaves of the meshes the scan holds. Another instance's stay out.
     fn autosaves(&self) -> Vec<EditDoc> {
-        let (Some(store), Some(dir)) = (&self.store, self.store_path.as_deref()) else {
+        let (Some(_), Some(dir)) = (&self.store, self.store_path.as_deref()) else {
             return vec![];
         };
         let dir = dir.with_file_name("nif-edits");
@@ -5161,20 +5194,12 @@ impl MeshesModel {
                 && p.file_stem().is_some_and(|s| s.len() == 64)
         };
         let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
-        let settled = self.store_settled();
         files
             .filter(|f| f.file_type().is_ok_and(|t| t.is_file()))
             .map(|f| f.path())
             .filter(plain)
             .filter_map(|p| edit_doc::load(&p).ok().flatten())
-            .filter(|d| {
-                let key = badge_key(&d.source.data_path);
-                match settled {
-                    true => store.copies_of_path(&key).is_ok_and(|c| !c.is_empty()),
-                    // An unfinished scan left the store's mods disabled: the rows on hand are from before it.
-                    false => self.winners.iter().any(|(n, _)| n.path == key),
-                }
-            })
+            .filter(|d| self.scan_holds(&badge_key(&d.source.data_path)))
             .collect()
     }
 
