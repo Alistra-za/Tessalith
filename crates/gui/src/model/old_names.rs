@@ -28,7 +28,7 @@ pub struct OldRow {
 
 /// By `path_key`: an old file, and the new names it was last copied to; false: a later export wrote that name anew, so
 /// what is copied from it is no copy of the old file.
-// shortcut: the key joins two names that differ only in σ and ς, so one of them has no row; compare the files' identity
+// shortcut: the key joins two names that differ only in a sigma, so one of them has no row; compare the files' identity
 // if that is ever reported.
 type Copies = BTreeMap<String, (PathBuf, BTreeMap<PathBuf, bool>)>;
 
