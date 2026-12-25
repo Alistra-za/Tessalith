@@ -533,6 +533,29 @@ fn delete_set_has_no_dialog_and_undoes() {
     assert_eq!(h.state().history.undo.len(), before);
 }
 
+/// Note RJ10: the "Deleted set" toast goes with its step, whichever Undo takes it back, and stays while the step does.
+/// Catches a match on `history.pushes` (a later edit moved it on) and one on any delete toast (the edit's Undo would drop
+/// it).
+#[test]
+fn the_deleted_set_toast_goes_when_its_step_is_undone() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, id) = with_a_created_set(d.path());
+    let toasts = |m: &AppModel| {
+        let deleted = |t: &&sdc_gui::model::messages::Toast| t.text.starts_with("Deleted set");
+        m.messages.toasts().iter().filter(deleted).count()
+    };
+    m.delete_set_with_toast(&id);
+    assert_eq!(toasts(&m), 1, "premise");
+    m.edit_docs("Another edit", None, true, |_, s| s.create_set("new/other"));
+    m.undo();
+    assert_eq!(toasts(&m), 1, "the delete still stands");
+    m.undo();
+    assert!(has_set(&m, &id), "premise: the delete is undone");
+    assert_eq!(toasts(&m), 0);
+    let line = |e: &sdc_gui::model::messages::Entry| e.text.starts_with("Deleted set");
+    assert!(m.messages.entries().any(line), "the log keeps the line");
+}
+
 #[test]
 fn a_sets_menu_groups_its_renames_in_a_submenu_with_hover_text() {
     let d = tempfile::tempdir().unwrap();

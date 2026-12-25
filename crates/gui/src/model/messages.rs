@@ -240,6 +240,15 @@ impl Messages {
         self.shown.retain(|t| t.id != id);
     }
 
+    /// Note RJ10: takes the toast of the Delete set step at undo depth `depth` off the screen and out of the queue, once
+    /// that step is undone.
+    pub(super) fn delete_undone(&mut self, depth: usize) {
+        let stays =
+            |t: &Toast| !matches!(t.action, Some(ToastAction::UndoDeleteSet(d, _)) if d == depth);
+        self.shown.retain(stays);
+        self.queue.retain(stays);
+    }
+
     pub fn toasts(&self) -> &[Toast] {
         &self.shown
     }
