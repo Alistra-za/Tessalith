@@ -764,7 +764,7 @@ pub fn opened_as_the_app(root: PathBuf, export: PathBuf) -> AppModel {
     m
 }
 
-fn flat_png(dir: &Path, name: &str, rgb: [u8; 3]) {
+pub fn flat_png(dir: &Path, name: &str, rgb: [u8; 3]) {
     ImageBuffer::from_fn(64, 64, |_, _| Rgb(rgb))
         .save(dir.join(name))
         .unwrap();

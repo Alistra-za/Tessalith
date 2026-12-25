@@ -1058,8 +1058,20 @@ fn list_read() {
 
 impl SetsDoc {
     pub fn open(root: &Path) -> SetsDoc {
-        let mut d = SetsDoc {
-            f: TomlFile::open(root.join(FILE_NAME)),
+        let mut d = Self::of(TomlFile::open(root.join(FILE_NAME)));
+        d.load_sidecar();
+        d.drop_removed_keys();
+        d
+    }
+
+    /// The sets and their settings, to try an edit on.
+    pub(crate) fn copy(&self) -> SetsDoc {
+        Self::of(TomlFile::trial(self.f.doc.clone()))
+    }
+
+    fn of(f: TomlFile) -> SetsDoc {
+        SetsDoc {
+            f,
             entries_cache: RefCell::default(),
             no_set_cache: RefCell::default(),
             no_set_lower_cache: RefCell::default(),
@@ -1071,10 +1083,7 @@ impl SetsDoc {
             dropped_keys: Vec::new(),
             keys_unsaved: false,
             lists: None,
-        };
-        d.load_sidecar();
-        d.drop_removed_keys();
-        d
+        }
     }
 
     pub fn reload(&mut self) {

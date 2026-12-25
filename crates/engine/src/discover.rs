@@ -181,6 +181,14 @@ fn make(path: PathBuf, rel: PathBuf, output_root: &Path) -> InputFile {
     }
 }
 
+impl InputFile {
+    /// The file as discovery made it, before any `[inputs]` alias, canonical name or output path.
+    pub(crate) fn as_found(&self, output_root: &Path) -> InputFile {
+        let rel = self.real_rel.as_ref().unwrap_or(&self.rel);
+        make(self.path.clone(), rel.clone(), output_root)
+    }
+}
+
 /// Finds inputs. Folders are walked one level deep unless `recursive`; `_sdc` folders and
 /// anything under an `output_root` strictly inside the folder are skipped (an output root equal to the folder, in
 /// place, or above it skips nothing: Note BC), and unknown extensions inside folders are ignored.
@@ -384,15 +392,10 @@ pub fn apply_read_as(
         .collect();
     // Every real path is taken, and so is every alias once applied: two files never share a name.
     let mut taken: BTreeSet<String> = rels.iter().flatten().map(|r| r.to_lowercase()).collect();
+    let index = crate::overrides::KeyIndex::of(rels.iter().map(Option::as_deref));
     let mut warnings = vec![];
     for (key, read_as) in inputs {
-        let hits: Vec<usize> = (0..files.len())
-            .filter(|&i| {
-                rels[i]
-                    .as_deref()
-                    .is_some_and(|r| crate::overrides::path_key_matches(key, r))
-            })
-            .collect();
+        let hits = index.hits(key);
         if hits.is_empty() {
             warnings.push(
                 Warning::new(
@@ -403,7 +406,7 @@ pub fn apply_read_as(
             );
             continue;
         }
-        for i in hits {
+        for &i in hits {
             let own = rels[i].as_deref().unwrap_or_default().to_lowercase();
             let applied = if files[i].real_rel.is_some() {
                 Err("another [inputs] key already renames this file".to_string())

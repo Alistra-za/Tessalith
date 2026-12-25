@@ -4,17 +4,21 @@
 //! settings, locks and borrows stay with it. One undo step and one plan.
 use super::items::ItemKind;
 use super::rename::{
-    input_file, lower, plan_rename, split_ext, split_path, RenameDialog, RenameMode, RenameRow,
+    lower, plan_rename, split_ext, split_path, RenameDialog, RenameMode, RenameRow,
 };
 use super::sets::{
-    entry_of, free_slots, has_match_row, member_tail, proposed_view, slot_matches, views, SetView,
-    SlotFill, SlotKind, SlotMatch, PLAN_AGAIN,
+    free_slots, has_match_row, member_tail, membership_edits, proposed_view, set_shaders,
+    slot_matches, views, with_proposed, SetView, SlotFill, SlotKind, SlotMatch, PLAN_AGAIN,
 };
 use super::{AppModel, Dialog, Selection};
 use crate::pgp::prefix::{
     active_matches, match_toggle, name_without_suffix, slot_suffixes, stored_set_match,
 };
+use crate::project::ProjectDoc;
+use crate::sets_doc::SetsDoc;
+use engine::group::TextureSet;
 use engine::sets::{fold_id, same_id, set_id, set_key};
+use engine::skeleton::Regrouped;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -81,6 +85,62 @@ impl From<NameRefusal> for String {
     }
 }
 
+/// The new name of each file of `rows`, by item key.
+fn names_of(rows: &[RenameRow]) -> HashMap<&str, &str> {
+    let names = rows.iter().map(|r| (r.key.as_str(), r.new.as_str()));
+    names.collect()
+}
+
+/// The automatic set id of each planned file, by item key.
+struct AutoIds<'a> {
+    now: HashMap<&'a str, &'a str>,
+    then: HashMap<&'a str, &'a str>,
+}
+
+impl<'a> AutoIds<'a> {
+    fn of(now: &'a Regrouped, then: &'a Regrouped) -> Self {
+        let ids = |g: &'a Regrouped| {
+            let sets = g.auto.iter();
+            sets.flat_map(|(id, s)| {
+                s.members
+                    .iter()
+                    .map(|&i| (g.files[i].as_str(), id.as_str()))
+            })
+            .collect()
+        };
+        Self {
+            now: ids(now),
+            then: ids(then),
+        }
+    }
+}
+
+/// The id in `then` of the set that holds file `own`. An error names what is in the way, unless that set has the files it
+/// has in `now` and every other set is as it is there.
+fn in_the_way<'a>(now: &Regrouped, then: &'a Regrouped, own: &str) -> Result<&'a str, String> {
+    let gone = || "the set is no longer in the plan".to_string();
+    let own = now.files.iter().position(|f| f == own).ok_or_else(gone)?;
+    let set = now.sets.iter().find(|(_, s)| s.members.contains(&own));
+    let (own_id, own) = set.ok_or_else(gone)?;
+    let after: HashMap<&str, _> = then.sets.iter().map(|(id, s)| (id.as_str(), s)).collect();
+    let kept = |id: &str, set: &TextureSet| {
+        after
+            .get(id)
+            .is_some_and(|s| s.members == set.members && s.shares == set.shares)
+    };
+    let others = now.sets.iter().filter(|(id, _)| id != own_id);
+    if let Some((id, _)) = others.into_iter().find(|(id, s)| !kept(id, s)) {
+        return Err(format!("{id} is another set already"));
+    }
+    let holds = |s: &TextureSet| s.members.iter().any(|m| own.members.contains(m));
+    let mut homes = then.sets.iter().filter(|(_, s)| holds(s));
+    let (home, _) = homes.next().ok_or_else(gone)?;
+    match homes.next() {
+        Some((b, _)) => Err(format!("its textures would be in two sets, {home} and {b}")),
+        None => Ok(home),
+    }
+}
+
 /// What picking a texture for one of the matches 2 to 8 does (`AppModel::match_pick`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum MatchPick {
@@ -98,9 +158,16 @@ pub enum MatchPick {
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static PICKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static TRIALS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-/// The picks this thread worked out (`AppModel::match_pick`).
+/// The picks this thread tried on the engine's grouping (`AppModel::match_pick`).
+#[cfg(feature = "test-hooks")]
+pub fn match_trials() -> u32 {
+    TRIALS.get()
+}
+
+/// The picks this thread worked out (`AppModel::match_name`).
 #[cfg(feature = "test-hooks")]
 pub fn match_picks() -> u32 {
     PICKS.get()
@@ -558,15 +625,21 @@ impl AppModel {
         self.input_name_plan_of(v, chosen)
     }
 
-    pub(crate) fn input_name_plan_of(
-        &self,
-        v: &SetView,
-        chosen: &str,
-    ) -> Result<InputNamePlan, String> {
-        self.plan_name(v, chosen).map_err(String::from)
+    fn input_name_plan_of(&self, v: &SetView, chosen: &str) -> Result<InputNamePlan, String> {
+        let rows = self.name_rows(v, chosen)?;
+        let names = names_of(&rows);
+        let (now, then) = self.regrouped_under(&names)?;
+        let retarget = self.auto_retarget(v, &names, &AutoIds::of(&now, &then));
+        Ok(InputNamePlan { rows, retarget })
     }
 
-    fn plan_name(&self, v: &SetView, chosen: &str) -> Result<InputNamePlan, NameRefusal> {
+    /// Why set `v` can't take the input name `chosen`.
+    pub(crate) fn input_name_refusal(&self, v: &SetView, chosen: &str) -> Option<String> {
+        self.name_rows(v, chosen).err().map(String::from)
+    }
+
+    /// The new name of each file of set `v` under the input name `chosen`.
+    fn name_rows(&self, v: &SetView, chosen: &str) -> Result<Vec<RenameRow>, NameRefusal> {
         let Some(SlotFill::Own { item: diffuse }) = v.slots.get(&SlotKind::Diffuse) else {
             return Err("the set has no diffuse of its own to name it by".into());
         };
@@ -647,9 +720,7 @@ impl AppModel {
         if rows.is_empty() {
             return Err(NameRefusal::Same);
         }
-        let names = rows.iter().map(|r| (r.key.as_str(), r.new.as_str()));
-        let retarget = self.auto_retarget(v, &names.collect());
-        Ok(InputNamePlan { rows, retarget })
+        Ok(rows)
     }
 
     /// Review M1: tell the user about each retarget `retarget_auto` will not do because the new id already has an
@@ -695,29 +766,70 @@ impl AppModel {
         moving
     }
 
-    /// The automatic set id of each of `names`, the names files are read under: the engine's own grouping of them.
-    // shortcut: only these files are grouped, so an `x_detail` that joins a set none of them is in keeps its own id;
-    // group every file when a set of details alone is renamed that way.
-    fn auto_ids(&self, names: &[String]) -> Vec<String> {
-        let mut files: Vec<_> = names.iter().map(|n| input_file(n)).collect();
-        engine::discover::canonicalise_outputs(&mut files, &self.suffix_aliases);
-        let mut ids = vec![String::new(); names.len()];
-        for set in engine::group::group_sets_with(&files, &self.suffix_aliases).0 {
-            for i in set.members {
-                ids[i] = fold_id(&set.key);
-            }
+    /// The sets the engine would make of the planned files with the aliases of `p` and the sets of `d`, where each set of
+    /// `moves` has its new id. It reads no disk.
+    fn regrouped(
+        &self,
+        p: Option<&ProjectDoc>,
+        d: Option<&SetsDoc>,
+        moves: &[(String, String)],
+    ) -> Result<Regrouped, String> {
+        let skeleton = self.session.as_ref().and_then(|s| s.skeleton());
+        let skeleton = skeleton.ok_or("the textures are not planned yet")?;
+        let new_id = |id: String| {
+            let to = moves.iter().find(|(from, _)| same_id(from, &id));
+            to.map_or(id, |(_, to)| to.clone())
+        };
+        let shaders = set_shaders(self).into_iter();
+        let shaders = shaders.map(|(id, s)| (new_id(id), s)).collect();
+        let inputs = p.map(|p| p.read_as_all()).unwrap_or_default();
+        skeleton
+            .regroup(&inputs, membership_edits(d), shaders)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The aliases once the files of `names` (item key, new name) are read under those names.
+    fn with_names(&self, names: &HashMap<&str, &str>) -> Option<ProjectDoc> {
+        let mut p = self.project.as_ref()?.inputs_copy();
+        for (key, new) in names {
+            let shared = self.shared_alias_keys(&p, key);
+            p.set_read_as_beside(key, (new != key).then_some(*new), &shared);
         }
-        ids
+        Some(p)
+    }
+
+    /// The sets as they are, and as they are once the files of `names` are read under those names.
+    fn regrouped_under(
+        &self,
+        names: &HashMap<&str, &str>,
+    ) -> Result<(Regrouped, Regrouped), String> {
+        let d = self.sets_doc.as_ref();
+        Ok((
+            self.regrouped(self.project.as_ref(), d, &[])?,
+            self.regrouped(self.with_names(names).as_ref(), d, &[])?,
+        ))
+    }
+
+    /// `auto_retarget` of every set.
+    pub(super) fn auto_retargets(&self, names: &HashMap<&str, &str>) -> Result<SetMoves, String> {
+        let (now, then) = self.regrouped_under(names)?;
+        let ids = AutoIds::of(&now, &then);
+        let all = views(self);
+        let moves = all
+            .iter()
+            .filter_map(|v| self.auto_retarget(v, names, &ids));
+        Ok(moves.collect())
     }
 
     /// The (old, new) automatic id of set `v` once the files of `names` (item key, new name) are read under those names.
     /// The set goes where its own diffuse does; with a diffuse moved in by hand, where the files that make the set go,
     /// and nowhere while one of them stays. `None` too for a set without a diffuse of its own and a created set, whose
     /// id is the user's.
-    pub(crate) fn auto_retarget(
+    fn auto_retarget(
         &self,
         v: &SetView,
         names: &HashMap<&str, &str>,
+        ids: &AutoIds,
     ) -> Option<(String, String)> {
         let Some(SlotFill::Own { item: diffuse }) = v.slots.get(&SlotKind::Diffuse) else {
             return None;
@@ -732,40 +844,26 @@ impl AppModel {
             own.renamed_from.clone()
         });
         let old = fold_id(renamed.as_deref().unwrap_or(&v.id));
-        let files: Vec<&String> = v.members.iter().filter(|k| !self.is_packed(k)).collect();
-        let now: Vec<String> = files
-            .iter()
-            .map(|k| {
-                self.read_as_of(k)
-                    .map_or_else(|| k.to_string(), |a| a.replace('\\', "/"))
-            })
-            .collect();
-        let then: Vec<String> = files
-            .iter()
-            .zip(&now)
-            .map(|(k, now)| {
-                names
-                    .get(k.as_str())
-                    .map_or_else(|| now.clone(), |n| n.to_string())
-            })
-            .collect();
-        let (now, then) = (self.auto_ids(&now), self.auto_ids(&then));
         let mut to = None;
-        for ((k, now), then) in files.iter().zip(&now).zip(&then) {
-            if *now != old {
+        for k in &v.members {
+            let id = |ids: &HashMap<&str, &str>| ids.get(k.as_str()).map(|id| fold_id(id));
+            let (Some(now), Some(then)) = (id(&ids.now), id(&ids.then)) else {
+                continue;
+            };
+            if now != old {
                 continue;
             }
-            if *k == diffuse {
+            if k == diffuse {
                 to = Some(then);
                 break;
             }
-            if *then == old {
+            if then == old {
                 to = Some(then);
             } else {
                 to = to.or(Some(then));
             }
         }
-        to.filter(|to| **to != old).map(|to| (old, to.clone()))
+        to.filter(|to| *to != old).map(|to| (old, to))
     }
 
     /// Why the set names can't change: they follow the aliases (AB1), so either file read-only refuses (#33).
@@ -806,78 +904,120 @@ impl AppModel {
         });
     }
 
-    /// What picking the known texture `path` for match `n` (2 to 8) of set `v` does. It writes nothing.
+    /// What picking the known texture `path` for match `n` (2 to 8) of set `v` does. It writes nothing, but groups every
+    /// planned file: for a click, not for a row on screen (`match_name`).
     pub fn match_pick(&self, v: &SetView, n: u8, path: &str) -> MatchPick {
-        #[cfg(feature = "test-hooks")]
-        PICKS.set(PICKS.get() + 1);
-        let Some(name) = name_without_suffix(path, n) else {
-            let why = if n == 5 {
-                "a cubemap doesn't name a set".into()
-            } else {
-                format!("its name doesn't end in {}", suffix_words(n))
-            };
-            return MatchPick::MatchOnly { why };
+        let (name, rows) = match self.named_pick(v, n, path) {
+            Ok(named) => named,
+            Err(pick) => return pick,
         };
-        let current = self
-            .input_name_parts_of(v)
-            .map(|(name, _)| name)
-            .unwrap_or_default();
-        let name = in_form_of(vec![name.into()], &current).remove(0);
-        let plan = match self.plan_name(v, &name) {
-            Ok(plan) => plan,
-            Err(NameRefusal::Same) => {
-                return MatchPick::Names {
-                    name: current,
-                    plan: None,
-                }
-            }
-            Err(NameRefusal::Refused(why)) => return MatchPick::Refused { why },
-        };
-        let taken = self
-            .new_id_taken(v, &plan)
-            .or_else(|| self.output_taken(v, n, path, &plan));
-        match taken {
-            Some(why) => MatchPick::Refused { why },
-            None => MatchPick::Names {
+        match self.try_pick(v, n, path, rows) {
+            Ok(plan) => MatchPick::Names {
                 name,
                 plan: Some(plan),
             },
+            Err(why) => MatchPick::Refused { why },
         }
     }
 
-    /// Why the new automatic id of `plan` is not free for set `v`: the engine would put both sets' files in one, or the set
-    /// would take another's settings.
-    fn new_id_taken(&self, v: &SetView, plan: &InputNamePlan) -> Option<String> {
-        let (_, to) = plan.retarget.as_ref()?;
-        let entries = self
-            .sets_doc
-            .as_ref()
-            .map(|d| d.entries())
-            .unwrap_or_default();
-        let stands = views(self).iter().any(|w| {
-            // A set the user named stands under the automatic id its files make.
-            let entry = entry_of(&entries, &w.id).filter(|e| !e.created);
-            let auto = entry.and_then(|e| e.renamed_from.as_deref());
-            w.id != v.id && !w.members.is_empty() && same_id(auto.unwrap_or(&w.id), to)
-        });
-        if stands {
-            return Some(format!("{to} is another set already"));
-        }
-        let holds = |id: &str| same_id(id, to);
-        entries
-            .iter()
-            .filter(|e| !same_id(&e.id, &v.id))
-            .any(|e| holds(&e.id) || e.renamed_from.as_deref().is_some_and(holds))
-            .then(|| format!("{to} already has settings of its own"))
+    /// The name `match_pick` gives the set as far as this set's own files tell, or what it does instead. Another set can
+    /// still be in the way.
+    pub fn match_name(&self, v: &SetView, n: u8, path: &str) -> Result<String, MatchPick> {
+        self.named_pick(v, n, path).map(|(name, _)| name)
     }
 
-    /// The output of set `v` that `plan`, with `path` picked for match `n`, would put where another set writes.
-    fn output_taken(&self, v: &SetView, n: u8, path: &str, plan: &InputNamePlan) -> Option<String> {
-        let diffuse = v.slots.get(&SlotKind::Diffuse).and_then(SlotFill::item)?;
-        let read = plan.rows.iter().find(|r| r.key == diffuse)?;
-        let value = picked_match(v, n, path);
-        let proposed = proposed_view(v, &format!("match{n}"), value, &read.new);
-        super::pbr_export::new_collision(self, &proposed)
+    fn named_pick(
+        &self,
+        v: &SetView,
+        n: u8,
+        path: &str,
+    ) -> Result<(String, Vec<RenameRow>), MatchPick> {
+        #[cfg(feature = "test-hooks")]
+        PICKS.set(PICKS.get() + 1);
+        let Some(name) = name_without_suffix(path, n) else {
+            let file = split_path(super::known_paths::strip_dds(path)).1;
+            let bare = |s: &&&str| s.eq_ignore_ascii_case(file);
+            let why = if n == 5 {
+                "a cubemap doesn't name a set".into()
+            } else if let Some(s) = slot_suffixes(n).iter().find(bare) {
+                format!("nothing is left of the name without {s}")
+            } else {
+                format!("its name doesn't end in {}", suffix_words(n))
+            };
+            return Err(MatchPick::MatchOnly { why });
+        };
+        let (current, tail) = self.input_name_parts_of(v).unwrap_or_default();
+        let name = in_form_of(vec![name.into()], &current).remove(0);
+        let rows = self.name_rows(v, &name).map_err(|e| match e {
+            NameRefusal::Same => MatchPick::Names {
+                name: current,
+                plan: None,
+            },
+            NameRefusal::Refused(why) => MatchPick::Refused { why },
+        })?;
+        // As the box reads it: `eave_d` is `eave` with the suffix of a diffuse.
+        let full = format!("{name}{tail}");
+        let tail = member_tail(split_path(&full).1, v.tails(), &self.suffix_aliases);
+        Ok((full[..full.len() - tail.len()].into(), rows))
+    }
+
+    /// The plan of the pick `path` for match `n` of set `v`, whose files take the names of `rows`; or what is in the way.
+    /// The pick is made on copies of the documents, and the engine's own grouping of every planned file must then
+    /// differ in this set's id alone.
+    fn try_pick(
+        &self,
+        v: &SetView,
+        n: u8,
+        path: &str,
+        rows: Vec<RenameRow>,
+    ) -> Result<InputNamePlan, String> {
+        #[cfg(feature = "test-hooks")]
+        TRIALS.set(TRIALS.get() + 1);
+        let diffuse = v.slots.get(&SlotKind::Diffuse).and_then(SlotFill::item);
+        let diffuse = diffuse.ok_or("the set has no diffuse")?;
+        let names = names_of(&rows);
+        let (now, auto) = self.regrouped_under(&names)?;
+        let ids = AutoIds::of(&now, &auto);
+        let retarget = self.auto_retarget(v, &names, &ids);
+        let id = |ids: &HashMap<&str, &str>| ids.get(diffuse).map(|id| id.to_string());
+        let made = id(&ids.then).filter(|to| id(&ids.now).as_ref() != Some(to));
+
+        let mut doc = self.sets_doc.as_ref().map(SetsDoc::copy);
+        let moves = match (&mut doc, &retarget) {
+            (Some(d), Some((from, to))) => d.retarget_auto(from, to),
+            _ => retarget.clone().into_iter().collect(),
+        };
+        let then = match retarget {
+            Some(_) => self.regrouped(self.with_names(&names).as_ref(), doc.as_ref(), &moves)?,
+            None => auto,
+        };
+        let id = in_the_way(&now, &then, diffuse)?;
+        if let Some(to) = made.filter(|to| self.other_settings(v, to)) {
+            return Err(format!("{to} already has settings of its own"));
+        }
+        let new_id = moves.iter().find(|(from, _)| same_id(from, &v.id));
+        let new_id = new_id.map_or(&v.id, |(_, to)| to);
+        if !same_id(id, new_id) {
+            return Err(format!("its settings would stay under {new_id}"));
+        }
+        if let Some(read) = rows.iter().find(|r| r.key == diffuse) {
+            let value = picked_match(v, n, path);
+            let proposed = proposed_view(v, &format!("match{n}"), value, &read.new);
+            let views = with_proposed(&views(self), &proposed, new_id, doc.as_ref());
+            if let Some(why) = super::pbr_export::new_collision(self, &v.id, &views) {
+                return Err(why);
+            }
+        }
+        Ok(InputNamePlan { rows, retarget })
+    }
+
+    /// Whether an entry other than set `v`'s is for the automatic id `id`.
+    fn other_settings(&self, v: &SetView, id: &str) -> bool {
+        let entries = self.sets_doc.as_ref().map(|d| d.entries());
+        entries.unwrap_or_default().iter().any(|e| {
+            let auto = e.renamed_from.as_deref();
+            !same_id(&e.id, &v.id) && (same_id(&e.id, id) || auto.is_some_and(|a| same_id(a, id)))
+        })
     }
 
     /// Pick the known texture `path` for match `n` (2 to 8) of set `set_id`, as `match_pick` says: one undo step, or the

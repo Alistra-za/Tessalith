@@ -64,10 +64,15 @@ pub(crate) struct KeyIndex(std::collections::HashMap<String, Vec<usize>>);
 
 impl KeyIndex {
     pub(crate) fn new(root: &Path, files: &[InputFile]) -> KeyIndex {
+        Self::of(files.iter().map(|f| project_rel(root, f)))
+    }
+
+    /// The index of files with these project-relative paths (`None`: no key names it).
+    pub(crate) fn of<S: AsRef<str>>(rels: impl Iterator<Item = Option<S>>) -> KeyIndex {
         let mut m: std::collections::HashMap<String, Vec<usize>> = Default::default();
-        for (i, f) in files.iter().enumerate() {
-            if let Some(r) = project_rel(root, f) {
-                let KeyForms { full, stem } = KeyForms::of(&r);
+        for (i, rel) in rels.enumerate() {
+            if let Some(r) = rel {
+                let KeyForms { full, stem } = KeyForms::of(r.as_ref());
                 for form in std::iter::once(full).chain(stem) {
                     m.entry(form).or_default().push(i);
                 }

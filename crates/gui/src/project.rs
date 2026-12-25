@@ -85,6 +85,15 @@ impl TomlFile {
         f
     }
 
+    /// `doc` to try an edit on: nothing asks whether it is saved, so its edits compare no text.
+    pub(crate) fn trial(doc: DocumentMut) -> TomlFile {
+        TomlFile {
+            doc,
+            held: true,
+            ..Default::default()
+        }
+    }
+
     /// Re-read the file, dropping unsaved edits.
     pub(crate) fn reload(&mut self) {
         self.dirty = false;
@@ -1930,6 +1939,17 @@ impl ProjectDoc {
         let first = aliases.clone().next()?;
         let used = aliases.find(|a| !engine::discover::read_as_refused(a, key));
         Some(used.unwrap_or(first).clone())
+    }
+
+    /// The `[inputs]` alone, to try names on.
+    pub(crate) fn inputs_copy(&self) -> ProjectDoc {
+        let mut doc = DocumentMut::new();
+        if let Some(inputs) = self.f.doc.get("inputs") {
+            doc.insert("inputs", inputs.clone());
+        }
+        let mut p = Self::from_snapshot("").expect("no text is TOML");
+        p.f = TomlFile::trial(doc);
+        p
     }
 
     /// Every `[inputs]` alias, by the key as written: the table the engine validates all at once.

@@ -657,38 +657,40 @@ fn mirrored_outputs<'a>(
         .collect()
 }
 
-/// Why `proposed`, a set as an edit would make it, can't be: another set or texture already writes one of its explicit
-/// outputs. A path the set shares today doesn't count, and an output that follows a file's name is `plan_rename`'s to
-/// check.
+/// Who writes to each path: the set or the texture without a path of its own, and the output.
+fn writers(m: &AppModel, views: &[SetView]) -> BTreeMap<String, Vec<(String, OutputKey)>> {
+    let explicit = explicit_outputs(m, views);
+    let mirrored = mirrored_outputs(m, views, &explicit);
+    let mut out: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (owner, k, p) in explicit {
+        out.entry(path_lower(&p)).or_default().push((owner, k));
+    }
+    for (it, at) in mirrored {
+        let k = OutputKey::File(it.key.clone());
+        out.entry(at).or_default().push((it.key.clone(), k));
+    }
+    out
+}
+
+/// Why `then`, the views as an edit of set `id` would leave them, can't be: two outputs would share a path they don't
+/// share today. An output of `id` that follows a file's name is `plan_rename`'s to check.
 // shortcut: a pack of a set that writes no PGPatcher prefix has no explicit output, so its new name is not checked; name
 // it as the engine would if a refusal is missed there (Export still blocks the clash).
-pub(super) fn new_collision(m: &AppModel, proposed: &SetView) -> Option<String> {
-    let now = set_views(m);
-    let then: Vec<SetView> = now
-        .iter()
-        .map(|v| if v.id == proposed.id { proposed } else { v }.clone())
-        .collect();
-    let explicit = explicit_outputs(m, &now);
-    let mut held = BTreeSet::new();
-    let mut taken: BTreeMap<String, &str> = BTreeMap::new();
-    for (owner, _, p) in &explicit {
-        if *owner == proposed.id {
-            held.insert(path_lower(p));
-        } else {
-            taken.entry(path_lower(p)).or_insert(owner);
+pub(super) fn new_collision(m: &AppModel, id: &str, then: &[SetView]) -> Option<String> {
+    let now = writers(m, &set_views(m));
+    let own = then.iter().find(|v| v.id == id).map(|v| &v.members);
+    writers(m, then).into_iter().find_map(|(path, mut w)| {
+        w.retain(|(who, _)| !own.is_some_and(|own| own.contains(who)));
+        let old = now.get(&path).map_or(&[][..], Vec::as_slice);
+        if w.len() < 2 || w.iter().all(|(_, k)| old.iter().any(|(_, o)| o == k)) {
+            return None;
         }
-    }
-    for (it, at) in mirrored_outputs(m, &now, &explicit) {
-        if !proposed.members.contains(&it.key) {
-            taken.entry(at).or_insert(&it.key);
-        }
-    }
-    let later = explicit_outputs(m, &then);
-    let named = later.iter().filter(|(owner, ..)| *owner == proposed.id);
-    named
-        .map(|(_, _, p)| path_lower(p))
-        .filter(|p| !held.contains(p))
-        .find_map(|p| Some(format!("{} already writes {p}", taken.get(&p)?)))
+        let there = w.iter().find(|x| x.0 != id && old.contains(x));
+        Some(match there {
+            Some((who, _)) => format!("{who} already writes {path}"),
+            None => format!("{} and {} would both write {path}", w[0].0, w[1].0),
+        })
+    })
 }
 
 /// Two outputs on one path. Owned outputs are compared before `engine_inputs` drops the second, so the engine never

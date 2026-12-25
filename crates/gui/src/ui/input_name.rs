@@ -196,7 +196,7 @@ fn same(a: &str, b: &str) -> bool {
     fold_path(a) == fold_path(b)
 }
 
-/// Why `text` cannot be the set's input name (`None` when it can, or is the current name). `input_name_plan` is
+/// Why `text` cannot be the set's input name (`None` when it can, or is the current name). `input_name_refusal` is
 /// cached per (text, items_rev): the box asks every frame while it holds a changed name.
 fn plan_error(
     ui: &egui::Ui,
@@ -217,7 +217,7 @@ fn plan_error(
             return e;
         }
     }
-    let e = model.input_name_plan_of(v, text).err();
+    let e = model.input_name_refusal(v, text);
     ui.data_mut(|d| d.insert_temp::<Cached>(key, (text.to_string(), rev, e.clone())));
     e
 }
@@ -238,16 +238,24 @@ pub(super) fn match_textures(model: &AppModel, slot: Option<u8>) -> Vec<String> 
     l
 }
 
-/// What picking `path` for match `n` of set `v` does, in one sentence. Worked out once per change of what it reads: it
-/// plans a rename.
-fn pick_says(ui: &egui::Ui, model: &AppModel, v: &SetView, n: u8, path: &str) -> Arc<str> {
-    let id = egui::Id::unique("match-pick-says");
+/// The key of `pick_says`: everything it reads.
+fn pick_key(model: &AppModel, v: &SetView, n: u8, path: &str) -> u64 {
     let docs = (
         model.project.as_ref().map(|p| p.rev()),
         model.sets_doc.as_ref().map(|d| d.rev()),
     );
     let revs = (model.items_rev(), model.evidence_rev, docs);
-    let key = cache_key((model.folder_epoch, &v.id, n, path, revs));
+    cache_key((model.folder_epoch, &v.id, n, path, revs))
+}
+
+fn pick_says_id() -> egui::Id {
+    egui::Id::unique("match-pick-says")
+}
+
+/// What picking `path` for match `n` of set `v` does, in one sentence, worked out once per change of what it reads.
+/// Whether another set is in the way takes a trial on every planned file, so only a click finds that (`pick_refused`).
+fn pick_says(ui: &egui::Ui, model: &AppModel, v: &SetView, n: u8, path: &str) -> Arc<str> {
+    let (id, key) = (pick_says_id(), pick_key(model, v, n, path));
     if let Some((k, says)) = ui.data(|d| d.get_temp::<(u64, Arc<str>)>(id)) {
         if k == key {
             return says;
@@ -264,22 +272,27 @@ fn pick_says(ui: &egui::Ui, model: &AppModel, v: &SetView, n: u8, path: &str) ->
             name
         }
     };
-    let says: Arc<str> = match model.match_pick(v, n, path) {
-        MatchPick::Names {
-            name,
-            plan: Some(_),
-        } => {
-            format!("Sets Match {n} and names this set {}.", short(name))
-        }
-        MatchPick::Names { name, plan: None } => {
+    let says: Arc<str> = match model.match_name(v, n, path) {
+        Ok(name) => format!("Sets Match {n} and names this set {}.", short(name)),
+        Err(MatchPick::Names { name, .. }) => {
             format!("Sets Match {n}. This set is already named {}.", short(name))
         }
-        MatchPick::MatchOnly { why } => format!("Sets only Match {n}: {why}."),
-        MatchPick::Refused { why } => format!("Changes nothing: {why}."),
+        Err(MatchPick::MatchOnly { why }) => format!("Sets only Match {n}: {why}."),
+        Err(MatchPick::Refused { why }) => refusal(&why),
     }
     .into();
     ui.data_mut(|d| d.insert_temp(id, (key, says.clone())));
     says
+}
+
+fn refusal(why: &str) -> String {
+    format!("Changes nothing: {why}.")
+}
+
+/// The pick was refused for `why`: from now on `pick_says` says so.
+fn pick_refused(ui: &egui::Ui, key: u64, why: &str) {
+    let says: Arc<str> = refusal(why).into();
+    ui.data_mut(|d| d.insert_temp(pick_says_id(), (key, says)));
 }
 
 /// The + after the ▾ list, where `offers_add`: a menu of the slots that have no match. A pick adds the match and puts the
@@ -913,7 +926,12 @@ pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bo
                         let p = in_form_of(vec![p], &current).remove(0);
                         model.set_input_name(&v.id, &p)
                     } else {
-                        model.pick_match(&v.id, slot, &p)
+                        let key = pick_key(model, v, slot, &p);
+                        let done = model.pick_match(&v.id, slot, &p);
+                        if let Err(why) = &done {
+                            pick_refused(ui, key, why);
+                        }
+                        done
                     };
                     match done {
                         Ok(()) => {

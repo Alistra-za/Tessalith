@@ -6,7 +6,7 @@ use egui_kittest::Harness;
 use engine::config::Subtype;
 use sdc_gui::model::input_name::MatchPick;
 use sdc_gui::model::pbr_export::json_entries;
-use sdc_gui::model::sets::{free_slots, views, DropChoice, DropOutcome, SetView};
+use sdc_gui::model::sets::{free_slots, views, DropChoice, DropOutcome, SetView, SlotKind};
 use sdc_gui::model::{AppModel, Selection, SetTarget};
 use sdc_gui::pgp::writer::{document, entry_node, to_text};
 use sdc_gui::sets_doc::TxstMap;
@@ -1959,14 +1959,15 @@ fn a_normal_pick_sets_the_match_and_the_name_in_one_step() {
 }
 
 /// The reasons the list gives, none of which may show after a pick that sets the match.
-const REASONS: [&str; 3] = [
+const REASONS: [&str; 4] = [
+    "nothing is left of the name",
     "the set already has this name",
     "a cubemap doesn't name a set",
     "its name doesn't end in",
 ];
 
 /// Picks that set the match alone: the slot, the path, what is stored, and what the list says before.
-const MATCH_ONLY: [(u8, &str, &str, &str); 5] = [
+const MATCH_ONLY: [(u8, &str, &str, &str); 6] = [
     (
         5,
         "textures/arch/eave_e",
@@ -1984,6 +1985,12 @@ const MATCH_ONLY: [(u8, &str, &str, &str); 5] = [
         "textures/arch/eave_g",
         r"textures\arch\eave_g",
         "Sets only Match 2: its name doesn't end in _msn or _n.",
+    ),
+    (
+        2,
+        "textures/arch/_n",
+        r"textures\arch\_n",
+        "Sets only Match 2: nothing is left of the name without _n.",
     ),
     (
         2,
@@ -2027,6 +2034,15 @@ fn a_pick_that_cant_name_the_set_sets_only_the_match() {
     }
 }
 
+/// The reasons of `refusals` that the set's own files give, which the list says before the click. Any other set or output
+/// in the way is found by the click.
+const FORETOLD: [&str; 4] = [
+    "arch/rock.png: arch/wall.png already has this name",
+    "pick a path under textures/arch/: the project folder is read from there",
+    "arch/rock_n.png: skipped (locked)",
+    "arch/brick.png: arch/wall.png already writes arch/eave.dds",
+];
+
 /// A project, the set that picks, the slot, the path, and the reason.
 type Refusal = (
     fn(&Path) -> AppModel,
@@ -2068,7 +2084,72 @@ fn beside_settings_for_eave(dir: &Path) -> AppModel {
     m
 }
 
-fn refusals() -> [Refusal; 13] {
+/// `arch/wall` stands under the hand name `arch/eave`, and `arch/rock.png` is in a set the user made.
+fn a_made_set_beside_a_hand_named_one(dir: &Path) -> AppModel {
+    let mut m = with_rock(dir, "rock.png", &[]);
+    m.rename_set("arch/wall", EAVE).unwrap();
+    idle(&mut m);
+    make_a_set(&mut m);
+    m
+}
+
+/// Moves `arch/rock.png` into a set of its own, `MADE`.
+fn make_a_set(m: &mut AppModel) {
+    let id = m.drop_new_set("arch/rock.png").unwrap();
+    if id != MADE {
+        m.rename_set(&id, MADE).unwrap();
+    }
+    idle(m);
+    let v = view(m, MADE);
+    assert!(v.created && v.pbr, "premise: {v:?}");
+    assert_eq!(v.members, ["arch/rock.png"], "premise");
+}
+
+const MADE: &str = "arch/made";
+
+/// An undecided texture alone in its set has no card.
+fn beside_a_set_without_a_card(dir: &Path) -> AppModel {
+    let at = dir.join("textures/arch");
+    std::fs::create_dir_all(&at).unwrap();
+    flat_png(&at, "iron_ore.png", [90, 60, 40]);
+    let m = with_rock(dir, "rock_d.png", &[]);
+    let id = "arch/iron_ore";
+    assert!(views(&m).iter().all(|v| v.id != id), "premise");
+    assert!(m.sets.iter().any(|s| s.key.ends_with(id)), "premise");
+    m
+}
+
+/// `arch/rock` borrows the normal of `arch/leaf`, which writes it as the first of the two, and `arch/tile` writes its own
+/// to a record's `textures/pbr/arch/ash_n.dds`.
+fn a_borrowed_normal(dir: &Path) -> AppModel {
+    let files = [
+        ("rock.png", [120, 90, 60], Subtype::PbrAlbedo),
+        ("leaf.png", [60, 120, 60], Subtype::PbrAlbedo),
+        ("tile_n.png", [128, 128, 255], Subtype::PbrNormal),
+    ];
+    let mut m = no_albedo_pair_with(dir, &files);
+    assert_eq!(
+        m.drop_choice("arch/leaf_n.png", ARCH, DropChoice::Share),
+        DropOutcome::Joined
+    );
+    let slots = [(2, "textures/pbr/arch/ash_n.dds".to_string())].into();
+    let tile = TxstMap {
+        plugin: "a.esp".into(),
+        formid: "000800".into(),
+        edid: "Tile".into(),
+        slots,
+        base: None,
+    };
+    m.map_record("arch/tile", tile).unwrap();
+    idle(&mut m);
+    let owns = |id: &str| view(&m, id).owns.contains(&SlotKind::Normal);
+    assert!(owns("arch/leaf") && !owns(ARCH), "premise");
+    let clashes = sdc_gui::model::pbr_export::path_collisions(&m);
+    assert!(clashes.is_empty(), "premise: {clashes:?}");
+    m
+}
+
+fn refusals() -> [Refusal; 20] {
     const OTHER_SET: &str = "arch/eave is another set already";
     const SETTINGS: &str = "arch/eave already has settings of its own";
     [
@@ -2109,7 +2190,7 @@ fn refusals() -> [Refusal; 13] {
             ARCH,
             2,
             EAVE_N,
-            OTHER_SET,
+            "arch/lamp is another set already",
         ),
         (beside_settings_for_eave, ARCH, 2, EAVE_N, SETTINGS),
         (
@@ -2223,6 +2304,64 @@ fn refusals() -> [Refusal; 13] {
             EAVE_N,
             "arch/wall already writes textures/pbr/arch/eave.dds",
         ),
+        // The engine puts `eave_detail` into the set `eave`.
+        (
+            beside_a_glow_map,
+            ARCH,
+            2,
+            "textures/arch/eave_detail_n",
+            OTHER_SET,
+        ),
+        // The diffuse `eave_d` makes the set `eave`, the normal `eave_d_n` the set `eave_d`.
+        (
+            |d| {
+                let glow = [("eave_d_g.png", [200, 90, 20], Subtype::PbrEmissive)];
+                with_rock(d, "rock.png", &glow)
+            },
+            ARCH,
+            2,
+            "textures/arch/eave_d_n",
+            "arch/eave_d is another set already",
+        ),
+        (
+            |d| with_rock(d, "rock.png", &[]),
+            ARCH,
+            2,
+            "textures/arch/eave_d_n",
+            "its textures would be in two sets, arch/eave and arch/eave_d",
+        ),
+        (
+            a_made_set_beside_a_hand_named_one,
+            MADE,
+            2,
+            EAVE_N,
+            OTHER_SET,
+        ),
+        (
+            |d| {
+                let mut m = beside_settings_for_eave(d);
+                make_a_set(&mut m);
+                m
+            },
+            MADE,
+            2,
+            EAVE_N,
+            SETTINGS,
+        ),
+        (
+            beside_a_set_without_a_card,
+            ARCH,
+            2,
+            "textures/arch/iron_ore_n",
+            "arch/iron_ore is another set already",
+        ),
+        (
+            a_borrowed_normal,
+            ARCH,
+            3,
+            "textures/arch/ash_g",
+            "arch/tile already writes textures/pbr/arch/ash_n.dds",
+        ),
     ]
 }
 
@@ -2247,6 +2386,44 @@ fn a_refused_pick_changes_nothing_and_says_why() {
             h.state().0.match_pick(&view(&h.state().0, id), n, path)
         );
     }
+}
+
+/// A set goes where the engine puts its files: with a landscape path `eave_detail` is a map of the set `eave`.
+#[test]
+fn a_pick_takes_the_id_the_engine_makes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_rock(d.path(), "rock.png", &[]);
+    let path = "textures/landscape/eave_detail_n";
+    known(&mut m, &[(path, 1)]);
+    let mut h = harness(m, ARCH);
+    pick_listed(&mut h, path);
+    let m = &h.state().0;
+    let to = "landscape/eave";
+    let v = view(m, to);
+    assert_eq!(v.members, ["arch/rock.png", "arch/rock_n.png"]);
+    assert_eq!(
+        v.settings.get("match2"),
+        Some(&json!(r"textures\landscape\eave_detail_n"))
+    );
+    assert_eq!(selected(m).as_deref(), Some(to));
+    assert!(views(m).iter().all(|v| !v.members.is_empty()));
+}
+
+/// The list and the box name the set alike: `eave_d` is the texture `eave` with its suffix.
+#[test]
+fn a_pick_foretells_the_name_in_the_box() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair_with(d.path(), &[("rock.png", [120, 90, 60], Subtype::PbrAlbedo)]);
+    let path = "textures/arch/eave_d_n";
+    known(&mut m, &[(path, 1)]);
+    let mut h = harness(m, ARCH);
+    let m = &h.state().0;
+    let MatchPick::Names { name, .. } = m.match_pick(&view(m, ARCH), 2, path) else {
+        panic!("premise")
+    };
+    pick_listed(&mut h, path);
+    let m = &h.state().0;
+    assert_eq!(m.input_name_of(EAVE), Some(name));
 }
 
 /// Only what the pick brings about refuses it: not the set's own hand name, nor an output it shares with another set
@@ -2456,7 +2633,16 @@ fn a_pick_that_names_nothing_has_a_reason() {
             "textures/arch/eave",
             "its name doesn't end in _em, _envmask, _m or _rmaos",
         ),
-        (2, "textures/arch/_n", "its name doesn't end in _msn or _n"),
+        (
+            2,
+            "textures/arch/_n",
+            "nothing is left of the name without _n",
+        ),
+        (
+            2,
+            "textures/arch/_MSN.dds",
+            "nothing is left of the name without _msn",
+        ),
     ] {
         let why = why.to_string();
         assert_eq!(m.match_pick(&v, n, path), MatchPick::MatchOnly { why });
@@ -2581,6 +2767,7 @@ fn the_list_says_what_a_pick_does_before_it() {
         assert_eq!(documents(&h).0, toml, "{path}: the name");
     }
 
+    let mut early = vec![];
     for (project, id, n, path, why) in refusals() {
         let d = tempfile::tempdir().unwrap();
         let mut m = project(d.path());
@@ -2588,11 +2775,42 @@ fn the_list_says_what_a_pick_does_before_it() {
         let mut h = harness(m, id);
         menu_to(&mut h, id, n);
         let docs = documents(&h);
-        foretold(&mut h, n, path, &format!("Changes nothing: {why}."));
+        let refused = format!("Changes nothing: {why}.");
+        if FORETOLD.contains(&why) {
+            foretold(&mut h, n, path, &refused);
+            early.push(why);
+        } else {
+            open_list(&mut h);
+        }
         click_row(&mut h, path);
         assert_eq!(documents(&h), docs, "{why}");
         assert!(h.query_by_label(why).is_some(), "{why}");
+        says(&h, path, &refused);
     }
+    assert_eq!(early, FORETOLD);
+}
+
+/// The trial of a pick groups every planned file, so it waits for the click.
+#[test]
+fn a_pick_is_tried_once_per_click() {
+    use sdc_gui::model::input_name::match_trials;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = beside_a_glow_map(d.path());
+    known(&mut m, &[(EAVE_N, 1), ("textures/arch/lid_n", 1)]);
+    let mut h = harness(m, ARCH);
+    let before = match_trials();
+    open_list(&mut h);
+    for path in [EAVE_N, "textures/arch/lid_n"] {
+        let at = row_rect(&h, path).center();
+        point_at(&mut h, at);
+        tab_to(&mut h, path);
+    }
+    assert_eq!(match_trials(), before);
+    click_row(&mut h, EAVE_N);
+    assert_eq!(match_trials(), before + 1, "refused");
+    click_row(&mut h, "textures/arch/lid_n");
+    assert_eq!(match_trials(), before + 2, "done");
+    assert!(!list_open(&h));
 }
 
 /// The line is about the row the pick would take: the pointer rests on one while Tab goes to the other, and back.
@@ -2673,11 +2891,6 @@ fn the_list_line_never_moves_the_rows() {
     let long = "x".repeat(200);
     let d = tempfile::tempdir().unwrap();
     let mut m = with_rock(d.path(), "rock.png", &[]);
-    let read = format!("arch/{long}_rmaos.png");
-    m.edit_docs("t", None, true, |p, _| {
-        p.set_read_as("arch/leaf_rmaos.png", Some(&read));
-    });
-    idle(&mut m);
     let path = format!("textures/arch/{long}_n");
     known(&mut m, &[(EAVE_N, 1), (&path, 1)]);
     let mut h = harness(m, ARCH);
@@ -2686,7 +2899,7 @@ fn the_list_line_never_moves_the_rows() {
     let still = tops(&h);
     let at = row_rect(&h, &path).left_center() + egui::vec2(20.0, 0.0);
     point_at(&mut h, at);
-    let said = format!("Changes nothing: arch/{long} is another set already.");
+    let said = format!("Sets Match 2 and names this set arch\\{long}.");
     says(&h, &path, &said);
     assert_eq!(tops(&h), still);
     let filter = h.get_by_role_and_label(Role::TextInput, "Filter paths");

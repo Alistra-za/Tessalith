@@ -2186,6 +2186,29 @@ pub(super) fn proposed_view(v: &SetView, key: &str, value: Option<Value>, read: 
     v
 }
 
+/// `views` with `proposed` in the place of its set, in the order the next plan gives them: there it has the id `new_id`,
+/// which `doc` has already. The view keeps the id of the documents as they are.
+pub(super) fn with_proposed(
+    views: &[SetView],
+    proposed: &SetView,
+    new_id: &str,
+    doc: Option<&SetsDoc>,
+) -> Vec<SetView> {
+    let mut then = views.to_vec();
+    if let Some(v) = then.iter_mut().find(|v| v.id == proposed.id) {
+        *v = proposed.clone();
+        v.id = new_id.into();
+    }
+    sort_by_saved_order(&mut then, &doc.map(|d| d.order()).unwrap_or_default());
+    if let Some(d) = doc {
+        super::set_groups::pull_groups(&mut then, &d.groups());
+    }
+    if let Some(v) = then.iter_mut().find(|v| v.id == new_id) {
+        v.id.clone_from(&proposed.id);
+    }
+    then
+}
+
 /// PBR, derived match, prefix.
 fn finish_view(m: &AppModel, v: &mut SetView) {
     let diffuse = match v.slots.get(&SlotKind::Diffuse) {
@@ -2444,8 +2467,8 @@ pub fn engine_inputs(m: &AppModel) -> (Vec<SetEdit>, BTreeMap<OutputKey, PathBuf
 }
 
 /// Membership edits in the order the engine applies them.
-fn membership_edits(m: &AppModel) -> Vec<SetEdit> {
-    let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+pub(super) fn membership_edits(doc: Option<&SetsDoc>) -> Vec<SetEdit> {
+    let entries = doc.map(|d| d.entries()).unwrap_or_default();
     let mut edits = vec![];
     for e in entries.iter().filter(|e| e.created) {
         edits.push(SetEdit::Create { set: e.id.clone() });
@@ -2472,7 +2495,7 @@ fn membership_edits(m: &AppModel) -> Vec<SetEdit> {
         }
     }
     // Note HF1: the no-set files, last, so each leaves the set the other edits put it in.
-    if let Some(d) = &m.sets_doc {
+    if let Some(d) = doc {
         edits.extend(d.no_set().into_iter().map(|file| SetEdit::NoSet { file }));
     }
     // Note HH: shares after that, so each names its set in its final shape.
@@ -2495,7 +2518,7 @@ pub(super) fn plan_outputs(
 ) -> (Vec<SetEdit>, BTreeMap<OutputKey, PathBuf>) {
     #[cfg(feature = "test-hooks")]
     ENGINE_INPUT_BUILDS.with(|c| c.set(c.get() + 1));
-    let edits = membership_edits(m);
+    let edits = membership_edits(m.sets_doc.as_ref());
     let mut paths = BTreeMap::new();
     // F3b D2: a set's `output_name` on any target; on CS a PBR set's prefix names its outputs instead.
     let mut named = output_name_paths(m, views);
@@ -4212,7 +4235,7 @@ impl AppModel {
             return Ok(BorrowOutcome::Refused(self.sets_refusal()));
         }
         self.landed_wait()?;
-        if membership_edits(self) != self.landed_membership {
+        if membership_edits(self.sets_doc.as_ref()) != self.landed_membership {
             // No plan of these sets is out, so the next try needs this one.
             self.replan();
             self.landed_wait()?;

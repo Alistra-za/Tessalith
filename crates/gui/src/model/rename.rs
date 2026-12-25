@@ -9,6 +9,7 @@ use super::sets::{
 use super::txst_map::record_entries;
 use super::{AppModel, Dialog};
 use crate::pgp::prefix::{check_file_name, prefix_of};
+use crate::project::ProjectDoc;
 use engine::discover::{canonicalise_outputs, InputFile, InputKind};
 use engine::sets::{fold_id, OutputKey};
 use regex::Regex;
@@ -195,7 +196,7 @@ pub(super) fn lower(p: &str) -> String {
 }
 
 /// A file read as `rel`, for the engine's own naming rules.
-pub(super) fn input_file(rel: &str) -> InputFile {
+fn input_file(rel: &str) -> InputFile {
     InputFile {
         path: PathBuf::from(rel),
         rel: PathBuf::from(rel),
@@ -823,13 +824,16 @@ impl AppModel {
             }
         };
         // AB1: each set whose own diffuse is renamed takes its sdc-project.toml entry to its new automatic id.
-        let retargets: Vec<(String, String)> = match d.mode {
+        let retargets = match d.mode {
             RenameMode::Inputs => {
                 let names = rows.iter().map(|r| (r.key.as_str(), r.new.as_str()));
-                let names = names.collect();
-                let all = views(self);
-                let moves = all.iter().filter_map(|v| self.auto_retarget(v, &names));
-                moves.collect()
+                match self.auto_retargets(&names.collect()) {
+                    Ok(moves) => moves,
+                    Err(why) => {
+                        self.status_line = format!("Nothing was renamed: {why}");
+                        return false;
+                    }
+                }
             }
             RenameMode::Outputs => vec![],
         };
@@ -858,11 +862,8 @@ impl AppModel {
         })
     }
 
-    /// Write texture `key`'s `[inputs]` alias, or remove it, without touching one another texture uses (Note NW3).
-    pub(crate) fn set_input_alias(&mut self, label: &str, key: &str, alias: Option<&str>) {
-        let Some(p) = self.project.as_ref() else {
-            return;
-        };
+    /// The `[inputs]` keys of `p` that name texture `key` without giving its alias, and name another texture too.
+    pub(super) fn shared_alias_keys(&self, p: &ProjectDoc, key: &str) -> Vec<String> {
         // Most files have one key, the one in use: then no texture is compared.
         let mut shared = p.spare_read_as_keys(key);
         shared.retain(|k| {
@@ -872,6 +873,15 @@ impl AppModel {
                     && engine::overrides::path_key_matches(k, &i.key)
             })
         });
+        shared
+    }
+
+    /// Write texture `key`'s `[inputs]` alias, or remove it, without touching one another texture uses (Note NW3).
+    pub(crate) fn set_input_alias(&mut self, label: &str, key: &str, alias: Option<&str>) {
+        let Some(p) = self.project.as_ref() else {
+            return;
+        };
+        let shared = self.shared_alias_keys(p, key);
         self.edit_docs(label, None, true, |p, _| {
             p.set_read_as_beside(key, alias, &shared)
         });
@@ -911,10 +921,13 @@ impl AppModel {
         let n = keys.len();
         let label = format!("Clear {n} input alias{}", if n == 1 { "" } else { "es" });
         let names = keys.iter().map(|k| (k.as_str(), k.as_str())).collect();
-        let retargets: Vec<(String, String)> = views(self)
-            .iter()
-            .filter_map(|v| self.auto_retarget(v, &names))
-            .collect();
+        let retargets = match self.auto_retargets(&names) {
+            Ok(moves) => moves,
+            Err(why) => {
+                self.status_line = format!("The alias was not cleared: {why}");
+                return false;
+            }
+        };
         let moves = self.id_moves(&retargets);
         let retargets = self.split_kept_entries(retargets);
         self.rename_edit(&label, moves, |m| {
