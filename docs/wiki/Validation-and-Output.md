@@ -89,14 +89,14 @@ In the GUI, **Re-encode every output** encodes every recorded output again: [Rev
 
 To overwrite some of them anyway:
 - In the GUI, tick them in the **Not written** list of the **Files** tab and click **Overwrite**: [Review and Export](GUI-Review-and-Export.md#not-written). A kept cube marker has its own **Overwrite** button in the marker dialog.
-- On the command line, `sdc convert` runs again with `--overwrite-foreign`. `sdc cubemap-marker`, `sdc presets schema`, `sdc uv` and `sdc dilate` take `--overwrite`: [CLI reference](CLI-Reference.md#not-written).
+- On the command line, `sdc convert` runs again with `--overwrite-foreign`. `sdc cubemap-marker`, `sdc presets schema`, `sdc uv`, `sdc dilate` and `sdc png` take `--overwrite`: [CLI reference](CLI-Reference.md#not-written).
 
 A file is Tessalith's only when its bytes are the ones Tessalith recorded writing there: the SHA-256 in the output's manifest record, or in `_sdc\generated.json` for a JSON file. <!-- D:LY1,LY3 -->
 - The same bytes already there are kept and recorded; nothing is written. With `--on-existing if-changed` (the default), a DDS with no record is listed even when its bytes match, and the next run lists it again until you overwrite it.
 - A record from Tessalith 3.2.0 or earlier has no hash. It counts while the file's size and modified time still match it, so an older project exports as before. <!-- D:LY2 -->
 - A link (symbolic link or junction) at an output path is your setup, and Tessalith never replaces it. <!-- D:LY1 -->
 
-The rule covers every file an export writes: DDS outputs, Also copies, the cube marker, every JSON Tessalith exports (PGPatcher, Community Shaders PBR, complex material, skin, XPMF, hair), borrowed-slot copies, `_sdc\generated.json`, schema files, and the images of `sdc uv` and `sdc dilate`. The files you edit or pick stay off the list: `sdc.toml` and `sdc-project.toml` keep their own "changed on disk" question, a preset's **Save** asks in the Presets window, `gui.toml` takes in another program's edits before it saves, and **Save report…** writes where its Save dialog confirmed. <!-- D:LY11,LY12 -->
+The rule covers every file an export writes: DDS outputs, Also copies, the cube marker, every JSON Tessalith exports (PGPatcher, Community Shaders PBR, complex material, skin, XPMF, hair), borrowed-slot copies, `_sdc\generated.json`, schema files, and the images of `sdc uv`, `sdc dilate` and `sdc png`. The files you edit or pick stay off the list: `sdc.toml` and `sdc-project.toml` keep their own "changed on disk" question, a preset's **Save** asks in the Presets window, `gui.toml` takes in another program's edits before it saves, and **Save report…** writes where its Save dialog confirmed. <!-- D:LY11,LY12 -->
 
 A DDS left alone is also reported as `OUT-UNKNOWN-EXISTING` (no record) or `OUT-CHANGED-EXISTING` (a record, other bytes) ([codes](Diagnostic-Codes.md)). The reasons: <!-- D:LY6 -->
 

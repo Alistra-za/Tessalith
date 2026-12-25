@@ -56,9 +56,18 @@
   - An `sdc.toml` that isn't valid TOML, or that has a newer schema version, stops planning until it is repaired. The GUI used to plan the folder with default settings.
   - A preset that was refused for such a setting now loads, and its suffix aliases count. Files with those suffixes can get another type and output name than before.
   - An edit of a project leaves other settings that can't be used as they are, with their comments, or says which one is in the way.
+- A preset can set the defaults of all colour, normal or data maps, in `[categories.color]`, `[categories.normal]` and `[categories.data]`. They come after `[defaults]` and before `[subtypes]`, and take the same settings as a type.
+  - **A preset's `[defaults]` no longer takes `mips`.** An older preset that has it still loads, without that one setting, and a message says so. Move it to the categories you want it for. `[defaults] mips` in `sdc.toml` works as before.
+  - A mip filter from a preset never blocks a texture: one that can't use it gets box, with a message. It used to be an error when the preset set the filter for a type or in a rule.
+  - The preset editor has a row for each: **All colour maps**, **All normal maps** and **All data maps**, with their mipmap settings. It also lists what it can't use in a preset, with the reason. **Reset preset** clears these rows too.
+  - `cs-max` sets Kaiser for colour maps only. The files are the same, and normal and data maps no longer say that their filter was ignored.
+- `mips` or `mips.alpha_filter` written as a list, such as `alpha_filter = ["tent"]`, now counts like the same settings by name, so a project or preset that has one can get other files. Before, a file's `mips` list was skipped with a message, and an `alpha_filter` list was ignored without one.
 - The bottom panel has one height for all its tabs, so it no longer jumps when you switch between Problems, Review, Messages and Files. A height you drag it to is kept after a restart.
 - **Show in Explorer** now selects a file whose path has a space. It opened Documents instead.
 - Files listed under **Not written** can be chosen for **Overwrite** while the export still runs. They are overwritten when it has ended, or not at all if it is cancelled, fails or the project changes; Messages says so then. **Undo** takes the choice back.
+- New `sdc png <PATTERN>...` writes the picture in a DDS as a PNG, to check a finished texture by eye. `--channels split` writes one grey image per channel, `--mip N` another level. BC6H and float formats become an EXR with their real values, or with `--clip` a PNG. A cubemap is one strip of six faces. The images go to a `png` folder beside each DDS, or to `--out`; a DDS inside a project (`sdc.toml`) needs `--out`, so the next export doesn't read the images as textures. [How to use it](docs/wiki/CLI-Reference.md#sdc-png).
+- Fixed: with `--overwrite`, `sdc dilate` and `sdc uv` could replace a file the same run had just written, or had refused to replace, when two inputs reached one output folder by two paths (a junction or a short folder name). The second input is now refused.
+- Fixed: `sdc dilate --overwrite` could replace another file when an input's name wasn't valid Unicode. Such an input is now refused by name, with exit 1.
 
 ## 3.6.0
 

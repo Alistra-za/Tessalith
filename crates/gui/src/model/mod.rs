@@ -207,7 +207,7 @@ fn field_step_label(verb: &str, field: &str) -> String {
 }
 
 /// Item 13: the plan bar's text, "Analysing 1,234 / 5,000 files…"; "Analysing 0 / 1 file…" for one (final fix wave
-/// A7; not `counted`, which has no thousands separator). A re-plan reads "Re-checking …" (`PlanCause`).
+/// A7). A re-plan reads "Re-checking …" (`PlanCause`).
 pub fn plan_bar_text(cause: PlanCause, done: usize, total: usize) -> String {
     let lead = cause.lead();
     format!(
@@ -231,7 +231,7 @@ type Opening = (
 );
 
 /// `n` with a comma between each group of three digits.
-fn thousands(n: usize) -> String {
+pub(crate) fn thousands(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -586,8 +586,8 @@ pub type Approvals = BTreeMap<String, (PathBuf, String)>;
 
 /// Note LY: the NIF-only Overwrite (no project) found no ticked NIF at the open NIF edit's export path.
 pub const NIF_NOT_OPEN: &str =
-    "Nothing was overwritten: the NIF edit open now does not write the ticked NIF. \
-     Open that NIF's edit and press Overwrite again.";
+    "Nothing was overwritten: no pending NIF edit writes the ticked NIF. \
+     Open that NIF, make its edit again and press Overwrite again.";
 
 /// Note LY: Overwrite on the not-written list. It is passed as a value through the one export it starts and is never
 /// read by a later one. `approvals` is `OverwriteScope::Approved`'s map: `publish::path_key` of each output to the
@@ -1309,6 +1309,8 @@ pub struct AppModel {
     nif_rows_rev: u64,
     /// Note IV: `MeshesModel::nif_edit_rev`, handed over with the rows (`take_nif_review`) and before each poll.
     pub(crate) nif_edit_rev: Option<u64>,
+    /// `MeshesModel::nif_edit_revs`, handed over with the rows.
+    nif_row_revs: Vec<(String, u64)>,
     /// The rename dialog's last plan, for drawing only (Note FA).
     rename_cache: std::cell::RefCell<Option<rename::PlanCache>>,
     pub unmatched_keys: Vec<String>,
@@ -1806,6 +1808,7 @@ impl AppModel {
             review_writes_probe: Default::default(),
             nif_rows_rev: 0,
             nif_edit_rev: None,
+            nif_row_revs: vec![],
             rename_cache: Default::default(),
             sets: vec![],
             producers: BTreeMap::new(),
@@ -3931,6 +3934,11 @@ impl AppModel {
             return;
         }
         self.status_note = None;
+        // Note KG: no project, only NIF edits: Review is where they export.
+        if self.root.is_none() && !self.nif_rows.is_empty() {
+            self.open_review();
+            return;
+        }
         if self.root.is_none() || self.refuse_failed_export_plan() {
             return;
         }
@@ -4129,7 +4137,7 @@ impl AppModel {
         self.nif_approvals = Some(approvals);
     }
 
-    /// Note LY: `app.rs` took the NIF-only route's approvals; `answered` when one named the open NIF edit's export
+    /// Note LY: `app.rs` took the NIF-only route's approvals; `answered` when one named a pending NIF edit's export
     /// path, and the NIF export runs now (its result settles the rows, `nif_export_result`); otherwise nothing is
     /// written, the rows stay, and Messages say why.
     pub(crate) fn nif_overwrite_started(&mut self, answered: bool) {
@@ -4185,7 +4193,7 @@ impl AppModel {
         // Note FB1: no chosen folder is a Review blocker, so the click lists it there instead of writing to `sdc-out`.
         // Note FC5: NIF edits are Review rows; its Export is the only way they are written.
         // Spec C9: an edited PGPatcher JSON is not a trigger; the export keeps it and lists it as not written.
-        if self.nif_rows_written()
+        if self.nif_rows_wait()
             || self.undecided() > 0
             || self.also_runs()
             || self.export_folder_chosen().is_none()

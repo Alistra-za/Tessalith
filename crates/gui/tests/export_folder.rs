@@ -679,25 +679,38 @@ fn no_folder_open_counts_pending_nif_edits() {
     assert_eq!(m.header_export_text(), "Review 2 NIF edits…");
 }
 
-/// UI-D final review Minor 5: with no folder open, the disabled header `Review 1 NIF edit` says on hover where Review
-/// opens from.
+/// Note KG: with no folder open, the header's `Review 1 NIF edit…` opens Review: no edit panel may be open to do it.
 #[test]
-fn the_disabled_no_project_review_button_says_where_review_opens() {
+fn the_no_project_review_button_opens_review() {
     let mut m = AppModel::new(GuiSettings::default(), None, session());
     m.set_nif_review_rows(vec![nif_row(None)]);
     let mut h = harness(m);
-    h.ctx.global_style_mut(|s| {
-        s.interaction.tooltip_delay = 0.0;
-        s.interaction.show_tooltips_only_when_still = false;
-    });
-    h.run();
-    assert_eq!(header_export_action(&h), None);
     sdc_gui::ui::header::set_meshes_view(&h.ctx, true);
     h.run_steps(2);
     h.get_by_role_and_label(Role::Button, "Review 1 NIF edit…")
-        .hover();
-    h.run();
-    h.get_by_label("Open Review from the NIF edit panel (Review…)");
+        .click();
+    h.run_steps(4);
+    assert!(h.state().review.is_some());
+}
+
+/// Note KG: a closed NIF edit that is not read yet is no reason to export without Review.
+#[test]
+fn a_nif_edit_not_read_yet_opens_review() {
+    use sdc_gui::model::meshes::nif_edit::CLOSED_WAITS;
+    for (why, opens) in [
+        (CLOSED_WAITS, true),
+        ("Resolve the conflicts first.", false),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = decided_with_folder(d.path());
+        m.set_nif_review_rows(vec![nif_row(Some(why))]);
+        m.export_clicked();
+        assert_eq!(m.review.is_some(), opens, "{why}");
+        assert_eq!(m.export.running.is_none(), opens, "{why}");
+        if !opens {
+            assert!(m.wait_export_done_queued(std::time::Duration::from_secs(120)));
+        }
+    }
 }
 
 /// Note GH8: a fresh start (no project, no folder, no edit) still says "Open a folder first", not the folder reason.

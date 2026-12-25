@@ -522,3 +522,146 @@ fn presets_show_explains_effort_with_ordinary_provenance() {
     assert_eq!(v["profile"]["encoder"]["effort"], "max");
     assert_eq!(v["provenance"]["encoder.effort"], "preset:cs-max");
 }
+
+/// Note RC: `show` names the category that set a value, and `inspect --json` gives the same origin for a file.
+#[test]
+fn a_category_is_the_source_that_show_and_inspect_name() {
+    let (code, out, err) = stdout_of(&["presets", "show", "cs-max", "--subtype", "diffuse"]);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["profile"]["mips"]["filter"], "kaiser");
+    assert_eq!(v["provenance"]["mips.filter"], "category:color:cs-max");
+    let (_, out, _) = stdout_of(&["presets", "show", "cs-max", "--subtype", "normal"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["profile"]["mips"]["filter"], "box");
+    assert_eq!(v["provenance"]["mips.filter"], "builtin");
+
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("in");
+    std::fs::create_dir(&input).unwrap();
+    image::RgbImage::from_fn(8, 8, |x, y| image::Rgb([x as u8 * 30, y as u8 * 30, 90]))
+        .save(input.join("rock_d.png"))
+        .unwrap();
+    std::fs::write(input.join("sdc.toml"), "preset = \"cs-max\"\n").unwrap();
+    let args = ["inspect", "--json", "--recursive", input.to_str().unwrap()];
+    let (code, out, err) = sdc_in(d.path(), &args);
+    assert_eq!(code, 0, "{err}");
+    let planned = out
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|e| e["kind"] == "file_planned")
+        .unwrap_or_else(|| panic!("{out}"));
+    let from = &planned["job"]["provenance"]["mips.filter"];
+    assert_eq!(from, "category:color:cs-max", "{planned}");
+}
+
+/// Note RC: `mips.alpha_filter` written as a list is shown by its names, each from the table that wrote it last.
+#[test]
+fn show_names_the_settings_of_a_list() {
+    let d = tempfile::tempdir().unwrap();
+    let given = d.path().join("given.toml");
+    std::fs::write(&given, format!("{MINE}mips.alpha_filter = [\"kaiser\"]\n[categories.color]\nmips.alpha_filter = {{ cutout = \"tent\", blend = \"tent\" }}\n")).unwrap();
+    let given = given.to_str().unwrap();
+    let show = ["show", "mine", "--subtype", "diffuse"];
+    let args = [&["presets", "--preset-file", given][..], &show].concat();
+    let (code, out, err) = sdc_in(d.path(), &args);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let filters = serde_json::json!({ "cutout": "kaiser", "blend": "tent" });
+    assert_eq!(v["profile"]["mips"]["alpha_filter"], filters);
+    let from = &v["provenance"];
+    assert_eq!(from["mips.alpha_filter.cutout"], "preset:mine", "{from}");
+    assert_eq!(from["mips.alpha_filter.blend"], "category:color:mine");
+    assert_eq!(from["mips.alpha_filter"], serde_json::Value::Null);
+}
+
+/// Note RC: a category is read for the types it reaches. A setting there that is written over at the end, such as
+/// `target`, is left out with a line too, though the profile it gives would pass.
+#[test]
+fn show_reads_a_category_for_its_own_types() {
+    let d = tempfile::tempdir().unwrap();
+    let given = d.path().join("given.toml");
+    let given = given.to_str().unwrap();
+    let show = |fault: &str, st: &str| {
+        std::fs::write(given, format!("{MINE}[categories.color]\n{fault}\n")).unwrap();
+        let args = [
+            "presets",
+            "--preset-file",
+            given,
+            "show",
+            "mine",
+            "--subtype",
+            st,
+        ];
+        sdc_in(d.path(), &args)
+    };
+    for (fault, says) in [
+        (
+            "target = \"vanilla\"",
+            "skipped \"target\": it has no effect there",
+        ),
+        ("bogus = 1", "skipped \"bogus\": unknown setting"),
+    ] {
+        let (code, _, err) = show(fault, "normal");
+        assert_eq!((code, err.as_str()), (0, ""), "{fault}");
+        let (code, _, err) = show(fault, "diffuse");
+        assert_eq!((code, err.lines().count()), (0, 1), "{fault}: {err}");
+        assert!(
+            err.contains(&format!("[categories.color]: {says}")),
+            "{err}"
+        );
+    }
+}
+
+/// Note RC: an older preset with mipmaps in `[defaults]` still converts: one line says what was left out and where it
+/// goes, and the exit code stays 0.
+#[test]
+fn an_older_preset_with_default_mips_converts_with_one_line() {
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("in");
+    std::fs::create_dir(&input).unwrap();
+    image::RgbImage::from_fn(8, 8, |x, y| image::Rgb([x as u8 * 30, y as u8 * 30, 90]))
+        .save(input.join("rock_d.png"))
+        .unwrap();
+    let file = d.path().join("old.toml");
+    std::fs::write(
+        &file,
+        format!("{MINE}[defaults]\nmips = {{ filter = \"box\" }}\n"),
+    )
+    .unwrap();
+    let (file, out) = (file.to_str().unwrap(), d.path().join("out"));
+    let args = [
+        "convert",
+        "--preset",
+        file,
+        "--accept-suggestions",
+        "high",
+        "--output",
+        out.to_str().unwrap(),
+        input.to_str().unwrap(),
+    ];
+    let (code, stdout, err) = sdc_in(d.path(), &args);
+    let all = format!("{stdout}{err}");
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(all.matches("skipped \"mips\": ").count(), 1, "{all}");
+    assert!(
+        all.contains("[categories.color], [categories.normal] and [categories.data]"),
+        "{all}"
+    );
+    let (code, shown, err) = sdc_in(
+        d.path(),
+        &[
+            "presets",
+            "--preset-file",
+            file,
+            "show",
+            "mine",
+            "--subtype",
+            "diffuse",
+        ],
+    );
+    assert_eq!((code, err.lines().count()), (0, 1), "{err}");
+    let v: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(v["profile"]["format"], "bc1");
+    assert_eq!(v["provenance"]["mips.filter"], "builtin");
+}

@@ -819,3 +819,73 @@ fn an_output_that_would_replace_the_mask_file_is_refused() {
     assert!(!out.contains("wrote"), "{out}");
     assert_eq!(std::fs::read(b.join("m.png")).unwrap(), before);
 }
+
+/// `way` is a junction to `a`, so `a/rock.png` and `way/rock.tga` have one output. Catches claims by the path's text:
+/// the second input would replace what the first wrote.
+#[test]
+fn a_junction_to_the_same_folder_is_no_second_output() {
+    let d = dir();
+    let (a, way) = (d.path().join("a"), d.path().join("way"));
+    write_png(&a.join("rock.png"), 4, 4, 3, 8, &[10, 20, 30].repeat(16));
+    image::save_buffer(
+        a.join("rock.tga"),
+        &[100, 150, 200].repeat(16),
+        4,
+        4,
+        image::ColorType::Rgb8,
+    )
+    .unwrap();
+    write_mask(&a.join("rock_matid.png"), 4, 4, |x, _| x < 2);
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&way)
+        .arg(&a)
+        .output();
+    if !made.is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: a junction cannot be created here");
+        return;
+    }
+    let (code, out, err) = run(&[
+        &s(&a.join("rock.png")),
+        &s(&way.join("rock.tga")),
+        "--overwrite",
+    ]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(out.matches("wrote").count(), 1, "{out}");
+    assert_eq!(read_png(&a.join("dilated").join("rock.png")).2[0], 10);
+}
+
+/// `rock` and an unpaired surrogate reads as `rock` and U+FFFD, which is the name of another file.
+#[cfg(windows)]
+#[test]
+fn a_name_that_is_no_unicode_is_refused() {
+    use std::os::windows::ffi::OsStringExt;
+    let d = dir();
+    let mut name: Vec<u16> = "rock".encode_utf16().collect();
+    name.push(0xD800);
+    name.extend(".png".encode_utf16());
+    let named = std::ffi::OsString::from_wide(&name);
+    write_png(&d.path().join(named), 4, 4, 1, 8, &[90; 16]);
+    write_png(&d.path().join("good.png"), 4, 4, 1, 8, &[90; 16]);
+    let mask = d.path().join("m_matid.png");
+    write_mask(&mask, 4, 4, |x, _| x < 2);
+    let out = d.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let theirs = out.join("rock\u{fffd}.png");
+    std::fs::write(&theirs, b"theirs").unwrap();
+    let (code, text, err) = run(&[
+        &s(d.path()),
+        "--mask",
+        &s(&mask),
+        "--out",
+        &s(&out),
+        "--overwrite",
+    ]);
+    assert_eq!((code, text.lines().count()), (1, 1), "{text}{err}");
+    assert!(
+        err.contains("rock\u{fffd}.png: its name is not valid Unicode"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+    assert!(out.join("good.png").is_file());
+}

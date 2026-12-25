@@ -1569,26 +1569,34 @@ fn recorded_settings_do_not_block() {
 /// A user preset is a layer above the type's own defaults too, though it is a preset.
 #[test]
 fn a_user_presets_settings_do_not_block() {
-    let d = tempfile::tempdir().unwrap();
-    normal_png(d.path(), N);
-    flow_png(d.path(), N);
-    let file = d.path().join("mine.toml");
-    std::fs::write(
-        &file,
-        "schema_version = 1\nid = \"mine\"\nversion = \"1\"\nbase = \"cs-quality\"\n[defaults]\nchannels = { swizzle = \"rgb1\" }\nresize_floor = 32\n",
-    )
-    .unwrap();
-    let mut r = req(d.path(), Target::Cs, &[HAIR_FLOW]);
-    r.preset_files = vec![file];
-    r.preset = Some("mine".into());
-    let p = plan_of(r).0;
-    let j = job(&p, "x_n.png");
-    assert_eq!(j.status, JobStatus::Ready, "{:#?}", j.warnings);
-    assert_eq!(j.profile.channels.swizzle, None);
-    assert_eq!(j.profile.resize_floor, 32, "the rest of it applies");
-    let dropped = codes_of(j, engine::codes::Code::CfgInheritDropped);
-    assert_eq!(dropped.len(), 1, "{dropped:?}");
-    assert_eq!(dropped[0].data["from"], "preset:mine");
+    for (table, from, said) in [
+        ("defaults", "preset:mine", "preset mine"),
+        (
+            "categories.normal",
+            "category:normal:mine",
+            "preset mine [categories.normal]",
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        normal_png(d.path(), N);
+        flow_png(d.path(), N);
+        let file = d.path().join("mine.toml");
+        let text = format!("schema_version = 1\nid = \"mine\"\nversion = \"1\"\nbase = \"cs-quality\"\n[{table}]\nchannels = {{ swizzle = \"rgb1\" }}\nresize_floor = 32\n");
+        std::fs::write(&file, text).unwrap();
+        let mut r = req(d.path(), Target::Cs, &[HAIR_FLOW]);
+        r.preset_files = vec![file];
+        r.preset = Some("mine".into());
+        let p = plan_of(r).0;
+        let j = job(&p, "x_n.png");
+        assert_eq!(j.status, JobStatus::Ready, "{:#?}", j.warnings);
+        assert_eq!(j.profile.channels.swizzle, None);
+        assert_eq!(j.profile.resize_floor, 32, "the rest of it applies");
+        let dropped = codes_of(j, engine::codes::Code::CfgInheritDropped);
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
+        assert_eq!(dropped[0].data["from"], from);
+        let said = format!("`channels.swizzle = rgb1` from {said} is not carried to this output");
+        assert_eq!(dropped[0].message, said);
+    }
 }
 
 /// RGBA8 has a legacy header, so both settings stay. A refused format over it leaves the layer below in force.

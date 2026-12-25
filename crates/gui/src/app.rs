@@ -690,9 +690,10 @@ impl eframe::App for SdcApp {
                     .export_reviewed_nif_edits(Some(&approved), approved.approvals.as_ref()),
             });
         }
-        // Note LY: an overwrite with no project: the NIF export runs now, and only when an approval names the open
-        // edit's export path (`AppModel::nif_overwrite_started`).
+        // Note LY: an overwrite with no project: the NIF export runs now, and only when an approval names a
+        // pending edit's export path (`AppModel::nif_overwrite_started`).
         if let Some(approvals) = self.model.take_nif_approvals() {
+            self.meshes.load_closed_now(false);
             let answered = !self.meshes.approved_nifs(Some(&approvals)).is_empty();
             self.model.nif_overwrite_started(answered);
             if answered {
@@ -757,6 +758,9 @@ impl eframe::App for SdcApp {
         self.model.set_nif_problems(self.meshes.nif_problems());
         let scanning = self.meshes.scanning();
         self.meshes.poll();
+        if self.meshes.closed_loading() {
+            ctx.request_repaint(); // Note KG: a few closed edits are read per frame
+        }
         self.archives
             .page_shown(crate::ui::header::archives_view_active(&ctx));
         self.archives

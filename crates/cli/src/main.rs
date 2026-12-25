@@ -39,9 +39,11 @@ mod bsa;
 mod cancel;
 mod dilate;
 mod errors;
+mod files;
 mod human;
 mod not_written;
 mod pack;
+mod png;
 mod summary;
 mod uv;
 mod verbs;
@@ -349,6 +351,7 @@ fn run(cli: Cli) -> Result<i32, EngineError> {
         Command::CubemapMarker(a) => verbs::cubemap_marker(a),
         Command::Uv(a) => uv::run(a),
         Command::Dilate(a) => dilate::run(a),
+        Command::Png(a) => png::run(a),
         Command::Pack(a) => pack::run(a),
         Command::Bsa(a) => bsa::run(a),
     }

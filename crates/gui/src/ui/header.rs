@@ -157,9 +157,11 @@ fn row(
     // and the export destination act on a project, which this view does not show.
     let archives = archives_view_active(ui.ctx());
     if archives {
-        // The separator before the tabs, as in the other views; it also sets the row's height, so the tabs and
-        // Settings… share one line.
-        ui.separator();
+        // Nothing stands before the tabs; a part of no width gives the row the height a separator does elsewhere, so
+        // the tabs and Settings… share one line.
+        let h = 2.0 * ui.spacing().interact_size.y;
+        ui.allocate_exact_size(egui::vec2(0.0, h), egui::Sense::hover());
+        ui.add_space(-ui.spacing().item_spacing.x);
         view_toggle(ui, model);
         settings_button(ui, model);
         return;
@@ -478,8 +480,10 @@ fn push_right(ui: &mut egui::Ui, w: f32) {
 /// needs the user's eyes: then it reads `Export {n} files now` and a click writes. A clean project keeps the accent
 /// fill either way (Note FB1).
 fn export_button(ui: &mut egui::Ui, model: &mut AppModel, size: egui::Vec2) {
-    let can_export = model.can_export();
     let running = model.export.running.is_some();
+    // Note KG: with no folder open the button opens Review for the NIF edits.
+    let nifs_only = model.root.is_none() && !model.nif_review_rows().is_empty();
+    let can_export = model.can_export() || (nifs_only && !running);
     let gap = ui.spacing().item_spacing.y;
     let button_h = if running {
         (size.y - gap) / 2.0
@@ -497,9 +501,8 @@ fn export_button(ui: &mut egui::Ui, model: &mut AppModel, size: egui::Vec2) {
         // A12: the hover counts the files and the problems. FB1: and, while it reads Review, what is still open.
         // Built lazily, only while hovered (ui-rules 9.3).
         let hover = |ui: &mut egui::Ui| {
-            // UI-D final review Minor 5: with no folder the button is off; Review opens from the NIF edit panel.
-            if model.root.is_none() && !model.nif_review_rows().is_empty() {
-                ui.label("Open Review from the NIF edit panel (Review…)");
+            if nifs_only {
+                ui.label("Opens Review, where the NIF edits export");
                 return;
             }
             // Note FC5 (supersedes CZ6's hover): NIF edits are Review rows, so the Meshes view's line is gone.

@@ -133,12 +133,13 @@ For an AI agent, or anyone running `sdc` from another program. Work in this orde
 | [`cubemap-marker`](#sdc-cubemap-marker) | Write the 1×1 dynamic-cubemap marker DDS. |
 | [`uv`](#sdc-uv) | Write an image of the UV islands of the meshes that use a texture. |
 | [`dilate`](#sdc-dilate) | Fill the texels outside a `_matid` or `_uvmask` mask. |
+| [`png`](#sdc-png) | Write the picture in a DDS as a PNG (EXR for HDR), to check it by eye. |
 | [`pack`](#sdc-pack) | Pack exported textures into Skyrim SE BSA archives. |
 | [`bsa`](#sdc-bsa) | List the files of a Skyrim SE BSA, extract them, or create archives from a folder. |
 
 - `sdc --version` prints the Tessalith version and the version of each linked encoder. Paste it into bug reports.
 - `sdc --help` and `sdc <command> --help` print the built-in help.
-- `convert` prints its summary on stderr and `inspect` prints one on stdout; with `--verbose` both print a line per file there instead. `validate` and `presets` print their results to stdout; `uv` and `dilate` print one stdout line per written file and their errors to stderr; `pack` prints one per archive and plugin written, and its warnings and errors go to stderr; `bsa list` prints one line per file and `bsa extract` prints a summary, with what it didn't write on stderr. With `--json`, stdout carries only JSON.
+- `convert` prints its summary on stderr and `inspect` prints one on stdout; with `--verbose` both print a line per file there instead. `validate` and `presets` print their results to stdout; `uv`, `dilate` and `png` print one stdout line per written file and their errors to stderr; `pack` prints one per archive and plugin written, and its warnings and errors go to stderr; `bsa list` prints one line per file and `bsa extract` prints a summary, with what it didn't write on stderr. With `--json`, stdout carries only JSON.
 
 ## Flags shared by convert and inspect
 
@@ -451,7 +452,7 @@ The last line follows `--on-existing`: <!-- D:LY7 -->
 
 - `--overwrite-foreign` writes every output the new run finds isn't Tessalith's, not only the ones listed, and checks each one again right before writing it. With `skip` or `overwrite` it exits 2: `--overwrite-foreign applies only with --on-existing if-changed`. <!-- D:LY7 -->
 - The section goes to stderr, so `--json` keeps stdout to JSON Lines; `batch_done` carries them in `not_written` ([event stream](#json-event-stream)). With `[export] also`, each folder's `batch_done` lists its own files and stderr prints them combined.
-- `sdc uv`, `sdc dilate`, `sdc cubemap-marker` and `sdc presets schema` print the same section with every file, ending `run again with --overwrite`.
+- `sdc uv`, `sdc dilate`, `sdc png`, `sdc cubemap-marker` and `sdc presets schema` print the same section with every file, ending `run again with --overwrite`.
 - The run never asks: `sdc` never reads stdin, so a script can't hang on it.
 
 ### Cancelling
@@ -675,6 +676,46 @@ sdc dilate textures\armor --recursive --mask uvmasks\armor_uvmask.png --out fill
 ```
 
 Exit codes: 0 every image written; 1 an input wrote nothing (no mask, a mask of another size, a float image, a second input for the same output, an output that would replace an input, the file exists and `--overwrite` is missing); 2 a usage error: no image matches; 3 a write failed.
+
+## sdc png
+
+```text
+sdc png <PATTERN>... [--recursive] [--channels split] [--mip <N>] [--clip] [--out <dir>] [--overwrite]
+```
+
+Writes the picture inside a DDS as a PNG, so you can check a finished texture by eye. The files are for looking: what compression lost stays lost.
+
+Look at an RMAOS by channel, then check mip 3 of a normal map:
+
+```powershell
+sdc png export\textures\pbr\armor\iron_rmaos.dds --channels split --out check
+sdc png export\textures\pbr\armor\iron_n.dds --mip 3 --out check
+```
+
+The first writes `iron_rmaos.r.png`, `.g.png`, `.b.png` and `.a.png`, the second `iron_n.mip3.png`.
+
+| Argument | Meaning |
+|---|---|
+| `<PATTERN>` | A DDS file, a folder or a glob on disk (`*` and `?` match inside one name). A folder takes the DDS files directly in it. Give several. |
+| `--recursive` | With a folder, take the DDS files below it too. |
+| `--channels split` | Write one grey image per channel the format stores, instead of one picture. |
+| `--mip <N>` | Write this mip level. Default: 0, the full size. |
+| `--clip` | Write a BC6H or float DDS as an 8-bit PNG, with everything outside 0 to 1 cut off. |
+| `--out <dir>` | Where the images go. Default: a `png` folder beside each DDS. |
+| `--overwrite` | Write over files that are already there. Without it they are kept and [listed](#not-written). |
+
+**Give `--out` a folder outside your source folder.** An export reads every folder below its source, PNG and EXR alike, also where there is no `sdc.toml`. A DDS in a project (a folder with `sdc.toml`, or any folder below it) writes nothing without `--out`. With an `--out` inside a project you get the images and one line on stderr. An export folder without its own `sdc.toml` is fine, also inside a project: an export skips its own output. <!-- D:RK4 -->
+
+What you see:
+
+- **The stored values.** There is no curve, no rebuilt blue for a normal map and no colour profile. Colour under alpha 0 is there too. BC1 is decoded the way an NVIDIA card does it. <!-- D:RK1 -->
+- **The channels of the format.** One channel (BC4, R8, L16) gives a grey picture. Two (BC5, RG8) give red and green, with blue 0. BC1 has alpha only when a pixel of that level is transparent. <!-- D:RK2 -->
+- **HDR as EXR.** BC6H and float formats keep their real values. With `--clip`, linear HDR values look darker than in the game, since no curve is applied. <!-- D:RK3 -->
+- **A cubemap as one strip** of six faces, in the order +X, −X, +Y, −Y, +Z, −Z. That is the [horizontal strip](Cubemaps.md#crosses-and-strips) Tessalith reads. <!-- D:RK2 -->
+
+With `--out`, the images keep the folders below the folder you name, or below the folders before a glob's first `*` or `?`. A pattern with a `..` after its first `*` or `?`, or a folder below `--out` that is a link, is refused. A file that two patterns name is written once, where the first one puts it. When two inputs would write the same file, the first does and the others are refused by name, even with `--overwrite`. Each written file prints one line: its path, the format, the mip level, the size and the channels.
+
+Exit codes: 0 every image written; 1 an image was not written (a pattern without a DDS beside others that have one, a damaged file, a texture array or volume, a mip level the file doesn't have, a project without `--out`, a refused path, a file that is already there); 2 a usage error, such as no DDS file at all; 3 a write failed. The other files are still written.
 
 ## sdc pack
 
