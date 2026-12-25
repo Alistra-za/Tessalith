@@ -144,9 +144,11 @@ base = "cs-quality"
 
 [defaults]
 encoder.effort = "veryslow"
-mips.normal = "renormalize"
+mips.normal = "renormalize" # not for every type
 "#,
-        skipped: &[],
+        skipped: &[
+            r#"old.toml: skipped "mips": a preset sets its mipmaps in [categories.color], [categories.normal] and [categories.data], not for every texture"#,
+        ],
     },
     Old {
         version: "3.3.0",
@@ -207,8 +209,10 @@ base = "cs-quality"
 
 [defaults]
 encoder = { effort = "max" }
-mips = { normal = "renormalize" }
+mips = { normal = "renormalize" } # not for every type
 "#,
-        skipped: &[],
+        skipped: &[
+            r#"old.toml: skipped "mips": a preset sets its mipmaps in [categories.color], [categories.normal] and [categories.data], not for every texture"#,
+        ],
     },
 ];

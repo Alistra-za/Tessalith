@@ -128,8 +128,15 @@ impl DocBadge {
 
 /// Read the working documents in a project or export folder. Timestamped backups have a different suffix.
 pub fn pending_docs(root: &Path, folder: &str) -> Vec<EditDoc> {
-    let mut out = vec![];
-    let mut dirs = vec![root.join(folder).join("nif-edits")];
+    read_docs(root, folder).0
+}
+
+/// `pending_docs`, and the data paths (`meshes/x.nif`) of the documents that do not read.
+pub fn read_docs(root: &Path, folder: &str) -> (Vec<EditDoc>, Vec<String>) {
+    const ENDING: &str = ".sdc-nifedit.toml";
+    let (mut out, mut bad) = (vec![], vec![]);
+    let top = root.join(folder).join("nif-edits");
+    let mut dirs = vec![top.clone()];
     while let Some(d) = dirs.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else {
             continue;
@@ -141,14 +148,19 @@ pub fn pending_docs(root: &Path, folder: &str) -> Vec<EditDoc> {
         {
             if t.is_dir() {
                 dirs.push(p);
-            } else if t.is_file() && p.to_string_lossy().ends_with(".sdc-nifedit.toml") {
-                if let Ok(Some(doc)) = edit_doc::load(&p) {
-                    out.push(doc);
+            } else if t.is_file() && p.to_string_lossy().ends_with(ENDING) {
+                match edit_doc::load(&p) {
+                    Ok(doc) => out.extend(doc),
+                    Err(_) => {
+                        let rel = p.strip_prefix(&top).unwrap_or(&p).to_string_lossy();
+                        let path = rel.strip_suffix(ENDING).unwrap_or(&rel);
+                        bad.push(path.replace('\\', "/").to_ascii_lowercase());
+                    }
                 }
             }
         }
     }
-    out
+    (out, bad)
 }
 
 /// `bytes` read back as a NIF (`scan` checks the file length too). Returns the scan, which `scan_patched` turns into

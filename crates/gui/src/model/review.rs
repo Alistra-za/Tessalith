@@ -257,10 +257,9 @@ pub struct AlsoLabel {
 pub(crate) struct ReviewedNif {
     /// Every file the write may touch.
     pub(crate) paths: Vec<PathBuf>,
-    /// Note IV2: `AppModel::nif_edit_rev` at the press; the write refuses an edit changed since.
-    pub(crate) rev: Option<u64>,
-    /// The data path of the NIF it writes; `None` when Review listed none to write.
-    pub(crate) nif: Option<String>,
+    /// Notes IV2, KG: each NIF it writes: its data path, and its edit's revision at the press. The write refuses one
+    /// changed since.
+    pub(crate) nifs: Vec<(String, u64)>,
     /// Note RD: the overwrite approvals the press carried; they answer for this one export.
     pub(crate) approvals: Option<super::Approvals>,
 }
@@ -1557,6 +1556,9 @@ impl AppModel {
         self.set_nif_review_rows(rows);
         self.nif_rows_approved = approved;
         self.nif_edit_rev = meshes.nif_edit_rev();
+        self.nif_row_revs = (meshes.nif_edit_revs())
+            .map(|(path, rev)| (path.to_owned(), rev))
+            .collect();
     }
 
     /// Note FC5: the NIF edits Review lists, handed over by `app.rs` each frame.
@@ -1589,6 +1591,14 @@ impl AppModel {
         self.nif_rows.iter().any(|r| r.blocked.is_none())
     }
 
+    /// `nif_rows_written`, or one that is not read yet (Note KG), which only Review can tell.
+    pub(super) fn nif_rows_wait(&self) -> bool {
+        use super::meshes::nif_edit::{CLOSED_UNSCANNED, CLOSED_WAITS};
+        let unread = [Some(CLOSED_WAITS), Some(CLOSED_UNSCANNED)];
+        self.nif_rows_written()
+            || (self.nif_rows.iter()).any(|r| unread.contains(&r.blocked.as_deref()))
+    }
+
     /// Note FC5: Review's Keep (false) or Overwrite (true) for the NIF at `path`, for the file with hash `sha256`;
     /// `app.rs` passes it to `MeshesModel::set_nif_answer`. No-op while Review is closed.
     pub fn answer_review_nif(&mut self, path: &str, overwrite: bool, sha256: [u8; 32]) {
@@ -1604,7 +1614,7 @@ impl AppModel {
         self.nif_answered_in_review(path);
     }
 
-    /// Note IV2: the NIF edit Review's rows show now, approved for the files `paths`, with the press's `approvals`.
+    /// Note IV2: the NIF edits Review's rows show now, approved for the files `paths`, with the press's `approvals`.
     pub(super) fn reviewed_nif(
         &self,
         paths: Vec<PathBuf>,
@@ -1613,12 +1623,14 @@ impl AppModel {
         ReviewedNif {
             paths,
             approvals,
-            rev: self.nif_edit_rev,
-            nif: (self.nif_rows.iter().find(|r| nif_row_written(r))).map(|r| r.path.clone()),
+            nifs: (self.nif_rows.iter().filter(|r| nif_row_written(r)))
+                .filter_map(|r| self.nif_row_revs.iter().find(|(path, _)| *path == r.path))
+                .cloned()
+                .collect(),
         }
     }
 
-    /// After Review's texture run and its zips, hand the app the NIF edit approved at the press.
+    /// After Review's texture run and its zips, hand the app the NIF edits approved at the press.
     pub(crate) fn take_reviewed_nif_export(&mut self) -> Option<ReviewedNif> {
         self.nif_export_due.take()
     }
@@ -1675,7 +1687,7 @@ impl AppModel {
             && self.review_gate().is_ok()
             && self.undecided() == 0
             // Note FC5: NIF edits are written by Review's Export only. Note FC14: a blocked one is never written.
-            && !self.nif_rows_written()
+            && !self.nif_rows_wait()
             // Note FP1 (T29): a tick sends the click to Review (`export_checks`), so the button says Review.
             && !self.also_on()
     }
@@ -1714,7 +1726,7 @@ impl AppModel {
             && files() > 0
             && gate_ok()
             && undecided() == 0
-            && !self.nif_rows_written()
+            && !self.nif_rows_wait()
             && !also
             && !problem_rows()
     }

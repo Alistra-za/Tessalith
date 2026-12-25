@@ -343,49 +343,205 @@ fn borrowing_from_a_hidden_pack_owner_lends_the_resolved_file() {
     assert!(output.is_file());
 }
 
-/// Note PA4: the packed output of E comes from A's shared AO, so it answers to the names of A's, though no row shows it: a
-/// size on A's row would be E's too. The pick is off and there is no reset.
+/// Notes PA4, PY7: the packed output of E comes from A's shared AO and has a name of its own, so a size on A's row is A's
+/// alone.
 #[test]
-fn a_hidden_pack_keeps_its_size_from_a_pick_on_the_shown_one() {
-    const TABLE: &str = "textures/a/cape_rmaos.png";
+fn a_size_on_one_pack_leaves_the_one_that_shares_its_map() {
+    use engine::config::ResizeMode;
     let dir = tempfile::tempdir().unwrap();
     let mut m = cape_packs(dir.path(), true, true);
+    let [pack, other] = [A, E].map(|id| format!("{id}_rmaos"));
     let p = m.project.as_mut().unwrap();
-    p.set_exact_file_value(TABLE, "resize", &json!("half"));
-    p.set_exact_file_value(TABLE, "resize_floor", &json!(16));
+    p.set_exact_file_value(&other, "resize", &json!("half"));
+    for k in [&pack, &other] {
+        p.set_exact_file_value(k, "resize_floor", &json!(8));
+    }
     m.replan();
     settle(&mut m);
-    let pack = TABLE.strip_suffix(".png").unwrap();
-    let text = m.project.as_ref().unwrap().text();
-    m.set_own_size(pack, engine::config::ResizeMode::Quarter);
+    m.set_own_size(&pack, ResizeMode::Quarter);
     settle(&mut m);
-    assert_eq!(m.project.as_ref().unwrap().text(), text);
-    m.clear_own_size(pack);
-    settle(&mut m);
-    assert_eq!(m.project.as_ref().unwrap().text(), text);
-    assert!(!m.row_owns(pack).resize, "E's setting too");
-    let outputs: Vec<_> = [A, E]
-        .map(|id| {
-            let set = cape_view(&m, id).key;
-            let own = m.producers[&set]
-                .iter()
-                .find(|p| p.kind == Some(SlotKind::Rmaos));
-            own.expect("its packed output").output.clone()
-        })
-        .to_vec();
+    assert!(m.row_owns(&pack).resize && m.row_owns(&other).resize);
+    let outputs = [&pack, &other].map(|k| m.item(k).unwrap().job.as_ref().unwrap().output.clone());
     assert_ne!(outputs[0], outputs[1]);
     fresh_document(&mut m, "cape");
-    for o in &outputs {
+    for (o, want) in outputs.iter().zip([16, 32]) {
         let dds = engine::dds::read_dds(&std::fs::read(o).unwrap()).unwrap();
-        assert_eq!((dds.width, dds.height), (32, 32), "{o:?}");
+        assert_eq!((dds.width, dds.height), (want, want), "{o:?}");
     }
     let set = cape_view(&m, A).key;
     m.select_set(&set);
     let mut h = harness(m);
     h.run_steps(4);
     let size = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "RMAOS size");
-    assert!(size.accesskit_node().is_disabled());
-    assert!(h.query_by_label("Reset RMAOS size").is_none());
+    assert!(!size.accesskit_node().is_disabled());
+}
+
+/// Note PY7: two sets that hold each other's roughness, and a borrower planned before both. Every slot 6 in the JSON names
+/// the DDS written for the set it reads, from the map that set holds. The borrower's prefix `a` is the lender's too, as for
+/// any earlier borrower. `e` needs no slot 6: its file is beside its diffuse, where PGPatcher looks.
+#[test]
+fn the_json_names_the_packed_files_of_sets_that_swap_a_map() {
+    let dir = tempfile::tempdir().unwrap();
+    let add = |id: &str| format!("add = [\"{id}_roughness.png\"]");
+    let mut m = cape_project(
+        dir.path(),
+        &[
+            (A, &[""], &format!("[sets.borrow]\nslot6 = \"{B}\"")),
+            (B, &["", "_roughness"], &add(E)),
+            (E, &["", "_roughness"], &add(B)),
+        ],
+    );
+    let doc = fresh_document(&mut m, "cape");
+    for (set, prefix, of, source) in [("a", "a", B, E), ("b", "a", B, E), ("e", "e", E, B)] {
+        let entry = disk_set(&doc, &format!(r"{set}\cape.dds"));
+        let slot6 = format!(r"textures\pbr\{prefix}\cape_rmaos.dds");
+        let named = (set != "e").then(|| json!(slot6));
+        assert_eq!(entry.get("slot6"), named.as_ref(), "{set}: {entry}");
+        let i = m.item(&format!("{of}_rmaos")).unwrap();
+        let job = i.job.as_ref().unwrap();
+        let at = slot6.replace('\\', "/");
+        assert!(job.output.ends_with(&at), "{set}: {:?}", job.output);
+        assert!(job.output.is_file(), "{:?}", job.output);
+        let from = format!("{source}_roughness.png");
+        assert!(job.input.ends_with(&from), "{set}: {:?}", job.input);
+    }
+}
+
+/// Note PY7: a set whose packed file is refused has no entry in the JSON, like any set with a failed file, and nor has one
+/// that borrows it, also where the first map is shared in and an earlier DDS lies where the entry would look. The set that
+/// keeps the key has its entry.
+#[test]
+fn a_set_with_a_refused_pack_is_not_in_the_json() {
+    const S: &str = "textures/s/cape";
+    const MAP: &str = "textures/s/stone_roughness.png";
+    for shared in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n";
+        std::fs::write(dir.path().join("sdc.toml"), toml).unwrap();
+        let key = if shared { "share" } else { "add" };
+        let mut m = cape_project(
+            dir.path(),
+            &[
+                (S, &["", "_n", "_roughness"], ""),
+                ("textures/s/other", &["", "_n"], ""),
+                ("textures/s/stone", &["_roughness"], ""),
+                (B, &[], &format!("{key} = [\"{MAP}\"]")),
+                (E, &["", "_n"], &format!("[sets.borrow]\nslot6 = \"{B}\"")),
+            ],
+        );
+        let clash = |i: &&sdc_gui::model::items::TextureItem| matches!(&i.status, sdc_gui::model::items::ItemStatus::Error(c) if *c == [Code::InDuplicate]);
+        let set = cape_view(&m, B).key;
+        let refused = m.items.iter().find(clash).expect("premise: refused");
+        assert_eq!(refused.set_key.as_ref(), Some(&set), "{shared}");
+        let old = dir.path().join("export/textures/pbr/b/cape_rmaos.dds");
+        for f in [&old, &refused.job.as_ref().unwrap().output.clone()] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, b"earlier").unwrap();
+        }
+        let doc = fresh_document(&mut m, "cape");
+        disk_set(&doc, r"s\cape.dds");
+        for (set, text) in [(B, r"b\\cape"), (E, r"e\\cape")] {
+            assert!(!doc.to_string().contains(text), "{shared}: {doc}");
+            let left = m.export.omissions.iter().find(|o| o.set == set);
+            assert!(left.expect("the set left out").failure, "{shared} {set}");
+        }
+    }
+}
+
+/// Note PY7: two packed files of one set, refused with the same first map: each has its Problems row, and a set that borrows
+/// the second has no entry in the JSON.
+#[test]
+fn each_refused_pack_of_a_set_counts() {
+    const S: &str = "textures/s/cape";
+    const MAP: &str = "textures/s/stone_roughness.png";
+    for key in ["add", "share"] {
+        let dir = tempfile::tempdir().unwrap();
+        let toml = format!(
+            "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n[files.\"{MAP}\"]\nhelper.fills = [\"rmaos.r\", \"p.r\"]\n"
+        );
+        std::fs::write(dir.path().join("sdc.toml"), toml).unwrap();
+        let mut m = cape_project(
+            dir.path(),
+            &[
+                (S, &["", "_n", "_roughness", "_height"], ""),
+                ("textures/s/other", &["", "_n"], ""),
+                ("textures/s/stone", &["_roughness"], ""),
+                (B, &[], &format!("{key} = [\"{MAP}\"]")),
+                (E, &["", "_n"], &format!("[sets.borrow]\nslot4 = \"{B}\"")),
+            ],
+        );
+        let doc = fresh_document(&mut m, "cape");
+        disk_set(&doc, r"s\cape.dds");
+        assert!(!doc.to_string().contains(r"e\\cape"), "{key}: {doc}");
+        let left = m.export.omissions.iter().find(|o| o.set == E);
+        assert!(left.expect("the borrower left out").failure, "{key}");
+        let rows = sdc_gui::model::bottom::problems(&m);
+        for file in ["cape_rmaos.dds", "cape_p.dds"] {
+            let said = |p: &&sdc_gui::model::bottom::Problem| {
+                let text = p.shown();
+                text.contains("Failed:") && text.contains(&format!("textures/pbr/s/{file}"))
+            };
+            assert_eq!(
+                rows.iter().filter(said).count(),
+                1,
+                "{key} {file}: {rows:?}"
+            );
+        }
+    }
+}
+
+/// Note PY7: a PBR set whose map was moved in. A `rename` moves its file and not its key, and clearing it brings the name
+/// back; a slot 6 written by hand stays as written.
+#[test]
+fn a_rename_and_a_literal_slot_6_act_on_a_moved_in_map() {
+    let dir = tempfile::tempdir().unwrap();
+    let add = format!("add = [\"{E}_roughness.png\"]");
+    let sets: [(&str, &[&str], &str); 2] = [(B, &[""], &add), (E, &["", "_roughness"], "")];
+    let mut m = cape_project(dir.path(), &sets);
+    let at = |m: &AppModel, file: &str| {
+        let job = m.item("textures/b/cape_rmaos").and_then(|i| i.job.clone());
+        let output = job.unwrap().output;
+        assert!(
+            output.ends_with(format!("textures/pbr/b/{file}")),
+            "{output:?}"
+        );
+    };
+    at(&m, "cape_rmaos.dds");
+    m.set_json_value(B, "rename", Some(json!("wall")));
+    settle(&mut m);
+    at(&m, "wall_rmaos.dds");
+    m.set_json_value(B, "rename", None);
+    settle(&mut m);
+    at(&m, "cape_rmaos.dds");
+    let literal = r"textures\x\other_rfaos.dds";
+    m.set_json_value(B, "slot6", Some(json!(literal)));
+    settle(&mut m);
+    let doc = fresh_document(&mut m, "literal");
+    assert_eq!(disk_set(&doc, r"b\cape.dds")["slot6"], json!(literal));
+}
+
+/// Note PY7: where `[inputs]` reads the diffuse as another file, the settled plan has the diffuse and the packed file under
+/// that one name.
+#[test]
+fn an_aliased_diffuse_and_its_packed_file_go_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let add = format!("add = [\"{B}.png\"]");
+    let mut m = cape_project(dir.path(), &[(B, &["", "_roughness"], &add)]);
+    m.edit_docs("alias", None, true, |p, _| {
+        p.set_read_as("textures/b/cape.png", Some("textures/b/stone.png"))
+    });
+    settle(&mut m);
+    for (key, file) in [
+        ("textures/b/cape.png", "stone.dds"),
+        ("textures/b/stone_rmaos", "stone_rmaos.dds"),
+    ] {
+        let i = m.item(key).unwrap_or_else(|| panic!("no {key}"));
+        let output = &i.job.as_ref().unwrap().output;
+        assert!(
+            output.ends_with(format!("textures/pbr/b/{file}")),
+            "{output:?}"
+        );
+    }
 }
 
 #[test]
@@ -430,12 +586,11 @@ fn a_borrowed_slot_over_an_own_pack_warns() {
     assert!(
         matches!(e.slots.get(&SlotKind::Rmaos), Some(SlotFill::Borrowed { from, item }) if from == B && item == "textures/b/cape_rmaos")
     );
-    assert!(!e
-        .members
-        .iter()
-        .any(|k| m.item(k).is_some_and(|i| i.kind == ItemKind::Packed)));
+    let packed = |k: &&String| m.item(k).is_some_and(|i| i.kind == ItemKind::Packed);
+    let own: Vec<_> = e.members.iter().filter(packed).collect();
+    assert_eq!(own, [&format!("{E}_rmaos")], "its own pack is on its card");
     let rows = unused_rows(&m);
-    assert_eq!(rows.len(), 1, "one row for the hidden pack");
+    assert_eq!(rows.len(), 1, "one row for the displaced pack");
     let row = &rows[0];
     assert_eq!(
         row.at,

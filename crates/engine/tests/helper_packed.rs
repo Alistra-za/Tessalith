@@ -825,3 +825,361 @@ fn a_hair_flow_never_packs() {
         assert_eq!(reason(&u, "x_flow.png"), why, "{list:?}");
     }
 }
+
+/// `in/<name>` in grey: `lo` at the left edge and one code more with each texel, so the texels tell the files apart.
+fn ramp(dir: &Path, name: &str, lo: u8) {
+    let p = dir.join("in").join(name);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    ImageBuffer::from_fn(64, 64, |x, _| Luma([lo + x as u8]))
+        .save(p)
+        .unwrap();
+}
+
+/// A plan of `in/` with uncompressed outputs, `sets` as `--set` and `edits` of its sets.
+fn plan_named(d: &Path, sets: &[&str], edits: &[engine::sets::SetEdit]) -> Plan {
+    let mut r = BatchRequest::new(vec![d.join("in")], d.join("out"), Target::Cs);
+    r.recursive = true;
+    r.accept = AcceptSuggestions::High;
+    r.set_edits = edits.to_vec();
+    r.overrides = (sets.iter().chain(&["format=rgba8"]))
+        .map(|s| engine::overrides::parse_set(s).unwrap())
+        .collect();
+    let rep = Reporter::new(Arc::new(NullSink), "helper-packed");
+    Engine::new()
+        .unwrap()
+        .plan(r, &rep, &CancelToken::default())
+        .unwrap()
+}
+
+/// The first row's left texel of `out/<name>` after a run of `p`.
+fn first_texel(d: &Path, p: Plan, name: &str) -> [u8; 4] {
+    let rep = Reporter::new(Arc::new(NullSink), "helper-packed");
+    Engine::new()
+        .unwrap()
+        .run(p, &rep, &CancelToken::default())
+        .unwrap();
+    let f = engine::dds::read_dds(&std::fs::read(d.join("out").join(name)).unwrap()).unwrap();
+    let (w, h, range) = f.levels[0].clone();
+    match engine::decode::decode_level(f.format, w, h, &f.data[range]).unwrap() {
+        engine::decode::Decoded::Ldr(px) => px[0],
+        engine::decode::Decoded::Hdr(_) => panic!("{name}: not LDR"),
+    }
+}
+
+/// The file names of the packed outputs, and every message about an unused map or a recipe that was not built.
+fn packs(p: &Plan) -> (Vec<String>, Vec<String>) {
+    use engine::codes::Code;
+    let mut names: Vec<String> = (p.jobs.iter().filter(|j| j.pack.is_some()))
+        .map(|j| j.output.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let said = (p.jobs.iter().flat_map(|j| &j.warnings))
+        .filter(|w| matches!(w.code, Code::PackUnusedInput | Code::PackRecipeUnbuildable))
+        .map(|w| w.message.clone())
+        .collect();
+    (names, said)
+}
+
+fn helper<'a>(p: &'a Plan, name: &str) -> &'a engine::helper::report::HelperReport {
+    p.helpers
+        .iter()
+        .find(|h| h.path.ends_with(name))
+        .unwrap_or_else(|| panic!("no report for {name}"))
+}
+
+/// The plan's `helper.fills` ids and its skipped ones with their reasons.
+fn went(p: &Plan, name: &str) -> (Vec<String>, Vec<(String, String)>) {
+    let h = helper(p, name);
+    let skipped = h.skipped_targets.iter();
+    (
+        h.fills.iter().map(FillTarget::id).collect(),
+        skipped.map(|(t, why)| (t.id(), why.clone())).collect(),
+    )
+}
+
+const SKIN: &str = "set:x.shader=advanced_skin";
+const FUZZ_G: &str = "the set packs _rfaos, whose G is fuzz, not metallic; use rfaos.g for fuzz, or set the packing recipe to rmaos for metallic";
+const METAL_G: &str = "the set packs _rmaos, whose G is metallic, not fuzz; use rmaos.g for metallic, or pick the Advanced Skin shader for fuzz";
+
+/// Note PY: a target under the other name of the packed output lands in the one the set packs and is a source for it: the
+/// two reported sets, a written `rfaos` and a shader only the fixed map can follow, and a glossiness read from green.
+/// Catches a target refused by its name, one dropped for the suggested source, and one that keeps neither read nor
+/// inversion.
+#[test]
+fn an_rmaos_and_an_rfaos_target_are_one() {
+    let list = |t: &str| format!("[files.x_roughness]\nhelper.fills = [\"{t}\"]\n");
+    let recipe = |r: &str| format!("[files.x_{r}]\npacking.recipe = \"{r}\"\n");
+    let gloss = "[files.x_mask]\nhelper.role = \"glossiness\"\nhelper.fills = [\"rmaos.r\"]\nhelper.read = \"g\"\n";
+    let (ao, rough, mask) = ("x_ao.png", "x_roughness.png", "x_mask.png");
+    // What, the maps, `sdc.toml`, `--set`, the suffix packed, and its R at the left edge.
+    type Case<'a> = (&'a str, &'a [&'a str], String, &'a [&'a str], &'a str, u8);
+    let cases: [Case; 7] = [
+        (
+            "report 1",
+            &[ao, rough],
+            list("rmaos.r"),
+            &[SKIN],
+            "rfaos",
+            10,
+        ),
+        (
+            "report 2",
+            &[ao, rough],
+            list("rfaos.r") + &recipe("rmaos"),
+            &[SKIN],
+            "rmaos",
+            10,
+        ),
+        (
+            "a written rfaos",
+            &[rough],
+            list("rmaos.r") + &recipe("rfaos"),
+            &[],
+            "rfaos",
+            10,
+        ),
+        (
+            "skin, alone",
+            &[rough],
+            list("rmaos.r"),
+            &[SKIN],
+            "rfaos",
+            10,
+        ),
+        (
+            "no skin, alone",
+            &[rough],
+            list("rfaos.r"),
+            &[],
+            "rmaos",
+            10,
+        ),
+        (
+            "gloss",
+            &[ao, mask],
+            gloss.into(),
+            &[SKIN],
+            "rfaos",
+            255 - 80,
+        ),
+        (
+            "inverted gloss",
+            &[ao, mask],
+            gloss.to_string() + "helper.invert = true\n",
+            &[SKIN],
+            "rfaos",
+            80,
+        ),
+    ];
+    let mut failed = vec![];
+    for (what, files, toml, sets, suffix, want) in cases {
+        let d = tempfile::tempdir().unwrap();
+        gray(d.path(), "x.png");
+        for f in files {
+            match *f {
+                "x_ao.png" => ramp(d.path(), f, 100),
+                "x_roughness.png" => ramp(d.path(), f, 10),
+                _ => ImageBuffer::from_pixel(64, 64, image::Rgb([20u8, 80, 140]))
+                    .save(d.path().join("in").join(f))
+                    .unwrap(),
+            }
+        }
+        std::fs::write(d.path().join("in/sdc.toml"), toml).unwrap();
+        let p = plan_named(d.path(), sets, &[]);
+        let out = format!("x_{suffix}.dds");
+        let got = packs(&p);
+        if got != (vec![out.clone()], vec![]) {
+            failed.push(format!("{what}: {got:?}"));
+            continue;
+        }
+        let fixed = files.last().unwrap();
+        let ids = went(&p, fixed);
+        let ChannelSource::Source { path, .. } =
+            &packed(&p, &out).pack.as_ref().unwrap().channels[0]
+        else {
+            failed.push(format!("{what}: R has no source"));
+            continue;
+        };
+        if !path.ends_with(fixed) || ids != (vec![format!("{suffix}.r")], vec![]) {
+            failed.push(format!("{what}: R from {path:?}, {ids:?}"));
+        }
+        let ao = if files.contains(&"x_ao.png") {
+            100
+        } else {
+            255
+        };
+        let px = first_texel(d.path(), p, &out);
+        if (px[0], px[2]) != (want, ao) {
+            failed.push(format!("{what}: {px:?}"));
+        }
+    }
+    assert!(failed.is_empty(), "\n{}", failed.join("\n"));
+}
+
+/// Note PY: green is metallic in one and fuzz in the other, so its name counts. The refusal keeps its reason when the same
+/// list fills another channel or an alpha, and is the unused reason when nothing lands. Catches green taken for the other
+/// map, and a reason lost to a target that landed.
+#[test]
+fn green_keeps_its_name_and_its_reason() {
+    let d = tempfile::tempdir().unwrap();
+    for f in ["x.png", "x_ao.png", "x_roughness.png", "x_mask.png"] {
+        gray(d.path(), f);
+    }
+    let toml = |rough: &str, mask: &str| {
+        let t = format!(
+            "[files.x_roughness]\nhelper.fills = [{rough}]\n[files.x_mask]\nhelper.role = \"opacity\"\nhelper.fills = [{mask}]\n"
+        );
+        std::fs::write(d.path().join("in/sdc.toml"), t).unwrap();
+    };
+    let own = |v: &[&str]| -> Vec<String> { v.iter().map(|s| s.to_string()).collect() };
+    let because = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+        v.iter()
+            .map(|(t, w)| (t.to_string(), w.to_string()))
+            .collect()
+    };
+    let diffuse = "file:**/x.png.subtype=diffuse";
+    for (sets, suffix, green, why) in [
+        (&[SKIN][..], "rfaos", "rmaos.g", FUZZ_G),
+        (&[diffuse][..], "rmaos", "rfaos.g", METAL_G),
+    ] {
+        toml(
+            &format!("\"cnr.a\", \"rmaos.r\", \"{green}\", \"rfaos.r\""),
+            &format!("\"diffuse.a\", \"{green}\""),
+        );
+        let p = plan_named(d.path(), sets, &[]);
+        let lines = engine::helper::report::skipped_lines(&p.helpers);
+        assert_eq!(
+            went(&p, "x_roughness.png"),
+            (
+                own(&[&format!("{suffix}.r")]),
+                because(&[("cnr.a", "no _cnr planned"), (green, why)])
+            )
+        );
+        assert_eq!(
+            went(&p, "x_mask.png"),
+            (own(&["diffuse.a"]), because(&[(green, why)]))
+        );
+        let line = format!("helper x_mask.png: {green} not filled: {why}");
+        assert!(lines.contains(&line), "{lines:#?}");
+        let j = packed(&p, &format!("x_{suffix}.dds"));
+        assert!(
+            matches!(
+                j.pack.as_ref().unwrap().channels[1],
+                ChannelSource::Default { .. }
+            ),
+            "{suffix} G"
+        );
+        // Alone, it lands nowhere and starts nothing: the AO packs the output.
+        toml(&format!("\"{green}\""), "");
+        let p = plan_named(d.path(), sets, &[]);
+        assert_eq!(went(&p, "x_roughness.png"), (vec![], vec![]));
+        let said = helper(&p, "x_roughness.png").not_used.clone().unwrap();
+        assert!(said.contains(&format!("{green}: {why}")), "{said}");
+    }
+}
+
+/// Note PY: the first file by path wins a channel, whichever name either uses, and the later one says so under the packed
+/// name. Catches the exact name preferred.
+#[test]
+fn the_first_by_path_wins_whichever_name_it_uses() {
+    let d = tempfile::tempdir().unwrap();
+    gray(d.path(), "x.png");
+    ramp(d.path(), "x_ao.png", 100);
+    ramp(d.path(), "x_roughness.png", 10);
+    std::fs::write(
+        d.path().join("in/sdc.toml"),
+        "[files.x_ao]\nhelper.fills = [\"rmaos.r\"]\n[files.x_roughness]\nhelper.fills = [\"rfaos.r\", \"rmaos.a\"]\n",
+    )
+    .unwrap();
+    let p = plan_named(d.path(), &[SKIN], &[]);
+    let lost = ("rfaos.r".to_string(), "filled by x_ao.png".to_string());
+    assert_eq!(went(&p, "x_ao.png"), (vec!["rfaos.r".into()], vec![]));
+    assert_eq!(
+        went(&p, "x_roughness.png"),
+        (vec!["rfaos.a".into()], vec![lost])
+    );
+    let px = first_texel(d.path(), p, "x_rfaos.dds");
+    assert_eq!((px[0], px[3]), (100, 10));
+}
+
+/// Note PY: one fixed target fills both sets that use the file, one with an `_rmaos` and one with an `_rfaos`. Catches a
+/// target bound to the output of the file's own set.
+#[test]
+fn a_shared_helper_fills_an_rmaos_and_an_rfaos() {
+    let d = tempfile::tempdir().unwrap();
+    for f in ["a/x.png", "b/y.png"] {
+        gray(d.path(), f);
+    }
+    ramp(d.path(), "a/x_roughness.png", 10);
+    ramp(d.path(), "a/x_ao.png", 60);
+    ramp(d.path(), "b/y_ao.png", 100);
+    let edits = [engine::sets::SetEdit::Share {
+        file: "a/x_roughness.png".into(),
+        to: "b/y".into(),
+    }];
+    let skin = ["set:b/y.shader=advanced_skin"];
+    for t in ["rmaos.r", "rfaos.r"] {
+        let toml = format!("[files.\"a/x_roughness\"]\nhelper.fills = [\"{t}\"]\n");
+        std::fs::write(d.path().join("in/sdc.toml"), toml).unwrap();
+        let p = plan_named(d.path(), &skin, &edits);
+        assert_eq!(
+            packs(&p),
+            (vec!["x_rmaos.dds".into(), "y_rfaos.dds".into()], vec![]),
+            "{t}"
+        );
+        assert_eq!(
+            went(&p, "x_roughness.png"),
+            (vec!["rmaos.r".into()], vec![])
+        );
+        for (out, ao) in [("a/x_rmaos.dds", 60), ("b/y_rfaos.dds", 100)] {
+            let p = plan_named(d.path(), &skin, &edits);
+            let px = first_texel(d.path(), p, out);
+            assert_eq!((px[0], px[2]), (10, ao), "{t}: {out}");
+        }
+    }
+}
+
+/// Note PY: which file's key a written recipe is read from does not see the other name: `auto` starts from the AO `.tga`,
+/// whose key holds the recipe. Catches a lookup that takes the fixed roughness `.png` for the first source.
+#[test]
+fn a_written_recipe_is_found_where_it_was() {
+    let d = tempfile::tempdir().unwrap();
+    gray(d.path(), "x.png");
+    ramp(d.path(), "x_ao.tga", 100);
+    ramp(d.path(), "x_roughness.png", 10);
+    std::fs::write(
+        d.path().join("in/sdc.toml"),
+        "[files.x_roughness]\nhelper.fills = [\"rfaos.r\"]\n[files.\"x_rfaos.tga\"]\npacking.recipe = \"rfaos\"\n",
+    )
+    .unwrap();
+    let p = plan_named(d.path(), &[], &[]);
+    assert_eq!(packs(&p), (vec!["x_rfaos.dds".into()], vec![]));
+    let px = first_texel(d.path(), p, "x_rfaos.dds");
+    assert_eq!((px[0], px[2]), (10, 100));
+}
+
+/// Note PY: what the two names leave alone. A pre-packed image keeps its layout, vanilla refuses each under its own name,
+/// and an empty list packs nothing.
+#[test]
+fn the_two_names_change_nothing_else() {
+    let files = raw(&[("x_ao.png", Ao), ("x_rmaos.png", Rmaos)]);
+    let s = sel(vec![("x_ao.png", fills(&["rfaos.b"]))]);
+    let (r, u) = recipes_for_sel(Target::Cs, &files, PackRecipe::Auto, false, &s);
+    assert_eq!((r.len(), r[0].kind), (1, RecipeKind::Rmaos));
+    assert_eq!(r[0].channels[2], src("x_ao.png", Ao));
+    assert!(u.is_empty(), "{u:?}");
+    let files = raw(&[("x_roughness.png", Roughness)]);
+    for (target, list, why) in [
+        (
+            Target::Vanilla,
+            &["rfaos.r"][..],
+            "rfaos.r: the vanilla target packs no _rfaos",
+        ),
+        (Target::Cs, &[][..], "helper.fills is empty: not used"),
+    ] {
+        let s = sel(vec![("x_roughness.png", fills(list))]);
+        let (r, u) = recipes_for_sel(target, &files, PackRecipe::Rfaos, false, &s);
+        assert!(r.is_empty(), "{r:?}");
+        assert_eq!(reason(&u, "x_roughness.png"), why);
+    }
+}

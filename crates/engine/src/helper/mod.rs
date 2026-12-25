@@ -204,6 +204,20 @@ impl FillTarget {
         FillTarget::each().find(|t| t.id_parts() == id)
     }
 
+    /// The same target under the name of the cs packed output `_<suffix>` (Note PY1): `_rmaos` and `_rfaos` hold the same
+    /// R, B and A. Green, any other target and any other `suffix` leave it as it is.
+    pub fn named_for(self, suffix: &'static str) -> FillTarget {
+        let pair = |s: &str| matches!(s, "rmaos" | "rfaos");
+        match self {
+            FillTarget::Packed { suffix: s, channel }
+                if channel != 1 && pair(s) && pair(suffix) =>
+            {
+                FillTarget::Packed { suffix, channel }
+            }
+            t => t,
+        }
+    }
+
     /// "rock alpha", "rock_n alpha", "rock_n blue + alpha", "rock_rmaos R" for the set `set_base`.
     pub fn label(&self, set_base: &str) -> String {
         match self {

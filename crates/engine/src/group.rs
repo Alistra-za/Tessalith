@@ -833,13 +833,15 @@ pub fn real_rival(
 /// (generated member, its first real rival) pairs within each set, by [`real_rival`]. A DDS that is an earlier export
 /// in place of the generated member's own output or of a packed output it feeds (`rock_p`, `rock_m`, `rock_rmaos`
 /// next to its output, or the set's packed output where `packed` (the explicit `output_paths`, by set key and suffix)
-/// moved it; `dds::same_file`) is not a rival (Note CO8, CO10, CO102).
+/// moved it; `dds::same_file`) is not a rival (Note CO8, CO10, CO102). `diffuses` are the ones packed outputs are named
+/// after where the generated member is from another folder (Note PY7).
 pub fn generated_losers(
     sets: &[TextureSet],
     files: &[InputFile],
     aliases: &BTreeMap<String, String>,
     target: crate::config::Target,
     packed: &BTreeMap<(String, String), std::path::PathBuf>,
+    diffuses: &BTreeMap<String, InputFile>,
 ) -> Vec<(usize, usize)> {
     let stem = |i: usize| {
         files[i]
@@ -867,7 +869,10 @@ pub fn generated_losers(
                             &files[g]
                                 .output
                                 .with_file_name(files[r].path.file_name().unwrap_or_default()),
-                        ) || packed
+                        ) || diffuses.get(&set.key).is_some_and(|d| {
+                            let own = files[r].path.file_name().unwrap_or_default();
+                            crate::dds::same_file(&files[r].path, &d.output.with_file_name(own))
+                        }) || packed
                             .iter()
                             .filter(|((set_key, _), _)| *set_key == set.key)
                             .any(|(_, out)| crate::dds::same_file(&files[r].path, out))))

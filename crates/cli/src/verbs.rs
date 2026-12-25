@@ -53,7 +53,7 @@ fn carries_alpha(f: DdsPixelFormat) -> bool {
 }
 
 /// `("Bc7", Some(false))`: the format's name and, where it has one, its `_SRGB` tag.
-fn format_name(f: DdsPixelFormat) -> (String, Option<bool>) {
+pub(crate) fn format_name(f: DdsPixelFormat) -> (String, Option<bool>) {
     match serde_json::to_value(f) {
         Ok(Value::String(s)) => (s, None),
         Ok(Value::Object(m)) => m.into_iter().next().map_or_else(
@@ -1070,10 +1070,8 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
             let target = shown_target(*target, &chain);
             let ids = chain.iter().map(|p| p.id.clone()).collect();
             let passes = |chain: &[&PresetFile]| {
-                types.iter().all(|st| {
-                    let doc = engine::presets::chain_doc(chain, &[], *st);
-                    engine::presets::finish_profile(doc, target, *st).is_ok()
-                })
+                let mut types = types.iter();
+                types.all(|st| engine::presets::check_type(chain, target, *st).is_ok())
             };
             cleaned = reg.clean_failing(&[ids], passes).map_err(config);
             if let Ok(true) = cleaned {

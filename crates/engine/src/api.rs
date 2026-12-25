@@ -2703,6 +2703,8 @@ pub(crate) fn group_files(
     // own that is dropped before the sets are stored. Each image's hand-set role is read here once (it reads
     // neither field).
     let hand: Vec<Option<crate::helper::HelperRole>>;
+    // Note PY7: the files whose table gives them a type that is no diffuse.
+    let mut typed_other: BTreeSet<usize> = BTreeSet::new();
     {
         let ctx = base_ctx(
             req,
@@ -2718,7 +2720,11 @@ pub(crate) fn group_files(
         // revisit if a rule names a skin sub-type.
         file_scopes.skin_typed = (0..files.len())
             .filter(|&i| {
-                crate::policy::subtype_override(&ctx, &files[i]).is_some_and(Subtype::is_skin)
+                let st = crate::policy::subtype_override(&ctx, &files[i]);
+                if !req.set_edits.is_empty() && st.is_some_and(|st| !st.is_diffuse()) {
+                    typed_other.insert(i);
+                }
+                st.is_some_and(Subtype::is_skin)
             })
             .collect();
         file_scopes.hand_fuzz = (0..files.len())
@@ -2764,6 +2770,14 @@ pub(crate) fn group_files(
     let (explicit, _) = explicit_shaders(req, &sets);
     if target == Target::Cs {
         crate::group::mark_shared_skin(&mut sets, files, registry.alias_table(), &explicit);
+    }
+    // Note PY7: before the explicit paths, which move an output and not its name.
+    if !req.set_edits.is_empty() {
+        file_scopes.own_diffuses =
+            pack::plan::own_diffuses(&sets, &joined, files, registry.alias_table(), |i| {
+                hand[i].is_some_and(|r| r != crate::helper::HelperRole::NotHelper)
+                    || typed_other.contains(&i)
+            });
     }
     Ok(Grouping {
         hand,
@@ -3415,15 +3429,6 @@ impl Engine {
             },
             &files,
         )?;
-        let ctx = base_ctx(
-            req,
-            target,
-            &registry,
-            &preset_id,
-            user_config.as_ref(),
-            project_config.as_ref(),
-            &file_scopes,
-        );
         for s in &stale {
             rep.emit(
                 None,
@@ -3437,6 +3442,15 @@ impl Engine {
                 ),
             );
         }
+        let ctx = base_ctx(
+            req,
+            target,
+            &registry,
+            &preset_id,
+            user_config.as_ref(),
+            project_config.as_ref(),
+            &file_scopes,
+        );
         // Note HQ1: explicit paths are under the export folder, which may hold the output root.
         let paths_root = req.export_root.as_deref().unwrap_or(&req.output_root);
         crate::sets::apply_output_paths(
@@ -3458,6 +3472,7 @@ impl Engine {
             registry.alias_table(),
             target,
             &packed_outputs,
+            &file_scopes.own_diffuses,
         ) {
             let set = sets
                 .iter_mut()
@@ -4188,7 +4203,8 @@ impl Engine {
         // DECISIONS DS8: six face files become one cube job, and one-file cubes get their layout.
         crate::cube::plan::plan_cubes(&cube_facts, &mut jobs, &mut skipped);
         // Note DY: helper alpha fills, decided before packing so a helper an alpha fill uses is not reported unused.
-        let fills = crate::helper::plan::plan_fills(&ctx, &sets, files, &mut jobs, &alpha_facts);
+        let mut fills =
+            crate::helper::plan::plan_fills(&ctx, &sets, files, &mut jobs, &alpha_facts);
         let mut packed = pack::plan::plan_packing(
             &ctx,
             &sets,
@@ -4204,6 +4220,9 @@ impl Engine {
             &fills,
             &req.output_root,
         );
+        for (at, why) in std::mem::take(&mut packed.skipped_targets) {
+            fills.skipped_targets.entry(at).or_default().extend(why);
+        }
         // As step 3b drops its losers, so later steps never read a replaced generated AO.
         for s in &mut sets {
             s.members
@@ -4303,7 +4322,12 @@ impl Engine {
             let output = c.virtual_input.output.clone();
             let Some(r) = r else {
                 // Cancelled before its sources were loaded: the recipe has no job (Note M11, ruling W7).
-                pack::plan::fail_report(&mut packed.reports, c, "cancelled".into());
+                pack::plan::fail_report(
+                    &mut packed.reports,
+                    &c.set_key,
+                    &output,
+                    "cancelled".into(),
+                );
                 packed.lost.extend(
                     c.job
                         .sources
@@ -4328,7 +4352,12 @@ impl Engine {
                 }
                 Err(f) => {
                     let (stage, error) = failure(&output, f);
-                    pack::plan::fail_report(&mut packed.reports, c, error.clone());
+                    pack::plan::fail_report(
+                        &mut packed.reports,
+                        &c.set_key,
+                        &output,
+                        error.clone(),
+                    );
                     packed.lost.extend(
                         c.job
                             .sources
@@ -4768,6 +4797,14 @@ impl Engine {
             });
             false
         });
+        // Not run on a partial, as above.
+        if scope.is_none() {
+            let writes = |j: &ResolvedJob| !no_set_sets.contains(&j.set_key);
+            for (i, other) in pack::plan::key_clashes(req, &jobs, writes) {
+                let r = pack::plan::refuse_key(&mut jobs[i], &other, &mut packed.reports);
+                packed.failed_recipes.extend(r);
+            }
+        }
         // Note NS19: a kept colour `.dds` is read only for a set the reference reaches: a slot-1 relative resize of a
         // non-cube map, no slot-1 job, and one candidate (two leave no single map, so no size is consumed). It
         // counts when `read_dds_header` (`read_dds`'s checks on the header and the file length) parses it as decode
@@ -4918,19 +4955,19 @@ impl Engine {
                 project_rel(root, &f)
             };
             for j in &jobs {
-                // A packed output, or a derived `_m` (TA15, Note CN19): the folder of its first source plus its
+                // A packed output, or a derived `_m` (TA15, Note CN19): the folder of its name (`name_path`) plus its
                 // stem (e.g. `rock01_rmaos`; a packed output's own name, Note HS2, whatever output path it has),
                 // compared with the extension-less key. A packed output's raw sources count too.
                 match crate::pack::plan::matched_stem(j) {
                     Some(stem) => {
-                        if let Some(r) = rel_of_path(&j.input) {
+                        if let Some(r) = rel_of_path(crate::pack::plan::name_path(j)) {
                             let dir = r
                                 .rsplit_once('/')
                                 .map_or(String::new(), |(d, _)| format!("{d}/"));
                             // The output's file name too, in the first source's extension (`virtual_input_as`).
                             let ext = Path::new(&r).extension().and_then(|e| e.to_str());
+                            // `KeyForms` takes the extension off: the bare stem would lose what follows a dot in it.
                             rels.push(format!("{dir}{stem}.{}", ext.unwrap_or("png")));
-                            rels.push(format!("{dir}{stem}"));
                         }
                     }
                     None => rels.extend(rel_of_path(&j.input)),
@@ -4998,19 +5035,14 @@ impl Engine {
                 |j: &ResolvedJob| (j.derive.as_ref()).is_some_and(|d| d.kind.suffix() == Some("m"));
             left_out.extend(
                 jobs.iter()
-                    .filter(|j| {
-                        derived_m(j)
-                            || matches!(j.status, JobStatus::Error { .. })
-                                && j.pack.is_none()
-                                && j.derive.is_none()
-                                && matches!(
-                                    j.provenance.get("subtype"),
-                                    Some(Provenance::Recipe(_))
-                                )
+                    .filter_map(|j| {
+                        let named = || j.game_path.rsplit('/').next().unwrap_or_default();
+                        crate::pack::plan::refused_name(j)
+                            .or_else(|| derived_m(j).then(|| j.input.with_file_name(named())))
                     })
-                    .map(|j| InputFile {
-                        path: j.input.clone(),
-                        rel: PathBuf::from(j.game_path.rsplit('/').next().unwrap_or_default()),
+                    .map(|path| InputFile {
+                        rel: PathBuf::from(path.file_name().unwrap_or_default()),
+                        path,
                         game_path: String::new(),
                         output: PathBuf::new(),
                         kind: InputKind::Image,
@@ -6359,7 +6391,9 @@ fn map_members(
         {
             continue;
         }
-        if let Some(j) = jobs.by_input(&f.path).find(|j| j.pack.is_none()) {
+        // A refused output can have this file as its first source, also in another set, and is not its own job.
+        let own = |j: &&ResolvedJob| j.pack.is_none() && !pack::plan::key_refused(j);
+        if let Some(j) = jobs.by_input(&f.path).find(own) {
             // Note DR: a skin `_f` packing input has no file-name role, so its job status leaves it out.
             if matches!(j.status, JobStatus::PackingInput { .. }) {
                 continue;

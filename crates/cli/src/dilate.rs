@@ -1,8 +1,8 @@
 //! `sdc dilate`: fills the texels outside a `_matid` or `_uvmask` mask by push-pull, keeping the masked texels as
 //! they are (Note IB).
 use crate::args::{DilateArgs, DilateKind};
+use crate::files::{self, encode_png};
 use crate::not_written::{existing, Claims, OVERWRITE_HINT};
-use crate::uv::glob;
 use engine::api::EngineError;
 use engine::config::{Category, Subtype, Target};
 use engine::presets::{AlphaContent, PresetRegistry};
@@ -46,90 +46,13 @@ fn is_image(p: &Path) -> bool {
     })
 }
 
-/// The images in `dir` (and below it with `recursive`).
-fn images_in(dir: &Path, recursive: bool, out: &mut BTreeSet<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in rd.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            if recursive {
-                images_in(&p, true, out);
-            }
-        } else if is_image(&p) {
-            out.insert(p);
-        }
-    }
-}
-
-/// Walks `rest` (path components, some with `*` or `?`) below `base`.
-fn walk(base: PathBuf, rest: &[std::ffi::OsString], out: &mut Vec<PathBuf>) {
-    let Some((first, tail)) = rest.split_first() else {
-        if base.exists() {
-            out.push(base);
-        }
-        return;
-    };
-    let name = first.to_string_lossy().to_ascii_lowercase();
-    if !name.contains(['*', '?']) {
-        let p = base.join(first);
-        if p.exists() {
-            walk(p, tail, out);
-        }
-        return;
-    }
-    let Ok(rd) = std::fs::read_dir(&base) else {
-        return;
-    };
-    for e in rd.flatten() {
-        if glob(&name, &e.file_name().to_string_lossy().to_ascii_lowercase()) {
-            walk(e.path(), tail, out);
-        }
-    }
-}
-
 /// The input images a PATTERN names: a file, a folder, or a glob on disk; skipped names removed.
 /// Returns whether the pattern matched any image.
 fn expand(pat: &str, recursive: bool, out: &mut BTreeSet<PathBuf>) -> bool {
-    let path = Path::new(pat);
-    let mut hits = vec![];
-    let root = if path.exists() {
-        hits.push(path.to_path_buf());
-        path.to_path_buf()
-    } else {
-        let comps: Vec<_> = path.components().collect();
-        let k = comps
-            .iter()
-            .position(|c| c.as_os_str().to_string_lossy().contains(['*', '?']))
-            .unwrap_or(comps.len());
-        let base: PathBuf = comps[..k].iter().collect();
-        let base = if base.as_os_str().is_empty() {
-            PathBuf::from(".")
-        } else {
-            base
-        };
-        let rest: Vec<_> = comps[k..]
-            .iter()
-            .map(|c| c.as_os_str().to_owned())
-            .collect();
-        walk(base.clone(), &rest, &mut hits);
-        base
-    };
-    let mut found = BTreeSet::new();
-    for h in hits {
-        if h.is_dir() {
-            images_in(&h, recursive, &mut found);
-        } else if is_image(&h) {
-            found.insert(h);
-        }
-    }
-    let kept: Vec<_> = found
-        .into_iter()
-        .filter(|p| !is_skipped(p, &root))
-        .collect();
-    let any = !kept.is_empty();
-    out.extend(kept);
+    let (root, mut found) = files::expand(pat, recursive, &is_image);
+    found.retain(|p| !is_skipped(p, &root));
+    let any = !found.is_empty();
+    out.extend(found);
     any
 }
 
@@ -209,9 +132,10 @@ fn valid_of(mask: &engine::image::Rgba32F, uv: bool) -> Vec<bool> {
         .collect()
 }
 
-fn encode_png(codes: &[u16], w: u32, h: u32, channels: u8, depth: u8) -> Result<Vec<u8>, String> {
-    use image::{ExtendedColorType as E, ImageEncoder};
-    let ct = match (channels, depth) {
+/// The PNG colour type of `channels` samples of `depth` bits.
+fn png_type(channels: u8, depth: u8) -> Result<image::ExtendedColorType, String> {
+    use image::ExtendedColorType as E;
+    Ok(match (channels, depth) {
         (1, 8) => E::L8,
         (2, 8) => E::La8,
         (3, 8) => E::Rgb8,
@@ -225,29 +149,51 @@ fn encode_png(codes: &[u16], w: u32, h: u32, channels: u8, depth: u8) -> Result<
                 "{channels} channels at {depth} bits is not handled"
             ))
         }
-    };
-    let bytes: Vec<u8> = if depth == 8 {
-        codes.iter().map(|&c| c as u8).collect()
-    } else {
-        codes.iter().flat_map(|c| c.to_ne_bytes()).collect()
-    };
-    let mut out = vec![];
-    image::codecs::png::PngEncoder::new(&mut out)
-        .write_image(&bytes, w, h, ct)
-        .map_err(|e| e.to_string())?;
-    Ok(out)
+    })
 }
 
 /// Where the filled copy of `src` goes: `<stem>.png` in `--out`, or in a `dilated` folder beside the input.
-fn dest_of(src: &Path, a: &DilateArgs) -> PathBuf {
+fn dest_of(src: &Path, stem: &str, a: &DilateArgs) -> PathBuf {
     let dir = match &a.out {
         Some(o) => o.clone(),
         None => src.parent().unwrap_or(Path::new(".")).join("dilated"),
     };
-    dir.join(format!(
-        "{}.png",
-        src.file_stem().unwrap_or_default().to_string_lossy()
-    ))
+    dir.join(format!("{stem}.png"))
+}
+
+/// A folder at the output is a write failure (spec C4, FS-C3), not a file to retry with `--overwrite`.
+pub fn folder_at(dest: &Path) -> Result<(), (i32, String)> {
+    if dest.is_dir() {
+        return Err((
+            3,
+            format!("{}: {} is a folder", dest.display(), dest.display()),
+        ));
+    }
+    Ok(())
+}
+
+/// What `dest` holds that `src` must not write over, looked at before the encode: `Ok(Some)` is a file kept without
+/// `--overwrite`, `Err((code, message))` what `--overwrite` would not change. `inputs` are the run's, canonicalized.
+pub fn kept_at(
+    src: &Path,
+    dest: &Path,
+    overwrite: bool,
+    inputs: &HashSet<PathBuf>,
+) -> Result<Option<NotWritten>, (i32, String)> {
+    folder_at(dest)?;
+    // Note HS10: no output replaces any input of the run (or the explicit mask), `--overwrite` or not. Before the
+    // exists check, so such an output is never offered `--overwrite` (Note NW6).
+    if std::fs::canonicalize(dest).is_ok_and(|d| inputs.contains(&d)) {
+        return Err((
+            1,
+            format!(
+                "{}: the output {} would replace an input of this run",
+                src.display(),
+                dest.display()
+            ),
+        ));
+    }
+    Ok((dest.exists() && !overwrite).then(|| existing(dest)))
 }
 
 /// Publish an encoded image at `dest` (spec C4). `first` is what `dest` held before the encode. A file that appeared
@@ -280,7 +226,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Test seam: run `f` in `process` after the destination was observed and before the image is encoded.
+/// Test seam: run `f` in `process` (and `sdc png`'s `write`) after the destination was observed and before the image is
+/// encoded.
 #[cfg(test)]
 #[must_use = "the hook is removed when this guard drops"]
 pub struct EncodeHook;
@@ -304,7 +251,7 @@ thread_local! {
     static PIXEL_COPIES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-fn encode_start() {
+pub fn encode_start() {
     #[cfg(test)]
     ENCODE_START.with(|h| {
         if let Some(f) = &*h.borrow() {
@@ -322,6 +269,7 @@ enum Done {
 /// One input. `Err((code, message))`: 1 nothing written for this input, 3 the write failed.
 fn process(
     src: &Path,
+    stem: &str,
     a: &DilateArgs,
     reg: &PresetRegistry,
     inputs: &HashSet<PathBuf>,
@@ -339,11 +287,6 @@ fn process(
             "{what} is refused: dilate reads 8- and 16-bit images"
         )));
     }
-    let stem = src
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
     let mask_path = match &a.mask {
         Some(m) => m.clone(),
         None => find_mask(src).ok_or_else(|| {
@@ -369,29 +312,14 @@ fn process(
             .ends_with("_uvmask")
     });
     let valid = valid_of(&mask, uv);
-    let dest = dest_of(src, a);
-    // A folder at the output is a write failure (spec C4, FS-C3), not a file to retry with `--overwrite`.
-    if dest.is_dir() {
-        return Err((
-            3,
-            format!("{}: {} is a folder", dest.display(), dest.display()),
-        ));
-    }
-    // Note HS10: no output replaces any input of the run (or the explicit mask), `--overwrite` or not. Before the
-    // exists check, so such an output is never offered `--overwrite` (Note NW6).
-    if std::fs::canonicalize(&dest).is_ok_and(|d| inputs.contains(&d)) {
-        return Err(skip(format!(
-            "the output {} would replace an input of this run",
-            dest.display()
-        )));
-    }
-    if dest.exists() && !a.overwrite {
-        return Ok(Done::Kept(existing(&dest)));
+    let dest = dest_of(src, stem, a);
+    if let Some(nw) = kept_at(src, &dest, a.overwrite, inputs)? {
+        return Ok(Done::Kept(nw));
     }
     // Looked at once, before the encode: what `write_output` judges the file against (spec C4, review r2 I2).
     let first = publish::observe(&dest);
     encode_start();
-    let (kind, what) = kind_of(&stem, reg, a.kind);
+    let (kind, what) = kind_of(stem, reg, a.kind);
 
     // The colour map's valid texels must come back as decoded, not through the linear round trip; the others are
     // never written by the fill, so work holds them.
@@ -454,14 +382,14 @@ fn process(
             _ => codes.extend(p.map(code)),
         }
     }
-    let bytes = encode_png(
-        &codes,
-        work.width,
-        work.height,
-        info.channels,
-        info.bit_depth,
-    )
-    .map_err(|e| (3, format!("{}: {e}", dest.display())))?;
+    let samples: Vec<u8> = if info.bit_depth == 8 {
+        codes.iter().map(|&c| c as u8).collect()
+    } else {
+        codes.iter().flat_map(|c| c.to_ne_bytes()).collect()
+    };
+    let bytes = png_type(info.channels, info.bit_depth)
+        .and_then(|ct| encode_png(&samples, work.width, work.height, ct))
+        .map_err(|e| (3, format!("{}: {e}", dest.display())))?;
     if let Some(nw) = write_output(&dest, &bytes, a.overwrite, first).map_err(|e| (3, e))? {
         return Ok(Done::Kept(nw));
     }
@@ -480,7 +408,7 @@ fn process(
     )))
 }
 
-/// Exit codes: 0 every input written; 1 some input wrote nothing (no mask, size mismatch, float, an output that
+/// Exit codes: 0 every input written; 1 some input wrote nothing (a name that is not valid Unicode, no mask, size mismatch, float, an output that
 /// would replace an input, exists without `--overwrite` or changed while it was encoded); 2 a usage error, including
 /// patterns that match no image; 3 a write failed. Files kept are listed after the run.
 pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
@@ -516,12 +444,26 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     // The first input written to an output path keeps it; a later one is refused, `--overwrite` or not.
     let mut claims = Claims::default();
     for src in found {
-        let dest = dest_of(&src, &a);
+        let stem = match files::stem_of(&src) {
+            Ok(s) => s,
+            Err(e) => {
+                err!("{e}");
+                code = code.max(1);
+                continue;
+            }
+        };
+        let dest = dest_of(&src, stem, &a);
+        // Before the claims, which would list the folder as a file kept.
+        if let Err((c, m)) = folder_at(&dest) {
+            err!("{m}");
+            code = code.max(c);
+            continue;
+        }
         if claims.skip(&src, &dest, &mut kept) {
             code = code.max(1);
             continue;
         }
-        match process(&src, &a, &reg, &inputs) {
+        match process(&src, stem, &a, &reg, &inputs) {
             Ok(Done::Wrote(line)) => {
                 claims.wrote(&dest, &src);
                 out!("{line}");
@@ -1028,6 +970,77 @@ mod tests {
             .join("Rock.png");
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
         alias_kept(patterns, None, &dest, &dest);
+    }
+
+    /// `way` is a junction to `a`. The first input writes `a/dilated/rock.png`; while the next one is encoded that
+    /// folder is moved away. Catches a claim that resolves only a parent that is still there: `way/rock.tga` would
+    /// make the folder again and write its own picture there.
+    #[test]
+    fn a_claim_outlives_the_removal_of_its_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let files = [
+            ("a", "rock", "png"),
+            ("a", "rock", "tga"),
+            ("b", "bar", "png"),
+        ];
+        inputs(d.path(), &files);
+        let (a, way) = (d.path().join("a"), d.path().join("way"));
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&way)
+            .arg(&a)
+            .output();
+        if !made.is_ok_and(|o| o.status.success()) {
+            eprintln!("skipped: a junction cannot be created here");
+            return;
+        }
+        let (from, to) = (a.join("dilated"), d.path().join("moved"));
+        let calls = std::cell::Cell::new(0);
+        let (f, t) = (from.clone(), to.clone());
+        let _h = on_encode_start(move || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                std::fs::rename(&f, &t).unwrap();
+            }
+        });
+        let patterns = [
+            a.join("rock.png"),
+            d.path().join("b").join("bar.png"),
+            way.join("rock.tga"),
+        ]
+        .map(|p| p.to_string_lossy().into_owned());
+        let (code, kept) = collect(DilateArgs {
+            patterns: patterns.into(),
+            recursive: false,
+            mask: None,
+            out: None,
+            overwrite: true,
+            kind: None,
+        })
+        .unwrap();
+        assert!(to.join("rock.png").exists(), "guard: the folder was moved");
+        assert_eq!((code, kept.len()), (1, 0), "{kept:?}");
+        assert!(!from.exists(), "the second input wrote nothing");
+    }
+
+    /// `σ` and `ς` share a claim. Judged by the claim first, the folder at `ς.png` is listed as a file to overwrite
+    /// (exit 1).
+    #[test]
+    fn a_folder_at_the_output_is_exit_3_though_its_claim_is_held() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let theirs = out.join("\u{3c3}.png");
+        std::fs::write(&theirs, b"theirs").unwrap();
+        if std::fs::create_dir(out.join("\u{3c2}.png")).is_err() {
+            eprintln!("skipped: the temp folder folds the two sigmas into one name");
+            return;
+        }
+        let files = [("a", "\u{3c3}", "png"), ("b", "\u{3c2}", "png")];
+        let (code, kept) = run_with_between(d.path(), &out, &files, || {});
+        assert_eq!(code, 3);
+        let rows: Vec<_> = kept.iter().map(|k| k.path.clone()).collect();
+        assert_eq!(rows, [theirs]);
     }
 
     /// An `--overwrite` over an unchanged file still replaces it, so the guard above is not a command that never

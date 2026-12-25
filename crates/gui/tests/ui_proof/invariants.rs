@@ -1330,17 +1330,6 @@ pub const PX_TOLERANCE: f32 = 2.0;
 /// ellipsis the author wrote inside a text). Delete an entry when its hit is gone.
 pub const ALLOWED: &[Allowed] = &[
     Allowed {
-        screen: "presets tab",
-        invariant: "window_edge",
-        size: (1100.0, 800.0),
-        what: "Preset target",
-        ordinal: 0,
-        count: 1,
-        px: 78.1,
-        members: &[],
-        reason: "the target combo ends past the right edge (x 1078..1178)",
-    },
-    Allowed {
         screen: "json editor",
         invariant: "window_edge",
         size: (1100.0, 800.0),

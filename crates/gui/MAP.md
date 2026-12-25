@@ -158,7 +158,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - `src/model/pbr_export.rs` - PBR export checks that block or ask, and JSON entries; `ExportIssue`, `json_entries`, `written_json_entries`, `exports_json`, `file_name_problem`.
 - `src/model/pbr_follow.rs` - PBR members follow the diffuse (`pbr_albedo` or `skin_albedo`); `tag_as_grass`.
 - `src/model/picker.rs` - all file pickers off the UI thread, one at a time; `Picker`, `PickerKind`, `PickerPurpose`, `PickerSpec`, `Picked`.
-- `src/model/presets.rs` - preset creator (user presets folder, rows, branches, filter fallback); `group_of`, `family_of`, `layout`, `suffixes_of`, `Row`, `Branch`.
+- `src/model/presets.rs` - preset creator (user presets folder, category rows, rows, branches, filter fallback); `category_title`, `CategoryRow`, `group_of`, `family_of`, `layout`, `suffixes_of`, `Row`, `Branch`.
 - `src/model/preview.rs` - preview state machine for the expanded texture (requests, timing via `tick`, wanted results); `PreviewModel`, `SourceState`, `EncodedState`, `PreviewOut`.
 - `src/model/readout.rs` - pixel readout under the cursor from CPU images; `PixelReadout`, `texel_readout`, `normal_readout`, `compare_sides`, `preview_texel`.
 - `src/model/reencode.rs` - re-encoding a DDS input (the `reencode` selector); `set_reencode`, `reencode_on`, `reencode_blocker`.
