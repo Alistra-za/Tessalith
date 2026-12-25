@@ -710,7 +710,7 @@ What you see:
 - **HDR as EXR.** BC6H and float formats keep their real values. With `--clip`, linear HDR values look darker than in the game, since no curve is applied. <!-- D:RK3 -->
 - **A cubemap as one strip** of six faces, in the order +X, −X, +Y, −Y, +Z, −Z. That is the [horizontal strip](Cubemaps.md#crosses-and-strips) Tessalith reads. <!-- D:RK2 -->
 
-With `--out`, the images keep the folders below the folder you name, or below the folders before a glob's first `*` or `?`. A path with `..` in that part, or a folder there that is a link, is refused. When two inputs would write the same file, the first does and the others are refused by name, even with `--overwrite`. Each written file prints one line: its path, the format, the mip level, the size and the channels.
+With `--out`, the images keep the folders below the folder you name, or below the folders before a glob's first `*` or `?`. A pattern with a `..` after its first `*` or `?`, or a folder below `--out` that is a link, is refused. A file that two patterns name is written once, where the first one puts it. When two inputs would write the same file, the first does and the others are refused by name, even with `--overwrite`. Each written file prints one line: its path, the format, the mip level, the size and the channels.
 
 Exit codes: 0 every image written; 1 an image was not written (a pattern without a DDS beside others that have one, a damaged file, a texture array or volume, a mip level the file doesn't have, a project without `--out`, a refused path, a file that is already there); 2 a usage error, such as no DDS file at all; 3 a write failed. The other files are still written.
 

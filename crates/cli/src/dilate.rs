@@ -164,6 +164,17 @@ fn dest_of(src: &Path, a: &DilateArgs) -> PathBuf {
     ))
 }
 
+/// A folder at the output is a write failure (spec C4, FS-C3), not a file to retry with `--overwrite`.
+pub fn folder_at(dest: &Path) -> Result<(), (i32, String)> {
+    if dest.is_dir() {
+        return Err((
+            3,
+            format!("{}: {} is a folder", dest.display(), dest.display()),
+        ));
+    }
+    Ok(())
+}
+
 /// What `dest` holds that `src` must not write over, looked at before the encode: `Ok(Some)` is a file kept without
 /// `--overwrite`, `Err((code, message))` what `--overwrite` would not change. `inputs` are the run's, canonicalized.
 pub fn kept_at(
@@ -172,13 +183,7 @@ pub fn kept_at(
     overwrite: bool,
     inputs: &HashSet<PathBuf>,
 ) -> Result<Option<NotWritten>, (i32, String)> {
-    // A folder at the output is a write failure (spec C4, FS-C3), not a file to retry with `--overwrite`.
-    if dest.is_dir() {
-        return Err((
-            3,
-            format!("{}: {} is a folder", dest.display(), dest.display()),
-        ));
-    }
+    folder_at(dest)?;
     // Note HS10: no output replaces any input of the run (or the explicit mask), `--overwrite` or not. Before the
     // exists check, so such an output is never offered `--overwrite` (Note NW6).
     if std::fs::canonicalize(dest).is_ok_and(|d| inputs.contains(&d)) {

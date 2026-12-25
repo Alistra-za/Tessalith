@@ -1,7 +1,7 @@
 //! `sdc png`: the picture in a DDS as a PNG, or as an EXR for a float format, to check a DDS by eye (Note RK).
 use crate::args::{ChannelsArg, PngArgs};
-use crate::dilate::{encode_start, kept_at, write_output};
-use crate::files::{below, encode_png, expand};
+use crate::dilate::{encode_start, folder_at, kept_at, write_output};
+use crate::files::{below, encode_png, expand, expand_glob, glob_shape};
 use crate::not_written::{Claims, OVERWRITE_HINT};
 use crate::verbs::format_name;
 use engine::api::EngineError;
@@ -13,25 +13,23 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-/// The channels a format stores, by the lane `decode_level` gives each (grey in R), and whether they are float.
-fn stored(f: DdsPixelFormat) -> (&'static str, bool) {
+/// The channels a format stores, by the lane `decode_level` gives each (grey in R).
+fn stored(f: DdsPixelFormat) -> &'static str {
     use DdsPixelFormat::*;
     match f {
-        Bc4 | R8 | R16 => ("r", false),
-        Bc5 | Rg8 => ("rg", false),
-        Rgb8 | Bgrx8 => ("rgb", false),
-        La8 => ("ra", false),
-        Bc1 { .. } | Bc2 { .. } | Bc3 { .. } | Bc7 { .. } | Rgba8 { .. } | Bgra8 { .. } => {
-            ("rgba", false)
-        }
-        Bc6hUf16 | Bc6hSf16 => ("rgb", true),
-        Rgba16f | Rgba32f => ("rgba", true),
+        Bc4 | R8 | R16 => "r",
+        Bc5 | Rg8 => "rg",
+        Rgb8 | Bgrx8 | Bc6hUf16 | Bc6hSf16 => "rgb",
+        La8 => "ra",
+        Bc1 { .. } | Bc2 { .. } | Bc3 { .. } | Bc7 { .. } | Rgba8 { .. } | Bgra8 { .. } => "rgba",
+        Rgba16f | Rgba32f => "rgba",
     }
 }
 
 enum Texels {
     Codes(Vec<[u8; 4]>),
-    Floats(Vec<[f32; 4]>),
+    Rgb(Vec<[f32; 3]>),
+    Rgba(Vec<[f32; 4]>),
 }
 
 /// One decoded level; a cubemap's is the strip of its six faces.
@@ -44,7 +42,7 @@ struct Picture {
 }
 
 /// Images of one size side by side, left to right.
-fn strip<T: Copy>(mut faces: Vec<Vec<[T; 4]>>, w: usize) -> Vec<[T; 4]> {
+fn strip<T: Copy>(mut faces: Vec<Vec<T>>, w: usize) -> Vec<T> {
     if faces.len() == 1 {
         return faces.remove(0);
     }
@@ -88,26 +86,39 @@ fn decode(src: &Path, mip: usize, clip: bool) -> Result<Picture, String> {
         .ok()
         .and_then(|k| w.checked_mul(k))
         .ok_or("its six faces are too wide for one picture")?;
-    let (mut channels, float) = stored(f.format);
-    let mut px = if float {
+    let mut channels = stored(f.format);
+    let line = w as usize;
+    let mut px = if matches!(f.format, DdsPixelFormat::Rgba16f | DdsPixelFormat::Rgba32f) {
         let faces: Result<Vec<_>, _> = (faces.iter())
             .map(|d| decode_level_rgba(f.format, w, h, d))
             .collect();
-        Texels::Floats(strip(faces.map_err(|e| e.to_string())?, w as usize))
+        Texels::Rgba(strip(faces.map_err(|e| e.to_string())?, line))
     } else {
-        let faces: Result<Vec<_>, _> = (faces.iter())
-            .map(|d| match decode_level(f.format, w, h, d) {
-                Ok(Decoded::Ldr(v)) => Ok(v),
-                Ok(Decoded::Hdr(_)) => unreachable!("`stored` names the float formats"),
-                Err(e) => Err(e.to_string()),
-            })
-            .collect();
-        Texels::Codes(strip(faces?, w as usize))
+        let (mut codes, mut rgb) = (vec![], vec![]);
+        for d in &faces {
+            match decode_level(f.format, w, h, d).map_err(|e| e.to_string())? {
+                Decoded::Ldr(v) => codes.push(v),
+                Decoded::Hdr(v) => rgb.push(v),
+            }
+        }
+        if rgb.is_empty() {
+            Texels::Codes(strip(codes, line))
+        } else {
+            Texels::Rgb(strip(rgb, line))
+        }
     };
-    if let (Texels::Floats(v), true) = (&px, clip) {
+    if clip {
         // NaN clamps to NaN, which casts to 0.
         let code = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        px = Texels::Codes(v.iter().map(|p| p.map(code)).collect());
+        px = match px {
+            Texels::Rgb(v) => Texels::Codes(
+                v.iter()
+                    .map(|p| [code(p[0]), code(p[1]), code(p[2]), 255])
+                    .collect(),
+            ),
+            Texels::Rgba(v) => Texels::Codes(v.iter().map(|p| p.map(code)).collect()),
+            codes => codes,
+        };
     }
     if let (DdsPixelFormat::Bc1 { .. }, Texels::Codes(v)) = (f.format, &px) {
         if v.iter().all(|p| p[3] == 255) {
@@ -123,12 +134,25 @@ fn decode(src: &Path, mip: usize, clip: bool) -> Result<Picture, String> {
     })
 }
 
-fn pick<T: Copy>(px: &[[T; 4]], lanes: &[usize]) -> Vec<T> {
+fn pick<T: Copy, const N: usize>(px: &[[T; N]], lanes: &[usize]) -> Vec<T> {
     let mut out = Vec::with_capacity(px.len() * lanes.len());
     for p in px {
         out.extend(lanes.iter().map(|&l| p[l]));
     }
     out
+}
+
+fn encode_exr(v: Vec<f32>, w: u32, h: u32, channels: usize) -> Result<Vec<u8>, String> {
+    let img = if channels == 3 {
+        ImageBuffer::from_raw(w, h, v).map(DynamicImage::ImageRgb32F)
+    } else {
+        ImageBuffer::from_raw(w, h, v).map(DynamicImage::ImageRgba32F)
+    };
+    let mut out = std::io::Cursor::new(vec![]);
+    img.ok_or("the picture is too large")?
+        .write_to(&mut out, ImageFormat::OpenExr)
+        .map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
 }
 
 /// The file's bytes: the whole picture, or `channel` of it as grey (an EXR has it in R, G and B).
@@ -140,9 +164,14 @@ fn encode(pic: &Picture, channel: Option<char>) -> Result<Vec<u8>, String> {
         "rg" | "rgb" => &[0, 1, 2],
         _ => &[0, 1, 2, 3],
     };
+    let copies = if matches!(pic.px, Texels::Codes(_)) {
+        1
+    } else {
+        3
+    };
+    let lanes = lane.map_or(whole.to_vec(), |l| vec![l; copies]);
     match &pic.px {
         Texels::Codes(px) => {
-            let lanes = lane.map_or(whole.to_vec(), |l| vec![l]);
             let ct = match lanes.len() {
                 1 => ExtendedColorType::L8,
                 3 => ExtendedColorType::Rgb8,
@@ -150,20 +179,8 @@ fn encode(pic: &Picture, channel: Option<char>) -> Result<Vec<u8>, String> {
             };
             encode_png(&pick(px, &lanes), pic.w, pic.h, ct)
         }
-        Texels::Floats(px) => {
-            let lanes = lane.map_or(whole.to_vec(), |l| vec![l; 3]);
-            let v = pick(px, &lanes);
-            let img = if lanes.len() == 3 {
-                ImageBuffer::from_raw(pic.w, pic.h, v).map(DynamicImage::ImageRgb32F)
-            } else {
-                ImageBuffer::from_raw(pic.w, pic.h, v).map(DynamicImage::ImageRgba32F)
-            };
-            let mut out = std::io::Cursor::new(vec![]);
-            img.ok_or("the picture is too large")?
-                .write_to(&mut out, ImageFormat::OpenExr)
-                .map_err(|e| e.to_string())?;
-            Ok(out.into_inner())
-        }
+        Texels::Rgb(px) => encode_exr(pick(px, &lanes), pic.w, pic.h, lanes.len()),
+        Texels::Rgba(px) => encode_exr(pick(px, &lanes), pic.w, pic.h, lanes.len()),
     }
 }
 
@@ -242,33 +259,51 @@ pub fn run(a: PngArgs) -> Result<i32, EngineError> {
 
 fn collect(a: &PngArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let is_dds = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds"));
-    // Each input with the root of the first pattern that names it.
+    // Each real file once, by the spelling and with the root of the first pattern that names it: a second root would
+    // give it a second output.
     let mut found: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
-    let mut code = 0;
+    let mut inputs: HashSet<PathBuf> = HashSet::new();
+    let (mut code, mut refused) = (0, false);
     for p in &a.patterns {
-        let (root, files) = expand(p, a.recursive, &is_dds);
+        let (root, files) = match glob_shape(p) {
+            (_, true) => {
+                err!("{p}: a .. after the first * or ? is refused, since it leaves the folders kept below --out");
+                code = 1;
+                refused = true;
+                continue;
+            }
+            (true, _) => expand_glob(p, a.recursive, &is_dds),
+            _ => expand(p, a.recursive, &is_dds),
+        };
         if files.is_empty() {
             err!("{p}: no DDS file matches");
             code = 1;
         }
         for f in files {
-            found.entry(f).or_insert_with(|| root.clone());
+            if inputs.insert(std::fs::canonicalize(&f).unwrap_or_else(|_| f.clone())) {
+                found.insert(f, root.clone());
+            }
         }
     }
-    if found.is_empty() {
+    if found.is_empty() && !refused {
         return Err(EngineError::Usage(format!(
             "no DDS file matches {}: give DDS files, folders or globs; a folder needs --recursive for what is below it",
             a.patterns.join(" ")
         )));
     }
-    let inputs: HashSet<PathBuf> = found
-        .keys()
-        .filter_map(|p| std::fs::canonicalize(p).ok())
-        .collect();
     let mut kept = vec![];
     let mut claims = Claims::default();
     let mut warned = false;
     for (src, root) in &found {
+        // A lossy name could be another file's.
+        let Some(stem) = src.file_stem().and_then(OsStr::to_str) else {
+            err!(
+                "{}: its name is not valid Unicode, so no image can be named after it: rename it",
+                src.display()
+            );
+            code = code.max(1);
+            continue;
+        };
         if a.out.is_none() {
             if let Some(project) = project_of(src.parent().unwrap_or(Path::new(""))) {
                 err!(
@@ -289,14 +324,13 @@ fn collect(a: &PngArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
                 continue;
             }
         };
-        let stem = src.file_stem().unwrap_or(OsStr::new("")).to_string_lossy();
         let level = match a.mip {
             0 => String::new(),
             n => format!(".mip{n}"),
         };
         let ext = match pic.px {
             Texels::Codes(_) => "png",
-            Texels::Floats(_) => "exr",
+            Texels::Rgb(_) | Texels::Rgba(_) => "exr",
         };
         let outputs: Vec<Option<char>> = match a.channels {
             Some(ChannelsArg::Split) => pic.channels.chars().map(Some).collect(),
@@ -313,6 +347,12 @@ fn collect(a: &PngArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
                     continue;
                 }
             };
+            // Before the claims, which would list the folder as a file kept.
+            if let Err((c, m)) = folder_at(&dest) {
+                err!("{m}");
+                code = code.max(c);
+                continue;
+            }
             if claims.skip(src, &dest, &mut kept) {
                 code = code.max(1);
                 continue;
@@ -426,5 +466,41 @@ mod tests {
         let rows: Vec<_> = kept.iter().map(|k| (&k.path, &k.reason)).collect();
         let appeared = &NotWrittenReason::AppearedDuringExport;
         assert_eq!(rows, [(&dest, appeared), (&alias, appeared)]);
+    }
+
+    /// `out\LongArmorName` is also `out\LONGAR~1`, a second name of the folder that is no link. Catches claims by the
+    /// path's text: `b` would replace the picture `a` wrote, or the file `a` was refused.
+    #[test]
+    fn a_short_folder_name_reaches_no_file_an_earlier_input_holds() {
+        for refused in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let long = d.path().join("out").join("LongArmorName");
+            std::fs::create_dir_all(&long).unwrap();
+            let short = d.path().join("out").join("LONGAR~1");
+            if !short.exists() {
+                eprintln!("skipped: the temp folder's drive makes no short names");
+                return;
+            }
+            let files = ["a/LongArmorName/rock", "b/LONGAR~1/rock"];
+            let mut a = rocks(d.path(), &files, true);
+            a.recursive = true;
+            a.patterns = ["a", "b"]
+                .map(|n| d.path().join(n).to_string_lossy().into_owned())
+                .into();
+            let dest = long.join("rock.png");
+            let q = dest.clone();
+            let hook =
+                refused.then(|| on_encode_start(move || std::fs::write(&q, b"theirs").unwrap()));
+            let (code, kept) = collect(&a).unwrap();
+            drop(hook);
+            assert_eq!(code, 1, "refused {refused}");
+            let rows: Vec<_> = kept.iter().map(|k| k.path.clone()).collect();
+            if refused {
+                assert_eq!(rows, [dest.clone(), short.join("rock.png")]);
+                assert_eq!(std::fs::read(&dest).unwrap(), b"theirs");
+            } else {
+                assert!(rows.is_empty(), "{rows:?}");
+            }
+        }
     }
 }

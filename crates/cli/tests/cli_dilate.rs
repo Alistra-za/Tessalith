@@ -819,3 +819,38 @@ fn an_output_that_would_replace_the_mask_file_is_refused() {
     assert!(!out.contains("wrote"), "{out}");
     assert_eq!(std::fs::read(b.join("m.png")).unwrap(), before);
 }
+
+/// `way` is a junction to `a`, so `a/rock.png` and `way/rock.tga` have one output. Catches claims by the path's text:
+/// the second input would replace what the first wrote.
+#[test]
+fn a_junction_to_the_same_folder_is_no_second_output() {
+    let d = dir();
+    let (a, way) = (d.path().join("a"), d.path().join("way"));
+    write_png(&a.join("rock.png"), 4, 4, 3, 8, &[10, 20, 30].repeat(16));
+    image::save_buffer(
+        a.join("rock.tga"),
+        &[100, 150, 200].repeat(16),
+        4,
+        4,
+        image::ColorType::Rgb8,
+    )
+    .unwrap();
+    write_mask(&a.join("rock_matid.png"), 4, 4, |x, _| x < 2);
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&way)
+        .arg(&a)
+        .output();
+    if !made.is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: a junction cannot be created here");
+        return;
+    }
+    let (code, out, err) = run(&[
+        &s(&a.join("rock.png")),
+        &s(&way.join("rock.tga")),
+        "--overwrite",
+    ]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(out.matches("wrote").count(), 1, "{out}");
+    assert_eq!(read_png(&a.join("dilated").join("rock.png")).2[0], 10);
+}

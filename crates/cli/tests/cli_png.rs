@@ -842,19 +842,123 @@ fn a_link_below_the_output_root_is_refused() {
     }
 }
 
-/// A `..` after the glob's first `*` would put the file above `--out`. (Without a wildcard in the last part Windows
-/// resolves the whole pattern to one file, which then has nothing to mirror.)
+/// A `..` after the glob's first `*` would put the file above `--out`. Without a wildcard in the last part, Windows
+/// resolves the whole pattern to one file; taken as a literal, that would replace `out\rock.png`.
 #[test]
 fn a_mirrored_path_cannot_leave_out() {
     let d = dir();
     small(&d.path().join("rock.dds"), 1);
     std::fs::create_dir_all(d.path().join("tex").join("armor")).unwrap();
-    let pattern = d.path().join("tex").join("*").join("..").join("..");
     let out = d.path().join("deep").join("out");
-    let (code, _, err) = run(&[&s(&pattern.join("ro*.dds")), "--out", &s(&out)]);
-    assert_eq!(code, 1, "{err}");
-    assert!(err.contains(".."), "{err}");
-    assert!(!d.path().join("deep").exists());
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("rock.png"), b"theirs").unwrap();
+    let pattern = d.path().join("tex").join("*").join("..").join("..");
+    for last in ["rock.dds", "ro*.dds"] {
+        let p = s(&pattern.join(last));
+        let (code, text, err) = run(&[&p, "--out", &s(&out), "--overwrite"]);
+        assert_eq!((code, text.as_str()), (1, ""), "{last}: {err}");
+        assert!(err.contains(&p) && err.contains(".."), "{last}: {err}");
+        assert_eq!(names(&d.path().join("deep")), ["out"], "{last}");
+        assert_eq!(std::fs::read(out.join("rock.png")).unwrap(), b"theirs");
+    }
+    // Before the first wildcard a `..` is only where the files are.
+    let up = d.path().join("tex").join("..").join("ro*.dds");
+    let (code, _, err) = run(&[&s(&up), "--out", &s(&d.path().join("ok"))]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(names(&d.path().join("ok")), ["rock.png"]);
+}
+
+/// Windows drops the dot at the end of `armor.`, so a plain join would write into the folder `armor`.
+#[cfg(windows)]
+#[test]
+fn a_folder_name_windows_would_change_is_refused() {
+    let d = dir();
+    // A `\\?\` path keeps the name as it is.
+    let tex = d.path().canonicalize().unwrap().join("tex");
+    small(&tex.join("armor.").join("iron.dds"), 1);
+    let out = d.path().join("out");
+    let theirs = out.join("armor").join("iron.png");
+    std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    std::fs::write(&theirs, b"theirs").unwrap();
+    let runs = [tex.clone(), tex.join("ar*")]
+        .map(|p| run(&[&s(&p), "--recursive", "--overwrite", "--out", &s(&out)]));
+    std::fs::remove_dir_all(&tex).unwrap();
+    for (code, text, err) in runs {
+        assert_eq!((code, text.as_str()), (1, ""), "{err}");
+        assert!(err.contains("not a safe path"), "{err}");
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+    }
+}
+
+/// One file under a relative and an absolute spelling. Taken for two, the second has its own root and replaces the
+/// flat `iron.png`.
+#[test]
+fn a_file_named_twice_is_written_once_below_its_first_root() {
+    let d = dir();
+    let iron = d.path().join("tex").join("armor").join("iron.dds");
+    small(&iron, 1);
+    let out = d.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("iron.png"), b"theirs").unwrap();
+    let o = common::sdc()
+        .current_dir(d.path())
+        .args(["png", "tex", &s(&iron), "--recursive", "--overwrite"])
+        .args(["--out", "out"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(0), "{err}");
+    assert_eq!(String::from_utf8_lossy(&o.stdout).lines().count(), 1);
+    assert!(out.join("armor").join("iron.png").is_file());
+    assert_eq!(std::fs::read(out.join("iron.png")).unwrap(), b"theirs");
+}
+
+/// `rock` and an unpaired surrogate reads as `rock` and U+FFFD, which is the name of another file.
+#[cfg(windows)]
+#[test]
+fn a_name_that_is_no_unicode_is_refused() {
+    use std::os::windows::ffi::OsStringExt;
+    let d = dir();
+    let mut name: Vec<u16> = "rock".encode_utf16().collect();
+    name.push(0xD800);
+    name.extend(".dds".encode_utf16());
+    small(&d.path().join(std::ffi::OsString::from_wide(&name)), 1);
+    small(&d.path().join("good.dds"), 1);
+    let out = d.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let theirs = out.join("rock\u{fffd}.png");
+    std::fs::write(&theirs, b"theirs").unwrap();
+    let (code, text, err) = run(&[&s(d.path()), "--out", &s(&out), "--overwrite"]);
+    assert_eq!((code, text.lines().count()), (1, 1), "{text}{err}");
+    assert!(
+        err.contains("rock\u{fffd}.dds") && err.contains("Unicode"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+    assert!(out.join("good.png").is_file());
+}
+
+/// `σ` and `ς` share a claim. Judged by the claim first, the folder at `ς.png` is listed as a file to overwrite.
+#[test]
+fn a_folder_at_the_output_is_exit_3_though_its_claim_is_held() {
+    let d = dir();
+    let out = d.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("\u{3c3}.png"), b"theirs").unwrap();
+    if std::fs::create_dir(out.join("\u{3c2}.png")).is_err() {
+        eprintln!("skipped: the temp folder folds the two sigmas into one name");
+        return;
+    }
+    let (a, b) = (
+        d.path().join("a").join("\u{3c3}.dds"),
+        d.path().join("b").join("\u{3c2}.dds"),
+    );
+    small(&a, 1);
+    small(&b, 1);
+    let (code, _, err) = run(&[&s(&a), &s(&b), "--out", &s(&out)]);
+    assert_eq!(code, 3, "{err}");
+    assert!(err.contains("Not written (1):"), "{err}");
+    assert!(err.contains("\u{3c2}.png is a folder"), "{err}");
 }
 
 // ---- projects ----

@@ -52,6 +52,22 @@ fn walk(base: PathBuf, rest: &[std::ffi::OsString], out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Whether a path component holds a `*` or `?`. The `?` of a `\\?\` prefix is none.
+fn is_wild(c: &std::path::Component) -> bool {
+    matches!(c, std::path::Component::Normal(n) if n.to_string_lossy().contains(['*', '?']))
+}
+
+/// Whether a PATTERN is a glob, and whether a `..` follows its first `*` or `?`. Read from the text: Windows resolves a
+/// `..` against the wildcard before it, so asked for the path it may name a file.
+pub fn glob_shape(pat: &str) -> (bool, bool) {
+    let mut rest = Path::new(pat).components().skip_while(|c| !is_wild(c));
+    let glob = rest.next().is_some();
+    (
+        glob,
+        rest.any(|c| matches!(c, std::path::Component::ParentDir)),
+    )
+}
+
 /// The files a PATTERN (a file, a folder, or a glob on disk) names that `wanted` takes, and the pattern's root: the
 /// file or folder itself, or the folders of a glob before its first `*` or `?`.
 pub fn expand(
@@ -60,29 +76,42 @@ pub fn expand(
     wanted: &dyn Fn(&Path) -> bool,
 ) -> (PathBuf, BTreeSet<PathBuf>) {
     let path = Path::new(pat);
-    let mut hits = vec![];
-    let root = if path.exists() {
-        hits.push(path.to_path_buf());
-        path.to_path_buf()
+    if path.exists() {
+        let hits = vec![path.to_path_buf()];
+        return (path.to_path_buf(), files_of(hits, recursive, wanted));
+    }
+    expand_glob(pat, recursive, wanted)
+}
+
+/// `expand` for a pattern read as a glob, whatever the whole text names on disk.
+pub fn expand_glob(
+    pat: &str,
+    recursive: bool,
+    wanted: &dyn Fn(&Path) -> bool,
+) -> (PathBuf, BTreeSet<PathBuf>) {
+    let comps: Vec<_> = Path::new(pat).components().collect();
+    let k = comps.iter().position(is_wild).unwrap_or(comps.len());
+    let base: PathBuf = comps[..k].iter().collect();
+    let base = if base.as_os_str().is_empty() {
+        PathBuf::from(".")
     } else {
-        let comps: Vec<_> = path.components().collect();
-        let k = comps
-            .iter()
-            .position(|c| c.as_os_str().to_string_lossy().contains(['*', '?']))
-            .unwrap_or(comps.len());
-        let base: PathBuf = comps[..k].iter().collect();
-        let base = if base.as_os_str().is_empty() {
-            PathBuf::from(".")
-        } else {
-            base
-        };
-        let rest: Vec<_> = comps[k..]
-            .iter()
-            .map(|c| c.as_os_str().to_owned())
-            .collect();
-        walk(base.clone(), &rest, &mut hits);
         base
     };
+    let rest: Vec<_> = comps[k..]
+        .iter()
+        .map(|c| c.as_os_str().to_owned())
+        .collect();
+    let mut hits = vec![];
+    walk(base.clone(), &rest, &mut hits);
+    (base, files_of(hits, recursive, wanted))
+}
+
+/// The files among `hits`, and those in its folders, that `wanted` takes.
+fn files_of(
+    hits: Vec<PathBuf>,
+    recursive: bool,
+    wanted: &dyn Fn(&Path) -> bool,
+) -> BTreeSet<PathBuf> {
     let mut found = BTreeSet::new();
     for h in hits {
         if h.is_dir() {
@@ -91,7 +120,7 @@ pub fn expand(
             found.insert(h);
         }
     }
-    (root, found)
+    found
 }
 
 /// `root` with the folders `parts` below it. One that is there as a link (symlink or junction) is refused: the publish
