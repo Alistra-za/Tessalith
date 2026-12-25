@@ -56,6 +56,7 @@
 - `mips` or `mips.alpha_filter` written as a list, such as `alpha_filter = ["tent"]`, now counts like the same settings by name, so a project or preset that has one can get other files. Before, a file's `mips` list was skipped with a message, and an `alpha_filter` list was ignored without one.
 - The bottom panel has one height for all its tabs, so it no longer jumps when you switch between Problems, Review, Messages and Files. A height you drag it to is kept after a restart.
 - **Show in Explorer** now selects a file whose path has a space. It opened Documents instead.
+- Files listed under **Not written** can be chosen for **Overwrite** while the export still runs. They are overwritten when it has ended, or not at all if it is cancelled, fails or the project changes; Messages says so then. **Undo** takes the choice back.
 
 ## 3.6.0
 

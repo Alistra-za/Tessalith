@@ -177,6 +177,7 @@ fn skipped(kind: SkipKind) -> EventKind {
         kind,
         code: None,
         reason: "r".into(),
+        not_written: None,
     }
 }
 
@@ -623,6 +624,7 @@ fn checks_in_place_count_as_work_in_the_rate() {
             kind: SkipKind::UpToDate,
             code: None,
             reason,
+            not_written: None,
         };
         x.on_event_at(ev(i as u64, &job, &png, kind), at(t0, 100 * i as u64));
     }
@@ -656,6 +658,7 @@ fn packed_source_skips_drop_rows_and_later_events_find_the_rest() {
                 kind: SkipKind::PackedSource,
                 code: None,
                 reason: "packed".into(),
+                not_written: None,
             },
         );
         e.job = None;

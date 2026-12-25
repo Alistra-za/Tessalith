@@ -477,6 +477,7 @@ impl AppModel {
         // Note GF8: a cancel in this phase abandons the queued NIF export, as one during the conversion does.
         if self.export.running.take().is_some_and(|c| c.is_cancelled()) {
             self.abandon_nif_export();
+            self.export.cancelled = true;
         }
         self.export.notes.extend(s.notes.iter().cloned());
         let run = self.export.detail.as_mut().and_then(|d| d.run.as_mut());

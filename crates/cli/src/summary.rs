@@ -1345,6 +1345,7 @@ mod tests {
             kind,
             code: None,
             reason: String::new(),
+            not_written: None,
         };
         s.emit(&event(
             Some("in/b.png"),
