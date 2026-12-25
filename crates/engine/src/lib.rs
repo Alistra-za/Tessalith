@@ -16,6 +16,7 @@ pub mod api;
 pub mod bake;
 pub mod checks;
 pub mod codes;
+pub mod command_wire;
 pub mod config;
 pub mod config_clean;
 pub(crate) mod coverage;

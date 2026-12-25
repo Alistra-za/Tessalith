@@ -96,7 +96,7 @@ pub struct Claim<'a> {
 }
 
 /// Why a file was not written.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NotWrittenReason {
     Unrecorded,
     Changed,
@@ -139,12 +139,16 @@ impl fmt::Display for NotWrittenReason {
 /// A file Tessalith would have written but did not. `disk_sha256` is the hash seen there, when it could be read.
 /// `staged_left` is Tessalith's own temporary file for it, left in place because the drive gives only the 64-bit
 /// fallback file id, which never authorizes a delete (review r2 item 2); the text names it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NotWritten {
+    #[serde(serialize_with = "crate::command_wire::unicode")]
     pub path: PathBuf,
     pub reason: NotWrittenReason,
     pub disk_sha256: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::command_wire::unicode"
+    )]
     pub staged_left: Option<PathBuf>,
 }
 

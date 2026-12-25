@@ -7,10 +7,12 @@ use crate::events::{SkipKind, Stage};
 use crate::manifest::{output_record, Manifest};
 use crate::pack::{file_name, RecipeKind};
 use crate::policy::{allow_lifts, JobStatus, ResolvedJob, SourceStamp};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Why {
     /// A folder entry discovery could not read.
     Unreadable,
@@ -28,13 +30,15 @@ pub enum Why {
 /// The reason of an entry the user's cancel stopped.
 pub(crate) const CANCELLED: &str = "cancelled";
 
-/// One input or output that was not made. Never serialised.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One input or output that was not made. In no event and not in `BatchSummary`'s JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unmade {
     pub why: Why,
     /// `None`: a failed recipe (its output says it), or an unreadable entry (`reason` is discovery's `<path>: <why>`).
+    #[serde(serialize_with = "crate::command_wire::unicode")]
     pub input: Option<PathBuf>,
     /// The output that was due. `None` for an input no output was due from.
+    #[serde(serialize_with = "crate::command_wire::unicode")]
     pub output: Option<PathBuf>,
     pub code: Option<Code>,
     pub reason: String,

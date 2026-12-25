@@ -65,6 +65,7 @@ pub enum OutputState {
 pub struct Owner {
     /// As [`PlannedOutput::set`].
     pub set: String,
+    #[serde(serialize_with = "crate::command_wire::unicode")]
     pub source: PathBuf,
     /// Why the run does not write it there; `None` for the one that keeps the path, whose own row has its state.
     pub not_written: Option<String>,

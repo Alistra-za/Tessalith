@@ -1,0 +1,446 @@
+//! Note PX: the messages between `sdc` and the hidden `tessalith.exe`, one JSON value per line on the program's stdin and
+//! stdout. Both are of one version, so a reader ignores a field it doesn't know and refuses a message it doesn't know.
+use crate::also::{AlsoSummary, Phase, SetNote};
+use crate::api::BatchSummary;
+use crate::events::{EngineEvent, EventKind};
+use crate::inventory::OutputState;
+use crate::outcome::{FileKind, FileOutcome, Omission};
+use crate::policy::PackedName;
+use crate::publish::NotWritten;
+use crate::unmade::Unmade;
+use serde::{de::DeserializeOwned, Deserialize, Serialize, Serializer};
+use serde_json::Value;
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+
+/// Moves with any change that `sdc` or the program can't read from the other.
+pub const PROTOCOL: u32 = 1;
+/// `ExportResult::schema`.
+pub const RESULT_SCHEMA: u32 = 1;
+/// The longest line the program reads, in bytes with its newline.
+pub const MAX_REQUEST: usize = 65_536;
+
+/// From `sdc`. The end of stdin means [`ToProgram::Cancel`] too.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToProgram {
+    Request { protocol: u32, command: Command },
+    Cancel,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Command {
+    Export(ExportRequest),
+}
+
+/// Its paths are absolute. One that is not valid Unicode can't be sent: a stand-in would name another folder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportRequest {
+    /// The project folder.
+    pub folder: PathBuf,
+    /// `-o`; `None` for the project's own export folder.
+    pub out: Option<PathBuf>,
+    pub dry_run: bool,
+    pub accept_questions: bool,
+    pub overwrite_foreign: bool,
+}
+
+/// To `sdc`: `Hello` at once, and one `Result` as the last message.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FromProgram {
+    Hello {
+        protocol: u32,
+        version: String,
+    },
+    Progress {
+        phase: RunPhase,
+        done: usize,
+        total: usize,
+    },
+    /// Prints the line `--json` prints for the event it was made from. The event also has the one field of a planned job
+    /// that the line leaves out and `sdc` reads (`ResolvedJob::named`); the others that are never serialised are empty.
+    Event(#[serde(with = "event")] Box<EngineEvent>),
+    Result(Box<CommandResult>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunPhase {
+    Opening,
+    Checking,
+    Converting,
+    Finishing,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandResult {
+    Export(ExportResult),
+}
+
+impl CommandResult {
+    /// What the program, and then `sdc`, exits with.
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            CommandResult::Export(r) => r.exit_code,
+        }
+    }
+
+    pub fn message(&self) -> Option<&str> {
+        match self {
+            CommandResult::Export(r) => r.message.as_deref(),
+        }
+    }
+}
+
+/// All an export has to say but its events; `sdc export --json` prints it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportResult {
+    /// [`RESULT_SCHEMA`].
+    pub schema: u32,
+    /// `export`.
+    pub command: String,
+    pub exit_code: i32,
+    /// Why there is no export, or how it was cut short.
+    pub message: Option<String>,
+    #[serde(serialize_with = "unicode")]
+    pub project: PathBuf,
+    /// The output folders.
+    #[serde(serialize_with = "unicode")]
+    pub roots: Vec<PathBuf>,
+    pub dry_run: bool,
+    /// Whether the run validates what it writes.
+    pub validated: bool,
+    pub run: RunTotals,
+    /// What stops the export.
+    pub blocks: Vec<Issue>,
+    /// What waits for a decision of the user.
+    pub questions: Vec<Issue>,
+    #[serde(serialize_with = "unicode")]
+    pub files: Vec<FileOutcome>,
+    pub omissions: Vec<Omission>,
+    pub record_failures: Vec<RecordFailure>,
+    /// A dry run's files.
+    pub planned: Vec<PlannedFile>,
+    /// A dry run's PGPatcher entries.
+    pub entries: Vec<EntryPreview>,
+    /// The automatic choices of this run, which are not saved.
+    pub choices: Vec<Choice>,
+    /// The settings of `sdc-project.toml` that could not be used.
+    pub skipped_settings: Vec<String>,
+    pub notes: Vec<String>,
+    /// Crash backups that wait for the window.
+    #[serde(serialize_with = "unicode")]
+    pub recovery: Vec<PathBuf>,
+    #[serde(serialize_with = "unicode")]
+    pub recovery_unread: Vec<PathBuf>,
+    /// Mesh edits that are not written yet.
+    #[serde(serialize_with = "unicode")]
+    pub nif_drafts: Vec<PathBuf>,
+    pub scan: ScanState,
+    /// The project's toml files that changed during the run.
+    #[serde(serialize_with = "unicode")]
+    pub changed_on_disk: Vec<PathBuf>,
+}
+
+/// What the engine's part of an export came to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunTotals {
+    /// The engine did not start.
+    None,
+    Plain {
+        summary: BatchTotals,
+        /// The lines `convert` prints for the plan.
+        lines: Vec<String>,
+    },
+    /// An error in one of its folders is in it.
+    Also(AlsoTotals),
+    /// An error that left no totals, or a panic.
+    Stopped {
+        exit_code: i32,
+        message: String,
+        unmade: Vec<Unmade>,
+        /// The totals of an Also export whose folders were done when a panic ended it. `exit_code` above stands.
+        also: Option<AlsoTotals>,
+    },
+}
+
+/// Something to act on before an export can run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Issue {
+    /// The ids of the sets it is about.
+    pub sets: Vec<String>,
+    pub text: String,
+    /// What to do about it: a file and a key, or a flag.
+    pub fix: String,
+}
+
+/// A file that was written and whose hash could not be recorded, so the next export takes it for someone else's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecordFailure {
+    #[serde(serialize_with = "unicode")]
+    pub path: PathBuf,
+    pub why: String,
+}
+
+/// A file a dry run says the export would write.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlannedFile {
+    pub kind: FileKind,
+    /// `Pbr` for a plain export.
+    pub phase: Phase,
+    /// The set's id; `None` for a file of several sets, or when no set is known.
+    pub set: Option<String>,
+    /// The first file it is made from.
+    #[serde(serialize_with = "unicode")]
+    pub source: Option<PathBuf>,
+    /// The output folder it is in.
+    #[serde(serialize_with = "unicode")]
+    pub root: PathBuf,
+    #[serde(serialize_with = "unicode")]
+    pub output: PathBuf,
+    pub state: OutputState,
+}
+
+/// A set's entry in the PGPatcher JSON, or why it has none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EntryPreview {
+    pub set: String,
+    pub entry: Option<Value>,
+    pub why: Option<String>,
+}
+
+/// An automatic choice for one `[files]` table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    pub key: String,
+    pub field: String,
+    /// `None`: the run took the setting out.
+    pub value: Option<Value>,
+}
+
+/// The mesh scan the run read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanState {
+    None,
+    /// Its database is of another version of Tessalith, so it was not read.
+    OtherVersion,
+    From {
+        /// The database's date, as `EngineEvent::ts` writes one.
+        modified: String,
+    },
+}
+
+/// Both conversions name every field, so one added to `BatchSummary` stops the build here.
+macro_rules! batch_totals {
+    ($($(#[$attr:meta])* $field:ident: $ty:ty,)*) => {
+        /// Every field of a [`BatchSummary`], those that its own JSON leaves out too.
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        pub struct BatchTotals {
+            $($(#[$attr])* pub $field: $ty,)*
+        }
+
+        impl From<BatchSummary> for BatchTotals {
+            fn from(s: BatchSummary) -> Self {
+                let BatchSummary { $($field),* } = s;
+                Self { $($field),* }
+            }
+        }
+
+        impl From<BatchTotals> for BatchSummary {
+            fn from(t: BatchTotals) -> Self {
+                let BatchTotals { $($field),* } = t;
+                Self { $($field),* }
+            }
+        }
+    };
+}
+
+batch_totals! {
+    converted: u32,
+    copied: u32,
+    up_to_date: u32,
+    checked: u32,
+    checked_failed: u32,
+    kept_older_encode: u32,
+    kept_lower_target: u32,
+    skipped: u32,
+    skipped_intentional: u32,
+    failed: u32,
+    validation_failed: u32,
+    #[serde(serialize_with = "unicode")]
+    cancelled: Vec<PathBuf>,
+    #[serde(serialize_with = "unicode")]
+    cancelled_to: Vec<(PathBuf, PathBuf)>,
+    not_written: Vec<NotWritten>,
+    unmade: Vec<Unmade>,
+    #[serde(serialize_with = "unicode")]
+    invalid: Vec<(PathBuf, PathBuf)>,
+    ready: u32,
+}
+
+/// Every field of an [`AlsoSummary`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AlsoTotals {
+    pub phases: Vec<(Phase, BatchTotals)>,
+    pub copied: u32,
+    pub sets: Vec<SetNote>,
+    #[serde(serialize_with = "unicode")]
+    pub folders: [PathBuf; 3],
+    pub notes: Vec<String>,
+    pub helper_lines: Vec<String>,
+    pub cancelled_after: Option<Phase>,
+    pub error: Option<(Phase, String, i32)>,
+    pub unmade: Vec<Unmade>,
+    pub not_run: Vec<Phase>,
+}
+
+/// `$from` with its phases' summaries converted.
+macro_rules! also_from {
+    ($from:ident, $to:ident) => {
+        impl From<$from> for $to {
+            fn from(s: $from) -> Self {
+                Self {
+                    phases: (s.phases.into_iter())
+                        .map(|(phase, totals)| (phase, totals.into()))
+                        .collect(),
+                    copied: s.copied,
+                    sets: s.sets,
+                    folders: s.folders,
+                    notes: s.notes,
+                    helper_lines: s.helper_lines,
+                    cancelled_after: s.cancelled_after,
+                    error: s.error,
+                    unmade: s.unmade,
+                    not_run: s.not_run,
+                }
+            }
+        }
+    };
+}
+
+also_from!(AlsoSummary, AlsoTotals);
+also_from!(AlsoTotals, AlsoSummary);
+
+/// The event beside the names its own JSON leaves out (Note PY7), without which `pack::plan::key_stem` and `name_path` give
+/// another `[files]` key.
+mod event {
+    use super::*;
+    use serde::Deserializer;
+
+    #[derive(Serialize, Deserialize)]
+    struct Sent<E> {
+        line: E,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        named: Option<Named>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct Named {
+        #[serde(serialize_with = "unicode")]
+        key: PathBuf,
+        #[serde(serialize_with = "unicode")]
+        rel: PathBuf,
+    }
+
+    pub fn serialize<S: Serializer>(line: &EngineEvent, s: S) -> Result<S::Ok, S::Error> {
+        let named = match &line.kind {
+            EventKind::FilePlanned { job } => job.named.clone(),
+            _ => None,
+        };
+        let named = named.map(|PackedName { key, rel }| Named { key, rel });
+        Sent { line, named }.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Box<EngineEvent>, D::Error> {
+        let Sent { mut line, named } = Sent::<Box<EngineEvent>>::deserialize(d)?;
+        if let EventKind::FilePlanned { job } = &mut line.kind {
+            job.named = named.map(|Named { key, rel }| PackedName { key, rel });
+        }
+        Ok(line)
+    }
+}
+
+/// `serialize_with` for the paths a result holds: serde refuses one that is not valid Unicode, and a result must not be
+/// lost for it. Such a path is sent with U+FFFD for each part that is no character.
+pub(crate) fn unicode<T: Lossy, S: Serializer>(paths: &T, s: S) -> Result<S::Ok, S::Error> {
+    paths.lossy().serialize(s)
+}
+
+pub(crate) trait Lossy {
+    fn lossy(&self) -> impl Serialize;
+}
+
+impl Lossy for PathBuf {
+    fn lossy(&self) -> impl Serialize {
+        self.to_string_lossy()
+    }
+}
+
+impl<T: Lossy> Lossy for Option<T> {
+    fn lossy(&self) -> impl Serialize {
+        self.as_ref().map(T::lossy)
+    }
+}
+
+impl<T: Lossy> Lossy for Vec<T> {
+    fn lossy(&self) -> impl Serialize {
+        self.iter().map(T::lossy).collect::<Vec<_>>()
+    }
+}
+
+impl Lossy for [PathBuf; 3] {
+    fn lossy(&self) -> impl Serialize {
+        self.each_ref().map(PathBuf::lossy)
+    }
+}
+
+impl Lossy for (PathBuf, PathBuf) {
+    fn lossy(&self) -> impl Serialize {
+        (self.0.lossy(), self.1.lossy())
+    }
+}
+
+impl Lossy for FileOutcome {
+    fn lossy(&self) -> impl Serialize {
+        FileOutcome {
+            path: self.path.to_string_lossy().into_owned().into(),
+            ..self.clone()
+        }
+    }
+}
+
+/// The next message; `None` at the end. An error: a line that is cut, is no `T`, or is longer than `limit` bytes with its
+/// newline, past which nothing is read.
+pub fn read_frame<T: DeserializeOwned>(
+    from: &mut impl BufRead,
+    limit: Option<usize>,
+) -> io::Result<Option<T>> {
+    let limit = limit.map_or(u64::MAX, |n| n as u64);
+    let mut line = vec![];
+    let read = io::Read::take(from, limit).read_until(b'\n', &mut line)?;
+    if read == 0 {
+        return Ok(None);
+    }
+    if line.last() != Some(&b'\n') {
+        let (kind, why) = match read as u64 == limit {
+            true => (io::ErrorKind::InvalidData, "a message is too long"),
+            false => (io::ErrorKind::UnexpectedEof, "a message is cut off"),
+        };
+        return Err(io::Error::new(kind, why));
+    }
+    Ok(Some(serde_json::from_slice(&line)?))
+}
+
+/// One line, in one write. `InvalidData`: `message` can't be written as JSON, and nothing was sent. That is an event of a
+/// file whose name is not valid Unicode, which [`crate::events::JsonLinesSink`] leaves out too.
+pub fn write_frame(to: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
+    let mut line = serde_json::to_vec(message)?;
+    line.push(b'\n');
+    to.write_all(&line)?;
+    to.flush()
+}

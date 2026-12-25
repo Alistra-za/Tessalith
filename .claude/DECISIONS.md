@@ -3821,6 +3821,15 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
   - A cancel is asked for before each file that is read, and gives an error.
   - Accepted: a failing encode, and a file or folder that can't be written for want of permission, isn't foreseen, for any file.
 
+**The messages between `sdc` and the hidden program**
+
+- **PX18 `engine::command_wire` holds the messages: one JSON value per line on stdin and stdout, an object named by its one key** (`{"hello": ...}`), or for a message without content its name alone (`"cancel"`). There is no tag inside a message, because an event and a result have names of their own. `sdc export` is one `Command` with one `CommandResult`; another command adds a variant of each. An unknown field is ignored, an unknown message or command is an error.
+  - **An event is sent as its `--json` line,** and `sdc` prints the same bytes again. Beside it go the names of a packed file that no JSON has (`ResolvedJob::named`, PY7), because the summary makes the file's `[files]` key from them. The other fields an event leaves out are not sent, so `sdc` may not read them: the refusal in `file_skipped` (RD) is in `BatchTotals::not_written`.
+  - `BatchTotals` and `AlsoTotals` carry every field of the summaries, also those `BatchSummary` keeps out of its own JSON (PT3), which doesn't change.
+  - An error after an Also export's folders are done (a panic in the walk, PX8) is `RunTotals::Stopped` with the folders' totals in `also`. Its exit code stands.
+  - A path in a result that is not valid Unicode is sent with U+FFFD in it. A request with such a path is refused, since it would name another folder. An event of such a file can't be sent; `write_frame` then sends nothing and gives `InvalidData`, and `convert --json` leaves that line out too.
+  - `read_frame` refuses a line that is cut off or longer than its limit, and reads nothing past the limit. The program reads requests with `MAX_REQUEST`; `sdc` sets no limit.
+
 ## Note KB - NIF commands: info, check, diff, set (owner, 2026-12-23)
 
 The owner asked for the NIF work the GUI can do as commands, run by the hidden `tessalith.exe` that `sdc.exe` starts. Built so far: the functions in `gui::nif_cmd`. Nothing calls them yet; they are connected once `sdc export` runs through the hidden program.

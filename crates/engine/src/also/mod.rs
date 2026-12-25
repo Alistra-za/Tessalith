@@ -55,7 +55,7 @@ pub struct AlsoSpec {
 }
 
 /// A PBR set's fate in Vanilla and CM that the report lists (a skipped set, ...).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SetNote {
     pub id: String,
     pub why: String,
