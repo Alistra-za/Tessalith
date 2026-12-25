@@ -105,6 +105,7 @@ pub fn draw(
     model: &mut AppModel,
     mut scan: Option<&mut crate::model::meshes::MeshesModel>,
 ) {
+    model.poll_recent();
     set_title(ui.ctx(), window_title(model));
     super::panel_ids::top(ui, "header").show(ui, |ui| {
         // AG126: the row wraps in a narrow window instead of drawing controls on top of each other. A group that is one
@@ -707,8 +708,10 @@ fn open_menu(ui: &mut egui::Ui, model: &mut AppModel) {
         if model.settings.recent.is_empty() {
             ui.add_enabled(false, egui::Button::new("No recent folders"));
         }
+        model.look_for_recent(ui.ctx());
         for p in &model.settings.recent {
-            if ui.button(p.display().to_string()).clicked() {
+            let r = ui.button(recent_text(model, p));
+            if recent_hover(model, p, r).clicked() {
                 open = Some(p.clone());
                 ui.close();
             }
@@ -722,7 +725,29 @@ fn open_menu(ui: &mut egui::Ui, model: &mut AppModel) {
         );
     }
     if let Some(p) = open {
-        model.request_open(p);
+        model.open_recent(ui.ctx(), p);
+    }
+}
+
+/// Note RJ6: a Recent folder's path, weak once it is known to be gone.
+pub(super) fn recent_text(model: &AppModel, p: &std::path::Path) -> egui::RichText {
+    let text = egui::RichText::new(p.display().to_string());
+    if model.recent.is_gone(p) {
+        text.weak()
+    } else {
+        text
+    }
+}
+
+pub(super) fn recent_hover(
+    model: &AppModel,
+    p: &std::path::Path,
+    r: egui::Response,
+) -> egui::Response {
+    if model.recent.is_gone(p) {
+        r.on_hover_text("Folder not found")
+    } else {
+        r
     }
 }
 

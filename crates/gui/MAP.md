@@ -162,6 +162,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - `src/model/preview.rs` - preview state machine for the expanded texture (requests, timing via `tick`, wanted results); `PreviewModel`, `SourceState`, `EncodedState`, `PreviewOut`.
 - `src/model/readout.rs` - pixel readout under the cursor from CPU images; `PixelReadout`, `texel_readout`, `normal_readout`, `compare_sides`, `preview_texel`.
 - `src/model/reencode.rs` - re-encoding a DDS input (the `reencode` selector); `set_reencode`, `reencode_on`, `reencode_blocker`.
+- `src/model/recent.rs` - which Recent folders are gone, looked for off-thread, and the click that opens one; `RecentFolders`, `open_recent`, `remove_recent`.
 - `src/model/rename.rs` - rename dialog model (Inputs aliases, Outputs base names); `RenameDialog`, `RenameMode`, `RenamePlan`, `Recipe`, `can_apply`.
 - `src/model/review.rs` - Review tab: the pre-export gate (blockers, header answers, JSON kinds, disk state); `Review`, `HeaderAnswer`, `JsonKind`, `DiskState`, `disk_state`, `row_state`.
 - `src/model/sections.rs` - delete sections (`[[pgp_sections]]`, PGPatcher entries without a set); `add_section`, `remove_section`, `delete_hits`, `TexMatch`.

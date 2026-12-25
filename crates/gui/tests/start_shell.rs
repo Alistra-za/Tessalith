@@ -198,3 +198,157 @@ fn retiring_the_step_preserves_a_newer_status_note() {
     settle(&mut h);
     assert_step(&h, note);
 }
+
+/// A start screen whose Recent holds a folder that is gone and one that is there; its gui.toml is `dir/gui.toml`.
+fn with_recent(dir: &std::path::Path) -> (AppModel, std::path::PathBuf, std::path::PathBuf) {
+    let (gone, there) = (dir.join("gone"), dir.join("there"));
+    support::colour(&there.join("g/rock.png"), 90);
+    let mut m = model();
+    m.settings.recent = vec![gone.clone(), there.clone()];
+    m.settings_path = Some(dir.join("gui.toml"));
+    m.save_settings();
+    (m, gone, there)
+}
+
+/// Draw until `done`: a look at a folder answers from its own thread.
+#[track_caller]
+fn draw_until(h: &mut Harness<'static, AppModel>, done: impl Fn(&AppModel) -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while !done(h.state()) {
+        assert!(std::time::Instant::now() < end, "no answer");
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+    h.run_steps(3);
+}
+
+/// The colour `text` is painted in, or the galley's fallback colour when it has none of its own.
+fn painted_colour(h: &Harness<'_, AppModel>, text: &str) -> egui::Color32 {
+    support::shapes(h)
+        .iter()
+        .find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.job.text == text => {
+                let c = t.galley.job.sections[0].format.color;
+                Some(if c == egui::Color32::PLACEHOLDER {
+                    t.fallback_color
+                } else {
+                    c
+                })
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{text} is not painted"))
+}
+
+/// Note RJ6: Recent marks a folder that is gone; a click on it keeps the start screen, says so and offers to remove it
+/// from the list and from gui.toml. Catches a mark on every folder, an open that starts a plan, and a removal the next
+/// save brings back.
+#[test]
+fn a_recent_folder_that_is_gone_says_so_and_can_be_removed() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, gone, there) = with_recent(d.path());
+    let mut h = harness(m);
+    let name = |p: &std::path::Path| p.display().to_string();
+    draw_until(&mut h, |m| m.recent.is_gone(&gone));
+    let visuals = h.ctx.global_style().visuals.clone();
+    assert_eq!(painted_colour(&h, &name(&gone)), visuals.weak_text_color());
+    assert_eq!(painted_colour(&h, &name(&there)), visuals.hyperlink_color);
+    h.get_by_label(&name(&gone)).hover();
+    h.run_steps(8);
+    h.get_by_label("Folder not found");
+    h.get_by_label(&name(&gone)).click();
+    h.step();
+    draw_until(&mut h, |m| m.dialog.is_some());
+    assert!(
+        h.state().root.is_none() && !h.state().busy(),
+        "nothing opened"
+    );
+    h.get_by_label("Open folder…");
+    h.get_by_label("Remove from Recent").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+    assert_eq!(h.state().settings.recent, std::slice::from_ref(&there));
+    h.state_mut().save_settings();
+    let saved = GuiSettings::load(&d.path().join("gui.toml")).0.recent;
+    assert_eq!(saved, std::slice::from_ref(&there));
+    // The one that is there opens.
+    h.get_by_label(&name(&there)).click();
+    h.step();
+    draw_until(&mut h, |m| m.root.as_ref() == Some(&there));
+}
+
+/// Note RJ6: a folder on a drive that takes long to answer never holds up a frame, and each is looked for once, not per
+/// frame. Catches a look on the window's own thread, and one each frame.
+#[test]
+fn a_slow_recent_folder_never_blocks_the_window() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ANSWER: AtomicBool = AtomicBool::new(false);
+    fn slow(_: &std::path::Path) -> bool {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !ANSWER.load(Ordering::SeqCst) && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, gone, there) = with_recent(d.path());
+    m.recent.set_look(slow);
+    let mut h = harness(m);
+    h.run_steps(20);
+    assert_eq!(h.state().recent.looks, 2, "each folder once");
+    h.get_by_label(&gone.display().to_string()).click();
+    h.run_steps(5);
+    h.get_by_label("Looking for the folder…");
+    assert!(!h.state().recent.is_gone(&gone) && !h.state().recent.is_gone(&there));
+    ANSWER.store(true, Ordering::SeqCst);
+    draw_until(&mut h, |m| m.dialog.is_some());
+    assert_eq!(h.state().recent.looks, 3, "and once more for the click");
+}
+
+/// Note RJ6: opening a folder that is gone leaves the open project, its edits and Recent alone, and asks nothing about
+/// the edits. Catches the check placed after the old folder is torn down.
+#[test]
+fn opening_a_missing_folder_keeps_the_project() {
+    use sdc_gui::model::Dialog;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(d.path());
+    support::set_type(&mut m, "landscape/leaf.png", "diffuse");
+    support::idle(&mut m);
+    assert!(m.unsaved(), "fixture: an edit");
+    let (root, items, recent) = (m.root.clone(), m.items.len(), m.settings.recent.clone());
+    let gone = d.path().join("gone");
+    for open in [
+        |m: &mut AppModel, p: std::path::PathBuf| m.open_folder(p),
+        |m: &mut AppModel, p| {
+            m.request_open(p);
+        },
+        |m: &mut AppModel, p| m.resolve_open_unsaved(p, false),
+    ] {
+        m.dialog = None;
+        open(&mut m, gone.clone());
+        assert_eq!(m.dialog, Some(Dialog::FolderGone(gone.clone())));
+        assert!(!m.full_plan_pending(), "no plan");
+        assert!(m.unsaved(), "the edits are kept");
+        assert_eq!((&m.root, m.items.len()), (&root, items));
+        assert_eq!(m.settings.recent, recent);
+    }
+}
+
+/// Note RJ6: Cancel on an open whose previous folder has gone meanwhile ends on the start screen. Catches a cancelled
+/// folder left open without a plan.
+#[test]
+fn cancelling_an_open_whose_previous_folder_is_gone_shows_the_start_screen() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    support::write_undecided_pngs(a.path(), 1);
+    support::write_undecided_pngs(b.path(), 12);
+    let mut m = model();
+    m.open_folder(a.path().into());
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.open_folder(b.path().into());
+    let previous = a.path().to_path_buf();
+    a.close().unwrap();
+    assert!(!previous.exists());
+    m.cancel_open();
+    assert!(m.root.is_none() && !m.can_cancel_open());
+    assert_eq!(m.empty_hint(), "Opening cancelled");
+}

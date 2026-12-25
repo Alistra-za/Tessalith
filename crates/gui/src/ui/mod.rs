@@ -549,10 +549,15 @@ fn start_screen(ui: &mut egui::Ui, model: &mut AppModel) {
         if !model.settings.recent.is_empty() {
             ui.add_space(16.0);
             ui.weak("Recent");
+            model.look_for_recent(ui.ctx());
             for p in &model.settings.recent {
-                if ui.link(p.display().to_string()).clicked() {
+                let r = ui.link(header::recent_text(model, p));
+                if header::recent_hover(model, p, r).clicked() {
                     open = Some(p.clone());
                 }
+            }
+            if model.recent.opening().is_some() {
+                ui.weak("Looking for the folder…");
             }
         }
         ui.add_space(16.0);
@@ -566,7 +571,7 @@ fn start_screen(ui: &mut egui::Ui, model: &mut AppModel) {
         );
     }
     if let Some(p) = open {
-        model.request_open(p);
+        model.open_recent(ui.ctx(), p);
     }
 }
 

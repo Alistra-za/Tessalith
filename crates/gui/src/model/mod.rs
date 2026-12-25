@@ -48,6 +48,7 @@ pub mod picker;
 pub mod presets;
 pub mod preview;
 pub mod readout;
+pub mod recent;
 mod reencode;
 pub mod rename;
 pub mod review;
@@ -577,6 +578,8 @@ pub enum Dialog {
     Pack,
     /// Pack is running; closing the window would have to stop it first (Note IK9, as `ExportRunning`).
     PackRunning,
+    /// This folder is not there; nothing was opened (Note RJ6).
+    FolderGone(PathBuf),
     Error(String),
 }
 
@@ -1096,6 +1099,7 @@ pub(crate) struct InheritedRdo {
 }
 
 pub struct AppModel {
+    pub recent: recent::RecentFolders,
     /// The file pickers (Task 6); one dialog at a time, shared with the sub-models.
     pub picker: picker::Picker,
     pub settings: GuiSettings,
@@ -1709,6 +1713,7 @@ impl AppModel {
         let (tx, rx) = channel();
         let preview = preview::PreviewModel::new(settings.live_encode);
         AppModel {
+            recent: Default::default(),
             picker: picker::Picker::default(),
             settings,
             settings_path: None,
@@ -2008,6 +2013,10 @@ impl AppModel {
     }
 
     pub fn open_folder(&mut self, root: PathBuf) {
+        if self.refuse_missing(&root) {
+            return;
+        }
+        self.forget_recent_click();
         self.drop_queued_overwrite(dropped::FOLDER);
         self.next_step_pending = true;
         self.open_cancelled = false;
@@ -2813,7 +2822,7 @@ impl AppModel {
         // AG93: Recent is as it was before the open, so a cancelled folder new to it is not listed.
         self.settings.recent = recent;
         self.save_settings();
-        match previous {
+        match previous.filter(|p| p.is_dir()) {
             Some(previous) => {
                 self.open_folder(previous);
                 // Going back is not an open the user can cancel.
@@ -8192,7 +8201,9 @@ impl AppModel {
 
     /// Open `root`, or ask first when unsaved edits would be lost. True when the folder was opened.
     pub fn request_open(&mut self, root: PathBuf) -> bool {
-        if self.export.running.is_some() {
+        if self.refuse_missing(&root) {
+            false
+        } else if self.export.running.is_some() {
             self.dialog = Some(Dialog::ExportRunning(AfterExport::Open(root)));
             false
         } else if self.unsaved() {
@@ -8229,6 +8240,10 @@ impl AppModel {
     /// The answer to `Dialog::OpenUnsaved`: save (opening only if that succeeded) or drop the edits, then open.
     pub fn resolve_open_unsaved(&mut self, root: PathBuf, save: bool) {
         self.dialog = None;
+        // Before the edits are dropped.
+        if self.refuse_missing(&root) {
+            return;
+        }
         // Audit 08f-1: an export started while the question was up; opening now would drop its JSON. Ask to stop
         // it first, as Open does; the question comes back once it has ended.
         if self.export.running.is_some() {
