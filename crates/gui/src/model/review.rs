@@ -1591,6 +1591,14 @@ impl AppModel {
         self.nif_rows.iter().any(|r| r.blocked.is_none())
     }
 
+    /// `nif_rows_written`, or one that is not read yet (Note KG), which only Review can tell.
+    pub(super) fn nif_rows_wait(&self) -> bool {
+        use super::meshes::nif_edit::{CLOSED_UNSCANNED, CLOSED_WAITS};
+        let unread = [Some(CLOSED_WAITS), Some(CLOSED_UNSCANNED)];
+        self.nif_rows_written()
+            || (self.nif_rows.iter()).any(|r| unread.contains(&r.blocked.as_deref()))
+    }
+
     /// Note FC5: Review's Keep (false) or Overwrite (true) for the NIF at `path`, for the file with hash `sha256`;
     /// `app.rs` passes it to `MeshesModel::set_nif_answer`. No-op while Review is closed.
     pub fn answer_review_nif(&mut self, path: &str, overwrite: bool, sha256: [u8; 32]) {
@@ -1679,7 +1687,7 @@ impl AppModel {
             && self.review_gate().is_ok()
             && self.undecided() == 0
             // Note FC5: NIF edits are written by Review's Export only. Note FC14: a blocked one is never written.
-            && !self.nif_rows_written()
+            && !self.nif_rows_wait()
             // Note FP1 (T29): a tick sends the click to Review (`export_checks`), so the button says Review.
             && !self.also_on()
     }
@@ -1718,7 +1726,7 @@ impl AppModel {
             && files() > 0
             && gate_ok()
             && undecided() == 0
-            && !self.nif_rows_written()
+            && !self.nif_rows_wait()
             && !also
             && !problem_rows()
     }

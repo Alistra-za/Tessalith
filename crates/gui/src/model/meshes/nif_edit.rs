@@ -381,7 +381,8 @@ pub(super) struct SeenNif {
     hash: Result<Option<[u8; 32]>, String>,
 }
 
-/// How long a closed edit's row stands before its installed file is looked at again. The write always looks.
+/// How long, at least, a closed edit's row stands before its installed file is looked at again; up to twice that, so
+/// many edits are not all looked at in one frame. The write always looks.
 const CLOSED_LOOK: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Default)]
@@ -394,17 +395,35 @@ pub(super) type ForeignCache = HashMap<PathBuf, SeenNif>;
 
 /// Note KG: a saved, closed edit with something to export. Its session is the one that was closed, or one read from
 /// its draft.
+// shortcut: each holds its NIF in memory (a few MB); keep only what the row needs if users edit hundreds of meshes
 #[derive(Default)]
 pub(super) struct ClosedEdit {
     session: Option<NifEdit>,
-    /// The draft's (length, modified time) the session holds.
-    draft: Option<(u64, Option<std::time::SystemTime>)>,
+    /// `NifEdit::saved_meta` when the session was closed or read.
+    draft: SavedMeta,
     /// The draft is to be read (again): `load_closed`.
     stale: bool,
     /// Why the draft could not be opened.
     failed: Option<String>,
 }
 
+/// `MeshesModel::mo2_look`: the scanned MO2 instance (None: a plain folder is scanned), and whether its modlist names the
+/// export mod.
+struct Mo2Look {
+    instance: Option<Option<Instance>>,
+    listed: std::cell::OnceCell<bool>,
+}
+
+type FileMeta = Option<(u64, Option<std::time::SystemTime>)>;
+/// The (length, modified time) of the draft, and of the file the session was opened from.
+type SavedMeta = (FileMeta, FileMeta);
+
+/// Note KG: a closed edit while the last scan was cancelled or failed.
+pub const CLOSED_UNSCANNED: &str =
+    "The last Meshes scan did not finish. Scan again to export this edit.";
+/// Note KG: a closed edit while the open one can't take the chosen export folder.
+pub const CLOSED_FOLDER: &str =
+    "The open NIF edit can't use the chosen export folder. Close that edit or choose another folder.";
 /// Note KG: a closed edit whose draft is not read yet.
 pub const CLOSED_WAITS: &str = "Waits for the Meshes scan to finish.";
 /// Note KG: a closed edit while no scan is open to find its source mesh in.
@@ -1736,6 +1755,32 @@ impl NifEdit {
         let p = self.doc.pending();
         *c = Some((key.0, key.1, self.doc.export.ops_hash.clone(), p));
         p
+    }
+
+    /// Its chip follows it: not one with neither a draft nor a record to read it from.
+    fn has_badge(&self) -> bool {
+        !self.draft_path.as_os_str().is_empty() || !self.edit_mod.as_os_str().is_empty()
+    }
+
+    fn saved_meta(&self) -> SavedMeta {
+        let from = self.held_at.as_deref();
+        (file_meta(&self.draft_path), from.and_then(file_meta))
+    }
+
+    /// Note KG: this session was just read from disk; `old` is the one it replaces. The same edit keeps what only the
+    /// session knew: its revision (an approval given for it still counts), and the backup name Review showed. False when the edit changed.
+    fn take_over(&mut self, old: &NifEdit) -> bool {
+        let same = same_ops(&old.doc.ops, &self.doc.ops)
+            && old.doc.source.sha256 == self.doc.source.sha256
+            && old.source_copy.root == self.source_copy.root
+            && old.export_path == self.export_path
+            && old.draft_path == self.draft_path;
+        if same {
+            self.rev = old.rev;
+            self.draft_backup.clone_from(&old.draft_backup);
+        }
+        self.refresh_blocked();
+        same
     }
 
     pub fn export_block(&self) -> Option<String> {
@@ -3907,9 +3952,12 @@ impl MeshesModel {
             Ok((mut e, content)) => {
                 e.selection = first_selection(&e.model, self.card_sel.as_ref());
                 self.messages.append(&mut e.open_lines);
-                self.closed.remove(&badge_key(&e.data_path));
+                let old = self.closed.remove(&badge_key(&e.data_path));
+                let same = old
+                    .and_then(|c| c.session)
+                    .is_some_and(|old| e.take_over(&old));
                 self.edit = Some(e);
-                if self.move_asides_frozen {
+                if self.move_asides_frozen && !same {
                     self.freeze_session(&row.path); // Review is open: its row names the backups at once
                 }
                 self.shapes_col_before = Some(column);
@@ -4043,7 +4091,9 @@ impl MeshesModel {
             {
                 self.switch_attempts_done += e.switch_save_attempts;
             }
-            if e.project.is_some() || !e.edit_mod.as_os_str().is_empty() {
+            // Not after a refused project switch: the open project has its own edit of this mesh, or none (Note KG).
+            let ours = e.project == self.project_root;
+            if ours && e.has_badge() {
                 let draft = edit_doc::load(&e.draft_path).ok().flatten();
                 let record = e
                     .record_path
@@ -4059,11 +4109,14 @@ impl MeshesModel {
                 self.error = Some(err);
             }
             self.pending_root = None; // a switch waiting on this session waits no more
-            match !switching && e.pending() {
+            match !switching && ours && e.pending() {
                 true => self.keep_closed(e),
                 false => {
                     self.move_aside_shown.remove(&e.data_path);
                 }
+            }
+            if !switching && !ours {
+                self.refresh_doc_badges();
             }
         }
         self.v3.nif_view = false;
@@ -4077,33 +4130,33 @@ impl MeshesModel {
         if self.doc_badges.get(&key) != Some(&DocBadge::Conflict) {
             self.doc_badges.insert(key.clone(), DocBadge::Pending);
         }
-        let draft = file_meta(&e.draft_path);
         let closed = ClosedEdit {
+            draft: e.saved_meta(),
             session: Some(e),
-            draft,
             ..Default::default()
         };
         self.closed.insert(key, closed);
     }
 
     /// Note KG: after `doc_badges` were read from disk: every pending NIF but the open one has its entry in `closed`, and
-    /// each draft is read again (`load_closed`). A session still pending for a reason no badge knows (its source changed)
-    /// stays.
-    fn sync_closed(&mut self) {
+    /// each draft is read again (`load_closed`). A session still pending for a reason no badge knows (its exported file
+    /// or its source changed) stays; one with no draft here any more goes. `bad`: the drafts that do not read.
+    fn sync_closed(&mut self, bad: Vec<String>) {
         let open = self.edit.as_ref().map(|e| badge_key(&e.data_path));
         let waits =
             |b: Option<&DocBadge>| matches!(b, Some(DocBadge::Pending | DocBadge::Conflict));
         let badges = &mut self.doc_badges;
         self.closed.retain(|key, c| {
             let pending = c.session.as_ref().is_some_and(NifEdit::pending);
-            if pending && !waits(badges.get(key)) {
+            if pending && badges.get(key) == Some(&DocBadge::Exported) {
                 badges.insert(key.clone(), DocBadge::Pending);
             }
             waits(badges.get(key))
         });
-        for (key, badge) in badges.iter() {
-            if waits(Some(badge)) && open.as_ref() != Some(key) {
-                self.closed.entry(key.clone()).or_default().stale = true;
+        let pending = badges.iter().filter(|(_, b)| waits(Some(b)));
+        for key in pending.map(|(key, _)| key.clone()).chain(bad) {
+            if open.as_ref() != Some(&key) {
+                self.closed.entry(key).or_default().stale = true;
             }
         }
     }
@@ -4114,38 +4167,36 @@ impl MeshesModel {
     }
 
     /// Note KG: reads the drafts of the closed edits that wait for it, for about `budget` (None: all of them). True when
-    /// one was read. An edit found as it was keeps its revision, so an approval given for it still counts.
-    pub(super) fn load_closed(&mut self, budget: Option<Duration>) -> bool {
+    /// one was read. `freeze`: while Review is open, a changed edit gets its backup names; an export passes false, as it
+    /// may only use names Review showed.
+    pub(super) fn load_closed(&mut self, budget: Option<Duration>, freeze: bool) -> bool {
         if !self.closed_loading() {
             return false;
         }
         let start = Instant::now();
         let (edit_mod, project) = (self.edit_mod(), self.project_root.clone());
-        let stale = self.closed.iter().filter(|(_, c)| c.stale);
-        let stale: Vec<String> = stale.map(|(key, _)| key.clone()).collect();
-        for key in stale {
-            let read = match self.store.is_some() {
-                true => self.start_session(&key, edit_mod.as_deref(), project.as_deref()),
-                false => Err(CLOSED_NO_SCAN.into()),
+        let mo2 = self.mo2_look();
+        loop {
+            let next = self.closed.iter().find(|(_, c)| c.stale);
+            let Some(key) = next.map(|(key, _)| key.clone()) else {
+                break;
             };
+            let read = self.start_session(&key, edit_mod.as_deref(), project.as_deref());
             let old = self.closed.remove(&key).and_then(|c| c.session);
             match read {
                 Ok(mut e) => {
-                    if let Some(old) = old.filter(|o| {
-                        same_ops(&o.doc.ops, &e.doc.ops)
-                            && o.doc.source.sha256 == e.doc.source.sha256
-                            && o.export_path == e.export_path
-                    }) {
-                        e.rev = old.rev;
-                        e.export_note = old.export_note;
+                    let same = old.as_ref().is_some_and(|old| e.take_over(old));
+                    if let Some(old) = old.filter(|_| same) {
+                        // Still closed: its last result stands, and its own unfinished export asks nothing (E6-N).
+                        (e.partial, e.export_note) = (old.partial, old.export_note);
+                        e.refresh_blocked();
                     }
-                    e.refresh_blocked();
-                    e.placement = self.placement_of(&e);
+                    e.placement = self.placement_of(&e, &mo2);
                     self.messages.append(&mut e.open_lines);
                     self.messages.extend(e.error.take());
                     if e.pending() {
                         self.keep_closed(e);
-                        if self.move_asides_frozen {
+                        if self.move_asides_frozen && freeze && !same {
                             self.freeze_session(&key);
                         }
                     } else {
@@ -4153,8 +4204,12 @@ impl MeshesModel {
                     }
                 }
                 Err(why) => {
+                    let failed = match self.mods.is_empty() {
+                        true => CLOSED_NO_SCAN.into(),
+                        false => why,
+                    };
                     let closed = ClosedEdit {
-                        failed: Some(why),
+                        failed: Some(failed),
                         ..Default::default()
                     };
                     self.closed.insert(key, closed);
@@ -4168,22 +4223,23 @@ impl MeshesModel {
     }
 
     /// Note KG: every closed edit as its draft is on disk now, before Review opens or an export writes.
-    fn load_closed_now(&mut self) {
+    pub(crate) fn load_closed_now(&mut self, freeze: bool) {
         for c in self.closed.values_mut() {
-            let meta = c.session.as_ref().map(|e| file_meta(&e.draft_path));
-            c.stale |= meta.is_none_or(|m| m != c.draft);
+            c.stale |= (c.session.as_ref()).is_none_or(|e| e.saved_meta() != c.draft);
         }
-        self.load_closed(None);
+        self.load_closed(None, freeze);
     }
 
-    /// The open session, then the closed ones by path.
+    /// The open session, then the closed ones by path. One whose draft is to be read again does not count.
     fn sessions(&self) -> impl Iterator<Item = &NifEdit> {
-        let closed = self.closed.values().filter_map(|c| c.session.as_ref());
+        let closed = self.closed.values().filter(|c| !c.stale);
+        let closed = closed.filter_map(|c| c.session.as_ref());
         self.edit.iter().chain(closed)
     }
 
     fn sessions_mut(&mut self) -> impl Iterator<Item = &mut NifEdit> {
-        let closed = self.closed.values_mut().filter_map(|c| c.session.as_mut());
+        let closed = self.closed.values_mut().filter(|c| !c.stale);
+        let closed = closed.filter_map(|c| c.session.as_mut());
         self.edit.iter_mut().chain(closed)
     }
 
@@ -4381,7 +4437,7 @@ impl MeshesModel {
 
     /// `e`'s chip in the mesh list, from the session.
     fn set_badge(&mut self, e: &NifEdit) {
-        if e.project.is_none() && e.edit_mod.as_os_str().is_empty() {
+        if !e.has_badge() {
             return;
         }
         let badge = match e.doc.has_conflicts() || !e.pending() {
@@ -4402,8 +4458,11 @@ impl MeshesModel {
         before: Option<Vec<(ShapeId, MaterialState)>>,
         out: &ExportOutcome,
     ) {
-        self.foreign_cache.take();
         self.review_fact.take();
+        let written = self.session(path).map(|e| e.export_path.clone());
+        self.foreign_cache
+            .get_mut()
+            .retain(|p, _| Some(p) != written.as_ref());
         let Some(e) = self.sessions_mut().find(|e| e.data_path == path) else {
             return;
         };
@@ -4429,10 +4488,11 @@ impl MeshesModel {
         }
         let key = badge_key(path);
         if let Some(mut c) = self.closed.remove(&key) {
-            if let Some(e) = c.session.take() {
+            if let Some(mut e) = c.session.take() {
+                self.messages.append(&mut e.open_lines);
                 self.set_badge(&e);
                 if e.pending() {
-                    c.draft = file_meta(&e.draft_path);
+                    c.draft = e.saved_meta();
                     c.session = Some(e);
                     self.closed.insert(key, c);
                 }
@@ -4475,8 +4535,12 @@ impl MeshesModel {
     /// `nif_review_rows` as an export that carries `approvals` judges them (Note RD).
     pub(crate) fn nif_review_rows_with(&self, approvals: Option<&Approvals>) -> Vec<NifReviewRow> {
         let open = self.reviewed_edit().map(|e| self.review_row(e, approvals));
+        let waits = match self.store_unsettled && !self.scanning() {
+            true => CLOSED_UNSCANNED,
+            false => CLOSED_WAITS,
+        };
         let closed = self.closed.iter().filter_map(|(path, c)| {
-            if let Some(e) = &c.session {
+            if let Some(e) = c.session.as_ref().filter(|_| !c.stale) {
                 return e.pending().then(|| self.review_row(e, approvals));
             }
             let root = self.nif_export_root.as_deref();
@@ -4484,7 +4548,7 @@ impl MeshesModel {
             Some(NifReviewRow {
                 path: path.clone(),
                 mod_name: name.map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-                blocked: Some(c.failed.as_deref().unwrap_or(CLOSED_WAITS).into()),
+                blocked: Some(c.failed.as_deref().unwrap_or(waits).into()),
                 ..Default::default()
             })
         });
@@ -4495,7 +4559,11 @@ impl MeshesModel {
         let is_open = (self.edit.as_ref()).is_some_and(|o| std::ptr::eq(o, e));
         #[cfg(feature = "test-hooks")]
         ROW_BUILDS.with(|n| n.set(n.get() + 1));
-        let mut blocked = e.blocked.clone();
+        let refused = |o: &NifEdit| o.retarget_fail.is_some();
+        let mut blocked = match !is_open && self.edit.as_ref().is_some_and(refused) {
+            true => Some(CLOSED_FOLDER.into()),
+            false => e.blocked.clone(),
+        };
         let installed = match e.export_path.as_os_str().is_empty() {
             true => InstalledNif::default(),
             false => self.disk_state(e, is_open).unwrap_or_else(|why| {
@@ -4591,7 +4659,7 @@ impl MeshesModel {
             if committed_rev.is_some() && c.rev != committed_rev {
                 return false;
             }
-            if is_open || c.at.elapsed() >= CLOSED_LOOK {
+            if is_open || c.at.elapsed() >= CLOSED_LOOK + Duration::from_millis(e.rev % 1000) {
                 c.at = Instant::now();
                 return c.meta == file_meta(&e.export_path);
             }
@@ -4635,6 +4703,9 @@ impl MeshesModel {
     /// replace. Never stored as an answer: it counts for the export that carries `approvals`, over an older answer
     /// given in Review.
     pub(crate) fn approved_nifs(&self, approvals: Option<&Approvals>) -> Vec<(String, [u8; 32])> {
+        if approvals.is_none() {
+            return vec![]; // asked each frame
+        }
         self.sessions()
             .filter_map(|e| {
                 let hash = approved_hash(approvals, &e.export_path)?;
@@ -4816,7 +4887,7 @@ impl MeshesModel {
 
     /// Review opens: every edit as it is on disk now, and the backup names its export will use.
     pub fn freeze_move_asides(&mut self) {
-        self.load_closed_now();
+        self.load_closed_now(false); // every name is worked out below
         self.refresh_export_records();
         self.move_asides_frozen = true;
         self.move_aside_shown.clear();
@@ -4858,7 +4929,7 @@ impl MeshesModel {
     ) -> Result<usize, String> {
         let keep_snapshot = self.move_asides_frozen && approved.is_none();
         if self.move_asides_frozen {
-            self.load_closed_now();
+            self.load_closed_now(false);
             self.refresh_export_records();
         } else {
             self.freeze_move_asides();
@@ -5090,13 +5161,19 @@ impl MeshesModel {
                 && p.file_stem().is_some_and(|s| s.len() == 64)
         };
         let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        let settled = self.store_settled();
         files
+            .filter(|f| f.file_type().is_ok_and(|t| t.is_file()))
             .map(|f| f.path())
             .filter(plain)
             .filter_map(|p| edit_doc::load(&p).ok().flatten())
             .filter(|d| {
-                let copies = store.copies_of_path(&badge_key(&d.source.data_path));
-                copies.is_ok_and(|c| !c.is_empty())
+                let key = badge_key(&d.source.data_path);
+                match settled {
+                    true => store.copies_of_path(&key).is_ok_and(|c| !c.is_empty()),
+                    // An unfinished scan left the store's mods disabled: the rows on hand are from before it.
+                    false => self.winners.iter().any(|(n, _)| n.path == key),
+                }
             })
             .collect()
     }
@@ -5104,6 +5181,11 @@ impl MeshesModel {
     /// The chosen folder's export state, with each draft (the project's, or with none the autosaves) supplying the
     /// current ops.
     pub fn pending_docs(&self) -> HashMap<String, DocBadge> {
+        self.read_badges().0
+    }
+
+    /// `pending_docs`, and the data paths of the project's drafts that do not read.
+    fn read_badges(&self) -> (HashMap<String, DocBadge>, Vec<String>) {
         let docs = super::export::pending_docs;
         let mut records: HashMap<_, _> = self
             .nif_export_root
@@ -5112,9 +5194,9 @@ impl MeshesModel {
             .map(|r| (badge_key(&r.source.data_path), r))
             .collect();
         let mut badges = HashMap::new();
-        let drafts = match &self.project_root {
-            Some(p) => docs(p, "_sdc"),
-            None => self.autosaves(),
+        let (drafts, bad) = match &self.project_root {
+            Some(p) => super::export::read_docs(p, "_sdc"),
+            None => (self.autosaves(), vec![]),
         };
         for draft in drafts {
             let key = badge_key(&draft.source.data_path);
@@ -5127,52 +5209,71 @@ impl MeshesModel {
                 badges.insert(key, badge);
             }
         }
-        badges
+        (badges, bad)
     }
 
     /// `doc_badges` from disk; after a scan, or a change of instance.
     pub(super) fn refresh_doc_badges(&mut self) {
-        self.doc_badges = self.pending_docs();
+        let bad;
+        (self.doc_badges, bad) = self.read_badges();
         self.refresh_edit_badge();
-        self.sync_closed();
+        self.sync_closed(bad);
     }
 
     /// The session's placement line: from the store's copies and mod rows, and the modlist to tell a mod that is not
     /// scanned yet from one that is not enabled.
     pub(super) fn refresh_placement(&mut self) {
-        let placement = self.edit.as_ref().and_then(|e| self.placement_of(e));
+        let mo2 = self.mo2_look();
+        let placement = (self.edit.as_ref()).and_then(|e| self.placement_of(e, &mo2));
         if let Some(e) = &mut self.edit {
             e.placement = placement;
         }
     }
 
-    fn placement_of(&self, e: &NifEdit) -> Option<Placement> {
-        let (Some(ScanTarget::Mo2 { root, profile }), false) =
-            (&self.target, e.edit_mod.as_os_str().is_empty())
-        else {
-            return None;
+    /// The MO2 instance that is scanned; read once for many NIFs.
+    fn mo2_look(&self) -> Mo2Look {
+        let instance = match &self.target {
+            Some(ScanTarget::Mo2 { root, profile }) => {
+                Some(Instance::load(root, Some(profile)).ok())
+            }
+            _ => None,
         };
-        let inst = Instance::load(root, Some(profile)).ok();
+        Mo2Look {
+            instance,
+            listed: Default::default(),
+        }
+    }
+
+    fn placement_of(&self, e: &NifEdit, mo2: &Mo2Look) -> Option<Placement> {
+        let inst = mo2.instance.as_ref()?;
+        if e.edit_mod.as_os_str().is_empty() {
+            return None;
+        }
         // Only a folder directly in the instance's `mods` is an MO2 mod (Note CI29); its folder name is the mod name.
-        let name = match (e.edit_mod.parent(), e.edit_mod.file_name(), &inst) {
+        let name = match (e.edit_mod.parent(), e.edit_mod.file_name(), inst) {
             (Some(parent), Some(name), Some(i)) if same_dir(parent, &i.mods) => {
                 name.to_string_lossy().into_owned()
             }
             _ => return Some(Placement::NotInMo2),
         };
-        let mut p = placement(&e.copies, &self.mods, &name);
-        if p == Placement::NotEnabled {
-            let listed = inst
-                .and_then(|i| modscan::mo2::loose_origins(&i).ok())
+        let p = placement(&e.copies, &self.mods, &name);
+        if p != Placement::NotEnabled {
+            return Some(p);
+        }
+        // Every NIF of one export goes to the one mod.
+        let listed = mo2.listed.get_or_init(|| {
+            let origins = inst.as_ref();
+            origins
+                .and_then(|i| modscan::mo2::loose_origins(i).ok())
                 .is_some_and(|(on, missing)| {
                     on.iter().any(|o| o.name.eq_ignore_ascii_case(&name))
                         || missing.iter().any(|n| n.eq_ignore_ascii_case(&name))
-                });
-            if listed {
-                p = Placement::NotScanned;
-            }
-        }
-        Some(p)
+                })
+        });
+        Some(match listed {
+            true => Placement::NotScanned,
+            false => p,
+        })
     }
 
     /// The app sets the Textures export folder each frame (Note CI29). A change re-reads the chips and is a light

@@ -3934,6 +3934,11 @@ impl AppModel {
             return;
         }
         self.status_note = None;
+        // Note KG: no project, only NIF edits: Review is where they export.
+        if self.root.is_none() && !self.nif_rows.is_empty() {
+            self.open_review();
+            return;
+        }
         if self.root.is_none() || self.refuse_failed_export_plan() {
             return;
         }
@@ -4188,7 +4193,7 @@ impl AppModel {
         // Note FB1: no chosen folder is a Review blocker, so the click lists it there instead of writing to `sdc-out`.
         // Note FC5: NIF edits are Review rows; its Export is the only way they are written.
         // Spec C9: an edited PGPatcher JSON is not a trigger; the export keeps it and lists it as not written.
-        if self.nif_rows_written()
+        if self.nif_rows_wait()
             || self.undecided() > 0
             || self.also_runs()
             || self.export_folder_chosen().is_none()

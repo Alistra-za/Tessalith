@@ -693,6 +693,7 @@ impl eframe::App for SdcApp {
         // Note LY: an overwrite with no project: the NIF export runs now, and only when an approval names a
         // pending edit's export path (`AppModel::nif_overwrite_started`).
         if let Some(approvals) = self.model.take_nif_approvals() {
+            self.meshes.load_closed_now(false);
             let answered = !self.meshes.approved_nifs(Some(&approvals)).is_empty();
             self.model.nif_overwrite_started(answered);
             if answered {

@@ -1176,7 +1176,7 @@ impl MeshesModel {
             }
         }
         self.split_supplied();
-        changed |= self.load_closed(Some(std::time::Duration::from_millis(4)));
+        changed |= self.load_closed(Some(std::time::Duration::from_millis(4)), true);
         changed
     }
 
@@ -1330,7 +1330,11 @@ impl MeshesModel {
         // A NIF an earlier reload still holds (its rows never landed) counts as the selection.
         let nif = self.selected_nif.or(self.reselect.take());
         // Ruling E6-C: an open edit that may not end keeps its NIF selected; the mod list and rows are read again
+        let had_edit = self.edit.is_some();
         let ended = self.clear_nif();
+        if had_edit && ended {
+            self.refresh_doc_badges(); // Note KG: the edit just closed is judged by the new scan too
+        }
         match keep {
             Some(id) => {
                 self.select_mod(id);
