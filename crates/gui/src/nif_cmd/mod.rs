@@ -5,6 +5,7 @@ mod dump;
 pub mod files;
 mod out;
 mod read;
+mod render;
 pub mod rows;
 mod set;
 
@@ -15,6 +16,7 @@ use files::collect;
 use nif::edit::validate::validate;
 use nif::model::read_model;
 pub use out::WriteTo;
+pub use render::{render, RenderRequest};
 use rows::{Done, Row, SetState, Usage};
 pub use set::{set, SetRequest};
 use std::path::{Path, PathBuf};
