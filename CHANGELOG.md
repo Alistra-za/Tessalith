@@ -87,6 +87,7 @@
 - Planning a project with many files and many `[inputs]` names is faster: about 4 seconds less with 10,000 files and 2,000 names, in a test build.
 - Selecting a set no longer moves or narrows the **Textures** and **Sets** columns: they change only when you drag or collapse them or resize the window. The set editor fits the room it has instead: file names are cut in the middle, then the file goes under the slot's name, then the dropdowns go to a second line, and an empty slot takes one line. From the smallest window up, nothing in it scrolls sideways. In a small window the bottom panel always leaves it room.
 - Fixed: a **Textures** or **Sets** column dragged narrower than 200 px went back to its default width after a restart.
+- Fixed: in **Advanced TruePBR settings** the **Mesh path contains** and **Rename** boxes were too narrow to read a path in.
 
 ## 3.6.0
 

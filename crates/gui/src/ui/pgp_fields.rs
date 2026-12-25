@@ -477,12 +477,30 @@ fn key_grid(
     keys: &[&KeySpec],
     edits: &mut Vec<Edit>,
 ) {
-    let right = ui.max_rect().right();
+    let (left, right) = (ui.cursor().left(), ui.max_rect().right());
+    // Note RI4: the text boxes of a group stand beside their labels, or all under them.
+    let texts = keys.iter().filter(|k| k.kind == KeyKind::Text);
+    let labels = texts.map(|k| label_width(ui, k)).fold(0.0, f32::max);
+    let gap = ui.spacing().item_spacing.x;
+    let beside = right - left - labels - gap - RESET_W;
+    let under = beside < TEXT_LEAST;
+    let width = if under {
+        // The Grid keeps its second column, empty then, as wide as a button.
+        right - left - gap - ui.spacing().interact_size.x - RESET_W
+    } else {
+        beside
+    };
+    let room = Room {
+        right,
+        // Whole, or egui rounds the box to another width when its text changes.
+        text_w: width.clamp(TEXT_LEAST, TEXT_W).floor(),
+        text_under: under,
+    };
     egui::Grid::new((salt, g as u8, c.set))
         .num_columns(3)
         .show(ui, |ui| {
             for k in keys {
-                row(ui, k, c, right, edits);
+                row(ui, k, c, room, edits);
                 ui.end_row();
             }
         });
@@ -542,8 +560,45 @@ const CONTROL_W: f32 = 100.0;
 /// With less room than this (a 3D settings window dragged narrow) a label stays on one line and its card scrolls.
 const LABEL_LEAST: f32 = 100.0;
 
-/// One row: label, control, and reset, up to `right`. A disabled control says why on hover.
-fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, right: f32, edits: &mut Vec<Edit>) {
+/// A text box's width, and the least that shows a readable part of a path.
+const TEXT_W: f32 = 160.0;
+const TEXT_LEAST: f32 = 120.0;
+
+/// What a group's rows have to size their cells by.
+#[derive(Clone, Copy)]
+struct Room {
+    right: f32,
+    text_w: f32,
+    /// The text boxes stand under their labels.
+    text_under: bool,
+}
+
+fn label_width(ui: &egui::Ui, k: &KeySpec) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    super::paint_cached(ui.ctx(), super::font_key(ui, &font).with(k.label), || {
+        super::text_width(ui, k.label, &font)
+    })
+}
+
+/// A row's label. Note RI4: in the narrowest cards the longest labels wrap.
+fn row_label(ui: &mut egui::Ui, k: &KeySpec, right: f32) {
+    let least = CONTROL_W + RESET_W + 2.0 * ui.spacing().item_spacing.x;
+    let room = right - ui.cursor().left() - least;
+    let r = if label_width(ui, k) > room && room >= LABEL_LEAST {
+        ui.vertical(|ui| {
+            ui.set_max_width(room);
+            ui.label(k.label)
+        })
+        .inner
+    } else {
+        ui.label(k.label)
+    };
+    r.on_hover_text(label_hover(k.key).unwrap_or(k.key));
+}
+
+/// One row: label, control, and reset, up to `room.right`. A disabled control says why on hover.
+fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, room: Room, edits: &mut Vec<Edit>) {
+    let right = room.right;
     let key = edit_key(k.key);
     let auto = c.auto.iter().find(|(a, _)| *a == key).map(|(_, why)| *why);
     let auto_true = json!(true);
@@ -551,28 +606,44 @@ fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, right: f32, edits: &mut Vec<Edit
     if matches!(k.kind, KeyKind::OnlyTrue | KeyKind::Object) {
         // The checkbox carries the label, so the label is the clickable part.
         ui.label("");
-    } else {
-        // Note RI4: in the narrowest cards the longest labels wrap.
-        let least = CONTROL_W + RESET_W + 2.0 * ui.spacing().item_spacing.x;
-        let room = right - ui.cursor().left() - least;
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let w = super::paint_cached(ui.ctx(), super::font_key(ui, &font).with(k.label), || {
-            super::text_width(ui, k.label, &font)
+    } else if k.kind == KeyKind::Text && room.text_under {
+        ui.vertical(|ui| {
+            row_label(ui, k, right);
+            row_control(ui, k, c, own, room, edits);
         });
-        let r = if w > room && room >= LABEL_LEAST {
-            ui.vertical(|ui| {
-                ui.set_max_width(room);
-                ui.label(k.label)
-            })
-            .inner
-        } else {
-            ui.label(k.label)
-        };
-        match label_hover(k.key) {
-            Some(t) => r.on_hover_text(t),
-            None => r.on_hover_text(k.key),
-        };
+        ui.label("");
+    } else {
+        row_label(ui, k, right);
     }
+    if k.kind != KeyKind::Text || !room.text_under {
+        row_control(ui, k, c, own, room, edits);
+    }
+    if let (None, Some(why)) = (c.own.get(key), auto) {
+        ui.label(egui::RichText::new("(auto)").small())
+            .on_hover_text(why);
+    } else if own.is_some() && c.read_only.is_none() {
+        if ui
+            .small_button("reset")
+            .on_hover_text("Remove this setting (the default applies)")
+            .clicked()
+        {
+            edits.push((key.to_string(), None));
+        }
+    } else {
+        ui.label("");
+    }
+}
+
+/// A row's control, off with its reason on hover while the key can't be changed.
+fn row_control(
+    ui: &mut egui::Ui,
+    k: &KeySpec,
+    c: &Ctx,
+    own: Option<&Value>,
+    room: Room,
+    edits: &mut Vec<Edit>,
+) {
+    let right = room.right;
     let reason = disabled_reason(k, c);
     let r = ui.add_enabled_ui(reason.is_none(), |ui| {
         if own.is_none() && matches!(k.kind, KeyKind::Number(_) | KeyKind::Rgb | KeyKind::Rgba) {
@@ -593,6 +664,16 @@ fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, right: f32, edits: &mut Vec<Edit
                 }
             })
             .inner
+        } else if k.kind == KeyKind::Text {
+            // Note RI6: an id of its own, so what is being typed stays when the box goes under its label.
+            let cell = egui::UiBuilder::new()
+                .scope_id(egui::Id::unique(("pgp-text-cell", c.set, k.key)))
+                .layout(egui::Layout::top_down(egui::Align::Min));
+            ui.scope_builder(cell, |ui| {
+                ui.set_max_width(room.text_w);
+                control(ui, k, own.cloned(), c, edits)
+            })
+            .inner
         } else {
             control(ui, k, own.cloned(), c, edits)
         };
@@ -602,20 +683,6 @@ fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, right: f32, edits: &mut Vec<Edit
     });
     if let Some(why) = reason {
         r.response.on_disabled_hover_text(why);
-    }
-    if let (None, Some(why)) = (c.own.get(key), auto) {
-        ui.label(egui::RichText::new("(auto)").small())
-            .on_hover_text(why);
-    } else if own.is_some() && c.read_only.is_none() {
-        if ui
-            .small_button("reset")
-            .on_hover_text("Remove this setting (the default applies)")
-            .clicked()
-        {
-            edits.push((key.to_string(), None));
-        }
-    } else {
-        ui.label("");
     }
 }
 
@@ -777,7 +844,7 @@ pub(crate) fn control(
                 ui,
                 egui::TextEdit::singleline(&mut text)
                     .hint_text(hint)
-                    .desired_width(160.0),
+                    .desired_width(TEXT_W),
             );
             let r = super::name_input(r, k.label);
             if r.changed() {

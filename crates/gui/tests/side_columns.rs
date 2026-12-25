@@ -398,6 +398,16 @@ fn frame(h: &H) -> (u8, Vec<Rect>, Vec<(String, Rect)>) {
     (shape(h), bars, places)
 }
 
+/// The frame, which the next three repeat.
+fn settled(h: &mut H, at: &str) -> (u8, Vec<Rect>, Vec<(String, Rect)>) {
+    let drawn = frame(h);
+    for n in 1..=3 {
+        h.step();
+        assert_eq!(frame(h), drawn, "{at}: {n} frames after it settled");
+    }
+    drawn
+}
+
 /// As the room shrinks the File cell narrows, then goes under the slot's name, then the controls take a line of their own.
 /// Each width gives one layout: the same on the way down and up, with and without the vertical scroll bar, and still.
 #[test]
@@ -420,12 +430,7 @@ fn each_width_has_one_layout() {
             assert!(file.width() <= last.1 + 0.5, "{w}: the File cell grew");
         }
         last = (now, file.width(), file.min.x);
-        let drawn = frame(&h);
-        for n in 1..=3 {
-            h.step();
-            assert_eq!(frame(&h), drawn, "{w}: {n} frames after it settled");
-        }
-        down.insert(w, drawn);
+        down.insert(w, settled(&mut h, &format!("{w}, way down")));
     }
     let seen: std::collections::BTreeSet<u8> = down.values().map(|v| v.0).collect();
     assert_eq!(seen.into_iter().collect::<Vec<_>>(), [1, 2, 3]);
@@ -434,7 +439,8 @@ fn each_width_has_one_layout() {
         h.step();
         assert_eq!(sideways_bars(&h), 0, "{w}: a bar flashes on the way up");
         h.run_steps(2);
-        assert_eq!(frame(&h), down[&w], "{w}: way up");
+        let up = settled(&mut h, &format!("{w}, way up"));
+        assert_eq!(up, down[&w], "{w}: way up");
     }
     // A window so tall that nothing scrolls. Its bar is gone, the layout is not.
     let (mut tall, _d) = centre_only(3, 900.0, 4000.0);
@@ -443,8 +449,9 @@ fn each_width_has_one_layout() {
         tall.step();
         assert_eq!(shape(&tall), *want, "{w}: without the vertical bar");
         assert!(!bars.is_empty(), "premise: {w} has a bar at 700 px");
-        tall.step();
-        let bars = frame(&tall).1;
+        tall.run_steps(2);
+        let (still, bars, _) = settled(&mut tall, &format!("{w}, tall"));
+        assert_eq!(still, *want, "{w}: without the vertical bar");
         assert!(
             bars.is_empty(),
             "premise: {w} has none at 4000 px: {bars:?}"
@@ -596,8 +603,8 @@ fn no_open_group_scrolls_sideways() {
             960.0, 1000.0, 1050.0, 1100.0, 1180.0, 1240.0, 1280.0, 1600.0,
         ] {
             h.set_size(window(w, 6000.0));
-            // From 1600 to 960 px the cards' Grids need five frames.
-            h.run_steps(6);
+            // From 1600 to 960 px the cards' Grids need six frames.
+            h.run_steps(7);
             let at = format!("{shader:?}, invalid {invalid}, {w} px");
             assert_eq!(sideways_bars(&h), 0, "{at}: scrolls sideways");
             let edge = centre(&h).max.x - 8.0;
@@ -611,11 +618,23 @@ fn no_open_group_scrolls_sideways() {
                 let named = h.query_all_by_role(role);
                 fields.extend(named.map(|n| (n.accesskit_node().label(), n.rect())));
             }
-            let colours = fields.iter().filter(|f| {
+            // The path boxes stand in Advanced TruePBR settings, so they prove that its header opened.
+            let pbr = matches!(
+                shader,
+                Shader::Pbr | Shader::PbrGrass | Shader::PbrLandscape
+            );
+            for name in PATH_BOXES.into_iter().filter(|_| pbr) {
+                let r = input(&h, Role::TextInput, name).rect();
+                assert!(r.max.x <= edge, "{at}: {name} {r:?} ends past {edge}");
+                assert!((120.0..=160.0).contains(&r.width()), "{at}: {name} {r:?}");
+            }
+            let checked = fields.iter().filter(|f| {
                 let name = f.0.as_deref().unwrap_or_default();
-                name.starts_with("Coat colour") || name.starts_with("Emissive colour")
+                name.starts_with("Coat colour")
+                    || name.starts_with("Emissive colour")
+                    || PATH_BOXES.contains(&name)
             });
-            for (name, r) in colours {
+            for (name, r) in checked {
                 let over = fields.iter().find(|(other, q)| {
                     let both = r.intersect(*q);
                     other != name && both.width() > 0.5 && both.height() > 0.5
@@ -708,6 +727,64 @@ fn the_names_of_a_slot_clash_are_cut_in_the_middle() {
             .unwrap_or_else(|| panic!("the clash line of {name}"));
         assert_middle_cut(&h, label, name);
     }
+}
+
+const PATH_BOXES: [&str; 2] = ["Rename", "Mesh path contains"];
+
+/// A path box shows a good part of a path in the smallest window and in a wide one, and takes a long one whole. Where 120
+/// px don't fit beside the labels it stands under its own, and what is being typed stays through that change.
+#[test]
+fn a_path_box_is_wide_enough_to_read() {
+    let long = "architecture/weathered_mountain/rock_face_large01/north_side/rock_face_large01_b";
+    let open = |w: f32| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = full_rows(d.path(), 1);
+        (m.settings.textures_hidden, m.settings.sets_hidden) = (w < 900.0, w < 900.0);
+        let mut h = harness(m, w, 6000.0);
+        select(&mut h, FULL);
+        open_groups(&mut h);
+        (h, d)
+    };
+    for (w, least) in [(960.0, 120.0), (1600.0, 160.0)] {
+        for (name, key) in PATH_BOXES.into_iter().zip(["rename", "nif_filter"]) {
+            let (mut h, _d) = open(w);
+            let r = input(&h, Role::TextInput, name).rect();
+            assert!((least..=160.0).contains(&r.width()), "{name} at {w}: {r:?}");
+            let label = header_at(&h, name, centre(&h).min.x).unwrap();
+            assert!(label.max.x <= r.min.x, "{name} at {w}: beside its label");
+            input(&h, Role::TextInput, name).focus();
+            h.run_steps(2);
+            ctrl_a_and_type(&mut h, long);
+            let same = input(&h, Role::TextInput, name).rect();
+            assert_eq!(same, r, "{name} at {w}: a long path moves nothing");
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+            idle(&mut h.state_mut().0);
+            let views = sdc_gui::model::sets::views(&h.state().0);
+            let v = views.iter().find(|v| v.id == FULL).unwrap();
+            assert_eq!(
+                v.settings.get(key),
+                Some(&serde_json::json!(long)),
+                "{name}"
+            );
+        }
+    }
+    let (mut h, _d) = open(500.0);
+    let name = PATH_BOXES[1];
+    input(&h, Role::TextInput, name).focus();
+    h.run_steps(2);
+    ctrl_a_and_type(&mut h, long);
+    h.set_size(window(300.0, 6000.0));
+    h.run_steps(6);
+    for name in PATH_BOXES {
+        let r = input(&h, Role::TextInput, name).rect();
+        let label = header_at(&h, name, centre(&h).min.x).unwrap();
+        assert!(label.max.y <= r.min.y, "{name}: {r:?} under {label:?}");
+        assert!((120.0..=160.0).contains(&r.width()), "{name}: {r:?}");
+    }
+    let node = input(&h, Role::TextInput, name);
+    assert!(node.accesskit_node().is_focused(), "lost the focus");
+    assert_eq!(node.accesskit_node().value().as_deref(), Some(long));
 }
 
 fn ctrl_a_and_type(h: &mut H, text: &str) {
