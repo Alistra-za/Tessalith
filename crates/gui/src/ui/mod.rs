@@ -575,6 +575,31 @@ fn start_screen(ui: &mut egui::Ui, model: &mut AppModel) {
     }
 }
 
+/// Note RJ7: the centre of a folder with nothing in it that Tessalith reads.
+fn empty_folder(ui: &mut egui::Ui, model: &mut AppModel) {
+    let Some(root) = &model.root else { return };
+    let mut pick = false;
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() / 3.0).max(0.0));
+        ui.label(format!("No textures in {}.", root.display()));
+        let types: Vec<_> = std::iter::once("dds")
+            .chain(engine::discover::IMAGE_EXTS)
+            .map(str::to_uppercase)
+            .collect();
+        ui.weak(format!("Tessalith reads {}.", types.join(", ")));
+        ui.add_space(12.0);
+        let b = egui::Button::new("Open another folder…");
+        pick = crate::model::picker::button(ui, &model.picker, b);
+    });
+    if pick {
+        model.pick(
+            ui.ctx(),
+            PickerPurpose::OpenFolder,
+            model.open_folder_spec(),
+        );
+    }
+}
+
 fn track_scroll_target(ctx: &egui::Context, now: Option<&Selection>) {
     ctx.data_mut(|d| {
         let seen = d.get_temp_mut_or_insert_with::<Option<Option<Selection>>>(
@@ -690,6 +715,7 @@ fn centre(ui: &mut egui::Ui, model: &mut AppModel, state: &mut State, three_d: b
                 set_preview::draw(ui, model, &mut state.set3d);
             }
         }
+        Selection::None if model.folder_empty() => empty_folder(ui, model),
         Selection::None => {
             ui.centered_and_justified(|ui| ui.label("Select a texture or a set."));
         }

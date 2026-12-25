@@ -3952,6 +3952,8 @@ fn the_header_has_no_accent_with_nothing_to_write() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("textures");
     std::fs::create_dir_all(&root).unwrap();
+    // A kept DDS: the folder isn't empty (Note RJ7), and the export converts nothing.
+    support::bc1_dds(&root.join("kept.dds"));
     let mut m = AppModel::new(
         sdc_gui::settings::GuiSettings::default(),
         None,

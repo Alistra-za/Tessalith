@@ -1426,6 +1426,11 @@ impl AppModel {
         self.root.is_some() && self.export.running.is_none() && !read_only
     }
 
+    /// Note RJ7: the open folder's plan has landed and it holds no file Tessalith reads.
+    pub fn folder_empty(&self) -> bool {
+        self.items.is_empty() && self.landed_sig.is_some() && !self.full_plan_pending()
+    }
+
     /// K11: why Problems' and Review's fix buttons (and the texture panel's edit controls, Note FK) are off, or `None`
     /// when they work.
     pub fn fix_off(&self) -> Option<String> {
@@ -1504,6 +1509,9 @@ impl AppModel {
         // `toml_read_only_reason` is `Some` exactly when `project.read_only()` (both read its error).
         if let Some(why) = self.toml_read_only_reason() {
             return Err(why);
+        }
+        if self.folder_empty() && !self.nif_rows_written() {
+            return Err("Nothing to export".into());
         }
         // Note FB1: never write to a folder nobody chose (the `sdc-out` fallback is only a name).
         if self.export_folder_chosen().is_none() {

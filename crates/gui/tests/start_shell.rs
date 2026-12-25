@@ -352,3 +352,64 @@ fn cancelling_an_open_whose_previous_folder_is_gone_shows_the_start_screen() {
     assert!(m.root.is_none() && !m.can_cancel_open());
     assert_eq!(m.empty_hint(), "Opening cancelled");
 }
+/// Note RJ7: a folder with nothing Tessalith reads says so, names the types and offers another folder; it doesn't while
+/// the first plan is out. Catches the empty column's words alone, a list of types typed by hand, and a hint that
+/// flashes before the plan lands.
+#[test]
+fn an_empty_folder_says_what_tessalith_reads() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("readme.txt"), "no image").unwrap();
+    let mut m = model();
+    m.open_folder(d.path().into());
+    let line = format!("No textures in {}.", d.path().display());
+    let mut h = harness(m);
+    assert!(h.state().busy() || h.query_by_label(&line).is_some());
+    settle(&mut h);
+    h.get_by_label(&line);
+    let types = support::painted_in(&h, h.get_by_label_contains("Tessalith reads ").rect());
+    for t in engine::discover::IMAGE_EXTS.into_iter().chain(["dds"]) {
+        assert!(types.contains(&t.to_uppercase()), "{t} in {types}");
+    }
+    assert!(h.query_by_label("Select a texture or a set.").is_none());
+    let (picker, specs) = support::recording_picker(None);
+    h.state_mut().picker.set_backend(picker);
+    h.get_by_label("Open another folder…").click();
+    h.run_steps(2);
+    support::wait_picker(h.state_mut());
+    assert_eq!(specs.lock().unwrap().len(), 1, "the folder picker opened");
+}
+
+/// Note RJ7: with nothing to write Review's Export is off and says why; NIF edits alone still export, and so does a
+/// folder of kept DDS files. Catches a gate on the count of files alone, which is 0 for both.
+#[test]
+fn an_empty_folder_has_nothing_to_export_unless_a_nif_edit_waits() {
+    let open = |dir: &std::path::Path| {
+        let root = dir.join("textures");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut m = support::opened_as_the_app(root, dir.join("export"));
+        m.open_review();
+        m
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path());
+    assert_eq!(m.review_gate(), Err("Nothing to export".into()));
+    m.set_nif_review_rows(vec![support::nif_row("meshes/a.nif", None)]);
+    assert_eq!(m.review_gate(), Ok((0, 0)), "a NIF edit is written");
+    m.set_nif_review_rows(vec![]);
+    let mut h = harness(m);
+    h.run_steps(4);
+    let export = h.get_by_role_and_label(egui::accesskit::Role::Button, "Export 0 files");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&export).is_disabled());
+    h.get_by_label("Nothing to export");
+
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("textures")).unwrap();
+    support::bc1_dds(&d.path().join("textures/kept.dds"));
+    let m = open(d.path());
+    assert_eq!(
+        (m.items.len(), m.export_files()),
+        (1, 0),
+        "fixture: a kept DDS"
+    );
+    assert_eq!(m.review_gate(), Ok((0, 0)));
+}

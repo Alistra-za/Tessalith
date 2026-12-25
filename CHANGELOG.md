@@ -57,6 +57,7 @@
 - A texture that can't be read shows a warning sign and **Can't read** on its tile, and its set no longer lists that same map as missing.
 - A long texture name on a tile is cut in the middle, so its suffix and extension stay readable, and **Rename** gives the names more room.
 - A folder in **Recent** that is gone is grey, and a click on it offers **Remove from Recent**. It opened an empty project with an error.
+- An open folder without textures says so and lists the file types Tessalith reads. **Export** in Review is off there, unless a NIF edit waits.
 
 ## 3.6.0
 
