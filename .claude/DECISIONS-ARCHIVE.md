@@ -3886,3 +3886,8 @@ ARCHIVED (wording before the edit; superseded in part by Note RB7, 2026-12-25)
 
 ARCHIVED (wording before the edit; superseded in part by Note KM, 2026-12-25)
   - A shape without a lighting shader (effects, particles) isn't drawn, as in the 3D view: a note names it.
+
+## Note RE - An output that only got a new name is copied from its old file (owner, 2026-12-24)
+
+ARCHIVED (wording before the edit; superseded in part by Note RF, 2026-12-25)
+- Old files that no set writes any more stay where they are.

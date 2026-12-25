@@ -426,7 +426,10 @@ pub fn spawn_plan(
             // Note FL3: the one storing call; `replan` cancels this token before the next edit's plan starts.
             session
                 .plan_and_keep(req, &rep, &cancel)
-                .map(|plan| PlanView::build(&plan, &events.take(), &session, &root))
+                .map(|plan| PlanView {
+                    planned: crate::model::old_names::planned(&plan),
+                    ..PlanView::build(&plan, &events.take(), &session, &root)
+                })
                 .map_err(PlanFailure::from)
         });
         // The ticker's last report is queued before `Planned`, so none of this generation follows it.

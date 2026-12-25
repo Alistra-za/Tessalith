@@ -945,6 +945,34 @@ pub(super) fn held_back(p: &PendingJson, state: FileState, why: &str) -> Vec<Fil
     copies.chain(json).map(|f| f.because(why)).collect()
 }
 
+/// The copies an export outside the cs mode makes of the maps set `v` borrows, each as (the owner's output, the copy, the
+/// owner's key).
+pub(super) fn borrowed_copies(m: &AppModel, v: &SetView) -> Vec<(PathBuf, PathBuf, String)> {
+    let job = |item: &str| m.item(item).and_then(|i| Some((i, i.job.as_ref()?)));
+    let Some(SlotFill::Own { item: d }) = v.slots.get(&SlotKind::Diffuse) else {
+        return vec![];
+    };
+    let Some((_, own)) = job(d) else {
+        return vec![];
+    };
+    let stem = own.output.file_stem().unwrap_or_default();
+    let stem = stem.to_string_lossy();
+    let copy = |(kind, f): (&SlotKind, &SlotFill)| {
+        let SlotFill::Borrowed { item, .. } = f else {
+            return None;
+        };
+        let (owner, j) = job(item)?;
+        let name = if kind.suffix().is_empty() {
+            format!("{stem}.dds")
+        } else {
+            format!("{stem}_{}.dds", kind.suffix())
+        };
+        let dst = own.output.with_file_name(name);
+        Some((j.output.clone(), dst, owner.job_key.clone()))
+    };
+    v.slots.iter().filter_map(copy).collect()
+}
+
 /// What the export about to start will write afterwards (computed when it starts, so edits made while it runs do
 /// not change it).
 pub fn prepare(m: &AppModel) -> Option<PendingJson> {
@@ -959,43 +987,13 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson>
         let mut copies = vec![];
         // Note HF9: copies are per-set files, made only for the sets in the run.
         for v in views.iter().filter(|v| m.in_run(&v.key)) {
-            let Some(SlotFill::Own { item: d }) = v.slots.get(&SlotKind::Diffuse) else {
-                continue;
-            };
-            let Some(dout) = m
-                .item(d)
-                .and_then(|i| i.job.as_ref())
-                .map(|j| j.output.clone())
-            else {
-                continue;
-            };
-            let stem = dout
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            for (kind, f) in &v.slots {
-                let SlotFill::Borrowed { item, .. } = f else {
-                    continue;
-                };
-                let Some((src, owner_key)) = m.item(item).and_then(|i| {
-                    i.job
-                        .as_ref()
-                        .map(|j| (j.output.clone(), i.job_key.clone()))
-                }) else {
-                    continue;
-                };
-                let name = if kind.suffix().is_empty() {
-                    format!("{stem}.dds")
-                } else {
-                    format!("{stem}_{}.dds", kind.suffix())
-                };
+            for (src, dst, owner_key) in borrowed_copies(m, v) {
                 let set = if for_export {
                     v.id.clone()
                 } else {
                     String::new()
                 };
-                copies.push((src, dout.with_file_name(name), owner_key, set));
+                copies.push((src, dst, owner_key, set));
             }
         }
         return (!copies.is_empty()).then(|| PendingJson {

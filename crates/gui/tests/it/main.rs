@@ -226,6 +226,8 @@ mod no_set;
 mod normal_alpha;
 #[path = "../not_written.rs"]
 mod not_written;
+#[path = "../old_names.rs"]
+mod old_names;
 #[path = "../on_defaults.rs"]
 mod on_defaults;
 #[path = "../open_cancel.rs"]

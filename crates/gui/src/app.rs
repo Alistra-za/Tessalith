@@ -428,9 +428,10 @@ impl SdcApp {
         self.model.messages.notify(sev, text);
     }
 
-    /// The window regained focus: the place to look for source files that changed meanwhile.
+    /// The window regained focus: the place to look for files that changed meanwhile.
     fn focus_regained(&mut self) {
         self.model.check_sources();
+        self.model.recheck_old_names();
         self.archives.recheck_project_export();
     }
 

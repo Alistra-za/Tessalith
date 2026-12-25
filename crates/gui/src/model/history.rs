@@ -341,7 +341,7 @@ pub fn record_key(p: &std::path::Path) -> String {
 /// FS-C39: `record_key` when the path is valid Unicode, so the key names this path alone; `None` otherwise, since two
 /// native paths can read the same once made lossy. FS-C40: also `None` for a path holding U+FFFD, whose key could not
 /// be told from a lossy one (`lossy_key`) and so could never grant.
-fn exact_key(p: &std::path::Path) -> Option<String> {
+pub(super) fn exact_key(p: &std::path::Path) -> Option<String> {
     std::path::absolute(p)
         .unwrap_or_else(|_| p.to_path_buf())
         .to_str()
