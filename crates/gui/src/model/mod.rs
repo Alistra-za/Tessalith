@@ -207,7 +207,7 @@ fn field_step_label(verb: &str, field: &str) -> String {
 }
 
 /// Item 13: the plan bar's text, "Analysing 1,234 / 5,000 files…"; "Analysing 0 / 1 file…" for one (final fix wave
-/// A7; not `counted`, which has no thousands separator). A re-plan reads "Re-checking …" (`PlanCause`).
+/// A7). A re-plan reads "Re-checking …" (`PlanCause`).
 pub fn plan_bar_text(cause: PlanCause, done: usize, total: usize) -> String {
     let lead = cause.lead();
     format!(
@@ -231,7 +231,7 @@ type Opening = (
 );
 
 /// `n` with a comma between each group of three digits.
-fn thousands(n: usize) -> String {
+pub(crate) fn thousands(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {

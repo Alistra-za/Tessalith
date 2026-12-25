@@ -1347,6 +1347,277 @@ fn a_long_nif_path_keeps_its_file_name_and_full_name() {
     );
 }
 
+/// Note KF: every row's path starts at one left edge, whatever its length.
+#[test]
+fn the_paths_start_at_one_left_edge() {
+    let paths = ["meshes/a.nif", "meshes/clutter/a much longer name.nif"];
+    let mut m = model_with(None);
+    m.selected_mod = None;
+    let rows = paths.iter().zip(1..);
+    m.winners = Arc::new(rows.map(|(p, i)| (nif(i, p), "A".to_string())).collect());
+    let h = tree_view(m);
+    let x = |path: &str| {
+        let shapes = &h.output().shapes;
+        let hit = shapes.iter().find_map(|c| match &c.shape {
+            eframe::egui::Shape::Text(t) if t.galley.job.text == path => Some(t.pos.x),
+            _ => None,
+        });
+        hit.unwrap_or_else(|| panic!("{path} is not painted"))
+    };
+    let (short, long) = (x(paths[0]), x(paths[1]));
+    assert!((short - long).abs() < 1.0, "{short} and {long}");
+}
+
+/// Note KF: under Any mod every row wins, so no row says it; a picked mod's rows do.
+#[test]
+fn no_row_says_wins_under_any_mod() {
+    let (_d, m) = scanned();
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("meshes/rock.nif");
+    assert!(h.query_by_role_and_label(Role::Label, "Wins").is_none());
+    let a = h.state().mods.iter().find(|r| r.name == "A").unwrap().id;
+    h.state_mut().select_mod(a);
+    h.run();
+    h.get_by_role_and_label(Role::Label, "Wins");
+}
+
+/// Note KF: an off filter button has a frame, so it does not read as plain text.
+#[test]
+fn an_off_filter_button_has_a_frame() {
+    let (_d, m) = scanned();
+    let mut h = harness(m);
+    h.run();
+    let r = h.get_by_role_and_label(Role::Button, "Overridden").rect();
+    let framed = h.output().shapes.iter().any(|c| match &c.shape {
+        eframe::egui::Shape::Rect(b) => {
+            b.fill.a() > 0
+                && (b.rect.center() - r.center()).length() < 2.0
+                && b.rect.width() <= r.width() + 4.0
+        }
+        _ => false,
+    });
+    assert!(framed, "no frame at {r:?}");
+}
+
+/// Note KF: a search without a match says so, and one click lists the meshes again.
+#[test]
+fn a_search_without_a_match_says_so_and_offers_the_way_back() {
+    let (_d, mut m) = scanned();
+    m.search = "no such mesh".into();
+    m.filter = NifFilter::Problems;
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("No mesh matches the search and the filters.");
+    h.get_by_label("Clear search and filters").click();
+    h.run();
+    assert_eq!(h.state().search, "");
+    assert_eq!(h.state().filter, NifFilter::All);
+    h.get_by_label("meshes/rock.nif");
+    assert!(h.query_by_label_contains("No mesh matches").is_none());
+}
+
+/// Note KF: the search ignores case in every alphabet, in the path and in the mod name.
+#[test]
+fn the_search_ignores_the_case_of_accented_letters() {
+    let mut m = model_with(None);
+    m.selected_mod = None;
+    let rows = [("meshes/Ünï/ä.nif", "Żółw"), ("meshes/x.nif", "A")];
+    let rows = rows.iter().zip(1..);
+    m.winners = Arc::new(rows.map(|((p, o), i)| (nif(i, p), o.to_string())).collect());
+    for typed in ["ÜNÏ", "ünï", "ŻÓŁW", "żółw", "Ä.NIF", "ï/ä.nif"] {
+        m.search = typed.into();
+        assert_eq!(
+            rows_of(&mut m),
+            [row("meshes/Ünï/ä.nif", "Żółw")],
+            "{typed}"
+        );
+    }
+    m.search = "X.NIF".into();
+    assert_eq!(rows_of(&mut m), [row("meshes/x.nif", "A")]);
+    // Typed without an accent, against a letter whose lower case starts with a plain one.
+    m.winners = Arc::new(vec![(nif(1, "meshes/İstanbul/a.nif"), "A".to_string())]);
+    for typed in ["ist", "İST", "istanbul/a"] {
+        m.search = typed.into();
+        assert_eq!(rows_of(&mut m).len(), 1, "{typed}");
+    }
+}
+
+/// Note KF: large counts have separators, in the scan line and over the list.
+#[test]
+fn large_counts_have_separators() {
+    let r = modscan::scan::Report {
+        nifs: 102_517,
+        parsed: 2_517,
+        reused: 100_000,
+        ..Default::default()
+    };
+    let line = sdc_gui::model::meshes::report_summary(&r);
+    assert!(
+        line.starts_with("Scanned 102,517 NIFs (2,517 parsed, 100,000 reused)"),
+        "{line}"
+    );
+    let mut m = model_with(None);
+    m.selected_mod = None;
+    let rows = (1..=1200).map(|i| (nif(i, &format!("meshes/{i}.nif")), "A".to_string()));
+    m.winners = Arc::new(rows.collect());
+    let h = tree_view(m);
+    h.get_by_label("1,200 of 1,200 NIFs");
+}
+
+/// Note KF: a folder without ModOrganizer.ini is named once, with the folder to choose instead.
+#[test]
+fn a_folder_that_is_no_mo2_instance_says_which_folder_to_choose() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = MeshesModel::empty();
+    m.choose_instance(d.path().to_path_buf());
+    let e = m.error.clone().expect("an error");
+    assert_eq!(e.matches(&d.path().display().to_string()).count(), 1, "{e}");
+    assert!(
+        e.contains("ModOrganizer.ini") && e.contains("Choose the folder"),
+        "{e}"
+    );
+    assert!(!e.contains("os error"), "{e}");
+}
+
+/// Note KF: the date is before the folder, whose path may be cut off.
+#[test]
+fn the_scan_line_starts_with_its_date() {
+    let s = sdc_gui::model::meshes::ScanSource {
+        root: Some("C:/mo2".into()),
+        written: Some("2026-12-24".into()),
+    };
+    let line = sdc_gui::model::meshes::source_line(&s);
+    assert_eq!(
+        line,
+        "Scan data last written 2026-12-24. From the scan of C:/mo2."
+    );
+}
+
+/// Note KF: the way back keeps the picked mod, and a This project pill that is not on show stays as it was.
+#[test]
+fn clearing_the_filters_keeps_the_picked_mod_and_a_hidden_project_pill() {
+    let (_d, mut m) = scanned();
+    let a = m.mods.iter().find(|r| r.name == "A").unwrap().id;
+    m.select_mod(a);
+    m.search = "no such mesh".into();
+    m.project_on = true;
+    m.tex_filter = Some(("textures/a.dds".into(), Some(Arc::default())));
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("Clear search and filters").click();
+    h.run();
+    let m = h.state();
+    assert_eq!((m.selected_mod, m.search.as_str()), (Some(a), ""));
+    assert!(m.tex_filter.is_none(), "the texture chip is a filter too");
+    assert!(m.project_on, "no pill was on show");
+}
+
+/// Note KF: with no losing copy, Overridden lists nothing and says so.
+#[test]
+fn an_empty_overridden_list_says_so_too() {
+    let mut m = model_with(None);
+    m.selected_mod = None;
+    m.winners = Arc::new(vec![(nif(1, "meshes/a.nif"), "A".to_string())]);
+    m.filter = NifFilter::Overridden;
+    let mut h = tree_view(m);
+    h.get_by_label("No mesh matches the search and the filters.");
+    h.get_by_label("Clear search and filters").click();
+    h.run();
+    h.get_by_label("meshes/a.nif");
+}
+
+/// Note KF: a valid choice takes the message about the wrong folder away.
+#[test]
+fn a_valid_instance_clears_the_message_about_the_wrong_folder() {
+    let (wrong, right) = (tempfile::tempdir().unwrap(), instance("+A\n"));
+    let mut m = MeshesModel::empty();
+    m.choose_instance(wrong.path().to_path_buf());
+    assert!(m.error.is_some());
+    m.choose_instance(right.path().to_path_buf());
+    assert_eq!(m.error, None);
+    // An error about something else stays.
+    m.error = Some("Scan database: it could not be opened".into());
+    m.choose_instance(right.path().to_path_buf());
+    assert!(m.error.is_some());
+}
+
+/// Note KF: after an unfinished scan the store has its mods disabled; another export folder must not turn Edit on.
+#[test]
+fn edit_stays_off_for_an_unreadable_nif_after_an_unfinished_scan() {
+    let (d, mut m) = scanned_with(Some(b"not a nif"));
+    let hit = (m.winners.iter()).find(|(n, _)| n.path == "meshes/tree/oak.nif");
+    let id = hit.unwrap().0.copy_id;
+    m.select_nif(id);
+    assert!(m.edit_unreadable().is_some());
+    let s = modscan::store::Store::open(&d.path().join("scan.db")).unwrap();
+    s.conn()
+        .execute("UPDATE origin SET enabled = 0", [])
+        .unwrap();
+    m.set_scanning_for_test(true);
+    m.set_nif_export_root(Some(d.path().join("out")));
+    assert!(m.edit_unreadable().is_some(), "the last answer stands");
+}
+
+/// Note KF: a problem that is not a failed read (a texture set with too many slots) keeps Edit and the 3D view.
+#[test]
+fn a_readable_nif_with_a_problem_keeps_edit() {
+    use builder::scenes;
+    let slots: Vec<String> = (0..11).map(|i| format!("textures\\t{i}.dds")).collect();
+    let slots: Vec<&str> = slots.iter().map(String::as_str).collect();
+    let mut n = builder::Nif::new(100);
+    let a = n.string("A");
+    n.block("BSTriShape", scenes::bstri_named(a, 1, -1));
+    n.block("BSLightingShaderProperty", scenes::lsp(0, 2));
+    n.block("BSShaderTextureSet", scenes::texset(&slots));
+    let (_d, mut m) = scanned_with(Some(&n.bytes()));
+    let hit = m
+        .winners
+        .iter()
+        .find(|(n, _)| n.path == "meshes/tree/oak.nif");
+    let row = hit.unwrap().0.clone();
+    assert!(row.problem.is_some(), "the fixture has a problem");
+    m.select_nif(row.copy_id);
+    let mut h = harness(m);
+    h.run_steps(4);
+    assert!(!h.get_by_label("Edit").accesskit_node().is_disabled());
+    h.get_by_label("View ▾");
+}
+
+/// Note KF: a file that could not be read offers neither Edit nor an empty 3D frame, and says why.
+#[test]
+fn an_unreadable_nif_has_no_edit_and_no_empty_3d_frame() {
+    let (_d, mut m) = scanned_with(Some(b"not a nif"));
+    let row = |m: &MeshesModel, path: &str| {
+        let hit = m.winners.iter().find(|(n, _)| n.path == path);
+        hit.unwrap().0.clone()
+    };
+    let bad = row(&m, "meshes/tree/oak.nif");
+    let why = bad.problem.clone().expect("a problem");
+    m.select_nif(bad.copy_id);
+    let mut h = harness(m);
+    h.run_steps(4);
+    let edit = h.get_by_label("Edit").accesskit_node();
+    assert!(edit.is_disabled());
+    let says = edit.description().unwrap_or_default();
+    assert!(
+        !says.contains("Edit this NIF"),
+        "what the enabled button says: {says}"
+    );
+    let off = h.state().edit_unreadable().expect("a reason");
+    assert!(
+        off.starts_with("The copy in ") && off.ends_with(&why),
+        "{off}"
+    );
+    h.get_by_label(&format!("Problem: {why}"));
+    assert!(h.query_by_label("View ▾").is_none(), "no 3D controls");
+    let good = row(h.state(), "meshes/rock.nif").copy_id;
+    h.state_mut().select_nif(good);
+    h.run_steps(4);
+    assert!(!h.get_by_label("Edit").accesskit_node().is_disabled());
+    h.get_by_label("View ▾");
+}
+
 /// Review E23: short mod names leave the width to the path.
 #[test]
 fn short_mod_names_give_the_width_to_the_path() {
@@ -1373,7 +1644,7 @@ fn the_visible_list_is_rebuilt_only_when_an_input_changes() {
     m.winners = Arc::new(rows.collect());
     let mut h = harness(m);
     h.run();
-    h.get_by_label_contains("10000 of 10000 NIFs");
+    h.get_by_label_contains("10,000 of 10,000 NIFs");
     let builds = |h: &Harness<'static, MeshesModel>| h.state().row_builds;
     let before = builds(&h);
     h.run_steps(3);
@@ -1382,7 +1653,7 @@ fn the_visible_list_is_rebuilt_only_when_an_input_changes() {
     h.state_mut().search = "m/0001".into();
     h.run_steps(3);
     assert_eq!(builds(&h), before + 1, "the search");
-    h.get_by_label_contains("10 of 10000 NIFs");
+    h.get_by_label_contains("10 of 10,000 NIFs");
     h.state_mut().filter = NifFilter::Problems;
     h.run_steps(3);
     assert_eq!(builds(&h), before + 2, "a chip");
@@ -1395,7 +1666,7 @@ fn the_visible_list_is_rebuilt_only_when_an_input_changes() {
         before + 3,
         "the chip back and the texture chip: one frame"
     );
-    h.get_by_label("1 of 10000 NIFs");
+    h.get_by_label("1 of 10,000 NIFs");
     let rows = (*h.state().winners).clone();
     h.state_mut().winners = Arc::new(rows);
     h.run_steps(3);
@@ -2564,18 +2835,6 @@ fn a_scan_that_stops_before_begin_scan_keeps_the_store_settled() {
             "Busy is not an untouched store"
         );
     }
-}
-#[test]
-fn the_path_filter_folds_ascii_only_like_stored_paths() {
-    let mut m = model_with(None);
-    m.nifs = Arc::new(vec![
-        nif(1, "meshes/Éclair/a.nif"),
-        nif(2, "meshes/eclair/b.nif"),
-    ]);
-    m.search = "Éclair".into();
-    assert_eq!(*m.visible_nifs(), [0]);
-    m.search = "éclair".into();
-    assert!(m.visible_nifs().is_empty(), "É and é are different paths");
 }
 
 // ---- Note GH3 (review D9): the This project pill ----

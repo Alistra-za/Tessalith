@@ -1587,7 +1587,7 @@ impl Opened {
         self.selected_builds
     }
 
-    /// `<file name> · <n> files · <size> · <LZ4 | not compressed>`.
+    /// `<n> files · <size> · <LZ4 | not compressed>`; the page's heading is the file name.
     pub fn facts(&self) -> &str {
         &self.facts
     }
@@ -1753,8 +1753,7 @@ fn file_name_of(archive: &Archive) -> std::borrow::Cow<'_, str> {
 fn facts_text(archive: &Archive) -> String {
     let f = archive.facts();
     format!(
-        "{} · {} · {} · {}",
-        file_name_of(archive),
+        "{} · {} · {}",
         plural(f.files, "file", "files"),
         super::out_size::human(f.len),
         if f.archive_flags & 0x4 != 0 {

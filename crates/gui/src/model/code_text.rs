@@ -383,7 +383,8 @@ pub fn banner_line(line: &str) -> String {
 
 /// `n` and its noun, singular for one: "1 kind", "2 kinds" (review E18).
 pub fn counted(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
+    let n_text = super::thousands(n);
+    format!("{n_text} {}", if n == 1 { one } else { many })
 }
 
 #[cfg(test)]
@@ -396,6 +397,7 @@ mod tests {
         assert_eq!(counted(0, "kind", "kinds"), "0 kinds");
         assert_eq!(counted(1, "kind", "kinds"), "1 kind");
         assert_eq!(counted(2, "row", "rows"), "2 rows");
+        assert_eq!(counted(12_345, "row", "rows"), "12,345 rows");
     }
 
     #[test]

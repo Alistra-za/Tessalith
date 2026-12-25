@@ -1298,7 +1298,10 @@ fn ten_thousand_rows_arriving_cost_the_visible_ones_once() {
     h.get_by_role_and_label(Role::CheckBox, "Select all files not written")
         .click();
     h.run_steps(2);
-    assert_eq!(label(&h).as_deref(), Some("Overwrite 10000 selected files"));
+    assert_eq!(
+        label(&h).as_deref(),
+        Some("Overwrite 10,000 selected files")
+    );
 }
 
 /// Rule 5.2, FS-C69: with an export running too, neither key presses Overwrite or Keep.

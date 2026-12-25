@@ -4896,6 +4896,7 @@ impl MeshesModel {
         self.nif_export_root = root;
         self.clear_nif_answers(); // Note GD29: they were given for the old folder's files
         self.refresh_doc_badges();
+        self.refresh_unreadable();
         self.refresh_placement();
         if self.edit.is_some() {
             self.edit_checks();

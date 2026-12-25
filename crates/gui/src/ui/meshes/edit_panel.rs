@@ -297,7 +297,13 @@ fn shape_class_hover(kind: ShapeKind) -> &'static str {
 }
 
 fn top(ui: &mut egui::Ui, e: &NifEdit, act: &mut Act) {
-    ui.add(egui::Label::new(egui::RichText::new(&e.data_path).strong()).truncate());
+    super::middle_label(
+        ui,
+        "mesh-edit-path",
+        &e.data_path,
+        egui::TextStyle::Body,
+        true,
+    );
     ui.label(format!("Source: {}", e.source_copy.origin));
     if let Some(g) = &e.generated {
         ui.add(egui::Label::new(egui::RichText::new(g).color(AMBER)).wrap());
