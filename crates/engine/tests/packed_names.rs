@@ -753,7 +753,7 @@ fn a_refused_output_is_no_size_reference() {
         let r = p
             .jobs
             .iter()
-            .find(|j| j.input.ends_with(&maps[1]) && j.warnings.len() > 0);
+            .find(|j| j.input.ends_with(&maps[1]) && !j.warnings.is_empty());
         let codes = r.map(|j| j.warnings.iter().map(|w| w.code).collect::<Vec<_>>());
         assert_eq!(codes, Some(vec![Code::InDuplicate]), "{stone}");
         convert_but(p, 1);
