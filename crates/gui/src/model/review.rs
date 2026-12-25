@@ -217,7 +217,7 @@ pub struct Output {
 }
 
 /// E7: every path the export touches. `outputs` are the DDS and JSON files; `also_updated` the rest, in the order
-/// the footer names them. No count is taken from a marked entry (ruling 3c-50).
+/// the footer names them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReviewWrites {
     pub outputs: Vec<Output>,
@@ -227,6 +227,8 @@ pub struct ReviewWrites {
     /// FS-C58, FS-C65: the record files the last read saw as links (`_sdc/generated.json`), listed after `protected`
     /// with `SIDECAR_LINK_TEXT`: Tessalith never replaces them, so they are never among the files it updates.
     pub links: Vec<PathBuf>,
+    /// The DDS files among `outputs`, and those of them that are certain to be written (not `marked`; Note JY8).
+    pub dds_writes: usize,
     pub known_writes: usize,
     pub also_updated: Vec<ReviewWrite>,
     /// Ruling 3c-49: the footer's text for each entry of `also_updated`, built with the list, so a frame formats none.
@@ -1042,10 +1044,7 @@ impl AppModel {
                     ) => writes.protected.push(path),
                     // An approved file the preview did not read: a write the hash check may still refuse.
                     Some(PreviewVerdict::WillWriteIfUnchanged) => return Some((path, true)),
-                    Some(PreviewVerdict::WillWrite) => {
-                        writes.known_writes += 1;
-                        return Some((path, false));
-                    }
+                    Some(PreviewVerdict::WillWrite) => return Some((path, false)),
                     None => return Some((path, true)),
                 }
                 None
@@ -1062,6 +1061,15 @@ impl AppModel {
         // One entry per path, unmarked when any finisher decides it exactly.
         outputs.sort_by(|a, b| (&a.path, a.marked).cmp(&(&b.path, b.marked)));
         outputs.dedup_by(|a, b| a.path == b.path);
+        // Counted from the list itself, so the count never differs from it (Note RH1).
+        for o in outputs.iter().filter(|o| {
+            o.path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("dds"))
+        }) {
+            writes.dds_writes += 1;
+            writes.known_writes += usize::from(!o.marked);
+        }
         let mut also: Vec<ReviewWrite> = vec![];
         let mut put = |kind, path: PathBuf, hover: &'static str, marked: bool| {
             also.push(ReviewWrite {
@@ -2017,7 +2025,9 @@ impl AppModel {
         t
     }
 
-    /// Review's count under What will be written: "20 DDS files". Note JF1: with an Also tick the count is the PBR
+    /// Review's count under What will be written: "20 DDS files", or once the preview has settled a count per group of
+    /// the list. Note RH1: "up to" where some of the listed writes may still turn out up to date; with every file listed
+    /// there is no such group beside them, so the plain count stands. Note JF1: with an Also tick the count is the PBR
     /// folder's and the other folders are named without one, "20 DDS files in the PBR folder, plus the Vanilla folder".
     pub fn written_text(&self) -> String {
         let n = self.export_files();
@@ -2025,13 +2035,16 @@ impl AppModel {
             format!("{} · checking which changed…", counted(n, "file", "files"))
         } else if self.currency.verdicts.is_some() {
             let w = self.review_writes();
-            let mut line = format!(
-                "Will be written ({}) · Up to date ({})",
-                w.known_writes,
-                w.current.len()
-            );
+            let settled = w.current.len() + w.kept.len() + w.protected.len();
+            let up_to = if w.known_writes < w.dds_writes && settled > 0 {
+                "up to "
+            } else {
+                ""
+            };
+            let mut line = format!("Will be written ({up_to}{})", w.dds_writes);
             // FS-C71: the group counts every row it lists, a linked sidecar included.
             for (name, count) in [
+                ("Up to date", w.current.len()),
                 ("Kept", w.kept.len()),
                 ("Not Tessalith's", w.protected.len() + w.links.len()),
             ] {
