@@ -59,9 +59,13 @@ fn headless(root: &Path, out: Option<&Path>) -> AppModel {
     m
 }
 
-fn look_at(m: &AppModel) -> (Inspected, Checked) {
+/// What an export of `m` finds. The look leaves everything under `dir` as it is.
+#[track_caller]
+fn look_at(dir: &Path, m: &AppModel) -> (Inspected, Checked) {
+    let before = disk(dir);
     let seen = inspect(m, &CancelToken::default()).unwrap();
     let said = check(m, &seen);
+    assert_eq!(disk(dir), before);
     (seen, said)
 }
 
@@ -70,7 +74,7 @@ fn look_at(m: &AppModel) -> (Inspected, Checked) {
 fn look(dir: &Path, root: &Path, out: Option<&Path>) -> (Inspected, Checked) {
     let before = disk(dir);
     let m = headless(root, out);
-    let all = look_at(&m);
+    let all = look_at(dir, &m);
     drop(m);
     assert_eq!(disk(dir), before);
     all
@@ -300,7 +304,6 @@ fn a_folder_in_the_target_mod_stops_it() {
     for (toml, make, named) in [
         ("", (|d| d.join("mods/Target")) as Make, "Target"),
         ("", |d| d.join("mods/Target/sub"), "sub"),
-        ("", |d| d.join("mods"), "mods"),
         (
             "",
             |d| {
@@ -329,16 +332,20 @@ fn a_folder_in_the_target_mod_stops_it() {
         (also, |d| d.join("mods"), "Target"),
     ] {
         let d = tempfile::tempdir().unwrap();
-        // Beside `mods`, so that `mods` as the export folder holds the target mod alone.
         let target = d.path().join("mods/Target");
         std::fs::create_dir_all(&target).unwrap();
         let root = small(d.path(), toml, &project("target_mod", &target, ""));
         let out = make(d.path());
         let text = stop(d.path(), &root, Some(&out));
-        if named != "mods" {
-            has(&text, &["the target mod", "target_mod in [project]", named]);
-        }
+        has(&text, &["the target mod", "target_mod in [project]", named]);
     }
+    // One that holds the target mod, and not the project.
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("out");
+    std::fs::create_dir_all(out.join("Target")).unwrap();
+    let project = project("target_mod", &out.join("Target"), "");
+    let text = stop(d.path(), &small(d.path(), "", &project), Some(&out));
+    has(&text, &["out is the target mod, lies in it or holds it"]);
 }
 
 /// Exit 2: nobody can say which folder it would be. Catches a check that goes on with the part it could resolve.
@@ -567,9 +574,7 @@ fn a_value_a_file_cant_hold_is_a_block() {
         idle_long(&mut m);
         m.open_review();
         idle_long(&mut m);
-        let before = disk(d.path());
-        let (_, said) = look_at(&m);
-        assert_eq!(disk(d.path()), before);
+        let (_, said) = look_at(d.path(), &m);
         let one = said.blocks.iter().find(|b| b.text.contains(text));
         let one = one.unwrap_or_else(|| panic!("{:#?}", said.blocks));
         has(&one.text, &[text]);
@@ -585,7 +590,7 @@ fn sets_that_changed_since_the_plan_are_a_block() {
     let mut m = headless(&saved(support::pbr_ready(d.path())), None);
     let doc = m.sets_doc.as_mut().unwrap();
     doc.set_value(ROCK, "match1", Some(json!(r"landscape\other")));
-    let (_, said) = look_at(&m);
+    let (_, said) = look_at(d.path(), &m);
     let text = "The sets changed while planning";
     let one = said.blocks.iter().find(|b| b.text.starts_with(text));
     let one = one.unwrap_or_else(|| panic!("{:#?}", said.blocks));
@@ -605,9 +610,7 @@ fn a_failed_plan_is_the_one_block() {
     m.replan();
     idle_long(&mut m);
     assert!(m.plan_exit_code.is_some(), "guard: {}", m.status_line);
-    let before = disk(d.path());
-    let (seen, said) = look_at(&m);
-    assert_eq!(disk(d.path()), before);
+    let (seen, said) = look_at(d.path(), &m);
     assert!(seen.outputs.is_empty() && seen.json.is_empty());
     let [one] = &said.blocks[..] else {
         panic!("{said:#?}");
@@ -645,6 +648,49 @@ fn a_folder_that_cant_be_looked_at_is_a_block() {
     has(&one.text, &["manifest.jsonl", "(and 3 more)"]);
     has(&one.fix, &["-o, or export_folder"]);
     assert_eq!(one.sets, ["g/a", "g/b"]);
+}
+
+/// The run lists it and writes the rest, as the window does. Catches a source that can't be read taken for an output that
+/// can't.
+#[test]
+fn a_source_that_cant_be_read_is_no_block() {
+    let d = tempfile::tempdir().unwrap();
+    let root = saved(support::ready_project(d.path(), &["a", "b"]));
+    std::fs::write(root.join("g/a.png"), b"").unwrap();
+    let (seen, said) = look(d.path(), &root, None);
+    assert_eq!((said.usage, said.blocks), (None, vec![]));
+    let of = |o: &&engine::inventory::PlannedOutput| o.source.ends_with("a.png");
+    let bad = seen.outputs.iter().find(of).unwrap();
+    let not_made = matches!(&bad.state, OutputState::NotMade { reason, .. } if !reason.is_empty());
+    assert!(not_made, "{bad:?}");
+}
+
+/// Note GW1: the engine lists the losers of a set's one detail slot like those of a path, and each has a path of its own.
+/// Catches the text and the fix of a shared path.
+#[test]
+fn two_detail_maps_of_one_set_are_a_block() {
+    let d = tempfile::tempdir().unwrap();
+    let land = d.path().join("textures/landscape");
+    support::colour(&land.join("dirt.png"), 60);
+    let maps = ["landscape/dirt_detail.png", "landscape/dirt_detailnorm.png"];
+    for map in maps {
+        support::flat(&d.path().join("textures").join(map));
+    }
+    let m = support::opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    let root = saved(m);
+    let one = block(d.path(), &root);
+    assert_eq!(one.sets, ["landscape/dirt"]);
+    has(
+        &one.text,
+        &["one slot for a detail map and 2", maps[0], maps[1]],
+    );
+    let fix = format!("no_set = [\"{}\"]", maps[1]);
+    has(&one.fix, &["[project] of sdc-project.toml", &fix]);
+    let toml = root.join("sdc-project.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let text = text.replacen("[project]", &format!("[project]\n{fix}"), 1);
+    std::fs::write(&toml, text).unwrap();
+    assert_eq!(look(d.path(), &root, None).1.blocks, []);
 }
 
 /// The three runs of a clash of two sets: both in it, `second` excluded, both excluded.
@@ -996,7 +1042,8 @@ fn every_file_of_the_finishers_is_looked_at() {
     crate::xpmf_export::set_block(&mut m, Some(json!({})));
     m.set_also_tick(AlsoTarget::Vanilla, true);
     idle_long(&mut m);
-    let seen = inspect(&m, &CancelToken::default()).unwrap().json;
+    m.open_review();
+    let seen = look_at(d.path(), &m).0.json;
     let xpmf = seen.iter().filter(|f| f.kind == FileKind::Xpmf);
     let folders = m.also_folders();
     let at: Vec<_> = xpmf.map(|f| f.path.starts_with(&folders[1])).collect();
@@ -1073,10 +1120,13 @@ fn waiting_edits_and_mesh_drafts_are_named() {
     {
         use std::os::windows::fs::OpenOptionsExt;
         let m = headless(&root, None);
+        let before = disk(d.path());
         let mut alone = std::fs::File::options();
         let held = alone.read(true).share_mode(0).open(&edits).unwrap();
-        let (_, said) = look_at(&m);
+        let seen = inspect(&m, &CancelToken::default()).unwrap();
+        let said = check(&m, &seen);
         drop(held);
+        assert_eq!(disk(d.path()), before);
         assert_eq!(said.recovery_unread, [edits]);
     }
 }
@@ -1088,7 +1138,8 @@ fn the_scan_says_where_it_is_from() {
     let mut m = headless(&small(d.path(), "", ""), Some(&d.path().join("out")));
     let db = d.path().join("scan.db");
     m.scan_db = Some(db.clone());
-    let scan = |m: &AppModel| look_at(m).1.scan;
+    // Beside the database SQLite may leave its two side files.
+    let scan = |m: &AppModel| look_at(&d.path().join("mods"), m).1.scan;
     assert_eq!(scan(&m), ScanState::None);
     drop(modscan::store::Store::open(&db).unwrap());
     let day = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
@@ -1112,5 +1163,7 @@ fn a_cancel_ends_the_look() {
     let m = headless(&small(d.path(), "", ""), Some(&d.path().join("out")));
     let cancel = CancelToken::default();
     cancel.cancel();
+    let before = disk(d.path());
     assert!(inspect(&m, &cancel).is_err());
+    assert_eq!(disk(d.path()), before);
 }

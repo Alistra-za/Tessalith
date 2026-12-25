@@ -10,7 +10,7 @@ use super::inventory::Inspected;
 use crate::crash_log::{discover, Recovery};
 use engine::codes::Code;
 use engine::command_wire::{Issue, ScanState};
-use engine::inventory::OutputState;
+use engine::inventory::{OutputState, PlannedOutput};
 use engine::outcome::FileKind;
 use engine::publish::path_key;
 use engine::sets::{same_id, set_id};
@@ -149,6 +149,8 @@ fn folders(m: &AppModel, root: &Path) -> Result<(), String> {
     for folder in written {
         // The request's own root: below `folder` for a project opened inside `textures`.
         let planned = m.planned_root(&folder).unwrap_or_else(|| folder.clone());
+        // Without the `\` it ends with when nothing is below `folder`.
+        let planned: PathBuf = planned.components().collect();
         for p in [&folder, &planned] {
             let problem = engine::also::export_folder_problem(root, p)
                 .or(engine::also::export_folder_problem(&project, &resolve(p)?));
@@ -222,6 +224,7 @@ fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
         ));
     }
     out.extend(failed_looks(seen));
+    out.extend(slot_clashes(m, seen));
     out.extend(shared_paths(m, seen));
     out.extend(cs_pbr_clashes(m));
     out.extend(xpmf_clashes(m));
@@ -247,7 +250,7 @@ fn failed_looks(seen: &Inspected) -> Vec<Issue> {
             by_error.entry(why).or_default().push(o);
         }
     }
-    let one = |(why, files): (&str, Vec<&engine::inventory::PlannedOutput>)| {
+    let one = |(why, files): (&str, Vec<&PlannedOutput>)| {
         let more = match files.len() {
             1 => String::new(),
             n => format!(" (and {} more)", n - 1),
@@ -284,16 +287,62 @@ impl Writer<'_> {
     }
 }
 
+/// `file` as the keys of `sdc.toml` name it.
+fn file_key(m: &AppModel, file: &Path) -> String {
+    let root = m.root.as_deref().unwrap_or(Path::new(""));
+    let file = file.strip_prefix(root).unwrap_or(file);
+    file.to_string_lossy().replace('\\', "/")
+}
+
+/// The files that lost the one detail slot of their set to each other (Note GW1), by the set. The engine says that as it
+/// says a lost path, though each file has a path of its own.
+fn lost_slots(seen: &Inspected) -> BTreeMap<&str, BTreeSet<&Path>> {
+    let lost = |o: &&PlannedOutput| matches!(o.state, OutputState::Duplicate(_));
+    let lost: Vec<_> = seen.outputs.iter().filter(lost).collect();
+    let names = |a: &PlannedOutput, b: &PlannedOutput| match &a.state {
+        OutputState::Duplicate(owners) => owners
+            .iter()
+            .any(|w| w.set == b.set && w.source == b.source),
+        _ => false,
+    };
+    let mut out: BTreeMap<&str, BTreeSet<&Path>> = BTreeMap::new();
+    for (n, a) in lost.iter().enumerate() {
+        for b in &lost[n + 1..] {
+            let apart = path_key(&a.output) != path_key(&b.output);
+            if a.phase == b.phase && a.set == b.set && apart && names(a, b) && names(b, a) {
+                let files = [a.source.as_path(), b.source.as_path()];
+                out.entry(&a.set).or_default().extend(files);
+            }
+        }
+    }
+    out
+}
+
+fn slot_clashes(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
+    let clash = |(set, files): (&str, BTreeSet<&Path>)| {
+        let files: Vec<String> = files.into_iter().map(|f| file_key(m, f)).collect();
+        Issue {
+            sets: vec![set.to_string()],
+            text: format!(
+                "{set} has one slot for a detail map and {} for it, so none is written: {}",
+                files.len(),
+                files.join(", ")
+            ),
+            fix: format!(
+                "In [project] of sdc-project.toml, name all of them but one in no_set, for example no_set = {:?}",
+                &files[1..]
+            ),
+        }
+    };
+    lost_slots(seen).into_iter().map(clash).collect()
+}
+
 /// Two files for one path, in any folder of the export.
 fn shared_paths(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
-    let root = m.root.as_deref().unwrap_or(Path::new(""));
+    let slots = lost_slots(seen);
     let output = |set, file: &Path, not_written| Writer {
         set,
-        from: file
-            .strip_prefix(root)
-            .unwrap_or(file)
-            .to_string_lossy()
-            .replace('\\', "/"),
+        from: file_key(m, file),
         output: true,
         not_written,
     };
@@ -324,8 +373,15 @@ fn shared_paths(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
         let OutputState::Duplicate(owners) = &o.state else {
             continue;
         };
+        // `slot_clashes` says those.
+        let of_slot = |set: &str, file: &Path| slots.get(set).is_some_and(|s| s.contains(file));
+        if of_slot(&o.set, &o.source) && owners.iter().all(|w| of_slot(&w.set, &w.source)) {
+            at.remove(&path_key(&o.output));
+            continue;
+        }
         let all = &mut at.get_mut(&path_key(&o.output)).expect("its own row").1;
-        for owner in owners {
+        let here = owners.iter();
+        for owner in here.filter(|w| !of_slot(&w.set, &w.source)) {
             let w = output(&owner.set, &owner.source, owner.not_written.as_deref());
             if !all.iter().any(|x| x.set == w.set && x.from == w.from) {
                 all.push(w);
