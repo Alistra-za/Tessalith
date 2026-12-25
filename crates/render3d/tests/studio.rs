@@ -1,4 +1,4 @@
-//! The built-in studio light and the background that is lit by an environment without showing it (Note KI), on the
+//! The built-in studio light and the background that is lit by an environment without showing it (Note KJ), on the
 //! bundled shaders on WARP.
 mod common;
 

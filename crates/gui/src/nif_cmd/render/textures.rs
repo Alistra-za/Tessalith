@@ -1,5 +1,5 @@
 //! Where `render` finds a mesh's textures, the way the game does: a loose file before an archive, the higher mod before
-//! the lower one, the later archive before the earlier one (Note KI).
+//! the lower one, the later archive before the earlier one (Note KJ).
 use super::super::out::usage;
 use super::super::rows::Usage;
 use modscan::archives::active_bsas;
@@ -9,14 +9,16 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use vfs::bsa::Bsa;
 
+type Index = (Bsa, HashMap<String, usize>);
+
 /// An archive and the place of each of its files, read when the first texture isn't loose.
 struct Archive {
     path: PathBuf,
-    index: OnceCell<Result<(Bsa, HashMap<String, usize>), String>>,
+    index: OnceCell<Result<Index, String>>,
 }
 
 impl Archive {
-    fn index(&self) -> &Result<(Bsa, HashMap<String, usize>), String> {
+    fn index(&self) -> &Result<Index, String> {
         self.index.get_or_init(|| {
             let b = Bsa::open(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
             let names = b.entries.iter().enumerate();

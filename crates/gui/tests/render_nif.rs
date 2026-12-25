@@ -1,4 +1,4 @@
-//! `nif_cmd::render` (Note KI): whole runs over built folders. Named `render_…` so that the gate runs it on one thread.
+//! `nif_cmd::render` (Note KJ): whole runs over built folders. Named `render_…` so that the gate runs it on one thread.
 #[path = "../../nif/tests/builder/mod.rs"]
 mod builder;
 #[path = "../../modscan/tests/common/mod.rs"]

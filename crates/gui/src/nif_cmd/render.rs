@@ -1,4 +1,4 @@
-//! `render`: pictures of NIFs by the app's own renderer, lit so that a material shows how it reflects (Note KI).
+//! `render`: pictures of NIFs by the app's own renderer, lit so that a material shows how it reflects (Note KJ).
 mod textures;
 
 use super::files::{collect, Input};
@@ -304,7 +304,8 @@ fn animate(p: &mut ParsedNif, bytes: &[u8]) {
 
 /// Whether the shape is somewhere a camera can look: a transform can hold anything, NaN too.
 fn in_reach(s: &ParsedShape) -> bool {
-    let near = |v: f32| v.abs() < 1e18;
+    // Room for the camera, which stands up to thousands of radii away and squares its distance.
+    let near = |v: f32| v.abs() < 1e15;
     let row = |p: &[f32; 3], t: &[f32; 4]| t[0] * p[0] + t[1] * p[1] + t[2] * p[2] + t[3];
     let at = |p: &[f32; 3]| s.world.iter().all(|t| near(row(p, t)));
     // Bones alone place a skinned shape.
@@ -426,8 +427,10 @@ fn load(
 /// The picture as a PNG without transparency: what the frame's alpha holds is the shader's own business.
 fn png(rgba: &[u8], (w, h): (u32, u32)) -> Result<Vec<u8>, String> {
     let rgb: Vec<u8> = rgba
-        .chunks_exact(4)
-        .flat_map(|p| [p[0], p[1], p[2]])
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[r, g, b, _]| [r, g, b])
         .collect();
     let image = image::RgbImage::from_raw(w, h, rgb).ok_or("the frame has another size")?;
     let mut out = std::io::Cursor::new(vec![]);
@@ -575,10 +578,10 @@ impl Job<'_> {
                     .render(&self.plan.scene(v, l.model, l.framed), w, h)?;
                 r.state = write(self.to, &dest, looked, &png(&px, (w, h))?, false)?;
                 r.adapter = Some(stage.r.gpu().adapter.clone());
-                r.missing_textures = l.missing.clone();
-                r.problems = l.problems.clone();
+                r.missing_textures.clone_from(&l.missing);
+                r.problems.clone_from(&l.problems);
                 r.problems.extend(stage.problems());
-                r.notes = l.notes.clone();
+                r.notes.clone_from(&l.notes);
             }
             self.failed |= !r.problems.is_empty();
             self.kept |= matches!(r.state, SetState::Kept(_));

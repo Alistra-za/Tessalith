@@ -59,7 +59,7 @@ pub enum Background {
     /// and environment are Solid's (the procedural one).
     Gradient,
     /// A flat colour (linear, as `Solid`) lit by an environment that is not shown: ambient, reflections and the turn by
-    /// `Scene::env_yaw` are those of `Hdri` (Note KI).
+    /// `Scene::env_yaw` are those of `Hdri` (Note KJ).
     Lit([f32; 3], Arc<hdri::Environment>),
 }
 

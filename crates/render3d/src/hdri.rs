@@ -363,7 +363,7 @@ const SOFT_BOXES: [SoftBox; 5] = [
 /// Width of a soft box's edge, a tangent.
 const SOFT_EDGE: f32 = 0.10;
 
-/// A photo studio, computed (Note KI): what a frame without an HDRI file reflects when it has to show how a material
+/// A photo studio, computed (Note KJ): what a frame without an HDRI file reflects when it has to show how a material
 /// reflects, which the smooth [`procedural`] blend can't. A dim room, lighter on its floor and behind the camera, and five soft boxes.
 pub fn studio() -> Environment {
     const W: usize = 512;
@@ -576,7 +576,7 @@ mod tests {
         }
     }
 
-    /// Note KI: the studio's own light is about the neutral scene's, brighter from above than from below.
+    /// Note KJ: the studio's own light is about the neutral scene's, brighter from above than from below.
     #[test]
     fn the_studio_lights_about_as_the_neutral_scene() {
         let s = studio();
