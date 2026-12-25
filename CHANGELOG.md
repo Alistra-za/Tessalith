@@ -80,6 +80,7 @@
 - The window can't be made smaller than 960 x 600, the start screen scrolls when **Recent** is long, and column lines no longer run through the bottom panel.
 - The **Deleted set** message goes when the delete is undone, also with **Ctrl+Z**.
 - **Ready** and **Not ready** above the sets turn each other off, and each shows how many sets a click on it lists. With both on, the list was empty.
+- **Remove from set** and **Remove member** are grey for a packed map (`_rmaos` and the like) and say why. They looked usable and did nothing but show an error.
 - Grey, amber, red and link text is easier to read in both themes: at least 4.5:1 against the window.
 - New `sdc png <PATTERN>...` writes the picture in a DDS as a PNG, to check a finished texture by eye. `--channels split` writes one grey image per channel, `--mip N` another level. BC6H and float formats become an EXR with their real values, or with `--clip` a PNG. A cubemap is one strip of six faces. The images go to a `png` folder beside each DDS, or to `--out`; a DDS inside a project (`sdc.toml`) needs `--out`, so the next export doesn't read the images as textures. [How to use it](docs/wiki/CLI-Reference.md#sdc-png).
 - Fixed: with `--overwrite`, `sdc dilate` and `sdc uv` could replace a file the same run had just written, or had refused to replace, when two inputs reached one output folder by two paths (a junction or a short folder name). The second input is now refused.

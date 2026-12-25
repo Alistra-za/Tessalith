@@ -75,7 +75,7 @@ Drag the **≡** handle, or use **Move up** and **Move down**. They are off whil
 
 ## Textures in no set
 
-**Remove member** puts a texture in no set, however it got into the set, even the only one in it. A texture other sets share goes to the first of them that can take it instead, as Delete set does, unless the set still has another file in that slot. A packed map can't be removed, because it follows its raw maps. <!-- D:HF1,JN5 -->
+**Remove member** puts a texture in no set, however it got into the set, even the only one in it. A texture other sets share goes to the first of them that can take it instead, as Delete set does, unless the set still has another file in that slot. A packed map is greyed there: it follows its raw maps, so remove those. <!-- D:HF1,JN5,RJ12 -->
 
 - A no-set texture is on no card and Tessalith writes nothing for it. Use it for a stray `_f`, `_ao` or `_mask` file.
 - It stays in the Textures column, and its row reads **No set** where a type would be. Its warnings and questions count for nothing: no Problems row, Review row or status-bar number, and Export doesn't stop to ask.

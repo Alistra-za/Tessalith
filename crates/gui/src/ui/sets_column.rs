@@ -1175,6 +1175,14 @@ fn slot_box_menu(
     *member_menu |= open.is_some();
 }
 
+/// Note RJ12: why member `mk` can't be taken out of `v`, for the entries that do it. It copies the set's view, so only
+/// what is open asks (a menu, a submenu), never a card.
+fn remove_off(model: &AppModel, v: &SetView, mk: &str) -> Option<String> {
+    model
+        .sets_read_only_reason()
+        .or_else(|| model.remove_member_refusal(&v.id, mk))
+}
+
 /// A card thumbnail opens its set unless Shift is held. A row in the overflow list opens its texture directly.
 #[allow(
     clippy::too_many_arguments,
@@ -1199,7 +1207,7 @@ fn member_acts(
                 slot_menu_ui(ui, model, v, k, acts);
             }
             if remove {
-                let off = model.sets_read_only_reason();
+                let off = remove_off(model, v, mk);
                 let b = ui.add_enabled(off.is_none(), egui::Button::new("Remove from set"));
                 let b = super::off_hover(b, off.as_deref());
                 if b.clicked() {
@@ -4024,8 +4032,10 @@ fn menu(
     let remove = crate::look::menu_button_036(ui, "Remove member", |ui| {
         for mk in &v.members {
             let name = model.item(mk).map_or(mk.as_str(), |i| i.name.as_str());
-            let clicked = ui.button(name).clicked();
-            click_act(ui, clicked, acts, || {
+            let off = remove_off(model, v, mk);
+            let r = ui.add_enabled(off.is_none(), egui::Button::new(name));
+            let r = super::off_hover(r, off.as_deref());
+            click_act(ui, r.clicked(), acts, || {
                 Act::RemoveMember(v.id.clone(), mk.clone())
             });
         }

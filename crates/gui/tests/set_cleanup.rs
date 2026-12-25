@@ -2,7 +2,7 @@
 //! Problems row; choosing the Advanced Skin shader makes the set's diffuse `skin_albedo`, and leaving it reverts that.
 use crate::support;
 use eframe::egui;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use engine::config::Subtype;
 use engine::shader::Shader;
@@ -431,6 +431,75 @@ fn a_member_chip_menu_offers_remove_from_set() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     settle(&mut h);
     assert!(in_rock(h.state()), "Ctrl+Z brings it back");
+}
+
+/// Note RJ12: a packed map can't leave its set, so every entry that takes a member out is off on it and says why; a
+/// raw map's stays on. Catches a menu left out, and a reason about moving or sharing (the drop's).
+#[test]
+fn removing_a_packed_map_is_off_with_its_reason_in_every_menu() {
+    use egui::accesskit::Role;
+    const WHY: &str = "a packed map follows its raw maps; remove those instead";
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(pbr_opened(d.path()));
+    support::instant_tips(&h.ctx);
+    h.run();
+    let off = |h: &Harness<'static, AppModel>, name: &str| {
+        h.get_by_role_and_label(Role::Button, name)
+            .accesskit_node()
+            .is_disabled()
+    };
+    // The chip's menu.
+    h.query_all_by_label_contains("RMAOS")
+        .find(|n| {
+            let label = n.accesskit_node().label().unwrap_or_default();
+            label.starts_with("RMAOS") && support::in_sets_column(&h, n.rect())
+        })
+        .expect("the RMAOS chip")
+        .click_secondary();
+    h.run();
+    assert!(off(&h, "Remove from set"));
+    h.get_by_label("Remove from set").hover();
+    h.run();
+    h.run();
+    h.get_by_label(WHY);
+    h.key_press(egui::Key::Escape);
+    h.run();
+    // The card's Remove member submenu.
+    h.query_all_by_label(ROCK)
+        .next()
+        .expect("the card's name")
+        .click_secondary();
+    h.run();
+    h.get_by_label_contains("Remove member").click();
+    h.run();
+    let m = h.state();
+    let v = set_views(m).into_iter().find(|v| v.id == ROCK).unwrap();
+    let names: Vec<(String, bool)> = v
+        .members
+        .iter()
+        .filter_map(|k| m.item(k))
+        .map(|i| {
+            let packed = i.kind == sdc_gui::model::items::ItemKind::Packed;
+            (i.name.clone(), packed)
+        })
+        .collect();
+    assert!(names.iter().any(|n| n.1) && names.iter().any(|n| !n.1));
+    let left = support::panel(&h.ctx, "sets").center().x;
+    for (name, packed) in &names {
+        // The entry is the button of that name in the open submenu, right of the column's middle.
+        let entry = h
+            .query_all_by_role_and_label(Role::Button, name)
+            .filter(|n| n.rect().min.x > left)
+            .max_by(|a, b| a.rect().min.x.total_cmp(&b.rect().min.x))
+            .unwrap_or_else(|| panic!("no entry {name}"));
+        assert_eq!(entry.accesskit_node().is_disabled(), *packed, "{name}");
+        if *packed {
+            entry.hover();
+        }
+    }
+    // The submenus' opening animations take more frames than `run` allows.
+    h.run_steps(12);
+    h.get_by_label(WHY);
 }
 
 // ---- Advanced Skin sets skin_albedo ----

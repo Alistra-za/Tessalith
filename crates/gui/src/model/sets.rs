@@ -3282,6 +3282,7 @@ pub(super) const READ_ONLY: &str = "sdc-project.toml is read-only";
 pub const HELPER_DUPLICATE: &str = "a helper cannot be duplicated; share it instead";
 const PACKED_MOVE: &str =
     "a packed map follows its raw maps; move those, or share the finished map";
+const PACKED_REMOVE: &str = "a packed map follows its raw maps; remove those instead";
 const PACKED_DUPLICATE: &str =
     "A packed map cannot be duplicated. Share its finished output or move its raw maps.";
 const SHARED_SOURCE_CHANGED: &str = "The shared source changed. Drag the chip again.";
@@ -5152,7 +5153,7 @@ impl AppModel {
         Ok(())
     }
 
-    /// Review E10: why `remove_member(id, item)` would refuse, or `None` (the Problems row's disabled hover).
+    /// Review E10: why `remove_member(id, item)` would refuse, or `None`.
     pub fn remove_member_refusal(&self, id: &str, item: &str) -> Option<String> {
         self.remove_member_check(id, item).err()
     }
@@ -5163,7 +5164,7 @@ impl AppModel {
             return Err(self.sets_refusal());
         }
         if self.is_packed(item) {
-            return Err(PACKED_MOVE.into());
+            return Err(PACKED_REMOVE.into());
         }
         let Some(v) = self.view_of(id) else {
             return Err(format!("no set {id}"));
