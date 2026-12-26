@@ -4,7 +4,7 @@
 use crate::api::{unresolved_code, FailedFile, Plan, SkippedFile};
 use crate::codes::{Code, Warning};
 use crate::events::{SkipKind, Stage};
-use crate::manifest::{run_record, Manifest};
+use crate::manifest::{planned_record, Manifest};
 use crate::pack::{file_name, RecipeKind};
 use crate::policy::{allow_lifts, JobStatus, ResolvedJob, SourceStamp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -260,7 +260,6 @@ impl Plan {
     /// the run reads it again and fails there if it is unreadable.
     pub(crate) fn reported_skips(&self) -> Vec<&SkippedFile> {
         let root = &self.request.output_root;
-        let export = self.request.export_root.as_deref();
         let dds = |s: &SkippedFile| s.code == Some(Code::InDdsSkipped);
         let recorded = if self.skipped.iter().any(dds) {
             Manifest::at(root).read().unwrap_or_default()
@@ -272,7 +271,7 @@ impl Plan {
             .filter(|s| self.lists(s.set.as_ref()))
             .filter(|s| {
                 !(dds(s)
-                    && run_record(&recorded, root, export, &s.path).is_some_and(|e| {
+                    && planned_record(&recorded, &self.request, &s.path).is_some_and(|e| {
                         e.output_stamp.is_some() && e.output_stamp == SourceStamp::of(&s.path)
                     }))
             })

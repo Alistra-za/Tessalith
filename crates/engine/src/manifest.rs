@@ -1,6 +1,8 @@
 //! Batch manifest (spec §3.6): one JSON Lines file per output root, last record per output wins.
+use crate::api::BatchRequest;
 use crate::config::{NormalMips, Profile, RawMap, Subtype};
 use crate::encode::Bc7Route;
+use crate::overrides::absolute_or_same;
 use crate::policy::SourceStamp;
 use crate::presets::{PresetFile, PresetRegistry, Provenance};
 use crate::profile::{self, Stage as Timing};
@@ -486,7 +488,8 @@ pub const BC1_ENCODE_ID: &str = "dual";
 #[derive(Debug, Clone)]
 pub struct ManifestEntry {
     pub schema: u32,
-    /// The root-relative output path with slash separators, preserving its spelling.
+    /// The root-relative output path with slash separators, preserving its spelling. An output outside the root has its
+    /// absolute path (`normalize_spelling`).
     pub output: String,
     pub source_sha256: String,
     pub sources: Vec<SourceRef>,
@@ -582,13 +585,20 @@ impl ManifestEntry {
     }
 }
 
-fn normalized_segments(rel: &str) -> impl Iterator<Item = &str> {
-    rel.split(['\\', '/'])
-        .filter(|seg| !seg.is_empty() && *seg != ".")
-}
-
-fn normalize_spelling(rel: &str) -> String {
-    normalized_segments(rel).collect::<Vec<_>>().join("/")
+/// `path` with / separators and no empty or `.` part. One or two separators in front stay: they alone tell the root of a
+/// Unix path and a share (`//server`) from a relative path, and only one of the three may own a file (Note PX24). A
+/// manifest from before this rule has them stripped, and such a record reads as relative.
+fn normalize_spelling(path: &str) -> String {
+    let front = path.bytes().take_while(|b| matches!(b, b'\\' | b'/'));
+    let mut out = "/".repeat(front.take(2).count());
+    let parts = path.split(['\\', '/']);
+    for (i, part) in parts.filter(|p| !p.is_empty() && *p != ".").enumerate() {
+        if i > 0 {
+            out.push('/');
+        }
+        out.push_str(part);
+    }
+    out
 }
 
 /// A path with / separators, its spelling kept.
@@ -604,15 +614,18 @@ pub fn output_key(output_root: &Path, output: &Path) -> String {
     if root.is_empty() {
         return out;
     }
-    match out.strip_prefix(&root) {
+    match out.strip_prefix(root.trim_end_matches('/')) {
         Some(rest) if rest.starts_with('/') => rest[1..].to_string(),
         _ => out,
     }
 }
 
+/// `ManifestRecord::output`: relative to the output root, and absolute for an output outside it.
 pub(crate) fn record_path(output_root: &Path, output: &Path) -> String {
-    let relative = output.strip_prefix(output_root).unwrap_or(output);
-    normalize_spelling(&relative.to_string_lossy())
+    match output.strip_prefix(output_root) {
+        Ok(relative) => normalize_spelling(&relative.to_string_lossy()),
+        Err(_) => normalize_spelling(&absolute_or_same(output).to_string_lossy()),
+    }
 }
 
 /// LY19: match exact paths and fall back to the 3.2 lowercase key for legacy records.
@@ -633,29 +646,32 @@ pub(crate) fn output_record<'a>(
     })
 }
 
-/// The record of a run's `output`: `output_record`'s, or, for one that an explicit path put inside the export folder
-/// `export` but beside the output root (Note RL8), the one under its whole path, as `record_path` stores it. The spelling is
-/// exact there too.
-pub(crate) fn run_record<'a>(
-    entries: &'a BTreeMap<String, ManifestEntry>,
-    output_root: &Path,
-    export: Option<&Path>,
-    output: &Path,
-) -> Option<&'a ManifestEntry> {
-    output_record(entries, output_root, output).or_else(|| {
-        output.starts_with(export?).then_some(())?;
-        outside_record(entries, output_root, output)
-    })
-}
-
-/// The record of an `output` outside `root`, by its whole path.
+/// The record `record_path` stored by its full path, for an `output` outside `root`. Its exact spelling alone counts.
 fn outside_record<'a>(
     entries: &'a BTreeMap<String, ManifestEntry>,
     root: &Path,
     output: &Path,
 ) -> Option<&'a ManifestEntry> {
-    let spelling = output.to_str().filter(|s| !s.contains('\u{fffd}'))?;
-    (!output.starts_with(root)).then(|| entries.get(&normalize_spelling(spelling)))?
+    if output.starts_with(root) {
+        return None;
+    }
+    let key = record_path(root, output);
+    (Path::new(&key).is_absolute() && !key.contains('\u{fffd}')).then(|| entries.get(&key))?
+}
+
+/// [`output_record`] for an output `req` plans. One can lie beside the output root and still in the export folder, as
+/// the PBR files of a project opened inside `textures` do (Note PX24); its record has the full path.
+pub(crate) fn planned_record<'a>(
+    entries: &'a BTreeMap<String, ManifestEntry>,
+    req: &BatchRequest,
+    output: &Path,
+) -> Option<&'a ManifestEntry> {
+    let normal = |c| matches!(c, std::path::Component::Normal(_));
+    output_record(entries, &req.output_root, output).or_else(|| {
+        let below = output.strip_prefix(req.export_root.as_ref()?).ok()?;
+        (below.components().all(normal))
+            .then(|| outside_record(entries, &req.output_root, output))?
+    })
 }
 
 /// Note PP: the sub-type of the file at `output`, when it is the very file `entries` (the manifest under `root`)
@@ -1453,8 +1469,106 @@ mod tests {
         }
     }
 
-    /// Notes PP, RL8: `record_path` stores an output outside `root` by its full path. `written_subtype` finds it there,
-    /// and a run does when it is in its export folder, by the exact spelling; `output_record` alone does not.
+    /// Note PX24: only a planned output in the export folder is found by its full path, in the spelling recorded.
+    #[test]
+    fn a_planned_output_beside_the_output_root_is_found_in_the_export_folder_only() {
+        let d = tempfile::tempdir().unwrap();
+        let export = d.path().join("out");
+        let input = d.path().join("textures/armor");
+        std::fs::create_dir_all(&input).unwrap();
+        let mut req = BatchRequest::new(vec![input], export.clone(), Target::Cs);
+        assert_eq!(req.output_root, export.join("textures/armor"), "guard");
+        let find = |req: &BatchRequest, recorded: &Path, output: &Path| {
+            let record = record_path(&req.output_root, recorded);
+            let line = serde_json::json!({
+                "schema": MANIFEST_SCHEMA, "output": record, "spelling": "exact"
+            });
+            let entry = ManifestEntry::from_value(line, b"").unwrap();
+            let entries = [(record, entry)].into();
+            planned_record(&entries, req, output).is_some()
+        };
+        let pbr = export.join("textures/pbr/Iron.dds");
+        assert!(find(&req, &pbr, &pbr));
+        assert!(!find(&req, &pbr, &export.join("textures/pbr/iron.dds")));
+        assert!(!find(&req, &pbr, &export.join("textures/pbr/other.dds")));
+        let inside = req.output_root.join("Iron.dds");
+        assert!(find(&req, &inside, &inside));
+        for beside in [
+            d.path().join("other/Iron.dds"),
+            export.join("../other/Iron.dds"),
+        ] {
+            assert!(!find(&req, &beside, &beside), "{beside:?}");
+        }
+        req.export_root = None;
+        assert!(!find(&req, &pbr, &pbr), "the output root is the folder");
+    }
+
+    /// Note PX24: a path relative to the output root, one on a drive and one on a share can have the same components. The
+    /// file of one is never owned by the record of another, in a manifest read from disk.
+    #[test]
+    fn a_record_of_another_kind_of_path_owns_nothing() {
+        const REST: &str = "textures/pbr/armor/Iron.dds";
+        // The export folder; the text an unmarked record of its file has; whether that text still says what it is.
+        let cases: &[(&str, &str, bool)] = match cfg!(windows) {
+            true => &[
+                (r"\\nas\mods", "nas/mods", false),
+                (r"\\?\UNC\nas\mods\out", "?/UNC/nas/mods/out", false),
+                (r"\\?\D:\mods", "?/D:/mods", false),
+                (r"D:\mods", "D:/mods", true),
+                ("mods", "mods", false),
+            ],
+            false => &[("/srv/mods", "srv/mods", false), ("mods", "mods", false)],
+        };
+        let line = |output: &str| {
+            let v = serde_json::json!({
+                "schema": MANIFEST_SCHEMA, "output": output, "spelling": "exact",
+                "profile": {"subtype": "normal"}, "output_sha256": "x",
+            });
+            format!("{v}\n")
+        };
+        let mut wrong = vec![];
+        for &(export, unmarked, told) in cases {
+            let d = tempfile::tempdir().unwrap();
+            let m = Manifest::at(d.path());
+            let export = Path::new(export);
+            let root = export.join("textures").join("armor");
+            let mut req = BatchRequest::new(vec![], root.clone(), Target::Cs);
+            req.export_root = Some(export.to_path_buf());
+            let (outside, inside) = (export.join(REST), root.join(unmarked).join(REST));
+            let owner = |text: &str, output: &Path| {
+                write_manifest(&m, text.as_bytes());
+                let e = m.read().unwrap();
+                let planned = planned_record(&e, &req, output).map(|e| e.output.clone());
+                let any =
+                    output_record(&e, &root, output).or_else(|| outside_record(&e, &root, output));
+                assert_eq!(any.map(|e| e.output.clone()), planned, "both lookups agree");
+                planned
+            };
+            let old = line(&format!("{unmarked}/{REST}"));
+            if owner(&old, &outside).is_some() != told {
+                wrong.push(format!("{export:?}: the unmarked record"));
+            }
+            let own = record_path(&root, &outside);
+            if owner(&line(&own), &outside) != Some(own.clone()) {
+                wrong.push(format!("{export:?}: its own record {own}"));
+            }
+            // A drive's name can't be a folder's, so no file lies there.
+            if !told {
+                let relative = record_path(&root, &inside);
+                let both = line(&relative) + &line(&own);
+                if owner(&both, &inside).as_ref() != Some(&relative)
+                    || owner(&both, &outside).as_ref() != Some(&own)
+                    || owner(&line(&own), &inside).is_some()
+                {
+                    wrong.push(format!("{export:?}: {relative} and {own}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Note PP: `record_path` stores an output outside `root` by its full path, and `written_subtype` finds it there.
+    /// `output_record` alone does not, because it can't tell which folders count.
     #[test]
     fn written_subtype_finds_an_output_outside_the_manifest_root() {
         let d = tempfile::tempdir().unwrap();
@@ -1474,13 +1588,6 @@ mod tests {
         let other = output.with_file_name("other_n.dds");
         assert_eq!(written_subtype(&entries, &root, &other).unwrap(), None);
         assert!(output_record(&entries, &root, &output).is_none());
-        let found = |export, output: &Path| run_record(&entries, &root, export, output).is_some();
-        assert!(found(Some(d.path()), &output));
-        assert!(!found(Some(d.path()), &other));
-        assert!(!found(Some(d.path()), &output.with_file_name("iron_n.dds")));
-        let elsewhere = d.path().join("elsewhere");
-        assert!(!found(Some(&elsewhere), &output));
-        assert!(!found(None, &output));
         std::fs::write(&output, b"edited").unwrap();
         assert_eq!(written_subtype(&entries, &root, &output).unwrap(), None);
     }
