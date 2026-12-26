@@ -311,8 +311,9 @@ fn control(
 ) {
     let not_sent = |to, cancel, why| {
         let at = Instant::now();
-        drop(to);
+        // Told first: the program can end as soon as `to` closes, and its end must not come before this.
         let _ = told.send(Heard::NotSent { cancel, why, at });
+        drop(to);
     };
     if cancel.is_cancelled() {
         let _ = told.send(Heard::NotAsked);
