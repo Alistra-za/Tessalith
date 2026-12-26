@@ -945,16 +945,20 @@ impl AppModel {
         spawn_encode(self.tx.clone(), session, *job, max, cancel, token, rdo);
     }
 
-    /// The type of the kept DDS `key`, which has no job to say it: what the engine suggests for its suffix.
+    /// The type of the kept DDS `key`, which has no job to say it: what the engine suggests for the suffix of
+    /// the name the plan read it as.
     /// shortcut: a skin set's detail map (`_detail`) gets none, so a BC5 one shows its stored blue; ask the set's shader
     /// if that matters.
     fn kept_dds_type(&self, key: &str) -> Option<Subtype> {
         use engine::suggest::{suggest, SuggestContext};
-        let suffix = super::sets::read_suffix(self, key)?;
+        let game_path = self.item(key)?.game_path.as_deref()?;
+        let stem = std::path::Path::new(game_path).file_stem()?;
+        let split = engine::group::split_suffix_with(&stem.to_string_lossy(), &self.suffix_aliases);
+        let suffix = split.suffix?;
         suggest(&SuggestContext {
             target: self.target,
             suffix: Some(&suffix),
-            game_path: key,
+            game_path,
             set_suffixes: &Default::default(),
             alpha: engine::presets::AlphaContent::None,
             is_float: false,

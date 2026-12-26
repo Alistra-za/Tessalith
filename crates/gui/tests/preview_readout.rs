@@ -745,3 +745,22 @@ fn a_result_rebuilds_blue_for_the_type_it_was_made_as() {
     assert!(matches!(stale, EncodedState::Stale(o) if o.channels().rebuilt_blue));
     assert!(!encoded(&mut m), "a flow map");
 }
+
+/// Note RV2: an input name the engine refuses, here because another file has it, doesn't change what the file is read as.
+#[test]
+fn a_refused_input_name_rebuilds_no_blue() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    for name in ["x_flow", "y_n"] {
+        dds_of(&root.join(format!("{name}.dds")), Format::Bc5);
+    }
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[inputs]\n\"x_flow.dds\" = { as = \"y_n.dds\" }\n",
+    )
+    .unwrap();
+    let mut m = support::opened_as_the_app(root, d.path().join("export"));
+    assert_eq!(m.read_as_of("x_flow.dds").as_deref(), Some("y_n.dds"));
+    assert!(!rebuilds(&mut m, "x_flow.dds"), "still a flow map");
+    assert!(rebuilds(&mut m, "y_n.dds"));
+}
