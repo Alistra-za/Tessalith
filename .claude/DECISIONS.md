@@ -3923,6 +3923,9 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
   - The command answers only after the look on disk, also one that is due and has not started (`settled`). A cancel ends that wait at once, although the look itself may hang on.
   - A path nobody could look up (no scan of a whole game, or a folder that can't be read) is a line in `notes` and changes no exit code.
 - **PX49 `sdc export --ev` also encodes the outputs of an older encode version again** (owner, 2026-12-26: "Yes please"). `ExportRequest::ev` becomes the engine's `EvScope::All` in `AppModel::export_request`, from which the look, the dry run, the run and every Also phase take their request, so the flag is that of `convert`: `on_existing` stays `IfChanged`, a file that isn't Tessalith's still needs `--overwrite-foreign`, and one kept for its higher quality target alone stays. There is no `--property`. Without the flag such files are kept and counted, the dry run calls them up to date, and the totals name `--ev`. The window's tick **Re-encode every output** is another thing: it encodes every recorded output.
+- **PX50 `sdc export` and the window's Export write the same files, and a test holds them to it** (main team, 2026-12-26). `export_parity` exports two copies of each project, one with the window's model and one with the built `sdc.exe` and `tessalith.exe`, and compares every byte of the export folder and of the project's hash records; only times and the folder's own path are taken out first. A new kind of exported file gets a case there.
+  - `support::exes::stage_exes` asks the running cargo for both exes, because `--test it` alone doesn't build `sdc.exe` again and an old one beside a new `tessalith.exe` proves nothing. A build that fails or takes over 15 minutes fails the test.
+  - The example in CLI-Reference is run by a test as it stands there, printed output included.
 
 ## Note KB - NIF commands: info, check, diff, set (owner, 2026-12-23)
 

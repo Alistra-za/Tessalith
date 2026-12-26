@@ -132,6 +132,8 @@ mod export_folder;
 mod export_layout;
 #[path = "../export_mode.rs"]
 mod export_mode;
+#[path = "../export_parity.rs"]
+mod export_parity;
 #[path = "../export_shell.rs"]
 mod export_shell;
 #[path = "../export_undecided.rs"]

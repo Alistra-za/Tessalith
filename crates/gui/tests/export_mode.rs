@@ -48,7 +48,7 @@ fn headless_with(
 }
 
 /// `root` opened by a new model as the window opens it.
-fn window(root: &Path) -> AppModel {
+pub(crate) fn window(root: &Path) -> AppModel {
     let mut m = AppModel::new(GuiSettings::default(), None, support::session());
     m.open_folder(root.to_path_buf());
     idle_long(&mut m);
@@ -120,7 +120,7 @@ fn outputs(out: &Path) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn copy_tree(from: &Path, to: &Path) {
+pub(crate) fn copy_tree(from: &Path, to: &Path) {
     for e in walkdir::WalkDir::new(from).into_iter().map(|e| e.unwrap()) {
         let to = to.join(e.path().strip_prefix(from).unwrap());
         if e.file_type().is_dir() {

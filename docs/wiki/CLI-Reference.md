@@ -113,6 +113,103 @@ For an AI agent, or anyone running `sdc` from another program. Work in this orde
 - **A DDS file has no details:** the summary checks a DDS it finds in a folder by little more than its header ([what it reads](#sdc-inspect)). Name the file on the command line for the full report.
 - **The set has no PGPatcher JSON:** only the GUI writes one ([what stays in the GUI](#does-the-cli-use-my-gui-edits)).
 
+### Example: export a PBR set with its PGPatcher JSON
+
+`sdc export` does the GUI's Export for a whole project, the PGPatcher JSON included. This project starts as three images and has never been open in the GUI:
+
+```text
+C:\Work\OakBeam\textures\pbr\architecture\oakbeam.png
+C:\Work\OakBeam\textures\pbr\architecture\oakbeam_n.png
+C:\Work\OakBeam\textures\pbr\architecture\oakbeam_rmaos.png
+```
+
+1. Write `sdc.toml` for the textures. The types come from the suffixes, so only the normal map's OpenGL green needs a line:
+
+   ```toml
+   # C:\Work\OakBeam\sdc.toml
+   schema_version = 1
+   target = "cs"
+
+   [files."textures/pbr/architecture/oakbeam_n.png"]
+   channels.green_convention = "opengl"
+   ```
+
+2. Write `sdc-project.toml` for the export folder and the set. The `id` is the diffuse's path without its extension:
+
+   ```toml
+   # C:\Work\OakBeam\sdc-project.toml
+   [project]
+   export_folder = 'C:\Work\OakBeam-out'
+   json_name = "OakBeam"
+
+   [[sets]]
+   id = "textures/pbr/architecture/oakbeam"
+   shader = "pbr"
+   specular_level = 0.02
+   ```
+
+3. Look up any other key of the two files in their schemas:
+
+   ```powershell
+   sdc presets schema config
+   sdc presets schema project
+   ```
+
+4. Do a dry run. It writes nothing, and `--verbose` lists each file and the JSON entry:
+
+   ```powershell
+   cd C:\Work
+   sdc export OakBeam --dry-run --verbose
+   ```
+
+   ```text
+   C:\Work\OakBeam: dry run, nothing was written
+
+   To create (4):
+     textures/pbr/architecture/oakbeam.dds
+     textures/pbr/architecture/oakbeam_n.dds
+     textures/pbr/architecture/oakbeam_rmaos.dds
+     PBRNIFPatcher/OakBeam.json
+
+   PGPatcher entries (1):
+     textures/pbr/architecture/oakbeam: {"match1":"architecture\\oakbeam.dds","specular_level":0.02}
+
+   Plan: DDS 3 to create; PGPatcher 1 to create; 1 PGPatcher entry
+
+   Chosen for this run, not saved (3):
+     textures/pbr/architecture/oakbeam.png: subtype = "pbr_albedo"
+     textures/pbr/architecture/oakbeam_n.png: subtype = "pbr_normal"
+     textures/pbr/architecture/oakbeam_rmaos.png: subtype = "rmaos"
+
+   Mesh scan: none. The choices it helps with were made without it: shaders, alpha, Tree Anim subsurface, entries for statics
+   Export folder: C:\Work\OakBeam-out
+   ```
+
+5. Export:
+
+   ```powershell
+   sdc export OakBeam
+   ```
+
+   ```text
+   C:\Work\OakBeam: 3 files, 1 set (1 pbr)
+
+   done: 3 converted, 0 up to date, 0 skipped (0 on purpose), 0 failed, validation off, 0 cancelled
+
+   JSON files: PGPatcher 1 created
+
+   Chosen for this run, not saved (3):
+     textures/pbr/architecture/oakbeam.png: subtype = "pbr_albedo"
+     textures/pbr/architecture/oakbeam_n.png: subtype = "pbr_normal"
+     textures/pbr/architecture/oakbeam_rmaos.png: subtype = "rmaos"
+
+   Mesh scan: none. The choices it helps with were made without it: shaders, alpha, Tree Anim subsurface, entries for statics
+   Export folder: C:\Work\OakBeam-out
+   Add --verbose for a line per file, or --json for every event.
+   ```
+
+Exit code 0 means nothing failed and no question is open. The JSON is now `C:\Work\OakBeam-out\PBRNIFPatcher\OakBeam.json`: run PGPatcher as usual.
+
 ### Read the output from a program
 
 - **Prefer the summary.** Use `--json` when your program needs every event: its output is long.

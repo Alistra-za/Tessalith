@@ -1,0 +1,731 @@
+//! Note PX: `sdc export` against the window's Export, each on its own copy of one project. The staged `sdc.exe` runs the
+//! staged `tessalith.exe` (`support::exes::stage_exes`); the window is its model with the app's defaults.
+use crate::command_check::{disk, saved};
+use crate::command_run::{age, older, records};
+use crate::export_mode::{copy_tree, window};
+use crate::file_outcomes::CASES;
+use crate::support::{self, idle_long};
+use engine::command_wire::{ExportResult, RunTotals};
+use engine::inventory::OutputState;
+use engine::outcome::{FileKind, FileState};
+use engine::presets::AlsoTarget;
+use sdc_gui::model::cs_pbr::Statics;
+use sdc_gui::model::AppModel;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// A temp folder by its long name: a CI runner's `TEMP` can be a short path (`RUNNER~1`).
+fn long(d: &Path) -> PathBuf {
+    let at = std::fs::canonicalize(d).unwrap();
+    at.to_str().unwrap().strip_prefix(r"\\?\").unwrap().into()
+}
+
+/// `exe` started in `at`, with app data of its own in `app`.
+fn command(exe: &Path, at: &Path, app: &Path, args: &[&str]) -> Command {
+    let mut c = Command::new(exe);
+    c.args(args).current_dir(at);
+    c.env("APPDATA", app.join("roaming"));
+    c.env("LOCALAPPDATA", app.join("local"));
+    c.env_remove("SDC_PROFILE");
+    c.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    c
+}
+
+fn sdc(at: &Path, app: &Path, args: &[&str]) -> Command {
+    command(&support::exes::stage_exes().join("sdc.exe"), at, app, args)
+}
+
+/// Its exit code, stdout and stderr.
+fn ended(o: std::process::Output) -> (i32, String, String) {
+    let text = |b| String::from_utf8(b).unwrap();
+    (o.status.code().unwrap(), text(o.stdout), text(o.stderr))
+}
+
+/// The result of a `--json` run, whose exit code is that of the process.
+#[track_caller]
+fn result(o: std::process::Output) -> ExportResult {
+    let (code, out, err) = ended(o);
+    let last = out
+        .lines()
+        .last()
+        .unwrap_or_else(|| panic!("{code}: {err}"));
+    let v: Value = serde_json::from_str(last).unwrap();
+    assert_eq!(v["kind"], "result", "{code}: {last} {err}");
+    let r: ExportResult = serde_json::from_value(v).unwrap();
+    assert_eq!(r.exit_code, code);
+    r
+}
+
+/// `[project]` of the project at `root` names `out` as the export folder and the Also location.
+fn set_out(root: &Path, out: &Path) {
+    let toml = root.join("sdc-project.toml");
+    let text = std::fs::read_to_string(&toml).unwrap_or_default();
+    let mut doc: toml_edit::DocumentMut = text.parse().unwrap();
+    for key in ["export_folder", "also_location"] {
+        doc["project"][key] = toml_edit::value(out.to_str().unwrap());
+    }
+    std::fs::write(toml, doc.to_string()).unwrap();
+}
+
+/// Takes the `[files]` settings out of `sdc.toml` that the app chooses again by itself, so that they wait at the next open.
+fn drop_choices(root: &Path) {
+    let toml = root.join("sdc.toml");
+    let Ok(text) = std::fs::read_to_string(&toml) else {
+        return;
+    };
+    let mut all: toml_edit::DocumentMut = text.parse().unwrap();
+    let Some(files) = all.remove("files") else {
+        return;
+    };
+    std::fs::write(&toml, all.to_string()).unwrap();
+    let again = window(root).choices_made();
+    all.insert("files", files);
+    for c in again {
+        let mut at = all["files"].get_mut(&c.key);
+        let (above, last) = match c.field.rsplit_once('.') {
+            Some((above, last)) => (above.split('.').collect(), last),
+            None => (vec![], &*c.field),
+        };
+        for part in above {
+            at = at.and_then(|t| t.get_mut(part));
+        }
+        let Some(table) = at.and_then(|t| t.as_table_like_mut()) else {
+            continue;
+        };
+        if table.get(last).and_then(|v| v.as_str()) == c.value.as_ref().and_then(Value::as_str) {
+            table.remove(last);
+        }
+    }
+    std::fs::write(&toml, all.to_string()).unwrap();
+}
+
+/// `v` with the paths below `at` told from there and without times. A record's paths can have `/` and another case.
+fn told_from(v: Value, at: &str) -> Value {
+    let text = |s: String| {
+        let s = s.replace('\\', "/");
+        match s.get(..at.len()) {
+            Some(head) if head.eq_ignore_ascii_case(at) => format!("<at>{}", &s[at.len()..]),
+            _ => s,
+        }
+    };
+    match v {
+        Value::String(s) => text(s).into(),
+        Value::Array(a) => a.into_iter().map(|v| told_from(v, at)).collect(),
+        Value::Object(o) => {
+            let times = ["ts", "mtime_ns"];
+            let rest = o.into_iter().filter(|(k, _)| !times.contains(&&**k));
+            rest.map(|(k, v)| (text(k), told_from(v, at))).collect()
+        }
+        other => other,
+    }
+}
+
+/// Two copies of one project, `<at>/<side>/Mod/<name>`, each with `<at>/<side>/out` to export to: `w` is the window's and
+/// `h` the command's. Below `Mod`, because a project can be a `textures` folder or in one.
+struct Pair {
+    _d: tempfile::TempDir,
+    at: PathBuf,
+    /// The project from the folder the first copy was made in.
+    name: String,
+}
+
+impl Pair {
+    /// The automatic choices are not saved, and the command's copy keeps the export folder of the project it was made from.
+    fn new(open: impl FnOnce(&Path) -> AppModel) -> Pair {
+        let d = tempfile::tempdir().unwrap();
+        let at = long(d.path());
+        let first = at.join("made");
+        std::fs::create_dir(&first).unwrap();
+        let made = saved(open(&first));
+        drop_choices(&made);
+        let name = made.strip_prefix(&first).unwrap().to_str().unwrap();
+        let name = name.replace('\\', "/");
+        let p = Pair { _d: d, at, name };
+        for side in ["w", "h"] {
+            copy_tree(&made, &p.root(side));
+        }
+        set_out(&p.root("w"), &p.out("w"));
+        p
+    }
+
+    fn root(&self, side: &str) -> PathBuf {
+        self.at.join(side).join("Mod").join(&self.name)
+    }
+
+    fn out(&self, side: &str) -> PathBuf {
+        self.at.join(side).join("out")
+    }
+
+    /// `sdc export`, started beside `Mod`, with relative folders.
+    #[track_caller]
+    fn export(&self, more: &[&str]) -> ExportResult {
+        let root = format!("Mod/{}", self.name);
+        let args = [&["export", &root, "--json"], more].concat();
+        let at = self.at.join("h");
+        result(sdc(&at, &self.at.join("app"), &args).output().unwrap())
+    }
+
+    /// The export folder of a side and the project's hash records, by path; of a manifest the last record of each file.
+    fn files(&self, side: &str) -> BTreeMap<String, Vec<u8>> {
+        let at = self.at.join(side);
+        let whole = at.to_str().unwrap().replace('\\', "/");
+        let records = self.root(side).join("_sdc/generated.json");
+        let all = walkdir::WalkDir::new(self.out(side)).into_iter();
+        let all = all.map(|e| e.unwrap().into_path());
+        let all = all.chain(records.is_file().then_some(records));
+        let read = |p: PathBuf| {
+            let mut bytes = std::fs::read(&p).unwrap();
+            let line = |l: &str| told_from(serde_json::from_str(l).unwrap(), &whole);
+            if p.ends_with("_sdc/generated.json") {
+                bytes = line(std::str::from_utf8(&bytes).unwrap())
+                    .to_string()
+                    .into();
+            } else if p.ends_with("_sdc/manifest.jsonl") {
+                let lines = std::str::from_utf8(&bytes).unwrap().lines().map(line);
+                let last: BTreeMap<String, Value> =
+                    lines.map(|v| (v["output"].to_string(), v)).collect();
+                bytes = serde_json::to_string_pretty(&last).unwrap().into();
+            }
+            let name = p.strip_prefix(&at).unwrap().to_string_lossy();
+            (name.replace('\\', "/"), bytes)
+        };
+        all.filter(|p| p.is_file()).map(read).collect()
+    }
+
+    /// Both sides hold the same files with the same bytes.
+    #[track_caller]
+    fn same(&self) {
+        let (theirs, ours) = (self.files("w"), self.files("h"));
+        let names = |f: &BTreeMap<String, Vec<u8>>| f.keys().cloned().collect::<Vec<_>>();
+        assert_eq!(names(&ours), names(&theirs), "left: the command's");
+        for (name, own) in &ours {
+            if *own != theirs[name] {
+                let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+                match name.ends_with(".dds") {
+                    true => panic!("{name} differs"),
+                    false => assert_eq!(text(own), text(&theirs[name]), "{name}"),
+                }
+            }
+        }
+    }
+
+    /// The files an export made on a side, below its export folder and without Tessalith's own.
+    fn made(&self, side: &str) -> BTreeSet<String> {
+        let all = self.files(side).into_keys();
+        let all = all.filter_map(|p| Some(p.strip_prefix("out/")?.to_string()));
+        all.filter(|p| !p.contains("_sdc/")).collect()
+    }
+
+    /// Of paths in the command's export folder, those below it.
+    fn below<'a>(&self, paths: impl Iterator<Item = &'a PathBuf>) -> BTreeSet<String> {
+        let out = self.out("h");
+        let below = |p: &PathBuf| {
+            let p: PathBuf = p.components().collect();
+            let p = p.strip_prefix(&out);
+            p.unwrap().to_str().unwrap().replace('\\', "/")
+        };
+        paths.map(below).collect()
+    }
+}
+
+/// The window's Export to its end, and the exit code the command has for it (PX34).
+#[track_caller]
+fn press(m: &mut AppModel) -> i32 {
+    let open = m.undecided() > 0;
+    support::export_through(m);
+    let why = (&m.status_line, &m.dialog, m.review_gate());
+    assert!(m.export.running.is_some(), "{why:?}");
+    idle_long(m);
+    assert!(m.export_finished() && m.export.error.is_none());
+    let rows = &m.export.not_written;
+    assert!(rows.is_empty(), "{rows:?}");
+    let lost = m.export.files.iter().any(|f| f.state.is_failure());
+    i32::from(open || lost || m.export.omissions.iter().any(|o| o.failure))
+}
+
+/// What the project's folder holds, with dates, without the hash records of an export.
+fn inputs(root: &Path) -> BTreeMap<PathBuf, (std::time::SystemTime, Option<String>)> {
+    let mut all = disk(root);
+    all.retain(|p, (_, hash)| hash.is_some() && !p.starts_with(root.join("_sdc")));
+    all
+}
+
+/// The project `open` makes, exported by the window and by the command: first `expect`, by name, then every byte. `asks`:
+/// it has open questions. Beside that: a dry run before the export names the files it makes, a second export makes none
+/// again, and neither the project nor the folder it once exported to changes.
+#[track_caller]
+fn same_files(open: impl FnOnce(&Path) -> AppModel, asks: bool, expect: &[&str]) -> Pair {
+    let p = Pair::new(open);
+    let (root, first) = (p.root("h"), p.at.join("made"));
+    let (untouched, before) = (disk(&root), (inputs(&root), disk(&first)));
+
+    let mut args = vec!["-o", "out"];
+    let said = p.export(&[&args[..], &["--dry-run"]].concat());
+    assert_eq!(said.questions.is_empty(), !asks, "{:#?}", said.questions);
+    if asks {
+        args.push("--accept-questions");
+    }
+    assert!(!p.out("h").exists() && disk(&root) == untouched);
+    let mut m = window(&p.root("w"));
+    // Before the first file: no folder of the one lies in the other's.
+    assert!(!said.roots.is_empty() && said.roots.iter().all(|r| r.starts_with(p.out("h"))));
+    assert!(
+        m.output_root().starts_with(p.out("w")),
+        "{:?}",
+        m.output_root()
+    );
+
+    let code = press(&mut m);
+    let r = p.export(&args);
+    assert_eq!(r.exit_code, code, "{r:#?}");
+    let made = p.made("h");
+    for name in expect {
+        assert!(made.contains(*name), "no {name} in {made:#?}");
+    }
+    p.same();
+
+    let writes = |s: &OutputState| {
+        matches!(
+            s,
+            OutputState::WillWrite { .. } | OutputState::DecidedByRun(_)
+        )
+    };
+    let due = said.planned.iter().filter(|f| writes(&f.state));
+    assert_eq!(p.below(due.map(|f| &f.output)), made, "the dry run");
+    let of = |r: &ExportResult, states: &[FileState]| {
+        let of = r.files.iter().filter(|f| states.contains(&f.state));
+        p.below(of.map(|f| &f.path))
+    };
+    assert_eq!(of(&r, &[FileState::Written, FileState::Created]), made);
+
+    let had = disk(&p.out("h"));
+    let again = p.export(&args);
+    assert_eq!(
+        (again.exit_code, of(&again, &[FileState::Current])),
+        (code, made)
+    );
+    let kept = |all: &BTreeMap<PathBuf, _>| {
+        let mut all = all.clone();
+        all.retain(|p, _| !p.iter().any(|part| part == "_sdc"));
+        all
+    };
+    assert_eq!(kept(&disk(&p.out("h"))), kept(&had));
+    assert_eq!((inputs(&root), disk(&first)), before, "a project changed");
+    p
+}
+
+/// One of `CASES`. The CS PBR one has no scan, so its statics are set by hand.
+fn case(kind: FileKind) -> impl FnOnce(&Path) -> AppModel {
+    let c = CASES.into_iter().find(|c| c.kind == kind).unwrap();
+    move |d| {
+        let mut m = (c.open)(d);
+        if kind == FileKind::CsPbr {
+            m.set_cs_statics(c.set.unwrap(), Statics::Always);
+        }
+        m
+    }
+}
+
+fn also(d: &Path) -> AppModel {
+    let mut m = support::projects::also::project(d);
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    m.set_also_tick(AlsoTarget::Cm, true);
+    m
+}
+
+/// One test for each project, so that they run beside each other: its name, the project, whether it asks, and its files.
+macro_rules! same_files {
+    ($($name:ident: $open:expr, $asks:literal, [$($file:literal),* $(,)?];)*) => {
+        $(#[test]
+        fn $name() {
+            same_files($open, $asks, &[$($file),*]);
+        })*
+    };
+}
+
+// Of `support`, `many_sets` is not here, because its sets are in memory alone, nor what makes no project of its own.
+same_files! {
+    textures: |d| support::textures_fixture(d, &["a/wall.png", "a/wall_n.png"], ""), false,
+        ["textures/a/wall.dds", "textures/a/wall_n.dds"];
+    a_flat_folder: |d| support::flat_fixture(d, &["wall.png", "wall_n.png"], ""), false,
+        ["wall.dds", "wall_n.dds"];
+    decided_sets: support::opened_chosen_decided, false,
+        ["textures/g/a.dds", "textures/g/a_n.dds", "textures/g/u.dds", "textures/g/u_n.dds"];
+    an_undecided_alpha: |d| support::project_with(d, &["a"], &["w"]), true,
+        ["textures/g/a.dds", "textures/g/w_n.dds"];
+    undecided_types: support::auto_project, true,
+        ["textures/teeth_n.dds"];
+    a_plain_pbr_set: support::pbr_opened_plain, true,
+        ["textures/pbr/landscape/rock01.dds", "PBRNIFPatcher/textures.json"];
+    a_pbr_landscape_set: support::pbr_opened_chosen_decided, false,
+        ["textures/pbr/landscape/rock01.dds", "textures/landscape/leaf.dds", "PBRNIFPatcher/textures.json"];
+    a_project_exported_before: |d| support::pbr_clean_exported(d).0, false,
+        ["textures/pbr/landscape/rock01.dds", "PBRNIFPatcher/textures.json"];
+    sets_without_files: support::key_less_json_sets, true,
+        ["textures/pbr/landscape/rock01.dds", "PBRNIFPatcher/textures.json"];
+    pbr_sets_outside_textures_pbr: support::no_albedo_pair, false,
+        ["textures/pbr/arch/wall.dds", "textures/pbr/arch/leaf_n.dds", "PBRNIFPatcher/textures.json"];
+    a_project_inside_textures: |d| support::no_albedo_pair_at(d, "arch", &[]), false,
+        ["textures/pbr/wall.dds", "textures/pbr/leaf_n.dds", "PBRNIFPatcher/arch.json"];
+    a_packed_rmaos: |d| support::pbr_wall(d, 90, [200, 20, 255]), false,
+        ["textures/pbr/test/wall_rmaos.dds", "PBRNIFPatcher/textures.json"];
+    every_kind_of_slot: |d| support::full_rows(d, 3), true,
+        ["textures/pbr/architecture/plain_p.dds", "PBRNIFPatcher/textures.json"];
+    a_dds_file_encoded_again: |d| {
+        let root = support::dds_pbr_sets(d, &["one", "two"]);
+        let again = "[files.\"pbr/one/one.dds\"]\nreencode = true\n";
+        std::fs::write(root.join("sdc.toml"), again).unwrap();
+        support::opened_as_the_app(root, d.join("export"))
+    }, false, ["textures/pbr/one/one.dds", "PBRNIFPatcher/textures.json"];
+    cs_pbr_json: case(FileKind::CsPbr), true,
+        ["PBRTextureSets/LandscapeRock01.json", "PBRMaterialObjects/SnowMaterialObject1P.json"];
+    complex_material_json: case(FileKind::ComplexMaterial), false,
+        ["m/iron_m.dds", "m/iron_m.json"];
+    an_xpmf_profile: case(FileKind::Xpmf), true,
+        ["SKSE/Plugins/XPMF/tessalith_rock01.json"];
+    skin_json: case(FileKind::CsSkin), false,
+        ["textures/x/h.dds", "textures/x/h.csskin.json"];
+    a_hair_flow_map: case(FileKind::Hair), false,
+        ["textures/hair/x_n.dds", "textures/hair/x_n.json"];
+    a_packed_hair_flow: |d| support::projects::hair::project(d, true), false,
+        ["textures/hair/x_n.dds", "textures/hair/x_n.json"];
+    a_borrowed_copy: case(FileKind::Copy), true,
+        ["textures/landscape/leaf_n.dds"];
+    an_also_export: also, false,
+        ["Mod PBR/textures/pbr/arm/steel.dds", "Mod PBR/PBRNIFPatcher/Mod.json", "Mod Vanilla/textures/arm/steel.dds"];
+    a_vanilla_xpmf_profile: |d| {
+        use support::projects::xpmf::{opened_pbr_dir, PBR_ID};
+        let mut m = opened_pbr_dir(d);
+        let block = json!({"shelterFade": 40}).as_object().cloned();
+        m.sets_doc.as_mut().unwrap().set_xpmf(PBR_ID, block);
+        m.set_also_tick(AlsoTarget::Vanilla, true);
+        m
+    }, false, ["textures PBR/SKSE/Plugins/XPMF/tessalith_rock01.json", "textures Vanilla/SKSE/Plugins/XPMF/tessalith_rock01.json"];
+    a_pbr_set_without_a_diffuse: |d| crate::pbr_folder::gate(d, ""), false,
+        ["textures/pbr/arch/gate/Gate_n.dds", "textures/pbr/arch/gate/Gate_rmaos.dds"];
+    a_linked_slot: |d| {
+        use crate::slot_follow::{eye, STEEL};
+        let mut m = eye(d);
+        let link = sdc_gui::model::bulk::MenuAction::SlotLink {
+            set: STEEL.into(),
+            n: 8,
+            item: format!("{STEEL}_rmaos"),
+        };
+        assert_eq!(m.run_menu(link), None);
+        m
+    }, false, ["textures/pbr/armor/steel_rmaos.dds"];
+}
+
+/// The type of every texture waits in both copies right before each export, and the command says which ones it took. The
+/// window saves them with its export. Catches a command that exports only what is saved, and one that saves.
+#[test]
+fn the_automatic_choices_wait_for_both() {
+    let p = Pair::new(support::projects::also::project);
+    let [w, h] = ["w", "h"].map(|side| p.root(side).join("sdc.toml"));
+    let types = |toml: &Path| std::fs::read_to_string(toml).is_ok_and(|t| t.contains("subtype"));
+    let mut m = window(&p.root("w"));
+    assert!(
+        m.needs_write() && !m.unsaved() && !types(&w),
+        "the window's"
+    );
+    let choices = m.choices_made();
+    assert!(choices.iter().filter(|c| c.field == "subtype").count() >= 5);
+    press(&mut m);
+    assert!(types(&w));
+    let waiting = window(&p.root("h"));
+    assert!(waiting.needs_write() && !types(&h), "the command's");
+    assert_eq!(waiting.choices_made(), choices);
+    let r = p.export(&["-o", "out"]);
+    assert_eq!((r.exit_code, r.choices), (0, choices));
+    assert!(!types(&h));
+    assert!(p.made("h").contains("textures/clutter/cup.dds"));
+    p.same();
+}
+
+/// Catches a command that exports nowhere, or into the project, without `-o`.
+#[test]
+fn the_saved_folder_counts_without_an_o() {
+    let p = Pair::new(also);
+    set_out(&p.root("h"), &p.out("h"));
+    press(&mut window(&p.root("w")));
+    assert_eq!(p.export(&[]).exit_code, 0);
+    assert!(p.made("h").contains("Mod PBR/PBRNIFPatcher/Mod.json"));
+    p.same();
+}
+
+/// Records of an older encode version, the same ones on both sides: both exports keep those files. Then **Re-encode every
+/// output** of the window, which has no switch for the older ones alone, and `--ev` give the same files again, every one with
+/// a record of today. Catches an `--ev` that leaves one out or encodes it another way.
+#[test]
+fn outputs_of_an_older_version() {
+    let p = Pair::new(also);
+    press(&mut window(&p.root("w")));
+    assert_eq!(p.export(&["-o", "out"]).exit_code, 0);
+    let first = p.made("h");
+    let old = |side: &str| {
+        let out = p.out(side);
+        let below = |f: PathBuf| f.strip_prefix(&out).unwrap().to_path_buf();
+        older(&out).into_iter().map(below).collect::<BTreeSet<_>>()
+    };
+    for side in ["w", "h"] {
+        age(&p.out(side), |f| !f.ends_with("steel_rmaos.dds"));
+    }
+    let aged = old("h");
+    assert!(aged.len() > 5 && aged == old("w"), "guard: {aged:?}");
+
+    press(&mut window(&p.root("w")));
+    let r = p.export(&["-o", "out"]);
+    let RunTotals::Also(totals) = &r.run else {
+        panic!("{:?}", r.run);
+    };
+    let kept = totals.phases.iter().map(|(_, s)| s.kept_older_encode);
+    assert_eq!((r.exit_code, kept.sum::<u32>()), (0, aged.len() as u32));
+    assert_eq!((old("h"), old("w")), (aged.clone(), aged));
+    p.same();
+
+    let lines = records(&p.out("h")).len();
+    let mut m = window(&p.root("w"));
+    m.reencode_all = true;
+    press(&mut m);
+    assert_eq!(p.export(&["-o", "out", "--ev"]).exit_code, 0);
+    assert!(records(&p.out("h")).len() > lines, "guard: it encoded");
+    assert_eq!((old("h"), old("w")), ([].into(), [].into()));
+    assert_eq!(p.made("h"), first);
+    p.same();
+}
+
+/// Waits until the program held at `<folder>/reached` is there.
+#[track_caller]
+fn reached(folder: &Path) {
+    let since = Instant::now();
+    while !folder.join("reached").exists() {
+        assert!(since.elapsed() < Duration::from_secs(120), "never reached");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A window has the project open with an edit nobody saved. The command exports what is on the disk; then both export the same
+/// changed texture at once, into one folder. Catches a command that waits for the window, takes its edit, or leaves half a
+/// file; and a window that takes the command's files for someone else's once it has read the project again.
+#[test]
+fn a_window_beside_it() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let (app, hooks) = (at.join("app"), at.join("hooks"));
+    std::fs::create_dir(&hooks).unwrap();
+    let root = saved(support::projects::also::project(&at));
+    let out = at.join("out");
+    let json = out.join("PBRNIFPatcher/Mod.json");
+    let level = |json: &Path| {
+        let doc: Value = serde_json::from_slice(&std::fs::read(json).unwrap()).unwrap();
+        doc["entries"][0]["specular_level"].clone()
+    };
+    let mut m = window(&root);
+    m.set_json_value(
+        "textures/pbr/arm/steel",
+        "specular_level",
+        Some(json!(0.07)),
+    );
+    idle_long(&mut m);
+    let args = ["export", root.to_str().unwrap(), "--json"];
+    let r = result(sdc(&at, &app, &args).output().unwrap());
+    assert_eq!((r.exit_code, &r.changed_on_disk), (0, &vec![]), "{r:#?}");
+    assert_ne!(level(&json), 0.07);
+    assert!(m.unsaved(), "guard: the edit still waits");
+
+    support::flat_png(&root.join("textures/clutter"), "cup.png", [10, 200, 30]);
+    m.replan();
+    idle_long(&mut m);
+    let mut held = sdc(&at, &app, &args);
+    held.env("SDC_TEST_HOLD", format!("convert:{}", hooks.display()));
+    let held = held.spawn().unwrap();
+    reached(&hooks);
+    support::export_through(&mut m);
+    assert!(m.export.running.is_some(), "{}", m.status_line);
+    std::fs::write(hooks.join("go"), "").unwrap();
+    let r = result(held.wait_with_output().unwrap());
+    idle_long(&mut m);
+    assert!(m.export_finished() && r.run != RunTotals::None, "{r:#?}");
+    assert_eq!(r.changed_on_disk, [root.join("sdc-project.toml")]);
+    assert!([Value::Null, json!(0.07)].contains(&level(&json)));
+
+    // What an export with nobody beside it makes of the same project.
+    let alone = at.join("alone");
+    let o = [&args[..], &["-o", alone.to_str().unwrap()]].concat();
+    assert_eq!(result(sdc(&at, &app, &o).output().unwrap()).exit_code, 0);
+    let dds = |out: &Path| {
+        let all = disk(out).into_iter();
+        let all = all.filter(|(p, _)| p.extension().is_some_and(|e| e == "dds"));
+        let all = all.map(|(p, (_, hash))| (p.strip_prefix(out).unwrap().to_path_buf(), hash));
+        all.collect::<BTreeMap<_, _>>()
+    };
+    assert_eq!(dds(&out).len(), 5);
+    assert_eq!(dds(&out), dds(&alone));
+
+    m.save().unwrap();
+    m.reload_documents();
+    idle_long(&mut m);
+    assert_eq!(press(&mut m), 0);
+    assert_eq!(level(&json), 0.07);
+}
+
+/// Ctrl+Break, because Windows sends a Ctrl+C to no single group of processes; `sdc` takes both. Catches a cancel that ends
+/// `sdc` alone, one that is lost, and one that ends well.
+#[test]
+fn a_cancelled_export_ends_with_1() {
+    use std::os::windows::process::CommandExt;
+    const NEW_GROUP: u32 = 0x200;
+    const CTRL_BREAK: u32 = 1;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let (app, hooks) = (at.join("app"), at.join("hooks"));
+    std::fs::create_dir(&hooks).unwrap();
+    let root = saved(support::projects::also::project(&at));
+    let args = ["export", root.to_str().unwrap()];
+    let mut c = sdc(&at, &app, &args);
+    c.env("SDC_TEST_HOLD", format!("convert:{}", hooks.display()));
+    let child = c.creation_flags(NEW_GROUP).spawn().unwrap();
+    reached(&hooks);
+    // SAFETY: it takes two numbers; the group is that of a child which has not been waited for.
+    let sent = unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK, child.id()) };
+    assert_ne!(sent, 0, "{}", std::io::Error::last_os_error());
+    let (code, out, err) = ended(child.wait_with_output().unwrap());
+    assert_eq!((code, &*out), (1, ""), "{err}");
+    assert!(err.contains("sdc: The export was cancelled"), "{err}");
+    assert!(!at.join("out/textures").exists());
+    let (code, _, err) = ended(sdc(&at, &app, &args).output().unwrap());
+    assert_eq!(code, 0, "{err}");
+}
+
+/// The staged `tessalith.exe` with other texts in its version resource: an older release, and this one from before it could
+/// run a command. Catches a check that is made on neither or that starts the program to ask it.
+#[test]
+fn an_older_tessalith_is_refused() {
+    let wide = |s: &str| {
+        s.encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>()
+    };
+    let find = |all: &[u8], what: &[u8]| all.windows(what.len()).position(|w| w == what);
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
+    let staged = support::exes::stage_exes();
+    let exe = std::fs::read(staged.join("tessalith.exe")).unwrap();
+    let old = VERSION.replace(|c: char| c.is_ascii_digit(), "0");
+    let needs = "sdc runs this command with the tessalith.exe in its own folder, and both must come from the same release";
+    for (key, from, to, says) in [
+        (
+            "ProductVersion",
+            VERSION,
+            &*old,
+            format!("is version {old}, and this sdc.exe is {VERSION}"),
+        ),
+        (
+            "TessalithHeadless",
+            "TessalithHeadless",
+            "TessalithWindowed",
+            "can't run a command without a window".into(),
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let at = long(d.path());
+        let root = saved(support::projects::also::project(&at));
+        let bin = at.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::copy(staged.join("sdc.exe"), bin.join("sdc.exe")).unwrap();
+        let mut patched = exe.clone();
+        let near = find(&patched, &wide(key)).expect("the resource");
+        let near = near + find(&patched[near..], &wide(from)).unwrap();
+        patched[near..near + 2 * to.len()].copy_from_slice(&wide(to));
+        std::fs::write(bin.join("tessalith.exe"), patched).unwrap();
+        let before = disk(&at);
+        let args = ["export", root.to_str().unwrap()];
+        let o = command(&bin.join("sdc.exe"), &at, &at.join("app"), &args).output();
+        let said = format!(
+            "sdc: {} {says}. {needs}\n",
+            bin.join("tessalith.exe").display()
+        );
+        assert_eq!(ended(o.unwrap()), (2, String::new(), said));
+        assert_eq!(disk(&at), before);
+    }
+}
+
+/// The example of CLI-Reference, done as it stands there: its images, its two files and its commands, with what the page says
+/// they print. `C:\Work` is a temp folder here.
+#[test]
+fn the_guides_example_runs() {
+    const WORK: &str = r"C:\Work";
+    let page = include_str!("../../../docs/wiki/CLI-Reference.md").replace('\r', "");
+    let head = "\n### Example: export a PBR set with its PGPatcher JSON\n";
+    let section = page.split_once(head).expect("the example").1;
+    let section = section.split("\n### ").next().unwrap();
+    let section = section.split("\n## ").next().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let here = |text: &str| text.replace(WORK, at.to_str().unwrap());
+    let (mut exports, mut printed, mut images) = (0, None, 0);
+    for block in section.split("```").skip(1).step_by(2) {
+        let (kind, body) = block.split_once('\n').unwrap();
+        // The steps are a list, which indents its blocks.
+        let lines = body.lines().map(|l| l.strip_prefix("   ").unwrap_or(l));
+        let body = &lines.map(|l| format!("{l}\n")).collect::<String>();
+        match kind {
+            "text" if images == 0 => {
+                for line in body.lines() {
+                    let file = PathBuf::from(here(line));
+                    match line.strip_suffix(".png").unwrap() {
+                        l if l.ends_with("_n") => support::flat(&file),
+                        l if l.ends_with("_rmaos") => {
+                            let name = file.file_name().unwrap().to_str().unwrap();
+                            support::flat_png(file.parent().unwrap(), name, [200, 20, 255]);
+                        }
+                        _ => support::colour(&file, 90),
+                    }
+                    images += 1;
+                }
+            }
+            "text" => {
+                let printed: String = printed.take().expect("a command before it");
+                assert_eq!(
+                    printed.trim_end(),
+                    body.trim_end(),
+                    "the page is on the right"
+                );
+            }
+            "toml" => {
+                let name = body.lines().next().unwrap().strip_prefix("# ").unwrap();
+                std::fs::write(here(name), here(body)).unwrap();
+            }
+            "powershell" => {
+                for line in body
+                    .lines()
+                    .filter(|l| !l.is_empty() && *l != format!("cd {WORK}"))
+                {
+                    let words: Vec<&str> = line.split(' ').collect();
+                    assert_eq!(words[0], "sdc", "{line}");
+                    let o = sdc(&at, &at.join("app"), &words[1..]).output().unwrap();
+                    let (code, out, err) = ended(o);
+                    assert_eq!(code, 0, "{line}: {err}");
+                    if words[1] == "presets" {
+                        serde_json::from_str::<Value>(&out).unwrap();
+                        continue;
+                    }
+                    exports += 1;
+                    printed = Some(err.replace(at.to_str().unwrap(), WORK));
+                }
+            }
+            other => panic!("{other}"),
+        }
+    }
+    assert!(printed.is_none(), "the page shows what the last one prints");
+    assert_eq!((images, exports), (3, 2));
+    assert!(at.join("OakBeam-out/PBRNIFPatcher/OakBeam.json").is_file());
+}
