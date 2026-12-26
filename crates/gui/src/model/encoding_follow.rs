@@ -13,6 +13,9 @@ use std::collections::HashMap;
 /// resolved sub-type and its requested pair.
 pub type Judged = (String, Subtype, (Format, ColorTag));
 
+/// `type_cause` between an Undo or Redo and its settled plan; `History::pushes` is 1 or more once a step was recorded.
+const STEPPED: u64 = 0;
+
 /// What a cleanup did, waiting for the plan that shows the new formats.
 #[derive(Debug, Default)]
 pub(super) struct Pending {
@@ -90,6 +93,7 @@ impl AppModel {
     /// cleanup of before no longer applies. Its plan still runs the rule (Note JG3).
     pub(super) fn reset_type_follow(&mut self) {
         self.reset_cleanup();
+        self.type_cause = Some(STEPPED);
         self.forget_new_sets();
     }
 
@@ -177,7 +181,12 @@ impl AppModel {
     pub(super) fn settle_types(&mut self) -> bool {
         let base = self.type_base.take().unwrap_or_default();
         let prev = self.type_pending.take();
-        let cause = self.type_cause.take() == Some(self.history.pushes);
+        // After an Undo a step of its own would drop Redo, and the state is the top step's: its plan had not settled yet
+        // when a later step was made.
+        let cause = match self.type_cause.take() {
+            Some(STEPPED) => self.history.can_redo(),
+            step => step == Some(self.history.pushes),
+        };
         let cleaned = std::mem::take(&mut self.type_cleaned);
         let round = match (&prev, cleaned) {
             (Some(p), true) => p.round + 1,
@@ -264,6 +273,15 @@ impl AppModel {
             return false;
         }
         let fold = folds(self);
+        if fold {
+            // The undone steps that start from this `sdc.toml` keep the cleanup on Redo.
+            let states =
+                (self.history.redo.iter_mut().rev()).flat_map(|c| [&mut c.before, &mut c.after]);
+            for s in states.take_while(|s| s.sdc_toml == before.sdc_toml) {
+                s.sdc_toml.clone_from(&after.sdc_toml);
+                s.skipped.clone_from(&after.skipped);
+            }
+        }
         if round == 1 {
             pending.undo = fold;
         }

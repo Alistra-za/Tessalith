@@ -166,6 +166,43 @@ fn one_undo_restores_the_type_and_the_cleared_encoding() {
     assert_eq!(file(&m, "format"), None);
 }
 
+/// Note JG3: a mark made and undone before the type change's plan lands. The cleanup still joins the type change, and
+/// the mark's Redo stays and keeps the cleanup. Catches a cleanup of its own step, which drops Redo.
+#[test]
+fn a_step_undone_before_the_plan_lands_keeps_its_redo() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, set) = grass_with(d.path(), Some(LINEAR));
+    let steps = m.history.undo.len();
+    m.set_shader(&set, Some(Shader::Pbr));
+    let mark = sdc_gui::sets_doc::IntendedKey {
+        code: "x".into(),
+        subject: "project".into(),
+        sentence: "row".into(),
+    };
+    m.mark_intended(mark.clone(), true, "row");
+    assert_eq!(m.undo_label(), Some("Mark as intended: row"));
+    m.undo();
+    idle(&mut m);
+    assert_eq!(file(&m, "format"), None, "the cleanup ran");
+    assert_eq!(m.redo_label(), Some("Mark as intended: row"));
+    assert_eq!(m.undo_label(), Some("Shader"));
+    assert_eq!(m.history.undo.len(), steps + 1);
+
+    m.redo();
+    idle(&mut m);
+    assert!(m.sets_doc.as_ref().unwrap().is_intended(&mark));
+    assert_eq!(file(&m, "format"), None, "Redo keeps the cleanup");
+    assert_eq!(m.undo_label(), Some("Mark as intended: row"));
+    m.undo();
+    m.undo();
+    idle(&mut m);
+    assert_eq!(
+        file(&m, "format"),
+        Some(json!("bc7")),
+        "one Undo of the type change takes the cleanup back"
+    );
+}
+
 #[test]
 fn the_cleanup_costs_one_extra_plan() {
     let flip = |e| {
