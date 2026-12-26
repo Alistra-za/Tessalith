@@ -1343,6 +1343,8 @@ pub struct AppModel {
     slot_look: slot_paths::SlotLook,
     /// Note RL11: `deliver_queued` waits for `slot_look` (`deliver_looked`).
     delivery_due: bool,
+    /// Since when the export that waits for it does, and whether the user was told (`tell_look_wait`).
+    look_wait: Option<(Instant, bool)>,
     /// Tests: a look that has started gives no answer while this is on.
     #[cfg(feature = "test-hooks")]
     pub hold_slot_look: bool,
@@ -1898,6 +1900,7 @@ impl AppModel {
             pick_cache: Default::default(),
             slot_look: Default::default(),
             delivery_due: false,
+            look_wait: None,
             #[cfg(feature = "test-hooks")]
             hold_slot_look: false,
             retype_cache: Default::default(),
@@ -2727,11 +2730,15 @@ impl AppModel {
     /// Note RL11: the export that waits needs an answer about a slot path of its own sets that the look on disk has not
     /// given yet. An open dialog drops the export at once, whatever it needs.
     fn queued_looks(&self) -> bool {
-        let of = match &self.queued_intent {
+        self.dialog.is_none() && slot_paths::answers_due(self, self.queued_scope().as_ref())
+    }
+
+    /// The sets of the export that waits.
+    fn queued_scope(&self) -> Option<export_scope::ExportScope> {
+        match &self.queued_intent {
             Some(i) => i.scope.as_ref().map(|s| self.hosted(s)),
             None => self.export_scope().cloned(),
-        };
-        self.dialog.is_none() && slot_paths::answers_due(self, of.as_ref())
+        }
     }
 
     /// Note RL11: `deliver_queued` for what waited for the look on disk, once it has answered.
@@ -2741,11 +2748,32 @@ impl AppModel {
             true => self.queued_looks(),
             false => slot_paths::answers_due(self, None),
         };
-        if !due || waits() {
+        if !due {
             return false;
         }
-        self.delivery_due = false;
+        if waits() {
+            return self.tell_look_wait();
+        }
+        (self.delivery_due, self.look_wait) = (false, None);
         self.deliver_queued();
+        true
+    }
+
+    /// Note RL11: one message for each Export click that waits long enough to look like nothing happened.
+    fn tell_look_wait(&mut self) -> bool {
+        const SILENT: Duration = Duration::from_millis(500);
+        if !self.export_queued() {
+            self.look_wait = None;
+            return false;
+        }
+        let (since, told) = self.look_wait.get_or_insert((Instant::now(), false));
+        if *told || since.elapsed() < SILENT {
+            return false;
+        }
+        *told = true;
+        let what = slot_paths::looked_for(self, self.queued_scope().as_ref());
+        let text = format!("Looking for {what} first; the export goes on after that");
+        self.messages.notify(messages::Severity::Info, text);
         true
     }
 
@@ -3935,6 +3963,7 @@ impl AppModel {
         self.export_click_ends_overwrite();
         self.export_after_plan = false;
         self.continue_after_plan = None;
+        self.look_wait = None;
     }
 
     /// Note LY: the overwrite Review's preview shows: the one Review holds, or the one its pressed Export carries

@@ -1878,6 +1878,38 @@ fn an_early_overwrite_goes_by_the_look_after_its_export() {
     }
 }
 
+/// Note RL11: an Export click that waits for the look says so once, whatever is planned meanwhile, and only after a wait
+/// one can see. The next click says it again.
+#[test]
+fn an_export_that_waits_for_a_look_says_so_once() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _file, _mods) = found_since(d.path());
+    let said = |m: &AppModel| {
+        let text = format!(
+            "Looking for the file in slot 8 of {STEEL} first; the export goes on after that"
+        );
+        m.messages.entries().filter(|e| e.text == text).count()
+    };
+    m.hold_slot_look = true;
+    m.replan();
+    let clicked = std::time::Instant::now();
+    m.export_clicked();
+    until(&mut m, "the message", |m| said(m) > 0);
+    assert!(clicked.elapsed() >= std::time::Duration::from_millis(500));
+    m.replan();
+    plan_lands(&mut m);
+    m.poll();
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    m.poll();
+    assert_eq!(said(&m), 1);
+    m.export_clicked();
+    until(&mut m, "the second message", |m| said(m) > 1);
+    m.hold_slot_look = false;
+    settle(&mut m);
+    assert!(m.export.summary.is_some());
+    assert_eq!(said(&m), 2);
+}
+
 /// Note RL11: the look for a path of STEEL holds up an export of STEEL and one of the whole project, and none of PLATE.
 #[test]
 fn a_look_holds_up_only_the_sets_it_is_for() {

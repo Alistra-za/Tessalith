@@ -67,6 +67,17 @@ pub type PathHints = BTreeMap<String, BTreeMap<u8, PathHint>>;
 /// A game path to look for on disk (canonical), and the folder the scan's one loose copy was in.
 type Wanted = BTreeSet<(String, Option<PathBuf>)>;
 
+/// What `answers_due` waits for, as a message to the user names it.
+pub(super) fn looked_for(m: &AppModel, scope: Option<&ExportScope>) -> String {
+    let asks = built(m).asks;
+    let mut of_run = (asks.iter()).filter(|(_, key)| m.in_run_of(key, scope));
+    let first = of_run.next();
+    match (first, of_run.count()) {
+        (Some(((set, n), _)), 0) => format!("the file in slot {n} of {set}"),
+        (_, more) => format!("the files of {} slot paths", more + 1),
+    }
+}
+
 /// `ViewCache::path_hints`' value.
 #[derive(Clone, Default)]
 pub(super) struct Built {
