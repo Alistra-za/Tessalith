@@ -11347,6 +11347,35 @@ fn particles_play_with_the_clip_clock() {
     assert!(!m.v3.clock.unwrap().playing);
 }
 
+/// Note KW: Collision shows a file that has nothing else, and not beside a shape that is looked at alone.
+#[test]
+fn collision_is_shown_where_nothing_else_is() {
+    let (_d, mut m, cmds) = playing_session();
+    let sent = |m: &mut MeshesModel| {
+        m.v3.request_frame(64, 64);
+        let looks = cmds.try_iter().filter_map(|c| match c {
+            V3Cmd::Render { look, .. } => Some(look.collision),
+            _ => None,
+        });
+        looks.last()
+    };
+    m.v3.report.as_mut().unwrap().shapes = 1;
+    assert_eq!(sent(&mut m), Some(false));
+    m.v3.look.collision = true;
+    assert_eq!(sent(&mut m), Some(true));
+    m.v3.solo = true;
+    assert_eq!(sent(&mut m), Some(false));
+    m.v3.solo = false;
+    m.v3.shapes.clear();
+    m.v3.report.as_mut().unwrap().shapes = 0;
+    m.v3.look.sun = 2.0;
+    assert_eq!(sent(&mut m), None);
+    m.v3.report.as_mut().unwrap().collision = 1;
+    assert_eq!(sent(&mut m), Some(true));
+    m.v3.look.collision = false;
+    assert_eq!(sent(&mut m), None);
+}
+
 /// H14: a settled animation (same animated set, the time shown) runs no departure pass per tick; a change of the set
 /// still restores the shapes that left it.
 #[test]

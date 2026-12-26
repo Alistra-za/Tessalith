@@ -171,7 +171,8 @@ fn at_rest(b: &[u8]) -> Result<usize, String> {
         .iter()
         .map(|s| (s.id, s.world, s.material.hidden));
     let fx = nif.effects.iter().map(|e| (e.id, e.world, false));
-    let all: Vec<_> = lit.chain(fx).collect();
+    let bodies = nif.collision.iter().map(|c| (c.id, c.world, false));
+    let all: Vec<_> = lit.chain(fx).chain(bodies).collect();
     let places = rig.places(&pose);
     assert_eq!(places.len(), all.len());
     for ((id, world, hidden), p) in all.iter().zip(&places) {

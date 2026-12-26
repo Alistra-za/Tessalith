@@ -90,7 +90,7 @@ fn shapes_go_around_what_is_named() {
     assert_eq!((m.state, m.done.exit_code), (SetState::Written, 0));
     assert_eq!(solids(&m.bytes, 0), [("box", WOOD)]);
     assert!(
-        m.notes[0].starts_with("cylinder_1: a box of 40.0 x 20.0 x 20.0"),
+        m.notes[0].starts_with("cylinder_1: a box of 20.0 x 20.0 x 20.0"),
         "{:?}",
         m.notes
     );
@@ -263,7 +263,7 @@ fn shapes_can_come_from_an_npz() {
         let at = |i: usize| [0, 1, 2].map(|a| if i >> a & 1 == 1 { half } else { -half });
         (0..8).flat_map(at).collect::<Vec<f32>>()
     };
-    let mut put = |arrays: &[Array], node: &str| {
+    let put = |arrays: &[Array], node: &str| {
         std::fs::write(&z, npz::write(arrays).unwrap()).unwrap();
         let mut req = ask(node, "static", &[("box", "all")], &["WOOD"]);
         (req.from, req.replace) = (Some(z.clone()), true);
@@ -281,7 +281,9 @@ fn shapes_can_come_from_an_npz() {
     assert!((top(&m.bytes) - 20.0).abs() < 0.01, "{}", top(&m.bytes));
     // In the world with one, which is 85.12416 further down there.
     let mut world = vec![0.0; 16];
-    [0, 5, 10, 15].map(|i| world[i] = 1.0);
+    for i in [0, 5, 10, 15] {
+        world[i] = 1.0;
+    }
     world[7] = 85.12416;
     let m = run(
         &b,

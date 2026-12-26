@@ -8,16 +8,18 @@ use crate::model::code_text::counted;
 use crate::model::viewport3d::{BgMode, Look};
 use engine::api::CancelToken;
 use nif::anim::{apply_anim, clip_tracks_in, free_tracks_in, Track};
+use nif::collision::{Body, Kind};
 use nif::ctrl::Sequence;
 use nif::header::Header;
 use nif::material::MaterialState;
 use nif::model::{read_model, NifModel};
 use nif::motion::Motion;
+use render3d::collision::{both, colour as colour_of, points as corners};
 use render3d::effect::{around, points};
 use render3d::hdri::{self, Environment};
 use render3d::places::Rig;
 use render3d::scene::{srgb_to_linear, Background, Camera, Scene, AUTO_DISTANCE, AUTO_YAW};
-use render3d::{DebugOutput, ParsedNif, Place, Renderer, ShapeId, ShapeStatus};
+use render3d::{DebugOutput, ParsedBody, ParsedNif, Place, Renderer, ShapeId, ShapeStatus};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -51,6 +53,8 @@ pub struct RenderRequest {
     pub size: Option<String>,
     /// Leaves out smoke, haze and other shapes with an effect shader.
     pub no_effects: bool,
+    /// "over": what Havok has is drawn over the model; "only": in place of it.
+    pub collision: Option<String>,
     /// A missing texture is told, but is no failure.
     pub allow_missing: bool,
     /// The folder of the compiled shaders.
@@ -75,6 +79,8 @@ const SHOWS: [(&str, DebugOutput); 6] = [
     ("ao", DebugOutput::Ao),
 ];
 
+const COLLISION: [&str; 2] = ["over", "only"];
+
 const SIDES: std::ops::RangeInclusive<u32> = 16..=4096;
 /// The time of a [`Scene`] in which nothing plays.
 const MOMENT: f32 = 1.0;
@@ -97,6 +103,8 @@ struct Plan {
     at: Vec<Option<f32>>,
     size: (u32, u32),
     show: DebugOutput,
+    /// One of [`COLLISION`].
+    collision: Option<&'static str>,
     env: Arc<Environment>,
     /// What the rows call the light.
     light: String,
@@ -217,6 +225,13 @@ fn plan(req: &RenderRequest) -> Result<Plan, Usage> {
             None => return unknown(s, "picture", SHOWS.iter().map(|x| x.0)),
         },
     };
+    let collision = match &req.collision {
+        None => None,
+        Some(c) => match COLLISION.iter().find(|x| x.eq_ignore_ascii_case(c)) {
+            Some(x) => Some(*x),
+            None => return unknown(c, "way to show collision", COLLISION.into_iter()),
+        },
+    };
     let mut behind = req.background.as_deref().map(colour).transpose()?;
     let (env, light) = match &req.hdri {
         None => {
@@ -236,6 +251,7 @@ fn plan(req: &RenderRequest) -> Result<Plan, Usage> {
             Some(s) => size(s)?,
         },
         show,
+        collision,
         env: Arc::new(env),
         light: match show {
             DebugOutput::Lit => light,
@@ -272,6 +288,7 @@ impl Plan {
             ..Look::default()
         };
         let mut s = look.scene(camera, Some(model), Some(&self.env));
+        s.collision = self.collision.is_some();
         if let Some(c) = self.behind {
             s.background = Background::Lit(c, self.env.clone());
         }
@@ -375,7 +392,35 @@ struct Model {
     moves: Vec<Moves>,
 }
 
-fn read(files: &[Input], effects: bool, clip: Option<&str>) -> Result<Model, String> {
+/// What moves the bodies, and the colour each is drawn in.
+fn told(bodies: &[ParsedBody]) -> Vec<String> {
+    let kinds = [
+        (Kind::Fixed, "stands still", "stand still"),
+        (Kind::Animated, "follows its node", "follow their nodes"),
+        (Kind::Physics, "is moved by physics", "are moved by physics"),
+        (Kind::Trigger, "is a trigger", "are triggers"),
+    ];
+    let some = kinds.iter().filter_map(|(kind, one, more)| {
+        let n = bodies.iter().filter(|b| b.body.kind == *kind).count();
+        let what = if n == 1 { one } else { more };
+        (n > 0).then(|| format!("{n} {what} ({})", colour_of(*kind).0))
+    });
+    let some: Vec<String> = some.collect();
+    let left_out = bodies.iter().flat_map(|b| &b.body.left_out);
+    let mut out: Vec<String> = left_out.map(|w| format!("collision: {w}")).collect();
+    if !some.is_empty() {
+        out.insert(0, format!("collision: {}", some.join(", ")));
+    }
+    out
+}
+
+fn read(
+    files: &[Input],
+    effects: bool,
+    collision: Option<&str>,
+    clip: Option<&str>,
+) -> Result<Model, String> {
+    let only = collision == Some("only");
     let mut model = ParsedNif {
         head_part: true,
         ..ParsedNif::default()
@@ -404,10 +449,27 @@ fn read(files: &[Input], effects: bool, clip: Option<&str>) -> Result<Model, Str
                 "{name}: its transform puts it too far away to draw"
             ));
         }
-        if !effects {
+        if !effects || only {
             p.effects.clear();
         }
-        if p.shapes.is_empty() && p.effects.is_empty() {
+        if only {
+            p.shapes.clear();
+        }
+        match collision {
+            None => p.collision.clear(),
+            Some(_) if p.collision.is_empty() => p.warnings.push("it has no collision".into()),
+            Some(_) => p.warnings.extend(told(&p.collision)),
+        }
+        for c in p
+            .collision
+            .extract_if(.., |c| !in_reach(corners(&c.body, &c.world)))
+        {
+            let n = c.id.0;
+            p.errors.push(format!(
+                "collision {n}: its transform puts it too far away to draw"
+            ));
+        }
+        if p.shapes.is_empty() && p.effects.is_empty() && p.collision.is_empty() && !only {
             let first = p.errors.into_iter().chain(p.warnings).next();
             return Err(why(first.unwrap_or("no shape to draw".into())));
         }
@@ -418,6 +480,7 @@ fn read(files: &[Input], effects: bool, clip: Option<&str>) -> Result<Model, Str
         }
         let lit = p.shapes.iter().map(|s| s.id);
         let ids = lit.chain(p.effects.iter().map(|e| e.id));
+        let ids = ids.chain(p.collision.iter().map(|c| c.id));
         let ids: HashMap<ShapeId, ShapeId> = ids.zip((next..).map(ShapeId)).collect();
         next += ids.len() as u32;
         let named = whole.as_ref().zip(clip);
@@ -460,11 +523,19 @@ fn read(files: &[Input], effects: bool, clip: Option<&str>) -> Result<Model, Str
         for id in p.effects.iter_mut().map(|e| &mut e.id) {
             *id = ids[id];
         }
+        for id in p.collision.iter_mut().map(|c| &mut c.id) {
+            *id = ids[id];
+        }
         model.head_part &= nif::path::is_facegen(&f.game_path());
         model.shapes.extend(p.shapes);
         model.effects.extend(p.effects);
+        model.collision.extend(p.collision);
         model.warnings.extend(p.warnings.into_iter().map(&why));
         model.errors.extend(p.errors.into_iter().map(&why));
+    }
+    if only && model.collision.is_empty() {
+        let why = model.errors.first().cloned();
+        return Err(why.unwrap_or("no collision to draw".into()));
     }
     if let Some(name) = clip.filter(|_| moves.is_empty()) {
         return Err(match clips.is_empty() {
@@ -484,7 +555,7 @@ fn read(files: &[Input], effects: bool, clip: Option<&str>) -> Result<Model, Str
 /// How many moments of a clip the camera is set up for.
 const SWEEP: usize = 17;
 
-/// The spheres around the shapes that draw, and around those named `look_at`, wherever the clip takes them. `None` for
+/// The spheres around the shapes that draw with the collision asked for, and around those named `look_at`, wherever the clip takes them. `None` for
 /// a sphere without a shape.
 fn sweep<'a>(
     model: &Model,
@@ -509,13 +580,14 @@ fn sweep<'a>(
         true => fx.collect(),
         false => lit.collect(),
     };
+    let still = parts.iter().map(|s| (s.0, s.3));
+    let still = still.chain(p.collision.iter().map(|c| (c.id, c.world)));
     all.extend(
-        parts
-            .iter()
+        still
             .filter(|s| !moved.contains(&s.0))
-            .map(|s| Place {
-                id: s.0,
-                world: s.3,
+            .map(|(id, world)| Place {
+                id,
+                world,
                 hidden: false,
                 bones: None,
             }),
@@ -529,10 +601,18 @@ fn sweep<'a>(
         });
         shown.flat_map(|(m, p)| points(m, &p.world, p.bones.as_ref().map(|b| &b[..])))
     };
-    if !in_reach(of(None)) {
+    let body: HashMap<ShapeId, &Body> = p.collision.iter().map(|c| (c.id, &*c.body)).collect();
+    let bodies = all
+        .iter()
+        .filter_map(|p| Some(corners(body.get(&p.id)?, &p.world)));
+    let bodies = bodies.flatten();
+    if !in_reach(of(None)) || !in_reach(bodies.clone()) {
         return Err("the clip moves it too far away to draw".into());
     }
-    Ok([around(of(None)), look_at.and_then(|n| around(of(Some(n))))].map(|s| s.map(|s| s.0)))
+    let sphere = |s: Option<(Sphere, f32)>| s.map(|s| s.0);
+    let whole = [sphere(around(of(None))), sphere(around(bodies))];
+    let whole = whole.into_iter().flatten().reduce(both);
+    Ok([whole, look_at.and_then(|n| sphere(around(of(Some(n)))))])
 }
 
 /// What is true of every picture of one model.
@@ -585,9 +665,10 @@ fn load(
     files: &[Input],
     textures: &Sources,
     req: &RenderRequest,
-    at: &[Option<f32>],
+    plan: &Plan,
 ) -> Result<Loaded, String> {
-    let whole = read(files, !req.no_effects, req.clip.as_deref())?;
+    let collision = plan.collision;
+    let whole = read(files, !req.no_effects, collision, req.clip.as_deref())?;
     let unread = RefCell::new(vec![]);
     let rep = stage
         .r
@@ -614,7 +695,9 @@ fn load(
     if stage.r.gpu().warp {
         notes.push("drawn by Windows' software renderer, without a graphics card".into());
     }
-    let model = stage.r.bounds().filter(|_| rep.shapes > 0);
+    let model = stage.r.bounds().filter(|_| rep.shapes + rep.collision > 0);
+    let model = [model, stage.r.collision_bounds()];
+    let model = model.into_iter().flatten().reduce(both);
     let model = model.ok_or_else(|| match why {
         Some(why) => format!("no shape could be drawn: {why}"),
         None => "no shape could be drawn".into(),
@@ -640,7 +723,7 @@ fn load(
             let drawn = all.filter(|s| s.status == ShapeStatus::Drawing);
             let drawn = drawn.map(|s| s.id).collect();
             let look_at = req.look_at.as_deref();
-            let [all, named] = sweep(&whole, &drawn, at, look_at)?;
+            let [all, named] = sweep(&whole, &drawn, &plan.at, look_at)?;
             let model = all.unwrap_or(model);
             [model, named.unwrap_or(model)]
         }
@@ -811,13 +894,9 @@ impl Job<'_> {
                 };
                 let l = match &loaded {
                     Some(l) => l,
-                    None => loaded.insert(load(
-                        stage,
-                        self.files,
-                        self.textures,
-                        self.req,
-                        &self.plan.at,
-                    )?),
+                    None => {
+                        loaded.insert(load(stage, self.files, self.textures, self.req, self.plan)?)
+                    }
                 };
                 r.problems.clone_from(&l.problems);
                 // Its texture lines were told by the load.

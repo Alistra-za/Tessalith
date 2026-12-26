@@ -2,6 +2,7 @@
 use crate::material::BONES;
 use crate::parse::{ParsedNif, ShapeId};
 use crate::Place;
+use nif::collision::Kind;
 use nif::geom::{read_skin, Skin};
 use nif::graph::{mul, place, read_graph, world, Mat3x4, NodeGraph};
 use nif::header::Header;
@@ -19,12 +20,15 @@ pub struct Rig {
 
 struct Part {
     id: ShapeId,
+    /// The block that moves: the shape, or the node of a body.
+    at: u32,
     /// Where it was loaded.
     rest: Mat3x4,
     /// Its own transform; None when it stays at rest.
     own: Option<Mat3x4>,
     skin: Option<Skin>,
-    /// By a node, at rest: the shape's material says so, and can be asked to show it.
+    /// It never counts as hidden here. A shape that is so at rest: its material says so, and can be asked to show it.
+    /// Collision: it is there all the same.
     hidden: bool,
 }
 
@@ -40,6 +44,7 @@ impl Rig {
         let part = |(id, name, rest, skinned): (ShapeId, &Arc<str>, Mat3x4, bool)| {
             let mut part = Part {
                 id,
+                at: id.0,
                 rest,
                 own: None,
                 skin: None,
@@ -68,7 +73,18 @@ impl Rig {
             ));
             part
         };
-        let parts = lit.chain(fx).map(part).collect();
+        let bodies = parsed.collision.iter().map(|c| Part {
+            id: c.id,
+            at: c.body.node,
+            rest: c.world,
+            // The others stand still, or go where physics takes them.
+            own: (c.body.kind == Kind::Animated)
+                .then(|| place(&NodeGraph::default(), h, b, c.body.node))
+                .flatten(),
+            skin: None,
+            hidden: true,
+        });
+        let parts = lit.chain(fx).map(part).chain(bodies).collect();
         Rig {
             graph,
             parts,
@@ -76,7 +92,7 @@ impl Rig {
         }
     }
 
-    /// Where every shape is in `pose`, a pose of [`Rig::graph`].
+    /// Where every shape and body is in `pose`, a pose of [`Rig::graph`].
     pub fn places(&self, pose: &Pose) -> Vec<Place> {
         let g = &pose.graph;
         let of = |p: &Part| {
@@ -88,11 +104,11 @@ impl Rig {
             let bones = p.skin.as_ref();
             let bones = bones.map(|s| s.bones.iter().zip(&s.to_bone).map(at).collect());
             // Mods have tracks on shapes: the pose has those among its nodes.
-            let own = p.own.map(|own| *g.local.get(&p.id.0).unwrap_or(&own));
+            let own = p.own.map(|own| *g.local.get(&p.at).unwrap_or(&own));
             Place {
                 id: p.id,
-                world: own.map_or(p.rest, |own| world(g, p.id.0, &own)),
-                hidden: pose.hides(p.id.0) && !p.hidden,
+                world: own.map_or(p.rest, |own| world(g, p.at, &own)),
+                hidden: pose.hides(p.at) && !p.hidden,
                 bones: bones.map(|b: Vec<Mat3x4>| Arc::new(b)),
             }
         };
