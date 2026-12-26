@@ -3775,12 +3775,18 @@ impl Engine {
                             hit
                         }
                         None => {
-                            // shortcut: the type is not resolved yet, so the statistics and thumbnail of a packed EXR
-                            // (`hair_normal_flow`, Note PP) come from the un-premultiplied read; the export reads it as
-                            // stored. Reload it as stored if packed EXR sources turn up.
+                            // shortcut: a type that a rule gives is not known yet, so the statistics and thumbnail of its
+                            // packed EXR (`hair_normal_flow`, Note PP) come from the un-premultiplied read; the export
+                            // reads it as stored. Load it again under other hints if such rules turn up.
                             let (img, info, meta) = {
                                 let _span = profile::span(Timing::PlanLoad);
-                                load_image_meta(&f.path)?
+                                // Only an EXR is divided by its alpha, and only a DDS has more to say than its pixels.
+                                if hints.exr_straight && f.kind != InputKind::Dds {
+                                    let (img, info) = crate::load::load_image_as(&f.path, true)?;
+                                    (img, info, Default::default())
+                                } else {
+                                    load_image_meta(&f.path)?
+                                }
                             };
                             cache.count_loads(1);
                             enter(Stage::Analyse);
