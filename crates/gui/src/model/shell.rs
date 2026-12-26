@@ -79,7 +79,11 @@ pub fn command_line(req: &ShellRequest) -> OsString {
 /// Start Explorer for `req`, detached and never waited on (Explorer exits with 1 even when it worked). A failure to
 /// start is ignored: there is nothing the user could do with it.
 pub fn spawn(req: &ShellRequest) {
-    let mut c = Command::new("explorer.exe");
+    let _ = with_request(Command::new("explorer.exe"), req).spawn();
+}
+
+/// `c` with `req` on its command line, detached and without input or output. Tests give another program than Explorer.
+pub fn with_request(mut c: Command, req: &ShellRequest) -> Command {
     c.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -90,7 +94,7 @@ pub fn spawn(req: &ShellRequest) {
         c.creation_flags(0x0000_0008);
         c.raw_arg(command_line(req));
     }
-    let _ = c.spawn();
+    c
 }
 
 pub struct ExportFolderState {

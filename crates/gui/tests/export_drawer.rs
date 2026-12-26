@@ -75,6 +75,29 @@ fn open_quotes_the_folder() {
     }
 }
 
+/// A program started as Explorer is gets `command_line` byte for byte; `Command::arg` would quote the whole of it.
+/// `cmd /c echo` answers with the rest of its own command line, so no Explorer window opens.
+#[cfg(windows)]
+#[test]
+fn the_started_program_gets_the_command_line_as_it_is() {
+    use std::os::windows::process::CommandExt;
+    for req in [
+        ShellRequest::Reveal(r"C:\My Mods\a, b.dds".into()),
+        ShellRequest::Open(r"C:\My Mods\out, x".into()),
+    ] {
+        let mut echo = std::process::Command::new("cmd.exe");
+        echo.raw_arg("/d /c echo");
+        let out = sdc_gui::model::shell::with_request(echo, &req)
+            .stdout(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim_end(),
+            command_line(&req).to_str().unwrap()
+        );
+    }
+}
+
 // ---- The progress line ----
 
 fn at(t0: Instant, ms: u64) -> Instant {
