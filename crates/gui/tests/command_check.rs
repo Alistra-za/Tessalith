@@ -94,7 +94,7 @@ fn saved(mut m: AppModel) -> PathBuf {
     m.root.clone().unwrap()
 }
 
-/// The one reason that stops the export of `root`, before it looks at a single output.
+/// The one reason that stops the export of `root`, which lists no output.
 #[track_caller]
 fn stop(dir: &Path, root: &Path, out: Option<&Path>) -> String {
     let (seen, said) = look(dir, root, out);
@@ -740,7 +740,7 @@ fn sets_that_changed_since_the_plan_are_a_block() {
     has(&one.fix, &["In sdc-project.toml", "rename", "match1"]);
 }
 
-/// Exit with the plan's own code (`plan_exit_code`); the check says what failed and looks at nothing. Catches the blocks
+/// Exit with the plan's own code (`plan_exit_code`); the check says what failed and lists no file. Catches the blocks
 /// of the plan before it.
 #[test]
 fn a_failed_plan_is_the_one_block() {
@@ -873,7 +873,7 @@ fn a_file_no_run_can_write_is_a_block() {
     }
     const LEAF: &str = "landscape/leaf";
     let include: Mend = |t| t.replace("excluded = true", "excluded = false");
-    let cases: [Case; 8] = [
+    let cases: [Case; 10] = [
         (
             "an XPMF profile without an editor ID",
             |d| {
@@ -959,6 +959,45 @@ fn a_file_no_run_can_write_is_a_block() {
                 "\"textures/b/cape_2\"",
             ],
             |t| t.replace("\"textures/b/cape\"", "\"textures/b/cape_2\""),
+        ),
+        (
+            "an entry whose packed sources differ in shape",
+            |d| {
+                let ao = d.join("textures/b/cape_ao.png");
+                std::fs::create_dir_all(ao.parent().unwrap()).unwrap();
+                let half = image::GrayImage::from_fn(64, 32, |x, _| image::Luma([x as u8 * 4]));
+                half.save(ao).unwrap();
+                let set = (crate::slot_links::B, &["", "_n", "_roughness"][..], "");
+                crate::slot_links::cape_project(d, &[set])
+            },
+            crate::slot_links::B,
+            "different aspect ratios",
+            &["In [project] of sdc-project.toml", "no_set"],
+            |t| {
+                t.replace(
+                    "[project]\n",
+                    "[project]\nno_set = [\"textures/b/cape_ao.png\"]\n",
+                )
+            },
+        ),
+        (
+            "an entry that needs a copy no run makes",
+            |d| {
+                let mut m = crate::slot_links::locked_height_project(d);
+                m.save().unwrap();
+                let root = m.root.clone().unwrap();
+                let toml = root.join("sdc-project.toml");
+                let text = std::fs::read_to_string(&toml).unwrap();
+                // The lock would keep the slot out of the entry, and an export stops on the other line.
+                let text = text.replace("lock_parallax = true\n", "");
+                std::fs::write(&toml, text.replace("slot4 = false\n", "")).unwrap();
+                m.open_folder(root);
+                m
+            },
+            "textures/n/leaf",
+            "stone_p.dds",
+            &["[sets.borrow]", "textures\\arch\\stone_p.dds"],
+            |t| t.replace("slot4 = \"arch/rock\"\n", ""),
         ),
         (
             "a hair JSON whose flow map has no name",

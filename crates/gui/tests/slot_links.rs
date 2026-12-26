@@ -4125,7 +4125,7 @@ fn layout_project(dir: &std::path::Path, layout: &Layout) -> AppModel {
     m
 }
 
-fn locked_height_project(dir: &std::path::Path) -> AppModel {
+pub(crate) fn locked_height_project(dir: &std::path::Path) -> AppModel {
     let layout = Layout {
         files: &["arch/rock_p.png", "textures/n/leaf_g.png"],
         toml: "[[sets]]\nid = \"arch/rock\"\noutput_name = \"stone\"\n\

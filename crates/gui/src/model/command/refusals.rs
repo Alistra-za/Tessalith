@@ -7,6 +7,7 @@ use super::super::sets::{views, SlotKind};
 use super::super::xpmf_json::{PendingXpmf, CLASH, NO_EDIDS};
 use super::super::AppModel;
 use super::check::excluded;
+use engine::codes::Code;
 use engine::command_wire::Issue;
 use engine::outcome::{FileKind, Omission};
 use engine::pack::plan::refused_name;
@@ -64,9 +65,11 @@ impl<'a> Foreseen<'a> {
                 if d.refused {
                     return Some(self.refused_pack(id, ENTRY, &d.output));
                 }
-                let files = [Some(d.output.as_path()), d.slot_file.as_deref()];
-                let there = files.into_iter().flatten().all(self.ready);
-                (!there).then(|| self.left_out(id, ENTRY, &d.output, SLOT))
+                if !(self.ready)(&d.output) {
+                    return Some(self.left_out(id, ENTRY, &d.output, SLOT));
+                }
+                let copy = d.slot_file.as_deref().filter(|f| !(self.ready)(f))?;
+                Some(Self::no_copy(id, ENTRY, &d.output, copy, SLOT))
             })
         });
         let copies = p.copies.iter().filter(|(from, ..)| !(self.ready)(from));
@@ -81,18 +84,33 @@ impl<'a> Foreseen<'a> {
         entries.chain(copies).collect()
     }
 
-    /// Note PY7: two packed files have one `[files]` key, which is made of the real folder of the set's diffuse (else of the
-    /// first map) and the set's name.
+    /// The game reads `output` at `copy`, where no run writes: its source lies outside every `textures` folder. `slot`: where
+    /// `set` names it.
+    fn no_copy(set: &str, what: &str, output: &Path, copy: &Path, slot: &str) -> Issue {
+        let (output, copy) = (output.display(), copy.display());
+        let why = format!("the game reads {copy}, which isn't there; the export writes {output}");
+        let toml = in_table(set, slot);
+        let fix = format!("In sdc-project.toml, {toml}; or put the texture at {copy} too");
+        of_set(set, what, &why, fix)
+    }
+    /// A packed file whose recipe the plan refuses. Note PY7: two of them can have one `[files]` key, which is made of the
+    /// real folder of the set's diffuse (else of the first map) and the set's name.
     fn refused_pack(&self, set: &str, what: &str, output: &Path) -> Issue {
         let refused = |i: &&TextureItem| {
             let job = i.job.as_ref().filter(|j| j.output == output);
             job.is_some_and(|j| refused_name(j).is_some())
         };
         let item = self.m.items.iter().find(refused);
-        let why = item.and_then(|i| i.warnings.first());
-        let why = why.map_or("its packed file is refused", |w| w.message.as_str());
+        let warning = item.and_then(|i| i.warnings.first());
+        let why = warning.map_or("its packed file is refused", |w| w.message.as_str());
         let owner = item.and_then(|i| i.set_key.as_deref());
         let owner = owner.map_or_else(|| set.to_string(), |k| set_id(&self.m.sets_root(), k));
+        if warning.is_none_or(|w| w.code != Code::InDuplicate) {
+            // Taken out with `remove`, a map would make a set of its own, whose packed file has the same key.
+            const FIX: &str = "In [project] of sdc-project.toml, name the source that doesn't fit in no_set, or give all \
+                               of them one aspect ratio";
+            return of_set(set, what, why, FIX.into());
+        }
         let views = views(self.m);
         let diffuse = views.iter().find(|v| same_id(&v.id, &owner));
         let diffuse = diffuse.and_then(|v| v.slots.get(&SlotKind::Diffuse)?.item());
@@ -104,6 +122,7 @@ impl<'a> Foreseen<'a> {
         );
         of_set(set, what, why, fix)
     }
+
     pub(super) fn xpmf(&self, p: &PendingXpmf) -> Vec<Issue> {
         let one = |(set, texture): (&str, PathBuf)| {
             let slot = "name another texture in [sets.xpmf]";
