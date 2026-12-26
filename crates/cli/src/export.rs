@@ -1761,12 +1761,22 @@ mod tests {
     #[test]
     fn a_question_quotes_the_engine_in_the_words_of_the_command() {
         let own = "a --allow CFG-UNAVAILABLE.png: CFG-UNAVAILABLE: x is unavailable under Vanilla; accept the fallback y with";
-        assert_eq!(
-            quoted(&format!("{own} --allow CFG-UNAVAILABLE")),
-            format!("{own} allow = [\"CFG-UNAVAILABLE\"] in its [files] entry of sdc.toml")
-        );
         let path = r"X:\a --allow CFG-UNAVAILABLE\b.dds: a folder has this name";
-        assert_eq!(quoted(path), path);
+        let r = ExportResult {
+            exit_code: 1,
+            message: Some("no".into()),
+            blocks: vec![general(path, "f")],
+            questions: vec![general(&format!("{own} --allow CFG-UNAVAILABLE"), "f")],
+            ..ran(RunTotals::None)
+        };
+        let t = said(&[], &[], &r);
+        let ours = "allow = [\"CFG-UNAVAILABLE\"] in its [files] entry of sdc.toml";
+        for row in [path, &format!("{own} {ours}")] {
+            assert!(
+                t.contains(&format!("\n  {row}\n    Fix: f\n")),
+                "{row}\n{t}"
+            );
+        }
     }
 
     /// The advice is exchanged before a name stands beside it. Catches an exchange over the finished text.
