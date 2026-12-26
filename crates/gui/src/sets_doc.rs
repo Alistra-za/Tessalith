@@ -2162,7 +2162,14 @@ impl SetsDoc {
             let listed = strings(t.get("sets"));
             if was.map(|c| &c.sets) != Some(&g.sets) || listed.iter().any(|s| again(s) && moved(s))
             {
-                let stays = |v: &Value| v.as_str().is_none_or(|s| again(s) && !moved(s));
+                // A further listing of a set of this group has no effect, and stays with the set.
+                let seen = RefCell::new(HashSet::new());
+                let stays = |v: &Value| {
+                    v.as_str().is_none_or(|s| match again(s) {
+                        true => !moved(s),
+                        false => !seen.borrow_mut().insert(fold_id(s)),
+                    })
+                };
                 let sets = list_beside(t.get("sets"), &g.sets, stays);
                 set_value(&mut t, "sets", Value::Array(sets));
             }
