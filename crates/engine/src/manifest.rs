@@ -546,6 +546,11 @@ impl ManifestEntry {
         Subtype::from_id(self.raw.get("profile")?.get("subtype")?.as_str()?)
     }
 
+    /// Not known to be of an encode by 3.7.0 or later: a version that can't be read counts too.
+    pub(crate) fn is_through_3_6(&self) -> bool {
+        record_age(&self.engine_version, [3, 6, u32::MAX]) != RecordAge::New
+    }
+
     fn uses_legacy_spelling(&self) -> bool {
         // A spelling mode this reader does not understand must never grant a folded match.
         self.raw.get("spelling").is_none()
@@ -662,9 +667,6 @@ fn own_record<'a>(
         .filter(|entry| !(below_export && may_name_two(entry)))
 }
 
-/// The last engine whose [`record_path`] kept a file outside the output root as its path was typed.
-const PATH_AS_TYPED_THROUGH: [u32; 3] = [3, 6, u32::MAX];
-
 /// Whether the path of `entry` can be the one an engine through 3.6 recorded for a file beside its output root: that path
 /// as typed, from the working directory, or a share's or Unix path without its first separators. Such a file was put at a
 /// game path below the export folder, so its record has a `textures` folder. What the export folder is called now says
@@ -673,7 +675,7 @@ const PATH_AS_TYPED_THROUGH: [u32; 3] = [3, 6, u32::MAX];
 // and an old output root that is now an export folder itself isn't recognised. Record how the path was written if either
 // shows up.
 fn may_name_two(entry: &ManifestEntry) -> bool {
-    if record_age(&entry.engine_version, PATH_AS_TYPED_THROUGH) == RecordAge::New {
+    if !entry.is_through_3_6() {
         return false;
     }
     let Some((folder, _)) = entry.output.rsplit_once('/') else {

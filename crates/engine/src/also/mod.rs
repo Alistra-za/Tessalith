@@ -1518,9 +1518,10 @@ fn run_phases(
                 // Only a texture without mips can have such a size, so no other twin is opened here. One that can't be
                 // read is the copy's to report.
                 let outdated = || {
-                    crate::resize::pot_exempt(&t.profile)
-                        && crate::load::image_size(&t.output)
-                            .is_ok_and(|dims| !crate::resize::loads(dims, &t.profile))
+                    crate::reuse::is_unchecked_cross(t, e)
+                        || crate::resize::pot_exempt(&t.profile)
+                            && crate::load::image_size(&t.output)
+                                .is_ok_and(|dims| !crate::resize::loads(dims, &t.profile))
                 };
                 let kept = match now {
                     Currency::Kept { older_encode, .. } => Some(older_encode),

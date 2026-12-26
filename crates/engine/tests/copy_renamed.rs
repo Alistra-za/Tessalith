@@ -863,3 +863,40 @@ fn a_file_direct3d_refuses_is_not_copied() {
     let next = req();
     assert_encoded(vec![("30x30", d, next)]);
 }
+
+/// Note RM3: 3.6 took a cross whose unused cells hold a dark picture, and an encode of it is refused now.
+#[test]
+fn an_old_cube_of_a_guessed_cross_is_not_copied() {
+    let d = tempfile::tempdir().unwrap();
+    let d = d.path();
+    let cross = |name: &str, noise: u32| {
+        let path = d.join("in/textures/cubemaps").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        ImageBuffer::from_fn(128, 96, |x, y| {
+            let used = engine::cube::layout::HCROSS.contains(&(x / 32, y / 32));
+            let v = ((x + y) % (noise + 1)) as u8;
+            Rgb(if used { [90, 140, 200] } else { [v; 3] })
+        })
+        .save(&path)
+        .unwrap();
+        path
+    };
+    let old = cross("old_e.png", 0);
+    let req = || set(request(d), &["subtype=cubemap"]);
+    assert_eq!(run(req()).0.converted, 1);
+    std::fs::remove_file(old).unwrap();
+    let hash = sha256_hex(&std::fs::read(cross("new_e.png", 12)).unwrap());
+    let left_by = |engine: &str| {
+        edit_record(d, "textures/cubemaps/old_e.dds", |v| {
+            v["engine_version"] = engine.into();
+            v["source_sha256"] = hash.clone().into();
+        });
+    };
+    left_by("3.6.0");
+    let (s, ev) = run(req());
+    assert_eq!((s.converted, s.failed), (0, 1), "{ev:#?}");
+    // A record of this version comes from an encode that looked.
+    left_by(engine::manifest::ENGINE_VERSION);
+    let (s, _) = run(req());
+    assert_eq!((s.converted, copies(&s)), (1, 1));
+}
