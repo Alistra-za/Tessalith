@@ -501,34 +501,37 @@ impl PendingHair {
     }
 
     /// What the next export makes of each JSON (Note PX), with the [`Self::records`] that [`Self::foreseen`] had and the
-    /// hashes `recorded`. `None`: it follows a texture that `changes`, so that run decides. Ends early once `stopped`.
+    /// hashes `recorded`. `None`: it follows a texture that `changes`, so that run decides. All of it is `None` when
+    /// `stopped` says so, which is asked before each texture that is read; the run's own finisher never asks (Note PP).
     pub(super) fn dues(
         &self,
         entries: &BTreeMap<String, ManifestEntry>,
         recorded: &BTreeMap<String, String>,
         changes: &dyn Fn(&Path) -> bool,
         stopped: &dyn Fn() -> bool,
-    ) -> Vec<(PathBuf, Option<Due>)> {
+    ) -> Option<Vec<(PathBuf, Option<Due>)>> {
         let shas = normalized_records(recorded);
         let mut read = self.reader(entries);
         let mut out = vec![];
         for r in self.rows.iter().chain(&self.recorded_packed(entries)) {
-            if stopped() {
-                break;
-            }
             let mut by_run = false;
             let mut on_disk = |p: &Path| match changes(p) {
                 true => {
                     by_run = true;
                     Ok(None)
                 }
+                // The row this makes is wrong, and goes with the rest.
+                false if stopped() => Ok(None),
                 false => read(p),
             };
             let last = record_for(&shas, &r.json);
             let due = self.due(&mut on_disk, r, last, &mut vec![]);
             out.push((r.json.clone(), (!by_run).then_some(due)));
+            if stopped() {
+                return None;
+            }
         }
-        out
+        Some(out)
     }
 }
 

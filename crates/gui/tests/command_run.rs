@@ -617,10 +617,12 @@ fn a_dry_run_leaves_the_whole_tree_alone() {
     assert_eq!(run(&request(&root)).message, r.message);
 }
 
-/// Cancelled at each read of the records, the check's and the plan's (the hair JSON's): exit 1, and no list. Catches a list
-/// that was cut short and reads as all there is.
+/// Cancelled at each read of a toml file, of the records and of the two textures the hair JSON is made from, the last look
+/// at the toml files and a second attempt included: nothing more is read, and there is exit 1 and no list. Catches a list
+/// that reads as all there is, a plan with exit 0, and a flow map or toml file that is read after the one before it.
 #[test]
 fn a_cancelled_dry_run_lists_nothing() {
+    use engine::publish::{on_hash, on_read};
     let d = tempfile::tempdir().unwrap();
     let root = saved(crate::hair_json::project(d.path(), false));
     let req = ExportRequest {
@@ -628,33 +630,58 @@ fn a_cancelled_dry_run_lists_nothing() {
         ..request(&root)
     };
     run(&req);
-    let records = d.path().join("export/textures/_sdc/manifest.jsonl");
-    let read = |cancel_at: usize| {
-        let (cancel, reads) = (CancelToken::default(), Arc::new(AtomicUsize::new(0)));
-        let hook = {
-            let (cancel, reads) = (cancel.clone(), reads.clone());
-            engine::publish::on_read(&records, move || {
+    let req = ExportRequest {
+        dry_run: true,
+        ..req
+    };
+    let doc = root.join("sdc-project.toml");
+    let out = d.path().join("export/textures");
+    let read = |changes: bool, cancel_at: usize| {
+        let cancel = CancelToken::default();
+        let (reads, late) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        // Of the flow map alone: a path has one hook.
+        let flows = Arc::new(AtomicUsize::new(0));
+        let seen = |is_flow: bool| {
+            let (cancel, reads, late) = (cancel.clone(), reads.clone(), late.clone());
+            let flows = flows.clone();
+            move || {
+                flows.fetch_add(is_flow.into(), Ordering::SeqCst);
+                late.fetch_add(cancel.is_cancelled().into(), Ordering::SeqCst);
                 if reads.fetch_add(1, Ordering::SeqCst) + 1 == cancel_at {
                     cancel.cancel();
                 }
-            })
+            }
         };
-        let req = ExportRequest {
-            dry_run: true,
-            ..req.clone()
-        };
-        let r = export(&mut model(), &req, cancel, &mut |_| {});
-        drop(hook);
-        (r, reads.load(Ordering::SeqCst))
+        let hooks = [
+            on_read(&root.join("sdc.toml"), seen(false)),
+            on_read(&doc, seen(false)),
+            on_read(&out.join("_sdc/manifest.jsonl"), seen(false)),
+            on_hash(&out.join("hair/x_n.dds"), seen(false)),
+            on_hash(&out.join("hair/x_flow.dds"), seen(true)),
+        ];
+        let mut due = changes;
+        let r = export(&mut model(), &req, cancel.clone(), &mut |said| {
+            let checking = RunPhase::Checking;
+            let now = matches!(said, FromProgram::Progress { phase, .. } if phase == checking);
+            if now && std::mem::take(&mut due) {
+                let text = std::fs::read_to_string(&doc).unwrap();
+                std::fs::write(&doc, text + "# more\n").unwrap();
+            }
+        });
+        drop(hooks);
+        let count = |n: &AtomicUsize| n.load(Ordering::SeqCst);
+        (r, count(&reads), count(&late), count(&flows))
     };
-    let (r, all) = read(0);
-    assert!(
-        r.exit_code == 0 && all > 0 && !r.planned.is_empty(),
-        "{r:#?}"
-    );
-    for at in 1..=all {
-        let (r, _) = read(at);
-        assert_eq!((r.exit_code, r.planned.len(), r.entries.len()), (1, 0, 0));
+    for changes in [false, true] {
+        let (r, all, _, flows) = read(changes, 0);
+        assert!(r.exit_code == 0 && !r.planned.is_empty(), "guard: {r:#?}");
+        assert!(all > 8 && flows > 0, "guard: {all} {flows}");
+        for at in 1..=all {
+            let (r, _, late, _) = read(changes, at);
+            let lists = (r.planned.len(), r.entries.len(), r.changed_on_disk.len());
+            assert_eq!((r.exit_code, lists), (1, (0, 0, 0)), "{at} of {all}");
+            assert_eq!(late, 0, "{at} of {all}, {changes}");
+        }
     }
 }
 

@@ -451,21 +451,23 @@ fn due(f: &CsSkinFile) -> (Due, Vec<&'static str>) {
 
 impl PendingCsSkin {
     /// What the next export makes of each file (Note PX). `None`: it follows a texture that `changes`, so that run decides.
-    /// Ends early once `stopped`.
+    /// All of it is `None` when `stopped` says so, which is asked before each file.
     pub(super) fn dues(
         &self,
         changes: &dyn Fn(&Path) -> bool,
         stopped: &dyn Fn() -> bool,
-    ) -> Vec<(PathBuf, Option<Due>)> {
-        let files = self.files.iter().take_while(|_| !stopped());
+    ) -> Option<Vec<(PathBuf, Option<Due>)>> {
         let of = |f: &CsSkinFile| {
+            if stopped() {
+                return None;
+            }
             let outputs = f.outputs.iter().map(|(_, o)| o);
             let by_run = std::iter::once(&f.diffuse)
                 .chain(outputs)
                 .any(|p| changes(p));
-            (self.root.join(&f.rel), (!by_run).then(|| due(f).0))
+            Some((self.root.join(&f.rel), (!by_run).then(|| due(f).0)))
         };
-        files.map(of).collect()
+        self.files.iter().map(of).collect()
     }
 }
 

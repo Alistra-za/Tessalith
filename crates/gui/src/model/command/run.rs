@@ -16,7 +16,7 @@ use engine::events::{EngineEvent, EventKind, SkipKind};
 use engine::inventory::OutputState;
 use engine::manifest::output_key;
 use engine::outcome::{FileKind, FileOutcome, FileState};
-use engine::publish::{observe, path_key};
+use engine::publish::{observe, path_key, Observation};
 use engine::sets::set_id;
 use engine::unmade::Why;
 use std::collections::{BTreeMap, HashMap};
@@ -38,6 +38,24 @@ enum Stop {
 /// Runs `req` with `m`, a model no folder was opened in yet. `send` gets each event of the run as the engine gave it, and
 /// how far the command is. Exit code 0 needs a run that started and reached its end.
 pub fn export(
+    m: &mut AppModel,
+    req: &ExportRequest,
+    cancel: CancelToken,
+    send: &mut dyn FnMut(FromProgram),
+) -> ExportResult {
+    let r = result(m, req, cancel.clone(), send);
+    // Whatever was found by then: a plan that was cut short would read as all there is.
+    if req.dry_run && cancel.is_cancelled() {
+        return ExportResult {
+            exit_code: 1,
+            message: Some(CANCELLED.into()),
+            ..nothing_yet(req)
+        };
+    }
+    r
+}
+
+fn result(
     m: &mut AppModel,
     req: &ExportRequest,
     cancel: CancelToken,
@@ -72,19 +90,31 @@ pub fn export(
         said: None,
     };
     let files = ["sdc.toml", "sdc-project.toml"].map(|name| req.folder.join(name));
-    let look = || files.each_ref().map(|p| observe(p));
-    let mut read = look();
-    let mut end = c.attempt(&mut r, &|| look() == read);
+    let look = |stoppable: bool| -> Result<Vec<Observation>, Stop> {
+        let one = |p: &PathBuf| match stoppable && cancel.is_cancelled() {
+            true => Err(Stop::Cancelled),
+            false => Ok(observe(p)),
+        };
+        files.iter().map(one).collect()
+    };
+    let mut read = vec![];
+    let mut attempt = |r: &mut ExportResult| {
+        read = look(true)?;
+        c.attempt(r, &|| Ok(look(true)? == read))
+    };
+    let mut end = attempt(&mut r);
     // Once more, from the start: the choices, blocks and approvals are those of the files as they are then.
     if matches!(end, Err(Stop::Changed)) {
-        read = look();
         r = nothing_yet(req);
-        end = c.attempt(&mut r, &|| look() == read);
+        end = attempt(&mut r);
     }
     if !matches!(end, Err(Stop::Cancelled)) {
-        let changed = files.iter().zip(read.into_iter().zip(look()));
-        let changed = changed.filter(|(_, (read, now))| read != now);
-        r.changed_on_disk = changed.map(|(p, _)| p.clone()).collect();
+        // A run that was cancelled still says what changed under it.
+        if let Ok(now) = look(req.dry_run) {
+            let changed = files.iter().zip(read.into_iter().zip(now));
+            let changed = changed.filter(|(_, (read, now))| read != now);
+            r.changed_on_disk = changed.map(|(p, _)| p.clone()).collect();
+        }
     }
     match end {
         Ok(_) if req.dry_run => {}
@@ -153,7 +183,7 @@ impl Export<'_> {
     fn attempt(
         &mut self,
         r: &mut ExportResult,
-        unchanged: &dyn Fn() -> bool,
+        unchanged: &dyn Fn() -> Result<bool, Stop>,
     ) -> Result<bool, Stop> {
         self.go_on()?;
         self.m.open_folder(self.req.folder.clone());
@@ -165,15 +195,14 @@ impl Export<'_> {
         self.check(r, &seen)?;
         if self.req.dry_run {
             self.plan(r, &seen)?;
-            return match unchanged() {
-                true => self.go_on().map(|()| false),
+            return match unchanged()? {
+                true => Ok(false),
                 false => Err(Stop::Changed),
             };
         }
         // Said before the last look at the files, so that nothing but the press follows that look.
         self.progress(RunPhase::Converting);
-        self.go_on()?;
-        let same = unchanged();
+        let same = unchanged()?;
         self.go_on()?;
         if !same {
             return Err(Stop::Changed);
@@ -275,10 +304,8 @@ impl Export<'_> {
     /// What the run would do, and the code it would end with (Note PX34).
     fn plan(&self, r: &mut ExportResult, seen: &Inspected) -> Result<(), Stop> {
         let m = &*self.m;
-        let (planned, entries) = ready::plan(m, seen);
-        // A cancelled look has a part of the files, which would read as all of them.
-        self.go_on()?;
-        (r.planned, r.entries) = (planned, entries);
+        let stopped = || self.cancel.is_cancelled();
+        (r.planned, r.entries) = ready::plan(m, seen, &stopped).ok_or(Stop::Cancelled)?;
         r.notes = m.unreadable.iter().map(|w| w.message.clone()).collect();
         let stays = |f: &PlannedFile| {
             use OutputState::{Current, DecidedByRun, WillWrite};

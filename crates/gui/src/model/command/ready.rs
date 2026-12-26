@@ -43,9 +43,13 @@ struct Foretold<'a> {
 /// One row per output, JSON file and copy of the next export, and what becomes of each set's entry in the PGPatcher JSON.
 /// `seen` is the look at its files that `check` found no block in, so every folder was read. A file the finishers were to
 /// look at only, and are not to write, has no row. The entries are those the JSON gets, in its order, then the sets without
-/// one; an entry with a `why` too is one the run decides about. Delete sections belong to no set and are not there. Cut
-/// short when the command is cancelled.
-pub fn plan(m: &AppModel, seen: &Inspected) -> (Vec<PlannedFile>, Vec<EntryPreview>) {
+/// one; an entry with a `why` too is one the run decides about. Delete sections belong to no set and are not there. `None`
+/// when `stopped` says so, which is asked before each writer's preparation and each texture that is read.
+pub fn plan(
+    m: &AppModel,
+    seen: &Inspected,
+    stopped: &dyn Fn() -> bool,
+) -> Option<(Vec<PlannedFile>, Vec<EntryPreview>)> {
     let named = |p: &PathBuf| (!p.as_os_str().is_empty()).then(|| p.clone());
     let output = |o: &PlannedOutput| PlannedFile {
         kind: FileKind::Dds,
@@ -57,7 +61,7 @@ pub fn plan(m: &AppModel, seen: &Inspected) -> (Vec<PlannedFile>, Vec<EntryPrevi
         state: o.state.clone(),
     };
     let mut out: Vec<PlannedFile> = seen.outputs.iter().map(output).collect();
-    let (mut contents, entries) = contents(m, seen, &Foretold::new(m, seen));
+    let (mut contents, entries) = contents(m, seen, &Foretold::new(m, seen), stopped)?;
     let foreign = m.export_mode.as_ref().is_some_and(|mode| mode.foreign);
     let approved = match foreign {
         true => approvals(seen),
@@ -79,7 +83,7 @@ pub fn plan(m: &AppModel, seen: &Inspected) -> (Vec<PlannedFile>, Vec<EntryPrevi
             state,
         })
     }));
-    (out, entries)
+    Some((out, entries))
 }
 
 fn without(set: &str, why: &str, failed: bool) -> EntryPreview {
@@ -242,15 +246,20 @@ fn state(f: &ObservedFile, content: Content, approved: &Approvals) -> Option<Out
 /// Each file of the finishers, with the texture a copy is made of.
 type Contents = HashMap<(FileKind, PathBuf), (Option<PathBuf>, Content)>;
 
-fn contents(m: &AppModel, seen: &Inspected, run: &Foretold) -> (Contents, Vec<EntryPreview>) {
+fn contents(
+    m: &AppModel,
+    seen: &Inspected,
+    run: &Foretold,
+    stopped: &dyn Fn() -> bool,
+) -> Option<(Contents, Vec<EntryPreview>)> {
+    let go_on = || (!stopped()).then_some(());
     let (mut out, mut entries) = (Contents::new(), vec![]);
     let exists = |p: &Path| run.exists(p);
     let changes = |p: &Path| run.changes(p);
+    go_on()?;
     if let Some(p) = pbr_export::prepare_for(m, true) {
         for (src, dst, owner_key, _) in &p.copies {
-            if m.command_cancelled() {
-                return (out, entries);
-            }
+            go_on()?;
             let content = if let Some(why) = run.decided([src.as_path()]) {
                 Content::Run(why)
             } else if let Err(why) = pbr_export::copy_ok(&p, &run.rows, owner_key, src, &exists) {
@@ -294,6 +303,7 @@ fn contents(m: &AppModel, seen: &Inspected, run: &Foretold) -> (Contents, Vec<En
     let mut put = |kind, path: PathBuf, content| {
         out.insert((kind, path), (None, content));
     };
+    go_on()?;
     if let Some(p) = cs_pbr_export::prepare_for(m, true) {
         for (rel, text) in &p.files {
             let text = Due::Text(text.clone());
@@ -303,6 +313,7 @@ fn contents(m: &AppModel, seen: &Inspected, run: &Foretold) -> (Contents, Vec<En
         let left_out = left_out.filter(|o| o.kind == FileKind::PgPatcher);
         entries.extend(left_out.map(|o| without(&o.set, &o.why, o.failure)));
     }
+    go_on()?;
     if let Some(p) = cm_json::prepare_for(m, true) {
         for (rel, text) in &p.files {
             let path = p.root.join(rel);
@@ -318,6 +329,7 @@ fn contents(m: &AppModel, seen: &Inspected, run: &Foretold) -> (Contents, Vec<En
             put(FileKind::ComplexMaterial, path, content);
         }
     }
+    go_on()?;
     if let Some(p) = xpmf_json::prepare_for(m, true) {
         for f in p.folders() {
             for (rel, text) in &f.files {
@@ -342,17 +354,17 @@ fn contents(m: &AppModel, seen: &Inspected, run: &Foretold) -> (Contents, Vec<En
         Some(due) => Content::Known(due),
         None => Content::Run("its text is made from a texture this run writes".into()),
     };
-    let stopped = || m.command_cancelled();
+    go_on()?;
     if let Some(p) = cs_skin_json::prepare_for(m, true) {
-        for (path, due) in p.dues(&changes, &stopped) {
+        for (path, due) in p.dues(&changes, stopped)? {
             put(FileKind::CsSkin, path, by_run(due));
         }
     }
-    let hair = hair_json::prepare(m, true).filter(|_| !stopped());
-    if let (Some(p), Some(d)) = (hair, &m.sets_doc) {
-        for (path, due) in p.dues(&seen.hair_records, &d.hair_shas(), &changes, &stopped) {
+    go_on()?;
+    if let (Some(p), Some(d)) = (hair_json::prepare(m, true), &m.sets_doc) {
+        for (path, due) in p.dues(&seen.hair_records, &d.hair_shas(), &changes, stopped)? {
             put(FileKind::Hair, path, by_run(due));
         }
     }
-    (out, entries)
+    Some((out, entries))
 }
