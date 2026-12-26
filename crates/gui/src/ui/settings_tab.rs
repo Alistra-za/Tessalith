@@ -157,8 +157,7 @@ pub(super) fn opt_out_checkbox(
 /// is returned for the caller to apply. The project's target wins over a preset's own Target.
 fn mode_row(ui: &mut egui::Ui, model: &AppModel) -> Option<Target> {
     let off = model.toml_read_only_reason();
-    let mut picked = model.target;
-    let mut clicked = false;
+    let mut picked = None;
     ui.horizontal(|ui| {
         row_label(ui, "Mode");
         ui.add_enabled_ui(off.is_none(), |ui| {
@@ -166,10 +165,12 @@ fn mode_row(ui: &mut egui::Ui, model: &AppModel) -> Option<Target> {
                 .selected_text(target_label(model.target))
                 .show_ui_036(ui, |ui| {
                     for t in [Target::Cs, Target::Vanilla] {
-                        clicked |= ui
-                            .selectable_value(&mut picked, t, target_label(t))
-                            .on_hover_text(target_help(t))
-                            .clicked();
+                        let row = ui
+                            .selectable_label(t == model.target, target_label(t))
+                            .on_hover_text(target_help(t));
+                        if row.clicked() {
+                            picked = Some(t);
+                        }
                     }
                 })
                 .response;
@@ -199,8 +200,14 @@ fn mode_row(ui: &mut egui::Ui, model: &AppModel) -> Option<Target> {
             "The project's target in sdc.toml is used before the preset's Target (sdc.exe does the same).",
         );
     });
+    // The Mode shown is the landed plan's: while one is out, only the document says which Mode is set.
+    let named = (model.project.as_ref()).and_then(crate::project::ProjectDoc::target);
+    let set = match named {
+        Some(t) => Some(t),
+        None => (!model.full_plan_pending()).then_some(model.target),
+    };
     // Note PV: while the Mode needs a choice, a click on the one shown is the choice.
-    (picked != model.target || clicked && model.choice_open(ChoiceId::Target)).then_some(picked)
+    picked.filter(|_| picked != set || model.choice_open(ChoiceId::Target))
 }
 
 /// The project's preset: the header's Preset menu (`header::preset_entries`), without Presets…. Off while sdc.toml

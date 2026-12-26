@@ -614,3 +614,59 @@ fn the_mode_row_fits_at_1280() {
         }
     }
 }
+
+/// Picks `target` in the Mode combo, which still shows `shown` while the plan is out.
+fn pick_mode(h: &mut H, shown: &str, target: &str) {
+    h.get_by_label(&mode_name(shown)).click();
+    h.run_steps(3);
+    let name = mode_name(target);
+    let name = name.strip_prefix("Mode (this project): ").unwrap();
+    h.get_by_role_and_label(Role::Button, name).click();
+    h.run_steps(3);
+}
+
+/// The Mode shown is the landed plan's, so a pick is compared with the document: the old Mode picked again takes the pick
+/// back. Catches a compare with the shown one, and a pick that is made anew on each frame.
+#[test]
+fn the_old_mode_can_be_picked_again_while_the_plan_is_out() {
+    use engine::config::Target;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(pbr_opened(d.path()), 1400.0);
+    open_from_header(&mut h);
+    let steps = |h: &H| h.state().history.undo.len();
+    let land = |h: &mut H| {
+        h.state_mut().hold_plan_results = false;
+        assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+        h.run();
+    };
+    let before = steps(&h);
+    h.state_mut().hold_plan_results = true;
+    pick_mode(&mut h, "cs", "vanilla");
+    assert_eq!(steps(&h), before + 1);
+    assert_eq!(h.state().target, Target::Cs, "premise: the plan is out");
+    pick_mode(&mut h, "cs", "cs");
+    let target = |h: &H| h.state().project.as_ref().unwrap().target();
+    assert_eq!(target(&h), Some(Target::Cs));
+    let after = steps(&h);
+    h.run_steps(5);
+    assert_eq!(steps(&h), after, "one step for one pick");
+    land(&mut h);
+    assert_eq!(h.state().target, Target::Cs);
+    // The same Mode picked again is no edit.
+    pick_mode(&mut h, "cs", "cs");
+    assert_eq!(steps(&h), after);
+
+    // An Undo leaves the document without a Mode, and the old one shows until its plan lands.
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(pbr_opened(d.path()), 1400.0);
+    open_from_header(&mut h);
+    pick_mode(&mut h, "cs", "vanilla");
+    land(&mut h);
+    h.state_mut().hold_plan_results = true;
+    h.state_mut().undo();
+    h.run_steps(3);
+    assert_eq!(target(&h), None, "premise");
+    pick_mode(&mut h, "vanilla", "vanilla");
+    land(&mut h);
+    assert_eq!(h.state().target, Target::Vanilla);
+}
