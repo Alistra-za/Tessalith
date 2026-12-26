@@ -298,7 +298,10 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         }
         // `run_also` returns no `Err` for this one, so `main` can't add the object (Note PT).
         if let (true, Some((phase, error, code))) = (a.batch.json, &sum.error) {
-            errors::object(*code, &format!("{phase:?} phase failed: {error}"));
+            out!(
+                "{}",
+                errors::object(*code, &format!("{phase:?} phase failed: {error}"))
+            );
         }
         return Ok(sum.exit_code_of(&all));
     }
@@ -365,7 +368,7 @@ fn run(cli: Cli) -> Result<i32, EngineError> {
 fn fail(json: bool, code: i32, message: &str) -> ExitCode {
     err!("sdc: {message}");
     if json {
-        errors::object(code, message);
+        out!("{}", errors::object(code, message));
     }
     ExitCode::from(code as u8)
 }
@@ -381,7 +384,7 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             if json {
-                errors::object(2, e.render().to_string().trim_end());
+                out!("{}", errors::object(2, e.render().to_string().trim_end()));
             }
             return ExitCode::from(2);
         }

@@ -3,7 +3,7 @@ use crate::args::ExportArgs;
 use crate::hidden::HiddenError;
 use crate::human::{done_line, skip_line, HumanSink};
 use crate::summary::{below, plural, Outcome, Progress, Summary, LIST_MAX, MORE};
-use crate::{also_outcome, also_totals, cancel, closing_text, hidden, not_written};
+use crate::{also_outcome, also_totals, cancel, closing_text, errors, hidden, not_written};
 use engine::also::{AlsoSummary, NOT_WRITTEN, NO_PBR_SETS};
 use engine::api::{BatchSummary, CancelToken, EngineError};
 use engine::command_wire::{
@@ -23,13 +23,14 @@ use std::sync::Arc;
 
 /// The exit code of an export that has a result. `Err`: there is none.
 pub fn run(a: &ExportArgs) -> Result<i32, EngineError> {
-    let request = request(a).map_err(EngineError::Usage)?;
+    // Before the first look at a folder, which can take long on a share.
     let cancel = CancelToken::default();
     if let Err(e) = cancel::install(cancel.clone(), cancel::FILES_NOTE) {
         err!(
             "warning: could not install the Ctrl-C handler ({e}); Ctrl-C will end sdc immediately"
         );
     }
+    let request = request(a).map_err(EngineError::Usage)?;
     let program = hidden::find().map_err(EngineError::Usage)?;
     report(
         a,
@@ -78,6 +79,9 @@ fn whole(what: &str, p: &Path) -> Result<PathBuf, String> {
     Ok(whole)
 }
 
+/// As the program says it of an export it was told to cancel before the run.
+const CANCELLED: &str = "The export was cancelled before it wrote a file";
+
 /// Asks for `request` with `ask` and prints what is said. With `--json` the result is the last line of `out`; an `Err` has
 /// none, and `main` prints its object.
 fn report<W: Write + Send>(
@@ -117,6 +121,13 @@ fn report<W: Write + Send>(
         Ok(other) => {
             let why = other.message().unwrap_or("it ran another command");
             return fatal(format!("tessalith.exe gave no result of an export: {why}"));
+        }
+        Err(HiddenError::Cancelled) => {
+            let _ = writeln!(err, "sdc: {CANCELLED}");
+            if a.json {
+                let _ = writeln!(out(), "{}", errors::object(1, CANCELLED));
+            }
+            return Ok(1);
         }
         Err(e) => return fatal(e.to_string()),
     };
@@ -801,9 +812,13 @@ mod tests {
     }
 
     impl Out {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+
         fn lines(&self) -> Vec<Value> {
-            let all = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
-            all.lines()
+            self.text()
+                .lines()
                 .map(|l| serde_json::from_str(l).unwrap())
                 .collect()
         }
@@ -828,7 +843,7 @@ mod tests {
             // One that comes after the result isn't passed on.
             let events = events.count().min(1);
             let seen = out.clone();
-            let ended = move || assert_eq!(seen.kinds(), vec!["batch_started"; events]);
+            let ended = move || assert!(!seen.text().contains("result"));
             let got = report(
                 &json,
                 asked(&json),
@@ -854,7 +869,7 @@ mod tests {
         let done = |r| FromProgram::Result(Box::new(r));
         let out = Out::default();
         let seen = out.clone();
-        let ended = move || assert_eq!(seen.kinds(), ["batch_started"; 2]);
+        let ended = move || assert!(!seen.text().contains("result"));
         let says = vec![
             event(),
             event(),
@@ -872,6 +887,22 @@ mod tests {
         let mut last = out.lines().pop().unwrap();
         last.as_object_mut().unwrap().remove("kind");
         assert_eq!(last, serde_json::to_value(&r).unwrap());
+
+        // A cancel before the program was asked for anything.
+        for (a, count) in [(&json, 1), (&args(&["."]), 0)] {
+            let (out, mut err) = (Out::default(), vec![]);
+            let stop = |_, _: &mut dyn FnMut(FromProgram)| Err(HiddenError::Cancelled);
+            let got = report(a, asked(a), || out.clone(), &mut err, stop);
+            assert_eq!(got.unwrap(), 1);
+            assert_eq!(
+                err,
+                b"sdc: The export was cancelled before it wrote a file\n"
+            );
+            let said = serde_json::json!({
+                "schema": 1, "kind": "error", "exit_code": 1, "message": "The export was cancelled before it wrote a file"
+            });
+            assert_eq!(out.lines(), vec![said; count]);
+        }
 
         // Without the flag nothing is on stdout.
         let out = Out::default();
