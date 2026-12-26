@@ -269,3 +269,24 @@ fn an_alias_applies_when_root_and_input_differ_only_in_case() {
         Subtype::Normal
     );
 }
+
+/// A doubled separator or a `.` part doesn't hide that the name is another file's, nor does either reach the output.
+#[test]
+fn an_alias_spelled_with_empty_parts_is_the_plain_name() {
+    for alias in ["armor//wall.png", "armor/./wall.png", "armor/.//wall"] {
+        let d = fixture(&format!("[inputs.\"armor/other.png\"]\nas = \"{alias}\"\n"));
+        let (p, events) = plan_events(req(&d));
+        let refused = warnings(&events, Code::InAliasInvalid);
+        assert!(
+            refused.len() == 1 && refused[0].contains("armor/wall.png is already another"),
+            "{alias}: {refused:?}"
+        );
+        assert!(p.skipped.is_empty(), "{alias}: {:?}", p.skipped);
+        assert!(slash(&job(&p, "out/armor/wall.dds").input).ends_with("in/armor/wall.png"));
+        job(&p, "out/armor/other.dds");
+    }
+    let d = fixture("[inputs.\"armor/other.png\"]\nas = \"clutter//./new.png\"\n");
+    let (p, events) = plan_events(req(&d));
+    assert!(warnings(&events, Code::InAliasInvalid).is_empty());
+    assert_eq!(job(&p, "out/clutter/new.dds").game_path, "clutter/new.png");
+}

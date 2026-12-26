@@ -130,6 +130,7 @@
 - Fixed: with a relative export folder (`export_folder = "out"`, `-o out`) and a project opened inside a `textures` folder, an export could replace a file that isn't Tessalith's. It took the record of another file, which 3.6 or earlier had written beside the project's own output folder, for the record of that one. Where such an old record can mean two files, both are now kept and listed under **Not written**, and **Overwrite** replaces one that is yours.
 - Fixed: with **Straight alpha** on for an EXR normal map, the roughness (or `_m` gloss) baked from it got rougher in the distance where the map's alpha was below 1. `if-changed` writes those files again.
 - Fixed: `packing.prefer = "raw"` failed in the GUI for a PBR set that already lies in `textures\pbr` and has both a finished `_rmaos` and loose maps. The packed file was refused with `IN-DUPLICATE`, the old `_rmaos` was converted in its place, and **Export** could stop because the sets kept changing. The loose maps are packed now, as `sdc convert` did.
+- Fixed: an input name (`[inputs]`) spelled with `//` or `/./` could take another file's name. The renamed picture was then written as that file's DDS, and the file itself was skipped. Such a name is now read as the plain path and refused with `IN-ALIAS-INVALID` when it is taken.
 
 ## 3.6.0
 
