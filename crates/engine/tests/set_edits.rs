@@ -354,6 +354,12 @@ fn an_output_path_is_for_the_file_of_that_exact_name() {
     let (p, _) = plan_events(r);
     let o = outputs(&p);
     assert!(!o.iter().any(|x| x.ends_with("/rock02_n.dds")), "{o:?}");
+    let moved = "out/textures/pbr/landscape/rock01_n.dds";
+    let sent = (p.jobs.iter()).filter(|j| j.input.ends_with("landscape/rock02_n.png"));
+    let sent: Vec<_> = sent
+        .map(|j| j.output.to_string_lossy().replace('\\', "/"))
+        .collect();
+    assert!(sent.len() == 1 && sent[0].ends_with(moved), "{sent:?}");
 }
 
 /// Audit 2026-10-14 finding 4: a packed output path equal to another job's output is a duplicate, not two jobs
