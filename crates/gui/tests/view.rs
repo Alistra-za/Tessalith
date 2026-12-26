@@ -159,3 +159,55 @@ fn a_normal_length_that_could_not_be_measured_shows_a_dash() {
     let r = readouts(&preview_out(0, vec![nan, nan]), 0);
     assert_eq!(find(&r, "Normal length error"), Some("—"));
 }
+
+/// Stepping to the smallest mips clamps the zoom at 64x; stepping back shows the picture as large as before.
+#[test]
+fn the_smallest_mips_and_back_keep_the_zoom() {
+    let size = |mip: usize| (2048u32 >> mip, 2048u32 >> mip);
+    let step = |v: &mut ViewState, to: usize| v.set_mip(to, size(v.mip), size(to));
+    let mut v = ViewState::default();
+    v.fit([500.0, 500.0], size(0));
+    let fitted = v.zoom;
+    // In one jump (the slider), and mip by mip (the keys).
+    step(&mut v, 11);
+    assert_eq!(v.zoom, 64.0, "premise: clamped");
+    step(&mut v, 0);
+    assert!((v.zoom - fitted).abs() < 1e-6, "{} vs {fitted}", v.zoom);
+    for to in (1..=11).chain((0..11).rev()) {
+        step(&mut v, to);
+    }
+    assert!((v.zoom - fitted).abs() < 1e-6, "{} vs {fitted}", v.zoom);
+    // The user's own zoom at the smallest mip is what counts from there on.
+    step(&mut v, 11);
+    v.zoom_at(0.5, [0.5, 0.5]);
+    step(&mut v, 10);
+    assert_eq!(v.zoom, 16.0);
+    // So is Fit, in a smaller pane.
+    step(&mut v, 11);
+    v.fit([32.0, 32.0], size(11));
+    step(&mut v, 10);
+    assert_eq!(v.zoom, 16.0);
+}
+
+/// The same through PageDown and PageUp's own path, on a chain that is not square.
+#[test]
+fn stepping_mips_with_the_keys_and_back_keeps_the_zoom() {
+    let mut out = preview_out(0, vec![]);
+    out.result.source.dims = (0..11)
+        .map(|i| (1024u32 >> i, (512u32 >> i).max(1)))
+        .collect();
+    out.result.levels = vec![vec![]; 11];
+    let mut m = sdc_gui::model::AppModel::new(
+        sdc_gui::settings::GuiSettings::default(),
+        None,
+        crate::support::session(),
+    );
+    m.preview.encoded = sdc_gui::model::preview::EncodedState::Done(std::sync::Arc::new(out));
+    m.view.fit([800.0, 800.0], (1024, 512));
+    let fitted = m.view.zoom;
+    for step in [1, -1] {
+        (0..10).for_each(|_| m.step_mip(step));
+    }
+    assert_eq!(m.view.mip, 0);
+    assert!((m.view.zoom - fitted).abs() < 1e-6, "{}", m.view.zoom);
+}

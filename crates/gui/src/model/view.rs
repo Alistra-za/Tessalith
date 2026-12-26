@@ -44,6 +44,8 @@ pub struct ViewState {
     pub mip: usize,
     /// Screen pixels per texel of the shown mip: 1.0 is 1:1.
     pub zoom: f32,
+    /// The zoom `set_mip` would have, where the range cut it: stepping back starts from it. None once the user zooms.
+    pub uncut_zoom: Option<f32>,
     /// The uv at the viewport centre.
     pub center: [f32; 2],
     /// Exposure in EV for HDR formats, applied as `2^EV` before the tone map; 0 on every texture change.
@@ -68,6 +70,7 @@ impl Default for ViewState {
             heatmap: false,
             mip: 0,
             zoom: 1.0,
+            uncut_zoom: None,
             center: [0.5, 0.5],
             exposure: 0.0,
             full_scale: FULL_SCALE_DEFAULT,
@@ -174,6 +177,9 @@ impl ViewState {
         for (c, cursor) in self.center.iter_mut().zip(cursor_uv) {
             *c = cursor + (*c - cursor) * f;
         }
+        if z != self.zoom {
+            self.uncut_zoom = None;
+        }
         self.zoom = z;
     }
 
@@ -194,6 +200,7 @@ impl ViewState {
         let z = (viewport[0] / (n * mip_size.0 as f32)).min(viewport[1] / (n * mip_size.1 as f32));
         if z.is_finite() && z > 0.0 {
             self.zoom = z.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+            self.uncut_zoom = None;
         }
         self.center = [0.5, 0.5];
     }
@@ -201,6 +208,7 @@ impl ViewState {
     /// One screen pixel per texel.
     pub fn one_to_one(&mut self) {
         self.zoom = 1.0;
+        self.uncut_zoom = None;
     }
 
     /// Keep `mip` within the previewed mips: `first` up to, not including, `end`.
@@ -211,9 +219,11 @@ impl ViewState {
     /// Switch to another mip, keeping the same part of the picture in view (the zoom is per texel of the shown mip).
     pub fn set_mip(&mut self, mip: usize, old_size: (u32, u32), new_size: (u32, u32)) {
         self.mip = mip;
-        let z = self.zoom * old_size.0 as f32 / new_size.0.max(1) as f32;
+        let from = self.uncut_zoom.unwrap_or(self.zoom);
+        let z = from * old_size.0 as f32 / new_size.0.max(1) as f32;
         if z.is_finite() && z > 0.0 {
             self.zoom = z.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+            self.uncut_zoom = (z != self.zoom).then_some(z);
         }
     }
 }
