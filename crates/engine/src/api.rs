@@ -4968,6 +4968,11 @@ impl Engine {
             }));
         }
         let mut rels: Vec<String> = vec![];
+        // A derived `_m` under the name on disk of its albedo, which policy reads under the alias alone (`key_stem`):
+        // enough for the event, not for the list below.
+        let mut disk_names: Vec<String> = vec![];
+        let derived_m =
+            |j: &ResolvedJob| (j.derive.as_ref()).is_some_and(|d| d.kind.suffix() == Some("m"));
         // No key to check (the usual plan, and every partial one): no match forms are built.
         if let (Some(root), false) = (&file_scopes.root, keys.is_empty()) {
             let rel_of_path = |p: &Path| -> Option<String> {
@@ -4996,7 +5001,11 @@ impl Engine {
                             // The output's file name too, in the first source's extension (`virtual_input_as`).
                             let ext = Path::new(&r).extension().and_then(|e| e.to_str());
                             // `KeyForms` takes the extension off: the bare stem would lose what follows a dot in it.
-                            rels.push(format!("{dir}{stem}.{}", ext.unwrap_or("png")));
+                            let names = match derived_m(j) {
+                                true => &mut disk_names,
+                                false => &mut rels,
+                            };
+                            names.push(format!("{dir}{stem}.{}", ext.unwrap_or("png")));
                         }
                     }
                     None => rels.extend(rel_of_path(&j.input)),
@@ -5030,17 +5039,23 @@ impl Engine {
             rels.extend(cancelled.iter().filter_map(|p| rel_of_path(p)));
         }
         // Every form a key can match, so each key is one lookup (DECISIONS AV3).
-        let matched: std::collections::HashSet<String> = rels
-            .iter()
-            .flat_map(|r| {
-                let KeyForms { full, stem } = KeyForms::of(r);
-                std::iter::once(full).chain(stem)
-            })
-            .collect();
+        let forms = |rels: Vec<String>| -> std::collections::HashSet<String> {
+            rels.iter()
+                .flat_map(|r| {
+                    let KeyForms { full, stem } = KeyForms::of(r);
+                    std::iter::once(full).chain(stem)
+                })
+                .collect()
+        };
+        let (matched, disk_names) = (forms(rels), forms(disk_names));
         let mut unmatched_keys: Vec<String> = vec![];
         for key in keys {
-            if !matched.contains(&key.to_lowercase()) {
-                unmatched_keys.push(key.clone());
+            let low = key.to_lowercase();
+            if matched.contains(&low) {
+                continue;
+            }
+            unmatched_keys.push(key.clone());
+            if !disk_names.contains(&low) {
                 rep.emit(
                     None,
                     None,
@@ -5060,8 +5075,6 @@ impl Engine {
         if !unmatched_keys.is_empty() {
             // A refused recipe's job has the output's name in `game_path` alone, and so has an `_m` of an aliased albedo,
             // so the check above misses them.
-            let derived_m =
-                |j: &ResolvedJob| (j.derive.as_ref()).is_some_and(|d| d.kind.suffix() == Some("m"));
             left_out.extend(
                 jobs.iter()
                     .filter_map(|j| {
