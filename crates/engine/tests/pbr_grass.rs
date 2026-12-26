@@ -267,6 +267,45 @@ fn pbr_grass_under_landscape_is_typed_pbr() {
     assert!(map_codes.is_empty(), "{map_codes:?}");
 }
 
+/// Without its `_n` the set has no complex-grass stack, and the CM plan says so; the Vanilla one makes all it should.
+#[test]
+fn a_set_without_a_normal_has_no_stack_and_a_note() {
+    use engine::derive::{DeriveMode, DeriveRequest};
+    let d = tempfile::tempdir().unwrap();
+    pbr_set(d.path(), BROWN);
+    let lost = |with_normal: bool, mode: DeriveMode| {
+        let normal = d.path().join("in/textures/plants/g_n.png");
+        if with_normal {
+            put(d.path(), "textures/plants/g_n.png", UNIT_BLUE);
+        } else {
+            let _ = std::fs::remove_file(normal);
+        }
+        let (cs, _) = plan(d.path(), Target::Cs, &[SET], &[], &[]);
+        let sets = engine::also::derive_sets(&cs, &Default::default()).0;
+        assert_eq!(sets[0].shader, Shader::PbrGrass, "premise");
+        let mut req = cs.request.clone();
+        req.target = Some(Target::Vanilla);
+        req.derive = Some(DeriveRequest {
+            mode,
+            params: Default::default(),
+            sets,
+            drop: vec![],
+            left_out: Default::default(),
+            scanned: false,
+        });
+        let rep = Reporter::new(Arc::new(NullSink), "pbr_grass");
+        let p = Engine::new()
+            .unwrap()
+            .plan(req, &rep, &CancelToken::default());
+        let notes = p.unwrap().lost_sets;
+        notes.into_iter().map(|n| (n.id, n.why)).collect::<Vec<_>>()
+    };
+    let why = "no _n, so the CM folder has no complex-grass texture";
+    assert_eq!(lost(false, DeriveMode::Cm), [(SET.into(), why.into())]);
+    assert_eq!(lost(false, DeriveMode::Vanilla), []);
+    assert_eq!(lost(true, DeriveMode::Cm), []);
+}
+
 /// Audit 08b-3: GRAS evidence is matched by the output name the NIF uses (`g.dds`), so a vocabulary-named albedo
 /// (`g_basecolor.png`) still makes the set PBR grass.
 #[test]

@@ -1,8 +1,9 @@
 //! `dump`: every field of every block (Note KC).
 use super::blocks::in_range;
-use super::files::collect;
+use super::files::one;
 use super::rows::{Done, DumpField, Row, Usage};
-use super::{guarded, named_files, Tally};
+use super::sources::Sources;
+use super::{guarded, Lookup, Tally};
 use engine::api::CancelToken;
 use nif::header::Header;
 use nif::schema::{self, read, Node, Value};
@@ -17,16 +18,16 @@ pub fn dump(
     file: &Path,
     block: Option<u32>,
     full: bool,
+    lookup: &Lookup,
     cancel: &CancelToken,
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
-    named_files(&[file])?;
-    collect(&[file.to_path_buf()], false)?;
-    let path = file.display().to_string();
+    let file = one(file, &Sources::new(lookup)?)?;
+    let path = file.path.display().to_string();
     let mut tally = Tally::default();
     tally.0.files = 1;
     let head = guarded(|| {
-        let b = std::fs::read(file).map_err(|e| e.to_string())?;
+        let b = file.read()?;
         let h = Header::parse(&b).map_err(|e| e.to_string())?;
         h.check_file_length(&b).map_err(|e| e.to_string())?;
         Ok((b, h))
@@ -41,7 +42,7 @@ pub fn dump(
         }
     };
     if let Some(n) = block {
-        in_range(file, &h, n)?;
+        in_range(&file.path, &h, n)?;
     }
     let max = if full { usize::MAX } else { FIRST };
     let one = block.map(|n| n as usize);

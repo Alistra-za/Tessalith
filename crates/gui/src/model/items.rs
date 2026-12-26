@@ -94,6 +94,9 @@ pub struct TextureItem {
     /// `analysis`; `None` wherever `analysis` is, and for a derived job.
     pub source: Option<engine::image::SourceInfo>,
     pub changed_on_disk: bool,
+    /// The files, with the stamps the plan took, of the jobs whose items have this one's key and so aren't listed: two
+    /// packed outputs can share one.
+    pub other_sources: Vec<(PathBuf, Option<SourceStamp>)>,
     /// The file's stamp when it was listed. Only DDS inputs carry one: the engine plans no job for them, so
     /// nothing else records what they looked like; an item with a job is checked against the job's stamps.
     pub stamp: Option<SourceStamp>,
@@ -130,6 +133,7 @@ impl TextureItem {
             source_normal: None,
             source: None,
             changed_on_disk: false,
+            other_sources: vec![],
             stamp: None,
             helper: None,
             waiting: false,
@@ -566,13 +570,24 @@ impl PlanView {
         // set: a failed recipe whose first source is another set's helper must not be dropped for the helper (Note NW5). The
         // same for a refused one, whose job has its first source as input: by its output too, since two of a set can have one
         // first source (Note PY7).
-        let mut seen = std::collections::BTreeSet::new();
-        items.retain(|i| {
+        let mut seen = BTreeMap::new();
+        let mut kept: Vec<TextureItem> = Vec::with_capacity(items.len());
+        for i in items {
             let failed = matches!(i.status, ItemStatus::Failed(_) | ItemStatus::Error(_));
             let set = failed.then(|| i.set_key.clone());
             let refused = i.job.as_ref().is_some_and(|j| refused_name(j).is_some());
-            seen.insert((i.key.clone(), set, refused.then(|| i.job_key.clone())))
-        });
+            let at = seen
+                .entry((i.key.clone(), set, refused.then(|| i.job_key.clone())))
+                .or_insert(kept.len());
+            match kept.get_mut(*at) {
+                Some(first) => {
+                    let sources = super::job_sources(&i).map(|(p, s)| (p.to_path_buf(), s));
+                    first.other_sources.extend(sources);
+                }
+                None => kept.push(i),
+            }
+        }
+        let mut items = kept;
         items.sort_by_cached_key(|i| {
             #[cfg(feature = "test-hooks")]
             super::hot(super::Hot::SortKeys);

@@ -250,6 +250,13 @@ impl Messages {
         self.queue.retain(stays);
     }
 
+    /// Takes the crash restore's toast off the screen and out of the queue: the load it was for is over.
+    pub(super) fn crash_restore_gone(&mut self) {
+        let stays = |t: &Toast| t.action != Some(ToastAction::UndoCrashRestore);
+        self.shown.retain(stays);
+        self.queue.retain(stays);
+    }
+
     pub fn toasts(&self) -> &[Toast] {
         &self.shown
     }

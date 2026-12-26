@@ -8,27 +8,31 @@ mod read;
 mod render;
 pub mod rows;
 mod set;
+mod sources;
 
 pub use blocks::{copy, remove};
 pub use dump::dump;
 use engine::api::CancelToken;
-use files::collect;
+use files::{collect, one, Input};
 use nif::edit::validate::validate;
 use nif::model::read_model;
 pub use out::WriteTo;
 pub use render::{render, RenderRequest};
 use rows::{Done, Row, SetState, Usage};
 pub use set::{set, SetRequest};
+pub use sources::Lookup;
+use sources::Sources;
 use std::path::{Path, PathBuf};
 
 /// One [`Row::Info`] per file.
 pub fn info(
     inputs: &[PathBuf],
     recursive: bool,
+    lookup: &Lookup,
     cancel: &CancelToken,
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
-    each(inputs, recursive, cancel, row, |path, b| {
+    each(inputs, recursive, lookup, cancel, row, |path, b| {
         Ok(Row::Info(Box::new(read::info(path, b)?)))
     })
 }
@@ -38,11 +42,12 @@ pub fn info(
 pub fn check(
     inputs: &[PathBuf],
     recursive: bool,
+    lookup: &Lookup,
     cancel: &CancelToken,
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
     let mut errors = false;
-    let mut done = each(inputs, recursive, cancel, row, |path, b| {
+    let mut done = each(inputs, recursive, lookup, cancel, row, |path, b| {
         let m = read_model(b).map_err(|e| e.to_string())?;
         let findings = read::findings(b, &m, &validate(&m, None));
         errors |= findings.iter().any(|f| f.error);
@@ -55,18 +60,23 @@ pub fn check(
 }
 
 /// One [`Row::Diff`]. Differences are no failure.
-pub fn diff(old: &Path, new: &Path, row: &mut dyn FnMut(Row)) -> Result<Done, Usage> {
-    named_files(&[old, new])?;
-    collect(&[old.to_path_buf(), new.to_path_buf()], false)?;
-    let shown = |p: &Path| p.display().to_string();
-    let read = |p: &Path| {
-        let b = std::fs::read(p).map_err(|e| e.to_string())?;
+pub fn diff(
+    old: &Path,
+    new: &Path,
+    lookup: &Lookup,
+    row: &mut dyn FnMut(Row),
+) -> Result<Done, Usage> {
+    let sources = Sources::new(lookup)?;
+    let (old, new) = (&one(old, &sources)?, &one(new, &sources)?);
+    let shown = |f: &Input| f.path.display().to_string();
+    let read = |f: &Input| {
+        let b = f.read()?;
         // Read alone first, so that a file that fails is the one named.
         guarded(|| read_model(&b).map_err(|e| e.to_string()))?;
         Ok(b)
     };
-    let failed = |p: &Path, why: String| Row::Failed {
-        path: shown(p),
+    let failed = |f: &Input, why: String| Row::Failed {
+        path: shown(f),
         why,
     };
     let out = match (read(old), read(new)) {
@@ -88,14 +98,6 @@ pub fn diff(old: &Path, new: &Path, row: &mut dyn FnMut(Row)) -> Result<Done, Us
 fn nodes(h: &nif::header::Header) -> impl Iterator<Item = u32> + '_ {
     let node = |i: &usize| nif::schema::is_a(h.kind(*i), "NiNode");
     (0..h.sizes.len()).filter(node).map(|i| i as u32)
-}
-
-/// For a command that takes files alone.
-fn named_files(paths: &[&Path]) -> Result<(), Usage> {
-    match paths.iter().find(|p| p.is_dir()) {
-        Some(dir) => out::usage(format!("{}: a folder; name a .nif file", dir.display())),
-        None => Ok(()),
-    }
 }
 
 struct Tally(Done);
@@ -155,11 +157,12 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 fn each(
     inputs: &[PathBuf],
     recursive: bool,
+    lookup: &Lookup,
     cancel: &CancelToken,
     row: &mut dyn FnMut(Row),
     mut f: impl FnMut(String, &[u8]) -> Result<Row, String>,
 ) -> Result<Done, Usage> {
-    let (files, failed) = collect(inputs, recursive)?;
+    let (files, failed) = collect(inputs, recursive, &Sources::new(lookup)?)?;
     let mut tally = Tally::default();
     for r in failed {
         tally.count(&r);
@@ -171,11 +174,8 @@ fn each(
             break;
         }
         let path = file.path.display().to_string();
-        let r = guarded(|| {
-            let b = std::fs::read(&file.path).map_err(|e| e.to_string())?;
-            f(path.clone(), &b)
-        })
-        .unwrap_or_else(|why| Row::Failed { path, why });
+        let r = guarded(|| f(path.clone(), &file.read()?))
+            .unwrap_or_else(|why| Row::Failed { path, why });
         tally.0.files += 1;
         tally.count(&r);
         row(r);

@@ -54,6 +54,9 @@ pub fn cycle_end(freq: f32, phase: f32, start: f32, stop: f32, flags: u16) -> f3
     if freq == 0.0 || span <= 0.0 {
         return 0.0;
     }
+    if !span.is_finite() {
+        return span;
+    }
     match (flags >> 1) & 3 {
         1 => 2.0 * span / freq.abs(),
         2 | 3 if freq > 0.0 => (stop - phase) / freq,

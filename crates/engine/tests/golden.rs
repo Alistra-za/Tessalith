@@ -2766,6 +2766,30 @@ fn no_mip_textures_are_written_at_their_own_size() {
     assert_eq!((f.width, f.height, f.mip_count), (1000, 600, 1));
 }
 
+/// Note RM1: Direct3D 11 loads a block-compressed texture only when both sides of its first mip are multiples of 4.
+#[test]
+fn a_no_mip_bc7_with_an_odd_size_is_written_at_a_multiple_of_4() {
+    let d = tempfile::tempdir().unwrap();
+    put(
+        d.path(),
+        "textures/interface/odd_sky.png",
+        rgb_wh(1002, 602),
+    );
+    let out = "textures/interface/odd_sky.dds";
+    let o = convert(d.path(), Target::Cs, &[], &[]);
+    assert_eq!(o.summary.converted, 1, "{:?}", warnings(&o));
+    let f = dds(d.path(), out);
+    assert_eq!((f.width, f.height, f.mip_count), (1004, 604, 1));
+    let w = warning_of(&o, "odd_sky.png", Code::DimResized);
+    assert_eq!(w.message, "1002x602 → 1004x604");
+    let w = warning_of(&o, "odd_sky.png", Code::DimNpot);
+    assert_eq!(w.message, "1004x604 is not a power of two");
+    let o = convert(d.path(), Target::Cs, &["format=rgba8"], &[]);
+    assert_eq!(o.summary.converted, 1, "{:?}", warnings(&o));
+    let f = dds(d.path(), out);
+    assert_eq!((f.width, f.height, f.mip_count), (1002, 602, 1));
+}
+
 /// S-mips-3 (M6 exit): Kaiser changes the RGB of mips >= 1 of an sRGB colour map and leaves mip 0 and the
 /// box-filtered data alpha alone. Unscoped sets on a one-file batch; ruling M2: `alpha.policy = data` in both runs,
 /// else the varying alpha leaves the file unresolved.

@@ -130,11 +130,17 @@ fn vanilla_paths_fold_the_pbr_folder_below_textures() {
         vanilla_rel(Path::new("pbr/arm/steel.png"), gp),
         PathBuf::from("arm/steel.png")
     );
+    // Only the folder below its own `textures/`, whatever lies as deep as the source's.
+    assert_eq!(
+        vanilla_rel(Path::new("textures/pbr/kit/pbr/arm/iron.dds"), gp),
+        PathBuf::from("textures/kit/pbr/arm/iron.dds")
+    );
     // Not directly below `textures/`, or no `textures/`: nothing folds.
     for (rel, gp) in [
         ("textures/arm/pbr/steel.png", "textures/arm/pbr/steel.png"),
         ("pbr/steel.png", "pbr/steel.png"),
         ("textures/pbr.png", "textures/pbr.png"),
+        ("textures/kit/pbr/arm/iron.dds", gp),
     ] {
         assert_eq!(vanilla_rel(Path::new(rel), gp), PathBuf::from(rel));
     }
@@ -1025,6 +1031,184 @@ fn a_derived_set_with_a_shared_map_keeps_its_own_key() {
     }
 }
 
+/// A specular lent by a PBR set to a set that isn't one: that set's packed `_m` stays, whether the lender is derived or
+/// left out, and the specular ends once. The lender's own packed jobs go.
+#[test]
+fn a_helper_lent_by_a_pbr_set_leaves_the_other_sets_pack_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let inp = d.path().join("in");
+    for f in [
+        "arm/steel",
+        "arm/steel_roughness",
+        "arm/steel_metallic",
+        "arm/steel_specular",
+        "misc/trim",
+    ] {
+        let at = inp.join(format!("textures/{f}.png"));
+        png(&at, 16, 16, [120, 120, 120, 255]);
+    }
+    for f in ["arm/steel_n", "misc/trim_n"] {
+        let at = inp.join(format!("textures/{f}.png"));
+        png(&at, 16, 16, [128, 128, 255, 255]);
+    }
+    let share = engine::sets::SetEdit::Share {
+        file: "textures/arm/steel_specular.png".into(),
+        to: "textures/misc/trim".into(),
+    };
+    for left_out in [false, true] {
+        let out = d.path().join(format!("out-{left_out}"));
+        let tweak = |r: &mut BatchRequest, d: Option<&mut DeriveRequest>| {
+            r.set_edits = vec![share.clone()];
+            let Some(d) = d.filter(|_| left_out) else {
+                return;
+            };
+            let s = d.sets.remove(0);
+            d.drop = s.members;
+            d.left_out.ids = [s.id].into();
+        };
+        let (p, _) = cs_then(DeriveMode::Vanilla, &inp, &out, tweak);
+        let packs: Vec<String> = (p.jobs.iter())
+            .filter(|j| j.pack.is_some())
+            .map(|j| slash(j.output.strip_prefix(&p.request.output_root).unwrap()))
+            .collect();
+        assert_eq!(packs, ["textures/misc/trim_m.dds"], "left out: {left_out}");
+        let (_, ev) = plan_and_run(DeriveMode::Vanilla, &inp, &out, tweak);
+        // The `trim_m.dds` it is packed into is done under its path too: that is the output's end.
+        let ends = ev.iter().filter(|e| {
+            let of = |p: &String| p.ends_with("/steel_specular.png");
+            e.path.as_ref().is_some_and(of) && matches!(e.kind, EventKind::FileSkipped { .. })
+        });
+        assert_eq!(ends.count(), 1, "left out: {left_out}");
+    }
+}
+
+/// The derived `_m` is named after the set's outputs, as the diffuse and the `_n` beside it, and not after the source.
+#[test]
+fn a_derived_m_has_the_name_of_the_sets_outputs() {
+    for mode in [DeriveMode::Vanilla, DeriveMode::Cm] {
+        for albedo in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let inputs = d.path().join("in");
+            let metal = Some([128, 255, 255, 255]);
+            steel(&inputs, "textures/pbr/arm", metal, false);
+            if !albedo {
+                std::fs::remove_file(inputs.join("textures/pbr/arm/steel.png")).unwrap();
+            }
+            let (p, _) = cs_then(mode, &inputs, d.path(), |r, d| {
+                for tail in ["", "_n", "_rmaos"] {
+                    let at = |name: &str, ext: &str| format!("textures/pbr/arm/{name}{tail}.{ext}");
+                    let key = engine::sets::OutputKey::File(at("steel", "png"));
+                    r.output_paths.insert(key, at("iron", "dds").into());
+                }
+                r.mesh_shaders = [("textures/arm/iron".into(), vec![Shader::Envmap])].into();
+                if let Some(d) = d {
+                    d.scanned = true;
+                }
+            });
+            let m: Vec<String> = (p.jobs.iter())
+                .filter(|j| j.profile.subtype.txst_slot() == Some(6))
+                .map(|j| slash(j.output.strip_prefix(&p.request.output_root).unwrap()))
+                .collect();
+            assert_eq!(m, ["textures/arm/iron_m.dds"], "{mode:?}, albedo {albedo}");
+        }
+    }
+}
+
+/// The environment `_m` asks for the mesh of the file the Vanilla folder gets, not for one in the source's folder.
+#[test]
+fn the_environment_vote_is_the_one_at_the_outputs_place() {
+    for (voted, albedo, m) in [
+        ("textures/armor/iron", true, true),
+        ("textures/armor/iron", false, true),
+        ("textures/raw/iron", true, false),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let inputs = d.path().join("in");
+        steel(&inputs, "textures/raw", Some([128, 255, 255, 255]), false);
+        if !albedo {
+            std::fs::remove_file(inputs.join("textures/raw/steel.png")).unwrap();
+        }
+        let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), |r, d| {
+            for tail in ["", "_n", "_rmaos"] {
+                let key = engine::sets::OutputKey::File(format!("textures/raw/steel{tail}.png"));
+                let at = format!("textures/pbr/armor/iron{tail}.dds");
+                r.output_paths.insert(key, at.into());
+            }
+            let shader = Shader::Pbr;
+            r.set_shaders.insert("textures/raw/steel".into(), shader);
+            r.mesh_shaders = [(voted.into(), vec![Shader::Envmap])].into();
+            if let Some(d) = d {
+                d.scanned = true;
+            }
+        });
+        let made = out_job(&p, "textures/armor/iron_m.dds").is_some();
+        assert_eq!(made, m, "{voted}, albedo {albedo}");
+    }
+}
+
+/// A set whose base name ends like an exporter's suffix keeps it whole in the `_m`.
+#[test]
+fn a_derived_m_loses_only_the_suffix_of_its_own_source() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    let at = |tail: &str| inputs.join(format!("textures/pbr/arm/iron_metal{tail}.png"));
+    png(&at("_basecolor"), 16, 16, [200, 200, 200, 255]);
+    png(&at("_n"), 16, 16, [128, 128, 255, 255]);
+    png(&at("_rmaos"), 16, 16, [128, 255, 255, 255]);
+    for no_albedo in [false, true] {
+        let (p, _) = cs_then(DeriveMode::Cm, &inputs, d.path(), |_, d| {
+            if let Some(d) = d.filter(|_| no_albedo) {
+                d.sets[0].albedo = None;
+            }
+        });
+        let made: Vec<String> = (p.jobs.iter())
+            .map(|j| slash(j.output.strip_prefix(&p.request.output_root).unwrap()))
+            .collect();
+        assert_eq!(
+            made,
+            ["textures/arm/iron_metal_m.dds"],
+            "no albedo {no_albedo}"
+        );
+    }
+}
+
+/// Explicit paths under `textures/pbr` whose sources are elsewhere lose that folder as mirrored ones do. A texture that is
+/// at the place already is kept, and the set says what it could not write.
+#[test]
+fn an_explicit_path_under_pbr_is_folded_wherever_its_source_is() {
+    for taken in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let inputs = d.path().join("in");
+        steel(&inputs, "textures/raw", Some([128, 0, 255, 255]), false);
+        if taken {
+            let plain = inputs.join("textures/arm/iron.png");
+            png(&plain, 16, 16, [90, 90, 90, 255]);
+        }
+        let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), |r, _| {
+            for tail in ["", "_n", "_rmaos"] {
+                let key = engine::sets::OutputKey::File(format!("textures/raw/steel{tail}.png"));
+                let at = format!("textures/pbr/arm/iron{tail}.dds");
+                r.output_paths.insert(key, at.into());
+            }
+            let shader = Shader::Pbr;
+            r.set_shaders.insert("textures/raw/steel".into(), shader);
+        });
+        let n = out_job(&p, "textures/arm/iron_n.dds").expect("the `_n`");
+        assert!(n.derive.is_some(), "taken: {taken}");
+        let at = |j: &&ResolvedJob| slash(&j.output).ends_with("/textures/arm/iron.dds");
+        let there: Vec<_> = p.jobs.iter().filter(at).collect();
+        let ready: Vec<_> = (there.iter())
+            .filter(|j| !matches!(j.status, JobStatus::Error { .. }))
+            .collect();
+        assert_eq!(ready.len(), 1, "taken: {taken}");
+        assert_eq!(ready[0].derive.is_none(), taken);
+        // A refusal is keyed by the member's own path.
+        let own = out_job(&p, "textures/pbr/arm/iron.dds");
+        let refused = own.is_some_and(|j| has(j, Code::DerivePathConflict));
+        assert_eq!((own.is_some(), refused), (taken, taken));
+    }
+}
+
 /// Review M1: DERIVE-NO-ALBEDO is a note on the `_n` under Vanilla, only with a CM diffuse under CM, and a skip
 /// for a set with no albedo and no `_n`.
 #[test]
@@ -1627,6 +1811,53 @@ fn a_landscape_height_becomes_the_vanilla_p() {
         .is_none_or(|pk| pk.kind != RecipeKind::Parallax)));
 }
 
+/// A height two landscapes share gives each its own `_p` in the Vanilla folder. One that is left out, or that can't be
+/// derived, gets none, and the other keeps its own.
+#[test]
+fn a_shared_height_makes_a_p_only_for_the_sets_that_are_derived() {
+    let share = engine::sets::SetEdit::Share {
+        file: "textures/landscape/dirt_height.png".into(),
+        to: "textures/landscape/mud".into(),
+    };
+    for (left_out, unmade, want) in [
+        (None, None, vec!["dirt_p", "mud_p"]),
+        (Some("mud"), None, vec!["dirt_p"]),
+        (Some("dirt"), None, vec!["mud_p"]),
+        (None, Some("mud"), vec!["dirt_p"]),
+        (None, Some("dirt"), vec!["mud_p"]),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let inputs = d.path().join("in");
+        for base in ["dirt", "mud"] {
+            landscape(&inputs, base, false);
+        }
+        let at = |name: &str| inputs.join(format!("textures/landscape/{name}.png"));
+        png(&at("dirt_height"), 16, 16, [100, 100, 100, 255]);
+        if let Some(set) = unmade {
+            // Another shape than the set's other maps.
+            png(&at(&format!("{set}_rmaos")), 32, 16, [204, 255, 128, 255]);
+        }
+        let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), |r, d| {
+            r.set_edits = vec![share.clone()];
+            let (Some(d), Some(set)) = (d, left_out) else {
+                return;
+            };
+            let i = (d.sets.iter())
+                .position(|s| s.id.ends_with(set))
+                .expect("the set");
+            let s = d.sets.remove(i);
+            d.drop = s.members;
+            d.left_out.ids = [s.id].into();
+        });
+        let mut made: Vec<String> = (p.jobs.iter())
+            .filter(|j| j.pack.is_some() && matches!(j.status, JobStatus::Ready))
+            .map(|j| j.output.file_stem().unwrap().to_string_lossy().into_owned())
+            .collect();
+        made.sort();
+        assert_eq!(made, want, "left out {left_out:?}, not derived {unmade:?}");
+    }
+}
+
 /// Final review M4a: a no-albedo PBR landscape set under `textures/pbr/` keeps its `_p` (O6), and that `_p` gets no
 /// misleading `DERIVE-NOT-CONVERTED`: its kept job ends it.
 #[test]
@@ -2031,6 +2262,55 @@ fn a_tag_aimed_at_the_vanilla_output_alone_keeps_its_diagnostic() {
         diffuse.warnings
     );
     assert!(has(diffuse, Code::CfgInvalid), "{:?}", diffuse.warnings);
+}
+
+/// The same tag in a real Also export: the Vanilla diffuse fails and isn't written, its `_n` and the PBR files are.
+#[test]
+fn a_tag_aimed_at_the_vanilla_output_alone_writes_no_vanilla_file() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in/Mod");
+    steel(&inputs, "textures/pbr/arm", Some([128, 0, 255, 255]), false);
+    steel_albedo_16(&inputs);
+    let toml = "[export]\nalso = [\"vanilla\"]\n[files.\"textures/pbr/arm/steel.png\"]\nformat = \"bc6h_uf16\"\ncolor.tag = \"n/a\"\n";
+    std::fs::write(inputs.join("sdc.toml"), toml).unwrap();
+    let out = d.path().join("out");
+    let mut req = request(&inputs, &out, Target::Cs);
+    req.overrides = vec![parse_set("file:textures/arm/steel.png.color.tag=n/a").unwrap()];
+    let e = Engine::new().unwrap();
+    let spec = engine::also::AlsoSpec {
+        cfg: e.check(req.clone()).unwrap().export(),
+        location: out.clone(),
+        scanned: false,
+        pbr_only: Default::default(),
+    };
+    let sink = Arc::new(VecSink::default());
+    let cache = AnalysisCache::default();
+    let s = engine::also::run_also(
+        &e,
+        &cache,
+        req,
+        &spec,
+        sink.clone(),
+        &CancelToken::default(),
+    );
+    let s = s.unwrap();
+    let all = s.combined();
+    assert_eq!((all.failed, s.error), (1, None), "{:?}", all.unmade);
+    let key = "Mod Vanilla/textures/arm/steel.dds";
+    let said = sink.take().iter().any(|e| {
+        e.job
+            .as_deref()
+            .is_some_and(|j| j.eq_ignore_ascii_case(key))
+            && matches!(&e.kind, EventKind::Warning(w) if w.code == Code::CfgInvalid)
+    });
+    assert!(said, "CFG-INVALID on {key}");
+    assert!(!out.join(key).exists());
+    for written in [
+        "Mod Vanilla/textures/arm/steel_n.dds",
+        "Mod PBR/textures/pbr/arm/steel.dds",
+    ] {
+        assert!(out.join(written).is_file(), "{written}");
+    }
 }
 
 /// Note NR5 (Q7): a derived `landscape_diffuse` is never blocked by an inherited value. IP2 decides the drop while it

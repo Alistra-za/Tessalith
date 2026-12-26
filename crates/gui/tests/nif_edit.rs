@@ -11644,6 +11644,39 @@ fn a_clip_with_invalid_times_puts_everything_back() {
     assert_eq!(sent_places(&cmds), [vec![]]);
 }
 
+/// A material goes back too, also when no node moves.
+#[test]
+fn a_clip_with_invalid_times_puts_the_material_back() {
+    let mut b = with_idle_clip("Glow");
+    let (seq, end) = {
+        let h = nif::header::Header::parse(&b).unwrap();
+        let seq = (0..h.sizes.len()).find(|i| h.kind(*i) == b"NiControllerSequence");
+        let seq = seq.unwrap();
+        // The stop, before its manager, root name and note count.
+        (seq as u32, h.offsets[seq] + h.sizes[seq] as usize - 10)
+    };
+    assert_eq!(b[end - 4..end], 1f32.to_le_bytes());
+    b[end - 4..end].copy_from_slice(&f32::INFINITY.to_le_bytes());
+    let (_d, mut m, cmds) = session_on(&b);
+    let shape = lit_shape(m.edit.as_ref().unwrap()).0;
+    let stored = m.edit.as_ref().unwrap().materials();
+    let stored = stored.iter().find(|(id, _)| id.0 == shape).unwrap();
+    let stored = stored.1.params.emissive_color;
+    let last = |m: &mut MeshesModel| {
+        m.tick_anim(0.0);
+        let sent = cmds.try_iter().filter_map(|c| match c {
+            V3Cmd::SetMaterial { material, .. } => Some(material.params.emissive_color),
+            _ => None,
+        });
+        sent.last()
+    };
+    assert_eq!(last(&mut m), Some(IDLE_FIRST), "held in Free chains");
+    m.edit_with(|e| e.set_playing(Playing::Clip(seq)));
+    assert_eq!(last(&mut m), Some(stored));
+    assert_eq!(last(&mut m), None);
+    assert!(m.edit.as_ref().unwrap().anim_invalid());
+}
+
 /// The controls under the 3D view drive the clock.
 #[test]
 fn play_and_pause_buttons_drive_the_clock() {

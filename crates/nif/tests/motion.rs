@@ -181,6 +181,8 @@ fn a_controller_ends_where_it_has_shown_everything() {
     assert_eq!(of(0x4C, 1.0, 2.0).1.stop, 1.5, "phase and speed");
     assert_eq!(of(0x4C, 9.0, 1.0).1.stop, 0.0, "over before it starts");
     assert_eq!(of(0x48, 0.0, 2.0).1.stop, 1.0, "a loop");
+    let end = |start| nif::anim::cycle_end(1.0, 0.0, start, 1.0, 0x4C);
+    assert!(!end(f32::NAN).is_finite() && !end(f32::MIN - f32::MAX).is_finite());
     assert_eq!(of(0x4A, 0.0, 1.0).1.stop, 4.0, "there and back");
 }
 
