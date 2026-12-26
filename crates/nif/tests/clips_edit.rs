@@ -250,6 +250,37 @@ fn what_is_not_named_stays() {
     assert_eq!((after.y, after.z), (before.y, before.z));
 }
 
+/// An axis with a fault of its own doesn't stop a change to another.
+#[test]
+fn an_axis_that_equals_the_file_is_not_looked_at() {
+    let falls = Some(TransformKeys {
+        rotation: Turn::Xyz([
+            group(1, &[(1.0, 0.5), (0.5, 0.0)]),
+            KeyGroup::default(),
+            group(1, &[(0.0, 0.0), (1.0, 1.0)]),
+        ]),
+        translation: KeyGroup::default(),
+        scale: KeyGroup::default(),
+    });
+    let b = moving(&[("Open", one("Door", ALONE, falls))]);
+    let mut f = export_of(&b);
+    let Some(Some(r)) = &mut f.clips[0].tracks[0].rotation else {
+        panic!()
+    };
+    r.z = Some(axis(2.0, 1.5));
+    assert_eq!(export_of(&done(&b, f.clips.clone()).bytes), f);
+}
+
+/// Alduin and 104 other files of the game have clips for materials alone, and no flag.
+#[test]
+fn clips_for_materials_need_no_animated_flag() {
+    let b = scenes::door(&["Vanish"], false);
+    let said = nif::edit::clips::check(&header(&b), &b, &read_model(&b).unwrap());
+    let said: Vec<_> = said.into_iter().map(|w| w.text).collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said.iter().all(|t| t.contains("text key")), "{said:?}");
+}
+
 #[test]
 fn new_keys_change_one_block() {
     let b = sliding();

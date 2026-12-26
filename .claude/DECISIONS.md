@@ -19,7 +19,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX, NB, NF, NC, LY, NH, LP, NG, NI, NK, NO, NQ, NR, NS, NU, NW, NX, PP, PQ, PR, PT, PU, PV, RB, RC, RG
 - Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV, NB, NC, LY, NH, LP, NG, NI, NK, NM, NL, IP, NN, NO, NP, IR, NQ, NR, NS, NU, NW, NY, NZ, PB, PC, PE, PO, PP, PQ, PR, PS, PU, PX, RC, RE, RL, RM
 - Exports (PGPatcher, CS PBR, CM, XPMF, Also): P, V, AA, AB, AC, AD, AF, AG, AN, AT, BO, BR, BV, BY, CN, CO, CV, GE, GI, FM, FN, FO, FP, FT, FW, FV, HB, GV, GW, HL, HQ, HF, HJ, HT, HS, JH, JI, JN, JR, JS, JY, LB, LJ, NA, LY, NK, IO, NR, NS, NW, NX, PB, PC, PP, PQ, IZ, PT, PX, PW, PZ, RG, RL
-- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW
+- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW, KV
 - GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC, LY, NH, LP, NK, NP, NR, NS, NU, NW, NX, NZ, PA, PB, PJ, PM, PN, PP, PQ, PR, PT, PU, PX, PW, RD, PY, RC, PZ, RE, RJ, RH, RI, RF, RG, KI, RL, RA
 - GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM, PN, PP, PQ, IZ, PS, PU, PV, RB, PY, RC, PZ, RJ, RH, RG
 - GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN, IY, KB, KC, KD, PV, RB, KE, KF, KG, KH, KM, KN, KO, KU
@@ -30,7 +30,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, IW, PH, IX, IY, PO
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG
-- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW
+- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW, KV
 - render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KU, KW
 - pgpsim: AU, CM, GE, IG, IO, IX
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN
@@ -4445,3 +4445,28 @@ The owner asked for collision making on 2026-12-25 and approved the plans. The d
 - **KW9 Export this NIF waits while `sdc-project.toml` can't be used,** as while `sdc.toml` can't (Note PV): the file may name the export folder. Asked for by the main team beside their stop of the texture exports.
 - Left out: triggers and water, ragdolls and constraints, collision for skinned bodies, automatic convex parts. Collision from a whole mesh is the next step.
 - Tests: `nif` tests `collision`, `collision_build` and `collision::fit`, with `real_collision_is_read` and `real_meshes_get_shapes` (ignored, `SDC_MESHES`): 14,408 bodies and 185 triggers are read, and about 14,500 meshes get each kind of shape and can be read again. `render3d` tests `collision` and `places`; `render_nif::collision_*`, `render_nif::a_file_without_collision_says_so`, `nif_collision::*`, `nif_edit::collision_is_shown_where_nothing_else_is`, `nif_edit::a_broken_project_file_holds_back_the_nif`.
+
+## Note KV - NIF commands: clips as text, and back (owner, 2026-12-26)
+
+The owner asked for clips that open and close doors, by commands and not in the app, and approved the plans. The details are agent rulings; the numbers come from the 1,274 vanilla meshes with clips. Nothing made here was tried in the game yet. Functions like the other NIF commands, called by nothing yet.
+
+- **KV1 `clips` writes each NIF's clips to `<name>.clips.json`** (`nif::clipfile`, format `tessalith-clips-1`): seconds, NIF units, and a rotation in the form the file has. Three axes are in degrees, because quaternions would lose turns of more than 180°; quaternions are `w x y z`. A number that no text has is written as its bits, `"0xffc00000"`. A file without clips gets no text.
+
+```json
+{"format": "tessalith-clips-1", "clips": [
+  {"name": "Open", "start": 0, "stop": 1, "cycle": "clamp",
+   "text_keys": [[0, "start"], [0.00001, "Sound: DRSWoodSingleLight01Open"], [1, "end"]],
+   "tracks": [
+    {"node": "Door01", "translation": null, "scale": {"hold": 1},
+     "rotation": {"z": {"type": "linear", "keys": [{"t": 0, "v": 0}, {"t": 1, "v": 90}]}}}],
+   "other_tracks": 0}]}
+```
+
+- **KV2 The way back (`set_clips`) changes what the text names; the rest stays.** `null` = the clip leaves the channel alone; `hold` = a fixed value; a field that isn't there = as the file has it. The n-th clip of a name in the text is the n-th in the file, and so are tracks. `"remove": true` takes a clip or a track out. `other_tracks` counts those for materials, visibility and emitters, and says nothing on the way back.
+- **KV3 What equals the file's own export is neither looked at nor written,** so an export given back changes no byte, and nothing is refused that the file had already. In the rest these are refused, with the clip, node and time: times that don't rise or lie outside the clip, a quadratic key without its tangents, a tbc key without its numbers, a number no node can have, a quaternion of four zeros, a held axis, an unknown word. For a new track also: no such node, one whose name the file has twice in any case, a shape (none of the game's clips moves one; the error names `node --holds`). LE files are refused.
+- **KV4 A new clip needs `stop` and a track.** It gets what the game's files have: a manager on the root with target list and name palette, `start` and `end` as text keys, the Animated flag. An old controller of the root goes behind the target list. A node that gets a track gets flag 0x80 (5,080 of 5,082 moved vanilla nodes have it); it isn't taken away again. An axis of a new rotation that isn't given keeps the angle the node has (the game turns by Rz x Ry x Rx).
+- **KV5 Shared keys are copied first,** so no other clip changes. Without its last clip the manager goes too, because the game crashes on an empty one. Blocks that nothing uses any more go; those that nothing used before stay.
+- **KV6 Told:** a body that stands still on a node that moves now (it names `collision --use animated`), a node that one clip moves and another doesn't, material tracks that go with a clip, a behaviour file that may play a removed clip, keys outside of a changed range.
+- **KV7 `check` warns** about a clip without `start` or `end`, a track whose node isn't in the file, a moved node that the target list or the name palette lacks, and clips that move nodes without the Animated flag. In the game's files these fire 3 times, in 2 files.
+- Left out: tracks for materials, visibility and emitters (the app edits those of materials), paths, look-at and B-splines, blending, KF and behaviour files. A clip of bones that a behaviour file moves is no NIF clip.
+- Tests: `nif` tests `clipfile` (needs the feature `serde`) and `clips_edit`; `nif_clips::*`. Ignored, with `SDC_MESHES`: all 4,758 vanilla clips come back from the text bit for bit; the first clip of 855 meshes was made again under another name and moves every node as the original does, and taking it out leaves the clips as they were; 5 can't be made again (a node name that is there twice, numbers that are none), 413 have only other tracks, and one is for LE.
