@@ -1,6 +1,7 @@
 //! `set`: scripted edits of many NIFs into another folder. No input is ever written, and a file is changed whole or
 //! not at all.
 use super::blocks::{in_range, twice};
+use super::export::import;
 use super::files::{collect, one as one_file, Input};
 use super::out::{kept, no_clash, real_output, usage, write, WriteTo};
 use super::rows::{BlockRow, Done, Finding, Row, SetState, Usage};
@@ -35,6 +36,8 @@ pub struct SetRequest {
     pub block: Option<u32>,
     /// `name=value`, run in this order.
     pub assignments: Vec<String>,
+    /// An npz with vertex colours or eye data for one file, in place of assignments (Note KR).
+    pub npz: Option<PathBuf>,
     pub dry_run: bool,
     /// Replace files that are at the output already.
     pub overwrite: bool,
@@ -48,17 +51,19 @@ pub fn set(
     cancel: &CancelToken,
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
-    if req.assignments.is_empty() {
+    if req.assignments.is_empty() && req.npz.is_none() {
         return usage("nothing to set: give at least one name=value".into());
     }
     let what = match req.block {
+        _ if req.npz.is_some() => Change::Npz(npz(req)?),
         Some(block) => Change::Block(block, paths(req)?),
         None => Change::Named(named(req)?),
     };
     let out = real_output(&req.out, &req.inputs)?;
     let sources = Sources::new(&req.lookup)?;
-    let (files, failed) = match (req.block, req.inputs.as_slice()) {
-        (Some(_), [file]) => (vec![one_file(file, &sources)?], vec![]),
+    let alone = req.block.is_some() || req.npz.is_some();
+    let (files, failed) = match req.inputs.as_slice() {
+        [file] if alone => (vec![one_file(file, &sources)?], vec![]),
         _ => collect(&req.inputs, req.recursive, &sources)?,
     };
     no_clash(&req.out, &out, &files, &files, &sources)?;
@@ -101,6 +106,20 @@ enum Change {
     Named(Vec<Assignment>),
     /// Path and value.
     Block(u32, Vec<(String, String)>),
+    /// The bytes of an npz.
+    Npz(Vec<u8>),
+}
+
+fn npz(req: &SetRequest) -> Result<Vec<u8>, Usage> {
+    let others = !req.assignments.is_empty() || !req.shapes.is_empty() || !req.nodes.is_empty();
+    if others || req.block.is_some() {
+        return usage("an npz names its shapes and values itself; give nothing else to set".into());
+    }
+    if req.inputs.len() != 1 {
+        return usage("an npz is for one file; name one .nif file".into());
+    }
+    let file = req.npz.as_deref().unwrap_or(Path::new(""));
+    std::fs::read(file).or_else(|e| usage(format!("{}: {e}", file.display())))
 }
 
 fn named(req: &SetRequest) -> Result<Vec<Assignment>, Usage> {
@@ -146,6 +165,14 @@ fn one(
     let edited = match what {
         Change::Named(assignments) => edit(&b, &source, req, assignments)?,
         Change::Block(block, values) => edit_block(&b, *block, values)?,
+        Change::Npz(npz) => {
+            let (bytes, notes) = import(&b, &source, npz)?;
+            Edited {
+                bytes,
+                notes,
+                ..Edited::default()
+            }
+        }
     };
     let row = |state, changes, findings| Row::Set {
         path: file.path.display().to_string(),

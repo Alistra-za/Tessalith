@@ -1,0 +1,361 @@
+//! `export`: each NIF as one npz file of arrays; and the way back of `set --npz` for vertex colours and eye data (Note
+//! KR).
+use super::files::{collect, Input};
+use super::npz::{self, Array, Data};
+use super::out::{kept, no_clash, real_output, write, WriteTo};
+use super::rows::{Done, ExportShape, Row, Usage};
+use super::sources::Sources;
+use super::{guarded, Lookup, Tally};
+use engine::api::CancelToken;
+use nif::arrays::{shape_arrays, Mat4, ShapeArrays};
+use nif::edit::vertex::{self, Channel, Eye, VertexError};
+use nif::graph::{place, read_graph, NodeGraph};
+use nif::header::Header;
+use nif::model::{read_model, NifModel};
+use nif::net::read_net;
+use nif::shape_head::ShapeKind;
+use nif::text::lossy;
+use sha2::{Digest, Sha256};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+
+/// One [`Row::Export`] per file, which becomes `<name>.npz` at the same place below the output folder.
+pub fn export(
+    inputs: &[PathBuf],
+    recursive: bool,
+    lookup: &Lookup,
+    to: &WriteTo,
+    cancel: &CancelToken,
+    row: &mut dyn FnMut(Row),
+) -> Result<Done, Usage> {
+    let out = real_output(&to.out, inputs)?;
+    let sources = Sources::new(lookup)?;
+    let (files, failed) = collect(inputs, recursive, &sources)?;
+    let named = files.iter().map(|f| Input {
+        rel: f.rel.with_extension("npz"),
+        ..f.clone()
+    });
+    let named: Vec<Input> = named.collect();
+    no_clash(&to.out, &out, &named, &files, &sources)?;
+    let mut tally = Tally::default();
+    for r in failed {
+        tally.count(&r);
+        row(r);
+    }
+    for file in named {
+        if cancel.is_cancelled() {
+            tally.0.cancelled = true;
+            break;
+        }
+        let path = file.path.display().to_string();
+        let done = guarded(|| {
+            let dest = out.join(&file.rel);
+            let kept = kept(&out, &dest, to.overwrite)?;
+            let (bytes, shapes, skipped) = arrays(&file.read()?)?;
+            Ok(Row::Export {
+                path: path.clone(),
+                out: to.out.join(&file.rel).display().to_string(),
+                state: write(to, &dest, kept, &bytes, false)?,
+                shapes,
+                skipped,
+            })
+        });
+        let r = done.unwrap_or_else(|why| Row::Failed { path, why });
+        tally.0.files += 1;
+        tally.count(&r);
+        row(r);
+    }
+    Ok(tally.done())
+}
+
+/// The mesh shapes, and what their arrays are called: the name, with its block number when it is empty or not the
+/// only one. numpy turns `\\` into `/` itself. Particle systems are no meshes.
+fn keys(m: &NifModel) -> Result<Vec<(u32, String)>, String> {
+    use ShapeKind::{BSStripParticleSystem, NiParticleSystem};
+    let mesh = |k| !matches!(k, NiParticleSystem | BSStripParticleSystem);
+    let shapes = m.shapes.iter().filter(|s| mesh(s.kind));
+    let name = |n: Option<&str>| n.unwrap_or_default().replace(['\\', '\0'], "/");
+    let shapes: Vec<(u32, String)> = shapes.map(|s| (s.block, name(s.name.as_deref()))).collect();
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    for (_, n) in &shapes {
+        *count.entry(n).or_default() += 1;
+    }
+    let key = |(block, n): &(u32, String)| match n.is_empty() || count[&n[..]] > 1 {
+        true => (*block, format!("{n}#{block}")),
+        false => (*block, n.clone()),
+    };
+    let keys: Vec<(u32, String)> = shapes.iter().map(key).collect();
+    let mut seen = HashSet::new();
+    match keys.iter().find(|k| !seen.insert(&k.1)) {
+        Some((_, k)) => Err(format!("two shapes would be called {k}")),
+        None => Ok(keys),
+    }
+}
+
+fn floats(name: String, shape: &[usize], v: Vec<f32>) -> Array {
+    let (shape, data) = (shape.to_vec(), Data::F32(v));
+    Array { name, shape, data }
+}
+
+fn ints(name: String, shape: &[usize], v: Vec<i32>) -> Array {
+    let (shape, data) = (shape.to_vec(), Data::I32(v));
+    Array { name, shape, data }
+}
+
+fn texts(name: String, v: Vec<String>) -> Array {
+    let (shape, data) = (vec![v.len()], Data::Text(v));
+    Array { name, shape, data }
+}
+
+fn text(name: String, v: String) -> Array {
+    let (shape, data) = (vec![], Data::Text(vec![v]));
+    Array { name, shape, data }
+}
+
+fn matrices(name: String, v: &[Mat4]) -> Array {
+    floats(name, &[v.len(), 4, 4], v.as_flattened().concat())
+}
+
+type Exported = (Vec<u8>, Vec<ExportShape>, Vec<String>);
+
+/// The npz of a NIF, what is in it, and which shapes aren't and why.
+fn arrays(b: &[u8]) -> Result<Exported, String> {
+    let h = Header::parse(b).map_err(|e| e.to_string())?;
+    let m = read_model(b).map_err(|e| e.to_string())?;
+    let g = read_graph(&h, b);
+    let (mut all, mut shapes, mut skipped) = (vec![], vec![], vec![]);
+    for (block, name) in keys(&m)? {
+        match shape_arrays(&h, b, &m, &g, block) {
+            Err(why) => skipped.push(format!("{name}: {why}")),
+            Ok(a) => {
+                shapes.push(ExportShape {
+                    block,
+                    vertices: a.positions.len(),
+                    triangles: a.triangles.len(),
+                    name: name.clone(),
+                });
+                all.extend(of_shape(&name, a));
+            }
+        }
+    }
+    if let Some(why) = skipped.first().filter(|_| shapes.is_empty()) {
+        return Err(why.clone());
+    }
+    let names = shapes.iter().map(|s| s.name.clone()).collect();
+    let blocks: Vec<i32> = shapes.iter().map(|s| s.block as i32).collect();
+    let mut out = vec![
+        texts("names".into(), names),
+        ints("blocks".into(), &[blocks.len()], blocks),
+    ];
+    out.extend(all);
+    out.extend(nodes(&h, b, &g));
+    out.push(text("source".into(), hash(b)));
+    Ok((npz::write(&out)?, shapes, skipped))
+}
+
+/// An array the shape lacks is left out.
+fn of_shape(name: &str, a: ShapeArrays) -> Vec<Array> {
+    let n = a.positions.len();
+    let key = |k: &str| format!("{name}_{k}");
+    let mut out = vec![floats(key("v"), &[n, 3], a.positions.concat())];
+    let mut add = |k: &str, wide: usize, v: Vec<f32>| {
+        if !v.is_empty() {
+            out.push(floats(key(k), &[n, wide], v));
+        }
+    };
+    add("uv", 2, a.uvs.concat());
+    add("n", 3, a.normals.concat());
+    add("tan", 3, a.tangents.concat());
+    add("bit", 3, a.bitangents.concat());
+    add("c", 4, a.colors.concat());
+    if !a.eye.is_empty() {
+        out.push(floats(key("eye"), &[n], a.eye));
+    }
+    out.push(ints(
+        key("t"),
+        &[a.triangles.len(), 3],
+        a.triangles.concat(),
+    ));
+    out.push(floats(key("world"), &[4, 4], a.world.concat()));
+    if !a.diffuse.is_empty() {
+        out.push(text(key("tex"), a.diffuse));
+    }
+    if let Some(s) = a.skin {
+        out.push(floats(key("W"), &[n, s.bones.len()], s.weights));
+        out.push(texts(key("bones"), s.bones));
+        out.push(matrices(key("skin2bone"), &s.skin2bone));
+        out.push(floats(key("root2skin"), &[4, 4], s.root2skin.concat()));
+    }
+    if !a.part.is_empty() {
+        out.push(ints(key("part"), &[a.part.len()], a.part));
+    }
+    out
+}
+
+/// Every node in block order.
+fn nodes(h: &Header, b: &[u8], g: &NodeGraph) -> [Array; 3] {
+    let mut blocks: Vec<u32> = g.local.keys().copied().collect();
+    blocks.sort_unstable();
+    let name = |i: &u32| {
+        let net = read_net(h, b, *i as usize).ok();
+        let name = net.and_then(|n| h.string(n.name)).map(lossy);
+        name.unwrap_or_default()
+    };
+    let parent = |i: &u32| {
+        let at = g.parent.get(i).and_then(|p| blocks.binary_search(p).ok());
+        at.map_or(-1, |p| p as i32)
+    };
+    let world = |i: &u32| {
+        let [x, y, z] = place(g, h, b, *i).unwrap_or_default();
+        [x, y, z, [0.0, 0.0, 0.0, 1.0]]
+    };
+    let worlds: Vec<Mat4> = blocks.iter().map(world).collect();
+    let parents = blocks.iter().map(parent).collect();
+    [
+        texts("nodes".into(), blocks.iter().map(name).collect()),
+        ints("nodeparents".into(), &[blocks.len()], parents),
+        matrices("nodeworld".into(), &worlds),
+    ]
+}
+
+fn hash(b: &[u8]) -> String {
+    Sha256::digest(b)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
+}
+
+/// What one shape gets.
+#[derive(PartialEq)]
+enum Values {
+    Colors(Vec<[u8; 4]>),
+    /// By their bits: two NaN are one value here.
+    Eye(Vec<u32>),
+}
+
+/// `b` with the vertex colours and eye data of `npz`, and the notes.
+pub(super) fn import(b: &[u8], m: &NifModel, npz: &[u8]) -> Result<(Vec<u8>, Vec<String>), String> {
+    let h = Header::parse(b).map_err(|e| e.to_string())?;
+    if h.bsver != 100 {
+        return Err("a Skyrim LE mesh, whose vertices are left alone".into());
+    }
+    let keys = keys(m)?;
+    let listed = RefCell::new(vec![]);
+    let bad = |e: String| format!("the npz: {e}");
+    // Nothing is unpacked yet.
+    npz::read(npz, &|n| {
+        listed.borrow_mut().push(n.to_string());
+        false
+    })
+    .map_err(bad)?;
+    let listed = listed.into_inner();
+    let mut wanted: BTreeMap<u32, [bool; 2]> = BTreeMap::new();
+    for n in &listed {
+        let color = n.strip_suffix("_c").map(|k| (k, 0));
+        let Some((key, kind)) = color.or(n.strip_suffix("_eye").map(|k| (k, 1))) else {
+            continue;
+        };
+        let Some((block, _)) = keys.iter().find(|k| k.1 == key) else {
+            let has: Vec<&str> = keys.iter().take(10).map(|k| &k.1[..]).collect();
+            let has = has.join(", ");
+            return Err(format!("{n}: the mesh has no shape {key}; it has {has}"));
+        };
+        wanted.entry(*block).or_default()[kind] = true;
+    }
+    let mut notes = vec![];
+    if listed.iter().any(|n| n == "source") {
+        let source = npz::read(npz, &|n| n == "source").map_err(bad)?;
+        if source.first().map(|a| &a.data) != Some(&Data::Text(vec![hash(b)])) {
+            notes.push("the NIF changed since the export, or the npz is of another file".into());
+        }
+    } else if wanted.is_empty() {
+        let form = "<shape>_c is wanted, or <shape>_eye, beside <shape>_v";
+        return Err(format!("the npz has nothing to take: {form}"));
+    }
+    if wanted.is_empty() {
+        notes.push("the npz has no vertex colours and no eye data".into());
+        return Ok((b.to_vec(), notes));
+    }
+    let g = read_graph(&h, b);
+    let mut values: HashMap<(u32, usize), Values> = HashMap::new();
+    let mut changed = vec![];
+    for (block, kinds) in wanted {
+        let Some((_, key)) = keys.iter().find(|k| k.0 == block) else {
+            continue;
+        };
+        let has = shape_arrays(&h, b, m, &g, block).map_err(|e| format!("{key}: {e}"))?;
+        let n = has.positions.len();
+        let one = |kind: &str, shape: &[usize]| -> Result<Vec<f32>, String> {
+            let name = format!("{key}_{kind}");
+            let a = npz::read(npz, &|n| n == name).map_err(bad)?.pop();
+            let a = a.ok_or_else(|| {
+                format!(
+                    "the npz has no {name}, which shows that its values belong to these vertices"
+                )
+            })?;
+            match a.data {
+                Data::F32(v) if a.shape == shape => Ok(v),
+                Data::F32(_) => Err(format!(
+                    "{name}: its shape is {:?}, wanted is {shape:?}",
+                    a.shape
+                )),
+                _ => Err(format!("{name}: its type must be float32")),
+            }
+        };
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        if bits(&one("v", &[n, 3])?) != bits(has.positions.as_flattened()) {
+            return Err(format!(
+                "{key}_v: not the vertices of the mesh in their order, so the values may belong to others"
+            ));
+        }
+        if kinds[0] {
+            let v = one("c", &[n, 4])?;
+            let same = bits(&v) == bits(has.colors.as_flattened());
+            if !same && !v.iter().all(|x| (0.0..=1.0).contains(x)) {
+                return Err(format!("{key}_c: a value is not from 0 to 1"));
+            }
+            let byte = |x: &f32| (x * 255.0).round() as u8;
+            let v: Vec<u8> = v.iter().map(byte).collect();
+            values.insert((block, 0), Values::Colors(v.as_chunks().0.to_vec()));
+            if !same {
+                changed.push((block, key, 0, has.colors.is_empty()));
+            }
+        }
+        if kinds[1] {
+            let v = one("eye", &[n])?;
+            let same = bits(&v) == bits(&has.eye);
+            if !same && !v.iter().all(|x| x.is_finite()) {
+                return Err(format!("{key}_eye: a value is not a finite number"));
+            }
+            values.insert((block, 1), Values::Eye(bits(&v)));
+            if !same {
+                changed.push((block, key, 1, has.eye.is_empty()));
+            }
+        }
+    }
+    let mut bytes = b.to_vec();
+    for (block, key, kind, new) in changed {
+        let own = &values[&(block, kind)];
+        let what = match own {
+            Values::Colors(v) => Channel::Colors(v.clone()),
+            Values::Eye(v) => {
+                Channel::Eye(Eye::Each(v.iter().map(|x| f32::from_bits(*x)).collect()))
+            }
+        };
+        // Two shapes with the same vertices need the same values, or the second would undo the first.
+        let agrees = |other: u32| values.get(&(other, kind)) == Some(own);
+        bytes = vertex::set(&bytes, block, &what, &agrees).map_err(|e| match e {
+            VertexError::Lacks(why) | VertexError::Refused(why) => format!("{key}: {why}"),
+            VertexError::Shared(other) => {
+                let other = keys.iter().find(|k| k.0 == other).map_or("", |k| &k.1);
+                format!("{key} and {other} have the same vertices, so both need the same values")
+            }
+        })?;
+        if new {
+            let kind = ["vertex colours", "eye data"][kind];
+            notes.push(format!("{key}: had no {kind} and has them now"));
+        }
+    }
+    Ok((bytes, notes))
+}
