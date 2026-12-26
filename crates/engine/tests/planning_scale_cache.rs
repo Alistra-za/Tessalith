@@ -56,8 +56,8 @@ fn a_file_is_looked_up_once_to_admit_it_and_once_more_only_when_that_missed() {
         2 * n,
         "disk probes, cold"
     );
-    // One split to read the hints at admission and one in the pass after it, not a third in the worker.
-    assert_eq!(visits::total(Row::MemberSplits), 2 * n, "name splits, cold");
+    // The one that reads the hints at admission: neither the worker nor the pass after it splits a plain file's name.
+    assert_eq!(visits::total(Row::MemberSplits), n, "name splits, cold");
 
     // Warm: a hit is admitted at 0 and the worker takes the hit the dispatcher found.
     visits::reset();
@@ -68,7 +68,7 @@ fn a_file_is_looked_up_once_to_admit_it_and_once_more_only_when_that_missed() {
     assert_eq!(warm.peak_admitted_bytes, 0, "a hit is admitted at 0");
     assert_eq!(visits::total(Row::CacheProbes), n, "memory probes, warm");
     assert_eq!(visits::total(Row::CacheDiskGets), 0);
-    assert_eq!(visits::total(Row::MemberSplits), 2 * n, "name splits, warm");
+    assert_eq!(visits::total(Row::MemberSplits), n, "name splits, warm");
     assert_eq!(warm.jobs, cold.jobs, "the hit gives the job the load gave");
 
     // A file whose stamp changed after the plan misses and is loaded again, admitted by its size.

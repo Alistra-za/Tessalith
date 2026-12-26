@@ -4108,29 +4108,24 @@ impl Engine {
                     crate::shader::pbr_grass_albedo_note(p, j.profile.subtype, a.corner_err)
                 })
             };
-            // An explicit set shader also re-resolves a GRAS diffuse: it suppresses the auto-detect (`suggest_grass`).
-            let is_gras = gras.contains(&crate::shader::gras_key(
-                &work[wi].1.game_path,
-                &work[wi].1.output,
-            ));
             let (set, f) = work[wi];
             if late_paths.contains(f.path.as_path()) {
                 continue;
             }
+            // Built on first use, as the next two: only some shaders ask, and this runs for every file.
+            let own_split = std::cell::LazyCell::new(|| split_for((set, f)));
+            // An explicit set shader also re-resolves a GRAS diffuse: it suppresses the auto-detect (`suggest_grass`).
+            let is_gras = || gras.contains(&crate::shader::gras_key(&f.game_path, &f.output));
             // Notes GI (R5), GW1, NR3a: a PBR Landscape detail map, `_noise` or `_n` is typed again. It keys on the top
             // suggestion because `resolve_file_with` does.
-            let landscape_retype = split_for((set, f))
-                .suffix
-                .as_deref()
-                .is_some_and(crate::group::is_detail_suffix)
-                || old
-                    .suggestions
-                    .first()
-                    .is_some_and(|s| s.subtype == Subtype::ProjectedNoise)
-                || old.suggestions.first().is_some_and(|s| {
-                    crate::shader::member_subtype(crate::shader::Shader::PbrLandscape, s.subtype)
-                        .is_some()
-                });
+            let landscape_retype = || {
+                (own_split.suffix.as_deref()).is_some_and(crate::group::is_detail_suffix)
+                    || old.suggestions.first().is_some_and(|s| {
+                        let landscape = crate::shader::Shader::PbrLandscape;
+                        s.subtype == Subtype::ProjectedNoise
+                            || crate::shader::member_subtype(landscape, s.subtype).is_some()
+                    })
+            };
             // Fuzz-2, Fuzz-3: a fuzz map is read again with the pick (`fuzz_reading`). A typed or hand-set one needs no
             // test of its own here: `resolve_file_with` asks `fuzz_reading` for neither.
             let fuzz_map = ctx.target == Target::Cs && crate::group::is_fuzz_map_image(f);
@@ -4151,19 +4146,18 @@ impl Engine {
             // (not while its diffuse is pinned, Note DW1).
             if !picks.get(&old.set_key).is_some_and(|p| {
                 p.shader.has_member_defaults()
-                    || (p.provenance == crate::shader::ShaderOrigin::Set && is_gras)
-                    || (p.shader == crate::shader::Shader::PbrLandscape && landscape_retype)
+                    || (p.provenance == crate::shader::ShaderOrigin::Set && is_gras())
+                    || (p.shader == crate::shader::Shader::PbrLandscape && landscape_retype())
             }) && !pack::plan::chosen_skin(&ctx, set)
                 && !fuzz_map
                 && !with_f
                 && !bc5_depends_on_picks
             {
                 if read_elsewhere || crate::policy::may_retype(&ctx, &old) {
-                    let split = split_for((set, f));
                     let facts = FileFacts {
                         input: f,
-                        suffix: split.suffix.as_deref(),
-                        alias: split.alias.as_deref(),
+                        suffix: own_split.suffix.as_deref(),
+                        alias: own_split.alias.as_deref(),
                         set,
                         analysis: &a,
                         info: &info,
@@ -4179,7 +4173,9 @@ impl Engine {
             }
             let set: &TextureSet = &read;
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let split = split_for((set, f));
+                // The set's suffixes decide some splits, and the copy has one more.
+                let split_with_f = with_f.then(|| split_for((set, f)));
+                let split = split_with_f.as_ref().unwrap_or_else(|| &*own_split);
                 let facts = FileFacts {
                     input: f,
                     suffix: split.suffix.as_deref(),
