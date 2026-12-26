@@ -9,7 +9,7 @@ use super::txst_map::slot_path_key;
 use super::{cached, AppModel};
 use crate::sets_doc::slot_path_mark;
 use crate::settings::MeshesSettings;
-use engine::manifest::Manifest;
+use engine::manifest::{Manifest, ManifestEntry};
 use modscan::store::Store;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -526,12 +526,15 @@ fn export_files(roots: &[PathBuf], mods: &[PathBuf], norm: &str) -> Vec<PathBuf>
 
 /// The folders in `roots` that hold the `textures` folder of an exported file, by the exports' own record: a file is
 /// written under each `mod_a\textures` its source is under. `prefix` is the plan's folder between an output folder and its
-/// record.
+/// record. A record with a whole path (Note RL8) names none: it is of a file beside the output root of a project opened
+/// inside `textures`, whose files all lie in the export's own `textures`, and the folders above the export can be named so
+/// too.
 fn recorded_folders(prefix: &Path, roots: &[PathBuf]) -> std::io::Result<Vec<PathBuf>> {
     let mut found = BTreeSet::new();
     for root in roots {
         let written = Manifest::at(&root.join(prefix)).read()?;
-        for e in written.values() {
+        let below = |e: &&ManifestEntry| !Path::new(&e.output).is_absolute();
+        for e in written.values().filter(below) {
             let file = prefix.join(&e.output);
             let is_textures = |c: &Component| c.as_os_str().eq_ignore_ascii_case("textures");
             let above = file.components().take_while(|c| !is_textures(c)).count();

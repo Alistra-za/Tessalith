@@ -2228,6 +2228,38 @@ fn an_unreadable_export_record_proves_nothing_missing() {
     assert_eq!((asked_rows(&m).len(), says(&m)), (0, vec![unchecked()]));
 }
 
+/// A project opened inside `textures` records the files it writes beside its output root by their full path. With the
+/// export folder below another folder named `textures`, that path says nothing about the folders above the export: a file
+/// there is not in the game, in whatever spelling the export folder is chosen by now.
+#[test]
+fn a_file_above_the_export_folder_answers_no_slot_path() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("mod/textures/armor");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut m = cape_project(&root, &[("steel", PARTS, "")]);
+    let out = d.path().join("textures/work/out");
+    m.set_export_folder(out.clone());
+    settle(&mut m);
+    let (_, notes) = export(&mut m);
+    assert!(
+        out.join("textures/pbr/steel_rmaos.dds").is_file(),
+        "{notes}"
+    );
+    let record = engine::manifest::Manifest::at(&out.join("textures/armor"));
+    let record = record.read().unwrap();
+    let whole = |e: &engine::manifest::ManifestEntry| Path::new(&e.output).is_absolute();
+    assert!(record.values().any(whole), "premise: {record:?}");
+
+    let above = d.path().join(WRONG.replace('\\', "/"));
+    std::fs::create_dir_all(above.parent().unwrap()).unwrap();
+    std::fs::write(above, b"no mod's").unwrap();
+    type_path(&mut m, "steel", 8, WRONG);
+    store_scan(&mut m, d.path(), true, &[]);
+    assert_eq!(no_file_rows(&m).len(), 1, "{:?}", says(&m));
+    m.set_export_folder(d.path().join("TEXTURES/Work/out"));
+    settle(&mut m);
+    assert_eq!(no_file_rows(&m).len(), 1, "spelled otherwise");
+}
 /// **Use {path}** goes by the slot and the project alone, so the click waits for no drive: a file put back at the path
 /// meanwhile, by hand or in a mod a scan has found since, makes the link to the project's own file no less right.
 #[test]
