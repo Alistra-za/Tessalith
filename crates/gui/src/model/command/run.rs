@@ -422,7 +422,7 @@ fn totals(detail: ExportDetail) -> RunTotals {
             lines: f.lines,
             also: also(run),
         },
-        (None, Some(RunDetail::Plain { summary, lines })) => RunTotals::Plain {
+        (None, Some(RunDetail::Plain { summary, lines, .. })) => RunTotals::Plain {
             summary: summary.into(),
             lines,
         },

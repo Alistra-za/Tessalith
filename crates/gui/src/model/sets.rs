@@ -6085,8 +6085,7 @@ impl AppModel {
         });
         // Asked also where the type stays: the pick can still have an entry to write.
         let unstored = || {
-            let key = sets.record_blocked(record?)?;
-            let place = format!("project.{key}");
+            let place = sets.record_blocked(item, record?)?;
             Some(super::file_tables::unusable_in(&place, "sdc-project.toml"))
         };
         let fuzz = || v.members.iter().any(|k| self.fuzz_file(k));
@@ -6155,6 +6154,18 @@ impl AppModel {
     /// Several keys of one set as one undo step and one plan (the Subsurface selector writes two). One key keeps
     /// `set_json_value`'s merge with the edit before it.
     pub fn set_json_values(&mut self, set: &str, edits: Vec<(String, Option<Value>)>) {
+        self.set_and_fill(set, edits, vec![]);
+    }
+
+    /// `set_json_values`, with the companion values `fills` in the same step.
+    fn set_and_fill(
+        &mut self,
+        set: &str,
+        mut edits: Vec<(String, Option<Value>)>,
+        fills: Vec<(String, Option<Value>)>,
+    ) {
+        let own = edits.len();
+        edits.extend(fills);
         if let [(k, v)] = edits.as_slice() {
             return self.set_json_value(set, k, v.clone());
         }
@@ -6183,8 +6194,8 @@ impl AppModel {
             }
         }
         self.batch_edit(&label, |m| {
-            for (k, v) in edits {
-                m.set_json_value(set, &k, v);
+            for (i, (k, v)) in edits.into_iter().enumerate() {
+                m.write_json_value(set, &k, v, i >= own);
             }
         });
     }
@@ -6193,7 +6204,8 @@ impl AppModel {
     /// them, plus the companion values a switch turned on brings (`pgp::settings::enable_fills`): the same undo step.
     /// Only a companion that is unset or zero in the set is filled. Paste, undo and Problems fixes call
     /// `set_json_value(s)` and write only what they hold.
-    pub fn set_json_from_control(&mut self, set: &str, mut edits: Vec<(String, Option<Value>)>) {
+    pub fn set_json_from_control(&mut self, set: &str, edits: Vec<(String, Option<Value>)>) {
+        let mut fills = vec![];
         // The card calls this every frame, mostly with no edit: look the set up only for a switch turned on.
         let switched_on = edits.iter().any(|(_, v)| *v == Some(Value::Bool(true)));
         if let Some(v) = switched_on.then(|| self.view_of(set)).flatten() {
@@ -6215,10 +6227,9 @@ impl AppModel {
                         .filter(|k| !doc.fillable(&v.id, k)),
                 );
             }
-            let fills = crate::pgp::settings::enable_fills(&edits, &v.settings, &unreadable);
-            edits.extend(fills);
+            fills = crate::pgp::settings::enable_fills(&edits, &v.settings, &unreadable);
         }
-        self.set_json_values(set, edits);
+        self.set_and_fill(set, edits, fills);
     }
 
     /// Note FN5: turn feature `f` of set `set` off as a step of its own, named for what it does, so one undo brings the
@@ -6320,6 +6331,11 @@ impl AppModel {
     /// A JSON value of set `set`. Material values do not plan; match fields do (P7). A game slot's command goes by the
     /// one rule for it (`write_slot`, Note RG4); what the rule refuses changes nothing, with the reason in Messages.
     pub fn set_json_value(&mut self, set: &str, key: &str, v: Option<Value>) {
+        self.write_json_value(set, key, v, false);
+    }
+
+    /// `set_json_value`; with `fill`, for a companion value a tick brings along (`SetsDoc::fill_value`).
+    fn write_json_value(&mut self, set: &str, key: &str, v: Option<Value>, fill: bool) {
         if !self.sets_editable() {
             return;
         }
@@ -6348,7 +6364,11 @@ impl AppModel {
         }
         let (set, k) = (set.to_string(), key.to_string());
         self.edit_docs(&format!("Change {key}"), merge, replan, move |_, d| {
-            d.set_value(&set, &k, v)
+            if fill {
+                d.fill_value(&set, &k, v)
+            } else {
+                d.set_value(&set, &k, v)
+            }
         });
     }
 

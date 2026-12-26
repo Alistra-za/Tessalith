@@ -177,3 +177,50 @@ fn open_in_textures_switches_the_view_selects_and_reveals_the_texture() {
     );
     assert!(app.meshes.open_in_textures.is_none());
 }
+
+/// A DDS kept as it is has no job, but its place in the game is known: a mesh that lists it finds it.
+#[test]
+fn a_kept_dds_is_found_by_its_game_path() {
+    let d = tempfile::tempdir().unwrap();
+    // The project folder is the mod folder, so its keys start at `textures`; or `textures` itself; or one inside it.
+    for root in ["mod", "mod/textures", "mod/textures/armor"] {
+        let d = d.path().join(root.replace('/', "_"));
+        bc1_dds(&d.join("mod/textures/armor/plate.dds"));
+        bc1_dds(&d.join("mod/textures/armor/other/plate.dds"));
+        let m = opened_as_the_app(d.join(root), d.join("export"));
+        let found = |p: &str| {
+            let k = m.item_for_game_path(p)?;
+            assert!(m.item(&k).unwrap().kept_dds());
+            Some(k)
+        };
+        for p in ["textures/armor/plate.dds", r"Textures\Armor\Plate.dds"] {
+            let k = found(p).unwrap_or_else(|| panic!("{root}: {p}"));
+            assert!(k.ends_with("plate.dds") && !k.contains("other"), "{k}");
+        }
+        assert_eq!(found("textures/plate.dds"), None, "{root}");
+        assert_eq!(found("textures/mor/plate.dds"), None, "{root}");
+    }
+}
+
+/// Notes BQ8, BF1: a kept DDS is found by its whole game path as the engine reads it. That starts at the first `textures`
+/// below the project, so a file in a nested one is another texture, and it folds ASCII letters alone.
+#[test]
+fn a_kept_dds_is_found_by_the_engines_game_path() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("mod");
+    let nested = "textures/a/textures/armor/plate.dds";
+    let plain = "textures/armor/plate.dds";
+    // The name stays as it is on disk; the exported copy is `boot_n.dds`.
+    let normal = "textures/armor/boot_normal.dds";
+    for f in [nested, plain, normal, "textures/\u{c9}tain.dds"] {
+        bc1_dds(&root.join(f));
+    }
+    let m = opened_as_the_app(root, d.path().join("export"));
+    for f in [plain, nested, normal] {
+        assert_eq!(m.item_for_game_path(f).as_deref(), Some(f));
+    }
+    assert_eq!(
+        m.item_for_game_path("Textures/\u{c9}TAIN.dds").as_deref(),
+        Some("textures/\u{c9}tain.dds")
+    );
+}

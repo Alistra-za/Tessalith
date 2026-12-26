@@ -464,6 +464,8 @@ pub enum RunDetail {
         summary: BatchSummary,
         /// The lines `convert` prints for the plan (`Session::export_listed`).
         lines: Vec<String>,
+        /// The DDS files of the project as the run found them (Note PX53).
+        sources: std::sync::Arc<engine::sources::Sources>,
     },
     /// An error of one of its folders, the PBR folder's included, is in `AlsoSummary::error`.
     Also(AlsoSummary),

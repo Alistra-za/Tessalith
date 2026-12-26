@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use support::idle_long;
 
-fn request(root: &Path) -> ExportRequest {
+pub(crate) fn request(root: &Path) -> ExportRequest {
     ExportRequest {
         folder: root.to_path_buf(),
         out: None,
@@ -52,7 +52,7 @@ fn told(req: &ExportRequest, on: &mut dyn FnMut(&FromProgram)) -> ExportResult {
     })
 }
 
-fn run(req: &ExportRequest) -> ExportResult {
+pub(crate) fn run(req: &ExportRequest) -> ExportResult {
     told(req, &mut |_| {})
 }
 
@@ -102,7 +102,7 @@ fn listed(r: &ExportResult, states: &[FileState]) -> BTreeSet<PathBuf> {
 const NEW: &[FileState] = &[FileState::Written, FileState::Created];
 
 /// One PBR set with its PGPatcher JSON, a plain and a complex material set: nothing to answer.
-fn clean(d: &Path) -> PathBuf {
+pub(crate) fn clean(d: &Path) -> PathBuf {
     saved(crate::also_export::project(d))
 }
 
@@ -958,8 +958,38 @@ fn a_source_behind_a_link_outlives_every_answer() {
     }
 }
 
+/// A PBR project borrows nothing for a copy: neither the dry run nor the end of the export goes through the project's files
+/// for one, and the end goes through its rows once, for the PGPatcher JSON.
+#[test]
+fn without_borrowed_copies_nothing_is_built_for_them() {
+    use sdc_gui::model::pbr_export::key_looks;
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let mut found = vec![];
+    for dry_run in [true, false] {
+        let mut m = model();
+        let start = Arc::new(std::sync::Mutex::new(0));
+        let at = start.clone();
+        m.before_finishers = Some(Box::new(move |_| *at.lock().unwrap() = key_looks()));
+        let req = ExportRequest {
+            dry_run,
+            ..request(&root)
+        };
+        let r = export(&mut m, &req, CancelToken::default(), &mut |_| {});
+        assert_eq!(r.exit_code, 0, "guard: {r:#?}");
+        let (rows, looks) = (m.export.rows.len() as u64, key_looks());
+        let passes = match dry_run {
+            true => 1,
+            // Each row once, and the few textures of the one entry.
+            false => (looks - *start.lock().unwrap()) / rows,
+        };
+        found.push((m.dds_indexes.get(), passes));
+    }
+    assert_eq!(found, [(0, 1), (0, 1)]);
+}
+
 /// `n` PBR sets, each with a normal its entry needs and a slot path that has no file: what a dry run of the whole command
-/// folds and compares, ids and job keys.
+/// folds and compares, ids and job keys, and the rows it goes past.
 fn work(n: usize) -> u64 {
     use std::fmt::Write;
     let d = tempfile::tempdir().unwrap();
@@ -986,7 +1016,7 @@ fn work(n: usize) -> u64 {
         accept_questions: true,
         ..request(&root)
     };
-    let done = || engine::sets::id_folds() + sdc_gui::model::pbr_export::key_folds();
+    let done = || engine::sets::id_folds() + sdc_gui::model::pbr_export::key_looks();
     let before = done();
     let r = scanned(d.path(), &req);
     let done = done() - before;
