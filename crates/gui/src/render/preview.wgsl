@@ -20,6 +20,8 @@ struct Params {
     tile: u32,
     // 1: the magnifier lens: only the circle inscribed in the rect is drawn.
     lens: u32,
+    // The part of the rect the viewport holds: its offset and size in 0..1 of the rect (`Params::cut_to`).
+    part: vec4<f32>,
 };
 
 @group(0) @binding(0) var tex: texture_2d<f32>;
@@ -37,7 +39,8 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VsOut {
     let xy = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
     var o: VsOut;
     o.pos = vec4<f32>(xy * 2.0 - 1.0, 0.0, 1.0);
-    o.uv = vec2<f32>(xy.x, 1.0 - xy.y) * params.uv_scale + params.uv_offset;
+    let at = vec2<f32>(xy.x, 1.0 - xy.y) * params.part.zw + params.part.xy;
+    o.uv = at * params.uv_scale + params.uv_offset;
     return o;
 }
 

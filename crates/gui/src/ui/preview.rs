@@ -860,6 +860,7 @@ fn params_for(
         exposure: view::exposure_factor(view.exposure),
         tile: view.tile as u32,
         lens: 0,
+        part: render::WHOLE,
     }
     .with_display(display, view.view_linear)
 }

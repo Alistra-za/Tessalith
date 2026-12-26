@@ -275,3 +275,32 @@ fn one_to_one_is_one_texel_per_screen_pixel() {
         }
     }
 }
+
+/// egui cuts a picture's viewport to the window but not what is drawn in it, so a lens that hangs over the edge must
+/// hand over the part inside, or its circle is squashed.
+#[test]
+fn a_lens_over_the_windows_edge_stays_inside_the_window() {
+    for ppp in [1.0, 1.5] {
+        let d = tempfile::tempdir().unwrap();
+        // Under 760 pt the settings are a strip, and nothing else stands right of the Encoded pane.
+        let mut h = pane_harness(d.path(), [700.0, 500.0], ppp);
+        h.state_mut().view.lens = true;
+        let panes = pictures(&h);
+        let [_, encoded] = panes[..] else {
+            panic!("{panes:?}")
+        };
+        let window = h.ctx.content_rect();
+        assert!(window.right() - encoded.right() < 60.0, "premise: near it");
+        h.hover_at(encoded.right_center() - eframe::egui::vec2(8.0, 0.0));
+        h.run();
+        let all = pictures(&h);
+        assert_eq!(all.len(), 4, "a lens in each pane");
+        assert!(
+            (all[2].width() - LENS_PX).abs() < 0.1,
+            "the Source lens is whole"
+        );
+        for r in &all {
+            assert!(window.contains_rect(*r), "{ppp}: {r:?} in {window:?}");
+        }
+    }
+}

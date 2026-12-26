@@ -56,7 +56,12 @@ pub struct Params {
     pub tile: u32,
     /// 1: the magnifier lens: a circle in the rect, nearest sampling, its own uniform block.
     pub lens: u32,
+    /// The part of the rect that is drawn, as its offset and size in 0..1 of it ([`Params::cut_to`]).
+    pub part: [f32; 4],
 }
+
+/// [`Params::part`] of a rect drawn whole.
+pub const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 /// The sampled values are the codes: every LDR format, `HdrDisplay::AsUnormCodes` and `AsRawLinear`, and
 /// `AsSrgbCodes`, whose texture already holds the codes ([`srgb_codes_rgba16f`], made by the worker so the sampler
@@ -68,8 +73,8 @@ pub const DISPLAY_TONE_MAP: u32 = 1;
 pub const DISPLAY_TONE_MAP_ENCODED: u32 = 2;
 
 /// The uniform buffer: `uv_offset`, `uv_scale`, `mip`, `channel`, `view_linear`, `display`, the slot's own `kind`
-/// (how its channels map to colour), then `exposure`, `tile` and `lens`: 48 bytes, the block's 16-byte alignment.
-const PARAMS_BYTES: usize = 48;
+/// (how its channels map to colour), then `exposure`, `tile`, `lens` and `part`: 64 bytes, the block's 16-byte alignment.
+const PARAMS_BYTES: usize = 64;
 
 impl Params {
     /// These params for a pane whose response carries `display` (Note NC6), under the sRGB / UNORM choice
@@ -92,6 +97,19 @@ impl Params {
         }
     }
 
+    /// `rect` cut to `window`, with the params that draw that part of it as the whole would: egui cuts a callback's
+    /// viewport to the window, which would squeeze all of the rect into what is left. `None` outside the window.
+    pub fn cut_to(self, rect: egui::Rect, window: egui::Rect) -> Option<(egui::Rect, Params)> {
+        let cut = rect.intersect(window);
+        if !cut.is_positive() {
+            return None;
+        }
+        let at = (cut.min - rect.min) / rect.size();
+        let size = cut.size() / rect.size();
+        let part = [at.x, at.y, size.x, size.y];
+        Some((cut, Params { part, ..self }))
+    }
+
     fn to_bytes(self, kind: u32) -> [u8; PARAMS_BYTES] {
         let mut b = [0u8; PARAMS_BYTES];
         let floats = [
@@ -111,6 +129,9 @@ impl Params {
         b[36..40].copy_from_slice(&self.exposure.to_le_bytes());
         b[40..44].copy_from_slice(&self.tile.to_le_bytes());
         b[44..48].copy_from_slice(&self.lens.to_le_bytes());
+        for (i, f) in self.part.iter().enumerate() {
+            b[48 + i * 4..52 + i * 4].copy_from_slice(&f.to_le_bytes());
+        }
         b
     }
 }
@@ -512,7 +533,7 @@ fn sampled_nearest(base_width: u32, params: &Params, viewport_px_width: f32) -> 
 /// Screen pixels per texel of the sampled mip: the viewport's width over the texels of that mip it shows.
 fn pixels_per_texel(base_width: u32, params: &Params, viewport_px_width: f32) -> f32 {
     let mip_width = (base_width >> (params.mip.max(0.0) as u32).min(31)).max(1) as f32;
-    viewport_px_width / (mip_width * params.uv_scale[0]).max(f32::MIN_POSITIVE)
+    viewport_px_width / (mip_width * params.uv_scale[0] * params.part[2]).max(f32::MIN_POSITIVE)
 }
 
 struct PaintSlot {
@@ -552,8 +573,12 @@ impl egui_wgpu::CallbackTrait for PaintSlot {
     }
 }
 
-/// Draws `slot` into `rect`. Does nothing visible when the slot is empty or the app has no renderer.
+/// Draws `slot` into `rect`, which may pass the window's edge. Does nothing visible when the slot is empty or the app has
+/// no renderer.
 pub fn paint(ui: &mut egui::Ui, rect: egui::Rect, slot: Slot, params: Params) {
+    let Some((rect, params)) = params.cut_to(rect, ui.ctx().viewport_rect()) else {
+        return;
+    };
     ui.painter().add(egui_wgpu::Callback::new_paint_callback(
         rect,
         PaintSlot { slot, params },
@@ -597,6 +622,7 @@ mod tests {
             exposure: 1.0,
             tile: 0,
             lens: 0,
+            part: WHOLE,
         }
     }
 
@@ -612,19 +638,22 @@ mod tests {
             exposure: 2.0,
             tile: 1,
             lens: 1,
+            part: [0.1, 0.2, 0.3, 0.4],
         };
         let b = p.to_bytes(2);
-        assert_eq!(b.len(), 48);
+        assert_eq!(b.len(), 64);
         assert_eq!(&b[0..4], &1.0f32.to_le_bytes());
         assert_eq!(&b[12..16], &0.25f32.to_le_bytes());
         assert_eq!(&b[16..20], &3.0f32.to_le_bytes());
         assert_eq!(&b[20..24], &4u32.to_le_bytes());
         assert_eq!(&b[28..32], &1u32.to_le_bytes());
         assert_eq!(&b[32..36], &2u32.to_le_bytes());
-        // Exposure (2^EV), tile and lens fill the last 12 bytes.
+        // Exposure (2^EV), tile and lens, then the part drawn.
         assert_eq!(&b[36..40], &2.0f32.to_le_bytes());
         assert_eq!(&b[40..44], &1u32.to_le_bytes());
         assert_eq!(&b[44..48], &1u32.to_le_bytes());
+        assert_eq!(&b[48..52], &0.1f32.to_le_bytes());
+        assert_eq!(&b[60..64], &0.4f32.to_le_bytes());
     }
 
     /// 1:1 draws the texels as they are at every screen scale: linear sampling would blur them.
@@ -649,6 +678,13 @@ mod tests {
         assert!(pixels_per_texel(1024, &params(0.0, 1.0), 512.0) < 1.0);
         // Mip 2 is 256 wide: 512 pixels cover each texel twice.
         assert!(pixels_per_texel(1024, &params(2.0, 1.0), 512.0) >= 1.0);
+        // Half of a rect, at the edge of the window, is as large as in the whole one.
+        let half = Params {
+            part: [0.0, 0.0, 0.5, 1.0],
+            ..params(0.0, 1.0)
+        };
+        assert!(pixels_per_texel(1024, &half, 256.0) < 1.0);
+        assert!(pixels_per_texel(1024, &half, 512.0) >= 1.0);
         // Zooming into a quarter of the image doubles the magnification.
         assert!(pixels_per_texel(1024, &params(0.0, 0.25), 512.0) >= 1.0);
     }

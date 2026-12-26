@@ -107,6 +107,21 @@ const MIDDLE: usize = 4 * SIDE as usize + 4;
 
 /// Draws `slot` into an 8x8 target and returns its pixels as RGBA.
 fn draw(rs: &RenderState, r: &PreviewRenderer, slot: Slot, params: Params) -> Vec<[u8; 4]> {
+    let all = eframe::egui::Rect::from_min_size(
+        Default::default(),
+        eframe::egui::Vec2::splat(SIDE as f32),
+    );
+    draw_in(rs, r, slot, params, all)
+}
+
+/// [`draw`] with `at` as the viewport.
+fn draw_in(
+    rs: &RenderState,
+    r: &PreviewRenderer,
+    slot: Slot,
+    params: Params,
+    at: eframe::egui::Rect,
+) -> Vec<[u8; 4]> {
     let (device, queue) = (&rs.device, &rs.queue);
     let size = wgpu::Extent3d {
         width: SIDE,
@@ -149,7 +164,8 @@ fn draw(rs: &RenderState, r: &PreviewRenderer, slot: Slot, params: Params) -> Ve
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        r.draw(&mut pass, slot, &params, SIDE as f32);
+        pass.set_viewport(at.min.x, at.min.y, at.width(), at.height(), 0.0, 1.0);
+        r.draw(&mut pass, slot, &params, at.width());
     }
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
@@ -197,6 +213,7 @@ fn params() -> Params {
         exposure: 1.0,
         tile: 0,
         lens: 0,
+        part: WHOLE,
     }
 }
 
@@ -824,6 +841,54 @@ fn the_lens_is_a_circle() {
     let px = draw(rs, &r, Slot::Heatmap, lens);
     near(px[MIDDLE], [255, 0, 0, 255]);
     near(px[0], [0, 0, 0, 0]);
+}
+
+/// A lens that hangs over the window's edge is drawn as the part inside the window: still a circle about the cursor, with
+/// its texels as large as in a whole one.
+#[test]
+fn a_lens_over_the_edge_keeps_its_centre() {
+    use eframe::egui::{pos2, vec2, Rect};
+    let Some(rs) = render_state() else { return };
+    let mut r = PreviewRenderer::new(rs);
+    // Red on the left of the middle, green on the right.
+    let half = |x: usize| {
+        if x < 4 {
+            [255, 0, 0, 255]
+        } else {
+            [0, 255, 0, 255]
+        }
+    };
+    let rgba: Vec<u8> = (0..64).flat_map(|i| half(i % 8)).collect();
+    assert!(r.set_heatmap(rs, 8, 8, &rgba));
+    let lens = Params {
+        lens: 1,
+        ..params()
+    };
+    // The window is the 8x8 target. The lens, 8 wide, hangs 2 over the right edge, then 3 over the bottom.
+    let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(8.0, 8.0));
+    let (cut, p) = lens
+        .cut_to(Rect::from_min_size(pos2(2.0, 0.0), vec2(8.0, 8.0)), window)
+        .unwrap();
+    assert_eq!(cut, Rect::from_min_max(pos2(2.0, 0.0), pos2(8.0, 8.0)));
+    let px = draw_in(rs, &r, Slot::Heatmap, p, cut);
+    let at = |px: &[[u8; 4]], x: usize, y: usize| px[y * SIDE as usize + x];
+    // The colours meet at the cursor (x 6), and the corner is outside the circle.
+    near(at(&px, 5, 4), [255, 0, 0, 255]);
+    near(at(&px, 6, 4), [0, 255, 0, 255]);
+    near(at(&px, 2, 0), [0, 0, 0, 0]);
+    near(at(&px, 6, 0), [0, 255, 0, 255]);
+    let (cut, p) = lens
+        .cut_to(Rect::from_min_size(pos2(0.0, 3.0), vec2(8.0, 8.0)), window)
+        .unwrap();
+    let px = draw_in(rs, &r, Slot::Heatmap, p, cut);
+    near(at(&px, 3, 7), [255, 0, 0, 255]);
+    near(at(&px, 4, 7), [0, 255, 0, 255]);
+    near(at(&px, 0, 3), [0, 0, 0, 0]);
+    near(at(&px, 0, 7), [255, 0, 0, 255]);
+    // Off the window there is nothing to draw.
+    assert!(lens
+        .cut_to(window.translate(vec2(9.0, 0.0)), window)
+        .is_none());
 }
 
 /// Item 15: tiling repeats the picture over uv −1..2.
