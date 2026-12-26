@@ -773,15 +773,26 @@ pub(crate) fn list_beside(
     items: &[String],
     stays: impl Fn(&Value) -> bool,
 ) -> Array {
-    let mut new: Array = items.iter().map(String::as_str).collect();
+    // The place behind each item; the first of two equal ones counts.
+    let behind = items.iter().enumerate().rev();
+    let behind: HashMap<&str, usize> = behind.map(|(i, s)| (s.as_str(), i + 1)).collect();
+    let mut kept: Vec<(usize, &Value)> = vec![];
     let mut at = 0;
     for v in old.and_then(Item::as_array).into_iter().flatten() {
         if stays(v) {
-            new.insert(at, v.clone());
-            at += 1;
-        } else if let Some(i) = new.iter().position(|n| n.as_str() == v.as_str()) {
-            at = i + 1;
+            kept.push((at, v));
+        } else if let Some(i) = v.as_str().and_then(|s| behind.get(s)) {
+            at = *i;
         }
+    }
+    kept.sort_by_key(|(at, _)| *at);
+    let mut kept = kept.into_iter().peekable();
+    let mut new = Array::new();
+    for i in 0..=items.len() {
+        while let Some((_, v)) = kept.next_if(|(at, _)| *at == i) {
+            new.push(v.clone());
+        }
+        new.extend(items.get(i).map(String::as_str));
     }
     new
 }
