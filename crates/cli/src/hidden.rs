@@ -241,31 +241,17 @@ pub fn run(
     exe.arg("--tessalith-headless");
     let mut child = start(exe, |child| job.take(child))?;
     let pipes = child.0.stdin.take().zip(child.0.stdout.take());
-    let (stdin, stdout) = pipes.ok_or_else(|| HiddenError("has no pipes".into()))?;
+    let pipes = pipes.ok_or_else(|| HiddenError("has no pipes".into()))?;
     let ends = |until| child.ended(until);
-    converse(
-        stdin,
-        stdout,
-        command,
-        cancel,
-        LIMITS,
-        || drop(held),
-        ends,
-        on,
-    )
+    converse(pipes, command, cancel, LIMITS, || drop(held), ends, on)
 }
 
 type Said = io::Result<FromProgram>;
 
 /// The whole talk with a program that reads `to` and writes `from`. `greeted` is called once it has said its hello, and
 /// `ended` gives its exit code, or `None` when it has none by then.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the process and the tests' stand-in for one"
-)]
 fn converse(
-    to: impl Write + Send + 'static,
-    from: impl Read + Send + 'static,
+    (to, from): (impl Write + Send + 'static, impl Read + Send + 'static),
     command: Command,
     cancel: &CancelToken,
     limits: Limits,
@@ -568,17 +554,17 @@ pub mod tests {
     }
 
     /// Says by its `Arc` whether it is still open.
-    struct Watched(
-        PipeWriter,
-        #[expect(dead_code, reason = "its count is read")] Arc<()>,
-    );
+    struct Watched {
+        to: PipeWriter,
+        _open: Arc<()>,
+    }
 
     impl Write for Watched {
         fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-            self.0.write(b)
+            self.to.write(b)
         }
         fn flush(&mut self) -> io::Result<()> {
-            self.0.flush()
+            self.to.flush()
         }
     }
 
@@ -620,7 +606,10 @@ pub mod tests {
             assert_eq!(stdin.fill_buf().unwrap(), b"");
         });
         let (cancel, mut heard, open) = (CancelToken::default(), 0, Arc::new(()));
-        let to = Watched(to, open.clone());
+        let to = Watched {
+            to,
+            _open: open.clone(),
+        };
         let limits = Limits {
             hello: LONG,
             end: LONG,
@@ -631,8 +620,7 @@ pub mod tests {
             Some(3)
         };
         let got = converse(
-            to,
-            from,
+            (to, from),
             export(),
             &cancel,
             limits,
@@ -673,8 +661,7 @@ pub mod tests {
         let cancel = CancelToken::default();
         let greeted = || panic!("greeted");
         let got = converse(
-            to,
-            from,
+            (to, from),
             export(),
             &cancel,
             limits,
