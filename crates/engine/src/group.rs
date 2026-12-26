@@ -294,8 +294,14 @@ pub struct TextureSet {
 /// A path compared case-insensitively: '/'-separated and lower-cased, without the empty and `.` parts that an export folder
 /// typed as `out/.` has.
 pub(crate) fn fold(p: &std::path::Path) -> String {
-    let p: std::path::PathBuf = p.components().collect();
-    p.to_string_lossy().replace('\\', "/").to_lowercase()
+    let text = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
+    let own = text(p);
+    // A share's or a Unix path starts with separators that count.
+    let inner = own.trim_start_matches('/');
+    if inner.contains("//") || inner.contains("/./") || inner.ends_with("/.") {
+        return text(&p.components().collect::<std::path::PathBuf>());
+    }
+    own
 }
 
 /// Groups inputs into texture sets and reports duplicate groups: two or more inputs that map
