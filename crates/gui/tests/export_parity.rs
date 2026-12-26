@@ -61,13 +61,13 @@ fn result(o: std::process::Output) -> ExportResult {
     r
 }
 
-/// `[project]` of the project at `root` names `out` as the export folder and the Also location.
-fn set_out(root: &Path, out: &Path) {
+/// `[project]` of the project at `root` names `out` as the export folder and `also` as the Also location.
+fn set_out(root: &Path, out: &Path, also: &Path) {
     let toml = root.join("sdc-project.toml");
     let text = std::fs::read_to_string(&toml).unwrap_or_default();
     let mut doc: toml_edit::DocumentMut = text.parse().unwrap();
-    for key in ["export_folder", "also_location"] {
-        doc["project"][key] = toml_edit::value(out.to_str().unwrap());
+    for (key, to) in [("export_folder", out), ("also_location", also)] {
+        doc["project"][key] = toml_edit::value(to.to_str().unwrap());
     }
     std::fs::write(toml, doc.to_string()).unwrap();
 }
@@ -149,7 +149,7 @@ impl Pair {
         for side in ["w", "h"] {
             copy_tree(&made, &p.root(side));
         }
-        set_out(&p.root("w"), &p.out("w"));
+        set_out(&p.root("w"), &p.out("w"), &p.out("w"));
         p
     }
 
@@ -447,14 +447,17 @@ fn the_automatic_choices_wait_for_both() {
     p.same();
 }
 
-/// Catches a command that exports nowhere, or into the project, without `-o`.
+/// Catches a command that exports nowhere, or into the project, without `-o`, and one that takes the export folder for the
+/// Also location.
 #[test]
 fn the_saved_folder_counts_without_an_o() {
     let p = Pair::new(also);
-    set_out(&p.root("h"), &p.out("h"));
+    for side in ["w", "h"] {
+        set_out(&p.root(side), &p.out(side), &p.out(side).join("also"));
+    }
     press(&mut window(&p.root("w")));
     assert_eq!(p.export(&[]).exit_code, 0);
-    assert!(p.made("h").contains("Mod PBR/PBRNIFPatcher/Mod.json"));
+    assert!(p.made("h").contains("also/Mod PBR/PBRNIFPatcher/Mod.json"));
     p.same();
 }
 
