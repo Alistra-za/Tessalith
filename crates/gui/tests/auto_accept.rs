@@ -1036,14 +1036,17 @@ fn a_redone_duplicate_is_as_clean_as_before_beside_later_types() {
     clean(&m);
 }
 
-/// Note RH3: an entry the user has for that name stays theirs, with its Problems row; only what Tessalith added goes.
+/// Notes RH3, RU2: an entry the user has for the name the copy would get stays theirs, with its Problems row.
 #[test]
 fn undoing_a_duplicate_keeps_the_users_own_entry() {
     let d = tempfile::tempdir().unwrap();
     let own = format!("[files.\"{COPY}\"]\nmips.levels = \"none\" # mine\n");
     let mut m = iron_and_gold(d.path(), &own);
     let before = text(&m);
-    duplicate_normal(&mut m);
+    use sdc_gui::model::sets::DropChoice;
+    support::accept_drop(&mut m, "a/iron_n.png", "b/gold", DropChoice::Duplicate).unwrap();
+    assert!(m.wait_idle(WAIT));
+    assert_eq!(planned(&m, "a/gold-2_n.png"), Subtype::Normal);
     undo(&mut m);
     assert_eq!(text(&m), before);
     assert_eq!(subtype(&m, COPY), None);
@@ -1360,13 +1363,15 @@ fn a_duplicate_keeps_a_type_set_by_hand_after_a_shader_pick() {
         );
     }
 }
-/// Note RU1: a name the user gave another type, or reads as another file, is no name for the copy; their entry stays as
-/// it is.
+/// Note RU2: a name the documents say something about is no name for the copy; what they say stays as it is.
 #[test]
 fn a_duplicate_takes_no_name_the_user_wrote_about() {
     use sdc_gui::model::sets::DropChoice;
     for own in [
         "[files.\"a/gold_n\"]\nsubtype = \"height\" # mine\n",
+        "[files.\"a/gold_n\"]\nsubtype = \"height\" # mine\n[files.\"a/gold_n.png\"]\nmips.levels = \"none\"\n",
+        "[files.\"a/gold_n.png\"]\nmips.levels = \"none\" # mine\n",
+        "[inputs.\"a/gone.png\"]\nas = \"a/gold_n\" # mine\n",
         "[inputs.\"a/gold_n.png\"]\nas = \"a/lead_g.png\" # mine\n",
     ] {
         let d = tempfile::tempdir().unwrap();
@@ -1376,5 +1381,36 @@ fn a_duplicate_takes_no_name_the_user_wrote_about() {
         assert!(!m.root.as_ref().unwrap().join(COPY).exists(), "{own}");
         assert_eq!(planned(&m, "a/gold-2_n.png"), Subtype::Normal);
         assert!(text(&m).contains(own.trim_end()), "{}", text(&m));
+    }
+}
+
+/// Note RU2: what the user wrote about converting a DDS of that name holds, also where it can't be read.
+#[test]
+fn a_duplicated_dds_leaves_the_users_reencode_line_alone() {
+    use sdc_gui::model::sets::{DropChoice, SlotFill, SlotKind};
+    for held in ["false", "\"no\""] {
+        let own = format!("[files.\"a/gold_g.dds\"]\nreencode = {held} # mine\n");
+        let d = tempfile::tempdir().unwrap();
+        let mut m = iron_and_gold(d.path(), &own);
+        let root = m.root.clone().unwrap();
+        support::bc1_dds(&root.join("a/lead_g.dds"));
+        m.reload_changed();
+        assert!(m.wait_idle(WAIT));
+        m.set_reencode(&["a/lead_g.dds".into()], true);
+        assert!(m.wait_idle(WAIT));
+        support::accept_drop(&mut m, "a/lead_g.dds", "b/gold", DropChoice::Duplicate).unwrap();
+        assert!(m.wait_idle(WAIT));
+        let views = sdc_gui::model::sets::set_views(&m);
+        let gold = views.iter().find(|v| v.id == "b/gold").unwrap();
+        assert_eq!(
+            gold.slots.get(&SlotKind::Emissive),
+            Some(&SlotFill::Own {
+                item: "a/gold-2_g.dds".into()
+            }),
+            "{held}"
+        );
+        m.save().unwrap();
+        let saved = std::fs::read_to_string(root.join("sdc.toml")).unwrap();
+        assert!(saved.contains(own.trim_end()), "{saved}");
     }
 }

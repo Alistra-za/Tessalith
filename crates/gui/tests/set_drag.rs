@@ -3339,6 +3339,75 @@ fn two_duplicates_in_a_row_write_two_outputs() {
     no_output_twice(&m, "c/bar", "a/bar-2_n.png");
 }
 
+/// Note RU2: a copy whose name alone puts it in a set `a/zinc` would undo the user's rename of `a/wall` to that name.
+#[test]
+fn a_duplicate_into_a_renamed_set_keeps_the_rename() {
+    for (tail, slot) in [
+        ("_n", SlotKind::Normal),
+        ("_detail", SlotKind::DetailNormal),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let src = format!("landscape/iron{tail}.png");
+        let files = [
+            "landscape/iron.png",
+            src.as_str(),
+            "landscape/wall.png",
+            "landscape/tin.png",
+        ];
+        let mut m = support::textures_fixture(d.path(), &files, "");
+        m.edit_docs("rename", None, true, |_, s| {
+            s.rename_set("landscape/wall", "landscape/zinc");
+            s.rename_set("landscape/tin", "landscape/zinc-2");
+        });
+        idle(&mut m);
+        support::accept_drop(&mut m, &src, "landscape/zinc", DropChoice::Duplicate).unwrap();
+        idle(&mut m);
+        let copy = format!("landscape/zinc-3{tail}.png");
+        let zinc = view(&m, "landscape/zinc");
+        let own = |item: &str| Some(SlotFill::Own { item: item.into() });
+        assert_eq!(
+            zinc.slots.get(&SlotKind::Diffuse).cloned(),
+            own("landscape/wall.png")
+        );
+        assert_eq!(zinc.slots.get(&slot).cloned(), own(&copy));
+        assert_eq!(view(&m, "landscape/zinc-2").members, ["landscape/tin.png"]);
+        let ids: Vec<String> = set_views(&m).into_iter().map(|v| v.id).collect();
+        assert_eq!(ids.len(), 3, "{ids:?}");
+    }
+}
+
+/// Note RU2: a `no_set` line without an extension keeps every file of that name out of the sets.
+#[test]
+fn a_duplicate_brings_no_file_back_from_no_set() {
+    let d = tempfile::tempdir().unwrap();
+    let files = ["a/iron.png", "a/iron_n.tga", "a/bar.png", "a/bar_n.png"];
+    let mut m = support::textures_fixture(d.path(), &files, "");
+    let doc = m.sets_doc.as_ref().unwrap().path().to_owned();
+    let own = "[project]\nno_set = [\"a/bar_n\"]";
+    std::fs::write(&doc, format!("{own}\n")).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    support::accept_drop(&mut m, "a/iron_n.tga", "a/bar", DropChoice::Duplicate).unwrap();
+    idle(&mut m);
+    for reopened in [false, true] {
+        if reopened {
+            m.save().unwrap();
+            let saved = std::fs::read_to_string(&doc).unwrap();
+            assert!(saved.contains(own), "{saved}");
+            m.reload_documents();
+            idle(&mut m);
+        }
+        assert!(m.is_no_set("a/bar_n.png"));
+        let normal = SlotFill::Own {
+            item: "a/bar-2_n.tga".into(),
+        };
+        assert_eq!(
+            view(&m, "a/bar").slots.get(&SlotKind::Normal),
+            Some(&normal)
+        );
+    }
+}
+
 /// The Messages lines that say another file still fills a slot.
 fn still_fills(m: &AppModel) -> Vec<&str> {
     let texts = m.messages.entries().map(|e| e.text.as_str());

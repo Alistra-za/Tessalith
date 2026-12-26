@@ -5087,12 +5087,48 @@ impl AppModel {
             })
     }
 
-    /// The key of the output the file `key` writes by its name alone, as `job_key` spells it.
-    fn mirror_key(&self, key: &str) -> Option<String> {
+    /// An image `key` as the engine reads it by its name alone.
+    fn by_name(&self, key: &str) -> Option<engine::discover::InputFile> {
         let (root, out_root) = (self.root.as_deref()?, self.sets_root.as_deref()?);
         let mut f = [mirrored(root, out_root, key, false)];
+        f[0].game_path = engine::discover::game_path(&f[0].path, &f[0].rel);
         engine::discover::canonicalise_outputs(&mut f, &self.suffix_aliases);
-        Some(engine::manifest::output_key(out_root, &f[0].output))
+        f.into_iter().next()
+    }
+
+    /// The key of the output the file `key` writes by its name alone, as `job_key` spells it.
+    fn mirror_key(&self, key: &str) -> Option<String> {
+        let out_root = self.sets_root.as_deref()?;
+        Some(engine::manifest::output_key(
+            out_root,
+            &self.by_name(key)?.output,
+        ))
+    }
+
+    /// Note RU2: whether a new file may have the name `key`. Another file must not have it or write its output (`taken`),
+    /// and neither document may say anything about it: no `[files]` or `no_set` key names it, `[inputs]` has it on
+    /// neither side, and no saved rename gives its set's id to another set (the engine refuses that rename).
+    fn name_is_free(&self, root: &Path, key: &str, taken: &HashSet<String>) -> bool {
+        let bare = |p: &str| super::rename::lower(super::input_name::no_ext(p));
+        let aliased = |(k, a): (&String, &engine::presets::ReadAs)| {
+            path_key_matches(k, key) || bare(&a.path) == bare(key)
+        };
+        let spoken_for = self.project.as_ref().is_some_and(|p| {
+            !p.matching_file_keys(key).is_empty() || p.read_as_all().iter().any(aliased)
+        });
+        let id = self.by_name(key).and_then(|f| {
+            let (sets, _) = engine::group::group_sets_with(&[f], &self.suffix_aliases);
+            Some(set_id(self.sets_root.as_deref()?, &sets.first()?.key))
+        });
+        let renamed_to = |e: &SetEntry| {
+            e.renamed_from.is_some() && id.as_ref().is_some_and(|id| same_id(id, &e.id))
+        };
+        let doc = self.sets_doc.as_ref();
+        !root.join(key).exists()
+            && !self.mirror_key(key).is_some_and(|o| taken.contains(&o))
+            && !spoken_for
+            && !self.is_no_set(key)
+            && !doc.is_some_and(|d| d.entries().iter().any(renamed_to))
     }
 
     /// Note RU2: the outputs a new file must not write: each file's own, in the last plan and by its name. A file in no
@@ -5167,54 +5203,24 @@ impl AppModel {
             .parent()
             .ok_or("the source has no folder")?
             .to_path_buf();
-        let name = |b: &str| dir.join(format!("{b}{tail}.{ext}"));
-        // #39: a name another file is read as (its alias) is taken too, as in the rename dialog.
-        let aliases: BTreeSet<String> = self
-            .project
-            .as_ref()
-            .map(|p| {
-                self.items
-                    .iter()
-                    .filter_map(|i| p.read_as(&i.key))
-                    .map(|a| a.replace('\\', "/").to_lowercase())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let aliased = |p: &Path| {
-            p.strip_prefix(&root).is_ok_and(|r| {
-                aliases.contains(&r.to_string_lossy().replace('\\', "/").to_lowercase())
-            })
-        };
-        // The user's own entries of a name stay as they are: one that reads it as another file, or gives it another type.
-        let kind = typed.clone().or_else(|| {
-            let job = self.item(item)?.job.as_ref()?;
-            Some(serde_json::json!(job.profile.subtype))
-        });
+        let inside = dir
+            .strip_prefix(&root)
+            .map_err(|_| "the copy would be outside the folder".to_string())?;
         let taken = self.outputs_taken(match &existing {
             Some(SlotFill::Own { item }) => Some(item),
             _ => None,
         });
-        let spoken_for = |dst: &Path| {
-            let (Some(p), Ok(rel)) = (self.project.as_ref(), dst.strip_prefix(&root)) else {
-                return false;
-            };
-            let key = rel.to_string_lossy().replace('\\', "/");
-            (self.mirror_key(&key)).is_some_and(|o| taken.contains(&o))
-                || p.read_as(&key).is_some()
-                || (p.file_table_key(&key).is_some()
-                    && p.written(&key, "subtype")
-                    && p.effective_value(&key, "subtype") != kind)
+        let name = |b: &str| {
+            let rel = inside.join(format!("{b}{tail}.{ext}"));
+            rel.to_string_lossy().replace('\\', "/")
         };
-        let mut dst = name(&set_base);
+        let mut key = name(&set_base);
         let mut n = 2;
-        while dst.exists() || aliased(&dst) || spoken_for(&dst) {
-            dst = name(&format!("{set_base}-{n}"));
+        while !self.name_is_free(&root, &key, &taken) {
+            key = name(&format!("{set_base}-{n}"));
             n += 1;
         }
-        let key = dst
-            .strip_prefix(&root)
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .map_err(|_| "the copy would be outside the folder".to_string())?;
+        let dst = dir.join(Path::new(&key).file_name().unwrap_or_default());
         let sha256 = std::fs::File::open(&src)
             .and_then(|input| super::write_copy(input, &dst))
             .map_err(|e| format!("could not copy {}: {e}", src.display()))?;
