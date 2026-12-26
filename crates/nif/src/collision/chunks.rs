@@ -140,13 +140,15 @@ pub fn build(tris: &[Tri], layer: u8) -> Result<Built, String> {
     }
 
     let mut out = Out(vec![]);
-    [17, 18, 0x3FFFF, 0x1FFFF].map(|v| out.u32(v));
+    for v in [17, 18, 0x3FFFF, 0x1FFFF] {
+        out.u32(v);
+    }
     out.f32s(&[STEP as f32]);
     // The bounds come when the corners are known as they are read.
     let at = out.0.len();
     out.f32s(&[0.0; 8]);
     out.0.extend([0, 1]); // welding, and materials by a number in the list
-    [0; 3].map(|v| out.u32(v)); // materials of 32, 16 and 8 bits
+    out.0.extend([0; 12]); // no materials of 32, 16 and 8 bits
     out.u32(materials.len() as u32);
     for m in &materials {
         out.u32(*m);
@@ -161,7 +163,9 @@ pub fn build(tris: &[Tri], layer: u8) -> Result<Built, String> {
     }
     out.u32(big_ones.len() as u32);
     for (corners, i) in big_ones.iter().zip(&big) {
-        corners.map(|c| out.u16(c as u16));
+        for c in corners {
+            out.u16(*c as u16);
+        }
         let material = tris[*i as usize].material;
         out.u32(materials.binary_search(&material).unwrap_or(0) as u32);
         out.u16(welds.get(i).copied().unwrap_or(0));

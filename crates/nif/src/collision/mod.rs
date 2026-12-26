@@ -4,6 +4,7 @@ mod chunks;
 pub mod fit;
 mod mesh;
 mod mopp;
+mod proof;
 
 use crate::graph::{mul, Mat3x4, IDENTITY};
 use crate::header::Header;

@@ -73,6 +73,7 @@ fn cuboid(half: [f32; 3], at: &Mat3x4) -> Source {
         name: "Crate:0".into(),
         points: (0..8).map(corner).collect(),
         axes: axes(at),
+        triangles: vec![],
     }
 }
 
@@ -99,6 +100,7 @@ fn plan<'a>(node: u32, u: Use, shapes: &[(Fit, &'a Source)]) -> Plan<'a> {
         node,
         for_use: u,
         shapes: shapes.iter().map(|(f, s)| (*f, *s, WOOD)).collect(),
+        mesh: vec![],
         mass: None,
         replace: false,
     }
@@ -479,14 +481,165 @@ fn a_list_is_for_two_and_more() {
     p.shapes.truncate(1);
     p.shapes = vec![p.shapes[0]; 5];
     made(&scene(None), &p);
-    p.shapes.push(p.shapes[0]);
+    p.shapes = vec![p.shapes[0]; 256];
     let e = why(add(&scene(None), &p));
-    assert!(
-        e.starts_with("6 shapes need a search tree") && e.contains("npz"),
-        "{e}"
-    );
+    assert!(e.starts_with("256 shapes are more than the 255"), "{e}");
     p.shapes.clear();
     assert!(add(&scene(None), &p).is_err());
+}
+
+/// Vanilla has 86 lists of 6 to 12 under a tree, with the shape's number as the key and a filter for each.
+#[test]
+fn six_boxes_get_a_tree() {
+    let at = |i: usize| {
+        let mut m = aslant();
+        m[0][3] += 200.0 * i as f32;
+        cuboid([0.3, 0.2, 0.1], &m)
+    };
+    let boxes: Vec<Source> = (0..6).map(at).collect();
+    let all: Vec<_> = boxes.iter().map(|s| (Fit::Box, s)).collect();
+    let c = made(&scene(None), &plan(1, Use::Clutter, &all));
+    let kinds = kinds(&c);
+    assert_eq!(
+        kinds[12..16],
+        [
+            "bhkListShape",
+            "bhkMoppBvTreeShape",
+            "bhkRigidBody",
+            "bhkCollisionObject"
+        ]
+    );
+    let list = of(&c, "bhkListShape");
+    assert_eq!(get(&c.bytes, list, "Num Filters"), "6");
+    let tree = of(&c, "bhkMoppBvTreeShape");
+    assert_eq!(get(&c.bytes, tree, "Shape"), list.to_string());
+    assert!(
+        told(&c).iter().any(|t| t.starts_with("proven: ")),
+        "{:?}",
+        told(&c)
+    );
+    let b = body_of(&c.bytes, 1);
+    assert_eq!((b.solids.len(), b.kind), (6, Kind::Physics));
+    // Five need none.
+    let c = made(&scene(None), &plan(1, Use::Clutter, &all[..5]));
+    assert!(!c.added.iter().any(|a| a.1 == "bhkMoppBvTreeShape"));
+}
+
+/// A floor of 200 x 200 units and a wall on its edge; both face the room.
+fn floor_and_wall(at: &Mat3x4) -> [Source; 2] {
+    let flat = |name: &str, points: [[f32; 3]; 4]| {
+        let mut s = Source::new(name.into(), &points, at);
+        s.connect(&[[0, 1, 2], [0, 2, 3]], at).unwrap();
+        s
+    };
+    let (a, b, c, d) = (
+        [0.0; 3],
+        [200.0, 0.0, 0.0],
+        [200.0, 200.0, 0.0],
+        [0.0, 200.0, 0.0],
+    );
+    let (e, f) = ([0.0, 0.0, 100.0], [200.0, 0.0, 100.0]);
+    [flat("Floor", [a, b, c, d]), flat("Wall", [a, e, f, b])]
+}
+
+const STONE: u32 = 3_741_512_247;
+
+fn mesh_plan<'a>(node: u32, u: Use, s: &'a [Source; 2]) -> Plan<'a> {
+    Plan {
+        mesh: vec![(&s[0], WOOD), (&s[1], STONE)],
+        ..plan(node, u, &[])
+    }
+}
+
+#[test]
+fn a_floor_and_a_wall() {
+    let s = floor_and_wall(&aslant());
+    let c = made(&scene(None), &mesh_plan(1, Use::Static, &s));
+    assert_eq!(
+        kinds(&c),
+        [
+            "bhkCompressedMeshShapeData",
+            "bhkCompressedMeshShape",
+            "bhkMoppBvTreeShape",
+            "bhkRigidBody",
+            "bhkCollisionObject",
+            "BSXFlags",
+        ]
+    );
+    let shape = of(&c, "bhkCompressedMeshShape");
+    assert_eq!(get(&c.bytes, shape, "Target"), "0", "the root");
+    let b = body_of(&c.bytes, 1);
+    assert_eq!((b.kind, b.layer), (Kind::Fixed, 1));
+    let materials: Vec<_> = b
+        .solids
+        .iter()
+        .map(|s| (s.name, s.material, s.triangles.len()))
+        .collect();
+    assert_eq!(materials, [("mesh", WOOD, 2), ("mesh", STONE, 2)]);
+    // Where they are seen, in the same order of corners: half a step of 0.001 and rounding away at most.
+    let want = s
+        .iter()
+        .flat_map(|s| s.triangles.iter().flat_map(|t| t.map(|i| s.points[i])));
+    for (a, b) in drawn(&c.bytes, 1).into_iter().zip(want) {
+        assert!(apart(a, b) < 0.08, "{a:?} {b:?}");
+    }
+    let t = told(&c);
+    assert!(
+        t[0].starts_with("Floor, Wall: a mesh of 4 triangles in 2 chunks"),
+        "{t:?}"
+    );
+    assert!(t.iter().any(|t| t.starts_with("proven: ")), "{t:?}");
+    // One a clip moves is a mesh as well.
+    let c = made(&scene(None), &mesh_plan(1, Use::Animated, &s));
+    let b = body_of(&c.bytes, 1);
+    assert_eq!((b.kind, b.layer, b.solids.len()), (Kind::Animated, 2, 2));
+    // Its materials follow another use.
+    let c = change_use(&c.bytes, 1, Use::Static, None).unwrap();
+    assert!(told(&c)
+        .iter()
+        .any(|t| t.contains("the mesh's materials is 1 now")));
+}
+
+/// Mirrored, the corners would go round the other way, and the ground would be open from above.
+#[test]
+fn a_mirrored_mesh_still_faces_out() {
+    let mut place = STILL;
+    place[0][0] = -1.0;
+    let s = floor_and_wall(&place);
+    let c = made(&scene(None), &mesh_plan(0, Use::Static, &s));
+    let [a, b, d] = [0, 1, 2].map(|i| drawn(&c.bytes, 0)[i]);
+    let up = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
+    assert!(up > 0.0);
+}
+
+#[test]
+fn what_no_mesh_can_be() {
+    let s = floor_and_wall(&STILL);
+    for u in [Use::Clutter, Use::Weapon] {
+        let e = why(add(&scene(None), &mesh_plan(1, u, &s)));
+        assert!(e.contains("can't be moved by physics"), "{e}");
+    }
+    let mut p = mesh_plan(1, Use::Static, &s);
+    p.shapes = plan(1, Use::Static, &[(Fit::Box, &s[0])]).shapes;
+    assert!(why(add(&scene(None), &p)).contains("stands alone"));
+    let with = |f: &dyn Fn(&mut Source)| {
+        let mut s = s.clone();
+        f(&mut s[1]);
+        why(add(&scene(None), &mesh_plan(1, Use::Static, &s)))
+    };
+    let e = with(&|s| s.triangles = vec![[0, 1, 2]; 29_999]);
+    assert!(e.contains("30001 triangles are more than the 30000"), "{e}");
+    let e = with(&|s| s.points[1][0] = f32::NAN);
+    assert_eq!(e, "Wall has a corner that is no number");
+    let mut one = s[0].clone();
+    for bad in [-1, 4] {
+        let e = one.connect(&[[0, 1, bad]], &STILL).unwrap_err().to_string();
+        assert_eq!(e, "Floor has a triangle without its corners");
+    }
+    let mut empty = s.clone();
+    empty.iter_mut().for_each(|s| s.triangles.clear());
+    let e = why(add(&scene(None), &mesh_plan(1, Use::Static, &empty)));
+    assert!(e.contains("no triangle with an area"), "{e}");
 }
 
 #[test]
@@ -498,6 +651,7 @@ fn what_sticks_out_and_what_is_too_thin_is_told() {
         [r * c, r * s, z].map(|v| v * 100.0)
     };
     let s = Source {
+        triangles: vec![],
         name: "Ball".into(),
         points: (0..1000).map(ball).collect(),
         axes: axes(&STILL),
@@ -868,19 +1022,7 @@ fn clutter_from_an_existing_box_gets_its_inertia() {
 #[test]
 #[ignore = "needs SDC_MESHES"]
 fn real_meshes_get_shapes() {
-    let root = std::path::PathBuf::from(std::env::var("SDC_MESHES").unwrap());
-    let (mut dirs, mut files) = (vec![root], vec![]);
-    while let Some(d) = dirs.pop() {
-        for e in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
-            match e.is_dir() {
-                true => dirs.push(e),
-                false if e.extension().is_some_and(|x| x.eq_ignore_ascii_case("nif")) => {
-                    files.push(e)
-                }
-                false => {}
-            }
-        }
-    }
+    let files = meshes();
     let next = std::sync::Mutex::new(files.iter());
     let told = std::sync::Mutex::new(BTreeMap::<String, (usize, String)>::new());
     let one = |b: &[u8]| -> Vec<String> {
@@ -1009,4 +1151,87 @@ fn real_meshes_get_shapes() {
     }
     let bad: Vec<_> = told.iter().filter(|t| t.0.starts_with("BAD")).collect();
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Every NIF below `SDC_MESHES`.
+fn meshes() -> Vec<std::path::PathBuf> {
+    let root = std::path::PathBuf::from(std::env::var("SDC_MESHES").unwrap());
+    let (mut dirs, mut files) = (vec![root], vec![]);
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
+            match e.is_dir() {
+                true => dirs.push(e),
+                false if e.extension().is_some_and(|x| x.eq_ignore_ascii_case("nif")) => {
+                    files.push(e)
+                }
+                false => {}
+            }
+        }
+    }
+    files
+}
+
+/// Every mesh of the game that can have it gets collision of its own triangles, all shapes in one; each is proven before
+/// `add` gives it back.
+#[test]
+#[ignore = "needs SDC_MESHES"]
+fn real_meshes_get_a_mesh() {
+    let files = meshes();
+    let next = std::sync::Mutex::new(files.iter());
+    let told = std::sync::Mutex::new(BTreeMap::<String, (usize, String)>::new());
+    let one = |b: &[u8]| -> (String, usize, f32) {
+        let Ok(h) = Header::parse(b) else {
+            return ("no header".into(), 0, 0.0);
+        };
+        let g = read_graph(&h, b);
+        let all = shapes_below(&h, &g, 0).into_iter();
+        let all: Vec<Source> = all.filter_map(|i| source(b, i).ok()).collect();
+        if all.is_empty() {
+            return ("no shape that can be used".into(), 0, 0.0);
+        }
+        let n = all.iter().map(|s| s.triangles.len()).sum();
+        let p = Plan {
+            mesh: all.iter().map(|s| (s, WOOD)).collect(),
+            replace: true,
+            ..plan(0, Use::Static, &[])
+        };
+        let start = std::time::Instant::now();
+        let c = add(b, &p);
+        let took = start.elapsed().as_secs_f32();
+        match c {
+            Ok(c) => {
+                sound(&c);
+                ("made".into(), n, took)
+            }
+            Err(e) => {
+                let e = e.to_string();
+                let e = e.rsplit(": ").next().unwrap_or_default();
+                (e.replace(|c: char| c.is_ascii_digit(), ""), 0, 0.0)
+            }
+        }
+    };
+    let most = std::sync::Mutex::new((0.0f32, 0, String::new()));
+    std::thread::scope(|s| {
+        for _ in 0..12 {
+            s.spawn(|| loop {
+                let Some(f) = next.lock().unwrap().next() else {
+                    break;
+                };
+                let (kind, n, took) = one(&std::fs::read(f).unwrap());
+                let name = f.display().to_string();
+                let mut most = most.lock().unwrap();
+                if took > most.0 {
+                    *most = (took, n, name.clone());
+                }
+                told.lock().unwrap().entry(kind).or_insert((0, name)).0 += 1;
+            });
+        }
+    });
+    let told = told.into_inner().unwrap();
+    for (k, (n, f)) in &told {
+        println!("{n:>6} {k}   {f}");
+    }
+    println!("slowest: {:?}", most.into_inner().unwrap());
+    assert!(told["made"].0 > 10_000);
+    assert!(!told.keys().any(|k| k.contains("is wrong")), "{told:?}");
 }

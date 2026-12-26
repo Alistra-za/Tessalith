@@ -40,6 +40,8 @@ pub enum Fault {
     Scale { at: usize },
     #[error("the tree is more than {0} deep")]
     Deep(usize),
+    #[error("{0} isn't as it was meant")]
+    Field(String),
 }
 
 #[cfg(test)]

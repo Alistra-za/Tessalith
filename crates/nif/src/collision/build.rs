@@ -1,7 +1,11 @@
 //! Makes the collision of a node from simple shapes, or gives what it has another use (Note KW). The values are those
 //! most of the game's own bodies of that use have (evidence 3, 1.3 to 1.6).
+use super::chunks::{self, Tri};
 use super::fit::{fit, Fit, Fitted, Shape, THINNEST};
-use super::{at, mesh, read, turned, Body, Kind, Raw, UNIT};
+use super::mopp::compile::compile;
+use super::mopp::{Code, RADIUS};
+use super::proof::{list_is, mesh_is, Found};
+use super::{at, mesh, read, turned, Body, Kind, Raw, Triangle, UNIT};
 use crate::arrays::shape_arrays;
 use crate::blocks::{add as count, all_links, name_of, remove, Changed, Note, Refused};
 use crate::extra::{encode_extra, read_extra, ExtraValue};
@@ -74,14 +78,18 @@ pub struct Source {
     pub points: Vec<[f32; 3]>,
     /// The directions a box and a capsule lie along; right-handed.
     pub axes: [[f32; 3]; 3],
+    /// By the numbers of their points; for a mesh alone.
+    pub triangles: Vec<[usize; 3]>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Plan<'a> {
     pub node: u32,
     pub for_use: Use,
-    /// With the number of each one's material. Two to five become a list.
+    /// With the number of each one's material. Two and more become a list, six and more with a search tree.
     pub shapes: Vec<(Fit, &'a Source, u32)>,
+    /// Or their triangles as they are, all in one mesh.
+    pub mesh: Vec<(&'a Source, u32)>,
     /// None: 10 for what physics moves.
     pub mass: Option<f32>,
     /// Take the node's old collision away.
@@ -90,6 +98,17 @@ pub struct Plan<'a> {
 
 fn no<T>(why: impl Into<String>) -> Result<T, Refused> {
     Err(Refused::Collision(why.into()))
+}
+
+/// Whether a place mirrors what it holds.
+fn turns_over(w: &Mat3x4) -> bool {
+    let [x, y, z] = [0, 1, 2].map(|r| [w[r][0], w[r][1], w[r][2]]);
+    let across = [
+        x[1] * y[2] - x[2] * y[1],
+        x[2] * y[0] - x[0] * y[2],
+        x[0] * y[1] - x[1] * y[0],
+    ];
+    dot(across, z) < 0.0
 }
 
 /// The render shapes at and below `node`, in the order of the file.
@@ -121,7 +140,9 @@ pub fn source(b: &[u8], shape: u32) -> Result<Source, Refused> {
         ));
     }
     let w = a.world;
-    Ok(Source::new(name, &a.positions, &[w[0], w[1], w[2]]))
+    let mut s = Source::new(name, &a.positions, &[w[0], w[1], w[2]]);
+    s.connect(&a.triangles, &[w[0], w[1], w[2]])?;
+    Ok(s)
 }
 
 impl Source {
@@ -134,7 +155,22 @@ impl Source {
             name,
             points: points.iter().map(point).collect(),
             axes: axes(w),
+            triangles: vec![],
         }
+    }
+
+    /// Adds the triangles between its points. `w` is what brought those into the world: a mirror turns them round.
+    pub fn connect(&mut self, triangles: &[[i32; 3]], w: &Mat3x4) -> Result<(), Refused> {
+        let mirror = turns_over(w);
+        for t in triangles {
+            let t = t.map(|i| usize::try_from(i).unwrap_or(usize::MAX));
+            if t.iter().any(|i| *i >= self.points.len()) {
+                return no(format!("{} has a triangle without its corners", self.name));
+            }
+            let [a, b, c] = t;
+            self.triangles.push(if mirror { [a, c, b] } else { t });
+        }
+        Ok(())
     }
 }
 
@@ -471,10 +507,16 @@ pub fn add(b: &[u8], p: &Plan) -> Result<Changed, Refused> {
             old.object
         ));
     }
-    match p.shapes.len() {
-        0 => return no("there is no shape to make"),
-        1..=5 => {}
-        n => return no(format!("{n} shapes need a search tree, which can't be made yet; name fewer shapes, or join them in an npz")),
+    match (p.shapes.len(), p.mesh.len()) {
+        (0, 0) => return no("there is no shape to make"),
+        (0, _) if p.for_use.moves() => {
+            return no("a mesh shape can't be moved by physics: none of the game's is; use a box, a capsule or a hull")
+        }
+        (0..=MOST_SHAPES, 0) | (0, _) => {}
+        (n, 0) => {
+            return too_many(n);
+        }
+        _ => return no("a mesh stands alone: the game's have no other shape beside it"),
     }
     mass_fits(p.for_use, p.mass)?;
     let g = read_graph(&h, b);
@@ -490,22 +532,10 @@ pub fn add(b: &[u8], p: &Plan) -> Result<Changed, Refused> {
         }
     }
     let node = place(&g, &h, b, p.node).ok_or(Refused::NoBlock(p.node))?;
-    let [x, y, z] = [0, 1, 2].map(|r| [node[r][0], node[r][1], node[r][2]]);
-    let across = [
-        x[1] * y[2] - x[2] * y[1],
-        x[2] * y[0] - x[0] * y[2],
-        x[0] * y[1] - x[1] * y[0],
-    ];
-    if dot(across, z) < 0.0 {
+    if turns_over(&node) {
         let name = lossy(&name_of(&h, b, p.node as usize));
         return no(format!("{name} is mirrored, and a body can't be"));
     }
-    let parts = p
-        .shapes
-        .iter()
-        .map(|(f, s, material)| part(&node, *f, s, *material));
-    let parts: Vec<Part> = parts.collect::<Result<_, _>>()?;
-
     let mut doc = NifDoc::open(b)?;
     let mut added = vec![];
     let mut append = |kind: &[u8], d: Vec<u8>| -> Result<u32, Refused> {
@@ -513,6 +543,177 @@ pub fn add(b: &[u8], p: &Plan) -> Result<Changed, Refused> {
         added.push((i, lossy(kind)));
         Ok(i)
     };
+    let v = values(p.for_use);
+    let root = h.roots(b)?.first().copied().unwrap_or(0);
+    let made = match p.mesh.is_empty() {
+        true => fitted(p, &node, &mut append)?,
+        false => whole_mesh(p, &node, (root, v.layer), &mut append)?,
+    };
+    let Made {
+        shape,
+        weight: w,
+        kind,
+        at,
+        turn,
+        ..
+    } = made;
+    let body = append(kind, body(shape, &v, &w, at, turn))?;
+    let mut d = p.node.to_le_bytes().to_vec();
+    d.extend(v.object_flags.to_le_bytes());
+    d.extend(body.to_le_bytes());
+    let object = append(b"bhkCollisionObject", d)?;
+    let slot = all[p.node as usize]
+        .refs
+        .iter()
+        .find(|r| r.field == "Collision Object");
+    let slot = slot.ok_or(Refused::NoBlock(p.node))?.at;
+    doc.patch(p.node, slot, &object.to_le_bytes())?;
+
+    let mut notes: Vec<Note> = made.told.into_iter().map(Note::Told).collect();
+    if p.for_use.moves() {
+        notes.push(Note::Told(format!("mass {}", w.mass)));
+    }
+    let mut out = Changed {
+        bytes: doc.bytes(),
+        removed: vec![],
+        added,
+        notes: vec![],
+    };
+    if let Some(old) = old {
+        let cut = remove(&out.bytes, old.object as u32)?;
+        let shift = |i: u32| i - cut.removed.iter().filter(|r| r.0 < i).count() as u32;
+        out.added.iter_mut().for_each(|a| a.0 = shift(a.0));
+        (out.bytes, out.removed) = (cut.bytes, cut.removed);
+    }
+    flags((&h, b), &mut out, (p.node, p.for_use), &mut notes)?;
+    // Read back from what will be written.
+    let object = out.added.iter().find(|a| a.1 == "bhkCollisionObject");
+    let object = object.map_or(u32::MAX, |a| a.0);
+    let found = match &made.check {
+        Check::None => None,
+        Check::List(n) => Some(list_is(&out.bytes, object, *n)),
+        Check::Mesh(tris, order) => Some(mesh_is(&out.bytes, object, tris, order, v.layer)),
+    };
+    match found {
+        None => {}
+        Some(Ok(Found { dropped, depth })) => notes.push(Note::Told(format!(
+            "proven: read back, everything is there, and the search tree, {depth} deep, finds all of it{}",
+            match dropped {
+                0 => String::new(),
+                n => format!("; {n} triangles without an area are left out"),
+            }
+        ))),
+        Some(Err(e)) => return no(format!("what was made is wrong, so nothing is written: {e}")),
+    }
+    out.notes = notes;
+    Ok(out)
+}
+
+/// The most shapes in a list; the game's longest has 12.
+pub const MOST_SHAPES: usize = 255;
+
+pub fn too_many<T>(n: usize) -> Result<T, Refused> {
+    no(format!(
+        "{n} shapes are more than the {MOST_SHAPES} a list can have here; use a mesh"
+    ))
+}
+
+/// The shape of a new body, and what follows from it.
+struct Made {
+    shape: u32,
+    weight: Weight,
+    kind: &'static [u8],
+    /// Of the body.
+    at: [f32; 3],
+    turn: [f32; 4],
+    told: Vec<String>,
+    check: Check,
+}
+
+/// What has to be found in the written bytes.
+enum Check {
+    None,
+    /// So many shapes.
+    List(usize),
+    /// These triangles, and the order they were written in.
+    Mesh(Vec<Tri>, Vec<u32>),
+}
+
+type Append<'a> = &'a mut dyn FnMut(&[u8], Vec<u8>) -> Result<u32, Refused>;
+
+/// The block of a search tree over `shape`.
+fn tree(shape: u32, code: &Code) -> Vec<u8> {
+    let mut d = shape.to_le_bytes().to_vec();
+    d.extend([0; 12]);
+    d.extend(1.0f32.to_le_bytes());
+    d.extend((code.bytes.len() as u32).to_le_bytes());
+    let [x, y, z] = code.origin;
+    for v in [x, y, z, code.w] {
+        d.extend(v.to_le_bytes());
+    }
+    d.push(1); // built for a mesh in chunks
+    d.extend(&code.bytes);
+    d
+}
+
+/// The triangles of all sources as one compressed mesh.
+fn whole_mesh(
+    p: &Plan,
+    node: &Mat3x4,
+    (root, layer): (i32, u8),
+    append: Append,
+) -> Result<Made, Refused> {
+    let back = into(node);
+    let mut tris = vec![];
+    for (s, material) in &p.mesh {
+        let points: Vec<[f32; 3]> = s.points.iter().map(|v| back(*v)).collect();
+        if !points.as_flattened().iter().all(|v| v.is_finite()) {
+            return no(format!("{} has a corner that is no number", s.name));
+        }
+        tris.extend(s.triangles.iter().map(|t| Tri {
+            corners: t.map(|i| points[i]),
+            material: *material,
+        }));
+    }
+    let names: Vec<&str> = p.mesh.iter().take(5).map(|s| &*s.0.name).collect();
+    let more = if p.mesh.len() > 5 { ", ..." } else { "" };
+    let name = names.join(", ") + more;
+    let bad = |e: String| Refused::Collision(format!("{name}: {e}"));
+    let built = chunks::build(&tris, layer).map_err(bad)?;
+    let read = mesh::triangles(&built.data, usize::MAX).map_err(bad)?;
+    let keyed = read.unwrap_or_default();
+    let keyed: Vec<(u32, Triangle)> = keyed.iter().map(|t| (t.key, t.corners)).collect();
+    let code = compile(&keyed).map_err(bad)?;
+    let kb = (built.data.len() + code.bytes.len()).div_ceil(1024);
+    let told = format!(
+        "{name}: a mesh of {} triangles in {} chunks, {kb} KB",
+        keyed.len(),
+        built.chunks
+    );
+    let data = append(b"bhkCompressedMeshShapeData", built.data)?;
+    let mut d = root.to_le_bytes().to_vec();
+    d.extend([0; 4]);
+    for v in [RADIUS, 0.0, 1.0, 1.0, 1.0, 0.0, RADIUS, 1.0, 1.0, 1.0, 0.0] {
+        d.extend(v.to_le_bytes());
+    }
+    d.extend(data.to_le_bytes());
+    let shape = append(b"bhkCompressedMeshShape", d)?;
+    Ok(Made {
+        shape: append(b"bhkMoppBvTreeShape", tree(shape, &code))?,
+        weight: Weight::of(p.for_use, None, [0.0; 3], 0.0, [0.0; 3]),
+        kind: b"bhkRigidBody",
+        at: [0.0; 3],
+        turn: [0.0, 0.0, 0.0, 1.0],
+        told: vec![told],
+        check: Check::Mesh(tris, built.order),
+    })
+}
+
+/// One simple shape, or a list of them.
+fn fitted(p: &Plan, node: &Mat3x4, append: Append) -> Result<Made, Refused> {
+    let parts = p.shapes.iter();
+    let parts = parts.map(|(f, s, material)| part(node, *f, s, *material));
+    let parts: Vec<Part> = parts.collect::<Result<_, _>>()?;
     let mut refs = vec![];
     for part in &parts {
         let (kind, d) = part.block();
@@ -546,8 +747,25 @@ pub fn add(b: &[u8], p: &Plan) -> Result<Changed, Refused> {
             // Most of the game's lists have that of their first shape too.
             d.extend(parts[0].material.to_le_bytes());
             d.extend(PROPERTY.repeat(2));
-            d.extend(0u32.to_le_bytes()); // filters
-            append(b"bhkListShape", d)?
+            let long = parts.len() > 5;
+            // Filters: the game's long lists have an empty one for each.
+            let filters = if long { parts.len() } else { 0 };
+            d.extend((filters as u32).to_le_bytes());
+            d.extend(vec![0; 4 * filters]);
+            let list = append(b"bhkListShape", d)?;
+            match long {
+                false => list,
+                true => {
+                    // The compiler looks at x, y and z alone, so these reach as far as the shapes.
+                    let ends = parts.iter().map(|p| {
+                        let [lo, hi] = p.bounds();
+                        [lo, hi, lo]
+                    });
+                    let keyed: Vec<(u32, Triangle)> = (0..).zip(ends).collect();
+                    let code = compile(&keyed).map_err(Refused::Collision)?;
+                    append(b"bhkMoppBvTreeShape", tree(list, &code))?
+                }
+            }
         }
     };
     let placed = alone && parts[0].needs_place();
@@ -579,11 +797,8 @@ pub fn add(b: &[u8], p: &Plan) -> Result<Changed, Refused> {
             )
         }
     };
-    let (v, w) = (
-        values(p.for_use),
-        Weight::of(p.for_use, p.mass, half, width, centre).finite()?,
-    );
-    let (kind, at, turn): (&[u8], _, _) = match placed {
+    let w = Weight::of(p.for_use, p.mass, half, width, centre).finite()?;
+    let (kind, at, turn): (&'static [u8], _, _) = match placed {
         true => (
             b"bhkRigidBodyT",
             parts[0].put(parts[0].fitted.centre),
@@ -591,37 +806,28 @@ pub fn add(b: &[u8], p: &Plan) -> Result<Changed, Refused> {
         ),
         false => (b"bhkRigidBody", [0.0; 3], [0.0, 0.0, 0.0, 1.0]),
     };
-    let body = append(kind, body(shape, &v, &w, at, turn))?;
-    let mut d = p.node.to_le_bytes().to_vec();
-    d.extend(v.object_flags.to_le_bytes());
-    d.extend(body.to_le_bytes());
-    let object = append(b"bhkCollisionObject", d)?;
-    let slot = all[p.node as usize]
-        .refs
-        .iter()
-        .find(|r| r.field == "Collision Object");
-    let slot = slot.ok_or(Refused::NoBlock(p.node))?.at;
-    doc.patch(p.node, slot, &object.to_le_bytes())?;
-
-    let mut notes: Vec<Note> = parts.iter().map(|p| Note::Told(p.told())).collect();
-    if p.for_use.moves() {
-        notes.push(Note::Told(format!("mass {}", w.mass)));
-    }
-    let mut out = Changed {
-        bytes: doc.bytes(),
-        removed: vec![],
-        added,
-        notes: vec![],
+    let told = parts.iter().map(Part::told).collect();
+    let check = match parts.len() {
+        0..=5 => Check::None,
+        n => Check::List(n),
     };
-    if let Some(old) = old {
-        let cut = remove(&out.bytes, old.object as u32)?;
-        let shift = |i: u32| i - cut.removed.iter().filter(|r| r.0 < i).count() as u32;
-        out.added.iter_mut().for_each(|a| a.0 = shift(a.0));
-        (out.bytes, out.removed) = (cut.bytes, cut.removed);
+    Ok(Made {
+        shape,
+        weight: w,
+        kind,
+        at,
+        turn,
+        told,
+        check,
+    })
+}
+
+/// From the world into the space of a node without a scale, in Havok units: its rows are the way back.
+fn into(node: &Mat3x4) -> impl Fn([f32; 3]) -> [f32; 3] + '_ {
+    |v| {
+        let v = [0, 1, 2].map(|i| v[i] - node[i][3]);
+        [0, 1, 2].map(|c| (0..3).map(|r| node[r][c] * v[r]).sum::<f32>() / UNIT)
     }
-    flags((&h, b), &mut out, (p.node, p.for_use), &mut notes)?;
-    out.notes = notes;
-    Ok(out)
 }
 
 fn mass_fits(u: Use, mass: Option<f32>) -> Result<(), Refused> {
