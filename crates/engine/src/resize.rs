@@ -54,11 +54,16 @@ pub fn target_dims(dims: (u32, u32), p: &Profile) -> (u32, u32) {
 /// [`target_dims`] with `exempt` in place of the profile's own [`pot_exempt`].
 pub(crate) fn target_dims_with(dims: (u32, u32), p: &Profile, exempt: bool) -> (u32, u32) {
     let (w, h) = unaligned_dims(dims, p, exempt);
+    let up = |side: u32| side.next_multiple_of(4);
     // Only an exempt one: a small texture with mips stays the 2x4 that DIM-SMALL blocks.
-    if exempt && p.format.is_block() && p.subtype != Subtype::Cubemap {
-        (w.next_multiple_of(4), h.next_multiple_of(4))
-    } else {
-        (w, h)
+    if !exempt || !p.format.is_block() {
+        return (w, h);
+    }
+    match p.subtype {
+        Subtype::Cubemap => (w, h),
+        // `grass::build` sizes each half on its own.
+        Subtype::ComplexGrass => (up(w), 2 * up(h.div_ceil(2))),
+        _ => (up(w), up(h)),
     }
 }
 
