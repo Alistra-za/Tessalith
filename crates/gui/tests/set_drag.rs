@@ -3270,7 +3270,8 @@ fn a_choice_for_a_file_an_undo_took_back_is_refused() {
     assert_eq!(m.history.redo.len(), redo);
 }
 
-/// Note RU2: the plan writes both the file the set's normal slot holds and the one that has the name the copy wanted.
+/// Note RU2: `normal` fills the set's normal slot, and the plan writes no output twice. Two files of one output are both
+/// skipped, so every file in a set has to have a job.
 #[track_caller]
 fn no_output_twice(m: &AppModel, set: &str, normal: &str) {
     let v = view(m, set);
@@ -3281,11 +3282,12 @@ fn no_output_twice(m: &AppModel, set: &str, normal: &str) {
         }),
         "{set}"
     );
-    let twice = |i: &&sdc_gui::model::items::TextureItem| {
-        (i.warnings.iter()).any(|w| w.code == engine::codes::Code::InDuplicate)
-    };
-    let twice: Vec<_> = m.items.iter().filter(twice).map(|i| &i.key).collect();
-    assert!(twice.is_empty(), "{twice:?}");
+    let mut outputs = std::collections::HashSet::new();
+    for i in m.items.iter().filter(|i| !m.is_no_set(&i.key)) {
+        let job = i.job.as_ref();
+        let job = job.unwrap_or_else(|| panic!("{} is not converted: {:?}", i.key, i.status));
+        assert!(outputs.insert(&job.output), "{:?}", job.output);
+    }
 }
 
 /// Note RU2: `bar_n.tga` and `bar_n.png` both write `bar_n.dds`, and so does `bar_normal.tga`, whatever set each is in.
