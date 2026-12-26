@@ -2,6 +2,7 @@
 //! seeking by the header's block-size array (plan 01 Q1). Input is always `&[u8]`; loose files, BSA entries and
 //! fixtures share one path. Layer 1 (`geom`) decodes SSE BSTriShape geometry for the 3D preview.
 pub mod anim;
+pub mod arrays;
 pub mod blocks;
 pub mod clips;
 pub mod ctrl;
@@ -18,6 +19,7 @@ pub mod material;
 pub mod model;
 pub mod motion;
 pub mod net;
+pub mod nodes;
 pub mod path;
 pub mod props;
 pub mod rename;
