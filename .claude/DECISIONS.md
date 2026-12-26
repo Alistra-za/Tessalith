@@ -4280,7 +4280,7 @@ The owner approved hiding the purple card over campfires, with a note that names
 
 - **KP1 A lighting shape with the Refraction flag (SLSF1 bit 15) is not drawn** in the 3D view and in `render`, and the view isn't framed by it. In game it only bends what is behind it. All 332 vanilla shapes with the flag have a distortion pattern as their texture. A note names each at load.
 - **KP2 Fire Refraction (bit 16) alone hides nothing:** vanilla has it on Windhelm walls and fire atronachs.
-- It goes the way of a PGPatcher `delete` (`ShapeStatus::Hidden`), so switching the flag in the NIF editor works at once.
+- It goes the way of a PGPatcher `delete` (`ShapeStatus::Hidden`), so switching the flag in the NIF editor works at once. A mesh of nothing else shows the note above the 3D view, and `render` fails with it.
 - Tests: `render3d` tests `heat_haze_is_not_drawn`, `heat_haze_is_named_and_not_framed`.
 
 ## Note KQ - NIF command: vertex colours and eye data (owner, 2026-12-25)
@@ -4289,8 +4289,8 @@ The owner asked for the vertex data that isn't 3D modelling (colours, eye data) 
 
 - **KQ1 `set` takes `vertex_color=r,g,b`, `vertex_alpha=a`** (whole numbers from 0 to 255) **and `eye_data=sides`** or a number, for every vertex of the shapes that are meant. `nif::edit::vertex` does it.
 - **KQ2 A shape without the channel gets it:** white, alpha 255, or eye data 0, before the value goes in. A note says so.
-- **KQ3 Every description of the vertices changes together:** the shape's, its skin partition's and each part's copy. The places in it are worked out from its attributes; that gives the stored description of every vanilla shape. One that isn't so is refused.
-- **KQ4 Shapes that share a skin partition change together,** and the file is refused when one of them wasn't chosen.
+- **KQ3 Every description of the vertices changes together:** the shape's, its skin partition's and each part's copy. The places in it are worked out from its attributes; that gives the stored description of every vanilla shape. One that isn't so stops the file, and so do numbers that don't fit the data, or a skin beside data of its own.
+- **KQ4 Shapes that share a skin partition change together,** and the file is refused when one of them wasn't chosen or can't take the value.
 - **KQ5 `Vertex_Colors` is set with the colours but decides nothing:** the engine sets it itself (owner). So a shape is never refused because its shader is shared. `Vertex_Alpha` is left alone.
 - **KQ6 `eye_data` is only for the eye shader (type 16).** The shader builds the reflection around the left eye's centre at 0 and the right's at 1, so `sides` is 0 on the negative X side and 1 on the other, as in all 3,233 vanilla eye shapes. It is no strength of the reflection.
 - `info` doesn't show the three names: a shape has thousands of these values. `dump` shows them.

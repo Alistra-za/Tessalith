@@ -396,6 +396,7 @@ fn load(
             }
         }
     }
+    let why = problems.iter().chain(&notes).next().cloned();
     let missing = rep.missing_textures;
     if !missing.is_empty() {
         let n = counted(missing.len(), "texture", "textures");
@@ -408,7 +409,11 @@ fn load(
     if stage.r.gpu().warp {
         notes.push("drawn by Windows' software renderer, without a graphics card".into());
     }
-    let model = stage.r.bounds().ok_or("no shape could be drawn")?;
+    let model = stage.r.bounds().filter(|_| rep.shapes > 0);
+    let model = model.ok_or_else(|| match why {
+        Some(why) => format!("no shape could be drawn: {why}"),
+        None => "no shape could be drawn".into(),
+    })?;
     let framed = match &req.look_at {
         None => model,
         Some(name) => stage.r.bounds_of(name).ok_or_else(|| {

@@ -1788,6 +1788,10 @@ impl Viewport3d {
                         self.held_frame = false;
                     }
                     self.shapes = s;
+                    // The last shape went (Note KP): no frame comes that would replace the picture.
+                    if !self.held_frame && !self.renderable() {
+                        self.frame = None;
+                    }
                     // A load that leaves the current view not offered falls back to Lit.
                     if !self.offered().contains(&self.debug) {
                         self.set_debug(DebugView::Lit);

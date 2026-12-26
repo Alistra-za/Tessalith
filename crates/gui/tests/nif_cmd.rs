@@ -1843,3 +1843,26 @@ fn a_whole_shape_gets_vertex_colours() {
     assert_eq!(why(&row), "cylinder_2: has no eye shader (type 16)");
     assert!(done.exit_code != 0 && out.is_none());
 }
+
+/// A shape that can't be changed safely stops its file; both shapes on one set of vertices are named.
+#[test]
+fn a_shape_with_a_broken_layout_stops_the_file() {
+    let b = include_bytes!("../../nif/tests/fixtures/TestNifFile_Skinned_SE.nif");
+    let shader_at = |i: usize| {
+        let h = nif::header::Header::parse(b).unwrap();
+        let kind = nif::scan::scan(b).unwrap().shapes[0].head.kind;
+        let at = nif::shape_head::decode_head_at(&h, b, i, kind).unwrap().1;
+        at.shader
+    };
+    let mut bad = b.to_vec();
+    bad[shader_at(9) + 9] = 0x55;
+    let (done, row, out) = set_one(&bad, &["vertex_color=1,2,3"], |_| {});
+    assert!(why(&row).starts_with("cylinder_2: "), "{row:?}");
+    assert!(done.exit_code != 0 && out.is_none());
+    let (first, second) = (shader_at(3) - 4, shader_at(9) - 4);
+    let mut shared = b.to_vec();
+    shared.copy_within(first..first + 4, second);
+    let (_, row, _) = set_one(&shared, &["vertex_color=1,2,3"], |_| {});
+    let told = |n: &str| notes(&row).iter().any(|t| t.starts_with(n));
+    assert!(told("cylinder_1: had no") && told("cylinder_2: had no"));
+}

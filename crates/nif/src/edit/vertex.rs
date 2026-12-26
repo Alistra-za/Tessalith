@@ -8,6 +8,7 @@ use crate::model::{read_model, NifModel};
 use crate::props::decode_effect;
 use crate::schema;
 use crate::shape_head::decode_head_at;
+use crate::text::lossy;
 use crate::write::NifDoc;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -29,8 +30,10 @@ pub enum Eye {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum VertexError {
-    /// The shape can't have it; the text goes after its name.
+    /// The shape can't have it, and is as it should be; the text goes after its name.
     Lacks(String),
+    /// Its vertices can't be read or changed safely.
+    Refused(String),
     /// This shape, which wasn't chosen, has the same vertices.
     Shared(u32),
 }
@@ -98,23 +101,74 @@ fn put(b: &mut [u8], at: usize, bytes: &[u8]) {
     b[at..at + bytes.len()].copy_from_slice(bytes);
 }
 
-/// Where a shape's own description is in its block, and the partition with its vertices.
-fn head(h: &Header, b: &[u8], m: &NifModel, shape: u32) -> Option<(usize, u64, Option<u32>)> {
-    let kind = m.shape(shape)?.kind;
-    let (head, at) = decode_head_at(h, b, shape as usize, kind).ok()?;
+/// What a shape says about its vertices.
+struct Head {
+    /// Where the description is in the block. After it: triangles and vertices (u16 each), the size of the data, the
+    /// data.
+    at: usize,
+    desc: u64,
+    skinned: bool,
+    /// The skin partition.
+    part: Option<u32>,
+    /// The size of its own data.
+    own: u32,
+    vertices: usize,
+    triangles: usize,
+}
+
+fn head(h: &Header, b: &[u8], m: &NifModel, shape: u32) -> Option<Head> {
+    let (head, at) = decode_head_at(h, b, shape as usize, m.shape(shape)?.kind).ok()?;
+    let body = |i: usize| b.get(h.offsets()[i]..)?.get(..h.sizes[i] as usize);
+    let known = |i: &usize| *i < h.sizes.len();
     let part = || {
-        let skin = word(b, at.shader - 4)? as usize;
+        let skin = Some(word(b, at.shader - 4)? as usize).filter(known)?;
         let kinds: [&[u8]; 2] = [b"NiSkinInstance", b"BSDismemberSkinInstance"];
-        if skin >= h.sizes.len() {
-            return None;
-        }
         let skin = kinds.contains(&h.kind(skin)).then_some(skin)?;
-        let part = word(b, h.offsets()[skin] + 4)?;
-        let there = (part as usize) < h.sizes.len();
-        (there && h.kind(part as usize) == b"NiSkinPartition").then_some(part)
+        let part = Some(word(body(skin)?, 4)? as usize).filter(known)?;
+        (h.kind(part) == b"NiSkinPartition").then_some(part as u32)
     };
-    let start = h.offsets()[shape as usize];
-    Some((at.alpha + 4 - start, head.vertex_desc?, part()))
+    let at = at.alpha + 4 - h.offsets()[shape as usize];
+    Some(Head {
+        at,
+        desc: head.vertex_desc?,
+        skinned: head.skinned,
+        part: part(),
+        own: word(body(shape as usize)?, at + 12)?,
+        vertices: head.num_vertices? as usize,
+        triangles: head.num_triangles? as usize,
+    })
+}
+
+impl Channel {
+    fn flag(&self) -> u64 {
+        match self {
+            Channel::Eye(_) => EYE,
+            _ => COLORS,
+        }
+    }
+}
+
+/// Whether the vertices of `shape` have the channel of `what` already.
+pub fn has(b: &[u8], shape: u32, what: &Channel) -> bool {
+    let read = Header::parse(b).ok().zip(read_model(b).ok());
+    let head = read.and_then(|(h, m)| head(&h, b, &m, shape));
+    head.is_some_and(|x| x.desc >> 44 & what.flag() != 0)
+}
+
+/// Why a shape of the game's kinds can't take `what`.
+fn lacking(h: &Header, m: &NifModel, shape: u32, what: &Channel) -> Option<String> {
+    let kind = h.kind(shape as usize);
+    let kinds: [&[u8]; 3] = [b"BSTriShape", b"BSSubIndexTriShape", b"BSDynamicTriShape"];
+    if !kinds.contains(&kind) {
+        return Some(format!(
+            "is a {}, whose vertices are left alone",
+            lossy(kind)
+        ));
+    }
+    let shader = m.shape(shape).and_then(|s| m.lighting.get(&s.shader?));
+    let eyes = shader.is_some_and(|l| l.lighting.shader_type == 16);
+    let needs = matches!(what, Channel::Eye(_)) && !eyes;
+    needs.then(|| "has no eye shader (type 16)".into())
 }
 
 /// `b` with `what` on every vertex of `shape`. Other shapes with the same vertices change too, when `chosen`.
@@ -125,31 +179,44 @@ pub fn set(
     chosen: &dyn Fn(u32) -> bool,
 ) -> Result<Vec<u8>, VertexError> {
     let lacks = |why: &str| VertexError::Lacks(why.into());
-    let bad = |e: String| VertexError::Lacks(format!("its vertices can't be changed: {e}"));
+    let bad = |e: String| VertexError::Refused(format!("its vertices can't be changed: {e}"));
     let h = Header::parse(b).map_err(|e| bad(e.to_string()))?;
     let m = read_model(b).map_err(|e| bad(e.to_string()))?;
     let row = m.shape(shape).ok_or_else(|| lacks("is no shape"))?;
     let shader = row.shader;
-    let lit = shader.and_then(|s| m.lighting.get(&s));
-    let eyes = lit.is_some_and(|l| l.lighting.shader_type == 16);
-    if matches!(what, Channel::Eye(_)) && !eyes {
-        return Err(lacks("has no eye shader (type 16)"));
+    if let Some(why) = lacking(&h, &m, shape, what) {
+        return Err(VertexError::Lacks(why));
     }
     let mesh = read_shape(&h, b, shape as usize).map_err(|e| bad(e.to_string()))?;
-    let (at, desc, part) =
-        head(&h, b, &m, shape).ok_or_else(|| bad("its description can't be read".into()))?;
+    let unreadable = || bad("its description can't be read".into());
+    let Head {
+        at,
+        desc,
+        skinned,
+        part,
+        own,
+        vertices,
+        triangles,
+    } = head(&h, b, &m, shape).ok_or_else(unreadable)?;
     let count = mesh.positions.len();
     if count == 0 {
         return Err(lacks("has no vertices"));
     }
-    let added = match what {
-        Channel::Eye(_) => EYE,
-        _ => COLORS,
-    };
+    if own == 0 && !skinned {
+        return Err(lacks("has no vertex data beside its positions"));
+    }
+    let added = what.flag();
     let flags = desc >> 44 & 0xFFF;
     let known = FIELDS.iter().fold(0x400, |a, f| a | f.0);
-    if describe(desc, flags) != desc || flags & !known != 0 {
+    let old_size = desc as usize % 16 * 4;
+    // Readers skip tangents that have no normals.
+    let odd = flags & !known != 0 || flags & 0x18 == 0x10;
+    if old_size == 0 || odd || describe(desc, flags) != desc {
         return Err(bad("their layout is not one the game uses".into()));
+    }
+    if own > 0 && (skinned || vertices != count || own as usize != count * old_size + triangles * 6)
+    {
+        return Err(bad("the shape's numbers don't fit its data".into()));
     }
     let new = describe(desc, flags | added);
     let value = |i: usize, bytes: &mut [u8]| match what {
@@ -163,29 +230,27 @@ pub fn set(
             bytes.copy_from_slice(&e.to_le_bytes());
         }
     };
-    let (old_size, new_size) = (desc as usize % 16 * 4, new as usize % 16 * 4);
+    let new_size = new as usize % 16 * 4;
+    let more = count * (new_size - old_size);
+    let fits = |size: usize| match u32::try_from(size + more) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(bad("there are too many".into())),
+    };
     let mut doc = NifDoc::open(b).map_err(|e| bad(e.to_string()))?;
     let mut body = doc.block(shape).to_vec();
-    // After the description: triangles and vertices (u16 each), the size of the data, the data.
-    let own = word(&body, at + 12).unwrap_or(0);
-    if own == 0 && part.is_none() {
-        return Err(lacks("has no vertex data beside its positions"));
-    }
-    let grown = |size: u32| {
-        let more = count * (new_size - old_size);
-        u32::try_from(size as usize + more).map_err(|_| bad("there are too many".into()))
-    };
     if own > 0 {
         let (from, to) = (at + 16, at + 16 + count * old_size);
         let data = body.get(from..to).ok_or_else(|| lacks("has no vertices"))?;
         let data = records(data, desc, new, added, &value);
-        put(&mut body, at + 12, &grown(own)?.to_le_bytes());
+        fits(body.len())?;
+        put(&mut body, at + 12, &(own + more as u32).to_le_bytes());
         body.splice(from..to, data);
     }
     put(&mut body, at, &new.to_le_bytes());
     doc.set_block(shape, body);
     let mut shaders = vec![shader];
-    if let Some(part) = part.filter(|_| own == 0) {
+    if own == 0 {
+        let part = part.ok_or_else(|| bad("its skin has no partition".into()))?;
         let p = read_skin_partition(&h, b, part as usize).map_err(|e| bad(e.to_string()))?;
         let start = h.offsets()[part as usize];
         let mut body = doc.block(part).to_vec();
@@ -195,17 +260,23 @@ pub fn set(
             return Err(bad("the shape and its skin partition disagree".into()));
         }
         for other in m.shapes.iter().filter(|s| s.block != shape) {
-            let Some((at, d, Some(_))) = head(&h, b, &m, other.block).filter(|x| x.2 == Some(part))
-            else {
+            let same = |x: &Head| x.part == Some(part);
+            let Some(x) = head(&h, b, &m, other.block).filter(same) else {
                 continue;
             };
             if !chosen(other.block) {
                 return Err(VertexError::Shared(other.block));
             }
-            if d != desc {
+            if x.desc != desc || x.own != 0 {
                 return Err(bad("two shapes describe them differently".into()));
             }
-            let patched = doc.patch(other.block, at, &new.to_le_bytes());
+            if let Some(why) = lacking(&h, &m, other.block, what) {
+                return Err(bad(format!(
+                    "block {} has the same ones and {why}",
+                    other.block
+                )));
+            }
+            let patched = doc.patch(other.block, x.at, &new.to_le_bytes());
             patched.map_err(|e| bad(e.to_string()))?;
             shaders.push(other.shader);
         }
@@ -213,7 +284,8 @@ pub fn set(
             put(&mut body, x.vertex_desc_at - start, &new.to_le_bytes());
         }
         let data = records(&body[20..to], desc, new, added, &value);
-        put(&mut body, 4, &grown(size as u32)?.to_le_bytes());
+        fits(body.len())?;
+        put(&mut body, 4, &((size + more) as u32).to_le_bytes());
         put(&mut body, 8, &(new_size as u32).to_le_bytes());
         put(&mut body, 12, &new.to_le_bytes());
         body.splice(20..to, data);

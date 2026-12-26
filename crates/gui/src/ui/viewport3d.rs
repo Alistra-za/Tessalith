@@ -462,6 +462,11 @@ fn problems(ui: &mut egui::Ui, v: &mut Viewport3d) {
             for e in r.errors.iter().take(MAX_LISTED) {
                 ui.colored_label(ui.visuals().error_fg_color, format!("Error: {e}"));
             }
+            // Nothing is drawn and nothing failed: the notes say why (Note KP).
+            let empty = r.shapes == 0 && r.errors.is_empty() && r.compile_errors.is_empty();
+            for w in r.warnings.iter().filter(|_| empty).take(MAX_LISTED) {
+                ui.colored_label(ui.visuals().warn_fg_color, w);
+            }
             // A recompile after a toggle can fail on a loaded mesh; the old look stays, so say why.
             for i in v.shapes.iter().filter(|_| v.is_mesh() || v.nif_view) {
                 if let ShapeStatus::Failed { error, .. } = &i.status {

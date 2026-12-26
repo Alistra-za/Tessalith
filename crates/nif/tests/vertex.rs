@@ -17,6 +17,34 @@ fn mesh(b: &[u8], shape: u32) -> Mesh {
     read_shape(&Header::parse(b).unwrap(), b, shape as usize).unwrap()
 }
 
+/// Where the reference to the shader is in the file; the skin's is before it, the description 8 after.
+fn shader_at(b: &[u8], shape: u32) -> usize {
+    let h = Header::parse(b).unwrap();
+    let s = nif::scan::scan(b).unwrap();
+    let kind = s
+        .shapes
+        .iter()
+        .find(|s| s.block == shape)
+        .unwrap()
+        .head
+        .kind;
+    let at = nif::shape_head::decode_head_at(&h, b, shape as usize, kind);
+    at.unwrap().1.shader
+}
+
+fn patched(b: &[u8], at: usize, bytes: &[u8]) -> Vec<u8> {
+    let mut b = b.to_vec();
+    b[at..at + bytes.len()].copy_from_slice(bytes);
+    b
+}
+
+fn refused(e: Result<Vec<u8>, VertexError>) -> String {
+    match e {
+        Err(VertexError::Refused(why)) => why,
+        e => panic!("{:?}", e.map(|b| b.len())),
+    }
+}
+
 fn change(b: &[u8], shape: u32, what: Channel) -> Result<Vec<u8>, VertexError> {
     set(b, shape, &what, &|_| true)
 }
@@ -183,4 +211,52 @@ fn an_unusual_description_is_refused() {
     );
     let le = file("TestNifFile_Animated_LE.nif");
     assert!(change(&le, 50, Channel::Alpha(1)).is_err(), "an LE mesh");
+}
+
+/// The numbers in the head disagree with the data: nothing may be written over what follows it.
+#[test]
+fn a_shape_whose_numbers_disagree_is_refused() {
+    let red = Channel::Color([1, 1, 1]);
+    let b = file(FURNITURE);
+    let desc = shader_at(&b, 9) + 8;
+    let size = u32::from_le_bytes(b[desc + 12..desc + 16].try_into().unwrap());
+    refused(change(
+        &patched(&b, desc + 12, &(size + 4).to_le_bytes()),
+        9,
+        red,
+    ));
+    // A skin beside data of its own: which of the two the game takes is not known.
+    let skinned = patched(&b, desc - 12, &1i32.to_le_bytes());
+    refused(change(&skinned, 9, red));
+    // Tangents without normals: readers leave them out, so every later place would be wrong.
+    let odd = 0x0011_0000_0040_0005u64.to_le_bytes();
+    refused(change(&patched(&b, desc, &odd), 9, red));
+    // A face shape has positions of its own, so it can look whole with an empty description.
+    let face = file(FACE);
+    let desc = shader_at(&face, 3) + 8;
+    for empty in [0u64, 0x0400_0000_0000_0000] {
+        refused(change(&patched(&face, desc, &empty.to_le_bytes()), 3, red));
+    }
+}
+
+/// Eye data doesn't get into a shape without an eye shader through the vertices it shares.
+#[test]
+fn eye_data_stays_out_of_the_other_shape() {
+    let b = with_eyes(&file(FACE), 3);
+    let skin = shader_at(&b, 3) - 4;
+    let shared = patched(&b, shader_at(&b, 9) - 4, &b[skin..skin + 4]);
+    refused(change(&shared, 3, Channel::Eye(Eye::Sides)));
+    let both = with_eyes(&shared, 9);
+    change(&both, 3, Channel::Eye(Eye::Sides)).unwrap();
+}
+
+#[test]
+fn a_shape_says_whether_it_has_the_channel() {
+    let b = file(SKINNED);
+    let red = Channel::Color([1, 1, 1]);
+    assert!(!nif::edit::vertex::has(&b, 3, &red));
+    let new = change(&b, 3, red).unwrap();
+    assert!(nif::edit::vertex::has(&new, 3, &red));
+    assert!(!nif::edit::vertex::has(&new, 9, &red));
+    assert!(!nif::edit::vertex::has(&new, 3, &Channel::Eye(Eye::Sides)));
 }

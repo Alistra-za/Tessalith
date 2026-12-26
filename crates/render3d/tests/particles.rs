@@ -614,8 +614,19 @@ fn heat_haze_is_named_and_not_framed() {
     let cache = tempfile::tempdir().unwrap();
     let source = render3d::ShaderSource::Bundled;
     let mut r = render3d::Renderer::with_source(source, cache.path().to_path_buf()).unwrap();
-    assert_eq!(r.load_parsed_sync(&haze, &|_| None).shapes, 0);
-    assert_eq!(r.bounds(), None);
     assert_eq!(r.load_parsed_sync(&wall, &|_| None).shapes, 1);
-    assert!(r.bounds().is_some());
+    let framed = r.bounds();
+    let mut both = render3d::ParsedNif {
+        shapes: wall.shapes.clone(),
+        ..Default::default()
+    };
+    let mut wide = haze.shapes[0].clone();
+    wide.id = render3d::ShapeId(99);
+    wide.world = wide.world.map(|row| row.map(|v| v * 10.0));
+    both.shapes.push(wide);
+    r.load_parsed_sync(&both, &|_| None);
+    assert_eq!(r.bounds(), framed);
+    // Alone it still says where the camera goes, for when the flag is switched off.
+    assert_eq!(r.load_parsed_sync(&haze, &|_| None).shapes, 0);
+    assert_eq!(r.bounds(), framed);
 }

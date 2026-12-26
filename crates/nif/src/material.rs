@@ -243,6 +243,11 @@ impl MaterialState {
         self.skin_preview = (p != NO_SKIN_PREVIEW).then(|| Box::new(p));
     }
 
+    /// Neither hidden nor heat haze.
+    pub fn drawn(&self) -> bool {
+        !self.hidden && !self.heat_haze()
+    }
+
     /// Heat haze (SLSF1 bit 15, Refraction): the game bends what is behind the shape and draws no surface.
     pub fn heat_haze(&self) -> bool {
         self.slsf1 & (1 << 15) != 0

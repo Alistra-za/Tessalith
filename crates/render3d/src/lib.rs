@@ -2340,7 +2340,7 @@ impl Renderer {
             return rep;
         }
         for s in &parsed.shapes {
-            let hidden = s.material.hidden || s.material.heat_haze();
+            let hidden = !s.material.drawn();
             self.shapes.insert(
                 s.id,
                 ShapeState {
@@ -2416,12 +2416,14 @@ impl Renderer {
             }
         }
         // Effects don't count for the framing: a wide haze would make the model small. Alone, they are the model.
-        self.bounds = self.compute_bounds(|_| true).map(|b| b.0).or_else(|| {
-            self.effects
-                .iter()
-                .map(|e| e.sphere)
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-        });
+        // Hidden shapes come last: an edit can show one, and the camera needs a place for it.
+        let shown = self.compute_bounds(|s| s.status != ShapeStatus::Hidden);
+        let effects = || {
+            let all = self.effects.iter().map(|e| e.sphere);
+            all.max_by(|a, b| a.1.total_cmp(&b.1))
+        };
+        let shown = shown.map(|b| b.0).or_else(effects);
+        self.bounds = shown.or_else(|| self.compute_bounds(|_| true).map(|b| b.0));
         // The check needs every shape's program: with some still pending, the last landing runs it (`apply_compiled`).
         if self.any_pending() {
             self.fields_checked = false;
@@ -2572,7 +2574,7 @@ impl Renderer {
                 || kind == EditKind::Permutation;
             (kind, rebuild)
         };
-        if m.hidden || m.heat_haze() {
+        if !m.drawn() {
             if let Some(state) = self.shapes.get_mut(&id) {
                 state.material = m;
                 state.status = ShapeStatus::Hidden;
@@ -3131,7 +3133,11 @@ impl Renderer {
         let points = || {
             self.shapes
                 .values()
-                .filter(|s| s.draw.is_some() || matches!(s.status, ShapeStatus::Pending { .. }))
+                .filter(|s| {
+                    let waits =
+                        matches!(s.status, ShapeStatus::Pending { .. } | ShapeStatus::Hidden);
+                    s.draw.is_some() || waits
+                })
                 .filter(|s| keep(s))
                 .flat_map(|s| {
                     let t = &s.world;

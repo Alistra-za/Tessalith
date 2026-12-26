@@ -28,6 +28,27 @@ fn harness(v: Viewport3d) -> Harness<'static, Viewport3d> {
     h
 }
 
+/// Note KP: a mesh of heat haze alone says why nothing is to be seen, without opening Details.
+#[test]
+fn an_empty_view_shows_its_notes() {
+    let mut v = Viewport3d::with_state(V3State::Ready);
+    let note = "Heat: not drawn";
+    let mut report = render3d::LoadReport {
+        warnings: vec![note.into()],
+        ..Default::default()
+    };
+    v.report = Some(report.clone());
+    let mut h = harness(v);
+    h.run();
+    h.get_by_label(note);
+    report.shapes = 1;
+    let mut v = Viewport3d::with_state(V3State::Ready);
+    v.report = Some(report);
+    let mut h = harness(v);
+    h.run();
+    assert!(h.query_by_label(note).is_none(), "in Details, as before");
+}
+
 #[test]
 fn le_mesh_message_and_no_frame() {
     let mut v = Viewport3d::with_state(V3State::Ready);
@@ -871,6 +892,23 @@ fn a_stale_material_reply_does_not_touch_the_new_contents_edits() {
         result: Ok(EditKind::Same),
     });
     assert!(!v.busy());
+}
+
+/// Note KP: the last shape on show became heat haze; its picture may not stay.
+#[test]
+fn hiding_the_last_shape_clears_the_picture() {
+    let (_d, mut v, cmds) = confirmed();
+    loaded_parsed(&mut v, &cmds, 1, 1);
+    v.frame = Some(Arc::new(v3::Frame {
+        width: 2,
+        height: 2,
+        rgba: vec![255; 16],
+        id: 1,
+    }));
+    v.handle(v3::V3Reply::Shapes(vec![info(ShapeStatus::Drawing)]));
+    assert!(v.frame.is_some());
+    v.handle(v3::V3Reply::Shapes(vec![info(ShapeStatus::Hidden)]));
+    assert!(v.frame.is_none());
 }
 
 #[test]

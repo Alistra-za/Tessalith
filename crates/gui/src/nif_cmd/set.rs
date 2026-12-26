@@ -275,17 +275,21 @@ fn edit(
         let is_chosen = |u: &u32| chosen_set.contains(u);
         let mut lacking = vec![];
         if let What::Vertex(what) = &a.what {
+            // Asked first: shapes with the same vertices get the channel together.
+            let had = |o: &u32| vertex::has(&bytes, *o, what);
+            let had: HashSet<u32> = objects.iter().copied().filter(had).collect();
             for &object in &objects {
                 let h = Header::parse(&bytes).map_err(|e| e.to_string())?;
                 let name = label(&h, &bytes, object);
                 match vertex::set(&bytes, object, what, &|s| is_chosen(&s)) {
                     Ok(new) => {
-                        if new.len() != bytes.len() {
+                        if !had.contains(&object) {
                             note(format!("{name}: had no {} channel and has one now", a.name));
                         }
                         bytes = new;
                     }
                     Err(VertexError::Lacks(why)) => lacking.push(format!("{name}: {why}")),
+                    Err(VertexError::Refused(why)) => return Err(format!("{name}: {why}")),
                     Err(VertexError::Shared(other)) => {
                         return Err(shared(&name, label(&h, &bytes, other)))
                     }
