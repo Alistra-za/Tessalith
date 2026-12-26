@@ -3,7 +3,7 @@
 //! look on disk have at the path.
 use super::cs_pbr::{Stamp, Supply};
 use super::export_scope::ExportScope;
-use super::pbr_export::writes_entry;
+use super::pbr_export::{held_entries, writes_entry};
 use super::sets::{member_output_key, output_roots, projected_slot, views};
 use super::txst_map::slot_path_key;
 use super::{cached, AppModel};
@@ -78,7 +78,8 @@ pub(super) struct Built {
 }
 
 /// The set id and game slot of each path an export has to have an answer about, and the key its set runs under. Not one
-/// the user marked as intended, nor one no scan speaks of, which asks nothing whatever is on disk.
+/// the user marked as intended, nor one no scan speaks of, which asks nothing whatever is on disk, nor one of an entry
+/// that is left out anyway.
 type Asks = BTreeMap<(String, u8), String>;
 
 fn built(m: &AppModel) -> Built {
@@ -97,6 +98,11 @@ fn built(m: &AppModel) -> Built {
 /// The hints of the current plan, scan, export and look (built with `problems`, so an unchanged frame builds nothing).
 pub fn path_hints(m: &AppModel) -> Arc<PathHints> {
     built(m).hints
+}
+
+/// Whether an export has to have an answer about the path in game slot `n` of set `id` (`Built::asks`).
+pub(super) fn asks(m: &AppModel, id: &str, n: u8) -> bool {
+    built(m).asks.contains_key(&(id.to_string(), n))
 }
 
 /// Why an export waits for `answers_due`.
@@ -133,6 +139,7 @@ fn build(m: &AppModel) -> Built {
     let views = views(m);
     let (mut hints, mut offers) = (PathHints::new(), PathHints::new());
     let (mut wanted, mut asks) = (Wanted::new(), Asks::new());
+    let held = std::cell::OnceCell::new();
     let answered = |mark| m.sets_doc.as_ref().is_some_and(|d| d.is_intended(&mark));
     let mut texts = (views.iter())
         .flat_map(|v| v.linked.iter().map(move |(n, l)| (v, *n, l)))
@@ -183,7 +190,9 @@ fn build(m: &AppModel) -> Built {
             }
             Supply::Other => continue,
         };
-        if scan.is_some() && writes_entry(m, v) && !answered(slot_path_mark(&v.id, n, &l.path)) {
+        let open = || !answered(slot_path_mark(&v.id, n, &l.path));
+        let held = |v| held.get_or_init(|| held_entries(m))(v);
+        if scan.is_some() && writes_entry(m, v) && open() && !held(v) {
             asks.insert((v.id.clone(), n), m.run_key(v).into_owned());
         }
         let found = m.slot_look.found.get(&norm).copied();

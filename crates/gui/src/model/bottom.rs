@@ -1534,7 +1534,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             let missing = matches!(h.state, super::slot_paths::PathState::Missing(_));
             out.push(Problem {
                 mark: Some(mark),
-                question: missing && m.view_in_run(v) && pbr_export::writes_entry(m, v),
+                question: missing && m.view_in_run(v) && super::slot_paths::asks(m, &v.id, *n),
                 fix: Some(Fix::UsePath(
                     v.id.clone(),
                     *n,

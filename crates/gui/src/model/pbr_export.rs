@@ -870,6 +870,28 @@ fn dependency(
     })
 }
 
+/// The packed outputs of refused recipes, each with its set's id.
+fn refused_packs(m: &AppModel) -> Vec<(String, &TextureItem)> {
+    let sets_root = m.sets_root();
+    let refused = |i: &&TextureItem| i.job.as_ref().is_some_and(|j| refused_name(j).is_some());
+    (m.items.iter())
+        .filter(refused)
+        .filter_map(|i| Some((engine::sets::set_id(&sets_root, i.set_key.as_ref()?), i)))
+        .collect()
+}
+
+/// Note RL6: tells of a set whether every export leaves its entry out, by the dependencies the JSON is written by
+/// (`prepare_for`, `json_text`): a link to a texture that is gone, or a refused recipe of a set that is exported with it.
+pub(super) fn held_entries(m: &AppModel) -> impl Fn(&SetView) -> bool + '_ {
+    let mut refused = refused_packs(m);
+    // One that is left out can have its file from an earlier export (`dep_ok`).
+    refused.retain(|(_, i)| (i.set_key.as_ref()).is_some_and(|k| m.in_run_of(k, None)));
+    move |v| {
+        json_files(v).any(|f| matches!(f, JsonFile::Broken(..)))
+            || refused_dependencies(&refused, v).next().is_some()
+    }
+}
+
 /// The packed outputs of refused recipes, each with its set's id, that `v`'s entry would name: `v`'s own, or one it
 /// borrows, where nothing fills the slot and no `slotN` names it. A shared first source is another set's item, so the slot
 /// looks empty, and PGPatcher would find an earlier export's DDS at the set's own path (Note PY7).
@@ -1031,12 +1053,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson>
         Some(text.strip_prefix(&prefix).unwrap_or(&text).to_string())
     };
     let (mut entries, mut held, mut outside) = (vec![], vec![], BTreeSet::new());
-    let sets_root = m.sets_root();
-    let refused_pack = |i: &TextureItem| i.job.as_ref().is_some_and(|j| refused_name(j).is_some());
-    let refused_packs: Vec<(String, &TextureItem)> = (m.items.iter())
-        .filter(|i| refused_pack(i))
-        .filter_map(|i| Some((engine::sets::set_id(&sets_root, i.set_key.as_ref()?), i)))
-        .collect();
+    let refused_packs = refused_packs(m);
     // Design §5.1: a set with a texture-set block gets its entry only for the statics that use its diffuse.
     for v in views.iter().filter(|v| writes_entry(m, v)) {
         let commands = has_slot_link(&v.settings) || has_slot_clear(&v.settings);

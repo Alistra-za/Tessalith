@@ -1943,6 +1943,34 @@ fn a_set_the_export_writes_no_entry_for_is_not_waited_for() {
     assert!(m.review_gate().is_ok(), "{:?}", m.review_gate());
 }
 
+/// An entry the export leaves out anyway, because another slot follows a texture that is gone, is no reason to ask: the
+/// row stays, and the other sets export. Unlinked, the entry is written again and the question is there.
+#[test]
+fn an_entry_that_is_held_already_asks_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [
+        (HELM, &["", "_n"][..], ""),
+        (PLATE, &["", "_f"][..], ""),
+        (STEEL, PARTS, ""),
+    ];
+    let mut m = cape_project(d.path(), &files);
+    pick(&mut m, HELM, 7, "textures/armor/plate_f.png");
+    type_path(&mut m, HELM, 8, WRONG);
+    store_scan(&mut m, d.path(), true, &[]);
+    assert_eq!(asked_rows(&m).len(), 1);
+    std::fs::remove_file(d.path().join("textures/armor/plate_f.png")).unwrap();
+    m.replan();
+    settle(&mut m);
+    assert_eq!(gone_rows(&m).len(), 1, "premise: the entry is held");
+    assert_eq!(says(&m), [no_file(d.path())], "the row stays");
+    assert!(export_asks(&m).is_empty());
+    assert!(m.review_gate().is_ok(), "{:?}", m.review_gate());
+    m.set_slot_command(HELM, 7, SlotCommand::RemoveSlotKey)
+        .unwrap();
+    settle(&mut m);
+    assert_eq!(asked_rows(&m).len(), 1);
+}
+
 /// The rows, the asks and the gate say the same at every step of an edit, its fast plan included.
 #[test]
 fn the_row_and_the_question_agree_while_an_edit_lands() {
