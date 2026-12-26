@@ -235,7 +235,31 @@ pub struct DiffuseRecord {
     pub now: Subtype,
 }
 
+/// `v` as the type of a diffuse.
+fn diffuse_type(v: &Value) -> Option<Subtype> {
+    let st = serde_json::from_value::<Subtype>(v.as_str()?.into()).ok()?;
+    (slot_kind(st) == Some(SlotKind::Diffuse)).then_some(st)
+}
+
+/// Whether `v` can't be an entry of `table`, one of `SKIN_KEYS` (Note RS1).
+fn no_entry(table: &str, v: &Value) -> bool {
+    match table {
+        "auto_skin" => v.as_str() != Some("") && diffuse_type(v).is_none(),
+        _ => DiffuseRecord::of_facts(v).is_none(),
+    }
+}
+
 impl DiffuseRecord {
+    /// An entry of `auto_type`.
+    fn of_facts(v: &Value) -> Option<DiffuseRecord> {
+        let t = v.as_inline_table()?;
+        Some(DiffuseRecord {
+            before: diffuse_type(t.get("before").or(t.get("inferred"))?)?,
+            written: t.contains_key("before"),
+            now: diffuse_type(t.get("now")?)?,
+        })
+    }
+
     /// The entry of `auto_skin`, for the `now` that has one.
     fn string(self) -> Option<Value> {
         let skin = self.now == Subtype::SkinAlbedo;
@@ -251,17 +275,7 @@ impl DiffuseRecord {
     /// Its entries in the two tables. A 3.6 that runs in between changes `auto_skin` alone, so that one decides: `auto_type`
     /// counts where both agree. `None` for anything that is no diffuse's type.
     fn read(string: Option<&Value>, facts: Option<&Value>) -> Option<DiffuseRecord> {
-        let typed = |v: &Value| {
-            let st = serde_json::from_value::<Subtype>(v.as_str()?.into()).ok()?;
-            (slot_kind(st) == Some(SlotKind::Diffuse)).then_some(st)
-        };
-        let facts = facts.and_then(Value::as_inline_table).and_then(|t| {
-            Some(DiffuseRecord {
-                before: typed(t.get("before").or(t.get("inferred"))?)?,
-                written: t.contains_key("before"),
-                now: typed(t.get("now")?)?,
-            })
-        });
+        let facts = facts.and_then(DiffuseRecord::of_facts);
         let string = string.map(Value::as_str);
         let same = |r: &DiffuseRecord| r.string().as_ref().map(Value::as_str) == string;
         facts.filter(same).or_else(|| {
@@ -269,7 +283,7 @@ impl DiffuseRecord {
             Some(DiffuseRecord {
                 before: match was {
                     "" => Subtype::Diffuse,
-                    was => typed(&was.into())?,
+                    was => diffuse_type(&was.into())?,
                 },
                 written: !was.is_empty(),
                 now: Subtype::SkinAlbedo,
@@ -1033,7 +1047,8 @@ impl HeldLists {
         }
     }
 
-    /// `record` for `key`, or none. The other entries stay as they are.
+    /// `record` for `key`, or none. The other entries stay as they are, and with none so does one that can't be read; the
+    /// caller asks `record_blocked` before it stores one.
     pub(crate) fn put_skin(&mut self, key: &str, record: Option<DiffuseRecord>) {
         let facts = record.map(|r| {
             let mut t = toml_edit::InlineTable::new();
@@ -1046,13 +1061,13 @@ impl HeldLists {
         });
         let entries = [record.and_then(DiffuseRecord::string), facts];
         let tables = self.skin.iter_mut().zip(&mut self.skin_changed);
-        for ((t, changed), v) in tables.zip(entries) {
+        for (((t, changed), v), name) in tables.zip(entries).zip(SKIN_KEYS) {
             *changed |= match v {
                 Some(v) => {
                     set_key(t, key, v);
                     true
                 }
-                None => remove_key(t, key),
+                None => !t.get(key).is_some_and(|v| no_entry(name, v)) && remove_key(t, key),
             };
         }
     }
@@ -2546,13 +2561,23 @@ impl SetsDoc {
             .collect()
     }
 
-    /// The first of the tables `record` needs an entry in that holds something else (Note PV).
-    pub(crate) fn record_blocked(&self, record: DiffuseRecord) -> Option<&'static str> {
+    /// The place that keeps `record` from being stored for `key` (Note PV): a table it needs an entry in that holds
+    /// something else, or an entry of `key` that can't be read. That one counts in both tables: they are read together.
+    pub(crate) fn record_blocked(&self, key: &str, record: DiffuseRecord) -> Option<String> {
         let project = self.f.doc.get("project")?;
         let needed = [record.string().is_some(), true];
-        let mut keys = SKIN_KEYS.into_iter().zip(needed);
-        let blocked = |k: &str| project.get(k).is_some_and(|t| no_record(k, t));
-        Some(keys.find(|(k, needed)| *needed && blocked(k))?.0)
+        SKIN_KEYS
+            .into_iter()
+            .zip(needed)
+            .find_map(|(name, needed)| {
+                let table = project.get(name)?;
+                if no_record(name, table) {
+                    return needed.then(|| format!("project.{name}"));
+                }
+                let entry = table.get(key)?.clone().into_value();
+                let unread = entry.map_or(true, |v| no_entry(name, &v));
+                unread.then(|| format!("project.{name}.{key}"))
+            })
     }
 
     fn skin_tables(&self) -> [toml_edit::InlineTable; 2] {

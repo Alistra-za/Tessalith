@@ -518,3 +518,42 @@ fn a_bulk_type_change_does_not_look_through_the_records() {
     assert_eq!(hot_calls(Hot::RecordVisits) - before, 0);
     assert_eq!(m.sets_doc.as_ref().unwrap().auto_skin().len(), 5000);
 }
+
+/// The same for one entry of those tables. Catches an automatic clean-up that takes out an entry it can't read, and a
+/// pick that stores its own over one or beside one that hides it.
+#[test]
+fn a_shader_pick_leaves_an_entry_it_cannot_read() {
+    use engine::shader::Shader;
+    let docs = |m: &AppModel| (text_of(m), m.sets_doc.as_ref().unwrap().text());
+    let entry =
+        |table: &str, v: &str| format!("{table} = {{ \"m/rock.png\" = {v} }} # keep this\n");
+    for (table, v) in [
+        ("auto_type", "7"),
+        ("auto_type", "{ now = \"custom\", before = \"diffuse\" }"),
+        ("auto_skin", "7"),
+        ("auto_skin", "\"custom\""),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let theirs = entry(table, v);
+        let mut m = rock(d.path(), &format!("[project]\n{theirs}"));
+        for s in [Shader::Glow, Shader::AdvancedSkin] {
+            let before = docs(&m);
+            let steps = m.history.undo.len();
+            m.messages.clear();
+            m.set_shader("m/rock", Some(s));
+            assert_eq!((docs(&m), m.history.undo.len()), (before, steps), "{s:?}");
+            let said: String = m.messages.entries().map(|e| e.text.clone()).collect();
+            let place = format!("\"project.{table}.m/rock.png\" in sdc-project.toml");
+            assert!(said.contains(&place), "{said}");
+        }
+        let key = ["m/rock.png".to_string()];
+        for st in ["glow", "diffuse"] {
+            m.apply_bulk_edit(&key, "subtype", BulkOp::Set(json!(st)));
+            idle(&mut m);
+            assert!(docs(&m).1.contains(&theirs), "{st}: {}", docs(&m).1);
+        }
+        m.set_shader("m/rock", None);
+        idle(&mut m);
+        assert!(docs(&m).1.contains(&theirs), "{}", docs(&m).1);
+    }
+}

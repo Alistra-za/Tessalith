@@ -5832,8 +5832,7 @@ impl AppModel {
         });
         // Asked also where the type stays: the pick can still have an entry to write.
         let unstored = || {
-            let key = sets.record_blocked(record?)?;
-            let place = format!("project.{key}");
+            let place = sets.record_blocked(item, record?)?;
             Some(super::file_tables::unusable_in(&place, "sdc-project.toml"))
         };
         let fuzz = || v.members.iter().any(|k| self.fuzz_file(k));
