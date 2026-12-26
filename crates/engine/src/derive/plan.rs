@@ -3,8 +3,8 @@
 //! assembles, analyses and resolves each with [`finish_derived`] under pass 2's admission.
 use super::recipe::nif_glossiness;
 use super::{
-    vanilla_game_path, vanilla_rel, DeriveJob, DeriveKind, DeriveMode, DeriveRequest, DeriveSet,
-    DeriveSource,
+    vanilla_file_path, vanilla_game_path, vanilla_rel, DeriveJob, DeriveKind, DeriveMode,
+    DeriveRequest, DeriveSet, DeriveSource,
 };
 use crate::also::SetNote;
 use crate::analyse::Analysis;
@@ -362,7 +362,12 @@ pub fn plan_derived(
                     kinds.push(LegacyN);
                 }
                 if metal_source && object {
-                    // TA13: the vote at the vanilla mesh key of the colour member.
+                    // TA13: the vote for the file the Vanilla folder gets for the colour member, which the mesh names.
+                    let file = place(&anchor.output, &anchor.game_path);
+                    let file = vanilla_file_path(
+                        file.strip_prefix(root).unwrap_or(&file),
+                        &anchor.game_path,
+                    );
                     let stem = anchor
                         .output
                         .file_stem()
@@ -375,7 +380,7 @@ pub fn plan_derived(
                     } else {
                         crate::group::split_suffix(&stem).0
                     };
-                    let mesh = vanilla_game_path(&mesh_key(&anchor.game_path, &stem));
+                    let mesh = mesh_key(&file, &stem);
                     // No scan, or no scanned mesh with the Environment Map shader: no env _m, silently (Note FM).
                     if d.scanned
                         && (req.mesh_shaders)

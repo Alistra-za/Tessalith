@@ -4,6 +4,7 @@ pub mod plan;
 pub mod recipe;
 
 use crate::config::{GraySource, Subtype};
+use crate::manifest::slash;
 use crate::pack::ChannelSource;
 use crate::policy::SourceStamp;
 use crate::shader::Shader;
@@ -132,6 +133,17 @@ pub fn vanilla_game_path(game_path: &str) -> String {
             format!("{head}{}", &rest["pbr/".len()..])
         }
         None => game_path.to_string(),
+    }
+}
+
+/// The game path a mesh names the Vanilla folder's file at `rel` by, a path below the export folder after [`vanilla_rel`]:
+/// `rel` itself where it starts at `textures`, else the source's `game_path`, folded.
+pub fn vanilla_file_path(rel: &Path, game_path: &str) -> String {
+    let own = slash(rel);
+    let head = own.get(.."textures/".len());
+    match head.is_some_and(|h| h.eq_ignore_ascii_case("textures/")) {
+        true => own,
+        false => vanilla_game_path(game_path),
     }
 }
 

@@ -1114,6 +1114,38 @@ fn a_derived_m_has_the_name_of_the_sets_outputs() {
     }
 }
 
+/// The environment `_m` asks for the mesh of the file the Vanilla folder gets, not for one in the source's folder.
+#[test]
+fn the_environment_vote_is_the_one_at_the_outputs_place() {
+    for (voted, albedo, m) in [
+        ("textures/armor/iron", true, true),
+        ("textures/armor/iron", false, true),
+        ("textures/raw/iron", true, false),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let inputs = d.path().join("in");
+        steel(&inputs, "textures/raw", Some([128, 255, 255, 255]), false);
+        if !albedo {
+            std::fs::remove_file(inputs.join("textures/raw/steel.png")).unwrap();
+        }
+        let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), |r, d| {
+            for tail in ["", "_n", "_rmaos"] {
+                let key = engine::sets::OutputKey::File(format!("textures/raw/steel{tail}.png"));
+                let at = format!("textures/pbr/armor/iron{tail}.dds");
+                r.output_paths.insert(key, at.into());
+            }
+            let shader = Shader::Pbr;
+            r.set_shaders.insert("textures/raw/steel".into(), shader);
+            r.mesh_shaders = [(voted.into(), vec![Shader::Envmap])].into();
+            if let Some(d) = d {
+                d.scanned = true;
+            }
+        });
+        let made = out_job(&p, "textures/armor/iron_m.dds").is_some();
+        assert_eq!(made, m, "{voted}, albedo {albedo}");
+    }
+}
+
 /// Explicit paths under `textures/pbr` whose sources are elsewhere lose that folder as mirrored ones do. A texture that is
 /// at the place already is kept, and the set says what it could not write.
 #[test]

@@ -2583,21 +2583,25 @@ impl AppModel {
     }
 
     /// The mesh keys `refresh_mesh_votes` reads: each colour member's (by `shader::colour_mesh_key`); while a tick
-    /// is on also its vanilla key (`derive::vanilla_game_path`, TA13), the one the env-map gate looks up.
+    /// is on also that of the file the Vanilla folder gets for it (TA13), the one the env-map gate looks up.
     pub fn mesh_vote_keys(&self) -> std::collections::BTreeSet<String> {
-        let also = self.also_on();
+        let places = (self.also_on()).then(|| self.vanilla_places(&sets::views(self)));
+        let root = self.output_root();
         self.items
             .iter()
             .filter_map(|i| i.job.as_ref())
             .filter(|j| j.pack.is_none())
             .flat_map(|j| {
-                let key = |g: &str| {
-                    engine::shader::colour_mesh_key(g, &j.output, Some(j.profile.subtype))
+                let key = |g: &str, file: &Path| {
+                    engine::shader::colour_mesh_key(g, file, Some(j.profile.subtype))
                 };
-                let vanilla = also
-                    .then(|| key(&engine::derive::vanilla_game_path(&j.game_path)))
-                    .flatten();
-                key(&j.game_path).into_iter().chain(vanilla)
+                let vanilla = places.as_ref().and_then(|places| {
+                    let file = xpmf_json::texture_rel(&root, j, Some(places));
+                    let file = file.map_or_else(|| j.output.clone(), PathBuf::from);
+                    let game = engine::derive::vanilla_file_path(&file, &j.game_path);
+                    key(&game, &file)
+                });
+                key(&j.game_path, &j.output).into_iter().chain(vanilla)
             })
             .collect()
     }

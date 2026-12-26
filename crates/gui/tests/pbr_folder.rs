@@ -982,6 +982,39 @@ fn a_project_opened_below_textures_lists_only_the_old_also_files() {
     assert_eq!(m.old_names.rows.len(), 6);
 }
 
+/// The scan is asked for the diffuse the Vanilla folder gets, which is what the mesh names: at a typed place, and with the
+/// `_d` the PBR folder's file loses.
+#[test]
+fn the_environment_m_follows_the_mesh_of_the_vanilla_file() {
+    for (diffuse, match1, place) in [
+        ("", r"armor\iron", "textures/armor/iron"),
+        ("_d", "", "textures/raw/steel_d"),
+    ] {
+        const STEEL: &str = "textures/raw/steel";
+        let d = tempfile::tempdir().unwrap();
+        let mut m = cape_project(d.path(), &[(STEEL, &[diffuse, "_n", "_rmaos"], "")]);
+        let file = format!("{STEEL}{diffuse}.png");
+        m.decide(&file, Answer::Subtype(Subtype::PbrAlbedo));
+        if !match1.is_empty() {
+            m.set_json_value(STEEL, "match1", Some(json!(match1)));
+        }
+        m.set_also_tick(AlsoTarget::Vanilla, true);
+        let scan = tempfile::tempdir().unwrap();
+        let db = scan.path().join("scan.db");
+        // One mesh with the Environment Map shader.
+        let mesh = [(1, 0, 1, false, true)];
+        crate::sets_model::scan_db(&db, &format!("{place}.dds"), &mesh);
+        m.scan_db = Some(db);
+        settle(&mut m);
+        idle_long(&mut m);
+        export(&mut m);
+        let vanilla = dds_in(&m.also_folders()[1]);
+        assert!(vanilla.contains(&format!("{place}.dds")), "{vanilla:?}");
+        let env = format!("{}_m.dds", place.trim_end_matches("_d"));
+        assert!(vanilla.contains(&env), "no {env}: {vanilla:?}");
+    }
+}
+
 /// Every way to name a set reaches the Vanilla and CM folders as it reaches the PBR one: the output name, the set's own name
 /// where that names the outputs, and the input name, which takes a diffuse.
 #[test]
