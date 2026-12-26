@@ -4,6 +4,7 @@
 use super::known_paths::{strip_dds, TxstRecord};
 use super::AppModel;
 use crate::worker::{spawn_guarded, WorkerMsg};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -47,7 +48,31 @@ pub struct MeshPath {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileBase {
     pub base: String,
+    /// One file for each slot, the one with the shortest name (`_n` before `_msn`).
     pub slots: BTreeMap<u8, String>,
+    /// The others, with their slots.
+    pub more: Vec<(u8, String)>,
+}
+
+impl FileBase {
+    /// Every file of this base.
+    pub fn paths(&self) -> impl Iterator<Item = &String> {
+        self.slots.values().chain(self.more.iter().map(|(_, p)| p))
+    }
+
+    /// The file for a set's own map in slot `n` that is named `name`: the one with the same ending.
+    pub(super) fn like(&self, n: u8, name: &str) -> Option<&String> {
+        let one = self.slots.iter().map(|(n, p)| (*n, p));
+        let mut of_slot = one.chain(self.more.iter().map(|(n, p)| (*n, p)));
+        let same = |(of, p): &(u8, &String)| *of == n && ending(p) == ending(name);
+        of_slot.find(same).map(|(_, p)| p)
+    }
+}
+
+/// The suffix of the texture `path`.
+fn ending(path: &str) -> Option<String> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    engine::group::split_suffix(strip_dds(name)).1
 }
 
 /// The 1-based lighting slot a file suffix (as `engine::group::split_suffix` returns it) belongs to.
@@ -73,7 +98,7 @@ pub fn read(root: &Path) -> TargetMod {
         ..Default::default()
     };
     let mut meshes: BTreeMap<String, MeshPath> = BTreeMap::new();
-    let mut files: BTreeMap<String, FileBase> = BTreeMap::new();
+    let mut files: BTreeMap<String, Vec<(u8, String)>> = BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let entries = match std::fs::read_dir(&dir) {
@@ -111,20 +136,25 @@ pub fn read(root: &Path) -> TargetMod {
                 let (stem, suffix) = engine::group::split_suffix(stem);
                 if let Some(slot) = suffix_slot(suffix.as_deref()) {
                     let base = format!("{dir}/{stem}");
-                    files
-                        .entry(base.clone())
-                        .or_insert_with(|| FileBase {
-                            base,
-                            slots: BTreeMap::new(),
-                        })
-                        .slots
-                        .insert(slot, rel);
+                    files.entry(base).or_default().push((slot, rel));
                 }
             }
         }
     }
     t.meshes = meshes.into_values().collect();
-    t.files = files.into_values().collect();
+    let base = |(base, mut all): (String, Vec<(u8, String)>)| {
+        // Of two names of one length the later one.
+        all.sort_by_key(|(_, p)| (p.len(), std::cmp::Reverse(p.clone())));
+        let (mut slots, mut more) = (BTreeMap::new(), vec![]);
+        for (n, p) in all {
+            match slots.entry(n) {
+                Entry::Vacant(e) => drop(e.insert(p)),
+                Entry::Occupied(_) => more.push((n, p)),
+            }
+        }
+        FileBase { base, slots, more }
+    };
+    t.files = files.into_iter().map(base).collect();
     t
 }
 

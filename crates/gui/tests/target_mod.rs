@@ -253,6 +253,7 @@ fn a_target_mod_lists_its_plugins_meshes_and_files() {
                 (6, format!("{b}_m.dds")),
             ]
             .into(),
+            more: vec![],
         }]
     );
     let scan = nif::scan::scan(&nif_fixture()).unwrap();
@@ -528,6 +529,7 @@ fn files(base: &str, slots: &[u8]) -> FileBase {
             .iter()
             .map(|&n| (n, format!("{base}{}.dds", suffix(n))))
             .collect(),
+        more: vec![],
     }
 }
 
@@ -774,6 +776,41 @@ fn a_project_inside_textures_says_what_it_replaces() {
     }
 }
 
+/// Two files of the target for one slot: each map of the set goes to the file with its own ending. One whose ending the
+/// target doesn't have goes to the plain one.
+#[test]
+fn a_map_goes_to_the_targets_file_with_its_own_ending() {
+    const SHIPPED: &[&str] = &[
+        "textures/x/body.dds",
+        "textures/x/body_d.dds",
+        "textures/x/body_n.dds",
+        "textures/x/body_msn.dds",
+        "textures/x/body_em.dds",
+        "textures/x/body_m.dds",
+    ];
+    for (tail, st, mask, to) in [
+        ("_msn", Subtype::Msn, "_em", ["_msn", "_em"]),
+        ("_n", Subtype::Normal, "_m", ["_n", "_m"]),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let tails = [("", Subtype::Diffuse), (tail, st), (mask, Subtype::Envmask)];
+        let (mut m, id) = rock_at(d.path(), "", &tails);
+        choose_target(&mut m, d.path(), SHIPPED);
+        let files = &m.target().unwrap().files;
+        assert_eq!(files.len(), 1, "{files:?}");
+        let pick = TargetPick::Files(files[0].clone());
+        m.map_target(&id, pick).unwrap();
+        idle(&mut m);
+        let mut want = ["", to[0], to[1]].map(|t| format!("textures/x/body{t}.dds"));
+        want.sort();
+        let dds = |all: Vec<String>| -> Vec<String> {
+            all.into_iter().filter(|f| f.ends_with(".dds")).collect()
+        };
+        assert_eq!(dds(exported(&mut m)), want, "{tail}");
+        assert_eq!(replaced(&m, &id), want, "{tail}: what the target ships");
+    }
+}
+
 /// The views follow the document revision, not TxstMap fields: two bases with equal slots are two mappings.
 #[test]
 fn two_bases_with_equal_slots_are_not_one_cached_mapping() {
@@ -787,6 +824,7 @@ fn two_bases_with_equal_slots_are_not_one_cached_mapping() {
     let slots = |b: &str| FileBase {
         base: b.into(),
         slots: [(1, format!("{b}.dds"))].into(),
+        more: vec![],
     };
     m.map_target(&id, TargetPick::Files(slots("textures/a/one")))
         .unwrap();

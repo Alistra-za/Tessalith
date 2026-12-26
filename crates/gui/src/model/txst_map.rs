@@ -958,7 +958,10 @@ impl AppModel {
         let (base, slots) = match pick {
             TargetPick::Record(r) => return self.map_record(id, r.to_map()),
             TargetPick::Mesh(p) => (p.base, p.slots),
-            TargetPick::Files(f) => (f.base, f.slots),
+            TargetPick::Files(f) => {
+                let slots = self.slots_like(id, &f);
+                (f.base, slots)
+            }
         };
         let base = Some(base);
         self.map_record(
@@ -969,6 +972,26 @@ impl AppModel {
                 ..TxstMap::default()
             },
         )
+    }
+
+    /// The slots of `f` as set `id` is mapped to them: where the target has more files for a slot (`_n` and `_msn`), the one
+    /// with the ending of the set's own map.
+    fn slots_like(&self, id: &str, f: &FileBase) -> BTreeMap<u8, String> {
+        let mut slots = f.slots.clone();
+        if f.more.is_empty() {
+            return slots;
+        }
+        let (Some(v), Some(defaults)) = (self.view_of(id), DefaultOutputs::new(self)) else {
+            return slots;
+        };
+        for item in v.members.iter().filter_map(|k| self.item(k)) {
+            let like = record_slot(item).and_then(|n| {
+                let name = defaults.key(item, &v.members)?;
+                Some((n, f.like(n, &name)?.clone()))
+            });
+            slots.extend(like);
+        }
+        slots
     }
 
     /// The written output paths of set `v` (`game_key`: lower case, from `textures`) that the target mod already
@@ -1000,7 +1023,7 @@ impl AppModel {
                             .then(|| at(&item.job_key)),
                     }
                 })
-                .filter(|p| t.files.iter().any(|f| f.slots.values().any(|s| s == p)))
+                .filter(|p| t.files.iter().any(|f| f.paths().any(|s| s == p)))
                 .collect();
         out.sort();
         out.dedup();
