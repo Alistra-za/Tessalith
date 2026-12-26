@@ -638,6 +638,27 @@ fn a_plan_that_changes_the_path_or_the_alpha_reads_the_list_again() {
     assert!(tex.ends_with("gate.dds"), "{tex}");
     let u = settled(&mut h);
     assert_eq!((u.tex.as_str(), u.total_copies), (tex.as_str(), 0));
+
+    // A cancelled scan left the store empty: the list stays for the texture it was read for, and no read replaces it.
+    h.state_mut().scan_started();
+    h.state_mut().scan_finished(false, false);
+    assert_eq!(h.state_mut().used_by_for(key), Some(Some(u)));
+    job(&mut h, &|j| {
+        j.provenance.remove("alpha.policy");
+    });
+    assert_eq!(
+        h.state_mut().used_by_for(key),
+        None,
+        "another alpha meaning"
+    );
+    job(&mut h, &|j| {
+        j.provenance.insert(
+            "alpha.policy".to_string(),
+            engine::policy::Provenance::MeshAlpha,
+        );
+        j.output.set_file_name("door.dds");
+    });
+    assert_eq!(h.state_mut().used_by_for(key), None, "another name");
 }
 
 /// Note BY6: `begin_scan` disables every origin, so a read under way when a scan starts can see an empty store. Its

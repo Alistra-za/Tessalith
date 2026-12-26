@@ -297,12 +297,14 @@ impl AppModel {
             .current
             .clone()
             .filter(|c| c.item == key && c.store == db);
-        // Wave 2 #6: no read of a store a running or cancelled scan left empty; a list already read stays.
+        let same = |c: &Arc<UsedBy>| c.tex == tex && c.alpha == alpha;
+        // Wave 2 #6: no read of a store a running or cancelled scan left empty; a list already read for this path and
+        // alpha meaning stays.
         if self.scan_store_unsettled {
-            return have.map(Some);
+            return have.filter(same).map(Some);
         }
         // A plan can give the texture another path or alpha meaning; the old list stays until the new one lands.
-        let fresh = !st.stale && (have.as_ref()).is_some_and(|c| c.tex == tex && c.alpha == alpha);
+        let fresh = !st.stale && have.as_ref().is_some_and(same);
         if !fresh && st.pending.as_deref() != Some(key) {
             let now = Instant::now();
             let st = &mut self.used_by;
