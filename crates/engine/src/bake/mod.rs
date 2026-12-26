@@ -196,7 +196,7 @@ pub struct BakeJob {
     /// The set's tangent-space `_n` source (Note JS2: `pbr_normal`, else under a PBR-set shader `normal` or `landscape_normal`).
     pub normal: PathBuf,
     /// That `_n`'s resolved profile: the member decodes the `_n` with it exactly as the `_n`'s own job does
-    /// (swizzle, green flip, Z rebuild; DECISIONS R4).
+    /// (straight or premultiplied EXR alpha, swizzle, green flip, Z rebuild; DECISIONS R4).
     pub normal_profile: Profile,
     /// log2(`_n` size / member size) ([`bake_shift`]) as planned.
     pub shift: i32,
@@ -214,7 +214,8 @@ impl BakeJob {
     /// `_n`'s path and its own output settings (format, effort) are not part of it.
     /// The `_n`'s `resize` is part of it, with its `resize_floor` when that is not the default (so existing
     /// identities hold, Note FM29). The `_n`'s other resize inputs (`mips.filter`, `mips.kaiser_width`, `mips.edge`,
-    /// `edge_evidence`, `resize_reference`) join it the same way, each only when not the default (Note NS17), and
+    /// `edge_evidence`, `resize_reference`) join it the same way, each only when not the default (Note NS17), as does
+    /// `alpha.exr_straight` (Note RM2), and
     /// so does its power-of-two exemption, only where nothing else tells the two sizes apart (Note PU). The tuple keeps a
     /// null where the removed RNM settings were (Note GW3), so no existing bake's identity moved.
     /// An `Err` names the `_n` whose header could not be read; the identity is then unknown, never a guess.
@@ -238,6 +239,9 @@ impl BakeJob {
         }
         if let Some(r) = np.resize_reference {
             shaping.insert("resize_reference".into(), serde_json::json!(r));
+        }
+        if np.alpha.exr_straight {
+            shaping.insert("exr_straight".into(), serde_json::json!(true));
         }
         if self.exemption_is_hidden()? {
             shaping.insert("pot_exempt".into(), serde_json::json!(true));
@@ -280,7 +284,9 @@ impl BakeJob {
 
     /// Decode the `_n` as its own job does and keep the footprint lengths of its unit directions (DECISIONS LA3).
     pub fn load_lengths(&self) -> Result<LengthPyramid, String> {
-        let (img, info) = crate::load::load_image(&self.normal).map_err(|e| e.to_string())?;
+        let straight = self.normal_profile.alpha.exr_straight;
+        let (img, info) =
+            crate::load::load_image_as(&self.normal, straight).map_err(|e| e.to_string())?;
         Ok(lengths_from(
             img,
             crate::ops::SourceTransfer::of(&info),
@@ -884,6 +890,38 @@ mod tests {
         let square = Some((32, 32));
         assert_eq!(id(96, false, square), FITTED_SQUARE);
         assert_eq!(id(48, true, square), FITTED_SQUARE, "full would pair");
+    }
+
+    /// Note RM2: the bake reads an EXR normal with a straight alpha as the normal's own job does. A flat one has no
+    /// variance, whatever its alpha.
+    #[test]
+    fn a_straight_alpha_exr_normal_bakes_no_variance_from_its_alpha() {
+        let d = tempfile::tempdir().unwrap();
+        let normal = d.path().join("iron_n.exr");
+        let img = ::image::ImageBuffer::from_fn(4, 4, |x, y| {
+            let a = if (x + y) % 2 == 0 { 1.0f32 } else { 0.5 };
+            ::image::Rgba([0.5f32, 0.5, 1.0, a])
+        });
+        let img = ::image::DynamicImage::ImageRgba32F(img);
+        img.save(&normal).unwrap();
+        let mut bake = BakeJob {
+            normal,
+            normal_profile: profile(Subtype::PbrNormal),
+            shift: 0,
+            stamp: None,
+            fit: None,
+        };
+        let shortest = |bake: &BakeJob| {
+            let lengths = bake.load_lengths().unwrap();
+            let levels = (1..).map_while(|m| lengths.level(m));
+            levels.flat_map(|l| l.len.clone()).fold(f32::MAX, f32::min)
+        };
+        assert!(f64::from(shortest(&bake)) < NOISE_FLOOR_L, "premise");
+        let divided = bake.identity_sha256();
+        bake.normal_profile.alpha.exr_straight = true;
+        let l = shortest(&bake);
+        assert!(f64::from(l) >= NOISE_FLOOR_L, "{l}");
+        assert_ne!(bake.identity_sha256(), divided);
     }
 
     /// Branch review C2 (Note NS17): each of the `_n`'s other resize inputs moves the identity on its own.
