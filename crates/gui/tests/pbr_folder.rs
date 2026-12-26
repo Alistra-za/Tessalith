@@ -899,6 +899,57 @@ fn a_displaced_file_of_a_set_with_a_borrowed_diffuse_stays_out_of_the_lenders_wa
     );
 }
 
+/// In a project opened below `textures` too, the notes and the Files tab name the old files alone and none this export
+/// wrote: what they name may be deleted.
+#[test]
+fn a_project_opened_below_textures_lists_only_the_old_also_files() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("src/textures/armor");
+    paint(&root.join("iron.png"), [200, 200, 200]);
+    paint(&root.join("iron_n.png"), [128, 128, 255]);
+    paint(&root.join("iron_rmaos.png"), [128, 255, 200]);
+    let sets = "[[sets]]\nid = \"iron\"\nshader = \"pbr\"\nrename = 'old\\iron'\n";
+    std::fs::write(root.join("sdc-project.toml"), sets).unwrap();
+    let mut m = opened_as_the_app(root, d.path().join("out"));
+    for (file, subtype) in [
+        ("iron.png", Subtype::PbrAlbedo),
+        ("iron_n.png", Subtype::PbrNormal),
+        ("iron_rmaos.png", Subtype::Rmaos),
+    ] {
+        m.decide(file, Answer::Subtype(subtype));
+    }
+    m.decide("iron_n.png", Answer::Green(GreenConvention::Directx));
+    m.set_also_tick(AlsoTarget::Cm, true);
+    settle(&mut m);
+    let notes = |m: &AppModel| -> Vec<String> {
+        let all = m.export.notes.iter();
+        all.filter(|n| n.contains("not written by this export"))
+            .cloned()
+            .collect()
+    };
+    export(&mut m);
+    let folders = m.also_folders();
+    let old: Vec<String> = (folders.iter())
+        .flat_map(|f| dds_in(f).into_iter().map(|p| f.join(p)))
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .collect();
+    assert_eq!(old.len(), 6, "{old:?}");
+    assert!(
+        old.iter().all(|p| p.contains("/textures/old/iron")),
+        "{old:?}"
+    );
+    assert_eq!(notes(&m), Vec::<String>::new(), "nothing is old yet");
+    m.set_json_value("iron", "rename", None);
+    settle(&mut m);
+    export(&mut m);
+    let listed = notes(&m);
+    assert!(
+        listed.len() == 6 && listed.iter().all(|n| n.contains("/textures/old/iron")),
+        "{listed:#?}"
+    );
+    assert_eq!(m.old_names.rows.len(), 6);
+}
+
 /// Every way to name a set reaches the Vanilla and CM folders as it reaches the PBR one: the output name, the set's own name
 /// where that names the outputs, and the input name, which takes a diffuse.
 #[test]
