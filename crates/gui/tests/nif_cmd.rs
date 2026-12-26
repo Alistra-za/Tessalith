@@ -1806,3 +1806,40 @@ fn many_shapes_move_in_one_go() {
     assert_eq!(done.exit_code, 0);
     assert_eq!(changes(&row).len(), 2 * N as usize);
 }
+
+/// Note KQ: every shape gets the colour, a shape without the channel gets that too, and what can't have eye data is
+/// named and left alone.
+#[test]
+fn a_whole_shape_gets_vertex_colours() {
+    let b = include_bytes!("../../nif/tests/fixtures/TestNifFile_Skinned_SE.nif");
+    let colours = |b: &[u8], i: usize| {
+        let h = nif::header::Header::parse(b).unwrap();
+        nif::geom::read_shape(&h, b, i).unwrap().colors
+    };
+    let all = ["vertex_color=1,2,3", "vertex_alpha=4"];
+    let (done, row, out) = set_one(b, &all, |_| {});
+    assert_eq!(done.exit_code, 0, "{row:?}");
+    let out = out.unwrap();
+    for shape in [3, 9] {
+        let c = colours(&out, shape);
+        assert!(!c.is_empty() && c.iter().all(|c| *c == [1, 2, 3, 4]));
+    }
+    let added = "cylinder_1: had no vertex_color channel and has one now";
+    assert_eq!(notes(&row).len(), 2);
+    assert!(
+        notes(&row).contains(&added.to_string()),
+        "{:?}",
+        notes(&row)
+    );
+    // One of the two.
+    let one = |r: &mut SetRequest| r.shapes = vec!["cylinder_2".into()];
+    let (_, _, out) = set_one(b, &["vertex_color=1,2,3"], one);
+    let out = out.unwrap();
+    assert!(colours(&out, 3).is_empty() && !colours(&out, 9).is_empty());
+    // The same again is no change.
+    let (_, row, same) = set_one(&out, &["vertex_color=1,2,3"], one);
+    assert_eq!((state(&row), same), (&SetState::Unchanged, None));
+    let (done, row, out) = set_one(b, &["eye_data=sides"], one);
+    assert_eq!(why(&row), "cylinder_2: has no eye shader (type 16)");
+    assert!(done.exit_code != 0 && out.is_none());
+}

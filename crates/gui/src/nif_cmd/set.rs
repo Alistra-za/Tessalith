@@ -8,6 +8,7 @@ use super::{guarded, named_files, nodes, read, Tally};
 use engine::api::CancelToken;
 use nif::edit::assign::{self, Assignment, Lacks, Step, What};
 use nif::edit::validate::{validate, Level};
+use nif::edit::vertex::{self, VertexError};
 use nif::edit::{apply, Outcome, Owner};
 use nif::header::Header;
 use nif::model::{read_model, NifModel, ShapeModel};
@@ -273,6 +274,29 @@ fn edit(
         };
         let is_chosen = |u: &u32| chosen_set.contains(u);
         let mut lacking = vec![];
+        if let What::Vertex(what) = &a.what {
+            for &object in &objects {
+                let h = Header::parse(&bytes).map_err(|e| e.to_string())?;
+                let name = label(&h, &bytes, object);
+                match vertex::set(&bytes, object, what, &|s| is_chosen(&s)) {
+                    Ok(new) => {
+                        if new.len() != bytes.len() {
+                            note(format!("{name}: had no {} channel and has one now", a.name));
+                        }
+                        bytes = new;
+                    }
+                    Err(VertexError::Lacks(why)) => lacking.push(format!("{name}: {why}")),
+                    Err(VertexError::Shared(other)) => {
+                        return Err(shared(&name, label(&h, &bytes, other)))
+                    }
+                }
+            }
+            if lacking.len() == objects.len() || (by_name && !lacking.is_empty()) {
+                return Err(lacking.swap_remove(0));
+            }
+            skipped.extend(lacking);
+            continue;
+        }
         // The shapes the editor's operations are for: these can add blocks, so each needs a fresh look at the file.
         let mut by_ops = vec![];
         let h = Header::parse(&bytes).map_err(|e| e.to_string())?;
