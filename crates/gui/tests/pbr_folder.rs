@@ -614,3 +614,47 @@ fn a_diffuse_that_joins_and_leaves_makes_no_file_foreign() {
     assert_eq!((done.converted, done.up_to_date), (0, 2));
     assert_eq!(planned(&m, GATE), NEW);
 }
+
+/// A folder opened below `textures`: the set's folder is beside the export's own output folder. The second export knows
+/// its files, a changed source replaces them, and a file somebody else changed is kept.
+#[test]
+fn a_project_opened_below_textures_knows_its_files_again() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("src/textures/arch");
+    for (tail, rgb) in [("n", [128, 128, 255]), ("rmaos", [90, 0, 255])] {
+        paint(&root.join(format!("gate_{tail}.png")), rgb);
+    }
+    let sets = "[[sets]]\nid = \"gate\"\nshader = \"pbr\"\nmatch1 = 'arch\\gate'\n";
+    std::fs::write(root.join("sdc-project.toml"), sets).unwrap();
+    let mut m = opened_as_the_app(root.clone(), d.path().join("out"));
+    for (file, subtype) in [
+        ("gate_n.png", Subtype::PbrNormal),
+        ("gate_rmaos.png", Subtype::Rmaos),
+    ] {
+        m.decide(file, Answer::Subtype(subtype));
+    }
+    m.decide("gate_n.png", Answer::Green(GreenConvention::Directx));
+    settle(&mut m);
+    let files = [
+        "textures/pbr/arch/gate_n.dds",
+        "textures/pbr/arch/gate_rmaos.dds",
+    ];
+    assert_eq!(export(&mut m).converted, 2);
+    assert_eq!(dds_in(&m.export_root()), files);
+    assert_eq!(export(&mut m).up_to_date, 2);
+    let normal = m.export_root().join(files[0]);
+    let before = std::fs::read(&normal).unwrap();
+    paint(&root.join("gate_n.png"), [150, 128, 250]);
+    m.replan();
+    settle(&mut m);
+    export(&mut m);
+    assert_ne!(std::fs::read(&normal).unwrap(), before, "ours, so replaced");
+    std::fs::write(&normal, b"theirs").unwrap();
+    paint(&root.join("gate_n.png"), [128, 150, 250]);
+    m.replan();
+    settle(&mut m);
+    export_through(&mut m);
+    idle_long(&mut m);
+    assert_eq!(m.export.not_written.len(), 1);
+    assert_eq!(std::fs::read(&normal).unwrap(), b"theirs");
+}

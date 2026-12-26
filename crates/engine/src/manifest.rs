@@ -633,6 +633,31 @@ pub(crate) fn output_record<'a>(
     })
 }
 
+/// The record of a run's `output`: `output_record`'s, or, for one that an explicit path put inside the export folder
+/// `export` but beside the output root (Note RL8), the one under its whole path, as `record_path` stores it. The spelling is
+/// exact there too.
+pub(crate) fn run_record<'a>(
+    entries: &'a BTreeMap<String, ManifestEntry>,
+    output_root: &Path,
+    export: Option<&Path>,
+    output: &Path,
+) -> Option<&'a ManifestEntry> {
+    output_record(entries, output_root, output).or_else(|| {
+        output.starts_with(export?).then_some(())?;
+        outside_record(entries, output_root, output)
+    })
+}
+
+/// The record of an `output` outside `root`, by its whole path.
+fn outside_record<'a>(
+    entries: &'a BTreeMap<String, ManifestEntry>,
+    root: &Path,
+    output: &Path,
+) -> Option<&'a ManifestEntry> {
+    let spelling = output.to_str().filter(|s| !s.contains('\u{fffd}'))?;
+    (!output.starts_with(root)).then(|| entries.get(&normalize_spelling(spelling)))?
+}
+
 /// Note PP: the sub-type of the file at `output`, when it is the very file `entries` (the manifest under `root`)
 /// records writing there: its bytes hash to the recorded `output_sha256`. `None` for a missing, edited or unrecorded
 /// file, a record without a hash, and a sub-type this version does not know. `Err`: the file could not be read.
@@ -643,12 +668,8 @@ pub fn written_subtype(
     root: &Path,
     output: &Path,
 ) -> io::Result<Option<Subtype>> {
-    let outside = || {
-        let spelling = output.to_str().filter(|s| !s.contains('\u{fffd}'))?;
-        (!output.starts_with(root)).then(|| entries.get(&normalize_spelling(spelling)))?
-    };
     let Some((st, sha)) = output_record(entries, root, output)
-        .or_else(outside)
+        .or_else(|| outside_record(entries, root, output))
         .and_then(|e| Some((e.subtype()?, e.output_sha256.as_deref()?)))
     else {
         return Ok(None);
@@ -1432,8 +1453,8 @@ mod tests {
         }
     }
 
-    /// Note PP: `record_path` stores an output outside `root` by its full path, and `written_subtype` finds it there;
-    /// `output_record` still does not, so what a run does with such a file is as it was.
+    /// Notes PP, RL8: `record_path` stores an output outside `root` by its full path. `written_subtype` finds it there,
+    /// and a run does when it is in its export folder, by the exact spelling; `output_record` alone does not.
     #[test]
     fn written_subtype_finds_an_output_outside_the_manifest_root() {
         let d = tempfile::tempdir().unwrap();
@@ -1453,6 +1474,13 @@ mod tests {
         let other = output.with_file_name("other_n.dds");
         assert_eq!(written_subtype(&entries, &root, &other).unwrap(), None);
         assert!(output_record(&entries, &root, &output).is_none());
+        let found = |export, output: &Path| run_record(&entries, &root, export, output).is_some();
+        assert!(found(Some(d.path()), &output));
+        assert!(!found(Some(d.path()), &other));
+        assert!(!found(Some(d.path()), &output.with_file_name("iron_n.dds")));
+        let elsewhere = d.path().join("elsewhere");
+        assert!(!found(Some(&elsewhere), &output));
+        assert!(!found(None, &output));
         std::fs::write(&output, b"edited").unwrap();
         assert_eq!(written_subtype(&entries, &root, &output).unwrap(), None);
     }

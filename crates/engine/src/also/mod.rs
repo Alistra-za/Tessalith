@@ -17,7 +17,7 @@ use crate::events::{
     new_batch_id, EngineEvent, EventKind, EventSink, PrefixSink, Reporter, SkipKind, Stage,
 };
 use crate::manifest::{
-    output_key, output_record, record_path, recorded_route, slash, EncoderVersions, Manifest,
+    output_key, record_path, recorded_route, run_record, slash, EncoderVersions, Manifest,
     ManifestEntry, ManifestRecord, ManifestSpelling, RecordedRoute,
 };
 use crate::pack::{rmaos_channel, ChannelSource, RecipeKind, Slot};
@@ -879,7 +879,7 @@ fn do_copies(
             sum.cancel(job);
             continue;
         }
-        let mine = output_record(existing, root, &job.output);
+        let mine = run_record(existing, root, req.export_root.as_deref(), &job.output);
         // The destination's one metadata call: what is there, and its stamp. Only `NotFound` is absent; a failed query
         // is unknown (FS-C10).
         let (presence, dest_stamp) = match std::fs::metadata(&job.output) {
@@ -1471,7 +1471,13 @@ fn run_phases(
     // it. The run asks again, with ownership (Notes LY, NS20), so this decides only that the twin does not replace it.
     let own_stands = |j: &ResolvedJob| {
         vreq.on_existing == OnExisting::IfChanged
-            && output_record(&van_records, &vreq.output_root, &j.output).is_some_and(|e| {
+            && run_record(
+                &van_records,
+                &vreq.output_root,
+                vreq.export_root.as_deref(),
+                &j.output,
+            )
+            .is_some_and(|e| {
                 e.copied_from.is_none()
                     && matches!(
                         currency(e, j, &encoders, &bc6h, ev_covers(&vreq, e, j)),
@@ -1502,7 +1508,8 @@ fn run_phases(
                     .find(|t| same_identity(t, pbr_root, &j, &folders[1]))
             })
             .and_then(|t| {
-                let e = output_record(&pbr_records, pbr_out, &t.output)?;
+                let export = pbr_req.export_root.as_deref();
+                let e = run_record(&pbr_records, pbr_out, export, &t.output)?;
                 // TA25: only a current twin is copied, so a failed or stale PBR output is encoded instead. A twin
                 // `if-changed` kept (older encode version, lower target; Note JA) is not copied either: this job
                 // then goes through the run's verdict on its own record, which the run judges by the twin's record
