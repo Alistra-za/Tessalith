@@ -331,6 +331,27 @@ fn used_by_counts_meshes_and_records() {
     assert_eq!(m.used_by("textures/none.dds"), 0);
 }
 
+/// A record and the target's file are one path when only the case of a letter outside ASCII differs: Windows finds the file,
+/// so it is counted as used and listed as replaced.
+#[test]
+fn a_letter_outside_ascii_is_compared_in_any_case() {
+    const FILE: &str = "textures/\u{c4}rmor/iron.dds";
+    for named in [FILE, "textures/\u{e4}rmor/iron.dds"] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, id) = rock_at(d.path(), "", &[("", Subtype::Diffuse)]);
+        scan(&mut m, vec![trec("A", "Plug.esp", "0x1", &[(1, named)])]);
+        choose_target(&mut m, d.path(), &["Plug.esp", FILE]);
+        let file = m.target().unwrap().files[0].slots[&1].clone();
+        for path in [&file, named, FILE] {
+            assert_eq!(m.used_by(path), 1, "{named} by {path}");
+        }
+        let record = m.target_records()[0].clone();
+        m.map_target(&id, TargetPick::Record(record)).unwrap();
+        idle(&mut m);
+        assert_eq!(replaced(&m, &id), [file], "{named}");
+    }
+}
+
 /// Note NW10: a slot-1 path that five nifs share is used by five, not by the one `MeshPath` that stands for them.
 /// Catches counting `MeshPath`s (1).
 #[test]

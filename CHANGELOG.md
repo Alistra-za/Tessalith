@@ -192,6 +192,7 @@
 - Fixed: in a project opened at or inside a `textures` folder, **Problems** never said that an output replaces a file of the target mod.
 - Fixed: **Map to target…** could write a map over the wrong file of the target mod when that has two files for one slot, for example a model-space normal over `_n` where the target has `_n` and `_msn`. Each map now goes to the file with its own ending. A set mapped before keeps its paths: map it again.
 - Fixed: **Map to target…** and the *Replaces* row in **Problems** left out coat normals of the target mod named `_crn`. The row now also lists the flow and noise maps an export replaces (`_flow`, `_noise`).
+- Fixed: **Map to target…** said that nothing uses a file whose path has a capital letter such as `Ä`, although a mesh or a record names it.
 
 ## 3.6.0
 

@@ -26,7 +26,8 @@ pub struct TargetMod {
     /// The root-level `.esp`, `.esm` and `.esl` names, lower case.
     pub plugins: BTreeSet<String>,
     pub meshes: Vec<MeshPath>,
-    /// Lower-case slot path (any slot of any shape) to the number of the target's nifs that name it (NW10).
+    /// Slot path (any slot of any shape; folded as the files are, so also outside ASCII) to the number of the target's
+    /// nifs that name it (NW10).
     pub uses: BTreeMap<String, u32>,
     pub files: Vec<FileBase>,
     /// Every texture file of the mod, also one whose suffix names no slot (`_flow`).
@@ -217,7 +218,7 @@ pub fn named_paths(scan: &nif::scan::NifScan) -> BTreeSet<String> {
         })
         .flat_map(|slots| slots.iter())
         .filter(|s| !s.norm.is_empty())
-        .map(|s| s.norm.to_ascii_lowercase())
+        .map(|s| s.norm.to_lowercase())
         .collect()
 }
 
@@ -403,13 +404,19 @@ impl AppModel {
         }
     }
 
-    /// How many target nifs and target records name `path` in a slot (`textures/...dds`, ASCII case ignored). A nif
-    /// counts once however many of its shapes or slots name the path (NW10).
+    /// How many target nifs and target records name `path` in a slot (`textures/...dds`, in any case). A nif counts once
+    /// however many of its shapes or slots name the path (NW10).
     pub fn used_by(&self, path: &str) -> u32 {
-        let has = |s: &BTreeMap<u8, String>| s.values().any(|p| p.eq_ignore_ascii_case(path));
-        let meshes = self.target_mod.as_ref().map_or(0, |t| {
-            t.uses.get(&path.to_ascii_lowercase()).copied().unwrap_or(0) as usize
-        });
+        // Not ASCII alone (Note BF1): these are loose files, which Windows finds whatever the case of `\u{c4}`.
+        let path = path.to_lowercase();
+        let same = |p: &String| {
+            p.eq_ignore_ascii_case(&path) || (!p.is_ascii() && p.to_lowercase() == path)
+        };
+        let has = |s: &BTreeMap<u8, String>| s.values().any(same);
+        let meshes = self
+            .target_mod
+            .as_ref()
+            .map_or(0, |t| t.uses.get(&path).copied().unwrap_or(0) as usize);
         let records = self
             .target_records()
             .iter()
