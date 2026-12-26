@@ -378,9 +378,7 @@ fn write_recovery_at(
         ));
     }
     let save = |index: &mut Option<Indexed>, notes: &mut Vec<String>| {
-        if let Some(Err(e)) = index.as_mut().map(|i| i.save(file)) {
-            notes.push(format!("the recovery index was not updated: {e}"));
-        }
+        notes.extend(index.as_mut().and_then(|i| i.save(file)));
     };
     // 1. FS-C108: recorded first, so a crash after the publish leaves the text recorded. FS-C112: no cap on the
     // names tried but the counter's.
@@ -514,6 +512,12 @@ struct Indexed {
     saved: usize,
 }
 
+/// Why [`Indexed::write`] wrote nothing. `left`: `text` can name a file it left, so it is told also when a retry works.
+struct Refused {
+    text: String,
+    left: bool,
+}
+
 /// Why [`Indexed::open`] gave no index.
 enum Unusable {
     /// A link or folder at its name: never read and never replaced, so it records nothing a load missed.
@@ -560,34 +564,49 @@ impl Indexed {
     }
 
     /// Writes the changes not yet on disk. Refused (another writer changed or removed the index since it was read),
-    /// it reads the index again, applies every change of this writer to that, and tries once more (FS-C109). `Err`
-    /// says why it is not written, with any temporary file left (FS-C111).
-    fn save(&mut self, file: &Path) -> Result<(), String> {
+    /// it reads the index again, applies every change of this writer to that, and tries once more (FS-C109). The note
+    /// says why it is not written, and names every file a try left (FS-C111).
+    fn save(&mut self, file: &Path) -> Option<String> {
         if self.saved == self.ops.len() {
-            return Ok(());
+            return None;
         }
-        let result = match self.write(file) {
-            Ok(()) => Ok(()),
-            Err(first) => {
-                let Some(mut fresh) = Indexed::load(file) else {
-                    return Err(first);
-                };
-                for op in &self.ops {
-                    op.apply(&mut fresh.index.entries);
-                }
-                fresh.write(file)?;
-                self.index = fresh.index;
-                self.sha256 = fresh.sha256;
-                Ok(())
+        let mut note = None;
+        if let Err(first) = self.write(file) {
+            let not_updated = |e: &str| Some(format!("the recovery index was not updated: {e}"));
+            let Some(mut fresh) = Indexed::load(file) else {
+                return not_updated(&first.text);
+            };
+            for op in &self.ops {
+                op.apply(&mut fresh.index.entries);
             }
-        };
+            if let Err(second) = fresh.write(file) {
+                return not_updated(&if first.left {
+                    format!("{}; {}", first.text, second.text)
+                } else {
+                    second.text
+                });
+            }
+            self.index = fresh.index;
+            self.sha256 = fresh.sha256;
+            note = first.left.then(|| {
+                format!(
+                    "the recovery index was updated on the second try; the first: {}",
+                    first.text
+                )
+            });
+        }
         self.saved = self.ops.len();
-        result
+        note
     }
 
     /// Publishes the entries over the bytes read, or removes the index with `remove_if` on them once it is empty.
-    fn write(&mut self, file: &Path) -> Result<(), String> {
+    fn write(&mut self, file: &Path) -> Result<(), Refused> {
         use engine::publish::{publish, remove_if, Claim, Observation, Outcome, Removed};
+        // The engine words a file it left into the error's text.
+        let failed = |e: std::io::Error| Refused {
+            text: e.to_string(),
+            left: true,
+        };
         let path = index_path(file);
         if self.index.entries.is_empty() {
             let Some(sha) = self.sha256.clone() else {
@@ -598,16 +617,21 @@ impl Indexed {
                     self.sha256 = None;
                     Ok(())
                 }
-                Ok(kept) => Err(format!(
-                    "{}: changed since Tessalith read it{}",
-                    path.display(),
-                    kept.retained()
-                        .map_or_else(String::new, |p| format!("; it is kept as {}", p.display()))
-                )),
-                Err(e) => Err(e.to_string()),
+                Ok(kept) => Err(Refused {
+                    text: format!(
+                        "{}: changed since Tessalith read it{}",
+                        path.display(),
+                        kept.retained().map_or_else(String::new, |p| format!(
+                            "; it is kept as {}",
+                            p.display()
+                        ))
+                    ),
+                    left: kept.retained().is_some(),
+                }),
+                Err(e) => Err(failed(e)),
             };
         }
-        let bytes = serde_json::to_vec_pretty(&self.index).map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec_pretty(&self.index).map_err(|e| failed(e.into()))?;
         let sha = engine::publish::sha256_hex(&bytes);
         if self.sha256.as_deref() == Some(sha.as_str()) {
             return Ok(());
@@ -627,8 +651,11 @@ impl Indexed {
                 self.sha256 = Some(sha256);
                 Ok(())
             }
-            Ok(Outcome::NotWritten(nw)) => Err(nw.to_string()),
-            Err(e) => Err(e.to_string()),
+            Ok(Outcome::NotWritten(nw)) => Err(Refused {
+                text: nw.to_string(),
+                left: nw.staged_left.is_some(),
+            }),
+            Err(e) => Err(failed(e)),
         }
     }
 }
@@ -855,9 +882,7 @@ fn discard(file: &Path, found: &[(PathBuf, String)]) -> Vec<String> {
             Ok(Removed::Unreadable { .. }) | Err(_) => {}
         }
     }
-    if let Err(e) = index.save(file) {
-        notes.push(format!("the recovery index was not updated: {e}"));
-    }
+    notes.extend(index.save(file));
     notes
 }
 
@@ -1586,6 +1611,41 @@ mod tests {
                 .any(|n| n.contains("sdc.toml.recovery.index.json")),
             "{notes:?}"
         );
+    }
+
+    /// FS-C111. Another program changes the index before the discard removes it, and puts a file at its name while it is
+    /// aside: the first try keeps the changed one as `.kept-1`, the second writes. Catches a success that forgets the
+    /// file the first try left.
+    #[test]
+    fn a_file_the_first_index_try_left_is_reported_when_the_second_works() {
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        let rec = recovery_path(&doc);
+        write_recovery_one(&doc, "crash\n").unwrap();
+        let f = found(&doc).expect("found");
+        let index = index_path(&doc);
+        let other = |name: &str| {
+            let entries = vec![(name.to_string(), sha(name))];
+            serde_json::to_vec(&RecoveryIndex { entries }).unwrap()
+        };
+        let (q, bytes) = (index.clone(), other("one"));
+        let changed = engine::publish::on_after_aside(&rec, move || {
+            std::fs::write(&q, &bytes).unwrap();
+        });
+        let (q, bytes) = (index.clone(), other("two"));
+        let taken = engine::publish::on_after_aside(&index, move || {
+            std::fs::write(&q, &bytes).unwrap();
+        });
+        let notes = discard_recovery(&f);
+        drop((changed, taken));
+        let kept = suffixed(&index, ".kept-1");
+        assert!(kept.is_file(), "guard: the first try left a file");
+        assert_eq!(entries(&doc), [("two".to_string(), sha("two"))]);
+        let [note] = notes.as_slice() else {
+            panic!("{notes:?}")
+        };
+        assert!(note.contains(&kept.display().to_string()), "{note}");
+        assert!(!note.contains("not updated"), "{note}");
     }
 
     /// FS-C109. Catches an index revived from a stale read: another Save retires the old recoveries and removes the
