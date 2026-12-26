@@ -1200,3 +1200,181 @@ fn review_lists_a_missing_preset_as_a_blocker() {
     h.run();
     h.get_by_label("Presets…");
 }
+
+/// Duplicates `a/weird.png`, a flat normal by its pixels alone, into b/gold once `role` has said what it is.
+fn duplicate_weird(dir: &Path, toml: &str, role: impl FnOnce(&mut AppModel)) -> AppModel {
+    use sdc_gui::model::sets::DropChoice;
+    let mut m = iron_and_gold(dir, toml);
+    rgb(m.root.as_ref().unwrap(), "a/weird.png", [128, 128, 255]);
+    m.reload_changed();
+    assert!(m.wait_idle(WAIT));
+    role(&mut m);
+    assert!(m.wait_idle(WAIT));
+    support::accept_drop(&mut m, "a/weird.png", "b/gold", DropChoice::Duplicate).unwrap();
+    assert!(m.wait_idle(WAIT));
+    m
+}
+
+fn planned(m: &AppModel, key: &str) -> Subtype {
+    m.item(key).unwrap().job.as_ref().unwrap().profile.subtype
+}
+
+/// Note RU1: the copy is named after what its source is read as, so the recorder types it as it types any normal.
+#[test]
+fn a_duplicate_of_an_aliased_file_keeps_the_role_it_is_read_as() {
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[inputs.\"a/weird.png\"]\nas = \"a/steel_n.png\"\n";
+    let m = duplicate_weird(d.path(), toml, |_| {});
+    assert_eq!(planned(&m, "a/weird.png"), Subtype::Normal, "premise");
+    assert_copy(&m);
+    assert!(!m.root.as_ref().unwrap().join("a/gold.png").exists());
+}
+
+/// Note RU1: a type set by hand, or by a rule that goes by the source's name, goes with the copy in the user's step.
+#[test]
+fn a_duplicate_keeps_a_type_its_name_does_not_give() {
+    const PLAIN: &str = "a/gold.png";
+    type Role = fn(&mut AppModel);
+    let by_hand: Role = |m| m.set_field("a/weird.png", "subtype", json!("normal"));
+    let by_rule: Role = |m| {
+        let toml = m.project.as_ref().unwrap().path().to_owned();
+        let rule = "[[rules]]\nmatch.glob = \"**/weird.png\"\nsubtype = \"normal\"\n";
+        std::fs::write(toml, rule).unwrap();
+        m.reload_documents();
+    };
+    for role in [by_hand, by_rule] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = duplicate_weird(d.path(), "", role);
+        assert_eq!(planned(&m, "a/weird.png"), Subtype::Normal, "premise");
+        assert_eq!(planned(&m, PLAIN), Subtype::Normal);
+        assert_eq!(subtype(&m, PLAIN), Some(json!("normal")));
+        let after = text(&m);
+        undo(&mut m);
+        assert!(!m.root.as_ref().unwrap().join(PLAIN).exists());
+        let sets = m.sets_doc.as_ref().unwrap().text();
+        assert!(!text(&m).contains(PLAIN) && !sets.contains(PLAIN));
+        redo(&mut m);
+        assert_eq!(text(&m), after);
+        // With a Save between, the files on disk name the copy until the next one.
+        m.save().unwrap();
+        undo(&mut m);
+        assert!(m.unsaved());
+        m.save().unwrap();
+        let files = ["sdc.toml", "sdc-project.toml"]
+            .map(|f| std::fs::read_to_string(m.root.as_ref().unwrap().join(f)).unwrap_or_default());
+        assert!(files.iter().all(|t| !t.contains("a/gold")), "{files:?}");
+    }
+}
+
+/// Note RU1: what Tessalith wrote for the source's own set doesn't go along: the copy's set decides its type.
+#[test]
+fn a_duplicate_leaves_the_types_of_a_shader_pick_behind() {
+    use sdc_gui::model::sets::DropChoice;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = iron_and_gold(d.path(), "");
+    m.set_shader("a/iron", Some(Shader::Pbr));
+    assert!(m.wait_idle(WAIT));
+    assert_eq!(subtype(&m, "a/iron_n.png"), Some(json!("pbr_normal")));
+    duplicate_normal(&mut m);
+    support::accept_drop(&mut m, "a/iron.png", "b/gold", DropChoice::Duplicate).unwrap();
+    assert!(m.wait_idle(WAIT));
+    assert_eq!(planned(&m, "a/gold.png"), Subtype::Diffuse);
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = iron_and_gold(d.path(), "");
+    m.set_shader("b/gold", Some(Shader::Landscape));
+    assert!(m.wait_idle(WAIT));
+    assert_eq!(subtype(&m, "a/iron.png"), Some(json!("diffuse")), "premise");
+    support::accept_drop(&mut m, "a/iron.png", "b/gold", DropChoice::Duplicate).unwrap();
+    assert!(m.wait_idle(WAIT));
+    assert_eq!(planned(&m, "a/gold.png"), Subtype::LandscapeDiffuse);
+}
+
+/// Note RU1: a DDS that is converted again fills a slot only while it is, so its copy is converted too.
+#[test]
+fn a_duplicate_of_a_reencoded_dds_is_converted_too() {
+    use sdc_gui::model::sets::{DropChoice, SlotFill, SlotKind};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = iron_and_gold(d.path(), "");
+    support::bc1_dds(&m.root.as_ref().unwrap().join("a/lead_g.dds"));
+    m.reload_changed();
+    assert!(m.wait_idle(WAIT));
+    m.set_reencode(&["a/lead_g.dds".into()], true);
+    assert!(m.wait_idle(WAIT));
+    let slot = sdc_gui::model::sets::slot_of(m.item("a/lead_g.dds").unwrap());
+    assert_eq!(slot, Some(SlotKind::Emissive), "premise");
+    let before = text(&m);
+    support::accept_drop(&mut m, "a/lead_g.dds", "b/gold", DropChoice::Duplicate).unwrap();
+    assert!(m.wait_idle(WAIT));
+    let views = sdc_gui::model::sets::set_views(&m);
+    let gold = views.iter().find(|v| v.id == "b/gold").unwrap();
+    assert_eq!(
+        gold.slots.get(&SlotKind::Emissive),
+        Some(&SlotFill::Own {
+            item: "a/gold_g.dds".into()
+        }),
+        "{:?}",
+        gold.slots
+    );
+    undo(&mut m);
+    assert_eq!(text(&m), before);
+}
+
+/// Note RU1: the same pick, then a type set by hand on that file, in the app or in `sdc.toml`: Tessalith's claim on it is
+/// over.
+#[test]
+fn a_duplicate_keeps_a_type_set_by_hand_after_a_shader_pick() {
+    use sdc_gui::model::sets::DropChoice;
+    const GLOW: &str = "a/iron_g.png";
+    for in_the_file in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = iron_and_gold(d.path(), "");
+        rgb(m.root.as_ref().unwrap(), GLOW, [90, 60, 10]);
+        m.reload_changed();
+        assert!(m.wait_idle(WAIT));
+        m.set_shader("a/iron", Some(Shader::Pbr));
+        assert!(m.wait_idle(WAIT));
+        assert!(m
+            .sets_doc
+            .as_ref()
+            .unwrap()
+            .auto_pbr()
+            .contains(&GLOW.into()));
+        if in_the_file {
+            m.save().unwrap();
+            let toml = m.project.as_ref().unwrap().path().to_owned();
+            let edited = text(&m).replace("pbr_emissive", "msn");
+            std::fs::write(toml, edited).unwrap();
+            m.reload_documents();
+        } else {
+            m.set_field(GLOW, "subtype", json!("msn"));
+        }
+        assert!(m.wait_idle(WAIT));
+        assert_eq!(planned(&m, GLOW), Subtype::Msn, "premise");
+        support::accept_drop(&mut m, GLOW, "b/gold", DropChoice::Duplicate).unwrap();
+        assert!(m.wait_idle(WAIT));
+        assert_eq!(
+            planned(&m, "a/gold_g.png"),
+            Subtype::Msn,
+            "in the file: {in_the_file}"
+        );
+    }
+}
+/// Note RU1: a name the user gave another type, or reads as another file, is no name for the copy; their entry stays as
+/// it is.
+#[test]
+fn a_duplicate_takes_no_name_the_user_wrote_about() {
+    use sdc_gui::model::sets::DropChoice;
+    for own in [
+        "[files.\"a/gold_n\"]\nsubtype = \"height\" # mine\n",
+        "[inputs.\"a/gold_n.png\"]\nas = \"a/lead_g.png\" # mine\n",
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = iron_and_gold(d.path(), own);
+        support::accept_drop(&mut m, "a/iron_n.png", "b/gold", DropChoice::Duplicate).unwrap();
+        assert!(m.wait_idle(WAIT));
+        assert!(!m.root.as_ref().unwrap().join(COPY).exists(), "{own}");
+        assert_eq!(planned(&m, "a/gold-2_n.png"), Subtype::Normal);
+        assert!(text(&m).contains(own.trim_end()), "{}", text(&m));
+    }
+}

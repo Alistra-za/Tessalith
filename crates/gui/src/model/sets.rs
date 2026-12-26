@@ -4918,8 +4918,51 @@ impl AppModel {
         Ok(id)
     }
 
+    /// Note RU1: the `[files]` type a copy of `item` gets in the same step, where its name alone doesn't give it: a type
+    /// from `[files]` that Tessalith didn't write itself; a rule's, which goes by the source's name; and that of a joined map
+    /// (`_wet`, `_detail_n`, `_noise`), which the engine doesn't read as one in every set. `None` for any other, which the recorder
+    /// types with the copy's own set (Note RH3), and for a texture that still asks for its type.
+    fn copied_type(&self, item: &str, joined: bool) -> Option<Value> {
+        use engine::policy::{JobStatus, Need};
+        use engine::presets::Provenance;
+        let job = self.item(item)?.job.as_ref()?;
+        if matches!(&job.status, JobStatus::Unresolved { needs, .. } if needs.contains(&Need::Subtype))
+        {
+            return None;
+        }
+        let resolved = || Some(serde_json::json!(job.profile.subtype));
+        match job.provenance.get("subtype") {
+            Some(Provenance::Rule(_)) => resolved(),
+            // The word as it is written: a chosen skin set reads a written `diffuse` as its own type.
+            Some(Provenance::ProjectFile) if joined || !self.wrote_type(item) => {
+                self.project.as_ref()?.effective_value(item, "subtype")
+            }
+            _ => joined.then(resolved).flatten(),
+        }
+    }
+
+    /// Whether Tessalith wrote the `[files]` type of `item`, and nobody changed it since: the recorder, a shader pick or a
+    /// step that follows one.
+    fn wrote_type(&self, item: &str) -> bool {
+        let Some(s) = self.sets_doc.as_ref() else {
+            return false;
+        };
+        let set = self.set_of_item(item);
+        let shader = set.as_ref().and_then(|v| Some(v.shader.as_ref()?.shader));
+        let (_, stale) = set.map(|v| self.stale_claims(&v.id)).unwrap_or_default();
+        let held = self.own_type(item);
+        self.untouched_subtype(item, shader)
+            || (s.auto_pbr_has(item) && !stale.iter().any(|k| k == item))
+            || s.auto_skin().get(item).is_some_and(|r| Some(r.now) == held)
+            || held.is_some_and(|st| {
+                let word = serde_json::json!(st);
+                s.auto_normal_word(item)
+                    .is_some_and(|w| word.as_str() == Some(w))
+            })
+    }
+
     /// Copy `item`'s source next to it under set `set`'s base name and move the copy in (spec §3.4); `existing`
-    /// first leaves `slot` (a replace).
+    /// first leaves `slot` (a replace). The copy is the kind of map its source is (Note RU1).
     fn duplicate_into(
         &mut self,
         item: &str,
@@ -4938,17 +4981,31 @@ impl AppModel {
             .map(|i| i.input.clone())
             .ok_or("no such texture")?;
         let root = self.root.clone().ok_or("no folder open")?;
-        let stem = src
+        // The slots whose names count only in the sets of some shaders.
+        let joined = matches!(
+            slot,
+            Some(
+                SlotKind::SkinWet
+                    | SlotKind::SkinDetail
+                    | SlotKind::DetailNormal
+                    | SlotKind::ProjectedNoise
+            )
+        );
+        let typed = self.copied_type(item, joined);
+        // A DDS that isn't converted fills no slot.
+        let reencode = self.item(item).is_some_and(|i| i.job.is_some()) && self.reencode_on(item);
+        // The name it is read as says what it is, the one on disk may not.
+        let read = self.read_as_of(item).unwrap_or_else(|| item.to_string());
+        let stem = Path::new(&read)
             .file_stem()
             .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
+            .to_string_lossy();
         let ext = src
             .extension()
             .map(|e| e.to_string_lossy().into_owned())
             .unwrap_or_default();
-        // `base_of` returns a prefix of `stem`, so the cut is on a char boundary.
-        let tail = stem[base_of(&stem).len()..].to_string(); // e.g. "_roughness"
+        let tails = if joined { Tails::Skin } else { Tails::Plain };
+        let tail = member_tail(&stem, tails, &self.suffix_aliases).to_string(); // e.g. "_roughness"
         let set_base = set.rsplit('/').next().unwrap_or(set).to_string();
         let dir = src
             .parent()
@@ -4972,9 +5029,24 @@ impl AppModel {
                 aliases.contains(&r.to_string_lossy().replace('\\', "/").to_lowercase())
             })
         };
+        // The user's own entries of a name stay as they are: one that reads it as another file, or gives it another type.
+        let kind = typed.clone().or_else(|| {
+            let job = self.item(item)?.job.as_ref()?;
+            Some(serde_json::json!(job.profile.subtype))
+        });
+        let spoken_for = |dst: &Path| {
+            let (Some(p), Ok(rel)) = (self.project.as_ref(), dst.strip_prefix(&root)) else {
+                return false;
+            };
+            let key = rel.to_string_lossy().replace('\\', "/");
+            p.read_as(&key).is_some()
+                || (p.file_table_key(&key).is_some()
+                    && p.written(&key, "subtype")
+                    && p.effective_value(&key, "subtype") != kind)
+        };
         let mut dst = name(&set_base);
         let mut n = 2;
-        while dst.exists() || aliased(&dst) {
+        while dst.exists() || aliased(&dst) || spoken_for(&dst) {
             dst = name(&format!("{set_base}-{n}"));
             n += 1;
         }
@@ -4988,9 +5060,19 @@ impl AppModel {
         let id = set.to_string();
         let before = self.sets_doc.as_ref().map(|d| d.text());
         let member = key.clone();
-        self.edit_docs(&format!("Duplicate into {id}"), None, true, move |_, s| {
+        self.edit_docs(&format!("Duplicate into {id}"), None, true, move |p, s| {
             clear_slot(s, &id, slot, &existing);
             s.add_member(&id, &member);
+            if let Some(v) = &typed {
+                p.set_file_value(&member, "subtype", v);
+            }
+            if reencode {
+                p.set_file_value(
+                    &member,
+                    engine::overrides::REENCODE_FIELD,
+                    &Value::Bool(true),
+                );
+            }
         });
         // A changed document means `edit_docs` pushed a new step (no merge key): that step, and only it, carries
         // the file.
