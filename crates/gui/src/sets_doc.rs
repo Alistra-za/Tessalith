@@ -1527,7 +1527,8 @@ impl SetsDoc {
     }
 
     /// A record the sidecar did not take is read from the document's copy: dropped from the in-memory sidecar when the
-    /// document is writable and holds it.
+    /// document is writable and holds it. Of a table that the document took in part, the sidecar's copy gets that part and
+    /// keeps its old records of the rest.
     fn forget_in_side(&mut self, changes: &SideChanges) {
         if self.read_only() {
             return;
@@ -1536,10 +1537,20 @@ impl SetsDoc {
             .filter(|(_, held)| *held)
             .map(|(key, _)| key.to_string())
             .collect();
-        let side = Arc::make_mut(&mut self.side);
-        for key in &held {
-            side.remove(key);
+        let mut side = (*self.side).clone();
+        for (kind, delta) in &changes.tables {
+            let doc = self.doc_shas(kind);
+            if let Some(Json::Object(old)) = side.get_mut(kind) {
+                for (p, sha) in delta.iter().filter(|(p, sha)| doc.get(*p) == sha.as_ref()) {
+                    match sha {
+                        Some(sha) => old.insert(p.clone(), sha.as_str().into()),
+                        None => old.remove(p),
+                    };
+                }
+            }
         }
+        side.retain(|key, _| !held.contains(key));
+        self.side = side.into();
         self.f.rev = next_rev();
     }
 
@@ -4753,6 +4764,31 @@ mod tests {
             s.doc_shas(CS_SHA),
             shas(&[("a.json", "1"), ("b.json", "2"), ("x.json", "0")])
         );
+    }
+
+    /// Note RS1: one record of a refused write that the document can't take hides none that it took. Catches a table that
+    /// is read from one of the two files as a whole.
+    #[test]
+    fn a_refused_write_is_read_path_by_path() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("_sdc").join("generated.json");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, br#"{"cs_pbr_sha256":{"a.json":"0","x.json":"0"}}"#).unwrap();
+        let text = "[project]\ncs_pbr_sha256 = { \"a.json\" = 7 }\n";
+        std::fs::write(d.path().join(FILE_NAME), text).unwrap();
+        let mut s = SetsDoc::open(d.path());
+        let q = p.clone();
+        let hook = engine::publish::on_before_swap(&p, move || {
+            std::fs::write(&q, b"{}").unwrap();
+        });
+        let mut both = record(CS_SHA, "a.json", "1");
+        let b = record(CS_SHA, "b.json", "2").tables.remove(CS_SHA).unwrap();
+        both.tables.get_mut(CS_SHA).unwrap().extend(b);
+        refusal(s.record_changes(&both).unwrap());
+        drop(hook);
+        assert!(s.text().contains("\"a.json\" = 7"), "{}", s.text());
+        let want = shas(&[("a.json", "0"), ("b.json", "2"), ("x.json", "0")]);
+        assert_eq!(s.recorded_shas(HashTable::CsPbr), want);
     }
 
     /// Task 13: two instances record different kinds; the file holds both. Catches a write of the instance's own
