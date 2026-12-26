@@ -814,7 +814,7 @@ fn shape_raw_name<'h>(
 }
 
 /// Sets bit 0 (Animated) on the root's first BSXFlags, appending `BSXFlags "BSX"` = 1 to the root when it has none.
-fn set_bsx_animated(doc: &mut NifDoc, m: &NifModel) -> Result<(), String> {
+pub(super) fn set_bsx_animated(doc: &mut NifDoc, m: &NifModel) -> Result<(), String> {
     let (root, net) = m
         .root
         .zip(m.root_net.as_ref())
