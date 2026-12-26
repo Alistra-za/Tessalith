@@ -4053,6 +4053,9 @@ ARCHIVED (wording before the edit; superseded in part by backlog fix L12, 2026-1
 ARCHIVED (wording before the edit; the main team's ruling on backlog T17, 2026-12-26)
 - **RL4 Vanilla and Complex Material keep the sources' folders.** An Also export's later folders start from the PBR folder's request, so its paths would have put `textures\pbr\` there. `AlsoSpec::pbr_only` lists the paths of RL1 and RL10. Those two folders take the path a set with a PBR albedo gives the same file instead (one that borrows it), and else none. The CLI plans no such path.
 
+ARCHIVED (wording before the edit; superseded in part by backlog fixes L14, L16 and L13, 2026-12-26)
+- **RL11 An answer counts for what it was asked for.** That is the plan, the exports' record, the places (scan, export folder, MO2 instance) and the paths (`slot_paths::Request`). After a change of one of them the rows show the last answer until the next one is there, but no export goes by it. An export, one queued behind a plan and an early Overwrite (RD) too, waits for the answers its own sets need and for no others, then goes on by itself. A click that has waited half a second for one says once which slot it waits for. One look runs at a time: an answer to an older request is dropped and the newest request is asked next, so a drive that hangs holds one thread.
+
 ## Note KU - The parts of a mesh stand as in game (owner, 2026-12-26)
 
 ARCHIVED (wording before the edit, 2026-12-26)

@@ -13,6 +13,7 @@ use sdc_gui::model::cs_pbr::Statics;
 use sdc_gui::model::pbr_export::{export_asks, json_entries};
 use sdc_gui::model::set_groups::GroupTarget;
 use sdc_gui::model::sets::*;
+use sdc_gui::model::slot_paths::HungDisk;
 use sdc_gui::model::{hot_calls, AppModel, Hot};
 use sdc_gui::pgp::writer::document;
 use sdc_gui::sets_doc::TxstMap;
@@ -1978,6 +1979,124 @@ fn one_look_runs_at_a_time_and_an_old_answer_is_dropped() {
     assert_eq!(waiting, gates(&m, ASKS), "a frame that waits costs no more");
 }
 
+/// Where `PLATE`'s normal is not. By name it comes before `WRONG`.
+const PLATE_WRONG: &str = r"textures\armor\plate_n.dds";
+
+/// `eye` with a wrong path in a slot of PLATE and of STEEL, and a scan with two mods in a folder each, `hangs` and
+/// `other`, that got those files since. Returns the folder with the two.
+fn on_two_disks(dir: &Path) -> (AppModel, tempfile::TempDir) {
+    let mut m = eye(dir);
+    let mods = tempfile::tempdir().unwrap();
+    let [one, two] = ["hangs/One", "other/Two"].map(|f| mods.path().join(f));
+    for (folder, path) in [(&one, PLATE_WRONG), (&two, WRONG)] {
+        let file = folder.join(path.replace('\\', "/"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"theirs").unwrap();
+    }
+    type_path(&mut m, PLATE, 8, PLATE_WRONG);
+    type_path(&mut m, STEEL, 8, WRONG);
+    let scanned = [
+        ("textures/x.dds", &*one, false),
+        ("textures/y.dds", &*two, false),
+    ];
+    store_scan(&mut m, dir, true, &scanned);
+    assert_eq!(says(&m), [""; 0], "premise: two mods have the files");
+    (m, mods)
+}
+
+/// Note RL11: the disk with PLATE's file hangs, or the one with the MO2 instance too. STEEL's file is on another, so an
+/// export of STEEL goes on, and the next one as well, for which every path is looked up again. PLATE and the whole project
+/// wait until the disk answers.
+#[test]
+fn a_disk_that_hangs_holds_up_only_the_sets_that_need_it() {
+    for with_mo2 in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, mods) = on_two_disks(d.path());
+        let hangs = mods.path().join("hangs");
+        if with_mo2 {
+            m.settings.meshes = mo2(&hangs.join("mo2"), "");
+            settle(&mut m);
+        }
+        let key = |m: &AppModel, set: &str| view(m, set).key;
+        let looking = Err(LOOKING.to_string());
+        let hung = HungDisk::at(&hangs);
+        m.replan();
+        plan_lands(&mut m);
+        m.poll();
+        hung.reached();
+        for round in ["first", "after an export"] {
+            m.export_sets([key(&m, STEEL)].into(), "Export set".into());
+            until(&mut m, round, |m| m.review_gate().is_ok());
+            m.export_from_review();
+            assert!(m.export.running.is_some(), "{round}: {}", m.status_line);
+            until(&mut m, "the export's end", |m| m.export.running.is_none());
+            m.poll();
+            m.export_sets([key(&m, PLATE)].into(), "Export set".into());
+            assert_eq!(m.review_gate(), looking, "{round}: its own file");
+            m.close_review();
+            m.poll();
+            m.open_review();
+            assert_eq!(m.review_gate(), looking, "{round}: the whole project");
+            m.close_review();
+            m.poll();
+        }
+        drop(hung);
+        settle(&mut m);
+        assert_eq!(says(&m), [""; 0]);
+        m.open_review();
+        assert_ne!(m.review_gate(), looking);
+    }
+}
+
+/// A frame that waits for an answer builds no request: that reads the project's folders, however many frames pass.
+#[test]
+fn a_frame_that_waits_for_a_look_builds_no_request() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _file, mods) = found_since(d.path());
+    let five_polls = |m: &mut AppModel| {
+        let read = root_reads();
+        for _ in 0..5 {
+            m.poll();
+        }
+        let now = root_reads();
+        (now.0 - read.0, now.1 - read.1)
+    };
+    let hung = HungDisk::at(mods.path());
+    m.replan();
+    plan_lands(&mut m);
+    m.poll();
+    hung.reached();
+    let waiting = five_polls(&mut m);
+    drop(hung);
+    settle(&mut m);
+    assert_eq!(waiting, five_polls(&mut m));
+}
+
+/// An answer about a path is void once another path took its place, also when the first one comes back: the file is gone
+/// by then. No plan runs in between.
+#[test]
+fn a_path_that_comes_back_is_looked_up_again() {
+    for undone in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, file, _mods) = found_since(d.path());
+        let (looks, plans) = (m.slot_looks(), m.generation());
+        m.hold_slot_look = true;
+        let kit = SlotCommand::Path(r"textures\kit\steel_rmaos.dds".into());
+        m.set_slot_command(STEEL, 8, kit).unwrap();
+        until(&mut m, "the look starts", |m| m.slot_looks() > looks);
+        std::fs::remove_file(&file).unwrap();
+        if undone {
+            m.undo();
+        } else {
+            m.set_slot_command(STEEL, 8, SlotCommand::Path(WRONG.into()))
+                .unwrap();
+        }
+        m.hold_slot_look = false;
+        settle(&mut m);
+        assert_eq!(m.generation() == plans, !undone, "premise: {undone}");
+        assert_eq!(asked_rows(&m).len(), 1, "undone: {undone}");
+    }
+}
 /// Note PX48: `sdc export` waits for a look that is due, also before a frame has started it. Catches a wait for the running
 /// one alone.
 #[test]
