@@ -1959,7 +1959,7 @@ ARCHIVED (wording before the edit; superseded in part by Note PW, 2026-12-23)
   - GRASS-DETECT-SOURCE has no button (the engine raises it only on a texture already tagged complex grass; overrules the plan table's **Tag as grass**, ledger); it is a Note while the written file is renormalised and a Problem, which **Mark as intended** clears, under `mips.normal_base = keep` (JP6). Its sentence follows the job (`bottom::warning_text`, final fix wave A3): with the job's `mips.normal_base` renormalising, the row reads "This grass source's corner normal isn't unit length — the written file is renormalised, so Community Shaders still reads it as grass"; with `mips.normal_base = keep` the file is written as it is and the row reads "This grass source's corner normal isn't unit length, and its normal base level is kept as authored — Community Shaders won't read the written file as grass" (`code_text::GRASS_SOURCE_KEPT`). Under `keep` the row, its mark and the tile's count read the same sentence; while the file is renormalised the row is a Note, which reads no mark and no count (JP6).
 
 ARCHIVED (wording before the edit; superseded in part by Note RJ, 2026-12-25)
-- **Reasons.** `bottom::cached_set_reasons` takes the resolved view and reads the set's and its members' rows that count against Ready (JO5), hidden kinds included, in list order; a ready set scans no row. A SHADER-MISSING-MAP whose slot row the editor draws for the set (`sets::editor_cells`) reads "no {slot label} (Assign…)" and goes to the slot (`ReasonGo::Slot`); any other row reads its code sentence up to " — ", or a codeless row's text cut at 60 characters with "…", and goes to its Problems row (ledger). Two shown reasons with one text each add their subject, "{text} ({subject})", in the text, the accessible name and the hover (ledger); the name is "{text} — go to the fix", the hover "Go to the control that fixes this." plus "This kind is hidden; this shows it again." on a hidden kind's row. A codeless text cut at 60 characters keeps its whole sentence in the accessible name ("{full} — go to the fix") and as the hover's first line (final fix wave R1). A slot label with its own brackets loses them in a reason: "no Emissive / Skin, slot 3 (Assign…)", not "no Emissive / Skin (slot 3) (Assign…)" (`unnested`, A11). The editor caches reasons in `ViewCache` by the problems Arc, the resolved view's canonical document id and the hidden kinds. A change of views clears the cache (JV1).
+  - **Reasons.** `bottom::cached_set_reasons` takes the resolved view and reads the set's and its members' rows that count against Ready (JO5), hidden kinds included, in list order; a ready set scans no row. A SHADER-MISSING-MAP whose slot row the editor draws for the set (`sets::editor_cells`) reads "no {slot label} (Assign…)" and goes to the slot (`ReasonGo::Slot`); any other row reads its code sentence up to " — ", or a codeless row's text cut at 60 characters with "…", and goes to its Problems row (ledger). Two shown reasons with one text each add their subject, "{text} ({subject})", in the text, the accessible name and the hover (ledger); the name is "{text} — go to the fix", the hover "Go to the control that fixes this." plus "This kind is hidden; this shows it again." on a hidden kind's row. A codeless text cut at 60 characters keeps its whole sentence in the accessible name ("{full} — go to the fix") and as the hover's first line (final fix wave R1). A slot label with its own brackets loses them in a reason: "no Emissive / Skin, slot 3 (Assign…)", not "no Emissive / Skin (slot 3) (Assign…)" (`unnested`, A11). The editor caches reasons in `ViewCache` by the problems Arc, the resolved view's canonical document id and the hidden kinds. A change of views clears the cache (JV1).
 
 ## Note JE — Advanced Skin re-types untouched recorded members (owner, 2026-11-15)
 
@@ -3881,6 +3881,9 @@ ARCHIVED (wording before the edit; superseded in part by Note KK, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note KL, 2026-12-25)
 - **GT1 The pinned tree is CS 2.1.3 (Note KK; tag `v2.1.3`, commit 7b5c3123d4), 70 files (707 KiB) in `crates/render3d/shaders/cs/` plus `SettingsDefault.json`.** It holds only the include closure of `Lighting.hlsl`, `DeferredCompositeCS.hlsl` and `DynamicCubemaps/SpecularIrradianceCS.hlsl`, copied byte for byte by `tools/cs-bundle.py`, which exits non-zero on an unresolved include, from a `Shaders` folder put together from the tag's `package/Shaders` and each `features/*/Shaders`. `.gitattributes` marks it `-text`. Its licences are in `THIRD_PARTY_NOTICES.md` and `LICENSES/`, and CLAUDE.md names it as the one exception to "no game or mod assets in the repo". Updating the pin is a commit that also refreshes the goldens.
 
+ARCHIVED (wording before the edit; superseded in part by Note KM, 2026-12-25)
+- **GT1 The pinned tree is CS 2.1.3 (Note KK; tag `v2.1.3`, commit 7b5c3123d4), 75 files (725 KiB) in `crates/render3d/shaders/cs/` plus `SettingsDefault.json`.** It holds only the include closure of `Lighting.hlsl`, `DeferredCompositeCS.hlsl`, `DynamicCubemaps/SpecularIrradianceCS.hlsl` and the two skin passes (Note KL), copied byte for byte by `tools/cs-bundle.py`, which exits non-zero on an unresolved include, from a `Shaders` folder put together from the tag's `package/Shaders` and each `features/*/Shaders`. `.gitattributes` marks it `-text`. Its licences are in `THIRD_PARTY_NOTICES.md` and `LICENSES/`, and CLAUDE.md names it as the one exception to "no game or mod assets in the repo". Updating the pin is a commit that also refreshes the goldens.
+
 ARCHIVED (wording before the edit; superseded in part by Note KL, 2026-12-25)
 - **GT3 `cs_settings::defaults()` is the bundled `SettingsDefault.json` with every feature loaded.** CS 2 ships no such file: ours holds the defaults of its C++ for the seven features the preview compiles (Note KK2). It parses the embedded file once, takes `Linear Lighting`, `gameGamma` and the other values from it, and counts the 48 `Shaders/Features/*.ini` stems in `FEATURE_NAMES` as loaded, so `preview_defines` gives `CS_HAIR, CS_SKIN, DYNAMIC_CUBEMAPS, ENABLE_LL, EXTENDED_MATERIALS, EXTENDED_TRANSLUCENCY` and Linear Lighting is on. A test checks `FEATURE_NAMES` against the pinned `Features` folder when `SDC_CS_SHADERS` is set. The `coverage` drift report, `read_settings`, `SettingsPaths` and the change hash are gone (GT4).
 
@@ -3894,7 +3897,20 @@ ARCHIVED (wording before the edit; superseded in part by Note RI, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note RB7, 2026-12-25)
 - **RB4 A restart keeps the height the user dragged to:** `gui.toml` `[layout] bottom_height`, written when a drag ends. A height that only the default, the Meshes cap or a small window gave is not written.
 
+## Note KJ - NIF command: render (owner, 2026-12-25)
+
+ARCHIVED (wording before the edit; superseded in part by Note KN, 2026-12-25)
+  - Particles, and a shape without a shader, aren't drawn, as in the 3D view: a note names each. Effects are drawn (Note KM).
+
+ARCHIVED (wording before the edit; superseded in part by Note KM, 2026-12-25)
+  - A shape without a lighting shader (effects, particles) isn't drawn, as in the 3D view: a note names it.
+
 ## Note RE - An output that only got a new name is copied from its old file (owner, 2026-12-24)
 
 ARCHIVED (wording before the edit; superseded in part by Note RF, 2026-12-25)
 - Old files that no set writes any more stay where they are.
+
+## Note KM - Effect shader shapes in the 3D view (owner, 2026-12-25)
+
+ARCHIVED (wording before the edit; superseded in part by Note KN, 2026-12-25)
+- Known limits: particle systems are not drawn; an effect stands still, as its file stores it; `NiBillboardNode` doesn't turn to the camera; in game the middle of a skinned shape comes from its bones' spheres, here from the shape's.

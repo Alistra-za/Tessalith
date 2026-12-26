@@ -336,6 +336,8 @@ impl Orbit {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Clock {
     pub t: f32,
+    /// Seconds the particles have run: as `t`, but a loop doesn't set them back (Note KN).
+    pub particles: f32,
     pub playing: bool,
     pub looping: bool,
     /// Playback speed, [`Clock::RATE_RANGE`]; 1 = game speed.
@@ -354,6 +356,7 @@ impl Clock {
     pub fn new(range: (f32, f32)) -> Clock {
         Clock {
             t: range.0,
+            particles: 0.0,
             playing: false,
             looping: true,
             rate: 1.0,
@@ -365,6 +368,7 @@ impl Clock {
     pub fn play(&mut self) {
         if !self.looping && self.t >= self.range.1 {
             self.t = self.range.0;
+            self.particles = 0.0;
         }
         self.playing = true;
     }
@@ -372,6 +376,7 @@ impl Clock {
     /// The Time slider: jumps to `t` (clamped to the range) and pauses.
     pub fn scrub(&mut self, t: f32) {
         self.t = t.clamp(self.range.0, self.range.1);
+        self.particles = self.t - self.range.0;
         self.playing = false;
     }
 
@@ -383,7 +388,9 @@ impl Clock {
         }
         let (a, b) = self.range;
         let old = self.t;
-        let t = self.t + dt.clamp(0.0, Self::MAX_DT) * self.rate;
+        let step = dt.clamp(0.0, Self::MAX_DT) * self.rate;
+        let t = self.t + step;
+        self.particles += step;
         self.t = if t <= b {
             t
         } else if self.looping && b > a {
@@ -449,6 +456,8 @@ pub struct Look {
     pub sun_yaw: f32,
     /// Opaque shapes through CS's deferred pass (v2 D8); `false` = forward.
     pub deferred: bool,
+    /// Shapes with an effect shader are drawn: smoke, haze, glow (Note KM).
+    pub effects: bool,
 }
 
 impl Look {
@@ -475,6 +484,7 @@ impl Look {
             env_yaw: self.sun_yaw,
             // Always on in the preview (Note IH3); `Scene::neutral` keeps them off for the renderer's pins.
             shadows: true,
+            effects: self.effects,
             ..Scene::neutral()
         };
         let [x, y, z] = s.dir_light.direction;
@@ -515,6 +525,7 @@ impl Look {
             radius: s.radius.unwrap_or(d.radius),
             sun_yaw: s.sun_yaw.unwrap_or(d.sun_yaw),
             deferred: s.deferred.unwrap_or(d.deferred),
+            effects: s.effects.unwrap_or(d.effects),
         }
     }
 }
@@ -531,6 +542,7 @@ impl crate::settings::LookSettings {
             radius: Some(l.radius),
             sun_yaw: Some(l.sun_yaw),
             deferred: Some(l.deferred),
+            effects: Some(l.effects),
         }
     }
 }
@@ -545,6 +557,7 @@ impl Default for Look {
             radius: 2.0,
             sun_yaw: 0.0,
             deferred: true,
+            effects: true,
         }
     }
 }
@@ -669,6 +682,8 @@ pub enum V3Cmd {
         look: Look,
         /// Scene time (`Scene.time`, CS's `Timer`): the clock's, else 1.0.
         time: f32,
+        /// `Scene::particles`: the clock's, else 0.
+        particles: f32,
         /// The loaded HDRI, sent in Hdri mode only (`Look::scene` draws Solid without it).
         env: Option<Arc<render3d::hdri::Environment>>,
     },
@@ -728,6 +743,11 @@ pub enum V3Reply {
     Reconfigured(u64),
     /// The shapes of the loaded `Parsed`/`Builtin` content: after each load and after each batch of edits.
     Shapes(Vec<ShapeInfo>),
+    /// `Renderer::effect_counts`, before every `Shapes`.
+    Effects {
+        drawing: usize,
+        waiting: usize,
+    },
     /// One `SetMaterial` applied: its kind (`Cbuffer`/`Textures` compile nothing), or why it failed (the old draw
     /// stays).
     MaterialSet {
@@ -783,6 +803,10 @@ pub struct Viewport3d {
     pub bounds: Option<([f32; 3], f32)>,
     /// Shapes of the loaded `Parsed`/`Builtin` content (empty for a `Mesh`).
     pub shapes: Vec<ShapeInfo>,
+    /// The effects that draw and that wait for a shader; `None` until the render thread says.
+    effects: Option<(usize, usize)>,
+    /// The NIF editor shows one shape alone, so no effect either.
+    pub solo: bool,
     /// The `Parsed` content is the NIF editor's (v2 A16): its failed shapes are listed like a mesh's.
     pub nif_view: bool,
     /// The edit preview's animation clock; `None` when the content has no animated controller (v2 B3). Owned by
@@ -821,7 +845,7 @@ pub struct Viewport3d {
     held_frame: bool,
     loaded: Option<u64>,
     pending_load: Option<u64>,
-    last_sent: Option<(Camera, u32, u32, u64, Look, f32)>,
+    last_sent: Option<(Camera, u32, u32, u64, Look, Times)>,
     /// The environment of the last `Render` (Hdri mode only), compared by `Arc::ptr_eq`.
     last_env: Option<Arc<render3d::hdri::Environment>>,
     /// The HDRI file decoded for this panel and its environment (the other panel holds the same `Arc`, Note IH2).
@@ -885,6 +909,8 @@ impl Viewport3d {
             bounds: None,
             content: None,
             shapes: vec![],
+            effects: None,
+            solo: false,
             nif_view: false,
             clock: None,
             swap_errors: vec![],
@@ -1015,13 +1041,14 @@ impl Viewport3d {
         if self.thread.is_none() {
             return 0;
         }
-        if self.shapes.is_empty() {
+        if self.shapes.is_empty() && self.effects.is_none() {
             return self.report.as_ref().map_or(0, |r| r.pending);
         }
         self.shapes
             .iter()
             .filter(|s| matches!(s.status, ShapeStatus::Pending { .. }))
             .count()
+            + self.effects.map_or(0, |e| e.1)
     }
 
     /// Whether to draw the busy spinner at `now`: only after `SPINNER_DELAY` of continuous work, so an ordinary frame
@@ -1098,6 +1125,7 @@ impl Viewport3d {
         self.render_done = self.render_sent;
         self.edits_done = self.edits_sent;
         self.shapes.clear();
+        self.effects = None;
         self.render_error = None;
         self.last_sent = None;
         self.kept_view = keep_view && !le;
@@ -1443,6 +1471,11 @@ impl Viewport3d {
         }
     }
 
+    /// Effects and particles are to be seen: switched on, not in a debug view, and not all failed.
+    pub fn draws_effects(&self) -> bool {
+        self.look.effects && self.debug == DebugView::Lit && self.effects != Some((0, 0))
+    }
+
     pub fn debug(&self) -> DebugView {
         self.debug
     }
@@ -1556,9 +1589,10 @@ impl Viewport3d {
             return;
         }
         let camera = self.orbit.camera(self.bounds);
-        let look = self.look;
-        let time = self.clock.map_or(1.0, |c| c.t);
-        let want = (camera, w, h, loaded, look, time);
+        let mut look = self.look;
+        look.effects &= !self.solo;
+        let (time, particles) = self.clock.map_or((1.0, 0.0), |c| (c.t, c.particles));
+        let want = (camera, w, h, loaded, look, (time, particles));
         let env = match look.mode {
             BgMode::Hdri => self.hdri.as_ref().map(|(_, e)| e.clone()),
             BgMode::Solid | BgMode::Gradient => None,
@@ -1580,6 +1614,7 @@ impl Viewport3d {
                 h,
                 look,
                 time,
+                particles,
                 env: env.clone(),
             })
             .is_ok()
@@ -1597,7 +1632,9 @@ impl Viewport3d {
         let n = self.report.as_ref().map_or(0, |r| r.shapes);
         match self.content {
             Some(Content::Parsed { .. } | Content::Builtin { .. }) if !self.shapes.is_empty() => {
+                let effects = self.effects.is_some_and(|(d, w)| d + w > 0);
                 self.shapes.iter().any(|s| s.status != ShapeStatus::Hidden)
+                    || (effects && !self.solo)
             }
             _ => n > 0,
         }
@@ -1727,6 +1764,11 @@ impl Viewport3d {
             V3Reply::Reconfigured(n) => {
                 self.reconf_done = (self.reconf_done + n).min(self.reconf_sent)
             }
+            V3Reply::Effects { drawing, waiting } => {
+                if self.pending_load.is_none() && self.loaded.is_some() {
+                    self.effects = Some((drawing, waiting));
+                }
+            }
             V3Reply::Shapes(s) => {
                 // Only for the loaded content: a reply for content replaced since is dropped.
                 if self.pending_load.is_none() && self.loaded.is_some() {
@@ -1738,7 +1780,9 @@ impl Viewport3d {
                             }
                         )
                     };
-                    if s.iter().any(|x| x.status == ShapeStatus::Drawing)
+                    let (drawing, waiting) = self.effects.unwrap_or_default();
+                    if (drawing > 0 || s.iter().any(|x| x.status == ShapeStatus::Drawing))
+                        && waiting == 0
                         && !s.iter().any(first_time)
                     {
                         self.held_frame = false;
@@ -2040,13 +2084,16 @@ impl Drop for ReconfAck<'_> {
     }
 }
 
-/// The camera, size, look, scene time and HDRI of the last frame drawn.
+/// The scene time and the particles' seconds.
+type Times = (f32, f32);
+
+/// The camera, size, look, times and HDRI of the last frame drawn.
 type DrawnView = (
     Camera,
     u32,
     u32,
     Look,
-    f32,
+    Times,
     Option<Arc<render3d::hdri::Environment>>,
 );
 
@@ -2069,13 +2116,18 @@ fn render_loop(
         r.set_features_on(features);
         Ok(r)
     };
+    let send_shapes = |r: &Renderer| {
+        let (drawing, waiting) = r.effect_counts();
+        send(V3Reply::Effects { drawing, waiting });
+        send(V3Reply::Shapes(r.shapes()));
+    };
     let loaded = |r: &Renderer, id: u64, report: LoadReport| {
         send(V3Reply::Loaded {
             id,
             report,
             bounds: r.bounds(),
         });
-        send(V3Reply::Shapes(r.shapes()));
+        send_shapes(r);
     };
     let mut r = match make(features) {
         Ok(r) => r,
@@ -2264,9 +2316,10 @@ fn render_loop(
                     h,
                     look,
                     time,
+                    particles,
                     env,
                 } => {
-                    render = Some((id, camera, w, h, look, time, env));
+                    render = Some((id, camera, w, h, look, (time, particles), env));
                     None
                 }
             };
@@ -2339,7 +2392,7 @@ fn render_loop(
                     }
                     send(V3Reply::MaterialSet { content, result });
                 }
-                send(V3Reply::Shapes(r.shapes()));
+                send_shapes(&r);
             }
         }
         let swapped = !tex_cmds.is_empty();
@@ -2394,14 +2447,14 @@ fn render_loop(
             }
             _ => {
                 if shapes_due {
-                    send(V3Reply::Shapes(r.shapes()));
+                    send_shapes(&r);
                 }
                 continue;
             }
         };
         let mut scene = look.scene(camera, r.bounds(), env.as_ref());
         view = Some((camera, w, h, look, time, env));
-        scene.time = time;
+        (scene.time, scene.particles) = time;
         let mut result = r.render(&scene, w, h);
         #[cfg(feature = "test-hooks")]
         if std::mem::take(&mut lose_device) {
@@ -2461,7 +2514,7 @@ fn render_loop(
             Err(_) => {}
         }
         if shapes_due {
-            send(V3Reply::Shapes(r.shapes()));
+            send_shapes(&r);
         }
     }
 }

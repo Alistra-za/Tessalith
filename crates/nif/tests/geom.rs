@@ -132,6 +132,16 @@ fn skinned_fixture_reads_partition_data() {
     let m = read_shape(&h, &b, row.block as usize).unwrap();
     assert!(!m.positions.is_empty());
     assert!(!m.tangents.is_empty() && m.tangents.len() == m.bitangents.len());
+    // The stored sphere's middle lies among the vertices.
+    let c = m.centre.expect("a bounding sphere");
+    for k in 0..3 {
+        let of = m.positions.iter().map(|p| p[k]);
+        let (lo, hi) = (
+            of.clone().fold(f32::MAX, f32::min),
+            of.fold(f32::MIN, f32::max),
+        );
+        assert!(lo <= c[k] && c[k] <= hi, "{c:?} axis {k}: {lo} to {hi}");
+    }
 }
 
 #[test]

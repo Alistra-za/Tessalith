@@ -11,6 +11,7 @@ pub mod cs_settings;
 pub mod debug;
 pub mod device;
 pub mod draw;
+pub mod effect;
 pub mod floor;
 pub mod glint_noise;
 #[cfg(feature = "test-hooks")]
@@ -20,6 +21,7 @@ pub mod includes;
 pub mod material;
 pub mod mesh;
 pub mod parse;
+pub mod particles;
 pub mod permutation;
 pub mod pool;
 #[cfg(feature = "test-hooks")]
@@ -37,7 +39,7 @@ pub use includes::ShaderSource;
 pub use material::{
     classify, pbr_bit_meaning, pbr_flags, Bound, EditKind, Glint, Pipe, ProjectedLayer,
 };
-pub use parse::{parse, ParsedNif, ParsedShape, ShapeId};
+pub use parse::{parse, parse_again, ParsedEffect, ParsedNif, ParsedShape, ShapeId};
 pub use pool::{run_job, CompileDone, CompileJob, CompilePool};
 #[cfg(feature = "test-hooks")]
 pub use replay::{load_fixture, Replay, ReplayOut};
@@ -72,7 +74,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_WRITE_MASK_ALL, D3D11_DEPTH_WRITE_MASK_ZERO,
     D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FLOAT32_MAX, D3D11_QUERY_DESC,
     D3D11_QUERY_EVENT, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC,
-    D3D11_TEXTURE_ADDRESS_WRAP, D3D11_VIEWPORT,
+    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 
@@ -227,6 +229,86 @@ impl Wanted {
             ps: self.ps.clone(),
             cache_dir: cache_dir.to_path_buf(),
         }
+    }
+}
+
+/// What a pass draws: a shape, or an effect by its place in `Renderer::effects`.
+#[derive(Clone, Copy)]
+enum Item {
+    Shape(ShapeId),
+    Effect(usize),
+}
+
+/// A loaded effect shape (Note KM).
+struct EffectState {
+    parsed: ParsedEffect,
+    sphere: ([f32; 3], f32),
+    draw: Option<ShapeDraw>,
+    wanted: Option<Wanted>,
+    moving: Option<Moving>,
+}
+
+/// The particles of an effect as the GPU has them.
+struct Moving {
+    system: Arc<particles::System>,
+    sim: particles::Sim,
+    inputs: Vec<(String, u32, u32)>,
+    /// The moment and the camera of the quads in the draw's buffers.
+    drawn: Option<(f32, particles::Facing)>,
+}
+
+/// The samplers and the decal rasterizer states of the effects, made with the first of them.
+struct EffectStates {
+    /// By the shape's clamp mode: bit 0 = V wraps, bit 1 = U wraps.
+    samplers: [ID3D11SamplerState; 4],
+    /// No culling, then back faces culled.
+    decal: [ID3D11RasterizerState; 2],
+}
+
+impl EffectStates {
+    fn new(gpu: &Gpu) -> Result<EffectStates, String> {
+        let sampler = |mode: u32| {
+            let address = |wraps| match wraps {
+                true => D3D11_TEXTURE_ADDRESS_WRAP,
+                false => D3D11_TEXTURE_ADDRESS_CLAMP,
+            };
+            let d = D3D11_SAMPLER_DESC {
+                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                AddressU: address(mode & 2 != 0),
+                AddressV: address(mode & 1 != 0),
+                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                MaxAnisotropy: 1,
+                ComparisonFunc: D3D11_COMPARISON_NEVER,
+                MaxLOD: D3D11_FLOAT32_MAX,
+                ..Default::default()
+            };
+            let mut s = None;
+            // SAFETY: descriptor and out-pointer are locals.
+            unsafe { gpu.device.CreateSamplerState(&d, Some(&mut s)) }
+                .map_err(|e| gpu.fail("CreateSamplerState", e))?;
+            s.ok_or_else(|| "no sampler".to_string())
+        };
+        let decal = |cull| {
+            let d = D3D11_RASTERIZER_DESC {
+                FillMode: D3D11_FILL_SOLID,
+                CullMode: cull,
+                FrontCounterClockwise: true.into(),
+                DepthClipEnable: true.into(),
+                // As captured.
+                DepthBias: -1,
+                SlopeScaledDepthBias: -0.65,
+                ..Default::default()
+            };
+            let mut r = None;
+            // SAFETY: descriptor and out-pointer are locals.
+            unsafe { gpu.device.CreateRasterizerState(&d, Some(&mut r)) }
+                .map_err(|e| gpu.fail("CreateRasterizerState", e))?;
+            r.ok_or_else(|| "no rasterizer state".to_string())
+        };
+        Ok(EffectStates {
+            samplers: [sampler(0)?, sampler(1)?, sampler(2)?, sampler(3)?],
+            decal: [decal(D3D11_CULL_NONE)?, decal(D3D11_CULL_BACK)?],
+        })
     }
 }
 
@@ -449,6 +531,10 @@ pub struct Renderer {
     shapes: BTreeMap<ShapeId, ShapeState>,
     /// Shapes with a draw that are not hidden: opaque first, then alpha-blended, block order within each.
     draw_order: Vec<ShapeId>,
+    effects: Vec<EffectState>,
+    effect_states: Option<EffectStates>,
+    /// Where every shape of a load that has effects is, for the far-to-near order.
+    centres: HashMap<ShapeId, [f32; 3]>,
     /// Textures resolved or swapped in since the last load, by canonical path.
     tex_cache: HashMap<String, TexEntry>,
     /// Missing slot paths whose texture-less entry an edit evicted (so the resolver is asked again); a later
@@ -770,6 +856,9 @@ impl Renderer {
             defaults: HashMap::new(),
             shapes: BTreeMap::new(),
             draw_order: vec![],
+            effects: vec![],
+            effect_states: None,
+            centres: HashMap::new(),
             tex_cache: HashMap::new(),
             evicted_missing: HashSet::new(),
             load_variant: Variant::Source,
@@ -866,6 +955,7 @@ impl Renderer {
         if old == new {
             self.rewrite_static();
         } else {
+            self.begin_effects();
             self.begin_all();
         }
     }
@@ -887,6 +977,7 @@ impl Renderer {
     /// shape's current material. Pending/failed shapes keep their old draw constants (P1-B); a pending one gets
     /// the new values when its program lands.
     fn rewrite_static(&mut self) {
+        self.rewrite_effects();
         let ll = self.linear_lighting();
         let fixed = self.fixed_pipeline;
         for s in self.shapes.values_mut() {
@@ -911,6 +1002,20 @@ impl Renderer {
                     self.projected.as_ref().map(|l| (l, self.projected_srgb)),
                     self.shadows,
                 );
+            }
+        }
+    }
+
+    /// [`Renderer::rewrite_static`] for the effects.
+    fn rewrite_effects(&mut self) {
+        for i in 0..self.effects.len() {
+            // A draw kept until its successor lands holds the constants of its own features.
+            if self.effects[i].wanted.is_some() {
+                continue;
+            }
+            if let Some(mut d) = self.effects[i].draw.take() {
+                self.write_effect(&mut d, &self.effects[i].parsed);
+                self.effects[i].draw = Some(d);
             }
         }
     }
@@ -1856,6 +1961,168 @@ impl Renderer {
         }
     }
 
+    /// Every effect built for the current features, as [`Renderer::begin`] does for a shape. Its textures are in
+    /// `tex_cache` since the load.
+    fn begin_effects(&mut self) {
+        for i in 0..self.effects.len() {
+            let wanted = match self.wanted_effect(&self.effects[i].parsed) {
+                Ok(w) => w,
+                Err(e) => {
+                    self.effect_failed(i, &e);
+                    continue;
+                }
+            };
+            match self.lookup(&wanted) {
+                Lookup::Ready(p) => self.swap_effect(i, &p),
+                Lookup::Failed(e) => self.effect_failed(i, &e),
+                Lookup::Waiting => {
+                    if self.inflight.insert(wanted.key.clone()) {
+                        self.jobs
+                            .push(wanted.job(&self.cache_dir, &self.load_epoch));
+                    }
+                    self.effects[i].wanted = Some(wanted);
+                }
+            }
+        }
+    }
+
+    /// How many effects draw (or would, were they switched on), and how many wait for their first or next program.
+    /// [`Renderer::shapes`] doesn't list effects, so a host that waits for a load needs this too.
+    pub fn effect_counts(&self) -> (usize, usize) {
+        let waiting = self.effects.iter().filter(|e| e.wanted.is_some()).count();
+        let all = self.effects.iter();
+        let drawing = all.filter(|e| e.wanted.is_none() && e.draw.is_some());
+        (drawing.count(), waiting)
+    }
+
+    /// The effect is left out and a note says why: the model is still worth seeing.
+    fn effect_failed(&mut self, i: usize, why: &str) {
+        let e = &mut self.effects[i];
+        (e.draw, e.wanted) = (None, None);
+        let name = nif::text::label(&e.parsed.name);
+        self.late_warnings
+            .push(format!("{name}: its effect is not drawn: {why}"));
+    }
+
+    fn wanted_effect(&self, e: &ParsedEffect) -> Result<Wanted, String> {
+        let src = self.sources.get(Path::new(effect::SOURCE))?;
+        let f: Vec<&str> = self.features.iter().map(String::as_str).collect();
+        let vs = effect::defines(e, Stage::Vertex, &f);
+        let ps = effect::defines(e, Stage::Pixel, &f);
+        let key = ProgramKey::pair(
+            &program_key(&src, "main", "vs_5_0", &vs.0),
+            &program_key(&src, "main", "ps_5_0", &ps.0),
+        );
+        Ok(Wanted { key, src, vs, ps })
+    }
+
+    fn swap_effect(&mut self, i: usize, p: &Program) {
+        let parsed = self.effects[i].parsed.clone();
+        match self.build_effect(&parsed, p) {
+            Ok(d) => {
+                let e = &mut self.effects[i];
+                e.draw = Some(d);
+                e.wanted = None;
+                if let Some(m) = &mut e.moving {
+                    m.inputs.clone_from(&p.vs.reflection.inputs);
+                    m.drawn = None;
+                }
+            }
+            Err(e) => self.effect_failed(i, &e),
+        }
+    }
+
+    fn build_effect(&mut self, e: &ParsedEffect, p: &Program) -> Result<ShapeDraw, String> {
+        let mut srvs = vec![];
+        for (_, reg, kind) in &p.ps.reflection.srvs {
+            let v = self.effect_view(e, *reg, *kind)?;
+            srvs.push((*reg, v));
+        }
+        let mesh = mesh::build(&self.gpu, &e.mesh, &p.vs.reflection.inputs, &p.vs.bytecode)?;
+        let mut d = ShapeDraw {
+            name: e.name.clone(),
+            vs: p.vs_obj.clone(),
+            ps: p.ps_obj.clone(),
+            mesh,
+            vs_cbs: cbuffers(&self.gpu, &p.vs.reflection)?,
+            ps_cbs: cbuffers(&self.gpu, &p.ps.reflection)?,
+            srvs,
+            reads_depth: false,
+            samplers: p.ps.reflection.samplers.iter().map(|s| s.1).collect(),
+            model: e.world,
+            blend: e.state.blend(),
+            pipe: material::pipe(&e.state),
+            deferred: false,
+            env_regs: vec![],
+            skinned: e.state.skinned,
+            bound: Bound::default(),
+            built: e.state.clone(),
+            stale: true,
+            fields: program_fields(p),
+            fv: None,
+        };
+        self.write_effect(&mut d, e);
+        Ok(d)
+    }
+
+    /// What the effect's register reads: its texture, else one colour.
+    fn effect_view(
+        &mut self,
+        e: &ParsedEffect,
+        reg: u32,
+        kind: SrvKind,
+    ) -> Result<ID3D11ShaderResourceView, String> {
+        let path = effect::texture(e, reg);
+        let entry = self.tex_cache.get(path);
+        let real = entry.and_then(TexEntry::current);
+        if let Some(t) = real.filter(|t| t.kind == kind) {
+            return Ok(t.srv.clone());
+        }
+        let missing = entry.is_some_and(|t| t.missing) || self.evicted_missing.contains(path);
+        let fill = self.missing_fill.filter(|_| missing);
+        self.default_srv(kind, fill.unwrap_or([255; 4]))
+    }
+
+    /// Points every effect that reads `path` at its texture as it is now.
+    fn rebind_effects(&mut self, path: &str) -> Result<Vec<(ShapeId, u32)>, String> {
+        let mut touched = vec![];
+        if path.is_empty() {
+            return Ok(touched);
+        }
+        for i in 0..self.effects.len() {
+            let Some(mut d) = self.effects[i].draw.take() else {
+                continue;
+            };
+            let e = self.effects[i].parsed.clone();
+            let mut done = Ok(());
+            for (reg, view) in &mut d.srvs {
+                let kind = textures::view_kind(view).filter(|_| effect::texture(&e, *reg) == path);
+                let Some(kind) = kind else { continue };
+                match self.effect_view(&e, *reg, kind) {
+                    Ok(v) => *view = v,
+                    Err(why) => done = Err(why),
+                }
+                touched.push((e.id, *reg));
+            }
+            self.effects[i].draw = Some(d);
+            done?;
+        }
+        Ok(touched)
+    }
+
+    /// Every constant of `d` that no frame writes.
+    fn write_effect(&self, d: &mut ShapeDraw, e: &ParsedEffect) {
+        let fv = cs_settings::feature_data(&self.settings, &d.fields, self.features_on, false);
+        let ll = self.linear_lighting();
+        for cb in d.vs_cbs.iter_mut().chain(&mut d.ps_cbs) {
+            cb.writer.zero();
+            scene::write_static(&mut cb.writer, &fv);
+            effect::write(&mut cb.writer, e, ll);
+            cb.dirty = true;
+        }
+        d.stale = true;
+    }
+
     /// Hosts that run their own pool: the jobs queued by loads and edits since the last call.
     pub fn take_jobs(&mut self) -> Vec<CompileJob> {
         std::mem::take(&mut self.jobs)
@@ -1899,6 +2166,23 @@ impl Renderer {
                 }
             }
         }
+        let mut landed = false;
+        for i in 0..self.effects.len() {
+            if self.effects[i].wanted.as_ref().is_none_or(|w| w.key != key) {
+                continue;
+            }
+            let Some(w) = self.effects[i].wanted.take() else {
+                continue;
+            };
+            landed = true;
+            match self.lookup(&w) {
+                Lookup::Ready(p) => self.swap_effect(i, &p),
+                Lookup::Failed(e) => self.effect_failed(i, &e),
+                Lookup::Waiting => {
+                    self.effect_failed(i, "the program is missing after its compile")
+                }
+            }
+        }
         self.forget_transient(&key);
         if !waiting.is_empty() {
             self.sort_draw_order();
@@ -1909,7 +2193,7 @@ impl Renderer {
             self.late_warnings.extend(rep.warnings);
             self.fields_checked = true;
         }
-        !waiting.is_empty()
+        landed || !waiting.is_empty()
     }
 
     /// Warnings the load report could not carry: the missing-field check runs once the load's last program lands.
@@ -1934,6 +2218,7 @@ impl Renderer {
                     .shapes
                     .values()
                     .filter_map(|s| s.wanted.as_ref())
+                    .chain(self.effects.iter().filter_map(|e| e.wanted.as_ref()))
                     .filter(|w| seen.insert(w.key.clone()))
                     .map(|w| w.job(&self.cache_dir, &self.load_epoch))
                     .collect();
@@ -2034,6 +2319,8 @@ impl Renderer {
         self.inflight.clear();
         self.shapes.clear();
         self.draw_order.clear();
+        self.effects.clear();
+        self.centres.clear();
         self.tex_cache.clear();
         self.evicted_missing.clear();
         self.bounds = None;
@@ -2077,9 +2364,47 @@ impl Renderer {
                 self.begin(s.id, &s.material, textures, &mut rep);
             }
         }
+        for e in &parsed.effects {
+            let Some(sphere) = effect::sphere(&e.mesh, &e.world, e.state.skinned) else {
+                rep.warnings.push(format!(
+                    "{}: not drawn, its transform puts it too far away",
+                    nif::text::label(&e.name)
+                ));
+                continue;
+            };
+            for path in [&e.effect.source, &e.effect.greyscale] {
+                if !path.norm.is_empty() {
+                    self.texture(&path.norm, false, true, textures, &mut rep);
+                }
+            }
+            self.effects.push(EffectState {
+                parsed: e.clone(),
+                sphere,
+                draw: None,
+                wanted: None,
+                moving: e.particles.as_ref().map(|s| Moving {
+                    system: s.clone(),
+                    sim: particles::Sim::new(s),
+                    inputs: vec![],
+                    drawn: None,
+                }),
+            });
+        }
+        if !self.effects.is_empty() {
+            let lit = parsed.shapes.iter();
+            let lit = lit.map(|s| (s.id, &s.mesh, &s.world, s.material.skinned));
+            let fx = parsed.effects.iter();
+            let fx = fx.map(|e| (e.id, &e.mesh, &e.world, e.state.skinned));
+            self.centres = lit
+                .chain(fx)
+                .filter_map(|(id, m, w, skinned)| Some((id, effect::sort_centre(m, w, skinned)?)))
+                .collect();
+        }
+        self.begin_effects();
         if sync {
             self.settle();
         }
+        rep.warnings.append(&mut self.late_warnings);
         for s in self.shapes.values() {
             if let ShapeStatus::Failed { error, .. } = &s.status {
                 let line = format!("{}: {error}", nif::text::label(&s.name));
@@ -2090,7 +2415,13 @@ impl Renderer {
                 }
             }
         }
-        self.bounds = self.compute_bounds(|_| true).map(|b| b.0);
+        // Effects don't count for the framing: a wide haze would make the model small. Alone, they are the model.
+        self.bounds = self.compute_bounds(|_| true).map(|b| b.0).or_else(|| {
+            self.effects
+                .iter()
+                .map(|e| e.sphere)
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+        });
         // The check needs every shape's program: with some still pending, the last landing runs it (`apply_compiled`).
         if self.any_pending() {
             self.fields_checked = false;
@@ -2109,6 +2440,9 @@ impl Renderer {
                 .values()
                 .filter(|s| s.status == ShapeStatus::Drawing)
                 .count();
+        let (drawing, waiting) = self.effect_counts();
+        rep.pending += waiting;
+        rep.shapes += drawing + waiting;
         rep
     }
 
@@ -2477,6 +2811,21 @@ impl Renderer {
     /// Stores `entry` for `path` and points every draw that reads it at the entry's active texture (a 1×1 default
     /// when it has none). All kinds are checked before anything changes.
     fn rebind(&mut self, path: &str, entry: TexEntry) -> Result<Vec<(ShapeId, u32)>, String> {
+        for e in self.effects.iter().filter(|_| !path.is_empty()) {
+            for (reg, view) in e.draw.iter().flat_map(|d| &d.srvs) {
+                let kind = textures::view_kind(view);
+                let (Some(t), Some(kind)) = (entry.current(), kind) else {
+                    continue;
+                };
+                if effect::texture(&e.parsed, *reg) == path && t.kind != kind {
+                    let name = nif::text::label(&e.parsed.name);
+                    let is = t.kind;
+                    return Err(format!(
+                        "{path} is a {is:?} texture but {name} reads t{reg} as {kind:?}"
+                    ));
+                }
+            }
+        }
         let mut plan = vec![];
         for (id, reg, kind) in self.texture_targets(path) {
             let (shader_type, pbr, name) = {
@@ -2554,6 +2903,7 @@ impl Renderer {
             }
             touched.push((id, reg));
         }
+        touched.extend(self.rebind_effects(path)?);
         Ok(touched)
     }
 
@@ -2696,7 +3046,10 @@ impl Renderer {
         // SAFETY: plain context calls; the arrays are live locals of the length passed.
         unsafe {
             self.gpu.ctx.OMSetRenderTargets(None, None);
-            // An error-path `?` in render skips its end-of-frame t17 and t14 unbinds.
+            // An error-path `?` in render skips its end-of-frame t17, t14 and t3 unbinds.
+            self.gpu
+                .ctx
+                .PSSetShaderResources(effect::DEPTH_REGISTER, Some(&[None]));
             self.gpu
                 .ctx
                 .PSSetShaderResources(draw::DEPTH_TEXTURE, Some(&[None]));
@@ -3036,7 +3389,68 @@ impl Renderer {
                 self.sss = Some((defines, s));
             }
         }
-        let view = View::new(&scene.camera, self.bounds, w, h);
+        let mut view = View::new(&scene.camera, self.bounds, w, h);
+        let effects: Vec<usize> = match scene.effects && self.debug == DebugOutput::Lit {
+            true => (0..self.effects.len())
+                .filter(|i| self.effects[*i].draw.is_some())
+                .collect(),
+            false => vec![],
+        };
+        for i in &effects {
+            let e = &mut self.effects[*i];
+            let (Some(d), Some(m)) = (e.draw.as_mut(), e.moving.as_mut()) else {
+                continue;
+            };
+            let [right, up, forward] =
+                [0, 1, 2].map(|r| [view.view[r][0], view.view[r][1], view.view[r][2]]);
+            let facing = particles::Facing::new(&e.parsed.world, right, up, forward.map(|v| -v));
+            let now = (m.system.moment(scene.particles), facing);
+            if m.drawn != Some(now) {
+                let quads = m.system.quads(&mut m.sim, now.0, &facing);
+                m.drawn = None;
+                mesh::refill(&self.gpu, &mut d.mesh, &quads, &m.inputs)?;
+                m.drawn = Some(now);
+                // They wander: the camera's range and the draw order follow.
+                if let Some(s) = effect::sphere(&quads, &e.parsed.world, false) {
+                    e.sphere = s;
+                    self.centres.insert(e.parsed.id, s.0);
+                }
+            }
+        }
+        if !effects.is_empty() {
+            view = view.holding(effects.iter().map(|i| self.effects[*i].sphere));
+            if self.effect_states.is_none() {
+                self.effect_states = Some(EffectStates::new(&self.gpu)?);
+            }
+        } else {
+            // Not updated while they are off: the next frame that draws them writes everything.
+            let draws = self.effects.iter_mut().filter_map(|e| e.draw.as_mut());
+            draws.for_each(|d| d.stale = true);
+        }
+        let shapes: Vec<Item> = self.draw_order.iter().map(|id| Item::Shape(*id)).collect();
+        // With effects, everything see-through is drawn far to near, as in game; without, in the file's order as ever.
+        let mut blended: Vec<Item> = vec![];
+        if !effects.is_empty() {
+            blended.extend_from_slice(&shapes);
+            blended.extend(effects.iter().map(|i| Item::Effect(*i)));
+            blended.sort_by_cached_key(|item| {
+                let (floats, at) = match item {
+                    Item::Shape(id) => (true, self.centres.get(id).copied()),
+                    Item::Effect(i) => {
+                        let e = &self.effects[*i];
+                        // Decals lie on a surface: before what floats in front of it.
+                        let floats = !effect::is_decal(&e.parsed) && e.parsed.state.blend();
+                        (floats, self.centres.get(&e.parsed.id).copied())
+                    }
+                };
+                let far = at.map_or(0.0, |c| effect::distance(&view, c));
+                // Distances are not negative, so their bits sort as they do.
+                (floats, std::cmp::Reverse(far.to_bits()))
+            });
+        }
+        let soft = effects
+            .iter()
+            .any(|i| effect::is_soft(&self.effects[*i].parsed));
         // Taken, so a failed frame leaves "unknown" and the next one writes everything.
         let (lights_changed, view_changed) = match self.last_frame.take() {
             Some((s, v)) => (s != *scene, v != view),
@@ -3133,7 +3547,7 @@ impl Renderer {
                     .and_then(|s| s.draw.as_ref())
                     .is_some_and(|d| d.reads_depth && (!d.deferred || deferred_frame))
             });
-        if prepass {
+        if prepass || soft {
             self.target
                 .as_mut()
                 .ok_or("no target")?
@@ -3231,7 +3645,79 @@ impl Renderer {
                     let maps = self.shadow.as_ref().filter(|_| shadows).map(|s| &s.maps);
                     f.draw(gpu, plane, scene, &view, maps, !self.encode_srgb);
                 }
-                for id in &self.draw_order {
+                if let (Some(true), true, Some((copy, _))) = (pass, soft, &target.depth_copy) {
+                    // An opaque shape that reads the depth may have left the copy bound.
+                    ctx.PSSetShaderResources(draw::DEPTH_TEXTURE, Some(&[None]));
+                    ctx.CopyResource(copy, &target.depth);
+                }
+                let items = match pass == Some(true) && !blended.is_empty() {
+                    true => &blended,
+                    false => &shapes,
+                };
+                for item in items {
+                    let id = match item {
+                        Item::Shape(id) => id,
+                        Item::Effect(i) => {
+                            let e = &mut self.effects[*i];
+                            let (Some(s), Some(states)) = (e.draw.as_mut(), &self.effect_states)
+                            else {
+                                continue;
+                            };
+                            if bound_all {
+                                ctx.OMSetRenderTargets(
+                                    Some(&[Some(target.rtv.clone())]),
+                                    &target.dsv,
+                                );
+                                bound_all = false;
+                            }
+                            if colour_inputs.view_changed || s.stale {
+                                for cb in &mut s.ps_cbs {
+                                    cb.dirty |= effect::write_depth(
+                                        &mut cb.writer,
+                                        &e.parsed,
+                                        view.near,
+                                        view.far,
+                                    );
+                                }
+                            }
+                            uploads += s.update(gpu, &colour_inputs);
+                            bind_shape(ctx, s, &states.samplers[0]);
+                            if s.samplers.contains(&effect::SOURCE_REGISTER) {
+                                let clamp =
+                                    usize::from(e.parsed.effect.params.texture_clamp_mode & 3);
+                                let sampler = Some(states.samplers[clamp].clone());
+                                ctx.PSSetSamplers(effect::SOURCE_REGISTER, Some(&[sampler]));
+                            }
+                            if let (true, Some((_, depth))) =
+                                (effect::is_soft(&e.parsed), &target.depth_copy)
+                            {
+                                ctx.PSSetShaderResources(
+                                    effect::DEPTH_REGISTER,
+                                    Some(&[Some(depth.clone())]),
+                                );
+                            }
+                            ctx.RSSetState(match (effect::is_decal(&e.parsed), s.pipe.cull_back) {
+                                (true, back) => &states.decal[usize::from(back)],
+                                (false, true) => &self.raster_back,
+                                (false, false) => &self.raster,
+                            });
+                            ctx.OMSetDepthStencilState(
+                                &self.depth_states
+                                    [s.pipe.z_test as usize | (s.pipe.z_write as usize) << 1],
+                                0,
+                            );
+                            match s.pipe.blend {
+                                Some(pair) => ctx.OMSetBlendState(
+                                    blend_state(gpu, &mut self.blend_states, pair)?,
+                                    None,
+                                    0xffff_ffff,
+                                ),
+                                None => ctx.OMSetBlendState(None, None, 0xffff_ffff),
+                            }
+                            ctx.DrawIndexed(s.mesh.index_count, 0, 0);
+                            continue;
+                        }
+                    };
                     let Some(s) = self.shapes.get_mut(id).and_then(|st| st.draw.as_mut()) else {
                         continue;
                     };
@@ -3405,6 +3891,10 @@ impl Renderer {
                     }
                     ctx.OMSetRenderTargets(Some(&[Some(target.rtv.clone())]), &target.dsv);
                 }
+            }
+            if soft {
+                // The depth copy, like the views below.
+                ctx.PSSetShaderResources(effect::DEPTH_REGISTER, Some(&[None]));
             }
             ctx.OMSetBlendState(None, None, 0xffff_ffff);
             ctx.OMSetDepthStencilState(None, 0);

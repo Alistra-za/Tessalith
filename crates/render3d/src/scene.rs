@@ -141,6 +141,10 @@ pub struct Scene {
     /// [`Scene::neutral`]: an off frame draws no light pass or mask and keeps no map; it still writes `VPOSOffset`,
     /// which CS reads only with the mask.
     pub shadows: bool,
+    /// Shapes with an effect shader are drawn (Note KM).
+    pub effects: bool,
+    /// Seconds the particles have run since their still picture (Note KN).
+    pub particles: f32,
 }
 
 pub(crate) fn norm(v: [f32; 3]) -> [f32; 3] {
@@ -206,7 +210,9 @@ impl Scene {
             ],
             env_yaw: 0.0,
             time: 1.0,
+            particles: 0.0,
             shadows: false,
+            effects: true,
         }
     }
 }
@@ -313,6 +319,21 @@ pub fn inverse4(m: &Mat4) -> Mat4 {
 }
 
 impl View {
+    /// This view with its depth range opened up to hold the spheres too.
+    pub(crate) fn holding(mut self, spheres: impl Iterator<Item = ([f32; 3], f32)>) -> View {
+        let floor = self.near * 0.1;
+        for (c, r) in spheres {
+            let d = sub(self.eye, c);
+            let dist = dot(d, d).sqrt();
+            self.near = self.near.min((dist - r).max(floor));
+            self.far = self.far.max(dist + r);
+        }
+        let q = self.far / (self.far - self.near);
+        (self.proj[2][2], self.proj[2][3]) = (q, -q * self.near);
+        self.view_proj = mul4(&self.proj, &self.view);
+        self
+    }
+
     /// `bounds` = (centre, radius) of the loaded model; `None` (nothing loaded) looks at the origin.
     pub fn new(camera: &Camera, bounds: Option<([f32; 3], f32)>, width: u32, height: u32) -> View {
         let (centre, radius) = bounds.unwrap_or(([0.0; 3], 1.0));
@@ -815,6 +836,16 @@ pub fn write_static(w: &mut CbWriter, feature_values: &[(String, Vec<f64>)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_effects_around_the_eye_keep_the_depth_range() {
+        let v = View::new(&Camera::Auto, Some(([0.0; 3], 10.0)), 64, 64);
+        let (near, eye) = (v.near, v.eye);
+        let one = v.holding(std::iter::once((eye, 50.0)));
+        let many = v.holding(std::iter::repeat_n((eye, 50.0), 20));
+        assert!(one.near >= near * 0.099);
+        assert_eq!((one.near, one.far), (many.near, many.far));
+    }
 
     #[test]
     fn dalc_and_sh_match_capture_11178() {
