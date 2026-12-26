@@ -200,3 +200,78 @@ fn a_kept_cube_dds_is_a_cube_to_the_controls() {
     h.run();
     assert!(!h.state().view.face_labels && !names(&h));
 }
+
+/// The settings open beside a very low picture: Source and Encoded are 72 px wide side by side. All of the source's
+/// face control lies in the Source pane, and still picks a face.
+#[test]
+fn the_face_selector_fits_a_narrow_low_pane() {
+    use eframe::egui;
+    use egui_kittest::kittest::Queryable;
+    use sdc_gui::ui::preview::{draw, GpuStatus, PreviewUi};
+    for ppp in [1.0, 1.5] {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("textures/a");
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["px", "nx", "py", "ny", "pz", "nz"] {
+            image::RgbImage::from_pixel(16, 16, image::Rgb([5, 6, 7]))
+                .save(dir.join(format!("chrome_e_{f}.png")))
+                .unwrap();
+        }
+        let mut m =
+            crate::support::opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+        let key = m
+            .items
+            .iter()
+            .find(|i| i.job.is_some())
+            .unwrap()
+            .key
+            .clone();
+        m.expand(&key);
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        let gpu = GpuStatus {
+            renderer: true,
+            source: true,
+            ..GpuStatus::default()
+        };
+        let mut state = PreviewUi::default();
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(egui::vec2(420.0, 250.0))
+            .with_pixels_per_point(ppp)
+            .build_ui_state(move |ui, m| draw(ui, m, &mut state, &gpu), m);
+        h.run();
+        h.get_by_label("Preview settings").click();
+        h.run();
+        let (source, encoded) = (
+            h.get_by_label("Source").rect(),
+            h.get_by_label("Encoded").rect(),
+        );
+        let step = encoded.left() - source.left();
+        assert!(
+            step < 90.0 && encoded.top() == source.top(),
+            "premise: narrow, side by side: {source:?} {encoded:?}"
+        );
+        // The pane: its title is 6 px in, and a 6 px gap parts the two. It is 72 px high at least.
+        let pane = egui::Rect::from_min_size(
+            egui::pos2(source.left() - 6.0, source.top() - 4.0),
+            egui::vec2(step - 6.0, 72.0),
+        );
+        let faces: Vec<_> = (h.query_all_by_label_contains("Source face"))
+            .map(|n| n.rect())
+            .collect();
+        assert!(!faces.is_empty());
+        for r in &faces {
+            assert!(
+                pane.expand(0.5).contains_rect(*r) && !r.intersects(source.shrink(1.0)),
+                "{ppp}: {r:?} in {pane:?}, clear of {source:?}"
+            );
+        }
+        h.get_by_label("Source face").click();
+        h.run();
+        h.get_by_label("+Y north").click();
+        h.run_steps(3);
+        assert_eq!(h.state().view.source_face, 2);
+    }
+}
