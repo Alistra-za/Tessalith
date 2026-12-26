@@ -2139,49 +2139,90 @@ fn the_button_ends_a_look_over_several_textures() {
     }
 }
 
-/// What is being typed beside the picture is written before the click takes the field away, also when the press and the
-/// release come in one frame, and no frame shows half a picture.
-#[test]
-fn a_click_on_the_button_keeps_what_is_being_typed() {
-    let d = tempfile::tempdir().unwrap();
-    let mut m = on_mesh(d.path(), false);
-    m.set_alpha(LEAF_PNG, engine::config::AlphaPolicy::Cutout);
-    idle(&mut m);
-    m.select_item(LEAF_PNG);
-    open_texture_groups(&mut m);
-    let mut h = harness(m, 1600.0);
-    assert_picture(&h, LEAF_PNG);
-    let threshold = |h: &H| {
-        let p = h.state().0.project.as_ref().unwrap();
-        p.effective_value(LEAF_PNG, "alpha.threshold")
-    };
-    assert_ne!(threshold(&h), Some(json!(77)), "premise");
-    let strip = panel(&h.ctx, "preview-settings");
-    let field = h
-        .query_all_by_role(Role::SpinButton)
-        .find(|n| strip.contains(n.rect().center()))
-        .expect("the threshold's number");
-    field.focus();
-    h.run_steps(2);
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.event(egui::Event::Text("77".into()));
-    h.run_steps(2);
-    let at = preview_button(&h).1.center();
+/// The press and the release of a click on the Preview button, in one frame of one pass: egui may draw a frame again,
+/// which would hide a wrong first pass.
+fn click_in_one_frame(h: &mut H) {
+    let at = preview_button(h).1.center();
     h.hover_at(at);
     h.run_steps(2);
+    h.ctx
+        .options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
     for pressed in [true, false] {
         h.input_mut().events.push(button(at, pressed));
     }
     h.step();
-    assert!(
-        h.query_by_label("Encoded").is_some() || !picture_up(&h),
-        "a whole picture or none"
-    );
+}
+
+/// The click takes away the field that is being typed in; its value is written first. **Bake limit** writes when it
+/// loses the focus, not while it is typed in.
+fn typed_then_clicked(click: fn(&mut H)) {
+    const RMAOS: &str = "landscape/rock01_rmaos";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = on_mesh(d.path(), false);
+    m.set_preview_on(false);
+    m.select_item(RMAOS);
+    let mut h = harness(m, 1600.0);
+    h.set_size(egui::vec2(1600.0, 1600.0));
+    rest(&mut h);
+    let limit = |h: &H| {
+        let p = h.state().0.project.as_ref().unwrap();
+        p.effective_value(RMAOS, "mips.bake_clamp")
+    };
+    h.get_by_role_and_label(Role::SpinButton, "Bake limit")
+        .focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("0.5".into()));
+    h.run_steps(2);
+    assert_ne!(limit(&h), Some(json!(0.5)), "premise: not written yet");
+    click(&mut h);
     h.run_steps(2);
     idle(&mut h.state_mut().0);
     rest(&mut h);
-    assert_settings_only(&h, LEAF_PNG);
-    assert_eq!(threshold(&h), Some(json!(77)));
+    assert_picture(&h, RMAOS);
+    assert_eq!(limit(&h), Some(json!(0.5)));
+}
+
+#[test]
+fn a_click_on_the_button_keeps_what_is_being_typed() {
+    typed_then_clicked(click_in_one_frame);
+}
+
+#[test]
+fn a_screen_readers_click_keeps_what_is_being_typed() {
+    typed_then_clicked(|h| preview_buttons(h)[0].click_accesskit());
+}
+
+/// The button is drawn before the rest of the centre, which stays whole in the frame of the click.
+#[test]
+fn the_frame_of_the_click_is_drawn_whole() {
+    let texts = |h: &H| {
+        let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+        let all = shapes(h).into_iter().filter_map(|s| match s {
+            egui::Shape::Text(t) if centre.contains(t.pos) => Some(t.galley.text().to_string()),
+            _ => None,
+        });
+        all.collect::<Vec<_>>()
+    };
+    for texture in [false, true] {
+        for on in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = on_mesh(d.path(), false);
+            m.set_preview_on(on);
+            if texture {
+                m.select_item(DIFFUSE);
+            }
+            let mut h = harness(m, 1600.0);
+            rest(&mut h);
+            idle(&mut h.state_mut().0);
+            rest(&mut h);
+            let before = texts(&h);
+            click_in_one_frame(&mut h);
+            assert_eq!(texts(&h), before, "texture {texture}, on {on}");
+            h.run_steps(2);
+            assert_eq!(h.state().0.settings.set_view_3d, !on);
+        }
+    }
 }
 
 // ---- the mesh's settings button ----

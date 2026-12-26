@@ -67,9 +67,9 @@ pub(super) fn preview_button(ui: &mut egui::Ui, m: &mut AppModel) {
         } else {
             "Show the set on its mesh, or the texture beside its encoded result"
         });
-    super::blur_on_press(ui, r.rect);
     if r.clicked() {
-        // Always the next frame, so this one is drawn whole and a focused field in it commits first (Note FC8).
+        // Always the next frame, so this one is drawn whole and a focused field in it commits first (Note FC8). A click
+        // of the pointer takes the field's focus by itself, a screen reader's doesn't.
         if !r.has_focus() {
             ui.memory_mut(|mem| mem.stop_text_input());
         }
