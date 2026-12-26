@@ -246,10 +246,7 @@ pub static ACTIONS: &[Action] = &[
         |m| !m.picker.busy(),
     ),
     when(
-        a("save", "Save", Global, &[ctrl(Key::S)], |m, _| {
-            // A failed save raises its own dialog.
-            let _ = m.save();
-        }),
+        a("save", "Save", Global, &[ctrl(Key::S)], |m, _| save(m)),
         AppModel::save_pending,
     ),
     when(
@@ -640,6 +637,14 @@ pub(super) fn history_step(ctx: &egui::Context, model: &mut AppModel, undo: bool
     }
 }
 
+/// Save, where there is something to save by now: the text that was being typed can turn out to be what the project has.
+pub(super) fn save(model: &mut AppModel) {
+    if model.save_pending() {
+        // A failed save raises its own dialog.
+        let _ = model.save();
+    }
+}
+
 /// Whether action `a` can run now. A20: Undo / Redo follow the NIF history while its editor is visible.
 fn enabled(a: &Action, model: &AppModel, ctx: &egui::Context) -> bool {
     let nif = matches!(a.id, "undo" | "redo")
@@ -648,7 +653,8 @@ fn enabled(a: &Action, model: &AppModel, ctx: &egui::Context) -> bool {
     match nif {
         Some(t) if a.id == "undo" => t.can_undo,
         Some(t) => t.can_redo,
-        None => (a.enabled)(model),
+        // The text typed in another window may be the only unsaved edit, as for the header's Save.
+        None => (a.enabled)(model) || a.id == "save" && super::centre_tabs::field_elsewhere(ctx),
     }
 }
 
@@ -669,13 +675,23 @@ fn live(area: Area, model: &AppModel, meshes_view: bool) -> bool {
     }
 }
 
-/// `(a widget had the focus, a text field had it)` when `keys` last ran.
-fn focus_id() -> egui::Id {
+/// The main window when `keys` last ran.
+#[derive(Clone, Copy, Default)]
+struct AtStart {
+    /// A widget had the focus.
+    focused: bool,
+    /// A text field had it.
+    field: bool,
+    /// A modal or a sets-column box was open.
+    modal: bool,
+}
+
+fn at_start_id() -> egui::Id {
     egui::Id::unique("sdc-keys-focus")
 }
 
-fn focus_record(ctx: &egui::Context) -> (bool, bool) {
-    ctx.data(|d| d.get_temp(focus_id())).unwrap_or_default()
+fn at_start(ctx: &egui::Context) -> AtStart {
+    ctx.data(|d| d.get_temp(at_start_id())).unwrap_or_default()
 }
 
 /// Note FC14: a text field has the keyboard focus (not any focused widget: a Problems row takes focus too). Save and
@@ -687,7 +703,7 @@ pub(crate) fn text_field_focused(ctx: &egui::Context) -> bool {
 
 /// Whether a widget had the keyboard focus when this frame's `keys` ran (its start).
 pub(crate) fn focused_at_start(ctx: &egui::Context) -> bool {
-    focus_record(ctx).0
+    at_start(ctx).focused
 }
 
 /// Run action `id` (the palette's pick).
@@ -712,7 +728,19 @@ fn off_in_archives(a: &Action) -> bool {
         )
 }
 
-fn dispatch(a: &Action, model: &mut AppModel, ctx: &egui::Context) -> Option<&'static str> {
+/// Runs `a`, or, while text is being typed in another window, runs it once that has committed (Note RT1).
+fn dispatch(a: &'static Action, model: &mut AppModel, ctx: &egui::Context) -> Option<&'static str> {
+    if super::centre_tabs::field_elsewhere(ctx) {
+        let main = ctx.clone();
+        super::commit_first(ctx, model, move |m| {
+            act(a, m, &main);
+        });
+        return Some(a.id);
+    }
+    act(a, model, ctx)
+}
+
+fn act(a: &Action, model: &mut AppModel, ctx: &egui::Context) -> Option<&'static str> {
     if off_in_archives(a) && super::header::archives_view_active(ctx) {
         return None;
     }
@@ -738,57 +766,70 @@ pub fn keys(
     set_modal: bool,
     mesh: bool,
 ) -> Option<&'static str> {
-    super::run_deferred(model);
+    super::run_deferred(ctx, model);
     // egui drops the focus on Esc before any widget runs, so a field focused at the last frame's start still owns
     // this frame's Esc (it only leaves the field).
     let (focused, field) = (ctx.egui_wants_keyboard_input(), text_field_focused(ctx));
-    let before = focus_record(ctx);
-    ctx.data_mut(|d| d.insert_temp(focus_id(), (focused, field)));
+    let before = at_start(ctx);
+    let modal = set_modal || ctx.memory(|m| m.top_modal_layer().is_some());
+    let now = AtStart {
+        focused,
+        field,
+        modal,
+    };
+    ctx.data_mut(|d| d.insert_temp(at_start_id(), now));
     let esc = ctx.input(|i| i.key_pressed(Key::Escape));
-    let (text, in_field) = (focused || before.0 && esc, field || before.1 && esc);
-    let blocked = set_modal
+    let text = focused || before.focused && esc;
+    let in_field = field || before.field && esc;
+    let blocked = modal
         || model.dialog.is_some()
         || egui::Popup::is_any_open(ctx)
-        || super::columns::combo_menu_open(ctx)
-        || ctx.memory(|m| m.top_modal_layer().is_some());
+        || super::columns::combo_menu_open(ctx);
     if blocked {
         return None;
     }
     // Note FC8 (supersedes AG23 and AG32's refusal): Ctrl+S in a text field ends the edit, which commits on its focus
     // loss this frame, and saves next frame if that left anything unsaved.
-    if field {
-        let save = action("save").map_or(&[][..], |a| a.keys);
-        if save
+    if field || super::centre_tabs::field_elsewhere(ctx) {
+        let keys = action("save").map_or(&[][..], |a| a.keys);
+        if keys
             .iter()
             .any(|s| ctx.input_mut(|i| i.consume_key(s.mods, s.key)))
         {
-            super::after_commit(ctx, model, |m| {
-                if m.save_pending() {
-                    // A failed save raises its own dialog.
-                    let _ = m.save();
-                }
-            });
+            super::after_commit(ctx, model, save);
             return Some("save");
         }
     }
     let meshes = super::header::meshes_view_active(ctx);
     let archives = super::header::archives_view_active(ctx);
-    // Trace #7: a disabled action keeps its keys in the match when an enabled action shares the key (egui ignores
-    // an extra Shift, so Ctrl+Shift+Z with nothing to redo would otherwise be Undo). It eats the key, runs nothing.
-    let mut pairs: Vec<(&'static Action, Shortcut, bool)> = actions()
-        .iter()
-        .filter(|a| {
-            a.run.is_some()
-                && !a.keys.is_empty()
-                && live(a.area, model, meshes)
+    let a = pressed(
+        ctx,
+        |a| {
+            live(a.area, model, meshes)
                 && !(archives && off_in_archives(a))
                 && (!text
                     || a.id == PALETTE
                     || a.id == "save"
                     || a.id == CLOSE_PREVIEW && !in_field)
-        })
+        },
+        |a| enabled(a, model, ctx) || mesh && a.id == CLOSE_PREVIEW,
+    )?;
+    dispatch(a, model, ctx)
+}
+
+/// The action among the `live` ones whose key is pressed, if it is `on`. The key is consumed.
+/// Trace #7: a disabled action keeps its keys in the match when an enabled action shares the key (egui ignores
+/// an extra Shift, so Ctrl+Shift+Z with nothing to redo would otherwise be Undo). It eats the key, runs nothing.
+fn pressed(
+    ctx: &egui::Context,
+    live: impl Fn(&Action) -> bool,
+    on: impl Fn(&Action) -> bool,
+) -> Option<&'static Action> {
+    let mut pairs: Vec<(&'static Action, Shortcut, bool)> = actions()
+        .iter()
+        .filter(|a| a.run.is_some() && !a.keys.is_empty() && live(a))
         .flat_map(|a| {
-            let on = enabled(a, model, ctx) || mesh && a.id == CLOSE_PREVIEW;
+            let on = on(a);
             a.keys.iter().map(move |s| (a, *s, on))
         })
         .collect();
@@ -797,10 +838,53 @@ pub fn keys(
     let (a, _, on) = pairs
         .into_iter()
         .find(|(_, s, _)| ctx.input_mut(|i| i.consume_key(s.mods, s.key)))?;
-    if !on {
-        return None;
+    on.then_some(a)
+}
+
+/// Note RT2: the keys of a popped-out window's frame, before its view draws: the Global actions, under the rules of
+/// [`keys`], for a modal of the main window too. They run in the main window's next frame. Undo and Redo are the
+/// project's, as with a tool docked over Meshes: the NIF editor is in the other window.
+pub(super) fn popped_keys(ctx: &egui::Context, model: &mut AppModel) {
+    let key = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: true, .. });
+    if !ctx.input(|i| i.events.iter().any(key))
+        || at_start(ctx).modal
+        || model.dialog.is_some()
+        || model.nav.palette.is_some()
+        || model.nav.sheet
+        || egui::Popup::is_any_open(ctx)
+        || ctx.memory(|m| m.top_modal_layer().is_some())
+    {
+        return;
     }
-    dispatch(a, model, ctx)
+    let text = ctx.egui_wants_keyboard_input();
+    let typing = text_field_focused(ctx) || super::centre_tabs::field_elsewhere(ctx);
+    let archives = super::header::archives_view_active(ctx);
+    let hit = pressed(
+        ctx,
+        |a| {
+            a.area == Area::Global
+                && !(archives && off_in_archives(a))
+                && (!text || a.id == PALETTE || a.id == "save")
+        },
+        |a| (a.enabled)(model) || a.id == "save" && typing,
+    );
+    let Some(a) = hit else {
+        return;
+    };
+    let main = ctx.clone();
+    super::commit_first(ctx, model, move |m| {
+        match a.id {
+            "undo" => m.undo(),
+            "redo" => m.redo(),
+            _ => {
+                act(a, m, &main);
+            }
+        }
+        // What it opened is in the main window and takes the keyboard there.
+        if m.dialog.is_some() || m.nav.palette.is_some() || m.nav.sheet {
+            main.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        }
+    });
 }
 
 /// Keeps every enabled pair, and a disabled pair only when an enabled one shares its key (it eats the key, trace #7)

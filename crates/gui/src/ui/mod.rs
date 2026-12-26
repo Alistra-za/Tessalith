@@ -262,7 +262,7 @@ pub fn draw_with_scan(
             .filter(|&p| sets_column::strip_owner_at(&previous_strip, p).is_none());
         sets_column::FileDrop { paths, pos }
     });
-    run_deferred(model);
+    run_deferred(ui.ctx(), model);
     if model.before_click.is_some() {
         let left = ui.ctx().options(|o| o.input_options.max_double_click_delay)
             - f64::from(ui.input(|i| i.pointer.time_since_last_click()));
@@ -397,22 +397,38 @@ fn mesh_up(model: &AppModel, s: &crate::model::set_preview::SetPreview) -> bool 
 /// commits on its focus loss when it draws this frame) and runs `f` first thing next frame. One click or key, never a
 /// second: the deferral is one frame, for a press and release that landed in one frame (a touchpad tap, a slow frame,
 /// Ctrl+S), so the field's commit lands before the save, the export or the new selection (supersedes CA14/BS7/BS14's
-/// refusal; BN3's deferral).
+/// refusal; BN3's deferral). The field may be in another window of the app (Note RT1).
 pub(crate) fn after_commit(
     ctx: &egui::Context,
     model: &mut AppModel,
     f: impl FnOnce(&mut AppModel) + 'static,
 ) {
-    if !ctx.egui_wants_keyboard_input() && !actions::focused_at_start(ctx) {
+    if !ctx.egui_wants_keyboard_input()
+        && !actions::focused_at_start(ctx)
+        && !centre_tabs::field_anywhere(ctx)
+    {
         return f(model);
     }
-    ctx.memory_mut(|m| m.stop_text_input());
-    model.after_commit.push(Box::new(f));
-    ctx.request_repaint();
+    commit_first(ctx, model, f);
 }
 
-/// Note FC8: what waited last frame for a text field to commit; the field drew since, so it has.
-pub(crate) fn run_deferred(model: &mut AppModel) {
+/// Ends the typing in every window and runs `f` in the main window's first frame after all of it has committed.
+fn commit_first(
+    ctx: &egui::Context,
+    model: &mut AppModel,
+    f: impl FnOnce(&mut AppModel) + 'static,
+) {
+    centre_tabs::end_typing(ctx);
+    model.after_commit.push(Box::new(f));
+    ctx.request_repaint_of(egui::ViewportId::ROOT);
+}
+
+/// Note FC8: what waited for a text field to commit; the field drew since, so it has. Called at the start of the main
+/// window's frame.
+pub(crate) fn run_deferred(ctx: &egui::Context, model: &mut AppModel) {
+    if !centre_tabs::main_starts(ctx) {
+        return;
+    }
     for f in std::mem::take(&mut model.after_commit) {
         f(model);
     }
