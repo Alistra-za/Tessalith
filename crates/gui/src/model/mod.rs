@@ -8419,6 +8419,7 @@ impl AppModel {
         if restore {
             self.apply_recovery();
         }
+        self.refresh_target_mod();
         self.say_dropped_pgp_keys();
         self.refresh_banner();
         self.replan();
@@ -8632,6 +8633,7 @@ impl AppModel {
                     self.drop_undo_note();
                     self.forget_set_moves();
                     self.history.clear_keeping_switch();
+                    self.refresh_target_mod();
                     self.refresh_banner();
                     self.replan();
                 }
