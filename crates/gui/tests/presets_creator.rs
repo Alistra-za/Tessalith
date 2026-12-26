@@ -1668,3 +1668,113 @@ fn a_rule_that_goes_from_a_list_leaves_no_comment_to_its_neighbour() {
         );
     }
 }
+
+/// A reset takes its setting out of a `[table]` and leaves the comments above and beside it, each on a line of its own, and
+/// nothing else changes: with a setting after it, before another table, as the only one of its table, in a rule's own table,
+/// and an alias. Catches comments that go along, and those of a last setting that end up in the next table.
+#[test]
+fn a_reset_in_a_table_keeps_the_comments_around_the_setting() {
+    use PresetCategory::Color;
+    let text = HEAD.to_string()
+        + r#"
+[categories.color] # colour
+# Both for the rocks
+mips.edge = "clamp" # no wrap
+mips.levels = 3
+
+[subtypes.diffuse] # rocks
+# Sizes of the whole pack
+resize = "half" # small
+mips.levels = 5 # five
+
+# Normals next
+[subtypes.normal]
+resize = "half" # last
+
+# Only this one
+[subtypes.glow] # glow maps
+encoder.effort = "max" # slow
+
+[suffix_aliases]
+# From the old pack
+foo = "d" # colour
+bar = "n"
+
+[[rules]]
+match = { suffix = "d", subtypes = ["diffuse"] }
+[rules.overrides]
+# Files with a suffix
+resize = "quarter" # tiny
+mips.levels = 4 # four
+"#;
+    type Edit = fn(&mut PresetsModel);
+    let edits: [(Edit, &str, &str); 8] = [
+        (
+            |pm| pm.clear_category_field(Color, "mips.edge"),
+            "mips.edge = \"clamp\" # no wrap\n",
+            "# no wrap\n",
+        ),
+        (
+            |pm| pm.clear_field(Subtype::Diffuse, "resize"),
+            "resize = \"half\" # small\n",
+            "# small\n",
+        ),
+        (
+            |pm| pm.clear_field(Subtype::Diffuse, "mips.levels"),
+            "mips.levels = 5 # five\n",
+            "# five\n",
+        ),
+        (
+            |pm| pm.clear_field(Subtype::Normal, "resize"),
+            "[subtypes.normal]\nresize = \"half\" # last\n",
+            "# last\n",
+        ),
+        (
+            |pm| pm.clear_field(Subtype::Glow, "encoder.effort"),
+            "[subtypes.glow] # glow maps\nencoder.effort = \"max\" # slow\n",
+            "# glow maps\n# slow\n",
+        ),
+        (
+            |pm| pm.remove_alias("foo"),
+            "foo = \"d\" # colour\n",
+            "# colour\n",
+        ),
+        (
+            |pm| pm.clear_branch_field(Subtype::Diffuse, "d", "resize"),
+            "resize = \"quarter\" # tiny\n",
+            "# tiny\n",
+        ),
+        (
+            |pm| pm.clear_branch_field(Subtype::Diffuse, "d", "mips.levels"),
+            "mips.levels = 4 # four\n",
+            "# four\n",
+        ),
+    ];
+    for (edit, from, to) in edits {
+        assert_eq!(text.matches(from).count(), 1, "premise: {from}");
+        assert_eq!(saved_after(&text, edit), text.replace(from, to));
+    }
+    // All in one Save, with a new setting in the place of the old ones.
+    let all = saved_after(&text, |pm| {
+        for (edit, ..) in &edits[..6] {
+            edit(pm);
+        }
+        pm.set_field(Subtype::Diffuse, "encoder.effort", json!("max"));
+    });
+    let comments = |t: &str| -> Vec<String> {
+        let of = |l: &str| Some(l.split_once('#')?.1.to_string());
+        t.lines().filter_map(of).collect()
+    };
+    assert_eq!(comments(&all), comments(&text), "{all}");
+    let (rules, was) = (all.find("[[rules]]"), text.find("[[rules]]"));
+    assert_eq!(all[rules.unwrap()..], text[was.unwrap()..]);
+
+    // Reset preset takes the tables out, and what the user wrote around them stays. A rule goes with its own.
+    let reset = saved_after(&text, PresetsModel::reset_all);
+    assert_eq!(comments(&reset)[..11], comments(&text)[..11], "{reset}");
+    assert!(!reset.contains("[categories") && !reset.contains("[subtypes"));
+    assert!(
+        !reset.contains("rules") && !reset.contains("# four"),
+        "{reset}"
+    );
+}

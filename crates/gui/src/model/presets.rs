@@ -8,7 +8,7 @@ use super::fields::{
     BC3_SEARCH, EFFORT_FIELDS,
 };
 use super::labels::{bc3_custom_label, effort_choice};
-use crate::project::{name_list, remove_element, remove_key, set_key};
+use crate::project::{name_list, remove_element, remove_key, set_key, ProjectDoc};
 use engine::config::{AlphaPolicy, Category, MipFilter, PresetCategory, Profile, Subtype, Target};
 use engine::config_clean::{
     clean, clean_preset, clean_retired, name_lists, ChoiceId, Origin, Skipped,
@@ -1985,25 +1985,40 @@ fn output(d: &Draft) -> Result<String, String> {
     let mut doc: toml_edit::DocumentMut = src.parse().map_err(|e| format!("{e}"))?;
     let mut old: toml::Table = toml::from_str(src).map_err(|e| e.to_string())?;
     name_lists(&mut old);
-    sync(doc.as_table_mut(), false, &old, &d.table)?;
-    Ok(doc.to_string())
+    let mut gone = vec![];
+    sync(doc.as_table_mut(), false, &old, &d.table, &[], &mut gone)?;
+    let text = doc.to_string();
+    if gone.is_empty() {
+        return Ok(text);
+    }
+    // The comments around a setting that goes can belong before another table, so the whole document takes it out, as
+    // `sdc.toml` does.
+    let mut doc = ProjectDoc::from_snapshot(&text).ok_or("the edited preset is no TOML")?;
+    for path in &gone {
+        doc.remove_written(path);
+    }
+    Ok(doc.text())
 }
 
 /// Keep the original representation of unchanged values and of rules still in the draft.
 /// Inline insertions also keep new nested groups under the right `[[rules]]` header.
+/// `doc` stands at `at` in the preset; `gone` gets the path of each setting that is still to be taken out.
 fn sync(
     doc: &mut dyn toml_edit::TableLike,
     inline: bool,
     old: &toml::Table,
     new: &toml::Table,
+    at: &[String],
+    gone: &mut Vec<Vec<String>>,
 ) -> Result<(), String> {
-    let gone: Vec<String> = old
-        .keys()
-        .filter(|k| !new.contains_key(*k))
-        .cloned()
-        .collect();
-    for k in gone {
-        doc.remove(&k);
+    let below = |k: &str| [at, &[k.to_string()]].concat();
+    for k in old.keys().filter(|k| !new.contains_key(*k)) {
+        // A rule goes with the comments around it, so the last one does too.
+        if k == "rules" && doc.get(k).is_some_and(toml_edit::Item::is_array_of_tables) {
+            doc.remove(k);
+        } else {
+            gone.push(below(k));
+        }
     }
     for (k, v) in new {
         if old.get(k).is_some_and(|o| same(o, v)) {
@@ -2019,7 +2034,7 @@ fn sync(
                 continue;
             }
             if let Some(t) = doc.get_mut(k).and_then(toml_edit::Item::as_table_like_mut) {
-                sync(t, inline, o, n)?;
+                sync(t, inline, o, n, &below(k), gone)?;
                 continue;
             }
         }
@@ -2031,7 +2046,7 @@ fn sync(
                 toml_edit::Item::Value(toml_edit::Value::Array(array)) => RuleArray::Inline(array),
                 _ => unreachable!("the original rules array"),
             };
-            sync_rules(rules, o, n)?;
+            sync_rules(rules, o, n, &below(k), gone)?;
             continue;
         }
         let item = item_of(k, v)?;
@@ -2250,6 +2265,8 @@ fn sync_rules(
     mut rules: RuleArray<'_>,
     old: &[toml::Value],
     new: &[toml::Value],
+    at: &[String],
+    gone: &mut Vec<Vec<String>>,
 ) -> Result<(), String> {
     let mut destinations = vec![None; old.len()];
     for (i, rule) in new.iter().enumerate().rev() {
@@ -2322,7 +2339,8 @@ fn sync_rules(
                 else {
                     return Err("a rule that is not a table".into());
                 };
-                sync(t, true, from, to)?;
+                // Every later change of the list is behind this rule.
+                sync(t, true, from, to, &[at, &[i.to_string()]].concat(), gone)?;
             }
         } else {
             let table = item_of("rule", rule)?.into_table();
