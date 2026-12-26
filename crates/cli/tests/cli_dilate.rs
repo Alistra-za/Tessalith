@@ -624,6 +624,22 @@ fn a_file_a_glob_spells_twice_is_one_input() {
     }
 }
 
+/// `*.txt` matches only a plain file. Windows resolves `notes.txt\..` to the folder it lies in.
+#[test]
+fn a_plain_file_is_no_way_to_a_parent_folder() {
+    let d = dir();
+    let tex = d.path().join("tex");
+    write_png(&tex.join("rock_p.png"), 4, 4, 1, 8, &[90; 16]);
+    write_mask(&tex.join("rock_matid.png"), 4, 4, |x, _| x < 2);
+    std::fs::write(tex.join("notes.txt"), b"x").unwrap();
+    let (out, up) = (d.path().join("out"), tex.join("*.txt").join(".."));
+    for last in ["rock_p.png", "rock_*.png"] {
+        let (code, text, err) = run(&[&s(&up.join(last)), "--out", &s(&out)]);
+        assert_eq!((code, text.as_str()), (2, ""), "{last}: {err}");
+        assert!(!out.exists(), "{last}");
+    }
+}
+
 #[test]
 fn an_existing_output_is_kept_without_overwrite() {
     let d = dir();

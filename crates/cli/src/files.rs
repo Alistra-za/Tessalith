@@ -145,18 +145,17 @@ impl Walk<'_> {
             }
             return;
         };
+        // A wildcard matches plain files too. They are no folders that can't be read, and Windows would take the parent of
+        // one for the folder it lies in.
+        if !base.is_dir() {
+            return;
+        }
         let name = first.to_string_lossy().to_ascii_lowercase();
         if !name.contains(['*', '?']) {
             let p = base.join(first);
-            if p.exists()
-                && (name != ".." || self.climbed.insert((absolute_or_same(&p), tail.len())))
-            {
+            if name != ".." || self.climbed.insert((absolute_or_same(&p), tail.len())) {
                 self.follow(p, tail);
             }
-            return;
-        }
-        // A wildcard before this one matches plain files too, and they are no folders that can't be read.
-        if !base.is_dir() {
             return;
         }
         for e in self.entries(&base, rest.len(), true) {
