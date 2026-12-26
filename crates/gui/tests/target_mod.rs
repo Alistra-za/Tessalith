@@ -851,6 +851,26 @@ fn a_coat_normal_goes_to_the_targets_coat_normal() {
     }
 }
 
+/// A flow map and a projected noise have no texture slot, and the target's files of their names are replaced all the same.
+#[test]
+fn a_replaced_file_without_a_slot_is_listed() {
+    let d = tempfile::tempdir().unwrap();
+    let tails = [
+        ("", Subtype::Diffuse),
+        ("_flow", Subtype::Flow),
+        ("_noise", Subtype::ProjectedNoise),
+    ];
+    let (mut m, id) = rock_for(Target::Cs, d.path(), "", &tails);
+    let theirs = [
+        "textures/arch/rock_flow.dds",
+        "textures/arch/rock_noise.dds",
+    ];
+    choose_target(&mut m, d.path(), &theirs);
+    assert_eq!(replaced(&m, &id), theirs);
+    let written = exported(&mut m);
+    assert!(theirs.iter().all(|f| written.iter().any(|w| w == f)));
+}
+
 /// The views follow the document revision, not TxstMap fields: two bases with equal slots are two mappings.
 #[test]
 fn two_bases_with_equal_slots_are_not_one_cached_mapping() {

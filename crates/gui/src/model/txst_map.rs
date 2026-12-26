@@ -1047,7 +1047,7 @@ impl AppModel {
                             .then(|| at(&item.job_key)),
                     }
                 })
-                .filter(|p| t.files.iter().any(|f| f.paths().any(|s| s == p)))
+                .filter(|p| t.textures.contains(p))
                 .collect();
         out.sort();
         out.dedup();

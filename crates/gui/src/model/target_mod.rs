@@ -29,6 +29,8 @@ pub struct TargetMod {
     /// Lower-case slot path (any slot of any shape) to the number of the target's nifs that name it (NW10).
     pub uses: BTreeMap<String, u32>,
     pub files: Vec<FileBase>,
+    /// Every texture file of the mod, also one whose suffix names no slot (`_flow`).
+    pub textures: BTreeSet<String>,
     /// One line per file that could not be read; the rest is still listed.
     pub problems: Vec<String>,
 }
@@ -55,11 +57,6 @@ pub struct FileBase {
 }
 
 impl FileBase {
-    /// Every file of this base.
-    pub fn paths(&self) -> impl Iterator<Item = &String> {
-        self.slots.values().chain(self.more.iter().map(|(_, p)| p))
-    }
-
     /// The file for a set's own map in slot `n` that is named `name`: the one with the same ending, else one whose ending
     /// means the same.
     pub(super) fn like(&self, n: u8, name: &str) -> Option<&String> {
@@ -142,8 +139,9 @@ pub fn read(root: &Path) -> TargetMod {
                 let (stem, suffix) = engine::group::split_suffix(stem);
                 if let Some(slot) = suffix_slot(suffix.as_deref()) {
                     let base = format!("{dir}/{stem}");
-                    files.entry(base).or_default().push((slot, rel));
+                    files.entry(base).or_default().push((slot, rel.clone()));
                 }
+                t.textures.insert(rel);
             }
         }
     }
