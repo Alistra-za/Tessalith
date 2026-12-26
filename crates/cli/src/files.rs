@@ -32,7 +32,8 @@ pub fn unseen_in<'a>(
         });
         PathBuf::from(path_key(&found.unwrap_or(full)))
     };
-    if unread.is_empty() || !dest.exists() {
+    // One that can't be looked up counts as there.
+    if unread.is_empty() || matches!(dest.try_exists(), Ok(false)) {
         return None;
     }
     let at = real(dest);

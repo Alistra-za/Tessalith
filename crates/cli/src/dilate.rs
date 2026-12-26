@@ -1145,6 +1145,21 @@ mod tests {
         }
     }
 
+    /// Only a file that is surely not there is new. A name this long can't be looked up, which is an error of its own.
+    #[test]
+    fn a_file_that_cannot_be_looked_up_counts_as_there_in_a_folder_listed_in_part() {
+        let d = tempfile::tempdir().unwrap();
+        inputs(d.path(), &[("tex", "rock", "png")]);
+        let tex = d.path().join("tex");
+        files::hook::CUT.with_borrow_mut(|c| *c = Some((tex.clone(), 0)));
+        let (_, unread) = expand(&tex.to_string_lossy(), false, &mut BTreeSet::new());
+        let guards =
+            |name: &str| files::unseen_in(&unread, &tex.join(name), &|_, _| true).is_some();
+        assert!(guards("rock.png"));
+        assert!(!guards("new.png"));
+        assert!(guards(&"a".repeat(300)));
+    }
+
     /// What `pattern` finds below `root`, and the number of folder listings it took.
     fn found_by(root: &Path, pattern: &str, recursive: bool) -> (BTreeSet<PathBuf>, usize) {
         files::hook::LISTED.with_borrow_mut(Vec::clear);
