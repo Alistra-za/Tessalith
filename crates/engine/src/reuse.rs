@@ -1,6 +1,8 @@
 //! Note RE: an output that only got a new name is copied from the file the same encode wrote under another name.
-use crate::api::{currency_of, same_sources, BatchRequest, CancelToken, Currency};
-use crate::manifest::{Bc6hMaxNames, EncoderVersions, ManifestEntry, SourceRef};
+use crate::api::{
+    currency_of, encode_current, source_identity, BatchRequest, CancelToken, Currency,
+};
+use crate::manifest::{encode_version, Bc6hMaxNames, EncoderVersions, ManifestEntry, SourceRef};
 use crate::policy::ResolvedJob;
 use crate::validate::always_validated;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -8,15 +10,19 @@ use std::ops::Bound::{Excluded, Unbounded};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-/// The records of one output root that can stand for a new output, by source and profile hash.
+/// The records of one output root that can stand for a new output, by their sources and profile hash.
 pub struct Donors<'a> {
     req: &'a BatchRequest,
     encoders: &'a EncoderVersions,
     bc6h: &'a Bc6hMaxNames,
-    records: HashMap<(&'a str, &'a str), Mutex<Bucket<'a>>>,
+    records: HashMap<Key<'a>, Mutex<Bucket<'a>>>,
 }
 
-/// Records of equal source and profile by output, less those whose file this run found missing or changed.
+/// The source's hash, the profile's, and the identity of each listed source: files that share a first source, as cubes with
+/// one first face, don't look at each other's records.
+type Key<'a> = (&'a str, &'a str, Vec<[Option<&'a str>; 4]>);
+
+/// Records of equal sources and profile by output, less those whose file this run found missing or changed.
 type Bucket<'a> = BTreeMap<&'a str, &'a ManifestEntry>;
 
 /// An old file whose bytes are the ones its record names.
@@ -39,17 +45,23 @@ impl<'a> Donors<'a> {
         visit!(DonorBuilds, 1);
         let validates =
             |e: &ManifestEntry| req.validate || e.subtype().is_some_and(always_validated);
-        let mut records: HashMap<_, Mutex<Bucket>> = HashMap::new();
+        // One of another encode version is never current (`currency_of`), so no lookup needs to see it.
+        let encodes_so = |e: &ManifestEntry| {
+            (e.subtype()).is_some_and(|st| encode_current(e, encode_version(st)))
+        };
+        let mut records: HashMap<Key, Mutex<Bucket>> = HashMap::new();
         for e in existing {
             // An Also copy (`copied_from`) follows its PBR twin and says nothing of an encode of this folder's own.
             // The stamp has the length `find` needs before it reads.
             if e.output_sha256.is_some()
                 && e.output_stamp.is_some()
                 && e.copied_from.is_none()
+                && encodes_so(e)
                 && !(e.raw["validation"]["skipped"] == true && validates(e))
                 && !(!replaced.is_empty() && replaced.contains(&e.output.to_lowercase()))
             {
-                let key = (e.source_sha256.as_str(), e.profile_sha256.as_str());
+                let sources = e.sources.iter().map(source_identity).collect();
+                let key = (&*e.source_sha256, &*e.profile_sha256, sources);
                 let bucket = records.entry(key).or_default().get_mut();
                 bucket
                     .unwrap_or_else(PoisonError::into_inner)
@@ -75,7 +87,8 @@ impl<'a> Donors<'a> {
         sources: &[SourceRef],
         cancel: &CancelToken,
     ) -> Option<Donor<'a>> {
-        let bucket = self.records.get(&(source_sha256, profile_sha256))?;
+        let listed = sources.iter().map(source_identity).collect();
+        let bucket = self.records.get(&(source_sha256, profile_sha256, listed))?;
         let lock = || bucket.lock().unwrap_or_else(PoisonError::into_inner);
         let mut after = Unbounded;
         while !cancel.is_cancelled() {
@@ -90,7 +103,8 @@ impl<'a> Donors<'a> {
                 self.bc6h,
                 true,
                 Some(profile_sha256),
-                || same_sources(record, source_sha256, sources),
+                // The key holds them.
+                || true,
             );
             if current != Currency::Current {
                 continue;
@@ -199,6 +213,45 @@ mod tests {
                 "{what}: {looked} looks for {N} jobs"
             );
         }
+    }
+
+    /// Records of one first source and one profile that differ in their other sources, as cubes with one first face do:
+    /// each job looks at the one with its own list. Those an older version wrote aren't looked at.
+    #[test]
+    fn files_that_share_a_first_source_look_at_their_own_records_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let (req, job, mut records) = equal_textures(d.path(), false, 0);
+        records.truncate(200);
+        let face = SourceRef::of(&job.input).unwrap();
+        let list = |i: usize| {
+            let sha256 = format!("{i:064}");
+            vec![SourceRef {
+                sha256,
+                ..face.clone()
+            }]
+        };
+        for (i, r) in records.iter_mut().enumerate() {
+            r.sources = list(i);
+        }
+        let enc = EncoderVersions::current(crate::encode::route(&job));
+        let bc6h = Bc6hMaxNames::current();
+        let sha = sha256_file(&job.input).unwrap();
+        let profile = profile_sha256(&job.profile).unwrap();
+        let looks = |records: &[ManifestEntry]| {
+            let donors = Donors::index(&req, &enc, &bc6h, records.iter(), &HashSet::new());
+            visits::reset();
+            for i in 0..records.len() {
+                let cancel = CancelToken::default();
+                // No file has these names, so every look fails.
+                assert!((donors.find(&job, &profile, &sha, &list(i), &cancel)).is_none());
+            }
+            visits::get(Row::DonorVisits)
+        };
+        assert_eq!([looks(&records[..100]), looks(&records)], [100, 200]);
+        for r in &mut records {
+            r.encode_version = Some("3.4.0".into());
+        }
+        assert_eq!(looks(&records), 0, "older records");
     }
 
     #[test]

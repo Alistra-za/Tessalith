@@ -1528,30 +1528,27 @@ pub(crate) fn unresolved_code(job: &ResolvedJob) -> Code {
         .unwrap_or(Code::SugLowConfidence)
 }
 
-/// Whether `e` records the source `source_sha256` and the list `now` (`manifest::recorded_sources`, in record order),
-/// each source by its hash and its bake, derive and fill identity.
-pub(crate) fn same_sources(e: &ManifestEntry, source_sha256: &str, now: &[SourceRef]) -> bool {
-    fn key(r: &SourceRef) -> [Option<&str>; 4] {
-        [
-            Some(&r.sha256),
-            r.bake.as_deref(),
-            r.derive.as_deref(),
-            r.fill.as_deref(),
-        ]
-    }
-    source_sha256 == e.source_sha256 && now.iter().map(key).eq(e.sources.iter().map(key))
+/// What a listed source (`manifest::recorded_sources`) is compared by: its hash and its bake, derive and fill identity.
+pub(crate) fn source_identity(r: &SourceRef) -> [Option<&str>; 4] {
+    [
+        Some(&r.sha256),
+        r.bake.as_deref(),
+        r.derive.as_deref(),
+        r.fill.as_deref(),
+    ]
 }
 
-/// [`same_sources`] of `job`'s files as they are now; the listed ones are hashed only when the input matches. False
-/// when one cannot be hashed.
+/// Whether `e` records `job`'s files as they are now, the listed ones in record order; those are hashed only when the
+/// input matches. False when one cannot be hashed.
 fn sources_unchanged(e: &ManifestEntry, job: &ResolvedJob) -> bool {
     let input = {
         let _span = profile::span(Timing::CurrencyHash);
         sha256_file(&job.input)
     };
-    input.is_ok_and(|h| {
-        h == e.source_sha256 && recorded_sources(job, &h).is_ok_and(|now| same_sources(e, &h, &now))
-    })
+    let same = |now: Vec<SourceRef>| {
+        (now.iter().map(source_identity)).eq(e.sources.iter().map(source_identity))
+    };
+    input.is_ok_and(|h| h == e.source_sha256 && recorded_sources(job, &h).is_ok_and(same))
 }
 
 /// A packed job's sources fill the same roles, inverted the same way, as the record's (DECISIONS N7). A schema-1
@@ -2229,8 +2226,8 @@ struct ProfileTargets {
 /// `sha256` is `p`'s hash where the caller has it.
 fn profile_targets(e: &ManifestEntry, p: &Profile, sha256: Option<&str>) -> Option<ProfileTargets> {
     let now = match sha256 {
-        Some(known) => known.to_owned(),
-        None => profile_sha256(p).ok()?,
+        Some(known) => std::borrow::Cow::Borrowed(known),
+        None => std::borrow::Cow::Owned(profile_sha256(p).ok()?),
     };
     let f = p.format;
     let new = &p.encoder;
