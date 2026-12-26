@@ -19,6 +19,7 @@ use crate::pack::plan::set_is_advanced_skin;
 pub use crate::presets::Provenance;
 use crate::presets::*;
 use crate::suggest::*;
+use serde::Deserialize as _;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -277,7 +278,7 @@ fn rule_sources<'a>(ctx: &ResolveCtx<'a>, chain: &[&'a PresetFile]) -> Vec<(Stri
 }
 
 /// Every rule of one source that matches, in file order: they layer field by field, so a later rule overrides only
-/// the fields it sets (owner ruling, DECISIONS AP10). While layering sub-type `st`, a rule that names another sub-type
+/// the fields it sets (owner ruling, DECISIONS AP10; the one exception is an HDR format's tag, Note NC9). While layering sub-type `st`, a rule that names another sub-type
 /// (`Rule::subtype`) does not match, so a `--set`/`[files]` sub-type drops it (carried fix 3, Note T10). `alpha` as
 /// in [`rule_matches`]. The number is the rule's in its file ([`Rule::at`]).
 fn matching<'a>(
@@ -701,6 +702,55 @@ struct FormatSources {
     preset_layer: bool,
     /// Note NC5 (P1): the last layer that set `format` was the preset chain's (`ResolvedJob::format_from_preset`).
     format_from_preset: bool,
+    /// While the tag is the `n/a` that a rule set together with an HDR format: the tag below it with where that came from.
+    hdr_rule: Option<(Value, Option<Provenance>)>,
+}
+
+const TAG_KEY: &str = "color.tag";
+const TAG_AT: &str = "/color/tag";
+
+fn is_hdr_format(format: Option<&Value>) -> bool {
+    format.is_some_and(|f| Format::deserialize(f).is_ok_and(|f| f.is_hdr()))
+}
+
+impl FormatSources {
+    /// Before the layer `patch` of `source` is merged into `doc`.
+    fn note_hdr_rule(
+        &mut self,
+        doc: &Value,
+        prov: &BTreeMap<String, Provenance>,
+        patch: &Value,
+        source: &Provenance,
+    ) {
+        let Some(tag) = patch.pointer(TAG_AT) else {
+            return;
+        };
+        // Any written tag ends the pair. Where another pair follows, the tag below both is the first one's.
+        let below = self.hdr_rule.take();
+        if matches!(source, Provenance::Rule(_))
+            && tag.as_str() == Some("n/a")
+            && is_hdr_format(patch.get("format"))
+        {
+            let here = || Some((doc.pointer(TAG_AT)?.clone(), prov.get(TAG_KEY).cloned()));
+            self.hdr_rule = below.or_else(here);
+        }
+    }
+
+    /// After the last layer: a rule's `n/a` goes with its HDR format where another kind of format won and no later layer
+    /// set the tag. The rule's format stays explicit, and no other field follows another (Note NC9).
+    fn drop_hdr_rule_tag(&mut self, doc: &mut Value, prov: &mut BTreeMap<String, Provenance>) {
+        let Some((tag, below)) = self.hdr_rule.take() else {
+            return;
+        };
+        if is_hdr_format(doc.get("format")) {
+            return;
+        }
+        merge_json(doc, &to_patch(TAG_KEY, &tag));
+        match below {
+            Some(from) => prov.insert(TAG_KEY.into(), from),
+            None => prov.remove(TAG_KEY),
+        };
+    }
 }
 
 fn apply(
@@ -713,6 +763,7 @@ fn apply(
 ) {
     let mut paths = vec![];
     leaf_paths(patch, "", &mut paths);
+    sources.note_hdr_rule(doc, prov, patch, &source);
     merge_json(doc, patch);
     sources.filter.layer += 1;
     for p in paths {
@@ -1279,6 +1330,7 @@ fn layered_profile_with(
     if st == Subtype::Cubemap {
         cube_style_layer(ctx, &mut doc, &mut prov, &mut sources);
     }
+    sources.drop_hdr_rule_tag(&mut doc, &mut prov);
     let mut profile = finish_profile(doc, ctx.target, st)?;
     profile.category = st.category();
     // Note PP: alpha is flow Y, so un-premultiplying an EXR would divide both vectors by it. `sdc-base` sets the field, so
@@ -2698,12 +2750,40 @@ fn cube_checks(p: &Profile, add: &mut impl FnMut(Code, String)) {
     }
 }
 
-/// `CHAN-NOT-GRAY`'s text for a grayscale map that reads `pick` (Note FM36), or `None` when the pick fits the
-/// source. R and luma assume R = G = B, as before. A G, B or A pick is never the default, so it is the user's: it is
-/// named only when that channel is flat (an A pick on a source with no alpha channel reads 255). When the picked
-/// R, G, B or A is flat and another channel varies, the first varying one in R, G, B, A order is suggested.
-fn gray_pick_problem(pick: GraySource, a: &Analysis, has_alpha: bool) -> Option<String> {
-    let flat = |c: usize| crate::analyse::is_flat(a.channels[c].min, a.channels[c].max);
+/// `CHAN-NOT-GRAY`'s text for a grayscale map (Note FM36), or `None` when its pick fits the source. It judges and names the
+/// channels that `channels.swizzle` leaves, which the pick reads. R and luma assume R = G = B. A G, B or A pick is never
+/// the default, so it is the user's: it is named only when that channel is flat (an A pick on a source with no alpha
+/// channel reads 255). When the picked R, G, B or A is flat and another channel varies, the first varying one in R, G, B, A
+/// order is suggested.
+// shortcut: where a swizzle mixes varying channels (`rgg1`), R, G and B of the source are compared in their place, because
+// the analysis holds no other pair; store the pairs' spreads when its version moves for another reason.
+fn gray_pick_problem(p: &Profile, a: &Analysis, has_alpha: bool) -> Option<String> {
+    let pick = p.channels.grayscale_source;
+    let has_alpha = has_alpha && crate::ops::reads_source_alpha(p);
+    let swizzle = p.channels.swizzle.as_deref().unwrap_or("rgba");
+    let letter = |c: usize| swizzle.chars().nth(c);
+    // An alpha that isn't read is 1, and a missing letter 0 (`ops::swizzle`).
+    let range = |c: usize| match letter(c) {
+        Some('a') if has_alpha => (a.channels[3].min, a.channels[3].max),
+        Some('1' | 'a') => (1.0, 1.0),
+        Some(l) => "rgb".find(l).map_or((0.0, 0.0), |from| {
+            let (min, max, _) = colour_lane(p, a, from);
+            (min, max)
+        }),
+        None => (0.0, 0.0),
+    };
+    let flat = |c: usize| crate::analyse::is_flat(range(c).0, range(c).1);
+    let one = letter(0) == letter(1) && letter(1) == letter(2);
+    let lanes = [0, 1, 2].map(range);
+    let colours = (0..3).all(|c| matches!(letter(c), Some('r' | 'g' | 'b')));
+    let gray = if one {
+        !flat(0) || (a.grayscale && colours)
+    } else {
+        let constant = lanes.iter().any(|(min, max)| min == max);
+        let min = lanes.iter().fold(f32::MAX, |min, lane| min.min(lane.0));
+        let max = lanes.iter().fold(f32::MIN, |max, lane| max.max(lane.1));
+        crate::analyse::is_flat(min, max) || (a.grayscale && (colours || !constant))
+    };
     let picked = match pick {
         GraySource::R => Some(0),
         GraySource::G => Some(1),
@@ -2712,10 +2792,13 @@ fn gray_pick_problem(pick: GraySource, a: &Analysis, has_alpha: bool) -> Option<
         GraySource::Luma => None,
     };
     let mut why = match pick {
-        GraySource::A if !has_alpha => {
+        GraySource::A if !has_alpha && letter(3) == Some('a') => {
             return Some("no alpha channel; keeping A, which reads as 255".into())
         }
-        GraySource::R | GraySource::Luma if !a.grayscale => {
+        GraySource::R | GraySource::Luma if one && !gray => {
+            format!("{} is flat; keeping it", pick.label())
+        }
+        GraySource::R | GraySource::Luma if !gray => {
             format!("R/G/B differ by more than 4/255; keeping {}", pick.label())
         }
         GraySource::G | GraySource::B | GraySource::A if picked.is_some_and(flat) => {
@@ -2727,7 +2810,7 @@ fn gray_pick_problem(pick: GraySource, a: &Analysis, has_alpha: bool) -> Option<
         let by_channel = [GraySource::R, GraySource::G, GraySource::B, GraySource::A];
         if let Some(s) = (0..4).find(|&c| c != p && !flat(c)).map(|c| by_channel[c]) {
             // The R form already says R/G/B differ; the others already say the pick is flat.
-            let lead = if pick == GraySource::R {
+            let lead = if pick == GraySource::R && !one {
                 format!("; R is flat and {} varies", s.label())
             } else {
                 format!("; {} varies", s.label())
@@ -3151,7 +3234,7 @@ fn check_profile_with(
         }
     }
     if p.category == Category::Grayscale {
-        if let Some(why) = gray_pick_problem(p.channels.grayscale_source, a, f.info.has_alpha) {
+        if let Some(why) = gray_pick_problem(p, a, f.info.has_alpha) {
             add(ChanNotGray, why);
         }
     }

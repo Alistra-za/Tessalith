@@ -164,7 +164,7 @@ pub fn apply_set_edits(
                         }
                     }
                     let dir = files[f].output.parent().map(fold).unwrap_or_default();
-                    let base = format!("{dir}/{}", stem_lower(&files[f]));
+                    let base = format!("{}/{}", dir.trim_end_matches('/'), stem_lower(&files[f]));
                     let mut key = base.clone();
                     let mut n = 2;
                     while sets.iter().any(|s| s.key == key) {

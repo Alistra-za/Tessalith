@@ -472,27 +472,30 @@ pub fn read_as_name(alias: &str, rel: &str) -> Result<String, String> {
     read_as_path(alias, &ext.to_string_lossy())
 }
 
-/// `alias` as a '/'-separated path with the file's own extension `real_ext`, or why it names no place for the file.
+/// `alias` as a '/'-separated path with the file's own extension `real_ext` and no empty or `.` part, as real paths are
+/// spelled, or why it names no place for the file.
 fn read_as_path(alias: &str, real_ext: &str) -> Result<String, String> {
     use std::path::Component;
     let alias = alias.trim().replace('\\', "/");
-    let alias = alias.trim_start_matches("./");
-    let as_path = Path::new(alias);
+    let as_path = Path::new(&alias);
     if alias.is_empty() || alias.ends_with('/') || as_path.file_stem().is_none() {
         return Err("the alias names no file".into());
     }
     if alias.starts_with('/') || as_path.is_absolute() || alias.contains(':') {
         return Err("an alias is relative to the folder holding sdc.toml".into());
     }
-    if as_path
-        .components()
-        .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
-    {
-        return Err("an alias cannot leave the folder holding sdc.toml (..)".into());
+    let mut parts = vec![];
+    for c in as_path.components() {
+        match c {
+            Component::Normal(part) => parts.push(part.to_string_lossy()),
+            Component::CurDir => {}
+            _ => return Err("an alias cannot leave the folder holding sdc.toml (..)".into()),
+        }
     }
     let typed_ext = ext_lower(as_path);
+    let alias = parts.join("/");
     if typed_ext == real_ext.to_ascii_lowercase() {
-        Ok(alias.to_string())
+        Ok(alias)
     } else if is_input_ext(&typed_ext) {
         Err(format!(
             "an alias keeps the file's own extension (.{real_ext}, not .{typed_ext})"

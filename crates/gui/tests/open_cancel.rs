@@ -127,6 +127,51 @@ fn a_crash_restore_on_the_cancel_reopen_keeps_its_history() {
     assert_eq!(m.project.as_ref().unwrap().text(), saved);
 }
 
+/// Both folders have crash edits. Cancel goes back to the first, which restores its own: the notice of the cancelled one
+/// goes, and the new one takes back the restore of its own folder. Catches a notice left on screen whose Undo deletes the
+/// recovery file of another folder.
+#[test]
+fn cancel_takes_the_restore_notice_of_the_cancelled_folder_away() {
+    use sdc_gui::model::messages::ToastAction;
+    let notices = |m: &sdc_gui::model::AppModel| -> Vec<u64> {
+        let of =
+            |t: &&sdc_gui::model::messages::Toast| t.action == Some(ToastAction::UndoCrashRestore);
+        m.messages
+            .toasts()
+            .iter()
+            .filter(of)
+            .map(|t| t.id)
+            .collect()
+    };
+    let crash = |root: &std::path::Path| {
+        let toml = root.join("sdc.toml");
+        sdc_gui::crash_log::write_recovery_one(&toml, "target = \"vanilla\"\n")
+            .unwrap()
+            .0
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    m.save().unwrap();
+    let first = m.root.clone().unwrap();
+    let od = tempfile::tempdir().unwrap();
+    let other = mod_folder(od.path());
+    let theirs = crash(&other);
+    m.open_folder(other);
+    let cancelled = notices(&m);
+    assert_eq!(cancelled.len(), 1, "premise: the other folder restored");
+    let own = crash(&first);
+    m.cancel_open();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(m.undo_label(), Some("Restore crash edits"), "premise");
+    let left = notices(&m);
+    assert!(
+        left.len() == 1 && left != cancelled,
+        "{cancelled:?}, then {left:?}"
+    );
+    m.undo_crash_restore();
+    assert!(!own.exists() && theirs.exists());
+}
+
 /// Fix round 1 (6a): "Don't save" drops the edits and their steps before the open starts, so Cancel brings back no
 /// step whose state is gone.
 #[test]

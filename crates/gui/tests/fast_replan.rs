@@ -283,10 +283,12 @@ pub(crate) fn deliver(m: &mut AppModel, msgs: Vec<WorkerMsg>) {
     m.poll();
 }
 
-/// Deliver the rest and let every plan run through.
+/// Deliver the rest and let every plan run through. A plan can land after `collect`, in the poll of `deliver`: it is
+/// parked in the model, and nothing else hands it on.
 pub(crate) fn finish(m: &mut AppModel, msgs: Vec<WorkerMsg>) {
     m.hold_plan_results = false;
-    for x in msgs {
+    let parked = m.take_held();
+    for x in msgs.into_iter().chain(parked) {
         m.sender().send(x).unwrap();
     }
     assert!(m.wait_idle(Duration::from_secs(60)));

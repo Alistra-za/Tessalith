@@ -104,11 +104,13 @@ pub fn hints_for(suffix: Option<&str>, checks: bool) -> AnalyseHints {
             Some("m") => Subtype::ComplexMaterial.channel_of(ChannelKind::Height),
             _ => None,
         },
+        ..Default::default()
     }
 }
 
 /// `hints_for` for a sub-type a `[files]` entry or `--set` gave a file (Note FC13, CL1/CL2): the suffix that
-/// sub-type would carry. A sub-type with no checked suffix measures the bands only.
+/// sub-type would carry. A sub-type with no checked suffix measures the bands only. A packed hair normal is read as stored
+/// with the checks off too.
 pub fn hints_for_subtype(subtype: Subtype, checks: bool) -> AnalyseHints {
     let suffix = match subtype {
         Subtype::Normal | Subtype::LandscapeNormal | Subtype::PbrNormal => Some("n"),
@@ -116,7 +118,10 @@ pub fn hints_for_subtype(subtype: Subtype, checks: bool) -> AnalyseHints {
         Subtype::ComplexMaterial | Subtype::Envmask => Some("m"),
         _ => None,
     };
-    hints_for(suffix, checks)
+    AnalyseHints {
+        exr_straight: subtype == Subtype::HairNormalFlow,
+        ..hints_for(suffix, checks)
+    }
 }
 
 /// Mean squared curl `∂q/∂x − ∂p/∂y` (central differences over interior texels only, so a map that does not tile

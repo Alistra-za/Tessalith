@@ -147,7 +147,18 @@ impl AnalysisStore {
     }
 
     fn id(&self, hints: AnalyseHints, what: &str) -> String {
-        format!("{}|{hints:?}|{what}", self.version)
+        let AnalyseHints {
+            bands,
+            curl,
+            steps,
+            exr_straight,
+        } = hints;
+        // Spelled out: a hint that is off leaves the names of the entries already on disk as they are.
+        let read = if exr_straight { "|stored" } else { "" };
+        format!(
+            "{}|AnalyseHints {{ bands: {bands}, curl: {curl}, steps: {steps:?} }}{read}|{what}",
+            self.version
+        )
     }
     fn file_id(&self, path: &Path, stamp: SourceStamp, hints: AnalyseHints) -> String {
         // Absolute, so a relative path never matches another folder's file after a cwd change (Note DZ9).

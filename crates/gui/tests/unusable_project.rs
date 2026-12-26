@@ -666,3 +666,41 @@ fn no_preset_is_offered_that_cannot_be_set() {
     idle(&mut m);
     assert!(asks(&m), "repaired, the row is back");
 }
+
+/// Both reloads that read `sdc-project.toml` again read the target mod it names: another one, the first one, or none any
+/// more. Catches Map to target listing the files of the mod before under the new one's name.
+#[test]
+fn a_reload_of_the_project_file_reads_its_target_mod() {
+    type Reload = fn(&mut AppModel);
+    let ways: [(&str, Reload); 2] = [
+        ("Discard and reload", AppModel::reload_documents),
+        ("Reload from disk", |m| {
+            m.resolve_external_change(sdc_gui::model::DocKind::Project, false)
+        }),
+    ];
+    for (way, reload) in ways {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, _) = open(d.path(), GOOD);
+        let root = m.root.clone().unwrap();
+        let mods = ["first", "second"].map(|name| {
+            let dir = d.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{name}.esp")), "").unwrap();
+            dir
+        });
+        for target in [Some(&mods[0]), Some(&mods[1]), None] {
+            // Another window's save.
+            let mut other = sdc_gui::sets_doc::SetsDoc::open(&root);
+            other.set_target_mod(target.map(PathBuf::as_path));
+            other.save(false).unwrap();
+            reload(&mut m);
+            idle(&mut m);
+            let end = Instant::now() + Duration::from_secs(30);
+            while m.target().map(|t| &t.root) != target {
+                assert!(Instant::now() < end, "{way}: {target:?} is not read");
+                m.poll();
+                std::thread::yield_now();
+            }
+        }
+    }
+}
