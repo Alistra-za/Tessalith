@@ -8434,7 +8434,7 @@ impl AppModel {
     }
 
     /// `restore`: bring back crash edits, as an open does. Each file has its own, and one older than its file stays out.
-    fn reload_both(&mut self, restore: bool) {
+    pub(crate) fn reload_both(&mut self, restore: bool) {
         self.drop_queued_overwrite(dropped::RELOADED);
         self.dialog = None;
         // K4, K5: Review and an export queued behind a plan belong to the documents being dropped.
