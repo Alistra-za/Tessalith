@@ -3235,6 +3235,7 @@ dependencies = [
  "engine",
  "epaint_default_fonts",
  "esp",
+ "flate2",
  "fontique",
  "half",
  "hex",

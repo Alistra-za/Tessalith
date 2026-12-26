@@ -3,6 +3,7 @@
 mod blocks;
 mod dump;
 pub mod files;
+mod npz;
 mod out;
 mod read;
 mod render;
