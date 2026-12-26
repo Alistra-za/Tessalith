@@ -1363,6 +1363,7 @@ fn a_top_badge_keeps_its_hit_except_under_the_combo() {
 }
 
 /// Note HP SC5: each pill not yet on, clicked, shows as many sets as its name says; clicking again restores the list.
+/// Ready and Not ready turn each other off (Note RJ11), so where the other one was on, both are off after it.
 fn pills_show_their_counts(h: &mut crate::app_harness::H, at: &str) {
     for prefix in ["Not ready ", "Ready ", "No JSON "] {
         let names = named_from(h, prefix);
@@ -1379,6 +1380,8 @@ fn pills_show_their_counts(h: &mut crate::app_harness::H, at: &str) {
             continue;
         }
         let n: usize = names[0][prefix.len()..].parse().unwrap();
+        let filter = h.state().model.sets_filter.clone();
+        let other_on = prefix != "No JSON " && (filter.attention || filter.ready);
         let before = h.state().model.visible_sets().len();
         let pos = one(h, &names[0]).center();
         tap(h, pos);
@@ -1393,6 +1396,15 @@ fn pills_show_their_counts(h: &mut crate::app_harness::H, at: &str) {
         let pos = one(h, &now[0]).center();
         tap(h, pos);
         assert!(!on(h), "{at}: {prefix:?} clicked off");
+        if other_on {
+            let f = &h.state().model.sets_filter;
+            assert!(
+                !f.attention && !f.ready,
+                "{at}: the click turned the other off"
+            );
+            h.state_mut().model.sets_filter = filter;
+            crate::app_harness::settle(h, 4);
+        }
         assert_eq!(
             h.state().model.visible_sets().len(),
             before,

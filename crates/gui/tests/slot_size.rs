@@ -1110,7 +1110,7 @@ fn steel_with_extras(dir: &Path) -> AppModel {
 
 /// Note RJ17: a member no slot row shows (the Environment Map mask, a second diffuse) has its Size and Format under the
 /// rows, a diffuse its Alpha too, and they write that texture. Catches a list of the packed members only, controls that
-/// write the slot row's texture, and a raw map or a shown member listed again.
+/// write the slot row's texture, and a shown member listed again.
 #[test]
 fn a_member_without_a_slot_row_has_its_controls_under_the_rows() {
     const MASK: &str = "armor/steel_m.png";
@@ -1154,6 +1154,34 @@ fn a_member_without_a_slot_row_has_its_controls_under_the_rows() {
     h.step();
     idle(h.state_mut());
     assert_eq!(own(h.state(), MASK), None);
+}
+
+/// Note RJ17: a raw map packed into a member writes no file, so it is not listed. Catches a list of every member that
+/// no slot row shows.
+#[test]
+fn a_raw_map_is_not_listed_under_the_rows() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    idle(&mut m);
+    let v = sdc_gui::model::sets::set_views(&m)
+        .into_iter()
+        .find(|v| v.id == "landscape/rock01")
+        .expect("the rock01 set");
+    let raw: Vec<String> = v
+        .members
+        .iter()
+        .filter_map(|k| m.item(k))
+        .filter(|i| matches!(i.status, sdc_gui::model::items::ItemStatus::PackedInto(_)))
+        .map(|i| i.name.clone())
+        .collect();
+    assert!(!raw.is_empty(), "premise: {:?}", v.members);
+    m.select_set(&v.key);
+    let h = harness_at(m, 1600.0);
+    combo(&h, "Diffuse size");
+    for name in raw {
+        let size = format!("{name} size");
+        assert!(h.query_by_label(&size).is_none(), "{size}");
+    }
 }
 
 /// Note RJ17: at every width those controls stay inside the centre, left of its scroll bar.
