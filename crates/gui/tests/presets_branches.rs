@@ -405,6 +405,54 @@ fn a_branch_inherits_its_bases_rule_for_the_suffix() {
     assert_eq!(filters(&pm), [MipFilter::Tent; 2]);
 }
 
+/// Of the rules for one branch the last that sets the DDS tag decides it, so a pick goes there. A rule the editor only shows
+/// is left alone, and the editor says why nothing changed. Catches a pick written where it does nothing.
+#[test]
+fn a_tag_pick_goes_to_the_rule_that_decides_it() {
+    use engine::config::ColorTag;
+    let head = "schema_version = 1\nid = \"tags\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n[subtypes.pbr_albedo]\nformat = \"bc6h_uf16\"\ncolor.tag = \"n/a\"\n\n";
+    let on = |matcher: &str, overrides: &str| {
+        format!("[[rules]]\nmatch = {{ {matcher} }}\noverrides = {{ {overrides} }}\n\n")
+    };
+    let own = "suffix = \"d\", subtypes = [\"pbr_albedo\"]";
+    let first = on(own, "format = \"bc7\"");
+    // It can't be used, so the rules are counted without it.
+    let unusable = on(own, "bogus = 1");
+    let (tag, by_hand) = (
+        on(own, "color = { tag = \"n/a\" }"),
+        on("suffix = \"d\"", "color = { tag = \"n/a\" }"),
+    );
+    let open = |text: &str| {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("tags.toml"), text).unwrap();
+        let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+        pm.select("tags");
+        assert_eq!((pm.status(), pm.dirty()), (&Ok(()), false), "{text}");
+        pm.set_branch_field(Subtype::PbrAlbedo, "d", "color.tag", json!("srgb"));
+        (d, pm)
+    };
+    for text in [
+        format!("{head}{first}{tag}"),
+        format!("{head}{unusable}{first}{tag}"),
+    ] {
+        let (d, mut pm) = open(&text);
+        assert_eq!(pm.status(), &Ok(()));
+        pm.save().unwrap();
+        let saved = std::fs::read_to_string(d.path().join("tags.toml")).unwrap();
+        let want = text.replace(&tag, &tag.replace("n/a", "srgb"));
+        assert_eq!(saved, want);
+        let row = pm.row(Subtype::PbrAlbedo).unwrap();
+        let b = row.branches.iter().find(|b| b.suffix == "d").unwrap();
+        let p = b.profile.as_ref().unwrap();
+        assert_eq!((p.format, p.color.tag), (Format::Bc7, ColorTag::Srgb));
+    }
+    let text = format!("{head}{first}{by_hand}");
+    let (_d, pm) = open(&text);
+    assert_eq!((pm.dirty(), pm.toml_text()), (false, text));
+    let said = pm.error.as_deref().unwrap_or_default();
+    assert!(said.contains("a later rule"), "{said}");
+}
+
 /// A DDS tag alone in a branch goes with the branch's format, not the type's, both ways. Catches the type's format judged
 /// for a branch: it refuses the first tag, which is right, and takes the second, which is not.
 #[test]

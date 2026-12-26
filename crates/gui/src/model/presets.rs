@@ -323,6 +323,8 @@ pub struct Branch {
     pub filter_fallback: Option<FilterFallback>,
     /// The fields the branch sets (a format and its tag count once).
     pub overrides: usize,
+    /// The last of the draft's own rules that gives the branch its DDS tag, by its place among those that can be used.
+    tag_rule: Option<usize>,
 }
 
 /// The filter a row's or branch's jobs use in place of the stored `mips.filter`.
@@ -918,12 +920,34 @@ impl PresetsModel {
         self.edit_scope(st, None, |sub| put_field(sub, field, &value));
     }
 
-    /// Set `field` in `st`'s branch `suffix`, creating its rule (Note AP).
+    /// The rule of the draft behind the branch's rule `at` that gives it another DDS tag.
+    fn tag_behind(&self, st: Subtype, suffix: &str, at: Option<usize>) -> Option<usize> {
+        let mut branches = self.row(st)?.branches.iter();
+        let n = branches.find(|b| b.suffix == suffix)?.tag_rule?;
+        let i = (0..self.rules().len())
+            .filter(|i| !self.is_left_out(*i))
+            .nth(n)?;
+        (at? < i).then_some(i)
+    }
+
+    /// Set `field` in `st`'s branch `suffix`, creating its rule (Note AP). A DDS tag goes to the rule that decides it.
     pub fn set_branch_field(&mut self, st: Subtype, suffix: &str, field: &str, value: Value) {
         if !super::format_rule::preset_write_ok(self, st, Some(suffix), field, &value) {
             return;
         }
-        self.edit_scope(st, Some(suffix), |sub| put_field(sub, field, &value));
+        let mut at = self.branch_index(st, suffix);
+        if let Some(i) = (field == "color.tag")
+            .then(|| self.tag_behind(st, suffix, at))
+            .flatten()
+        {
+            let key = self.branch_key(&self.rules()[i]);
+            if key.is_none_or(|(s, x, _)| s != st || x != suffix) {
+                self.error = Some(format!("DDS tag not changed: a later rule of the preset sets it for _{suffix} files. Change it there, in the preset's file."));
+                return;
+            }
+            at = Some(i);
+        }
+        self.edit_branch(st, suffix, at, |sub| put_field(sub, field, &value));
     }
 
     /// ↺: drop the draft's own `field` for `st` (a format drops its tag too), so the base shows through.
@@ -948,16 +972,25 @@ impl PresetsModel {
         });
     }
 
-    /// Run `f` on `st`'s scope table (created as needed), then drop what it left empty. A preset's matching rules layer in
-    /// file order (AP10), so a new built-in suffix branch goes after the other rules and before the alias branches, and
-    /// a new alias branch goes last: it adds to its canonical suffix's branch (AP2).
+    /// Run `f` on `st`'s scope table (created as needed), then drop what it left empty.
     fn edit_scope(&mut self, st: Subtype, branch: Option<&str>, f: impl FnOnce(&mut toml::Table)) {
-        let id = st.id();
-        let Some(sfx) = branch else {
-            return self.edit_table(["subtypes", id], f);
-        };
+        match branch {
+            None => self.edit_table(["subtypes", st.id()], f),
+            Some(sfx) => self.edit_branch(st, sfx, self.branch_index(st, sfx), f),
+        }
+    }
+
+    /// [`Self::edit_scope`] on the rule `at` of the branch `sfx`, or a new one. A preset's matching rules layer in file
+    /// order (AP10), so a new built-in suffix branch goes after the other rules and before the alias branches, and a new
+    /// alias branch goes last: it adds to its canonical suffix's branch (AP2).
+    fn edit_branch(
+        &mut self,
+        st: Subtype,
+        sfx: &str,
+        at: Option<usize>,
+        f: impl FnOnce(&mut toml::Table),
+    ) {
         let alias = self.aliases().iter().any(|(a, _)| a == sfx);
-        let at = self.branch_index(st, sfx);
         let rules = self.rules();
         let insert = if alias {
             rules.len()
@@ -972,7 +1005,7 @@ impl PresetsModel {
                 .position(|r| self.branch_key(r).is_some_and(|(_, _, a)| a))
                 .map_or(rules.len(), |i| start + i)
         };
-        let rule = branch_rule(id, sfx, alias);
+        let rule = branch_rule(st.id(), sfx, alias);
         self.edit_rules(move |t, places| {
             let rules = t
                 .entry("rules")
@@ -1446,7 +1479,12 @@ impl PresetsModel {
                             .and_then(|p| FilterFallback::of(p, patches, unless_rule));
                         let own_rule = own.map(|(_, _, i, _)| *i);
                         let inherited = layered(own_rule, None).and_then(|(d, _)| finish(d));
+                        let tag_rule = rules.iter().rposition(|r| {
+                            r.overrides.pointer("/color/tag").is_some()
+                                && facts.applies(r) == Some(true)
+                        });
                         Branch {
+                            tag_rule: tag_rule.and_then(|i| i.checked_sub(draft_start)),
                             overrides: own.map_or(0, |(_, _, _, t)| count_fields(t)),
                             own_effort: OwnEffort::resolve(
                                 own.map(|(_, _, _, t)| *t),
