@@ -1384,7 +1384,7 @@ fn a_fuzz_map_nobody_assigned_moves_no_recipe_and_no_fill() {
     };
     let row: &dyn Fn(&mut AppModel, &str) =
         &|m, _| m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo));
-    let two_sets = "[[sets]]\nid = \"{}\"\n[[sets]]\nid = \"{}\"\nshader = \"default\"\n";
+    let two_sets = "[[sets]]\nid = \"{}\"\nshader = \"default\"\n[[sets]]\nid = \"{}\"\n";
     let rule = "[[rules]]\nmatch = { glob = \"*_fuzz.png\" }\nsubtype = \"generic_data\"\n";
     let alias = format!("[inputs.\"{FUZZ}\"]\nas = \"pbr/zinc_n.png\"\n");
     let taken = "[inputs.\"pbr/zinc_rfaos.tga\"]\nas = \"pbr/copper_rfaos.tga\"\n";
