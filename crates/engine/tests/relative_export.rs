@@ -56,12 +56,14 @@ fn a_record_owns_only_the_file_it_was_written_for() {
 /// record of a file inside that root. Somebody else's file there with the same bytes is kept and listed.
 fn an_old_record_that_could_name_two_files_owns_neither() {
     let beside = "textures/pbr/arch/gate_n.dds";
-    // The export folder as the first export had it, and what that puts in front of the recorded path.
-    for (typed, absolute) in [
-        ("out", false),
-        ("out", true),
-        ("mods/out", true),
-        (".", false),
+    // The export folder as the first export had it, which is in front of the recorded path, and its name by the second one.
+    for (typed, now, absolute) in [
+        ("out", "out", false),
+        ("out", "out", true),
+        ("mods/out", "mods/out", true),
+        (".", ".", false),
+        ("out", "finished", false),
+        ("mods/out", "shared/done", true),
     ] {
         let d = tempfile::tempdir().unwrap();
         std::env::set_current_dir(d.path()).unwrap();
@@ -73,6 +75,11 @@ fn an_old_record_that_could_name_two_files_owns_neither() {
         let recorded = recorded.to_str().unwrap().replace('\\', "/");
         let recorded = recorded.trim_start_matches("./");
         as_3_6_0(typed, recorded);
+        let out = Path::new(now);
+        if now != typed {
+            std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+            std::fs::rename(typed, now).unwrap();
+        }
 
         let inside = format!("textures/arch/{recorded}");
         let theirs = out.join(&inside);
@@ -81,12 +88,12 @@ fn an_old_record_that_could_name_two_files_owns_neither() {
         let bytes = std::fs::read(&theirs).unwrap();
         paint([150, 128, 250]);
         let again = if absolute {
-            d.path().join(typed)
+            d.path().join(now)
         } else {
             out.to_path_buf()
         };
         let second = export_into(&again, &inside);
-        let what = format!("{typed} {absolute}");
+        let what = format!("{typed} {now} {absolute}");
         assert!(std::fs::read(&theirs).unwrap() == bytes, "{what}: replaced");
         assert_eq!(
             (second.converted, second.not_written.len()),
@@ -98,10 +105,10 @@ fn an_old_record_that_could_name_two_files_owns_neither() {
         std::fs::remove_file(&theirs).unwrap();
         let usual = "textures/arch/gate_n.dds";
         assert_eq!(export_into(&again, usual).converted, 1, "{what}");
-        let manifest = Path::new(typed).join("textures/arch/_sdc/manifest.jsonl");
+        let manifest = out.join("textures/arch/_sdc/manifest.jsonl");
         let text = std::fs::read_to_string(&manifest).unwrap();
         std::fs::write(&manifest, text.lines().last().unwrap()).unwrap();
-        as_3_6_0(typed, "gate_n.dds");
+        as_3_6_0(now, "gate_n.dds");
         paint([128, 150, 250]);
         assert_eq!(export_into(&again, usual).converted, 1, "{what}");
         std::env::set_current_dir(std::env::temp_dir()).unwrap();

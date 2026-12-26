@@ -631,8 +631,8 @@ pub(crate) fn record_path(output_root: &Path, output: &Path) -> String {
     }
 }
 
-/// LY19: match exact paths and fall back to the 3.2 lowercase key for legacy records. A record from before 3.7.0 that can
-/// be the one of a file beside `output_root` too ([`may_name_two`]) owns neither (Note RL8).
+/// LY19: match exact paths and fall back to the 3.2 lowercase key for legacy records. Whether the record may own the file
+/// is [`own_record`]'s to say.
 pub(crate) fn output_record<'a>(
     entries: &'a BTreeMap<String, ManifestEntry>,
     output_root: &Path,
@@ -643,38 +643,47 @@ pub(crate) fn output_record<'a>(
         return None;
     }
     let spelling = normalize_spelling(relative);
-    entries
-        .get(&spelling)
-        .or_else(|| {
-            entries
-                .get(&spelling.to_lowercase())
-                .filter(|entry| entry.uses_legacy_spelling())
-        })
-        .filter(|entry| !may_name_two(entry, output_root))
+    entries.get(&spelling).or_else(|| {
+        entries
+            .get(&spelling.to_lowercase())
+            .filter(|entry| entry.uses_legacy_spelling())
+    })
+}
+
+/// [`output_record`], less a record that may be the one of a file beside `output_root` (Note RL8). `below_export`: the root
+/// lies below its export folder, so a file can be beside it.
+fn own_record<'a>(
+    entries: &'a BTreeMap<String, ManifestEntry>,
+    output_root: &Path,
+    output: &Path,
+    below_export: bool,
+) -> Option<&'a ManifestEntry> {
+    output_record(entries, output_root, output)
+        .filter(|entry| !(below_export && may_name_two(entry)))
 }
 
 /// The last engine whose [`record_path`] kept a file outside the output root as its path was typed.
 const PATH_AS_TYPED_THROUGH: [u32; 3] = [3, 6, u32::MAX];
 
-/// Whether the relative path of `entry`, below `root`, is also what an engine through 3.6 recorded for a file beside
-/// `root`: that path as typed, from the working directory, or a share's or Unix path without its first separators.
-/// `root` is an export folder and the input's own folders from a `textures` on (`discover::root_prefix`), so such a path
-/// starts with the end of the export folder, and with `textures` when that folder was the working directory.
-// shortcut: a copy (Notes NL5, RE) keeps the engine version of the record it came from, so its path reads as an old one,
-// and an export folder reached by another name (a junction, a mapped drive) isn't recognised; record how the path was
-// written if either shows up.
-fn may_name_two(entry: &ManifestEntry, root: &Path) -> bool {
+/// Whether the path of `entry` can be the one an engine through 3.6 recorded for a file beside its output root: that path
+/// as typed, from the working directory, or a share's or Unix path without its first separators. Such a file was put at a
+/// game path below the export folder, so its record has a `textures` folder. What the export folder is called now says
+/// nothing: it can have moved since. A path that is the end of its source's is of a file inside the root.
+// shortcut: a copy (Notes NL5, RE) keeps the engine version of the record it came from, so its path reads as an old one;
+// and an old output root that is now an export folder itself isn't recognised. Record how the path was written if either
+// shows up.
+fn may_name_two(entry: &ManifestEntry) -> bool {
     if record_age(&entry.engine_version, PATH_AS_TYPED_THROUGH) == RecordAge::New {
         return false;
     }
-    let root = normalize_spelling(&absolute_or_same(root).to_string_lossy()).to_lowercase();
-    let root: Vec<&str> = root.split('/').filter(|part| !part.is_empty()).collect();
-    let Some(textures) = root.iter().rposition(|part| *part == "textures") else {
+    let Some((folder, _)) = entry.output.rsplit_once('/') else {
         return false;
     };
-    let output = entry.output.to_lowercase();
-    let output: Vec<&str> = output.split('/').collect();
-    (0..root.len() - 1).any(|from| output.starts_with(&root[from..textures.max(from + 1)]))
+    let source = entry.raw["source"].as_str().map(Path::new);
+    (folder.split('/')).any(|f| f.eq_ignore_ascii_case("textures"))
+        && !source
+            .and_then(Path::parent)
+            .is_some_and(|s| s.ends_with(folder))
 }
 
 /// The record `record_path` stored by its full path, for an `output` outside `root`. Its exact spelling alone counts.
@@ -690,7 +699,7 @@ fn outside_record<'a>(
     (Path::new(&key).is_absolute() && !key.contains('\u{fffd}')).then(|| entries.get(&key))?
 }
 
-/// [`output_record`] for an output `req` plans. One can lie beside the output root and still in the export folder, as
+/// [`own_record`] for an output `req` plans. One can lie beside the output root and still in the export folder, as
 /// the PBR files of a project opened inside `textures` do (Note PX24); its record has the full path.
 pub(crate) fn planned_record<'a>(
     entries: &'a BTreeMap<String, ManifestEntry>,
@@ -698,7 +707,8 @@ pub(crate) fn planned_record<'a>(
     output: &Path,
 ) -> Option<&'a ManifestEntry> {
     let normal = |c| matches!(c, std::path::Component::Normal(_));
-    output_record(entries, &req.output_root, output).or_else(|| {
+    let below_export = req.export_root.is_some();
+    own_record(entries, &req.output_root, output, below_export).or_else(|| {
         let below = output.strip_prefix(req.export_root.as_ref()?).ok()?;
         (below.components().all(normal))
             .then(|| outside_record(entries, &req.output_root, output))?
@@ -715,7 +725,9 @@ pub fn written_subtype(
     root: &Path,
     output: &Path,
 ) -> io::Result<Option<Subtype>> {
-    let Some((st, sha)) = output_record(entries, root, output)
+    // Only `root` is known here, and one below its export folder has a `textures` folder in its path.
+    let below_export = root.iter().any(|f| f.eq_ignore_ascii_case("textures"));
+    let Some((st, sha)) = own_record(entries, root, output, below_export)
         .or_else(|| outside_record(entries, root, output))
         .and_then(|e| Some((e.subtype()?, e.output_sha256.as_deref()?)))
     else {
@@ -1603,8 +1615,8 @@ mod tests {
                 write_manifest(&m, text.as_bytes());
                 let e = m.read().unwrap();
                 let planned = planned_record(&e, &req, output).map(|e| e.output.clone());
-                let any =
-                    output_record(&e, &root, output).or_else(|| outside_record(&e, &root, output));
+                let any = own_record(&e, &root, output, true)
+                    .or_else(|| outside_record(&e, &root, output));
                 assert_eq!(any.map(|e| e.output.clone()), planned, "both lookups agree");
                 planned
             };
@@ -1632,6 +1644,32 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Note RL8: an old record whose path has a `textures` folder is still its own file's where nothing can lie beside the
+    /// output root, and where the path is the end of its source's own.
+    #[test]
+    fn an_old_record_only_its_own_file_can_have_still_owns_it() {
+        let d = tempfile::tempdir().unwrap();
+        let export = d.path().join("textures/out");
+        let mut req = BatchRequest::new(vec![], export.clone(), Target::Cs);
+        let owns = |req: &BatchRequest, source: &str, output: &str| {
+            let line = serde_json::json!({
+                "schema": MANIFEST_SCHEMA, "output": output, "spelling": "exact", "engine_version": "3.6.0",
+                "source": source,
+            });
+            let entry = ManifestEntry::from_value(line, b"").unwrap();
+            let entries = [(output.to_owned(), entry)].into();
+            planned_record(&entries, req, &req.output_root.join(output)).is_some()
+        };
+        let (source, output) = ("E:/a/textures/arch/x.png", "a/textures/pbr/arch/x.dds");
+        assert!(owns(&req, source, output), "a folder of mods");
+        req.output_root = export.join("textures/all");
+        req.export_root = Some(export);
+        assert!(!owns(&req, source, output));
+        let nested = "E:/textures/all/a/b/textures/arch/x.png";
+        assert!(owns(&req, nested, "a/b/textures/arch/x.dds"));
+        assert!(!owns(&req, nested, output));
     }
 
     /// Note PP: `record_path` stores an output outside `root` by its full path, and `written_subtype` finds it there.
