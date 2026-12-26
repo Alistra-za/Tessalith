@@ -87,7 +87,10 @@ pub fn clock_controls(ui: &mut egui::Ui, v: &mut Viewport3d) {
         let (label, hover) = if c.playing {
             ("Pause", "Pause the animation")
         } else {
-            ("Play", "Play the shader and alpha controllers")
+            (
+                "Play",
+                "Play the shader and alpha controllers and the particles",
+            )
         };
         if ui.button(label).on_hover_text(hover).clicked() {
             if c.playing {
@@ -265,7 +268,7 @@ fn look_controls(ui: &mut egui::Ui, v: &mut Viewport3d) {
                 v.set_deferred(on);
             }
             ui.checkbox(&mut v.look.effects, "Effects")
-                .on_hover_text("Smoke, haze, glow and flame shapes, standing still. Particles are never drawn.");
+                .on_hover_text("Particles, and smoke, haze, glow and flame shapes");
             let file = v.hdri_file().map(std::path::Path::to_path_buf);
             let picker = v.picker.clone();
             // A background choice made this frame: a chosen file still decoding then leaves the mode alone (Note IH2).
@@ -458,6 +461,15 @@ fn problems(ui: &mut egui::Ui, v: &mut Viewport3d) {
             }
             for e in r.errors.iter().take(MAX_LISTED) {
                 ui.colored_label(ui.visuals().error_fg_color, format!("Error: {e}"));
+            }
+            // Nothing is drawn and nothing failed: the notes say why (Note KP).
+            let shown = |s: &render3d::ShapeInfo| s.status != ShapeStatus::Hidden;
+            let empty = r.shapes == 0
+                && r.errors.is_empty()
+                && r.compile_errors.is_empty()
+                && !v.shapes.iter().any(shown);
+            for w in r.warnings.iter().filter(|_| empty).take(MAX_LISTED) {
+                ui.colored_label(ui.visuals().warn_fg_color, w);
             }
             // A recompile after a toggle can fail on a loaded mesh; the old look stays, so say why.
             for i in v.shapes.iter().filter(|_| v.is_mesh() || v.nif_view) {

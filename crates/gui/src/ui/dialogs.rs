@@ -15,6 +15,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
     };
     match dialog {
         Dialog::CloseUnsaved => close_unsaved(ctx, model),
+        Dialog::NifUnsaved { why, edit } => nif_unsaved(ctx, model, &why, edit),
         Dialog::OpenUnsaved(root) => open_unsaved(ctx, model, root),
         Dialog::ReloadUnsaved => reload_unsaved(ctx, model),
         Dialog::ExportRunning(action) => export_running(ctx, model, action),
@@ -532,6 +533,32 @@ fn close_unsaved(ctx: &egui::Context, model: &mut AppModel) {
         model.refresh_banner();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     } else if clicked == Some(2) || k.cancel || k.enter {
+        model.dialog = None;
+    }
+}
+
+/// Note KO: Enter and Esc keep the window; only the button loses the edit.
+fn nif_unsaved(ctx: &egui::Context, model: &mut AppModel, why: &str, edit: u64) {
+    let buttons = [
+        ("Close without saving", Role::Destructive, true),
+        ("Keep open", Role::Default, true),
+    ];
+    let (k, clicked) = dialog(
+        ctx,
+        "nif-unsaved",
+        true,
+        420.0,
+        "NIF edit not saved",
+        &buttons,
+        |ui| {
+            ui.label(why);
+        },
+    );
+    if clicked == Some(0) {
+        model.dialog = None;
+        model.lose_nif_edit = Some(edit);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    } else if clicked == Some(1) || k.cancel || k.enter {
         model.dialog = None;
     }
 }

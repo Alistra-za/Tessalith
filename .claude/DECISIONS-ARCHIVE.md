@@ -3902,6 +3902,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RB7, 2026-12-25)
 
 ## Note KJ - NIF command: render (owner, 2026-12-25)
 
+ARCHIVED (wording before the edit; superseded in part by Note KN, 2026-12-25)
+  - Particles, and a shape without a shader, aren't drawn, as in the 3D view: a note names each. Effects are drawn (Note KM).
+
 ARCHIVED (wording before the edit; superseded in part by Note KM, 2026-12-25)
   - A shape without a lighting shader (effects, particles) isn't drawn, as in the 3D view: a note names it.
 
@@ -3916,3 +3919,8 @@ ARCHIVED (wording before the edit; superseded in part by Note RL, 2026-12-25)
 - **RG6 The right path is offered, never written.** `slot_paths::path_hints` finds, for a path that names no output, the one output of the project with that file name; two of them, or a path another mod or an archive has, give nothing. The slot row says where it is written, with **Use {path}** (a link, one undo step). It is a warning there and in Problems (`SLOT-PATH-MISSING`) only with proof: a finished scan of a whole game (its Data folder or archives, with textures) that knows no file at the path, and none in the export folder, nor in a mod folder in it that an export wrote to (`mod_a\textures\…`, from the exports' record). A scan's one loose copy that is no longer on disk is no file.
   - **The scan is one of this session that read everything** (controller, 2026-12-25): its report names no missing mod, no folder or archive it could not open, and no PGPatcher run beside it. A texture in an archive that would not open looks just like one nobody has, and the scan database keeps no record of what a scan missed, so one from an earlier session proves only what is there. A mesh that would not parse hides no texture (`slot_paths::read_everything`; the report's problems have no kinds, so a mesh is told by its game path). Without such a scan, with an export running, or where the disk or the exports' record can't be read, the row has only the plain line.
   - **Looked up again** after each export, plan and scan, and at the click: **Use {path}** checks the stored path, the one candidate and, for the warning, that the file is still missing. When one no longer holds, nothing changes and the warning goes. No file is watched: one put back in Explorer is noticed only then.
+
+## Note KM - Effect shader shapes in the 3D view (owner, 2026-12-25)
+
+ARCHIVED (wording before the edit; superseded in part by Note KN, 2026-12-25)
+- Known limits: particle systems are not drawn; an effect stands still, as its file stores it; `NiBillboardNode` doesn't turn to the camera; in game the middle of a skinned shape comes from its bones' spheres, here from the shape's.
