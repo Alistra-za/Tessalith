@@ -616,14 +616,14 @@ impl eframe::App for SdcApp {
         // Note IL4: while Archives shows, the first dropped `.bsa` file opens there and nothing else opens, whichever
         // view is under it.
         if !dropped.is_empty() {
+            // Review B-04: a modal that owns the window keeps the Create draft; the shell's guard decides.
+            let blocked = crate::ui::drop_blocked(
+                &ctx,
+                &self.model,
+                &self.state.drops,
+                &self.state.slot_cmds,
+            );
             if crate::ui::header::archives_view_active(&ctx) {
-                // Review B-04: a modal that owns the window keeps the Create draft; the shell's guard decides.
-                let blocked = crate::ui::drop_blocked(
-                    &ctx,
-                    &self.model,
-                    &self.state.drops,
-                    &self.state.slot_cmds,
-                );
                 match crate::model::archives::dropped_archive(&dropped) {
                     _ if blocked => {}
                     Some(p) => {
@@ -633,7 +633,7 @@ impl eframe::App for SdcApp {
                     }
                     None => self.archives.drop_folders(&dropped),
                 }
-            } else if crate::ui::header::meshes_view_active(&ctx) {
+            } else if crate::ui::header::meshes_view_active(&ctx) && !blocked {
                 self.model.dropped(&dropped);
             }
         }

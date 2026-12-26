@@ -2181,6 +2181,38 @@ fn drop_paths(h: &mut app_harness::H, paths: &[&std::path::Path]) {
     }
 }
 
+/// Notes FS4, JW2: a dialog owns the window in the Meshes view too: a folder dropped under it opens nothing, and the
+/// dialog stays. Catches a guard that only the other views ask.
+#[test]
+fn a_drop_under_a_dialog_opens_nothing_in_the_meshes_view() {
+    use sdc_gui::model::Dialog;
+    let d = tempfile::tempdir().unwrap();
+    let other = support::mod_folder(&d.path().join("other"));
+    let mut h = app_harness::plain_harness(support::opened(&d.path().join("project")));
+    header::set_meshes_view(&h.ctx, true);
+    app_harness::settle(&mut h, 3);
+    let root = h.state().model.root.clone();
+    assert!(!h.state().model.unsaved(), "premise: no question to ask");
+    h.state_mut().model.dialog = Some(Dialog::About);
+    app_harness::settle(&mut h, 2);
+    drop_paths(&mut h, &[&other]);
+    app_harness::settle(&mut h, 2);
+    assert_eq!(h.state().model.root, root, "under a dialog");
+    assert_eq!(h.state().model.dialog, Some(Dialog::About));
+    h.state_mut().model.dialog = None;
+    // The palette is a modal that is no `Dialog`.
+    palette_search(&mut h, "rock");
+    drop_paths(&mut h, &[&other]);
+    app_harness::settle(&mut h, 2);
+    assert_eq!(h.state().model.root, root, "under the palette");
+    assert!(h.state().model.nav.palette.is_some());
+    h.key_press(Key::Escape);
+    app_harness::settle(&mut h, 3);
+    drop_paths(&mut h, &[&other]);
+    app_harness::settle(&mut h, 2);
+    assert_eq!(h.state().model.root, Some(other), "with nothing open");
+}
+
 type Draft = (
     Option<std::path::PathBuf>,
     String,
