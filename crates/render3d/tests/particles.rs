@@ -595,3 +595,38 @@ fn nonsense_draws_nothing_or_little() {
         assert!(m.positions.len() <= 400);
     }
 }
+
+/// Note KP: heat haze is a lighting shape with the Refraction flag. The note names it, and the view is framed without
+/// it. Fire Refraction alone is an ordinary surface.
+#[test]
+fn heat_haze_is_named_and_not_framed() {
+    let mut b = scenes::heel_tri([0.0, 0.0, 5.0], 0.0);
+    let at = nif::header::Header::parse(&b).unwrap().offsets[2] + 16;
+    assert_eq!(b[at..at + 4], 0x8000_0000u32.to_le_bytes());
+    let mut with = |flags: u32| {
+        b[at..at + 4].copy_from_slice(&flags.to_le_bytes());
+        render3d::parse(&b)
+    };
+    let (haze, wall) = (with(1 << 15), with(1 << 16));
+    assert_eq!(wall.warnings, Vec::<String>::new());
+    let note = "Shoe: not drawn, it only bends what is behind it (heat haze, the Refraction flag)";
+    assert_eq!(haze.warnings, [note]);
+    let cache = tempfile::tempdir().unwrap();
+    let source = render3d::ShaderSource::Bundled;
+    let mut r = render3d::Renderer::with_source(source, cache.path().to_path_buf()).unwrap();
+    assert_eq!(r.load_parsed_sync(&wall, &|_| None).shapes, 1);
+    let framed = r.bounds();
+    let mut both = render3d::ParsedNif {
+        shapes: wall.shapes.clone(),
+        ..Default::default()
+    };
+    let mut wide = haze.shapes[0].clone();
+    wide.id = render3d::ShapeId(99);
+    wide.world = wide.world.map(|row| row.map(|v| v * 10.0));
+    both.shapes.push(wide);
+    r.load_parsed_sync(&both, &|_| None);
+    assert_eq!(r.bounds(), framed);
+    // Alone it still says where the camera goes, for when the flag is switched off.
+    assert_eq!(r.load_parsed_sync(&haze, &|_| None).shapes, 0);
+    assert_eq!(r.bounds(), framed);
+}

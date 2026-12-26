@@ -341,7 +341,7 @@ fn mato_toggle(ui: &mut egui::Ui, s: &mut SetPreview) {
 
 /// Any shape on show has an emissive colour (SLSF1 bit 29): the panel's rows, or the viewport's loaded shapes.
 fn emissive_shown(s: &SetPreview) -> bool {
-    let on = |m: &nif::material::MaterialState| !m.hidden && m.slsf1 & SLSF1_EMISSIVE != 0;
+    let on = |m: &nif::material::MaterialState| m.drawn() && m.slsf1 & SLSF1_EMISSIVE != 0;
     s.rows.iter().any(|r| on(&r.material))
         || s.v3
             .shapes

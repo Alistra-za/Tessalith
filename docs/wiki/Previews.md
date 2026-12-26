@@ -47,5 +47,6 @@ The 3D view renders with Direct3D 11 and the Community Shaders shader files buil
 - **Subsurface Scattering** softens the light on heads and bodies, with Community Shaders' default settings. It is only a few tenths of a millimetre wide, so zoom in on a face to see it.
 - **Particles stand still** until you press **Play** in the NIF editor ([NIF animation](GUI-NIF-Animation.md)). They look like the game's, but not frame for frame, because the game's random numbers aren't known. Ribbon-like trails aren't drawn. In a mesh with clips, such as a spell, you see the clip with the most particles.
 - **Effect shapes stand still** as the mesh stores them.
+- **Heat haze isn't drawn** (a shape with the *Refraction* flag): in game it only bends what is behind it. A note names the shape.
 - **These Community Shaders features are off:** Light Limit Fix, Skylighting, Screen-Space Shadows, Image-Based Lighting, Physical Sky, Wetness, Cloud Shadows, terrain effects, water, fog, Volumetric Shadows.
 - **PBR grass** is drawn with the object PBR shader, so it can look different from in game ([PBR grass](PBR-Landscape.md#pbr-grass)). The exported files aren't affected.

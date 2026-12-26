@@ -14,6 +14,8 @@ pub struct Partition {
     pub triangles: Vec<[u16; 3]>,
     /// SSE `Triangles Copy` (nif.xml 2171): nifly's `trueTriangles`, already in shape vertex indices.
     pub triangles_copy: Vec<[u16; 3]>,
+    /// File offset of its own copy of the vertex description.
+    pub vertex_desc_at: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -138,12 +140,14 @@ pub fn read_skin_partition(h: &Header, b: &[u8], block: usize) -> Result<SkinPar
         }
         c.u8()?; // LOD level
         c.u8()?; // global VB
-        c.u64()?; // per-partition vertex desc
+        let vertex_desc_at = c.pos();
+        c.u64()?;
         let triangles_copy = tris(&mut c, nt)?;
         partitions.push(Partition {
             vertex_map,
             triangles,
             triangles_copy,
+            vertex_desc_at,
         });
     }
     Ok(SkinPartition {
