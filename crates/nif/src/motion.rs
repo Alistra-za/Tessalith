@@ -524,10 +524,15 @@ pub fn clip(h: &Header, b: &[u8], m: &NifModel, sequence: u32) -> Motion {
 pub fn placed(h: &Header, b: &[u8], m: &NifModel) -> BTreeMap<u32, u32> {
     let mut f = File::new(h, b, m);
     let mut out = BTreeMap::new();
+    // Tracks of one name share it, and it can be long: looked up once.
+    let mut asked = HashMap::new();
     for s in &m.sequences {
         for cb in &s.blocks {
             let moves = cb.ctrl_type.as_deref() == Some(b"NiTransformController");
-            let node = cb.node.as_deref().and_then(|n| f.names.get(n).copied());
+            let node = cb.node.as_deref().and_then(|n| {
+                let seen = asked.entry(n.as_ptr());
+                *seen.or_insert_with(|| f.names.get(n).copied())
+            });
             if let Some(node) = node.filter(|_| moves && f.sets_place(cb.interp)) {
                 out.insert(node, s.block);
             }

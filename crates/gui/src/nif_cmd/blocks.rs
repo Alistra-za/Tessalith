@@ -280,7 +280,7 @@ fn note(n: &Note) -> String {
         ),
         Note::NameTwice(name) => twice(name),
         Note::Awaited { name, by } => format!(
-            "block {by} goes by the name {name}, which the file didn't have: a clip there may move the new node"
+            "block {by} goes by the name {name}, which the file didn't have"
         ),
         Note::Behaviour { file, child } => format!(
             "{file} may set the place of {child}, by numbers that would be wrong in the new node"

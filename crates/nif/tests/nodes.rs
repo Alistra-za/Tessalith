@@ -312,7 +312,7 @@ fn a_node_that_a_behaviour_may_move_is_told() {
     let graph = W::default().i32(bged).i32(hkx).u8(0).0;
     n.block("BSBehaviorGraphExtraData", graph);
     let b = n.bytes();
-    let c = added(&b, &new_node("Hinge", "", &[b"Shelf", b"A"]));
+    let c = added(&b, &new_node("Hinge", "", &[b"Shelf", b"#2", b"A"]));
     let (file, child) = ("shelf\\shelf.hkx".into(), "Shelf".into());
     assert_eq!(c.notes, [Note::Behaviour { file, child }]);
     // A shape is no bone, and in a node at 0, 0, 0 the numbers stay right.
