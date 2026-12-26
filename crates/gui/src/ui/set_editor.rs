@@ -398,7 +398,7 @@ fn status_act(ui: &egui::Ui, model: &mut AppModel, v: &SetView, act: Act) {
 /// How the set editor shares the view with the 3D preview panel.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct View {
-    /// The 2D | 3D switch is offered (the app has a 3D preview).
+    /// The Preview button is offered: the app can draw the set on a mesh.
     pub switch: bool,
     /// The 3D panel shows this set: the slot rows are left out, the TruePBR settings stay.
     pub three_d: bool,
@@ -427,7 +427,11 @@ pub fn draw(
         return;
     };
     // Review E4: the first line, in both views, above the scrolling column so it stays in sight.
-    let status = status_line(ui, model, v);
+    let status = if view.switch {
+        super::set_preview::beside_button(ui, model, |ui, model| status_line(ui, model, v))
+    } else {
+        status_line(ui, model, v)
+    };
     let assign_focus = egui::Id::unique(ASSIGN_FOCUS);
     if view.three_d {
         // 3D (AG132): the set's 3D view takes the rest of this pane (`ui::centre`); the TruePBR settings and the skin
@@ -565,14 +569,11 @@ pub fn draw(
     select_or_expand(ui, model, &v.id, select, expand);
 }
 
-/// The 2D | 3D switch, the input name box (the set's one name, C14), the output prefix, the Match row (2D), the output
-/// name and the delete-section warnings, then a separator above the 2D slot rows.
+/// The input name box (the set's one name, C14), the output prefix, the Match row (2D), the output name and the
+/// delete-section warnings, then a separator above the 2D slot rows.
 fn head(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, view: View) {
     let plus = !view.three_d && super::input_name::offers_add(model, v);
     ui.horizontal_wrapped(|ui| {
-        if view.switch {
-            super::set_preview::view_switch(ui, model);
-        }
         // The set's path and its input name box share the row where the width allows (AO5).
         super::input_name::picker(ui, model, v, !view.three_d, plus);
         if view.three_d {

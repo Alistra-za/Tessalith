@@ -1,5 +1,5 @@
-//! The set's 3D view inside the whole Textures view (no GPU, no scan DB). AG78: the 2D | 3D switch swaps the
-//! centre pane in place; there is no side panel, and the 3D image stays inside the centre.
+//! The set's 3D view inside the whole Textures view (no GPU, no scan DB). The Preview button swaps the centre
+//! pane in place; there is no side panel, and the 3D image stays inside the centre.
 use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
@@ -213,7 +213,7 @@ fn scroll_after_selection_change(in_3d: bool) {
     h.run_steps(4);
     assert!(offset(&h) > 0.0);
     let id = if in_3d {
-        h.get_by_label("3D").click_accesskit();
+        h.get_by_label("Preview").click_accesskit();
         h.run_steps(4);
         assert!(h.state().0.settings.set_view_3d);
         "landscape/leaf"
@@ -231,7 +231,7 @@ fn scroll_after_selection_change(in_3d: bool) {
     h.run_steps(4);
     assert_eq!(h.state().0.resolved_selection().view().unwrap().id, id);
     if in_3d {
-        h.get_by_label("2D").click();
+        h.get_by_label("Preview").click();
         h.run_steps(4);
     }
     assert_eq!(
@@ -422,7 +422,7 @@ fn check(w: f32, collapsed: bool) {
         right - left
     );
     // The set editor's header row stays above it; its slot cards are gone.
-    h.get_by_label("2D");
+    h.get_by_label("Preview");
     assert!(h.query_by_label("Diffuse thumbnail").is_none());
 }
 

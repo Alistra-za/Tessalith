@@ -719,6 +719,10 @@ fn centre(ui: &mut egui::Ui, model: &mut AppModel, state: &mut State, three_d: b
     let active = model.resolved_selection();
     match &active.selection {
         Selection::Item(key) => {
+            if model.item(key).is_some() {
+                let line = egui::Layout::right_to_left(egui::Align::Min);
+                ui.with_layout(line, |ui| set_preview::preview_button(ui, model));
+            }
             // ui-rules 3.2 (Note JI7): a bar drawn without hover, so a panel taller than the window says so.
             ui.spacing_mut().scroll = crate::look::thin_scroll();
             let mut area = egui::ScrollArea::vertical()

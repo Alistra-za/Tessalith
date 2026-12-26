@@ -144,7 +144,6 @@ fn masked(view: &ViewState, info: &Info) -> ViewState {
 struct Requests {
     fit: bool,
     one_to_one: bool,
-    close: bool,
 }
 
 pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, state: &mut PreviewUi, gpu: &GpuStatus) {
@@ -160,13 +159,11 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, state: &mut PreviewUi, gpu:
         state.settings_open = ui.ctx().content_rect().width() >= WIDE_WINDOW;
     }
     // A10: the settings start as a strip where they would leave the viewports less than PREVIEW_MIN.
-    let beside = ui.available_width() - SETTINGS_WIDTH;
-    let settings = state.settings_open || beside >= PREVIEW_MIN;
-    // Open settings that leave no room for two panes go under the toolbar and give way to one pane (Note RI1).
-    let narrow = settings && beside < 2.0 * PANE_MIN + GAP;
-    let toolbar_first =
-        narrow.then(|| toolbar_panel(ui, model, &info, view_controls(model, &info, gpu)));
+    let settings = state.settings_open || ui.available_width() - SETTINGS_WIDTH >= PREVIEW_MIN;
+    // Before the settings: it spans the centre, so Preview stands where it does over a set (Note RA12).
+    let requests = toolbar_panel(ui, model, &info, view_controls(model, &info, gpu));
     if settings {
+        // Open settings that leave no room for two panes give way to one (Note RA11).
         let width = SETTINGS_WIDTH.min(ui.available_width() - PANE_MIN);
         super::panel_ids::right(ui, "preview-settings")
             .exact_size(width)
@@ -199,12 +196,6 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, state: &mut PreviewUi, gpu:
                     state.settings_open = true;
                 }
             });
-    }
-    let requests = toolbar_first
-        .unwrap_or_else(|| toolbar_panel(ui, model, &info, view_controls(model, &info, gpu)));
-    if requests.close {
-        model.collapse();
-        return;
     }
     super::panel_ids::bottom(ui, "preview-notes").show(ui, |ui| {
         notes(ui, model, &info, gpu, state.readout.as_deref())
@@ -262,7 +253,13 @@ fn toolbar_panel(
         super::panel_ids::panel_rect(ui.ctx(), "preview-toolbar").map(|r| r.height())
     };
     let before = height(ui);
+    // No margin but the one above the panes: Preview is in the centre's own corner.
+    let frame = egui::Frame::new().inner_margin(egui::Margin {
+        bottom: 2,
+        ..egui::Margin::ZERO
+    });
     let requests = super::panel_ids::top(ui, "preview-toolbar")
+        .frame(frame)
         .show(ui, |ui| toolbar(ui, model, info, controls))
         .inner;
     // The panel clips to last frame's height: a row the toolbar just gained (first draw) shows next frame.
@@ -279,21 +276,8 @@ fn toolbar(
     controls: ViewControls,
 ) -> Requests {
     let mut requests = Requests::default();
-    ui.with_layout(UiLayout::right_to_left(Align::Min), |ui| {
-        if ui
-            .button("✕ Close")
-            .on_hover_text(format!(
-                "Close ({})",
-                super::actions::keys_text("close-preview")
-            ))
-            .clicked()
-        {
-            requests.close = true;
-        }
-        // Top-aligned: centring the wrapped rows in last frame's height never settles once they wrap.
-        ui.with_layout(UiLayout::left_to_right(Align::Min), |ui| {
-            ui.horizontal_wrapped(|ui| toolbar_row(ui, model, info, controls, &mut requests));
-        });
+    super::set_preview::beside_button(ui, model, |ui, model| {
+        ui.horizontal_wrapped(|ui| toolbar_row(ui, model, info, controls, &mut requests));
     });
     requests
 }
@@ -356,7 +340,7 @@ fn view_cluster(
     exposure: bool,
 ) {
     caption_label(ui, "View");
-    // `add_enabled`, not `add_enabled_ui`: a nested scope's first widget never wraps, so it ran under ✕ Close.
+    // `add_enabled`, not `add_enabled_ui`: a nested scope's first widget never wraps, so it would run under Preview.
     let heatmap = egui::Button::selectable(model.view.heatmap, "Heatmap");
     if ui
         .add_enabled(info.heatmap_possible(), heatmap)
@@ -454,10 +438,12 @@ fn mip_control(ui: &mut egui::Ui, view: &mut ViewState, info: &Info) {
     ui.label(format!("mip {} ({w}×{h}{per_face})", view.mip));
     if info.end - info.first > 1 {
         let mut mip = view.mip;
-        // The flow does not wrap a slider, so it takes what is left of the row (at least 40 pt) instead of running
-        // past the panel's edge at the doc-shot width.
-        let room =
-            ui.clip_rect().right() - ui.next_widget_position().x - ui.spacing().item_spacing.x;
+        // The flow does not wrap a slider: it takes what is left of the row, or the next row where that is under 40 pt.
+        let mut room = ui.available_size_before_wrap().x;
+        if room < 40.0 {
+            ui.end_row();
+            room = ui.available_size_before_wrap().x;
+        }
         ui.spacing_mut().slider_width = room.clamp(40.0, 100.0);
         let r = super::name_input(
             ui.add(

@@ -117,9 +117,7 @@ fn without_a_graphics_device_a_set_shows_its_slots() {
     let check = |h: &H, what: &str| {
         assert!(slot_rows(h), "{what}: the slot rows");
         assert!(!mesh_up(h), "{what}: no mesh");
-        for l in ["2D", "3D"] {
-            assert!(h.query_by_label(l).is_none(), "{what}: no {l} switch");
-        }
+        assert!(h.query_by_label("Preview").is_none(), "{what}: no button");
         assert!(!window_open(h), "{what}: no settings window");
     };
     let d = tempfile::tempdir().unwrap();
@@ -919,7 +917,7 @@ fn the_state_is_saved_and_covers_both() {
     assert!(!saved_on(&toml));
     let root = m.root.clone().unwrap();
     let mut h = harness(m, 1400.0);
-    h.get_by_label("3D").click();
+    h.get_by_label("Preview").click();
     rest(&mut h);
     assert_set_on_mesh(&h, ROCK);
     assert!(saved_on(&toml));
@@ -1868,4 +1866,320 @@ fn a_text_field_keeps_its_keys() {
         assert_picture(&h, DIFFUSE);
         assert!(h.state().0.dialog.is_none(), "{key:?}");
     }
+}
+
+// ---- the button ----
+
+/// The Preview buttons in the centre.
+fn preview_buttons(h: &H) -> Vec<Node<'_>> {
+    let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+    h.query_all_by_role_and_label(Role::Button, "Preview")
+        .filter(|n| centre.contains(n.rect().center()))
+        .collect()
+}
+
+/// The one Preview button: whether it is on, and its rect.
+#[track_caller]
+fn preview_button(h: &H) -> (bool, egui::Rect) {
+    let all = preview_buttons(h);
+    assert_eq!(all.len(), 1, "one Preview button");
+    let on = all[0].accesskit_node().toggled().expect("a toggle");
+    (on == egui::accesskit::Toggled::True, all[0].rect())
+}
+
+/// The controls of the centre, each with its whole rect and the part of it that takes a click.
+fn centre_controls(h: &H) -> Vec<(String, egui::Rect, egui::Rect)> {
+    let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+    let hit: Vec<_> = h.ctx.viewport(|v| {
+        let all = v.prev_pass.widgets.layers().flat_map(|(_, ws)| ws);
+        all.map(|w| (w.rect, w.interact_rect)).collect()
+    });
+    let roles = [
+        Role::Button,
+        Role::CheckBox,
+        Role::ComboBox,
+        Role::Link,
+        Role::RadioButton,
+        Role::Slider,
+        Role::SpinButton,
+        Role::TextInput,
+    ];
+    let mut out = vec![];
+    for n in roles.iter().flat_map(|r| h.query_all_by_role(*r)) {
+        let r = n.rect();
+        if centre.contains(r.center()) {
+            let name = n.accesskit_node().label().unwrap_or_default();
+            let part = hit.iter().find(|(w, _)| *w == r);
+            out.push((name, r, part.map_or(egui::Rect::NOTHING, |w| w.1)));
+        }
+    }
+    out
+}
+
+/// The control named `name` is whole, inside the centre and under no other.
+#[track_caller]
+fn assert_free(h: &H, name: &str, what: &str) {
+    let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+    let all = centre_controls(h);
+    let at = all.iter().position(|c| c.0 == name);
+    let at = at.unwrap_or_else(|| panic!("{what}: no {name}"));
+    let (_, r, part) = &all[at];
+    assert!(centre.contains_rect(*r), "{what}: {r:?} in {centre:?}");
+    assert_eq!(part, r, "{what}: {name} is cut or covered");
+    for (i, (other, q, _)) in all.iter().enumerate() {
+        let over = r.intersect(*q);
+        assert!(
+            i == at || over.width() <= 0.5 || over.height() <= 0.5,
+            "{what}: {name} {r:?} overlaps {other} {q:?}"
+        );
+    }
+}
+
+/// In the centre's corner, at one place whatever the centre shows, so a second press takes the first one back.
+#[test]
+fn the_button_is_top_right_in_all_four_views() {
+    for w in [960.0, 1100.0, 1280.0, 1600.0] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = harness(on_mesh(d.path(), false), w);
+        let mut place = None;
+        for (texture, on) in [(false, false), (false, true), (true, false), (true, true)] {
+            let what = format!("{w}, texture {texture}, on {on}");
+            let m = &mut h.state_mut().0;
+            if texture {
+                m.select_item(DIFFUSE);
+            } else {
+                select(m, ROCK);
+            }
+            m.set_preview_on(on);
+            rest(&mut h);
+            match (texture, on) {
+                (false, false) => assert!(slot_rows(&h) && !mesh_up(&h), "{what}"),
+                (false, true) => assert_set_on_mesh(&h, ROCK),
+                (true, false) => assert_settings_only(&h, DIFFUSE),
+                (true, true) => {
+                    assert_picture(&h, DIFFUSE);
+                    // The strip under 1280 px, else the open settings, which the toolbar spans too.
+                    let strip = h.query_by_label("Preview settings").is_some();
+                    assert_eq!(strip, w < 1280.0, "{what}");
+                }
+            }
+            let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+            let (shown, r) = preview_button(&h);
+            assert_eq!(shown, on, "{what}");
+            // The centre has a margin of 8 px.
+            let gap = centre.right_top() - r.right_top();
+            assert!(
+                (gap.x - 8.0).abs() < 0.5 && (gap.y + 8.0).abs() < 0.5,
+                "{what}: {r:?} in the corner of {centre:?}"
+            );
+            assert_eq!(*place.get_or_insert(r), r, "{what}: it stands still");
+            assert_free(&h, "Preview", &what);
+            click_at(&mut h, r.center());
+            assert_eq!(h.state().0.settings.set_view_3d, !on, "{what}: a click");
+            assert_eq!(preview_button(&h).0, !on, "{what}: and it says so");
+        }
+    }
+}
+
+/// The keyboard focus stays on the button while it swaps what the centre shows.
+#[test]
+fn the_button_keeps_the_focus() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(on_mesh(d.path(), false), 1400.0);
+    for texture in [false, true] {
+        if texture {
+            h.state_mut().0.select_item(DIFFUSE);
+            rest(&mut h);
+        }
+        preview_buttons(&h)[0].focus();
+        h.run_steps(2);
+        for on in [false, true] {
+            press(&mut h, egui::Modifiers::NONE, egui::Key::Space);
+            assert_eq!(h.state().0.settings.set_view_3d, on, "texture {texture}");
+            assert!(preview_buttons(&h)[0].is_focused(), "texture {texture}");
+        }
+    }
+}
+
+#[test]
+fn no_button_on_a_set_without_a_graphics_device() {
+    for on in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = on_mesh(d.path(), false);
+        m.settings.set_view_3d = on;
+        m.gpu_available = false;
+        let h = harness(m, 1400.0);
+        assert!(slot_rows(&h) && !mesh_up(&h), "saved {on}");
+        assert!(preview_buttons(&h).is_empty(), "saved {on}");
+    }
+}
+
+/// It is there for one set or texture of the plan alone.
+#[test]
+fn no_button_without_one_selected_entry() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(on_mesh(d.path(), false), 1400.0);
+    assert_eq!(preview_buttons(&h).len(), 1, "premise: a set");
+    type Show = fn(&mut AppModel);
+    let shows: [(&str, Show); 4] = [
+        ("nothing", |m| m.clear_selection()),
+        ("several textures", |m| m.select_all_visible()),
+        ("a set that is gone", |m| {
+            m.selection = Selection::SetId("landscape/gone".into())
+        }),
+        ("a texture that is gone", |m| {
+            m.selection = Selection::Item("landscape/gone.png".into())
+        }),
+    ];
+    for on in [false, true] {
+        for (what, show) in shows {
+            let m = &mut h.state_mut().0;
+            m.set_preview_on(on);
+            show(m);
+            rest(&mut h);
+            assert!(preview_buttons(&h).is_empty(), "{what}, on {on}");
+        }
+    }
+}
+
+/// Four reasons, the longest wider than half the room: the three shown wrap beside the button. In the smallest window, where
+/// they take two lines at most, "+N more" and the button are still there.
+#[test]
+fn long_reasons_wrap_beside_the_button() {
+    use engine::codes::{Code, Warning};
+    for (w, height) in [(1100.0, 900.0), (960.0, 600.0)] {
+        for on in [false, true] {
+            let what = format!("{w}x{height}, on {on}");
+            let d = tempfile::tempdir().unwrap();
+            let mut m = on_mesh(d.path(), false);
+            m.settings.set_view_3d = on;
+            for i in m.items.iter_mut() {
+                i.warnings.clear();
+                if i.key == DIFFUSE {
+                    i.warnings = vec![
+                        Warning::new(Code::LossReencode, "again"),
+                        Warning::new(Code::TagContentMismatch, "tag"),
+                        Warning::new(Code::InNonfinite, "nan"),
+                        Warning::new(Code::LossAlphaData, "alpha"),
+                    ];
+                }
+            }
+            m.invalidate_views();
+            if height < 700.0 {
+                // The open bottom panel makes the centre short.
+                m.open_problems(None);
+            }
+            let mut h = harness(m, w);
+            h.set_size(egui::vec2(w, height));
+            rest(&mut h);
+            let reasons: Vec<egui::Rect> = h
+                .query_all_by_label_contains("— go to the fix")
+                .map(|n| n.rect())
+                .collect();
+            let (_, button) = preview_button(&h);
+            if height > 700.0 {
+                assert_eq!(reasons.len(), 3, "{what}");
+                let lines = reasons.iter().filter(|r| r.top() > button.bottom());
+                assert!(lines.count() > 0, "{what}: premise: they wrap");
+            } else {
+                assert!(!reasons.is_empty(), "{what}");
+                let more = h.get_by_label_contains(" more in Problems").rect();
+                assert!(more.bottom() <= button.top() + 48.0, "{what}: {more:?}");
+                assert!(more.right() <= button.left(), "{what}: {more:?}");
+            }
+            for r in &reasons {
+                assert!(r.right() <= button.left(), "{what}: {r:?} by {button:?}");
+            }
+            assert_free(&h, "Preview", &what);
+        }
+    }
+}
+
+#[test]
+fn double_click_enter_and_space_on_a_tile_turn_it_on() {
+    for key in [None, Some(egui::Key::Enter), Some(egui::Key::Space)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = on_tile(d.path(), false, DIFFUSE);
+        assert!(!preview_button(&h).0, "premise: off");
+        match key {
+            Some(key) => press(&mut h, egui::Modifiers::NONE, key),
+            None => {
+                for _ in 0..2 {
+                    tile(&h, DIFFUSE).click();
+                }
+                rest(&mut h);
+            }
+        }
+        assert_picture(&h, DIFFUSE);
+        assert!(preview_button(&h).0, "{key:?}");
+    }
+}
+
+/// A look over several textures (Note RH5) is a picture too: the button is on, whatever is saved, and a click goes back
+/// to the bulk panel, as Esc does.
+#[test]
+fn the_button_ends_a_look_over_several_textures() {
+    for on in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, toml) = saving(d.path());
+        m.set_preview_on(on);
+        let mut h = harness(m, 1400.0);
+        click_tile(&mut h, DIFFUSE);
+        tile(&h, LEAF_PNG).click_modifiers(CTRL);
+        rest(&mut h);
+        press(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+        assert!(picture_up(&h), "premise: a look, saved {on}");
+        let (shown, r) = preview_button(&h);
+        assert!(shown, "saved {on}");
+        click_at(&mut h, r.center());
+        assert!(!picture_up(&h), "saved {on}");
+        assert_eq!(h.state().0.selected_items(), [DIFFUSE, LEAF_PNG]);
+        assert!(h.query_by_label("2 textures selected").is_some());
+        assert_eq!(saved_on(&toml), on);
+    }
+}
+
+/// What is being typed beside the picture is written before the click takes the field away, also when the press and the
+/// release come in one frame, and no frame shows half a picture.
+#[test]
+fn a_click_on_the_button_keeps_what_is_being_typed() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = on_mesh(d.path(), false);
+    m.set_alpha(LEAF_PNG, engine::config::AlphaPolicy::Cutout);
+    idle(&mut m);
+    m.select_item(LEAF_PNG);
+    open_texture_groups(&mut m);
+    let mut h = harness(m, 1600.0);
+    assert_picture(&h, LEAF_PNG);
+    let threshold = |h: &H| {
+        let p = h.state().0.project.as_ref().unwrap();
+        p.effective_value(LEAF_PNG, "alpha.threshold")
+    };
+    assert_ne!(threshold(&h), Some(json!(77)), "premise");
+    let strip = panel(&h.ctx, "preview-settings");
+    let field = h
+        .query_all_by_role(Role::SpinButton)
+        .find(|n| strip.contains(n.rect().center()))
+        .expect("the threshold's number");
+    field.focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("77".into()));
+    h.run_steps(2);
+    let at = preview_button(&h).1.center();
+    h.hover_at(at);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.input_mut().events.push(button(at, pressed));
+    }
+    h.step();
+    assert!(
+        h.query_by_label("Encoded").is_some() || !picture_up(&h),
+        "a whole picture or none"
+    );
+    h.run_steps(2);
+    idle(&mut h.state_mut().0);
+    rest(&mut h);
+    assert_settings_only(&h, LEAF_PNG);
+    assert_eq!(threshold(&h), Some(json!(77)));
 }

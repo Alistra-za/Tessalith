@@ -1,5 +1,5 @@
 //! GUI tweaks (spec `2026-10-14-sdc-gui-tweaks-design.md`): the input name picker's model, delete sections and their
-//! JSON, delete hits, the column checkboxes and arrows, the 2D | 3D switch and the TruePBR JSON editor window.
+//! JSON, delete hits, the column checkboxes and arrows, the Preview button and the TruePBR JSON editor window.
 use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
@@ -472,7 +472,7 @@ fn the_collapse_arrows_have_names() {
 }
 
 #[test]
-fn the_2d_3d_switch_swaps_the_slot_cards_for_the_preview_and_keeps_the_truepbr_settings() {
+fn the_preview_button_swaps_the_slot_cards_for_the_mesh_and_keeps_the_truepbr_settings() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened_plain(d.path());
     let key = rock_key(&m);
@@ -482,7 +482,7 @@ fn the_2d_3d_switch_swaps_the_slot_cards_for_the_preview_and_keeps_the_truepbr_s
     h.get_by_label("Diffuse thumbnail");
     widget(&h, egui::accesskit::Role::SpinButton, "Specular level");
     assert!(h.query_by_label(FRAME_LABEL).is_none());
-    h.get_by_label("3D").click();
+    h.get_by_label("Preview").click();
     h.run();
     assert!(h.state().0.settings.set_view_3d);
     // The 3D view (no poll in this harness, so it may still be preparing).
@@ -493,7 +493,7 @@ fn the_2d_3d_switch_swaps_the_slot_cards_for_the_preview_and_keeps_the_truepbr_s
     h.get_by_label(SETTINGS_BUTTON).click();
     h.run();
     widget(&h, egui::accesskit::Role::SpinButton, "Specular level");
-    h.query_all_by_label("2D").next().unwrap().click();
+    h.get_by_label("Preview").click();
     h.run();
     assert!(!h.state().0.settings.set_view_3d);
     h.get_by_label("Diffuse thumbnail");

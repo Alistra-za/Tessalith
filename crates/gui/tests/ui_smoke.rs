@@ -977,17 +977,23 @@ fn assert_toolbar_layout(h: &Harness<'static, AppModel>, extra: &[&str]) {
             w[1].1
         );
     }
-    // ✕ Close stays on the right of the first row.
-    let close = toolbar_node(h, "✕ Close", false);
+    // The toolbar is as wide as the centre, less its margin of 8 px, and Preview is at the right of its first row.
+    let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap().shrink(8.0);
+    assert!(
+        (bar.left() - centre.left()).abs() < 0.5 && (bar.right() - centre.right()).abs() < 0.5,
+        "the toolbar {bar:?} in {centre:?}"
+    );
+    let preview = toolbar_node(h, "Preview", false);
+    assert!((preview.right() - bar.right()).abs() < 0.5, "{preview:?}");
     let first = rects[0].1;
     assert!(
-        close.y_range().contains(first.center().y),
-        "Close {close:?}"
+        preview.y_range().contains(first.center().y),
+        "Preview {preview:?}"
     );
     for (l, r) in &rects {
         assert!(
-            r.max.x <= close.min.x || r.min.y > close.max.y,
-            "{l} {r:?} under Close {close:?}"
+            r.max.x <= preview.min.x || r.min.y > preview.max.y,
+            "{l} {r:?} under Preview {preview:?}"
         );
     }
     // Every control lies inside the toolbar panel and is not clipped by it (skill §10.2-10.3). The finished pass is
@@ -1000,7 +1006,7 @@ fn assert_toolbar_layout(h: &Harness<'static, AppModel>, extra: &[&str]) {
             .map(|w| (w.rect, w.interact_rect))
             .collect()
     });
-    for (l, r) in rects.iter().chain([("✕ Close", close)].iter()) {
+    for (l, r) in rects.iter().chain([("Preview", preview)].iter()) {
         assert!(
             bar.contains_rect(*r),
             "{l} {r:?} outside the toolbar {bar:?}"
@@ -1020,7 +1026,7 @@ fn the_toolbar_groups_channels_view_and_encode() {
     assert_toolbar_layout(&h, &[]);
 }
 
-/// The toolbar sits inside the preview and never under ✕ Close, at 1100, 1280 and 1600 px.
+/// The toolbar sits inside the preview and never under Preview, at 1100, 1280 and 1600 px.
 #[test]
 fn the_toolbar_pin_holds_at_three_widths() {
     for width in [1100.0, 1280.0, 1600.0] {
@@ -1051,12 +1057,12 @@ fn at_1200x800_the_preview_keeps_its_width_and_the_toolbar_fits() {
     let settled = toolbar_rect(&h);
     h.run_steps(5);
     assert_eq!(toolbar_rect(&h), settled);
-    // The toolbar spans the viewport's width (the settings or their strip are drawn first, on the right).
-    let bar = toolbar_rect(&h);
+    // The viewports get what the strip leaves of the toolbar's width.
+    let strip = support::panel(&h.ctx, "preview-settings-strip");
+    let width = strip.left() - toolbar_rect(&h).left();
     assert!(
-        bar.width() >= sdc_gui::ui::preview::PREVIEW_MIN,
-        "viewport {} < {}",
-        bar.width(),
+        width >= sdc_gui::ui::preview::PREVIEW_MIN,
+        "viewport {width} < {}",
         sdc_gui::ui::preview::PREVIEW_MIN
     );
     h.get_by_label("Preview settings");
@@ -1200,7 +1206,7 @@ fn preview_settings_open_at_1280() {
 }
 
 /// I2 (shots 15, 28): settings wider than the panel moved its left edge in, so the toolbar and viewports drew over its
-/// left strip. The centre ends at the panel's left edge, and the group headings start inside the panel.
+/// left strip. The picture ends at the panel's left edge, the toolbar above both, and the group headings start inside the panel.
 #[test]
 fn the_preview_settings_panel_is_never_drawn_under_the_toolbar() {
     for key in ["landscape/rock01_rmaos", "landscape/rock01_normal.png"] {
@@ -1221,14 +1227,19 @@ fn the_preview_settings_panel_is_never_drawn_under_the_toolbar() {
         let panel = support::panel(&h.ctx, "preview-settings");
         let bar = toolbar_rect(&h);
         assert!(
-            bar.right() <= panel.left() + 0.5,
+            bar.bottom() <= panel.top() + 0.5,
             "{key}: the toolbar {bar:?} runs under the settings {panel:?}"
+        );
+        let notes = support::panel(&h.ctx, "preview-notes");
+        assert!(
+            notes.right() <= panel.left() + 0.5,
+            "{key}: the picture's side {notes:?} runs under the settings {panel:?}"
         );
         assert!(
             panel.right() <= h.ctx.content_rect().right(),
             "{key}: the settings {panel:?} run off the window"
         );
-        // The toolbar beside the open settings is narrower, and nothing in it runs under ✕ Close.
+        // The toolbar is above the open settings too, and nothing in it runs under Preview.
         assert_toolbar_layout(&h, &[]);
         // The panel is the rightmost thing with these labels; its stored rect is where egui moved it.
         for g in ["Alpha", "Mipmaps", "Compression"] {
@@ -1531,15 +1542,14 @@ fn a_stale_pending_member_click_does_not_replace_a_set_opened_later() {
 }
 
 #[test]
-fn the_preview_has_a_close_button_that_collapses_it() {
+fn the_preview_button_closes_the_picture() {
     let d = tempfile::tempdir().unwrap();
     let mut model = opened(d.path());
     model.expand("landscape/rock01_rmaos");
     assert!(model.wait_idle(std::time::Duration::from_secs(60)));
     let mut h = harness(model);
     h.run();
-    h.get_by_label("✕ Close");
-    press(&mut h, "✕ Close");
+    press(&mut h, "Preview");
     assert!(h.state().expanded.is_none());
 }
 

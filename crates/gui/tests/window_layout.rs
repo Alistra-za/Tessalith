@@ -83,7 +83,10 @@ fn a_missing_or_old_file_gives_todays_defaults() {
     let (s, err) = load_text("live_encode = true\nset_view_3d = true\n");
     assert_eq!(err, None);
     assert_eq!(s.layout, LayoutSettings::default());
-    assert!(s.set_view_3d, "the 2D | 3D switch is kept (AB4)");
+    assert!(
+        s.set_view_3d,
+        "the state of the Preview button is kept (RA7)"
+    );
     assert_eq!(s.layout.window, None);
     let w = initial_window(&s.layout, &[(rect(0.0, 0.0, 1920.0, 1080.0), Some(1.0))]);
     assert_eq!((w.size, w.pos, w.maximized), (DEFAULT_SIZE, None, false));

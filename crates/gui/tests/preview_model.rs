@@ -955,13 +955,13 @@ fn preview_offers_side_by_side_heatmap_lens_tile_and_exposure_only() {
         "Heatmap",
         "Lens",
         "Live encode",
+        "Preview",
         "R",
         "RGBA",
         "Tile 3×3",
         "UNORM",
         "sRGB",
         "α-mask",
-        "✕ Close",
     ];
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());

@@ -1,6 +1,6 @@
 //! The set preview (P1-A, spec §2.3): the set's 3D view, in the centre pane under the set editor's header row while
-//! the 2D | 3D switch is on 3D (AG78). Draws `SetPreview`; the frame, the CS toggle and the problem lists are the shared
-//! `ui::viewport3d::show`. No logic beyond mapping input to model calls.
+//! Preview is on (Note RA), and the Preview button itself. Draws `SetPreview`; the frame, the CS toggle and the problem
+//! lists are the shared `ui::viewport3d::show`. No logic beyond mapping input to model calls.
 use crate::look::Combo036 as _;
 use crate::model::set_preview::{
     badge_text, builtin_name, cap_text, count_text, Candidates, EncState, MeshChoice, Outcome,
@@ -50,24 +50,55 @@ pub(super) fn cards_on_mesh(m: &AppModel, s: &SetPreview) -> bool {
     s.can_draw(m) && m.settings.set_view_3d
 }
 
-/// The 2D | 3D switch of a set: the slot cards, or this 3D preview. The TruePBR settings show in both.
-pub fn view_switch(ui: &mut egui::Ui, m: &mut AppModel) {
-    let mut three_d = m.settings.set_view_3d;
-    if ui
-        .selectable_label(!three_d, "2D")
-        .on_hover_text("Show the set's slot rows")
-        .clicked()
-    {
-        three_d = false;
+/// The Preview button (Note RA12): a set on its mesh or its slot rows, a texture's picture or its settings alone. It is
+/// on over any picture: one opened over several selected textures leaves the saved state off.
+pub(super) fn preview_button(ui: &mut egui::Ui, m: &mut AppModel) {
+    let on = m.settings.set_view_3d || m.expanded.is_some();
+    // One id wherever it stands, so it keeps the keyboard focus through its own click.
+    let one_id = egui::UiBuilder::new().scope_id(egui::Id::unique("preview-button"));
+    let r = ui
+        .scope_builder(one_id, |ui| {
+            ui.add(egui::Button::selectable(on, "Preview").frame_when_inactive(true))
+        })
+        .inner
+        .on_hover_text(if on {
+            "Turn the preview off"
+        } else {
+            "Show the set on its mesh, or the texture beside its encoded result"
+        });
+    super::blur_on_press(ui, r.rect);
+    if r.clicked() {
+        // Always the next frame, so this one is drawn whole and a focused field in it commits first (Note FC8).
+        if !r.has_focus() {
+            ui.memory_mut(|mem| mem.stop_text_input());
+        }
+        m.after_commit.push(Box::new(move |m| {
+            if on {
+                m.collapse();
+            } else {
+                m.set_preview_on(true);
+            }
+        }));
+        ui.ctx().request_repaint();
     }
-    if ui
-        .selectable_label(three_d, "3D")
-        .on_hover_text("Show the set on a mesh in 3D")
-        .clicked()
-    {
-        three_d = true;
-    }
-    m.set_preview_on(three_d);
+}
+
+/// `add` with the Preview button at the right end of its first row. The button is laid out first: what `add` draws wraps
+/// in the room it leaves.
+pub(super) fn beside_button<R>(
+    ui: &mut egui::Ui,
+    m: &mut AppModel,
+    add: impl FnOnce(&mut egui::Ui, &mut AppModel) -> R,
+) -> R {
+    // Top-aligned, both: centring wrapped rows in last frame's height never settles.
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        preview_button(ui, m);
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+            add(ui, m)
+        })
+        .inner
+    })
+    .inner
 }
 
 pub fn draw(ui: &mut egui::Ui, m: &mut AppModel, s: &mut SetPreview) {
@@ -549,8 +580,8 @@ pub fn settings_toggle(ui: &mut egui::Ui, m: &mut AppModel) {
 }
 
 /// AG132: the 3D view's settings in a movable, resizable window: the own settings of the picture picked on the set's card
-/// (Note RA3), then the set's TruePBR settings (coat group, NiAlphaProperty and the rest) and,
-/// for an Advanced skin set, the skin card. It follows the selection; a selection with none of them closes it. Nothing shows while the switch is on 2D.
+/// (Note RA3), then the set's TruePBR settings (coat group, NiAlphaProperty and the rest) and, for an Advanced skin set,
+/// the skin card. It follows the selection; a selection with none of them closes it. Nothing shows while Preview is off.
 pub fn settings_window(ctx: &egui::Context, m: &mut AppModel, three_d: bool) {
     if !three_d || !m.settings.set_settings_open {
         return;
