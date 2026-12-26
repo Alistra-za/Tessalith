@@ -2910,9 +2910,18 @@ fn press_pack(h: &mut app_harness::H, dest: &std::path::Path, name: &str) {
 /// The state of a clicked pack once it has finished.
 fn pack_done(h: &mut app_harness::H) -> Result<(), String> {
     use sdc_gui::model::PackState;
-    step_until(h, "the pack", |a| {
-        matches!(a.model.pack_state(), PackState::Done(_))
+    step_until(h, "the pack or its question", |a| {
+        !a.model.pack.running() && !matches!(a.model.pack_state(), PackState::Editing)
     });
+    if matches!(h.state().model.pack_state(), PackState::Asking(_)) {
+        h.run_steps(1);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Replace 1 archive")
+            .click();
+        h.run_steps(1);
+        step_until(h, "the pack", |a| {
+            matches!(a.model.pack_state(), PackState::Done(_))
+        });
+    }
     match h.state().model.pack_state() {
         PackState::Done(Ok(_)) => Ok(()),
         other => Err(format!("{other:?}")),
