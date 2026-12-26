@@ -325,7 +325,7 @@ pub fn same(source: &[Tri], read: &[MeshTriangle], order: &[u32]) -> Result<usiz
         for (a, b) in a.iter().zip(b) {
             let by = (a - b).abs();
             // Half a step, and what the numbers of a NIF round.
-            if !(by <= 0.0006 + b.abs() * f32::EPSILON) {
+            if by.is_nan() || by > 0.0006 + b.abs() * f32::EPSILON {
                 return Err(Fault::Moved { key: t.key, by });
             }
         }
@@ -342,7 +342,8 @@ pub fn same(source: &[Tri], read: &[MeshTriangle], order: &[u32]) -> Result<usiz
         let long = sides.into_iter().fold(0.0, f64::max);
         let n = normal(c);
         // Its smallest height; the steps flatten nothing above 0.00173.
-        if !(dot(n, n).sqrt() <= 0.002 * long) {
+        let flat = dot(n, n).sqrt() <= 0.002 * long;
+        if !flat {
             return Err(Fault::Lost(i));
         }
         dropped += 1;
@@ -511,12 +512,13 @@ mod tests {
         let (b, r, _) = good(&all);
         let without = |n: usize| {
             let (mut r, mut o) = (r.clone(), b.order.clone());
-            (r.remove(n), o.remove(n));
+            r.remove(n);
+            o.remove(n);
             same(&all, &r, &o)
         };
         // One that is there twice is needed twice.
-        for n in 0..3 {
-            assert_eq!(without(n), Err(Fault::Lost(b.order[n] as usize)));
+        for (n, i) in b.order.iter().enumerate() {
+            assert_eq!(without(n), Err(Fault::Lost(*i as usize)));
         }
         let change = |f: &dyn Fn(&mut MeshTriangle)| {
             let mut r = r.clone();

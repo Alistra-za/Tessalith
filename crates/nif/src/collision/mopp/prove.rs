@@ -180,8 +180,8 @@ impl Walk<'_> {
                 0x01..=0x04 => {
                     let by = f64::from(1u32 << byte);
                     frame.scale *= by;
-                    for i in 0..3 {
-                        frame.from[i] = (frame.from[i] + small(i + 1)) * by;
+                    for (i, from) in frame.from.iter_mut().enumerate() {
+                        *from = (*from + small(i + 1)) * by;
                     }
                     if frame.scale > MOST_SCALE {
                         return Err(Fault::Scale { at });

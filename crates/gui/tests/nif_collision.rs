@@ -213,7 +213,15 @@ fn a_mesh_is_made_of_the_triangles_themselves() {
     let out = d.path().join("npz");
     let cancel = engine::api::CancelToken::default();
     let none = Lookup::default();
-    export(&[b.clone()], false, &none, &to(&out), &cancel, &mut |_| ()).unwrap();
+    export(
+        std::slice::from_ref(&b),
+        false,
+        &none,
+        &to(&out),
+        &cancel,
+        &mut |_| (),
+    )
+    .unwrap();
     let mut req = ask("", "static", &all, &["WOOD", "cylinder_2=Cloth"]);
     req.from = Some(out.join("bench.npz"));
     let n = run(&b, &req);
