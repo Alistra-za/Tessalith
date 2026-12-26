@@ -4486,7 +4486,7 @@ impl Engine {
                 // flip back and forth, as a wrap edge can lift a stray low column to constant 255); loop until stable
                 // if a real set needs it. At the limit the fill is analysed once more under the final job's profile
                 // and paired with that job: the kept analysis always comes from the edges the job exports with.
-                let hints = crate::checks::hints_for(split.suffix.as_deref(), cache.checks);
+                let hints = hints_of(&ctx, f, &split);
                 let hair_flow = c.fill.two_channel();
                 let filled = |prof: &crate::config::Profile| -> Result<_, PlanFailure> {
                     let key = fill_cache_key(&c.target, old.source, &c.fill, prof);
