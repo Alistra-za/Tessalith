@@ -349,10 +349,21 @@ impl Text {
         hint: &str,
     ) {
         let rows = Vec::from_iter(rows);
+        self.rows(max, how, &format!("{title} ({}):", rows.len()), &rows, hint);
+    }
+
+    /// `list` of sets, each with a row for each file it lacks.
+    fn sets(&mut self, title: &str, rows: &[(String, String)]) {
+        let head = format!("{title} ({}):", count_sets(rows));
+        let rows = Vec::from_iter(rows.iter().map(|(set, why)| format!("{set}: {why}")));
+        self.rows(self.max, "", &head, &rows, "");
+    }
+
+    fn rows(&mut self, max: usize, how: &str, head: &str, rows: &[String], hint: &str) {
         if rows.is_empty() {
             return;
         }
-        self.line(&format!("{title} ({}):", rows.len()));
+        self.line(head);
         for row in rows.iter().take(max) {
             self.line(&format!("  {}", row.replace('\n', "\n    ")));
         }
@@ -364,6 +375,10 @@ impl Text {
         }
         self.line("");
     }
+}
+
+fn count_sets(rows: &[(String, String)]) -> usize {
+    BTreeSet::from_iter(rows.iter().map(|(set, _)| set)).len()
 }
 
 /// What the user reads. `summary` had the events of the run; with `--verbose` they were printed as they came.
@@ -417,23 +432,20 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
     json_files(&mut t, a, r, hint);
 
     let (lost, chosen): (Vec<_>, Vec<_>) = r.omissions.iter().partition(|o| o.failure);
-    let row = |o: &Omission| format!("{}: {}: {}", o.set, kind_name(o.kind), o.why);
-    t.list("Sets left out", lost.into_iter().map(row), "");
+    let row = |o: &Omission| (o.set.clone(), format!("{}: {}", kind_name(o.kind), o.why));
+    t.sets("Sets left out", &Vec::from_iter(lost.into_iter().map(row)));
+    let mut chosen = Vec::from_iter(chosen.into_iter().map(row));
     // A dry run has them in its entries instead.
-    let entry = |e: &EntryPreview| {
-        let why = e.why.as_deref().unwrap_or_default();
-        format!("{}: {}: {why}", e.set, kind_name(FileKind::PgPatcher))
-    };
     let entries = r.entries.iter().filter(|e| e.entry.is_none() && !e.failed);
-    let chosen: Vec<_> = chosen
-        .into_iter()
-        .map(row)
-        .chain(entries.map(entry))
-        .collect();
+    chosen.extend(entries.map(|e| {
+        let why = e.why.as_deref().unwrap_or_default();
+        let kind = kind_name(FileKind::PgPatcher);
+        (e.set.clone(), format!("{kind}: {why}"))
+    }));
     if a.verbose {
-        t.list("Sets left out on purpose", chosen, "");
+        t.sets("Sets left out on purpose", &chosen);
     } else if !chosen.is_empty() {
-        let n = chosen.len();
+        let n = count_sets(&chosen);
         t.line(&format!(
             "Sets left out on purpose: {n} (--verbose lists them)\n"
         ));
@@ -476,8 +488,7 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
         "",
     );
     t.list("Mesh edits that are not exported", paths(&r.nif_drafts), "");
-    let more = notes(a, r, &t.t);
-    t.list("Notes", more, "");
+    t.list("Notes", notes(a, r), "");
     // Without a look at the project nothing is known of its scan.
     if ran || planned || !r.blocks.is_empty() || !r.questions.is_empty() {
         t.line(&match &r.scan {
@@ -734,41 +745,70 @@ fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str) {
     t.line(&format!("Plan: {count}{entries}\n"));
 }
 
-/// The lines about the plan and the notes, but those that `shown` or a count of it says already. With `--verbose` all.
-fn notes(a: &ExportArgs, r: &ExportResult, shown: &str) -> Vec<String> {
-    let mut all: Vec<String> = match &r.run {
-        RunTotals::Plain { lines, .. } | RunTotals::Stopped { lines, .. } => lines.clone(),
-        RunTotals::Also(s) => s.helper_lines.clone(),
-        RunTotals::None => vec![],
+/// What the window notes of each PGPatcher file it is done with, one that needed no change included.
+const JSON_WRITTEN: &str = "PGPatcher JSON written: ";
+
+/// Whether the note gives `why` as its reason: behind its colon or in its brackets, and not in a name.
+fn gives(note: &str, why: &str) -> bool {
+    let reason = |(at, _): (usize, &str)| {
+        let (before, after) = (&note[..at], &note[at + why.len()..]);
+        (before.is_empty() || before.ends_with(": ") || before.ends_with('('))
+            && (after.is_empty() || after.starts_with([')', ';']))
     };
+    !why.is_empty() && note.match_indices(why).any(reason)
+}
+
+/// The lines about the plan and the notes, but those that a list or a count says already. With `--verbose` all.
+fn notes(a: &ExportArgs, r: &ExportResult) -> Vec<String> {
+    let (lines, also) = match &r.run {
+        RunTotals::Plain { lines, .. } => (&lines[..], None),
+        RunTotals::Stopped { lines, also, .. } => (&lines[..], also.as_ref()),
+        RunTotals::Also(s) => (&s.helper_lines[..], Some(s)),
+        RunTotals::None => (&[][..], None),
+    };
+    let mut all = lines.to_vec();
+    let current = r.files.iter().filter(|f| f.state == FileState::Current);
+    let current = current.filter(|f| f.kind == FileKind::PgPatcher);
+    let current = Vec::from_iter(current.map(|f| format!("{JSON_WRITTEN}{} (", f.path.display())));
     // The window's own line for what the totals count, with a button in it.
     let notes = r.notes.iter().filter(|n| !n.contains(": tick "));
     let notes = notes.map(|n| match n.as_str() {
-        NO_PBR_SETS => "no PBR sets to derive; no CM folder written",
-        n => n,
+        NO_PBR_SETS => "no PBR sets to derive; no CM folder written".to_string(),
+        n if current.iter().any(|c| n.starts_with(c)) => n.replacen("written", "up to date", 1),
+        n => n.to_string(),
     });
     if a.verbose {
-        all.extend(notes.map(Into::into));
+        all.extend(notes);
         return all;
     }
-    let files = r.files.iter().filter(|f| f.state.is_failure());
-    let whys = files.filter_map(|f| f.why.as_deref());
-    let whys = whys.chain(r.omissions.iter().map(|o| o.why.as_str()));
-    let mut told: Vec<&str> = whys.filter(|why| !why.is_empty()).collect();
-    told.extend([" written: ", "copied "]);
-    if let RunTotals::Also(s) = &r.run {
-        told.extend(s.sets.iter().map(|n| n.why.as_str()));
-        told.extend(s.error.iter().map(|(_, why, _)| why.as_str()));
-        told.push("Also export cancelled ");
+    let stays = || r.files.iter().filter(|f| f.state.is_failure());
+    let listed = stays().map(|f| below(out_folder(r), &f.path).to_lowercase());
+    let listed: BTreeSet<String> = listed.collect();
+    let copies = r.files.iter().filter(|f| f.kind == FileKind::Copy);
+    let copies: BTreeSet<String> = copies.map(|f| f.path.display().to_string()).collect();
+    let mut whys: Vec<&str> = stays().filter_map(|f| f.why.as_deref()).collect();
+    whys.extend(r.omissions.iter().map(|o| o.why.as_str()));
+    let mut count = String::new();
+    if let Some(s) = also {
+        whys.extend(s.sets.iter().map(|n| n.why.as_str()));
+        whys.extend(s.error.iter().map(|(_, why, _)| why.as_str()));
+        let files = plural(s.copied as usize, "Vanilla file");
+        count = format!("{files} copied from the PBR folder");
     }
-    let listed = |n: &str| {
-        let file = n
-            .strip_suffix(NOT_WRITTEN)
-            .and_then(|n| n.strip_suffix(": "));
-        file.is_some_and(|file| shown.contains(file))
+    let told = |n: &str| {
+        let left = n.strip_suffix(NOT_WRITTEN);
+        // Any file can be named here, so nothing but the name counts.
+        if let Some(file) = left.and_then(|n| n.strip_suffix(": ")) {
+            return listed.contains(&file.to_lowercase());
+        }
+        let copy = n.strip_prefix("copied ").and_then(|n| n.rsplit_once(" → "));
+        n == count
+            || copy.is_some_and(|(_, to)| copies.contains(to))
+            || (n.split_once(" written: ")).is_some_and(|(what, _)| what.ends_with(" JSON"))
+            || (also.is_some() && n.starts_with("Also export cancelled "))
+            || whys.iter().any(|why| gives(n, why))
     };
-    let new = notes.filter(|n| !listed(n) && !told.iter().any(|why| n.contains(why)));
-    all.extend(new.map(Into::into));
+    all.extend(notes.filter(|n| !told(n)));
     all
 }
 
@@ -1884,6 +1924,95 @@ mod tests {
         let line =
             "\nNothing to do: every texture is up to date.\ndone: 0 converted, 9 up to date, ";
         assert!(t.contains(line), "{t}");
+    }
+    /// Catches a note that is dropped for a part of a name: a file called like the count of copies, and one whose name
+    /// another file's begins with.
+    #[test]
+    fn only_a_note_that_was_told_is_dropped() {
+        let unwritten = |name: &str| format!("{name}: {NOT_WRITTEN}");
+        let kept = file(
+            FileKind::ComplexMaterial,
+            r"PBR\old.dds.json",
+            FileState::Kept,
+        );
+        let r = ExportResult {
+            exit_code: 1,
+            roots: ["PBR", "Vanilla", "CM"]
+                .map(|f| Path::new(OUT).join(f))
+                .into(),
+            files: vec![
+                kept.because("no record"),
+                file(FileKind::Copy, r"PBR\c.dds", FileState::Created),
+            ],
+            notes: vec![
+                "2 Vanilla files copied from the PBR folder".into(),
+                format!(r"copied X:\a.dds → {OUT}\PBR\c.dds"),
+                format!(r"{OUT}\PBR\old.dds.json kept as edited outside Tessalith (no record)"),
+                unwritten("PBR/OLD.dds.json"),
+                unwritten("PBR/old.dds"),
+                unwritten("PBR/textures/copied rock.dds"),
+                unwritten("PBR/textures/no record"),
+            ],
+            ..ran(RunTotals::Also(
+                AlsoSummary {
+                    error: None,
+                    not_run: vec![],
+                    unmade: vec![],
+                    helper_lines: vec![],
+                    ..stopped_in_vanilla()
+                }
+                .into(),
+            ))
+        };
+        let t = said(&[], &events(), &r);
+        let left = [
+            "PBR/old.dds",
+            "PBR/textures/copied rock.dds",
+            "PBR/textures/no record",
+        ];
+        let left = left.map(|name| format!("  {}\n", unwritten(name)));
+        let notes = format!("\nNotes (3):\n{}\n", left.concat());
+        assert!(t.contains(&notes), "{t}");
+    }
+
+    /// An unchanged JSON file is taken as it is. Catches the window's note, which says it was written.
+    #[test]
+    fn verbose_does_not_say_that_a_current_json_was_written() {
+        let mut r = ExportResult {
+            files: vec![file(FileKind::PgPatcher, "Mod.json", FileState::Current)],
+            notes: vec![r"PGPatcher JSON written: X:\out\Mod.json (3 entries)".into()],
+            ..ran(plain(nine()))
+        };
+        let note = |how: &str| {
+            format!("\nNotes (1):\n  PGPatcher JSON {how}: X:\\out\\Mod.json (3 entries)\n")
+        };
+        let t = said(&["--verbose"], &events(), &r);
+        assert!(t.contains(&note("up to date")), "{t}");
+        r.files[0].state = FileState::Replaced;
+        let t = said(&["--verbose"], &events(), &r);
+        assert!(t.contains(&note("written")), "{t}");
+    }
+
+    /// Catches a count of rows: a set can be left out of two kinds of file.
+    #[test]
+    fn a_set_left_out_twice_is_one_set() {
+        for (failure, title) in [(false, "Sets left out on purpose"), (true, "Sets left out")] {
+            let out = |kind| Omission {
+                failure,
+                ..Omission::failure(kind, "a/wall", "no")
+            };
+            let r = ExportResult {
+                omissions: vec![out(FileKind::ComplexMaterial), out(FileKind::Xpmf)],
+                ..ran(plain(nine()))
+            };
+            let t = said(&["--verbose"], &events(), &r);
+            let list =
+                format!("\n{title} (1):\n  a/wall: complex material: no\n  a/wall: XPMF: no\n");
+            assert!(t.contains(&list), "{t}");
+            let t = said(&[], &events(), &r);
+            let short = "\nSets left out on purpose: 1 (--verbose lists them)\n";
+            assert!(t.contains(if failure { &list } else { short }), "{t}");
+        }
     }
     /// The code is the result's, and a text that doesn't end with 0 starts with why.
     #[test]
