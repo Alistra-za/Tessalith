@@ -1178,22 +1178,27 @@ pub fn field_help(field: &str) -> Option<&'static str> {
     })
 }
 
+/// Which way the export reads the green of a type that takes it: the flip it makes, which is OpenGL's.
+pub fn green_read(p: &Profile) -> GreenConvention {
+    if p.channels.flip_green {
+        GreenConvention::Opengl
+    } else {
+        GreenConvention::Directx
+    }
+}
+
+/// Why no pick of the green direction changes the output: `channels.flip_green` is set itself, and it wins over the
+/// convention a pick writes (CFG-GREEN-CONFLICT), also where the two agree now.
+pub const GREEN_FORCED: &str = "set by channels.flip_green";
+
 /// [`GREEN_FIELD`]'s view for a type that takes green, else `None`. The value is what the export does: an unset
-/// convention is DirectX (AW1), and a `channels.flip_green` that contradicts the convention wins (CFG-GREEN-CONFLICT),
-/// so no pick here would change the output and the row is locked.
+/// convention is DirectX (AW1), and a forced flip decides by itself.
 pub fn green_view(target: Target, job: &ResolvedJob) -> Option<FieldView> {
     let p = &job.profile;
     engine::policy::takes_green(p.subtype).then(|| {
         let mut v = views_of(&[GREEN_FIELD], target, job).remove(0);
-        let flips = p.channels.flip_green;
-        if flips != (p.channels.green_convention == Some(GreenConvention::Opengl)) {
-            v.lock = v.lock.or(Some("set by channels.flip_green"));
-        }
-        v.value = serde_json::json!(if flips {
-            GreenConvention::Opengl
-        } else {
-            GreenConvention::Directx
-        });
+        v.lock = v.lock.or(job.flip_green_forced.then_some(GREEN_FORCED));
+        v.value = serde_json::json!(green_read(p));
         v
     })
 }

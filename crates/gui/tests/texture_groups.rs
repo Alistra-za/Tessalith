@@ -4119,7 +4119,7 @@ fn changed_follows_the_resets_on_both_panels() {
 }
 
 /// The Green direction row's dropdown (Note RJ18).
-fn green_row<'a>(h: &'a Harness<'static, AppModel>) -> egui_kittest::Node<'a> {
+fn green_row<'a>(h: &'a Harness<'_, AppModel>) -> egui_kittest::Node<'a> {
     h.get_by_role_and_label(Role::ComboBox, "Green direction")
 }
 
@@ -4133,11 +4133,9 @@ fn pick_green(h: &mut Harness<'static, AppModel>, entry: &str) {
     h.run();
 }
 
-/// The Green direction row's ↺: the one on its line.
+/// The Green direction row's ↺, by the name a screen reader says.
 fn green_reset<'a>(h: &'a Harness<'static, AppModel>) -> Option<egui_kittest::Node<'a>> {
-    let y = green_row(h).rect().center().y;
-    h.query_all_by_label("↺")
-        .find(|n| n.rect().y_range().contains(y))
+    h.query_by_label("Reset Green direction")
 }
 
 /// Note RJ18 (owner): a normal has its green direction under Format with nothing set and no check message, a vanilla one
@@ -4213,25 +4211,180 @@ fn the_green_direction_waits_as_format_does() {
     m.set_field("g/a_n.png", "resize", json!("half"));
     assert!(m.fix_off().is_some(), "premise: a plan is out");
     let h = harness(m, 1280.0, 800.0);
-    for l in ["Format", "Green direction"] {
-        let c = h.get_by_role_and_label(Role::ComboBox, l);
-        assert!(c.accesskit_node().is_disabled(), "{l}");
+    let both_off = |h: &Harness<'static, AppModel>, on: bool| {
+        for l in ["Format", "Green direction"] {
+            let c = h.get_by_role_and_label(Role::ComboBox, l);
+            assert_eq!(c.accesskit_node().is_disabled(), !on, "{l}");
+        }
+    };
+    both_off(&h, false);
+    let d = tempfile::tempdir().unwrap();
+    let mut m = normals_and_others(d.path());
+    m.select_item("g/a_n.png");
+    let mut h = harness(m, 1280.0, 800.0);
+    both_off(&h, true);
+    support::make_unusable(h.state_mut());
+    let why = h.state().toml_read_only_reason().expect("premise");
+    h.run();
+    both_off(&h, false);
+    support::instant_tips(&h.ctx);
+    green_row(&h).hover();
+    h.run_steps(4);
+    h.get_by_label_contains(&why);
+}
+
+/// CODING_STANDARDS, "The fast re-plan keeps what the full plan keeps": a normal that becomes a diffuse loses the row, and
+/// one that a diffuse becomes gets it, after either plan alone.
+#[test]
+fn the_green_direction_follows_the_type_through_each_plan_alone() {
+    for fast in [true, false] {
+        for (key, to, normal) in [
+            ("g/a_n.png", Subtype::Diffuse, false),
+            ("g/plain.png", Subtype::Normal, true),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = normals_and_others(d.path());
+            m.select_item(key);
+            m.hold_plan_results = true;
+            let mut h = harness(m, 1280.0, 800.0);
+            let there = |h: &Harness<'static, AppModel>| {
+                h.query_by_role_and_label(Role::ComboBox, "Green direction")
+                    .is_some()
+            };
+            assert_eq!(there(&h), !normal, "premise: {key}");
+            h.state_mut().decide(key, Answer::Subtype(to));
+            support::land_alone(h.state_mut(), fast);
+            h.run();
+            assert_eq!(there(&h), normal, "{key}, fast {fast}");
+        }
     }
 }
 
-/// Note RJ18: an own `flip_green` that contradicts the convention wins (CFG-GREEN-CONFLICT), so the row shows the flip
-/// and takes no pick. Catches a row that reads the convention alone and says DirectX of a map that is flipped.
+/// Note RJ18: in a small window, with the panel scrolled by the wheel, real clicks pick the direction and take it back.
+/// Catches a control the floating scroll bar takes the click of.
 #[test]
-fn the_green_direction_shows_a_flip_that_wins() {
+fn the_green_direction_works_in_a_small_window() {
     let d = tempfile::tempdir().unwrap();
-    let toml = "[[rules]]\nmatch = { subtypes = ['normal'] }\noverrides = { channels = { flip_green = true } }\n";
-    let mut m = normals_in(d.path(), Some(toml), false);
+    let mut m = normals_and_others(d.path());
     m.select_item("g/a_n.png");
-    let h = harness(m, 1280.0, 800.0);
-    let c = green_row(&h);
-    assert_eq!(c.value().as_deref(), Some("OpenGL (flip green)"));
-    assert!(c.accesskit_node().is_disabled());
-    h.get_by_label("set by channels.flip_green");
+    support::open_texture_groups(&mut m);
+    let mut h = harness(m, 960.0, 600.0);
+    h.run();
+    let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+    let top = green_row(&h).rect().top();
+    let up = h
+        .get_by_role_and_label(Role::ComboBox, "Format")
+        .rect()
+        .top();
+    let band = (centre.top(), up);
+    support::wheel_to(&mut h, centre.center(), band, "Green direction", |h| {
+        Some(green_row(h).rect())
+    });
+    assert!(green_row(&h).rect().top() < top, "premise: it scrolled");
+    pick_green(&mut h, "OpenGL (flip green)");
+    assert_eq!(green_of(h.state(), "g/a_n.png"), Some(json!("opengl")));
+    green_reset(&h).expect("the ↺").click();
+    h.run();
+    assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+    assert_eq!(green_of(h.state(), "g/a_n.png"), None);
+}
+
+/// Note RJ18: DirectX picked over the DirectX that is only assumed is the user's own answer, so it is written, with its
+/// ↺; picked again it changes nothing. Catches a dropdown that drops every pick equal to what it shows.
+#[test]
+fn a_directx_pick_over_the_assumed_one_is_written() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = normals_and_others(d.path());
+    m.select_item("g/a_n.png");
+    let mut h = harness(m, 1280.0, 800.0);
+    assert_eq!(green_row(&h).value().as_deref(), Some("DirectX"));
+    pick_green(&mut h, "DirectX");
+    assert_eq!(green_of(h.state(), "g/a_n.png"), Some(json!("directx")));
+    let steps = h.state().history.undo.len();
+    pick_green(&mut h, "DirectX");
+    assert_eq!(h.state().history.undo.len(), steps, "nothing to change");
+    green_reset(&h).expect("the ↺").click();
+    h.run();
+    assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+    h.run();
+    assert_eq!(green_of(h.state(), "g/a_n.png"), None);
+    assert!(green_reset(&h).is_none());
+}
+
+/// Notes RJ18, PU11: the ↺ is there when it has something to take back: a convention in the table a reset clears. Here it
+/// is in the entry without the extension, beside one with it. Catches a mark read from where the plan got its value.
+#[test]
+fn the_green_reset_shows_only_where_it_clears_something() {
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[files.\"g/a_n\"]\nchannels.green_convention = \"opengl\"\n\n[files.\"g/a_n.png\"]\nsubtype = \"normal\"\n";
+    let mut m = normals_in(d.path(), Some(toml), false);
+    assert_eq!(green_read(&m, "g/a_n.png"), GreenConvention::Opengl);
+    m.select_item("g/a_n.png");
+    let mut h = harness(m, 1280.0, 800.0);
+    let opengl = "OpenGL (flip green)";
+    assert_eq!(green_row(&h).value().as_deref(), Some(opengl));
+    assert!(green_reset(&h).is_none(), "nothing of its own to clear");
+    pick_green(&mut h, "DirectX");
+    assert_eq!(green_row(&h).value().as_deref(), Some("DirectX"));
+    green_reset(&h).expect("the ↺").click();
+    h.run();
+    assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+    h.run();
+    assert_eq!(green_row(&h).value().as_deref(), Some(opengl));
+    assert!(green_reset(&h).is_none());
+}
+
+/// Note RJ18: a `flip_green` that a setting forces decides whatever the convention says (CFG-GREEN-CONFLICT), so the row
+/// shows the flip and takes no pick from the start, also where the two agree now; the bulk row's label reads the flip
+/// too, and its buttons still write (LQ13). Catches a row off only once a pick has contradicted the flip, a label that
+/// reads the convention, and a row off where the convention itself brought the flip.
+#[test]
+fn a_forced_flip_decides_the_green_direction() {
+    use GreenConvention::{Directx, Opengl};
+    for (channels, forced, shown) in [
+        ("flip_green = false", true, Directx),
+        (
+            "flip_green = false, green_convention = 'opengl'",
+            true,
+            Directx,
+        ),
+        ("flip_green = true", true, Opengl),
+        (
+            "flip_green = true, green_convention = 'opengl'",
+            true,
+            Opengl,
+        ),
+        ("green_convention = 'opengl'", false, Opengl),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let toml = format!("[[rules]]\nmatch = {{ subtypes = ['normal'] }}\noverrides = {{ channels = {{ {channels} }} }}\n");
+        let mut m = normals_in(d.path(), Some(&toml), false);
+        m.select_item("g/a_n.png");
+        let mut h = harness(m, 1280.0, 800.0);
+        let c = green_row(&h);
+        let (value, bulk) = match shown {
+            Directx => ("DirectX", "Green: DirectX"),
+            Opengl => ("OpenGL (flip green)", "Green: OpenGL"),
+        };
+        assert_eq!(c.value().as_deref(), Some(value), "{channels}");
+        assert_eq!(c.accesskit_node().is_disabled(), forced, "{channels}");
+        let why = h.query_all_by_label("set by channels.flip_green");
+        assert_eq!(why.count() > 0, forced, "{channels}");
+        let keys = select(h.state_mut(), &["g/a_n.png", "g/b_n.png"]);
+        h.run();
+        h.get_by_label(bulk);
+        let hover = h.state_mut().bulk_view().green.hover.clone();
+        let line = "set by channels.flip_green on 2 of 2";
+        assert_eq!(hover.contains(line), forced, "{channels}: {hover}");
+        if forced {
+            let to = if shown == Directx { Opengl } else { Directx };
+            assert_eq!(h.state_mut().decide_many_green(&keys, to), Ok(2));
+            assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+            h.run();
+            assert_eq!(green_of(h.state(), "g/b_n.png"), Some(json!(to)));
+            h.get_by_label(bulk);
+        }
+    }
 }
 
 /// Note RJ18: the row fits where Format does: the centre at 960 and 1100 px, the settings beside the picture and the
@@ -4266,12 +4419,13 @@ fn the_green_direction_fits_every_surface() {
     let green = green_row(&h).rect();
     assert_eq!(green.x_range(), format.x_range(), "strip");
     assert!(strip.contains_rect(green), "{green:?} in {strip:?}");
-    let resets: Vec<egui::Rect> = h
+    let mut resets: Vec<egui::Rect> = h
         .query_all_by_label("↺")
         .map(|n| n.rect())
         .filter(|r| strip.contains(r.center()))
         .collect();
-    assert_eq!(resets.len(), 2, "Format's and Green direction's ↺");
+    assert_eq!(resets.len(), 1, "Format's ↺");
+    resets.push(green_reset(&h).expect("the ↺").rect());
     for r in resets {
         assert!(
             green.right() <= r.left() && r.right() <= strip.right(),

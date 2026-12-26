@@ -27,7 +27,7 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 | Mipmaps: Levels, Filter, Edge | `mips.levels`, `mips.filter`, `mips.edge` |
 | Size: Resize, Relative to, Size floor | `resize`, `resize_relative_to`, `resize_floor`: [below](#resize-and-size-floor) |
 | Format | `format` |
-| Green direction (normal maps, not `msn`) | `channels.green_convention`: **DirectX**, or **OpenGL (flip green)** for a map made for OpenGL. A pick wins over a preset or rule. "Looks OpenGL (curl test)" under it is a [check](Texture-Types.md#artist-checks) that never flips by itself. <!-- D:RJ18 --> |
+| Green direction (normal maps, not `msn`) | `channels.green_convention`: **DirectX**, or **OpenGL (flip green)** for a map made for OpenGL. A pick wins over the convention of a preset or rule. The row is off where one sets `channels.flip_green`, which decides by itself. "Looks OpenGL (curl test)" under it is a [check](Texture-Types.md#artist-checks) that never flips by itself. <!-- D:RJ18 --> |
 | Input content, DDS tag (under Compression) | `color.content`, `color.tag` |
 | Effort | The search setting of the texture's format: [below](#effort) |
 | **Compression** / **Archive size** | Per-texture [`encoder.rdo`](Project-Config-Fields.md#encoder) override. If the level has no effect, the row shows why. <!-- D:LP8 --> |

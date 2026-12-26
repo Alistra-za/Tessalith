@@ -730,12 +730,19 @@ fn every_input_has_a_name_in_the_open_texture_groups() {
             sdc_gui::model::Answer::Subtype(engine::config::Subtype::Normal),
         );
     }
+    // Its ↺ stands beside the one of the Texture type row, which has no name of its own (`reset_name`).
+    m.decide(
+        "g/a_n.png",
+        sdc_gui::model::Answer::Green(engine::config::GreenConvention::Opengl),
+    );
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     m.select_item("g/a_n.png");
     open_texture_groups(&mut m);
     let mut h = tall_harness(m);
     h.run();
     h.get_by_role_and_label(Role::ComboBox, "Green direction");
+    h.get_by_label("Reset Green direction");
+    h.get_by_label("↺");
     audit_names(&h, "one normal's groups open");
     h.state_mut().click_item("g/b_n.png", true, false);
     assert!(h.state().in_bulk(), "premise: two normals selected");

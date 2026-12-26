@@ -2,13 +2,13 @@
 //! commands. No egui types.
 use super::fields::{
     all_fields, bake_limit_in_range, bc3_pair, effort_field, effort_write, encoding_options,
-    field_view, filter_option_lock, format_name, format_option_lock, hidden_reason, is_weighting,
-    landscape_bc1_lock, no_effect_reason, packed_header_lock, packed_lock, requested_pair,
-    type_lock, views_of, weighting_option_lock, weighting_options, weighting_value, FieldView,
-    BAKE_LIMIT, BAKE_OFF, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD,
-    EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS, FLOW_FIELDS, GUARD_A_ALIAS,
-    GUARD_FIELDS, HEADER_OPTIONS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, PLAN_WAIT, VARIANCE_BAKE,
-    WEIGHTING,
+    field_view, filter_option_lock, format_name, format_option_lock, green_read, hidden_reason,
+    is_weighting, landscape_bc1_lock, no_effect_reason, packed_header_lock, packed_lock,
+    requested_pair, type_lock, views_of, weighting_option_lock, weighting_options, weighting_value,
+    FieldView, BAKE_LIMIT, BAKE_OFF, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH,
+    CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS, FLOW_FIELDS,
+    GREEN_FORCED, GUARD_A_ALIAS, GUARD_FIELDS, HEADER_OPTIONS, LEVELS_FIELD, NOT_VALID, NO_SEARCH,
+    PLAN_WAIT, VARIANCE_BAKE, WEIGHTING,
 };
 use super::file_tables::{is_bake, row_value, table_value, RowTables};
 use super::items::TextureItem;
@@ -149,14 +149,14 @@ pub struct GreenReach {
     pub takes: Vec<String>,
     /// (reason, count) of the other textures of `keys`, in first-seen order (the `BulkField.skipped` shape).
     pub skipped: Vec<(String, usize)>,
-    /// The convention every one of `takes` resolves to (unset reads DirectX, as the engine assumes:
-    /// IN-GREEN-UNSTATED); `None` when they differ or `takes` is empty.
+    /// What the export reads every one of `takes` as (`green_read`); `None` when they differ or `takes` is empty.
     pub value: Option<engine::config::GreenConvention>,
     /// The row's label, "Green: OpenGL" (empty when `takes` is).
     pub label: String,
     /// The row's note, "applies to {k} of {n}".
     pub note: String,
-    /// The note's hover: the note, then one "locked on {count} of {n}: {reason}" line per skip reason.
+    /// The note's hover: the note, then one "locked on {count} of {n}: {reason}" line per skip reason. A texture whose
+    /// flip is forced takes the write (LQ13), so its reason has a line of its own.
     pub hover: String,
 }
 
@@ -186,11 +186,7 @@ fn green_verdict<'a>(
             None => Err(SKIP_NO_PLAN),
             Some(j) if j.profile.subtype == Subtype::Msn => Err(SKIP_MSN),
             Some(j) if !engine::policy::takes_green(j.profile.subtype) => Err(SKIP_NOT_NORMAL),
-            Some(j) => Ok(j
-                .profile
-                .channels
-                .green_convention
-                .unwrap_or(engine::config::GreenConvention::Directx)),
+            Some(j) => Ok(green_read(&j.profile)),
         },
     }
 }
@@ -229,6 +225,13 @@ pub fn green_reach(m: &AppModel, keys: &[String]) -> GreenReach {
         } else {
             format!("{}\n{}", r.note, skipped_lines(&r.skipped, keys.len()))
         };
+        let job = |k: &&String| m.item(k).and_then(|i| i.job.as_ref());
+        let forced = (r.takes.iter().filter_map(|k| job(&k)))
+            .filter(|j| j.flip_green_forced)
+            .count();
+        if forced > 0 {
+            r.hover += &format!("\n{GREEN_FORCED} on {forced} of {}", keys.len());
+        }
     }
     r
 }

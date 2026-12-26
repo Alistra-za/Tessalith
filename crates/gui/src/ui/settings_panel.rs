@@ -736,7 +736,9 @@ pub(super) fn combo_locked(
         }),
         None => r,
     };
-    (picked.filter(|v| v != current), r)
+    // Note RJ18: a green direction that is only assumed can be picked as the user's own answer.
+    let picked = picked.filter(|v| v != current || field == GREEN_FIELD.0);
+    (picked, r)
 }
 
 /// A slider keeps its value locally while it is dragged and commits on release: every commit is a full re-plan.
@@ -1625,11 +1627,12 @@ fn least_col(ui: &egui::Ui, cx: &Ctx) -> f32 {
 }
 
 /// What a screen reader calls a field's ↺ (rule 8.4), if it has a name of its own. A fixed text: every frame asks.
-// shortcut: the two bake rows only; upgrade by naming every row's, with the tests that find a reset by "↺".
+// shortcut: the two bake rows and Green direction only; upgrade by naming every row's, with the tests that find a reset by "↺".
 pub(super) fn reset_name(field: &str) -> Option<&'static str> {
     match field {
         VARIANCE_BAKE => Some("Reset Variance bake"),
         BAKE_LIMIT => Some("Reset Bake limit"),
+        f if f == GREEN_FIELD.0 => Some("Reset Green direction"),
         _ => None,
     }
 }
@@ -2209,11 +2212,17 @@ fn panel_cache(
         // A locked row keeps its ↺, which would edit by the old type too.
         v.edited &= !bake || wait.is_none();
     }
+    let mut green = green_view(model.target, job);
+    if let Some(v) = &mut green {
+        // As above: the plan can have its value from an entry that no reset of this texture clears.
+        let tables = model.row_tables(key, v.field);
+        v.edited = doc.is_some_and(|p| tables.owns(p, v.field));
+    }
     let cache = Arc::new(PanelCache {
         views,
         summaries,
         floor_stop,
-        green: green_view(model.target, job),
+        green,
     });
     let slot = Arc::new(PanelSlot {
         key: key.to_owned(),
