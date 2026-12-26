@@ -946,7 +946,7 @@ impl AppModel {
 
     /// What the new names of files (`names`, by item key; its own to clear the alias) change in `[inputs]`: each file the
     /// key the engine reads for it, else one of its own (Note NW3). Refused where that key gives a file that isn't in
-    /// `names` its name too (Note RO4), so it is asked before the first write.
+    /// `names` its name (Note RO4), so it is asked before the first write.
     pub(super) fn alias_edits(
         &self,
         names: &HashMap<&str, &str>,
@@ -963,38 +963,45 @@ impl AppModel {
         // A key can be one file's full name and another's without its extension: the first has it, the longer one gets its
         // own.
         files.sort_by_key(|(file, _)| file.to_lowercase());
-        let mut done: HashSet<&String> = HashSet::new();
+        let mut done: HashSet<&str> = HashSet::new();
         let mut edits = vec![];
         for (file, new) in files {
             let mut found = keys_of(&keys, file);
-            found.retain(|(k, _)| !done.contains(k));
-            let others = |k: &String| {
+            found.retain(|(k, _)| !done.contains(k.as_str()));
+            let others = |k: &str| {
                 let named = named.get(&k.to_lowercase()).into_iter().flatten();
                 named.filter(|f| *f != file).collect::<Vec<_>>()
             };
             let used = key_in_use(&found, read.get(file), file);
-            if let Some(k) = used {
-                let kept = |f: &&String| {
-                    !names.contains_key(f.as_str())
-                        && key_in_use(&keys_of(&keys, f), read.get(*f), f) == Some(k)
-                };
-                if let Some(other) = others(k).into_iter().find(kept) {
+            found.retain(|(k, _)| Some(k) == used || others(k).is_empty());
+            let write = (new != file).then(|| {
+                let own = used.or(found.first().map(|(k, _)| k));
+                own.map_or(file, String::as_str)
+            });
+            let holder = |k: &str| {
+                others(k).into_iter().find(|f| {
+                    let theirs = key_in_use(&keys_of(&keys, f), read.get(*f), f);
+                    !names.contains_key(f.as_str()) && theirs.is_some_and(|t| t == k)
+                })
+            };
+            let mut key = write.or(used.map(String::as_str));
+            if let Some((k, other)) = key.and_then(|k| Some((k, holder(k)?))) {
+                let stem = without_ext(file).filter(|s| used.is_none() && others(s).is_empty());
+                if stem.is_none() {
                     return Err(format!(
                         "[inputs.\"{k}\"] in sdc.toml also renames {other}. Change both together, or give each file an \
                          entry of its own there."
                     ));
                 }
+                key = stem;
             }
-            found.retain(|(k, _)| Some(k) == used || others(k).is_empty());
             let mut edit = AliasEdit::default();
-            if new == file {
-                edit.drop = found.iter().map(|(k, _)| k.clone()).collect();
-                done.extend(found.iter().map(|(k, _)| k));
-            } else {
-                let key = used.or(found.first().map(|(k, _)| k));
+            if write.is_some() {
+                edit.write = key.map(|k| (k.to_string(), new.to_string()));
                 done.extend(key);
-                let key = key.map_or(file, String::as_str);
-                edit.write = Some((key.to_string(), new.to_string()));
+            } else {
+                edit.drop = found.iter().map(|(k, _)| k.clone()).collect();
+                done.extend(found.iter().map(|(k, _)| k.as_str()));
             }
             edits.push(edit);
         }

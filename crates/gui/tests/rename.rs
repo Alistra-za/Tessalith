@@ -1984,10 +1984,10 @@ const WALL_TGA: &str = "landscape/wall.tga";
 
 /// `wall.png` and `wall.tga` in the project, with the `[inputs]` table `inputs`.
 fn two_walls(dir: &Path, inputs: &str) -> AppModel {
-    walls(dir, [WALL_PNG, WALL_TGA], inputs)
+    walls(dir, &[WALL_PNG, WALL_TGA], inputs)
 }
 
-fn walls(dir: &Path, files: [&str; 2], inputs: &str) -> AppModel {
+fn walls(dir: &Path, files: &[&str], inputs: &str) -> AppModel {
     let mut m = pbr_opened(dir);
     for f in files {
         let p = m.root.clone().unwrap().join(f);
@@ -2090,11 +2090,69 @@ fn rename_as(m: &mut AppModel, names: &[(&str, &str)]) -> bool {
     m.apply_rename()
 }
 
+/// Its name without the extension is `wall.png`.
+const COMPOUND: &str = "landscape/wall.png.tga";
+
+/// Note RO4: the PNG's full name is the key that names the compound TGA, and only that one can take the alias. Catches a new
+/// name of the PNG that is written over it, alone or with the TGA's own.
+#[test]
+fn a_new_name_is_not_written_over_the_alias_of_another_file() {
+    let line = "[inputs.\"landscape/wall.png\"]\nas = \"landscape/stone.tga\"\n";
+    let open = |dir: &Path, files: &[&str]| {
+        let m = walls(dir, files, &format!("\n{line}"));
+        assert!(
+            planned_name(&m, COMPOUND).ends_with("landscape/stone.tga"),
+            "premise"
+        );
+        m
+    };
+    let brick = (WALL_PNG, "landscape/brick.png");
+    let tile = (COMPOUND, "landscape/tile.tga");
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), &[WALL_PNG, COMPOUND]);
+    let before = project_text(&m);
+    assert!(rename_as(&mut m, &[brick]), "{}", m.status_line);
+    idle_long(&mut m);
+    assert!(project_text(&m).contains(line), "{}", project_text(&m));
+    assert!(planned_name(&m, WALL_PNG).ends_with(brick.1));
+    assert!(planned_name(&m, COMPOUND).ends_with("landscape/stone.tga"));
+    assert!(m.clear_input_alias(&[WALL_PNG.into()]));
+    idle_long(&mut m);
+    assert_eq!(project_text(&m), before);
+    assert!(rename_as(&mut m, &[brick, tile]), "{}", m.status_line);
+    idle_long(&mut m);
+    for (key, name) in [brick, tile] {
+        assert!(
+            planned_name(&m, key).ends_with(name),
+            "{}",
+            project_text(&m)
+        );
+    }
+
+    // `wall` names a third file, so the PNG has no name of its own.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), &[WALL_PNG, COMPOUND, WALL_TGA]);
+    let before = (project_text(&m), sets_text(&m));
+    assert!(!rename_as(&mut m, &[brick]), "{}", project_text(&m));
+    assert_eq!((project_text(&m), sets_text(&m)), before);
+    let why = format!("[inputs.\"{WALL_PNG}\"] in sdc.toml also renames {COMPOUND}");
+    assert!(m.status_line.contains(&why), "{}", m.status_line);
+    m.dialog = None;
+    assert!(rename_as(&mut m, &[brick, tile]), "{}", m.status_line);
+    idle_long(&mut m);
+    for (key, name) in [brick, tile] {
+        assert!(
+            planned_name(&m, key).ends_with(name),
+            "{}",
+            project_text(&m)
+        );
+    }
+}
+
 /// Note RO4: a key that gives another file its name too is neither rewritten nor removed for one of them. Catches a line of
 /// the other file that is written over, one that goes with the key, and a refusal once the set records have moved.
 #[test]
 fn an_alias_key_that_names_another_file_is_refused_unless_both_change() {
-    const COMPOUND: &str = "landscape/wall.png.tga";
     let own = "\n[inputs.\"landscape/wall\"]\nas = \"landscape/stone\"\n\n[inputs.\"landscape/wall.tga\"]\nas = \"landscape/slate.tga\"\n";
     let compound = "\n[inputs.\"landscape/wall.png\"]\nas = \"landscape/stone\"\n";
     for (inputs, file, other, key) in [
@@ -2104,7 +2162,7 @@ fn an_alias_key_that_names_another_file_is_refused_unless_both_change() {
         (compound, WALL_PNG, COMPOUND, "landscape/wall.png"),
     ] {
         let d = tempfile::tempdir().unwrap();
-        let mut m = walls(d.path(), [file, other], inputs);
+        let mut m = walls(d.path(), &[file, other], inputs);
         let before = (project_text(&m), sets_text(&m), m.history.undo.len());
         let ext = &file[file.len() - 3..];
         for clear in [true, false] {
