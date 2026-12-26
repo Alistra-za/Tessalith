@@ -525,6 +525,32 @@ fn six_boxes_get_a_tree() {
     assert!(!c.added.iter().any(|a| a.1 == "bhkMoppBvTreeShape"));
 }
 
+/// The corners of a hull are moved in and have a radius, so at a sharp edge it ends elsewhere than the model does.
+#[test]
+fn six_sharp_hulls_get_a_tree() {
+    let wedge = |i: usize| {
+        let x = 200.0 * i as f32;
+        let points = [
+            [x, 0.0, 0.0],
+            [x + 150.0, 10.0, 3.0],
+            [x + 20.0, 90.0, 0.0],
+            [x + 40.0, 30.0, 12.0],
+        ];
+        Source::new(format!("Wedge{i}"), &points, &aslant())
+    };
+    let all: Vec<Source> = (0..6).map(wedge).collect();
+    let shapes: Vec<_> = all.iter().map(|s| (HULL, s)).collect();
+    let c = made(&scene(None), &plan(1, Use::Static, &shapes));
+    assert!(told(&c).iter().any(|t| t.starts_with("proven: ")));
+    // A list too far away is refused with the reason, as a mesh is.
+    let mut far = all.clone();
+    let points = far.iter_mut().flat_map(|s| &mut s.points);
+    points.for_each(|p| p[0] += 800_000.0);
+    let shapes: Vec<_> = far.iter().map(|s| (Fit::Box, s)).collect();
+    let e = why(add(&scene(None), &plan(1, Use::Static, &shapes)));
+    assert!(e.contains("too coarse"), "{e}");
+}
+
 /// A floor of 200 x 200 units and a wall on its edge; both face the room.
 fn floor_and_wall(at: &Mat3x4) -> [Source; 2] {
     let flat = |name: &str, points: [[f32; 3]; 4]| {
@@ -1229,6 +1255,7 @@ fn real_meshes_get_a_mesh() {
     let files = meshes();
     let next = std::sync::Mutex::new(files.iter());
     let told = std::sync::Mutex::new(BTreeMap::<String, (usize, String)>::new());
+    let lists = std::sync::atomic::AtomicUsize::new(0);
     let one = |b: &[u8]| -> (String, usize, f32) {
         let Ok(h) = Header::parse(b) else {
             return ("no header".into(), 0, 0.0);
@@ -1248,6 +1275,15 @@ fn real_meshes_get_a_mesh() {
         let start = std::time::Instant::now();
         let c = add(b, &p);
         let took = start.elapsed().as_secs_f32();
+        // As a long list of hulls too.
+        if (6..=255).contains(&all.len()) {
+            let hulls: Vec<_> = all.iter().map(|s| (HULL, s)).collect();
+            let p = plan(0, Use::Static, &hulls);
+            match add(b, &Plan { replace: true, ..p }) {
+                Ok(_) => _ = lists.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                Err(e) => assert!(!e.to_string().contains("is wrong"), "{e}"),
+            }
+        }
         match c {
             Ok(c) => {
                 sound(&c);
@@ -1282,6 +1318,7 @@ fn real_meshes_get_a_mesh() {
         println!("{n:>6} {k}   {f}");
     }
     println!("slowest: {:?}", most.into_inner().unwrap());
+    println!("lists of hulls: {lists:?}");
     assert!(told["made"].0 > 10_000);
     assert!(!told.keys().any(|k| k.contains("is wrong")), "{told:?}");
 }

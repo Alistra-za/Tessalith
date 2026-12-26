@@ -4,7 +4,7 @@ use super::chunks::{self, Built, Tri};
 use super::fit::{fit, Fit, Fitted, Shape, THINNEST};
 use super::mopp::compile::compile;
 use super::mopp::{Code, Fault, RADIUS};
-use super::proof::{list_is, mesh_is, Found, Frame};
+use super::proof::{list_is, mesh_is, within, Found, Frame};
 use super::{at, mesh, read, turned, Body, Kind, Raw, Triangle, UNIT};
 use crate::arrays::shape_arrays;
 use crate::blocks::{add as count, all_links, name_of, remove, Changed, Note, Refused};
@@ -678,6 +678,16 @@ pub(super) fn tree(shape: u32, code: &Code) -> Vec<u8> {
 /// radius from about here on.
 const FARTHEST: f32 = 10_000.0;
 
+fn too_far(keyed: &[(u32, Triangle)]) -> Option<String> {
+    let mut all = keyed.iter().flat_map(|t| t.1).flatten();
+    all.any(|v| v.abs() > FARTHEST).then(|| {
+        format!(
+            "reaches more than {} game units from the node, where the numbers of a search tree are too coarse",
+            FARTHEST * UNIT
+        )
+    })
+}
+
 /// What of a mesh's size or place no mesh of the game has: theirs are 0.063 to 244.5 units long, and end at most 251 from
 /// the node.
 fn odd_size(keyed: &[(u32, Triangle)]) -> Option<String> {
@@ -727,14 +737,10 @@ fn whole_mesh(
     let built = chunks::build(&tris, layer).map_err(bad)?;
     let read = mesh::triangles(&built.data, usize::MAX).map_err(bad)?;
     let keyed = read.unwrap_or_default();
-    let far = keyed.iter().flat_map(|t| t.corners).flatten();
-    if far.into_iter().any(|v| v.abs() > FARTHEST) {
-        return Err(bad(format!(
-            "it reaches more than {} game units from the node, where the numbers of a search tree are too coarse",
-            FARTHEST * UNIT
-        )));
-    }
     let keyed: Vec<(u32, Triangle)> = keyed.iter().map(|t| (t.key, t.corners)).collect();
+    if let Some(why) = too_far(&keyed) {
+        return Err(bad(format!("it {why}")));
+    }
     let code = compile(&keyed).map_err(bad)?;
     let kb = (built.data.len() + code.bytes.len()).div_ceil(1024);
     let some = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
@@ -811,10 +817,19 @@ fn fitted(p: &Plan, node: &Mat3x4, append: Append) -> Result<Made, Refused> {
                 true => {
                     // The compiler looks at x, y and z alone, so these reach as far as the shapes.
                     let ends = parts.iter().map(|p| {
-                        let [lo, hi] = p.bounds();
+                        let [lo, hi] = match &p.fitted.shape {
+                            // The corners that are written, which aren't quite the model's.
+                            Shape::Hull {
+                                corners, radius, ..
+                            } => within(corners, *radius),
+                            _ => p.bounds(),
+                        };
                         [lo, hi, lo]
                     });
                     let keyed: Vec<(u32, Triangle)> = (0..).zip(ends).collect();
+                    if let Some(why) = too_far(&keyed) {
+                        return no(format!("the list {why}"));
+                    }
                     let code = compile(&keyed).map_err(Refused::Collision)?;
                     append(b"bhkMoppBvTreeShape", tree(list, &code))?
                 }
@@ -1148,7 +1163,8 @@ fn measured(own: &Raw, kind: &[u8], has: &Body, u: Use, mass: Option<f32>) -> Op
 mod tests {
     use super::*;
 
-    /// No input that comes this far is known to fail, so the way out is tried by itself.
+    /// No input that comes this far is known to fail since what lies too far away is refused, so the way out is tried by
+    /// itself.
     #[test]
     fn without_a_proof_nothing_is_written() {
         let e = proven(Err(Fault::Lost(7))).unwrap_err().to_string();

@@ -88,6 +88,12 @@ fn around(points: impl Iterator<Item = [f32; 3]>) -> ([f32; 3], [f32; 3]) {
     (lo, hi)
 }
 
+/// The ends of all that is within `r` of some points.
+pub(super) fn within(points: &[[f32; 3]], r: f32) -> [[f32; 3]; 2] {
+    let (lo, hi) = around(points.iter().copied());
+    [lo.map(|v| v - r), hi.map(|v| v + r)]
+}
+
 /// Whether the space of the tree is the game's: from the lowest corner less the radius, and 254 places for the longest
 /// side. What a list's shapes measure is read back from other numbers than it was made from, so nearly is enough.
 fn space_is(code: &Code, (lo, hi): ([f32; 3], [f32; 3])) -> Result<(), Fault> {
@@ -101,7 +107,7 @@ fn space_is(code: &Code, (lo, hi): ([f32; 3], [f32; 3])) -> Result<(), Fault> {
         near(
             code.origin[a],
             want,
-            r / 10.0 + want.abs() * f64::from(f32::EPSILON),
+            r / 10.0 + 4.0 * want.abs() * f64::from(f32::EPSILON),
         )
     };
     match near(code.w, w, w * 1e-3) && (0..3).all(start) {
@@ -174,17 +180,28 @@ pub fn list_is(b: &[u8], of: &Frame, count: usize) -> Result<Found, Fault> {
     for (k, s) in body.solids.iter().enumerate() {
         let corners = s.triangles.iter().flatten();
         let (mut lo, mut hi) = around(corners.map(|p| p.map(|v| v / UNIT)));
-        // A capsule is drawn with 16 sides, which lie inside of the round one.
-        if s.name == "capsule" {
-            let end = || Fault::Field("the size of a capsule".into());
-            let c = f.block(list.i32(4 + 4 * k).unwrap_or(-1), "bhkCapsuleShape")?;
-            let ([r], a, b) = (
-                c.f32s(4).ok_or_else(end)?,
-                c.f32s::<3>(16).ok_or_else(end)?,
-                c.f32s::<3>(32).ok_or_else(end)?,
-            );
-            (lo, hi) = around([a, b].into_iter());
-            (lo, hi) = (lo.map(|v| v - r), hi.map(|v| v + r));
+        // A capsule is drawn with 16 sides, which lie inside of the round one, and a hull with sharp edges, where the
+        // real ones are round. Both are everything within the radius of their points.
+        let to = list.i32(4 + 4 * k).unwrap_or(-1);
+        let round = match s.name {
+            "capsule" => {
+                let c = f.block(to, "bhkCapsuleShape")?;
+                [c.f32s(16), c.f32s(32)]
+                    .into_iter()
+                    .collect::<Option<Vec<[f32; 3]>>>()
+                    .zip(c.f32s(4))
+            }
+            "hull" => {
+                let c = f.block(to, "bhkConvexVerticesShape")?;
+                let n = c.u32(32).unwrap_or(0) as usize;
+                // The block was read already, so its corners are there.
+                let corners = (0..n).map(|i| c.f32s(36 + 16 * i));
+                corners.collect::<Option<Vec<_>>>().zip(c.f32s(4))
+            }
+            _ => None,
+        };
+        if let Some((points, [r])) = round {
+            [lo, hi] = within(&points, r);
         }
         keyed.push((k as u32, [lo, hi, lo]));
     }

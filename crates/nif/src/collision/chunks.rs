@@ -119,6 +119,16 @@ pub fn build(tris: &[Tri], layer: u8) -> Result<Built, String> {
             big.push(i as u32);
         }
     }
+    // Those that surely stay, so that the right limit is named, before any work.
+    let sure = tris.iter().filter(|t| height(&t.corners) > 0.002).count();
+    let too_many = |n: usize| {
+        Err(format!(
+            "{n} triangles are more than the {MOST} a mesh can have"
+        ))
+    };
+    if sure > MOST {
+        return too_many(sure);
+    }
     let mut chunks = vec![];
     for (material, list) in by {
         split(tris, list, material, &mut chunks);
@@ -135,10 +145,7 @@ pub fn build(tris: &[Tri], layer: u8) -> Result<Built, String> {
         return Err("it has no triangle with an area".into());
     }
     if order.len() > MOST {
-        return Err(format!(
-            "{} triangles are more than the {MOST} a mesh can have",
-            order.len()
-        ));
+        return too_many(order.len());
     }
     let used = big.iter().map(|i| tris[*i as usize].material);
     let used: BTreeSet<u32> = used.chain(chunks.iter().map(|c| c.material)).collect();
@@ -562,8 +569,12 @@ mod tests {
         let e = build(&far, 1).unwrap_err();
         assert!(e.contains("16383 chunks"), "{e}");
         assert!(build(&far[1..], 1).is_ok());
-        let e = build(&vec![at(0.0, 0.0); 30_001], 1).unwrap_err();
-        assert!(e.starts_with("30001 triangles"), "{e}");
+        // Also when they would need too many chunks.
+        let wide: Vec<Tri> = (0..30_001).map(|i| at(66.0 * i as f32, 0.0)).collect();
+        for all in [vec![at(0.0, 0.0); 30_001], wide] {
+            let e = build(&all, 1).unwrap_err();
+            assert!(e.starts_with("30001 triangles"), "{e}");
+        }
         let mut most = vec![at(0.0, 0.0); 30_000];
         // One that is left out doesn't count.
         most.push(t([1.0; 3], [1.0; 3], [1.0; 3]));
