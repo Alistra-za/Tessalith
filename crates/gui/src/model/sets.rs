@@ -8,7 +8,7 @@ use super::txst_map::{
 use super::AppModel;
 use crate::pgp::prefix::{
     active_matches, check_file_name, check_rel_path, derive_match_diffuse, is_path_key, output_rel,
-    prefix_of, slot_match_path, slot_suffixes, strip_lead, MATCH_KEYS,
+    prefix_is_typed, prefix_of, slot_match_path, slot_suffixes, strip_lead, MATCH_KEYS,
 };
 use crate::pgp::settings::Settings;
 use crate::sets_doc::{DiffuseRecord, SetEntry, SetsDoc, SlotRef, SlotSource, TxstMap};
@@ -2359,9 +2359,7 @@ pub(super) fn typed_prefix<'a>(m: &AppModel, v: &'a SetView) -> Option<&'a str> 
         Some(MatchFrom::BasePath) => v.members.iter().any(named_so),
         _ => false,
     };
-    let automatic = prefix_of(&Settings::new(), v.path_match());
-    let typed = !(from_files && automatic.is_ok_and(|a| a.eq_ignore_ascii_case(prefix)));
-    typed.then_some(prefix)
+    (!from_files || prefix_is_typed(&v.settings, v.path_match())).then_some(prefix)
 }
 
 /// The output prefix of `v`, or why there is none, and whether its own files are written under it. No scan is asked

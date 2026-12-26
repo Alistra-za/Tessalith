@@ -634,6 +634,38 @@ fn an_albedo_set_outside_pbr_keeps_its_vanilla_and_cm_place() {
     }
 }
 
+/// A match or a rename that gives the PBR folder the names it has anyway is typed all the same: the Vanilla folder takes
+/// it as it is spelled, and not the source's `_d` or letter case.
+#[test]
+fn a_typed_name_equal_to_the_automatic_one_holds_in_vanilla() {
+    const STEEL: &str = "textures/arm/steel";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(STEEL, &["_d", "_n", "_rmaos"], "")]);
+    m.decide(
+        "textures/arm/steel_d.png",
+        Answer::Subtype(Subtype::PbrAlbedo),
+    );
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    settle(&mut m);
+    for (key, typed, name) in [
+        ("rename", None, "steel_d"),
+        ("rename", Some("Steel"), "Steel"),
+        ("match1", Some(r"arm\steel"), "steel"),
+    ] {
+        m.set_json_value(STEEL, "rename", None);
+        m.set_json_value(STEEL, key, typed.map(|t| json!(t)));
+        idle_long(&mut m);
+        let folders = m.also_folders();
+        for f in &folders {
+            let _ = std::fs::remove_dir_all(f);
+        }
+        export(&mut m);
+        let vanilla = dds_in(&folders[1]);
+        let diffuse = format!("textures/arm/{name}.dds");
+        assert!(vanilla.contains(&diffuse), "{key} {typed:?}: {vanilla:?}");
+    }
+}
+
 /// Files an earlier export left at another place in the Vanilla and CM folders, as under `textures\pbr` before that change:
 /// the next export copies them to their place, leaves them on disk, says so for each, and the Files tab lists them.
 #[test]
