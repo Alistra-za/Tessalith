@@ -287,6 +287,91 @@ fn a_collision_object_stays_and_is_told() {
         [],
         "nothing moves"
     );
+    // Further up than the parent.
+    let mut n = Nif::new(100);
+    let [root, sub, a] = ["Root", "Sub", "A"].map(|s| n.string(s));
+    n.block("BSFadeNode", list(av(root, [0.0; 3], PLAIN, 1.0, 3), &[1]));
+    n.block("NiNode", scenes::node(sub, &[], &[2]));
+    n.block("BSTriShape", shape(a, [0.0; 3], -1));
+    n.block("bhkCollisionObject", W::default().i32(0).u16(1).i32(-1).0);
+    let c = added(&n.bytes(), &new_node("Hinge", "Sub", &[b"A"]));
+    let node = "Root".into();
+    assert_eq!(c.notes, [Note::Stays { node, block: 3 }]);
+}
+
+/// A .hkx says where a node is from its parent, and nobody reads it here.
+#[test]
+fn a_node_that_a_behaviour_may_move_is_told() {
+    let mut n = Nif::new(100);
+    let [root, shelf, a, bged, hkx] =
+        ["Root", "Shelf", "A", "BGED", "shelf\\shelf.hkx"].map(|s| n.string(s));
+    n.block("BSFadeNode", scenes::node(root, &[4], &[1, 2, 3]));
+    n.block("NiNode", scenes::node(shelf, &[], &[]));
+    n.block("NiNode", scenes::node(-1, &[], &[]));
+    n.block("BSTriShape", shape(a, [0.0; 3], -1));
+    let graph = W::default().i32(bged).i32(hkx).u8(0).0;
+    n.block("BSBehaviorGraphExtraData", graph);
+    let b = n.bytes();
+    let c = added(&b, &new_node("Hinge", "", &[b"Shelf", b"A"]));
+    let (file, child) = ("shelf\\shelf.hkx".into(), "Shelf".into());
+    assert_eq!(c.notes, [Note::Behaviour { file, child }]);
+    // A shape is no bone, and in a node at 0, 0, 0 the numbers stay right.
+    assert_eq!(added(&b, &new_node("Hinge", "", &[b"A"])).notes, []);
+    let still = NewNode {
+        at: [0.0; 3],
+        ..new_node("Hinge", "", &[b"Shelf"])
+    };
+    assert_eq!(added(&b, &still).notes, []);
+}
+
+#[test]
+fn a_child_of_two_nodes_is_refused() {
+    let mut n = scene(&[2, 3]);
+    n.block("NiNode", scenes::node(-1, &[], &[3]));
+    let b = n.bytes();
+    let e = add_node(&b, &new_node("N", "Frame", &[b"A", b"B"])).unwrap_err();
+    let (child, other) = ("B".into(), "".into());
+    assert_eq!(e, Refused::Shared { child, other });
+    added(&b, &new_node("N", "Frame", &[b"A"]));
+}
+
+/// 20,000 tracks that share one interpolator with 20,000 keys, and one long name.
+#[test]
+fn shared_keys_are_read_once() {
+    let mut n = scene(&[2, 3]);
+    let long = "x".repeat(300_000);
+    let [ty, open, a] = ["NiTransformController", "Open", &*long].map(|s| n.string(s));
+    let turns: Vec<_> = (0..20_000)
+        .map(|i| (i as f32, [1.0, 0.0, 0.0, 0.0]))
+        .collect();
+    let k = TransformKeys {
+        rotation: Rotation::Quat(group(1, &turns)),
+        translation: group(1, &[]),
+        scale: group(1, &[]),
+    };
+    let data = n.block("NiTransformData", encode_transform(&k));
+    let i = n.block(
+        "NiTransformInterpolator",
+        encode_transform_interp(&TransformInterp { data, ..STILL }),
+    );
+    let mut w = W::default().i32(open).u32(20_000).u32(1);
+    for _ in 0..20_000 {
+        w = w
+            .i32(i)
+            .i32(-1)
+            .u8(0)
+            .i32(a)
+            .i32(-1)
+            .i32(ty)
+            .i32(-1)
+            .i32(-1);
+    }
+    let w = w.f(1.0).i32(-1).u32(2).f(1.0).f(0.0).f(1.0);
+    n.block("NiControllerSequence", w.i32(-1).i32(-1).u16(0).0);
+    let b = n.bytes();
+    let start = std::time::Instant::now();
+    added(&b, &new_node("N", "Frame", &[b"A"]));
+    assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
 }
 
 #[test]
@@ -317,6 +402,14 @@ fn a_child_of_another_node_is_refused() {
     }
     let e = add_node(&b, &new_node("N", "A", &[])).unwrap_err();
     assert_eq!(e, Refused::Under("A".into()));
+    let mut n = Nif::new(100);
+    n.block("NiNode", scenes::node(-1, &[], &[1]));
+    n.block(
+        "NiAlphaProperty",
+        W::default().i32(-1).u32(0).i32(-1).u16(0).u8(0).0,
+    );
+    let e = add_node(&n.bytes(), &new_node("N", "", &[b"#1"])).unwrap_err();
+    assert!(matches!(e, Refused::NotAChild { .. }), "{e:?}");
 }
 
 #[test]
@@ -363,7 +456,9 @@ fn keys(moves: bool) -> TransformKeys {
 /// `scene` with "A" set by the interpolator `kind`: in a clip, or by a controller of its own.
 fn animated(in_clip: bool, kind: &str, own: TransformInterp, k: Option<TransformKeys>) -> Vec<u8> {
     let mut n = scene(&[2, 3]);
-    let data = k.map_or(-1, |k| n.block("NiTransformData", encode_transform(&k)));
+    let data = k.map_or(own.data, |k| {
+        n.block("NiTransformData", encode_transform(&k))
+    });
     let body = match kind {
         "NiPathInterpolator" => {
             W::default()
@@ -444,6 +539,18 @@ fn a_child_that_a_clip_moves_is_refused() {
             // Another child of the same parent.
             added(&b, &new_node("N", "Frame", &[b"B"]));
         }
+        // Keys that can't be read as such count, and one number of three doesn't.
+        let b = animated(in_clip, t, TransformInterp { data: 1, ..STILL }, None);
+        let e = add_node(&b, &new_node("N", "Frame", &[b"A"])).unwrap_err();
+        assert!(matches!(e, Refused::Placed { .. }), "{e:?}");
+        let part = TransformInterp {
+            translation: [1.0, NO, 3.0],
+            ..STILL
+        };
+        added(
+            &animated(in_clip, t, part, None),
+            &new_node("N", "Frame", &[b"A"]),
+        );
         for k in [Some(keys(false)), None] {
             let b = animated(in_clip, t, STILL, k);
             let c = added(&b, &new_node("N", "Frame", &[b"A"]));
@@ -459,7 +566,7 @@ fn a_name_in_use_is_refused() {
     let by = header(&b).sizes.len() as u32 - 1;
     let name = "A".into();
     assert_eq!(e, Refused::NameInUse { name, by });
-    // Nothing goes by it: told. A name the clip waits for: right.
+    // Nothing goes by it: told.
     assert_eq!(
         added(&b, &new_node("B", "", &[])).notes,
         [Note::NameTwice("B".into())]
@@ -472,7 +579,12 @@ fn a_name_in_use_is_refused() {
     let e = add_node(&b, &new_node("C", "", &[])).unwrap_err();
     let name = "C".into();
     assert_eq!(e, Refused::NameInUse { name, by: 5 });
-    assert_eq!(added(&b, &new_node("New", "", &[])).notes, []);
+    // A name something waits for, whatever its case.
+    let name = "new".into();
+    let c = added(&b, &new_node("new", "", &[]));
+    assert_eq!(c.notes, [Note::Awaited { name, by: 5 }]);
+    let e = add_node(&b, &new_node("c", "", &[])).unwrap_err();
+    assert!(matches!(e, Refused::NameInUse { by: 5, .. }), "{e:?}");
     // A skin's bone.
     let b = fixture("TestNifFile_Skinned_SE.nif");
     let h = header(&b);
@@ -631,6 +743,8 @@ fn nothing_moves_in_real_meshes() {
                 Note::NameTwice(_) => "name",
                 Note::Stays { .. } => "collision stays",
                 Note::Skinned(_) => "skinned",
+                Note::Behaviour { .. } => "behaviour",
+                Note::Awaited { .. } => "awaited",
             })
             .collect();
         kinds.dedup();

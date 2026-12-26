@@ -195,7 +195,7 @@ pub fn rename(b: &[u8], blocks: &[u32], new: &str) -> Result<Renamed, NameRefuse
     Ok(Renamed { bytes, notes })
 }
 
-/// A block that finds a shape or node by the name `name`, as a clip or a palette does, or a skin with one of `objects`.
+/// A block that finds a shape or node by the name `name`, whatever its case, as a clip or a palette does, or a skin with one of `objects`.
 pub(crate) fn user_of(
     h: &Header,
     b: &[u8],
@@ -203,7 +203,16 @@ pub(crate) fn user_of(
     name: &[u8],
     objects: &[usize],
 ) -> Option<u32> {
-    let name = lossy(name);
+    // Many blocks can name one long string.
+    let is = |s: &[u8]| s.eq_ignore_ascii_case(name);
+    let strings: Vec<bool> = h.strings.iter().map(|s| is(s)).collect();
+    let named = |v: &Node| match &v.value {
+        schema::Value::Str(i) => usize::try_from(*i).is_ok_and(|i| strings.get(i) == Some(&true)),
+        schema::Value::Struct(v) => {
+            matches!(v.last().map(|v| &v.value), Some(schema::Value::Bytes(b)) if is(b))
+        }
+        _ => false,
+    };
     let uses_it = |&i: &usize| {
         if is_a(h.kind(i), "NiSkinInstance") {
             let bones = links[i].refs.iter();
@@ -216,8 +225,7 @@ pub(crate) fn user_of(
         let nodes = read(h, b, i, usize::MAX).unwrap_or_default();
         let mut places = vec![];
         uses(&nodes, "", &mut places);
-        let text = |p: &Use| schema::text(&h.strings, p.name).unwrap_or_default();
-        places.iter().any(|p| text(p) == name)
+        places.iter().any(|p| named(p.name))
     };
     (0..links.len()).find(uses_it).map(|i| i as u32)
 }

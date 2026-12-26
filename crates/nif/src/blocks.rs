@@ -26,6 +26,10 @@ pub enum Note {
     Index3d { shape: String, was: u32, now: u32 },
     /// The change brought a name the file has already.
     NameTwice(String),
+    /// Block `by` goes by the name of a new node, which the file didn't have.
+    Awaited { name: String, by: u32 },
+    /// The behaviour `file` may set the place of `child`, which a new node holds now.
+    Behaviour { file: String, child: String },
     /// The collision object in `block` is no child, so it stays with `node`.
     Stays { node: String, block: u32 },
     /// A new node holds this shape, which a skin places.
@@ -63,6 +67,8 @@ pub enum Refused {
     Several { name: String, found: usize },
     #[error("{child} is no child of {under}")]
     NotAChild { child: String, under: String },
+    #[error("{child} is a child of {other} too, and would move there")]
+    Shared { child: String, other: String },
     #[error("a clip or controller (block {by}) sets the place of {child}, by numbers that would be wrong in a new node")]
     Placed { child: String, by: u32 },
     #[error("{0} shows one child, by its number: a node can hold only one of them")]

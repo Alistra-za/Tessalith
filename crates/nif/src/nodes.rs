@@ -3,12 +3,13 @@
 use crate::blocks::{
     add, all_links, i32_at, moved, name_of, place, reached, Changed, Note, Refused,
 };
+use crate::graph::read_graph;
 use crate::header::Header;
 use crate::model::read_model;
 use crate::motion::placed;
 use crate::net::{encode_net, read_net};
 use crate::rename::user_of;
-use crate::schema::{is_a, Links};
+use crate::schema::{self, is_a, Links};
 use crate::text::lossy;
 use crate::write::NifDoc;
 use std::collections::BTreeSet;
@@ -95,7 +96,11 @@ fn slots(all: &[Links], node: usize) -> Vec<(usize, i32)> {
 /// The child of `node` that `text` means.
 fn child(h: &Header, b: &[u8], all: &[Links], node: usize, text: &[u8]) -> Result<i32, Refused> {
     let of = slots(all, node).into_iter().map(|s| s.1);
-    let of: BTreeSet<i32> = of.filter(|to| *to >= 0).collect();
+    let is_one = |to: &i32| {
+        let i = usize::try_from(*to).ok();
+        i.is_some_and(|i| i < all.len() && is_a(h.kind(i), "NiAVObject"))
+    };
+    let of: BTreeSet<i32> = of.filter(is_one).collect();
     let named = |to: &&i32| !text.is_empty() && name_of(h, b, **to as usize) == text;
     let named: Vec<&i32> = of.iter().filter(named).collect();
     match named.as_slice() {
@@ -137,6 +142,15 @@ pub fn add_node(b: &[u8], n: &NewNode) -> Result<Changed, Refused> {
     if held.len() > 1 && is_a(h.kind(up), "NiSwitchNode") {
         return Err(Refused::Switch(lossy(&name_of(&h, b, up))));
     }
+    let nodes = (0..all.len()).filter(|i| *i != up);
+    let shared = nodes.flat_map(|i| all[i].refs.iter().map(move |r| (i, r)));
+    let mut shared = shared.filter(|(_, r)| r.field == "Children" && held.contains(&r.to));
+    if let Some((i, r)) = shared.next() {
+        return Err(Refused::Shared {
+            child: lossy(&name_of(&h, b, r.to as usize)),
+            other: lossy(&name_of(&h, b, i)),
+        });
+    }
     let placed = placed(&h, b, &read_model(b)?);
     if let Some((c, by)) = held
         .iter()
@@ -147,9 +161,12 @@ pub fn add_node(b: &[u8], n: &NewNode) -> Result<Changed, Refused> {
             by: *by,
         });
     }
-    let same = |i: &usize| is_a(h.kind(*i), "NiAVObject") && name_of(&h, b, *i) == n.name;
+    // The game takes a name whatever its case.
+    let named = |i: usize| name_of(&h, b, i).eq_ignore_ascii_case(n.name);
+    let same = |i: &usize| is_a(h.kind(*i), "NiAVObject") && named(*i);
     let same: Vec<usize> = (0..all.len()).filter(same).collect();
-    if let Some(by) = user_of(&h, b, &all, n.name, &same).filter(|_| !same.is_empty()) {
+    let user = user_of(&h, b, &all, n.name, &same);
+    if let Some(by) = user.filter(|_| !same.is_empty()) {
         return Err(Refused::NameInUse {
             name: lossy(n.name),
             by,
@@ -195,12 +212,36 @@ pub fn add_node(b: &[u8], n: &NewNode) -> Result<Changed, Refused> {
     if !same.is_empty() {
         notes.push(Note::NameTwice(lossy(n.name)));
     }
-    let body = all[up].refs.iter().find(|r| r.field == "Collision Object");
-    if let Some(r) = body.filter(|r| r.to >= 0 && !held.is_empty()) {
-        notes.push(Note::Stays {
-            node: lossy(&name_of(&h, b, up)),
-            block: r.to as u32,
+    if let Some(by) = user {
+        notes.push(Note::Awaited {
+            name: lossy(n.name),
+            by,
         });
+    }
+    // The nearest one from the parent up.
+    let g = read_graph(&h, b);
+    let above = std::iter::successors(Some(up as u32), |at| g.parent.get(at).copied());
+    let mut above = above.take(all.len()).filter_map(|i| {
+        let refs = all[i as usize].refs.iter();
+        let mut body = refs.filter(|r| r.field == "Collision Object" && r.to >= 0);
+        Some((i, body.next()?.to))
+    });
+    if let Some((node, block)) = above.next().filter(|_| !held.is_empty()) {
+        notes.push(Note::Stays {
+            node: lossy(&name_of(&h, b, node as usize)),
+            block: block as u32,
+        });
+    }
+    let graph = (0..all.len()).find(|i| is_a(h.kind(*i), "BSBehaviorGraphExtraData"));
+    if let Some(graph) = graph.filter(|_| n.at != [0.0; 3]) {
+        let of = schema::read(&h, b, graph, usize::MAX).unwrap_or_default();
+        let file = of.iter().find(|n| n.name == "Behaviour Graph File");
+        let file = file.and_then(|n| schema::text(&h.strings, n));
+        let nodes = held.iter().filter(|c| is_a(h.kind(**c as usize), "NiNode"));
+        notes.extend(nodes.map(|c| Note::Behaviour {
+            file: file.clone().unwrap_or_default(),
+            child: lossy(&name_of(&h, b, *c as usize)),
+        }));
     }
     let below = reached(&all, held.iter().map(|c| *c as usize), |r| {
         if r.field == "Children" {
