@@ -4359,4 +4359,4 @@ The first step of the approved NIF plans: faults of the 3D view and the NIF func
 ## Note RP - A rename and settings saved by another window (builder, 2026-12-26)
 
 - **RP1 A rename asks for both files (PZ9) also when only another program's `sdc-project.toml` names the set.** A set without an entry leaves this window's file unchanged, so the changed file on disk is read (`AppModel::old_ids_on_disk`). Where it names a set by the id it has under the saved names, saving the new names alone would leave those settings behind, so the save asks, also when the new id has an entry there. While the file can't be read, nothing is saved and the reason shows. A rename that is no Undo step any more isn't seen.
-- Tests `rename_slots::{a_rename_asks_when_another_window_saved_settings_under_the_old_name, a_rename_is_not_saved_beside_a_sets_file_that_cannot_be_read}`.
+- Tests `rename_slots::{a_rename_asks_when_another_window_saved_settings_under_the_old_name, a_rename_is_not_saved_beside_a_sets_file_that_cannot_be_read, overwrite_with_an_unsaved_json_name_replaces_the_other_windows_settings}`.

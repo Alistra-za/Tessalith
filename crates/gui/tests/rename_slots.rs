@@ -1256,6 +1256,31 @@ fn a_rename_asks_when_another_window_saved_settings_under_the_old_name() {
     }
 }
 
+/// **Overwrite both files** writes the files this window has changes for. With an unsaved JSON name that is
+/// `sdc-project.toml` too, whole, so the settings another window saved for the renamed set go.
+#[test]
+fn overwrite_with_an_unsaved_json_name_replaces_the_other_windows_settings() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.save().unwrap();
+    let root = m.root.clone().unwrap();
+    let sets = || std::fs::read_to_string(root.join("sdc-project.toml")).unwrap();
+    assert!(rename_inputs(
+        &mut m,
+        &[("landscape/rock01.png", "landscape/x.png")]
+    ));
+    m.set_json_name("mine");
+    let mut other = sdc_gui::sets_doc::SetsDoc::open(&root);
+    other.set_value(SET, "specular_level", Some(json!(0.5)));
+    other.save(false).unwrap();
+    assert!(m.save().is_err());
+    assert_eq!(m.dialog, Some(Dialog::RenameConflict));
+    assert!(sets().contains("specular_level"), "nothing is written yet");
+    m.resolve_rename_conflict(true);
+    assert!(m.dialog.is_none(), "{:?}", m.dialog);
+    assert!(sets().contains("mine") && !sets().contains("specular_level"));
+}
+
 /// While the changed `sdc-project.toml` can't be read, nobody can say whether it has settings under the old name: the save
 /// writes nothing and says why, and the next one asks. Catches a file that can't be read taken for one without them.
 #[test]
