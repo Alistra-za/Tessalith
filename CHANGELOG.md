@@ -122,6 +122,7 @@
 - Fixed: `sdc dilate --overwrite` could replace another file when an input's name wasn't valid Unicode. Such an input is now refused by name, with exit 1.
 - Fixed: `sdc dilate` left out a folder it couldn't read, said nothing and exited 0. It now names the folder and exits 1; the other images are still written.
 - Fixed: `sdc dilate` with a `..` after a `*` or `?` (`tex\*\..\rock_*.png`) refused a file it reached through two folders as a second input and exited 1, or filled an image in a `dilated` folder.
+- Fixed: `sdc dilate --recursive` walked a folder again for every junction that led to it. One that led back to a folder above it was walked dozens of times, and with two of them the command did not end.
 - The set editor has one **Match** row under the name box, with the texture paths a PGPatcher entry matches. It replaces the **Matching** group and the match mark on the Diffuse and Normal rows. **+** beside the name box adds a match on any of the eight slots, Diffuse and Normal included. The JSON is the same as before.
 - **A pick under Match 2 to Match 8 now also names the set** after the texture, without the slot's suffix: `armor/steel/plate_n` under **Match 2** names the set `armor/steel/plate`. It used to set the match alone; the **Match** row still does that. The list says beforehand what a pick does. If another set has the name, nothing changes and the list says which one.
 - A set that matches nothing has **That's intended** at the top of its editor. It then reads ready and stays out of the PGPatcher JSON; **Undo mark** takes it back.

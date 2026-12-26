@@ -1,7 +1,7 @@
 //! `sdc png`: the picture in a DDS as a PNG, or as an EXR for a float format, to check a DDS by eye (Note RK).
 use crate::args::{ChannelsArg, PngArgs};
 use crate::dilate::{encode_start, folder_at, kept_at, write_output};
-use crate::files::{below, encode_png, expand, glob_shape, stem_of, unseen_in, Unread};
+use crate::files::{below, climbs, encode_png, expand, stem_of, unseen_in, Unread};
 use crate::not_written::{Claims, OVERWRITE_HINT};
 use crate::verbs::format_name;
 use engine::api::EngineError;
@@ -268,15 +268,13 @@ fn collect(a: &PngArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let (mut code, mut refused) = (0, false);
     let mut unread: Unread = vec![];
     for p in &a.patterns {
-        let (root, files, unlisted) = match glob_shape(p) {
-            (_, true) => {
-                err!("{p}: a .. after the first * or ? is refused, since it leaves the folders kept below --out");
-                code = 1;
-                refused = true;
-                continue;
-            }
-            _ => expand(p, a.recursive, &is_dds),
-        };
+        if climbs(p) {
+            err!("{p}: a .. after the first * or ? is refused, since it leaves the folders kept below --out");
+            code = 1;
+            refused = true;
+            continue;
+        }
+        let (root, files, unlisted) = expand(p, a.recursive, &|_, _| true, &is_dds);
         for u in unlisted {
             err!("{}: {}", u.dir.display(), u.error);
             code = 1;

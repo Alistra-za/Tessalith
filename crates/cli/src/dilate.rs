@@ -5,12 +5,11 @@ use crate::files::{self, encode_png};
 use crate::not_written::{existing, Claims, OVERWRITE_HINT};
 use engine::api::EngineError;
 use engine::config::{Category, Subtype, Target};
-use engine::dds::absolute_or_same;
 use engine::presets::{AlphaContent, PresetRegistry};
 use engine::publish::{self, Claim, NotWritten, Observation, Outcome};
 use engine::suggest::{suggest, SuggestContext};
 use std::collections::{BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// How an input's texels are filled.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -32,11 +31,20 @@ fn is_skipped(p: &Path, root: &Path) -> bool {
         .unwrap_or_default();
     let below = p.strip_prefix(root).unwrap_or(p);
     let dir = below.parent().unwrap_or(Path::new(""));
-    stem.ends_with("_matid")
-        || stem.ends_with("_uvmask")
-        || dir
-            .components()
-            .any(|c| c.as_os_str().eq_ignore_ascii_case("dilated"))
+    // Read from the end, a `..` takes away the folder before it: what a glob reaches through `dilated\..` is not in it.
+    let mut up = 0;
+    let in_dilated = dir.components().rev().any(|c| match c {
+        Component::ParentDir => {
+            up += 1;
+            false
+        }
+        Component::Normal(_) if up > 0 => {
+            up -= 1;
+            false
+        }
+        c => c.as_os_str().eq_ignore_ascii_case("dilated"),
+    });
+    stem.ends_with("_matid") || stem.ends_with("_uvmask") || in_dilated
 }
 
 fn is_image(p: &Path) -> bool {
@@ -51,12 +59,10 @@ fn is_image(p: &Path) -> bool {
 /// Returns whether the pattern matched any image, and the folders that could not be listed to their end and may hold an
 /// input.
 fn expand(pat: &str, recursive: bool, out: &mut BTreeSet<PathBuf>) -> (bool, files::Unread) {
-    let (root, mut found, mut unread) = files::expand(pat, recursive, &is_image);
-    // A glob with a `..` after its `*` spells one file once for each folder the `*` matches.
-    let mut seen = HashSet::new();
-    found.retain(|p| !is_skipped(p, &root) && seen.insert(absolute_or_same(p)));
     // Asked for a file in the folder: `is_skipped` looks at the folders above what it is given.
-    unread.retain(|u| !is_skipped(&u.dir.join("_"), &root));
+    let enter = |dir: &Path, root: &Path| !is_skipped(&dir.join("_"), root);
+    let (root, mut found, unread) = files::expand(pat, recursive, &enter, &is_image);
+    found.retain(|p| !is_skipped(p, &root));
     let any = !found.is_empty();
     out.extend(found);
     (any, unread)
@@ -1135,6 +1141,88 @@ mod tests {
             assert_eq!(code, 1, "{folder}: the folder is named");
             let now = std::fs::read(out.join("rock.png")).unwrap();
             assert!(now.starts_with(b"\x89PNG"), "{folder} {recursive}");
+        }
+    }
+
+    /// What `pattern` finds below `root`, and the number of folder listings it took.
+    fn found_by(root: &Path, pattern: &str, recursive: bool) -> (BTreeSet<PathBuf>, usize) {
+        files::hook::LISTED.with_borrow_mut(Vec::clear);
+        let mut found = BTreeSet::new();
+        expand(&root.join(pattern).to_string_lossy(), recursive, &mut found);
+        (found, files::hook::LISTED.with_borrow(Vec::len))
+    }
+
+    fn junction(link: &Path, target: &Path) -> bool {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output();
+        made.is_ok_and(|o| o.status.success())
+    }
+
+    /// Catches a walk that lists a folder once for each folder the `*` before a `..` matches.
+    #[test]
+    fn a_folder_is_listed_once_however_many_ways_lead_to_it() {
+        let d = tempfile::tempdir().unwrap();
+        let tex = d.path().join("tex");
+        for sub in ["a", "b", "c"] {
+            std::fs::create_dir_all(tex.join(sub)).unwrap();
+        }
+        inputs(&tex, &[("maps", "rock", "png")]);
+        for (pattern, listings) in [
+            // `tex` and `maps`.
+            ("*/../maps", 2),
+            // `tex` once for each `*`, and `maps`.
+            ("*/../*/../maps", 3),
+            // `tex` twice, then the four folders in it.
+            ("*/../*/rock.png", 2),
+            ("*/../*", 6),
+        ] {
+            let (found, listed) = found_by(&tex, pattern, false);
+            assert_eq!((found.len(), listed), (1, listings), "{pattern}: {found:?}");
+        }
+    }
+
+    /// A junction back to a folder above it, and one beside its target. Catches a walk that goes round until the path is
+    /// too long; with two such junctions it would not end.
+    #[test]
+    fn a_junction_to_a_folder_of_the_walk_is_not_walked_again() {
+        for (link, target) in [("maps/loop", ""), ("way", "maps")] {
+            let d = tempfile::tempdir().unwrap();
+            let tex = d.path().join("tex");
+            inputs(&tex, &[("maps", "rock", "png")]);
+            let [link, target] =
+                [link, target].map(|p| tex.join(p).components().collect::<PathBuf>());
+            if !junction(&link, &target) {
+                eprintln!("skipped: a junction cannot be created here");
+                return;
+            }
+            let (found, listed) = found_by(&tex, "", true);
+            assert_eq!((found.len(), listed), (1, 2), "{found:?}");
+        }
+    }
+
+    /// The `dilated` folder comes first among those the `*` matches, and first of the two ways to it. Catches a walk that
+    /// counts a folder as seen by the way that does not count, and then leaves the other out.
+    #[test]
+    fn a_dilated_folder_on_the_way_hides_no_input() {
+        let d = tempfile::tempdir().unwrap();
+        let tex = d.path().join("tex");
+        std::fs::create_dir_all(tex.join("foo")).unwrap();
+        inputs(&tex, &[("", "rock", "png"), ("dilated", "done", "png")]);
+        let (found, _) = found_by(&tex, "*/../rock.png", false);
+        assert_eq!(found.len(), 1, "{found:?}");
+        if !junction(&tex.join("way"), &tex.join("dilated")) {
+            eprintln!("skipped: a junction cannot be created here");
+            return;
+        }
+        for (pattern, recursive) in [("", true), ("*", false), ("*/*.png", false)] {
+            let (found, _) = found_by(&tex, pattern, recursive);
+            assert!(
+                found.contains(&tex.join("way").join("done.png")),
+                "{pattern}: {found:?}"
+            );
         }
     }
 

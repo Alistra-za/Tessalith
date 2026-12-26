@@ -3,7 +3,7 @@
 use crate::uv::glob;
 use engine::dds::absolute_or_same;
 use engine::publish::path_key;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A folder a walk could not list to its end.
@@ -68,75 +68,101 @@ pub mod hook {
     }
 }
 
-/// What `dir` holds, as far as its listing goes. One that fails puts the folder into `unread`.
-fn entries(dir: &Path, deep: bool, unread: &mut Unread) -> Vec<std::fs::DirEntry> {
-    #[cfg(test)]
-    hook::LISTED.with_borrow_mut(|l| l.push(dir.to_path_buf()));
-    let mut got = vec![];
-    let listed = std::fs::read_dir(dir).and_then(|listing| {
-        // Ends at the first error: the next call can give the same one, without end.
-        for e in listing {
-            #[cfg(test)]
-            hook::cut(dir, got.len())?;
-            got.push(e?);
+/// One walk over what a PATTERN names.
+struct Walk<'a> {
+    root: PathBuf,
+    recursive: bool,
+    /// Whether to look into a folder, asked with it and `root`.
+    enter: &'a dyn Fn(&Path, &Path) -> bool,
+    wanted: &'a dyn Fn(&Path) -> bool,
+    /// The folders listed, resolved, each with the number of pattern parts still to match in it: a link to one of them
+    /// (back to a folder above it, say) is no second folder.
+    listed: HashSet<(PathBuf, usize)>,
+    /// Where each `..` led, with the same number: a folder for every match of the `*` before it, but one path.
+    climbed: HashSet<(PathBuf, usize)>,
+    found: BTreeSet<PathBuf>,
+    unread: Unread,
+}
+
+impl Walk<'_> {
+    /// What `dir` holds, as far as its listing goes. One that fails puts the folder into `unread`. Nothing for a folder
+    /// listed before with as many parts `left`.
+    fn entries(&mut self, dir: &Path, left: usize, deep: bool) -> Vec<std::fs::DirEntry> {
+        // Asked first: a folder not entered by this path may be entered by another.
+        if !(self.enter)(dir, &self.root) {
+            return vec![];
+        }
+        let real = std::fs::canonicalize(dir).unwrap_or_else(|_| absolute_or_same(dir));
+        if !self.listed.insert((real, left)) {
+            return vec![];
         }
         #[cfg(test)]
-        hook::cut(dir, got.len())?;
-        Ok(())
-    });
-    if let Err(error) = listed {
-        unread.push(Unlisted {
-            dir: dir.to_path_buf(),
-            error,
-            deep,
-        });
-    }
-    got
-}
-
-/// The files in `dir` (and below it with `recursive`) that `wanted` takes.
-fn files_in(
-    dir: &Path,
-    recursive: bool,
-    wanted: &dyn Fn(&Path) -> bool,
-    out: &mut BTreeSet<PathBuf>,
-    unread: &mut Unread,
-) {
-    for e in entries(dir, recursive, unread) {
-        let p = e.path();
-        if p.is_dir() {
-            if recursive {
-                files_in(&p, true, wanted, out, unread);
+        hook::LISTED.with_borrow_mut(|l| l.push(dir.to_path_buf()));
+        let mut got = vec![];
+        let listed = std::fs::read_dir(dir).and_then(|listing| {
+            // Ends at the first error: the next call can give the same one, without end.
+            for e in listing {
+                #[cfg(test)]
+                hook::cut(dir, got.len())?;
+                got.push(e?);
             }
-        } else if wanted(&p) {
-            out.insert(p);
+            #[cfg(test)]
+            hook::cut(dir, got.len())?;
+            Ok(())
+        });
+        if let Err(error) = listed {
+            self.unread.push(Unlisted {
+                dir: dir.to_path_buf(),
+                error,
+                deep,
+            });
         }
+        got
     }
-}
 
-/// Walks `rest` (path components, some with `*` or `?`) below `base`.
-fn walk(base: PathBuf, rest: &[std::ffi::OsString], out: &mut Vec<PathBuf>, unread: &mut Unread) {
-    let Some((first, tail)) = rest.split_first() else {
-        if base.exists() {
-            out.push(base);
+    /// Takes the wanted files in `dir` (and below it with `recursive`).
+    fn files_in(&mut self, dir: &Path) {
+        for e in self.entries(dir, 0, self.recursive) {
+            let p = e.path();
+            if p.is_dir() {
+                if self.recursive {
+                    self.files_in(&p);
+                }
+            } else if (self.wanted)(&p) {
+                self.found.insert(p);
+            }
         }
-        return;
-    };
-    let name = first.to_string_lossy().to_ascii_lowercase();
-    if !name.contains(['*', '?']) {
-        let p = base.join(first);
-        if p.exists() {
-            walk(p, tail, out, unread);
+    }
+
+    /// Follows `rest` (path components, some with `*` or `?`) below `base`, and takes the wanted files it names and those
+    /// in the folders it names.
+    fn follow(&mut self, base: PathBuf, rest: &[std::ffi::OsString]) {
+        let Some((first, tail)) = rest.split_first() else {
+            if base.is_dir() {
+                self.files_in(&base);
+            } else if base.exists() && (self.wanted)(&base) {
+                self.found.insert(base);
+            }
+            return;
+        };
+        let name = first.to_string_lossy().to_ascii_lowercase();
+        if !name.contains(['*', '?']) {
+            let p = base.join(first);
+            if p.exists()
+                && (name != ".." || self.climbed.insert((absolute_or_same(&p), tail.len())))
+            {
+                self.follow(p, tail);
+            }
+            return;
         }
-        return;
-    }
-    // A wildcard before this one matches plain files too, and they are no folders that can't be read.
-    if !base.is_dir() {
-        return;
-    }
-    for e in entries(&base, true, unread) {
-        if glob(&name, &e.file_name().to_string_lossy().to_ascii_lowercase()) {
-            walk(e.path(), tail, out, unread);
+        // A wildcard before this one matches plain files too, and they are no folders that can't be read.
+        if !base.is_dir() {
+            return;
+        }
+        for e in self.entries(&base, rest.len(), true) {
+            if glob(&name, &e.file_name().to_string_lossy().to_ascii_lowercase()) {
+                self.follow(e.path(), tail);
+            }
         }
     }
 }
@@ -146,68 +172,45 @@ fn is_wild(c: &std::path::Component) -> bool {
     matches!(c, std::path::Component::Normal(n) if n.to_string_lossy().contains(['*', '?']))
 }
 
-/// Whether a PATTERN is a glob, and whether a `..` follows its first `*` or `?`. Read from the text: Windows resolves a
-/// `..` against the wildcard before it, so asked for the path it may name a file.
-pub fn glob_shape(pat: &str) -> (bool, bool) {
+/// Whether a `..` follows the first `*` or `?` of a PATTERN. Read from the text: Windows resolves a `..` against the
+/// wildcard before it, so asked for the path it may name a file.
+pub fn climbs(pat: &str) -> bool {
     let mut rest = Path::new(pat).components().skip_while(|c| !is_wild(c));
-    let glob = rest.next().is_some();
-    (
-        glob,
-        rest.any(|c| matches!(c, std::path::Component::ParentDir)),
-    )
+    rest.any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
 /// The files a PATTERN (a file, a folder, or a glob on disk) names that `wanted` takes, and the pattern's root: the
-/// file or folder itself, or the folders of a glob before its first `*` or `?`. The folders that could not be listed to
-/// their end come last.
+/// file or folder itself, or the folders of a glob before its first `*` or `?`. `enter` is asked, with a folder and the
+/// root, whether to look into it. The folders that could not be listed to their end come last.
 pub fn expand(
     pat: &str,
     recursive: bool,
+    enter: &dyn Fn(&Path, &Path) -> bool,
     wanted: &dyn Fn(&Path) -> bool,
 ) -> (PathBuf, BTreeSet<PathBuf>, Unread) {
-    let path = Path::new(pat);
-    let (mut hits, mut unread) = (vec![], vec![]);
-    // The text decides, not the disk: see `glob_shape`.
-    if !glob_shape(pat).0 {
-        if path.exists() {
-            hits.push(path.to_path_buf());
-        }
-        let found = files_of(hits, recursive, wanted, &mut unread);
-        return (path.to_path_buf(), found, unread);
-    }
-    let comps: Vec<_> = path.components().collect();
+    let comps: Vec<_> = Path::new(pat).components().collect();
     let k = comps.iter().position(is_wild).unwrap_or(comps.len());
-    let base: PathBuf = comps[..k].iter().collect();
-    let base = if base.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        base
+    let root: PathBuf = match k {
+        k if k == comps.len() => PathBuf::from(pat),
+        0 => PathBuf::from("."),
+        k => comps[..k].iter().collect(),
     };
     let rest: Vec<_> = comps[k..]
         .iter()
         .map(|c| c.as_os_str().to_owned())
         .collect();
-    walk(base.clone(), &rest, &mut hits, &mut unread);
-    let found = files_of(hits, recursive, wanted, &mut unread);
-    (base, found, unread)
-}
-
-/// The files among `hits`, and those in its folders, that `wanted` takes.
-fn files_of(
-    hits: Vec<PathBuf>,
-    recursive: bool,
-    wanted: &dyn Fn(&Path) -> bool,
-    unread: &mut Unread,
-) -> BTreeSet<PathBuf> {
-    let mut found = BTreeSet::new();
-    for h in hits {
-        if h.is_dir() {
-            files_in(&h, recursive, wanted, &mut found, unread);
-        } else if wanted(&h) {
-            found.insert(h);
-        }
-    }
-    found
+    let mut walk = Walk {
+        root: root.clone(),
+        recursive,
+        enter,
+        wanted,
+        listed: HashSet::new(),
+        climbed: HashSet::new(),
+        found: BTreeSet::new(),
+        unread: vec![],
+    };
+    walk.follow(root, &rest);
+    (walk.root, walk.found, walk.unread)
 }
 
 /// The stem that names the output of `src`. One that is not valid Unicode is refused: its lossy text could be another
