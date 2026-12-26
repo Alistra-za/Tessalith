@@ -10,6 +10,7 @@ use super::{cached, AppModel};
 use crate::sets_doc::slot_path_mark;
 use crate::settings::MeshesSettings;
 use engine::manifest::{Manifest, ManifestEntry};
+use engine::publish::same_file;
 use modscan::store::Store;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -636,11 +637,12 @@ impl Look {
         }
     }
 
-    /// Whether the file `p` at path `norm` is the export's own: the export folder can be a mod too.
+    /// Whether the file `p` at path `norm` is the export's own (Note RY1): the export folder can be a mod too, under
+    /// another spelling, behind a link or as the mod's `textures` folder.
     fn is_ours(&self, p: &Path, norm: &str) -> bool {
         export_files(&self.places.roots, self.recorded(), norm)
             .iter()
-            .any(|own| own == p)
+            .any(|own| same_file(own, p).unwrap_or(false))
     }
 }
 
@@ -721,7 +723,9 @@ impl HungDisk {
         let waits = |all: &mut Vec<(PathBuf, bool)>| all.contains(&(self.0.clone(), false));
         let all = HUNG.0.lock().unwrap();
         let limit = std::time::Duration::from_secs(60);
-        let (_all, late) = HUNG.1.wait_timeout_while(all, limit, waits).unwrap();
+        let (all, late) = HUNG.1.wait_timeout_while(all, limit, waits).unwrap();
+        // A panic with the lock held would end the other tests too.
+        drop(all);
         assert!(!late.timed_out(), "no look came to {}", self.0.display());
     }
 }

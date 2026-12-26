@@ -2097,6 +2097,7 @@ fn a_path_that_comes_back_is_looked_up_again() {
         assert_eq!(asked_rows(&m).len(), 1, "undone: {undone}");
     }
 }
+
 /// Note PX48: `sdc export` waits for a look that is due, also before a frame has started it. Catches a wait for the running
 /// one alone.
 #[test]
@@ -2379,6 +2380,57 @@ fn a_file_above_the_export_folder_answers_no_slot_path() {
     settle(&mut m);
     assert_eq!(no_file_rows(&m).len(), 1, "spelled otherwise");
 }
+
+/// The export folder is a mod of the MO2 instance too, under another spelling: with the other case, through a junction, or as
+/// the mod's own `textures` folder. The project's file there is not another mod's, so the path is offered the file it means.
+/// A file in another mod, and one in a mod that differs from the export folder in `\u{3c3}` alone, still is.
+#[test]
+fn the_export_folder_as_a_mod_under_another_name_is_no_other_mod() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    type_path(&mut m, STEEL, 8, WRONG);
+    store_scan(&mut m, d.path(), true, &[]);
+    let inst = d.path().join("mo2");
+    m.settings.meshes = mo2(&inst, "+Mine\u{3c3}\n+Mine\u{3c2}\n+Mine\n+Other\n");
+    let mods = inst.join("mods");
+    let at = |mod_name: &str| mods.join(mod_name).join(WRONG.replace('\\', "/"));
+    for name in ["Mine", "Other", "Mine\u{3c3}", "Mine\u{3c2}"] {
+        std::fs::create_dir_all(at(name).parent().unwrap()).unwrap();
+    }
+    let link = d.path().join("link");
+    crate::command_check::dir_link(&link, &mods);
+    let shown = |m: &AppModel| {
+        let hints = sdc_gui::model::slot_paths::path_hints(m);
+        hints
+            .get(STEEL)
+            .and_then(|s| s.get(&8))
+            .map(|h| h.state.clone())
+    };
+    let ours = Some(sdc_gui::model::slot_paths::PathState::Ours);
+    for export in [
+        mods.join("Mine"),
+        mods.join("MINE"),
+        inst.join("Mods/mine/Textures"),
+        link.join("Mine"),
+    ] {
+        let why = export.display().to_string();
+        std::fs::write(at("Mine"), b"written before").unwrap();
+        m.set_export_folder(export);
+        settle(&mut m);
+        assert_eq!(shown(&m), ours, "{why}");
+        std::fs::write(at("Other"), b"theirs").unwrap();
+        m.replan();
+        settle(&mut m);
+        assert_eq!(shown(&m), None, "{why}: another mod has it too");
+        std::fs::remove_file(at("Other")).unwrap();
+    }
+    std::fs::remove_file(at("Mine")).unwrap();
+    std::fs::write(at("Mine\u{3c2}"), b"theirs").unwrap();
+    m.set_export_folder(mods.join("Mine\u{3c3}"));
+    settle(&mut m);
+    assert_eq!(shown(&m), None, "two folders on this disk");
+}
+
 /// **Use {path}** goes by the slot and the project alone, so the click waits for no drive: a file put back at the path
 /// meanwhile, by hand or in a mod a scan has found since, makes the link to the project's own file no less right.
 #[test]
