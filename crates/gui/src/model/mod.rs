@@ -8905,6 +8905,7 @@ mod tests {
     fn unreadable_normal_snapshots_protect_the_key() {
         let write = crate::project::AutoWrite {
             key: "a_n.png".into(),
+            table: "a_n.png".into(),
             field: "subtype",
             value: serde_json::json!("normal"),
             only_if: None,

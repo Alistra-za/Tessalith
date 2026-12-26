@@ -654,6 +654,7 @@ mod tests {
         history.undo_step();
         let mut write = AutoWrite {
             key: "a.png".into(),
+            table: "a.png".into(),
             field: "subtype",
             value: json!("normal"),
             only_if: None,
@@ -677,6 +678,7 @@ mod tests {
     fn history_insertion_matches_the_toml_editor_byte_for_byte() {
         let writes = [AutoWrite {
             key: "new.png".into(),
+            table: "new.png".into(),
             field: "subtype",
             value: json!("normal"),
             only_if: None,
@@ -728,6 +730,7 @@ mod tests {
         ] {
             let write = AutoWrite {
                 key: input_key.into(),
+                table: input_key.into(),
                 field: "subtype",
                 value: json!("normal"),
                 only_if: None,
@@ -916,6 +919,7 @@ mod tests {
         }
         let writes = [AutoWrite {
             key: "new.png".into(),
+            table: "new.png".into(),
             field: "subtype",
             value: json!("normal"),
             only_if: None,

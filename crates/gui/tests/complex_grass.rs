@@ -283,6 +283,7 @@ fn a_scan_vote_retype_cleans_up_in_its_own_step() {
     ]
     .map(|(key, field, value)| sdc_gui::project::AutoWrite {
         key: key.into(),
+        table: key.into(),
         field,
         value: serde_json::json!(value),
         only_if: None,

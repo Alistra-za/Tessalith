@@ -278,7 +278,6 @@ pub(super) fn protected_normals(
             protected.insert(w.key.clone());
             continue;
         };
-        let held = tables.subtype(&w.key);
         let ownership = || {
             settings
                 .get("project")
@@ -295,8 +294,7 @@ pub(super) fn protected_normals(
                     .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(key)))
             })
         };
-        if held != w.only_if
-            || project.entry_has_skipped(&w.key)
+        if project.auto_table(w).is_none()
             || (followed.contains(&w.key)
                 && ownership() != w.only_if.as_ref().and_then(Value::as_str))
             || (promoted.contains(&w.key) && !free())

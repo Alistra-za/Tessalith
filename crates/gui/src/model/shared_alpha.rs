@@ -760,10 +760,8 @@ impl Tables {
         })
     }
 
-    /// Whether an automatic value for file `key` goes to a table of its own, now and in the Undo states before the file had
-    /// one: there the same value would go to a table it shares (Note RO1).
-    // shortcut: a shared entry taken out by Remove entry isn't seen here; if its files turn up in the same session, Undo
-    // brings it back with the value in it. Check each state's own tables in `History::apply_auto_in` if that happens.
+    /// Whether file `key` gets an automatic value: it goes to a table of its own, and the file has no shared one, which would
+    /// be all it has again after an Undo (Note RO1).
     fn recordable(&self, key: &str, inputs: &HashMap<String, InputMatch>) -> bool {
         let shared = |(table, ..): &&Row| {
             matches!(

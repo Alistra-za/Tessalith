@@ -4,7 +4,7 @@
 use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
-use engine::config::{AlphaPolicy, Subtype, Target};
+use engine::config::{AlphaPolicy, Format, Subtype, Target};
 use engine::presets::ConfigFile;
 use engine::shader::{MeshAlpha, Shader};
 use image::{ImageBuffer, Rgb, Rgba};
@@ -688,13 +688,58 @@ fn undo_of_a_private_edit_leaves_the_entry_of_two_textures_alone() {
             }
         };
         check(&m, "the edit", &edited);
-        m.undo();
-        assert!(m.wait_idle(WAIT));
-        check(&m, "Undo", &toml);
-        m.redo();
-        assert!(m.wait_idle(WAIT));
-        check(&m, "Redo", &edited);
+        undo_redo_undo_reload(&mut m, |m, what| {
+            check(m, what, if what == "Redo" { &edited } else { &toml })
+        });
     }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Undo, Redo, Undo, then Save and a fresh open, with `check` after each.
+fn undo_redo_undo_reload(m: &mut AppModel, mut check: impl FnMut(&AppModel, &str)) {
+    for what in ["Undo", "Redo", "second Undo", "reload"] {
+        match what {
+            "Redo" => m.redo(),
+            "reload" => {
+                m.save().unwrap();
+                m.open_folder(m.root.clone().unwrap());
+            }
+            _ => m.undo(),
+        }
+        assert!(m.wait_idle(WAIT));
+        check(m, what);
+    }
+}
+
+/// The PNG's full name is the TGA's without its extension, so the PNG's own entry is `a/wall`, which only the edited state
+/// has. Catches a type recorded there that the replay puts under the name both files read.
+#[test]
+fn a_type_recorded_in_a_private_entry_is_replayed_into_that_entry() {
+    const TGA: &str = "a/Wall.png.tga";
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    varying(&root, "a/wall.png");
+    varying(&root, TGA);
+    let toml = format!("[files.\"{TGA}\"]\nsubtype = \"gray\"\n");
+    std::fs::write(root.join("sdc.toml"), &toml).unwrap();
+    let mut m = support::opened_as_the_app(root.clone(), d.path().join("export"));
+    let mut failed = vec![];
+    let mut check = |m: &AppModel, what: &str| {
+        let shown = m.item(TGA).unwrap().job.as_ref().unwrap().profile.format;
+        let cli = cli_job(&cli_plan(&root, &text(m)), "Wall.png.tga")
+            .profile
+            .format;
+        if [shown, cli] != [Format::Bc4; 2] || text(m).contains("[files.\"a/wall.png\"]") {
+            failed.push(format!("{what}: {shown:?}, {cli:?}\n{}", text(m)));
+        }
+    };
+    check(&m, "the open");
+    m.set_field("a/wall.png", "mips.levels", json!(3));
+    assert!(m.wait_idle(WAIT));
+    let recorded = "[files.\"a/wall\"]\nmips.levels = 3\nsubtype = ";
+    assert!(text(&m).contains(recorded), "premise: {}", text(&m));
+    check(&m, "the edit");
+    undo_redo_undo_reload(&mut m, check);
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 

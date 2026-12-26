@@ -336,13 +336,17 @@ fn put_back_lines(text: &str, without: &str, with: &str) -> Option<String> {
 /// A planner decision may fill an absent field or replace a particular previously recorded value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoWrite {
+    /// The file.
     pub key: String,
+    /// The `[files]` table it was recorded in, which no other file reads: the other documents take it there too, or in a new
+    /// table of that name (Note RO1).
+    pub table: String,
     pub field: &'static str,
     pub value: Json,
     pub only_if: Option<Json>,
 }
 
-/// Use the live editor's key matching, dotted fields and comment preservation on a history snapshot.
+/// Use the live editor's dotted fields and comment preservation on a history snapshot.
 pub fn apply_auto(text: &str, writes: &[AutoWrite]) -> String {
     apply_auto_beside(text, &Default::default(), writes)
 }
@@ -1022,22 +1026,56 @@ impl ProjectDoc {
     fn apply_writes(&mut self, writes: &[AutoWrite]) -> bool {
         let mut changed = false;
         for w in writes {
-            if self.entry_has_skipped(&w.key) {
+            let Some(table) = self.auto_table(w) else {
                 continue;
-            }
-            let free = match &w.only_if {
-                None => !self.written(&w.key, w.field),
-                want => self.file_value(&w.key, w.field) == *want,
             };
-            if free {
-                changed |= if w.value.is_null() {
-                    self.remove_field(&w.key, w.field)
-                } else {
-                    self.write_field(&w.key, w.field, &w.value, true)
-                };
-            }
+            changed |= if w.value.is_null() {
+                !self.read_only()
+                    && (self.remove_in(&table, w.field, false) || self.drop_empty(&table))
+            } else {
+                self.write_field(&table, w.field, &w.value, false)
+            };
         }
         changed
+    }
+
+    /// An automatic write of `field` for file `key`, to the table an edit would write now.
+    pub(crate) fn auto_write(
+        &self,
+        key: &str,
+        field: &'static str,
+        value: Json,
+        only_if: Option<Json>,
+    ) -> AutoWrite {
+        AutoWrite {
+            key: key.to_owned(),
+            table: self.file_table_key(key).unwrap_or_else(|| key.to_owned()),
+            field,
+            value,
+            only_if,
+        }
+    }
+
+    /// Where `w` goes in this document: `w.table`, as it is spelled here. `None` where the file has a value it may not
+    /// replace, or text that can't be used (Note PV).
+    pub(crate) fn auto_table(&self, w: &AutoWrite) -> Option<String> {
+        let mut same = self.spellings(&w.table.to_lowercase());
+        let at = same.iter().position(|t| *t == w.table).unwrap_or(0);
+        let there = !same.is_empty();
+        let table = if there {
+            same.swap_remove(at)
+        } else {
+            w.table.clone()
+        };
+        let free = match &w.only_if {
+            None => !self.written(&w.key, w.field) && !(there && self.written(&table, w.field)),
+            want => {
+                self.file_value(&w.key, w.field) == *want
+                    && self.exact_value(&table, w.field) == *want
+            }
+        };
+        let bad = self.entry_has_skipped(&w.key) || self.has_skipped(&["files", &table]);
+        (free && !bad).then_some(table)
     }
 
     pub(crate) fn touch_auto(&mut self, writes: &[AutoWrite], baseline: &[AutoWrite]) {
@@ -1062,13 +1100,15 @@ impl ProjectDoc {
         };
         let (mut out, mut writes) = (vec![], vec![]);
         for &field in fields {
-            let (now, was) = (held.file_value(key, field), saved.file_value(key, field));
+            let table = held.file_table_key(key).unwrap_or_default();
+            let (now, was) = (
+                held.exact_value(&table, field),
+                saved.exact_value(&table, field),
+            );
             if now != was {
-                let write = |value: &Option<Json>, only_if: &Option<Json>| AutoWrite {
-                    key: key.to_string(),
-                    field,
-                    value: value.clone().unwrap_or(Json::Null),
-                    only_if: only_if.clone(),
+                let write = |value: &Option<Json>, only_if: &Option<Json>| {
+                    let value = value.clone().unwrap_or(Json::Null);
+                    held.auto_write(key, field, value, only_if.clone())
                 };
                 out.push(write(&was, &now));
                 writes.push(write(&now, &was));
@@ -3225,18 +3265,14 @@ mod tests {
                 }
                 7 | 8 => {
                     for _ in 0..3 {
-                        let write = AutoWrite {
-                            key: KEYS[pick(KEYS.len())].into(),
-                            field: "mips.levels",
-                            value: if pick(2) == 0 {
-                                Json::Null
-                            } else {
-                                level.clone()
-                            },
-                            only_if: None,
+                        let key = KEYS[pick(KEYS.len())];
+                        let value = if pick(2) == 0 {
+                            Json::Null
+                        } else {
+                            level.clone()
                         };
-                        let only_if = p.file_value(&write.key, write.field);
-                        p.apply_writes(&[AutoWrite { only_if, ..write }]);
+                        let only_if = p.file_value(key, "mips.levels");
+                        p.apply_writes(&[p.auto_write(key, "mips.levels", value, only_if)]);
                         same_as_a_walk(&p, "one automatic write");
                     }
                     "automatic writes"
