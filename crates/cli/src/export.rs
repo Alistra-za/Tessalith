@@ -264,16 +264,28 @@ impl Text {
 
     /// Nothing without rows, else `title (N):`, the rows, what to do about them, and an empty line.
     fn list(&mut self, title: &str, rows: impl IntoIterator<Item = String>, hint: &str) {
+        self.list_to(self.max, "", title, rows, hint);
+    }
+
+    /// `list` with `max` rows; `how` is said beside the number of those left out.
+    fn list_to(
+        &mut self,
+        max: usize,
+        how: &str,
+        title: &str,
+        rows: impl IntoIterator<Item = String>,
+        hint: &str,
+    ) {
         let rows = Vec::from_iter(rows);
         if rows.is_empty() {
             return;
         }
         self.line(&format!("{title} ({}):", rows.len()));
-        for row in rows.iter().take(self.max) {
+        for row in rows.iter().take(max) {
             self.line(&format!("  {}", row.replace('\n', "\n    ")));
         }
-        if rows.len() > self.max {
-            self.line(&format!("  and {} more", rows.len() - self.max));
+        if rows.len() > max {
+            self.line(&format!("  and {} more{how}", rows.len() - max));
         }
         if !hint.is_empty() {
             self.line(hint);
@@ -364,7 +376,10 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
         Some(value) => format!("{}: {} = {value}", c.key, c.field),
         None => format!("{}: no {}", c.key, c.field),
     };
-    t.list(
+    // A mod without a sdc.toml has one for each texture.
+    t.list_to(
+        if a.verbose { max } else { 5 },
+        "; --verbose lists them",
         "Chosen for this run, not saved",
         r.choices.iter().map(choice),
         "",
@@ -986,14 +1001,14 @@ mod tests {
         };
         let t = said(&[], &events(), &r);
         let json = "JSON files: PGPatcher 1 replaced; CS skin 1 created, 2 up to date\n\n";
-        let chosen = (10..30).map(|i| {
+        let chosen = (10..15).map(|i| {
             format!("  textures/architecture/whiterun/wrwalls{i}_n.png: subtype = \"normal\"\n")
         });
         let chosen = String::from_iter(chosen);
         assert_eq!(
             t,
             format!(
-                "{FIRST}{DONE_9}\n{json}Chosen for this run, not saved (89):\n{chosen}  and 69 more\n\n{LAST}"
+                "{FIRST}{DONE_9}\n{json}Chosen for this run, not saved (89):\n{chosen}  and 84 more; --verbose lists them\n\n{LAST}"
             )
         );
         assert!(t.len() < 2048, "{}", t.len());
@@ -1455,7 +1470,7 @@ mod tests {
         );
     }
 
-    /// Each list of the export's own, with 23 rows.
+    /// Each list of the export's own, with 23 rows; that of the choices stops at five.
     #[test]
     fn lists_stop_at_twenty_but_not_with_verbose() {
         fn many<T>(of: impl Fn(String) -> T) -> Vec<T> {
@@ -1500,11 +1515,15 @@ mod tests {
         for (r, lists) in [(of_run, 12), (of_plan, 3)] {
             let t = said(&[], &events(), &r);
             assert_eq!(t.matches(" (23):\n").count(), lists, "{t}");
-            assert_eq!(t.matches("\n  and 3 more\n").count(), lists, "{t}");
+            let chosen = usize::from(!r.choices.is_empty());
+            let more = |line: &str| t.matches(line).count();
+            assert_eq!(more("\n  and 3 more\n"), lists - chosen, "{t}");
+            let of_choices = more("\n  04: no f\n  and 18 more; --verbose lists them\n");
+            assert_eq!(of_choices, chosen, "{t}");
             assert!(!t.contains("22"), "{t}");
             let t = said(&["--verbose"], &events(), &r);
             assert_eq!(t.matches(" (23):\n").count(), lists, "{t}");
-            assert!(!t.contains(" more\n"), "{t}");
+            assert!(!t.contains(" more"), "{t}");
         }
     }
 
