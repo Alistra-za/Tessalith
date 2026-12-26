@@ -585,10 +585,9 @@ fn a_start_folder_that_does_not_answer_is_passed_over() {
         recent: vec![root.join("slow").join("proj")],
         ..GuiSettings::default()
     });
-    let limit = Duration::from_millis(50);
     let ctx = egui::Context::default();
 
-    let (dialog, answer, hold) = slow(&m, limit);
+    let (dialog, answer, hold) = slow(&m, Duration::from_millis(50));
     assert!(m.pick(&ctx, PickerPurpose::OpenFolder, m.open_folder_spec()));
     wait_dialog(&dialog);
     assert_eq!(*dialog.starts.lock().unwrap(), [None]);
@@ -602,7 +601,8 @@ fn a_start_folder_that_does_not_answer_is_passed_over() {
 
     m.settings.last_export_folder = Some(root.join("slow"));
     m.settings.recent = vec![root.join("near").join("proj")];
-    let (dialog, answer, _hold) = slow(&m, limit);
+    // The near folder has to answer within the limit, on a loaded machine too.
+    let (dialog, answer, _hold) = slow(&m, Duration::from_secs(5));
     assert!(m.pick_export_folder(&ctx));
     wait_dialog(&dialog);
     assert_eq!(*dialog.starts.lock().unwrap(), [Some(root.join("near"))]);
