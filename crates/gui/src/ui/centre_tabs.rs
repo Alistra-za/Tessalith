@@ -271,6 +271,7 @@ fn own_window(ui: &mut egui::Ui, model: &mut AppModel, bit: u8, close: bool, bod
     end_typing_on_press(&ctx);
     super::actions::popped_keys(&ctx, model);
     egui::CentralPanel::default().show(ui, |ui| body(ui, model));
+    super::actions::copy_from_the_field_alone(&ctx);
     window_drawn(&ctx, bit);
 }
 

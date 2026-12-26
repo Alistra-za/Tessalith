@@ -701,6 +701,18 @@ pub(crate) fn text_field_focused(ctx: &egui::Context) -> bool {
         .is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some())
 }
 
+/// Note NX2: a selected label copies at the end of the frame, after the focused text field, and would replace its text on
+/// the system clipboard. So a window whose field has the keyboard keeps no label selected. Call it once everything is
+/// drawn: the focus can move, and a label be selected, while the frame draws.
+pub(crate) fn copy_from_the_field_alone(ctx: &egui::Context) {
+    // egui drops the selections of all windows; the user may be selecting text in another one.
+    if ctx.text_edit_focused() && ctx.input(|i| i.focused) {
+        ctx.plugin::<egui::text_selection::LabelSelectionState>()
+            .lock()
+            .clear_selection();
+    }
+}
+
 /// Whether a widget had the keyboard focus when this frame's `keys` ran (its start).
 pub(crate) fn focused_at_start(ctx: &egui::Context) -> bool {
     at_start(ctx).focused

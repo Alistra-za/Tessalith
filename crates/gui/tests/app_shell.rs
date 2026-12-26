@@ -892,7 +892,16 @@ fn palette_search(h: &mut app_harness::H, query: &str) {
 /// Double-clicks the first word of the Archives page's heading, which selects it as label text.
 fn select_the_heading(h: &mut app_harness::H) {
     use eframe::egui::text_selection::LabelSelectionState;
-    let r = app_harness::rect_of(h, sdc_gui::ui::archives::DROP_HEADING);
+    select_first_word(h, sdc_gui::ui::archives::DROP_HEADING);
+    assert!(
+        h.ctx.plugin::<LabelSelectionState>().lock().has_selection(),
+        "premise: the heading's first word is selected"
+    );
+}
+
+/// Double-clicks the first word of the label `text`.
+fn select_first_word(h: &mut app_harness::H, text: &str) {
+    let r = app_harness::rect_of(h, text);
     let at = egui::pos2(r.min.x + 4.0, r.center().y);
     h.hover_at(at);
     for _ in 0..2 {
@@ -908,10 +917,6 @@ fn select_the_heading(h: &mut app_harness::H) {
     h.run_steps(2);
     h.remove_cursor();
     h.run_steps(2);
-    assert!(
-        h.ctx.plugin::<LabelSelectionState>().lock().has_selection(),
-        "premise: the heading's first word is selected"
-    );
 }
 
 /// The texts the last frame put on the clipboard.
@@ -968,6 +973,53 @@ fn copying_with_a_button_focused_copies_the_selected_label() {
     h.event(egui::Event::Copy);
     h.step();
     assert_eq!(copied_texts(&h), ["Drop"]);
+}
+
+/// Note NX2: a label double-clicked while the field keeps the keyboard, as the palette's does, copies nothing: Ctrl+C is
+/// the field's. Catches a selection dropped only as the field takes the keyboard.
+#[test]
+fn copying_from_the_palette_copies_the_query_over_a_label_selected_since() {
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    palette_search(&mut h, "qzqzqz");
+    select_first_word(&mut h, "Nothing matches.");
+    assert!(h.ctx.text_edit_focused(), "premise: the field keeps it");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    h.event(egui::Event::Copy);
+    h.step();
+    assert_eq!(copied_texts(&h), ["qzqzqz"]);
+}
+
+/// Note NX2: the number box of a dialog that Tab reaches in the frame of the Ctrl+C copies its number, not the dialog's
+/// selected text. Catches a check made before the dialogs are drawn.
+#[test]
+fn copying_from_a_dialogs_number_box_reached_in_the_same_frame_copies_the_number() {
+    let mut h = app_harness::plain_harness(model());
+    h.state_mut().model.dialog = Some(sdc_gui::model::Dialog::MakeMarker);
+    app_harness::settle(&mut h, 3);
+    let red = h.state().model.marker.rgb[0].to_string();
+    select_first_word(&mut h, sdc_gui::ui::marker_dialog::COLOUR_HELP);
+    h.get_by_label("Marker colour").focus();
+    h.run_steps(2);
+    h.event(egui::Event::Copy);
+    h.step();
+    assert_eq!(copied_texts(&h), ["F0"], "premise: the text is selected");
+    let key = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    h.input_mut().events.extend([
+        key(Key::Tab, Modifiers::NONE),
+        key(Key::A, Modifiers::COMMAND),
+        egui::Event::Copy,
+    ]);
+    h.step();
+    assert!(h.ctx.text_edit_focused(), "premise: the number box has it");
+    assert_eq!(copied_texts(&h), [red]);
 }
 
 /// The project's edited document, as a test reads it.

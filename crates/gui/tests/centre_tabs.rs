@@ -753,3 +753,32 @@ fn the_palette_and_the_sheet_bring_the_main_window_forward() {
         h.run_steps(3);
     }
 }
+
+/// Note NX2 in a popped-out window: with a selected label, Ctrl+C in a box copies the box's text.
+#[test]
+fn copying_in_a_popped_out_window_copies_the_boxes_text() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, w) = typing_popped(d.path());
+    let at = w.node(Role::Label, NAME_LABEL, |n| n.rect().center());
+    w.send(egui::Event::PointerMoved(at));
+    for pressed in [true, false, true, false] {
+        w.send(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    w.send(egui::Event::PointerGone);
+    h.run_steps(8);
+    w.send(egui::Event::Copy);
+    h.run_steps(2);
+    assert_eq!(w.copied.take().len(), 1, "premise: a label is selected");
+    w.node(Role::TextInput, NAME_BOX, |n| n.focus());
+    h.run_steps(3);
+    w.key(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(3);
+    w.send(egui::Event::Copy);
+    h.run_steps(2);
+    assert_eq!(w.copied.take(), [TYPED]);
+}
