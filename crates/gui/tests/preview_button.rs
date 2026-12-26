@@ -344,7 +344,7 @@ fn the_settings_window_first_opens_over_the_centre() {
             (win.right() - centre.right()).abs() < 0.5,
             "{w}: {win:?} at the right edge of {centre:?}"
         );
-        let button = h.get_by_label(SETTINGS_BUTTON).rect();
+        let button = h.get_by_label("rock01.png settings…").rect();
         assert!(
             win.top() >= button.bottom() && win.bottom() <= centre.bottom() + 0.5,
             "{w}: {win:?} under {button:?}, inside {centre:?}"
@@ -2182,4 +2182,204 @@ fn a_click_on_the_button_keeps_what_is_being_typed() {
     rest(&mut h);
     assert_settings_only(&h, LEAF_PNG);
     assert_eq!(threshold(&h), Some(json!(77)));
+}
+
+// ---- the mesh's settings button ----
+
+/// The rect painted as `r`'s frame.
+fn frame_of(h: &H, r: egui::Rect) -> egui::epaint::RectShape {
+    let near = |a: egui::Rect| a.expand(0.6).contains_rect(r) && r.expand(0.6).contains_rect(a);
+    let found = shapes(h).into_iter().find_map(|s| match s {
+        egui::Shape::Rect(x) if near(x.rect) => Some(x),
+        _ => None,
+    });
+    found.unwrap_or_else(|| panic!("nothing is painted at {r:?}"))
+}
+
+#[test]
+fn the_button_is_filled_while_closed_and_outlined_while_open() {
+    use egui::accesskit::Toggled;
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = harness(on_mesh(d.path(), false), 1400.0);
+        h.ctx.set_theme(theme);
+        rest(&mut h);
+        let selection = h.ctx.global_style().visuals.selection;
+        let ring = |h: &H, r: egui::Rect| {
+            let want = egui::Stroke::new(2.0, selection.stroke.color);
+            let drawn = |s: &egui::Shape| match s {
+                egui::Shape::Rect(x) => x.stroke == want && x.rect.contains_rect(r),
+                _ => false,
+            };
+            shapes(h).iter().any(drawn)
+        };
+        let state = |h: &H| {
+            let n = h.get_by_role_and_label(Role::Button, SETTINGS_BUTTON);
+            (n.accesskit_node().toggled(), n.rect())
+        };
+        let (toggled, r) = state(&h);
+        assert_eq!(toggled, Some(Toggled::False), "{theme:?}");
+        assert_eq!(frame_of(&h, r).fill, selection.bg_fill, "{theme:?}: filled");
+        assert!(!ring(&h, r), "{theme:?}: no ring before any focus");
+        let normal = preview_button(&h).1.height();
+        assert_eq!(
+            r.height(),
+            normal,
+            "{theme:?}: no taller than its neighbour"
+        );
+        h.get_by_label(SETTINGS_BUTTON).focus();
+        h.run_steps(2);
+        assert!(ring(&h, r), "{theme:?}: the focus shows");
+        press(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+        assert!(window_open(&h), "{theme:?}: Enter opens it");
+        let (toggled, same) = state(&h);
+        assert_eq!(toggled, Some(Toggled::True), "{theme:?}");
+        assert_eq!(same, r, "{theme:?}: it stands still");
+        assert!(h.get_by_label(SETTINGS_BUTTON).is_focused(), "{theme:?}");
+        h.ctx.memory_mut(|m| m.stop_text_input());
+        h.run_steps(2);
+        assert_eq!(state(&h).1, r, "{theme:?}: nor does the focus move it");
+        let frame = frame_of(&h, r);
+        assert_eq!(frame.fill.a(), 0, "{theme:?}: {frame:?}");
+        assert!(!frame.stroke.is_empty(), "{theme:?}: outlined");
+        click_at(&mut h, r.center());
+        assert!(!window_open(&h), "{theme:?}: a click closes it");
+    }
+}
+
+#[test]
+fn closing_and_reopening_keeps_the_texture() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(on_mesh(d.path(), false), 1400.0);
+    chip(&h, ROCK, "N").click();
+    rest(&mut h);
+    let file = "rock01_normal.png";
+    assert_picked(&h, ROCK, file);
+    h.get_by_label("Close window").click();
+    rest(&mut h);
+    assert!(!window_open(&h) && !h.state().0.settings.set_settings_open);
+    h.get_by_label(&format!("{file} settings…")).click();
+    rest(&mut h);
+    assert_picked(&h, ROCK, file);
+}
+
+#[test]
+fn it_names_what_it_opens() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(on_mesh(d.path(), false), 1400.0);
+    let only = |h: &H, want: &str| {
+        let all: Vec<_> = h
+            .query_all_by_label_contains(" settings…")
+            .filter_map(|n| n.accesskit_node().label())
+            .collect();
+        assert_eq!(all, [want]);
+    };
+    only(&h, SETTINGS_BUTTON);
+    chip(&h, ROCK, "D").click();
+    rest(&mut h);
+    only(&h, "rock01.png settings…");
+    let at = beside(&h, ROCK);
+    click_at(&mut h, at);
+    only(&h, SETTINGS_BUTTON);
+}
+
+/// The mesh's view with everything it reads in the background: its lines above the mesh are all there.
+fn mesh_ready(h: &mut H) {
+    let t = std::time::Instant::now();
+    loop {
+        rest(h);
+        if !h.state().1.set3d.busy() {
+            return rest(h);
+        }
+        assert!(t.elapsed().as_secs() < 60, "the mesh's view is ready");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// The name beside it gives way, the button is cut at its end, and the mesh keeps its height.
+#[test]
+fn a_long_file_name_is_cut_and_keeps_its_name() {
+    let file = format!("{}.png", "f".repeat(116));
+    for w in [960.0, 1100.0, 1280.0, 1600.0] {
+        for own_diffuse in [true, false] {
+            for long_set in [true, false] {
+                let what = format!("{w}, own diffuse {own_diffuse}, long set name {long_set}");
+                let d = tempfile::tempdir().unwrap();
+                let mut m = no_albedo_pair(d.path());
+                let (mut id, item) = if own_diffuse {
+                    (WALL.to_string(), WALL_N)
+                } else {
+                    ("arch/leaf".to_string(), "arch/leaf_n.png")
+                };
+                if long_set {
+                    let long = format!("arch/{}", "n".repeat(195));
+                    if own_diffuse {
+                        m.set_input_name(&id, &format!("textures/{long}")).unwrap();
+                    } else {
+                        m.rename_set(&id, &long).unwrap();
+                    }
+                    idle(&mut m);
+                    id = long;
+                }
+                m.items.iter_mut().find(|i| i.key == item).unwrap().name = file.clone();
+                select(&mut m, &id);
+                m.settings.set_view_3d = true;
+                let mut h = harness(m, w);
+                mesh_ready(&mut h);
+                let mesh = |h: &H| h.get_by_label(FRAME_LABEL).rect();
+                let before = mesh(&h);
+                let sets = panel(&h.ctx, "sets").right();
+                assert!(before.left() >= sets, "{what}: {before:?} beside {sets}");
+                assert_free(&h, SETTINGS_BUTTON, &what);
+                let m = &mut h.state_mut().0;
+                m.pick_card_picture(SetTarget::view(&view(m, &id)), item);
+                m.settings.set_settings_open = false;
+                mesh_ready(&mut h);
+                let name = format!("{file} settings…");
+                assert_free(&h, &name, &what);
+                let button = h.get_by_label(&name);
+                let r = button.rect();
+                let help = button.accesskit_node().description().unwrap_or_default();
+                assert!(help.contains(&name), "{what}: {help}");
+                let painted = painted_in(&h, r);
+                assert!(
+                    painted.ends_with('…') && painted_elided(&h, r) && painted.len() > 10,
+                    "{what}: {painted}"
+                );
+                let named = if own_diffuse {
+                    h.get_by_role_and_label(Role::TextInput, "Input name")
+                        .rect()
+                } else {
+                    let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+                    h.query_all_by_label(&id)
+                        .map(|n| n.rect())
+                        .find(|r| centre.contains(r.center()))
+                        .expect("the heading")
+                };
+                assert!(
+                    named.right() <= r.left() && r.y_range().contains(named.center().y),
+                    "{what}: {named:?} in the row of {r:?}"
+                );
+                assert_eq!(mesh(&h), before, "{what}: the mesh keeps its room");
+            }
+        }
+    }
+}
+
+#[test]
+fn no_button_when_there_is_nothing_to_open() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = on_mesh(d.path(), false);
+    m.set_target(engine::config::Target::Vanilla);
+    idle(&mut m);
+    let mut h = harness(m, 1400.0);
+    let v = view(&h.state().0, ROCK);
+    assert!(!v.skin, "premise: a plain set");
+    assert!(mesh_up(&h), "premise");
+    assert!(h.query_by_label_contains(" settings…").is_none());
+    // A picture on its card has settings.
+    chip(&h, ROCK, "D").click();
+    rest(&mut h);
+    assert!(h.query_by_label("rock01.png settings…").is_some());
+    assert_eq!(title(&h), "rock01.png settings");
 }

@@ -569,15 +569,23 @@ pub fn draw(
     select_or_expand(ui, model, &v.id, select, expand);
 }
 
+/// The least room for the output prefix beside the mesh's settings button: its arrow and a few letters.
+const PREFIX_LEAST: f32 = 60.0;
+
 /// The input name box (the set's one name, C14), the output prefix, the Match row (2D), the output name and the
 /// delete-section warnings, then a separator above the 2D slot rows.
 fn head(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, view: View) {
     let plus = !view.three_d && super::input_name::offers_add(model, v);
     ui.horizontal_wrapped(|ui| {
-        // The set's path and its input name box share the row where the width allows (AO5).
-        super::input_name::picker(ui, model, v, !view.three_d, plus);
-        if view.three_d {
-            super::set_preview::settings_toggle(ui, model);
+        // On the mesh the settings button keeps its place in the row, and the name gives way.
+        let settings = view
+            .three_d
+            .then(|| super::set_preview::settings_button(ui, model, v))
+            .flatten();
+        let reserve = settings.as_ref().map_or(0.0, |b| b.width);
+        super::input_name::picker(ui, model, v, !view.three_d, plus, reserve);
+        if let Some(b) = &settings {
+            super::set_preview::settings_toggle(ui, model, b);
         } else if plus {
             super::input_name::add_match(ui, model, v);
         }
@@ -585,6 +593,18 @@ fn head(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, view: View) {
         // PBR set (whose textures are written under the prefix) draws it (review E13, C14).
         if shows_json_panel(v, model.target) {
             match (&v.prefix, &v.prefix_error) {
+                // On the mesh it stays in the row: a row of its own would come off the mesh.
+                (Some(p), _) if v.pbr && view.three_d => {
+                    let room = ui.available_size_before_wrap().x;
+                    if room >= PREFIX_LEAST {
+                        let size = egui::vec2(room, ui.spacing().interact_size.y);
+                        let line = egui::Layout::left_to_right(egui::Align::Center);
+                        ui.allocate_ui_with_layout(size, line, |ui| {
+                            let text = egui::RichText::new(format!("→ {p}")).weak();
+                            ui.add(egui::Label::new(text).truncate());
+                        });
+                    }
+                }
                 (Some(p), _) if v.pbr => {
                     ui.weak(format!("→ {p}"));
                 }
