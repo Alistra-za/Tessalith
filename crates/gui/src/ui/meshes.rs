@@ -1174,6 +1174,7 @@ fn detail(ui: &mut egui::Ui, m: &mut MeshesModel) {
         0.0
     };
     m.tick_anim(dt);
+    m.v3.solo = m.edit.as_ref().is_some_and(|e| e.solo);
     let image = super::viewport3d::show(ui, &mut m.v3);
     // Note GH9 (Q1): a plain right-click on the frame while a NIF edit is open. egui opens a context menu only on a
     // secondary click, not a drag, so the right-drag orbit and the Shift+right-drag sun are untouched.

@@ -3872,6 +3872,9 @@ ARCHIVED (wording before the edit; superseded in part by Note KK, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note KL, 2026-12-25)
 - **GT1 The pinned tree is CS 2.1.3 (Note KK; tag `v2.1.3`, commit 7b5c3123d4), 70 files (707 KiB) in `crates/render3d/shaders/cs/` plus `SettingsDefault.json`.** It holds only the include closure of `Lighting.hlsl`, `DeferredCompositeCS.hlsl` and `DynamicCubemaps/SpecularIrradianceCS.hlsl`, copied byte for byte by `tools/cs-bundle.py`, which exits non-zero on an unresolved include, from a `Shaders` folder put together from the tag's `package/Shaders` and each `features/*/Shaders`. `.gitattributes` marks it `-text`. Its licences are in `THIRD_PARTY_NOTICES.md` and `LICENSES/`, and CLAUDE.md names it as the one exception to "no game or mod assets in the repo". Updating the pin is a commit that also refreshes the goldens.
 
+ARCHIVED (wording before the edit; superseded in part by Note KM, 2026-12-25)
+- **GT1 The pinned tree is CS 2.1.3 (Note KK; tag `v2.1.3`, commit 7b5c3123d4), 75 files (725 KiB) in `crates/render3d/shaders/cs/` plus `SettingsDefault.json`.** It holds only the include closure of `Lighting.hlsl`, `DeferredCompositeCS.hlsl`, `DynamicCubemaps/SpecularIrradianceCS.hlsl` and the two skin passes (Note KL), copied byte for byte by `tools/cs-bundle.py`, which exits non-zero on an unresolved include, from a `Shaders` folder put together from the tag's `package/Shaders` and each `features/*/Shaders`. `.gitattributes` marks it `-text`. Its licences are in `THIRD_PARTY_NOTICES.md` and `LICENSES/`, and CLAUDE.md names it as the one exception to "no game or mod assets in the repo". Updating the pin is a commit that also refreshes the goldens.
+
 ARCHIVED (wording before the edit; superseded in part by Note KL, 2026-12-25)
 - **GT3 `cs_settings::defaults()` is the bundled `SettingsDefault.json` with every feature loaded.** CS 2 ships no such file: ours holds the defaults of its C++ for the seven features the preview compiles (Note KK2). It parses the embedded file once, takes `Linear Lighting`, `gameGamma` and the other values from it, and counts the 48 `Shaders/Features/*.ini` stems in `FEATURE_NAMES` as loaded, so `preview_defines` gives `CS_HAIR, CS_SKIN, DYNAMIC_CUBEMAPS, ENABLE_LL, EXTENDED_MATERIALS, EXTENDED_TRANSLUCENCY` and Linear Lighting is on. A test checks `FEATURE_NAMES` against the pinned `Features` folder when `SDC_CS_SHADERS` is set. The `coverage` drift report, `read_settings`, `SettingsPaths` and the change hash are gone (GT4).
 
@@ -3897,6 +3900,11 @@ ARCHIVED (wording before the edit; superseded in part by Note RA, 2026-12-25)
 
 ARCHIVED (wording before the edit; superseded in part by Note RA11, 2026-12-25)
 - **RI1 One floor for the centre.** `ui::centre_floor` is `CENTRE_MIN` (360 px) for nothing, a texture, several, a set, 2D and 3D; the one exception is an expanded texture's preview (JR5). Only a drag, the window's size and the collapse arrows change a side column's width. At the default widths (`TEXTURES_W` 380, `SETS_W` 266, JJ2) no column gives way at 1100 px, where the centre has 454 px. In a narrower window Sets gives way first, down to `SETS_MIN`, then Textures, the same for every selection. A dragged width is kept through a squeeze and a restart, down to each column's own minimum (`settings::width_range`). A project last left while a set squeezed its columns keeps the widths it stored.
+
+## Note KJ - NIF command: render (owner, 2026-12-25)
+
+ARCHIVED (wording before the edit; superseded in part by Note KM, 2026-12-25)
+  - A shape without a lighting shader (effects, particles) isn't drawn, as in the 3D view: a note names it.
 
 ## Note RE - An output that only got a new name is copied from its old file (owner, 2026-12-24)
 

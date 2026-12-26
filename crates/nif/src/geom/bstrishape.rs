@@ -39,7 +39,8 @@ pub fn read_shape(h: &Header, b: &[u8], block: usize) -> Result<Mesh, NifError> 
         ..Mesh::default()
     };
     // BSTriShape
-    c.skip(16)?; // bounding sphere
+    let [x, y, z, radius] = c.f32s::<4>()?;
+    let centre = (radius > 0.0).then_some([x, y, z]);
     let skin = c.i32()?;
     c.i32()?; // shader property
     c.i32()?; // alpha property
@@ -98,6 +99,7 @@ pub fn read_shape(h: &Header, b: &[u8], block: usize) -> Result<Mesh, NifError> 
             bt[0] = v[3];
         }
     }
+    m.centre = centre.filter(|c| c.iter().all(|v| v.is_finite()));
     let n = m.positions.len();
     m.triangles.retain(|t| t.iter().all(|&i| (i as usize) < n));
     Ok(m)

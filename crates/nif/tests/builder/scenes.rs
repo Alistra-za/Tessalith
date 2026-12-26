@@ -1180,6 +1180,22 @@ pub fn effect(source: &str, greyscale: &str) -> Vec<u8> {
     w.fs(&[1.0; 4]).f(1.0).f(100.0).sized(greyscale).0
 }
 
+/// One upright triangle (0), seen from the front and the back, with an effect shader (1) of `textures/white.dds`.
+pub fn effect_tri() -> Vec<u8> {
+    let mut n = Nif::new(100);
+    let name = n.string("Haze");
+    let w = avobj(net(name)).fs(&[3.0, 0.0, 3.0, 8.0]).i32(-1).i32(1);
+    let w = w.i32(-1).u64((1 << 44) | 4); // Vertex, 16-byte records
+    let w = w.u16(2).u16(3).u32(3 * 16 + 12);
+    let w = w.fs(&[0.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0]);
+    let w = w.fs(&[0.0, 0.0, 10.0, 0.0]);
+    let w = w.u16(0).u16(1).u16(2).u16(0).u16(2).u16(1).u32(0);
+    n.block("BSTriShape", w.0);
+    n.block("BSEffectShaderProperty", effect("textures\\white.dds", ""));
+    n.roots = vec![0];
+    n.bytes()
+}
+
 /// Root (0) with "A" (1) and "B" (2), which share one effect shader (3), and "C" (4) with a lighting shader (5).
 pub fn effects(bsver: u32) -> Vec<u8> {
     let mut n = Nif::new(bsver);

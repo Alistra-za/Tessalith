@@ -47,6 +47,7 @@ fn full() -> LayoutSettings {
             radius: Some(3.0),
             sun_yaw: Some(0.5),
             deferred: None,
+            effects: None,
         }),
         set_look: None,
         hdri_file: None,
@@ -178,6 +179,7 @@ fn channels_and_looks_convert_both_ways() {
         radius: 4.0,
         sun_yaw: 1.5,
         deferred: false,
+        effects: false,
     };
     assert_eq!(Look::from_settings(Some(&LookSettings::of(&look))), look);
     assert_eq!(Look::from_settings(None), Look::default());
@@ -215,6 +217,7 @@ fn the_deferred_toggle_round_trips_and_defaults_to_on() {
     assert_eq!(err, None);
     let look = s.layout.look.expect("the look table is read");
     assert_eq!(look.deferred, None, "a number is ignored");
+    assert_eq!(look.effects, None, "not written yet: on");
     assert_eq!(look.sun, Some(2.0), "its siblings survive");
     let (s, _) = load_text("[layout.look]\ndeferred = false\n");
     assert!(!Look::from_settings(s.layout.look.as_ref()).deferred);
@@ -385,6 +388,7 @@ fn a_new_app_starts_from_the_saved_layout() {
             radius: 3.0,
             sun_yaw: 0.5,
             deferred: true,
+            effects: true,
         }
     );
     assert_eq!(app.state.set3d.v3.look.sun, 0.5);
