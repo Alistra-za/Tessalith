@@ -337,7 +337,7 @@ impl Weight {
         let all = [&self.tensor[..], &self.centre, &[self.mass, self.depth]];
         match all.concat().iter().all(|v| v.is_finite()) {
             true => Ok(self),
-            false => no("its shape is too large to have an inertia"),
+            false => no("its shape or its mass is too large to have an inertia"),
         }
     }
 }
@@ -801,9 +801,7 @@ pub fn change_use(b: &[u8], node: u32, u: Use, mass: Option<f32>) -> Result<Chan
                 has.left_out.join(", ")
             ))
         }
-        false => measured(&own, h.kind(old.body), has, u, mass)
-            .ok_or_else(short)?
-            .finite()?,
+        false => measured(&own, h.kind(old.body), has, u, mass).ok_or_else(short)?,
     };
     // What physics moves already keeps its own, unless a mass is asked for.
     if has.kind == Kind::Physics && u.moves() && mass.is_none() {
@@ -817,6 +815,7 @@ pub fn change_use(b: &[u8], node: u32, u: Use, mass: Option<f32>) -> Result<Chan
             depth: one(at::DEPTH).ok_or_else(short)?,
         };
     }
+    let weight = weight.finite()?;
     for (at, name, to) in bytes(&v) {
         let was = own.bytes::<1>(at).ok_or_else(short)?[0];
         if was != to {

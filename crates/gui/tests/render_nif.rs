@@ -876,6 +876,26 @@ fn collision_is_drawn_over_the_model_or_alone() {
 }
 
 #[test]
+fn a_body_that_cant_be_read_is_not_counted() {
+    let (_d, file) = solid_doors("animated");
+    let mut b = std::fs::read(&file).unwrap();
+    let h = nif::header::Header::parse(&b).unwrap();
+    // The post's object: its body is no body.
+    let object = (0..h.sizes.len()).rfind(|i| h.kind(*i) == b"bhkCollisionObject");
+    let at = h.offsets()[object.unwrap()] + 6;
+    b[at..at + 4].copy_from_slice(&0i32.to_le_bytes());
+    std::fs::write(&file, b).unwrap();
+    let mut req = small();
+    req.collision = Some("over".into());
+    let (_out, rows) = pictures(&file, &req);
+    let told = [
+        "collision: 1 follows its node (orange)",
+        "collision: a NiNode",
+    ];
+    assert_eq!(rows[0].notes, told);
+}
+
+#[test]
 fn a_file_without_collision_says_so() {
     let (_d, file) = doors(&[], false);
     let mut req = small();

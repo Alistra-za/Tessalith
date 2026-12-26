@@ -392,7 +392,7 @@ struct Model {
     moves: Vec<Moves>,
 }
 
-/// What moves the bodies, and the colour each is drawn in.
+/// What moves the bodies that are drawn, and the colour of each.
 fn told(bodies: &[ParsedBody]) -> Vec<String> {
     let kinds = [
         (Kind::Fixed, "stands still", "stand still"),
@@ -401,7 +401,8 @@ fn told(bodies: &[ParsedBody]) -> Vec<String> {
         (Kind::Trigger, "is a trigger", "are triggers"),
     ];
     let some = kinds.iter().filter_map(|(kind, one, more)| {
-        let n = bodies.iter().filter(|b| b.body.kind == *kind).count();
+        let drawn = |b: &&ParsedBody| b.body.kind == *kind && !b.body.solids.is_empty();
+        let n = bodies.iter().filter(drawn).count();
         let what = if n == 1 { one } else { more };
         (n > 0).then(|| format!("{n} {what} ({})", colour_of(*kind).0))
     });

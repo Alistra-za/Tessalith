@@ -123,7 +123,7 @@ pub fn read(h: &Header, b: &[u8]) -> Vec<Body> {
     objects.filter_map(|i| r.object(i)).collect()
 }
 
-/// Of all that [`read`] looks at: what it gives is the same while this is.
+/// Of the Havok blocks: what [`read`] gives is the same while this is, as long as their links name no others.
 pub fn stamp(h: &Header, b: &[u8]) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut s = DefaultHasher::new();
@@ -283,10 +283,12 @@ impl<'a> Reader<'a> {
                         .collect()
                 };
                 let corners = four(36, n)?;
+                // Now: the planes may be missing.
+                self.triangles += n;
                 let end = 36 + 16 * n;
                 let planes = four(end + 4, d.u32(end)? as usize)?;
                 // Each is cut by all others.
-                self.triangles += planes.len().pow(2) / 2 + corners.len();
+                self.triangles += planes.len().pow(2) / 2;
                 if planes.len() > MOST_PLANES {
                     let n = planes.len();
                     out.left_out.push(format!("a hull of {n} planes"));
