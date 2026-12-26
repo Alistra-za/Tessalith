@@ -1,4 +1,5 @@
-//! Key data blocks (NiFloatData, NiPosData, NiBoolData): KeyGroup decode and byte-exact encode (nif.xml 1991-2012).
+//! Key data blocks (NiFloatData, NiPosData, NiBoolData, NiTransformData): KeyGroup decode and byte-exact encode
+//! (nif.xml 1991-2012), and the interpolator of a node.
 use crate::ctrl::{body, exact, geo};
 use crate::cursor::Cursor;
 use crate::{header::Header, NifError};
@@ -26,10 +27,47 @@ pub struct Key<T> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum Rotation {
+    None,
+    /// `w x y z`.
+    Quat(KeyGroup<[f32; 4]>),
+    /// Radians about x, y and z, each with times of its own.
+    Xyz([KeyGroup<f32>; 3]),
+}
+
+/// NiTransformData: how a node turns, moves and grows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransformKeys {
+    pub rotation: Rotation,
+    pub translation: KeyGroup<[f32; 3]>,
+    pub scale: KeyGroup<f32>,
+}
+
+/// NiTransformInterpolator. A channel without keys holds the value here; [`f32::MIN`] leaves it alone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TransformInterp {
+    pub translation: [f32; 3],
+    /// `w x y z`.
+    pub rotation: [f32; 4],
+    pub scale: f32,
+    /// The NiTransformData, or -1.
+    pub data: i32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct KeyGroup<T> {
     /// None exactly when there are 0 keys (no Interpolation field in the file).
     pub key_type: Option<u32>,
     pub keys: Vec<Key<T>>,
+}
+
+impl<T> Default for KeyGroup<T> {
+    fn default() -> Self {
+        KeyGroup {
+            key_type: None,
+            keys: vec![],
+        }
+    }
 }
 
 #[cfg_attr(
@@ -171,6 +209,8 @@ mod wire {
 /// A key value type: its size, and exact (bit-preserving) read and write.
 trait Val: Copy + Default {
     const SIZE: usize;
+    /// Whether QUADRATIC keys have tangents.
+    const TANGENTS: bool = true;
     fn read(c: &mut Cursor) -> Result<Self, NifError>;
     fn write(&self, out: &mut Vec<u8>);
 }
@@ -195,6 +235,18 @@ impl Val for [f32; 3] {
     }
 }
 
+/// A quaternion, `w x y z`.
+impl Val for [f32; 4] {
+    const SIZE: usize = 16;
+    const TANGENTS: bool = false;
+    fn read(c: &mut Cursor) -> Result<Self, NifError> {
+        c.f32s()
+    }
+    fn write(&self, out: &mut Vec<u8>) {
+        self.iter().for_each(|v| v.write(out));
+    }
+}
+
 impl Val for u8 {
     const SIZE: usize = 1;
     fn read(c: &mut Cursor) -> Result<Self, NifError> {
@@ -207,36 +259,52 @@ impl Val for u8 {
 
 const QUAD: u32 = KeyType::Quadratic as u32;
 const TBC: u32 = KeyType::Tbc as u32;
+const XYZ: u32 = KeyType::Xyz as u32;
+
+fn past(block: usize) -> NifError {
+    geo(block, "key count runs past the block")
+}
 
 fn group<T: Val>(h: &Header, block: usize, d: &[u8]) -> Result<KeyGroup<T>, NifError> {
-    let past = || geo(block, "key count runs past the block");
     let mut c = Cursor::new(d, 0);
-    let n = c.u32().map_err(|_| past())? as usize;
+    let g = group_at(block, &mut c)?;
+    exact(h, block, c.pos(), d.len())?;
+    Ok(g)
+}
+
+fn group_at<T: Val>(block: usize, c: &mut Cursor) -> Result<KeyGroup<T>, NifError> {
+    let n = c.u32().map_err(|_| past(block))? as usize;
     if n == 0 {
-        exact(h, block, 4, d.len())?;
-        return Ok(KeyGroup {
-            key_type: None,
-            keys: vec![],
-        });
+        return Ok(KeyGroup::default());
     }
-    let t = c.u32().map_err(|_| past())?;
+    let t = c.u32().map_err(|_| past(block))?;
+    keys_at(block, c, n, t)
+}
+
+fn keys_at<T: Val>(
+    block: usize,
+    c: &mut Cursor,
+    n: usize,
+    t: u32,
+) -> Result<KeyGroup<T>, NifError> {
+    let quad = t == QUAD && T::TANGENTS;
     let size = 4
         + T::SIZE
         + match t {
-            QUAD => 2 * T::SIZE,
+            _ if quad => 2 * T::SIZE,
             TBC => 12,
             _ => 0,
         };
-    if n > (d.len() - 8) / size {
-        return Err(past());
+    if n > c.remaining() / size {
+        return Err(past(block));
     }
     let mut keys = Vec::with_capacity(n);
     for _ in 0..n {
         let time = c.f32()?;
-        let value = T::read(&mut c)?;
-        let (forward, backward) = match t {
-            QUAD => (Some(T::read(&mut c)?), Some(T::read(&mut c)?)),
-            _ => (None, None),
+        let value = T::read(c)?;
+        let (forward, backward) = match quad {
+            true => (Some(T::read(c)?), Some(T::read(c)?)),
+            false => (None, None),
         };
         let tbc = if t == TBC { Some(c.f32s()?) } else { None };
         keys.push(Key {
@@ -247,7 +315,6 @@ fn group<T: Val>(h: &Header, block: usize, d: &[u8]) -> Result<KeyGroup<T>, NifE
             tbc,
         });
     }
-    exact(h, block, c.pos(), d.len())?;
     Ok(KeyGroup {
         key_type: Some(t),
         keys,
@@ -272,10 +339,14 @@ fn encode_group<T: Val>(g: &KeyGroup<T>, out: &mut Vec<u8>) {
     }
     let t = g.key_type.unwrap_or(KeyType::Linear as u32);
     out.extend(t.to_le_bytes());
+    encode_keys(g, t, out);
+}
+
+fn encode_keys<T: Val>(g: &KeyGroup<T>, t: u32, out: &mut Vec<u8>) {
     for k in &g.keys {
         k.time.write(out);
         k.value.write(out);
-        if t == QUAD {
+        if t == QUAD && T::TANGENTS {
             k.forward.unwrap_or_default().write(out);
             k.backward.unwrap_or_default().write(out);
         }
@@ -295,5 +366,81 @@ pub fn encode_data(d: &KeyData) -> Vec<u8> {
         KeyData::Pos(g) => encode_group(g, &mut out),
         KeyData::Bool(g) => encode_group(g, &mut out),
     }
+    out
+}
+
+/// A NiTransformData.
+pub fn read_transform(h: &Header, b: &[u8], block: usize) -> Result<TransformKeys, NifError> {
+    let d = body(h, b, block)?;
+    if h.kind(block) != b"NiTransformData" {
+        return Err(geo(block, "not a transform data block"));
+    }
+    let mut c = Cursor::new(d, 0);
+    let n = c.u32().map_err(|_| past(block))? as usize;
+    let rotation = if n == 0 {
+        Rotation::None
+    } else {
+        match c.u32().map_err(|_| past(block))? {
+            // The count says nothing here; it is 1.
+            XYZ => {
+                let mut axis = || group_at(block, &mut c);
+                Rotation::Xyz([axis()?, axis()?, axis()?])
+            }
+            t => Rotation::Quat(keys_at(block, &mut c, n, t)?),
+        }
+    };
+    let k = TransformKeys {
+        rotation,
+        translation: group_at(block, &mut c)?,
+        scale: group_at(block, &mut c)?,
+    };
+    exact(h, block, c.pos(), d.len())?;
+    Ok(k)
+}
+
+/// The block body of [`read_transform`].
+pub fn encode_transform(k: &TransformKeys) -> Vec<u8> {
+    let mut out = vec![];
+    match &k.rotation {
+        Rotation::None => out.extend(0u32.to_le_bytes()),
+        Rotation::Quat(g) => encode_group(g, &mut out),
+        Rotation::Xyz(axes) => {
+            out.extend(1u32.to_le_bytes());
+            out.extend(XYZ.to_le_bytes());
+            axes.iter().for_each(|g| encode_group(g, &mut out));
+        }
+    }
+    encode_group(&k.translation, &mut out);
+    encode_group(&k.scale, &mut out);
+    out
+}
+
+/// A NiTransformInterpolator.
+pub fn read_transform_interp(
+    h: &Header,
+    b: &[u8],
+    block: usize,
+) -> Result<TransformInterp, NifError> {
+    let d = body(h, b, block)?;
+    if h.kind(block) != b"NiTransformInterpolator" {
+        return Err(geo(block, "not a transform interpolator"));
+    }
+    exact(h, block, 36, d.len())?;
+    let mut c = Cursor::new(d, 0);
+    Ok(TransformInterp {
+        translation: c.f32s()?,
+        rotation: c.f32s()?,
+        scale: c.f32()?,
+        data: c.i32()?,
+    })
+}
+
+/// The block body of [`read_transform_interp`].
+pub fn encode_transform_interp(i: &TransformInterp) -> Vec<u8> {
+    let mut out = vec![];
+    i.translation.write(&mut out);
+    i.rotation.write(&mut out);
+    i.scale.write(&mut out);
+    out.extend(i.data.to_le_bytes());
     out
 }

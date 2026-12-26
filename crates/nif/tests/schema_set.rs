@@ -55,6 +55,59 @@ fn files() -> Vec<Vec<u8>> {
     v
 }
 
+/// nif.xml has an older Havok's list, which calls the fixed bodies of every static thing "box stabilized".
+#[test]
+fn motion_types_have_the_engines_names() {
+    let file = one(
+        "bhkRigidBody",
+        100,
+        scenes::blank("bhkRigidBody", &[], None),
+    );
+    let mut d = NifDoc::open(&file).unwrap();
+    let mut given = |name: &str, value: &str| {
+        let all = nif::schema::leaves(&[], &fields(&d, 0));
+        let path = all.iter().map(|l| &l.0).find(|p| p.ends_with(name));
+        let path = path.unwrap().clone();
+        set(&mut d, 0, &path, value).map_err(|e| e.to_string())?;
+        let all = nif::schema::leaves(&[], &fields(&d, 0));
+        Ok::<_, String>(all.into_iter().find(|l| l.0 == path).unwrap().1)
+    };
+    let motion = [
+        "0 (INVALID)",
+        "1 (DYNAMIC)",
+        "2 (SPHERE_INERTIA)",
+        "3 (BOX_INERTIA)",
+        "4 (KEYFRAMED)",
+        "5 (FIXED)",
+        "6 (THIN_BOX_INERTIA)",
+        "7 (CHARACTER)",
+        "8",
+        "9",
+    ];
+    let quality = [
+        "0 (FIXED)",
+        "1 (KEYFRAMED)",
+        "2",
+        "3",
+        "4 (MOVING)",
+        "5",
+        "9",
+    ];
+    for (name, all) in [("Motion System", &motion[..]), ("Quality Type", &quality)] {
+        for want in all {
+            let (n, _) = want.split_once(" (").unwrap_or((want, ""));
+            assert_eq!(given(name, n).as_deref(), Ok(*want), "{name}");
+        }
+    }
+    assert_eq!(given("Motion System", "keyframed").unwrap(), motion[4]);
+    // What an older `dump` printed counts by its number; the old name alone is no name.
+    assert_eq!(
+        given("Motion System", "7 (MO_SYS_FIXED)").unwrap(),
+        motion[7]
+    );
+    assert!(given("Motion System", "MO_SYS_FIXED").is_err());
+}
+
 fn fields(d: &NifDoc, block: u32) -> Vec<Node> {
     let b = d.bytes();
     read(&Header::parse(&b).unwrap(), &b, block as usize, usize::MAX).unwrap()

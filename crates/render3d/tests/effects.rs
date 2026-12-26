@@ -413,7 +413,7 @@ fn render_blended_shapes_and_effects_far_to_near() {
     assert!(middle(&px)[0] > 40, "{:?}", middle(&px));
 }
 
-/// The lich queen helmet's eye smoke: a skinned shape is placed by its bones alone.
+/// The lich queen helmet's eye smoke. The place of a skin is that of its bones.
 #[test]
 fn render_a_skinned_effect_like_one_that_is_not() {
     let plain = fx(TEST, 0, ADD, PLAIN);
@@ -423,10 +423,12 @@ fn render_a_skinned_effect_like_one_that_is_not() {
     mesh.bone_indices = vec![[0; 4]; 4];
     skinned.mesh = Arc::new(mesh);
     skinned.state.skinned = true;
+    let bright = middle(&frame(vec![plain], true));
+    assert_eq!(bright, middle(&frame(vec![skinned.clone()], true)));
     skinned.world[0][3] = 100.0;
-    let (a, b) = (frame(vec![plain], true), frame(vec![skinned], true));
-    println!("plain {:?} skinned {:?}", middle(&a), middle(&b));
-    assert_eq!(middle(&a), middle(&b));
+    let gone = middle(&frame(vec![skinned], true));
+    assert_eq!(gone, middle(&frame(vec![], true)));
+    assert_ne!(gone, bright);
 }
 
 #[test]
