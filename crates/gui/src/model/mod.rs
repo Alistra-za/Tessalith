@@ -3049,6 +3049,10 @@ impl AppModel {
                 self.sets_doc = None;
                 self.forget_new_sets();
                 self.last_inputs = None;
+                // The crash edits the open restored (Note FB5): their files stay for the next open of the folder.
+                self.history.clear();
+                self.crash_restore = None;
+                self.messages.crash_restore_gone();
                 // An export queued behind the cancelled plan has no folder to run on (AG129).
                 self.export_after_plan = false;
                 self.queued_intent = None;

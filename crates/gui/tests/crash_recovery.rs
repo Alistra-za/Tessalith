@@ -99,6 +99,34 @@ fn sets_text(m: &sdc_gui::model::AppModel) -> String {
     m.sets_doc.as_ref().unwrap().text()
 }
 
+/// Cancel of the first open takes the restored crash edits off Undo with the folder, and their toast goes. The recovery
+/// file stays for the next open. Catches a toast whose Undo deletes the files of a folder that is no longer open.
+#[test]
+fn cancel_of_the_first_open_keeps_the_crash_edits_on_disk() {
+    use sdc_gui::model::messages::ToastAction;
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let edits = "target = \"cs\"\n";
+    let rec = crashed(&root.join("sdc.toml"), "target = \"vanilla\"\n", edits);
+    let offers = |m: &sdc_gui::model::AppModel| {
+        let mut toasts = m.messages.toasts().iter();
+        toasts.any(|t| t.action == Some(ToastAction::UndoCrashRestore))
+    };
+    let mut m = unopened();
+    m.open_folder(root.clone());
+    assert!(m.can_cancel_open() && m.can_undo() && offers(&m), "premise");
+    m.cancel_open();
+    assert!(m.root.is_none(), "premise");
+    assert!(!m.can_undo() && !m.can_redo() && !offers(&m));
+    m.undo_crash_restore();
+    m.undo();
+    assert_eq!(std::fs::read_to_string(&rec).unwrap(), edits);
+    m.open_folder(root);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    assert_eq!(m.undo_label(), Some("Restore crash edits"), "offered again");
+    assert!(m.unsaved() && offers(&m));
+}
+
 /// A hand edit of a usable `sdc.toml` beside set edits that a crash left: they stay unsaved, and their recovery file stays
 /// until they are saved. The reload ends their Undo step, so the toast's Undo changes and deletes nothing.
 #[test]
