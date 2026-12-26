@@ -958,6 +958,36 @@ fn a_source_behind_a_link_outlives_every_answer() {
     }
 }
 
+/// A PBR project borrows nothing for a copy: neither the dry run nor the end of the export goes through the project's files
+/// for one, and the end goes through its rows once, for the PGPatcher JSON.
+#[test]
+fn without_borrowed_copies_nothing_is_built_for_them() {
+    use sdc_gui::model::pbr_export::key_folds;
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let mut found = vec![];
+    for dry_run in [true, false] {
+        let mut m = model();
+        let start = Arc::new(std::sync::Mutex::new(0));
+        let at = start.clone();
+        m.before_finishers = Some(Box::new(move |_| *at.lock().unwrap() = key_folds()));
+        let req = ExportRequest {
+            dry_run,
+            ..request(&root)
+        };
+        let r = export(&mut m, &req, CancelToken::default(), &mut |_| {});
+        assert_eq!(r.exit_code, 0, "guard: {r:#?}");
+        let (rows, folds) = (m.export.rows.len() as u64, key_folds());
+        let passes = match dry_run {
+            true => 1,
+            // Each row once, and the few textures of the one entry.
+            false => (folds - *start.lock().unwrap()) / rows,
+        };
+        found.push((m.dds_indexes.get(), passes));
+    }
+    assert_eq!(found, [(0, 1), (0, 1)]);
+}
+
 /// `n` PBR sets, each with a normal its entry needs and a slot path that has no file: what a dry run of the whole command
 /// folds and compares, ids and job keys.
 fn work(n: usize) -> u64 {
