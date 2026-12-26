@@ -1515,13 +1515,14 @@ fn run_phases(
                 // and job when it is already a copy of a kept twin (Notes NS20, PC5). So is a current twin that an encode
                 // wouldn't write today (Note RE8).
                 let now = currency(e, t, &encoders, &bc6h, ev_covers(&vreq, e, t));
-                // Only a texture without mips can have such a size, so no other twin is opened here. One that can't be
-                // read is the copy's to report.
+                // Only a block-compressed texture without mips can have such a size, so no other twin is opened here. One
+                // that can't be read now may be readable when it is copied, so its size must be known.
                 let outdated = || {
+                    let loads = |dims| crate::resize::loads(dims, &t.profile);
                     crate::reuse::is_unchecked_cross(t, e)
                         || crate::resize::pot_exempt(&t.profile)
-                            && crate::load::image_size(&t.output)
-                                .is_ok_and(|dims| !crate::resize::loads(dims, &t.profile))
+                            && t.profile.format.is_block()
+                            && !crate::load::image_size(&t.output).is_ok_and(loads)
                 };
                 let kept = match now {
                     Currency::Kept { older_encode, .. } => Some(older_encode),
