@@ -4371,13 +4371,20 @@ fn a_directx_pick_over_the_assumed_one_is_written() {
     assert!(green_reset(&h).is_none());
 }
 
-/// Notes RJ18, PU11: the ↺ is there when it has something to take back: a convention in the table a reset clears. Here it
-/// is in the entry without the extension, beside one with it. Catches a mark read from where the plan got its value.
+/// Notes RJ18, RO2: the ↺ is there when it has something to take back: a convention in a table a reset clears. Here it is in
+/// the entry without the extension, beside one with it: first one that another texture shares, then the texture's own.
+/// Catches a mark read from where the plan got its value.
 #[test]
 fn the_green_reset_shows_only_where_it_clears_something() {
     let d = tempfile::tempdir().unwrap();
     let toml = "[files.\"g/a_n\"]\nchannels.green_convention = \"opengl\"\n\n[files.\"g/a_n.png\"]\nsubtype = \"normal\"\n";
-    let mut m = normals_in(d.path(), Some(toml), false);
+    let g = d.path().join("textures/g");
+    std::fs::create_dir_all(&g).unwrap();
+    image::RgbImage::from_pixel(64, 64, image::Rgb([128, 128, 255]))
+        .save(g.join("a_n.tga"))
+        .unwrap();
+    let other = "\n[inputs.\"g/a_n.tga\"]\nas = \"g/z_n.tga\"\n";
+    let mut m = normals_in(d.path(), Some(&format!("{toml}{other}")), false);
     assert_eq!(green_read(&m, "g/a_n.png"), GreenConvention::Opengl);
     m.select_item("g/a_n.png");
     let mut h = harness(m, 1280.0, 800.0);
@@ -4391,6 +4398,18 @@ fn the_green_reset_shows_only_where_it_clears_something() {
     assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
     h.run();
     assert_eq!(green_row(&h).value().as_deref(), Some(opengl));
+    assert!(green_reset(&h).is_none());
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = normals_in(d.path(), Some(toml), false);
+    m.select_item("g/a_n.png");
+    let mut h = harness(m, 1280.0, 800.0);
+    assert_eq!(green_row(&h).value().as_deref(), Some(opengl));
+    green_reset(&h).expect("the ↺").click();
+    h.run();
+    assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+    h.run();
+    assert_eq!(green_row(&h).value().as_deref(), Some("DirectX"));
     assert!(green_reset(&h).is_none());
 }
 

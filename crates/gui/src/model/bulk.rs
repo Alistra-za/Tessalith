@@ -10,7 +10,7 @@ use super::fields::{
     GREEN_FORCED, GUARD_A_ALIAS, GUARD_FIELDS, HEADER_OPTIONS, LEVELS_FIELD, NOT_VALID, NO_SEARCH,
     PLAN_WAIT, VARIANCE_BAKE, WEIGHTING,
 };
-use super::file_tables::{is_bake, row_value, table_value, RowTables};
+use super::file_tables::{is_bake, resets_by_table, row_value, table_value, RowTables};
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
 use super::out_size::{floor_text, FloorStop};
@@ -1354,9 +1354,10 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
             // Counted apart from `applies`: a shared table can refuse the pick and leave the reset.
             let own_tables = matches!(tables, RowTables::Own(_));
             if own_tables {
-                let clear = Some(&BulkOp::Clear);
+                // A locked row of a loose texture counts for nothing here, as `applies` has it.
+                let op = resets_by_table(job, row.field).then_some(&BulkOp::Clear);
                 let lock = slot.or(type_wait.filter(|_| bake));
-                let off = skip_of(job, view, row.field, clear, lock, m.target, facts);
+                let off = skip_of(job, view, row.field, op, lock, m.target, facts);
                 let owns = || (m.project.as_ref()).is_some_and(|p| tables.owns(p, row.field));
                 row.edited += usize::from(off.is_none() && owns());
             }

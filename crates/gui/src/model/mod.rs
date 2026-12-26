@@ -19,7 +19,7 @@ pub mod export_scope;
 pub mod fields;
 mod file_tables;
 use file_tables::RowTables;
-pub(crate) use file_tables::{clear_own, deciding, uses_applied};
+pub(crate) use file_tables::{clear_own, deciding, resets_by_table, uses_applied};
 pub mod format_rule;
 pub mod hair_json;
 pub mod heatmap;

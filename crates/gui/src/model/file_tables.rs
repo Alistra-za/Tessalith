@@ -62,10 +62,16 @@ pub(super) fn is_bake(field: &str) -> bool {
     matches!(field, VARIANCE_BAKE | BAKE_LIMIT)
 }
 
-/// Whether the reset arrow and the lock of the row `field` come from the tables, not from the landed plan, which can have
-/// its value from a table the texture shares. Not where a packed flow decides (Note PP): its row takes no reset.
+/// Whether the value and the lock of the row `field` come from the tables, not from the landed plan, which can have its
+/// value from a table the texture shares. Not where a packed flow decides (Note PP): its row takes no reset.
 pub(crate) fn uses_applied(job: Option<&ResolvedJob>, field: &str) -> bool {
-    is_bake(field) || job.is_some_and(|j| j.pack.is_some() || packed_lock(j, field).is_none())
+    resets_by_table(job, field) || job.is_some_and(|j| packed_lock(j, field).is_none())
+}
+
+/// Whether the reset arrow of the row `field` comes from the tables alone. A loose texture's other rows show the landed
+/// plan's, but for a value it has only from a shared table (`RowTables::only_shared`).
+pub(crate) fn resets_by_table(job: Option<&ResolvedJob>, field: &str) -> bool {
+    is_bake(field) || job.is_some_and(|j| j.pack.is_some())
 }
 
 /// The fields the row `field` stands for: its edits write some of them and its reset clears them all.
@@ -508,6 +514,12 @@ impl RowTables<'_> {
     pub(super) fn shared_sets(&self, doc: &ProjectDoc, f: &str) -> Option<Off> {
         let k = self.shared().find(|k| doc.exact_value(k, f).is_some())?;
         Some(Off::Shared(k.clone()))
+    }
+
+    /// Whether the row `field` has its value from shared tables alone, so its reset has nothing to clear.
+    pub(crate) fn only_shared(&self, doc: &ProjectDoc, field: &str) -> bool {
+        let shared = |f: &&str| self.shared_sets(doc, f).is_some();
+        !self.owns(doc, field) && row_fields(&field).iter().any(shared)
     }
 
     /// The value of `f` that a reset leaves in force: the shared tables'.
