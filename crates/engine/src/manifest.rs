@@ -912,6 +912,8 @@ fn write_raw_record(
             "profile_sha256" => profile_members[1],
             _ => None,
         };
+        // Note NK9: only while the caller passes the value the stored bytes hold.
+        let original = original.filter(|_| entry.raw.get(key) == Some(value));
         if let Some(member) = original {
             line.extend_from_slice(member);
         } else {
@@ -1495,6 +1497,36 @@ mod tests {
             let got = written_subtype(&entries, root, &root.join(output)).unwrap();
             assert_eq!(got, want, "{output}");
         }
+    }
+
+    /// Note NK9: the stored bytes of `profile` and `profile_sha256` stand while the caller passes them unchanged, a number
+    /// spelled its own way included; a member the caller changed is written as passed.
+    #[test]
+    fn a_raw_append_writes_a_changed_profile_member() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        let line =
+            r#"{"schema":2,"output":"a.dds","profile": {"t":1.50e0},"profile_sha256": "old"}"#;
+        write_manifest(&m, format!("{line}\n").as_bytes());
+        let last = || {
+            let text = std::fs::read_to_string(m.path()).unwrap();
+            text.lines().last().unwrap().to_owned()
+        };
+        let entry = m.read().unwrap().remove("a.dds").unwrap();
+        let mut fields = entry.raw.as_object().unwrap().clone();
+        fields.insert("ts".into(), "now".into());
+        m.append_raw(&entry, &fields).unwrap();
+        let kept = [r#""profile": {"t":1.50e0}"#, r#""profile_sha256": "old""#];
+        assert!(kept.iter().all(|part| last().contains(part)), "{}", last());
+
+        fields.insert("profile".into(), serde_json::json!({"t": 2.0}));
+        m.append_raw(&entry, &fields).unwrap();
+        assert!(last().contains(r#""profile":{"t":2.0}"#), "{}", last());
+        assert!(last().contains(kept[1]), "{}", last());
+
+        fields.insert("profile_sha256".into(), "new".into());
+        m.append_raw(&entry, &fields).unwrap();
+        assert!(last().contains(r#""profile_sha256":"new""#), "{}", last());
     }
 
     /// Note PX24: only a planned output in the export folder is found by its full path, in the spelling recorded.

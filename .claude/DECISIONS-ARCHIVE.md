@@ -3033,6 +3033,9 @@ ARCHIVED (wording before the edit; superseded in part by Note PB, 2026-12-16)
 
 ## Note NK — Shared encoder effort and legacy currency (owner + controller, 2026-12-04)
 
+ARCHIVED (wording before the edit; superseded in part by backlog fix L154, 2026-12-26)
+- **NK9 Raw rewrite limits.** A deliberately edited line missing `profile` while retaining its matching hash can still reach a validation append (EL-C3). The raw writer preserves the stored profile members for its current patch-only callers. If a caller edits those members, require the stored values to match the passed values before reusing their bytes (EL-C4).
+
 ARCHIVED (wording before the edit; superseded in part by Note NK, 2026-12-04)
 - **NK7 Arithmetic and measurements.** This selects existing kernels and leaves their arithmetic and dispatch in place. The BC6H mip predicate compares quantized half bits, and BC1/3/4/5 keep the same integer searches and base/AVX2 byte parity. HZ and JC still govern the existing BC7/BC6H target and vendor splits. The level sweep puts BC7 L3 at 0.080–0.360 times L5's time, with regular cutouts at -0.292 dB RGB and -0.172 dB alpha versus L5, compared with L2's -0.570 and -0.409 dB; BC6H L2 takes 0.133 times L5's time with -0.028 dB mPSNR on 18 HDR images. BC7 L6 loses to L5 on several cutout and colour sets, although some normal and data sets gain, so L6 to L5 is a route change. Radius 10 contains the radius-5 search, so radius 10 to 5 is a lower target. The [BC4-family measurements](../docs/research/bc4-family.md#max-near-exhaustive) quantify the separate Max gain over radius 10. TODO(controller): VM sanity numbers.
 
