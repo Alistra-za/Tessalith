@@ -2344,7 +2344,7 @@ const MAX_WAS_SLOWEST_THROUGH: [u32; 3] = [3, 0, 0];
 
 /// Where a record's `engine_version` places it against a last version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RecordAge {
+pub(crate) enum RecordAge {
     // At most the last version.
     Old,
     // Above it.
@@ -2354,7 +2354,7 @@ enum RecordAge {
 }
 
 /// The age of engine version `v` (`X.Y.Z`, a `-pre` or `+build` suffix ignored) against `last`.
-fn record_age(v: &str, last: [u32; 3]) -> RecordAge {
+pub(crate) fn record_age(v: &str, last: [u32; 3]) -> RecordAge {
     let core = v.split(['-', '+']).next().unwrap_or_default();
     let mut parts = core.split('.');
     match (parts.next(), parts.next(), parts.next(), parts.next()) {

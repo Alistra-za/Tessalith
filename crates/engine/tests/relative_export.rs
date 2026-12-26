@@ -19,8 +19,12 @@ fn paint(rgb: [u8; 3]) {
 
 /// Exports the normal to `at`, a path under the export folder `out`.
 fn export(at: &str) -> BatchSummary {
-    let mut req = BatchRequest::new(vec![SOURCE.into()], "out".into(), Target::Cs);
-    assert_eq!(req.output_root, Path::new("out/textures/arch"), "premise");
+    export_into(Path::new("out"), at)
+}
+
+fn export_into(out: &Path, at: &str) -> BatchSummary {
+    let mut req = BatchRequest::new(vec![SOURCE.into()], out.into(), Target::Cs);
+    assert_eq!(req.output_root, out.join("textures/arch"), "premise");
     req.accept = AcceptSuggestions::High;
     req.output_paths
         .insert(OutputKey::File("gate_n.png".into()), at.into());
@@ -30,9 +34,82 @@ fn export(at: &str) -> BatchSummary {
     engine.run(plan, &rep, &cancel).unwrap()
 }
 
+/// Rewrites the one record under `out` as 3.6.0 wrote it for the file at `at`: a file beside the output root had its path
+/// as typed, one inside had it relative to that root.
+fn as_3_6_0(out: &str, at: &str) {
+    let path = Path::new(out).join("textures/arch/_sdc/manifest.jsonl");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
+    v["engine_version"] = "3.6.0".into();
+    v["output"] = at.into();
+    std::fs::write(&path, format!("{v}\n")).unwrap();
+}
+
+/// Alone in its thread too: one test, because the working directory is the process's.
+#[test]
+fn a_record_owns_only_the_file_it_was_written_for() {
+    a_record_in_the_output_root_owns_no_file_beside_it();
+    an_old_record_that_could_name_two_files_owns_neither();
+}
+
+/// 3.6.0 recorded a file beside the output root of a relative export folder by the path as typed, which is also the
+/// record of a file inside that root. Somebody else's file there with the same bytes is kept and listed.
+fn an_old_record_that_could_name_two_files_owns_neither() {
+    let beside = "textures/pbr/arch/gate_n.dds";
+    // The export folder as the first export had it, and what that puts in front of the recorded path.
+    for (typed, absolute) in [
+        ("out", false),
+        ("out", true),
+        ("mods/out", true),
+        (".", false),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(d.path()).unwrap();
+        std::fs::create_dir_all(SOURCE).unwrap();
+        paint([128, 128, 255]);
+        let out = Path::new(typed);
+        assert_eq!(export_into(out, beside).converted, 1);
+        let recorded = Path::new(typed).join(beside);
+        let recorded = recorded.to_str().unwrap().replace('\\', "/");
+        let recorded = recorded.trim_start_matches("./");
+        as_3_6_0(typed, recorded);
+
+        let inside = format!("textures/arch/{recorded}");
+        let theirs = out.join(&inside);
+        std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+        std::fs::copy(out.join(beside), &theirs).unwrap();
+        let bytes = std::fs::read(&theirs).unwrap();
+        paint([150, 128, 250]);
+        let again = if absolute {
+            d.path().join(typed)
+        } else {
+            out.to_path_buf()
+        };
+        let second = export_into(&again, &inside);
+        let what = format!("{typed} {absolute}");
+        assert!(std::fs::read(&theirs).unwrap() == bytes, "{what}: replaced");
+        assert_eq!(
+            (second.converted, second.not_written.len()),
+            (0, 1),
+            "{what}"
+        );
+
+        // An old record that can name one file only still owns it.
+        std::fs::remove_file(&theirs).unwrap();
+        let usual = "textures/arch/gate_n.dds";
+        assert_eq!(export_into(&again, usual).converted, 1, "{what}");
+        let manifest = Path::new(typed).join("textures/arch/_sdc/manifest.jsonl");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, text.lines().last().unwrap()).unwrap();
+        as_3_6_0(typed, "gate_n.dds");
+        paint([128, 150, 250]);
+        assert_eq!(export_into(&again, usual).converted, 1, "{what}");
+        std::env::set_current_dir(std::env::temp_dir()).unwrap();
+    }
+}
+
 /// The first export's file lies in the output root at `out/textures/pbr/arch/gate_n.dds`, the text the second one's path
 /// has as a whole. Its record owns nothing there, also when the file there has the same bytes.
-#[test]
 fn a_record_in_the_output_root_owns_no_file_beside_it() {
     let d = tempfile::tempdir().unwrap();
     std::env::set_current_dir(d.path()).unwrap();

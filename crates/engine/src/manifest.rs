@@ -1,5 +1,5 @@
 //! Batch manifest (spec §3.6): one JSON Lines file per output root, last record per output wins.
-use crate::api::BatchRequest;
+use crate::api::{record_age, BatchRequest, RecordAge};
 use crate::config::{NormalMips, Profile, RawMap, Subtype};
 use crate::encode::Bc7Route;
 use crate::overrides::absolute_or_same;
@@ -587,7 +587,7 @@ impl ManifestEntry {
 
 /// `path` with / separators and no empty or `.` part. One or two separators in front stay: they alone tell the root of a
 /// Unix path and a share (`//server`) from a relative path, and only one of the three may own a file (Note PX24). A
-/// manifest from before this rule has them stripped, and such a record reads as relative.
+/// manifest from before this rule has them stripped, and such a record reads as relative (see [`may_name_two`]).
 fn normalize_spelling(path: &str) -> String {
     let front = path.bytes().take_while(|b| matches!(b, b'\\' | b'/'));
     let mut out = "/".repeat(front.take(2).count());
@@ -628,7 +628,8 @@ pub(crate) fn record_path(output_root: &Path, output: &Path) -> String {
     }
 }
 
-/// LY19: match exact paths and fall back to the 3.2 lowercase key for legacy records.
+/// LY19: match exact paths and fall back to the 3.2 lowercase key for legacy records. A record from before 3.7.0 that can
+/// be the one of a file beside `output_root` too ([`may_name_two`]) owns neither (Note RL8).
 pub(crate) fn output_record<'a>(
     entries: &'a BTreeMap<String, ManifestEntry>,
     output_root: &Path,
@@ -639,11 +640,38 @@ pub(crate) fn output_record<'a>(
         return None;
     }
     let spelling = normalize_spelling(relative);
-    entries.get(&spelling).or_else(|| {
-        entries
-            .get(&spelling.to_lowercase())
-            .filter(|entry| entry.uses_legacy_spelling())
-    })
+    entries
+        .get(&spelling)
+        .or_else(|| {
+            entries
+                .get(&spelling.to_lowercase())
+                .filter(|entry| entry.uses_legacy_spelling())
+        })
+        .filter(|entry| !may_name_two(entry, output_root))
+}
+
+/// The last engine whose [`record_path`] kept a file outside the output root as its path was typed.
+const PATH_AS_TYPED_THROUGH: [u32; 3] = [3, 6, u32::MAX];
+
+/// Whether the relative path of `entry`, below `root`, is also what an engine through 3.6 recorded for a file beside
+/// `root`: that path as typed, from the working directory, or a share's or Unix path without its first separators.
+/// `root` is an export folder and the input's own folders from a `textures` on (`discover::root_prefix`), so such a path
+/// starts with the end of the export folder, and with `textures` when that folder was the working directory.
+// shortcut: a copy (Notes NL5, RE) keeps the engine version of the record it came from, so its path reads as an old one,
+// and an export folder reached by another name (a junction, a mapped drive) isn't recognised; record how the path was
+// written if either shows up.
+fn may_name_two(entry: &ManifestEntry, root: &Path) -> bool {
+    if record_age(&entry.engine_version, PATH_AS_TYPED_THROUGH) == RecordAge::New {
+        return false;
+    }
+    let root = normalize_spelling(&absolute_or_same(root).to_string_lossy()).to_lowercase();
+    let root: Vec<&str> = root.split('/').filter(|part| !part.is_empty()).collect();
+    let Some(textures) = root.iter().rposition(|part| *part == "textures") else {
+        return false;
+    };
+    let output = entry.output.to_lowercase();
+    let output: Vec<&str> = output.split('/').collect();
+    (0..root.len() - 1).any(|from| output.starts_with(&root[from..textures.max(from + 1)]))
 }
 
 /// The record `record_path` stored by its full path, for an `output` outside `root`. Its exact spelling alone counts.
@@ -1519,13 +1547,14 @@ mod tests {
             ],
             false => &[("/srv/mods", "srv/mods", false), ("mods", "mods", false)],
         };
-        let line = |output: &str| {
+        let line_of = |engine: &str, output: &str| {
             let v = serde_json::json!({
                 "schema": MANIFEST_SCHEMA, "output": output, "spelling": "exact",
-                "profile": {"subtype": "normal"}, "output_sha256": "x",
+                "engine_version": engine, "profile": {"subtype": "normal"}, "output_sha256": "x",
             });
             format!("{v}\n")
         };
+        let line = |output: &str| line_of(ENGINE_VERSION, output);
         let mut wrong = vec![];
         for &(export, unmarked, told) in cases {
             let d = tempfile::tempdir().unwrap();
@@ -1544,7 +1573,7 @@ mod tests {
                 assert_eq!(any.map(|e| e.output.clone()), planned, "both lookups agree");
                 planned
             };
-            let old = line(&format!("{unmarked}/{REST}"));
+            let old = line_of("3.6.0", &format!("{unmarked}/{REST}"));
             if owner(&old, &outside).is_some() != told {
                 wrong.push(format!("{export:?}: the unmarked record"));
             }
@@ -1554,6 +1583,9 @@ mod tests {
             }
             // A drive's name can't be a folder's, so no file lies there.
             if !told {
+                if owner(&old, &inside).is_some() {
+                    wrong.push(format!("{export:?}: the unmarked record, inside"));
+                }
                 let relative = record_path(&root, &inside);
                 let both = line(&relative) + &line(&own);
                 if owner(&both, &inside).as_ref() != Some(&relative)

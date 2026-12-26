@@ -3977,3 +3977,8 @@ ARCHIVED (wording before the edit; superseded in part by Note RA, 2026-12-25)
 
 ARCHIVED (wording before the edit; superseded in part by Note KN, 2026-12-25)
 - Known limits: particle systems are not drawn; an effect stands still, as its file stores it; `NiBillboardNode` doesn't turn to the camera; in game the middle of a skinned shape comes from its bones' spheres, here from the shape's.
+
+## Note RL - A PBR set without a diffuse writes into textures\pbr (owner, 2026-12-25)
+
+ARCHIVED (wording before the edit; superseded in part by backlog fix L12, 2026-12-26)
+- **RL8 An output beside the output root has its record.** In a project opened inside `textures` the output root is a folder below the export folder, and RL1's paths, like a *Whole path* name, can lie beside it. Such a record holds the absolute path and is looked up by it (`manifest::planned_record`, for a file inside the export folder), so it never equals the record of a file in the output root, which is relative. A record that holds a relative export folder's whole path as it was typed, from before this rule, reads as a path in the output root: it owns nothing beside it, and the file there is kept and listed. The spelling is exact (LY19), and the hash decides ownership as LY1 says. The command line plans no such path.
