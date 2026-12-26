@@ -632,6 +632,62 @@ fn a_plan_that_changes_the_path_or_the_alpha_reads_the_list_again() {
     assert_eq!((u.tex.as_str(), u.total_copies), (tex.as_str(), 0));
 }
 
+/// Note BY6: `begin_scan` disables every origin, so a read under way when a scan starts can see an empty store. Its
+/// answer is dropped, and the texture is read again once the store is settled.
+#[test]
+fn an_answer_that_lands_after_a_scan_started_is_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let key = "landscape/leaf.png";
+    let tex = tex_of(&m, key);
+    let dbdir = tempfile::tempdir().unwrap();
+    let db = dbdir.path().join("scan.db");
+    db_with(&db, &tex, &[("meshes/tree.nif", "Trees", 1, 7, None, None)]);
+    m.scan_db = Some(db.clone());
+    m.used_by_for(key);
+    m.scan_started();
+    // What the read saw between `begin_scan` and the first origin.
+    let empty = UsedBy {
+        item: key.into(),
+        tex,
+        store: db,
+        ..UsedBy::default()
+    };
+    m.used_by_landed(m.used_by.generation, empty);
+    m.scan_finished(false, false);
+    assert!(m.used_by.current.is_none(), "no false \"no mesh\"");
+    assert_eq!(m.used_by_for(key), None, "hidden while unsettled");
+    m.scan_started();
+    m.scan_finished(true, false);
+    let u = wait_used_by(&mut m, key);
+    assert_eq!(order(&u), vec![("meshes/tree.nif", "Trees", 7)]);
+}
+
+/// The same for the hover list of a locked slot (Note AN).
+#[test]
+fn a_locked_slot_list_that_lands_after_a_scan_started_is_dropped() {
+    const SET: &str = "landscape/rock01";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let dbdir = tempfile::tempdir().unwrap();
+    let db = dbdir.path().join("scan.db");
+    db_with(&db, "textures/none.dds", &[]);
+    m.scan_db = Some(db);
+    m.ask_original_textures(SET, 2);
+    assert!(m.used_by_pending(), "guard: a read is under way");
+    m.scan_started();
+    let t = Instant::now();
+    while m.used_by_pending() {
+        m.poll();
+        assert!(
+            t.elapsed() < Duration::from_secs(30),
+            "the read never landed"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(m.original_textures(SET, 2), Some(None), "nothing kept");
+}
+
 /// A panicked read shows its error, and no link waits on a read that is over.
 #[test]
 fn a_panicked_read_draws_without_a_reading_link() {

@@ -340,13 +340,17 @@ impl AppModel {
         Some(have)
     }
 
-    /// A read of generation `generation` ended; an older one (another texture was asked for since) is dropped.
+    /// A read of generation `generation` ended; an older one (another texture was asked for since) is dropped. So is one
+    /// that lands on an unsettled store: it can have read the origins a scan's start disabled.
     pub fn used_by_landed(&mut self, generation: u64, result: UsedBy) {
         if generation != self.used_by.generation {
             return;
         }
         self.used_by.pending = None;
         self.used_by.pending_read = None;
+        if self.scan_store_unsettled {
+            return;
+        }
         self.used_by.stale = false;
         self.used_by.current = Some(Arc::new(result));
     }
@@ -473,6 +477,9 @@ impl AppModel {
             return;
         }
         st.pending.remove(&key);
+        if self.scan_store_unsettled {
+            return;
+        }
         let list = result.unwrap_or_else(|e| vec![format!("Scan database: {e}")]);
         st.done.insert(key, Arc::new(list));
     }
