@@ -180,8 +180,8 @@ fn install_table() {
     rdo::set_test_table(&TEST_TABLE);
 }
 
-/// The two exports are of one build, so a change both share shows only against the recorded hash of the pixel data. BC7's
-/// is of an AMD CPU on AVX2 (Notes HZ3, JC2).
+/// The two exports are of one build, so a change both share shows only against the recorded hash of the whole file, its
+/// header included. BC7's is of an AMD CPU on AVX2 (Notes HZ3, JC2).
 #[test]
 fn rdo_off_writes_todays_bytes() {
     install_table();
@@ -189,15 +189,15 @@ fn rdo_off_writes_todays_bytes() {
     for (format, sha256) in [
         (
             "bc1",
-            "6756dd418d83ade515b06dc87b71a42896f63e2f2820a1404727d0be34c5ea27",
+            "069610102415ce74dd8eb508a1214477cab9b56a93e445c98cf53058ed0e6fff",
         ),
         (
             "bc3",
-            "a181feb9286fd21def48345cb8ba9f18075db154229a93ce7e0693bfca88b983",
+            "b5a243e3cb7d4d2c5d57c640c20b9e75a180f321766083f72015b6e671397bff",
         ),
         (
             "bc7",
-            "4b790bf3cbea1ea33dc7031476de94562e7c260167e01b93d396be23a9cd1325",
+            "b3f7bd18e73632d88c59f287021175024de50f45d9e0dd70e17a34af1b3b2929",
         ),
     ] {
         let omitted = fixture.export(fixture.plan(
@@ -216,7 +216,7 @@ fn rdo_off_writes_todays_bytes() {
             eprintln!("skipped: the BC7 hash is an AMD AVX2 one, this is {isa}");
             continue;
         }
-        let written = hex::encode(Sha256::digest(&read_dds(&off).unwrap().data));
+        let written = hex::encode(Sha256::digest(&off));
         assert_eq!(written, sha256, "{format}: the bytes without RDO changed");
     }
 }
