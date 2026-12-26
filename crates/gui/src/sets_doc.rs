@@ -3564,6 +3564,16 @@ impl SetsDoc {
     /// Set (or with `None` remove) JSON setting `key` (a dotted schema path) of set `id`. On a set with a texture-set
     /// block a mapped key lands in the block (design §5.1: one source, so the two files cannot drift).
     pub fn set_value(&mut self, id: &str, key: &str, v: Option<Json>) {
+        self.write_value(id, key, v, false);
+    }
+
+    /// `set_value` for a value a tick brings along (`fillable`): where the block holds one, the setting beside it is the
+    /// user's and stays (Note RS4).
+    pub(crate) fn fill_value(&mut self, id: &str, key: &str, v: Option<Json>) {
+        self.write_value(id, key, v, true);
+    }
+
+    fn write_value(&mut self, id: &str, key: &str, v: Option<Json>, fill: bool) {
         if self.read_only() || (v.is_none() && self.table(id).is_none()) {
             return;
         }
@@ -3572,11 +3582,9 @@ impl SetsDoc {
         let t = self.table_mut(id);
         if t.get(Kind::Txst.key()).is_some_and(Item::is_table_like) {
             if let Some((cs, cv)) = cs_pbr::pgp_to_cs(key, v.as_ref()) {
-                // A tick's fill comes here too: over the dead value the block holds, it leaves the one beside it (Note RS4).
-                let block = t.get(Kind::Txst.key()).and_then(|b| b.get(cs));
-                let held = block.and_then(toml_to_json);
-                let fills = held.is_some_and(|v| crate::pgp::settings::key_is_dead(key, Some(&v)));
-                let mut hit = !(fills && cv.is_some()) && write_path(t, key, None);
+                let held = t.get(Kind::Txst.key()).and_then(|b| b.get(cs));
+                let beside = fill && held.is_some();
+                let mut hit = !beside && write_path(t, key, None);
                 let follows = mato_follows(t, cs.split('.').next().unwrap_or(cs));
                 for kind in [Some(Kind::Txst), follows.then_some(Kind::Mato)] {
                     let b = kind.and_then(|k| t.get_mut(k.key())?.as_table_like_mut());

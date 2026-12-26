@@ -1682,3 +1682,44 @@ fn a_tick_fills_the_dead_value_a_block_holds() {
         }
     }
 }
+
+/// Note RS4: only a tick leaves the setting beside the block. Catches an edit of the setting itself that leaves the old
+/// one there, which counts again once the block or its value goes.
+#[test]
+fn an_edit_over_a_dead_block_value_drops_the_one_beside_it() {
+    const ID: &str = "landscape/rock01";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::support::pbr_opened(d.path());
+    let text = format!(
+        "[[sets]]\nid = \"{ID}\"\nroughness_scale = 0.3\n\n[sets.cs_txst]\nedids = []\nroughnessScale = 0.0\n"
+    );
+    for (key, v) in [
+        ("roughness_scale", json!(0.5)),
+        ("roughness_scale", json!(0.0)),
+    ] {
+        for control in [false, true] {
+            std::fs::write(d.path().join("sdc-project.toml"), &text).unwrap();
+            m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(d.path()));
+            if control {
+                let both = vec![
+                    (key.to_string(), Some(v.clone())),
+                    ("multilayer".into(), Some(json!(true))),
+                ];
+                m.set_json_from_control(ID, both);
+            } else {
+                m.set_json_value(ID, key, Some(v.clone()));
+            }
+            let s = m.sets_doc.as_mut().unwrap();
+            assert!(!s.text().contains("roughness_scale"), "{}", s.text());
+            s.set_cs_value(
+                ID,
+                sdc_gui::model::cs_pbr::Kind::Txst,
+                "roughnessScale",
+                None,
+            );
+            s.remove_cs_block(ID, sdc_gui::model::cs_pbr::Kind::Txst);
+            let now = s.entries()[0].settings.get("roughness_scale").cloned();
+            assert_eq!(now, None, "{}", s.text());
+        }
+    }
+}
