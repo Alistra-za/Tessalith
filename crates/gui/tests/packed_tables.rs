@@ -2258,30 +2258,53 @@ fn loose_and_plain_packed_textures_keep_their_tables() {
     assert_eq!(text(&m), before);
 }
 
+/// [`project`] with the loose `pbr/stone.png` and `pbr/stone.tga`, which don't write one output, and `tables`.
+fn stones(dir: &Path, tables: &str) -> AppModel {
+    let pbr = dir.join("textures/pbr");
+    std::fs::create_dir_all(&pbr).unwrap();
+    for key in ["stone.png", "stone.tga"] {
+        RgbaImage::from_pixel(16, 16, Rgba([120, 0, 200, 90]))
+            .save(pbr.join(key))
+            .unwrap();
+    }
+    let alias = "[inputs.\"pbr/stone.tga\"]\nas = \"pbr/slate_rmaos.tga\"\n";
+    project(dir, &format!("{alias}{tables}"))
+}
+
+/// The type is all that a loose texture has of its own beside a shared table. Catches a **Reset all settings** that says
+/// there is nothing to reset, as for a packed output, whose recipe decides its type.
+#[test]
+fn reset_all_takes_a_loose_textures_own_type() {
+    let d = tempfile::tempdir().unwrap();
+    let shared = "[files.\"pbr/stone\"]\nmips.levels = 3\n";
+    let own = "[files.\"pbr/stone.png\"]\nsubtype = \"landscape_diffuse\"\n";
+    let mut m = stones(d.path(), &format!("{shared}{own}"));
+    let (start, steps) = (text(&m), m.history.undo.len());
+    m.reset_all_settings(&["pbr/stone.png".to_string()]);
+    assert!(!text(&m).contains(own), "{:?}", m.bulk.report);
+    assert!(text(&m).contains(shared), "{}", text(&m));
+    let said = m.bulk.report.take().unwrap_or_default();
+    assert_eq!(said, "Reset all settings on 1 texture");
+    assert_eq!(m.history.undo.len(), steps + 1);
+    idle(&mut m);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(text(&m), start);
+}
+
 /// Two loose textures that the table `pbr/stone` names. Catches an edit, a reset or an acknowledgement of one that changes
 /// what the other gets, and a \u{21BA} on a row whose value only that table has.
 #[test]
 fn an_edit_of_a_loose_texture_leaves_the_other_one_of_a_shared_table_alone() {
     const PNG: &str = "pbr/stone.png";
-    const TGA: &str = "pbr/stone.tga";
-    let open = |dir: &Path| {
-        let pbr = dir.join("textures/pbr");
-        std::fs::create_dir_all(&pbr).unwrap();
-        for key in ["stone.png", "stone.tga"] {
-            RgbaImage::from_pixel(16, 16, Rgba([120, 0, 200, 90]))
-                .save(pbr.join(key))
-                .unwrap();
-        }
-        let table = format!("[files.\"pbr/stone\"]\nsubtype = \"rmaos\"\n{LINES}");
-        let alias = format!("[inputs.\"{TGA}\"]\nas = \"pbr/slate_rmaos.tga\"\n");
-        project(dir, &format!("{alias}{table}"))
-    };
+    let table = format!("[files.\"pbr/stone\"]\nsubtype = \"rmaos\"\n{LINES}");
+    let open = |dir: &Path| stones(dir, &table);
     let mut failed = vec![];
     // A fill is a packed output's alone.
     for r in rows().into_iter().filter(|r| r.name != "a fill") {
         let d = tempfile::tempdir().unwrap();
         let mut m = open(d.path());
-        let both = |m: &AppModel| [PNG, TGA].map(|k| planned(m, k, r.field));
+        let both = |m: &AppModel| [PNG, "pbr/stone.tga"].map(|k| planned(m, k, r.field));
         let (start, first) = (text(&m), both(&m));
         assert!(
             first[0] == first[1] && first[0] != r.want,

@@ -2240,7 +2240,11 @@ impl AppModel {
             // A packed output's `subtype` is no setting: its recipe decides the type.
             let shared = || {
                 let tables = self.row_tables(k, "");
-                tables.reset_off(self.project.as_ref()?, &["allow", "subtype"])
+                let keep: &[&str] = match self.packed_job(k) {
+                    Some(_) => &["allow", "subtype"],
+                    None => &["allow"],
+                };
+                tables.reset_off(self.project.as_ref()?, keep)
             };
             match locked.get(k).map(String::as_str).or_else(shared) {
                 Some(r) => match why.iter_mut().find(|e| e.0 == r) {
