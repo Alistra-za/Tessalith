@@ -313,6 +313,19 @@ pub fn hover_says<S>(
         says
     })
 }
+
+/// Presses `key` and draws one frame: `key_press` and `step` draw a second one for the release.
+pub fn press_in_one_frame<S>(h: &mut egui_kittest::Harness<'_, S>, key: egui::Key) {
+    h.input_mut().events.push(egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+}
+
 /// Every pairing of a key egui turns into a click with a click by pointer (false) or AccessKit (true).
 pub const KEY_AND_CLICK: [(egui::Key, bool); 4] = [
     (egui::Key::Enter, false),

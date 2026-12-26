@@ -994,6 +994,25 @@ fn reviews_opt_out_tick_is_off_while_the_open_can_be_cancelled() {
 
 type H = Harness<'static, AppModel>;
 
+/// L22's neighbour: a blocker's **Go to set**, pressed from the keyboard, waits a frame; a plan that gives the set
+/// another key meanwhile does not lose it.
+#[test]
+fn go_to_set_follows_a_key_that_changes_meanwhile() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = reviewing(d.path(), &[("emissive", json!(true))]);
+    h.state_mut().selection = Selection::None;
+    support::focus_button(&mut h, "Go to set");
+    support::press_in_one_frame(&mut h, Key::Enter);
+    assert!(
+        !matches!(h.state().selection, Selection::Set(_)),
+        "premise: it waits"
+    );
+    choose_export(h.state_mut(), d.path().join("elsewhere"));
+    h.run_steps(4);
+    let now = h.state().resolved_selection();
+    assert_eq!(now.view().map(|v| v.id.as_str()), Some("landscape/rock01"));
+}
+
 /// T20's neighbour: a number typed into the box of **Keep metal brightness**'s strength is one edit, written when the box
 /// is left. Catches a write per digit.
 #[test]

@@ -29,7 +29,7 @@ use crate::model::sets::{
 };
 use crate::model::slot_paths::{path_hints, PathState};
 use crate::model::txst_map::record_fill_blocked;
-use crate::model::AppModel;
+use crate::model::{AppModel, SetTarget};
 use crate::pgp::prefix::{lock_key, pgp_locked};
 use crate::sets_doc::IntendedKey;
 use eframe::egui;
@@ -375,16 +375,26 @@ fn mark_button(ui: &mut egui::Ui, model: &AppModel, v: &SetView, p: &Problem) ->
         .then(|| Act::Mark(key.clone(), !p.intended, row))
 }
 
+/// The set `id` as the plan in force knows it. A click that waits for a field to commit asks when it acts: a plan that
+/// lands meanwhile can give the set another key.
+pub(super) fn target_now(model: &AppModel, id: &str) -> Option<SetTarget> {
+    let views = views(model);
+    let v = views.iter().find(|v| engine::sets::same_id(&v.id, id))?;
+    Some(SetTarget::view(v))
+}
+
 /// Review E4: what a status line click asks for, applied after drawing.
 fn status_act(ui: &egui::Ui, model: &mut AppModel, v: &SetView, act: Act) {
     match act {
         Act::Reason(ReasonGo::Slot(kind)) => {
             // The mesh has no slot rows: the next frame draws them, the reveal and the Assign… focus.
-            let (key, id) = (v.key.clone(), slot_row_id(&v.id, kind).with("assign"));
+            let (set, id) = (v.id.clone(), slot_row_id(&v.id, kind).with("assign"));
             super::navigate(ui.ctx(), model, move |ctx, model| {
+                let Some(target) = target_now(model, &set) else {
+                    return;
+                };
                 model.set_preview_on(false);
-                // Slot reasons come from warnings on a keyed plan set.
-                model.go_to_set(&key, Some(SlotTarget::Slot(kind)));
+                model.go_to_target(target, Some(SlotTarget::Slot(kind)));
                 ctx.data_mut(|d| d.insert_temp(egui::Id::unique(ASSIGN_FOCUS), id));
             });
         }
@@ -393,7 +403,7 @@ fn status_act(ui: &egui::Ui, model: &mut AppModel, v: &SetView, act: Act) {
             if let Some(code) = p.code.filter(|_| is_hidden(&p, &model.hidden_kinds())) {
                 model.set_kind_hidden(code, false);
             }
-            model.open_set_problems(crate::model::SetTarget::view(v));
+            model.open_set_problems(SetTarget::view(v));
             super::problems::focus_row(ui.ctx(), super::problems::row_id(&p));
         }
         Act::Problems => {

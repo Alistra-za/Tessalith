@@ -2194,6 +2194,40 @@ fn a_fill_taken_back_behind_a_plan_is_not_lost() {
     assert_eq!(metallic(&h), Some(json!(200)));
 }
 
+/// L22: a reason of the status line, pressed from the keyboard, waits a frame; a plan that gives the set another key
+/// meanwhile does not lose it. Catches the key read at the press.
+#[test]
+fn a_reason_follows_a_key_that_changes_meanwhile() {
+    use engine::codes::{Code, Warning};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    choose_export(&mut m, d.path().join("one"));
+    let rock = |m: &AppModel| {
+        let s = m
+            .sets
+            .iter()
+            .position(|s| s.key.ends_with("landscape/rock01"));
+        s.expect("the rock set")
+    };
+    let i = rock(&m);
+    m.sets[i].warnings = vec![Warning::new(Code::ShaderMissingMap, "no _n")
+        .with_data(serde_json::json!({"map": "_n", "shader": "pbr"}))];
+    m.invalidate_views();
+    let old = m.sets[i].key.clone();
+    m.select_set(&old);
+    let mut h = harness(m);
+    h.run();
+    let reason = h.get_by_label_contains("(Assign…) — go to the fix");
+    let name = reason.accesskit_node().label().unwrap();
+    support::focus_button(&mut h, &name);
+    support::press_in_one_frame(&mut h, eframe::egui::Key::Enter);
+    choose_export(h.state_mut(), d.path().join("two"));
+    assert_ne!(h.state().sets[rock(h.state())].key, old, "premise");
+    h.run_steps(4);
+    let now = h.state().resolved_selection();
+    assert_eq!(now.view().map(|v| v.id.as_str()), Some("landscape/rock01"));
+}
+
 /// Note FN2: Esc leaves a fill box with the old value, also where the text in it had changed. egui 0.37 says twice that
 /// the box lost the focus and applies the text the second time. Catches a check of Esc in that frame alone.
 #[test]

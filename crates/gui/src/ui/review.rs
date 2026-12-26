@@ -1196,7 +1196,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                     ui.colored_label(ui.visuals().error_fg_color, &b.text);
                     // A project-wide issue has no set to go to.
                     if !b.set_key.is_empty() && ui.button("Go to set").clicked() {
-                        act = Some(Act::GoTo(b.set_key.clone()));
+                        act = Some(Act::GoTo(b.set_id.clone()));
                     }
                 });
             }
@@ -1368,9 +1368,11 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 super::header::set_meshes_view(ctx, false);
             }
         }),
-        Some(Act::GoTo(k)) => super::navigate(ui.ctx(), model, move |ctx, m| {
-            m.select_set(&k);
-            super::header::set_meshes_view(ctx, false);
+        Some(Act::GoTo(id)) => super::navigate(ui.ctx(), model, move |ctx, m| {
+            if let Some(target) = super::set_editor::target_now(m, &id) {
+                m.select_target(target);
+                super::header::set_meshes_view(ctx, false);
+            }
         }),
         Some(Act::Row(p @ RowPick::Select(_))) => {
             super::navigate(ui.ctx(), model, move |_, m| apply(m, p))
