@@ -983,23 +983,25 @@ impl AppModel {
             .is_some_and(TxstMap::is_base)
             .then(|| DefaultOutputs::new(self))
             .flatten();
-        let mut out: Vec<String> = v
-            .members
-            .iter()
-            .filter_map(|k| self.item(k))
-            .filter_map(|item| {
-                let mapped = txst.as_ref().and_then(|t| {
-                    let base = t.base.as_deref().zip(defaults.as_ref());
-                    member_write(root, v, item, &t.slots, base).map(|(_, _, rel)| rel)
-                });
-                match mapped {
-                    Some(rel) => Some(game_key(&rel.to_string_lossy())),
-                    None => (item.job.is_some() && !item.job_key.is_empty())
-                        .then(|| game_key(&item.job_key)),
-                }
-            })
-            .filter(|p| t.files.iter().any(|f| f.slots.values().any(|s| s == p)))
-            .collect();
+        let prefix = self.plan_prefix();
+        let at = |rel: &str| game_key(&super::export_key_in(&prefix, rel));
+        let mut out: Vec<String> =
+            v.members
+                .iter()
+                .filter_map(|k| self.item(k))
+                .filter_map(|item| {
+                    let mapped = txst.as_ref().and_then(|t| {
+                        let base = t.base.as_deref().zip(defaults.as_ref());
+                        member_write(root, v, item, &t.slots, base).map(|(_, _, rel)| rel)
+                    });
+                    match mapped {
+                        Some(rel) => Some(at(&rel.to_string_lossy())),
+                        None => (item.job.is_some() && !item.job_key.is_empty())
+                            .then(|| at(&item.job_key)),
+                    }
+                })
+                .filter(|p| t.files.iter().any(|f| f.slots.values().any(|s| s == p)))
+                .collect();
         out.sort();
         out.dedup();
         out

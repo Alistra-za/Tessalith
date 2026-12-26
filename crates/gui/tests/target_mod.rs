@@ -252,7 +252,7 @@ fn a_target_mod_lists_its_plugins_meshes_and_files() {
                 (2, format!("{b}_n.dds")),
                 (6, format!("{b}_m.dds")),
             ]
-            .into()
+            .into(),
         }]
     );
     let scan = nif::scan::scan(&nif_fixture()).unwrap();
@@ -714,6 +714,64 @@ fn target_replaces_lists_the_files_the_target_already_ships() {
             "textures/fs6/fs6_boots_ir_n.dds"
         ]
     );
+}
+
+/// A vanilla set `rock` of `tails` in `textures/arch`, opened at `textures/<below>`: its id.
+fn rock_at(dir: &Path, below: &str, tails: &[(&str, Subtype)]) -> (AppModel, String) {
+    let r = dir.join("textures/arch");
+    std::fs::create_dir_all(&r).unwrap();
+    for (tail, _) in tails {
+        png(&r, &format!("rock{tail}.png"), [128, 128, 255]);
+    }
+    let mut m = opened_as_the_app(dir.join("textures").join(below), dir.join("export"));
+    m.set_target(engine::config::Target::Vanilla);
+    let at = if below.is_empty() { "arch/" } else { "" };
+    for (tail, st) in tails {
+        let key = format!("{at}rock{tail}.png");
+        m.decide(&key, Answer::Subtype(*st));
+        if *st == Subtype::Normal {
+            m.decide(&key, Answer::Green(GreenConvention::Directx));
+        }
+    }
+    idle(&mut m);
+    (m, format!("{at}rock"))
+}
+
+/// A target mod in `dir` with the texture files `names`, chosen for `m` and read.
+fn choose_target(m: &mut AppModel, dir: &Path, names: &[&str]) {
+    let t = dir.join("target");
+    for n in names {
+        let p = t.join(n);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"theirs").unwrap();
+    }
+    m.set_target_mod(Some(t)).unwrap();
+    landed(m);
+}
+
+fn replaced(m: &AppModel, id: &str) -> Vec<String> {
+    let all = sdc_gui::model::sets::views(m);
+    m.target_replaces(all.iter().find(|v| v.id == id).expect("the set"))
+}
+
+/// The files go below `textures` however deep the project is opened, and there the target mod has its own.
+#[test]
+fn a_project_inside_textures_says_what_it_replaces() {
+    const TAILS: &[(&str, Subtype)] = &[("", Subtype::Diffuse), ("_n", Subtype::Normal)];
+    for below in ["", "arch"] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, id) = rock_at(d.path(), below, TAILS);
+        let theirs = ["textures/arch/rock_n.dds", "textures/arch/stone.dds"];
+        choose_target(&mut m, d.path(), &theirs);
+        assert_eq!(replaced(&m, &id), [theirs[0]], "{below:?}: own names");
+        let stone = m.target().unwrap().files.iter();
+        let stone = stone.filter(|f| f.base.ends_with("stone")).cloned().next();
+        m.map_target(&id, TargetPick::Files(stone.unwrap()))
+            .unwrap();
+        idle(&mut m);
+        assert_eq!(replaced(&m, &id), [theirs[1]], "{below:?}: mapped");
+        assert!(exported(&mut m).contains(&theirs[1].to_string()));
+    }
 }
 
 /// The views follow the document revision, not TxstMap fields: two bases with equal slots are two mappings.

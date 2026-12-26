@@ -189,6 +189,7 @@
 - Fixed: **Re-encode** for several DDS files took two that make the same output file, and then neither was written. It now takes the first and lists the other as left out.
 - Fixed: **Open folder…** froze the window, for a minute or more, when the last project was on a network drive that doesn't answer. The window now keeps working, and the file dialog opens after about 2 seconds without that start folder.
 - Fixed: **Used by** kept the list and the alpha marks of a texture's old file name after its output got a new one.
+- Fixed: in a project opened at or inside a `textures` folder, **Problems** never said that an output replaces a file of the target mod.
 
 ## 3.6.0
 
