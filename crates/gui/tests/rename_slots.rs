@@ -1192,8 +1192,15 @@ fn a_rename_asks_when_another_window_saved_settings_under_the_old_name() {
         }),
     ];
     for (state, rename) in states {
-        for (set, overwrite) in [(SET, false), (SET, true), ("landscape/leaf", false)] {
-            let what = format!("{state}, {set}, overwrite {overwrite}");
+        for (sets, overwrite) in [
+            (&[SET][..], false),
+            (&[SET], true),
+            // The new name has an entry too, so the settings couldn't follow the rename.
+            (&[SET, X], false),
+            (&[SET, X], true),
+            (&["landscape/leaf"], false),
+        ] {
+            let what = format!("{state}, {sets:?}, overwrite {overwrite}");
             let d = tempfile::tempdir().unwrap();
             let mut m = pbr_opened(d.path());
             m.save().unwrap();
@@ -1205,10 +1212,12 @@ fn a_rename_asks_when_another_window_saved_settings_under_the_old_name() {
                 "{what}: premise: no entry"
             );
             let mut other = SetsDoc::open(&root);
-            other.set_value(set, "specular_level", Some(json!(0.5)));
+            for (set, level) in sets.iter().zip([0.5, 0.25]) {
+                other.set_value(set, "specular_level", Some(json!(level)));
+            }
             other.save(false).unwrap();
             let before = ["sdc.toml", "sdc-project.toml"].map(read);
-            if set != SET {
+            if !sets.contains(&SET) {
                 m.save().unwrap();
                 assert!(m.dialog.is_none(), "{what}: {:?}", m.dialog);
                 assert_eq!(read("sdc-project.toml"), before[1], "{what}");

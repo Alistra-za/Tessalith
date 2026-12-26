@@ -8502,24 +8502,30 @@ impl AppModel {
     }
 
     /// Whether another program has put into `sdc-project.toml` what names a set by an id that an unsaved rename takes from
-    /// it. The rename itself changed nothing in `s` then, since the set had nothing there.
+    /// it, also where the new id has an entry and what is there couldn't follow. The rename itself changed nothing in `s`
+    /// then, since the set had nothing there.
     // shortcut: a rename that is no Undo step any more (a crash restore, or one kept over a reload of the sets alone) isn't
     // seen; find its sets from the two `[inputs]` tables if that ever loses settings.
     fn old_ids_on_disk(&self, s: &crate::sets_doc::SetsDoc) -> bool {
         let Some(root) = self.root.as_ref().filter(|_| s.changed_on_disk()) else {
             return false;
         };
+        let ids = self.ids_renamed_since_save();
+        if ids.is_empty() {
+            return false;
+        }
         let mut disk = crate::sets_doc::SetsDoc::open(root);
         let was = disk.text();
-        for moves in self.unsaved_set_moves() {
-            disk.retarget_autos(&moves);
-        }
+        // To names no set can have, so each move of something shows.
+        let away = |(n, id)| (id, format!("<{n}>"));
+        disk.retarget_autos(&ids.into_iter().enumerate().map(away).collect::<Vec<_>>());
         disk.text() != was
     }
 
-    /// The new ids each step gave its sets, from the names `sdc.toml` was saved with to those it has now; none where no
-    /// step leads there.
-    fn unsaved_set_moves(&self) -> Vec<crate::sets_doc::SetMoves> {
+    /// The ids of the sets that have another one now than under the names `sdc.toml` was saved with; none where no step
+    /// leads there.
+    fn ids_renamed_since_save(&self) -> Vec<String> {
+        use engine::sets::fold_id;
         let names = |text: &str| ProjectDoc::from_snapshot(text).map(|p| p.read_as_all());
         let Some(saved) = self.project.as_ref().map(|p| names(p.saved_text())) else {
             return vec![];
@@ -8531,7 +8537,6 @@ impl AppModel {
                 for (state, m) in steps {
                     moves.push(m);
                     if names(&state.sdc_toml) == saved {
-                        moves.reverse();
                         return Some(moves);
                     }
                 }
@@ -8541,9 +8546,24 @@ impl AppModel {
             self.history.undo.iter().rev(),
             self.history.redo.iter().rev(),
         );
-        since(&mut undo.map(|c| (&c.before, c.set_moves.clone())))
-            .or_else(|| since(&mut redo.map(|c| (&c.after, input_name::reversed(&c.set_moves)))))
-            .unwrap_or_default()
+        let steps = since(&mut undo.map(|c| (&c.before, c.set_moves.clone())))
+            .or_else(|| since(&mut redo.map(|c| (&c.after, input_name::reversed(&c.set_moves)))));
+        // By the folded id a set has after each step, the one it was saved under.
+        let mut saved_as: HashMap<String, String> = HashMap::new();
+        for moves in steps.unwrap_or_default().into_iter().rev() {
+            let step: Vec<_> = moves
+                .into_iter()
+                .map(|(from, to)| {
+                    (
+                        fold_id(&to),
+                        saved_as.remove(&fold_id(&from)).unwrap_or(from),
+                    )
+                })
+                .collect();
+            saved_as.extend(step);
+        }
+        saved_as.retain(|now, was| *now != fold_id(was));
+        saved_as.into_values().collect()
     }
 
     /// What keeps a save of such a rename from writing both files, asked before it writes one (Note PZ9).
