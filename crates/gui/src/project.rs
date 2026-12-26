@@ -1373,6 +1373,12 @@ impl ProjectDoc {
             depth -= 1;
         }
         let (up, key) = (&path[..depth], path[depth]);
+        if let Some(t) = inline_at(self.f.doc.as_table_mut(), up) {
+            remove_key(t, key);
+            self.forget_place(&path[..=depth]);
+            return true;
+        }
+        let doc = self.f.doc.as_table_mut();
         // Tables can stand in the text in another order than in the document's tree, so the place is found in the text.
         let mut comments = String::new();
         let commented = node_at(doc, up).is_some_and(|n| n.commented(key));
@@ -1395,13 +1401,6 @@ impl ProjectDoc {
         };
         if let Some(n) = node_at(self.f.doc.as_table_mut(), up) {
             n.remove(key);
-        }
-        if let ["files", table] = path[..=depth] {
-            if let Some(index) = self.key_index.get_mut() {
-                if let Some(same) = index.get_mut(&table.to_lowercase()) {
-                    same.retain(|k| k != table);
-                }
-            }
         }
         if let Some(next) = next {
             let above = |raw: Option<&RawString>| {
@@ -1442,8 +1441,20 @@ impl ProjectDoc {
                 self.f.doc.set_trailing(comments);
             }
         }
-        self.skips.get_mut().forget(&path[..=depth]);
+        self.forget_place(&path[..=depth]);
         true
+    }
+
+    /// What stood at `path` was removed.
+    fn forget_place(&mut self, path: &[&str]) {
+        if let ["files", table] = path {
+            if let Some(index) = self.key_index.get_mut() {
+                if let Some(same) = index.get_mut(&table.to_lowercase()) {
+                    same.retain(|k| k != table);
+                }
+            }
+        }
+        self.skips.get_mut().forget(path);
     }
 
     /// The project's Archive size setting, read directly from the editable document.
@@ -2580,6 +2591,15 @@ fn node_at<'a>(root: &'a mut dyn TableLike, path: &[&str]) -> Option<Node<'a>> {
         })
 }
 
+/// The inline table that the table keys `path` lead to.
+fn inline_at<'a>(root: &'a mut Table, path: &[&str]) -> Option<&'a mut InlineTable> {
+    let (first, rest) = path.split_first()?;
+    let item = rest
+        .iter()
+        .try_fold(root.get_mut(first)?, |i, k| i.get_mut(*k))?;
+    item.as_inline_table_mut()
+}
+
 impl Node<'_> {
     fn len(&self) -> usize {
         match self {
@@ -2716,14 +2736,26 @@ pub(crate) fn remove_key(t: &mut InlineTable, key: &str) -> bool {
         .nth(1);
     let next = next.map(|(k, _)| k.to_owned());
     t.remove(key);
+    // What follows one that began its line takes its place there, or keeps its own line without a line of blanks above it.
+    let joined = |after: &str| {
+        let above = kept.trim_end_matches([' ', '\t']).strip_suffix('\n');
+        match above {
+            // `\r\n` in a file with those line ends.
+            Some(above) if after.trim_start_matches('\r').starts_with('\n') => {
+                format!("{above}{after}")
+            }
+            Some(_) => format!("{kept}{}", after.trim_start_matches([' ', '\t'])),
+            None => format!("{kept}{after}"),
+        }
+    };
     match next.and_then(|n| t.key_mut(&n)) {
         Some(mut next) => {
             let after = next.leaf_decor().prefix().and_then(RawString::as_str);
-            let after = kept + after.unwrap_or_default();
+            let after = joined(after.unwrap_or_default());
             next.leaf_decor_mut().set_prefix(after);
         }
         None => {
-            let after = kept + t.trailing().as_str().unwrap_or_default();
+            let after = joined(t.trailing().as_str().unwrap_or_default());
             t.set_trailing(after);
         }
     }
@@ -3344,8 +3376,7 @@ mod tests {
         let text = p.text();
         let more = "coverage = 'auto', # last\n    coverage_rank = \"tent\",\n}\n";
         assert!(text.contains(more), "{text}");
-        // A removal puts the comment it moves right after the comma.
-        let width = "    # Leave this one alone\n    kaiser_width = 0x04,# four is enough\n";
+        let width = "    # Leave this one alone\n    kaiser_width = 0x04, # four is enough\n    normal_base = 'renormalize',\n";
         assert!(
             text.contains(width) && !text.contains("normal = "),
             "{text}"

@@ -55,6 +55,18 @@ fn a_listed_mip_setting_is_edited_beside_a_skipped_key() {
     assert_eq!(text_of(&m), text.replace(list, named));
 }
 
+/// A reset in an inline table over several lines leaves its other lines as they are, as one in the preset editor does.
+/// Catches a line of blanks in the place of the setting, and the next one with the wrong indent.
+#[test]
+fn a_reset_in_an_inline_table_over_lines_keeps_the_layout() {
+    let d = tempfile::tempdir().unwrap();
+    let text = "[files]\n\"g/a_n.png\" = { subtype = \"normal\" }\n\"g/a.png\" = {\n    subtype = \"diffuse\", # mine\n    resize = \"half\",\n    format = \"bc7\", # last\n}\n";
+    let mut m = project(d.path(), text);
+    m.clear_field("g/a.png", "resize");
+    let want = text.replace("    resize = \"half\",\n", "");
+    assert_eq!(text_of(&m), want);
+}
+
 /// An `allow` written as tables, or as one text, has no place for a code, so the pick says so. Catches a list written
 /// over it.
 #[test]
