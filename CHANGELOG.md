@@ -170,6 +170,7 @@
 - Fixed: the **Lens** was squashed near the edge of the window and magnified a spot beside the pointer.
 - Fixed: **Search** in the Textures column lost the keyboard when a file changed on disk, and what you typed next worked as shortcuts.
 - Fixed: **Sort: Status** listed textures that are in no set among the undecided ones and those with warnings.
+- Fixed: **Open in Textures** was missing for a DDS of the open folder that is kept as it is.
 
 ## 3.6.0
 

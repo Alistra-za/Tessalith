@@ -177,3 +177,27 @@ fn open_in_textures_switches_the_view_selects_and_reveals_the_texture() {
     );
     assert!(app.meshes.open_in_textures.is_none());
 }
+
+/// A DDS kept as it is has no job, but its place in the game is known: a mesh that lists it finds it.
+#[test]
+fn a_kept_dds_is_found_by_its_game_path() {
+    let d = tempfile::tempdir().unwrap();
+    // The project folder is the mod folder, so its keys start at `textures`; or `textures` itself; or one inside it.
+    for root in ["mod", "mod/textures", "mod/textures/armor"] {
+        let d = d.path().join(root.replace('/', "_"));
+        bc1_dds(&d.join("mod/textures/armor/plate.dds"));
+        bc1_dds(&d.join("mod/textures/armor/other/plate.dds"));
+        let m = opened_as_the_app(d.join(root), d.join("export"));
+        let found = |p: &str| {
+            let k = m.item_for_game_path(p)?;
+            assert!(m.item(&k).unwrap().kept_dds());
+            Some(k)
+        };
+        for p in ["textures/armor/plate.dds", r"Textures\Armor\Plate.dds"] {
+            let k = found(p).unwrap_or_else(|| panic!("{root}: {p}"));
+            assert!(k.ends_with("plate.dds") && !k.contains("other"), "{k}");
+        }
+        assert_eq!(found("textures/plate.dds"), None, "{root}");
+        assert_eq!(found("textures/mor/plate.dds"), None, "{root}");
+    }
+}
