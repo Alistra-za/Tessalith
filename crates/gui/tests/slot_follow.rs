@@ -1617,8 +1617,8 @@ fn an_old_scan_without_the_file_stops_the_export_until_it_is_answered() {
     }
 }
 
-/// An answer belongs to the slot and its path: another scan leaves it, another path asks again, and the old path has it
-/// still.
+/// An answer belongs to the slot and its exact path: another scan leaves it, and another path takes it away in the same
+/// step, so the old path is asked about again when it comes back, by hand and not by Undo.
 #[test]
 fn an_answer_holds_for_its_path_alone() {
     let d = tempfile::tempdir().unwrap();
@@ -1645,10 +1645,36 @@ fn an_answer_holds_for_its_path_alone() {
     );
     assert!(no_file(d.path()).contains("The scan of 2020-09-1"));
     assert_eq!(asked_rows(&m), [""; 0], "answered for any scan");
+    type_path(&mut m, STEEL, 7, r"textures\black.dds");
+    assert_eq!(asked_rows(&m), [""; 0], "another slot");
+    let steps = m.history.undo.len();
     type_path(&mut m, STEEL, 8, r"textures\kit\steel_rmaos.dds");
+    assert_eq!(m.history.undo.len(), steps + 1);
     assert_eq!(asked_rows(&m).len(), 1, "another path is asked about");
+    m.undo();
+    settle(&mut m);
+    assert_eq!(asked_rows(&m), [""; 0], "the path and its answer are back");
+    m.redo();
+    settle(&mut m);
+    m.save().unwrap();
+    m.reload_documents();
+    settle(&mut m);
     type_path(&mut m, STEEL, 8, WRONG);
-    assert_eq!(asked_rows(&m), [""; 0]);
+    assert_eq!(asked_rows(&m).len(), 1, "typed again, asked again");
+}
+
+/// Two folders whose names differ in their inner spaces alone are two paths, and the answer names one of them.
+#[test]
+fn an_answer_names_the_exact_path() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    type_path(&mut m, STEEL, 8, r"textures\old kit\steel_rmaos.dds");
+    store_scan(&mut m, d.path(), true, &[]);
+    let mark = path_rows(&m).remove(0).mark.unwrap();
+    type_path(&mut m, STEEL, 8, r"textures\old  kit\steel_rmaos.dds");
+    m.mark_intended(mark, true, "a row drawn before");
+    settle(&mut m);
+    assert_eq!(asked_rows(&m).len(), 1);
 }
 
 /// An MO2 instance in `dir` whose profile lists `modlist`, as the Meshes view keeps it.

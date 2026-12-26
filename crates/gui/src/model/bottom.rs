@@ -9,7 +9,7 @@ use super::{
     checks, code_text, counts_toward_badge, makes_a_row, pbr_export, sets, AppModel, ItemStatus,
 };
 use crate::pgp::settings::Feature;
-use crate::sets_doc::{normalise_sentence, IntendedKey};
+use crate::sets_doc::{normalise_sentence, slot_path_mark, IntendedKey};
 use engine::codes::Code;
 use engine::config_clean::{ChoiceId, Origin, Skipped};
 use nif::fields::Field;
@@ -1530,8 +1530,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             };
             let at = set_at(&v.key, &v.id);
             // By the slot and its path: another scan, or none, changes the sentence and not what was answered.
-            let path = super::txst_map::slot_path_key(&h.stored);
-            let mark = intended_key(&at, kind::SLOT_PATH_MISSING, &format!("slot {n}: {path}"));
+            let mark = slot_path_mark(&v.id, *n, &h.stored);
             let missing = matches!(h.state, super::slot_paths::PathState::Missing(_));
             out.push(Problem {
                 mark: Some(mark),

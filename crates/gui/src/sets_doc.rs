@@ -1,10 +1,12 @@
 //! `sdc-project.toml` (M3b spec §7.1): the user's sets and JSON settings, next to `sdc.toml`. Format-preserving
 //! like `ProjectDoc`; written only on Save or Export. A file that does not parse makes set and JSON editing
 //! read-only (DECISIONS P8); `sdc.toml` editing is unaffected.
+use crate::model::bottom::kind::SLOT_PATH_MISSING;
 use crate::model::cm_json::{block_of as cm_block_of, CmBlock};
 use crate::model::cs_pbr::{self, block_of, field, fields, CsBlock, Kind, Template};
 use crate::model::set_groups::{GroupTarget, SetGroup};
 use crate::model::sets::{slot_kind, SlotKind};
+use crate::model::txst_map::slot_path_key;
 use crate::pgp::settings::Settings;
 use crate::project::{
     dotted_table, insert_element, item_json, json_to_toml, list_beside, remove_element, remove_key,
@@ -741,6 +743,16 @@ pub fn normalise_sentence(subject: &str, s: &str) -> String {
         }
     }
     s
+}
+
+/// Note RL6: the mark of the path in game slot `n` of set `id` as one no file has to be at. The exact path, not a
+/// sentence: `old kit` and `old  kit` are two folders.
+pub fn slot_path_mark(id: &str, n: u8, path: &str) -> IntendedKey {
+    IntendedKey {
+        code: SLOT_PATH_MISSING.into(),
+        subject: format!("set:{id}"),
+        sentence: format!("slot {n}: {}", slot_path_key(path)),
+    }
 }
 
 /// A stored mark: an inline table with string `code`, `subject` and `sentence`; anything else is not one.
@@ -2273,6 +2285,21 @@ impl SetsDoc {
         }
     }
 
+    /// Note RL6: an answer about the path of game slot `n` of set `id` ends with that path (`set_value`).
+    fn drop_slot_mark(&mut self, id: &str, n: u8) {
+        let of_slot = slot_path_mark(id, n, "").sentence;
+        let gone = |v: &Value| {
+            let of_set = marked_set(v).is_some_and(|s| same_id(&s, id));
+            of_set
+                && intended_of(v).is_some_and(|k| {
+                    k.code == SLOT_PATH_MISSING && k.sentence.starts_with(&of_slot)
+                })
+        };
+        if self.intended_array().is_some_and(|a| a.iter().any(gone)) {
+            self.edit_intended(|arr| remove_entries(arr, gone));
+        }
+    }
+
     /// Review E2: the marks on each renamed set follow it, in one pass (`rename_refs`).
     fn rename_intended(&mut self, map: &Renames) {
         let new_id = |v: &Value| marked_set(v).and_then(|s| map.get(&fold_id(&s)).copied());
@@ -3340,6 +3367,8 @@ impl SetsDoc {
         if self.read_only() || (v.is_none() && self.table(id).is_none()) {
             return;
         }
+        let path = |d: &Self| Some(slot_path_key(d.table(id)?.get(key)?.as_str()?));
+        let before = path(self);
         let t = self.table_mut(id);
         if t.get(Kind::Txst.key()).is_some_and(Item::is_table_like) {
             if let Some((cs, cv)) = cs_pbr::pgp_to_cs(key, v.as_ref()) {
@@ -3362,6 +3391,9 @@ impl SetsDoc {
         // Note RG: a plain write says nothing about a texture, so the path it replaces is followed no more.
         if let Some(n) = key.strip_prefix("slot").and_then(|n| n.parse().ok()) {
             self.set_slot_ref(id, n, None);
+            if path(self) != before {
+                self.drop_slot_mark(id, n);
+            }
         }
     }
 
