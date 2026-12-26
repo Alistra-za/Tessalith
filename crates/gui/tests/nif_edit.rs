@@ -21839,6 +21839,32 @@ fn the_preview_takes_each_in_game_row_by_shape_id() {
     }
 }
 
+/// Note KU: a shape the file hides stays hidden while its clip clock runs. Shown alone, it is to be seen.
+#[test]
+fn a_shape_the_file_hides_shows_only_alone() {
+    let mut b = with_uv_ctrl(&fixture("TestNifFile_Skinned_SE.nif"));
+    let id = render3d::parse(&b).shapes[0].id;
+    let h = nif::header::Header::parse(&b).unwrap();
+    let at = h.offsets[id.0 as usize];
+    let extra = u32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap()) as usize;
+    b[at + 12 + 4 * extra] |= 1;
+    let (_d, mut m, _cmds) = session_on(&b);
+    let e = m.edit.as_mut().unwrap();
+    let hidden = |e: &NifEdit| {
+        let frames = e.frame_materials(0.5);
+        let of = |v: &[(ShapeId, nif::material::MaterialState)]| {
+            v.iter().find(|m| m.0 == id).unwrap().1.hidden
+        };
+        (of(&e.materials()), of(&frames))
+    };
+    assert_eq!(hidden(e), (true, true));
+    e.selection = Selection::Shape(id.0);
+    e.solo = true;
+    assert_eq!(hidden(e), (false, false));
+    e.selection = Selection::Root;
+    assert_eq!(hidden(e), (true, true));
+}
+
 /// H13 (supplied_by): the same rows, by shape id; a replaced path is listed unless another shape keeps it.
 #[test]
 fn supplied_paths_come_from_each_shapes_own_row() {

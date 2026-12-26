@@ -3143,10 +3143,10 @@ impl NifEdit {
             }
         }
         if self.solo {
-            for s in &mut p.shapes {
-                if self.selection != Selection::Shape(s.id.0) {
-                    s.material.hidden = true;
-                }
+            for (s, own) in p.shapes.iter_mut().zip(&self.parsed.shapes) {
+                // Asked for by name, a shape is shown when only the file hides it (Note KU).
+                let hidden = s.material.hidden && !own.material.hidden;
+                s.material.hidden = hidden || self.selection != Selection::Shape(s.id.0);
             }
         }
         p
@@ -3368,7 +3368,9 @@ impl NifEdit {
             .map(|(id, base, tracks)| {
                 let mut m = apply_anim(base, tracks, t);
                 // Solo hides every other shape (preview_nif): a tick must not show it again.
-                m.hidden |= self.solo && self.selection != Selection::Shape(id.0);
+                if self.solo {
+                    m.hidden = self.selection != Selection::Shape(id.0);
+                }
                 (*id, m)
             })
             .collect()

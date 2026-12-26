@@ -240,7 +240,8 @@ pub fn hidden(g: &NodeGraph, h: &Header, b: &[u8], block: u32) -> bool {
     let own = block_cursor(h, b, block as usize).and_then(|mut c| read_av_head(&mut c));
     let above = std::iter::successors(Some(block), |at| g.parent.get(at).copied());
     let node = g.local.contains_key(&block);
-    (!node && own.is_ok_and(|av| av.hidden)) || above.take(MAX_DEPTH).any(|n| g.hidden.contains(&n))
+    (!node && own.is_ok_and(|av| av.hidden))
+        || above.take(MAX_DEPTH + 1).any(|n| g.hidden.contains(&n))
 }
 
 /// A block that takes PGPatcher's next 3D index: every [`ShapeKind`] (nifly's NiShape family plus the two particle

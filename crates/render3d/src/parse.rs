@@ -104,7 +104,9 @@ pub fn parse_again(nif_bytes: &[u8], old: &ParsedNif) -> ParsedNif {
         .extend(graph.problems.iter().map(|p| format!("NIF: {p}")));
     use nif::shape_head::ShapeKind::{BSStripParticleSystem, NiParticleSystem};
     let drawn = |r: &nif::scan::ShapeRow| {
-        r.head.kind == NiParticleSystem && matches!(r.shader, Shader::Effect(_))
+        r.head.kind == NiParticleSystem
+            && matches!(r.shader, Shader::Effect(_))
+            && !nif::graph::hidden(&graph, &header, nif_bytes, r.block)
     };
     let rows = scan.shapes.iter().filter(|r| drawn(r));
     let rows: Vec<u32> = rows.map(|r| r.block).collect();
