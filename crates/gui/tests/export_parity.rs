@@ -288,6 +288,8 @@ fn same_files(open: impl FnOnce(&Path) -> AppModel, asks: bool, expect: &[&str])
         assert!(made.contains(*name), "no {name} in {made:#?}");
     }
     p.same();
+    let [lines, theirs] = ["h", "w"].map(|side| records(&p.out(side)).len());
+    assert_eq!(lines, theirs, "`same` takes the last record of a file");
 
     let writes = |s: &OutputState| {
         matches!(
@@ -348,7 +350,9 @@ macro_rules! same_files {
     };
 }
 
-// Of `support`, `many_sets` is not here, because its sets are in memory alone, nor what makes no project of its own.
+// The projects of `support` without a case: `many_sets` has its sets in memory alone; `cs_opened_chosen` and
+// `opened_unchosen` have the folder of `opened`, and `ready_project` that of `decided_sets`; `pbr_with_edited_json` is
+// `a_project_exported_before` but for its export folder, which no copy takes along.
 same_files! {
     textures: |d| support::textures_fixture(d, &["a/wall.png", "a/wall_n.png"], ""), false,
         ["textures/a/wall.dds", "textures/a/wall_n.dds"];
@@ -358,6 +362,10 @@ same_files! {
         ["textures/g/a.dds", "textures/g/a_n.dds", "textures/g/u.dds", "textures/g/u_n.dds"];
     an_undecided_alpha: |d| support::project_with(d, &["a"], &["w"]), true,
         ["textures/g/a.dds", "textures/g/w_n.dds"];
+    undecided_files: support::opened, true,
+        ["textures/landscape/rock01.dds", "textures/landscape/rock01_rmaos.dds"];
+    a_pbr_set_beside_undecided_files: case(FileKind::PgPatcher), true,
+        ["textures/pbr/landscape/rock01.dds", "PBRNIFPatcher/textures.json"];
     undecided_types: support::auto_project, true,
         ["textures/teeth_n.dds"];
     a_plain_pbr_set: support::pbr_opened_plain, true,
@@ -398,6 +406,13 @@ same_files! {
         ["textures/landscape/leaf_n.dds"];
     an_also_export: also, false,
         ["Mod PBR/textures/pbr/arm/steel.dds", "Mod PBR/PBRNIFPatcher/Mod.json", "Mod Vanilla/textures/arm/steel.dds"];
+    // Named in the PBR folder alone: the same bytes are what counts in the two others.
+    an_also_export_outside_textures_pbr: |d| {
+        let mut m = support::no_albedo_pair(d);
+        m.set_also_tick(AlsoTarget::Vanilla, true);
+        m.set_also_tick(AlsoTarget::Cm, true);
+        m
+    }, false, ["textures PBR/textures/pbr/arch/leaf_n.dds", "textures PBR/PBRNIFPatcher/textures.json"];
     a_vanilla_xpmf_profile: |d| {
         use support::projects::xpmf::{opened_pbr_dir, PBR_ID};
         let mut m = opened_pbr_dir(d);
