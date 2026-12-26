@@ -6,6 +6,7 @@ use crate::parse::ParsedEffect;
 use crate::permutation::{Defines, Stage};
 use crate::scene::{srgb_to_linear, View};
 use nif::geom::Mesh;
+use nif::graph::Mat3x4;
 
 pub const SOURCE: &str = "Effect.hlsl";
 /// `TexDepthSamplerEffect`: the scene depth behind a soft effect.
@@ -175,25 +176,37 @@ pub fn write_depth(w: &mut CbWriter, e: &ParsedEffect, near: f32, far: f32) -> b
 
 /// Where a shape is for the draw order: the middle the file gives it, else that of its vertices.
 /// shortcut: in game a skinned shape's middle comes from its bones' spheres; read those if a mesh shows another order.
-pub fn sort_centre(mesh: &Mesh, world: &[[f32; 4]; 3]) -> Option<[f32; 3]> {
-    match mesh.centre {
+pub fn sort_centre(mesh: &Mesh, world: &Mat3x4, bones: Option<&[Mat3x4]>) -> Option<[f32; 3]> {
+    match mesh.centre.filter(|_| bones.is_none()) {
         Some(c) => Some(placed(&c, world)).filter(|c| c.iter().all(|v| v.is_finite())),
-        None => sphere(mesh, world).map(|s| s.0),
+        None => sphere(mesh, world, bones).map(|s| s.0),
     }
 }
 
-pub(crate) fn placed(p: &[f32; 3], world: &[[f32; 4]; 3]) -> [f32; 3] {
+fn placed(p: &[f32; 3], world: &Mat3x4) -> [f32; 3] {
     world.map(|t| t[0] * p[0] + t[1] * p[1] + t[2] * p[2] + t[3])
 }
 
+/// Where the vertices of a shape are, by its place or by its bones.
+pub(crate) fn points<'a>(
+    mesh: &'a Mesh,
+    world: &'a Mat3x4,
+    bones: Option<&'a [Mat3x4]>,
+) -> impl Iterator<Item = [f32; 3]> + 'a {
+    let at = move |(i, p): (usize, &[f32; 3])| match bones {
+        Some(b) => nif::geom::bend(mesh, i, b),
+        None => placed(p, world),
+    };
+    mesh.positions.iter().enumerate().map(at)
+}
+
 /// The bounding sphere of a shape; `None` when it has no vertex, or its place is no finite number.
-pub fn sphere(mesh: &Mesh, world: &[[f32; 4]; 3]) -> Option<([f32; 3], f32)> {
+pub fn sphere(mesh: &Mesh, world: &Mat3x4, bones: Option<&[Mat3x4]>) -> Option<([f32; 3], f32)> {
     if mesh.positions.is_empty() {
         return None;
     }
-    let at = |p: &[f32; 3]| placed(p, world);
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-    for q in mesh.positions.iter().map(at) {
+    for q in points(mesh, world, bones) {
         // Room for the camera, which squares distances.
         if q.iter().any(|v| v.is_nan() || v.abs() >= 1e15) {
             return None;

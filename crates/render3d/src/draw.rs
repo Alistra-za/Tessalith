@@ -7,8 +7,8 @@ use crate::compile::{Compiled, Reflection, SrvKind};
 use crate::cs_settings::FeatureCache;
 use crate::device::Gpu;
 use crate::material::{
-    pipe, receives_shadows, shadow_receiver, write_bones, write_material, write_skin_flags, Bound,
-    Pipe, ProjectedLayer,
+    pipe, receives_shadows, shadow_receiver, write_bones, write_material, write_skin_flags,
+    write_up, Bound, Pipe, ProjectedLayer,
 };
 use crate::mesh::GpuMesh;
 use crate::permutation;
@@ -100,6 +100,8 @@ pub struct ShapeDraw {
     pub reads_depth: bool,
     pub samplers: Vec<u32>,
     pub model: Mat3x4,
+    /// Where each bone of a skin holds its vertices; None at rest.
+    pub bones: Option<std::sync::Arc<Vec<Mat3x4>>>,
     pub blend: bool,
     /// Blend pair, cull and depth state; built-ins keep [`Pipe::FIXED`].
     pub pipe: Pipe,
@@ -263,13 +265,28 @@ impl ShapeDraw {
                 projected.map(|(l, srgb)| (l, &self.model, srgb)),
                 receives,
             );
-            write_bones(&mut cb.writer, &self.model);
+            write_bones(
+                &mut cb.writer,
+                &self.model,
+                self.bones.as_deref().map(|b| &b[..]),
+            );
             write_static(&mut cb.writer, feature_values);
             write_skin_flags(&mut cb.writer, m, &self.bound);
             cb.dirty = true;
         }
         self.blend = m.blend();
         self.pipe = if fixed { Pipe::FIXED } else { pipe(m) };
+        self.stale = true;
+    }
+
+    /// Another place, or other bones. `up`: a projected layer lies on the shape, which follows.
+    pub fn place(&mut self, world: &Mat3x4, bones: Option<std::sync::Arc<Vec<Mat3x4>>>, up: bool) {
+        (self.model, self.bones) = (*world, bones);
+        for cb in self.vs_cbs.iter_mut().chain(self.ps_cbs.iter_mut()) {
+            let bones = self.bones.as_deref().map(|b| &b[..]);
+            cb.dirty |= write_bones(&mut cb.writer, world, bones);
+            cb.dirty |= up && write_up(&mut cb.writer, world);
+        }
         self.stale = true;
     }
 

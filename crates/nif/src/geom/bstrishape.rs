@@ -113,6 +113,97 @@ pub fn skin_to_root(h: &Header, b: &[u8], block: usize) -> Result<Option<[[f32; 
         block: block as u32,
         msg,
     };
+    let Some((_, di)) = skin_blocks(h, b, block)? else {
+        return Ok(None);
+    };
+    let mut d = block_cursor(h, b, di)?;
+    let r = d.f32s::<9>()?;
+    let t = d.f32s::<3>()?;
+    let s = d.f32()?;
+    if !(s.is_finite() && s.abs() > f32::EPSILON) {
+        return Err(bad(format!("skin transform scale {s}")));
+    }
+    // p_skin = s·R·p + t, so p = Rᵀ·(p_skin − t) / s (R is a rotation: its inverse is its transpose).
+    let rt = |i: usize, j: usize| r[3 * j + i] / s;
+    Ok(Some([0, 1, 2].map(|i| {
+        let row = [rt(i, 0), rt(i, 1), rt(i, 2)];
+        [
+            row[0],
+            row[1],
+            row[2],
+            -(row[0] * t[0] + row[1] * t[1] + row[2] * t[2]),
+        ]
+    })))
+}
+
+/// The bones of a skin, in the order its vertices count them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Skin {
+    /// Node blocks, as the file names them.
+    pub bones: Vec<i32>,
+    /// From the space of the vertices to that of the bone.
+    pub to_bone: Vec<[[f32; 4]; 3]>,
+}
+
+/// `Ok(None)` for a shape without a skin.
+pub fn read_skin(h: &Header, b: &[u8], block: usize) -> Result<Option<Skin>, NifError> {
+    let Some((si, di)) = skin_blocks(h, b, block)? else {
+        return Ok(None);
+    };
+    let bad = |msg: &str| NifError::Geometry {
+        block: block as u32,
+        msg: msg.into(),
+    };
+    let mut c = block_cursor(h, b, si)?;
+    c.skip(12)?; // skin data, skin partition, skeleton root
+    let n = c.u32()? as usize;
+    if n > c.remaining() / 4 {
+        return Err(bad("the skin names more bones than it holds"));
+    }
+    let bones = (0..n).map(|_| c.i32()).collect::<Result<_, _>>()?;
+    let mut d = block_cursor(h, b, di)?;
+    d.skip(52)?; // the skin's own transform
+    if d.u32()? as usize != n {
+        return Err(bad("the skin and its data count different bones"));
+    }
+    let weights = d.u8()? != 0;
+    // `n` is no more than the bones just read.
+    let mut to_bone = Vec::with_capacity(n);
+    for _ in 0..n {
+        let r = d.f32s::<9>()?;
+        let t = d.f32s::<3>()?;
+        let s = d.f32()?;
+        d.skip(16)?; // bounding sphere
+        let vertices = d.u16()? as usize;
+        d.skip(if weights { 6 * vertices } else { 0 })?;
+        to_bone.push([0, 1, 2].map(|i| [r[3 * i] * s, r[3 * i + 1] * s, r[3 * i + 2] * s, t[i]]));
+    }
+    Ok(Some(Skin { bones, to_bone }))
+}
+
+/// Where the bones put vertex `i`, as the shader does it: `bones` are place × `to_bone`.
+pub fn bend(m: &Mesh, i: usize, bones: &[[[f32; 4]; 3]]) -> [f32; 3] {
+    let p = m.positions[i];
+    let none = ([1.0, 0.0, 0.0, 0.0], [0; 4]);
+    let of = m.bone_weights.get(i).zip(m.bone_indices.get(i));
+    let (weights, indices) = of.map_or(none, |(w, i)| (*w, *i));
+    let mut out = [0.0; 3];
+    for (w, k) in weights.iter().zip(indices) {
+        let own = [p[0], p[1], p[2]];
+        let at = bones.get(usize::from(k)).map_or(own, |t| {
+            t.map(|t| t[0] * p[0] + t[1] * p[1] + t[2] * p[2] + t[3])
+        });
+        (0..3).for_each(|c| out[c] += w * at[c]);
+    }
+    out
+}
+
+/// The skin instance and the skin data of a tri-shape; None without a skin.
+fn skin_blocks(h: &Header, b: &[u8], block: usize) -> Result<Option<(usize, usize)>, NifError> {
+    let bad = |msg: String| NifError::Geometry {
+        block: block as u32,
+        msg,
+    };
     let mut c = block_cursor(h, b, block)?;
     read_av_head(&mut c)?;
     c.skip(16)?; // bounding sphere
@@ -134,24 +225,7 @@ pub fn skin_to_root(h: &Header, b: &[u8], block: usize) -> Result<Option<[[f32; 
             crate::text::label(&lossy(h.kind(di)))
         )));
     }
-    let mut d = block_cursor(h, b, di)?;
-    let r = d.f32s::<9>()?;
-    let t = d.f32s::<3>()?;
-    let s = d.f32()?;
-    if !(s.is_finite() && s.abs() > f32::EPSILON) {
-        return Err(bad(format!("skin transform scale {s}")));
-    }
-    // p_skin = s·R·p + t, so p = Rᵀ·(p_skin − t) / s (R is a rotation: its inverse is its transpose).
-    let rt = |i: usize, j: usize| r[3 * j + i] / s;
-    Ok(Some([0, 1, 2].map(|i| {
-        let row = [rt(i, 0), rt(i, 1), rt(i, 2)];
-        [
-            row[0],
-            row[1],
-            row[2],
-            -(row[0] * t[0] + row[1] * t[1] + row[2] * t[2]),
-        ]
-    })))
+    Ok(Some((si, di)))
 }
 
 fn skin_partition_of(
