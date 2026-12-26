@@ -351,6 +351,8 @@ impl AppModel {
             keep_main_free: d.keep_main_free,
             loader_plugin: d.loader_plugin,
         };
+        // Note RQ2: at both defaults, the archives there are of this folder.
+        let own = d.name == default_name(&d.input) && d.dest == packed_beside(&d.input);
         let approved = match std::mem::take(&mut self.pack.state) {
             PackState::Asking(rows) => rows,
             _ => Vec::new(),
@@ -368,7 +370,12 @@ impl AppModel {
         let (tx, rx) = channel();
         let work = move || {
             let mut hold = hold;
-            let r = match packed_before(&opts.dest, &opts.name) {
+            let found = if own {
+                Ok(Vec::new())
+            } else {
+                packed_before(&opts.dest, &opts.name)
+            };
+            let r = match found {
                 Ok(found) if found.iter().any(|f| !approved.contains(f)) => {
                     let _ = tx.send(Msg::Exists(found));
                     return;

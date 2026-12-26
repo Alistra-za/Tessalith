@@ -542,6 +542,78 @@ fn a_second_pack_asks_before_it_replaces_the_archives() {
     assert!(std::fs::read(&bsa).unwrap() != first, "replaced");
 }
 
+/// Packs the draft as it is now. True when it ended in the question, false when it packed.
+fn asks(m: &mut AppModel) -> bool {
+    m.start_pack();
+    poll_until(m, "the pack or its question", |m| !m.pack.running());
+    match m.pack_state() {
+        PackState::Asking(_) => {
+            m.keep_packed();
+            true
+        }
+        PackState::Done(Ok(_)) => {
+            m.close_pack_result();
+            false
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Note RQ2: with the Name and the Destination at the folder's defaults, the archives there are of the same folder, so
+/// packing it again asks nothing.
+#[test]
+fn packing_the_same_folder_again_with_the_defaults_asks_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let mut m = model(&input);
+    m.open_pack_dialog();
+    let bsa = m.pack.draft.dest.join("Mod - Textures.bsa");
+    assert!(!asks(&mut m));
+    let first = std::fs::read(&bsa).unwrap();
+    add(&input, r"textures\l\00.dds", &noise(102_400, 99));
+    m.open_pack_dialog();
+    assert!(!asks(&mut m));
+    assert!(std::fs::read(&bsa).unwrap() != first, "packed again");
+}
+
+/// Note RQ2: a Name or a Destination that isn't the folder's default can hold another mod's archives.
+#[test]
+fn a_name_or_destination_that_is_not_the_default_asks() {
+    let d = tempfile::tempdir().unwrap();
+    let a = twelve(d.path());
+    let b = d.path().join("B");
+    add(&b, r"textures\b.dds", &noise(102_400, 50));
+    let mut m = model(&a);
+    m.open_pack_dialog();
+    let (name, dest) = (m.pack.draft.name.clone(), m.pack.draft.dest.clone());
+    assert!(!asks(&mut m), "the first pack of mod A");
+
+    // Mod B with mod A's Name and Destination.
+    m.settings.export_folder = Some(b);
+    m.open_pack_dialog();
+    m.pack.draft.name = name;
+    m.pack.draft.dest = dest;
+    assert!(asks(&mut m), "both are mod A's");
+
+    // Only one of the two is typed: the second pack finds the first one's archives.
+    for typed_name in [true, false] {
+        m.dialog = None;
+        m.open_pack_dialog();
+        m.pack.draft.name = "B".into();
+        m.pack.draft.dest = d.path().join("B packed");
+        if typed_name {
+            m.pack.draft.name = "Typed".into();
+        } else {
+            m.pack.draft.dest = d.path().join("Typed");
+        }
+        let draft = (m.pack.draft.name.clone(), m.pack.draft.dest.clone());
+        assert!(!asks(&mut m), "nothing there yet: {draft:?}");
+        m.open_pack_dialog();
+        (m.pack.draft.name, m.pack.draft.dest) = draft;
+        assert!(asks(&mut m), "typed name: {typed_name}");
+    }
+}
+
 /// A cancel that comes before the question lands ends the job; no question comes up after it.
 #[test]
 fn a_cancel_before_the_question_ends_the_pack() {
