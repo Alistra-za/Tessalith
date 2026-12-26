@@ -19,7 +19,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX, NB, NF, NC, LY, NH, LP, NG, NI, NK, NO, NQ, NR, NS, NU, NW, NX, PP, PQ, PR, PT, PU, PV, RB, RC, RG
 - Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV, NB, NC, LY, NH, LP, NG, NI, NK, NM, NL, IP, NN, NO, NP, IR, NQ, NR, NS, NU, NW, NY, NZ, PB, PC, PE, PO, PP, PQ, PR, PS, PU, PX, RC, RE, RL, RM
 - Exports (PGPatcher, CS PBR, CM, XPMF, Also): P, V, AA, AB, AC, AD, AF, AG, AN, AT, BO, BR, BV, BY, CN, CO, CV, GE, GI, FM, FN, FO, FP, FT, FW, FV, HB, GV, GW, HL, HQ, HF, HJ, HT, HS, JH, JI, JN, JR, JS, JY, LB, LJ, NA, LY, NK, IO, NR, NS, NW, NX, PB, PC, PP, PQ, IZ, PT, PX, PW, PZ, RG, RL
-- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KJ, KM, KN, KP, KQ, KU, KS
+- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT
 - GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC, LY, NH, LP, NK, NP, NR, NS, NU, NW, NX, NZ, PA, PB, PJ, PM, PN, PP, PQ, PR, PT, PU, PX, PW, RD, PY, RC, PZ, RE, RJ, RH, RI, RF, RG, KI, RL, RA
 - GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM, PN, PP, PQ, IZ, PS, PU, PV, RB, PY, RC, PZ, RJ, RH, RG
 - GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN, IY, KB, KC, KD, PV, RB, KE, KF, KG, KH, KM, KN, KO, KU
@@ -30,7 +30,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, IW, PH, IX, IY, PO
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG
-- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS
+- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT
 - render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KU
 - pgpsim: AU, CM, GE, IG, IO, IX
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN
@@ -4394,3 +4394,35 @@ The owner approved it with the plans of 2026-12-26: a mesh had to be unpacked by
 
 - **RP1 A rename asks for both files (PZ9) also when only another program's `sdc-project.toml` names the set.** A set without an entry leaves this window's file unchanged, so the changed file on disk is read (`AppModel::old_ids_on_disk`). Where it names a set by the id it has under the saved names, saving the new names alone would leave those settings behind, so the save asks, also when the new id has an entry there. While the file can't be read, nothing is saved and the reason shows. A rename that is no Undo step any more isn't seen.
 - Tests `rename_slots::{a_rename_asks_when_another_window_saved_settings_under_the_old_name, a_rename_is_not_saved_beside_a_sets_file_that_cannot_be_read, overwrite_with_an_unsaved_json_name_replaces_the_other_windows_settings}`.
+
+## Note KR - NIF commands: export to npz, and colours back from one (owner, 2026-12-26)
+
+The owner ruled what goes back in (2026-12-25): vertex colours, alpha and eye data; positions, normals, UVs and weights are work for a 3D editor. The details are agent rulings. Functions like the other NIF commands, called by nothing yet.
+
+- **KR1 `export` writes one `.npz` per NIF** at the same place below the output folder, which `numpy.load` opens without pickle. Equal input gives equal bytes. The reader and writer are our own on `flate2` (`nif_cmd::npz`), byte for byte what numpy writes for an array.
+- **KR2 The arrays** have the names the owner's scripts use. `<s>` is a shape's entry in `names`: its name with `\` as `/`, and `#` and the block number behind it when it has none or isn't the only one.
+  - `names`, `blocks`; `nodes`, `nodeparents` (index into `nodes`, -1 for none), `nodeworld`; `source`, the SHA-256 of the NIF.
+  - `<s>_v _uv _n _tan _bit _t _c _world _tex`, `<s>_eye`, and for a skin `<s>_W` (vertices x bones, dense), `_bones _skin2bone _root2skin _part`.
+- **KR3 Values are as stored,** float32 and int32, colours 0 to 1 with alpha last. No transform is applied; matrices are row by row, `p' = M[:3,:3] @ p + M[:3,3]`. `_world` is where a static shape stands; a skinned one follows its bones. The tangent runs along V and the bitangent along U, as the file names them. An array the shape lacks is left out, and so is a triangle that names a vertex past the last one.
+- **KR4 Weights come from the vertex records,** never from NiSkinData, which differs in one of twelve vanilla shapes. LE shapes have only NiSkinData, and no `_part`: their partitions count triangles in another order. An LE skin without weights there is named and left out.
+  - Seven shapes of the owner's mods (of 206,540 with a skin) have an empty copy of the vertices in the shape's own block, without triangles, and the real ones in the partition. `read_shape` takes the partition then, also for the 3D view.
+- **KR5 `set --npz` takes `<s>_c` and `<s>_eye` alone.** `<s>_v` must be there and equal the mesh's vertices bit for bit: that proves that the values belong to them. Two shapes with the same vertices need the same values. What is as it was is left alone, so an export given back changes nothing.
+  - A mesh that changed since the export gets a note, not a refusal: the vertices are the proof.
+  - An LE mesh is refused, and so is a new value for a shape of the old kind (`NiTriShape`) in an SE file.
+  - New values for a name with a block number (`S#12`) are refused when `source` doesn't fit: another tool may have given the blocks other numbers.
+- **KR6 Small files stay small.** The shapes of one file have at most 64 million values together (they can share a skin), and one that goes over is named and left out. An array of an npz is unpacked only when it has no more values than the NIF has bytes. Shapes and nodes that can't be read are named; `_world` below such a node is wrong. A file whose mesh shapes are all left out is an error.
+- Known limits: two vertices at one place that are swapped in the npz go unnoticed; a shape made of strips and one without vertices are named and left out; float32 and float64 alone are read, little-endian; a file with a shape or node whose name is over 256 letters is refused.
+- Tests: `nif` tests `arrays`, `vertex::each_vertex_gets_its_own_value`; `nif_npz::*`; `nif_cmd::npz::tests`, against files that numpy 2.5.3 wrote; `nif_cmd::export::tests::real_meshes_come_back_as_they_were` (ignored, `SDC_MESHES`): all 22,047 vanilla meshes in 11 s, 63,498 colour and 3,233 eye arrays, none changed.
+
+## Note KT - NIF commands: a new file, a new node, the order of children (2026-12-26)
+
+Agent rulings within the owner's approval of the plans. Functions like the other NIF commands, called by nothing yet.
+
+- **KT1 `new` writes an SE file with one node,** `BSFadeNode` (buildings, clutter) or `NiNode` (armour, hair); `copy` fills it. Header as in the game's files, with empty export texts.
+- **KT2 `node` adds an `NiNode`, `NiBillboardNode` or `NiSwitchNode`** at a place, without rotation, scale 1. Flags 0x8000E, 14 for a switch; billboard mode 1; switch flags 3, index 0: what most of the game's have. SE files only.
+- **KT3 What it holds stays where it is in the world.** Only children of the new node's parent can be held; the new place is taken off their own, which is right under a turned or scaled parent too, because both are in the parent's space. The node takes the place of the first child it holds; the places of the others stay, empty, so no other child gets another number.
+  - Refused: a child whose place a clip or controller of the file sets (it would be put back by the old numbers); one that is only turned or scaled is fine. A child that another node lists too. Two or more children of a switch, which shows them by number. A name, in any case, that the file has already and a clip, palette or skin goes by; another name that is there twice is told.
+  - Told: the nearest collision from the parent up stays there, a held shape that a skin places, a 3D index that moves, a name that a clip waits for, and a held node in a file with a behaviour (.hkx), which may set its place. That .hkx isn't read, and an actor's skeleton.nif doesn't name one, so nothing is told there. A clip that writes a child's name in another case isn't found; none of 110,450 files has one. A new switch shows the first child it holds.
+- **KT4 `order` puts the named children first,** in that order, and changes nothing but the refs. Empty places stay. An order the file has already writes nothing.
+- Left out: `BSOrderedNode` (its sort bound isn't understood), lights (a NIF has none), a delete for empty nodes (`remove` does it).
+- Tests: `nif` tests `nodes::*`, with `nothing_moves_in_real_meshes` (ignored, `SDC_MESHES`): 16,710 vanilla meshes have a shape under the root, and with a node put around it no block moves by more than 1 in 100,000. `nif_cmd::a_new_file_gets_a_shape_a_node_and_an_order`, `nif_cmd::what_a_node_command_can_not_start_with_is_a_usage_error`.
