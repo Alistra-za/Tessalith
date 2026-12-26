@@ -696,3 +696,34 @@ fn a_mesh_evidence_read_error_warns_and_keeps_the_evidence() {
         .count();
     assert_eq!(n, 1);
 }
+
+/// A second question that is still open when the stopped export ends takes the first answer with it: a later export ends
+/// with the window open and the same folder. Catches an answer that stays armed for the next export.
+#[test]
+fn a_question_dropped_at_the_exports_end_leaves_no_answer_armed() {
+    let d = tempfile::tempdir().unwrap();
+    let other = d.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    for first in [AfterExport::Close, AfterExport::Open(other.clone())] {
+        let mut m = opened(d.path());
+        let root = m.root.clone();
+        fake_running(&mut m);
+        m.request_close();
+        m.resolve_export_running(first.clone(), true);
+        assert!(!m.request_close());
+        assert!(
+            matches!(m.dialog, Some(Dialog::ExportRunning(_))),
+            "premise"
+        );
+        finish_export(&mut m);
+        assert_eq!(m.dialog, None, "{first:?}");
+        assert!(!m.take_close_ready(), "{first:?}");
+        fake_running(&mut m);
+        finish_export(&mut m);
+        assert!(
+            !m.take_close_ready(),
+            "{first:?}: a later export closed the window"
+        );
+        assert_eq!(m.root, root, "{first:?}: a later export opened the folder");
+    }
+}

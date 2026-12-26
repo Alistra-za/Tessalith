@@ -5423,6 +5423,8 @@ impl AppModel {
         // stays, and the user sees the report.
         if matches!(self.dialog, Some(Dialog::ExportRunning(_))) {
             self.dialog = None;
+            // An answer to an earlier question goes too: left armed, it would act on the next export.
+            self.after_export = None;
             return false;
         }
         let action = self.after_export.take();
