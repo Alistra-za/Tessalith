@@ -772,13 +772,13 @@ fn notes(a: &ExportArgs, r: &ExportResult) -> Vec<String> {
     let current = Vec::from_iter(current.map(|f| format!("{JSON_WRITTEN}{} (", f.path.display())));
     // The window's own line for what the totals count, with a button in it.
     let notes = r.notes.iter().filter(|n| !n.contains(": tick "));
-    let notes = notes.map(|n| match n.as_str() {
+    let say = |n: &String| match n.as_str() {
         NO_PBR_SETS => "no PBR sets to derive; no CM folder written".to_string(),
         n if current.iter().any(|c| n.starts_with(c)) => n.replacen("written", "up to date", 1),
         n => n.to_string(),
-    });
+    };
     if a.verbose {
-        all.extend(notes);
+        all.extend(notes.map(say));
         return all;
     }
     let stays = || r.files.iter().filter(|f| f.state.is_failure());
@@ -808,7 +808,7 @@ fn notes(a: &ExportArgs, r: &ExportResult) -> Vec<String> {
             || (also.is_some() && n.starts_with("Also export cancelled "))
             || whys.iter().any(|why| gives(n, why))
     };
-    all.extend(notes.filter(|n| !told(n)));
+    all.extend(notes.filter(|n| !told(n)).map(say));
     all
 }
 
@@ -1998,6 +1998,9 @@ mod tests {
         };
         let t = said(&["--verbose"], &events(), &r);
         assert!(t.contains(&note("up to date")), "{t}");
+        // The count of the JSON files has said it.
+        let t = said(&[], &events(), &r);
+        assert!(!t.contains("Notes"), "{t}");
         r.files[0].state = FileState::Replaced;
         let t = said(&["--verbose"], &events(), &r);
         assert!(t.contains(&note("written")), "{t}");
