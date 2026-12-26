@@ -3520,6 +3520,9 @@ ARCHIVED (wording before the edit; superseded in part by Note PC, 2026-12-16)
 ARCHIVED (wording before the edit; superseded in part by Note PU, 2026-12-23)
   - **Bake identity (branch review C2).** `BakeJob::identity_sha256` also holds the `_n`'s `mips.filter`, `mips.kaiser_width`, `mips.edge`, `edge_evidence` and `resize_reference`, each only when not the default (`box`, 3, `wrap`, none, none) as FM29 does for `resize_floor`, so a companion re-bakes when only the `_n`'s enlarge or resize changes. A bake with all five at the default keeps its identity (`a_no_layer_bake_keeps_its_identity`); a `cs-compact` bake (its `_n` has a slot-1 reference) moves once.
 
+ARCHIVED (wording before the edit; superseded in part by Note RJ, 2026-12-25)
+- **NS8 Treat as DirectX writes DirectX on one texture too, and Copy settings carries the green convention (amends LQ13, its A3-2 and Z5).** The panel shows "Green: OpenGL (flipped)" for an OpenGL from any layer, and its **Treat as DirectX** writes `directx`, which a preset or rule cannot override. A DirectX the texture sets itself reads "Green: DirectX (set here)" with **Clear**. The OpenGL line gives way to `IN-GREEN-UNSTATED` and `CHK-GREEN-GUESS`, which have a line and button of their own. The DirectX line and its **Clear** stay beside `CHK-GREEN-GUESS`, which can still fire on a DirectX the user wrote.
+
 ## Note JN — A borrow follows its texture (owner addition B2; main team, 2026-11-17)
 
 ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
@@ -3863,6 +3866,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RC, 2026-12-24)
 
 ARCHIVED (wording before the edit; superseded in part by Note KH, 2026-12-25)
 - **RJ9 Text has a contrast of 4.5:1 or more on the window of its theme.** `look::readable_text` sets the weak colour (135 dark, 100 light), the light link colour, and `warn_fg_color` and `error_fg_color` from `status::text_colours`; text in amber or red takes those two, never `AMBER` or `RED`, which stay for dots, borders and tiles (JU11). Text that is `small()` is not also `weak()`; the check badge keeps the weak colour (CL5, the owner's) on a button's fill, 3.1:1 in the dark theme: a fill of its own draws the eye more than the warning beside it. A group heading under the pointer takes the hovered text colour for its count and tag. JL2's pinned sizes and `Widgets` don't change. Exempt: text of a control that is off, and a Sets pill that would show nothing (HP4, the owner's). In the dark theme weak text is close to the 140 of plain labels: no darker grey passes. `ui/meshes*`, `ui/archives.rs` and `ui/viewport3d.rs` are the NIF team's and still name the constants for text. Tests `contrast::{the_main_window_text_is_readable_in_both_themes, a_hovered_group_is_readable_in_both_themes}`, `look::tests::status_text_and_small_text_take_the_readable_colours`.
+
+ARCHIVED (wording before the edit; superseded in part by Note RJ, 2026-12-25)
+- A texture whose green convention is unstated is DirectX; the settings panel's info line offers one **Treat as OpenGL (flip green)** button that writes `channels.green_convention = "opengl"`. [AW5, AW6]
 
 ## Note GT — Bundled Community Shaders source (owner, 2026-11-06)
 

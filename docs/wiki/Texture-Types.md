@@ -211,7 +211,7 @@ What each normal type stores. Formats and default alpha are in [the type table](
 
 ### Green direction
 
-Skyrim reads DirectX normals. A file named only `_normal`, `_nrm` or `_norm` doesn't say which way its green points, so Tessalith assumes DirectX, doesn't flip, and notes `IN-GREEN-UNSTATED`. <!-- D:AW1 --> A map from Substance or Blender is often OpenGL: name it `_normalgl`, or set `channels.green_convention = "opengl"` on the file (the GUI's note has a **Treat as OpenGL (flip green)** button for it). A file named `_n` is taken as DirectX. The **Green direction** check flags a map that looks OpenGL: [Artist checks](#artist-checks).
+Skyrim reads DirectX normals. A file named only `_normal`, `_nrm` or `_norm` doesn't say which way its green points, so Tessalith assumes DirectX, doesn't flip, and notes `IN-GREEN-UNSTATED`. <!-- D:AW1 --> A map from Substance or Blender is often OpenGL: name it `_normalgl`, or set `channels.green_convention = "opengl"` on the file (the GUI's [**Green direction**](GUI-Texture-Panel.md#changing-a-setting) row). A file named `_n` is taken as DirectX. The **Green direction** check flags a map that looks OpenGL: [Artist checks](#artist-checks).
 
 ### Formats and mips
 
@@ -279,7 +279,7 @@ Three checks warn about maps that will probably look wrong in game. None blocks 
 | Check | What it flags | Code |
 |---|---|---|
 | **Low detail** | A top mip that adds almost nothing over mip 1 (an upscale, a 2K made from a 1K). | `CHK-LOW-DETAIL` |
-| **Green direction** | A normal that curls like OpenGL when read as DirectX (an Info hint; it never flips by itself, and **Treat as OpenGL (flip green)** is one undo step). A blue channel that points the wrong way. | `CHK-GREEN-GUESS`, `CHK-Z-SIGN` |
+| **Green direction** | A normal that curls like OpenGL when read as DirectX (an Info hint; it never flips by itself, and setting **Green direction** to OpenGL is one undo step). A blue channel that points the wrong way. | `CHK-GREEN-GUESS`, `CHK-Z-SIGN` |
 | **Parallax** | A height map or complex `_m` alpha that uses too little range, clips, is mostly white, or is steep enough to tear. Landscape sets whose `displacementScale` differs by more than 2×. | `CHK-PARALLAX`, `CHK-PARALLAX-SCALE` |
 
 The green-direction test is weak on straight ridges: look at the map. A **Hair normal + flow** you picked by hand gets no green-direction check, because its blue is the flow. One packed from a `_flow` is checked as its own `_n`. <!-- D:PQ5 -->

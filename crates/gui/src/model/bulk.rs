@@ -131,7 +131,7 @@ pub const GONE: &str = "no longer in the plan";
 pub const SKIP_UNDECIDED: &str = "type not decided yet";
 pub const GREEN_NONE: &str = "No selected texture takes green.";
 /// Copy settings' green row: no field of `all_fields` or `panel_fields` (TPC-R2), written by `decide` (Note NS8).
-const GREEN_FIELD: &str = "channels.green_convention";
+const GREEN_FIELD: &str = super::fields::GREEN_FIELD.0;
 
 /// The rows Copy settings can offer: `all_fields`, then green.
 fn copy_rows() -> Vec<(&'static str, &'static str)> {

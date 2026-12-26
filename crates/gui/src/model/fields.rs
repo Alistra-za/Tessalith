@@ -1102,6 +1102,10 @@ pub fn filter_view(target: Target, job: &ResolvedJob) -> FieldView {
 /// it applies to), so it is not in `FIELDS` (bulk edits and the other panels never list it).
 pub const EXR_STRAIGHT_FIELD: (&str, &str) = ("alpha.exr_straight", "Straight alpha");
 
+/// Note RJ18: the row under Format of a normal whose green can be turned. Not in `FIELDS`: the bulk panel has a Green
+/// row of its own.
+pub const GREEN_FIELD: (&str, &str) = ("channels.green_convention", "Green direction");
+
 /// Hover text of the EXR "Straight alpha" tick box, and its row's help.
 pub const EXR_STRAIGHT_HOVER: &str =
     "On: the colour is read as stored. Off: it is divided by alpha, as OpenEXR stores premultiplied colour";
@@ -1133,6 +1137,7 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         BAKE_LIMIT => "How strongly the normal bake can raise roughness in the smaller mipmaps. Lower keeps bumpy areas shinier, higher lets strong bumps get rougher. 0.25 is the default, 1 is no limit.",
         "mips.normal_base" => "Renormalise to unit length is the default. Keep as authored preserves the average authored length in lower mips of XYZ tangent-space base normals and coat normals, up to what XYZ can hold. Advanced Skin detail normals always start from unit length, as do tangent normal outputs in formats that drop Z. On other normal maps Keep preserves the full-size level only. Community Shaders renormalises tangent-space normals before lighting, so their authored length does not affect lighting. See Normal length by output in the wiki for exceptions.",
         "format" => "The block format of the DDS. The DDS tag row below sets its tag.",
+        f if f == GREEN_FIELD.0 => "Which way the source's green channel points. Skyrim reads DirectX. A map made for OpenGL looks lit from the wrong side in the game: pick OpenGL and Tessalith flips its green in the DDS. The source file isn't changed.",
         "encoder.effort" => "How long the encoder searches. Slower gives better quality at the same file size.",
         WEIGHTING => "How much the BC7 encoder weighs alpha against colour. Each entry in the list says what it does.",
         BC1_WEIGHTING => "How the BC1 or BC3 encoder weighs the red, green and blue error against each other. Each entry in the list says what it does.",
@@ -1170,6 +1175,26 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         "cubemap.style" => "A starting look for the settings you leave unset: face size, format, blur and saturation. None sets nothing.",
         "cubemap.blur" => "Blurs the image across the faces, like a rougher reflection. 0 is sharp, 1 is the most. A style can set it.",
         _ => return None,
+    })
+}
+
+/// [`GREEN_FIELD`]'s view for a type that takes green, else `None`. The value is what the export does: an unset
+/// convention is DirectX (AW1), and a `channels.flip_green` that contradicts the convention wins (CFG-GREEN-CONFLICT),
+/// so no pick here would change the output and the row is locked.
+pub fn green_view(target: Target, job: &ResolvedJob) -> Option<FieldView> {
+    let p = &job.profile;
+    engine::policy::takes_green(p.subtype).then(|| {
+        let mut v = views_of(&[GREEN_FIELD], target, job).remove(0);
+        let flips = p.channels.flip_green;
+        if flips != (p.channels.green_convention == Some(GreenConvention::Opengl)) {
+            v.lock = v.lock.or(Some("set by channels.flip_green"));
+        }
+        v.value = serde_json::json!(if flips {
+            GreenConvention::Opengl
+        } else {
+            GreenConvention::Directx
+        });
+        v
     })
 }
 

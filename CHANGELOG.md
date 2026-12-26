@@ -86,6 +86,7 @@
 - **F2** on a set opens its **Rename** dialog, and says why when it can't. On a PGPatcher PBR set it still opens **Rename outputs**.
 - A **Resize** that the **Size floor** stops says so on its row, for one texture or in a bulk edit: *no effect: 128 px is under the 512 px size floor*.
 - The set editor lists a texture that no slot row shows, such as the mask of an **Environment Map** set, under the rows, with its size and format, and a diffuse with its alpha.
+- Every normal map but a model-space one has a **Green direction** row under **Format**: DirectX, or OpenGL to flip its green. It showed only when Tessalith had something to say about the map.
 - Grey, amber, red and link text is easier to read in both themes: at least 4.5:1 against the window.
 - New `sdc png <PATTERN>...` writes the picture in a DDS as a PNG, to check a finished texture by eye. `--channels split` writes one grey image per channel, `--mip N` another level. BC6H and float formats become an EXR with their real values, or with `--clip` a PNG. A cubemap is one strip of six faces. The images go to a `png` folder beside each DDS, or to `--out`; a DDS inside a project (`sdc.toml`) needs `--out`, so the next export doesn't read the images as textures. [How to use it](docs/wiki/CLI-Reference.md#sdc-png).
 - Fixed: with `--overwrite`, `sdc dilate` and `sdc uv` could replace a file the same run had just written, or had refused to replace, when two inputs reached one output folder by two paths (a junction or a short folder name). The second input is now refused.
