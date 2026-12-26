@@ -1414,3 +1414,69 @@ fn a_duplicated_dds_leaves_the_users_reencode_line_alone() {
         assert!(saved.contains(own.trim_end()), "{saved}");
     }
 }
+
+/// The gold set lists `add`, a file that isn't there (the next plan would clear the line); an edit is undone, so a Redo
+/// waits. No plan lands.
+fn gold_lists_a_missing_file(dir: &Path, add: &str) -> AppModel {
+    let mut m = iron_and_gold(dir, "");
+    rgb(m.root.as_ref().unwrap(), "a/weird.png", [128, 128, 255]);
+    m.reload_changed();
+    assert!(m.wait_idle(WAIT));
+    m.set_field("a/weird.png", "subtype", json!("normal"));
+    assert!(m.wait_idle(WAIT));
+    m.hold_plan_results = true;
+    m.edit_docs("list", None, true, |_, s| s.add_member("b/gold", add));
+    m.set_field("a/iron.png", "format", json!("bc7"));
+    m.undo();
+    assert_eq!(m.history.redo.len(), 1);
+    m
+}
+
+fn plans_land(m: &mut AppModel) {
+    m.hold_plan_results = false;
+    m.replan();
+    assert!(m.wait_idle(WAIT));
+}
+
+/// Note RU1: a duplicate that writes only the copy's type, because the set lists the copy's name already, is a step like
+/// any other.
+#[test]
+fn a_duplicate_the_set_already_lists_is_an_undo_step() {
+    use sdc_gui::model::sets::{set_views, DropChoice, SlotFill, SlotKind};
+    const PLAIN: &str = "a/gold.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gold_lists_a_missing_file(d.path(), PLAIN);
+    let copy = m.root.as_ref().unwrap().join(PLAIN);
+    let (before, steps) = (text(&m), m.history.undo.len());
+    support::accept_drop(&mut m, "a/weird.png", "b/gold", DropChoice::Duplicate).unwrap();
+    plans_land(&mut m);
+    for again in [false, true] {
+        if again {
+            redo(&mut m);
+        }
+        assert_eq!((m.history.undo.len(), m.history.redo.len()), (steps + 1, 0));
+        assert_eq!(planned(&m, PLAIN), Subtype::Normal);
+        let views = set_views(&m);
+        let gold = views.iter().find(|v| v.id == "b/gold").unwrap();
+        assert_eq!(
+            gold.slots.get(&SlotKind::Normal),
+            Some(&SlotFill::Own { item: PLAIN.into() })
+        );
+        undo(&mut m);
+        assert!(!copy.exists());
+        assert_eq!(text(&m), before);
+    }
+}
+
+/// Note RU1: where the copy needs no line in either document, nothing changes and nothing is left behind.
+#[test]
+fn a_duplicate_that_changes_no_document_leaves_no_trace() {
+    use sdc_gui::model::sets::DropChoice;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gold_lists_a_missing_file(d.path(), COPY);
+    let (before, steps) = (text(&m), m.history.undo.len());
+    support::accept_drop(&mut m, "a/iron_n.png", "b/gold", DropChoice::Duplicate).unwrap_err();
+    assert!(!m.root.as_ref().unwrap().join(COPY).exists());
+    assert_eq!(text(&m), before);
+    assert_eq!((m.history.undo.len(), m.history.redo.len()), (steps, 1));
+}

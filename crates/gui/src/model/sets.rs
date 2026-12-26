@@ -5225,7 +5225,7 @@ impl AppModel {
             .and_then(|input| super::write_copy(input, &dst))
             .map_err(|e| format!("could not copy {}: {e}", src.display()))?;
         let id = set.to_string();
-        let before = self.sets_doc.as_ref().map(|d| d.text());
+        let pushes = self.history.pushes;
         let member = key.clone();
         self.edit_docs(&format!("Duplicate into {id}"), None, true, move |p, s| {
             clear_slot(s, &id, slot, &existing);
@@ -5241,9 +5241,9 @@ impl AppModel {
                 );
             }
         });
-        // A changed document means `edit_docs` pushed a new step (no merge key): that step, and only it, carries
-        // the file.
-        let recorded = self.sets_doc.as_ref().map(|d| d.text()) != before;
+        // The step `edit_docs` pushed (it has no merge key), and only it, carries the file. It can change the project
+        // file alone: a set can list the copy's name already.
+        let recorded = self.history.pushes != pushes;
         match self.history.undo.last_mut().filter(|_| recorded) {
             Some(last) => {
                 last.created_file = Some(CreatedFile {
