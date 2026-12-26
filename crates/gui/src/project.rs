@@ -2078,7 +2078,7 @@ impl ProjectDoc {
         found.sort_unstable();
         let used = found
             .iter()
-            .position(|(_, a)| a.is_some_and(|a| !engine::discover::read_as_refused(a, key)));
+            .position(|(_, a)| a.is_some_and(|a| !self.alias_refused(a, key)));
         let keys = found.into_iter().enumerate();
         keys.map(|(i, (k, _))| (k.to_owned(), Some(i) == used))
             .collect()
@@ -2090,10 +2090,24 @@ impl ProjectDoc {
         keys.filter(|(_, used)| !used).map(|(k, _)| k).collect()
     }
 
+    /// Whether the engine refuses `alias` for file `key`: it names no place for the file, or another file is there.
+    // shortcut: a name that only another file's alias has first counts as free; upgrade to `apply_read_as` over the
+    // project's files if a file with two keys and such a first alias turns up.
+    fn alias_refused(&self, alias: &str, key: &str) -> bool {
+        let Ok(name) = engine::discover::read_as_name(alias, key) else {
+            return true;
+        };
+        name.to_lowercase() != key.to_lowercase()
+            && (self.folder()).is_some_and(|root| root.join(&name).is_file())
+    }
+
+    /// The project folder; `None` for a document that is no file's.
+    fn folder(&self) -> Option<&Path> {
+        self.f.path.parent()
+    }
+
     /// F3b: the path file `key` is read as: the first of its `[inputs]` aliases the engine takes (Note NW3), or the
     /// first one when it takes none, so a refused alias still shows.
-    // shortcut: an alias refused because another file has that name counts as taken here; upgrade to
-    // `apply_read_as` over the project's files if a file with two keys and such a first alias turns up.
     pub fn read_as(&self, key: &str) -> Option<String> {
         let rev = self.f.rev;
         if self.alias_cache.borrow().0 != Some(rev) {
@@ -2117,10 +2131,11 @@ impl ProjectDoc {
             .flatten()
             .collect();
         found.sort_unstable();
-        let mut aliases = found.into_iter().map(|(_, a)| a);
-        let first = aliases.clone().next()?;
-        let used = aliases.find(|a| !engine::discover::read_as_refused(a, key));
-        Some(used.unwrap_or(first).clone())
+        let first = found.first()?;
+        // Most files have one: nothing is looked up on disk for them, on any frame.
+        let used =
+            (found.iter().filter(|_| found.len() > 1)).find(|(_, a)| !self.alias_refused(a, key));
+        Some(used.unwrap_or(first).1.clone())
     }
 
     /// The `[inputs]` alone, to try names on.
@@ -2131,6 +2146,7 @@ impl ProjectDoc {
         }
         let mut p = Self::from_snapshot("").expect("no text is TOML");
         p.f = TomlFile::trial(doc);
+        p.f.path.clone_from(&self.f.path);
         p
     }
 
@@ -2162,51 +2178,93 @@ impl ProjectDoc {
     /// F3b: set file `key`'s alias to `alias`, on the key the engine reads for it, or with `None` remove that key and
     /// every other one that names the file (an empty `[inputs]` goes too). `shared` holds the keys that name another
     /// file too: one the engine does not read for this file is left as it is, and the alias goes on a key of its own
-    /// (Note NW3).
-    // shortcut: a shared key the engine does read here is written or removed for the other file too (a new key would
-    // come after it and be refused); upgrade to a key per file if an alias without an extension, the only kind two
-    // files can both take, turns up on a shared key.
+    /// (Note NW3). Another file that takes its alias from the key too keeps it, on a key of its own.
     pub(crate) fn set_read_as_beside(&mut self, key: &str, alias: Option<&str>, shared: &[String]) {
         if self.read_only() {
             return;
         }
+        self.split_alias(key);
         let mut existing = self.read_as_keys(key);
         existing.retain(|(k, used)| *used || !shared.contains(k));
         match alias {
             Some(a) => {
-                let Some(inputs) = own_table(self.f.doc.as_table_mut(), "inputs", || {
-                    let mut t = Table::new();
-                    t.set_implicit(true);
-                    Item::Table(t)
-                }) else {
-                    return;
-                };
                 let used = existing.iter().find(|(_, used)| *used);
                 let name = used.or(existing.first()).map_or(key, |(k, _)| k);
-                let Some(entry) = own_table(inputs, name, || Item::Table(Table::new())) else {
+                if self.write_alias(name, a).is_none() {
                     return;
-                };
-                let mut homeless = String::new();
-                set_value_or(entry, "as", Value::from(a), &mut homeless);
-                let at = ["inputs", name, "as"];
-                above_inline(self.f.doc.as_table_mut(), &at, &homeless);
+                }
             }
             None => {
                 if existing.is_empty() {
                     return;
                 }
-                // The alias alone: another key of the entry goes only with an entry that is then empty.
                 for (name, _) in &existing {
-                    let entry = self.f.doc["inputs"].get(name.as_str());
-                    let whole = entry
-                        .and_then(Item::as_table_like)
-                        .is_none_or(TableLike::is_empty);
-                    let path = ["inputs", name, "as"];
-                    self.take_own(&path[..if whole { 2 } else { 3 }], 0);
+                    self.take_alias(name);
                 }
             }
         }
         self.touch();
+    }
+
+    /// Before file `key` gets another name: each other file that the key in use for it renames too gets that alias on a key
+    /// of its own, and the key goes where it is not `key`'s full name.
+    fn split_alias(&mut self, key: &str) {
+        let keys = self.read_as_keys(key).into_iter();
+        let Some(used) = keys.filter(|(_, used)| *used).map(|(k, _)| k).next() else {
+            return;
+        };
+        let alias = self.read_as_all().remove(&used).map(|a| a.path);
+        // One with an extension fits files of that extension alone, so no second one the key names.
+        let ext = |f: &str| Some(Path::new(f).extension()?.to_str()?.to_lowercase());
+        let input = |f: &str| ext(f).is_some_and(|e| engine::discover::is_input_ext(&e));
+        let (Some(alias), Some(root)) = (alias.filter(|a| !input(a)), self.folder()) else {
+            return;
+        };
+        let dir = &key[..key.rfind('/').map_or(0, |i| i + 1)];
+        let there = std::fs::read_dir(root.join(dir)).into_iter().flatten();
+        let names = there
+            .flatten()
+            .filter_map(|f| f.file_name().into_string().ok());
+        let others: Vec<String> = (names.filter(|n| input(n)))
+            .map(|n| format!("{dir}{n}"))
+            .filter(|n| n.to_lowercase() != key.to_lowercase())
+            .filter(|n| self.read_as_keys(n).contains(&(used.clone(), true)))
+            .collect();
+        for other in &others {
+            self.write_alias(other, &alias);
+        }
+        if others.is_empty() {
+            return;
+        }
+        if used.to_lowercase() != key.to_lowercase() {
+            self.take_alias(&used);
+        }
+        self.touch();
+    }
+
+    /// Writes `alias` to the `[inputs]` key `name`; `None` where there is no place for it.
+    fn write_alias(&mut self, name: &str, alias: &str) -> Option<()> {
+        let inputs = own_table(self.f.doc.as_table_mut(), "inputs", || {
+            let mut t = Table::new();
+            t.set_implicit(true);
+            Item::Table(t)
+        })?;
+        let entry = own_table(inputs, name, || Item::Table(Table::new()))?;
+        let mut homeless = String::new();
+        set_value_or(entry, "as", Value::from(alias), &mut homeless);
+        let at = ["inputs", name, "as"];
+        above_inline(self.f.doc.as_table_mut(), &at, &homeless);
+        Some(())
+    }
+
+    /// Takes the alias from the `[inputs]` key `name`: another key of the entry goes only with an entry that is then empty.
+    fn take_alias(&mut self, name: &str) {
+        let entry = self.f.doc["inputs"].get(name);
+        let whole = entry
+            .and_then(Item::as_table_like)
+            .is_none_or(TableLike::is_empty);
+        let path = ["inputs", name, "as"];
+        self.take_own(&path[..if whole { 2 } else { 3 }], 0);
     }
 
     pub fn file_keys(&self) -> Vec<String> {
