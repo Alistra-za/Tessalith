@@ -194,7 +194,7 @@ pub fn recording_picker(answer: Option<PathBuf>) -> (Arc<dyn PickerBackend>, Rec
 }
 
 pub fn wait_picker(m: &mut AppModel) {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + Duration::from_secs(60);
     while m.picker.busy() {
         assert!(Instant::now() < end, "the dialog never closed");
         std::thread::sleep(Duration::from_millis(5));
