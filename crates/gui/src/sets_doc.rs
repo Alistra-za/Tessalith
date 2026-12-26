@@ -3530,7 +3530,11 @@ impl SetsDoc {
         };
         if t.get(Kind::Txst.key()).is_some_and(Item::is_table_like) {
             if let Some((cs, cv)) = cs_pbr::pgp_to_cs(key, v.as_ref()) {
-                let mut hit = write_path(t, key, None);
+                // A tick's fill comes here too: over the dead value the block holds, it leaves the one beside it (Note RS4).
+                let block = t.get(Kind::Txst.key()).and_then(|b| b.get(cs));
+                let held = block.and_then(toml_to_json);
+                let fills = held.is_some_and(|v| crate::pgp::settings::key_is_dead(key, Some(&v)));
+                let mut hit = !(fills && cv.is_some()) && write_path(t, key, None);
                 let follows = mato_follows(t, cs.split('.').next().unwrap_or(cs));
                 for kind in [Some(Kind::Txst), follows.then_some(Kind::Mato)] {
                     let b = kind.and_then(|k| t.get_mut(k.key())?.as_table_like_mut());
@@ -3842,9 +3846,12 @@ impl SetsDoc {
     /// Note NS13: whether a switch may fill companion `key` of set `id` from what the TOML holds raw: absent, or a
     /// finite number or an array of them that `key_is_dead` accepts. Anything else (a string, a non-finite float the
     /// reader turns into null, a table, a live number) is the user's and stays, even where a texture-set block hides
-    /// it from the settings.
+    /// it from the settings. Where the block holds the value too, that one is in use and decides.
     pub fn fillable(&self, id: &str, key: &str) -> bool {
-        if !self.path_open(id, key) {
+        let entry = self.table(id);
+        let block = entry.and_then(|t| t.get(Kind::Txst.key())?.as_table_like());
+        let of_block = cs_pbr::pgp_to_cs(key, None).and_then(|(cs, _)| block?.get(cs));
+        if of_block.is_none() && !self.path_open(id, key) {
             return false;
         }
         let finite = |v: &Value| match v {
@@ -3852,7 +3859,7 @@ impl SetsDoc {
             Value::Float(f) => f.value().is_finite(),
             _ => false,
         };
-        let Some(item) = self.table(id).and_then(|t| t.get(key)) else {
+        let Some(item) = of_block.or_else(|| entry?.get(key)) else {
             return true;
         };
         let readable = match item.as_value() {
