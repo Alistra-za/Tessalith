@@ -133,6 +133,7 @@
 - Fixed: after another folder was chosen in the **Pack…** dialog, **Name** and **Destination** stayed those of the first one, so one mod could be packed over another mod's archives. Both now follow the folder, unless you changed them.
 - Fixed: **Pack…** replaced the archives of an earlier pack without a question. It now lists them and asks first, also when you pack the same mod again. `sdc pack` works as before.
 - Fixed: **Redo** was lost when you changed a texture type, took another step and undid that one before the window had finished updating.
+- Fixed: **Re-encode** for several DDS files took two that make the same output file, and then neither was written. It now takes the first and lists the other as left out.
 
 ## 3.6.0
 

@@ -128,11 +128,12 @@ impl AppModel {
             .map(|i| format!("{} already writes this file", i.name))
     }
 
-    /// The bulk panel's split of `keys`: the skipped DDS files it can re-encode, and the names of the blocked ones.
+    /// The bulk panel's split of `keys`: the skipped DDS files it can re-encode, and the names of the blocked ones. Of
+    /// two with one output the first is taken: both would be IN-DUPLICATE.
     pub fn reencode_split(&self, keys: &[String]) -> (Vec<String>, Vec<String>) {
         #[cfg(feature = "test-hooks")]
         SPLITS.set(SPLITS.get() + 1);
-        let writers = self.writers();
+        let mut writers = self.writers();
         let (mut ok, mut blocked) = (vec![], vec![]);
         for i in keys.iter().filter_map(|k| self.item(k)) {
             if !i.kept_dds() {
@@ -140,7 +141,12 @@ impl AppModel {
             }
             match blocker(&writers, i) {
                 Some(_) => blocked.push(i.name.clone()),
-                None => ok.push(i.key.clone()),
+                None => {
+                    if !i.job_key.is_empty() {
+                        writers.insert(&i.job_key, (&i.key, &i.name));
+                    }
+                    ok.push(i.key.clone());
+                }
             }
         }
         (ok, blocked)
