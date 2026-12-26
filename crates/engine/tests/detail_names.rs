@@ -204,6 +204,35 @@ fn a_mesh_picked_landscape_with_two_details_is_in_duplicate() {
     }
 }
 
+/// As above with one map that can't be read: each file ends once, the unreadable one as failed.
+#[test]
+fn a_detail_map_that_failed_is_not_skipped_as_a_duplicate_too() {
+    let d = tempfile::tempdir().unwrap();
+    let names = ["x.png", "x_detail.png", "x_detailnorm.png"].map(|n| format!("textures/a/{n}"));
+    files(d.path(), &names.each_ref().map(String::as_str));
+    std::fs::write(d.path().join("in").join(&names[1]), b"no image").unwrap();
+    let mesh = BTreeMap::from([("textures/a/x".to_string(), vec![Shader::Landscape])]);
+    let p = plan_with(d.path(), Target::Cs, &[], mesh, AcceptSuggestions::High);
+    assert_eq!(dup_names(&p), ["x_detailnorm.png"]);
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "detail-names");
+    let s = Engine::new()
+        .unwrap()
+        .run(p, &rep, &CancelToken::default())
+        .unwrap();
+    assert_eq!((s.converted, s.failed, s.skipped), (1, 1, 1));
+    let ev = sink.take();
+    let ends = ev.iter().filter(|e| {
+        let of = |p: &String| p.ends_with("/x_detail.png");
+        e.path.as_ref().is_some_and(of)
+            && matches!(
+                e.kind,
+                EventKind::FileSkipped { .. } | EventKind::FileFailed { .. }
+            )
+    });
+    assert_eq!(ends.count(), 1);
+}
+
 /// Final review I3: a set edit keeps the detail members of a landscape or skin set as detail maps.
 #[test]
 fn set_edits_keep_the_detail_members() {

@@ -4009,7 +4009,11 @@ impl Engine {
             ..base_ctx
         };
         // Note GW1: a Landscape picked now (from a mesh) makes its set a detail host too, so two detail maps in it
-        // are IN-DUPLICATE like any other host's. `prepare` could not see the pick; its groups are not repeated.
+        // are IN-DUPLICATE like any other host's. `prepare` could not see the pick; its groups are not repeated. A file
+        // that failed or was cancelled in pass 1 has its end already.
+        let ended: BTreeSet<&Path> = (failed.iter().map(|f| f.path.as_path()))
+            .chain(cancelled.iter().map(PathBuf::as_path))
+            .collect();
         let late: Vec<usize> = crate::group::duplicate_details(
             &sets,
             files,
@@ -4023,7 +4027,7 @@ impl Engine {
         )
         .into_iter()
         .flatten()
-        .filter(|i| !dup_idx.contains(i))
+        .filter(|&i| !dup_idx.contains(&i) && !ended.contains(files[i].path.as_path()))
         .collect();
         skipped.extend(late.iter().map(|&i| SkippedFile {
             path: files[i].path.clone(),
