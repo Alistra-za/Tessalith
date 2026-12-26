@@ -7273,7 +7273,8 @@ impl AppModel {
             let mut examined = vec![];
             let first = discover(&path, held.as_deref(), &examined);
             let mut unreleased = self.unreleased.remove(&path).unwrap_or_default();
-            unreleased.retain(|sha256| !crash_log::release(&path, sha256));
+            let mut notes = vec![];
+            unreleased.retain(|sha256| !crash_log::release(&path, sha256, &mut notes));
             let mut missed = first.unread;
             let mut next = first.found;
             // An empty recovery goes alone (FS-C105) and one that can't be restored is let go of (Note RS3), and discovery
@@ -7313,7 +7314,7 @@ impl AppModel {
                         };
                         unrestored.push(crash_log::unrestored_note(&path, &rec.chosen, &why));
                         let sha256 = rec.chosen_sha256();
-                        if !crash_log::release(&path, sha256) {
+                        if !crash_log::release(&path, sha256, &mut notes) {
                             unreleased.insert(sha256.to_string());
                         }
                     }
@@ -7331,6 +7332,9 @@ impl AppModel {
                 let again = discover(&path, held.as_deref(), &examined);
                 missed.extend(again.unread);
                 next = again.found;
+            }
+            for note in notes {
+                self.messages.log(messages::Severity::Warning, note);
             }
             // Owner 2026-12-08 ("Warn + keep"): a recovery this load could not read may be an edit nobody saw, so
             // this session's Save keeps them all and Messages names it.

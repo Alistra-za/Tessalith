@@ -11,21 +11,25 @@ use crate::shape_head::decode_head_at;
 use crate::text::lossy;
 use crate::write::NifDoc;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Channel {
     /// Alpha stays; 255 where there were no colours.
     Color([u8; 3]),
     /// The colours stay; white where there were none.
     Alpha(u8),
+    /// Red, green, blue and alpha of each vertex.
+    Colors(Vec<[u8; 4]>),
     Eye(Eye),
 }
 
 /// Whose centre the reflection on an eye is built around: 0 the left eye's, 1 the right's.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Eye {
     /// 0 on the negative X side and 1 on the other, as in every eye of the game.
     Sides,
     All(f32),
+    /// Of each vertex.
+    Each(Vec<f32>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -202,6 +206,14 @@ pub fn set(
     if count == 0 {
         return Err(lacks("has no vertices"));
     }
+    let given = match what {
+        Channel::Colors(v) => v.len(),
+        Channel::Eye(Eye::Each(v)) => v.len(),
+        _ => count,
+    };
+    if given != count {
+        return Err(bad(format!("there are {count}, and values for {given}")));
+    }
     if own == 0 && !skinned {
         return Err(lacks("has no vertex data beside its positions"));
     }
@@ -222,10 +234,12 @@ pub fn set(
     let value = |i: usize, bytes: &mut [u8]| match what {
         Channel::Color(c) => bytes[..3].copy_from_slice(c),
         Channel::Alpha(a) => bytes[3] = *a,
+        Channel::Colors(v) => bytes.copy_from_slice(&v[i]),
         Channel::Eye(e) => {
             let e = match e {
                 Eye::Sides => f32::from(u8::from(mesh.positions[i][0] >= 0.0)),
                 Eye::All(v) => *v,
+                Eye::Each(v) => v[i],
             };
             bytes.copy_from_slice(&e.to_le_bytes());
         }
