@@ -2193,3 +2193,23 @@ fn a_fill_taken_back_behind_a_plan_is_not_lost() {
     type_metallic(&mut h, 200);
     assert_eq!(metallic(&h), Some(json!(200)));
 }
+
+/// Note FN2: Esc leaves a fill box with the old value, also where the text in it had changed. egui 0.37 says twice that
+/// the box lost the focus and applies the text the second time. Catches a check of Esc in that frame alone.
+#[test]
+fn esc_in_a_fill_box_keeps_the_old_value() {
+    use eframe::egui::{Event, Key, Modifiers};
+    let d = tempfile::tempdir().unwrap();
+    let mut h = metallic_harness(d.path(), Some(100));
+    h.state_mut().hold_plan_results = false;
+    let before = state_of(&h);
+    metallic_box(&h).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text("50".into()));
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(6);
+    assert_eq!(state_of(&h), before);
+    assert_eq!(metallic_box(&h).value().as_deref(), Some("100"));
+}

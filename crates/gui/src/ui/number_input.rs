@@ -43,6 +43,25 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
     out.is_some()
 }
 
+/// Whether Esc took the focus from the widget `r` in this pass or the one before: what was typed and not written yet goes.
+/// egui 0.37 says for two passes that the focus was lost, and a number box applies its text in the second one, which no
+/// longer sees the key. Called once a pass, after `r` was drawn.
+pub(super) fn left_by_esc(ui: &egui::Ui, id: egui::Id, r: &egui::Response) -> bool {
+    let before = ui
+        .data_mut(|d| d.remove_temp::<()>(id.with("left")))
+        .is_some();
+    let now = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if now {
+        text_done(ui, id);
+    }
+    now || before
+}
+
+/// The text of the box `id` is dealt with: `left_by_esc` says so to the next pass, where egui reads it once more.
+pub(super) fn text_done(ui: &egui::Ui, id: egui::Id) {
+    ui.data_mut(|d| d.insert_temp(id.with("left"), ()));
+}
+
 /// A widget over a model value that is written once per gesture (L29): the value in flight, and one already sent,
 /// live in egui memory under `id`, so a caller that rebuilds `current` from the model each frame still sees the
 /// final value. `add` draws the widget on a copy of `current` and returns its response. `Some(value)` on the frame it
@@ -67,7 +86,9 @@ pub(super) fn held<T: egui::emath::Numeric>(
     }
     let mut x = pending.map_or(current, |p| T::from_f64(p.0));
     let r = add(ui, &mut x);
-    if r.changed() {
+    if left_by_esc(ui, id, &r) {
+        pending = pending.filter(|p| p.1);
+    } else if r.changed() {
         pending = Some((x.to_f64(), false));
     }
     let settled = r.drag_stopped()
