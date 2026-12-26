@@ -618,3 +618,46 @@ fn two_recipes_on_one_default_packed_path_are_duplicates() {
         p.skipped
     );
 }
+
+/// An export folder that is a drive or the root itself: its path ends in a separator, and the sets of the files at its
+/// top have the ids and take the edits and the packed paths that they do in any folder.
+#[test]
+fn the_sets_at_the_top_of_a_drive_take_edits_and_packed_paths() {
+    let root = Path::new(if cfg!(windows) { "Q:\\" } else { "/" });
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("in");
+    rgb(&input, "rock.png", [90, 60, 30]);
+    rgb(&input, "rock_n.png", [128, 128, 255]);
+    gray(&input, "stone_roughness.png", 120);
+    let mut r = BatchRequest::new(vec![input], root.into(), Target::Cs);
+    r.set_edits = vec![
+        SetEdit::Create { set: "rock".into() },
+        SetEdit::Move {
+            file: "stone_roughness.png".into(),
+            to: "rock".into(),
+        },
+        SetEdit::Remove {
+            file: "rock_n.png".into(),
+        },
+    ];
+    r.output_paths = BTreeMap::from([(
+        OutputKey::Packed {
+            set: "rock".into(),
+            suffix: "rmaos".into(),
+        },
+        PathBuf::from("textures/pbr/rock_rmaos.dds"),
+    )]);
+    let (p, events) = plan_events(r);
+    let ids = |tail| set_id(root, &set_of(&p, tail));
+    assert_eq!(ids("in/rock.png"), "rock");
+    assert_eq!(ids("in/rock_n.png"), "rock_n");
+    assert_eq!(ids("in/stone_roughness.png"), "rock");
+    let stale =
+        |e: &EngineEvent| matches!(&e.kind, EventKind::Warning(w) if w.code == Code::SetEditStale);
+    assert!(!events.iter().any(stale), "{events:?}");
+    let packed = packed_outputs_of(&p);
+    assert!(
+        packed.len() == 1 && packed[0].ends_with("/textures/pbr/rock_rmaos.dds"),
+        "{packed:?}"
+    );
+}

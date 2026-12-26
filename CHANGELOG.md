@@ -131,6 +131,7 @@
 - Fixed: with **Straight alpha** on for an EXR normal map, the roughness (or `_m` gloss) baked from it got rougher in the distance where the map's alpha was below 1. `if-changed` writes those files again.
 - Fixed: `packing.prefer = "raw"` failed in the GUI for a PBR set that already lies in `textures\pbr` and has both a finished `_rmaos` and loose maps. The packed file was refused with `IN-DUPLICATE`, the old `_rmaos` was converted in its place, and **Export** could stop because the sets kept changing. The loose maps are packed now, as `sdc convert` did.
 - Fixed: an input name (`[inputs]`) spelled with `//` or `/./` could take another file's name. The renamed picture was then written as that file's DDS, and the file itself was skipped. Such a name is now read as the plain path and refused with `IN-ALIAS-INVALID` when it is taken.
+- Fixed: with a drive (`E:\`) or a network share itself as the export folder, a texture moved to another set in the GUI, a renamed set and a packed file's output path had no effect for textures at the top of the project folder.
 
 ## 3.6.0
 

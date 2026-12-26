@@ -328,6 +328,8 @@ pub(crate) fn group_only_with(
             .into_owned();
         let SuffixSplit { base, suffix, .. } = split_suffix_with(&stem, aliases);
         let dir = f.output.parent().map(fold).unwrap_or_default();
+        // As `sets::set_key`: the path of a drive or a share ends in a separator.
+        let dir = dir.trim_end_matches('/');
         let key = format!("{dir}/{}", base.to_lowercase());
         if suffix.is_none() {
             if let Some(d) = split_detail(&stem) {
