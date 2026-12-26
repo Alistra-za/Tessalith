@@ -300,6 +300,19 @@ fn put_back(text: &str, without: &str, with: &str) -> Option<String> {
     if text == without {
         return Some(with.to_owned());
     }
+    put_back_lines(text, without, with).or_else(|| put_back_inside(text, without, with))
+}
+
+/// [`put_back`] for part of a line, an entry of an inline table: only where `text` reads as `without` up to its place.
+fn put_back_inside(text: &str, without: &str, with: &str) -> Option<String> {
+    let same = std::iter::zip(without.bytes(), with.bytes()).take_while(|(a, b)| a == b);
+    let (head, tail) = without.split_at_checked(same.count())?;
+    let taken = with.strip_prefix(head)?.strip_suffix(tail)?;
+    let back = format!("{head}{taken}{}", text.strip_prefix(head)?);
+    back.parse::<DocumentMut>().is_ok().then_some(back)
+}
+
+fn put_back_lines(text: &str, without: &str, with: &str) -> Option<String> {
     let same = std::iter::zip(without.bytes(), with.bytes()).take_while(|(a, b)| a == b);
     let line = without.as_bytes()[..same.count()]
         .iter()

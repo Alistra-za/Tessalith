@@ -1,4 +1,4 @@
-use crate::support::{flat_fixture, idle};
+use crate::support::{self, flat_fixture, idle};
 use engine::codes::Code;
 use engine::config::Target;
 use sdc_gui::model::AppModel;
@@ -746,4 +746,33 @@ fn a_rename_is_not_saved_by_half_beside_a_file_that_cannot_be_replaced() {
     m.dialog = None;
     m.save().unwrap();
     assert!(on_disk()[0].contains("z.png"));
+}
+
+/// `files` is one inline table. Catches a redone duplicate whose entry goes to the table's end, behind a type recorded
+/// while it was undone, so that a saved project reads as unsaved.
+#[test]
+fn a_redone_duplicate_stays_clean_in_an_inline_files_table() {
+    use sdc_gui::model::sets::DropChoice;
+    let d = tempfile::tempdir().unwrap();
+    let toml = "files = { \"iron.png\" = { subtype = \"diffuse\" }, \"iron_n.png\" = { subtype = \"normal\" }, \"gold.png\" = { subtype = \"diffuse\" } }\n";
+    let files = ["iron.png", "iron_n.png", "gold.png"];
+    let mut m = flat_fixture(d.path(), &files, toml);
+    m.save().unwrap();
+    support::accept_drop(&mut m, "iron_n.png", "gold", DropChoice::Duplicate).unwrap();
+    m.save().unwrap();
+    idle(&mut m);
+    let text = |m: &AppModel| m.project.as_ref().unwrap().text();
+    let copy = "\"gold_n.png\" = ";
+    assert!(text(&m).contains(copy) && !m.unsaved(), "{}", text(&m));
+    m.undo();
+    idle(&mut m);
+    assert!(!text(&m).contains(copy), "{}", text(&m));
+    support::flat_png(d.path(), "zinc_n.png", [128, 128, 255]);
+    m.reload_changed();
+    idle(&mut m);
+    assert!(text(&m).contains("\"zinc_n.png\" = "), "{}", text(&m));
+    m.redo();
+    idle(&mut m);
+    assert!(text(&m).contains(copy), "{}", text(&m));
+    assert!(!m.unsaved(), "{}", text(&m));
 }
