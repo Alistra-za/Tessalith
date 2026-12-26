@@ -110,6 +110,9 @@ pub(super) const NOTE_MIN: f32 = 120.0;
 pub(super) const CONTROL_MIN: f32 = super::set_editor::COMBO_W;
 /// Note HI3: the controls' width in the preview's 280 px strip.
 pub const COMPACT_CONTROL_W: f32 = 140.0;
+
+/// The width of a row's ↺.
+const RESET_W: f32 = 19.0;
 /// A 4096 px side has 13 mip levels.
 const MAX_LEVELS: u32 = 13;
 
@@ -1367,8 +1370,8 @@ fn row_label(ui: &mut egui::Ui, cx: &Ctx, label: &str, help: Option<&str>) -> eg
         // short with the whole text on hover, so a 140 px control fits the 280 px strip.
         let s = ui.spacing();
         let room = ui.clip_rect().right() - ui.cursor().min.x;
-        let w = (room - COMPACT_CONTROL_W - 2.0 * s.item_spacing.x - s.interact_size.y)
-            .max(s.interact_size.x);
+        let w =
+            (room - COMPACT_CONTROL_W - 2.0 * s.item_spacing.x - RESET_W).max(s.interact_size.x);
         let l = label_slot(ui, w, label, None);
         // Note HI18: the strip is narrow, so no `?` (it cut the strip's labels); the label carries the help.
         match help {
@@ -1593,8 +1596,10 @@ fn hint_and_reset(
     // clear of it, or its click goes to the bar.
     let s = &ui.spacing().scroll;
     let bar = s.bar_width + s.bar_outer_margin;
+    // The strip's last cell holds the ↺ alone: it takes that room before it keeps clear of the bar.
+    let least = if edited { RESET_W } else { 0.0 };
     ui.scope(|ui| {
-        ui.set_max_width((ui.available_width() - bar).max(0.0));
+        ui.set_max_width((ui.available_width() - bar).max(least));
         egui::Sides::new()
             .shrink_left()
             .truncate()
@@ -1985,8 +1990,15 @@ fn first_screen(
     green: Option<&FieldView>,
     actions: &mut Vec<Action>,
 ) {
+    // egui gives a column 40 px from its second row on; the strip's last one has `RESET_W`, and would scroll sideways.
+    let least = if cx.compact {
+        0.0
+    } else {
+        ui.spacing().interact_size.x
+    };
     egui::Grid::new((cx.key, "first-screen"))
         .num_columns(3)
+        .min_col_width(least)
         .show(ui, |ui| {
             // Note FK3: the rows wait.
             if cx.edit_off.is_some() {

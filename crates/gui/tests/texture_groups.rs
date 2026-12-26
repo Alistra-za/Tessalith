@@ -4251,11 +4251,11 @@ fn the_green_direction_fits_every_surface() {
             assert!(centre.contains_rect(r), "{w}: {r:?} in {centre:?}");
         }
     }
-    // The strip beside the picture. Its ↺ may end past the edge as every row's does (the shortcut at
-    // `texture_panel_layout::a_strip_reset_stays_beside_its_combo`), so it has to be beside its dropdown and in reach.
+    // The strip beside the picture, its last column held by a ↺ on both rows: one past the edge scrolls it sideways.
     let d = tempfile::tempdir().unwrap();
     let mut m = normals_and_others(d.path());
     m.decide("g/a_n.png", Answer::Green(GreenConvention::Opengl));
+    m.set_format("g/a_n.png", Format::Rgba8, ColorTag::Unorm);
     assert!(m.wait_idle(Duration::from_secs(60)));
     m.expand("g/a_n.png");
     assert!(m.wait_idle(Duration::from_secs(60)));
@@ -4265,11 +4265,18 @@ fn the_green_direction_fits_every_surface() {
     let green = green_row(&h).rect();
     assert_eq!(green.x_range(), format.x_range(), "strip");
     assert!(strip.contains_rect(green), "{green:?} in {strip:?}");
-    let reset = green_reset(&h).expect("the ↺").rect();
-    assert!(
-        green.right() <= reset.left() && strip.contains(reset.center()),
-        "strip: ↺ {reset:?} beside {green:?} in {strip:?}"
-    );
+    let resets: Vec<egui::Rect> = h
+        .query_all_by_label("↺")
+        .map(|n| n.rect())
+        .filter(|r| strip.contains(r.center()))
+        .collect();
+    assert_eq!(resets.len(), 2, "Format's and Green direction's ↺");
+    for r in resets {
+        assert!(
+            green.right() <= r.left() && r.right() <= strip.right(),
+            "strip: ↺ {r:?} beside {green:?} in {strip:?}"
+        );
+    }
     // The settings window beside the 3D view.
     let d = tempfile::tempdir().unwrap();
     let mut m = normals_and_others(d.path());
