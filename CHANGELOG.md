@@ -164,7 +164,7 @@
 - Fixed: **Duplicate the source for this set** could make a copy that was another kind of map than its source, with **Replace** already done. A `_wet` map came in as a second diffuse. A type you set by hand and a name set with **Rename inputs** were lost too.
 - Fixed: **Duplicate the source for this set** could give the copy a name whose DDS another file already writes (`bar_n.tga` beside `bar_n.png`), so neither was converted.
 - Fixed: Undo of **Duplicate the source for this set** said it was done but left the copy in the folder when another program had it open. It now stops with the reason, and works once the file is free.
-- Fixed: with two `[[sets]]` entries for one set in `sdc-project.toml`, for example after a merge by hand, the export used the shader and output name of the last one, while the GUI showed and changed the first. The first one now counts everywhere.
+- Fixed: with two `[[sets]]` entries for one set in `sdc-project.toml`, for example after a merge by hand, the export used the shader, the output name or the texture set record of a later one, while the GUI showed and changed the first. The first one now counts everywhere.
 - Fixed: when planning had failed after you moved a texture to another set, **Clear** on the slot it left could leave a set that shares the slot without a texture.
 - Fixed: after **Replace**, nothing said so when another file of the set filled the slot instead of the one you dropped, for example in a set with a `_msn` and a `_n`. A message now names both.
 - Fixed: a long chain of sets that share a slot from each other made the GUI slow after each change.

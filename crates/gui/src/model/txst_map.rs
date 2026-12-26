@@ -5,9 +5,9 @@ use super::items::{ItemKind, ItemStatus, TextureItem};
 use super::known_paths::TxstRecord;
 use super::pbr_export::writes_entry;
 use super::sets::{
-    entry_of, has_slot_clear, has_slot_link, link_row_kind, linked_map_slot, member_output_key,
-    missing_map_slot, projected_slot, recipe_suffix, renamed_output, slot_of, slot_string,
-    DefaultOutputs, SetView, SlotFill, SlotKind, SlotLink, LAST_GAME_SLOT,
+    entry_of, first_entries, has_slot_clear, has_slot_link, link_row_kind, linked_map_slot,
+    member_output_key, missing_map_slot, projected_slot, recipe_suffix, renamed_output, slot_of,
+    slot_string, DefaultOutputs, SetView, SlotFill, SlotKind, SlotLink, LAST_GAME_SLOT,
 };
 use super::target_mod::{FileBase, MeshPath};
 use super::AppModel;
@@ -110,7 +110,7 @@ pub(super) fn record_outputs(
         .flatten();
     // Ruling 3b-F21: the folders once per pass, not per member (`export_rel_in`).
     let mut prefix = None;
-    for e in entries.iter() {
+    for e in first_entries(&entries) {
         let Some(txst) = &e.txst else { continue };
         let Some(v) = views.iter().find(|v| same_id(&v.id, &e.id)) else {
             continue;
@@ -761,8 +761,7 @@ pub(super) fn record_shared_sets(m: &AppModel, views: &[SetView]) -> Vec<String>
     if !entries.iter().any(|e| e.txst.is_some()) {
         return vec![];
     }
-    entries
-        .iter()
+    first_entries(&entries)
         .filter(|e| e.shader.is_none())
         .filter_map(|e| {
             let path = e.txst.as_ref()?.slots.get(&1)?;

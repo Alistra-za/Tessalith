@@ -6440,6 +6440,49 @@ fn the_plan_reads_the_same_entry_of_a_doubled_id_as_the_card() {
     assert!(wrong.is_empty(), "the plan takes: {wrong:#?}");
 }
 
+/// Note RU5: the record a later entry of the id maps the set to doesn't count, for the paths or for the shader.
+#[test]
+fn a_record_of_a_later_entry_of_a_doubled_id_is_not_used() {
+    use engine::shader::Shader;
+    let record = |id: &str, slots: &str| {
+        format!("[[sets]]\nid = \"{id}\"\n[sets.txst]\nplugin = \"a.esp\"\nformid = \"1\"\nedid = \"E\"\n{slots}\n")
+    };
+    let slots = "slot1 = \"textures/s/e/body.dds\"\nslot2 = \"textures/s/body_n.dds\"\n";
+    let files = [
+        "s/x_normal.png",
+        "s/x_sk.png",
+        "s/x_wet.png",
+        "s/e/x.png",
+        "s/e/x_rfaos.png",
+    ];
+    for later in ["s/x", "S/X"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = textures_fixture(d.path(), &files, "");
+        let skin = record("s/e/x", "slot1 = \"textures/s/e/body.dds\"\n").replacen(
+            "\n[sets.txst]",
+            "\nshader = \"advanced_skin\"\n[sets.txst]",
+            1,
+        );
+        for (first, alone) in [("", true), ("[[sets]]\nid = \"s/x\"\n\n", false)] {
+            let text = format!("{first}{}{skin}", record(later, slots));
+            std::fs::write(m.sets_doc.as_ref().unwrap().path(), text).unwrap();
+            m.reload_documents();
+            idle(&mut m);
+            let shaders = sdc_gui::model::sets::set_shaders(&m);
+            let shader = shaders
+                .iter()
+                .find(|(id, _)| id.eq_ignore_ascii_case("s/x"));
+            assert_eq!(
+                shader.map(|(_, s)| *s),
+                alone.then_some(Shader::AdvancedSkin)
+            );
+            let (_, paths) = engine_inputs(&m);
+            let moved = paths.contains_key(&engine::sets::OutputKey::File("s/x_normal.png".into()));
+            assert_eq!(moved, alone, "{later}: {paths:?}");
+        }
+    }
+}
+
 /// The plan of the last edit fails.
 fn fail_the_plan(m: &mut sdc_gui::model::AppModel) {
     use sdc_gui::worker::{PlanFailure, WorkerMsg};
