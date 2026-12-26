@@ -1333,6 +1333,17 @@ fn a_glint_edit_reaches_the_material_object_that_follows() {
         let mato = &text[text.find("[sets.cs_mato]").unwrap()..];
         assert!(now.ends_with(mato), "{now}");
     }
+
+    // Neither block has a value that counts, but one of them holds text.
+    let odd = "glintParameters = { enabled = \"yes\" }\n";
+    let head = format!("[[sets]]\nid = \"{ID}\"\n[sets.cs_txst]\nedids = []\n");
+    for (txst, mato) in [("", odd), (odd, "")] {
+        let mato = format!("[sets.cs_mato]\nedids = []\n{mato}");
+        open(&mut m, &format!("{head}{txst}{mato}"));
+        m.set_json_value(ID, "glint.screen_space_scale", Some(json!(2.5)));
+        let now = m.sets_doc.as_ref().unwrap().text();
+        assert!(now.contains("2.5") && now.ends_with(&mato), "{now}");
+    }
 }
 
 /// Catches a template that drops what Tessalith doesn't know of `glintParameters`, or the comments there, in the block it
