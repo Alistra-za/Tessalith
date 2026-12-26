@@ -4032,3 +4032,8 @@ ARCHIVED (wording before the edit; superseded in part by Note KK7, 2026-12-26)
 
 ARCHIVED (wording before the edit, 2026-12-26)
 - Known limit: an eye (16) without a skin isn't drawn: Community Shaders' own code for it doesn't compile.
+
+## Note PV - Settings that can't be used are skipped and listed (owner and main team, 2026-12-22 to 2026-12-24)
+
+ARCHIVED (wording before the edit; superseded in part by Note RS1, 2026-12-26)
+- **PV12 A type change is refused as a whole when a recipe or a fill it would move, drop or write over can't be used.** The same goes for a shader pick, a bulk edit and Copy settings. A shader pick that writes or takes back the diffuse's type (PW1) is also refused when that type itself can't be used, in any of the diffuse's entries: the user picked a shader, not a type to put in its place. So is one that has to store the type from before where `auto_skin` or `auto_type` holds something else than a table; of the two, only the one that gets an entry matters (`SetsDoc::record_blocked`). A pick of the recipe itself replaces an unusable recipe, and is refused by an unusable fill. A channel source is refused when another helper's list can't be used.

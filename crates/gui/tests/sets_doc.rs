@@ -1008,7 +1008,7 @@ fn a_click_on_a_set_of_an_unusable_file_changes_neither_file() {
     );
 }
 
-/// A filled list of inline tables is one of the unusable forms (Note RS3), until an export's clean-up reads it as tables.
+/// A filled list of inline tables is one of the unusable forms (Note RS3).
 #[test]
 fn a_filled_inline_list_makes_the_document_read_only() {
     for name in ["sets", "groups", "pgp_sections"] {

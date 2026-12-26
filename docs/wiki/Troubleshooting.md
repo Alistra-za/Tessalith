@@ -54,6 +54,7 @@ The error goes to `%LOCALAPPDATA%\sdc\logs\crash-<date>-<time>.log`, and your un
 
 Tessalith records each recovery file it writes, with its hash, in `<file>.recovery.index.json` beside it, and offers or deletes only the files that index lists. A second crash keeps the first recovery as `<file>.recovery.<date>T<time>-<n>`. <!-- D:LY15 -->
 - A `.recovery` file you edited by hand doesn't match the index: it is never offered or deleted, and stays on disk for you.
+- A recovery file whose text can't be used, for example one with a TOML error, isn't restored. **Messages** names it with the reason, and it stays on disk: copy what you need from it by hand. <!-- D:RS3 -->
 - A `.recovery` file from Tessalith 3.2.0 or earlier isn't in the index either. The next crash moves it to a dated name beside it; open it in a text editor to copy your edits back.
 - If another program has a recovery file open while Tessalith loads the project, Tessalith skips that file, names it in **Messages**, and **Save** keeps it. Close that program and open the folder again before you save to get those edits back. <!-- D:NP1 -->
 - Known limit: if two Tessalith windows on one project save at the same instant one of them is writing a crash recovery, a later Save may remove a file you put at a recovery name Tessalith had vacated, but only if that file holds exactly the bytes of Tessalith's recovery text.
