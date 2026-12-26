@@ -294,11 +294,19 @@ fn normal_line(m: &AppModel) -> bool {
     m.preview_texel(0, (0, 0)).normal.is_some()
 }
 
+/// The debounce runs out: the source is asked for again. Its answer lands with the next `wait_idle`.
+fn ask_for_the_source(m: &mut AppModel) {
+    let t0 = std::time::Instant::now();
+    m.tick(t0);
+    m.tick(t0 + sdc_gui::model::preview::DEBOUNCE + std::time::Duration::from_millis(1));
+}
+
 /// Note PQ5: the result on show decides the normal readout, so a stale one keeps the mode it was made in after a retype
 /// either way: a hair result's blue is flow X, not Z.
 #[test]
 fn a_stale_preview_keeps_the_readout_of_the_type_it_was_made_as() {
-    // Per direction (made as hair, then as a normal): the normal line fresh, then stale after the retype.
+    // Per direction (made as hair, then as a normal): the normal line fresh, stale after the retype, and stale beside
+    // the source read again under the new type.
     let read = |hair: bool| {
         let d = tempfile::tempdir().unwrap();
         let mut m = rgba_normal(d.path(), hair);
@@ -307,13 +315,24 @@ fn a_stale_preview_keeps_the_readout_of_the_type_it_was_made_as() {
         assert!(matches!(m.preview.encoded, EncodedState::Done(_)), "{hair}");
         let fresh = normal_line(&m);
         retype(&mut m, !hair);
+        let stale = normal_line(&m);
+        let old = match &m.preview.source {
+            SourceState::Ready(s) => s.clone(),
+            s => panic!("{s:?}"),
+        };
+        ask_for_the_source(&mut m);
+        assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+        assert!(
+            matches!(&m.preview.source, SourceState::Ready(s) if !Arc::ptr_eq(s, &old)),
+            "premise: the source was read again"
+        );
         assert!(
             matches!(m.preview.encoded, EncodedState::Stale(_)),
             "{hair}"
         );
-        (fresh, normal_line(&m))
+        [fresh, stale, normal_line(&m)]
     };
-    assert_eq!([read(true), read(false)], [(false, false), (true, true)]);
+    assert_eq!([read(true), read(false)], [[false; 3], [true; 3]]);
 }
 
 /// Note PQ5: before any encode, the source read on show decides: until the source is read again under the new type,
@@ -327,9 +346,9 @@ fn a_source_read_keeps_the_readout_of_the_type_it_was_read_as() {
     assert!(!normal_line(&m));
     retype(&mut m, false);
     assert!(!normal_line(&m), "the hair read is still on show");
-    let t0 = std::time::Instant::now();
-    m.tick(t0);
-    m.tick(t0 + sdc_gui::model::preview::DEBOUNCE + std::time::Duration::from_millis(1));
+    ask_for_the_source(&mut m);
+    assert!(m.preview.working(), "premise: asked, not answered");
+    assert!(!normal_line(&m), "asked for, but the hair read is on show");
     assert!(m.wait_idle(std::time::Duration::from_secs(120)));
     assert!(normal_line(&m), "read again as a normal");
 }
