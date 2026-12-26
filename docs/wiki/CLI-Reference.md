@@ -598,20 +598,20 @@ Keep `tessalith.exe` from the same release beside `sdc.exe`: `sdc` runs it witho
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-o, --output <dir>` | the folder saved in the project | Export folder for this run. With [Also export](Set-Shaders.md#also-export-as-vanilla-and-cm) on, the folder the PBR, Vanilla and CM folders go in. <!-- D:PX20 --> |
+| `-o, --output <dir>` | the folder saved in the project | Export folder for this run. With [Also export](Set-Shaders.md#also-export-as-vanilla-and-cm) on, it holds the three folders. <!-- D:PX20 --> |
 | `--dry-run` | off | Write nothing, and say what the export would do with each file ([below](#dry-run-of-an-export)). |
 | `--accept-questions` | off | Export although questions are open ([below](#questions-and-blocks)). |
 | `--overwrite-foreign` | off | Also replace the files in the way that aren't Tessalith's, DDS and JSON. Without it they are kept and listed under [Not written](#not-written). |
-| `--ev` (alias `--encoder-version`) | off | Also encode again the outputs of an older encode version ([after an update](#re-encoding-after-an-update)). Without it they are kept, and the `done` line counts them. <!-- D:PX49 --> |
+| `--ev` (alias `--encoder-version`) | off | Re-encodes what an older Tessalith wrote ([after an update](#re-encoding-after-an-update)). Without it those files are kept, and the `done` line counts them. <!-- D:PX49 --> |
 | `--verbose` | off | A line per file, and every list in full. |
 | `--json` | off | [Events and the result](#json-event-stream) on stdout. Not together with `--verbose`. |
 
-There is no flag for a setting: those come from `sdc.toml` and `sdc-project.toml`, as in the GUI.
+No flag changes a setting: change it in the project's files or in the GUI.
 
 ### What an export reads and writes
 
 - **The textures and JSON files** go into `-o`, or into the export folder saved in the project ([layout](Validation-and-Output.md#where-the-files-go)). With neither, `sdc` exits 2. The Vanilla and CM files of a PBR set lie [where its sources do](Set-Shaders.md#also-export-as-vanilla-and-cm), or under the name you typed.
-- **In the project** only `_sdc\generated.json` and its lock file change. They hold the hashes of the JSON files. `sdc.toml` and `sdc-project.toml` are never written. <!-- D:PX19 -->
+- **In the project** only `_sdc\generated.json` and its lock file change. They hold the hashes of the JSON files. The project's two settings files stay as they are. <!-- D:PX19 -->
 - **Types and other settings Tessalith picks by itself** count for this run and are listed under `Chosen for this run, not saved`. To keep one, write it into `sdc.toml`.
 - **The mod scan** is the last one the GUI made. The `Mesh scan:` line names its date, or says that there is none. Reading it can leave `scan.db-wal` and `scan.db-shm` in `%LOCALAPPDATA%\sdc`. They belong to the scan database, so leave them there.
 - **A GUI that had the project open** doesn't know the new hashes. Open the project again before you export from it, or it can list the new JSON files under **Not written**. <!-- D:PX3 -->
@@ -638,7 +638,7 @@ Questions (1):
 | List | It means |
 |---|---|
 | `To create`, `To replace`, `Up to date` | What happens to each file. An output of an older encode version is up to date too, unless you add `--ev`. |
-| `Would be kept` | The file there isn't Tessalith's ([Not written](#not-written)). |
+| `Would be kept` | Made by another program, or changed after the last export ([Not written](#not-written)). |
 | `Would not be made`, `Would fail` | With the reason. |
 | `Decided by the run` | The dry run can't tell: a skin or hair JSON is made from the finished texture, and a file with the read-only flag is fine only if its bytes are already right. <!-- D:PX38 --> |
 
