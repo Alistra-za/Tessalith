@@ -22,6 +22,9 @@ modscan = { path = "../modscan" }
 nif = { path = "../nif" }
 vfs = { path = "../vfs" }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
 [features]
 # Forwards to the engine's env-driven test hooks. Off by default; `cargo test` enables the engine feature through
 # the dev-dependency below, so this one is only for building a hook-enabled `sdc` by hand.

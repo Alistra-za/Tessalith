@@ -1,0 +1,157 @@
+//! Note PX: `sdc export` up to the start of the hidden program, which no test here starts (those are in the `sdc-gui`
+//! crate). Each test runs a copy of `sdc.exe` in a folder of its own, because the built one can have a real
+//! `tessalith.exe` beside it.
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+struct Bench {
+    _d: tempfile::TempDir,
+    /// The temp folder with its long names: a CI runner's `TEMP` can be a short path (`RUNNER~1`).
+    at: PathBuf,
+}
+
+impl Bench {
+    /// `bin\sdc.exe`, `project`, and `work` to start in.
+    fn new() -> Bench {
+        let d = tempfile::tempdir().unwrap();
+        let at = std::fs::canonicalize(d.path()).unwrap();
+        let at = at.to_str().and_then(|s| s.strip_prefix(r"\\?\"));
+        let at = PathBuf::from(at.unwrap());
+        for folder in ["bin", "project", "work"] {
+            std::fs::create_dir(at.join(folder)).unwrap();
+        }
+        std::fs::copy(env!("CARGO_BIN_EXE_sdc"), at.join("bin/sdc.exe")).unwrap();
+        Bench { _d: d, at }
+    }
+
+    fn bin(&self) -> String {
+        self.at.join("bin").display().to_string()
+    }
+
+    /// `sdc.exe` where a `tessalith.exe` would be found by name: exit code, stdout, stderr.
+    fn run(&self, args: &[&str]) -> (i32, String, String) {
+        let o: Output = std::process::Command::new(self.at.join("bin/sdc.exe"))
+            .args(args)
+            .current_dir(self.at.join("work"))
+            .env("PATH", self.at.join("work"))
+            .env("APPDATA", self.at.join("roaming"))
+            .env("LOCALAPPDATA", self.at.join("local"))
+            .output()
+            .unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (o.status.code().unwrap(), text(o.stdout), text(o.stderr))
+    }
+
+    /// `args` end with exit 2 and `sdc: <says>`, and with `--json` that is the one object.
+    #[track_caller]
+    fn refuses(&self, args: &[&str], says: &str) {
+        let said = format!("sdc: {says}\n");
+        assert_eq!(self.run(args), (2, String::new(), said.clone()), "{args:?}");
+        let (code, out, err) = self.run(&[args, &["--json"]].concat());
+        assert_eq!((code, err), (2, said), "{args:?}");
+        assert_eq!(out.lines().count(), 1, "{out}");
+        let v: Value = serde_json::from_str(&out).unwrap();
+        let want =
+            serde_json::json!({"schema": 1, "kind": "error", "exit_code": 2, "message": says});
+        assert_eq!(v, want);
+    }
+}
+
+#[test]
+fn the_arguments_of_the_command() {
+    let b = Bench::new();
+    let (code, out, _) = b.run(&["export", "--help"]);
+    assert_eq!(code, 0);
+    for flag in [
+        "-o, --output",
+        "--dry-run",
+        "--accept-questions",
+        "--overwrite-foreign",
+        "--verbose",
+        "--json",
+    ] {
+        assert!(out.contains(flag), "{flag}: {out}");
+    }
+    for (args, want) in [
+        (&["export"][..], "<FOLDER>"),
+        (&["export", "a", "b"], "unexpected argument 'b'"),
+        (
+            &["export", "a", "--set", "x=1"],
+            "unexpected argument '--set'",
+        ),
+        (
+            &["export", "a", "--verbose", "--json"],
+            "cannot be used with",
+        ),
+    ] {
+        let (code, _, err) = b.run(args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(err.contains(want), "{args:?}: {err}");
+    }
+}
+
+/// Catches a relative path taken from the project or from `sdc.exe`'s folder, and a drive that passes as a folder.
+#[test]
+fn a_folder_it_cannot_use_is_a_usage_error() {
+    let b = Bench::new();
+    let (work, project) = (b.at.join("work"), b.at.join("project"));
+    std::fs::write(project.join("a.txt"), "").unwrap();
+    let project = project.to_str().unwrap();
+    let missing = format!("There is no folder {}", work.join("project").display());
+    b.refuses(&["export", "project"], &missing);
+    let file = b.at.join(r"project\a.txt");
+    let file = format!("There is no folder {}", file.display());
+    b.refuses(&["export", r"..\project\a.txt"], &file);
+    let drive = Path::new(project).ancestors().last().unwrap();
+    let drive = drive.to_str().unwrap();
+    b.refuses(
+        &["export", drive],
+        &format!("The project folder is {drive}, a whole drive. Give a folder on it"),
+    );
+    b.refuses(
+        &["export", project, "-o", &format!(r"{drive}none\..")],
+        &format!("-o is {drive}, a whole drive. Give a folder on it"),
+    );
+    b.refuses(
+        &["export", project, "-o", "  "],
+        "-o is blank. Give a folder",
+    );
+}
+
+/// The two folders another program would be found in by its name have one. Catches a search by name.
+#[test]
+fn no_tessalith_exe_is_one_clear_error() {
+    let b = Bench::new();
+    let sdc = b.at.join("bin/sdc.exe");
+    std::fs::copy(sdc, b.at.join("work/tessalith.exe")).unwrap();
+    let says = format!(
+        "There is no tessalith.exe in {}. sdc runs this command with the tessalith.exe in its own folder, and both must \
+         come from the same release",
+        b.bin()
+    );
+    b.refuses(&["export", r"..\project"], &says);
+    // A folder of that name is there and is no program.
+    std::fs::create_dir(b.at.join("bin/tessalith.exe")).unwrap();
+    let (code, _, err) = b.run(&["export", r"..\project"]);
+    assert_eq!(code, 2);
+    assert!(
+        err.contains(r"bin\tessalith.exe can't be opened: "),
+        "{err}"
+    );
+}
+
+/// `sdc.exe` itself, renamed: had it been started, its own usage error would be on stderr too, and the exit code 3.
+#[test]
+fn an_exe_without_the_mode_is_never_started() {
+    let b = Bench::new();
+    let sdc = b.at.join("bin/sdc.exe");
+    std::fs::copy(sdc, b.at.join("bin/tessalith.exe")).unwrap();
+    let needs = "sdc runs this command with the tessalith.exe in its own folder, and both must come from the same release";
+    let exe = format!(r"{}\tessalith.exe", b.bin());
+    let says = format!("{exe} is another program (sdc). {needs}");
+    b.refuses(&["export", r"..\project"], &says);
+    std::fs::write(&exe, "no program").unwrap();
+    let says = format!("{exe} has no version information. {needs}");
+    b.refuses(&["export", r"..\project"], &says);
+}

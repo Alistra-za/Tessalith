@@ -39,7 +39,9 @@ mod bsa;
 mod cancel;
 mod dilate;
 mod errors;
+mod export;
 mod files;
+mod hidden;
 mod human;
 mod not_written;
 mod pack;
@@ -345,6 +347,7 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
 fn run(cli: Cli) -> Result<i32, EngineError> {
     match cli.cmd {
         Command::Convert(a) => convert(a),
+        Command::Export(a) => export::run(&a),
         Command::Inspect(a) => verbs::inspect(a),
         Command::Validate(a) => verbs::validate_files(a),
         Command::Presets(c) => verbs::presets(c),

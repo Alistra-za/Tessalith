@@ -61,6 +61,11 @@ pub struct Cli {
 pub enum Command {
     /// Convert images or folders to DDS.
     Convert(ConvertArgs),
+    /// Export a project as the window's Export does: the DDS files, and the JSON files for PGPatcher and Community Shaders.
+    ///
+    /// It uses the project's sdc.toml and sdc-project.toml and changes neither. It needs the tessalith.exe of the same
+    /// release beside sdc.exe, and opens no window.
+    Export(ExportArgs),
     /// Summarise what convert would do, and list the DDS files with a problem; writes nothing.
     ///
     /// A DDS file named on the command line gets its header and mip statistics. --verbose prints those for every DDS file,
@@ -384,6 +389,33 @@ pub struct ConvertArgs {
     pub validate: bool,
     #[arg(long)]
     pub dry_run: bool,
+}
+
+#[derive(Args)]
+pub struct ExportArgs {
+    /// The project folder.
+    pub folder: PathBuf,
+    /// Export folder for this run (default: the one saved in sdc-project.toml). With `[export] also` in `sdc.toml`, the
+    /// folder the PBR, Vanilla and CM folders go in.
+    #[arg(short = 'o', long)]
+    pub output: Option<PathBuf>,
+    /// Write nothing, and say what the export would do with each file.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Export although questions are open: a texture without a decision is left out, a PGPatcher entry stays as it is.
+    /// Without it open questions are listed and nothing is written.
+    #[arg(long)]
+    pub accept_questions: bool,
+    /// Also replace the files in the way that are not Tessalith's (changed since written, or never recorded). Without it
+    /// they are kept and listed.
+    #[arg(long)]
+    pub overwrite_foreign: bool,
+    /// Print a line per file, and all details, instead of the summary.
+    #[arg(long, conflicts_with = "json")]
+    pub verbose: bool,
+    /// Write every event to stdout as JSON Lines, and the whole result as the last line.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Args)]

@@ -3903,6 +3903,16 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
   - An event of a file whose name is not valid Unicode can't be sent. It is left out, and the result's `notes` have the number of them.
 - **PX42 The version resource of `tessalith.exe` holds the protocol as `TessalithHeadless`,** so that `sdc` can refuse another program without starting it. The number is written in `crates/gui/build.rs`, because a build script can't ask the engine; `headless::the_resource_names_the_protocol` holds it to `command_wire::PROTOCOL`.
 
+**`sdc` as the messenger**
+
+- **PX43 `sdc` starts only the `tessalith.exe` in the folder of `sdc.exe`, and only after its version resource is checked** (`hidden::find`): `InternalName` is `tessalith`, and the texts of `ProductVersion` and `TessalithHeadless` equal `sdc`'s own version and protocol. PATH and the working folder are never searched. Any other file, one without a version resource (a build without `rc.exe`) and a missing one end with exit 2 and start nothing, because an older `tessalith.exe` would open a window. The file stays open from the check to the hello, so that nobody can replace it in between.
+- **PX44 `hidden::run` is the same for every command** and names none. The program runs in a job that ends it with `sdc`, and it inherits no handle of the job or of `sdc`'s ends of the pipes. Its stderr is `sdc`'s. One thread reads all it says at once, another owns its stdin: the request after the hello, one cancel when the token is set, and no end of stdin before the program has ended.
+  - The program has 30 s to say hello and 10 s to end after its result. A message that breaks PX41's rules, no result, an exit code other than the result's or a missed time ends the program and gives exit 3 with the reason, even when its files are written.
+  - A second Ctrl+C ends `sdc` with exit 3 and prints nothing, also with `--json`. The job then ends the program.
+- **PX45 `sdc export --json` prints the event lines of `convert --json`, then one last object, after the program has ended.** It is the `ExportResult` with `kind: "result"`, whatever its exit code. Without a result (a usage error of `sdc` itself, no usable `tessalith.exe`, PX44's failures, `NoCommand`) it is `kind: "error"` (PT7).
+  - `sdc` makes the project folder and `-o` whole before it sends them. It refuses a folder that isn't there, a blank path, a whole drive and a path that is not valid Unicode, with exit 2.
+  - `--verbose` and `--json` exclude each other, unlike for `convert`.
+
 ## Note KB - NIF commands: info, check, diff, set (owner, 2026-12-23)
 
 The owner asked for the NIF work the GUI can do as commands, run by the hidden `tessalith.exe` that `sdc.exe` starts. Built so far: the functions in `gui::nif_cmd`. Nothing calls them yet; they are connected once `sdc export` runs through the hidden program.
