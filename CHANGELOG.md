@@ -198,6 +198,16 @@
 - Fixed: **Re-encode** for several DDS files took two that make the same output file, and then neither was written. It now takes the first and lists the other as left out.
 - Fixed: **Open folder…** froze the window, for a minute or more, when the last project was on a network drive that doesn't answer. The window now keeps working, and the file dialog opens after about 2 seconds without that start folder.
 - Fixed: **Used by** kept the list and the alpha marks of a texture's old file name after its output got a new one.
+- Fixed: in the set editor, a pick of **Format**, of a channel's **Source** or of **Enable parallax** made right after another change could be ignored, so a change back was lost. They now wait until that change is planned. A fill number typed at such a moment is kept.
+- Fixed: a number typed into the **Threshold** slider's box, or into the box of **Strength** under **Keep metal brightness**, was saved digit by digit, each digit with its own Undo step. It is now one change, made when you leave the box.
+- Fixed: Esc in a number box, such as a fill or **Bake limit**, saved the typed number. It now keeps the old one.
+- Fixed: a ticked **Helper** box without a role was also ticked for a file of the same name in the next project you opened.
+- Fixed: **Go to set** in Review could lead to an empty editor when the set's files had just got another path.
+- Fixed: the red line under a set's slots, such as "slot 7 is locked; unlock it first", stayed after the file had been removed.
+- Fixed: **Clear filter** in the Sets column scrolled to the sets that had matched before. It now shows the open set, or the top of the list.
+- Fixed: a long output path without spaces made the set editor wider than its column. It is now cut, with the whole path on hover.
+- Fixed: the window was slow with hundreds of textures in one set, and Review with many undecided textures.
+- Fixed: a screen reader called the reset buttons of **Format** and **Texture type** only "↺". They now have names.
 
 ## 3.6.0
 

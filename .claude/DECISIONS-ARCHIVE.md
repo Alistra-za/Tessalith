@@ -1704,6 +1704,9 @@ ARCHIVED (wording before the edit; superseded in part by Note PB, 2026-12-16)
 
 ## Note FS — backlog batch B3: GUI input and keys (main team, 2026-11-04)
 
+ARCHIVED (wording before the edit; superseded in part by Note RZ, 2026-12-26)
+- **FS1** The texture panel's Levels, Size and DDS header rows (JI3) and the set editor's slot alpha (JI5) gate on `AppModel::fix_off` (read-only reason first, else "Wait for the plan to finish"), as the panel's other rows do (FK), so a pick during a pending plan is not dropped as "unchanged" against the stale view. (Backlog T32)
+
 ARCHIVED (wording before the edit; superseded in part by Note JI3, 2026-11-15)
 - **FS1** The Advanced drawer's Mipmaps and Advanced texture fields rows gate on `AppModel::fix_off` (read-only reason first, else "Wait for the plan to finish"), as the texture settings panel's rows do (FK), so a pick during a pending plan is not dropped as "unchanged" against the stale view. (Backlog T32)
 
@@ -1711,6 +1714,9 @@ ARCHIVED (wording before the edit; superseded in part by Note JI1, 2026-11-15)
 - **FS5** The Preview key actions (`]`, `[`, 1-6, L, T...) are live only while the Selection is in front of the centre (`centre_front() == Selection`), as the Grid and Sets keys are (FB7); a docked Presets or JSON tab owns the keys. (Backlog T22)
 
 ## Note HI — Texture panel tidy (main team, 2026-11-09)
+
+ARCHIVED (wording before the edit; superseded in part by Note RZ, 2026-12-26)
+- **HI5 Ticking writes nothing until a role is picked (agent ruling).** No default role is right for every file, so the ticked state is egui temp data keyed `("helper-tick", key)`, per file; any `helper.role` write from either panel clears it. Cost: one more click.
 
 ARCHIVED (wording before the edit; superseded in part by Note JI3, 2026-11-15)
 - **HI1 One label column, one control column (owner).** Every texture-panel row draws its label in a `LABEL_W` (150 px) cell, cut short with the whole text on hover, and its control in a `CONTROL_W` (200 px) cell (`settings_panel::field_label`, `control_slot`, `control_cell`). Where a grid is narrower than both columns plus ↺, a hint and a margin (the centre at 1100 px with the Advanced drawer open), `column_widths` scales both down alike, so no row runs under the drawer (rule 3.1; agent ruling, controller-approved. Cost if wrong: controls about 190 px at 1100, and narrower with the Advanced drawer open). A combo with no name of its own is named after its row (`labelled_by`), keeping its value. The Mipmaps tick sits in the control column, named "Mipmaps", with the level count or provenance in the hint column. The helper panel's rows and the cubemap rows use the same two widths; the helper's controls also give up the width of the Reset beside them where the row would not fit (`column_widths_beside`, agent ruling). Test `crates/gui/tests/texture_panel_layout.rs`.
@@ -3662,6 +3668,9 @@ ARCHIVED (wording before the edit; superseded in part by Note PS3, 2026-12-22)
 
 ## Note NZ — set editor rows, offered formats (owner, 2026-12-15)
 
+ARCHIVED (wording before the edit; superseded in part by Note RZ, 2026-12-26)
+- **NZ1 BC5 and RG8 on the normal of a set whose shader rebuilds Z (owner: "In my skin project bc5 is unselectable on the shared advanced skin normal set").** The texture's own Format pickers (the set row and the texture panel) offer both on a plain `normal` under cs when its set's shader rebuilds Z (`Shader::rebuilds_bc5_normal_z`), no set whose shader does not reads it (`read_by_non_pbr`), its base as a `pbr_normal` is not Keep (every layer's value for that type, judged in the plan's last pass: `policy::judge_retype`), and no alpha is lost: the policy is `remove`, or the source alpha is absent or opaque and is the alpha written (a swizzle whose fourth letter is not `a` or `1`, or a helper's fill, counts as an alpha kept, which `remove` still drops; the fill's own resolve keeps the base and reader facts judged before it). The `[files]` table the pick writes must name that input alone (`shared_alpha::safe_subtype_write`), or a second texture would change type and lose its alpha. A set with no shader pick and a source not read yet, whatever its policy, get no offer. While a plan is out the two stay listed but off ("Wait for the plan to finish") and the guard refuses them, since the set may no longer rebuild Z; after a plan that failed they stay off ("The plan must run again first.") until one lands, dismissed error or not. One texture whose document already says `pbr_normal` over a landed plain normal takes neither format before its plan lands, since its base as that type is not judged yet; the pick that retypes writes both at once, and bulk and Copy settings keep their own check. `AppModel::retype_for` is the one rule the lists and the write guard ask. The pick writes `subtype = "pbr_normal"`, the format and `color.tag = "unorm"` as one undo step, and the write guard accepts it in the same cases. Nothing else retypes: opening a project writes nothing, and bulk, Copy settings and Presets list the formats of the type each texture has. In the engine RG8 is valid, blocked and lossy exactly where BC5 is on a `pbr_normal`, through one predicate (`config::stores_two_channels`; IP1, IP2, IP4), since Community Shaders' rebuild reads red and green and tests a sampled blue of 0, which both give. It needs CS's `dev` build, as BC5 does. `FMT-CS-SKIN-LOADER` stays BC5 only: that loader reads no RG8. The `pbr_normal` arm of `encode_version` is 3.5.0 and that version is not released, so the changed verdict needs no bump (NY1).
+
 ARCHIVED (wording before the edit; superseded in part by Note PA, 2026-12-15)
 - **NZ3 The slot rows' columns (owner's drawing).** Slot, thumbnail, File, Size, Alpha, Format, Status. **Match on this** stands at the right end of the Slot column and adds no width to the longest title. Confirm and each ↺ stand under their dropdown, so they add none either. Format is the last control column, so a packed output's fill rows have the room on their right and the cell takes their whole width (A2-3 without A2-7's overlap). `ROWS_MIN` stays 724: in rows under 830 px a title wraps at 108 px and the Size dropdown is 92 px wide instead of 106, so the fullest row fits a 1024 px window.
 
@@ -4074,3 +4083,8 @@ ARCHIVED (wording before the edit; superseded in part by backlog fixes L101 and 
 
 ARCHIVED (wording before the edit, 2026-12-26)
 - Known limit: an eye (16) without a skin isn't drawn: Community Shaders' own code for it doesn't compile.
+
+## Note PJ - GUI per-frame costs: caches and settled-frame budgets (main team, 2026-12-20)
+
+ARCHIVED (wording before the edit; superseded in part by Note RZ, 2026-12-26)
+- **PJ3 Budgets.** `crates/gui/tests/alloc_frame.rs` holds the new ceilings, each with its measurement beside it: a settled grouped Sets column at 1,000 sets (`GROUPED_SETS_FRAME_CALLS`), a settled bulk selection of 1,000 sets (`BULK_FRAME_CALLS`), a warm JSON editor search over 300 entries (`JSON_SEARCH_FRAME_CALLS`), a settled Review frame over 1,000 undecided rows (`REVIEW_FRAME_CALLS` and `REVIEW_LOOKUPS`) and over 300 JSON files (`REVIEW_JSON_FRAME_CALLS`), the pack-line ask (`PACK_LINES_CALLS`), and zero item scans in a settled Textures frame and zero blocker visits in a settled skipped-DDS panel (same-file checks at most 2 in 5 frames). A ceiling is the measured count times 1.10, rounded up to two figures; where the old count is within that margin (Review) it sits just over the measurement, so the old code fails it. The costly calls the frames must not make count themselves behind `test-hooks` (`model::Hot`: item lookups, recipe searches, JSON copies, lookups by name, owned reveal paths). The existing ceilings stay.
