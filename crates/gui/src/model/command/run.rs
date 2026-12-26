@@ -275,11 +275,11 @@ impl Export<'_> {
     /// What the run would do, and the code it would end with (Note PX34).
     fn plan(&self, r: &mut ExportResult, seen: &Inspected) -> Result<(), Stop> {
         let m = &*self.m;
-        r.planned = planned(m, seen);
+        let planned = planned(m, seen);
         let (entries, lacks) = entries(m, seen);
-        r.entries = entries;
-        // A cancelled look has a part of its files.
+        // A cancelled look has a part of the files, which would read as all of them.
         self.go_on()?;
+        (r.planned, r.entries) = (planned, entries);
         r.notes = m.unreadable.iter().map(|w| w.message.clone()).collect();
         let stays = |f: &PlannedFile| {
             use OutputState::{Current, DecidedByRun, WillWrite};

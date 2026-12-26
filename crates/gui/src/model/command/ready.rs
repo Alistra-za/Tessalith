@@ -1,5 +1,5 @@
 //! What the next export will make of each file (Note PX): the look of `inspect`, read by the finishers' own rules. It writes
-//! nothing, and asks the disk only for the texts that are made from a DDS.
+//! nothing, and reads only the textures that a copy or a JSON text is made from.
 use super::super::export::{Row, RowState};
 use super::super::json_finish::{approved_for, phase_gate, Approvals, Due, Guarded};
 use super::super::review::DiskState;

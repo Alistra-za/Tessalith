@@ -547,6 +547,47 @@ fn a_dry_run_leaves_the_whole_tree_alone() {
     assert_eq!(run(&request(&root)).message, r.message);
 }
 
+/// Cancelled at each read of the records, the check's and the plan's (the hair JSON's): exit 1, and no list. Catches a list
+/// that was cut short and reads as all there is.
+#[test]
+fn a_cancelled_dry_run_lists_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let root = saved(crate::hair_json::project(d.path(), false));
+    let req = ExportRequest {
+        accept_questions: true,
+        ..request(&root)
+    };
+    run(&req);
+    let records = d.path().join("export/textures/_sdc/manifest.jsonl");
+    let read = |cancel_at: usize| {
+        let (cancel, reads) = (CancelToken::default(), Arc::new(AtomicUsize::new(0)));
+        let hook = {
+            let (cancel, reads) = (cancel.clone(), reads.clone());
+            engine::publish::on_read(&records, move || {
+                if reads.fetch_add(1, Ordering::SeqCst) + 1 == cancel_at {
+                    cancel.cancel();
+                }
+            })
+        };
+        let req = ExportRequest {
+            dry_run: true,
+            ..req.clone()
+        };
+        let r = export(&mut model(), &req, cancel, &mut |_| {});
+        drop(hook);
+        (r, reads.load(Ordering::SeqCst))
+    };
+    let (r, all) = read(0);
+    assert!(
+        r.exit_code == 0 && all > 0 && !r.planned.is_empty(),
+        "{r:#?}"
+    );
+    for at in 1..=all {
+        let (r, _) = read(at);
+        assert_eq!((r.exit_code, r.planned.len(), r.entries.len()), (1, 0, 0));
+    }
+}
+
 /// A folder that can't be read makes the run partial, so it makes the plan partial too, and is named.
 #[test]
 fn a_dry_run_names_a_folder_it_cannot_read() {
