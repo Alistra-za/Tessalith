@@ -247,10 +247,10 @@ fn write(
     write_output(dest, &bytes, overwrite, first).map_err(|e| (3, e))
 }
 
-/// Exit codes: 0 every image written; 1 some image was not (a pattern without a DDS, a DDS that cannot be read or lacks
-/// the level, one in a project without `--out`, an unsafe output path, an output another input holds, that is an input
-/// or that is there already); 2 a usage error, including patterns that match no DDS at all; 3 a write failed. Files
-/// kept are listed after the run.
+/// Exit codes: 0 every image written; 1 some image was not (a pattern without a DDS, a folder that cannot be listed, a
+/// DDS that cannot be read or lacks the level, one in a project without `--out`, an unsafe output path, an output
+/// another input holds, that is an input or that is there already); 2 a usage error, including patterns that match no
+/// DDS at all; 3 a write failed. Files kept are listed after the run.
 pub fn run(a: PngArgs) -> Result<i32, EngineError> {
     let (code, kept) = collect(&a)?;
     crate::not_written::print(&kept, OVERWRITE_HINT);
@@ -265,7 +265,7 @@ fn collect(a: &PngArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let mut inputs: HashSet<PathBuf> = HashSet::new();
     let (mut code, mut refused) = (0, false);
     for p in &a.patterns {
-        let (root, files) = match glob_shape(p) {
+        let (root, files, unread) = match glob_shape(p) {
             (_, true) => {
                 err!("{p}: a .. after the first * or ? is refused, since it leaves the folders kept below --out");
                 code = 1;
@@ -275,6 +275,10 @@ fn collect(a: &PngArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
             (true, _) => expand_glob(p, a.recursive, &is_dds),
             _ => expand(p, a.recursive, &is_dds),
         };
+        for (dir, e) in &unread {
+            err!("{}: {e}", dir.display());
+            code = 1;
+        }
         if files.is_empty() {
             err!("{p}: no DDS file matches");
             code = 1;

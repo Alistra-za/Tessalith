@@ -23,6 +23,33 @@ fn dir() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
+/// A folder that can't be listed until dropped, also when a test fails.
+struct Closed(PathBuf);
+
+impl Closed {
+    /// `None` where the ACL can't be set or doesn't stop this process.
+    fn new(dir: &Path) -> Option<Self> {
+        std::fs::create_dir_all(dir).unwrap();
+        let closed = Closed(dir.to_path_buf());
+        // *S-1-1-0 is Everyone, whatever the system language.
+        closed.icacls(&["/deny", "*S-1-1-0:(RD)"]);
+        dir.read_dir().is_err().then_some(closed)
+    }
+
+    fn icacls(&self, args: &[&str]) {
+        let _ = std::process::Command::new("icacls")
+            .arg(&self.0)
+            .args(args)
+            .output();
+    }
+}
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        self.icacls(&["/remove:d", "*S-1-1-0"]);
+    }
+}
+
 /// The names in a folder, sorted; none when it is not there.
 fn names(p: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(p)
@@ -659,6 +686,54 @@ fn patterns_find_dds_files_and_out_mirrors_below_their_root() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(names(&tex.join("png")), ["rock.png"]);
     assert_eq!(names(&tex.join("armor").join("png")), ["iron.png"]);
+}
+
+/// Catches a walk that reports `notes.txt`, which the `*` matches, as a folder it can't list.
+#[test]
+fn a_glob_passes_over_a_file_where_it_needs_a_folder() {
+    let d = dir();
+    let tex = d.path().join("tex");
+    small(&tex.join("armor").join("iron.dds"), 1);
+    std::fs::write(tex.join("notes.txt"), b"x").unwrap();
+    let out = d.path().join("out");
+    let (code, _, err) = run(&[&s(&tex.join("*").join("*.dds")), "--out", &s(&out)]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(names(&out.join("armor")), ["iron.png"]);
+}
+
+/// A folder that can't be listed is named and is exit 1, below a named folder and where a glob has to look into it; the
+/// files beside it are written. Without `--recursive` nothing below is read.
+#[test]
+fn a_folder_that_cannot_be_listed_is_named() {
+    let d = dir();
+    let tex = d.path().join("tex");
+    small(&tex.join("rock.dds"), 1);
+    small(&tex.join("armor").join("iron.dds"), 1);
+    let Some(closed) = Closed::new(&tex.join("closed")) else {
+        eprintln!("skipped: the folder cannot be denied here");
+        return;
+    };
+    let line = format!("{}: ", closed.0.display());
+    let glob = s(&tex.join("*").join("*.dds"));
+    let tex = s(&tex);
+    let cases: [(&[&str], &str, bool); 3] = [
+        (&[&tex, "--recursive"], "rock.png", true),
+        (&[&tex], "rock.png", false),
+        (&[&glob], "armor/iron.png", true),
+    ];
+    for (i, (args, written, named)) in cases.into_iter().enumerate() {
+        let out = d.path().join(format!("out{i}"));
+        let out_arg = s(&out);
+        let (code, _, err) = run(&[args, &["--out", &out_arg]].concat());
+        let lines: Vec<_> = err.lines().map(|l| l.starts_with(&line)).collect();
+        assert_eq!(lines, vec![true; usize::from(named)], "{args:?}: {err}");
+        assert_eq!(code, i32::from(named), "{args:?}: {err}");
+        assert!(out.join(written).is_file(), "{args:?}");
+    }
+    // Nothing found is a usage error, said after the folder.
+    let (code, _, err) = run(&[&s(&closed.0)]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.starts_with(&line), "{err}");
 }
 
 #[test]

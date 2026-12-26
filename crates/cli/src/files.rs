@@ -4,21 +4,32 @@ use crate::uv::glob;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+/// The folders a walk could not list, each with the reason.
+pub type Unread = Vec<(PathBuf, std::io::Error)>;
+
+/// What `dir` holds. A listing that fails, also midway, puts the folder into `unread` and gives nothing.
+fn entries(dir: &Path, unread: &mut Unread) -> Vec<std::fs::DirEntry> {
+    std::fs::read_dir(dir)
+        .and_then(Iterator::collect)
+        .unwrap_or_else(|e| {
+            unread.push((dir.to_path_buf(), e));
+            vec![]
+        })
+}
+
 /// The files in `dir` (and below it with `recursive`) that `wanted` takes.
 fn files_in(
     dir: &Path,
     recursive: bool,
     wanted: &dyn Fn(&Path) -> bool,
     out: &mut BTreeSet<PathBuf>,
+    unread: &mut Unread,
 ) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in rd.flatten() {
+    for e in entries(dir, unread) {
         let p = e.path();
         if p.is_dir() {
             if recursive {
-                files_in(&p, true, wanted, out);
+                files_in(&p, true, wanted, out, unread);
             }
         } else if wanted(&p) {
             out.insert(p);
@@ -27,7 +38,7 @@ fn files_in(
 }
 
 /// Walks `rest` (path components, some with `*` or `?`) below `base`.
-fn walk(base: PathBuf, rest: &[std::ffi::OsString], out: &mut Vec<PathBuf>) {
+fn walk(base: PathBuf, rest: &[std::ffi::OsString], out: &mut Vec<PathBuf>, unread: &mut Unread) {
     let Some((first, tail)) = rest.split_first() else {
         if base.exists() {
             out.push(base);
@@ -38,16 +49,17 @@ fn walk(base: PathBuf, rest: &[std::ffi::OsString], out: &mut Vec<PathBuf>) {
     if !name.contains(['*', '?']) {
         let p = base.join(first);
         if p.exists() {
-            walk(p, tail, out);
+            walk(p, tail, out, unread);
         }
         return;
     }
-    let Ok(rd) = std::fs::read_dir(&base) else {
+    // A wildcard before this one matches plain files too, and they are no folders that can't be read.
+    if !base.is_dir() {
         return;
-    };
-    for e in rd.flatten() {
+    }
+    for e in entries(&base, unread) {
         if glob(&name, &e.file_name().to_string_lossy().to_ascii_lowercase()) {
-            walk(e.path(), tail, out);
+            walk(e.path(), tail, out, unread);
         }
     }
 }
@@ -69,16 +81,19 @@ pub fn glob_shape(pat: &str) -> (bool, bool) {
 }
 
 /// The files a PATTERN (a file, a folder, or a glob on disk) names that `wanted` takes, and the pattern's root: the
-/// file or folder itself, or the folders of a glob before its first `*` or `?`.
+/// file or folder itself, or the folders of a glob before its first `*` or `?`. The folders that could not be listed
+/// come last.
 pub fn expand(
     pat: &str,
     recursive: bool,
     wanted: &dyn Fn(&Path) -> bool,
-) -> (PathBuf, BTreeSet<PathBuf>) {
+) -> (PathBuf, BTreeSet<PathBuf>, Unread) {
     let path = Path::new(pat);
     if path.exists() {
+        let mut unread = vec![];
         let hits = vec![path.to_path_buf()];
-        return (path.to_path_buf(), files_of(hits, recursive, wanted));
+        let found = files_of(hits, recursive, wanted, &mut unread);
+        return (path.to_path_buf(), found, unread);
     }
     expand_glob(pat, recursive, wanted)
 }
@@ -88,7 +103,7 @@ pub fn expand_glob(
     pat: &str,
     recursive: bool,
     wanted: &dyn Fn(&Path) -> bool,
-) -> (PathBuf, BTreeSet<PathBuf>) {
+) -> (PathBuf, BTreeSet<PathBuf>, Unread) {
     let comps: Vec<_> = Path::new(pat).components().collect();
     let k = comps.iter().position(is_wild).unwrap_or(comps.len());
     let base: PathBuf = comps[..k].iter().collect();
@@ -101,9 +116,10 @@ pub fn expand_glob(
         .iter()
         .map(|c| c.as_os_str().to_owned())
         .collect();
-    let mut hits = vec![];
-    walk(base.clone(), &rest, &mut hits);
-    (base, files_of(hits, recursive, wanted))
+    let (mut hits, mut unread) = (vec![], vec![]);
+    walk(base.clone(), &rest, &mut hits, &mut unread);
+    let found = files_of(hits, recursive, wanted, &mut unread);
+    (base, found, unread)
 }
 
 /// The files among `hits`, and those in its folders, that `wanted` takes.
@@ -111,11 +127,12 @@ fn files_of(
     hits: Vec<PathBuf>,
     recursive: bool,
     wanted: &dyn Fn(&Path) -> bool,
+    unread: &mut Unread,
 ) -> BTreeSet<PathBuf> {
     let mut found = BTreeSet::new();
     for h in hits {
         if h.is_dir() {
-            files_in(&h, recursive, wanted, &mut found);
+            files_in(&h, recursive, wanted, &mut found, unread);
         } else if wanted(&h) {
             found.insert(h);
         }

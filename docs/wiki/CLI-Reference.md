@@ -675,7 +675,7 @@ sdc dilate textures\rock_n.png
 sdc dilate textures\armor --recursive --mask uvmasks\armor_uvmask.png --out filled
 ```
 
-Exit codes: 0 every image written; 1 an input wrote nothing (no mask, a mask of another size, a float image, a second input for the same output, an output that would replace an input, the file exists and `--overwrite` is missing); 2 a usage error: no image matches; 3 a write failed.
+Exit codes: 0 every image written; 1 an input wrote nothing (no mask, a mask of another size, a float image, a second input for the same output, an output that would replace an input, the file exists and `--overwrite` is missing) or a folder can't be read; 2 a usage error: no image matches; 3 a write failed. A folder that can't be read is named on stderr, and the other images are still written; a `dilated` folder doesn't count. <!-- D:RX1 -->
 
 ## sdc png
 
@@ -715,7 +715,7 @@ What you see:
 
 With `--out`, the images keep the folders below the folder you name, or below the folders before a glob's first `*` or `?`. A pattern with a `..` after its first `*` or `?`, or a folder below `--out` that is a link, is refused. A file that two patterns name is written once, where the first one puts it. When two inputs would write the same file, the first does and the others are refused by name, even with `--overwrite`. Each written file prints one line: its path, the format, the mip level, the size and the channels.
 
-Exit codes: 0 every image written; 1 an image was not written (a pattern without a DDS beside others that have one, a damaged file, a texture array or volume, a mip level the file doesn't have, a project without `--out`, a refused path, a file that is already there); 2 a usage error, such as no DDS file at all; 3 a write failed. The other files are still written.
+Exit codes: 0 every image written; 1 an image was not written (a pattern without a DDS beside others that have one, a folder that can't be read, a damaged file, a texture array or volume, a mip level the file doesn't have, a project without `--out`, a refused path, a file that is already there); 2 a usage error, such as no DDS file at all; 3 a write failed. The other files are still written.
 
 ## sdc pack
 

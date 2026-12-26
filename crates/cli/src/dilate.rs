@@ -47,13 +47,15 @@ fn is_image(p: &Path) -> bool {
 }
 
 /// The input images a PATTERN names: a file, a folder, or a glob on disk; skipped names removed.
-/// Returns whether the pattern matched any image.
-fn expand(pat: &str, recursive: bool, out: &mut BTreeSet<PathBuf>) -> bool {
-    let (root, mut found) = files::expand(pat, recursive, &is_image);
+/// Returns whether the pattern matched any image, and the folders that could not be listed and may hold an input.
+fn expand(pat: &str, recursive: bool, out: &mut BTreeSet<PathBuf>) -> (bool, files::Unread) {
+    let (root, mut found, mut unread) = files::expand(pat, recursive, &is_image);
     found.retain(|p| !is_skipped(p, &root));
+    // Asked for a file in the folder: `is_skipped` looks at the folders above what it is given.
+    unread.retain(|(dir, _)| !is_skipped(&dir.join("_"), &root));
     let any = !found.is_empty();
     out.extend(found);
-    any
+    (any, unread)
 }
 
 /// The mask beside `src`: `<base>_matid.(png|tga|tif|tiff)`, then `<base>_uvmask.png`, for the stem minus its texture
@@ -408,9 +410,10 @@ fn process(
     )))
 }
 
-/// Exit codes: 0 every input written; 1 some input wrote nothing (a name that is not valid Unicode, no mask, size mismatch, float, an output that
-/// would replace an input, exists without `--overwrite` or changed while it was encoded); 2 a usage error, including
-/// patterns that match no image; 3 a write failed. Files kept are listed after the run.
+/// Exit codes: 0 every input written; 1 some input wrote nothing (a folder that cannot be listed, a name that is not
+/// valid Unicode, no mask, size mismatch, float, an output that would replace an input, exists without `--overwrite` or
+/// changed while it was encoded); 2 a usage error, including patterns that match no image; 3 a write failed. Files kept
+/// are listed after the run.
 pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
     let (code, kept) = collect(a)?;
     crate::not_written::print(&kept, OVERWRITE_HINT);
@@ -421,7 +424,12 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let mut found = BTreeSet::new();
     let mut missed = false;
     for p in &a.patterns {
-        if !expand(p, a.recursive, &mut found) {
+        let (any, unread) = expand(p, a.recursive, &mut found);
+        for (dir, e) in &unread {
+            err!("{}: {e}", dir.display());
+            missed = true;
+        }
+        if !any {
             err!("{p}: no image matches");
             missed = true;
         }

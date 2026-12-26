@@ -82,6 +82,33 @@ fn dir() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
+/// A folder that can't be listed until dropped, also when a test fails.
+struct Closed(PathBuf);
+
+impl Closed {
+    /// `None` where the ACL can't be set or doesn't stop this process.
+    fn new(dir: &Path) -> Option<Self> {
+        std::fs::create_dir_all(dir).unwrap();
+        let closed = Closed(dir.to_path_buf());
+        // *S-1-1-0 is Everyone, whatever the system language.
+        closed.icacls(&["/deny", "*S-1-1-0:(RD)"]);
+        dir.read_dir().is_err().then_some(closed)
+    }
+
+    fn icacls(&self, args: &[&str]) {
+        let _ = std::process::Command::new("icacls")
+            .arg(&self.0)
+            .args(args)
+            .output();
+    }
+}
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        self.icacls(&["/remove:d", "*S-1-1-0"]);
+    }
+}
+
 #[test]
 fn masked_texels_stay_bit_exact_for_a_data_map() {
     bit_exact("foo_p.png", &[1, 2, 3, 4]);
@@ -532,6 +559,36 @@ fn mask_images_and_the_dilated_folder_are_never_inputs() {
     // nothing but a mask or a dilated file: no input at all
     let (code, _, err) = run(&[&s(&d.path().join("foo_matid.png"))]);
     assert_eq!(code, 2, "{err}");
+}
+
+/// A folder below the named one that can't be listed is named and is exit 1, and the images beside it are written.
+/// Without `--recursive` nothing below is read, and a `dilated` folder is never an input, so neither counts.
+#[test]
+fn a_folder_that_cannot_be_listed_is_named() {
+    for (name, recursive, named) in [
+        ("closed", true, true),
+        ("closed", false, false),
+        ("dilated", true, false),
+    ] {
+        let d = dir();
+        let tex = d.path().join("tex");
+        write_png(&tex.join("foo_p.png"), 4, 4, 1, 8, &[90; 16]);
+        write_mask(&tex.join("foo_matid.png"), 4, 4, |x, _| x < 2);
+        let Some(closed) = Closed::new(&tex.join(name)) else {
+            eprintln!("skipped: the folder cannot be denied here");
+            return;
+        };
+        let (tex, out) = (s(&tex), d.path().join("out"));
+        let out_arg = s(&out);
+        let mut args = vec![tex.as_str(), "--out", &out_arg];
+        args.extend(recursive.then_some("--recursive"));
+        let (code, _, err) = run(&args);
+        let line = format!("{}: ", closed.0.display());
+        let lines: Vec<_> = err.lines().map(|l| l.starts_with(&line)).collect();
+        assert_eq!(lines, vec![true; usize::from(named)], "{name}: {err}");
+        assert_eq!(code, i32::from(named), "{name} {recursive}: {err}");
+        assert!(out.join("foo_p.png").is_file(), "{name}");
+    }
 }
 
 #[test]
