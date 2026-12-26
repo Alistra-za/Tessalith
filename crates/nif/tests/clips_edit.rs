@@ -69,7 +69,7 @@ fn axis(stop: f32, v: f32) -> Channel<Deg> {
 
 fn turned(stop: f32, v: f32) -> Option<Option<Rotation>> {
     Some(Some(Rotation {
-        z: Some(axis(stop, v)),
+        z: Some(Some(axis(stop, v))),
         ..Rotation::default()
     }))
 }
@@ -241,12 +241,12 @@ fn what_is_not_named_stays() {
     // One axis alone leaves the others.
     let before = now.clips[0].tracks[0].rotation.clone().flatten().unwrap();
     c.tracks[0].rotation = Some(Some(Rotation {
-        x: Some(axis(2.0, 0.25)),
+        x: Some(Some(axis(2.0, 0.25))),
         ..Rotation::default()
     }));
     let after = export_of(&done(&got.bytes, vec![c]).bytes);
     let after = after.clips[0].tracks[0].rotation.clone().flatten().unwrap();
-    assert_eq!(after.x, Some(axis(2.0, 0.25)));
+    assert_eq!(after.x, Some(Some(axis(2.0, 0.25))));
     assert_eq!((after.y, after.z), (before.y, before.z));
 }
 
@@ -267,7 +267,7 @@ fn an_axis_that_equals_the_file_is_not_looked_at() {
     let Some(Some(r)) = &mut f.clips[0].tracks[0].rotation else {
         panic!()
     };
-    r.z = Some(axis(2.0, 1.5));
+    r.z = Some(Some(axis(2.0, 1.5)));
     assert_eq!(export_of(&done(&b, f.clips.clone()).bytes), f);
 }
 
@@ -297,12 +297,11 @@ fn new_keys_change_one_block() {
     assert_eq!(export_of(&got.bytes), f);
 }
 
-/// The game turns by Rz * Ry * Rx, and the node's own turn has all three.
-#[test]
-fn a_missing_axis_keeps_the_nodes_angle() {
-    let [x, y, z] = [0.3f32, -0.4, 0.5];
+/// Rz * Ry * Rx.
+fn matrix(turn: [f32; 3]) -> [f32; 9] {
+    let [x, y, z] = turn.map(f64::from);
     let (sx, cx, sy, cy, sz, cz) = (x.sin(), x.cos(), y.sin(), y.cos(), z.sin(), z.cos());
-    let m = [
+    [
         cz * cy,
         cz * sy * sx - sz * cx,
         cz * sy * cx + sz * sx,
@@ -312,7 +311,41 @@ fn a_missing_axis_keeps_the_nodes_angle() {
         -sy,
         cy * sx,
         cy * cx,
-    ];
+    ]
+    .map(|v| v as f32)
+}
+
+/// Around 90 degrees about y the other two can't be told apart: any pair does that gives the node's turn.
+#[test]
+fn a_missing_axis_is_right_on_a_node_on_its_side() {
+    let quarter = std::f32::consts::FRAC_PI_2;
+    for off in [0.0, 1e-7, 3e-7, 1e-6, 3e-6, 1e-5, 1e-3] {
+        for y in [quarter - off, off - quarter] {
+            let m = matrix([0.5, y, 0.7]);
+            let b = scenes::turned(&moving(&[]), 1, m);
+            let t = Track {
+                node: "Door".into(),
+                rotation: Some(Some(Rotation {
+                    y: Some(Some(keys(1, vec![key(0.0, Deg(y))]))),
+                    ..Rotation::default()
+                })),
+                ..Track::default()
+            };
+            let got = export_of(&done(&b, vec![clip("Open", Some(1.0), vec![t])]).bytes);
+            let turn = got.clips[0].tracks[0].rotation.clone().flatten().unwrap();
+            let [x, z] = [turn.x, turn.z].map(|a| a.flatten().unwrap().keys.unwrap()[0].v.0);
+            for (a, b) in matrix([x, y, z]).iter().zip(m) {
+                assert!((a - b).abs() < 2e-6, "{off} {y}: {a} is not {b}");
+            }
+        }
+    }
+}
+
+/// The game turns by Rz * Ry * Rx, and the node's own turn has all three.
+#[test]
+fn a_missing_axis_keeps_the_nodes_angle() {
+    let [x, y, z] = [0.3f32, -0.4, 0.5];
+    let m = matrix([x, y, z]);
     let b = scenes::turned(&moving(&[]), 1, m);
     let got = done(
         &b,
@@ -324,7 +357,7 @@ fn a_missing_axis_keeps_the_nodes_angle() {
         .flatten()
         .unwrap();
     for (axis, want) in [(turn.x, x), (turn.y, y)] {
-        let axis = axis.unwrap();
+        let axis = axis.flatten().unwrap();
         assert_eq!(axis.kind, Some(Kind(1)));
         let keys = axis.keys.unwrap();
         assert_eq!(keys.iter().map(|k| k.t.0).collect::<Vec<_>>(), [0.0, 1.0]);
@@ -477,14 +510,14 @@ fn what_the_design_refuses() {
         (
             turn(Rotation {
                 hold: Some(w),
-                z: Some(axis(1.0, 1.0)),
+                z: Some(Some(axis(1.0, 1.0))),
                 ..Rotation::default()
             }),
             "axes or quaternions, not both",
         ),
         (
             turn(Rotation {
-                z: Some(hold(Deg(1.0))),
+                z: Some(Some(hold(Deg(1.0)))),
                 ..Rotation::default()
             }),
             "an axis can't hold a value",
@@ -794,10 +827,10 @@ fn a_node_twice_is_refused() {
     assert!(got.contains("2 blocks have the name Door"), "{got}");
     // But a track that is there may get other keys.
     let two = twice(sliding());
-    done_twice(
-        &two,
-        vec![clip("Open", None, vec![turns("Door", 2.0, 1.0)])],
-    );
+    let mut t = turns("Door", 2.0, 1.0);
+    t.rotation = None;
+    t.scale = Some(Some(hold(Num(2.0))));
+    done_twice(&two, vec![clip("Open", None, vec![t])]);
 }
 
 /// Field by field what `farmhouseanimdoor01.nif` has.
@@ -1099,6 +1132,401 @@ fn a_static_body_under_a_moved_node_is_told() {
     assert_eq!(told(&still), [want]);
     let follows = done(&with(build::Use::Animated), both());
     assert_eq!(told(&follows), Vec::<String>::new());
+}
+
+/// `t` with its node.
+fn door_track(t: Track) -> Track {
+    Track {
+        node: "Door".into(),
+        ..t
+    }
+}
+
+fn with_axes(r: Rotation) -> Track {
+    door_track(Track {
+        rotation: Some(Some(r)),
+        ..Track::default()
+    })
+}
+
+#[test]
+fn a_whole_export_tells_of_keys_that_stay_outside() {
+    let turn = |z: f32| {
+        Turn::Xyz([
+            group(1, &[(0.0, 0.0)]),
+            KeyGroup::default(),
+            group(1, &[(0.0, 0.0), (z, 1.0)]),
+        ])
+    };
+    let quats = Turn::Quat(group(
+        1,
+        &[(0.0, [1.0, 0.0, 0.0, 0.0]), (2.0, [0.0, 0.0, 0.0, 1.0])],
+    ));
+    let size = group(1, &[(0.0, 1.0), (2.0, 3.0)]);
+    let of = |rotation, scale| {
+        let k = TransformKeys {
+            rotation,
+            translation: KeyGroup::default(),
+            scale,
+        };
+        moving(&[("Open", one("Door", ALONE, Some(k)))])
+    };
+    let slide = sliding();
+    let note = ["Open: Door has keys outside of 0 to 1"];
+    let all = [
+        slide.clone(),
+        of(turn(2.0), KeyGroup::default()),
+        of(quats, KeyGroup::default()),
+        of(Turn::None, size),
+    ];
+    for b in &all {
+        let mut f = export_of(b);
+        f.clips[0].stop = Some(Num(1.0));
+        assert_eq!(told(&done(b, f.clips.clone())), note);
+        // Nor is a track that goes.
+        f.clips[0].tracks[0].remove = true;
+        f.clips[0].tracks.push(turns("Post", 1.0, 1.0));
+        assert_eq!(told(&done(b, f.clips)), Vec::<String>::new());
+    }
+    // One axis is put inside, and the one that stays isn't.
+    let mut f = export_of(&all[1]);
+    f.clips[0].stop = Some(Num(1.0));
+    let put = |f: &mut ClipFile, r: Rotation| f.clips[0].tracks = vec![with_axes(r)];
+    let axes = |x, z| Rotation {
+        x,
+        z,
+        ..Rotation::default()
+    };
+    put(&mut f, axes(Some(Some(axis(1.0, 0.5))), None));
+    assert_eq!(told(&done(&all[1], f.clips.clone())), note);
+    put(&mut f, axes(None, Some(Some(axis(1.0, 0.5)))));
+    assert_eq!(told(&done(&all[1], f.clips)), Vec::<String>::new());
+
+    // The n-th track of a name is the n-th.
+    let two = moving(&[(
+        "Open",
+        vec![
+            ("Door", ALONE, slides(1, &[(0.0, 1.0)])),
+            ("Door", ALONE, slides(1, &[(2.0, 1.0)])),
+        ],
+    )]);
+    let first = Track {
+        translation: Some(Some(keys(1, vec![key(0.0, [Num(3.0); 3])]))),
+        ..door_track(Track::default())
+    };
+    let got = done_twice(&two, vec![clip("Open", Some(1.0), vec![first])]);
+    assert_eq!(told(&got), note);
+}
+
+#[test]
+fn text_keys_that_stay_outside_are_told() {
+    let words = |a: f32, b: f32| {
+        let of = |t: f32, s: &str| (Num(t), Some(s.to_string()));
+        Some(vec![of(a, "start"), of(1.5, "Sound: Creak"), of(b, "end")])
+    };
+    let b = moving(&[("Open", one("Door", ALONE, slides(1, &[(0.0, 1.0)])))]);
+    let c = Clip {
+        text_keys: words(0.0, 2.0),
+        ..clip("Open", None, vec![])
+    };
+    let b = done(&b, vec![c]).bytes;
+    let mut f = export_of(&b);
+    f.clips[0].stop = Some(Num(1.0));
+    let got = done(&b, f.clips);
+    let note = ["Open has text keys outside of 0 to 1: Sound: Creak at 1.5"];
+    assert_eq!(told(&got), note);
+    // The file has that key now, so a sound more isn't refused for it, and nothing new is outside.
+    let mut f = export_of(&got.bytes);
+    let more = (Num(0.5), Some("Sound: Slam".into()));
+    f.clips[0].text_keys.as_mut().unwrap().insert(1, more);
+    let again = done(&got.bytes, f.clips.clone());
+    assert_eq!(export_of(&again.bytes), f);
+    assert_eq!(told(&again), Vec::<String>::new());
+    // One that was inside is refused as before.
+    let c = Clip {
+        text_keys: words(0.0, 1.25),
+        ..clip("Open", Some(1.25), vec![])
+    };
+    assert!(refused(&b, c).contains("Sound: Creak at 1.5 is outside"));
+    // A key without text stays one.
+    let text = blocks(&b, "NiTextKeyExtraData")[0];
+    let mut mute = b.clone();
+    let at = header(&b).offsets()[text] + 8 + 8 + 4;
+    mute[at..at + 4].copy_from_slice(&(-1i32).to_le_bytes());
+    let mut f = export_of(&mute);
+    let list = f.clips[0].text_keys.as_mut().unwrap();
+    assert_eq!(list[1].1, None);
+    list.insert(1, (Num(0.5), Some("Sound: Slam".into())));
+    assert_eq!(export_of(&done(&mute, f.clips.clone()).bytes), f);
+}
+
+#[test]
+fn the_same_text_works_twice() {
+    let b = sliding();
+    let axis_alone = vec![clip("Open", None, vec![turns("Door", 2.0, 1.0)])];
+    let once = done(&b, axis_alone.clone()).bytes;
+    assert!(done(&once, axis_alone.clone()).bytes == once);
+    let mut both = axis_alone;
+    both[0].tracks[0].scale = Some(Some(hold(Num(2.0))));
+    let mut want = export_of(&once);
+    want.clips[0].tracks[0].scale = Some(Some(hold(Num(2.0))));
+    assert_eq!(export_of(&done(&once, both).bytes), want);
+    // Naming no axis at all is still an error.
+    let empty = with_axes(Rotation::default());
+    assert!(refused(&once, clip("Open", None, vec![empty])).contains("it says nothing"));
+}
+
+/// Three installed files have such a clip.
+#[test]
+fn a_clip_without_tracks_stays() {
+    let b = moving(&[
+        ("mBegin", vec![]),
+        ("Open", one("Door", ALONE, slides(1, &[(0.0, 1.0)]))),
+    ]);
+    let mut f = export_of(&b);
+    assert_eq!(apply(&b, &f).unwrap().bytes, b);
+    f.clips[1].tracks[0].scale = Some(Some(hold(Num(2.0))));
+    assert_eq!(export_of(&done(&b, f.clips.clone()).bytes), f);
+}
+
+/// The names and numbers of the palette.
+fn palette(b: &[u8]) -> Vec<(String, i32)> {
+    let p = blocks(b, "NiDefaultAVObjectPalette")[0];
+    let (_, all) = read_palette(&header(b), b, p).unwrap();
+    let name = |n: Vec<u8>| String::from_utf8(n).unwrap();
+    all.into_iter().map(|(n, i)| (name(n), i)).collect()
+}
+
+#[test]
+fn a_moved_root_is_in_the_palette() {
+    let new = clip("Open", Some(1.0), vec![turns("Root", 1.0, 1.0)]);
+    let b = done(&moving(&[]), vec![new]).bytes;
+    assert_eq!(palette(&b)[0], ("Root".into(), 0));
+    assert_eq!(palette(&b).len(), 4);
+}
+
+#[test]
+fn the_palette_goes_by_the_name() {
+    let b = done(&moving(&[]), vec![both().remove(0)]).bytes;
+    let move_post = || vec![clip("Open", None, vec![turns("Post", 1.0, 1.0)])];
+    let at = header(&b).offsets()[blocks(&b, "NiDefaultAVObjectPalette")[0]];
+    // "Post" is the last: its length, its letters, its number.
+    let place = b[at..].windows(4).position(|w| w == b"Post").unwrap() + at;
+    let mut dead = b.clone();
+    dead[place + 4..place + 8].copy_from_slice(&(-1i32).to_le_bytes());
+    let want = [("Door", 1), ("Leaf", 2), ("Post", 3)].map(|(n, i)| (n.to_string(), i));
+    assert_eq!(palette(&done(&dead, move_post()).bytes), want);
+    let mut old = b.clone();
+    old[place..place + 4].copy_from_slice(b"Gate");
+    let mut want = want.to_vec();
+    want[2].0 = "Gate".into();
+    want.push(("Post".into(), 3));
+    assert_eq!(palette(&done(&old, move_post()).bytes), want);
+}
+
+#[test]
+fn only_what_moves_a_node_counts_as_moving_it() {
+    let shut = |b: &[u8], t: Track| told(&done(b, vec![clip("Close", None, vec![t])]));
+    let gone = Track {
+        remove: true,
+        ..door_track(Track::default())
+    };
+    let b = done(&moving(&[]), both()).bytes;
+    let b = done(&b, vec![clip("Close", None, vec![turns("Post", 1.0, 1.0)])]).bytes;
+    let note =
+        ["Door moves in Open, and not in Close: after one of those it stays where it was put"];
+    assert_eq!(shut(&b, gone), note);
+    // "Post" is only shown and hidden in Open.
+    let mut f = both();
+    f[0].tracks.push(turns("Post", 1.0, 1.0));
+    let mut b = done(&moving(&[]), f).bytes;
+    let word = b"NiTransformController";
+    let s = read_sequence_out(&header(&b), &b, blocks(&b, "NiControllerSequence")[0]).unwrap();
+    let at = header(&b).offsets()[blocks(&b, "NiControllerSequence")[0]] + 12 + 29 + 17;
+    assert_eq!(b[at..at + 4], s.blocks[1].ctrl_type.to_le_bytes());
+    assert_eq!(header(&b).string(s.blocks[1].ctrl_type), Some(&word[..]));
+    // Any other word will do.
+    b[at..at + 4].copy_from_slice(&s.blocks[1].node.to_le_bytes());
+    let got = shut(&b, turns("Post", 1.0, 1.0));
+    assert_eq!(
+        got,
+        ["Post moves in Close, and not in Open: after one of those it stays where it was put"]
+    );
+}
+
+#[test]
+fn an_axis_without_keys_survives() {
+    let k = TransformKeys {
+        rotation: Turn::Xyz([
+            KeyGroup::default(),
+            group(1, &[(0.0, 0.5)]),
+            group(1, &[(0.0, 0.0), (1.0, 1.0)]),
+        ]),
+        translation: KeyGroup::default(),
+        scale: KeyGroup::default(),
+    };
+    // On a turned node, so that an axis that isn't given would show.
+    let turn = |b: &[u8]| scenes::turned(b, 1, matrix([0.3, 0.2, 0.1]));
+    let old = turn(&moving(&[("Open", one("Door", ALONE, Some(k)))]));
+    let mut f = export_of(&old);
+    let made = done(&turn(&moving(&[])), f.clips.clone()).bytes;
+    assert_eq!(export_of(&made).clips[0].tracks, f.clips[0].tracks);
+    // And an axis can lose its keys.
+    f.clips[0].tracks[0] = with_axes(Rotation {
+        z: Some(None),
+        ..Rotation::default()
+    });
+    let got = export_of(&done(&old, f.clips).bytes);
+    let got = got.clips[0].tracks[0].rotation.clone().flatten().unwrap();
+    assert_eq!((got.x, got.z), (Some(None), Some(None)));
+    assert!(got.y.flatten().is_some());
+}
+
+#[test]
+fn a_new_clip_tells_of_tracks_it_cant_hold() {
+    let mut c = both().remove(0);
+    c.other_tracks = 2;
+    let got = told(&done(&moving(&[]), vec![c]));
+    assert_eq!(
+        got,
+        ["Open is new and has no tracks for materials, visibility or emitters; the text counts 2, and can't hold them"]
+    );
+}
+
+#[test]
+fn a_track_of_another_kind_is_not_doubled() {
+    let mut b = sliding();
+    let at = header(&b).offsets()[blocks(&b, "NiControllerSequence")[0]] + 12;
+    b[at..at + 4].copy_from_slice(&(-1i32).to_le_bytes());
+    let c = clip("Open", None, vec![turns("Door", 2.0, 1.0)]);
+    let got = refused(&b, c.clone());
+    assert!(
+        got.contains("a track of a kind that can't be changed here"),
+        "{got}"
+    );
+    // Nor one that has the name in other letters.
+    let b = moving(&[("Open", one("DOOR", ALONE, slides(1, &[(0.0, 1.0)])))]);
+    let got = refused(&b, c.clone());
+    assert!(
+        got.contains("moves it already, under the name DOOR"),
+        "{got}"
+    );
+    let mut c = c;
+    c.tracks.push(Track {
+        node: "DOOR".into(),
+        remove: true,
+        ..Track::default()
+    });
+    done(&b, vec![c]);
+}
+
+#[test]
+fn quaternion_keys_get_the_length_one() {
+    let q = |w: f32| key(0.0, [w, 0.0, 0.0, 0.0].map(Num));
+    let t = with_axes(Rotation {
+        kind: Some(Kind(1)),
+        keys: Some(vec![q(2.0)]),
+        ..Rotation::default()
+    });
+    let b = done(&sliding(), vec![clip("Open", None, vec![t])]).bytes;
+    let got = export_of(&b).clips[0].tracks[0]
+        .rotation
+        .clone()
+        .flatten()
+        .unwrap();
+    assert_eq!(got.keys.unwrap(), [q(1.0)]);
+    // An axis beside them starts from the node's angles, not from nothing.
+    let b = scenes::turned(&b, 1, matrix([0.3, 0.2, 0.1]));
+    let b = done(&b, vec![clip("Open", None, vec![turns("Door", 2.0, 1.0)])]).bytes;
+    let got = export_of(&b).clips[0].tracks[0]
+        .rotation
+        .clone()
+        .flatten()
+        .unwrap();
+    for (axis, want) in [(got.x, 0.3), (got.y, 0.2)] {
+        let v = axis.flatten().unwrap().keys.unwrap()[1].v.0;
+        assert!((v - want).abs() < 1e-6, "{v}");
+    }
+}
+
+#[test]
+fn a_node_there_twice_has_no_angle_of_its_own() {
+    let mut b = sliding();
+    let at = b.windows(4).position(|w| w == b"Post").unwrap();
+    b[at..at + 4].copy_from_slice(b"door");
+    let c = clip("Open", None, vec![turns("Door", 2.0, 1.0)]);
+    assert!(refused(&b, c).contains("give all three"));
+    let all = Rotation {
+        x: Some(Some(axis(2.0, 1.0))),
+        y: Some(None),
+        z: Some(Some(axis(2.0, 1.0))),
+        ..Rotation::default()
+    };
+    done_twice(&b, vec![clip("Open", None, vec![with_axes(all)])]);
+}
+
+#[test]
+fn numbers_of_new_blocks_are_those_of_the_result() {
+    let made = done(&moving(&[]), both()).bytes;
+    let gone = Clip {
+        remove: true,
+        ..clip("Open", None, vec![])
+    };
+    let mut new = both().remove(0);
+    new.name = "Other".into();
+    let got = done(&made, vec![gone, new]);
+    assert_eq!((got.added.len(), got.removed.len()), (4, 4));
+    let h = header(&got.bytes);
+    for (i, kind) in &got.added {
+        assert_eq!(h.kind(*i as usize), kind.as_bytes());
+    }
+    assert_eq!(got.added.last().unwrap().0 as usize, h.sizes.len() - 1);
+}
+
+#[test]
+fn a_behaviour_file_is_told() {
+    let made = done(&moving(&[]), both()).bytes;
+    let mut doc = nif::write::NifDoc::open(&made).unwrap();
+    let name = doc.string(b"BGED").unwrap();
+    let body = W::default().i32(name).i32(name).u8(0).0;
+    doc.append(b"BSBehaviorGraphExtraData", body).unwrap();
+    let gone = Clip {
+        remove: true,
+        ..clip("Open", None, vec![])
+    };
+    let got = apply(&doc.bytes(), &file(vec![gone])).unwrap();
+    assert_eq!(
+        told(&got),
+        ["the mesh has a behaviour file, which may play Open by its name"]
+    );
+}
+
+/// 50,000 tracks share one name of 5 MB: that neither takes long nor fills the memory.
+#[test]
+fn a_made_file_is_not_slow() {
+    let many = (0..50_000).map(|_| ("Nobody", ALONE, None)).collect();
+    let mut b = moving(&[("Open", many)]);
+    let at = b.windows(6).position(|w| w == b"Nobody").unwrap();
+    b[at - 4..at].copy_from_slice(&5_000_000u32.to_le_bytes());
+    b.splice(at..at + 6, vec![b'x'; 5_000_000]);
+    let (h, m) = (header(&b), read_model(&b).unwrap());
+    let from = std::time::Instant::now();
+    nif::edit::clips::check(&h, &b, &m);
+    assert!(from.elapsed().as_secs_f32() < 1.0, "{:?}", from.elapsed());
+    assert!(export(&h, &b, &m).is_err());
+}
+
+#[test]
+fn a_manager_among_two_stays() {
+    // An empty place in the list of the manager is no clip.
+    let b = done(&moving(&[]), both()).bytes;
+    let at = header(&b).offsets()[blocks(&b, "NiControllerManager")[0]] + 26 + 1 + 4;
+    let mut gap = b.clone();
+    gap[at..at + 4].copy_from_slice(&(-1i32).to_le_bytes());
+    assert_eq!(export_of(&gap).clips.len(), 1);
+    let c = clip("Close", None, vec![turns("Post", 1.0, 1.0)]);
+    let got = done_twice(&gap, vec![c]);
+    assert_eq!(export_of(&got.bytes).clips[0].tracks.len(), 2);
 }
 
 /// Each file of the game with clips: its own export changes no byte, and a clip that is taken out and made again from
