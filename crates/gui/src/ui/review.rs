@@ -739,7 +739,8 @@ fn also_section(ui: &mut egui::Ui, m: &AppModel, act: &mut Option<Act>) {
                     // One edit (one undo step) per drag, not per frame.
                     let (r, done) =
                         super::number_input::held_value(ui, "also-keep-strength", now, |ui, s| {
-                            let r = ui.add(egui::Slider::new(s, 0.0..=1.0));
+                            let slider = egui::Slider::new(s, 0.0..=1.0);
+                            let r = ui.add(slider.update_while_editing(false));
                             let v = *s;
                             r.widget_info(|| {
                                 egui::WidgetInfo::slider(

@@ -749,7 +749,8 @@ struct Pending {
     committed: bool,
 }
 
-/// A slider over `range` that returns a value only when the drag ends (or a click or key press settles it).
+/// A slider over `range` that returns a value only when the drag ends (or a click or key press settles it), and a typed
+/// one when its box is left (Esc keeps the old).
 /// `id` keeps the in-progress value between frames; `name` is the accessible name.
 pub fn commit_slider(
     ui: &mut egui::Ui,
@@ -767,14 +768,27 @@ pub fn commit_slider(
         }
     }
     let mut value = pending.map_or(current, |p| p.value);
-    let mut slider = egui::Slider::new(&mut value, range);
-    // A mixed value shows as text until the user drags; only a drag writes.
+    // Typing `current` over "mixed" is no change to egui, and still a value for every row.
+    let typed = std::cell::Cell::new(false);
+    let mut slider = egui::Slider::new(&mut value, range).update_while_editing(false);
+    // A mixed value shows as text until the user gives one.
     if mixed && pending.is_none() {
-        slider = slider.custom_formatter(|_, _| "— mixed".to_string());
+        slider = slider
+            .custom_formatter(|_, _| "— mixed".to_string())
+            .custom_parser(|s| {
+                let v = s.trim().parse().ok();
+                typed.set(v.is_some());
+                v
+            });
     }
     let r = ui.add(slider);
     r.widget_info(|| egui::WidgetInfo::slider(r.enabled(), f64::from(value), name));
-    if r.changed() {
+    if super::number_input::left_by_esc(ui, id, &r) {
+        pending = pending.filter(|p| p.committed);
+    } else if r.changed() || typed.get() {
+        if typed.get() {
+            super::number_input::text_done(ui, id);
+        }
         pending = Some(Pending {
             value,
             committed: false,
@@ -3332,5 +3346,36 @@ mod tests {
             size_unknown_text(false),
             "Output size unknown: the source size could not be read."
         );
+    }
+
+    /// T20: over a mixed value every typed number is one edit, the one the slider stands on too; text that is no number
+    /// is none.
+    #[test]
+    fn a_number_typed_over_mixed_is_one_edit() {
+        use egui_kittest::kittest::Queryable as _;
+        let typed = |text: &str, end: egui::Key| {
+            let draw = |ui: &mut egui::Ui, out: &mut Vec<u32>| {
+                let id = egui::Id::unique("t");
+                out.extend(commit_slider(ui, false, id, 128, 0..=255, "t", true).0);
+            };
+            let mut h = egui_kittest::Harness::builder()
+                .with_context_setup(|ctx| {
+                    crate::fonts::install_system_fonts(ctx).expect("system fonts");
+                })
+                .build_ui_state(draw, vec![]);
+            h.run();
+            h.get_by_role(egui::accesskit::Role::SpinButton).focus();
+            h.run();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.event(egui::Event::Text(text.into()));
+            h.run();
+            h.key_press(end);
+            h.run();
+            h.state().clone()
+        };
+        assert_eq!(typed("200", egui::Key::Enter), [200]);
+        assert_eq!(typed("128", egui::Key::Enter), [128]);
+        assert!(typed("x", egui::Key::Enter).is_empty());
+        assert!(typed("128", egui::Key::Escape).is_empty());
     }
 }

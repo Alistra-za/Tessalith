@@ -991,3 +991,58 @@ fn reviews_opt_out_tick_is_off_while_the_open_can_be_cancelled() {
     h.run();
     assert!(!h.state().export_without_review());
 }
+
+type H = Harness<'static, AppModel>;
+
+/// T20's neighbour: a number typed into the box of **Keep metal brightness**'s strength is one edit, written when the box
+/// is left. Catches a write per digit.
+#[test]
+fn typing_the_metal_strength_is_one_edit() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_chosen_decided(d.path());
+    m.set_also_tick(engine::presets::AlsoTarget::Cm, true);
+    m.set_also_settings(|c| c.legacy.keep_metal_brightness = true);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.open_review();
+    m.review.as_mut().unwrap().options_open = true;
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1400.0, 1600.0))
+        .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
+    sdc_gui::ui::bottom::restore_height(&h.ctx, 1000.0);
+    h.run();
+    let now = |h: &H| {
+        (
+            h.state().history.undo.len(),
+            h.state().project.as_ref().unwrap().text(),
+        )
+    };
+    let (steps, text) = now(&h);
+    let rail = support::widget(&h, Role::Slider, "Keep metal brightness strength").rect();
+    let boxes: Vec<_> = h
+        .query_all_by_role(Role::SpinButton)
+        .filter(|n| (n.rect().center().y - rail.center().y).abs() < 4.0)
+        .filter(|n| n.rect().min.x >= rail.min.x)
+        .collect();
+    assert_eq!(boxes.len(), 1, "the slider's own box");
+    boxes[0].focus();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    for c in ["0", ".", "2", "5"] {
+        h.event(egui::Event::Text(c.into()));
+        h.step();
+        assert_eq!(
+            now(&h),
+            (steps, text.clone()),
+            "nothing is written while typing"
+        );
+    }
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    let (after, text) = now(&h);
+    assert_eq!(after, steps + 1);
+    assert!(text.contains("keep_metal_strength = 0.25"), "{text}");
+}

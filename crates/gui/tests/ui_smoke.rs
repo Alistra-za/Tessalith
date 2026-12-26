@@ -2025,3 +2025,58 @@ fn opening_a_folder_shows_the_columns_at_full_opacity_at_once() {
     let a = text_opacity(&h, "Sets");
     assert_eq!(a, rest, "no fade on opening");
 }
+
+/// T20: a number typed into the threshold's box is one edit, written when the box is left, not one per digit; Esc keeps
+/// the old one. Catches a write on the first digit, whose plan also took the focus from the box.
+#[test]
+fn typing_into_the_threshold_box_is_one_edit() {
+    use eframe::egui::{accesskit::Role, Event, Key, Modifiers};
+    let d = tempfile::tempdir().unwrap();
+    let mut model = opened(d.path());
+    model.decide(
+        "landscape/leaf.png",
+        sdc_gui::model::Answer::Alpha(engine::config::AlphaPolicy::Cutout),
+    );
+    assert!(model.wait_idle(std::time::Duration::from_secs(60)));
+    model.select_item("landscape/leaf.png");
+    open_texture_groups(&mut model);
+    let mut h = harness(model);
+    h.run();
+    let own = |h: &Harness<'static, AppModel>| {
+        let doc = h.state().project.as_ref().unwrap();
+        doc.file_value("landscape/leaf.png", "alpha.threshold")
+    };
+    assert_eq!(own(&h), None, "premise");
+    let steps = h.state().history.undo.len();
+    let typed = |h: &mut Harness<'static, AppModel>, end: Key| {
+        let rail = widget(h, Role::Slider, "Alpha threshold").rect();
+        let on_row = |r: eframe::egui::Rect| {
+            r.min.x >= rail.min.x && (r.center().y - rail.center().y).abs() < 4.0
+        };
+        let boxes: Vec<_> = h
+            .query_all_by_role(Role::SpinButton)
+            .filter(|n| on_row(n.rect()))
+            .collect();
+        assert_eq!(boxes.len(), 1, "the slider's own box");
+        boxes[0].focus();
+        h.run();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run();
+        for c in ["2", "0", "0"] {
+            h.event(Event::Text(c.into()));
+            h.step();
+            assert_eq!(own(h), None, "nothing is written while typing");
+        }
+        h.key_press(end);
+        settle(h);
+    };
+    typed(&mut h, Key::Escape);
+    assert_eq!(own(&h), None);
+    assert_eq!(h.state().history.undo.len(), steps);
+    typed(&mut h, Key::Enter);
+    assert_eq!(own(&h), Some(serde_json::json!(200)));
+    assert_eq!(h.state().history.undo.len(), steps + 1);
+    h.state_mut().undo();
+    settle(&mut h);
+    assert_eq!(own(&h), None, "one undo step");
+}
