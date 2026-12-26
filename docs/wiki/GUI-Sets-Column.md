@@ -87,6 +87,6 @@ The list is `no_set` under `[project]` in `sdc-project.toml`. An older `remove` 
 
 ## Where set edits are saved
 
-Set edits go to `sdc-project.toml`, beside `sdc.toml`: the set order, created sets, moves, borrows, helper shares, shader choices, output names, slot pins and the PGPatcher settings. If it can't be parsed, the sets and the JSON go read-only ([what to do](Troubleshooting.md#the-gui-is-read-only)). Editing `sdc.toml` carries on. On the command line: [CLI reference](CLI-Reference.md#does-the-cli-use-my-gui-edits).
+Set edits go to `sdc-project.toml`, beside `sdc.toml`: the set order, created sets, moves, borrows, helper shares, shader choices, output names, slot pins and the PGPatcher settings. If it can't be parsed, or a list in it is written in another form, the sets and the JSON go read-only ([what to do](Troubleshooting.md#the-gui-is-read-only)). Editing `sdc.toml` carries on. On the command line: [CLI reference](CLI-Reference.md#does-the-cli-use-my-gui-edits).
 
 Each group is a `[[groups]]` table there with `name`, `sets` (set ids) and `excluded` (only while `true`). A group sits where its first set sits in the column, and a set with no card isn't shown or counted in it; being in a group never gives it a card.

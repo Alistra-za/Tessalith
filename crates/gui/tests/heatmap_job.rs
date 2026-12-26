@@ -18,6 +18,7 @@ fn model_with_result() -> AppModel {
     };
     let out = PreviewOut {
         note: None,
+        subtype: None,
         result: PreviewResult {
             rdo_skipped: false,
             source: SourcePreview {

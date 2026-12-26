@@ -30,11 +30,21 @@ enum Content {
     Run(String),
 }
 
+/// Only `iter` gives them out, so that the tests count each row a search goes past.
+#[derive(Default)]
+struct Rows(Vec<Row>);
+
+impl Rows {
+    fn iter(&self) -> impl Iterator<Item = &Row> {
+        self.0.iter().inspect(|_| pbr_export::key_look())
+    }
+}
+
 /// The run as `seen` foretells it, for the finishers' rules.
 struct Foretold<'a> {
     outputs: HashMap<String, &'a OutputState>,
     /// The rows the run will have for the outputs of its first folder.
-    rows: Vec<Row>,
+    rows: Rows,
     /// Each folder with files, and whether one of them counts as failed: surely, and at worst.
     failed: Vec<(Phase, bool, bool)>,
     also: bool,
@@ -99,7 +109,7 @@ impl<'a> Foretold<'a> {
     fn new(m: &AppModel, seen: &'a Inspected) -> Self {
         let mut run = Foretold {
             outputs: HashMap::new(),
-            rows: vec![],
+            rows: Rows::default(),
             failed: vec![(Phase::Pbr, false, false)],
             also: m.also_runs(),
         };
@@ -118,7 +128,7 @@ impl<'a> Foretold<'a> {
                 None => run.failed.push((o.phase, fails, can_fail)),
             }
             if o.phase == Phase::Pbr {
-                run.rows.push(Row {
+                run.rows.0.push(Row {
                     job_key: output_key(&o.root, &o.output),
                     path: String::new(),
                     state: row_state(&o.state),
@@ -267,27 +277,32 @@ fn contents(
     let changes = |p: &Path| run.changes(p);
     go_on()?;
     if let Some(p) = pbr_export::prepare_for(m, true) {
-        let recorded: BTreeMap<_, _> = seen.json.iter().map(|f| (&f.path, &f.recorded)).collect();
-        let (sources, ran) = (m.dds_sources(), pbr_export::Ran::new(&run.rows));
-        for (src, dst, owner_key, _) in &p.copies {
-            go_on()?;
-            let ours = |sha: &str| (recorded.get(dst)).is_some_and(|r| r.as_deref() == Some(sha));
-            let content = if let Some(why) = sources.refuses(dst, ours) {
-                Content::Known(Due::Not(why))
-            } else if let Some(why) = run.decided([src.as_path()]) {
-                Content::Run(why)
-            } else if let Err(why) = pbr_export::copy_ok(&p, &ran, owner_key, src, &exists) {
-                Content::Known(Due::Not(why))
-            } else if changes(src) {
-                Content::New(format!("{} is written first, then copied", name(src)))
-            } else {
+        let ran = pbr_export::Ran::new(run.rows.iter());
+        if !p.copies.is_empty() {
+            let recorded: BTreeMap<_, _> =
+                seen.json.iter().map(|f| (&f.path, &f.recorded)).collect();
+            let sources = m.dds_sources();
+            for (src, dst, owner_key, _) in &p.copies {
                 go_on()?;
-                match std::fs::read(src) {
-                    Ok(bytes) => Content::Copy(sha256_hex(&bytes)),
-                    Err(e) => Content::Known(Due::Not(format!("{e}; not exported?"))),
-                }
-            };
-            out.insert((FileKind::Copy, dst.clone()), (Some(src.clone()), content));
+                let ours =
+                    |sha: &str| (recorded.get(dst)).is_some_and(|r| r.as_deref() == Some(sha));
+                let content = if let Some(why) = sources.refuses(dst, ours) {
+                    Content::Known(Due::Not(why))
+                } else if let Some(why) = run.decided([src.as_path()]) {
+                    Content::Run(why)
+                } else if let Err(why) = pbr_export::copy_ok(&p, &ran, owner_key, src, &exists) {
+                    Content::Known(Due::Not(why))
+                } else if changes(src) {
+                    Content::New(format!("{} is written first, then copied", name(src)))
+                } else {
+                    go_on()?;
+                    match std::fs::read(src) {
+                        Ok(bytes) => Content::Copy(sha256_hex(&bytes)),
+                        Err(e) => Content::Known(Due::Not(format!("{e}; not exported?"))),
+                    }
+                };
+                out.insert((FileKind::Copy, dst.clone()), (Some(src.clone()), content));
+            }
         }
         let mut files = p
             .entries

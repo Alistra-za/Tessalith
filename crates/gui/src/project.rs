@@ -651,6 +651,12 @@ pub(crate) fn json_to_toml(v: &Json) -> Option<Value> {
     })
 }
 
+/// Why a crash's `text` can't be restored into either project file, as a sentence without its full stop.
+pub(crate) fn not_toml(text: &str) -> Option<String> {
+    let bad = text.parse::<DocumentMut>().is_err();
+    bad.then(|| "It is not valid TOML".into())
+}
+
 pub(crate) fn toml_to_json(v: &Item) -> Option<Json> {
     let text = match v {
         Item::Value(v) => format!("v = {v}"),
@@ -830,15 +836,26 @@ pub(crate) fn list_beside(
     items: &[String],
     stays: impl Fn(&Value) -> bool,
 ) -> Array {
-    let mut new: Array = items.iter().map(String::as_str).collect();
+    // The place behind each item; the first of two equal ones counts.
+    let behind = items.iter().enumerate().rev();
+    let behind: HashMap<&str, usize> = behind.map(|(i, s)| (s.as_str(), i + 1)).collect();
+    let mut kept: Vec<(usize, &Value)> = vec![];
     let mut at = 0;
     for v in old.and_then(Item::as_array).into_iter().flatten() {
         if stays(v) {
-            new.insert(at, v.clone());
-            at += 1;
-        } else if let Some(i) = new.iter().position(|n| n.as_str() == v.as_str()) {
-            at = i + 1;
+            kept.push((at, v));
+        } else if let Some(i) = v.as_str().and_then(|s| behind.get(s)) {
+            at = *i;
         }
+    }
+    kept.sort_by_key(|(at, _)| *at);
+    let mut kept = kept.into_iter().peekable();
+    let mut new = Array::new();
+    for i in 0..=items.len() {
+        while let Some((_, v)) = kept.next_if(|(at, _)| *at == i) {
+            new.push(v.clone());
+        }
+        new.extend(items.get(i).map(String::as_str));
     }
     new
 }
@@ -3061,7 +3078,7 @@ fn take_comments(t: &mut dyn TableLike, key: &str, out: &mut String) {
 }
 
 /// The comments in `text`, which stands between two values, each on its own line.
-pub(crate) fn comment_lines(text: &str, out: &mut String) {
+fn comment_lines(text: &str, out: &mut String) {
     for line in text.lines().filter(|l| l.contains('#')) {
         out.push_str(line.trim());
         out.push('\n');

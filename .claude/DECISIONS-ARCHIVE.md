@@ -3590,6 +3590,10 @@ ARCHIVED (wording before the edit; superseded in part by Note PU, 2026-12-23)
 ARCHIVED (wording before the edit; superseded in part by Note RJ, 2026-12-25)
 - **NS8 Treat as DirectX writes DirectX on one texture too, and Copy settings carries the green convention (amends LQ13, its A3-2 and Z5).** The panel shows "Green: OpenGL (flipped)" for an OpenGL from any layer, and its **Treat as DirectX** writes `directx`, which a preset or rule cannot override. A DirectX the texture sets itself reads "Green: DirectX (set here)" with **Clear**. The OpenGL line gives way to `IN-GREEN-UNSTATED` and `CHK-GREEN-GUESS`, which have a line and button of their own. The DirectX line and its **Clear** stay beside `CHK-GREEN-GUESS`, which can still fire on a DirectX the user wrote.
 
+ARCHIVED (wording before the edit; superseded in part by Note RS4, 2026-12-26)
+- **NS13 Ticking Multilayer fills dead coat values (amends NA2).**
+  - **For every switch** (Emissive and Subsurface too), `SetsDoc::fillable` reads the stored TOML: a companion is filled only when it is absent or a readable number or colour that NA2 calls dead. A table, a string, `nan` or `inf`, and a live value that a texture-set block hides all stay. A flat dead zero beside a block is dropped and the block gets the value.
+
 ## Note JN — A borrow follows its texture (owner addition B2; main team, 2026-11-17)
 
 ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
@@ -4074,3 +4078,8 @@ ARCHIVED (wording before the edit; superseded in part by backlog fixes L101 and 
 
 ARCHIVED (wording before the edit, 2026-12-26)
 - Known limit: an eye (16) without a skin isn't drawn: Community Shaders' own code for it doesn't compile.
+
+## Note PV - Settings that can't be used are skipped and listed (owner and main team, 2026-12-22 to 2026-12-24)
+
+ARCHIVED (wording before the edit; superseded in part by Note RS1, 2026-12-26)
+- **PV12 A type change is refused as a whole when a recipe or a fill it would move, drop or write over can't be used.** The same goes for a shader pick, a bulk edit and Copy settings. A shader pick that writes or takes back the diffuse's type (PW1) is also refused when that type itself can't be used, in any of the diffuse's entries: the user picked a shader, not a type to put in its place. So is one that has to store the type from before where `auto_skin` or `auto_type` holds something else than a table; of the two, only the one that gets an entry matters (`SetsDoc::record_blocked`). A pick of the recipe itself replaces an unusable recipe, and is refused by an unusable fill. A channel source is refused when another helper's list can't be used.

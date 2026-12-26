@@ -692,6 +692,9 @@ pub struct Plan {
     /// Files reported before Resolve: `IN-DUPLICATE` and `IN-DDS-SKIPPED`, and `PACK-CONFLICT` (a pre-packed file
     /// replaced under `packing.prefer = raw`).
     pub skipped: Vec<SkippedFile>,
+    /// The game path of every DDS input that is not re-encoded (`IN-DDS-SKIPPED`), by its file: under the `[inputs]` alias
+    /// where the plan took it.
+    pub kept_dds: BTreeMap<PathBuf, String>,
     /// Files that could not be loaded (`DIM-TOO-LARGE`, `IN-DECODE`), or that panicked while planning (at the
     /// stage they had entered: Load, Analyse or Resolve).
     pub failed: Vec<FailedFile>,
@@ -747,7 +750,7 @@ pub struct Plan {
     /// Their skips name different outputs.
     pub(crate) lost_details: Vec<Vec<PathBuf>>,
     /// Note PX53: the DDS sources, which no output may replace. Empty for a `plan_only` request.
-    pub(crate) sources: Sources,
+    pub(crate) sources: Arc<Sources>,
 }
 
 /// Note NS20: Vanilla output -> its PBR twin's record, which holds an `output_sha256`, and the twin's job with that
@@ -803,6 +806,7 @@ impl Plan {
             target,
             jobs,
             skipped: vec![],
+            kept_dds: BTreeMap::new(),
             failed: vec![],
             peak_admitted_bytes: 0,
             cancelled: vec![],
@@ -821,7 +825,7 @@ impl Plan {
             lost_sets: vec![],
             lost_cubes: BTreeMap::new(),
             lost_details: vec![],
-            sources: Sources::default(),
+            sources: Arc::default(),
         }
     }
 
@@ -3815,6 +3819,7 @@ impl Engine {
                 .filter(|s| in_scope(s.set.as_ref()))
                 .cloned(),
         );
+        let mut kept_paths: BTreeMap<PathBuf, String> = BTreeMap::new();
         let mut self_overwrite: Vec<FailedFile> = vec![];
         let mut work: Vec<(&TextureSet, &InputFile)> = vec![];
         // Shared by pass 1, the 6c re-resolve and the skip below (which reads only the suffix).
@@ -3857,6 +3862,7 @@ impl Engine {
                         if slot1 == Some(1) {
                             kept_colour.push((set.key.clone(), files[i].path.clone()));
                         }
+                        kept_paths.insert(files[i].path.clone(), files[i].game_path.clone());
                         skipped.push(SkippedFile {
                             path: files[i].path.clone(),
                             output: files[i].output.clone(),
@@ -5519,6 +5525,7 @@ impl Engine {
             target,
             jobs,
             skipped,
+            kept_dds: kept_paths,
             failed,
             peak_admitted_bytes,
             cancelled,
@@ -5536,7 +5543,7 @@ impl Engine {
             lost_sets,
             lost_cubes,
             lost_details,
-            sources,
+            sources: Arc::new(sources),
             cancelled_to,
         };
         Ok((plan, pbr_sets, f_sets))

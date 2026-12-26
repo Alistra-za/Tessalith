@@ -137,3 +137,199 @@ fn cube_preview(cap: u32) -> Arc<sdc_gui::model::preview::PreviewOut> {
     };
     result.expect("the preview must not fail")
 }
+
+/// A project that holds `a/sky_e.dds`, a cube kept as it is, with its picture open in a window with room for both
+/// panes. `tile`: Tile 3×3 was left on by a texture before it.
+fn kept_cube(
+    d: &std::path::Path,
+    tile: bool,
+) -> egui_kittest::Harness<'static, sdc_gui::model::AppModel> {
+    use sdc_gui::ui::preview::{draw, GpuStatus, PreviewUi};
+    let root = d.join("textures");
+    std::fs::create_dir_all(root.join("a")).unwrap();
+    cube_dds_file(
+        &root.join("a"),
+        "sky_e.dds",
+        (16, 16),
+        engine::dds::ResolvedHeader::Legacy,
+    );
+    let mut m = crate::support::opened_as_the_app(root, d.join("export"));
+    assert!(m.item("a/sky_e.dds").unwrap().kept_dds());
+    m.view.tile = tile;
+    m.expand("a/sky_e.dds");
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    assert_eq!(m.preview.encoded.shown().unwrap().result.faces, 6);
+    let gpu = GpuStatus {
+        renderer: true,
+        encoded: Some(sdc_gui::render::UploadPath::CpuDecoded("")),
+        ..GpuStatus::default()
+    };
+    let mut state = PreviewUi::default();
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1600.0, 900.0))
+        .build_ui_state(move |ui, m| draw(ui, m, &mut state, &gpu), m);
+    h.run();
+    h
+}
+
+/// Notes DT16, DT23: a cube DDS kept as it is draws a cross too, so it is a cube to every control of its picture.
+#[test]
+fn a_kept_cube_dds_is_a_cube_to_the_controls() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let d = tempfile::tempdir().unwrap();
+    let mut h = kept_cube(d.path(), true);
+    let d2 = tempfile::tempdir().unwrap();
+    let plain = kept_cube(d2.path(), false).state().view.zoom;
+    assert_eq!(h.state().view.zoom, plain, "one cross fills the pane");
+    assert!(h.state().view.tile, "the stored setting is left alone");
+    for name in ["Heatmap", "Tile 3×3"] {
+        let n = h.get_by_label(name);
+        assert!(n.accesskit_node().is_disabled(), "{name}");
+    }
+    h.get_by_label_contains("16×16 per face");
+    // The names on the cross go with their button.
+    let names = |h: &egui_kittest::Harness<'_, _>| {
+        let r = h.ctx.content_rect();
+        crate::support::painted_in(h, r).contains("+X east")
+    };
+    assert!(names(&h));
+    h.get_by_label("Face labels").click();
+    h.run();
+    assert!(!h.state().view.face_labels && !names(&h));
+}
+
+/// The settings open beside a very low picture: Source and Encoded are 72 px wide side by side. All of the source's
+/// face control lies in the Source pane, and still picks a face.
+#[test]
+fn the_face_selector_fits_a_narrow_low_pane() {
+    use eframe::egui;
+    use egui_kittest::kittest::Queryable;
+    use sdc_gui::ui::preview::{draw, GpuStatus, PreviewUi};
+    for ppp in [1.0, 1.5] {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("textures/a");
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["px", "nx", "py", "ny", "pz", "nz"] {
+            image::RgbImage::from_pixel(16, 16, image::Rgb([5, 6, 7]))
+                .save(dir.join(format!("chrome_e_{f}.png")))
+                .unwrap();
+        }
+        let mut m =
+            crate::support::opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+        let key = m
+            .items
+            .iter()
+            .find(|i| i.job.is_some())
+            .unwrap()
+            .key
+            .clone();
+        m.expand(&key);
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        let gpu = GpuStatus {
+            renderer: true,
+            source: true,
+            ..GpuStatus::default()
+        };
+        let mut state = PreviewUi::default();
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(egui::vec2(420.0, 250.0))
+            .with_pixels_per_point(ppp)
+            .build_ui_state(move |ui, m| draw(ui, m, &mut state, &gpu), m);
+        h.run();
+        h.get_by_label("Preview settings").click();
+        h.run();
+        let (source, encoded) = (
+            h.get_by_label("Source").rect(),
+            h.get_by_label("Encoded").rect(),
+        );
+        let step = encoded.left() - source.left();
+        assert!(
+            step < 90.0 && encoded.top() == source.top(),
+            "premise: narrow, side by side: {source:?} {encoded:?}"
+        );
+        // The pane: its title is 6 px in, and a 6 px gap parts the two. It is 72 px high at least.
+        let pane = egui::Rect::from_min_size(
+            egui::pos2(source.left() - 6.0, source.top() - 4.0),
+            egui::vec2(step - 6.0, 72.0),
+        );
+        let faces: Vec<_> = (h.query_all_by_label_contains("Source face"))
+            .map(|n| n.rect())
+            .collect();
+        assert!(!faces.is_empty());
+        for r in &faces {
+            assert!(
+                pane.expand(0.5).contains_rect(*r) && !r.intersects(source.shrink(1.0)),
+                "{ppp}: {r:?} in {pane:?}, clear of {source:?}"
+            );
+        }
+        h.get_by_label("Source face").click();
+        h.run();
+        h.get_by_label("+Y north").click();
+        h.run_steps(3);
+        assert_eq!(h.state().view.source_face, 2);
+    }
+}
+
+/// Note DT23: Tile 3×3 is off for a cube wherever it is offered. The key and the palette leave the setting as it is, so the
+/// texture opened next isn't tiled.
+#[test]
+fn tile_does_nothing_on_a_cube_from_the_key_or_the_palette() {
+    use eframe::egui::{Key, Modifiers};
+    use egui_kittest::kittest::Queryable;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    let dir = root.join("a");
+    std::fs::create_dir_all(&dir).unwrap();
+    cube_dds_file(
+        &dir,
+        "sky_e.dds",
+        (16, 16),
+        engine::dds::ResolvedHeader::Legacy,
+    );
+    image::RgbImage::from_pixel(16, 16, image::Rgb([5, 6, 7]))
+        .save(dir.join("wall.png"))
+        .unwrap();
+    let wait = std::time::Duration::from_secs(60);
+    let mut m = crate::support::opened_as_the_app(root, d.path().join("export"));
+    m.expand("a/sky_e.dds");
+    assert!(m.wait_idle(wait));
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1500.0, 900.0))
+        .build_ui_state(sdc_gui::ui::draw, m);
+    h.run();
+    h.key_press(Key::T);
+    h.run();
+    assert!(!h.state().view.tile, "T on a cube");
+    let palette = |h: &mut egui_kittest::Harness<'_, sdc_gui::model::AppModel>| {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+        h.run();
+        h.state_mut().nav.palette.as_mut().unwrap().query = "tile the picture".into();
+        h.run();
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        h.run();
+    };
+    palette(&mut h);
+    assert!(!h.state().view.tile, "the palette on a cube");
+    h.get_by_label_contains("not for cubes");
+    h.state_mut().nav.palette = None;
+    h.state_mut().expand("a/wall.png");
+    assert!(h.state_mut().wait_idle(wait));
+    h.run();
+    assert!(!h.state().view.tile);
+    h.key_press(Key::T);
+    h.run();
+    assert!(h.state().view.tile, "T on a texture");
+    palette(&mut h);
+    assert!(!h.state().view.tile, "the palette on a texture");
+}

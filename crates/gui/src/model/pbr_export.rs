@@ -512,6 +512,14 @@ pub(super) fn drop_blocks(m: &AppModel) {
 pub(super) const ON_SKIN_CARD: &str = " Fix it on the skin card.";
 
 fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
+    // Note RS5: alone, since the document it leaves is empty and says nothing about the sets.
+    if let Some(why) = m.sets_doc.as_ref().and_then(|d| d.error()) {
+        let why = why.trim_end();
+        let text =
+            format!("sdc-project.toml can't be used: {why}\nCorrect the file, then click Reload.");
+        // `sdc export` stops before it asks for blocks (`command::check`).
+        return vec![general(text, "")];
+    }
     let mut out = vec![];
     // Note HL: an export folder picked after the target mod, or a hand-edited `target_mod`, still overlaps it. `sdc export`
     // checks the folders it writes as they resolve on disk, before it reads one (`command::check`).
@@ -1213,7 +1221,7 @@ pub(super) fn dep_ok(
 pub(super) struct Ran<'a>(HashMap<String, &'a RowState>);
 
 impl<'a> Ran<'a> {
-    pub(super) fn new(rows: &'a [Row]) -> Self {
+    pub(super) fn new(rows: impl IntoIterator<Item = &'a Row>) -> Self {
         let mut all = HashMap::new();
         for r in rows {
             all.entry(folded_key(&r.job_key)).or_insert(&r.state);
@@ -1223,20 +1231,25 @@ impl<'a> Ran<'a> {
 }
 
 fn folded_key(key: &str) -> String {
-    #[cfg(feature = "test-hooks")]
-    KEY_FOLDS.with(|n| n.set(n.get() + 1));
+    key_look();
     key.to_ascii_lowercase()
+}
+
+/// Tests count it.
+pub(super) fn key_look() {
+    #[cfg(feature = "test-hooks")]
+    KEY_LOOKS.with(|n| n.set(n.get() + 1));
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static KEY_FOLDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static KEY_LOOKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Tests: the job keys folded on this thread so far.
+/// Tests: the job keys folded on this thread so far, and the rows of a dry run gone past.
 #[cfg(feature = "test-hooks")]
-pub fn key_folds() -> u64 {
-    KEY_FOLDS.with(std::cell::Cell::get)
+pub fn key_looks() -> u64 {
+    KEY_LOOKS.with(std::cell::Cell::get)
 }
 
 /// `dep_ok` with `exists` for the files on disk: a dry run counts those the run would make.

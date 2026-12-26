@@ -43,7 +43,7 @@ fn the_mip_is_clamped_to_what_was_previewed() {
 fn the_heatmap_is_black_where_equal_and_bright_where_different() {
     let src = Rgba32F::new(2, 1, [0.5, 0.5, 0.5, 1.0]);
     let dec = vec![[0.5, 0.5, 0.5, 1.0], [1.0, 0.5, 0.5, 1.0]];
-    let (w, h, px) = heatmap(&src, &dec, Channel::R, 0.1);
+    let (w, h, px) = heatmap(&src, &dec, engine::config::Format::Bc7, Channel::R, 0.1);
     assert_eq!((w, h), (2, 1));
     assert_eq!(&px[..3], &[0, 0, 0]);
     assert!(px[4] > 100 || px[5] > 100 || px[6] > 100);
@@ -104,6 +104,7 @@ fn preview_out(
     };
     sdc_gui::model::preview::PreviewOut {
         note: None,
+        subtype: None,
         result: PreviewResult {
             rdo_skipped: false,
             source: SourcePreview {
@@ -157,4 +158,149 @@ fn a_normal_length_that_could_not_be_measured_shows_a_dash() {
     };
     let r = readouts(&preview_out(0, vec![nan, nan]), 0);
     assert_eq!(find(&r, "Normal length error"), Some("—"));
+}
+
+/// Stepping to the smallest mips clamps the zoom at 64x; stepping back shows the picture as large as before.
+#[test]
+fn the_smallest_mips_and_back_keep_the_zoom() {
+    let size = |mip: usize| (2048u32 >> mip, 2048u32 >> mip);
+    let step = |v: &mut ViewState, to: usize| v.set_mip(to, size(v.mip), size(to));
+    let mut v = ViewState::default();
+    v.fit([500.0, 500.0], size(0));
+    let fitted = v.zoom;
+    // In one jump (the slider), and mip by mip (the keys).
+    step(&mut v, 11);
+    assert_eq!(v.zoom, 64.0, "premise: clamped");
+    step(&mut v, 0);
+    assert!((v.zoom - fitted).abs() < 1e-6, "{} vs {fitted}", v.zoom);
+    for to in (1..=11).chain((0..11).rev()) {
+        step(&mut v, to);
+    }
+    assert!((v.zoom - fitted).abs() < 1e-6, "{} vs {fitted}", v.zoom);
+    // The user's own zoom at the smallest mip is what counts from there on.
+    step(&mut v, 11);
+    v.zoom_at(0.5, [0.5, 0.5]);
+    step(&mut v, 10);
+    assert_eq!(v.zoom, 16.0);
+    // So is Fit, in a smaller pane.
+    step(&mut v, 11);
+    v.fit([32.0, 32.0], size(11));
+    step(&mut v, 10);
+    assert_eq!(v.zoom, 16.0);
+}
+
+/// The same through PageDown and PageUp's own path, on a chain that is not square.
+#[test]
+fn stepping_mips_with_the_keys_and_back_keeps_the_zoom() {
+    let mut out = preview_out(0, vec![]);
+    out.result.source.dims = (0..11)
+        .map(|i| (1024u32 >> i, (512u32 >> i).max(1)))
+        .collect();
+    out.result.levels = vec![vec![]; 11];
+    let mut m = sdc_gui::model::AppModel::new(
+        sdc_gui::settings::GuiSettings::default(),
+        None,
+        crate::support::session(),
+    );
+    m.preview.encoded = sdc_gui::model::preview::EncodedState::Done(std::sync::Arc::new(out));
+    m.view.fit([800.0, 800.0], (1024, 512));
+    let fitted = m.view.zoom;
+    for step in [1, -1] {
+        (0..10).for_each(|_| m.step_mip(step));
+    }
+    assert_eq!(m.view.mip, 0);
+    assert!((m.view.zoom - fitted).abs() < 1e-6, "{}", m.view.zoom);
+}
+
+/// The preview of a planned, encoded colour map as `app.rs` draws it with a renderer (whose pictures kittest leaves
+/// out), in a window of `size` points at `ppp` pixels per point.
+fn pane_harness(
+    d: &std::path::Path,
+    size: [f32; 2],
+    ppp: f32,
+) -> egui_kittest::Harness<'static, sdc_gui::model::AppModel> {
+    use sdc_gui::ui::preview::{draw, GpuStatus, PreviewUi};
+    let mut m = crate::support::opened(d);
+    m.expand("landscape/rock01.png");
+    m.encode_now();
+    assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+    let gpu = GpuStatus {
+        renderer: true,
+        source: true,
+        encoded: Some(sdc_gui::render::UploadPath::Bc),
+        ..GpuStatus::default()
+    };
+    let mut state = PreviewUi::default();
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::Vec2::from(size))
+        .with_pixels_per_point(ppp)
+        .build_ui_state(move |ui, m| draw(ui, m, &mut state, &gpu), m);
+    h.run();
+    h
+}
+
+/// The rects of the pictures drawn: Source, Encoded, then the lens in each.
+fn pictures<S>(h: &egui_kittest::Harness<'_, S>) -> Vec<eframe::egui::Rect> {
+    crate::support::shapes(h)
+        .iter()
+        .filter_map(|s| match s {
+            eframe::egui::Shape::Callback(c) => Some(c.rect),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 1:1 is one texel per screen pixel at any screen scale, with panes that start and end on a pixel, so no texel is
+/// drawn wider than another.
+#[test]
+fn one_to_one_is_one_texel_per_screen_pixel() {
+    use egui_kittest::kittest::Queryable;
+    for ppp in [1.0, 1.25, 1.5] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = pane_harness(d.path(), [903.0, 601.0], ppp);
+        h.get_by_label("1:1").click();
+        h.run();
+        let v = &h.state().view;
+        assert!((v.zoom * ppp - 1.0).abs() < 1e-6, "{ppp}: {}", v.zoom);
+        for r in pictures(&h) {
+            for edge in [r.min.x, r.min.y, r.max.x, r.max.y].map(|x| x * ppp) {
+                assert!((edge - edge.round()).abs() < 1e-2, "{ppp}: {r:?}");
+            }
+            let (_, scale) = v.uv_rect([r.width(), r.height()], (64, 64));
+            let texels = scale[0] * 64.0;
+            assert!((texels - r.width() * ppp).abs() < 1e-2, "{ppp}: {texels}");
+        }
+    }
+}
+
+/// egui cuts a picture's viewport to the window but not what is drawn in it, so a lens that hangs over the edge must
+/// hand over the part inside, or its circle is squashed.
+#[test]
+fn a_lens_over_the_windows_edge_stays_inside_the_window() {
+    for ppp in [1.0, 1.5] {
+        let d = tempfile::tempdir().unwrap();
+        // Under 760 pt the settings are a strip, and nothing else stands right of the Encoded pane.
+        let mut h = pane_harness(d.path(), [700.0, 500.0], ppp);
+        h.state_mut().view.lens = true;
+        let panes = pictures(&h);
+        let [_, encoded] = panes[..] else {
+            panic!("{panes:?}")
+        };
+        let window = h.ctx.content_rect();
+        assert!(window.right() - encoded.right() < 60.0, "premise: near it");
+        h.hover_at(encoded.right_center() - eframe::egui::vec2(8.0, 0.0));
+        h.run();
+        let all = pictures(&h);
+        assert_eq!(all.len(), 4, "a lens in each pane");
+        assert!(
+            (all[2].width() - LENS_PX).abs() < 0.1,
+            "the Source lens is whole"
+        );
+        for r in &all {
+            assert!(window.contains_rect(*r), "{ppp}: {r:?} in {window:?}");
+        }
+    }
 }
