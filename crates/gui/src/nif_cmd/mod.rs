@@ -2,7 +2,7 @@
 //! No egui and no `AppModel`: the hidden program runs them without a project.
 mod blocks;
 mod dump;
-pub mod export;
+mod export;
 mod files;
 pub mod npz;
 mod out;

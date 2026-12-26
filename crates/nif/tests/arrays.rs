@@ -18,7 +18,7 @@ fn all(b: &[u8]) -> Vec<(u32, Result<ShapeArrays, String>)> {
     let h = Header::parse(b).unwrap();
     let m = nif::model::read_model(b).unwrap();
     let g = nif::graph::read_graph(&h, b);
-    let of = |s: &nif::model::ShapeModel| (s.block, shape_arrays(&h, b, &m, &g, s.block));
+    let of = |s: &nif::model::ShapeModel| (s.block, shape_arrays(&h, b, &m, &g, s.block, 1 << 26));
     m.shapes.iter().map(of).collect()
 }
 
@@ -280,4 +280,128 @@ fn what_is_no_mesh_is_named() {
     n.block("NiTriStrips", scenes::shape(83, -1, -1, -1).1);
     let e = one(&n.bytes(), 0).unwrap_err();
     assert!(e.contains("made of strips"), "{e}");
+}
+
+/// Where field `name` of a block is in the file, and its elements.
+fn at(b: &[u8], block: usize, name: &str) -> (usize, Vec<usize>) {
+    let h = Header::parse(b).unwrap();
+    let fields = nif::schema::read(&h, b, block, usize::MAX).unwrap();
+    let f = fields.iter().find(|f| f.name == name).unwrap();
+    let start = h.offsets[block];
+    let items = match &f.value {
+        nif::schema::Value::Array { items, .. } => items.iter().map(|i| start + i.at).collect(),
+        _ => vec![],
+    };
+    (start + f.at, items)
+}
+
+fn block_of(b: &[u8], kind: &[u8]) -> usize {
+    let h = Header::parse(b).unwrap();
+    (0..h.sizes.len()).find(|i| h.kind(*i) == kind).unwrap()
+}
+
+/// `b` with another body for `block`.
+fn with_body(b: &[u8], block: usize, body: Vec<u8>) -> Vec<u8> {
+    let mut doc = nif::write::NifDoc::open(b).unwrap();
+    doc.set_block(block as u32, body);
+    doc.bytes()
+}
+
+fn own(b: &[u8], block: usize) -> Vec<u8> {
+    let h = Header::parse(b).unwrap();
+    b[h.offsets[block]..][..h.sizes[block] as usize].to_vec()
+}
+
+#[test]
+fn skin_matrices_are_rotation_scale_and_place() {
+    let mut b = fixture("TestNifFile_Skinned_SE.nif");
+    let before = one(&b, 3).unwrap().skin.unwrap();
+    let data = block_of(&b, b"NiSkinData");
+    let bone = at(&b, data, "Bone List").1[1];
+    let skin = Header::parse(&b).unwrap().offsets[data];
+    // Rotation, translation, scale.
+    let put = |b: &mut Vec<u8>, at: usize, from: f32| {
+        for i in 0..12 {
+            b[at + 4 * i..][..4].copy_from_slice(&(from + i as f32).to_le_bytes());
+        }
+        b[at + 48..][..4].copy_from_slice(&2f32.to_le_bytes());
+    };
+    put(&mut b, bone, 1.0);
+    put(&mut b, skin, 21.0);
+    let want = |f: f32| {
+        let row = |i: f32| {
+            let r = f + 3.0 * i;
+            [2.0 * r, 2.0 * (r + 1.0), 2.0 * (r + 2.0), f + 9.0 + i]
+        };
+        [row(0.0), row(1.0), row(2.0), [0.0, 0.0, 0.0, 1.0]]
+    };
+    let s = one(&b, 3).unwrap().skin.unwrap();
+    assert_eq!(s.skin2bone, [before.skin2bone[0], want(1.0)]);
+    assert_eq!(s.root2skin, want(21.0));
+    assert_eq!(s.weights, before.weights);
+}
+
+#[test]
+fn a_skin_that_counts_two_ways_is_an_error() {
+    let b = fixture("TestNifFile_Skinned_SE.nif");
+    let data = block_of(&b, b"NiSkinData");
+    let start = Header::parse(&b).unwrap().offsets[data];
+    let (list, bones) = at(&b, data, "Bone List");
+    let mut body = own(&b, data);
+    body.truncate(bones[1] - start);
+    let count = at(&b, data, "Num Bones").0 - start;
+    body[count..count + 4].copy_from_slice(&1u32.to_le_bytes());
+    assert!(list > start);
+    let e = one(&with_body(&b, data, body), 3).unwrap_err();
+    assert!(e.contains("count different bones"), "{e}");
+}
+
+/// Two partitions, of body parts 32 and 34, and a triangle that is left out of the first.
+#[test]
+fn each_triangle_has_the_part_of_its_partition() {
+    let b = fixture("TestNifFile_Skinned_SE.nif");
+    let skin = block_of(&b, b"NiSkinPartition");
+    let start = Header::parse(&b).unwrap().offsets[skin];
+    let first = at(&b, skin, "Partitions").1[0] - start;
+    let mut body = own(&b, skin);
+    let again = body[first..].to_vec();
+    body.extend(&again);
+    body[..4].copy_from_slice(&2u32.to_le_bytes());
+    let mut b = with_body(&b, skin, body);
+    let dismember = block_of(&b, b"BSDismemberSkinInstance");
+    let mut body = own(&b, dismember);
+    let count = body.len() - 8;
+    body[count..count + 4].copy_from_slice(&2u32.to_le_bytes());
+    body.extend([1, 1, 34, 0]);
+    b = with_body(&b, dismember, body);
+    let a = one(&b, 3).unwrap();
+    assert_eq!(a.part, [vec![32; 68], vec![34; 68]].concat());
+    let start = Header::parse(&b).unwrap().offsets[skin];
+    let second = at(&b, skin, "Partitions").1[1];
+    // `Triangles Copy` ends a partition.
+    let copy = second - 68 * 6;
+    assert!(copy > start);
+    b[copy..copy + 2].copy_from_slice(&[0xFF, 0xFF]);
+    let a = one(&b, 3).unwrap();
+    assert_eq!(a.part, [vec![32; 67], vec![34; 68]].concat());
+    assert_eq!(a.triangles.len(), 135);
+}
+
+/// The weights are in the partition alone, which counts vertices its own way.
+#[test]
+fn an_le_skin_without_weights_is_an_error() {
+    let b = fixture("optimize_input_LE.nif");
+    let data = block_of(&b, b"NiSkinData");
+    let start = Header::parse(&b).unwrap().offsets[data];
+    let bones = at(&b, data, "Bone List").1;
+    let has = at(&b, data, "Has Vertex Weights").0 - start;
+    let old = own(&b, data);
+    // Transform, sphere and count of each bone.
+    let mut body = old[..bones[0] - start].to_vec();
+    for at in &bones {
+        body.extend(&old[at - start..][..70]);
+    }
+    body[has] = 0;
+    let e = one(&with_body(&b, data, body), 3).unwrap_err();
+    assert!(e.contains("no weights"), "{e}");
 }

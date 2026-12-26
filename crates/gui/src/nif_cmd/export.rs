@@ -9,12 +9,12 @@ use super::{guarded, Lookup, Tally};
 use engine::api::CancelToken;
 use nif::arrays::{shape_arrays, Mat4, ShapeArrays};
 use nif::edit::vertex::{self, Channel, Eye, VertexError};
-use nif::graph::{place, read_graph, NodeGraph};
+use nif::graph::{is_node, place, read_graph, NodeGraph};
 use nif::header::Header;
-use nif::model::{read_model, NifModel};
+use nif::model::{read_model, NifModel, ShapeModel};
 use nif::net::read_net;
 use nif::shape_head::ShapeKind;
-use nif::text::lossy;
+use nif::text::{label, lossy, LABEL_CAP};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -52,7 +52,7 @@ pub fn export(
         let done = guarded(|| {
             let dest = out.join(&file.rel);
             let kept = kept(&out, &dest, to.overwrite)?;
-            let (bytes, shapes, skipped) = arrays(&file.read()?)?;
+            let (bytes, shapes, skipped) = arrays(&file.read()?, npz::MOST)?;
             Ok(Row::Export {
                 path: path.clone(),
                 out: to.out.join(&file.rel).display().to_string(),
@@ -76,6 +76,10 @@ fn keys(m: &NifModel) -> Result<Vec<(u32, String)>, String> {
     let mesh = |k| !matches!(k, NiParticleSystem | BSStripParticleSystem);
     let shapes = m.shapes.iter().filter(|s| mesh(s.kind));
     let name = |n: Option<&str>| n.unwrap_or_default().replace(['\\', '\0'], "/");
+    let long = |s: &&ShapeModel| s.name.as_ref().is_some_and(|n| n.len() > LABEL_CAP);
+    if let Some(s) = shapes.clone().find(long) {
+        return Err(format!("block {}: its name is too long", s.block));
+    }
     let shapes: Vec<(u32, String)> = shapes.map(|s| (s.block, name(s.name.as_deref()))).collect();
     let mut count: HashMap<&str, usize> = HashMap::new();
     for (_, n) in &shapes {
@@ -119,16 +123,21 @@ fn matrices(name: String, v: &[Mat4]) -> Array {
 
 type Exported = (Vec<u8>, Vec<ExportShape>, Vec<String>);
 
-/// The npz of a NIF, what is in it, and which shapes aren't and why.
-fn arrays(b: &[u8]) -> Result<Exported, String> {
+/// The npz of a NIF, what is in it, and which shapes and nodes aren't and why. A shape that would bring the values of
+/// all over `room` is left out: a small file can name one skin many times.
+fn arrays(b: &[u8], mut room: usize) -> Result<Exported, String> {
     let h = Header::parse(b).map_err(|e| e.to_string())?;
     let m = read_model(b).map_err(|e| e.to_string())?;
     let g = read_graph(&h, b);
-    let (mut all, mut shapes, mut skipped) = (vec![], vec![], vec![]);
+    let (mut all, mut shapes, mut skipped) = (vec![], vec![], unread(&h, &m, &g));
     for (block, name) in keys(&m)? {
-        match shape_arrays(&h, b, &m, &g, block) {
+        match shape_arrays(&h, b, &m, &g, block, room) {
             Err(why) => skipped.push(format!("{name}: {why}")),
+            Ok(a) if a.values() > room => skipped.push(format!(
+                "{name}: too many values for one npz with the others"
+            )),
             Ok(a) => {
+                room -= a.values();
                 shapes.push(ExportShape {
                     block,
                     vertices: a.positions.len(),
@@ -149,9 +158,25 @@ fn arrays(b: &[u8]) -> Result<Exported, String> {
         ints("blocks".into(), &[blocks.len()], blocks),
     ];
     out.extend(all);
-    out.extend(nodes(&h, b, &g));
+    out.extend(nodes(&h, b, &g)?);
     out.push(text("source".into(), hash(b)));
     Ok((npz::write(&out)?, shapes, skipped))
+}
+
+/// The shapes and nodes that the readers left out.
+fn unread(h: &Header, m: &NifModel, g: &NodeGraph) -> Vec<String> {
+    let known: HashSet<u32> = m.shapes.iter().map(|s| s.block).collect();
+    let say = |i: usize| {
+        let (kind, n) = (h.kind(i), i as u32);
+        if ShapeKind::from_name(kind).is_some() && !known.contains(&n) {
+            return Some(format!("block {i}: a shape that can't be read"));
+        }
+        let lost = is_node(kind) && !g.local.contains_key(&n);
+        lost.then(|| {
+            format!("block {i}: a node that can't be read; what is below it has a wrong place")
+        })
+    };
+    (0..h.sizes.len()).filter_map(say).collect()
 }
 
 /// An array the shape lacks is left out.
@@ -194,14 +219,18 @@ fn of_shape(name: &str, a: ShapeArrays) -> Vec<Array> {
 }
 
 /// Every node in block order.
-fn nodes(h: &Header, b: &[u8], g: &NodeGraph) -> [Array; 3] {
+fn nodes(h: &Header, b: &[u8], g: &NodeGraph) -> Result<[Array; 3], String> {
     let mut blocks: Vec<u32> = g.local.keys().copied().collect();
     blocks.sort_unstable();
     let name = |i: &u32| {
         let net = read_net(h, b, *i as usize).ok();
-        let name = net.and_then(|n| h.string(n.name)).map(lossy);
-        name.unwrap_or_default()
+        net.and_then(|n| h.string(n.name)).unwrap_or_default()
     };
+    // Many can have one long name.
+    if blocks.iter().any(|i| name(i).len() > LABEL_CAP) {
+        return Err("the name of a node is too long".into());
+    }
+    let names = blocks.iter().map(|i| lossy(name(i))).collect();
     let parent = |i: &u32| {
         let at = g.parent.get(i).and_then(|p| blocks.binary_search(p).ok());
         at.map_or(-1, |p| p as i32)
@@ -212,11 +241,11 @@ fn nodes(h: &Header, b: &[u8], g: &NodeGraph) -> [Array; 3] {
     };
     let worlds: Vec<Mat4> = blocks.iter().map(world).collect();
     let parents = blocks.iter().map(parent).collect();
-    [
-        texts("nodes".into(), blocks.iter().map(name).collect()),
+    Ok([
+        texts("nodes".into(), names),
         ints("nodeparents".into(), &[blocks.len()], parents),
         matrices("nodeworld".into(), &worlds),
-    ]
+    ])
 }
 
 fn hash(b: &[u8]) -> String {
@@ -244,10 +273,14 @@ pub(super) fn import(b: &[u8], m: &NifModel, npz: &[u8]) -> Result<(Vec<u8>, Vec
     let listed = RefCell::new(vec![]);
     let bad = |e: String| format!("the npz: {e}");
     // Nothing is unpacked yet.
-    npz::read(npz, &|n| {
-        listed.borrow_mut().push(n.to_string());
-        false
-    })
+    npz::read(
+        npz,
+        &|n| {
+            listed.borrow_mut().push(n.to_string());
+            false
+        },
+        0,
+    )
     .map_err(bad)?;
     let listed = listed.into_inner();
     let mut wanted: BTreeMap<u32, [bool; 2]> = BTreeMap::new();
@@ -259,14 +292,27 @@ pub(super) fn import(b: &[u8], m: &NifModel, npz: &[u8]) -> Result<(Vec<u8>, Vec
         let Some((block, _)) = keys.iter().find(|k| k.1 == key) else {
             let has: Vec<&str> = keys.iter().take(10).map(|k| &k.1[..]).collect();
             let has = has.join(", ");
+            let (n, key) = (label(n), label(key));
             return Err(format!("{n}: the mesh has no shape {key}; it has {has}"));
         };
         wanted.entry(*block).or_default()[kind] = true;
     }
     let mut notes = vec![];
     if listed.iter().any(|n| n == "source") {
-        let source = npz::read(npz, &|n| n == "source").map_err(bad)?;
+        let source = npz::read(npz, &|n| n == "source", 64).map_err(bad)?;
         if source.first().map(|a| &a.data) != Some(&Data::Text(vec![hash(b)])) {
+            let named = |b: &u32| {
+                m.shape(*b)
+                    .and_then(|s| s.name.as_deref())
+                    .unwrap_or_default()
+            };
+            let twice =
+                |k: &&(u32, String)| wanted.contains_key(&k.0) && named(&k.0).len() < k.1.len();
+            if let Some((_, key)) = keys.iter().find(twice) {
+                return Err(format!(
+                    "{key}: the NIF changed since the export, and its name doesn't say which shape this is"
+                ));
+            }
             notes.push("the NIF changed since the export, or the npz is of another file".into());
         }
     } else if wanted.is_empty() {
@@ -278,24 +324,23 @@ pub(super) fn import(b: &[u8], m: &NifModel, npz: &[u8]) -> Result<(Vec<u8>, Vec
         return Ok((b.to_vec(), notes));
     }
     let g = read_graph(&h, b);
-    let mut take = HashSet::new();
-    for (block, key) in &keys {
-        if let Some([c, eye]) = wanted.get(block) {
-            let kinds = [("v", true), ("c", *c), ("eye", *eye)];
-            let kinds = kinds.iter().filter(|k| k.1);
-            take.extend(kinds.map(|k| format!("{key}_{}", k.0)));
-        }
-    }
-    let arrays = npz::read(npz, &|n| take.contains(n)).map_err(bad)?;
-    let arrays: HashMap<&str, &Array> = arrays.iter().map(|a| (&a.name[..], a)).collect();
     let mut values: HashMap<(u32, usize), Values> = HashMap::new();
     let mut changed = vec![];
+    let mut room = npz::MOST;
     for (block, kinds) in wanted {
         let Some((_, key)) = keys.iter().find(|k| k.0 == block) else {
             continue;
         };
-        let has = shape_arrays(&h, b, m, &g, block).map_err(|e| format!("{key}: {e}"))?;
+        let has = shape_arrays(&h, b, m, &g, block, room).map_err(|e| format!("{key}: {e}"))?;
         let n = has.positions.len();
+        // What stays in memory of it.
+        room = room.saturating_sub(4 * n);
+        // One shape's arrays at a time; a vertex takes 8 bytes or more of the NIF and gives 4 values at most.
+        let names = [("v", true), ("c", kinds[0]), ("eye", kinds[1])];
+        let names = names.iter().filter(|k| k.1);
+        let take: HashSet<String> = names.map(|k| format!("{key}_{}", k.0)).collect();
+        let arrays = npz::read(npz, &|n| take.contains(n), b.len()).map_err(bad)?;
+        let arrays: HashMap<&str, &Array> = arrays.iter().map(|a| (&a.name[..], a)).collect();
         let one = |kind: &str, shape: &[usize]| -> Result<Vec<f32>, String> {
             let name = format!("{key}_{kind}");
             let a = arrays.get(&name[..]).ok_or_else(|| {
@@ -374,6 +419,24 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    /// Shapes can share a skin, so what they have together is limited.
+    #[test]
+    fn a_shape_too_many_is_named() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../nif/tests/fixtures/");
+        let b = std::fs::read(format!("{dir}TestNifFile_Skinned_SE.nif")).unwrap();
+        let of = |room| arrays(&b, room).map(|a| (a.1.len(), a.2));
+        let (all, none) = of(npz::MOST).unwrap();
+        assert!((all, none.len()) == (2, 0));
+        // One has 136 vertices with 14 values, 2 weights, 68 triangles with 4, and more for bones and the texture.
+        let (one, left) = of(4500).unwrap();
+        assert!(
+            one == 1 && left[0].starts_with("cylinder_2: too many"),
+            "{left:?}"
+        );
+        assert!(of(200).unwrap_err().contains("bones are too many"));
+        assert!(of(1000).unwrap_err().contains("too many values"));
+    }
+
     /// Every mesh below `SDC_MESHES` goes out and comes back as it was; an LE mesh and one without a shape that can be
     /// exported are told.
     #[test]
@@ -390,7 +453,7 @@ mod tests {
         let slow = Mutex::new((0u128, String::new()));
         let one = |p: &PathBuf| -> Result<(), String> {
             let (b, at) = (std::fs::read(p).unwrap(), std::time::Instant::now());
-            let (npz, _, skipped) = arrays(&b)?;
+            let (npz, _, skipped) = arrays(&b, npz::MOST)?;
             let m = read_model(&b).map_err(|e| e.to_string())?;
             let (back, _) = import(&b, &m, &npz)?;
             let took = (at.elapsed().as_millis(), p.display().to_string());
@@ -404,7 +467,7 @@ mod tests {
                     *n.borrow_mut() += usize::from(x.ends_with(end));
                     false
                 };
-                npz::read(&npz, &see).unwrap();
+                npz::read(&npz, &see, 0).unwrap();
                 n.into_inner()
             };
             let add = [1, count("_c"), count("_eye"), npz.len()];

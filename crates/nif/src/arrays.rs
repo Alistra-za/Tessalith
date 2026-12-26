@@ -12,9 +12,6 @@ use crate::text::lossy;
 /// Row by row: `p' = m[..3][..3] · p + m[..3][3]`.
 pub type Mat4 = [[f32; 4]; 4];
 
-/// Dense weights of one shape at most: a small file can name many bones and many vertices.
-const MOST_WEIGHTS: usize = 64 << 20;
-
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SkinArrays {
     /// Their names, in the order of the weights' columns. A name can be there twice.
@@ -46,6 +43,26 @@ pub struct ShapeArrays {
     pub world: Mat4,
     /// The path in its first texture slot, as stored; empty without one.
     pub diffuse: String,
+}
+
+impl ShapeArrays {
+    /// How many values it holds, a letter of a text as one.
+    pub fn values(&self) -> usize {
+        let skin = self.skin.as_ref().map_or(0, |s| {
+            let wide = s.bones.iter().map(String::len).max().unwrap_or(0);
+            s.weights.len() + (wide + 16) * s.bones.len()
+        });
+        let four = self.colors.len() * 4 + self.uvs.len() * 2 + self.eye.len();
+        let three = [
+            &self.positions,
+            &self.normals,
+            &self.tangents,
+            &self.bitangents,
+        ];
+        let three = three.iter().map(|v| v.len() * 3).sum::<usize>();
+        let part = self.triangles.len() * 3 + self.part.len();
+        skin + four + three + part + self.diffuse.len()
+    }
 }
 
 fn field<'a>(nodes: &'a [Node], name: &str) -> Option<&'a Node> {
@@ -117,13 +134,15 @@ fn transform(b: &[u8]) -> Result<Mat4, String> {
     Ok(whole(&[row(0), row(1), row(2)]))
 }
 
-/// The arrays of shape block `shape`. The error completes "shape X ...".
+/// The arrays of shape block `shape`. The error completes "shape X ..."; it is one when the weights and the names of the
+/// bones are more than `room` values: a small file can name many bones and many vertices.
 pub fn shape_arrays(
     h: &Header,
     b: &[u8],
     m: &NifModel,
     g: &NodeGraph,
     shape: u32,
+    room: usize,
 ) -> Result<ShapeArrays, String> {
     let model = m.shape(shape).ok_or("isn't a shape")?;
     use ShapeKind::*;
@@ -132,9 +151,9 @@ pub fn shape_arrays(
         NiParticleSystem | BSStripParticleSystem => return Err("is a particle system".into()),
         // By the type, not by the version of the file: SE files hold old shapes too.
         BSTriShape | BSSubIndexTriShape | BSDynamicTriShape | BSMeshLODTriShape => {
-            new_shape(h, b, shape)
+            new_shape(h, b, shape, room)
         }
-        NiTriShape | BSLODTriShape | BSSegmentedTriShape => old_shape(h, b, shape),
+        NiTriShape | BSLODTriShape | BSSegmentedTriShape => old_shape(h, b, shape, room),
     }
     .map_err(|e| format!("can't be read: {e}"))?;
     if out.positions.is_empty() {
@@ -160,7 +179,7 @@ fn diffuse(h: &Header, b: &[u8], m: &NifModel, shader: Option<u32>) -> Option<St
     )
 }
 
-fn new_shape(h: &Header, b: &[u8], shape: u32) -> Result<ShapeArrays, String> {
+fn new_shape(h: &Header, b: &[u8], shape: u32, room: usize) -> Result<ShapeArrays, String> {
     let m = read_shape(h, b, shape as usize).map_err(|e| e.to_string())?;
     let s = Block::read(h, b, shape.into(), 0)?;
     let skin = int(&s.fields, "Skin").filter(|s| *s >= 0);
@@ -177,7 +196,10 @@ fn new_shape(h: &Header, b: &[u8], shape: u32) -> Result<ShapeArrays, String> {
                 (0..4).map(of).filter(|x| x.2 != 0.0)
             });
             let each = each.collect::<Vec<_>>();
-            (Some(skinned(h, &from, b, m.positions.len(), each)?), part)
+            (
+                Some(skinned(h, &from, b, m.positions.len(), each, room)?),
+                part,
+            )
         }
     };
     let share = |c: &[u8; 4]| c.map(|v| f32::from(v) / 255.0);
@@ -196,7 +218,7 @@ fn new_shape(h: &Header, b: &[u8], shape: u32) -> Result<ShapeArrays, String> {
     })
 }
 
-fn old_shape(h: &Header, b: &[u8], shape: u32) -> Result<ShapeArrays, String> {
+fn old_shape(h: &Header, b: &[u8], shape: u32, room: usize) -> Result<ShapeArrays, String> {
     let s = Block::read(h, b, shape.into(), 0)?;
     let data = int(&s.fields, "Data").filter(|d| *d >= 0);
     let d = Block::read(h, b, data.ok_or("it has no data")?, 0)?;
@@ -221,7 +243,10 @@ fn old_shape(h: &Header, b: &[u8], shape: u32) -> Result<ShapeArrays, String> {
                     each.push((usize::from(v), bone, f32::from_le_bytes(*w)));
                 }
             }
-            Some(skinned(h, &from, b, n, each)?)
+            if each.is_empty() {
+                return Err("its skin data has no weights".into());
+            }
+            Some(skinned(h, &from, b, n, each, room)?)
         }
     };
     let out = ShapeArrays {
@@ -255,16 +280,18 @@ fn skinned(
     b: &[u8],
     vertices: usize,
     each: Vec<(usize, usize, f32)>,
+    room: usize,
 ) -> Result<SkinArrays, String> {
     let named = s.raw(field(&s.fields, "Bones")).as_chunks().0.iter();
     let named = named.map(|x| i32::from_le_bytes(*x));
     let name = |block: i32| {
         let net = crate::net::read_net(h, b, usize::try_from(block).ok()?).ok()?;
-        h.string(net.name).map(lossy)
+        h.string(net.name)
     };
-    let bones: Vec<String> = named.map(|n| name(n).unwrap_or_default()).collect();
+    let bones: Vec<&[u8]> = named.map(|n| name(n).unwrap_or_default()).collect();
     let n = bones.len();
-    if vertices * n > MOST_WEIGHTS {
+    let wide = bones.iter().map(|b| b.len()).max().unwrap_or(0);
+    if (vertices + wide) * n > room {
         return Err(format!("{vertices} vertices with {n} bones are too many"));
     }
     let mut weights = vec![0.0; vertices * n];
@@ -283,7 +310,7 @@ fn skinned(
         return Err("its skin and the data of it count different bones".into());
     }
     Ok(SkinArrays {
-        bones,
+        bones: bones.into_iter().map(lossy).collect(),
         weights,
         skin2bone,
         root2skin: transform(d.bytes)?,
