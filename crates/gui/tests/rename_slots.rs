@@ -1255,3 +1255,53 @@ fn a_rename_asks_when_another_window_saved_settings_under_the_old_name() {
         }
     }
 }
+
+/// While the changed `sdc-project.toml` can't be read, nobody can say whether it has settings under the old name: the save
+/// writes nothing and says why, and the next one asks. Catches a file that can't be read taken for one without them.
+#[test]
+fn a_rename_is_not_saved_beside_a_sets_file_that_cannot_be_read() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for held in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        m.save().unwrap();
+        let root = m.root.clone().unwrap();
+        let [toml, sets] = ["sdc.toml", "sdc-project.toml"].map(|f| root.join(f));
+        let before = std::fs::read(&toml).unwrap();
+        assert!(rename_inputs(
+            &mut m,
+            &[("landscape/rock01.png", "landscape/x.png")]
+        ));
+        let mut other = sdc_gui::sets_doc::SetsDoc::open(&root);
+        other.set_value(SET, "specular_level", Some(json!(0.5)));
+        other.save(false).unwrap();
+        let theirs = std::fs::read(&sets).unwrap();
+        // Held by a sync tool, or half of a save.
+        let lock = held.then(|| {
+            let mut o = std::fs::File::options();
+            o.read(true).share_mode(0).open(&sets).unwrap()
+        });
+        if !held {
+            std::fs::write(&sets, "[[sets]\n").unwrap();
+        }
+        assert!(m.save().is_err(), "held {held}: saved unseen");
+        let Some(Dialog::Error(why)) = &m.dialog else {
+            panic!("held {held}: {:?}", m.dialog);
+        };
+        assert!(why.contains("sdc-project.toml"), "{why}");
+        assert_eq!(
+            std::fs::read(&toml).unwrap(),
+            before,
+            "held {held}: written"
+        );
+        assert!(m.unsaved(), "held {held}: the rename stays");
+        drop(lock);
+        if !held {
+            std::fs::write(&sets, &theirs).unwrap();
+        }
+        m.dialog = None;
+        assert!(m.save().is_err());
+        assert_eq!(m.dialog, Some(Dialog::RenameConflict), "held {held}");
+        assert_eq!(std::fs::read(&toml).unwrap(), before, "held {held}");
+    }
+}

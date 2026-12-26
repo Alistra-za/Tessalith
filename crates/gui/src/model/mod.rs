@@ -8211,7 +8211,9 @@ impl AppModel {
     /// Raise the dialog for a failed save of `kind`; the error text names the file.
     fn save_failed(&mut self, kind: DocKind, e: &SaveError) {
         self.dialog = Some(match e {
-            SaveError::ChangedOnDisk if self.rename_unsaved() => Dialog::RenameConflict,
+            SaveError::ChangedOnDisk if self.rename_unsaved().unwrap_or(true) => {
+                Dialog::RenameConflict
+            }
             SaveError::ChangedOnDisk => Dialog::ExternalChange(kind),
             // Note FC10 (item 27): a Problems row with `Clear read-only flag`, not a dead-end dialog.
             SaveError::ReadOnlyFlag => {
@@ -8496,30 +8498,41 @@ impl AppModel {
     /// `sdc.toml`, and the ids that go with them in `sdc-project.toml`.
     // shortcut: a change of the one beside any change of the sets counts, made by a rename or not; compare the ids if the
     // question for both files comes up too often.
-    fn rename_unsaved(&self) -> bool {
-        self.project.as_ref().is_some_and(ProjectDoc::names_unsaved)
-            && (self.sets_doc.as_ref()).is_some_and(|s| s.sets_unsaved() || self.old_ids_on_disk(s))
+    fn rename_unsaved(&self) -> Result<bool, SaveError> {
+        let (Some(p), Some(s)) = (self.project.as_ref(), self.sets_doc.as_ref()) else {
+            return Ok(false);
+        };
+        if !p.names_unsaved() {
+            return Ok(false);
+        }
+        if s.sets_unsaved() {
+            return Ok(true);
+        }
+        self.old_ids_on_disk(s)
     }
 
     /// Whether another program has put into `sdc-project.toml` what names a set by an id that an unsaved rename takes from
     /// it, also where the new id has an entry and what is there couldn't follow. The rename itself changed nothing in `s`
-    /// then, since the set had nothing there.
+    /// then, since the set had nothing there. An error says why the file can't be read: then nobody knows.
     // shortcut: a rename that is no Undo step any more (a crash restore, or one kept over a reload of the sets alone) isn't
     // seen; find its sets from the two `[inputs]` tables if that ever loses settings.
-    fn old_ids_on_disk(&self, s: &crate::sets_doc::SetsDoc) -> bool {
+    fn old_ids_on_disk(&self, s: &crate::sets_doc::SetsDoc) -> Result<bool, SaveError> {
         let Some(root) = self.root.as_ref().filter(|_| s.changed_on_disk()) else {
-            return false;
+            return Ok(false);
         };
         let ids = self.ids_renamed_since_save();
         if ids.is_empty() {
-            return false;
+            return Ok(false);
         }
         let mut disk = crate::sets_doc::SetsDoc::open(root);
+        if let Some(why) = disk.error() {
+            return Err(SaveError::Io(why.into()));
+        }
         let was = disk.text();
         // To names no set can have, so each move of something shows.
         let away = |(n, id)| (id, format!("<{n}>"));
         disk.retarget_autos(&ids.into_iter().enumerate().map(away).collect::<Vec<_>>());
-        disk.text() != was
+        Ok(disk.text() != was)
     }
 
     /// The ids of the sets that have another one now than under the names `sdc.toml` was saved with; none where no step
@@ -8575,7 +8588,10 @@ impl AppModel {
             // `sdc.toml` is written first, so it stops the save itself.
             false => s.write_off()?,
         };
-        self.rename_unsaved().then_some(e)
+        match self.rename_unsaved() {
+            Ok(unsaved) => unsaved.then_some(e),
+            Err(why) => Some(why),
+        }
     }
 
     /// Save pending edits to `sdc.toml`, then persist any pending sets text, including an automatic listing.
