@@ -41,17 +41,36 @@ fn unset(path: &str) -> Value {
     }
 }
 
+/// Adds the path of each leaf of `base` that `now` has nothing for; `at` leads to them. The section asks on every frame, so
+/// a path is written out only for those.
+fn unstored<'a>(
+    base: &'a Value,
+    now: Option<&Value>,
+    at: &mut Vec<&'a str>,
+    out: &mut Vec<String>,
+) {
+    match (base, now) {
+        (Value::Object(m), _) => {
+            for (k, v) in m {
+                at.push(k);
+                unstored(v, now.and_then(|n| n.get(k)), at, out);
+                at.pop();
+            }
+        }
+        (Value::Null, _) | (_, Some(_)) => {}
+        (_, None) => out.push(at.join(".")),
+    }
+}
+
 pub fn inspector_rows(job: &ResolvedJob, registry: &PresetRegistry) -> Vec<InspectorRow> {
     let now = shown(&job.profile);
     let base = shown(&registry.base_profile(job.profile.target, job.profile.subtype));
     let mut paths = vec![];
     leaf_paths(&now, "", &mut paths);
     // The profile doesn't store some defaults, which differ where the base has another value.
-    let mut of_base = vec![];
-    leaf_paths(&base, "", &mut of_base);
-    of_base.retain(|field| at(&now, field).is_none());
-    if !of_base.is_empty() {
-        paths.append(&mut of_base);
+    let stored = paths.len();
+    unstored(&base, Some(&now), &mut vec![], &mut paths);
+    if paths.len() > stored {
         paths.sort_unstable();
     }
     paths
