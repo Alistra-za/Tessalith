@@ -145,23 +145,37 @@ fn undecided_card(
 }
 
 /// Note FI3: re-encode the selection's skipped DDS files (the S6 `reencode` selector, a plan-time field, so not a
-/// `FIELDS` row). Files another input already writes are left out, with their names on hover.
+/// `FIELDS` row). Files another input already writes, or whose entry takes no edit, are left out, named on hover.
 fn reencode_row(
     ui: &mut egui::Ui,
     model: &AppModel,
-    split: &(Vec<String>, Vec<String>),
+    split: &(Vec<String>, Vec<String>, Vec<String>),
     acts: &mut Vec<Act>,
 ) {
-    let (ok, blocked) = split;
-    let (k, j) = (ok.len(), blocked.len());
+    let (ok, blocked, refused) = split;
+    let (k, j) = (ok.len(), blocked.len() + refused.len());
     if k == 0 && j == 0 {
         return;
     }
     let read_only = model.toml_read_only_reason();
-    let left_out = format!("{j} left out: another file already writes them");
+    let (left_out, names) = if refused.is_empty() {
+        let text = format!("{j} left out: another file already writes them");
+        (text, blocked.join("\n"))
+    } else {
+        let twins = blocked
+            .iter()
+            .map(|b| format!("{b}: another file already writes it"));
+        let lines: Vec<_> = twins.chain(refused.iter().cloned()).collect();
+        (format!("{j} left out"), lines.join("\n"))
+    };
     ui.horizontal(|ui| {
         let (text, off) = if k == 0 {
-            ("Re-encode DDS files".to_string(), Some(left_out.clone()))
+            let why = if refused.is_empty() {
+                left_out.clone()
+            } else {
+                names.clone()
+            };
+            ("Re-encode DDS files".to_string(), Some(why))
         } else {
             let s = if k == 1 { "" } else { "s" };
             (format!("Re-encode {k} DDS file{s}"), read_only)
@@ -176,8 +190,7 @@ fn reencode_row(
             acts.push(Act::Reencode(ok.clone()));
         }
         if k > 0 && j > 0 {
-            ui.weak(format!("({left_out})"))
-                .on_hover_text(blocked.join("\n"));
+            ui.weak(format!("({left_out})")).on_hover_text(names);
         }
     });
 }

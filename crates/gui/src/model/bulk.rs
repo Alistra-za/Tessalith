@@ -112,8 +112,8 @@ pub struct BulkView {
     pub rows: Vec<BulkField>,
     /// The kind chips over the selected sets (empty with fewer than two).
     pub chips: Vec<KindChip>,
-    /// `reencode_split(keys)`: the DDS files the Re-encode button can take, and the names of the blocked ones.
-    pub reencode: (Vec<String>, Vec<String>),
+    /// `reencode_split(keys)`: the DDS files the Re-encode button can take, and the two kinds it leaves out.
+    pub reencode: (Vec<String>, Vec<String>, Vec<String>),
     /// `type_card_split`: the selected textures the type card asks about, and the count of typed ones beside them.
     pub undecided: (Vec<String>, usize),
     /// The types every one of those textures is offered (`complex_grass` depends on the texture, so each is asked),

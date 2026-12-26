@@ -289,6 +289,38 @@ fn bulk_reencode_takes_one_of_two_dds_files_with_one_output() {
     );
 }
 
+/// Note FI3: a DDS file whose entry in `sdc.toml` can't be edited takes no output from its twin, and says its own reason.
+#[test]
+fn bulk_reencode_passes_over_a_dds_that_cannot_be_edited() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |r| {
+        bc1_dds(&r.join("iron.dds"));
+        bc1_dds(&r.join("iron_basecolor.dds"));
+        std::fs::write(
+            r.join("sdc.toml"),
+            "schema_version = 1\n[files]\n\"iron.dds\" = \"bad\"\n",
+        )
+        .unwrap();
+    });
+    m.click_item("iron.dds", false, false);
+    m.click_item("iron_basecolor.dds", true, false);
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("Re-encode 1 DDS file").click();
+    idle(&mut h);
+    let t = toml(h.state());
+    assert!(
+        t.contains("[files.\"iron_basecolor.dds\"]\nreencode = true"),
+        "{t}"
+    );
+    assert!(t.contains("\"iron.dds\" = \"bad\""), "{t}");
+    // Alone, it is off with that reason, not with another file's.
+    h.state_mut().click_item("iron_basecolor.dds", true, false);
+    h.state_mut().click_item("a.dds", true, false);
+    h.run();
+    hover_shows(&mut h, "(1 left out)", "iron.dds: ");
+}
+
 /// Ledger (Task 3 deferred): the bulk row is off while `sdc.toml` is read-only, and says why.
 #[test]
 fn bulk_reencode_is_off_when_read_only() {

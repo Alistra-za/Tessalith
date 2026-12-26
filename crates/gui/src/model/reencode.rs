@@ -128,15 +128,20 @@ impl AppModel {
             .map(|i| format!("{} already writes this file", i.name))
     }
 
-    /// The bulk panel's split of `keys`: the skipped DDS files it can re-encode, and the names of the blocked ones. Of
-    /// two with one output the first is taken: both would be IN-DUPLICATE.
-    pub fn reencode_split(&self, keys: &[String]) -> (Vec<String>, Vec<String>) {
+    /// The bulk panel's split of `keys`: the skipped DDS files it can re-encode, the names of those another file writes,
+    /// and those whose entry takes no edit, each with its reason. Of two with one output the first is taken: both would
+    /// be IN-DUPLICATE.
+    pub fn reencode_split(&self, keys: &[String]) -> (Vec<String>, Vec<String>, Vec<String>) {
         #[cfg(feature = "test-hooks")]
         SPLITS.set(SPLITS.get() + 1);
         let mut writers = self.writers();
-        let (mut ok, mut blocked) = (vec![], vec![]);
+        let (mut ok, mut blocked, mut refused) = (vec![], vec![], vec![]);
         for i in keys.iter().filter_map(|k| self.item(k)) {
             if !i.kept_dds() {
+                continue;
+            }
+            if let Some(why) = self.row_off(&i.key, REENCODE_FIELD) {
+                refused.push(format!("{}: {why}", i.name));
                 continue;
             }
             match blocker(&writers, i) {
@@ -149,7 +154,7 @@ impl AppModel {
                 }
             }
         }
-        (ok, blocked)
+        (ok, blocked, refused)
     }
 
     /// Output key → (item key, name) of every input with a job.
