@@ -1084,6 +1084,99 @@ fn the_narrowest_one_line_rows_leave_room_for_the_file_names() {
     );
 }
 
+/// The steel set, selected, with an Environment Map mask and a second diffuse: two members no slot row shows.
+fn steel_with_extras(dir: &Path) -> AppModel {
+    let files = [
+        "armor/steel.png",
+        "armor/steel_n.png",
+        "armor/steel_m.png",
+        "armor/worn.png",
+    ];
+    let toml = "[files.\"armor/steel_m.png\"]\nsubtype = \"envmask\"\n\
+                [files.\"armor/worn.png\"]\nsubtype = \"diffuse\"\n";
+    let mut m = textures_fixture(dir, &files, toml);
+    m.edit_docs("t", None, true, |_, s| {
+        s.add_member("armor/steel", "armor/worn.png")
+    });
+    idle(&mut m);
+    let v = sdc_gui::model::sets::set_views(&m)
+        .into_iter()
+        .find(|v| v.id == "armor/steel")
+        .expect("the steel set");
+    assert_eq!(v.members.len(), 4, "premise: {:?}", v.members);
+    m.select_set(&v.key);
+    m
+}
+
+/// Note RJ17: a member no slot row shows (the Environment Map mask, a second diffuse) has its Size and Format under the
+/// rows, a diffuse its Alpha too, and they write that texture. Catches a list of the packed members only, controls that
+/// write the slot row's texture, and a raw map or a shown member listed again.
+#[test]
+fn a_member_without_a_slot_row_has_its_controls_under_the_rows() {
+    const MASK: &str = "armor/steel_m.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness_at(steel_with_extras(d.path()), 1600.0);
+    let combos = |h: &Harness<'static, AppModel>, part: &str| -> Vec<String> {
+        h.query_all_by_role(Role::ComboBox)
+            .filter_map(|n| n.accesskit_node().label())
+            .filter(|l| l.contains(part))
+            .collect()
+    };
+    assert_eq!(
+        combos(&h, " size"),
+        [
+            "Diffuse size",
+            "Normal size",
+            "steel_m.png size",
+            "worn.png size"
+        ]
+    );
+    assert_eq!(
+        combos(&h, " format"),
+        [
+            "Diffuse format",
+            "Normal format",
+            "steel_m.png format",
+            "worn.png format"
+        ]
+    );
+    let alpha = combos(&h, " alpha type: ");
+    assert_eq!(alpha.len(), 2, "{alpha:?}");
+    assert!(alpha[1].starts_with("worn.png alpha type: "), "{alpha:?}");
+    h.state_mut()
+        .set_field(MASK, "resize_floor", serde_json::json!(16));
+    idle(h.state_mut());
+    h.run_steps(3);
+    assert_eq!(pick(&mut h, "steel_m.png size", "Half · 32×32"), 1);
+    assert_eq!(own(h.state(), MASK), Some(json!("half")));
+    assert_eq!(own(h.state(), "armor/steel.png"), None);
+    h.get_by_label("Reset steel_m.png size").click();
+    h.step();
+    idle(h.state_mut());
+    assert_eq!(own(h.state(), MASK), None);
+}
+
+/// Note RJ17: at every width those controls stay inside the centre, left of its scroll bar.
+#[test]
+fn the_controls_under_the_rows_fit_the_centre() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness_at(steel_with_extras(d.path()), 1600.0);
+    for w in [960.0, 1100.0, 1280.0, 1600.0] {
+        h.set_size(egui::vec2(w + 16.0, 1200.0));
+        h.run_steps(4);
+        let centre = sdc_gui::ui::centre_rect(&h.ctx)
+            .unwrap()
+            .intersect(h.ctx.content_rect());
+        for name in ["steel_m.png size", "steel_m.png format", "worn.png format"] {
+            let r = combo(&h, name).rect();
+            assert!(
+                r.min.x >= centre.min.x && r.max.x <= centre.max.x - 10.0,
+                "{w} px: {name} {r:?} in {centre:?}"
+            );
+        }
+    }
+}
+
 fn slot_alpha(h: &Harness<'static, AppModel>) -> egui::Rect {
     h.query_all_by_role(Role::ComboBox)
         .find(|n| {

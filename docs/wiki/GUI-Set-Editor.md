@@ -46,7 +46,7 @@ Remove the share or the own file, or drop the borrow. If a mesh or another mod u
 - Slot 7 holds the set's `_cnr` or `_f`. With both, the row turns red, lists each with a ✕ to take one out, and export warns "_cnr and _f both use slot 7", because PGPatcher has one slot 7. A `_g` and an `_sk` on slot 3 clash the same way.
 - An empty slot 3 reads **Emissive** in a PBR set and **Skin** in an Advanced Skin set; either kind can be dropped on it. <!-- D:NZ5 -->
 - Slot 8 of a PBR set reads **Subsurface / Coat diffuse**. A `_coat` in it reads **Coat colour + strength**. <!-- D:NZ6 -->
-- A complex `_m` has no row. Its **Enable parallax** box is under the rows ([Texture settings](GUI-Texture-Panel.md#changing-a-setting)).
+- A texture with no row, such as an environment mask, a complex `_m` or a second diffuse, is listed under the rows with its Size and Format, and a diffuse with its Alpha. <!-- D:RJ17 --> A complex `_m` also has its **Enable parallax** box there ([Texture settings](GUI-Texture-Panel.md#changing-a-setting)).
 
 Drop a file from Explorer on a row to fill it. It must be a texture of the open folder and fit the slot; files are never copied, and the row says why if it refuses. The **Shader** dropdown lists the Mode's shaders, **Auto** clears your pick, and how a shader is chosen is on [Set shaders](Set-Shaders.md#how-the-shader-is-picked).
 

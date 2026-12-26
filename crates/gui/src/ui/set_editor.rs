@@ -501,7 +501,7 @@ pub fn draw(
             rows_w,
         );
         slot_note(ui, drops, &v.id);
-        unslotted_packed(ui, model, v, &mut acts);
+        unslotted(ui, model, v, &sizes, rows_w, &mut acts);
         shared_rows(ui, model, v, thumbs, &why, &mut acts);
         ui.add_space(6.0);
         // A2: a normal button, not stretched across the justified column.
@@ -1290,6 +1290,14 @@ fn lock_unwritten(model: &AppModel, v: &SetView, slot: SlotKind) -> bool {
     pgp_keeps(v, slot) && !is_json_set(v, model.target)
 }
 
+/// What a Size or Format combo is keyed by (with its set) and named after: the slot of a row, the file of a member no
+/// row shows (Note RJ17).
+#[derive(Clone, Copy)]
+struct CellNames<'a> {
+    id: (&'a str, &'a str),
+    name: &'a str,
+}
+
 /// A slot row as its cells read it.
 struct SlotRow<'a> {
     model: &'a AppModel,
@@ -1345,6 +1353,15 @@ impl<'a> SlotRow<'a> {
     /// Nothing to show: no file, no link, no record's path, and no PGPatcher lock, which is drawn on the thumbnail.
     fn is_empty(&self) -> bool {
         matches!(self.shown, SlotShown::Empty) && !self.lock_cross
+    }
+
+    /// The row's Size and Format: named for the slot.
+    fn names(&self) -> CellNames<'a> {
+        let slot = self.cell.kind.label();
+        CellNames {
+            id: (&self.v.id, slot),
+            name: slot,
+        }
     }
 }
 
@@ -1706,13 +1723,13 @@ fn controls(
         ui.set_min_width(least[0]);
         if let Some(own) = s.own_job {
             ui.spacing_mut().combo_width = if room.wide { SIZE_W } else { SIZE_MIN };
-            size_cell(ui, s.model, s.v, s.cell.kind, own, s.size, acts);
+            size_cell(ui, s.model, s.names(), own, s.size, acts);
         }
     });
     let alpha = input_cell(ui, s, "alpha", |ui| {
         ui.set_min_width(least[1]);
         if let Some(own) = s.own_job.filter(|_| s.cell.kind == SlotKind::Diffuse) {
-            alpha_cell(ui, s.model, s.v, own, acts);
+            alpha_cell(ui, s.model, (&s.v.id, None), own, acts);
         }
         // A packed output is never the Diffuse, so its channel names have the cell to themselves (Note PA2).
         if !fills.is_empty() {
@@ -1734,7 +1751,6 @@ fn format_cell(
     acts: &mut Vec<Act>,
 ) -> (f32, f32) {
     let (model, v, slot) = (s.model, s.v, s.cell.kind);
-    let toml_read_only = model.toml_read_only_reason();
     // The widest thing in the cell that is not the format combo (`RowRoom::format_base`).
     let mut other_w = 0.0f32;
     let mut combo_drawn = false;
@@ -1785,109 +1801,21 @@ fn format_cell(
                 acts.push(Act::Slot(a));
             }
         }
-        let Some((i, job)) = s.own_job else { return };
-        let current = requested_pair(&job.profile);
-        let marked = job.profile.stores_bc3_colour_as_bc1();
-        // Format and Opaque write `sdc.toml`: a read-only one would drop the edit silently.
-        let lock = toml_read_only
-            .clone()
-            .or(field_lock(model.target, &job.profile, "format")
-                .or_else(|| model.row_owns(&i.key).format_off)
-                .map(str::to_string));
-        let mut choice = current;
-        // E17: a value reads in full where the row has room: the combo takes what its cell and the File cell
-        // leave, up to the painted value. The values are short fixed strings; `truncate` is the floor's answer.
-        let key = button_fit_key(ui).with(("slot-format", current, marked));
-        // `full`: what the hover gives where the closed text leaves something out (Note PA6).
-        let (value, want, full) = super::paint_cached(ui.ctx(), key, || {
-            #[cfg(feature = "test-hooks")]
-            super::paint_counts::Work::Format.built();
-            let (text, full) = if marked {
-                (BC3_STORAGE_LABEL.to_string(), BC3_STORAGE_LABEL.to_string())
-            } else {
-                (
-                    closed_format_label(current.0, current.1),
-                    format_label(current.0, current.1),
-                )
-            };
-            let want = combo_want(ui, &text);
-            let text = Arc::new(egui::RichText::new(text));
-            (text, want, Arc::<str>::from(full))
-        });
+        let Some(own) = s.own_job else { return };
         // Its cell's slack: the column is `format_base` wide whatever this combo does.
         let slack = (room.format_base - COMBO_W).max(0.0);
-        let w = combo_w(room.free + slack, want, COMBO_W);
         combo_drawn = true;
-        ui.add_enabled_ui(lock.is_none(), |ui| {
-            let r = super::helper_panel::combo(
-                ui,
-                ("slot-format", &v.id, slot.label()),
-                value.clone(),
-                w,
-                |ui| {
-                    // Note NC5: a format the source cannot take is shown off, with its reason.
-                    let alpha = i.analysis.as_ref().map(|a| a.alpha);
-                    let retype = model.retype_for(&i.key);
-                    let mut list: Vec<_> = texture_encodings(
-                        model.target,
-                        job,
-                        i.analysis.as_deref(),
-                        retype != Retype::No,
-                    )
-                    .into_iter()
-                    .map(|(e, label)| (bpp(e.0, Some(&job.profile)), e, label))
-                    .collect();
-                    list.sort_by_key(|x| x.0);
-                    for (bits, e, label) in list {
-                        let st = job.profile.subtype;
-                        let b = super::settings_panel::format_button(choice == e, label, bits);
-                        match format_option_lock(model.target, st, i.source.as_ref(), alpha, e.0)
-                            .or_else(|| {
-                                landscape_bc1_lock(job, i.analysis.as_deref(), e.0)
-                                    .map(String::from)
-                            })
-                            .or_else(|| retype.off(e.0).map(String::from))
-                        {
-                            Some(why) => {
-                                ui.add_enabled(false, b).on_disabled_hover_text(why);
-                            }
-                            None => {
-                                if ui.add(b).clicked() {
-                                    choice = e;
-                                }
-                            }
-                        }
-                    }
-                },
-            );
-            let r = super::name_input(r, &format!("{} format", slot.label()));
-            // A value that is cut, by its label or for want of room, has its full text on hover (rule 3.4), and on a
-            // disabled combo it leads the reason's line (as the pickers' hover does).
-            if w + 0.01 < want || value.text() != &*full {
-                // what the hover shows, for a screen reader too (final wave Group 5)
-                ui.ctx()
-                    .accesskit_node_builder(r.id, |b| b.set_description(&*full));
-                let why = lock.as_deref();
-                r.on_hover_ui(|ui| {
-                    ui.label(&*full);
-                })
-                .on_disabled_hover_ui(|ui| {
-                    if let Some(why) = why {
-                        ui.label(format!("{full}\n{why}"));
-                    } else {
-                        ui.label(&*full);
-                    }
-                });
-            }
-        })
-        .response
-        .on_disabled_hover_text(lock.unwrap_or_default());
-        if choice != current {
-            acts.push(Act::Format(i.key.clone(), choice.0, choice.1));
-        }
+        format_combo(ui, model, s.names(), own, room.free + slack, acts);
         if !fills.is_empty() {
-            let why = toml_read_only.as_deref();
-            let used = packed_controls(ui, model, &i.key, (fills, names_w), why, acts);
+            let why = model.toml_read_only_reason();
+            let used = packed_controls(
+                ui,
+                model,
+                &own.0.key,
+                (fills, names_w),
+                why.as_deref(),
+                acts,
+            );
             other_w = other_w.max(used);
         }
     })
@@ -1901,6 +1829,106 @@ fn format_cell(
         format_w
     };
     (format_w, base_w)
+}
+
+/// A texture's format, as a combo `COMBO_W` wide and up to `free` wider for a value that needs it.
+fn format_combo(
+    ui: &mut egui::Ui,
+    model: &AppModel,
+    n: CellNames<'_>,
+    (i, job): (&TextureItem, &ResolvedJob),
+    free: f32,
+    acts: &mut Vec<Act>,
+) {
+    let current = requested_pair(&job.profile);
+    let marked = job.profile.stores_bc3_colour_as_bc1();
+    // Format and Opaque write `sdc.toml`: a read-only one would drop the edit silently.
+    let lock = model
+        .toml_read_only_reason()
+        .or(field_lock(model.target, &job.profile, "format")
+            .or_else(|| model.row_owns(&i.key).format_off)
+            .map(str::to_string));
+    let mut choice = current;
+    // E17: a value reads in full where the row has room: the combo takes what its cell and the File cell
+    // leave, up to the painted value. The values are short fixed strings; `truncate` is the floor's answer.
+    let key = button_fit_key(ui).with(("slot-format", current, marked));
+    // `full`: what the hover gives where the closed text leaves something out (Note PA6).
+    let (value, want, full) = super::paint_cached(ui.ctx(), key, || {
+        #[cfg(feature = "test-hooks")]
+        super::paint_counts::Work::Format.built();
+        let (text, full) = if marked {
+            (BC3_STORAGE_LABEL.to_string(), BC3_STORAGE_LABEL.to_string())
+        } else {
+            (
+                closed_format_label(current.0, current.1),
+                format_label(current.0, current.1),
+            )
+        };
+        let want = combo_want(ui, &text);
+        let text = Arc::new(egui::RichText::new(text));
+        (text, want, Arc::<str>::from(full))
+    });
+    let w = combo_w(free, want, COMBO_W);
+    ui.add_enabled_ui(lock.is_none(), |ui| {
+        let r = super::helper_panel::combo(ui, ("slot-format", n.id), value.clone(), w, |ui| {
+            // Note NC5: a format the source cannot take is shown off, with its reason.
+            let alpha = i.analysis.as_ref().map(|a| a.alpha);
+            let retype = model.retype_for(&i.key);
+            let mut list: Vec<_> = texture_encodings(
+                model.target,
+                job,
+                i.analysis.as_deref(),
+                retype != Retype::No,
+            )
+            .into_iter()
+            .map(|(e, label)| (bpp(e.0, Some(&job.profile)), e, label))
+            .collect();
+            list.sort_by_key(|x| x.0);
+            for (bits, e, label) in list {
+                let st = job.profile.subtype;
+                let b = super::settings_panel::format_button(choice == e, label, bits);
+                match format_option_lock(model.target, st, i.source.as_ref(), alpha, e.0)
+                    .or_else(|| {
+                        landscape_bc1_lock(job, i.analysis.as_deref(), e.0).map(String::from)
+                    })
+                    .or_else(|| retype.off(e.0).map(String::from))
+                {
+                    Some(why) => {
+                        ui.add_enabled(false, b).on_disabled_hover_text(why);
+                    }
+                    None => {
+                        if ui.add(b).clicked() {
+                            choice = e;
+                        }
+                    }
+                }
+            }
+        });
+        let r = super::name_input(r, &format!("{} format", n.name));
+        // A value that is cut, by its label or for want of room, has its full text on hover (rule 3.4), and on a
+        // disabled combo it leads the reason's line (as the pickers' hover does).
+        if w + 0.01 < want || value.text() != &*full {
+            // what the hover shows, for a screen reader too (final wave Group 5)
+            ui.ctx()
+                .accesskit_node_builder(r.id, |b| b.set_description(&*full));
+            let why = lock.as_deref();
+            r.on_hover_ui(|ui| {
+                ui.label(&*full);
+            })
+            .on_disabled_hover_ui(|ui| {
+                if let Some(why) = why {
+                    ui.label(format!("{full}\n{why}"));
+                } else {
+                    ui.label(&*full);
+                }
+            });
+        }
+    })
+    .response
+    .on_disabled_hover_text(lock.unwrap_or_default());
+    if choice != current {
+        acts.push(Act::Format(i.key.clone(), choice.0, choice.1));
+    }
 }
 
 /// Status: the texture's dot (K3), with the short lines (K4: the title's hovers keep the long forms) on its hover.
@@ -1962,8 +1990,7 @@ fn cell_reset(
 fn size_cell(
     ui: &mut egui::Ui,
     model: &AppModel,
-    v: &SetView,
-    slot: SlotKind,
+    n: CellNames<'_>,
     (i, job): (&TextureItem, &ResolvedJob),
     size: Option<&SizeEst>,
     acts: &mut Vec<Act>,
@@ -1992,10 +2019,10 @@ fn size_cell(
     let cut = (w + 0.01 < want).then(|| text.clone());
     let mut picked = None;
     ui.add_enabled_ui(off.is_none(), |ui| {
-        let r = super::helper_panel::combo(ui, ("slot-size", &v.id, slot.label()), text, w, |ui| {
+        let r = super::helper_panel::combo(ui, ("slot-size", n.id), text, w, |ui| {
             picked = size_options(ui, model, &i.key, job, dims)
         });
-        let r = super::name_input(r, &format!("{} size", slot.label()));
+        let r = super::name_input(r, &format!("{} size", n.name));
         let why = off.as_deref().unwrap_or_default();
         match cut {
             Some(t) => {
@@ -2020,7 +2047,7 @@ fn size_cell(
         && cell_reset(
             ui,
             reset_off.as_deref(),
-            || format!("Reset {} size", slot.label()),
+            || format!("Reset {} size", n.name),
             "Go back to the inherited size",
         )
     {
@@ -2081,11 +2108,12 @@ fn size_options(
 }
 
 /// Note JI5: the diffuse's alpha type: the proposal while it asks, with Confirm under it, else the resolved type (a
-/// preset's shows too) and its ↺. An edit waits for the plan, as the texture panel's rows do (Note FS1).
+/// preset's shows too) and its ↺. An edit waits for the plan, as the texture panel's rows do (Note FS1). `file` names it
+/// on a member no slot row shows.
 fn alpha_cell(
     ui: &mut egui::Ui,
     model: &AppModel,
-    v: &SetView,
+    (set, file): (&str, Option<&str>),
     (i, job): (&TextureItem, &ResolvedJob),
     acts: &mut Vec<Act>,
 ) {
@@ -2099,11 +2127,11 @@ fn alpha_cell(
         ui.spacing_mut().combo_width = ALPHA_W;
         picked = alpha_choice(
             ui,
-            egui::Id::unique(("slot-alpha", &v.id)),
+            egui::Id::unique(("slot-alpha", set, file.map(|_| &i.key))),
             shown,
             proposal.is_some(),
             why,
-            "Slot",
+            file.unwrap_or("Slot"),
         );
     });
     if let Some(p) = picked {
@@ -2113,7 +2141,7 @@ fn alpha_cell(
         && cell_reset(
             ui,
             off.as_deref(),
-            || "Reset slot alpha".into(),
+            || file.map_or("Reset slot alpha".into(), |f| format!("Reset {f} alpha")),
             "Go back to the inherited alpha",
         )
     {
@@ -2829,16 +2857,28 @@ fn fill_controls(
     }
 }
 
-/// Outputs that fill no slot card get their controls here, under the cards: the complex `_m` (packed or loose)
-/// its "Enable parallax" box (DECISIONS AH2), a packed output its fill rows.
-fn unslotted_packed(ui: &mut egui::Ui, model: &AppModel, v: &SetView, acts: &mut Vec<Act>) {
+/// Members no slot card shows (a type without a card, as the Environment Map mask; a second file of one slot; an own
+/// file a shared one displaces) get their controls here, under the cards: Size, Alpha on a diffuse, and Format (Note
+/// RJ17), the complex `_m` (packed or loose) its "Enable parallax" box (DECISIONS AH2), a packed output its fill rows.
+fn unslotted(
+    ui: &mut egui::Ui,
+    model: &AppModel,
+    v: &SetView,
+    sizes: &HashMap<String, SizeEst>,
+    width: f32,
+    acts: &mut Vec<Act>,
+) {
     let why = model.toml_read_only_reason();
-    for item in v
-        .members
-        .iter()
-        .filter_map(|m| model.item(m))
-        .filter(|i| slot_of(i).is_none())
-    {
+    let cells = editor_cells(v);
+    let shown = |key: &str| {
+        cells.iter().any(|c| {
+            let other = c.clash.and_then(|k| v.slots.get(&k));
+            let mut fills = [Some(&c.fill), other].into_iter().flatten();
+            fills.any(|f| f.item() == Some(key))
+        })
+    };
+    let members = || v.members.iter().filter_map(|m| model.item(m));
+    for item in members().filter(|i| !shown(&i.key)) {
         let parallax = item
             .job
             .as_ref()
@@ -2856,11 +2896,40 @@ fn unslotted_packed(ui: &mut egui::Ui, model: &AppModel, v: &SetView, acts: &mut
             ItemKind::Packed => fill_rows(model, &item.key),
             _ => vec![],
         };
+        if item.job.is_none() && fills.is_empty() {
+            continue;
+        }
+        // Each input has a name of its own (rule 8.4).
+        let twin = members().any(|i| i.key != item.key && i.name == item.name);
+        let name = if twin { &item.key } else { &item.name };
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(name).strong());
+        if let Some(job) = &item.job {
+            let n = CellNames {
+                id: (&v.id, &item.key),
+                name,
+            };
+            let own = (item, job);
+            let size_w = if width >= WIDE_ROWS { SIZE_W } else { SIZE_MIN };
+            let diffuse = slot_of(item) == Some(SlotKind::Diffuse);
+            let alpha_w = if diffuse { ALPHA_W + SPACING } else { 0.0 };
+            let free = (width - size_w - alpha_w - COMBO_W - 2.0 * SPACING).max(0.0);
+            // Each in a column of its own: its ↺ goes under it.
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = SPACING;
+                ui.vertical(|ui| {
+                    ui.spacing_mut().combo_width = size_w;
+                    size_cell(ui, model, n, own, sizes.get(&item.key), acts);
+                });
+                if diffuse {
+                    ui.vertical(|ui| alpha_cell(ui, model, (&v.id, Some(name)), own, acts));
+                }
+                ui.vertical(|ui| format_combo(ui, model, n, own, free, acts));
+            });
+        }
         if parallax.is_none() && fills.is_empty() {
             continue;
         }
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new(&item.name).strong());
         ui.add_enabled_ui(why.is_none(), |ui| {
             if let Some(f) = &parallax {
                 ui.horizontal(|ui| {
