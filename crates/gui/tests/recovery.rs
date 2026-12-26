@@ -1681,3 +1681,44 @@ fn recoveries_that_stay_recorded_are_kept_by_the_session() {
     again(&mut m, "free");
     assert!(!index.exists(), "let go of once the index can be written");
 }
+
+/// The toast's Undo removes the recoveries behind the restored one too. Catches one that takes along those that can't be
+/// restored while the index can't be written, so that their records are still in it.
+#[cfg(windows)]
+#[test]
+fn the_toast_undo_keeps_the_recoveries_that_cannot_be_restored() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let lock = |path: &Path, share: u32| {
+        let mut o = std::fs::File::options();
+        o.read(true).share_mode(share).open(path).unwrap()
+    };
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc-project.toml");
+    std::fs::write(&file, REPAIRED).unwrap();
+    age(&file, 86_400);
+    let refused = ["[project]\norder = 7\n", "[project]\norder = 8\n"];
+    for text in refused {
+        crash(&file, text);
+    }
+    let newest = crash(&file, &format!("{REPAIRED}roughness_scale = 0.5\n"));
+    let index = lock(
+        &file.with_file_name("sdc-project.toml.recovery.index.json"),
+        1,
+    );
+    let held = lock(&newest, 0);
+    let mut m = open(root.clone());
+    let restored = |m: &AppModel| sets_text(m).contains("roughness_scale = 0.5");
+    drop(held);
+    m.open_folder(root.clone());
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(restored(&m), "guard: the newest is restored");
+    m.undo_crash_restore();
+    assert!(
+        !newest.exists(),
+        "guard: the Undo discards what it took back"
+    );
+    let kept = refused.map(|t| holding(&root, t).len());
+    assert_eq!(kept, [1, 1]);
+    drop(index);
+}

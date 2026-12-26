@@ -7280,7 +7280,7 @@ impl AppModel {
             // An empty recovery goes alone (FS-C105) and one that can't be restored is let go of (Note RS3), and discovery
             // runs again so the next older one is offered in this load: a Save before the next open removes every indexed
             // recovery, unseen ones included.
-            while let Some(rec) = next.take() {
+            while let Some(mut rec) = next.take() {
                 // The sets document (index 1) compares by value, without the retired keys and the sidecar's hash records:
                 // a recovery that differs by them alone is empty like an equal one (Notes IO1, PX).
                 let recovered = self
@@ -7309,6 +7309,8 @@ impl AppModel {
                             _ => crate::sets_doc::unrestorable(&t),
                         };
                         let Some(why) = refused else {
+                            // The toast's Undo discards all of these.
+                            rec.candidates.retain(|(_, s)| !unreleased.contains(s));
                             *slot = Some((t, rec));
                             break;
                         };
