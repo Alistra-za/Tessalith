@@ -2116,6 +2116,55 @@ fn a_tag_aimed_at_the_vanilla_output_alone_keeps_its_diagnostic() {
     assert!(has(diffuse, Code::CfgInvalid), "{:?}", diffuse.warnings);
 }
 
+/// The same tag in a real Also export: the Vanilla diffuse fails and isn't written, its `_n` and the PBR files are.
+#[test]
+fn a_tag_aimed_at_the_vanilla_output_alone_writes_no_vanilla_file() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in/Mod");
+    steel(&inputs, "textures/pbr/arm", Some([128, 0, 255, 255]), false);
+    steel_albedo_16(&inputs);
+    let toml = "[export]\nalso = [\"vanilla\"]\n[files.\"textures/pbr/arm/steel.png\"]\nformat = \"bc6h_uf16\"\ncolor.tag = \"n/a\"\n";
+    std::fs::write(inputs.join("sdc.toml"), toml).unwrap();
+    let out = d.path().join("out");
+    let mut req = request(&inputs, &out, Target::Cs);
+    req.overrides = vec![parse_set("file:textures/arm/steel.png.color.tag=n/a").unwrap()];
+    let e = Engine::new().unwrap();
+    let spec = engine::also::AlsoSpec {
+        cfg: e.check(req.clone()).unwrap().export(),
+        location: out.clone(),
+        scanned: false,
+        pbr_only: Default::default(),
+    };
+    let sink = Arc::new(VecSink::default());
+    let cache = AnalysisCache::default();
+    let s = engine::also::run_also(
+        &e,
+        &cache,
+        req,
+        &spec,
+        sink.clone(),
+        &CancelToken::default(),
+    );
+    let s = s.unwrap();
+    let all = s.combined();
+    assert_eq!((all.failed, s.error), (1, None), "{:?}", all.unmade);
+    let key = "Mod Vanilla/textures/arm/steel.dds";
+    let said = sink.take().iter().any(|e| {
+        e.job
+            .as_deref()
+            .is_some_and(|j| j.eq_ignore_ascii_case(key))
+            && matches!(&e.kind, EventKind::Warning(w) if w.code == Code::CfgInvalid)
+    });
+    assert!(said, "CFG-INVALID on {key}");
+    assert!(!out.join(key).exists());
+    for written in [
+        "Mod Vanilla/textures/arm/steel_n.dds",
+        "Mod PBR/textures/pbr/arm/steel.dds",
+    ] {
+        assert!(out.join(written).is_file(), "{written}");
+    }
+}
+
 /// Note NR5 (Q7): a derived `landscape_diffuse` is never blocked by an inherited value. IP2 decides the drop while it
 /// layers, before the alpha policy is known, so a source's `bc1` is dropped whether or not `remove` follows.
 #[test]
