@@ -586,7 +586,7 @@ sdc convert src --recursive --accept-suggestions high --allow DIM-SMALL
 sdc export [OPTIONS] <FOLDER>
 ```
 
-Does what **Export** does in the GUI, for the whole project: the DDS files, the PGPatcher JSON and every other JSON file. <!-- D:PX50 --> Use it for a project you edited in the GUI, or one that needs a JSON file. `sdc convert` reads neither `sdc-project.toml` nor the mod scan, and writes no JSON.
+Does what **Export** does in the GUI, for the whole project: the DDS files, the PGPatcher JSON and every other JSON file. <!-- D:PX50 --> Use it for a project you edited in the GUI, or one that needs a JSON file. `sdc convert` stays as it is: it reads neither `sdc-project.toml` nor the mod scan, and writes no JSON.
 
 1. **Save** the project if it's open in the GUI: `sdc export` reads the files on the disk.
 2. Run `sdc export C:\Work\OakBeam --dry-run`. Answer what it lists under `Questions` and `Blocks`; each row says what to write in which file.
@@ -594,7 +594,7 @@ Does what **Export** does in the GUI, for the whole project: the DDS files, the 
 
 `<FOLDER>` is the folder you open in the GUI. For a project that has never been in the GUI, follow [the example](#example-export-a-pbr-set-with-its-pgpatcher-json).
 
-Keep `tessalith.exe` from the same release beside `sdc.exe`: `sdc` runs it without a window. <!-- D:PX43 --> The GUI can stay open meanwhile.
+Keep `tessalith.exe` from the same release beside `sdc.exe`: `sdc` runs it without a window. <!-- D:PX43 --> Use a folder that only you can write to, because `sdc` runs the `tessalith.exe` that lies there. The GUI can stay open meanwhile.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -610,7 +610,7 @@ There is no flag for a setting: those come from `sdc.toml` and `sdc-project.toml
 
 ### What an export reads and writes
 
-- **The textures and JSON files** go into `-o`, or into the export folder saved in the project ([layout](Validation-and-Output.md#where-the-files-go)). With neither, `sdc` exits 2.
+- **The textures and JSON files** go into `-o`, or into the export folder saved in the project ([layout](Validation-and-Output.md#where-the-files-go)). With neither, `sdc` exits 2. The Vanilla and CM files of a PBR set lie [where its sources do](Set-Shaders.md#also-export-as-vanilla-and-cm), or under the name you typed.
 - **In the project** only `_sdc\generated.json` and its lock file change. They hold the hashes of the JSON files. `sdc.toml` and `sdc-project.toml` are never written. <!-- D:PX19 -->
 - **Types and other settings Tessalith picks by itself** count for this run and are listed under `Chosen for this run, not saved`. To keep one, write it into `sdc.toml`.
 - **The mod scan** is the last one the GUI made. The `Mesh scan:` line names its date, or says that there is none. Reading it can leave `scan.db-wal` and `scan.db-shm` in `%LOCALAPPDATA%\sdc`. They belong to the scan database, so leave them there.
