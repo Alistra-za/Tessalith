@@ -82,6 +82,15 @@
 - A folder in **Recent** that is gone or can't be read is grey, and a click on it says why and offers **Remove from Recent**. It opened an empty project with an error.
 - An open folder without textures says so and lists the file types Tessalith reads. **Export** in Review is off there, unless a NIF edit or a JSON file waits.
 - The window can't be made smaller than 960 x 600, the start screen scrolls when **Recent** is long, and column lines no longer run through the bottom panel.
+- The **Deleted set** message goes when the delete is undone, also with **Ctrl+Z**.
+- **Ready** and **Not ready** above the sets turn each other off, and each shows how many sets a click on it lists. With both on, the list was empty.
+- **Remove from set** and **Remove member** are grey for a packed map (`_rmaos` and the like) and say why. They looked usable and did nothing but show an error.
+- The menu of a single texture no longer lists **Copy settings from ... to 0 selected**, and the line under a packed map reads *packed on export* instead of *run*.
+- The reasons after **Not ready:** in the set editor use the room there is before they are cut, and a cut one shows its whole text on hover. They stopped at 60 characters. **Rename** on a set or a group opens with the old name selected.
+- **F2** on a set opens its **Rename** dialog, and says why when it can't. On a PGPatcher PBR set it opened **Rename outputs**, which stays in the set's menu and in the command palette.
+- A **Resize** that the **Size floor** stops says so on its row, for one texture or in a bulk edit: *no effect: 128 px is under the 512 px size floor*.
+- The set editor lists a texture that no slot row shows, such as the mask of an **Environment Map** set, under the rows, with its size and format, and a diffuse with its alpha.
+- Every normal map but a model-space one has a **Green direction** row under **Format**: DirectX, or OpenGL to flip its green. It showed only when Tessalith had something to say about the map.
 - Grey, amber, red and link text is easier to read in both themes: at least 4.5:1 against the window.
 - New `sdc png <PATTERN>...` writes the picture in a DDS as a PNG, to check a finished texture by eye. `--channels split` writes one grey image per channel, `--mip N` another level. BC6H and float formats become an EXR with their real values, or with `--clip` a PNG. A cubemap is one strip of six faces. The images go to a `png` folder beside each DDS, or to `--out`; a DDS inside a project (`sdc.toml`) needs `--out`, so the next export doesn't read the images as textures. [How to use it](docs/wiki/CLI-Reference.md#sdc-png).
 - Fixed: with `--overwrite`, `sdc dilate` and `sdc uv` could replace a file the same run had just written, or had refused to replace, when two inputs reached one output folder by two paths (a junction or a short folder name). The second input is now refused.
@@ -116,6 +125,8 @@
 - Fixed: in a project opened on a folder inside `textures`, files that a **Rename > Outputs** path sends to another folder beside it were written once and then listed under **Not written** at every later export.
 - A slot path that names a file nobody has stops the export until you answer. PGPatcher leaves out a whole shape when one of its textures is missing. The row in Problems and Review says which scan knows no such file, also one from an earlier session, and offers **Use {path}** and **Mark as intended**. Tessalith also looks in your mod folders for a file added since that scan. With no scan it only warns.
 - Fixed: with `wall_n.png` in a PBR set and a `wall_n.png.tga` beside it, neither file was written, because both got the PBR set's path. Each now has its own.
+- One **Preview** button, in the upper right corner of the centre, replaces a set's **2D | 3D** switch and **✕ Close** on a texture's preview. On, a set shows on a mesh and a texture as its source beside the encoded result. Off, you get the slots or the settings. It stays as you left it for the next set or texture, and after a restart. **Esc** turns it off, and the arrow keys, **F2** and **Ctrl+A** work while it is on.
+- While a set shows on a mesh, a click on a picture of a set's card keeps the mesh and opens that texture's settings in the settings window. The button of that window names what it opens, such as **eye.png settings…**, and is filled while the window is closed.
 
 ## 3.6.0
 

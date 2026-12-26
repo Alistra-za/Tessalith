@@ -144,8 +144,8 @@ pub fn texture_checks(
             {
                 out.push(Warning::new(
                     Code::ChkGreenGuess,
-                    "normal: the green channel looks flipped (curl test); if the lighting looks inverted, try \
-                     \"Treat as OpenGL (flip green)\"",
+                    "normal: the green channel looks flipped (curl test); if the lighting looks inverted, treat \
+                     it as OpenGL (Green direction in the texture's settings)",
                 ));
             }
         }

@@ -6,7 +6,7 @@ use egui_kittest::kittest::{by, NodeT, Queryable};
 use egui_kittest::Harness;
 use engine::config::{ColorTag, Format, Subtype, Target};
 use sdc_gui::model::fields::format_name;
-use sdc_gui::model::{Answer, AppModel, Selection};
+use sdc_gui::model::{Answer, AppModel};
 use sdc_gui::ui::settings_panel::{COMPACT_CONTROL_W, CONTROL_W};
 use std::time::Duration;
 use support::*;
@@ -781,7 +781,7 @@ fn render_alpha_question_shots() {
 
 type H3 = Harness<'static, (AppModel, sdc_gui::ui::State)>;
 
-/// AG132: a set member selected in the 3D view shows its settings in the floating window, at its default size.
+/// AG132: a picture picked on a card in the 3D view shows its settings in the floating window, at its default size.
 fn window_harness(dir: &std::path::Path) -> H3 {
     use sdc_gui::model::pbr_export::json_entries;
     use sdc_gui::model::set_preview::{SetPreview, DEFAULT_CAP};
@@ -803,8 +803,10 @@ fn window_harness(dir: &std::path::Path) -> H3 {
         .unwrap()
         .key
         .clone();
-    m.selection = Selection::Item(item);
-    m.settings.set_settings_open = true;
+    m.pick_card_picture(
+        sdc_gui::model::SetTarget::view(active.view().unwrap()),
+        &item,
+    );
     open_texture_groups(&mut m);
     let state = sdc_gui::ui::State {
         set3d: SetPreview::new(None, DEFAULT_CAP),
@@ -894,9 +896,7 @@ fn compact_controls_have_one_width() {
 }
 
 /// The scroll-bar margin `hint_and_reset` keeps (Note JI3) also applies in the strip, whose last cell is narrow: an
-/// edited row's ↺ stays clear of the row's combo.
-// shortcut: at 1600 px the strip's ↺ ends ~4 px past the strip's edge (it ended ~14 px past before the margin); the
-// strip's label formula leaves the last cell 18 px for a 19 px ↺. Pin `r.max.x <= strip.max.x` once that is fixed.
+/// edited row's ↺ stays clear of the row's combo and inside the strip (Note RJ18).
 #[test]
 fn a_strip_reset_stays_beside_its_combo() {
     let d = tempfile::tempdir().unwrap();
@@ -923,6 +923,7 @@ fn a_strip_reset_stays_beside_its_combo() {
         combo.max.x <= r.min.x,
         "↺ {r:?} overlaps its combo {combo:?}"
     );
+    assert!(r.max.x <= strip.max.x, "↺ {r:?} in the strip {strip:?}");
 }
 
 /// A pin: the strip never showed the colour rows, and now they are in Compression, which it shows.

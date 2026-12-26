@@ -1668,6 +1668,45 @@ fn a_link_over_an_own_file_shows_the_link_and_unlink_restores_it() {
     );
 }
 
+/// Note RJ17: the own file a link hides is converted all the same, so its controls stand under the rows until the link
+/// goes. Catches a list that asks which file fills the slot, not which one its row draws.
+#[test]
+fn the_own_file_under_a_link_has_its_controls_under_the_rows() {
+    use eframe::egui::accesskit::Role;
+    const WALL_N: &str = "arch/wall_n.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair(d.path());
+    let link = SlotCommand::Path(r"textures\other\x_n.dds".into());
+    m.set_slot_command("arch/wall", 2, link).unwrap();
+    idle(&mut m);
+    select_set(&mut m, "arch/wall");
+    let mut h = harness(m);
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "wall_n.png size");
+    h.get_by_role_and_label(Role::ComboBox, "wall_n.png format")
+        .click();
+    h.run();
+    h.query_all_by_role(Role::Button)
+        .find(|n| {
+            let name = n.accesskit_node().label();
+            name.is_some_and(|l| l.starts_with("RGB8 "))
+        })
+        .expect("RGB8 in the list")
+        .click();
+    h.run();
+    idle(h.state_mut());
+    h.run();
+    let own = |m: &AppModel, k: &str| m.project.as_ref().unwrap().file_value(k, "format");
+    assert_eq!(own(h.state(), WALL_N), Some(json!("rgb8")));
+    assert_eq!(own(h.state(), "arch/wall.png"), None);
+    h.get_by_label("Unlink Normal").click();
+    h.run();
+    idle(h.state_mut());
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Normal size");
+    assert!(h.query_by_label("wall_n.png size").is_none());
+}
+
 /// Owner, 2026-12-16: a linked row shows a texture, so its title has no slot number, with or without a file of the set's
 /// own under the link; a cleared row still shows its file. The empty row beside them has the number.
 #[test]

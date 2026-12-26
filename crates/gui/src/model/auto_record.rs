@@ -804,6 +804,7 @@ impl AppModel {
                 follow: Vec::new(),
                 auto_fixed: Vec::new(),
                 set_moves: Vec::new(),
+                id: 0,
             });
         }
         if let Some(k) = join {

@@ -90,7 +90,7 @@ These apply to every project and save to `gui.toml` at once.
 
 ## Finding a texture
 
-One tile per source file, with a thumbnail, name and badges. A packed output, or a texture whose alpha is data (a normal's specular, a mask), draws its colour only, without the alpha as transparency. <!-- D:LM15 --> An amber border means the texture waits for an answer ([Deciding](GUI-Texture-Panel.md#deciding)). Click selects a tile, double-click opens the 2D preview ([Previews](Previews.md)); for several see [Bulk editing and renaming](GUI-Bulk-and-Rename.md#editing-them-together).
+One tile per source file, with a thumbnail, name and badges. A packed output, or a texture whose alpha is data (a normal's specular, a mask), draws its colour only, without the alpha as transparency. <!-- D:LM15 --> An amber border means the texture waits for an answer ([Deciding](GUI-Texture-Panel.md#deciding)). Click selects a tile, double-click also turns the [preview](Previews.md) on; for several see [Bulk editing and renaming](GUI-Bulk-and-Rename.md#editing-them-together).
 
 Helper files (raw AO, metallic, roughness and other masks) are rows under the tiles ([Packing PBR maps](Texture-Packing.md#helper-textures)). A cube of six face files is one item ([Cubemaps](Cubemaps.md)).
 

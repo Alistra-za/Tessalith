@@ -92,6 +92,19 @@ fn right_click_keeps_a_selected_entry_and_replaces_an_unselected_one() {
     assert_eq!(m.selected_items(), strings(&[ODD]));
 }
 
+/// Note RJ13: one texture has no other to copy to, so its menu has no "Copy settings from ... to 0 selected".
+#[test]
+fn one_textures_menu_does_not_offer_to_copy_to_none() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.click_item(ROCK, false, false);
+    let labels: Vec<String> = m.item_menu().into_iter().map(|e| e.label).collect();
+    assert!(!labels.iter().any(|l| l.contains("Copy")), "{labels:?}");
+    m.click_item(LEAF, true, false);
+    let copy = |e: &sdc_gui::model::bulk::MenuEntry| e.action == MenuAction::CopyFromActive;
+    assert!(m.item_menu().iter().any(copy), "two: it is offered");
+}
+
 #[test]
 fn the_tile_menu_is_a_list_with_counts_and_reasons() {
     let d = tempfile::tempdir().unwrap();

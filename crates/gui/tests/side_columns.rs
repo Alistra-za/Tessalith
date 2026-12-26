@@ -122,7 +122,11 @@ fn the_columns_stay_where_they_are_whatever_is_selected() {
             h.state_mut().0.settings.set_view_3d = true;
             select(&mut h, FULL);
             let (m, s) = h.state();
-            assert!(s.set3d.enabled && sdc_gui::ui::set_preview::wanted(m));
+            assert!(sdc_gui::ui::set_preview::mesh_shown(
+                m,
+                &s.set3d,
+                &m.selection
+            ));
             assert_eq!(columns(&h), before, "{at}: 3D");
             h.state_mut().0.settings.set_view_3d = false;
             h.state_mut().0.clear_selection();

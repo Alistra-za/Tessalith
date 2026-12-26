@@ -985,33 +985,32 @@ fn a_check_row_click_selects_its_texture() {
 }
 
 #[test]
-fn an_n_that_looks_opengl_offers_treat_as_opengl() {
+fn an_n_that_looks_opengl_says_so_under_its_green_direction() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_wall(d.path(), false, true);
     m.select_item("test/wall_n.png");
     let mut h = harness(m, 1400.0);
     h.run();
-    // Note FB8: the check's line shows its words; the code is on its hover.
-    let guess = h
-        .state()
-        .check_warnings("test/wall_n.png")
-        .iter()
-        .find(|w| w.code == Code::ChkGreenGuess)
-        .expect("the guess")
-        .message
-        .clone();
+    // Notes FB8, RJ18: a short line under the row; the check's words and code are on its hover.
     assert_eq!(h.query_all_by_label_contains("CHK-GREEN-GUESS").count(), 0);
     h.ctx.global_style_mut(|s| {
         s.interaction.tooltip_delay = 0.0;
         s.interaction.show_tooltips_only_when_still = false;
     });
-    h.get_by_label_contains(&guess).hover();
+    h.get_by_label("Looks OpenGL (curl test)").hover();
     h.run();
     h.run();
     h.get_by_label_contains("CHK-GREEN-GUESS");
-    h.get_by_label("Treat as OpenGL (flip green)").click();
+    use egui::accesskit::Role;
+    h.get_by_role_and_label(Role::ComboBox, "Green direction")
+        .click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "OpenGL (flip green)")
+        .click();
     h.run();
     assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+    h.run();
+    assert!(h.query_by_label("Looks OpenGL (curl test)").is_none());
     let j = h
         .state()
         .item("test/wall_n.png")
@@ -1026,7 +1025,7 @@ fn an_n_that_looks_opengl_offers_treat_as_opengl() {
 }
 
 #[test]
-fn an_unstated_normal_that_looks_opengl_gets_the_hint_on_its_own_line() {
+fn an_unstated_normal_that_looks_opengl_gets_the_same_line() {
     let d = tempfile::tempdir().unwrap();
     let r = d.path().join("textures/test");
     std::fs::create_dir_all(&r).unwrap();
@@ -1036,7 +1035,7 @@ fn an_unstated_normal_that_looks_opengl_gets_the_hint_on_its_own_line() {
     m.select_item("test/wall_normal.png");
     let mut h = harness(m, 1400.0);
     h.run();
-    h.get_by_label_contains("Looks OpenGL (curl test).");
+    h.get_by_label("Looks OpenGL (curl test)");
     assert_eq!(h.query_all_by_label_contains("CHK-GREEN-GUESS").count(), 0);
 }
 

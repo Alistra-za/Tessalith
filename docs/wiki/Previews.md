@@ -2,9 +2,27 @@
 
 For checking textures before you export: the 2D preview puts a texture's source beside the exact encode Export would write, and the 3D view shows a set on a mesh in Community Shaders' deferred renderer.
 
-## Open a texture's preview
+## Turn the preview on
 
-Double-click a tile (or a set member), or select it and press **Enter** or **Space**. **Left** and **Right** step to the texture before or after it. Several selected textures stay selected after **Enter** or **Space**, and closing the preview comes back to them. <!-- D:RH5 --> **Esc** or a double-click in a viewport closes it. The other preview keys are in the [GUI guide](GUI-Guide.md). The texture's settings sit in a panel on the right of the preview; in a narrow window it starts as a **Settings** strip you click to open.
+Press **Preview** in the upper right corner of the centre. Press it again to turn it off. It is one switch for sets and textures, and Tessalith remembers it. <!-- D:RA7,RA12 -->
+
+| You click | Preview off | Preview on |
+|---|---|---|
+| A set | Its slots, in the [set editor](GUI-Set-Editor.md) | The set on a mesh |
+| A tile in the Textures column | The texture's settings | The source beside the encoded result, with the settings |
+| A picture on a set's card | The set's slots | The mesh stays, and the texture's settings open in the settings window <!-- D:RA3 --> |
+| The same picture with **Shift** | The texture's settings | As without **Shift** |
+| The same picture with **Ctrl** | [Adds or removes the set](GUI-Bulk-and-Rename.md#selecting-several) | [Adds or removes the set](GUI-Bulk-and-Rename.md#selecting-several) |
+
+- **On from the Textures column:** double-click a tile, or select it and press **Enter** or **Space**. The arrow keys then move from tile to tile, and the picture follows. <!-- D:RA10 -->
+- **Off again:** press **Esc**, or double-click in a texture's picture.
+- **Several textures selected:** you get the [bulk panel](GUI-Bulk-and-Rename.md#editing-them-together). **Enter** or **Space** opens one of them for a look, **Left** and **Right** step to the next, and closing it comes back to your selection. <!-- D:RA8,RH5 -->
+
+The other preview keys are in the [GUI guide](GUI-Guide.md#all-shortcuts).
+
+## Check a texture's encode
+
+The texture's settings sit in a panel on the right of the picture; in a narrow window it starts as a **Settings** strip you click to open.
 
 ![The preview of an encoded texture.](../img/gui/Previews/preview-encoded.png)
 
@@ -14,14 +32,14 @@ Double-click a tile (or a set member), or select it and press **Enter** or **Spa
 - **Seams:** **Tile 3×3** (**T**) repeats the picture to check seams.
 - **Size limit:** the preview encodes only mips up to 4096 px on the larger side, and lower if your GPU can't hold that; it says so.
 - **BC6H, RGBA16F and DDS inputs:** a colour map in BC6H or RGBA16F looks as its BC7 form would, and **sRGB** / **UNORM** work on it as on BC7. Only real HDR is tone-mapped, with an exposure slider: a sky, or a float source with values above 1, such as a glow or an emissive. A DDS input previews as stored, with no source side, and a BC6H or float one is tone-mapped. BC2 and signed BC6H show "cannot be previewed". <!-- D:NC6 -->
-- **No usable GPU:** the preview is off and says so. Deciding, editing and Export still work.
+- **No usable GPU:** a texture's preview says so, and a set has no **Preview** button and shows its slots. Deciding, editing and Export still work. <!-- D:RA1 -->
 
 ## See the set on a mesh (3D)
 
 The 3D view renders with Direct3D 11 and the Community Shaders shader files built into Tessalith, so you can check a material close to the game before exporting. It uses Community Shaders 2.1.3 with default settings, whatever CS you run; your own CS settings or a newer CS can look different in game. <!-- D:GT4 -->
 
-- **The 2D | 3D switch** in a set's heading row swaps the centre pane in place. *2D* (the default) is the [set editor](GUI-Set-Editor.md); *3D* fills the centre. It is remembered in `gui.toml`.
-- **TruePBR settings…** in the heading row opens a window you can move and resize, with the set's settings (the coat settings, the skin card, the PBR Landscape card, CS PBR records, the complex material card, whichever the set has). An edit there shows in 3D right away. While the switch is on 3D, selecting any texture of a set shows that set's view, and the window follows the selection.
+- **TruePBR settings…** beside the set's name opens a window you can move and resize, with the set's settings (the coat settings, the skin card, the PBR Landscape card, CS PBR records, the complex material card, whichever the set has). An edit there shows on the mesh right away.
+- **One texture's settings:** click its picture on the set's card. They come first in that window, and the button is named after the texture, such as **eye.png settings…**, so you can close the window and come back to it. A click on the card beside its pictures goes back to the set's settings. <!-- D:RA5,RA13 -->
 - **Encoded or Source:** *Encoded (exact export)* shows the bytes Export would write; *Source (faster, no compression)* shows the prepared source.
 - **Mesh:** *Auto* picks a scanned mesh that uses the diffuse, loose files before BSA ones; or choose a built-in shape (Sphere, Plane, Cube, Material ball).
 - **Copy image** (**Ctrl+Shift+C**) copies the last frame at the size it was rendered.

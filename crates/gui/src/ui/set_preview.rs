@@ -1,6 +1,7 @@
 //! The set preview (P1-A, spec §2.3): the set's 3D view, in the centre pane under the set editor's header row while
-//! the 2D | 3D switch is on 3D (AG78). Draws `SetPreview`; the frame, the CS toggle and the problem lists are the shared
-//! `ui::viewport3d::show`. No logic beyond mapping input to model calls.
+//! Preview is on (Note RA), and the Preview button itself. Draws `SetPreview`; the frame, the CS toggle and the problem
+//! lists are the shared `ui::viewport3d::show`. No logic beyond mapping input to model calls.
+use super::input_name::NAME_LEAST;
 use crate::look::Combo036 as _;
 use crate::model::set_preview::{
     badge_text, builtin_name, cap_text, count_text, Candidates, EncState, MeshChoice, Outcome,
@@ -9,8 +10,8 @@ use crate::model::set_preview::{
     WAITS_FOR_PLAN,
 };
 use crate::model::sets::SetView;
-use crate::model::AppModel;
-use eframe::egui;
+use crate::model::{AppModel, Selection};
+use eframe::egui::{self, AtomExt as _};
 use render3d::ShapeStatus;
 use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock};
@@ -28,40 +29,87 @@ const SLSF1_EMISSIVE: u32 = 1 << 29;
 pub const CENTRE_MIN: f32 = 360.0;
 /// The 3D settings window's width when it has no saved rect (it can be resized narrower; egui sets no minimum).
 pub const SETTINGS_WINDOW_W: f32 = 460.0;
+/// Its height, in a centre that has the room.
+const SETTINGS_WINDOW_H: f32 = 620.0;
 /// The tallest the shape warnings above the frame get.
 const LIST_MAX: f32 = 80.0;
 
-/// The switch is on 3D and a set is followed; the view draws in the centre in place of the set editor's body
-/// while the set itself is selected (AG78).
-pub fn wanted(m: &AppModel) -> bool {
-    m.settings.set_view_3d && m.resolved_selection().target.is_some()
+/// Whether a mesh shows for `sel` (Note RA1): Preview is on, it can draw, and `sel` names a set of the plan. Nothing else
+/// decides it. With several entries selected, ask for `Selection::None`.
+pub fn mesh_shown(m: &AppModel, s: &SetPreview, sel: &Selection) -> bool {
+    cards_on_mesh(m, s)
+        && matches!(sel, Selection::Set(_) | Selection::SetId(_))
+        && if *sel == m.selection {
+            m.resolved_selection().index.is_some()
+        } else {
+            sel.set_index(&crate::model::sets::views(m)).is_some()
+        }
 }
 
-/// The 2D | 3D switch of a set: the slot cards, or this 3D preview. The TruePBR settings show in both.
-pub fn view_switch(ui: &mut egui::Ui, m: &mut AppModel) {
-    let mut three_d = m.settings.set_view_3d;
-    if ui
-        .selectable_label(!three_d, "2D")
-        .on_hover_text("Show the set's slot rows")
-        .clicked()
-    {
-        three_d = false;
+/// [`mesh_shown`] for the set of any card, the same for every one: a card's set is in the plan.
+pub(super) fn cards_on_mesh(m: &AppModel, s: &SetPreview) -> bool {
+    s.can_draw(m) && m.settings.set_view_3d
+}
+
+/// The Preview button (Note RA12): a set on its mesh or its slot rows, a texture's picture or its settings alone. It is
+/// on over any picture: one opened over several selected textures leaves the saved state off.
+pub(super) fn preview_button(ui: &mut egui::Ui, m: &mut AppModel) {
+    let on = m.settings.set_view_3d || m.expanded.is_some();
+    // One id wherever it stands, so it keeps the keyboard focus through its own click.
+    let one_id = egui::UiBuilder::new().scope_id(egui::Id::unique("preview-button"));
+    let r = ui
+        .scope_builder(one_id, |ui| {
+            ui.add(egui::Button::selectable(on, "Preview").frame_when_inactive(true))
+        })
+        .inner
+        .on_hover_text(if on {
+            "Turn the preview off"
+        } else {
+            "Show the set on its mesh, or the texture beside its encoded result"
+        });
+    if r.clicked() {
+        let toggle = m.preview_toggle();
+        next_frame(ui, m, &r, toggle);
     }
-    if ui
-        .selectable_label(three_d, "3D")
-        .on_hover_text("Show the set on a mesh in 3D")
-        .clicked()
-    {
-        three_d = true;
+}
+
+/// Runs `f`, for a click on `r`, in the next frame, so this one is drawn whole and a focused field in it commits first
+/// (Note FC8). A click of the pointer takes the field's focus by itself, a screen reader's doesn't. `r` keeps its own.
+fn next_frame(
+    ui: &egui::Ui,
+    m: &mut AppModel,
+    r: &egui::Response,
+    f: impl FnOnce(&mut AppModel) + 'static,
+) {
+    if !r.has_focus() {
+        ui.memory_mut(|mem| mem.stop_text_input());
     }
-    if three_d != m.settings.set_view_3d {
-        m.settings.set_view_3d = three_d;
-        m.save_settings();
-    }
+    m.after_commit.push(Box::new(f));
+    ui.ctx().request_repaint();
+}
+
+/// `add` with the Preview button at the right end of its first row. The button is laid out first: what `add` draws wraps
+/// in the room it leaves.
+pub(super) fn beside_button<R>(
+    ui: &mut egui::Ui,
+    m: &mut AppModel,
+    add: impl FnOnce(&mut egui::Ui, &mut AppModel) -> R,
+) -> R {
+    // Top-aligned, both: centring wrapped rows in last frame's height never settles.
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        preview_button(ui, m);
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+            add(ui, m)
+        })
+        .inner
+    })
+    .inner
 }
 
 pub fn draw(ui: &mut egui::Ui, m: &mut AppModel, s: &mut SetPreview) {
     s.shown = true;
+    let top = ui.available_rect_before_wrap().top();
+    ui.data_mut(|d| d.insert_temp(top_id(), top));
     // Edits arrive as keys, text or clicks; pointer moves and drags (the orbit) keep the throttle.
     if ui.ctx().input(|i| {
         i.events.iter().any(|e| {
@@ -419,11 +467,32 @@ fn shapes(ui: &mut egui::Ui, s: &SetPreview, attention: bool) {
 
 /// What the 3D view says until its first fingerprint is ready.
 pub const PREPARING: &str = "Preparing the preview…";
-/// The header-row button that shows or hides the 3D view's settings window (AG132).
+/// The header-row button that shows or hides the 3D view's settings window (AG132), while no picture is picked.
 pub const SETTINGS_BUTTON: &str = "TruePBR settings…";
+/// The most of its text the settings button shows.
+const SETTINGS_TEXT_MAX: f32 = 220.0;
 /// The settings window's id: one window whatever it shows, so its place and size carry over.
 pub fn settings_window_id() -> egui::Id {
     egui::Id::unique("set-3d-settings-window")
+}
+
+/// Where the 3D view starts, under the set editor's header rows, as of this frame.
+fn top_id() -> egui::Id {
+    egui::Id::unique("set-3d-top")
+}
+
+/// Where the settings window first opens (Note RA6): at the centre's right edge, under the header rows. A centre
+/// narrower than the window keeps the right edge.
+fn first_window_rect(ctx: &egui::Context) -> egui::Rect {
+    let centre = super::centre_rect(ctx).unwrap_or_else(|| ctx.content_rect());
+    let top = ctx
+        .data(|d| d.get_temp::<f32>(top_id()))
+        .unwrap_or(centre.top());
+    let height = (centre.bottom() - top).min(SETTINGS_WINDOW_H);
+    egui::Rect::from_min_size(
+        egui::pos2(centre.right() - SETTINGS_WINDOW_W, top),
+        egui::vec2(SETTINGS_WINDOW_W, height),
+    )
 }
 
 /// What the settings window's size has been doing since it was first drawn this session (Note FM31).
@@ -502,55 +571,130 @@ fn measure_window_extra(ctx: &egui::Context, asked: egui::Vec2) {
     }
 }
 
-/// The settings toggle, beside the input name box (or the texture's name) in the 3D header row.
-pub fn settings_toggle(ui: &mut egui::Ui, m: &mut AppModel) {
-    let mut on = m.settings.set_settings_open;
-    if ui
-        .toggle_value(&mut on, SETTINGS_BUTTON)
-        .on_hover_text(
-            "A window with the set's TruePBR settings (and a selected texture's own settings); edits show in 3D",
-        )
-        .changed()
-    {
-        m.settings.set_settings_open = on;
-        m.save_settings();
+/// What the settings window of set `v` has to show: the picked picture's settings, or any of the set's own.
+fn has_window(m: &AppModel, v: &SetView) -> bool {
+    m.card_item.is_some() || has_set_settings(m, v)
+}
+
+/// The TruePBR settings, the skin card, the CS PBR section (CS target) or the complex material card, as the slot rows'
+/// view shows them.
+fn has_set_settings(m: &AppModel, v: &SetView) -> bool {
+    crate::model::sets::shows_json_panel(v, m.target)
+        || v.skin
+        || m.target == engine::config::Target::Cs
+        || v.shows_cm_card
+}
+
+/// The name of what the settings window shows.
+fn settings_name(m: &AppModel) -> String {
+    match &m.card_item {
+        Some(k) => format!("{} settings", m.item(k).map_or(k.as_str(), |i| &i.name)),
+        None => "TruePBR settings".to_string(),
     }
 }
 
-/// AG132: the 3D view's settings in a movable, resizable window: a selected member's own settings, then the set's
-/// TruePBR settings (coat group, NiAlphaProperty and the rest) and, for an Advanced skin set, the skin card. It follows
-/// the selection; a selection with none of them closes it. Nothing shows while the switch is on 2D.
+/// The settings button of the mesh's header row (Note RA13), measured before the name beside it is drawn.
+pub(super) struct SettingsButton {
+    text: String,
+    /// The room the text gets where it is cut.
+    cut: Option<f32>,
+    /// What the button takes of the row, with the spacing before it.
+    pub width: f32,
+}
+
+/// The settings button of `v`, which starts a row with its name; none while the window has nothing to show. A long text
+/// is cut so that the name box beside it keeps its least width.
+pub(super) fn settings_button(ui: &egui::Ui, m: &AppModel, v: &SetView) -> Option<SettingsButton> {
+    if !has_window(m, v) {
+        return None;
+    }
+    let mut text = settings_name(m);
+    text.push('…');
+    let s = ui.spacing();
+    let around = s.item_spacing.x + 2.0 * s.button_padding.x;
+    let need = super::text_width(ui, &text, &egui::TextStyle::Button.resolve(ui.style())).ceil();
+    let left = ui.available_size_before_wrap().x - NAME_LEAST - around;
+    let shown = need.min(SETTINGS_TEXT_MAX).min(left).max(0.0);
+    Some(SettingsButton {
+        text,
+        cut: (shown < need).then_some(shown),
+        width: shown + around,
+    })
+}
+
+/// Draws `b`, which opens or closes the settings window: filled with the accent while it is closed, outlined while it is
+/// open (Note IN13).
+pub(super) fn settings_toggle(ui: &mut egui::Ui, m: &mut AppModel, b: &SettingsButton) {
+    let open = m.settings.set_settings_open;
+    let mut text = egui::RichText::new(&b.text);
+    if !open {
+        // Strong: the plain text colour is 3.6:1 on the accent in the dark theme (Note KH1).
+        text = text.strong();
+    }
+    let button = match b.cut {
+        Some(w) => egui::Button::new(text.atom_max_width(w)),
+        None => egui::Button::new(text),
+    };
+    // In a scope in both states, so its id, and with it the keyboard focus, survives a click.
+    let r = ui
+        .scope(|ui| {
+            if !open {
+                return ui.add(super::accent_fill(ui, button));
+            }
+            // By the visuals: a button's own `stroke` makes it 2 px larger, except under the pointer.
+            let w = &mut ui.visuals_mut().widgets;
+            for state in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+                state.weak_bg_fill = egui::Color32::TRANSPARENT;
+                state.bg_stroke = egui::Stroke::new(1.0, state.fg_stroke.color);
+            }
+            ui.add(button)
+        })
+        .inner;
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, &b.text));
+    super::accent_focus_ring(ui, &r);
+    let tip = if open {
+        "Close the settings window"
+    } else {
+        "Open these settings in a window. An edit shows on the mesh."
+    };
+    let r = match b.cut {
+        Some(_) => r.on_hover_text(format!("{}\n{tip}", b.text)),
+        None => r.on_hover_text(tip),
+    };
+    if r.clicked() {
+        let toggle = move |m: &mut AppModel| {
+            m.settings.set_settings_open = !open;
+            m.save_settings();
+        };
+        // Only closing takes fields away.
+        if open {
+            next_frame(ui, m, &r, toggle);
+        } else {
+            toggle(m);
+        }
+    }
+}
+
+/// AG132: the 3D view's settings in a movable, resizable window: the own settings of the picture picked on the set's card
+/// (Note RA3), then the set's TruePBR settings (coat group, NiAlphaProperty and the rest) and, for an Advanced skin set,
+/// the skin card. It follows the selection; a selection with none of them closes it. Nothing shows while Preview is off.
 pub fn settings_window(ctx: &egui::Context, m: &mut AppModel, three_d: bool) {
+    let leaving = egui::Id::unique("settings-window-leaving");
+    let left = ctx.data_mut(|d| d.remove_temp::<()>(leaving)).is_some();
     if !three_d || !m.settings.set_settings_open {
         return;
     }
     let active = m.resolved_selection();
-    let item = match &active.selection {
-        crate::model::Selection::Item(k) => Some(k),
-        _ => None,
-    };
-    let set = active.view();
-    let json = set.is_some_and(|v| crate::model::sets::shows_json_panel(v, m.target));
-    let skin = set.is_some_and(|v| v.skin);
-    // The CS PBR section (CS target) and the complex material card show here too, as they do in 2D.
-    let cs = set.is_some() && m.target == engine::config::Target::Cs;
-    if item.is_none() && !json && !skin && !cs && !set.is_some_and(|v| v.shows_cm_card) {
+    let picked = m.card_item.clone();
+    let item = picked.as_ref();
+    if !active.view().is_some_and(|v| has_window(m, v)) {
         m.settings.set_settings_open = false;
         m.save_settings();
         return;
     }
-    let title = match item {
-        Some(k) => format!(
-            "{} settings",
-            m.item(k).map_or(k.as_str(), |i| i.name.as_str())
-        ),
-        None => "TruePBR settings".to_string(),
-    };
-    let rect = m.settings.layout.settings_window.map_or(
-        egui::Rect::from_min_size(
-            egui::pos2(120.0, 120.0),
-            egui::vec2(SETTINGS_WINDOW_W, 620.0),
-        ),
+    let title = settings_name(m);
+    let rect = m.settings.layout.settings_window.map_or_else(
+        || first_window_rect(ctx),
         |[x, y, w, h]| egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)),
     );
     let mut open = true;
@@ -572,14 +716,11 @@ pub fn settings_window(ctx: &egui::Context, m: &mut AppModel, three_d: bool) {
             }
             let current = m.resolved_selection();
             if let Some(v) = current.view() {
-                let json = crate::model::sets::shows_json_panel(v, m.target);
-                if item.is_some()
-                    && (json || v.skin || m.target == engine::config::Target::Cs || v.shows_cm_card)
-                {
+                if item.is_some() && has_set_settings(m, v) {
                     ui.separator();
                     ui.strong(format!("Set {}", v.id));
                 }
-                if json {
+                if crate::model::sets::shows_json_panel(v, m.target) {
                     crate::ui::cs_pbr::pgp_panel(ui, m, v);
                 }
                 if v.skin {
@@ -591,7 +732,12 @@ pub fn settings_window(ctx: &egui::Context, m: &mut AppModel, three_d: bool) {
             }
         });
     measure_window_extra(ctx, rect.size());
-    if !open {
+    if !open && !left && ctx.egui_wants_keyboard_input() {
+        // The fields are drawn by now: the window draws once more, so the focused one commits (Note FC8).
+        ctx.memory_mut(|mem| mem.stop_text_input());
+        ctx.data_mut(|d| d.insert_temp(leaving, ()));
+        ctx.request_repaint();
+    } else if !open || left {
         m.settings.set_settings_open = false;
         m.save_settings();
     }

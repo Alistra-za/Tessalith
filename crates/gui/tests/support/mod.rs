@@ -624,6 +624,30 @@ pub fn write_auto_decidable(dir: &Path) {
     colour(&dir.join("textures/other_unknown.png"), 90);
 }
 
+/// Lands the newest edit's fast re-plan alone (`fast`), or its full plan alone, and drops the other one: each must bring
+/// the edit on its own. `hold_plan_results` is on, and one edit was made since the last plan.
+#[track_caller]
+pub fn land_alone(m: &mut AppModel, fast: bool) {
+    use sdc_gui::worker::WorkerMsg;
+    assert!(m.hold_plan_results, "premise: the plans are parked");
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        assert!(std::time::Instant::now() < end, "the plan did not arrive");
+        m.poll();
+        for x in m.take_held() {
+            let wanted = match &x {
+                WorkerMsg::Partial { seq, .. } => fast && *seq == m.edit_seq,
+                WorkerMsg::Planned { generation, .. } => !fast && *generation == m.generation(),
+                _ => false,
+            };
+            if wanted {
+                return m.handle_held(x);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Wheels down over `at`, a turn at a time, until `rect` lies between `top` and `bottom`: what a user can reach.
 #[track_caller]
 pub fn wheel_to<S>(

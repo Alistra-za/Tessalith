@@ -172,6 +172,7 @@ const SCREENS: &[&str] = &[
     "meshes edit browse popup",
     "texture groups open",
     "cube groups open",
+    "one normal's groups open",
     "bulk normals groups open",
 ];
 
@@ -383,6 +384,30 @@ const SHARED_NAME_ALLOWED: &[(&str, &str, &[&str], &str)] = &[
         "⚠ 2",
         &["Button", "Button", "Button"],
         "each set card's warning-count button is named by its text (`sets_column.rs` warn_button), and three cards have two warnings",
+    ),
+    (
+        "one normal's groups open",
+        "D",
+        &["Button", "Button", "Button"],
+        CHIP,
+    ),
+    (
+        "one normal's groups open",
+        "N",
+        &["Button", "Button", "Button"],
+        CHIP,
+    ),
+    (
+        "one normal's groups open",
+        "⚠ 1",
+        &["Button", "Button"],
+        "each set card's warning-count button is named by its text (`sets_column.rs` warn_button), and two cards have one warning",
+    ),
+    (
+        "one normal's groups open",
+        "⚠ 2",
+        &["Button", "Button"],
+        "each set card's warning-count button is named by its text (`sets_column.rs` warn_button), and two cards have two warnings",
     ),
     (
         "bulk normals groups open",
@@ -705,12 +730,22 @@ fn every_input_has_a_name_in_the_open_texture_groups() {
             sdc_gui::model::Answer::Subtype(engine::config::Subtype::Normal),
         );
     }
+    // Its ↺ stands beside the one of the Texture type row, which has no name of its own (`reset_name`).
+    m.decide(
+        "g/a_n.png",
+        sdc_gui::model::Answer::Green(engine::config::GreenConvention::Opengl),
+    );
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     m.select_item("g/a_n.png");
-    m.click_item("g/b_n.png", true, false);
-    assert!(m.in_bulk(), "premise: two normals selected");
     open_texture_groups(&mut m);
     let mut h = tall_harness(m);
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Green direction");
+    h.get_by_label("Reset Green direction");
+    h.get_by_label("↺");
+    audit_names(&h, "one normal's groups open");
+    h.state_mut().click_item("g/b_n.png", true, false);
+    assert!(h.state().in_bulk(), "premise: two normals selected");
     h.run();
     h.get_by_label("Treat as OpenGL (flip green)");
     h.get_by_label_contains("Normal map, expanded");

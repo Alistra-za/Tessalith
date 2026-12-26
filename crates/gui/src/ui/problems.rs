@@ -1374,7 +1374,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 model.filter.hide_helpers = false;
                 model.nav.reveal_item = Some(k.clone());
             }
-            model.select_clicked(&k);
+            model.select_item(&k);
             super::header::set_meshes_view(ctx, false);
             // Once, on the click: the request and the group's forced open come after `select_item`, which clears any
             // older request.

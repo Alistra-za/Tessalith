@@ -107,7 +107,11 @@ fn egui_textures_do_not_grow_over_frames() {
         for (i, k) in keys.iter().enumerate() {
             h.state_mut().select_item(k);
             h.state_mut().json_editor_open = i % 2 == 0;
-            h.state_mut().expanded = (i % 3 == 0).then(|| k.clone());
+            if i % 3 == 0 {
+                h.state_mut().expand(k);
+            } else {
+                h.state_mut().collapse();
+            }
             h.run();
             assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
             h.run();

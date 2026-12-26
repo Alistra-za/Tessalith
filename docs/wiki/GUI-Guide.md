@@ -6,7 +6,7 @@ A map of the GUI (`tessalith.exe`) for anyone who just opened it, plus the keys,
 
 ![Tessalith's main window with a folder open: the header on top, the Textures and Sets columns, the settings of the selected texture and the bottom panel with its Problems tab. Numbered red markers point at the areas listed below.](../img/gui/GUI-Guide/main-window.png)
 
-The picture shows a small made-up mod. Double-clicking a tile replaces the centre with the 2D preview: see [Previews](Previews.md).
+The picture shows a small made-up mod. **Preview**, in the upper right corner of the centre, shows the selected texture or set large: see [Previews](Previews.md).
 
 1. **Open, Undo, Redo**: [Main window](GUI-Main-Window.md#header).
 2. **MO2…**, **Preset** and **Tools ▾** share this part of the header. [Header menus](GUI-Main-Window.md#header). The Mode (the target, `cs` or `vanilla`) is set in the [Settings tab](GUI-Main-Window.md#settings-tab); what modes and presets do: [Presets and targets](Presets-and-Targets.md).
@@ -69,10 +69,10 @@ For Ctrl+A in Textures and Sets, see [Selecting several](GUI-Bulk-and-Rename.md#
 | Textures grid | Shift+Right | Extend the selection to the right |
 | Textures grid | Shift+Up | Extend the selection up a row |
 | Textures grid | Shift+Down | Extend the selection down a row |
-| Textures grid | Enter or Space | Open the expanded preview of the active texture |
-| Preview | Esc | Close the preview |
-| Preview | [ or Left | Previous texture |
-| Preview | ] or Right | Next texture |
+| Textures grid | Enter or Space | Turn the preview on for the selected texture |
+| Textures grid | Esc | Turn the preview off |
+| Preview | [ | Previous texture |
+| Preview | ] | Next texture |
 | Preview | L | Magnifier lens on or off |
 | Preview | T | Tile the picture 3×3 on or off |
 | Preview | 1 | Show RGBA |
@@ -83,7 +83,7 @@ For Ctrl+A in Textures and Sets, see [Selecting several](GUI-Bulk-and-Rename.md#
 | Preview | 6 | Show the α-mask |
 | Preview | PageUp | Larger mip |
 | Preview | PageDown | Smaller mip |
-| Sets | F2 | Rename the outputs of the selected PGPatcher PBR sets, or the inputs of the selected textures |
+| Sets | F2 | Rename the selected set, or the inputs of the selected textures |
 | 3D preview | Home | Recentre the 3D view (as a double-click) |
 | 3D preview | V | Next 3D debug view (Lit, Albedo, Normals, …) |
 | 3D preview | Ctrl+Shift+C | Copy the 3D view as an image |

@@ -1212,6 +1212,8 @@ fn preview_encoded(dir: &Path) -> Frame {
         m.encode_now();
     });
     settle(&mut h, 10);
+    // The Preview button was there before, so `reveal` doesn't count it.
+    let r = r.union(rect_of(&h, "Preview"));
     shot(&mut h, r)
 }
 
@@ -1223,6 +1225,7 @@ fn preview_normal(dir: &Path) -> Frame {
             .model
             .expand("architecture/stone/stonewall_n.png")
     });
+    let r = r.union(rect_of(&h, "Preview"));
     shot(&mut h, r)
 }
 

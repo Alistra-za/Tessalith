@@ -1473,6 +1473,7 @@ fn a_third_group_of_reaches_reads_others_vary() {
             .zip([4, 3, 2, 3])
             .map(|(l, k)| (l.to_string(), serde_json::json!(l), k))
             .collect(),
+        floor_stop: None,
     };
     assert_eq!(f.note(), "A: 4 of 4 · B, D: 3 of 4 · others vary");
     // The widest group is never the one folded away: groups sort by reach, ties keep option order.

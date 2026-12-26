@@ -777,6 +777,29 @@ pub fn slot_shown(v: &SetView, kind: SlotKind) -> SlotShown<'_> {
     }
 }
 
+/// Whether the link or clear on slot `kind` speaks for `v`'s own file there, so the card has no picture of that file.
+pub fn own_file_hidden(v: &SetView, kind: SlotKind) -> bool {
+    matches!(
+        slot_shown(v, kind),
+        SlotShown::Replaced { .. } | SlotShown::Linked(_) | SlotShown::Cleared { .. }
+    )
+}
+
+/// Whether `v`'s card has a picture of `item`: in one of its slots, or as a member beside them (docked, folded in a
+/// "+K" list or trailing).
+pub fn card_shows(v: &SetView, item: &str) -> bool {
+    let own = |f: &SlotFill| matches!(f, SlotFill::Own { item: i } if i == item);
+    view_row(v).iter().any(|c| match slot_shown(v, c.kind) {
+        SlotShown::Own { item: i } | SlotShown::Borrowed { item: i, .. } => i == item,
+        SlotShown::Linked(l) => l.item.as_deref() == Some(item),
+        _ => false,
+    }) || v.members.iter().any(|m| m == item)
+        && !v
+            .slots
+            .iter()
+            .any(|(k, f)| own(f) && own_file_hidden(v, *k))
+}
+
 /// A typed path's row: the kind the view already has on game slot `n`, else 1 Diffuse, 2 Normal, 3 Emissive,
 /// 4 Height, 6 Rmaos, 7 Coat, 8 Subsurface; `None` for 5.
 pub fn link_row_kind(v: &SetView, n: u8) -> Option<SlotKind> {
@@ -3398,6 +3421,7 @@ pub(super) const READ_ONLY: &str = "sdc-project.toml is read-only";
 pub const HELPER_DUPLICATE: &str = "a helper cannot be duplicated; share it instead";
 const PACKED_MOVE: &str =
     "a packed map follows its raw maps; move those, or share the finished map";
+const PACKED_REMOVE: &str = "a packed map follows its raw maps; remove those instead";
 const PACKED_DUPLICATE: &str =
     "A packed map cannot be duplicated. Share its finished output or move its raw maps.";
 const SHARED_SOURCE_CHANGED: &str = "The shared source changed. Drag the chip again.";
@@ -3427,6 +3451,13 @@ pub(super) fn lock_refusal(v: &SetView, slot: Option<SlotKind>) -> Result<(), St
         }
         _ => Ok(()),
     }
+}
+
+/// Why `item` cannot leave `v`, its set: it fills a locked slot there.
+fn leaves_locked_slot(v: &SetView, item: &str) -> Result<(), String> {
+    let own = |f: &SlotFill| matches!(f, SlotFill::Own { item: i } if i == item);
+    let slot = v.slots.iter().find(|(_, f)| own(f)).map(|(k, _)| *k);
+    lock_refusal(v, slot)
 }
 
 /// Why an edit that reads the plan is off when the last plan failed and none runs.
@@ -3850,13 +3881,6 @@ impl AppModel {
         view_with_member(&views(self), item).cloned()
     }
 
-    /// `set_of_item`'s engine key, for the callers that only open or reveal the set.
-    pub(crate) fn set_key_of_item(&self, item: &str) -> Option<String> {
-        #[cfg(feature = "test-hooks")]
-        super::count_identity_work();
-        self.set_of_item(item).map(|v| v.key)
-    }
-
     /// Whether the set edits are taken: `project_editable`, and no set's new id waits for its plan (`renaming`).
     pub(crate) fn sets_editable(&self) -> bool {
         self.renaming().is_none() && self.project_editable()
@@ -3974,15 +3998,7 @@ impl AppModel {
         LOCK_SEARCHES.with(|c| c.set(c.get() + 1));
         // Borrowed from the cached views, not cloned: this runs per drawn row per frame.
         let views = views(self);
-        let Some(v) = view_with_member(&views, item) else {
-            return Ok(());
-        };
-        let slot = v
-            .slots
-            .iter()
-            .find(|(_, f)| matches!(f, SlotFill::Own { item: i } if i == item))
-            .map(|(k, _)| *k);
-        lock_refusal(v, slot)
+        view_with_member(&views, item).map_or(Ok(()), |v| leaves_locked_slot(v, item))
     }
 
     /// Note JN2 (B2-1): the slot `item` lends, as (its set's id, slot number `n`): a borrow of slot `n` from that set
@@ -5277,26 +5293,41 @@ impl AppModel {
         Ok(())
     }
 
-    /// Review E10: why `remove_member(id, item)` would refuse, or `None` (the Problems row's disabled hover).
+    /// Review E10: why `remove_member(id, item)` would refuse, or `None`.
     pub fn remove_member_refusal(&self, id: &str, item: &str) -> Option<String> {
         self.remove_member_check(id, item).err()
     }
 
-    /// `remove_member`'s refusals, in its order; the set's view when it may go ahead.
-    fn remove_member_check(&self, id: &str, item: &str) -> Result<SetView, String> {
+    /// `remove_member_refusal` for a member of `v`, whose view the caller has: a menu asks for each member, each frame.
+    pub fn member_stays(&self, v: &SetView, member: &str) -> Option<String> {
+        let ask = || {
+            self.removes_none(member)?;
+            leaves_locked_slot(v, member)
+        };
+        ask().err()
+    }
+
+    /// Why `item` can't be taken out of any set.
+    fn removes_none(&self, item: &str) -> Result<(), String> {
         if !self.sets_editable() {
             return Err(self.sets_refusal());
         }
         if self.is_packed(item) {
-            return Err(PACKED_MOVE.into());
+            return Err(PACKED_REMOVE.into());
         }
+        Ok(())
+    }
+
+    /// `remove_member`'s refusals, in its order; the set's view when it may go ahead.
+    fn remove_member_check(&self, id: &str, item: &str) -> Result<SetView, String> {
+        self.removes_none(item)?;
         let Some(v) = self.view_of(id) else {
             return Err(format!("no set {id}"));
         };
         if !v.members.iter().any(|k| k == item) {
             return Err(format!("{item} is not in {}", v.id));
         }
-        self.leaves_locked(item)?;
+        leaves_locked_slot(&v, item)?;
         Ok(v)
     }
 

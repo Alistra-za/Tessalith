@@ -343,10 +343,10 @@ fn no_window_edge_strip_in_any_state() {
             false,
         ),
         (
-            "expanded texture over a set",
+            "a texture's picture",
             |m| {
                 rock_selected(m);
-                m.expanded = Some("landscape/rock01.png".into());
+                m.expand("landscape/rock01.png");
             },
             false,
             false,
@@ -405,7 +405,8 @@ fn no_window_edge_strip_in_any_state() {
         // The pin on `set_editor_shown`: with the selection in front it is true in 2D exactly when the tabs are drawn, and
         // in 3D for the set's view (the 3D settings window).
         let (m, s) = h.state();
-        let now_3d = s.set3d.enabled && sdc_gui::ui::set_preview::wanted(m);
+        let now_3d =
+            !m.in_bulk() && sdc_gui::ui::set_preview::mesh_shown(m, &s.set3d, &m.selection);
         assert_eq!(now_3d, three_d, "{name}: the 3D view");
         if m.centre_front() == sdc_gui::model::CentreTab::Selection {
             assert_eq!(

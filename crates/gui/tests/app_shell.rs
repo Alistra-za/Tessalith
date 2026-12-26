@@ -1670,7 +1670,7 @@ fn a_files_row_click_in_archives_shows_the_texture() {
         .expect("the row's texture")
         .key
         .clone();
-    // Review B-03: another texture is expanded, and the centre draws the expanded one before the selected one.
+    // Review B-03: another texture's picture is open.
     let mut m = m;
     let other = m
         .items
@@ -1691,13 +1691,10 @@ fn a_files_row_click_in_archives_shows_the_texture() {
         Selection::Item(item.clone()),
         "the row's own texture is selected"
     );
-    assert!(
-        h.state()
-            .model
-            .expanded
-            .as_deref()
-            .is_none_or(|e| e == item),
-        "the centre still draws the other texture's preview"
+    assert_eq!(
+        h.state().model.expanded.as_deref(),
+        Some(item.as_str()),
+        "the picture is the row's texture's"
     );
 
     let d = tempfile::tempdir().unwrap();
@@ -1712,9 +1709,9 @@ fn a_files_row_click_in_archives_shows_the_texture() {
     assert_eq!(h.state().model.selection, Selection::None);
 }
 
-/// Note IN12: the same Files click in Textures closes another texture's preview too.
+/// Note RA7: the same Files click in Textures moves the picture too.
 #[test]
-fn a_files_row_click_in_textures_closes_another_textures_preview() {
+fn a_files_row_click_in_textures_moves_the_picture() {
     use sdc_gui::model::Selection;
     app_data();
     let d = tempfile::tempdir().unwrap();
@@ -1742,8 +1739,10 @@ fn a_files_row_click_in_textures_closes_another_textures_preview() {
     assert_eq!(h.state().model.expanded.as_deref(), Some(other.as_str()));
     h.get_by_label(&key).click();
     app_harness::settle(&mut h, 3);
-    assert_eq!(h.state().model.selection, Selection::Item(item));
-    assert!(h.state().model.expanded.is_none());
+    let m = &h.state().model;
+    assert_eq!(m.selection, Selection::Item(item.clone()));
+    assert_eq!(m.expanded, Some(item));
+    assert!(m.settings.set_view_3d);
 }
 
 /// Note IN12: Archives keeps the Files tab's rows and Keep, and draws no Overwrite, which would start a project export

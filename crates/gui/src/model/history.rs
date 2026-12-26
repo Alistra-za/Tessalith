@@ -50,6 +50,9 @@ pub struct Command {
     /// Each set this step gave another visible id, with the id before and after: the selection and the Match menu go
     /// along, on Undo and Redo too.
     pub set_moves: Vec<(String, String)>,
+    /// `History::pushes` as this step's first push left it, which `History::push` writes: no other step has it, whatever
+    /// place on the stack each has (Note RJ10).
+    pub id: u64,
 }
 
 /// Note NF4: what a settled plan completes inside the step that queued it, once the profile shows what the
@@ -129,9 +132,10 @@ pub struct History {
 impl History {
     pub const LIMIT: usize = 200;
 
-    pub fn push(&mut self, c: Command) {
+    pub fn push(&mut self, mut c: Command) {
         self.redo.clear();
         self.pushes += 1;
+        c.id = self.pushes;
         if let (Some(last), Some(k)) = (self.undo.last_mut(), c.merge.as_ref()) {
             if last.merge.as_ref() == Some(k)
                 && last.created_file.is_none()
@@ -644,6 +648,7 @@ mod tests {
                 follow: Vec::new(),
                 auto_fixed: Vec::new(),
                 set_moves: Vec::new(),
+                id: 0,
             });
         }
         history.undo_step();
@@ -699,7 +704,7 @@ mod tests {
             let expected = crate::project::apply_auto(text, &writes);
             let snapshot = Snapshot { sdc_toml: text.to_owned(), project: "same".into(), ..Default::default() };
             let mut history = History::default();
-            history.push(Command { label: "edit".into(), before: snapshot.clone(), after: snapshot, merge: None, created_file: None, type_alpha: false, normal_prunes: Default::default(), follow: Vec::new(), auto_fixed: Vec::new(), set_moves: Vec::new() });
+            history.push(Command { label: "edit".into(), before: snapshot.clone(), after: snapshot, merge: None, created_file: None, type_alpha: false, normal_prunes: Default::default(), follow: Vec::new(), auto_fixed: Vec::new(), set_moves: Vec::new(), id: 0 });
             history.apply_auto(&writes, &[]);
             assert_eq!(history.undo[0].before.sdc_toml, expected, "before {text:?}");
             assert_eq!(history.undo[0].after.sdc_toml, expected, "after {text:?}");
@@ -750,6 +755,7 @@ mod tests {
                 follow: Vec::new(),
                 auto_fixed: Vec::new(),
                 set_moves: Vec::new(),
+                id: 0,
             });
             history.apply_auto(std::slice::from_ref(&write), &[]);
             for side in [&history.undo[0].before, &history.undo[0].after] {
@@ -905,6 +911,7 @@ mod tests {
                 follow: Vec::new(),
                 auto_fixed: Vec::new(),
                 set_moves: Vec::new(),
+                id: 0,
             });
         }
         let writes = [AutoWrite {

@@ -835,6 +835,25 @@ fn rename_asks_for_a_name_and_refuses_a_taken_one() {
     assert!(header_opt(&h, "Plate").is_some());
 }
 
+/// Note RJ14: a rename opens with the old name selected, so typing replaces it. Catches a selection made again on every
+/// frame, which would keep only the last letter typed.
+#[test]
+fn rename_opens_with_the_old_name_selected() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = sets_named(d.path(), &["a"]);
+    group(&mut m, "Armor", &["g/a"]);
+    let mut h = harness(m);
+    h.run();
+    menu_pick(&mut h, "Armor", "Rename…");
+    for t in ["Pla", "te"] {
+        h.event(egui::Event::Text(t.into()));
+        h.run();
+    }
+    h.get_by_label("OK").click();
+    h.run();
+    assert_eq!(stored(h.state())[0].name, "Plate");
+}
+
 #[test]
 fn the_set_menu_has_move_to_group() {
     let d = tempfile::tempdir().unwrap();

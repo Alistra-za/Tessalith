@@ -2,17 +2,18 @@
 //! commands. No egui types.
 use super::fields::{
     all_fields, bake_limit_in_range, bc3_pair, effort_field, effort_write, encoding_options,
-    field_view, filter_option_lock, format_name, format_option_lock, hidden_reason, is_weighting,
-    landscape_bc1_lock, no_effect_reason, packed_header_lock, packed_lock, requested_pair,
-    type_lock, views_of, weighting_option_lock, weighting_options, weighting_value, FieldView,
-    BAKE_LIMIT, BAKE_OFF, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD,
-    EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS, FLOW_FIELDS, GUARD_A_ALIAS,
-    GUARD_FIELDS, HEADER_OPTIONS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, PLAN_WAIT, VARIANCE_BAKE,
-    WEIGHTING,
+    field_view, filter_option_lock, format_name, format_option_lock, green_read, hidden_reason,
+    is_weighting, landscape_bc1_lock, no_effect_reason, packed_header_lock, packed_lock,
+    requested_pair, type_lock, views_of, weighting_option_lock, weighting_options, weighting_value,
+    FieldView, BAKE_LIMIT, BAKE_OFF, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH,
+    CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS, FLOW_FIELDS,
+    GREEN_FORCED, GUARD_A_ALIAS, GUARD_FIELDS, HEADER_OPTIONS, LEVELS_FIELD, NOT_VALID, NO_SEARCH,
+    PLAN_WAIT, VARIANCE_BAKE, WEIGHTING,
 };
 use super::file_tables::{is_bake, row_value, table_value, RowTables};
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
+use super::out_size::{floor_text, FloorStop};
 use super::panel_groups::{bulk_summary, panel_group, GroupSummary, PanelGroup};
 use super::set_groups::GroupTarget;
 use super::sets::{
@@ -41,6 +42,16 @@ pub struct MultiSelection {
     pub selection_rev: u64,
 }
 
+/// The several selected textures a plain click on one of them ended, until the next click or selection.
+pub(crate) struct BeforeClick {
+    key: String,
+    /// `MultiSelection::selection_rev` right after the click: any later selection makes this stale.
+    rev: u64,
+    keys: Vec<String>,
+    active: Option<String>,
+    bulk: BulkState,
+}
+
 /// What the bulk panel keeps between frames: a new selection resets it, a plan does not.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BulkState {
@@ -57,9 +68,9 @@ pub(super) type LinkRowsKey = (bool, u64, Option<u64>, u64, u64, bool);
 /// The rows of a slot menu that link to a file: other sets', this set's own.
 pub type LinkRows = (Vec<MenuEntry>, Vec<MenuEntry>);
 
-/// `AppModel::panel_cache_inputs`: items, inputs and sets-document revisions, the target, the project revision and
-/// whether a plan is in flight.
-pub(crate) type PanelInputs = (u64, u64, u64, engine::config::Target, u64, bool);
+/// `AppModel::panel_cache_inputs`: items, inputs and sets-document revisions, the target, the project revision,
+/// whether a plan is in flight, and the revision of the source sizes (Note RJ16).
+pub(crate) type PanelInputs = (u64, u64, u64, engine::config::Target, u64, bool, u64);
 
 type CacheInputs = (
     MultiSelection,
@@ -71,6 +82,7 @@ type CacheInputs = (
     engine::config::Target,
     u64,
     bool,
+    u64,
 );
 
 /// What `bulk_view` computed and what it was computed from: the multi-selection and active entry, the picked kind,
@@ -130,7 +142,7 @@ pub const GONE: &str = "no longer in the plan";
 pub const SKIP_UNDECIDED: &str = "type not decided yet";
 pub const GREEN_NONE: &str = "No selected texture takes green.";
 /// Copy settings' green row: no field of `all_fields` or `panel_fields` (TPC-R2), written by `decide` (Note NS8).
-const GREEN_FIELD: &str = "channels.green_convention";
+const GREEN_FIELD: &str = super::fields::GREEN_FIELD.0;
 
 /// The rows Copy settings can offer: `all_fields`, then green.
 fn copy_rows() -> Vec<(&'static str, &'static str)> {
@@ -147,14 +159,14 @@ pub struct GreenReach {
     pub takes: Vec<String>,
     /// (reason, count) of the other textures of `keys`, in first-seen order (the `BulkField.skipped` shape).
     pub skipped: Vec<(String, usize)>,
-    /// The convention every one of `takes` resolves to (unset reads DirectX, as the engine assumes:
-    /// IN-GREEN-UNSTATED); `None` when they differ or `takes` is empty.
+    /// What the export reads every one of `takes` as (`green_read`); `None` when they differ or `takes` is empty.
     pub value: Option<engine::config::GreenConvention>,
     /// The row's label, "Green: OpenGL" (empty when `takes` is).
     pub label: String,
     /// The row's note, "applies to {k} of {n}".
     pub note: String,
-    /// The note's hover: the note, then one "locked on {count} of {n}: {reason}" line per skip reason.
+    /// The note's hover: the note, then one "locked on {count} of {n}: {reason}" line per skip reason. A texture whose
+    /// flip is forced takes the write (LQ13), so its reason has a line of its own.
     pub hover: String,
 }
 
@@ -184,11 +196,7 @@ fn green_verdict<'a>(
             None => Err(SKIP_NO_PLAN),
             Some(j) if j.profile.subtype == Subtype::Msn => Err(SKIP_MSN),
             Some(j) if !engine::policy::takes_green(j.profile.subtype) => Err(SKIP_NOT_NORMAL),
-            Some(j) => Ok(j
-                .profile
-                .channels
-                .green_convention
-                .unwrap_or(engine::config::GreenConvention::Directx)),
+            Some(j) => Ok(green_read(&j.profile)),
         },
     }
 }
@@ -227,6 +235,14 @@ pub fn green_reach(m: &AppModel, keys: &[String]) -> GreenReach {
         } else {
             format!("{}\n{}", r.note, skipped_lines(&r.skipped, keys.len()))
         };
+        let job = |k: &&String| m.item(k).and_then(|i| i.job.as_ref());
+        let forced = (r.takes.iter().filter_map(|k| job(&k)))
+            .filter(|j| j.flip_green_forced)
+            .count();
+        if forced > 0 {
+            let line = format!("\n{GREEN_FORCED} on {forced} of {}", keys.len());
+            r.hover.push_str(&line);
+        }
     }
     r
 }
@@ -241,12 +257,20 @@ impl AppModel {
     }
 
     fn multi_in_effect(&self) -> bool {
-        self.multi.keys.len() >= 2
+        let keys = &self.multi.keys;
+        keys.len() >= 2
             && self.active_of(self.multi.sets).is_some_and(|a| {
+                // Asked several times a frame: the place it was last found answers without a search.
+                let is_active = |k: &String| k == a;
+                if keys.get(self.multi_active_at.get()).is_some_and(is_active) {
+                    return true;
+                }
                 #[cfg(feature = "test-hooks")]
                 self.bulk_membership_scans
                     .set(self.bulk_membership_scans.get() + 1);
-                self.multi.keys.iter().any(|k| k == a)
+                let found = keys.iter().position(is_active);
+                self.multi_active_at.set(found.unwrap_or_default());
+                found.is_some()
             })
     }
 
@@ -340,9 +364,59 @@ impl AppModel {
     /// F3a D1: a click on texture `key`. Plain selects it alone; Ctrl toggles it; Shift selects the range from the
     /// active texture to it in the displayed order (search and filters applied). Shift with no active texture, or
     /// with the active one hidden, is a plain click.
+    /// A texture that is in the plan no more is no click: a click can wait a frame (Note FC8).
     pub fn click_item(&mut self, key: &str, ctrl: bool, shift: bool) {
+        if self.item(key).is_none() {
+            return;
+        }
         let order = self.shown_keys();
+        let several = !ctrl && !shift && self.is_selected(key, false) && self.in_bulk();
+        let before = several.then(|| {
+            (
+                self.multi.keys.clone(),
+                self.active_of(false).map(str::to_string),
+                std::mem::take(&mut self.bulk),
+            )
+        });
         self.click(key, ctrl, shift, false, &order);
+        self.before_click = before.map(|(keys, active, bulk)| BeforeClick {
+            key: key.to_string(),
+            rev: self.multi.selection_rev,
+            keys,
+            active,
+            bulk,
+        });
+    }
+
+    /// The second click of a double-click on texture `key`. On one of several selected textures the first click has
+    /// ended the selection: it comes back, and the picture is a look over it (Note RH5).
+    pub fn double_click_item(&mut self, key: &str) {
+        if self.item(key).is_none() {
+            return;
+        }
+        if let Some(b) = self.take_pending_click().filter(|b| b.key == key) {
+            self.put_selection(b.keys, b.active, false);
+            self.bulk = b.bulk;
+        }
+        self.expand(key);
+    }
+
+    /// The click that ended a selection of several, unless something else was selected since.
+    fn take_pending_click(&mut self) -> Option<BeforeClick> {
+        let rev = self.multi.selection_rev;
+        self.before_click.take().filter(|b| b.rev == rev)
+    }
+
+    /// No second click can follow any more: the picture the first one held may go.
+    pub(crate) fn end_pending_click(&mut self) {
+        self.before_click = None;
+    }
+
+    /// Whether a second click on the texture whose picture is open would find it open over several.
+    pub(super) fn click_holds_the_picture(&self) -> bool {
+        self.before_click.as_ref().is_some_and(|b| {
+            b.rev == self.multi.selection_rev && self.expanded.as_ref() == Some(&b.key)
+        })
     }
 
     /// F3a D1: the same over the Sets column, in its display order (search and filters applied, R17).
@@ -418,6 +492,7 @@ impl AppModel {
             Some(k) => Selection::Item(k),
             None => Selection::None,
         };
+        self.card_item = None;
         self.multi = MultiSelection {
             keys,
             sets,
@@ -434,6 +509,14 @@ impl AppModel {
             if let Some(key) = active {
                 return self.go_to_target(SetTarget::Key(key), None);
             }
+        }
+        // Note RA2: here, as the columns take the click after this frame's own check for a new selection.
+        if !keys.is_empty() {
+            self.centre_tab = super::CentreTab::Selection;
+        }
+        // Note RH5: several selected entries show the bulk panel, until the user asks for a look.
+        if keys.len() > 1 && self.expanded.is_some() {
+            self.close_picture();
         }
         self.put_selection(keys, active, sets);
         self.new_selections += 1;
@@ -527,8 +610,25 @@ impl AppModel {
     }
 
     /// After a plan (F3a D1, design §2.4): keys whose item or set is gone leave the multi-selection, and a gone
-    /// active key hands over to the last remaining one. The chip and the report are kept.
+    /// active key hands over to the last remaining one. The chip and the report are kept. So is a selection that waits
+    /// for the second click of a double-click, without the textures that are gone.
     pub(super) fn prune_selection(&mut self) {
+        let pending = self.take_pending_click();
+        self.prune_multi();
+        self.before_click = pending
+            .filter(|b| self.item(&b.key).is_some())
+            .map(|mut b| {
+                b.rev = self.multi.selection_rev;
+                b.keys.retain(|k| self.item(k).is_some());
+                b.active = b
+                    .active
+                    .filter(|a| b.keys.contains(a))
+                    .or_else(|| b.keys.last().cloned());
+                b
+            });
+    }
+
+    fn prune_multi(&mut self) {
         if !self.multi_in_effect() {
             self.multi.selection_rev += 1;
             self.multi.keys.clear();
@@ -1053,6 +1153,8 @@ pub struct BulkField {
     /// they offer here: its label, its exact write value and the textures that write reaches (`Change::Write` of
     /// `plan_bulk_edit`). Empty for every other field.
     pub option_reach: Vec<(String, Value, usize)>,
+    /// Note RJ16, on the Resize row: the size floor stops every texture the row applies to, in words (`out_size`).
+    pub floor_stop: Option<String>,
 }
 
 impl BulkField {
@@ -1128,6 +1230,7 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
             total: keys.len(),
             formats_differ: false,
             option_reach: vec![],
+            floor_stop: None,
         })
         .collect();
     let mut values: Vec<Vec<Value>> = vec![vec![]; fields.len()];
@@ -1194,6 +1297,8 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
     };
     let dirty = m.dirty_folded();
     let (mut receives_variance, mut all_off) = (false, true);
+    // Note RJ16: what the size floor does to each texture Resize applies to, each answer once.
+    let mut floors: Vec<Option<FloorStop>> = vec![];
     for k in keys {
         let job = m.item(k).and_then(|i| i.job.as_ref());
         let type_wait = m.type_wait(&dirty, k);
@@ -1262,6 +1367,14 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                 },
                 None => {
                     row.applies += 1;
+                    if row.field == "resize" {
+                        // The job of a pending edit is the one from before it: no answer yet.
+                        let landed = job.filter(|_| !m.plan_behind(&dirty, k));
+                        let stop = landed.and_then(|j| m.floor_stop(j));
+                        if !floors.contains(&stop) {
+                            floors.push(stop);
+                        }
+                    }
                     if let Some(v) = view {
                         let own = live.and_then(|p| own_value(p, tables, row.field));
                         row.edited += usize::from(!own_tables && (v.edited || own.is_some()));
@@ -1299,6 +1412,17 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
         if !row.skipped.is_empty() {
             row.hover.push('\n');
             row.hover.push_str(&row.skipped_text());
+        }
+        if row.field == "resize" {
+            row.floor_stop = match floors[..] {
+                [] => None,
+                [stop] => stop.map(floor_text),
+                _ if floors.contains(&None) => None,
+                _ => Some("no effect: the size floor stops it on every selected texture".into()),
+            };
+            if let Some(why) = &row.floor_stop {
+                row.hover = format!("{why}\n{}", row.hover);
+            }
         }
         // Note PU: first, since the column cuts the note short.
         let wait = [PLAN_WAIT, PLAN_AGAIN]
@@ -2376,6 +2500,7 @@ impl AppModel {
             // Note FB3: an edit changes the document before the plan lands, and the view reads the document then.
             self.project.as_ref().map_or(0, |p| p.rev()),
             self.planning.is_some(),
+            self.sizes_rev(),
         )
     }
 
@@ -2391,6 +2516,7 @@ impl AppModel {
             && inputs.6 == self.target
             && inputs.7 == self.project.as_ref().map_or(0, |p| p.rev())
             && inputs.8 == self.planning.is_some()
+            && inputs.9 == self.sizes_rev()
     }
 
     /// The model-wide inputs the single panel's cache reads (`settings_panel::panel_cache`), beside the drawn key: the
@@ -2404,6 +2530,7 @@ impl AppModel {
             self.target,
             self.project.as_ref().map_or(0, |p| p.rev()),
             self.planning.is_some(),
+            self.sizes_rev(),
         )
     }
 
@@ -2451,16 +2578,19 @@ impl AppModel {
         let job = self.bulk_job(&keys);
         // TPC-T7-1: Resize has no effect only when every texture it applies to says so, whichever one is active.
         let locked = locked_items(self);
-        let mut applying = keys
+        let applying: Vec<&ResolvedJob> = keys
             .iter()
             .filter(|k| !locked.contains_key(*k))
-            .filter_map(|k| self.item(k).and_then(|i| i.job.as_ref()));
-        let size_no_effect = applying.next().and_then(|first| {
+            .filter_map(|k| self.item(k).and_then(|i| i.job.as_ref()))
+            .collect();
+        let size_no_effect = applying.split_first().and_then(|(first, rest)| {
             let why = no_effect_reason(&first.profile, "resize")?;
-            applying
+            rest.iter()
                 .all(|j| no_effect_reason(&j.profile, "resize") == Some(why))
                 .then_some(why)
         });
+        let floor_stop = rows.iter().find_map(|r| r.floor_stop.as_deref());
+        let size_no_effect = floor_stop.or(size_no_effect);
         let groups = job.map_or_else(Vec::new, |j| {
             BULK_GROUPS
                 .into_iter()
@@ -2580,31 +2710,27 @@ impl AppModel {
                     .any(|(f, _)| copy_value(p, job, k, f).is_some())
             })
         });
-        let copy_off = (n < 2)
-            .then(|| "select two or more textures".to_string())
-            .or_else(|| locked.clone())
+        let copy_off = locked
+            .clone()
             .or_else(|| (!has_fields).then(|| format!("{name} has no settings of its own")));
-        vec![
-            MenuEntry {
-                action: MenuAction::EditSettings,
-                label: format!("Edit settings for {n} selected"),
-                disabled: None,
-            },
-            MenuEntry {
-                action: MenuAction::CopyFromActive,
-                label: format!(
-                    "Copy settings from {name} to {} selected…",
-                    n.saturating_sub(1)
-                ),
-                disabled: copy_off,
-            },
-            MenuEntry {
-                action: MenuAction::ResetAll,
-                label: format!("Reset all settings for {n} selected…"),
-                disabled: locked,
-            },
-        ]
+        // Note RJ13: one texture has no other to copy to.
+        let copy = (n >= 2).then(|| MenuEntry {
+            action: MenuAction::CopyFromActive,
+            label: format!("Copy settings from {name} to {} selected…", n - 1),
+            disabled: copy_off,
+        });
+        [MenuEntry {
+            action: MenuAction::EditSettings,
+            label: format!("Edit settings for {n} selected"),
+            disabled: None,
+        }]
         .into_iter()
+        .chain(copy)
+        .chain([MenuEntry {
+            action: MenuAction::ResetAll,
+            label: format!("Reset all settings for {n} selected…"),
+            disabled: locked,
+        }])
         .chain(self.rename_entries(false))
         .chain(active.filter(|_| n == 1).map(|k| self.show_entry(k)))
         .chain(
@@ -2663,14 +2789,13 @@ impl AppModel {
         let outputs = (no > 0).then(|| MenuEntry {
             action: MenuAction::RenameOutputs,
             label: format!(
-                "{}{}…{}",
+                "{}{}…",
                 plural(no, "Rename output", "Rename outputs"),
                 if no < self.selected_set_total() {
                     format!(" ({no})")
                 } else {
                     String::new()
-                },
-                if sets { f2.as_str() } else { "" }
+                }
             ),
             disabled: project.or_else(|| self.renaming().map(String::from)),
         });
@@ -3187,6 +3312,7 @@ impl AppModel {
     pub fn run_menu(&mut self, a: MenuAction) -> Option<String> {
         match a {
             MenuAction::EditSettings => {
+                self.centre_tab = super::CentreTab::Selection;
                 self.collapse();
                 self.bulk.kind = None;
             }

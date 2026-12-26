@@ -3664,10 +3664,10 @@ fn go_to_set_closes_an_expanded_preview_first() {
     );
 }
 
-/// Note IN12: a Problems row's texture link closes the preview of another texture, or the centre keeps drawing it. The
-/// control: a link to the texture that is expanded keeps its preview.
+/// Note RA7: with Preview on, a Problems row's texture link shows that texture's picture, and one to the texture on
+/// show keeps its own.
 #[test]
-fn a_problems_texture_link_closes_another_textures_preview() {
+fn a_problems_texture_link_moves_the_picture() {
     let (_d, mut m) = with_warnings(&[Warning::new(engine::codes::Code::ChanNotGray, "not grey")]);
     let members = rock01(&m).members;
     let (warned, other) = (members[0].clone(), members[1].clone());
@@ -3676,80 +3676,19 @@ fn a_problems_texture_link_closes_another_textures_preview() {
     let mut h = harness(m);
     h.run();
     assert_eq!(h.state().expanded.as_deref(), Some(other.as_str()));
-    let click_link = |h: &mut Harness<'static, AppModel>| {
+    for mip in [0, 2] {
+        h.state_mut().view.mip = mip;
         h.query_all_by_label_contains(&warned)
             .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Link)
             .expect("the row's link")
             .click();
         h.run();
-    };
-    click_link(&mut h);
-    assert_eq!(
-        h.state().selection,
-        sdc_gui::model::Selection::Item(warned.clone())
-    );
-    assert!(
-        h.state().expanded.is_none(),
-        "the other texture's preview still covers the centre"
-    );
-    h.state_mut().expand(&warned);
-    h.run();
-    click_link(&mut h);
-    assert_eq!(h.state().expanded.as_deref(), Some(warned.as_str()));
-}
-
-/// Note IN12: a plain click on a Textures column tile closes another texture's preview. Controls: a click on the
-/// expanded texture's own tile, and a Ctrl click (it changes a multi-selection), keep it.
-#[test]
-fn a_tile_click_closes_another_textures_preview() {
-    use sdc_gui::model::Selection;
-    let (_d, m) = with_warnings(&[]);
-    let mut plain = rock01(&m).members.into_iter().filter(|k| {
-        m.item(k)
-            .is_some_and(|i| i.kind != sdc_gui::model::items::ItemKind::Helper)
-    });
-    let (a, b) = (plain.next().unwrap(), plain.next().unwrap());
-    let mut h = harness(m);
-    h.state_mut().expand(&b);
-    h.run();
-    // A tile's node is labelled with the texture's key (the node's role is not Button).
-    let click = |h: &mut Harness<'static, AppModel>, key: &str, mods: egui::Modifiers| {
-        let roles: Vec<_> = h
-            .query_all_by_label_contains(key)
-            .map(|n| (n.accesskit_node().role(), n.accesskit_node().label()))
-            .collect();
-        h.query_all_by_label_contains(key)
-            .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Unknown)
-            .unwrap_or_else(|| panic!("the tile: {roles:?}"))
-            .click_modifiers(mods);
-        h.run();
-    };
-    click(&mut h, &b, egui::Modifiers::NONE);
-    assert_eq!(h.state().expanded.as_deref(), Some(b.as_str()), "own tile");
-    click(&mut h, &a, egui::Modifiers::COMMAND);
-    assert_eq!(h.state().expanded.as_deref(), Some(b.as_str()), "Ctrl");
-    click(&mut h, &a, egui::Modifiers::NONE);
-    assert_eq!(h.state().selection, Selection::Item(a));
-    assert!(h.state().expanded.is_none(), "another texture's tile");
-}
-
-/// Note IN12: Review's name link and a Problems file click are the same click-through.
-#[test]
-fn a_name_link_and_a_file_click_close_another_textures_preview() {
-    let (_d, mut m) = with_warnings(&[]);
-    let members = rock01(&m).members;
-    let (a, b) = (members[0].clone(), members[1].clone());
-    m.expand(&b);
-    sdc_gui::ui::review::apply(&mut m, sdc_gui::ui::review::RowPick::Select(a.clone()));
-    assert!(m.expanded.is_none(), "Review's name link");
-    assert_eq!(m.selection, sdc_gui::model::Selection::Item(a.clone()));
-    m.expand(&b);
-    let job = m.item(&a).unwrap().job_key.clone();
-    assert!(m.select_job(&job));
-    assert!(m.expanded.is_none(), "a Files click");
-    m.expand(&a);
-    sdc_gui::ui::review::apply(&mut m, sdc_gui::ui::review::RowPick::Select(a.clone()));
-    assert_eq!(m.expanded.as_deref(), Some(a.as_str()), "the same texture");
+        let m = h.state();
+        assert_eq!(m.selection, sdc_gui::model::Selection::Item(warned.clone()));
+        assert_eq!(m.expanded.as_deref(), Some(warned.as_str()));
+        assert!(m.settings.set_view_3d);
+        assert_eq!(m.view.mip, mip);
+    }
 }
 
 /// Review fix 2: a Go to set the editor has not drawn yet ends with the next selection, so it never fires later.
@@ -4094,6 +4033,24 @@ fn missing_normal() -> (tempfile::TempDir, AppModel, String) {
     (d, m, name)
 }
 
+/// Note RA9: also where nothing can draw a mesh, so the set already shows its slot rows, the jump saves Preview off.
+#[test]
+fn a_missing_map_reason_turns_preview_off_without_a_graphics_device() {
+    let (d, mut m, name) = missing_normal();
+    let toml = d.path().join("gui.toml");
+    m.settings_path = Some(toml.clone());
+    m.settings.set_view_3d = true;
+    m.save_settings();
+    m.gpu_available = false;
+    let key = rock01(&m).key;
+    m.select_set(&key);
+    let mut h = harness(m);
+    h.run();
+    click_and_settle(&mut h, &name);
+    assign_on_normal_row(&h);
+    assert!(!sdc_gui::settings::GuiSettings::load(&toml).0.set_view_3d);
+}
+
 /// Fix round 1: the set editor alone, `width` wide (no GPU: `View::three_d` is read from the settings, as
 /// `ui::draw` reads it when the 3D panel can show), and the column it was given.
 struct Editor {
@@ -4237,6 +4194,30 @@ fn two_reasons_with_one_text_are_named_for_their_files() {
         );
     }
     assert!(h.query_by_label(MIP_REASON).is_none());
+}
+
+/// Note RJ14: where the cut would take the subject off the end of two reasons with one text, it comes first.
+#[test]
+fn two_cut_reasons_with_one_text_start_with_their_files() {
+    use engine::codes::{Code, Warning};
+    let w = Warning::new(Code::TagContentMismatch, "tag");
+    let (_d, mut m) = with_warnings(std::slice::from_ref(&w));
+    let v = rock01(&m);
+    let (a, b) = (v.members[0].clone(), v.members[1].clone());
+    m.items.iter_mut().find(|i| i.key == b).unwrap().warnings = vec![w];
+    m.invalidate_views();
+    let text = sdc_gui::model::bottom::set_reasons(&m, &v.key)[0]
+        .text
+        .clone();
+    let mut h = editor_harness(m, v.key, 200.0);
+    h.run();
+    for k in [&a, &b] {
+        let r = h
+            .get_by_label(&format!("{text} ({k}) — go to the fix"))
+            .rect();
+        assert!(painted_cut(&h, r), "premise: {k} is cut");
+        assert!(painted_in(&h, r).starts_with(k.as_str()), "{k}");
+    }
 }
 
 /// Fix round 1 item 4: a set the export blocks on has the red dot on its first line, as on its card.
@@ -5062,18 +5043,22 @@ fn a_reason_focuses_its_fix_through_a_discarded_first_pass() {
     );
 }
 
-/// Final review Important 1 (rule 3.4): a code-less reason longer than 60 characters is cut on screen, but its
-/// accessible name and the first line of its hover hold the whole sentence.
+/// Note RJ14: a reason is cut only where two lines of the centre can't hold it; its accessible name (rule 3.4) and the
+/// first line of its hover then hold the whole sentence. Catches a cut at a number of characters, and a cut text whose
+/// hover has no whole one.
 #[test]
-fn a_long_code_less_reason_keeps_its_whole_sentence_in_its_name_and_hover() {
+fn a_long_reason_is_cut_only_for_want_of_room() {
     use sdc_gui::model::bottom::{set_reasons, ReasonGo};
-    const GONE: &str = "landscape/a_notes_file_whose_name_is_long_enough_to_be_cut.txt";
+    let gone = format!(
+        "landscape/a_notes_file{}.txt",
+        "_with_a_long_name".repeat(5)
+    );
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     // As `a_removal_focused_by_a_reason_ignores_enter_and_space`: a file that is no texture matches no entry.
-    std::fs::write(m.root.clone().unwrap().join(GONE), "notes").unwrap();
+    std::fs::write(m.root.clone().unwrap().join(&gone), "notes").unwrap();
     m.edit_docs("t", None, true, |_, s| {
-        s.add_member("landscape/rock01", GONE)
+        s.add_member("landscape/rock01", &gone)
     });
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     let key = rock01(&m).key;
@@ -5086,21 +5071,20 @@ fn a_long_code_less_reason_keeps_its_whole_sentence_in_its_name_and_hover() {
         })
         .unwrap_or_else(|| panic!("a missing-entry reason: {r:?}"));
     assert!(full.chars().count() > 60, "precondition: {full}");
-    let cut: String = full.chars().take(60).collect();
-    m.select_set(&key);
-    let mut h = harness(m);
-    tooltips_now(&h);
+    let name = format!("{full} — go to the fix");
+    let mut h = editor_harness(m, key.clone(), 900.0);
     h.run();
-    assert!(
-        h.query_by_label(&format!("{cut}… — go to the fix"))
-            .is_none(),
-        "the cut text is not the button's name"
-    );
-    assert!(
-        h.query_by_label(&full).is_none(),
-        "precondition: the whole sentence is not on screen"
-    );
-    h.get_by_label(&format!("{full} — go to the fix")).hover();
+    let wide = h.get_by_label(&name).rect();
+    assert_eq!(painted_in(&h, wide), full, "whole where it fits");
+    assert!(!painted_cut(&h, wide));
+    let none = AppModel::placeholder(Default::default());
+    let m = std::mem::replace(&mut h.state_mut().m, none);
+    let mut h = editor_harness(m, key, sdc_gui::ui::set_preview::CENTRE_MIN);
+    support::instant_tips(&h.ctx);
+    h.run();
+    assert!(painted_cut(&h, h.get_by_label(&name).rect()));
+    assert!(h.query_by_label(&full).is_none(), "premise: no hover yet");
+    h.get_by_label(&name).hover();
     h.run();
     h.get_by_label(&full);
 }
@@ -5372,7 +5356,7 @@ fn toggling_two_keyed_sets_down_to_one_opens_its_editor() {
     m.click_set(&keys[0], false, false);
     m.click_set(&keys[1], true, false);
     assert!(m.in_bulk());
-    m.expanded = Some("arch/wall.png".into());
+    m.expand("arch/wall.png");
     m.click_set(&keys[1], true, false);
     assert_eq!(m.selection, Selection::Set(keys[0].clone()));
     assert!(!m.in_bulk());
@@ -5588,12 +5572,9 @@ fn output_rename_uses_only_the_selected_borrower() {
     assert_eq!(m.rename_keys(RenameMode::Outputs), ["landscape/other"]);
     assert!(m.rename_keys(RenameMode::Inputs).is_empty());
     assert_eq!(m.selected_set_total(), 1);
-    let mut h = harness(m);
-    h.run();
-    h.key_press(egui::Key::F2);
-    h.run();
-    let Some(sdc_gui::model::Dialog::Rename(dlg)) = &h.state().dialog else {
-        panic!("F2 on the second borrower must open Rename");
+    m.run_menu(sdc_gui::model::bulk::MenuAction::RenameOutputs);
+    let Some(sdc_gui::model::Dialog::Rename(dlg)) = &m.dialog else {
+        panic!("Rename outputs on the second borrower must open Rename");
     };
     assert_eq!(dlg.mode, RenameMode::Outputs);
     assert_eq!(dlg.keys, ["landscape/other"]);
