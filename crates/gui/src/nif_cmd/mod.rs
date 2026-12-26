@@ -2,7 +2,9 @@
 //! No egui and no `AppModel`: the hidden program runs them without a project.
 mod blocks;
 mod dump;
-pub mod files;
+mod export;
+mod files;
+pub mod npz;
 mod out;
 mod read;
 mod render;
@@ -10,9 +12,10 @@ pub mod rows;
 mod set;
 mod sources;
 
-pub use blocks::{copy, remove};
+pub use blocks::{copy, new, node, order, remove, NodeRequest};
 pub use dump::dump;
 use engine::api::CancelToken;
+pub use export::export;
 use files::{collect, one, Input};
 use nif::edit::validate::validate;
 use nif::model::read_model;
@@ -131,6 +134,10 @@ impl Tally {
                 ..
             }
             | Row::Blocks {
+                state: SetState::Kept(_),
+                ..
+            }
+            | Row::Export {
                 state: SetState::Kept(_),
                 ..
             } => self.0.kept += 1,

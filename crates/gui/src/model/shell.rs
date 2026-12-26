@@ -19,9 +19,28 @@ pub enum ShellRequest {
     Url(String),
 }
 
-/// The path with the separators Explorer expects (`/select,` fails with forward slashes).
+/// The path as Explorer takes it: with backslashes (`/select,` fails with forward slashes) and without a `\\?\` prefix,
+/// which the shell refuses.
 fn windows_path(p: &Path) -> PathBuf {
-    p.components().collect()
+    let mut parts = p.components();
+    let mut plain = OsString::new();
+    if let Some(Component::Prefix(prefix)) = parts.next() {
+        match prefix.kind() {
+            Prefix::VerbatimDisk(d) => plain.push(format!("{}:", d as char)),
+            Prefix::VerbatimUNC(server, share) => {
+                plain.push(r"\\");
+                plain.push(server);
+                plain.push(r"\");
+                plain.push(share);
+            }
+            _ => {}
+        }
+    }
+    if plain.is_empty() {
+        return p.components().collect();
+    }
+    plain.push(parts.as_path());
+    Path::new(&plain).components().collect()
 }
 
 /// `path` in quotes, which no Windows path can hold.
@@ -60,7 +79,11 @@ pub fn command_line(req: &ShellRequest) -> OsString {
 /// Start Explorer for `req`, detached and never waited on (Explorer exits with 1 even when it worked). A failure to
 /// start is ignored: there is nothing the user could do with it.
 pub fn spawn(req: &ShellRequest) {
-    let mut c = Command::new("explorer.exe");
+    let _ = with_request(Command::new("explorer.exe"), req).spawn();
+}
+
+/// `c` with `req` on its command line, detached and without input or output. Tests give another program than Explorer.
+pub fn with_request(mut c: Command, req: &ShellRequest) -> Command {
     c.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -71,7 +94,7 @@ pub fn spawn(req: &ShellRequest) {
         c.creation_flags(0x0000_0008);
         c.raw_arg(command_line(req));
     }
-    let _ = c.spawn();
+    c
 }
 
 pub struct ExportFolderState {

@@ -3,7 +3,7 @@
 //! blocks; the "archive-extract" worker runs one extract (`vfs::archive::extract`) and the "archive-create" worker one
 //! create (`vfs::archive::create`). `poll` only drains their channels and the picker.
 use super::export::Pace;
-use super::picker::{PickerKind, PickerPurpose, PickerSpec, BUSY_HOVER};
+use super::picker::{PickerKind, PickerPurpose, PickerSpec};
 use eframe::egui;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -2889,7 +2889,7 @@ impl ArchivesModel {
         if self.job_running() {
             Some(JOB_RUNNING)
         } else {
-            self.picker.busy().then_some(BUSY_HOVER)
+            self.picker.off()
         }
     }
 

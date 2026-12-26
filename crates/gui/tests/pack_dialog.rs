@@ -373,10 +373,14 @@ fn a_click_with_a_key_in_the_same_frame_starts_pack() {
 fn off_buttons_give_their_reason() {
     use sdc_gui::model::picker::{PickerBackend, PickerSpec, BUSY_HOVER};
     use std::sync::Mutex;
-    struct Blocked(Mutex<std::sync::mpsc::Receiver<()>>);
+    struct Blocked(
+        std::sync::mpsc::Sender<()>,
+        Mutex<std::sync::mpsc::Receiver<()>>,
+    );
     impl PickerBackend for Blocked {
         fn pick(&self, _: &PickerSpec) -> Option<PathBuf> {
-            let _ = self.0.lock().unwrap().recv();
+            let _ = self.0.send(());
+            let _ = self.1.lock().unwrap().recv();
             None
         }
     }
@@ -384,10 +388,15 @@ fn off_buttons_give_their_reason() {
     let input = twelve(d.path());
     let mut h = harness(ready(&input, &d.path().join("out")));
     let (release, wait) = channel();
+    let (open, opened) = channel();
     h.state()
         .picker
-        .set_backend(std::sync::Arc::new(Blocked(Mutex::new(wait))));
+        .set_backend(std::sync::Arc::new(Blocked(open, Mutex::new(wait))));
     h.get_by_label("Choose the folder to pack").click();
+    h.run();
+    opened
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the dialog opens");
     h.run();
     for b in ["Choose the folder to pack", "Choose the destination folder"] {
         assert!(disabled(&h, b), "{b}");
@@ -487,6 +496,219 @@ fn nothing_to_pack_shows_reasons() {
         1,
         "the loose file and its reason"
     );
+}
+
+/// Note RQ2: Pack replaces the archives of an earlier run only after the user said so. Enter keeps them, and an archive
+/// that changed while the question was up is asked about again.
+#[test]
+fn a_second_pack_asks_before_it_replaces_the_archives() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = d.path().join("out");
+    let bsa = dest.join("X - Textures.bsa");
+    let mut h = harness(ready(&input, &dest));
+    let click = |h: &mut H, label: &str| {
+        h.get_by_role_and_label(Role::Button, label).click();
+        h.run_steps(1);
+        run_until(h, label, |m| !m.pack.running());
+        h.run();
+    };
+    click(&mut h, "Pack");
+    assert!(is_done(h.state()), "the first pack finds nothing to ask");
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
+    let first = std::fs::read(&bsa).unwrap();
+
+    // Another mod's textures, under the same name into the same folder.
+    add(&input, r"textures\l\00.dds", &noise(102_400, 99));
+    h.state_mut().open_pack_dialog();
+    h.state_mut().pack.draft.dest = dest.clone();
+    h.state_mut().pack.draft.name = "x".into();
+    h.run();
+    click(&mut h, "Pack");
+    assert!(std::fs::read(&bsa).unwrap() == first, "nothing yet");
+    let row = h.query_all_by_label_contains("X - Textures.bsa").count();
+    assert_eq!(row, 1, "the question names the archive");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(matches!(h.state().pack_state(), PackState::Editing));
+    assert_eq!(h.state().pack.draft.name, "x", "the form is as it was");
+    assert!(std::fs::read(&bsa).unwrap() == first, "Enter keeps it");
+
+    click(&mut h, "Pack");
+    let changed = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let file = std::fs::File::options().write(true).open(&bsa).unwrap();
+    file.set_modified(changed).unwrap();
+    drop(file);
+    click(&mut h, "Replace 1 archive");
+    assert!(std::fs::read(&bsa).unwrap() == first, "asked again");
+    click(&mut h, "Replace 1 archive");
+    assert!(
+        matches!(h.state().pack_state(), PackState::Done(Ok(_))),
+        "{:?}",
+        h.state().pack_state()
+    );
+    assert!(std::fs::read(&bsa).unwrap() != first, "replaced");
+}
+
+/// Packs the draft as it is now. True when it ended in the question, false when it packed.
+fn asks(m: &mut AppModel) -> bool {
+    m.start_pack();
+    poll_until(m, "the pack or its question", |m| !m.pack.running());
+    match m.pack_state() {
+        PackState::Asking(_) => {
+            m.keep_packed();
+            true
+        }
+        PackState::Done(Ok(_)) => {
+            m.close_pack_result();
+            false
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Note RQ2: with the Name and the Destination at the folder's defaults, the archives there are of the same folder, so
+/// packing it again asks nothing.
+#[test]
+fn packing_the_same_folder_again_with_the_defaults_asks_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let mut m = model(&input);
+    m.open_pack_dialog();
+    let bsa = m.pack.draft.dest.join("Mod - Textures.bsa");
+    assert!(!asks(&mut m));
+    let first = std::fs::read(&bsa).unwrap();
+    add(&input, r"textures\l\00.dds", &noise(102_400, 99));
+    m.open_pack_dialog();
+    assert!(!asks(&mut m));
+    assert!(std::fs::read(&bsa).unwrap() != first, "packed again");
+}
+
+/// Note RQ2: a Name or a Destination that isn't the folder's default can hold another mod's archives.
+#[test]
+fn a_name_or_destination_that_is_not_the_default_asks() {
+    let d = tempfile::tempdir().unwrap();
+    let a = twelve(d.path());
+    let b = d.path().join("B");
+    add(&b, r"textures\b.dds", &noise(102_400, 50));
+    let mut m = model(&a);
+    m.open_pack_dialog();
+    let (name, dest) = (m.pack.draft.name.clone(), m.pack.draft.dest.clone());
+    assert!(!asks(&mut m), "the first pack of mod A");
+
+    // Mod B with mod A's Name and Destination.
+    m.settings.export_folder = Some(b);
+    m.open_pack_dialog();
+    m.pack.draft.name = name;
+    m.pack.draft.dest = dest;
+    assert!(asks(&mut m), "both are mod A's");
+
+    // Only one of the two is typed: the second pack finds the first one's archives.
+    for typed_name in [true, false] {
+        m.dialog = None;
+        m.open_pack_dialog();
+        m.pack.draft.name = "B".into();
+        m.pack.draft.dest = d.path().join("B packed");
+        if typed_name {
+            m.pack.draft.name = "Typed".into();
+        } else {
+            m.pack.draft.dest = d.path().join("Typed");
+        }
+        let draft = (m.pack.draft.name.clone(), m.pack.draft.dest.clone());
+        assert!(!asks(&mut m), "nothing there yet: {draft:?}");
+        m.open_pack_dialog();
+        (m.pack.draft.name, m.pack.draft.dest) = draft;
+        assert!(asks(&mut m), "typed name: {typed_name}");
+    }
+}
+
+/// Packs `m`'s draft, which Pack must refuse without a question; its reason.
+fn refused(m: &mut AppModel) -> String {
+    m.start_pack();
+    poll_until(m, "the refusal", |m| !m.pack.running());
+    match m.pack_state() {
+        PackState::Done(Err(f)) => f.message.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Notes IK5, RQ2: a record behind a link isn't read, so nothing is offered from it. Catches a question about archives
+/// that a record elsewhere names; Pack refuses the link, and says so.
+#[cfg(windows)]
+#[test]
+fn a_linked_pack_record_is_refused_without_a_question() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let real = d.path().join("real");
+    let mut m = ready(&input, &real);
+    assert!(!asks(&mut m), "a pack elsewhere writes the record");
+    let archive = "X - Textures.bsa";
+
+    let folder = d.path().join("linked folder");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::copy(real.join(archive), folder.join(archive)).unwrap();
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(folder.join("_sdc"))
+        .arg(real.join("_sdc"))
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "mklink /J");
+    let why = refused(&mut ready(&input, &folder));
+    assert!(why.contains("is a link"), "{why}");
+
+    let file = d.path().join("linked file");
+    std::fs::create_dir_all(file.join("_sdc")).unwrap();
+    std::fs::copy(real.join(archive), file.join(archive)).unwrap();
+    let record = Path::new("_sdc").join("pack-x.json");
+    // Needs Developer Mode or an elevated run; the junction above always runs.
+    if std::os::windows::fs::symlink_file(real.join(&record), file.join(&record)).is_ok() {
+        let why = refused(&mut ready(&input, &file));
+        assert!(why.contains("is a link"), "{why}");
+    }
+}
+
+/// Note RQ2: a record that names a file outside the destination is refused as a whole; nothing outside is looked at or
+/// listed.
+#[test]
+fn a_pack_record_that_names_a_path_is_refused_without_a_question() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = d.path().join("out");
+    let mut m = ready(&input, &dest);
+    assert!(!asks(&mut m), "the first pack");
+    let record = dest.join("_sdc").join("pack-x.json");
+    let text = std::fs::read_to_string(&record).unwrap();
+    let edited = text.replace("X - Textures.bsa", "../out/X - Textures.bsa");
+    assert_ne!(edited, text);
+    std::fs::write(&record, edited).unwrap();
+    let why = refused(&mut ready(&input, &dest));
+    assert!(why.contains("is not a name Pack writes"), "{why}");
+}
+
+/// A cancel that comes before the question lands ends the job; no question comes up after it.
+#[test]
+fn a_cancel_before_the_question_ends_the_pack() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = d.path().join("out");
+    let mut m = ready(&input, &dest);
+    m.start_pack();
+    poll_until(&mut m, "the first pack", is_done);
+    m.close_pack_result();
+    m.open_pack_dialog();
+    dest.clone_into(&mut m.pack.draft.dest);
+    m.pack.draft.name = "X".into();
+    m.start_pack();
+    assert!(!m.request_close(), "a running Pack asks first");
+    m.resolve_pack_running(true);
+    poll_until(&mut m, "the cancel", |m| !m.pack.running());
+    let PackState::Done(Err(f)) = m.pack_state() else {
+        panic!("{:?}", m.pack_state())
+    };
+    assert_eq!(f.message, "cancelled");
+    assert!(m.take_close_ready(), "the window closes");
 }
 
 /// A failure keeps its own text in the body, in red, and Open folder stays on for a destination that is there.
@@ -859,6 +1081,41 @@ fn choose_destination_and_input_use_picker() {
     }
     m.pack.state = PackState::Editing;
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Note RQ1: a Name and Destination the dialog filled in belong to the folder they were made for; a value the user set
+/// stays. Catches a pick that changes the folder alone, which packs mod B over mod A's archives.
+#[test]
+fn choosing_another_folder_moves_the_default_name_and_destination() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let (b, c) = (d.path().join("B"), d.path().join("C"));
+    let mut m = model(&input);
+    m.open_pack_dialog();
+    let mut h = harness(m);
+    let choose = |h: &mut H, p: &Path| {
+        let (backend, _) = support::recording_picker(Some(p.to_owned()));
+        h.state().picker.set_backend(backend);
+        h.get_by_label("Choose the folder to pack").click();
+        h.run();
+        support::wait_picker(h.state_mut());
+        h.run();
+    };
+    choose(&mut h, &b);
+    let draft = &h.state().pack.draft;
+    assert_eq!(draft.input, b);
+    assert_eq!(draft.name, "B");
+    assert_eq!(draft.dest, d.path().join("B packed"));
+
+    h.state_mut().pack.draft.name = "Typed".into();
+    choose(&mut h, &c);
+    let draft = &h.state().pack.draft;
+    assert_eq!(draft.name, "Typed", "a typed name stays");
+    assert_eq!(
+        draft.dest,
+        d.path().join("C packed"),
+        "the default beside it still follows"
+    );
 }
 
 #[test]
