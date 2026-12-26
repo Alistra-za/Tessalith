@@ -1844,3 +1844,49 @@ fn an_unused_cell_is_judged_by_the_values_in_the_file() {
         );
     }
 }
+
+/// The unused cells are judged as the file has them: the limit is exact for a 16-bit source, a swizzle can't hide a
+/// picture, and an alpha that the cube drops doesn't count.
+#[test]
+fn an_unused_cell_is_judged_before_the_swizzle_and_to_the_code() {
+    let ramp = |lo: u16, hi: u16| move |i: u16| [lo + i.min(hi - lo); 3];
+    type Cell = Box<dyn Fn(u16) -> [u16; 3]>;
+    let cases: [(&str, Cell, bool, &str, bool); 5] = [
+        ("514", Box::new(ramp(32639, 33153)), false, "rgb1", true),
+        ("515", Box::new(ramp(32639, 33154)), false, "rgb1", false),
+        (
+            "hidden",
+            Box::new(|i| [32639, i * 16, i * 32]),
+            false,
+            "rrr1",
+            false,
+        ),
+        (
+            "seen",
+            Box::new(|i| [32639, i * 16, i * 32]),
+            false,
+            "rgb1",
+            false,
+        ),
+        ("alpha", Box::new(|_| [32639; 3]), true, "rgb1", true),
+    ];
+    for (what, cell, alpha, swizzle, converts) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("in/textures/cubemaps/sky_e.png");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let img = image::ImageBuffer::from_fn(128, 96, |x, y| {
+            let used = layout::HCROSS.contains(&(x / 32, y / 32));
+            let i = ((x % 32) * 32 + y % 32) as u16;
+            let [r, g, b] = if used { [23000; 3] } else { cell(i) };
+            image::Rgba([r, g, b, if alpha { i * 60 } else { 65535 }])
+        });
+        image::DynamicImage::ImageRgba16(img).save(&p).unwrap();
+        let swizzle = format!("channels.swizzle={swizzle}");
+        let sets = ["subtype=cubemap", "alpha.policy=remove", &swizzle];
+        let (s, events) = run(plan(d.path(), &sets));
+        let refused = events.iter().any(|e| {
+            matches!(&e.kind, EventKind::FileFailed { error, .. } if error.contains("not a cross"))
+        });
+        assert_eq!((s.converted == 1, refused), (converts, !converts), "{what}");
+    }
+}
