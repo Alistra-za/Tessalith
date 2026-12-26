@@ -1750,7 +1750,12 @@ fn a_type_the_target_lacks_is_not_written_where_a_rule_gives_it() {
 fn a_hand_picked_exrs_straight_alpha_can_be_reset() {
     let own = "[files.\"x_n.exr\"]\nalpha.exr_straight = false\n";
     let by_hand = format!("{own}subtype = \"hair_normal_flow\"\n");
-    for (toml, arrow) in [(by_hand, true), (format!("{own}{FLOW_ROLE}"), false)] {
+    let two = "[files.x_n]\nalpha.exr_straight = false\n[files.\"x_n.exr\"]\nsubtype = \"hair_normal_flow\"\n";
+    for (toml, arrow) in [
+        (by_hand, true),
+        (two.to_string(), true),
+        (format!("{own}{FLOW_ROLE}"), false),
+    ] {
         let d = tempfile::tempdir().unwrap();
         let size = egui::vec2(1500.0, 1600.0);
         let mut h = open(exr_hair(d.path(), &toml), "x_n.exr", size);
@@ -1777,9 +1782,62 @@ fn a_hand_picked_exrs_straight_alpha_can_be_reset() {
             .unwrap()
             .click();
         settle(&mut h);
-        assert_eq!(value(&h, "x_n.exr", "alpha.exr_straight"), None);
+        let held = toml_text(&h).contains("exr_straight");
+        assert!(!held, "{}", toml_text(&h));
         let y = row(&h);
         assert_eq!(on_row(&h, y), 0, "nothing left to reset");
+    }
+}
+
+/// The role stands in a table that names another file too. Catches a reset that changes that file's role, and one that does
+/// nothing without a word.
+#[test]
+fn a_role_of_a_shared_table_is_not_reset() {
+    let d = tempfile::tempdir().unwrap();
+    image::GrayImage::from_pixel(64, 64, image::Luma([90]))
+        .save(d.path().join("x_roughness.tga"))
+        .unwrap();
+    let toml = "[files.x_roughness]\nhelper.role = \"glossiness\"\n\
+        [inputs.\"x_roughness.tga\"]\nas = \"y_roughness.tga\"\n";
+    let mut h = app(
+        support::flat_fixture(d.path(), &XSET, toml),
+        "x_roughness.png",
+    );
+    let before = toml_text(&h);
+    click(&mut h, "Reset role");
+    assert_eq!(toml_text(&h), before);
+    let why = "The [files] table \"x_roughness\" in sdc.toml that also matches another texture decides this setting.";
+    assert!(h.state().messages.entries().any(|r| r.text.contains(why)));
+    pick(&mut h, "Helper role", "Metallic");
+    let role = |k: &str| {
+        let doc = h.state().project.as_ref().unwrap();
+        doc.effective_value(k, "helper.role")
+    };
+    assert_eq!(role("x_roughness.png"), Some(json!("metallic")));
+    assert_eq!(role("x_roughness.tga"), Some(json!("glossiness")));
+}
+
+/// Invert stands in a table that names another file too. Catches a tick that can't be taken away for one of them.
+#[test]
+fn an_invert_of_a_shared_table_is_switched_off_for_one_file() {
+    let d = tempfile::tempdir().unwrap();
+    image::GrayImage::from_pixel(64, 64, image::Luma([90]))
+        .save(d.path().join("x_roughness.tga"))
+        .unwrap();
+    let toml = "[inputs.\"x_roughness.tga\"]\nas = \"y_roughness.tga\"\n\
+        [files.x_roughness]\nhelper.invert = true\n";
+    let mut h = app(
+        support::flat_fixture(d.path(), &XSET, toml),
+        "x_roughness.png",
+    );
+    let before = toml_text(&h);
+    for on in [false, true] {
+        h.get_by_role_and_label(Role::CheckBox, "Invert").click();
+        settle(&mut h);
+        let inverts = |k: &str| h.state().item(k).unwrap().helper.as_ref().unwrap().invert;
+        assert_eq!(inverts("x_roughness.png"), on);
+        assert!(inverts("x_roughness.tga"));
+        assert!(toml_text(&h).starts_with(&before), "{}", toml_text(&h));
     }
 }
 

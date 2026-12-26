@@ -1945,13 +1945,14 @@ use sdc_gui::model::picker::{PickerBackend, PickerSpec, BUSY_HOVER};
 use sdc_gui::ui::archives::{CLOSE_QUESTION, STOPPING_HOVER};
 use sdc_gui::ui::archives::{DEST_NAME, OPEN_WHEN_DONE};
 use std::collections::{BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use vfs::archive::{ExtractReport, Scope};
 
 /// A folder dialog: it records its title, waits for the test's gate when it has one, then answers the next queued
 /// path (a cancel once the queue is empty). While it waits the shared picker is busy, so a request shows at once.
 struct Dialogs {
     asked: Mutex<Vec<String>>,
+    opened: Condvar,
     answers: Mutex<VecDeque<Option<PathBuf>>>,
     gate: Option<Mutex<std::sync::mpsc::Receiver<()>>>,
 }
@@ -1960,6 +1961,7 @@ impl PickerBackend for Dialogs {
     fn pick(&self, spec: &PickerSpec) -> Option<PathBuf> {
         let title = spec.title.unwrap_or_default().to_string();
         self.asked.lock().unwrap().push(title);
+        self.opened.notify_all();
         if let Some(g) = &self.gate {
             let _ = g.lock().unwrap().recv();
         }
@@ -1974,6 +1976,7 @@ fn install(
 ) -> Arc<Dialogs> {
     let d = Arc::new(Dialogs {
         asked: Mutex::new(Vec::new()),
+        opened: Condvar::new(),
         answers: Mutex::new(answers.into()),
         gate: gate.map(Mutex::new),
     });
@@ -1990,6 +1993,13 @@ fn dialogs(m: &ArchivesModel, answers: Vec<Option<PathBuf>>) -> Arc<Dialogs> {
 fn gated_dialogs(m: &ArchivesModel, answers: Vec<Option<PathBuf>>) -> (Arc<Dialogs>, Sender<()>) {
     let (gate, rx) = channel();
     (install(m, answers, Some(rx)), gate)
+}
+
+/// Waits until the first dialog is up: the look for its start folder is over.
+fn wait_dialog(d: &Dialogs) {
+    let (asked, limit) = (d.asked.lock().unwrap(), Duration::from_secs(30));
+    let waited = d.opened.wait_timeout_while(asked, limit, |a| a.is_empty());
+    assert!(!waited.unwrap().1.timed_out(), "the dialog never opened");
 }
 
 fn asked(d: &Dialogs) -> Vec<String> {
@@ -2251,9 +2261,10 @@ fn the_extract_button_says_why_it_is_off() {
     let mut h = open_done(five(&fx));
     assert_eq!(off(&h, "Extract all 5 files"), None);
     // A file dialog is open.
-    let (_d, gate) = gated_dialogs(h.state(), vec![]);
+    let (d, gate) = gated_dialogs(h.state(), vec![]);
     let ctx = h.ctx.clone();
     assert!(h.state().pick_extract_folder(&ctx));
+    wait_dialog(&d);
     h.run();
     assert_eq!(off(&h, "Extract all 5 files").as_deref(), Some(BUSY_HOVER));
     drop(gate);
@@ -3453,9 +3464,10 @@ fn create_says_why_it_is_off() {
     assert_eq!(off(&h, CREATE_BUTTON).as_deref(), Some("the name is empty"));
     retype(&mut h, Role::TextInput, "Name", &["MyMod"]);
     // A file dialog is open.
-    let (_d, gate) = gated_dialogs(h.state(), vec![]);
+    let (d, gate) = gated_dialogs(h.state(), vec![]);
     let ctx = h.ctx.clone();
     assert!(h.state_mut().pick_create_dest(&ctx));
+    wait_dialog(&d);
     h.run();
     assert_eq!(off(&h, CREATE_BUTTON).as_deref(), Some(BUSY_HOVER));
     drop(gate);
@@ -8943,8 +8955,9 @@ fn an_older_settings_file_loads_no_recent_archives() {
     assert_eq!(s.archives.exclude, ["*.psd"], "the rules are kept");
 }
 
+/// The load looks at no archive (an offline share would hold the start); the page drops a missing one.
 #[test]
-fn a_missing_recent_archive_is_dropped_at_load() {
+fn a_missing_recent_archive_is_dropped_by_the_page_not_the_load() {
     let fx = Fx::new();
     let kept = small_archives(fx.dir.path(), &["kept"]).remove(0);
     let gone = fx.dir.path().join("gone.bsa");
@@ -8952,10 +8965,10 @@ fn a_missing_recent_archive_is_dropped_at_load() {
     let mut s = GuiSettings::default();
     s.archives.recent = vec![gone, kept.clone()];
     s.save(&path).unwrap();
-    assert_eq!(saved(&path).archives.recent, std::slice::from_ref(&kept));
+    assert_eq!(saved(&path).archives.recent, s.archives.recent);
     let mut h = app_on(&path);
     h.state_mut().archives.set_tab(PageTab::Browse);
-    h.run_steps(3);
+    wait(&mut h, "the drop", |m| m.recent.len() == 1);
     h.get_by_role_and_label(Role::Link, "kept.bsa");
     assert!(h.query_by_label("gone.bsa").is_none());
 }
@@ -9047,8 +9060,8 @@ fn no_extract_row_until_an_archive_is_open() {
 
 // ---- Note IN14, review fixes ----
 
-/// The `[archives].recent` array as the file holds it, not as `GuiSettings::load` reads it (which drops missing files
-/// and cuts to five).
+/// The `[archives].recent` array as the file holds it, not as `GuiSettings::load` reads it (which cuts to
+/// five).
 fn raw_recent(path: &Path) -> Vec<String> {
     raw_table(path)["archives"]["recent"]
         .as_array()
@@ -9317,9 +9330,9 @@ fn recent_archives_are_reached_by_tab_with_their_folder_beside() {
     assert_eq!(open_of(&h).archive.path(), second.as_path());
 }
 
-/// An archive that disappears after both windows loaded stays in the file while a merge reads it; only a load drops it.
+/// An archive that disappears after both windows loaded stays in the file while a merge reads it; only the page drops it.
 #[test]
-fn a_merge_read_keeps_a_vanished_archive_and_a_load_drops_it() {
+fn a_merge_read_keeps_a_vanished_archive_and_the_page_drops_it() {
     let fx = Fx::new();
     let f = small_archives(fx.dir.path(), &["stay", "vanish"]);
     let start = [f[0].clone(), f[1].clone()];
@@ -9328,7 +9341,14 @@ fn a_merge_read_keeps_a_vanished_archive_and_a_load_drops_it() {
     wa.state_mut().model.set_analysis_cache_mb(700);
     wb.state_mut().model.set_analysis_cache_mb(800);
     assert_eq!(raw_recent(&path), strs(&[&f[0], &f[1]]));
-    assert_eq!(saved(&path).archives.recent, [f[0].clone()]);
+    let mut h = app_on(&path);
+    wait(&mut h, "the drop", |m| m.recent.len() == 1);
+    let model = &mut h.state_mut().model;
+    assert_eq!(model.settings.archives.recent, [f[0].clone()]);
+    // A save that merges the file's list brings it back, and the page drops it again.
+    model.set_analysis_cache_mb(900);
+    assert_eq!(model.settings.archives.recent.len(), 2, "premise");
+    wait(&mut h, "the second drop", |m| m.recent.len() == 1);
 }
 
 #[test]

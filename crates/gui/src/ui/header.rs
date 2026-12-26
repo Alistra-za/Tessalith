@@ -378,27 +378,19 @@ fn right_end(ui: &mut egui::Ui, model: &mut AppModel, edits: bool, end: ExportEn
 }
 
 fn save_button(ui: &mut egui::Ui, model: &mut AppModel, size: egui::Vec2) {
-    // Note FC8: a focused text field may hold the only unsaved edit, so Save is live while one has the focus.
-    let unsaved = model.save_pending();
+    // Note FC8: a focused text field may hold the only unsaved edit, so Save is live while one has the focus, in a
+    // popped-out window too.
     let r = ui.add_enabled(
-        unsaved || super::actions::text_field_focused(ui.ctx()),
+        model.save_pending()
+            || super::actions::text_field_focused(ui.ctx())
+            || super::centre_tabs::field_elsewhere(ui.ctx()),
         egui::Button::new("Save").min_size(size),
     );
-    let r = if unsaved {
-        r
-    } else {
-        r.on_hover_text("Nothing to save.")
-            .on_disabled_hover_text("Nothing to save.")
-    };
+    let r = r.on_disabled_hover_text("Nothing to save.");
     // Note FC8 (supersedes BS7's refusal): the field commits first, then this click saves. That relies on the header
     // and the bottom panel drawing before the central fields (`blur_on_press` runs first); `after_commit` covers a
     // press and release in one frame.
-    super::commit_click(ui, &r, model, |m| {
-        if m.save_pending() {
-            // A failed save raises its own dialog.
-            let _ = m.save();
-        }
-    });
+    super::commit_click(ui, &r, model, super::actions::save);
 }
 
 /// `path` cut in the middle to at most `max_chars` characters: the first component (`C:`), `…`, then as many whole
@@ -645,10 +637,11 @@ pub(super) fn shows_json_editor(model: &AppModel) -> Result<(), &'static str> {
 }
 
 fn marker_item(ui: &mut egui::Ui, model: &mut AppModel) {
+    let off = model.picker.off();
     if ui
-        .add_enabled(!model.picker.busy(), egui::Button::new(MAKE_MARKER))
+        .add_enabled(off.is_none(), egui::Button::new(MAKE_MARKER))
         .on_hover_text("Write a 1×1 marker cube (a solid F0 colour and roughness) that Community Shaders reads")
-        .on_disabled_hover_text(picker::BUSY_HOVER)
+        .on_disabled_hover_text(off.unwrap_or_default())
         .clicked()
     {
         model.open_marker_dialog();
@@ -1117,8 +1110,8 @@ pub fn meshes_view_active(ctx: &egui::Context) -> bool {
 /// Why the export folder cannot be chosen now, or `None`: a file dialog is open, `sdc.toml` can't be used, or an export runs (AG129: the
 /// drawer's links point at the export folder, so it stays put meanwhile). Export to ▾ and the Settings tab (Note JI1).
 pub(crate) fn export_folder_off(model: &AppModel) -> Option<&'static str> {
-    if model.picker.busy() {
-        Some(picker::BUSY_HOVER)
+    if let Some(why) = model.picker.off() {
+        Some(why)
     } else if model.export.running.is_some() {
         Some(EXPORT_RUNNING_HOVER)
     } else if model.toml_unusable() {

@@ -1,14 +1,16 @@
 //! Note RJ6: the Recent folders that can't be opened. A folder is looked into on a thread of its own, because an
 //! unplugged network drive can take half a minute to answer: once when a list with it is first shown, on a click, and
-//! after the answer to the unsaved question. The window's thread never looks.
+//! after the answer to the unsaved question. The window's thread never looks. The recent archives (Note IN14) are looked
+//! at the same way, once each when the Archives page shows; one that is gone leaves the list.
 use super::{AppModel, Dialog};
 use eframe::egui;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 
 /// What looks into a folder; tests put a slow or a failing one here.
-type Look = fn(&Path) -> std::io::Result<()>;
+type Look = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
 
 /// Why a folder can't be opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +51,8 @@ pub struct RecentFolders {
     /// The number of the last look at each folder: an older one's answer sets no mark.
     asked: HashMap<PathBuf, u32>,
     faults: HashMap<PathBuf, Fault>,
+    /// The recent archives whose last look has answered.
+    answered: HashSet<PathBuf>,
     /// The one look whose answer opens a folder, by its number.
     opening: Option<(u32, PathBuf, Then)>,
     tx: Sender<(u32, PathBuf, Option<Fault>)>,
@@ -56,6 +60,9 @@ pub struct RecentFolders {
     look: Look,
     /// How many looks were started; the last one's number.
     pub looks: u32,
+    /// Tests: the recent archives' answers that came after a newer look or an open, and changed nothing.
+    #[cfg(feature = "test-hooks")]
+    pub late: u32,
 }
 
 impl Default for RecentFolders {
@@ -64,18 +71,37 @@ impl Default for RecentFolders {
         RecentFolders {
             asked: HashMap::new(),
             faults: HashMap::new(),
+            answered: HashSet::new(),
             opening: None,
             tx,
             rx,
-            look: |p| std::fs::read_dir(p).map(|_| ()),
+            look: Arc::new(|p| std::fs::read_dir(p).map(|_| ())),
             looks: 0,
+            #[cfg(feature = "test-hooks")]
+            late: 0,
         }
     }
 }
 
 impl RecentFolders {
+    /// For the recent archives: a look at a file.
+    pub(super) fn archives() -> Self {
+        RecentFolders {
+            look: Arc::new(|p| match p.is_file() {
+                true => Ok(()),
+                false => Err(std::io::ErrorKind::NotFound.into()),
+            }),
+            ..Default::default()
+        }
+    }
+
     pub fn fault(&self, p: &Path) -> Option<&Fault> {
         self.faults.get(p)
+    }
+
+    /// Whether the last look at the recent archive `p` has answered, so another look won't wait long.
+    pub fn answered(&self, p: &Path) -> bool {
+        self.answered.contains(p)
     }
 
     /// The clicked folder that has not answered yet.
@@ -84,8 +110,23 @@ impl RecentFolders {
     }
 
     #[cfg(feature = "test-hooks")]
-    pub fn set_look(&mut self, look: Look) {
-        self.look = look;
+    pub fn set_look(
+        &mut self,
+        look: impl Fn(&Path) -> std::io::Result<()> + Send + Sync + 'static,
+    ) {
+        self.look = Arc::new(look);
+    }
+
+    /// Tests: waits until `n` answers are in for the next frame to take.
+    #[cfg(feature = "test-hooks")]
+    pub fn wait_for_answers(&self, n: usize) {
+        let wait = std::time::Duration::from_secs(60);
+        let answers: Vec<_> = (0..n)
+            .map(|_| self.rx.recv_timeout(wait).expect("an answer"))
+            .collect();
+        for a in answers {
+            self.tx.send(a).expect("the receiver is in self");
+        }
     }
 
     /// Starts a look into `p` and returns its number.
@@ -93,7 +134,12 @@ impl RecentFolders {
         self.looks += 1;
         let n = self.looks;
         self.asked.insert(p.to_path_buf(), n);
-        let (tx, ctx, look, p) = (self.tx.clone(), ctx.clone(), self.look, p.to_path_buf());
+        let (tx, ctx, look, p) = (
+            self.tx.clone(),
+            ctx.clone(),
+            self.look.clone(),
+            p.to_path_buf(),
+        );
         let failed = (self.tx.clone(), p.clone());
         let started = std::thread::Builder::new()
             .name("recent folder".into())
@@ -110,10 +156,11 @@ impl RecentFolders {
     }
 
     /// `root` opens now: a click still out is not wanted any more, and a mark on `root` is out of date.
-    pub(super) fn opened(&mut self, root: &Path) {
+    pub(crate) fn opened(&mut self, root: &Path) {
         self.opening = None;
         self.asked.remove(root);
         self.faults.remove(root);
+        self.answered.remove(root);
     }
 
     /// The question about the unsaved edits was taken back.
@@ -128,6 +175,36 @@ impl AppModel {
         for p in &self.settings.recent {
             if !self.recent.asked.contains_key(p) {
                 self.recent.look_into(ctx, p);
+            }
+        }
+    }
+
+    /// Take the archives that are gone off the recent list; called in each frame of the Archives page. Nothing is saved
+    /// for it.
+    pub fn drop_gone_archives(&mut self, ctx: &egui::Context) {
+        for p in &self.settings.archives.recent {
+            if !self.recent_archives.asked.contains_key(p) {
+                self.recent_archives.look_into(ctx, p);
+            }
+        }
+        while let Ok((n, p, fault)) = self.recent_archives.rx.try_recv() {
+            if self.recent_archives.asked.get(&p) != Some(&n) {
+                #[cfg(feature = "test-hooks")]
+                {
+                    self.recent_archives.late += 1;
+                }
+                continue;
+            }
+            if fault != Some(Fault::Gone) {
+                self.recent_archives.answered.insert(p);
+                continue;
+            }
+            // A save that merges another window's list can bring it back: it is looked at again then.
+            self.recent_archives.asked.remove(&p);
+            self.settings.archives.recent.retain(|r| *r != p);
+            // From the merge base too: the user removed nothing.
+            if let Some((base, _)) = &mut self.settings_base {
+                base.archives.recent.retain(|r| *r != p);
             }
         }
     }

@@ -593,10 +593,10 @@ fn a_save_right_after_a_weighting_pick_saves_the_pick() {
     }
 }
 
-/// Note PB6 (R2-03): two textures share the table `landscape/big`; the weighting picked last, on either of them, is what
-/// both encode with. Catches an older pick that comes back through the other texture's name.
+/// Two textures share the table `landscape/big`: each encodes with the weighting picked on it, and the table stays. Catches
+/// a pick that reaches the other texture through that table.
 #[test]
-fn the_newer_weighting_pick_wins_on_a_shared_table() {
+fn a_weighting_pick_leaves_the_other_texture_of_a_shared_table_alone() {
     const BIG: &str = "landscape/Big.png";
     const ALIASED: &str = "landscape/big.tga";
     let d = tempfile::tempdir().unwrap();
@@ -627,18 +627,22 @@ fn the_newer_weighting_pick_wins_on_a_shared_table() {
             "premise: {k}"
         );
     }
+    let shared = |m: &AppModel| {
+        let doc = m.project.as_ref().unwrap();
+        doc.exact_file_entry_text("landscape/big")
+    };
+    let table = shared(&m);
     m.hold_plan_results = true;
     m.set_field(BIG, WEIGHTING, json!("linear"));
     land_partial(&mut m);
     m.set_field(ALIASED, WEIGHTING, json!("alpha4"));
     settle(&mut m);
-    for k in [BIG, ALIASED] {
-        assert_eq!(
-            encode_params(&m, k),
-            (false, Some(Bc7Weights::Alpha4)),
-            "{k}"
-        );
-    }
+    assert_eq!(encode_params(&m, BIG), LINEAR);
+    assert_eq!(
+        encode_params(&m, ALIASED),
+        (false, Some(Bc7Weights::Alpha4))
+    );
+    assert_eq!(shared(&m), table);
 }
 
 /// Note PB6 (R2-04): the reset of an own Linear over an inherited Perceptual fails to plan before its fast re-plan lands,

@@ -21,7 +21,7 @@ pub mod export_scope;
 pub mod fields;
 mod file_tables;
 use file_tables::RowTables;
-pub(crate) use file_tables::{clear_own, deciding, uses_applied};
+pub(crate) use file_tables::{clear_own, deciding, resets_by_table, uses_applied};
 pub mod format_rule;
 pub mod hair_json;
 pub mod heatmap;
@@ -1192,6 +1192,8 @@ pub(crate) struct InheritedRdo {
 
 pub struct AppModel {
     pub recent: recent::RecentFolders,
+    /// The looks at the Archives page's recent archives.
+    pub recent_archives: recent::RecentFolders,
     /// The file pickers (Task 6); one dialog at a time, shared with the sub-models.
     pub picker: picker::Picker,
     pub settings: GuiSettings,
@@ -1771,6 +1773,8 @@ pub struct AppModel {
     votes_read: Option<VoteInputs>,
     generation: u64,
     planning: Option<CancelToken>,
+    /// See `drop_edits_to_close`.
+    plan_if_kept: bool,
     /// Ruling 3b-F21: the last full plan failed, or `sdc.toml` can't be used, so the items are still the plan before it;
     /// set by `no_plan_lands`, cleared when the next plan starts. A From another set pick waits (`pick_waits`).
     plan_failed: bool,
@@ -1870,6 +1874,7 @@ impl AppModel {
         let preview = preview::PreviewModel::new(settings.live_encode);
         AppModel {
             recent: Default::default(),
+            recent_archives: recent::RecentFolders::archives(),
             picker: picker::Picker::default(),
             settings,
             settings_path: None,
@@ -2164,6 +2169,7 @@ impl AppModel {
             votes_read: None,
             generation: 0,
             planning: None,
+            plan_if_kept: false,
             plan_failed: false,
             plan_exit_code: None,
             edit_seq: 0,
@@ -2705,14 +2711,10 @@ impl AppModel {
             return Default::default();
         }
         let mut sent = self.mesh_alpha.clone();
-        // Note PV: nor a verdict on a file whose entry the recorder leaves alone.
-        if self
-            .project
-            .as_ref()
-            .is_some_and(|p| p.has_skipped(&["files"]))
-        {
-            let spared = file_tables::spared(self);
-            for i in self.items.iter().filter(|i| spared(&i.key)) {
+        // Notes PV, RO: nor a verdict on a file whose entry the recorder leaves alone, or one it shares with another file.
+        if let Some(p) = self.project.as_ref().filter(|_| !sent.is_empty()) {
+            let safe = shared_alpha::subtype_write_guard(self, shared_alpha::Tables::of(p));
+            for i in self.items.iter().filter(|i| !safe(&i.key)) {
                 // As a diffuse, whatever its type is now: the key must not come and go with what it decides.
                 let key = i.job.as_ref().and_then(|j| {
                     engine::shader::colour_mesh_key(&j.game_path, &j.output, Some(Subtype::Diffuse))
@@ -8542,8 +8544,32 @@ impl AppModel {
         self.reload_both(true);
     }
 
-    /// `restore`: bring back crash edits, as an open does. Each file has its own, and one older than its file stays out.
+    /// **Don't save** on a close: the edits go, restored crash edits too, and nothing is planned while the window may
+    /// still close. A plan can correct the project by itself (`settle_types`), and the close would ask about that.
+    pub(crate) fn drop_edits_to_close(&mut self) {
+        self.read_both_again(false);
+        self.stop_planning();
+        // Not its line about an `sdc.toml` that can't be used.
+        self.status_line.clear();
+        self.plan_if_kept = true;
+    }
+
+    /// Plans what `drop_edits_to_close` read once the window stays open after all (the NIF question, Note KO2). Called
+    /// in each frame with no close under way.
+    pub(crate) fn window_kept(&mut self) {
+        if self.dialog.is_none() && std::mem::take(&mut self.plan_if_kept) {
+            self.replan();
+        }
+    }
+
     fn reload_both(&mut self, restore: bool) {
+        self.read_both_again(restore);
+        self.replan();
+    }
+
+    /// Reads both project files again, without a plan of them. `restore`: bring back crash edits, as an open does. Each
+    /// file has its own, and one older than its file stays out.
+    fn read_both_again(&mut self, restore: bool) {
         self.drop_queued_overwrite(dropped::RELOADED);
         self.dialog = None;
         // K4, K5: Review and an export queued behind a plan belong to the documents being dropped.
@@ -8574,7 +8600,6 @@ impl AppModel {
         self.refresh_target_mod();
         self.say_dropped_pgp_keys();
         self.refresh_banner();
-        self.replan();
     }
 
     /// Note NW8, after every reload of `sdc.toml`, which every follow-up writes and whose edits queue them (a reload of
@@ -9159,6 +9184,7 @@ mod tests {
     fn unreadable_normal_snapshots_protect_the_key() {
         let write = crate::project::AutoWrite {
             key: "a_n.png".into(),
+            table: "a_n.png".into(),
             field: "subtype",
             value: serde_json::json!("normal"),
             only_if: None,
