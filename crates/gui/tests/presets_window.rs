@@ -1598,3 +1598,34 @@ fn a_fill_of_zero_can_be_typed() {
     edit(&mut h, "AO fill value", "300");
     assert_eq!(fill(&mut h, "ao"), Some(json!(255)));
 }
+
+/// A preset without a Target shows the project's Mode, also after a change with the tab open, in the centre and popped out,
+/// and what the editor says stays. Catches rows built once for the Mode at the start.
+#[test]
+fn a_mode_change_reaches_the_open_preset() {
+    use engine::config::Target;
+    for popped in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::opened(d.path());
+        m.user_presets = Some(d.path().join("presets"));
+        m.presets_popped = popped;
+        m.open_presets();
+        m.presets_model().select("fast-preview");
+        let mut h = harness(m);
+        h.run();
+        h.get_by_label("Loads as a cs preset");
+        h.state_mut().presets_model().error = Some("still here".into());
+        let mut land = |edit: fn(&mut AppModel), says: &str| {
+            edit(h.state_mut());
+            assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+            h.run();
+            h.get_by_label(says);
+            h.get_by_label("still here");
+        };
+        land(
+            |m| m.set_target(Target::Vanilla),
+            "Loads as a vanilla preset",
+        );
+        land(|m| m.undo(), "Loads as a cs preset");
+    }
+}

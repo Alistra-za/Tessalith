@@ -161,6 +161,7 @@
 - Fixed: a packing fill of 0 could not be typed in the preset editor. A fill that is not set now reads *not set* instead of 0.
 - Fixed: in **Settings**, picking the old **Mode** again while the plan for the new one was still running did nothing, and the project changed Mode.
 - Fixed: the preset editor ignored a pick of a valid **DDS tag** in a suffix branch whose format differs from the type's.
+- Fixed: with the **Presets** tab open, a preset without a **Target** kept the rows of the old **Mode** after a change of the Mode.
 - Fixed: `CHAN-NOT-GRAY` looked at a grayscale map's channels before `channels.swizzle` had moved them. A right remap such as `ggg1` was reported, and a pick of a channel that the swizzle makes constant wasn't.
 - Fixed: a cubemap in one cross-shaped image could fail with "looks like a picture, not a cross" when its unused corners were light and not quite even. The check read them brighter than the file has them. Dark uneven corners are now refused by the same limit; `cubemap.layout` still says that such an image is a cross.
 - Fixed: a texture without mips (menu and sky art) could be written at a size the game can't load. In a block-compressed format Direct3D 11 needs a width and a height that are multiples of 4, and such a texture kept its own, for example 1002x602. Each side is now rounded up, to 1004x604; `format = "rgba8"` keeps the exact size.

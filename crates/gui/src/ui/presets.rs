@@ -65,6 +65,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
     });
     let target = model.target;
     let pm = model.presets_model();
+    pm.follow_mode();
     let mut acts = vec![];
     top_bar(ui, pm, &mut acts);
     ui.separator();

@@ -466,6 +466,8 @@ pub struct PresetsModel {
     pub skipped: Vec<(String, String)>,
     /// The target used when neither the preset nor its base names one.
     pub fallback: Target,
+    /// The `fallback` the rows were made with.
+    rows_fallback: Target,
     pub draft: Option<Draft>,
     /// Recomputed after each change: the rows, and what loading the draft through the engine says.
     rows: Vec<Row>,
@@ -560,6 +562,7 @@ impl PresetsModel {
             registry: PresetRegistry::default(),
             skipped: vec![],
             fallback,
+            rows_fallback: fallback,
             draft: None,
             rows: vec![],
             categories: vec![],
@@ -594,10 +597,22 @@ impl PresetsModel {
         self.refresh();
     }
 
-    /// [`Self::rescan`] with no action of the user behind it: what the creator says or asks about the draft stays.
+    /// [`Self::rescan`] behind a plan.
     pub(super) fn follow_folder(&mut self) {
+        self.quietly(Self::rescan);
+    }
+
+    /// Makes the rows again when `fallback` is another one than they were made with, as after a change of the Mode.
+    pub(crate) fn follow_mode(&mut self) {
+        if self.fallback != self.rows_fallback {
+            self.quietly(Self::refresh);
+        }
+    }
+
+    /// `f` with no action of the user behind it: what the creator says or asks about the draft stays.
+    fn quietly(&mut self, f: fn(&mut Self)) {
         let said = (self.error.take(), self.changed_on_disk);
-        self.rescan();
+        f(self);
         (self.error, self.changed_on_disk) = said;
     }
 
@@ -1235,6 +1250,7 @@ impl PresetsModel {
     }
 
     fn refresh(&mut self) {
+        self.rows_fallback = self.fallback;
         self.error = None;
         self.changed_on_disk = false;
         let Some(d) = &self.draft else {
