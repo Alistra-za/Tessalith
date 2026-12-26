@@ -20,7 +20,7 @@ use crate::model::sets::{
     badge_text, chip_letter, fill_proposals, is_shareable_helper, kind_text, member_tail,
     own_file_hidden, shader_options, shows_json_panel, slot_shown, view_row, BorrowOccupant,
     BorrowOutcome, DropChoice, DropOutcome, FillProposal, Missing, SetView, SlotFill, SlotKind,
-    SlotLink, SlotShown, EDIT_MATCH_OFF,
+    SlotLink, SlotShown, Tails, EDIT_MATCH_OFF,
 };
 use crate::model::sets_filter::{with_part, Part};
 use crate::model::target_mod::{FileBase, MeshPath};
@@ -697,18 +697,18 @@ fn paint_letter_on(
 /// Note HP9: a non-helper trailing tile paints its slot letter, or its member tail.
 /// `kind` is the slot the member owns in the set, if any. The tail is read with `v.skin || v.shared`, as the input
 /// names are (`input_name.rs`).
-fn tile_tag(model: &AppModel, v: &SetView, key: &str, kind: Option<SlotKind>) -> String {
+fn tile_tag(cx: &CardCtx<'_>, key: &str, kind: Option<SlotKind>) -> String {
     if let Some(k) = kind {
-        return chip_letter(v, k);
+        return chip_letter(cx.v, k);
     }
-    let Some(item) = model.item(key) else {
+    let Some(item) = cx.model.item(key) else {
         return String::new();
     };
     let stem = std::path::Path::new(&item.name)
         .file_stem()
         .map(|s| s.to_string_lossy())
         .unwrap_or_default();
-    tag_text(member_tail(&stem, v.tails(), &model.suffix_aliases))
+    tag_text(member_tail(&stem, cx.tails(), &cx.model.suffix_aliases))
 }
 
 fn tag_text(tail: &str) -> String {
@@ -977,6 +977,7 @@ struct CardCtx<'a> {
     /// Note RA3: `PillLook`'s.
     mesh: bool,
     picked: Option<&'a str>,
+    tails: std::cell::OnceCell<Tails>,
 }
 
 /// Six fields of a `CardCtx`, the shared ones with the context's own lifetime so a result may outlive the borrow.
@@ -990,6 +991,15 @@ type CardParts<'a, 'b> = (
 );
 
 impl<'a> CardCtx<'a> {
+    /// `SetView::tails`, which walks every member: once for the card, when a tile first asks.
+    fn tails(&self) -> Tails {
+        *self.tails.get_or_init(|| {
+            #[cfg(feature = "test-hooks")]
+            super::paint_counts::Work::TailWalks.built();
+            self.v.tails()
+        })
+    }
+
     fn parts(&mut self) -> CardParts<'a, '_> {
         (
             self.model,
@@ -1496,6 +1506,7 @@ fn draw_docks(
 fn draw_dock(ui: &mut egui::Ui, cx: &mut CardCtx<'_>, plan: &DockPlan, hits: &[egui::Rect]) {
     let (mesh, picked) = (cx.mesh, cx.picked);
     for ((pos, cell), &hit) in plan.cells.iter().zip(hits) {
+        let tails = matches!(cell, PlannedCell::Badge(..)).then(|| cx.tails());
         let (model, v, sel_items, thumbs, acts, member_menu) = cx.parts();
         let (rect, _) = badge_rects(plan.chip, *pos);
         let pos = *pos;
@@ -1524,7 +1535,8 @@ fn draw_dock(ui: &mut egui::Ui, cx: &mut CardCtx<'_>, plan: &DockPlan, hits: &[e
                 let target = item
                     .helper
                     .as_ref()
-                    .map(|h| helper_target_files(h, v.tails()));
+                    .zip(tails)
+                    .map(|(h, tails)| helper_target_files(h, tails));
                 r.on_hover_text(match target {
                     Some(t) => format!("{}\n{t}\n{MEMBER_HINT}", item.name),
                     None => format!("{}\n{MEMBER_HINT}", item.name),
@@ -3456,6 +3468,7 @@ fn pill(
                                     member_menu: &mut member_menu,
                                     mesh: look.mesh,
                                     picked: look.picked,
+                                    tails: Default::default(),
                                 };
                                 let (plans, fixed) = chip_row(
                                     ui,
@@ -3851,7 +3864,7 @@ fn chip_row<'a>(
             };
             let r = member_chip(ui, cx, mk, kind, true, ChipDrag::Item, Some(&note));
             if let Some(r) = &r {
-                paint_letter(ui, r.rect, &tile_tag(model, v, mk, kind), false, CHIP - 2.0);
+                paint_letter(ui, r.rect, &tile_tag(cx, mk, kind), false, CHIP - 2.0);
                 r.widget_info(|| {
                     egui::WidgetInfo::labeled(
                         egui::Role::Button,
@@ -5485,6 +5498,7 @@ mod tests {
                     member_menu: &mut false,
                     mesh: false,
                     picked: None,
+                    tails: Default::default(),
                 };
                 chip_row(
                     ui,
@@ -5532,6 +5546,7 @@ mod tests {
                     member_menu: &mut false,
                     mesh: false,
                     picked: None,
+                    tails: Default::default(),
                 };
                 let (_, fixed) = chip_row(
                     ui,

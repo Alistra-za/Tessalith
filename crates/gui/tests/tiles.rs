@@ -251,3 +251,35 @@ fn clear_filter_scrolls_to_the_open_set_or_the_top() {
         assert!(card_shown(&h, shows), "{search}, {open:?}");
     }
 }
+
+/// L25: what a set card costs a frame grows with its members, not with their square. Catches a tile that walks every
+/// member for its own letters.
+#[test]
+fn a_card_walks_its_members_as_often_for_200_as_for_100() {
+    use sdc_gui::ui::paint_counts::Work;
+    let walks = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = folder(d.path(), &["wall.png", "wall_n.png"], &[]);
+        let i = m.sets.iter().position(|s| s.key.ends_with("wall")).unwrap();
+        // Members no slot holds: a second file of a kind is a plain tile with its letters.
+        let first = m.item("clutter/wall.png").unwrap().clone();
+        let mut items = m.items.clone();
+        for k in 0..n {
+            let mut copy = first.clone();
+            copy.key = format!("clutter/wall_x{k}.png");
+            copy.name = format!("wall_x{k}.png");
+            m.sets[i].members.push(copy.key.clone());
+            items.push(copy);
+        }
+        m.items = items;
+        m.invalidate_views();
+        let mut h = harness(m);
+        assert!(h.query_all_by_label_contains("wall_x99.png").count() > 0);
+        let before = Work::TailWalks.count();
+        h.step();
+        Work::TailWalks.count() - before
+    };
+    let (small, large) = (walks(100), walks(200));
+    assert!((1..=4).contains(&small), "{small} walks a frame");
+    assert_eq!(small, large);
+}
