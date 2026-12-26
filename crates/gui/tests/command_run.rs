@@ -962,7 +962,7 @@ fn a_source_behind_a_link_outlives_every_answer() {
 /// for one, and the end goes through its rows once, for the PGPatcher JSON.
 #[test]
 fn without_borrowed_copies_nothing_is_built_for_them() {
-    use sdc_gui::model::pbr_export::key_folds;
+    use sdc_gui::model::pbr_export::key_looks;
     let d = tempfile::tempdir().unwrap();
     let root = clean(d.path());
     let mut found = vec![];
@@ -970,18 +970,18 @@ fn without_borrowed_copies_nothing_is_built_for_them() {
         let mut m = model();
         let start = Arc::new(std::sync::Mutex::new(0));
         let at = start.clone();
-        m.before_finishers = Some(Box::new(move |_| *at.lock().unwrap() = key_folds()));
+        m.before_finishers = Some(Box::new(move |_| *at.lock().unwrap() = key_looks()));
         let req = ExportRequest {
             dry_run,
             ..request(&root)
         };
         let r = export(&mut m, &req, CancelToken::default(), &mut |_| {});
         assert_eq!(r.exit_code, 0, "guard: {r:#?}");
-        let (rows, folds) = (m.export.rows.len() as u64, key_folds());
+        let (rows, looks) = (m.export.rows.len() as u64, key_looks());
         let passes = match dry_run {
             true => 1,
             // Each row once, and the few textures of the one entry.
-            false => (folds - *start.lock().unwrap()) / rows,
+            false => (looks - *start.lock().unwrap()) / rows,
         };
         found.push((m.dds_indexes.get(), passes));
     }
@@ -989,7 +989,7 @@ fn without_borrowed_copies_nothing_is_built_for_them() {
 }
 
 /// `n` PBR sets, each with a normal its entry needs and a slot path that has no file: what a dry run of the whole command
-/// folds and compares, ids and job keys.
+/// folds and compares, ids and job keys, and the rows it goes past.
 fn work(n: usize) -> u64 {
     use std::fmt::Write;
     let d = tempfile::tempdir().unwrap();
@@ -1016,7 +1016,7 @@ fn work(n: usize) -> u64 {
         accept_questions: true,
         ..request(&root)
     };
-    let done = || engine::sets::id_folds() + sdc_gui::model::pbr_export::key_folds();
+    let done = || engine::sets::id_folds() + sdc_gui::model::pbr_export::key_looks();
     let before = done();
     let r = scanned(d.path(), &req);
     let done = done() - before;
