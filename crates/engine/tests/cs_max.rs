@@ -942,3 +942,28 @@ fn a_users_format_replaces_the_rules_tag_too() {
     assert_eq!((format, tag), (Format::Rgba16f, ColorTag::NotApplicable));
     assert_eq!(status, JobStatus::Ready);
 }
+
+/// Only the rule's own pair of an HDR format and `n/a` goes, and only where another kind of format wins in the end: a
+/// format in between doesn't take the tag from a later HDR one, and another tag of a rule stays.
+#[test]
+fn the_rules_tag_goes_only_with_its_hdr_format() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "a/wall.png", rgb16(16));
+    let set = |preset, sets: &[&str]| {
+        let p = plan(d.path(), Some(preset), sets);
+        let j = job(&p, "wall.png");
+        let tag = j.provenance.get("color.tag").cloned();
+        (j.profile.format, j.profile.color.tag, tag, j.status.clone())
+    };
+    let hdr = "subtype:diffuse.format=bc6h_uf16";
+    let (format, tag, from, status) = set("cs-max", &["format=bc7", hdr]);
+    assert_eq!((format, status), (Format::Bc6hUf16, JobStatus::Ready));
+    assert_eq!(tag, ColorTag::NotApplicable);
+    assert_eq!(from, set("cs-max", &[]).2, "the rule's");
+
+    let rule = "[[rules]]\nmatch = { min_bit_depth = 16 }\n\
+                overrides = { format = \"bc6h_uf16\", color = { tag = \"srgb\" } }\n";
+    std::fs::write(d.path().join("in/sdc.toml"), rule).unwrap();
+    let (format, tag, from, _) = set("cs-quality", &["format=bc7"]);
+    assert_eq!((format, tag), (Format::Bc7, ColorTag::Srgb), "{from:?}");
+}

@@ -19,6 +19,7 @@ use crate::pack::plan::set_is_advanced_skin;
 pub use crate::presets::Provenance;
 use crate::presets::*;
 use crate::suggest::*;
+use serde::Deserialize as _;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -277,7 +278,7 @@ fn rule_sources<'a>(ctx: &ResolveCtx<'a>, chain: &[&'a PresetFile]) -> Vec<(Stri
 }
 
 /// Every rule of one source that matches, in file order: they layer field by field, so a later rule overrides only
-/// the fields it sets (owner ruling, DECISIONS AP10). While layering sub-type `st`, a rule that names another sub-type
+/// the fields it sets (owner ruling, DECISIONS AP10; the one exception is an HDR format's tag, Note NC9). While layering sub-type `st`, a rule that names another sub-type
 /// (`Rule::subtype`) does not match, so a `--set`/`[files]` sub-type drops it (carried fix 3, Note T10). `alpha` as
 /// in [`rule_matches`]. The number is the rule's in its file ([`Rule::at`]).
 fn matching<'a>(
@@ -701,41 +702,53 @@ struct FormatSources {
     preset_layer: bool,
     /// Note NC5 (P1): the last layer that set `format` was the preset chain's (`ResolvedJob::format_from_preset`).
     format_from_preset: bool,
-    /// The last rule that set an HDR format with its tag, and the tag below it with where that came from.
-    tag_below: Option<(Provenance, Value, Option<Provenance>)>,
+    /// The last rule that set an HDR format with `color.tag = "n/a"`, and the tag below it with where that came from.
+    hdr_rule: Option<(Provenance, Value, Option<Provenance>)>,
 }
 
-/// An HDR format's `color.tag = "n/a"` in a rule goes with that format: a later layer that sets a format of the other
-/// kind and no tag gets the tag from below the rule. The rule's format stays explicit (Note NC9).
-fn tag_follows_format(
-    doc: &mut Value,
-    prov: &mut BTreeMap<String, Provenance>,
-    below: &mut Option<(Provenance, Value, Option<Provenance>)>,
-    patch: &Value,
-    source: &Provenance,
-) {
-    const TAG: &str = "color.tag";
-    const AT: &str = "/color/tag";
-    let Some(format) = patch.get("format") else {
-        return;
-    };
-    let hdr = serde_json::from_value::<Format>(format.clone()).is_ok_and(|f| f.is_hdr());
-    let last = below.take_if(|(rule, ..)| prov.get(TAG) == Some(rule));
-    if patch.pointer(AT).is_some() {
-        *below = match (hdr && matches!(source, Provenance::Rule(_)), last) {
-            (false, _) => None,
-            (true, Some((_, tag, from))) => Some((source.clone(), tag, from)),
-            (true, None) => {
-                (doc.pointer(AT)).map(|t| (source.clone(), t.clone(), prov.get(TAG).cloned()))
-            }
+const TAG_KEY: &str = "color.tag";
+const TAG_AT: &str = "/color/tag";
+
+fn is_hdr_format(format: Option<&Value>) -> bool {
+    format.is_some_and(|f| Format::deserialize(f).is_ok_and(|f| f.is_hdr()))
+}
+
+impl FormatSources {
+    /// Before the layer `patch` of `source` is merged into `doc`.
+    fn note_hdr_rule(
+        &mut self,
+        doc: &Value,
+        prov: &BTreeMap<String, Provenance>,
+        patch: &Value,
+        source: &Provenance,
+    ) {
+        if !matches!(source, Provenance::Rule(_))
+            || patch.pointer(TAG_AT).and_then(Value::as_str) != Some("n/a")
+            || !is_hdr_format(patch.get("format"))
+        {
+            return;
+        }
+        let from = prov.get(TAG_KEY);
+        self.hdr_rule = match self.hdr_rule.take() {
+            // The tag here is the earlier rule's, which goes too.
+            Some((rule, tag, below)) if from == Some(&rule) => Some((source.clone(), tag, below)),
+            _ => (doc.pointer(TAG_AT)).map(|tag| (source.clone(), tag.clone(), from.cloned())),
         };
-    } else if hdr {
-        *below = last;
-    } else if let Some((_, tag, from)) = last {
-        merge_json(doc, &to_patch(TAG, &tag));
-        match from {
-            Some(from) => prov.insert(TAG.into(), from),
-            None => prov.remove(TAG),
+    }
+
+    /// After the last layer: a rule's `n/a` goes with its HDR format where another kind of format won and no later layer
+    /// set the tag. The rule's format stays explicit, and no other field follows another (Note NC9).
+    fn drop_hdr_rule_tag(&mut self, doc: &mut Value, prov: &mut BTreeMap<String, Provenance>) {
+        let Some((rule, tag, below)) = self.hdr_rule.take() else {
+            return;
+        };
+        if prov.get(TAG_KEY) != Some(&rule) || is_hdr_format(doc.get("format")) {
+            return;
+        }
+        merge_json(doc, &to_patch(TAG_KEY, &tag));
+        match below {
+            Some(from) => prov.insert(TAG_KEY.into(), from),
+            None => prov.remove(TAG_KEY),
         };
     }
 }
@@ -750,7 +763,7 @@ fn apply(
 ) {
     let mut paths = vec![];
     leaf_paths(patch, "", &mut paths);
-    tag_follows_format(doc, prov, &mut sources.tag_below, patch, &source);
+    sources.note_hdr_rule(doc, prov, patch, &source);
     merge_json(doc, patch);
     sources.filter.layer += 1;
     for p in paths {
@@ -1317,6 +1330,7 @@ fn layered_profile_with(
     if st == Subtype::Cubemap {
         cube_style_layer(ctx, &mut doc, &mut prov, &mut sources);
     }
+    sources.drop_hdr_rule_tag(&mut doc, &mut prov);
     let mut profile = finish_profile(doc, ctx.target, st)?;
     profile.category = st.category();
     // Note PP: alpha is flow Y, so un-premultiplying an EXR would divide both vectors by it. `sdc-base` sets the field, so
