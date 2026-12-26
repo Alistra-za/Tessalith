@@ -3,8 +3,8 @@
 use engine::api::*;
 use engine::codes::Code;
 use engine::config::{
-    AlphaPolicy, Bc1Search, Effort, Format, MipFilter, PresetCategory, SearchRadius, Subtype,
-    Target,
+    AlphaPolicy, Bc1Search, ColorTag, Effort, Format, MipFilter, PresetCategory, SearchRadius,
+    Subtype, Target,
 };
 use engine::events::*;
 use engine::overrides::parse_set;
@@ -905,4 +905,40 @@ fn max_is_an_opt_in_cs_preset() {
         engine::presets::default_preset_for(Target::Cs),
         "cs-quality"
     );
+}
+
+/// The rule's `color.tag = "n/a"` belongs to its BC6H: a format the user sets in its place gets the tag it has without
+/// the rule. A tag of the user's own, and a format that has no other tag, keep what is set.
+#[test]
+fn a_users_format_replaces_the_rules_tag_too() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "pbr/x.png", rgb16(16));
+    put(d.path(), "pbr/x_g.png", rgb16(16));
+    put(d.path(), "a/wall.png", rgb16(16));
+    let set = |preset, sets: &[&str], name| {
+        let p = plan(d.path(), Some(preset), sets);
+        let j = job(&p, name);
+        let tag = j.provenance.get("color.tag").cloned();
+        (j.profile.format, j.profile.color.tag, tag, j.status.clone())
+    };
+    for (name, scoped) in [
+        ("x_g.png", "subtype:pbr_emissive.format=bc7"),
+        ("x.png", "subtype:pbr_albedo.format=bc7"),
+        ("wall.png", "file:**/wall.png.format=bc7"),
+    ] {
+        for sets in [&["format=bc7"][..], &[scoped]] {
+            let max = set("cs-max", sets, name);
+            assert_eq!(max, set("cs-quality", sets, name), "{name} {sets:?}");
+            assert_eq!((max.0, max.3), (Format::Bc7, JobStatus::Ready), "{name}");
+        }
+        let (format, tag, _, status) = set("cs-max", &[], name);
+        assert_eq!((format, status), (Format::Bc6hUf16, JobStatus::Ready));
+        assert_eq!(tag, ColorTag::NotApplicable, "{name}");
+        let (_, tag, _, status) = set("cs-max", &["format=bc7", "color.tag=n/a"], name);
+        assert_eq!(tag, ColorTag::NotApplicable, "{name}");
+        assert!(matches!(status, JobStatus::Error { .. }), "{name}");
+    }
+    let (format, tag, _, status) = set("cs-max", &["format=rgba16f"], "x_g.png");
+    assert_eq!((format, tag), (Format::Rgba16f, ColorTag::NotApplicable));
+    assert_eq!(status, JobStatus::Ready);
 }

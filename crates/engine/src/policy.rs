@@ -701,6 +701,43 @@ struct FormatSources {
     preset_layer: bool,
     /// Note NC5 (P1): the last layer that set `format` was the preset chain's (`ResolvedJob::format_from_preset`).
     format_from_preset: bool,
+    /// The last rule that set an HDR format with its tag, and the tag below it with where that came from.
+    tag_below: Option<(Provenance, Value, Option<Provenance>)>,
+}
+
+/// An HDR format's `color.tag = "n/a"` in a rule goes with that format: a later layer that sets a format of the other
+/// kind and no tag gets the tag from below the rule. The rule's format stays explicit (Note NC9).
+fn tag_follows_format(
+    doc: &mut Value,
+    prov: &mut BTreeMap<String, Provenance>,
+    below: &mut Option<(Provenance, Value, Option<Provenance>)>,
+    patch: &Value,
+    source: &Provenance,
+) {
+    const TAG: &str = "color.tag";
+    const AT: &str = "/color/tag";
+    let Some(format) = patch.get("format") else {
+        return;
+    };
+    let hdr = serde_json::from_value::<Format>(format.clone()).is_ok_and(|f| f.is_hdr());
+    let last = below.take_if(|(rule, ..)| prov.get(TAG) == Some(rule));
+    if patch.pointer(AT).is_some() {
+        *below = match (hdr && matches!(source, Provenance::Rule(_)), last) {
+            (false, _) => None,
+            (true, Some((_, tag, from))) => Some((source.clone(), tag, from)),
+            (true, None) => {
+                (doc.pointer(AT)).map(|t| (source.clone(), t.clone(), prov.get(TAG).cloned()))
+            }
+        };
+    } else if hdr {
+        *below = last;
+    } else if let Some((_, tag, from)) = last {
+        merge_json(doc, &to_patch(TAG, &tag));
+        match from {
+            Some(from) => prov.insert(TAG.into(), from),
+            None => prov.remove(TAG),
+        };
+    }
 }
 
 fn apply(
@@ -713,6 +750,7 @@ fn apply(
 ) {
     let mut paths = vec![];
     leaf_paths(patch, "", &mut paths);
+    tag_follows_format(doc, prov, &mut sources.tag_below, patch, &source);
     merge_json(doc, patch);
     sources.filter.layer += 1;
     for p in paths {
