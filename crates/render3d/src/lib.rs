@@ -171,7 +171,7 @@ pub struct FrameTiming {
 pub enum ShapeStatus {
     /// The current material is on screen.
     Drawing,
-    /// `MaterialState::hidden` (PGPatcher `delete`): not drawn.
+    /// `MaterialState::hidden` (PGPatcher `delete`) or heat haze (Note KP): not drawn.
     Hidden,
     /// Its shader program is compiling in the background. `showing_previous`: the draw of an earlier material
     /// is still on screen, with its old constants, until the program lands.
@@ -2340,7 +2340,7 @@ impl Renderer {
             return rep;
         }
         for s in &parsed.shapes {
-            let hidden = s.material.hidden;
+            let hidden = s.material.hidden || s.material.heat_haze();
             self.shapes.insert(
                 s.id,
                 ShapeState {
@@ -2572,7 +2572,7 @@ impl Renderer {
                 || kind == EditKind::Permutation;
             (kind, rebuild)
         };
-        if m.hidden {
+        if m.hidden || m.heat_haze() {
             if let Some(state) = self.shapes.get_mut(&id) {
                 state.material = m;
                 state.status = ShapeStatus::Hidden;

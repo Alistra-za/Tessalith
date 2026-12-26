@@ -192,6 +192,24 @@ fn hidden_shape_is_not_drawn_and_comes_back() {
     assert_eq!(r.render(&Scene::neutral(), 64, 64).unwrap(), before);
 }
 
+/// Note KP: heat haze (the Refraction flag) only bends what is behind it, so it is not drawn as a surface. Fire
+/// Refraction alone hides nothing: vanilla walls have it.
+#[test]
+fn heat_haze_is_not_drawn() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = furniture(cache.path());
+    let shown = material(&r, CYL1);
+    let mut haze = shown.clone();
+    haze.slsf1 = shown.slsf1 & !(1 << 15) | 1 << 16;
+    r.set_material(CYL1, haze.clone(), &|_| None).unwrap();
+    assert_eq!(status(&r, CYL1), ShapeStatus::Drawing);
+    haze.slsf1 |= 1 << 15;
+    r.set_material(CYL1, haze, &|_| None).unwrap();
+    assert_eq!(status(&r, CYL1), ShapeStatus::Hidden);
+    r.set_material(CYL1, shown, &|_| None).unwrap();
+    assert_eq!(status(&r, CYL1), ShapeStatus::Drawing);
+}
+
 /// pgpsim can switch vertex colours on for a mesh without a colour stream (JSON `vertex_colors: true`): the VC
 /// permutation must build and read white, not fail or read garbage.
 #[test]
