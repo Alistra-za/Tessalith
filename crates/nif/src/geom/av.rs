@@ -10,6 +10,9 @@ pub struct AvHead {
     /// The file hides it, with all that is below a node.
     pub hidden: bool,
     pub transform: [[f32; 4]; 3],
+    /// The parts of `transform`, as stored.
+    pub rotation: [f32; 9],
+    pub scale: f32,
 }
 
 /// Reads from the start of a block body and leaves the cursor at the first field of the concrete type.
@@ -25,6 +28,8 @@ pub fn read_av_head(c: &mut Cursor) -> Result<AvHead, NifError> {
     c.i32()?; // collision object
     Ok(AvHead {
         hidden: flags & 1 != 0,
+        rotation: r,
+        scale: s,
         transform: [0, 1, 2].map(|i| [r[3 * i] * s, r[3 * i + 1] * s, r[3 * i + 2] * s, t[i]]),
     })
 }
