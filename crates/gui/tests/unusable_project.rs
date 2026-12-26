@@ -699,7 +699,7 @@ fn a_reload_of_the_project_file_reads_its_target_mod() {
             while m.target().map(|t| &t.root) != target {
                 assert!(Instant::now() < end, "{way}: {target:?} is not read");
                 m.poll();
-                std::thread::sleep(Duration::from_millis(5));
+                std::thread::yield_now();
             }
         }
     }
