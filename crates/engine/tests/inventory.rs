@@ -231,7 +231,9 @@ fn a_plain_list_is_what_the_run_does() {
     let new = rows.iter().filter(|r| r.state == NEW).count();
     assert_eq!((rows.len(), new), (9, 8), "{rows:#?}");
     let lamp = rows.iter().find(|r| r.state != NEW).unwrap();
-    assert!(matches!(&lamp.state, NotMade { code: Some(_), reason } if !reason.is_empty()));
+    assert!(
+        matches!(&lamp.state, NotMade { code: Some(_), reason, failed: false } if !reason.is_empty())
+    );
     assert_eq!(lamp.set, "textures/clutter/lamp_zork");
     assert_eq!(lamp.source, m.join("textures/clutter/lamp_zork.png"));
 
@@ -530,7 +532,7 @@ fn a_no_set_file_that_fails_to_load_is_not_made() {
     let rows = listed_then_run(&req, None);
     let bowl = state(&rows, "Pbr textures/clutter/bowl.dds");
     assert!(
-        matches!(&bowl, NotMade { code: None, reason } if reason.starts_with("Load: ")),
+        matches!(&bowl, NotMade { code: None, reason, failed: true } if reason.starts_with("Load: ")),
         "{bowl:?}"
     );
     assert_eq!(rows.len(), 2, "cup and bowl: {rows:#?}");

@@ -6,11 +6,14 @@ use super::super::review::DiskState;
 use super::super::{AppModel, Approvals, PLAN_CHANGED};
 use super::check::{check, written};
 use super::inventory::{inspect, Inspected};
+use super::ready::{entries, planned};
 use engine::api::{BatchSummary, CancelToken, CHECKED_IN_PLACE_FAILED};
 use engine::command_wire::{
-    ExportRequest, ExportResult, FromProgram, RunPhase, RunTotals, ScanState, RESULT_SCHEMA,
+    ExportRequest, ExportResult, FromProgram, PlannedFile, RunPhase, RunTotals, ScanState,
+    RESULT_SCHEMA,
 };
 use engine::events::{EngineEvent, EventKind, SkipKind};
+use engine::inventory::OutputState;
 use engine::manifest::output_key;
 use engine::outcome::{FileKind, FileOutcome, FileState};
 use engine::publish::{observe, path_key};
@@ -41,9 +44,7 @@ pub fn export(
     send: &mut dyn FnMut(FromProgram),
 ) -> ExportResult {
     let mut r = nothing_yet(req);
-    let refused = if req.dry_run {
-        Some((3, "not built yet".to_string()))
-    } else if !req.folder.is_dir() {
+    let refused = if !req.folder.is_dir() {
         Some((2, format!("There is no folder {}", req.folder.display())))
     } else if cancel.is_cancelled() {
         Some((1, CANCELLED.to_string()))
@@ -86,6 +87,7 @@ pub fn export(
         r.changed_on_disk = changed.map(|(p, _)| p.clone()).collect();
     }
     match end {
+        Ok(_) if req.dry_run => {}
         Ok(skipped) => ended(&mut r, m, skipped, &cancel),
         Err(stop) => {
             let (code, why) = match stop {
@@ -144,7 +146,8 @@ struct Export<'a> {
 }
 
 impl Export<'_> {
-    /// One export from the opened folder on. `Ok`: its run started and ended, and whether it left undecided textures out.
+    /// One export from the opened folder on. `Ok`: its run started and ended, and whether it left undecided textures out;
+    /// or the plan of a dry run is in `r`, with its exit code.
     /// `unchanged`: the two toml files are still as they were before this call.
     fn attempt(
         &mut self,
@@ -159,6 +162,13 @@ impl Export<'_> {
         self.settle(RunPhase::Checking)?;
         let seen = inspect(self.m, self.cancel).map_err(|_| Stop::Cancelled)?;
         self.check(r, &seen)?;
+        if self.req.dry_run {
+            self.plan(r, &seen)?;
+            return match unchanged() {
+                true => self.go_on().map(|()| false),
+                false => Err(Stop::Changed),
+            };
+        }
         // Said before the last look at the files, so that nothing but the press follows that look.
         self.progress(RunPhase::Converting);
         self.go_on()?;
@@ -252,12 +262,35 @@ impl Export<'_> {
         if !r.blocks.is_empty() {
             return stop(1, "Nothing was exported: correct what blocks the export");
         }
-        if !r.questions.is_empty() && !self.req.accept_questions {
+        if !r.questions.is_empty() && !self.req.accept_questions && !self.req.dry_run {
             return stop(
                 1,
                 "Nothing was exported: questions are open. Answer them, or pass --accept-questions",
             );
         }
+        Ok(())
+    }
+
+    /// What the run would do, and the code it would end with (Note PX34).
+    fn plan(&self, r: &mut ExportResult, seen: &Inspected) -> Result<(), Stop> {
+        let m = &*self.m;
+        r.planned = planned(m, seen);
+        let (entries, lacks) = entries(m, seen);
+        r.entries = entries;
+        // A cancelled look has a part of its files.
+        self.go_on()?;
+        r.notes = m.unreadable.iter().map(|w| w.message.clone()).collect();
+        let stays = |f: &PlannedFile| {
+            use OutputState::{Current, DecidedByRun, WillWrite};
+            !matches!(f.state, WillWrite { .. } | Current | DecidedByRun(_))
+        };
+        let open = !r.questions.is_empty() && !self.req.accept_questions;
+        if open {
+            let why = "Questions are open. Answer them, or pass --accept-questions";
+            r.message = Some(why.into());
+        }
+        let short = lacks || !m.unreadable.is_empty() || m.undecided() > 0;
+        r.exit_code = i32::from(open || short || r.planned.iter().any(stays));
         Ok(())
     }
 
@@ -288,7 +321,7 @@ const POLL: Duration = Duration::from_millis(10);
 
 /// What `--overwrite-foreign` lets the finishers replace: the bytes the look saw, at the path it saw them. The engine gets
 /// its own scope.
-fn approvals(seen: &Inspected) -> Approvals {
+pub(super) fn approvals(seen: &Inspected) -> Approvals {
     let theirs = seen.json.iter().filter(|f| f.state == DiskState::Edited);
     let approval = theirs.filter_map(|f| {
         let sha = f.sha256.clone()?;

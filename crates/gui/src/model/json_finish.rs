@@ -192,6 +192,48 @@ pub(super) fn plan_guarded<P: Guarded>(
 /// whether it is written, or its text).
 pub(super) type PlannedFolder = (PathBuf, Vec<(PathBuf, Option<String>)>);
 
+/// What a finisher makes of one file for the textures on disk. The run writes by it and a dry run lists it (Note PX).
+pub(super) enum Due {
+    Text(String),
+    /// None, and that is a failure of the export: why.
+    Not(String),
+    /// None, because a texture could not be read.
+    Unread(String),
+    /// None, and none was due.
+    Nothing,
+}
+
+/// The rule of `AppModel::json_gate` for an export that reached its end: `failed` and `also` say whether the plain run and
+/// each Also phase that ran had a failure.
+pub(super) fn phase_gate(
+    gate: Option<Phase>,
+    also: &[(Phase, bool)],
+    failed: bool,
+) -> Result<(), (FileState, String)> {
+    let Some(gate) = gate else {
+        return Ok(());
+    };
+    if also.is_empty() {
+        return match failed {
+            true => Err((FileState::Failed, UNFINISHED.into())),
+            false => Ok(()),
+        };
+    }
+    let own = match also.iter().any(|(p, _)| *p == gate) {
+        true => gate,
+        false => Phase::Pbr,
+    };
+    match also.iter().find(|(p, _)| *p == own) {
+        Some((_, true)) => Err((
+            FileState::Failed,
+            format!("the {} phase failed", also::phase_name(own)),
+        )),
+        _ => Ok(()),
+    }
+}
+
+const UNFINISHED: &str = "the export did not finish";
+
 /// What a kind of guarded JSON export hands the shared finisher.
 pub(super) trait Guarded {
     /// How the kind's notes start: `<NAME> not written: <why>`.
@@ -326,7 +368,7 @@ impl AppModel {
     /// file sits in the PBR folder). The state is that of each file held back.
     pub(super) fn json_gate(&self, gate: Option<Phase>) -> Result<(), (FileState, String)> {
         let summary = self.export.summary.as_ref();
-        let unfinished = |state| Err((state, "the export did not finish".to_string()));
+        let unfinished = |state| Err((state, UNFINISHED.to_string()));
         match summary.filter(|_| self.export.error.is_none()) {
             None => return unfinished(FileState::Failed),
             Some(s) if !s.cancelled.is_empty() || self.command_cancelled() => {
@@ -334,28 +376,11 @@ impl AppModel {
             }
             Some(_) => {}
         }
-        let Some(gate) = gate else {
-            return Ok(());
-        };
-        if self.also_phases.is_empty() {
-            return if summary.is_some_and(|s| s.failed == 0) {
-                Ok(())
-            } else {
-                unfinished(FileState::Failed)
-            };
-        }
-        let own = if self.also_phases.iter().any(|(p, _)| *p == gate) {
-            gate
-        } else {
-            Phase::Pbr
-        };
-        match self.also_phases.iter().find(|(p, _)| *p == own) {
-            Some((_, true)) => Err((
-                FileState::Failed,
-                format!("the {} phase failed", also::phase_name(own)),
-            )),
-            _ => Ok(()),
-        }
+        phase_gate(
+            gate,
+            &self.also_phases,
+            summary.is_none_or(|s| s.failed != 0),
+        )
     }
 
     /// The export ended: after a clean one (see `kind_gate`) write the files of `p` under the export's approvals and

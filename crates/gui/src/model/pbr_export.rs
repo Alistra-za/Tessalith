@@ -1147,6 +1147,18 @@ pub(super) fn dep_ok(
     output: &Path,
     slot_file: Option<&Path>,
 ) -> Result<(), String> {
+    dep_ok_with(p, rows, key, output, slot_file, &|f| f.is_file())
+}
+
+/// `dep_ok` with `exists` for the files on disk: a dry run counts those the run would make.
+fn dep_ok_with(
+    p: &PendingJson,
+    rows: &[Row],
+    key: &str,
+    output: &Path,
+    slot_file: Option<&Path>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Result<(), String> {
     if let Some(r) = rows.iter().find(|r| r.job_key.eq_ignore_ascii_case(key)) {
         if !matches!(
             r.state,
@@ -1164,9 +1176,52 @@ pub(super) fn dep_ok(
     } else if !p.leaves_sets_out {
         return Err("not exported".into());
     }
-    (output.is_file() && slot_file.is_none_or(Path::is_file))
+    (exists(output) && slot_file.is_none_or(exists))
         .then_some(())
         .ok_or_else(|| "not exported yet".into())
+}
+
+/// Whether the texture `src` may be copied, by the row of its owner `owner_key`; one made outside the run has none.
+pub(super) fn copy_ok(
+    p: &PendingJson,
+    rows: &[Row],
+    owner_key: &str,
+    src: &Path,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Result<(), String> {
+    match owner_key {
+        "" => Ok(()),
+        key => dep_ok_with(p, rows, key, src, None, exists),
+    }
+}
+
+/// Whether the PGPatcher JSON gets the entry `e`, or which of its `deps` keeps it out.
+pub(super) fn entry_ok(
+    p: &PendingJson,
+    rows: &[Row],
+    deps: &[JsonDependency],
+    e: &EntryInput,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Result<(), String> {
+    deps.iter().try_for_each(|d| {
+        if let Some(why) = &d.broken {
+            return Err(why.clone());
+        }
+        if let Some((n, game)) = &d.slot {
+            if !e.written_slot(*n).is_some_and(|s| same_slot_file(s, game)) {
+                return Err("not exported yet".into());
+            }
+        }
+        let slot_file = d.slot_file.as_deref();
+        dep_ok_with(p, rows, &d.job_key, &d.output, slot_file, exists)
+    })
+}
+
+/// The files `deps` ask for.
+pub(super) fn files_of(deps: &[JsonDependency]) -> impl Iterator<Item = &Path> {
+    deps.iter()
+        .flat_map(|d| std::iter::once(&d.output).chain(&d.slot_file))
+        .map(PathBuf::as_path)
 }
 
 /// What `copy_files` hands `publish` as the file's claim: the export's approval for this exact path, which alone
@@ -1258,11 +1313,9 @@ pub fn copy_files(
             ));
             fin.files.push(outcome(FileState::Failed).because(why));
         };
-        if !owner_key.is_empty() {
-            if let Err(why) = dep_ok(p, rows, owner_key, src, None) {
-                failed(fin, why);
-                continue;
-            }
+        if let Err(why) = copy_ok(p, rows, owner_key, src, &|f| f.is_file()) {
+            failed(fin, why);
+            continue;
         }
         let bytes = match std::fs::read(src) {
             Ok(b) => b,
@@ -1308,10 +1361,11 @@ pub fn copy_files(
 
 /// The PGPatcher JSON text `finish` writes after a run with these `rows`, and its entry count. `Err` (with its note)
 /// when it writes none: why, or `None` when no set in the run was to have an entry. `omitted` gets each set left out of
-/// the text, but not those `held` back: the export has them from its start.
+/// the text, but not those `held` back: the export has them from its start. `exists`: a file is on disk by then.
 pub(super) fn json_text(
     p: &PendingJson,
     rows: &[Row],
+    exists: &dyn Fn(&Path) -> bool,
     notes: &mut Vec<String>,
     mut omitted: Option<&mut Vec<Omission>>,
 ) -> Result<(String, usize), Option<String>> {
@@ -1326,22 +1380,8 @@ pub(super) fn json_text(
     }
     let mut kept = vec![];
     for (id, deps, e) in &p.entries {
-        match deps
-            .iter()
-            .map(|d| {
-                if let Some(why) = &d.broken {
-                    return Err(why.clone());
-                }
-                if let Some((n, game)) = &d.slot {
-                    if !e.written_slot(*n).is_some_and(|s| same_slot_file(s, game)) {
-                        return Err("not exported yet".into());
-                    }
-                }
-                dep_ok(p, rows, &d.job_key, &d.output, d.slot_file.as_deref())
-            })
-            .find_map(Result::err)
-        {
-            None => {
+        match entry_ok(p, rows, deps, e, exists) {
+            Ok(()) => {
                 for key in crate::pgp::prefix::malformed_colours(&e.settings) {
                     notes.push(format!(
                         "{id}: {key} is not a colour (an array of three numbers), so it is left out of the PGPatcher JSON"
@@ -1349,7 +1389,7 @@ pub(super) fn json_text(
                 }
                 kept.push(e.clone());
             }
-            Some(why) => {
+            Err(why) => {
                 notes.push(left_out(id, &why));
                 if let Some(o) = omitted.as_deref_mut() {
                     o.push(Omission {
@@ -1402,7 +1442,9 @@ pub fn finish(
     fin: &mut Finishing,
 ) -> Finish {
     use engine::publish::{publish, Claim, Outcome};
-    let (text, kept) = match json_text(p, rows, &mut fin.notes, Some(&mut fin.omissions)) {
+    let on_disk = |f: &Path| f.is_file();
+    let omitted = Some(&mut fin.omissions);
+    let (text, kept) = match json_text(p, rows, &on_disk, &mut fin.notes, omitted) {
         Ok(t) => t,
         Err(why) => return why.map_or(Finish::Nothing, Finish::Failed),
     };

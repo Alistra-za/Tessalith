@@ -1,6 +1,7 @@
 //! Community Shaders Advanced Skin material files (design 2026-11-05): one `<diffuse>.csskin.json` beside the diffuse
 //! of each cs Advanced skin set, written after a clean export with the other JSON kinds' guard. No egui types.
 use super::history::{normalized_records, orphans};
+use super::json_finish::Due;
 use super::sets::{views, Missing, SlotFill, SlotKind};
 use super::skin::skin_value_problem;
 use super::xpmf_json::data_rel;
@@ -433,6 +434,41 @@ fn text_now(f: &CsSkinFile) -> std::io::Result<(String, Vec<&'static str>)> {
     Ok((material_text(&mat), dropped))
 }
 
+/// What the export makes of `f`, and the slots without a texture on disk, which its text leaves out.
+fn due(f: &CsSkinFile) -> (Due, Vec<&'static str>) {
+    let name = || f.diffuse.file_name().unwrap_or_default().to_string_lossy();
+    match text_now(f) {
+        Ok((text, dropped)) => (Due::Text(text), dropped),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            (Due::Not(format!("{} was not exported", name())), vec![])
+        }
+        Err(e) => {
+            let why = format!("{} could not be read ({e})", name());
+            (Due::Unread(why), vec![])
+        }
+    }
+}
+
+impl PendingCsSkin {
+    /// What the next export makes of each file (Note PX). `None`: it follows a texture that `changes`, so that run decides.
+    /// Ends early once `stopped`.
+    pub(super) fn dues(
+        &self,
+        changes: &dyn Fn(&Path) -> bool,
+        stopped: &dyn Fn() -> bool,
+    ) -> Vec<(PathBuf, Option<Due>)> {
+        let files = self.files.iter().take_while(|_| !stopped());
+        let of = |f: &CsSkinFile| {
+            let outputs = f.outputs.iter().map(|(_, o)| o);
+            let by_run = std::iter::once(&f.diffuse)
+                .chain(outputs)
+                .any(|p| changes(p));
+            (self.root.join(&f.rel), (!by_run).then(|| due(f).0))
+        };
+        files.map(of).collect()
+    }
+}
+
 /// After a clean export: write each file whose diffuse is on disk, unless it was edited outside Tessalith, then report
 /// the recorded files this run did not write (never deleted). Returns the new record. Each file adds its outcome
 /// to `fin`, one kept its row too; `approvals` are the export's (Note LY). `done` gets each file the publish step wrote or adopted (FS-C61).
@@ -449,29 +485,27 @@ pub(super) fn finish(
     let mut written = 0;
     for f in &p.files {
         let path = p.root.join(&f.rel);
-        let (text, dropped) = match text_now(f) {
-            Ok(t) => t,
-            Err(e) => {
-                let name = f.diffuse.file_name().unwrap_or_default().to_string_lossy();
-                let (why, note) = match e.kind() {
-                    std::io::ErrorKind::NotFound => {
-                        let why = format!("{name} was not exported");
-                        let note = format!("{why}; CS skin JSON not written");
-                        (why, note)
-                    }
-                    _ => {
-                        let why = format!("{name} could not be read ({e})");
-                        let note = format!("CS skin JSON not written: {why}");
-                        (why, note)
-                    }
-                };
-                fin.notes.push(format!("{}: {note}", path.display()));
-                let set = f.set.as_deref();
-                fin.files.push(
-                    FileOutcome::new(FileKind::CsSkin, set, &path, FileState::Failed).because(why),
-                );
+        let mut failed = |why: String, note: String| {
+            fin.notes.push(format!("{}: {note}", path.display()));
+            let set = f.set.as_deref();
+            fin.files.push(
+                FileOutcome::new(FileKind::CsSkin, set, &path, FileState::Failed).because(why),
+            );
+        };
+        let (due, dropped) = due(f);
+        let text = match due {
+            Due::Text(text) => text,
+            Due::Not(why) => {
+                let note = format!("{why}; CS skin JSON not written");
+                failed(why, note);
                 continue;
             }
+            Due::Unread(why) => {
+                let note = format!("CS skin JSON not written: {why}");
+                failed(why, note);
+                continue;
+            }
+            Due::Nothing => continue,
         };
         for slot in dropped {
             fin.notes.push(format!(

@@ -718,6 +718,15 @@ fn missing_texture<'a>(
         .find(|t| !on_disk(&p.root.join(t)))
 }
 
+/// Why the profile `rel` is not written; `exists`: a file is on disk once the export has ended.
+pub(super) fn not_exported(
+    p: &PendingXpmf,
+    rel: &str,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<String> {
+    missing_texture(p, rel, exists).map(|t| format!("{t} was not exported"))
+}
+
 impl PendingXpmf {
     /// The profiles that name an output of this project which isn't there and won't be, by `ready`: the set and the texture
     /// (Note PX).
@@ -752,8 +761,7 @@ pub fn finish(
     for (rel, text) in &p.files {
         let path = p.root.join(rel);
         let set = p.sets.get(rel).map(String::as_str);
-        if let Some(t) = missing_texture(p, rel, |t| t.is_file()) {
-            let why = format!("{t} was not exported");
+        if let Some(why) = not_exported(p, rel, &|t| t.is_file()) {
             fin.notes
                 .push(format!("{}: {why}; JSON not written", path.display()));
             fin.files

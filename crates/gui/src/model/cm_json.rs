@@ -424,8 +424,14 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCm> {
 }
 
 /// The `_m` a complex material JSON at `path` belongs to: it is written only while that file is on disk.
-fn json_dds(path: &Path) -> PathBuf {
+pub(super) fn json_dds(path: &Path) -> PathBuf {
     path.with_extension("dds")
+}
+
+/// Why the JSON of `dds` is not written; `exists`: a file is on disk once the export has ended.
+pub(super) fn not_exported(dds: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<String> {
+    let name = || dds.file_name().unwrap_or_default().to_string_lossy();
+    (!exists(dds)).then(|| format!("{} was not exported", name()))
 }
 
 /// After a clean export (design §6): write each file whose `_m` is on disk, unless it was edited outside Tessalith,
@@ -447,12 +453,7 @@ pub fn finish(
     for (rel, text) in &p.files {
         let path = p.root.join(rel);
         let set = p.sets.get(rel).map(String::as_str);
-        let dds = json_dds(&path);
-        if !dds.is_file() {
-            let why = format!(
-                "{} was not exported",
-                dds.file_name().unwrap_or_default().to_string_lossy()
-            );
+        if let Some(why) = not_exported(&json_dds(&path), &|f| f.is_file()) {
             fin.notes
                 .push(format!("{}: {why}; JSON not written", path.display()));
             fin.files.push(

@@ -126,6 +126,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - `src/model/code_text.rs` - UI sentences for warning codes (code text only on hover and Messages log; the table is `engine::codes::Code::sentence`); `code_sentence`, `note_sentence`, `row_class`, `RowClass`, `target_label`.
 - `src/model/command/check.rs` - what stops an `sdc export` and what to change for it (Note PX28); `check`, `Checked`.
 - `src/model/command/inventory.rs` - every file an export of the settled model would write, as it is on disk; `inspect`, `Inspected`, `ObservedFile`.
+- `src/model/command/ready.rs` - what a dry run lists: each file with what the export would make of it, and the PGPatcher entries (Notes PX37 to PX39); `planned`, `entries`.
 - `src/model/command/refusals.rs` - the files a writer knows before the run that it will not write, each with what to change (Note PX32).
 - `src/model/command/run.rs` - `sdc export` from its request to its result: the attempts, the run, the exit code and the list of files (Notes PX33 to PX36); `export`.
 - `src/model/cs_pbr.rs` - Community Shaders PBR texture sets and material objects: field tables, template library, per-set blocks, scan reads, EDID checks; `Field`, `FieldKind`, `Kind`, `field_label`.

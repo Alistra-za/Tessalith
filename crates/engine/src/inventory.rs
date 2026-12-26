@@ -51,8 +51,13 @@ pub enum OutputState {
     /// This owner lost its path, or the one detail slot of its set (Note GW1). The others that want it, those with no row
     /// included; six faces are one owner.
     Duplicate(Vec<Owner>),
-    /// The plan makes no file here.
-    NotMade { code: Option<Code>, reason: String },
+    /// The plan makes no file here. `failed`: the run counts it as failed, which holds back the JSON files that need a
+    /// folder without a failure.
+    NotMade {
+        code: Option<Code>,
+        reason: String,
+        failed: bool,
+    },
     /// The new bytes decide, of a file that is there and that nothing known stops or settles: a Vanilla file whose PBR
     /// file is written first, or a read-only file, which the run can keep when the bytes are equal and can't write.
     DecidedByRun(String),
@@ -282,12 +287,9 @@ impl Listing {
                 writes.insert(job.output.clone());
             }
         }
-        let read_only = || std::fs::metadata(&job.output).is_ok_and(|m| m.permissions().readonly());
         // Asked last: what is known without a write goes first.
         let state = match state {
-            OutputState::WillWrite { exists: true } if read_only() => {
-                OutputState::DecidedByRun("the file is read-only".into())
-            }
+            OutputState::WillWrite { exists: true } => replaces(&job.output),
             state => state,
         };
         let files = (job.input.as_path(), job.output.as_path());
@@ -414,7 +416,11 @@ impl Listing {
                 self.lost(output, &s.path, cube.is_some())
             } else {
                 let (code, reason) = (s.code, s.reason.clone());
-                OutputState::NotMade { code, reason }
+                OutputState::NotMade {
+                    code,
+                    reason,
+                    failed: false,
+                }
             };
             self.row(phase, req, s.set.as_deref(), (&s.path, output), state);
         }
@@ -422,6 +428,7 @@ impl Listing {
             let state = OutputState::NotMade {
                 code: None,
                 reason: failure(f),
+                failed: true,
             };
             let files = (f.path.as_path(), f.output.as_path());
             self.row(phase, req, f.set.as_deref(), files, state);
@@ -442,6 +449,7 @@ impl Listing {
             let state = OutputState::NotMade {
                 code: code.or(codes),
                 reason,
+                failed: matches!(job.status, JobStatus::Error { .. }),
             };
             self.job(phase, req, job, None, state);
         }
@@ -450,6 +458,7 @@ impl Listing {
                 let state = OutputState::NotMade {
                     code: u.code,
                     reason: u.reason.clone(),
+                    failed: false,
                 };
                 self.row(phase, req, None, (Path::new(""), output), state);
             }
@@ -517,8 +526,16 @@ pub(crate) fn state_of(
     }
 }
 
+/// A file that is there and that nothing keeps from being replaced.
+pub fn replaces(output: &Path) -> OutputState {
+    match std::fs::metadata(output).is_ok_and(|m| m.permissions().readonly()) {
+        true => OutputState::DecidedByRun("the file is read-only".into()),
+        false => OutputState::WillWrite { exists: true },
+    }
+}
+
 /// A file that stays; one that could not be read is a failed look.
-fn kept(reason: NotWrittenReason) -> OutputState {
+pub fn kept(reason: NotWrittenReason) -> OutputState {
     match reason {
         NotWrittenReason::Unreadable(_) => OutputState::Failed(reason.to_string()),
         _ => OutputState::Kept(reason.to_string()),

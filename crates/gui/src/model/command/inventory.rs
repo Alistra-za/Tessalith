@@ -38,6 +38,8 @@ pub struct ObservedFile {
     pub state: DiskState,
     /// Of the bytes `state` was judged by; `None` when there were none to read.
     pub sha256: Option<String>,
+    /// Tessalith has a record of a write there.
+    pub recorded: bool,
     /// What stands where the file must go, so that a write fails: a folder of its name, or a file above it.
     pub in_the_way: Option<PathBuf>,
 }
@@ -221,6 +223,7 @@ impl Look<'_> {
                 path,
                 state,
                 sha256,
+                recorded: recorded.is_some(),
                 in_the_way,
             });
         }

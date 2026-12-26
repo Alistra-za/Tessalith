@@ -4,6 +4,7 @@
 use super::cs_skin_json::rebased_game_path;
 use super::helpers::is_hair;
 use super::history::{normalized_records, one_regular_file, record_for, under_root};
+use super::json_finish::Due;
 use super::sets::{slot_kind, views, SlotKind};
 use super::xpmf_json::data_rel;
 use super::{AppModel, TextureItem};
@@ -459,6 +460,74 @@ impl PendingHair {
         }
         Ok(cleared)
     }
+
+    /// What the export makes of row `r`'s JSON, as [`Self::state`].
+    fn due(
+        &self,
+        on_disk: &mut dyn FnMut(&Path) -> Result<Option<Subtype>, String>,
+        r: &HairRow,
+        recorded: Option<&str>,
+        notes: &mut Vec<String>,
+    ) -> Due {
+        const WHY: &str = "its normal or flow map is not on disk as Tessalith exported it";
+        match self.state(on_disk, r, recorded, notes) {
+            Ok(Some(state)) => Due::Text(sidecar_text(&state)),
+            Ok(None) => {
+                // Beside another type of file that a gone texture left, the JSON is another kind's.
+                let other = r.gone && matches!(on_disk(&r.normal), Ok(Some(_)));
+                match r.expected && !other {
+                    true => Due::Not(WHY.into()),
+                    false => Due::Nothing,
+                }
+            }
+            Err(e) => Due::Unread(e),
+        }
+    }
+
+    /// [`Self::on_disk`] that hashes each file once: the normals of one set share its flow map.
+    fn reader<'a>(
+        &'a self,
+        entries: &'a BTreeMap<String, ManifestEntry>,
+    ) -> impl FnMut(&Path) -> Result<Option<Subtype>, String> + 'a {
+        let mut types: HashMap<PathBuf, Result<Option<Subtype>, String>> = HashMap::new();
+        move |p: &Path| {
+            let read = || self.on_disk(entries, p).map_err(|e| e.to_string());
+            types.entry(p.to_path_buf()).or_insert_with(read).clone()
+        }
+    }
+
+    /// What the next export makes of each JSON (Note PX), with the hashes `recorded`. `None`: it follows a texture that
+    /// `changes`, so that run decides. Ends early once `stopped`; empty when the manifest can't be read, which is a block.
+    pub(super) fn dues(
+        &self,
+        recorded: &BTreeMap<String, String>,
+        changes: &dyn Fn(&Path) -> bool,
+        stopped: &dyn Fn() -> bool,
+    ) -> Vec<(PathBuf, Option<Due>)> {
+        let Ok(entries) = Manifest::at(&self.manifest_root).read() else {
+            return vec![];
+        };
+        let shas = normalized_records(recorded);
+        let mut read = self.reader(&entries);
+        let mut out = vec![];
+        for r in self.rows.iter().chain(&self.recorded_packed(&entries)) {
+            if stopped() {
+                break;
+            }
+            let mut by_run = false;
+            let mut on_disk = |p: &Path| match changes(p) {
+                true => {
+                    by_run = true;
+                    Ok(None)
+                }
+                false => read(p),
+            };
+            let last = record_for(&shas, &r.json);
+            let due = self.due(&mut on_disk, r, last, &mut vec![]);
+            out.push((r.json.clone(), (!by_run).then_some(due)));
+        }
+        out
+    }
 }
 
 impl super::json_finish::Guarded for PendingHair {
@@ -506,30 +575,21 @@ impl super::json_finish::Guarded for PendingHair {
                 return out;
             }
         };
-        // The normals of one set share its flow map: each file is hashed once.
-        let mut types: HashMap<PathBuf, Result<Option<Subtype>, String>> = HashMap::new();
-        let mut on_disk = |p: &Path| {
-            let read = || self.on_disk(&entries, p).map_err(|e| e.to_string());
-            types.entry(p.to_path_buf()).or_insert_with(read).clone()
-        };
+        let mut on_disk = self.reader(&entries);
         let before = done.len();
         for r in self.rows.iter().chain(&self.recorded_packed(&entries)) {
             let last = record_for(&out, &r.json).map(str::to_owned);
-            let state = match self.state(&mut on_disk, r, last.as_deref(), &mut fin.notes) {
-                Ok(Some(s)) => s,
-                Ok(None) => {
-                    // Beside another type of file that a gone texture left, the JSON is another kind's.
-                    let other = r.gone && matches!(on_disk(&r.normal), Ok(Some(_)));
-                    if r.expected && !other {
-                        const WHY: &str =
-                            "its normal or flow map is not on disk as Tessalith exported it";
-                        fin.files.push(failed(r, WHY));
+            let text = match self.due(&mut on_disk, r, last.as_deref(), &mut fin.notes) {
+                Due::Text(text) => text,
+                due @ (Due::Not(_) | Due::Nothing) => {
+                    if let Due::Not(why) = due {
+                        fin.files.push(failed(r, &why));
                     }
                     // Not at the export's start: a packed normal on disk still gets its JSON.
                     fin.omissions.extend(r.refusal());
                     continue;
                 }
-                Err(e) => {
+                Due::Unread(e) => {
                     fin.notes
                         .push(format!("{}: hair JSON not written: {e}", r.json.display()));
                     fin.files.push(failed(r, &e));
@@ -538,7 +598,6 @@ impl super::json_finish::Guarded for PendingHair {
             };
             let approved = approved_for(approvals, &r.json);
             let kind = super::review::JsonKind::Hair;
-            let text = sidecar_text(&state);
             let set = r.set.as_deref();
             let file = guarded_write(&r.json, &text, kind, set, approved, &mut out, fin);
             fin.add(file, done);

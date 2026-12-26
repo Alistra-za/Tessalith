@@ -3,8 +3,11 @@ use crate::command_check::{dir_link, disk, lost_hair, project, protect, saved, s
 use crate::file_outcomes::{Case, CASES};
 use crate::support;
 use engine::api::CancelToken;
-use engine::command_wire::{ExportRequest, ExportResult, FromProgram, RunPhase, RunTotals};
+use engine::command_wire::{
+    ExportRequest, ExportResult, FromProgram, PlannedFile, RunPhase, RunTotals,
+};
 use engine::events::{EngineEvent, EventKind};
+use engine::inventory::OutputState;
 use engine::manifest::{output_key, Manifest};
 use engine::outcome::{FileKind, FileOutcome, FileState};
 use engine::presets::AlsoTarget;
@@ -19,7 +22,7 @@ use sdc_gui::sets_doc::SlotSource;
 use sdc_gui::settings::GuiSettings;
 use serde_json::json;
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -120,23 +123,476 @@ fn case(c: &Case, d: &Path) -> (PathBuf, PathBuf) {
     (saved(m), path)
 }
 
-/// Catches a run without files that ends well, and a dry run that writes.
+/// Catches a run without files that ends well.
 #[test]
-fn a_dry_run_and_a_missing_folder_write_nothing() {
+fn a_missing_folder_exits_2() {
+    let d = tempfile::tempdir().unwrap();
+    let gone = d.path().join("gone");
+    for dry_run in [false, true] {
+        let r = run(&ExportRequest {
+            dry_run,
+            ..request(&gone)
+        });
+        assert_eq!((r.exit_code, &r.run), (2, &RunTotals::None));
+        assert!(r.message.unwrap().contains(&gone.display().to_string()));
+    }
+    assert!(!gone.exists());
+}
+
+fn dry(req: &ExportRequest) -> ExportResult {
+    run(&ExportRequest {
+        dry_run: true,
+        ..req.clone()
+    })
+}
+
+/// What a dry run of `req` says of each file, and its exit code. The run that follows makes of every file what was said, or
+/// was left to decide; it makes no other one and has the same exit code. The dry run leaves `dir` as it is.
+#[track_caller]
+fn foretold(dir: &Path, req: &ExportRequest) -> (BTreeMap<PathBuf, OutputState>, i32) {
+    let before = disk(dir);
+    let said = dry(req);
+    assert_eq!(disk(dir), before, "the dry run changed the disk");
+    assert_eq!((&said.run, said.files.len()), (&RunTotals::None, 0));
+    let r = run(req);
+    assert_ne!(r.run, RunTotals::None, "guard: it ran: {r:#?}");
+    let whole = |p: &Path| p.components().collect::<PathBuf>();
+    let did: BTreeMap<_, _> = r.files.iter().map(|f| (whole(&f.path), f)).collect();
+    let mut plan = BTreeMap::new();
+    let mut wrong = vec![];
+    for f in &said.planned {
+        let path = whole(&f.output);
+        assert!(path.starts_with(whole(&f.root)), "{f:?}");
+        let own = did.get(&path);
+        use FileState::*;
+        let state = own.map(|f| f.state);
+        let there = before.contains_key(&path);
+        let same = match &f.state {
+            OutputState::DecidedByRun(_) => true,
+            OutputState::WillWrite { exists: false } => {
+                !there && matches!(state, Some(Written | Created))
+            }
+            OutputState::WillWrite { exists: true } => {
+                there && matches!(state, Some(Written | Replaced))
+            }
+            OutputState::Current => state == Some(FileState::Current),
+            OutputState::Kept(why) => {
+                state == Some(FileState::Kept) && own.unwrap().why.as_ref() == Some(why)
+            }
+            OutputState::Failed(_) => matches!(state, Some(FileState::Kept | FileState::Failed)),
+            OutputState::NotMade { failed, .. } => {
+                state == failed.then_some(FileState::Failed) && (f.kind != FileKind::Dds || !there)
+            }
+            OutputState::Duplicate(_) => false,
+        };
+        let same_set = own.is_none_or(|o| (o.kind, &o.set) == (f.kind, &f.set));
+        if !same || !same_set {
+            wrong.push((f, own));
+        }
+        assert!(plan.insert(path, f.state.clone()).is_none(), "twice: {f:?}");
+    }
+    let unknown: Vec<_> = did.keys().filter(|p| !plan.contains_key(*p)).collect();
+    assert!(
+        wrong.is_empty() && unknown.is_empty(),
+        "{wrong:#?} {unknown:#?}"
+    );
+    assert_eq!(said.exit_code, r.exit_code, "{said:#?} {r:#?}");
+    (plan, said.exit_code)
+}
+
+const MADE: OutputState = OutputState::WillWrite { exists: false };
+const REPLACED: OutputState = OutputState::WillWrite { exists: true };
+
+/// The state of the one file of `plan` that ends with `name`.
+#[track_caller]
+fn of(plan: &BTreeMap<PathBuf, OutputState>, name: &str) -> OutputState {
+    let all: Vec<_> = plan.iter().filter(|(p, _)| p.ends_with(name)).collect();
+    assert_eq!(all.len(), 1, "{name}: {plan:#?}");
+    all[0].1.clone()
+}
+
+/// Each kind of JSON file and the copy: made, up to date, with a changed setting, edited by hand, and the edit overwritten.
+/// Catches a plan that takes a file for due because its texture is, a text that is not compared with the file, and an
+/// approval that the plan leaves out.
+#[test]
+fn the_plan_is_what_the_run_does() {
+    use FileKind::{Copy, CsSkin, Hair};
+    for c in CASES {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = (c.open)(d.path());
+        if c.kind == FileKind::CsPbr {
+            m.set_cs_statics(c.set.unwrap(), Statics::Always);
+        }
+        let path: PathBuf = (c.path)(&m).components().collect();
+        idle_long(&mut m);
+        m.save().unwrap();
+        let root = m.root.clone().unwrap();
+        let req = ExportRequest {
+            accept_questions: true,
+            ..request(&root)
+        };
+        let own = |req: &ExportRequest| foretold(d.path(), req).0[&path].clone();
+        let by_run = |state: &OutputState| matches!(state, OutputState::DecidedByRun(_));
+
+        let first = own(&req);
+        // Their text is made of the texture's bytes.
+        match c.kind {
+            CsSkin | Hair => assert!(by_run(&first), "{:?}: {first:?}", c.kind),
+            _ => assert_eq!(first, MADE, "{:?}", c.kind),
+        }
+        let (plan, _) = foretold(d.path(), &req);
+        let not_made = |s: &&OutputState| matches!(s, OutputState::NotMade { failed: false, .. });
+        let rest: Vec<_> = plan.values().filter(|s| !not_made(s)).collect();
+        assert!(
+            rest.iter().all(|s| **s == OutputState::Current),
+            "{plan:#?}"
+        );
+
+        (c.change)(&mut m);
+        idle_long(&mut m);
+        m.save().unwrap();
+        let changed = own(&req);
+        // The copied texture is written first, and the flow goes into the normal.
+        match c.kind {
+            Copy | Hair => assert!(by_run(&changed), "{:?}: {changed:?}", c.kind),
+            _ => assert_eq!(changed, REPLACED, "{:?}", c.kind),
+        }
+        std::fs::write(&path, b"mine").unwrap();
+        let edited = own(&req);
+        assert!(
+            matches!(edited, OutputState::Kept(_)),
+            "{:?}: {edited:?}",
+            c.kind
+        );
+        let foreign = ExportRequest {
+            overwrite_foreign: true,
+            ..req.clone()
+        };
+        assert_eq!(own(&foreign), REPLACED, "{:?}", c.kind);
+    }
+}
+
+/// The three folders of an Also export: made, up to date, a changed source, and a file the user edited. Catches a file of the
+/// second folder that is taken for one of the first.
+#[test]
+fn the_plan_is_what_the_run_does_in_every_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let root = also(d.path());
+    let (req, out) = (request(&root), d.path().join("out"));
+    let (plan, code) = foretold(d.path(), &req);
+    assert_eq!(code, 0);
+    assert_eq!(plan.keys().cloned().collect::<BTreeSet<_>>(), made(&out));
+    assert!(plan.values().all(|s| *s == MADE), "{plan:#?}");
+    let (plan, code) = foretold(d.path(), &req);
+    assert_eq!(code, 0);
+    assert!(
+        plan.values().all(|s| *s == OutputState::Current),
+        "{plan:#?}"
+    );
+
+    let cup = "textures/clutter/cup_n.dds";
+    support::flat_png(&root.join("textures/clutter"), "cup_n.png", [100, 140, 240]);
+    let (plan, code) = foretold(d.path(), &req);
+    assert_eq!(code, 0);
+    assert_eq!(of(&plan, &format!("Mod PBR/{cup}")), REPLACED);
+    let twin = of(&plan, &format!("Mod Vanilla/{cup}"));
+    assert!(matches!(twin, OutputState::DecidedByRun(_)), "{twin:?}");
+
+    std::fs::write(out.join("Mod PBR").join(cup), b"mine").unwrap();
+    let (plan, code) = foretold(d.path(), &req);
+    assert_eq!(code, 1);
+    let own = of(&plan, &format!("Mod PBR/{cup}"));
+    assert!(matches!(own, OutputState::Kept(_)), "{own:?}");
+}
+
+/// A texture that isn't made, or is kept as someone else's, takes the JSON along that needs it. Catches a JSON judged by the
+/// file on disk alone, and one that a failed texture elsewhere holds back and the plan promises.
+#[test]
+fn the_plan_knows_which_json_goes_without_its_texture() {
+    let lost = |s: &OutputState| matches!(s, OutputState::NotMade { failed: true, .. });
+    let broken = |root: &Path, file: &str| std::fs::write(root.join(file), b"bad").unwrap();
+
+    // The normal of the one PBR set, edited; its entry is the file's only one.
     let d = tempfile::tempdir().unwrap();
     let root = clean(d.path());
-    let before = disk(d.path());
-    let dry = run(&ExportRequest {
+    let req = request(&root);
+    let (plan, _) = foretold(d.path(), &req);
+    let json = plan.keys().find(|p| p.extension().unwrap() == "json");
+    let json = json.unwrap().clone();
+    let normal = plan.keys().find(|p| p.ends_with("steel_n.dds")).unwrap();
+    std::fs::write(normal, b"mine").unwrap();
+    let (plan, code) = foretold(d.path(), &req);
+    assert!(matches!(plan[normal], OutputState::Kept(_)), "{plan:#?}");
+    assert!(lost(&plan[&json]) && code == 1, "{plan:#?}");
+    let entries = dry(&req).entries;
+    let without: Vec<_> = entries
+        .iter()
+        .map(|e| (&*e.set, e.entry.is_none()))
+        .collect();
+    assert_eq!(without, [("textures/pbr/arm/steel", true)]);
+
+    // A normal that can't be decoded is in no set, so the entry goes without it.
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    broken(&root, "textures/pbr/arm/steel_n.png");
+    let (plan, code) = foretold(d.path(), &request(&root));
+    assert!(lost(&of(&plan, "steel_n.dds")) && code == 1, "{plan:#?}");
+    let json = plan.iter().find(|(p, _)| p.extension().unwrap() == "json");
+    assert_eq!(json.unwrap().1, &MADE, "{plan:#?}");
+
+    // Any failure holds the complex material JSON of a plain export back.
+    let c = CASES
+        .into_iter()
+        .find(|c| c.kind == FileKind::ComplexMaterial);
+    let d = tempfile::tempdir().unwrap();
+    let (root, path) = case(&c.unwrap(), d.path());
+    broken(&root, "m/axe.png");
+    let (plan, code) = foretold(d.path(), &request(&root));
+    let path: PathBuf = path.components().collect();
+    assert!(lost(&plan[&path]) && code == 1, "{plan:#?}");
+}
+
+/// Sets outside the run have no row, and their entry stays in the JSON while its textures are there. An undecided texture is
+/// not made, and the rest is. Catches rows of the whole project.
+#[test]
+fn the_plan_leaves_out_what_the_run_leaves_out() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let req = request(&root);
+    let (all, _) = foretold(d.path(), &req);
+    let doc = root.join("sdc-project.toml");
+    let text = std::fs::read_to_string(&doc).unwrap();
+    let group =
+        "\n[[groups]]\nname = \"Out\"\nexcluded = true\nsets = [\"textures/pbr/arm/steel\"]\n";
+    std::fs::write(&doc, text + group).unwrap();
+    let (plan, code) = foretold(d.path(), &req);
+    assert_eq!(code, 0);
+    let gone: Vec<_> = all.keys().filter(|p| !plan.contains_key(*p)).collect();
+    assert_eq!(gone.len(), 3, "{gone:?}");
+    assert!(gone.iter().all(|p| p.to_string_lossy().contains("steel")));
+    assert!(
+        plan.values().all(|s| *s == OutputState::Current),
+        "{plan:#?}"
+    );
+    let entries = dry(&req).entries;
+    assert!(entries.iter().all(|e| e.entry.is_some()) && entries.len() == 1);
+
+    let d = tempfile::tempdir().unwrap();
+    let root = saved(support::pbr_ready(d.path()));
+    let req = ExportRequest {
+        accept_questions: true,
+        ..request(&root)
+    };
+    let (plan, code) = foretold(d.path(), &req);
+    let odd = of(&plan, "odd.dds");
+    assert!(
+        matches!(odd, OutputState::NotMade { failed: false, .. }),
+        "{odd:?}"
+    );
+    assert_eq!((of(&plan, "rock01.dds"), code), (MADE, 1));
+}
+
+/// What a read-only texture becomes shows in the run alone, and so does the JSON made for it. Catches a JSON that is promised
+/// for a texture nobody knows of.
+#[test]
+fn what_hangs_on_a_texture_the_run_decides_is_decided_by_the_run() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let req = request(&root);
+    run(&req);
+    let steel = made(&d.path().join("out"));
+    let steel = steel.iter().find(|p| p.ends_with("steel.dds")).unwrap();
+    let lock = |on: bool| {
+        let mut p = std::fs::metadata(steel).unwrap().permissions();
+        p.set_readonly(on);
+        std::fs::set_permissions(steel, p).unwrap();
+    };
+    support::flat_png(&root.join("textures/pbr/arm"), "steel.png", [10, 200, 30]);
+    lock(true);
+    let said = dry(&req);
+    lock(false);
+    let state = |end: &str| {
+        let path = |f: &&PlannedFile| f.output.to_string_lossy().ends_with(end);
+        said.planned.iter().find(path).unwrap().state.clone()
+    };
+    let read_only = OutputState::DecidedByRun("the file is read-only".into());
+    assert_eq!(state("steel.dds"), read_only);
+    let json = state(".json");
+    assert!(matches!(json, OutputState::DecidedByRun(_)), "{json:?}");
+    let [entry] = &said.entries[..] else {
+        panic!("{:#?}", said.entries);
+    };
+    assert!(entry.entry.is_some() && entry.why.is_some(), "{entry:?}");
+}
+
+/// The entries a dry run shows are those of the file the run then writes. Catches an entry built another way.
+#[test]
+fn a_first_dry_run_shows_the_entries() {
+    let d = tempfile::tempdir().unwrap();
+    let root = saved(support::pbr_ready(d.path()));
+    let req = ExportRequest {
+        accept_questions: true,
+        ..request(&root)
+    };
+    let said = dry(&req);
+    assert!(
+        said.entries.iter().all(|e| e.why.is_none()),
+        "{:#?}",
+        said.entries
+    );
+    let r = run(&req);
+    let json = r
+        .files
+        .iter()
+        .find(|f| f.kind == FileKind::PgPatcher)
+        .unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&json.path).unwrap()).unwrap();
+    let written = doc
+        .get("entries")
+        .unwrap_or(&doc)
+        .as_array()
+        .unwrap()
+        .clone();
+    let shown: Vec<_> = said.entries.into_iter().filter_map(|e| e.entry).collect();
+    assert!(!shown.is_empty());
+    assert_eq!(shown, written);
+}
+
+/// It is the block it is for a run. Catches a manifest that can't be read taken for an empty one.
+#[test]
+fn an_unreadable_manifest_is_not_will_write() {
+    for (make, folder) in [
+        (clean as fn(&Path) -> PathBuf, "out"),
+        (also, "out/Mod PBR"),
+        (also, "out/Mod Vanilla"),
+        (also, "out/Mod CM"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let root = make(d.path());
+        assert!(
+            dry(&request(&root)).planned.iter().any(|f| f.state == MADE),
+            "guard"
+        );
+        std::fs::create_dir_all(d.path().join(folder).join("_sdc/manifest.jsonl")).unwrap();
+        let before = disk(d.path());
+        let r = dry(&request(&root));
+        let writes = |f: &&PlannedFile| matches!(f.state, OutputState::WillWrite { .. });
+        assert_eq!(
+            r.planned.iter().filter(writes).count(),
+            0,
+            "{folder}: {r:#?}"
+        );
+        assert_eq!((r.exit_code, r.blocks.len()), (1, 1), "{folder}: {r:#?}");
+        assert!(r.blocks[0].text.contains("manifest.jsonl"));
+        assert_eq!(disk(d.path()), before);
+    }
+}
+
+/// No folder, record or lock, whatever there is to say, and the exit code the run has for it: open questions beside the plan
+/// (1), out-of-date files alone (0), a link into the target mod (2). Catches a dry run that ends with the questions, and one
+/// that doesn't ask where its folders lead.
+#[test]
+fn a_dry_run_leaves_the_whole_tree_alone() {
+    let whole = |dir: &Path, req: &ExportRequest| {
+        let before = disk(dir);
+        let mut phases = vec![];
+        let r = told(
+            &ExportRequest {
+                dry_run: true,
+                ..req.clone()
+            },
+            &mut |said| match said {
+                FromProgram::Progress { phase, .. } if phases.last() != Some(phase) => {
+                    phases.push(*phase)
+                }
+                FromProgram::Progress { .. } => {}
+                other => panic!("{other:?}"),
+            },
+        );
+        assert_eq!(disk(dir), before);
+        assert_eq!(phases, [RunPhase::Opening, RunPhase::Checking]);
+        assert!(r.dry_run && r.files.is_empty() && r.run == RunTotals::None);
+        r
+    };
+    for make in [clean as fn(&Path) -> PathBuf, also] {
+        let d = tempfile::tempdir().unwrap();
+        let root = make(d.path());
+        let r = whole(d.path(), &request(&root));
+        assert_eq!((r.exit_code, r.message), (0, None));
+        assert!(!r.planned.is_empty() && !d.path().join("out").exists());
+        run(&request(&root));
+        support::flat_png(&root.join("textures/clutter"), "cup.png", [10, 200, 30]);
+        let r = whole(d.path(), &request(&root));
+        assert_eq!(r.exit_code, 0);
+        assert!(r.planned.iter().any(|f| f.state == REPLACED), "{r:#?}");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let root = saved(support::pbr_ready(d.path()));
+    let r = whole(d.path(), &request(&root));
+    assert_eq!((r.exit_code, r.questions.len()), (1, 1));
+    assert!(r.message.unwrap().contains("--accept-questions"));
+    assert!(r.planned.iter().any(|f| f.state == MADE));
+
+    let d = tempfile::tempdir().unwrap();
+    let out = project("export_folder", &d.path().join("out"), "");
+    let root = small(d.path(), "", &out);
+    let target = d.path().join("Target");
+    std::fs::create_dir_all(target.join("textures")).unwrap();
+    std::fs::create_dir_all(d.path().join("out")).unwrap();
+    protect(&root, &target);
+    dir_link(&d.path().join("out/textures"), &target.join("textures"));
+    let r = whole(d.path(), &request(&root));
+    assert_eq!((r.exit_code, r.planned.len()), (2, 0), "{r:#?}");
+    assert_eq!(run(&request(&root)).message, r.message);
+}
+
+/// A folder that can't be read makes the run partial, so it makes the plan partial too, and is named.
+#[test]
+fn a_dry_run_names_a_folder_it_cannot_read() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let (link, gone) = (root.join("textures/dead"), d.path().join("gone"));
+    std::fs::create_dir(&gone).unwrap();
+    dir_link(&link, &gone);
+    std::fs::remove_dir(&gone).unwrap();
+    let r = dry(&request(&root));
+    assert_eq!(r.exit_code, 1, "{r:#?}");
+    assert!(r.notes.iter().any(|n| n.contains("dead")), "{:?}", r.notes);
+    assert_eq!(run(&request(&root)).exit_code, 1, "guard");
+}
+
+/// The plan is that of the files as they are at its end. Catches a dry run that shows the plan of the old text.
+#[test]
+fn a_dry_run_looks_again_when_a_toml_file_changes() {
+    let d = tempfile::tempdir().unwrap();
+    let to = |name: &str| project("export_folder", &d.path().join(name), "");
+    let root = small(d.path(), "", &to("out"));
+    let mut n = 0;
+    let req = ExportRequest {
         dry_run: true,
         ..request(&root)
+    };
+    let r = told(&req, &mut |said| {
+        let checks = matches!(
+            said,
+            FromProgram::Progress {
+                phase: RunPhase::Checking,
+                ..
+            }
+        );
+        if checks && n == 0 {
+            n = 1;
+            std::fs::write(root.join("sdc-project.toml"), to("other")).unwrap();
+        }
     });
-    assert_eq!((dry.exit_code, dry.dry_run), (3, true));
-    assert_eq!(dry.message.as_deref(), Some("not built yet"));
-    let gone = d.path().join("gone");
-    let r = run(&request(&gone));
-    assert_eq!((r.exit_code, &r.run), (2, &RunTotals::None));
-    assert!(r.message.unwrap().contains(&gone.display().to_string()));
-    assert_eq!(disk(d.path()), before);
+    assert_eq!((r.exit_code, n), (0, 1), "{r:#?}");
+    let other = d.path().join("other");
+    assert!(!r.planned.is_empty());
+    assert!(
+        r.planned.iter().all(|f| f.output.starts_with(&other)),
+        "{r:#?}"
+    );
 }
 
 /// Exit 0, each file with its set, and every event as the engine gave it. The second run finds all of it up to date: what

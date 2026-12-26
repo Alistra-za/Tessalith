@@ -17,7 +17,7 @@ pub(crate) struct Case {
     pub(crate) open: fn(&Path) -> AppModel,
     pub(crate) path: fn(&AppModel) -> PathBuf,
     /// An edit that gives the file another text.
-    change: fn(&mut AppModel),
+    pub(crate) change: fn(&mut AppModel),
 }
 
 const ROCK: &str = "landscape/rock01";
