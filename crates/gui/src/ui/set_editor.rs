@@ -626,7 +626,9 @@ fn head(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, view: View) {
                     }
                 }
                 (Some(p), _) if v.pbr || model.renames_outputs(v) => {
-                    ui.weak(format!("→ {p}"));
+                    // One long word wrapped at the full row's width from where the arrow stands. Cut, it is whole on hover.
+                    let text = egui::RichText::new(format!("→ {p}")).weak();
+                    ui.add(egui::Label::new(text).truncate());
                 }
                 (Some(_), _) => {}
                 (_, Some(e)) => {
