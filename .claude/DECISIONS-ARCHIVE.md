@@ -4007,6 +4007,17 @@ ARCHIVED (wording before the edit; superseded in part by backlog fix L249, 2026-
 ARCHIVED (wording before the edit; superseded in part by Note PX, 2026-12-25)
 - **PX8 `ExportModel::detail` keeps the whole answer of the export worker.** `ExportDetail` holds the engine's summary, or the error with its exit code and the files not made. A plain run adds the lines `convert` prints for its plan (`Session::export_listed`). `exit_code()` is the failure's, else the Also summary's, else the plain summary's. It counts no JSON file, and no cancel after the last folder.
 
+ARCHIVED (wording before the edit; superseded in part by Note RS3, 2026-12-26)
+Of PX27:
+  - **A stop** is an unusable value of a key with `stops`, something else where `[project]`, one of the three lists of tables or a set's block belongs (not `glint` and `fuzz`, which are values only), a set without `id` or a group without `name`, and an unknown key that most likely means a key with `stops`. That is the nearest name in its own table, else in the tables below it (`no_set` above `[project]`, `"cm.export"` in quotes). A name equally close to several (`match`) stops when one of them does. A key under the header of another table is only skipped.
+
+ARCHIVED (wording before the edit; superseded in part by Note RS3, 2026-12-26)
+Of PX27:
+  - `sets`, `groups` and `pgp_sections` written as inline lists of tables are read as `[[...]]` tables, and `[[project.intended]]` tables as the inline list. The window reads neither. A list is turned into tables where it stands, with its comments; an empty one stays as it is.
+
+ARCHIVED (wording before the edit; superseded in part by the last review of sdc export, 2026-12-26)
+- **PX53 No run writes to a DDS file it found as a source, whatever the overwrite answer** (main team, 2026-12-26). `engine::sources::Sources` holds the DDS files of a plan by the folder they really lie in, and refuses an output that leads to one through a junction, a linked folder or another spelling of its path. The plan asks, so a dry run lists the file as not made and names the source; the run asks again right before each publish: an encode (`process_file`), an Also copy (`do_copies`) and a borrowed copy (`pbr_export::copy_files`). The file counts as failed. A folder is resolved once for a plan and once for its run, and a project without DDS files costs nothing. The window's live plan does not ask, since it only looks (`plan_only`).
+
 ## Note RH - Seven points of the UI break run (owner, 2026-12-24)
 
 ARCHIVED (wording before the edit; superseded in part by Note RA, 2026-12-25)
