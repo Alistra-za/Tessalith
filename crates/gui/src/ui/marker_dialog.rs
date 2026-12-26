@@ -2,7 +2,6 @@
 //! the model writes on its result (`model::marker`). Enter is Save…, which only opens a dialog; Esc and Cancel close.
 use super::dialogs::{dialog_hover, Role};
 use crate::model::messages::Severity;
-use crate::model::picker::BUSY_HOVER;
 use crate::model::AppModel;
 use eframe::egui;
 
@@ -18,7 +17,7 @@ fn code_field(ui: &mut egui::Ui, label: &str, v: &mut u8) {
 }
 
 pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
-    let busy = model.picker.busy();
+    let off = model.picker.off();
     let mut d = model.marker.clone();
     let note = model.marker_note.clone();
     // A kept file offers its own Overwrite, bound to the hash the note shows; without a hash it is disabled.
@@ -31,9 +30,9 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
     });
     let mut buttons = vec![
         ("Cancel", Role::Plain, true),
-        ("Save…", Role::Default, !busy),
+        ("Save…", Role::Default, off.is_none()),
     ];
-    let mut hovers = vec![None, Some(BUSY_HOVER)];
+    let mut hovers = vec![None, off];
     if let Some((label, approvable)) = &overwrite {
         buttons.push((label.as_str(), Role::Destructive, *approvable));
         hovers.push(
@@ -100,7 +99,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
     } else if clicked == Some(2) {
         // A refusal is already in the dialog's note (`overwrite_marker` sets it); nothing more to do here.
         let _ = model.overwrite_marker();
-    } else if clicked == Some(1) || (k.enter && !busy) {
+    } else if clicked == Some(1) || (k.enter && off.is_none()) {
         model.pick_marker_file(ctx);
     }
 }
