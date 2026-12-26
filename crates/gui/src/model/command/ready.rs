@@ -57,7 +57,7 @@ pub fn plan(m: &AppModel, seen: &Inspected) -> (Vec<PlannedFile>, Vec<EntryPrevi
         state: o.state.clone(),
     };
     let mut out: Vec<PlannedFile> = seen.outputs.iter().map(output).collect();
-    let (mut contents, entries) = contents(m, &Foretold::new(m, seen));
+    let (mut contents, entries) = contents(m, seen, &Foretold::new(m, seen));
     let foreign = m.export_mode.as_ref().is_some_and(|mode| mode.foreign);
     let approved = match foreign {
         true => approvals(seen),
@@ -242,7 +242,7 @@ fn state(f: &ObservedFile, content: Content, approved: &Approvals) -> Option<Out
 /// Each file of the finishers, with the texture a copy is made of.
 type Contents = HashMap<(FileKind, PathBuf), (Option<PathBuf>, Content)>;
 
-fn contents(m: &AppModel, run: &Foretold) -> (Contents, Vec<EntryPreview>) {
+fn contents(m: &AppModel, seen: &Inspected, run: &Foretold) -> (Contents, Vec<EntryPreview>) {
     let (mut out, mut entries) = (Contents::new(), vec![]);
     let exists = |p: &Path| run.exists(p);
     let changes = |p: &Path| run.changes(p);
@@ -350,7 +350,7 @@ fn contents(m: &AppModel, run: &Foretold) -> (Contents, Vec<EntryPreview>) {
     }
     let hair = hair_json::prepare(m, true).filter(|_| !stopped());
     if let (Some(p), Some(d)) = (hair, &m.sets_doc) {
-        for (path, due) in p.dues(&d.hair_shas(), &changes, &stopped) {
+        for (path, due) in p.dues(&seen.hair_records, &d.hair_shas(), &changes, &stopped) {
             put(FileKind::Hair, path, by_run(due));
         }
     }

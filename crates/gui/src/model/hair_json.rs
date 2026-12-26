@@ -335,30 +335,34 @@ impl PendingHair {
 
     /// Each JSON the export can write as far as the disk tells before the run, with its set (Note PX): those Review lists,
     /// and that of each normal on disk with a packed flow, one only the manifest names included. A normal that can't be
-    /// read counts, since the run can still read it. `Ok(None)` when `stopped` says so, which is asked before each normal.
-    /// `Err` when the manifest can't be read, in the engine's words for it.
+    /// read counts, since the run can still read it. `None` when `stopped` says so, which is asked before each normal.
     pub(super) fn foreseen(
         &self,
+        entries: &BTreeMap<String, ManifestEntry>,
         stopped: &dyn Fn() -> bool,
-    ) -> Result<Option<Files>, EngineError> {
-        let manifest = Manifest::at(&self.manifest_root);
-        let failed = |e| EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()));
-        let entries = manifest.read().map_err(failed)?;
-        let recorded = self.recorded_packed(&entries);
+    ) -> Option<Files> {
+        let recorded = self.recorded_packed(entries);
         let mut out = vec![];
         for r in self.rows.iter().chain(&recorded) {
             if !r.expected {
                 if stopped() {
-                    return Ok(None);
+                    return None;
                 }
-                let on_disk = self.on_disk(&entries, &r.normal);
+                let on_disk = self.on_disk(entries, &r.normal);
                 if !matches!(on_disk, Ok(Some(Subtype::HairNormalFlow)) | Err(_)) {
                     continue;
                 }
             }
             out.push((r.set.as_deref().map(str::to_owned), r.json.clone()));
         }
-        Ok(Some(out))
+        Some(out)
+    }
+
+    /// The records of the folder the normals are in; `Err` in the engine's words.
+    pub(super) fn records(&self) -> Result<BTreeMap<String, ManifestEntry>, EngineError> {
+        let manifest = Manifest::at(&self.manifest_root);
+        let failed = |e| EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()));
+        manifest.read().map_err(failed)
     }
 
     /// The refusal of each JSON that can't name its flow map, with that map's output (Note PX).
@@ -496,21 +500,19 @@ impl PendingHair {
         }
     }
 
-    /// What the next export makes of each JSON (Note PX), with the hashes `recorded`. `None`: it follows a texture that
-    /// `changes`, so that run decides. Ends early once `stopped`; empty when the manifest can't be read, which is a block.
+    /// What the next export makes of each JSON (Note PX), with the [`Self::records`] that [`Self::foreseen`] had and the
+    /// hashes `recorded`. `None`: it follows a texture that `changes`, so that run decides. Ends early once `stopped`.
     pub(super) fn dues(
         &self,
+        entries: &BTreeMap<String, ManifestEntry>,
         recorded: &BTreeMap<String, String>,
         changes: &dyn Fn(&Path) -> bool,
         stopped: &dyn Fn() -> bool,
     ) -> Vec<(PathBuf, Option<Due>)> {
-        let Ok(entries) = Manifest::at(&self.manifest_root).read() else {
-            return vec![];
-        };
         let shas = normalized_records(recorded);
-        let mut read = self.reader(&entries);
+        let mut read = self.reader(entries);
         let mut out = vec![];
-        for r in self.rows.iter().chain(&self.recorded_packed(&entries)) {
+        for r in self.rows.iter().chain(&self.recorded_packed(entries)) {
             if stopped() {
                 break;
             }

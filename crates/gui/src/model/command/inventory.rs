@@ -12,6 +12,7 @@ use crate::worker::PlanFailure;
 use engine::api::CancelToken;
 use engine::command_wire::Issue;
 use engine::inventory::{file_on_the_way, OutputState, PlannedOutput};
+use engine::manifest::ManifestEntry;
 use engine::outcome::FileKind;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -26,6 +27,8 @@ pub struct Inspected {
     pub refused: Vec<Issue>,
     /// Why the outputs could not be looked at, when none of them says it.
     pub failed: Option<PlanFailure>,
+    /// The records the hair JSON in `json` were found by. The plan asks them again, since a second read can fail.
+    pub hair_records: BTreeMap<String, ManifestEntry>,
 }
 
 /// A JSON file or a borrowed copy, which the export's finishers write after the engine.
@@ -99,6 +102,7 @@ fn json(
         json,
         refused,
         failed,
+        hair_records,
         ..
     } = seen;
     // The rows end behind a folder that failed, which is a block of its own.
@@ -155,10 +159,11 @@ fn json(
     if let Some(p) = hair_json::prepare(m, true) {
         refused.extend(foreseen.hair(&p));
         look.go_on()?;
-        match p.foreseen(stopped) {
-            Ok(files) => {
-                let files = files.ok_or(Halt::Cancelled)?;
+        match p.records() {
+            Ok(records) => {
+                let files = p.foreseen(&records, stopped).ok_or(Halt::Cancelled)?;
                 look.files(FileKind::Hair, &d.hair_shas(), files)?;
+                *hair_records = records;
             }
             Err(e) => {
                 failed.get_or_insert(e.into());

@@ -482,6 +482,53 @@ fn an_entry_left_out_on_purpose_is_no_failure() {
     assert_eq!(dry(&req).entries, [never]);
 }
 
+/// Another program takes the records in one read after another: the window's review does without them, and the look at the
+/// files makes it a block. Catches a read in the plan whose failure takes a file out of the list in silence.
+#[cfg(windows)]
+#[test]
+fn hair_records_that_are_taken_once_block_the_plan() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::Mutex;
+    let d = tempfile::tempdir().unwrap();
+    let root = saved(crate::hair_json::project(d.path(), false));
+    let req = ExportRequest {
+        accept_questions: true,
+        ..request(&root)
+    };
+    run(&req);
+    let records = d.path().join("export/textures/_sdc/manifest.jsonl");
+    let read = |taken_at: usize| {
+        let (reads, held) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(None)));
+        let hook = {
+            let (path, reads, held) = (records.clone(), reads.clone(), held.clone());
+            engine::publish::on_read(&records, move || {
+                let mut alone = std::fs::File::options();
+                let alone = alone.read(true).share_mode(0);
+                let now = reads.fetch_add(1, Ordering::SeqCst) + 1;
+                *held.lock().unwrap() = (now == taken_at).then(|| alone.open(&path).unwrap());
+            })
+        };
+        let r = dry(&req);
+        drop(hook);
+        (r, reads.load(Ordering::SeqCst))
+    };
+    let (whole, all) = read(0);
+    assert_eq!(whole.exit_code, 0, "guard: {whole:#?}");
+    assert!(whole.planned.iter().any(|f| f.kind == FileKind::Hair));
+    let mut blocked = 0;
+    for at in 1..=all {
+        let (r, _) = read(at);
+        if r.exit_code == 0 {
+            assert_eq!(r.planned, whole.planned, "{at} of {all}");
+            continue;
+        }
+        assert_eq!((r.exit_code, r.planned.len()), (1, 0), "{at} of {all}");
+        assert!(r.blocks[0].text.contains("manifest.jsonl"), "{r:#?}");
+        blocked += 1;
+    }
+    assert!(blocked > 1, "guard: the engine's look and the hair's");
+}
+
 /// It is the block it is for a run. Catches a manifest that can't be read taken for an empty one.
 #[test]
 fn an_unreadable_manifest_is_not_will_write() {
