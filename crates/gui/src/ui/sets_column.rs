@@ -1175,12 +1175,11 @@ fn slot_box_menu(
     *member_menu |= open.is_some();
 }
 
-/// Note RJ12: why member `mk` can't be taken out of `v`, for the entries that do it. It copies the set's view, so only
-/// what is open asks (a menu, a submenu), never a card.
+/// Note RJ12: why member `mk` can't be taken out of `v`, for the entries that do it.
 fn remove_off(model: &AppModel, v: &SetView, mk: &str) -> Option<String> {
     model
         .sets_read_only_reason()
-        .or_else(|| model.remove_member_refusal(&v.id, mk))
+        .or_else(|| model.member_stays(v, mk))
 }
 
 /// A card thumbnail opens its set unless Shift is held. A row in the overflow list opens its texture directly.

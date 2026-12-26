@@ -491,17 +491,19 @@ pub fn draw(
     let out = area.show(ui, |ui| {
         head(ui, model, v, view);
         outputs(ui, model, v);
+        // The skin `_wet` and `_detail_n` cards belong to an Advanced skin set only.
+        let cells = editor_cells(v);
         rows(
             ui,
             model,
-            v,
+            (v, &cells),
             (&mut *thumbs, &mut acts),
             drop_at,
             &sizes,
             rows_w,
         );
         slot_note(ui, drops, &v.id);
-        unslotted(ui, model, v, &sizes, rows_w, &mut acts);
+        unslotted(ui, model, (v, &cells), &sizes, rows_w, &mut acts);
         shared_rows(ui, model, v, thumbs, &why, &mut acts);
         ui.add_space(6.0);
         // A2: a normal button, not stretched across the justified column.
@@ -1015,14 +1017,12 @@ fn row_shape(width: f32, right: f32) -> RowShape {
 fn rows(
     ui: &mut egui::Ui,
     model: &AppModel,
-    v: &SetView,
+    (v, cells): (&SetView, &[SlotCell]),
     (thumbs, acts): (&mut ThumbCache, &mut Vec<Act>),
     drop_at: Option<egui::Pos2>,
     sizes: &HashMap<String, SizeEst>,
     width: f32,
 ) {
-    // The skin `_wet` and `_detail_n` cards belong to an Advanced skin set only (`editor_cells`).
-    let cells = editor_cells(v);
     let has_job = |c: &SlotCell| own_item(model, v, c).is_some_and(|i| i.job.is_some());
     let first_job = cells.iter().position(has_job);
     // Only the Diffuse row has an alpha combo (`row`).
@@ -1269,16 +1269,19 @@ struct RowWidths {
     base_widths: [f32; 6],
 }
 
+/// The texture `cell`'s row is about: the fill's, but none under a link, which shows another set's file.
+fn row_item<'a>(v: &SetView, cell: &'a SlotCell) -> Option<&'a str> {
+    let linked = matches!(slot_shown(v, cell.kind), SlotShown::Linked(_));
+    cell.fill.item().filter(|_| !linked)
+}
+
 /// The slot's own item when its row draws that item's controls: not a link, not a borrowed file (the one rule for the
 /// heading, the format combo and the alpha combo).
 fn own_item<'a>(model: &'a AppModel, v: &SetView, cell: &SlotCell) -> Option<&'a TextureItem> {
-    if matches!(slot_shown(v, cell.kind), SlotShown::Linked(_)) {
-        return None;
-    }
-    match &cell.fill {
-        SlotFill::Own { item } => model.item(item),
-        _ => None,
-    }
+    let own = matches!(cell.fill, SlotFill::Own { .. });
+    row_item(v, cell)
+        .filter(|_| own)
+        .and_then(|k| model.item(k))
 }
 
 fn pgp_keeps(v: &SetView, slot: SlotKind) -> bool {
@@ -1328,11 +1331,10 @@ impl<'a> SlotRow<'a> {
     ) -> Self {
         let slot = cell.kind;
         let shown = slot_shown(v, slot);
-        let (item_key, borrowed) = match &cell.fill {
-            _ if matches!(shown, SlotShown::Linked(_)) => (None, None),
-            SlotFill::Own { item } => (Some(item.as_str()), None),
-            SlotFill::Borrowed { from, item } => (Some(item.as_str()), Some(from.as_str())),
-            SlotFill::Empty => (None, None),
+        let item_key = row_item(v, cell);
+        let borrowed = match &cell.fill {
+            SlotFill::Borrowed { from, .. } if item_key.is_some() => Some(from.as_str()),
+            _ => None,
         };
         Self {
             model,
@@ -2858,27 +2860,31 @@ fn fill_controls(
 }
 
 /// Members no slot card shows (a type without a card, as the Environment Map mask; a second file of one slot; an own
-/// file a shared one displaces) get their controls here, under the cards: Size, Alpha on a diffuse, and Format (Note
+/// file a shared one or a link displaces) get their controls here, under the cards: Size, Alpha on a diffuse, and Format (Note
 /// RJ17), the complex `_m` (packed or loose) its "Enable parallax" box (DECISIONS AH2), a packed output its fill rows.
 fn unslotted(
     ui: &mut egui::Ui,
     model: &AppModel,
-    v: &SetView,
+    (v, cells): (&SetView, &[SlotCell]),
     sizes: &HashMap<String, SizeEst>,
     width: f32,
     acts: &mut Vec<Act>,
 ) {
+    let clash = |c: &SlotCell| v.slots.get(&c.clash?)?.item();
+    let shown: Vec<&str> = (cells.iter())
+        .flat_map(|c| [row_item(v, c), clash(c)])
+        .flatten()
+        .collect();
+    if v.members.iter().all(|m| shown.contains(&m.as_str())) {
+        return;
+    }
     let why = model.toml_read_only_reason();
-    let cells = editor_cells(v);
-    let shown = |key: &str| {
-        cells.iter().any(|c| {
-            let other = c.clash.and_then(|k| v.slots.get(&k));
-            let mut fills = [Some(&c.fill), other].into_iter().flatten();
-            fills.any(|f| f.item() == Some(key))
-        })
-    };
-    let members = || v.members.iter().filter_map(|m| model.item(m));
-    for item in members().filter(|i| !shown(&i.key)) {
+    let members: Vec<&TextureItem> = v.members.iter().filter_map(|m| model.item(m)).collect();
+    let mut named: HashMap<&str, usize> = HashMap::new();
+    for i in &members {
+        *named.entry(&i.name).or_default() += 1;
+    }
+    for item in (members.iter().copied()).filter(|i| !shown.contains(&i.key.as_str())) {
         let parallax = item
             .job
             .as_ref()
@@ -2900,7 +2906,7 @@ fn unslotted(
             continue;
         }
         // Each input has a name of its own (rule 8.4).
-        let twin = members().any(|i| i.key != item.key && i.name == item.name);
+        let twin = named[item.name.as_str()] > 1;
         let name = if twin { &item.key } else { &item.name };
         ui.add_space(6.0);
         ui.label(egui::RichText::new(name).strong());

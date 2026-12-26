@@ -1086,24 +1086,29 @@ fn the_narrowest_one_line_rows_leave_room_for_the_file_names() {
 
 /// The steel set, selected, with an Environment Map mask and a second diffuse: two members no slot row shows.
 fn steel_with_extras(dir: &Path) -> AppModel {
-    let files = [
-        "armor/steel.png",
-        "armor/steel_n.png",
-        "armor/steel_m.png",
-        "armor/worn.png",
-    ];
-    let toml = "[files.\"armor/steel_m.png\"]\nsubtype = \"envmask\"\n\
-                [files.\"armor/worn.png\"]\nsubtype = \"diffuse\"\n";
-    let mut m = textures_fixture(dir, &files, toml);
+    steel_with(dir, &["armor/worn.png"])
+}
+
+/// The steel set, selected, with an Environment Map mask and the diffuses `extra`.
+fn steel_with(dir: &Path, extra: &[&str]) -> AppModel {
+    let mut files = vec!["armor/steel.png", "armor/steel_n.png", "armor/steel_m.png"];
+    files.extend(extra);
+    let mut toml = String::from("[files.\"armor/steel_m.png\"]\nsubtype = \"envmask\"\n");
+    for f in extra {
+        toml += &format!("[files.\"{f}\"]\nsubtype = \"diffuse\"\n");
+    }
+    let mut m = textures_fixture(dir, &files, &toml);
     m.edit_docs("t", None, true, |_, s| {
-        s.add_member("armor/steel", "armor/worn.png")
+        for f in extra {
+            s.add_member("armor/steel", f);
+        }
     });
     idle(&mut m);
     let v = sdc_gui::model::sets::set_views(&m)
         .into_iter()
         .find(|v| v.id == "armor/steel")
         .expect("the steel set");
-    assert_eq!(v.members.len(), 4, "premise: {:?}", v.members);
+    assert_eq!(v.members.len(), files.len(), "premise: {:?}", v.members);
     m.select_set(&v.key);
     m
 }
@@ -1154,6 +1159,88 @@ fn a_member_without_a_slot_row_has_its_controls_under_the_rows() {
     h.step();
     idle(h.state_mut());
     assert_eq!(own(h.state(), MASK), None);
+}
+
+/// The dropdown whose name begins with `start`.
+fn combo_from<'a>(h: &'a Harness<'_, AppModel>, start: &str) -> egui_kittest::Node<'a> {
+    h.query_all_by_role(Role::ComboBox)
+        .find(|n| {
+            let name = n.accesskit_node().label();
+            name.is_some_and(|l| l.starts_with(start))
+        })
+        .unwrap_or_else(|| panic!("no dropdown {start}"))
+}
+
+/// Note RJ17: the Format and Alpha of a second diffuse under the rows write that texture, and Alpha's reset takes back that
+/// texture's, not the one in the Diffuse row. In a small window, where the centre scrolls and its bar floats over the
+/// right edge: the wheel brings the controls up and a real click opens each. Catches a control wired to the slot's own
+/// texture and a click the bar takes.
+#[test]
+fn a_second_diffuses_controls_write_it_in_a_small_window() {
+    const WORN: &str = "armor/worn.png";
+    const STEEL: &str = "armor/steel.png";
+    let d = tempfile::tempdir().unwrap();
+    // Three more above it, so that it starts below the window.
+    let extra = [
+        "armor/tint1.png",
+        "armor/tint2.png",
+        "armor/tint3.png",
+        WORN,
+    ];
+    let mut h = harness_at(steel_with(d.path(), &extra), 960.0);
+    h.set_size(egui::vec2(960.0, 600.0));
+    h.run_steps(4);
+    let text = |h: &Harness<'static, AppModel>| h.state().project.as_ref().unwrap().text();
+    let own = |h: &Harness<'static, AppModel>, key: &str, f: &str| {
+        h.state().project.as_ref().unwrap().file_value(key, f)
+    };
+    let before = text(&h);
+    let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+    let format = "worn.png format";
+    let at = combo_from(&h, format).rect();
+    assert!(
+        at.bottom() > centre.bottom(),
+        "premise: scrolled off {at:?}"
+    );
+    for (field, start, entry, value, reset) in [
+        ("format", format, "RGB8 ", json!("rgb8"), None),
+        (
+            "alpha.policy",
+            "worn.png alpha type: ",
+            "Cutout",
+            json!("cutout"),
+            Some("Reset worn.png alpha"),
+        ),
+    ] {
+        // Room below for the reset the pick brings.
+        let band = (centre.top(), centre.bottom() - 40.0);
+        support::wheel_to(&mut h, centre.center(), band, start, |h| {
+            Some(combo_from(h, start).rect())
+        });
+        combo_from(&h, start).click();
+        h.run_steps(4);
+        h.query_all_by_role(Role::Button)
+            .find(|n| {
+                let name = n.accesskit_node().label();
+                name.is_some_and(|l| l.starts_with(entry))
+            })
+            .unwrap_or_else(|| panic!("no {entry} in the list"))
+            .click();
+        h.run_steps(4);
+        idle(h.state_mut());
+        h.run_steps(4);
+        assert_eq!(own(&h, WORN, field), Some(value), "{start}");
+        assert_eq!(own(&h, STEEL, field), None, "{start}");
+        match reset {
+            Some(name) => h.get_by_label(name).click(),
+            // A set's Format has no reset, on a slot row either.
+            None => h.state_mut().undo(),
+        }
+        h.run_steps(4);
+        idle(h.state_mut());
+        h.run_steps(4);
+        assert_eq!(text(&h), before, "{start}");
+    }
 }
 
 /// Note RJ17: a raw map packed into a member writes no file, so it is not listed. Catches a list of every member that

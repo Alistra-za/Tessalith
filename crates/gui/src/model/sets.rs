@@ -3314,6 +3314,13 @@ pub(super) fn lock_refusal(v: &SetView, slot: Option<SlotKind>) -> Result<(), St
     }
 }
 
+/// Why `item` cannot leave `v`, its set: it fills a locked slot there.
+fn leaves_locked_slot(v: &SetView, item: &str) -> Result<(), String> {
+    let own = |f: &SlotFill| matches!(f, SlotFill::Own { item: i } if i == item);
+    let slot = v.slots.iter().find(|(_, f)| own(f)).map(|(k, _)| *k);
+    lock_refusal(v, slot)
+}
+
 /// Why an edit that reads the plan is off when the last plan failed and none runs.
 pub const PLAN_AGAIN: &str = "The plan must run again first.";
 /// Why an edit that reads the plan is off while a plan or a scan-database read is out.
@@ -3850,15 +3857,7 @@ impl AppModel {
         LOCK_SEARCHES.with(|c| c.set(c.get() + 1));
         // Borrowed from the cached views, not cloned: this runs per drawn row per frame.
         let views = views(self);
-        let Some(v) = view_with_member(&views, item) else {
-            return Ok(());
-        };
-        let slot = v
-            .slots
-            .iter()
-            .find(|(_, f)| matches!(f, SlotFill::Own { item: i } if i == item))
-            .map(|(k, _)| *k);
-        lock_refusal(v, slot)
+        view_with_member(&views, item).map_or(Ok(()), |v| leaves_locked_slot(v, item))
     }
 
     /// Note JN2 (B2-1): the slot `item` lends, as (its set's id, slot number `n`): a borrow of slot `n` from that set
@@ -5158,21 +5157,36 @@ impl AppModel {
         self.remove_member_check(id, item).err()
     }
 
-    /// `remove_member`'s refusals, in its order; the set's view when it may go ahead.
-    fn remove_member_check(&self, id: &str, item: &str) -> Result<SetView, String> {
+    /// `remove_member_refusal` for a member of `v`, whose view the caller has: a menu asks for each member, each frame.
+    pub fn member_stays(&self, v: &SetView, member: &str) -> Option<String> {
+        let ask = || {
+            self.removes_none(member)?;
+            leaves_locked_slot(v, member)
+        };
+        ask().err()
+    }
+
+    /// Why `item` can't be taken out of any set.
+    fn removes_none(&self, item: &str) -> Result<(), String> {
         if !self.sets_editable() {
             return Err(self.sets_refusal());
         }
         if self.is_packed(item) {
             return Err(PACKED_REMOVE.into());
         }
+        Ok(())
+    }
+
+    /// `remove_member`'s refusals, in its order; the set's view when it may go ahead.
+    fn remove_member_check(&self, id: &str, item: &str) -> Result<SetView, String> {
+        self.removes_none(item)?;
         let Some(v) = self.view_of(id) else {
             return Err(format!("no set {id}"));
         };
         if !v.members.iter().any(|k| k == item) {
             return Err(format!("{item} is not in {}", v.id));
         }
-        self.leaves_locked(item)?;
+        leaves_locked_slot(&v, item)?;
         Ok(v)
     }
 
