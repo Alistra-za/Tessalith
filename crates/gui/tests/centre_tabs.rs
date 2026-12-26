@@ -347,6 +347,32 @@ fn a_tab_click_commits_the_focused_field_before_switching() {
     assert_eq!(h.state().history.undo.len(), steps + 1);
 }
 
+/// A plan that only gives the selected set another key (its output root moved) is no new selection: the tool in front
+/// stays there. Catches a comparison by the key.
+#[test]
+fn a_plan_that_moves_the_selected_sets_key_leaves_the_tool_in_front() {
+    use sdc_gui::model::Selection;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    choose_export(&mut m, d.path().join("one"));
+    let rock = |m: &AppModel| {
+        let s = m.sets.iter().find(|s| s.key.ends_with("landscape/rock01"));
+        s.expect("the rock set").key.clone()
+    };
+    let old = rock(&m);
+    m.select_set(&old);
+    m.open_json_editor();
+    let mut h = harness(m);
+    assert_eq!(h.state().centre_front(), CentreTab::Json, "premise");
+    choose_export(h.state_mut(), d.path().join("two"));
+    h.run_steps(3);
+    let new = rock(h.state());
+    assert_ne!(new, old, "premise: the key moved");
+    assert_eq!(h.state().selection, Selection::Set(new), "premise");
+    assert_eq!(h.state().centre_front(), CentreTab::Json);
+    assert_in_centre(&h, NAME_LABEL);
+}
+
 // ---- Two windows: a popped-out view in a viewport of its own (Note RT) ----
 
 /// A popped-out view's window: what the test sends it, and what it drew and copied last.

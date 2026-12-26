@@ -296,14 +296,21 @@ pub fn draw_with_scan(
     // Note FB7: a new selection (or preview) brings the selection back to the front of the centre.
     let changed = ui.data_mut(|d| {
         let prev = d.get_temp_mut_or_insert_with(egui::Id::unique("centre-tab-seen"), || {
-            (model.selection.clone(), model.expanded.clone())
+            let set = selected_set_id(model);
+            (model.selection.clone(), model.expanded.clone(), set)
         });
         if prev.0 == model.selection && prev.1 == model.expanded {
             false
         } else {
+            // A plan can give the selected set another key: that is no new selection.
+            let set = selected_set_id(model);
+            let same_set =
+                matches!((&prev.2, &set), (Some(a), Some(b)) if engine::sets::same_id(a, b));
+            let changed = !same_set || prev.1 != model.expanded;
             prev.0.clone_from(&model.selection);
             prev.1.clone_from(&model.expanded);
-            true
+            prev.2 = set;
+            changed
         }
     });
     if changed {
@@ -381,6 +388,16 @@ pub fn draw_with_scan(
     columns::drag_ghost(ui.ctx(), model, &mut state.thumbs);
     // Note FB7: this view has the centre, so a view opened this frame is already shown.
     model.reveal_centre = false;
+}
+
+/// The id of the selected set, when a set is selected and there.
+fn selected_set_id(model: &AppModel) -> Option<String> {
+    let active = model.resolved_selection();
+    let set = matches!(active.selection, Selection::Set(_) | Selection::SetId(_));
+    active
+        .index
+        .filter(|_| set)
+        .map(|i| active.views[i].id.clone())
 }
 
 /// Whether the centre shows a set on its mesh, for the selection as it is now.
