@@ -1119,6 +1119,17 @@ pub fn source_reads() -> usize {
     SOURCE_READS.with(std::cell::Cell::get)
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static FOLLOW_FOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: how many keys of waiting edits `dirty_folded` has lower-cased on this thread.
+#[cfg(feature = "test-hooks")]
+pub fn follow_folds() -> usize {
+    FOLLOW_FOLDS.with(std::cell::Cell::get)
+}
+
 /// Every file the plan reads for `item`, with the stamp it took: its job's, and those of the jobs it stands for.
 fn planned_sources(item: &TextureItem) -> impl Iterator<Item = (&Path, Option<SourceStamp>)> {
     let others = item.other_sources.iter().map(|(p, s)| (p.as_path(), *s));
@@ -3158,9 +3169,12 @@ impl AppModel {
     /// full plan's settle writes it), or an edit since the last plan that landed (partial or full) is still planning
     /// and its partial either is out with `key`'s own `[files]` entry among the changed ones, or is not coming (a
     /// global edit, a `NeedsFull`), so every texture waits for the full plan. Otherwise a landed partial is current: it
-    /// planned every `[files]` entry changed since the last full plan. `dirty` is `dirty_folded()`, taken once for all
+    /// planned every `[files]` entry changed since the last full plan. `behind` is `dirty_folded()`, taken once for all
     /// the textures asked about.
-    pub(crate) fn plan_behind(&self, dirty: &HashSet<String>, key: &str) -> bool {
+    pub(crate) fn plan_behind(&self, behind: &HashSet<String>, key: &str) -> bool {
+        if self.applied_seq < self.edit_seq && !self.partial_pending {
+            return true;
+        }
         // An entry names its texture as `engine::overrides::path_key_matches` tells: any case (Note BF), and also
         // without the extension. A packed output's is in its virtual name alone.
         let full = match self.packed_job(key) {
@@ -3168,22 +3182,22 @@ impl AppModel {
             None => key.to_lowercase(),
         };
         let stem = crate::project::without_ext(&full);
-        let same = |d: &str| {
-            let d = d.to_lowercase();
-            d == full || stem == Some(d.as_str())
-        };
-        if self.follow.iter().any(|(f, _)| f.writes_to(same)) {
-            return true;
-        }
-        if self.applied_seq >= self.edit_seq {
-            return false;
-        }
-        !self.partial_pending || dirty.contains(&full) || stem.is_some_and(|s| dirty.contains(s))
+        behind.contains(&full) || stem.is_some_and(|s| behind.contains(s))
     }
 
-    /// `dirty_keys` in lower case, for `plan_behind`.
+    /// The keys whose entries wait, in lower case, for `plan_behind`: the follow-ups', and the changed ones while an
+    /// edit's partial is out.
     pub(crate) fn dirty_folded(&self) -> HashSet<String> {
-        self.dirty_keys.iter().map(|d| d.to_lowercase()).collect()
+        let queued = self.follow.iter().flat_map(|(f, _)| f.keys());
+        let edited = (self.applied_seq < self.edit_seq).then_some(&self.dirty_keys);
+        queued
+            .chain(edited.into_iter().flatten().map(String::as_str))
+            .map(|d| {
+                #[cfg(feature = "test-hooks")]
+                FOLLOW_FOLDS.with(|c| c.set(c.get() + 1));
+                d.to_lowercase()
+            })
+            .collect()
     }
 
     /// Note FL: a full plan (or the scan-database votes) is still out; Review says "Planning…" and an Export click

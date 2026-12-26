@@ -80,12 +80,14 @@ pub(super) fn merge_key(v: Option<&serde_json::Value>, key: String) -> Option<St
 }
 
 impl Follow {
-    /// Whether the follow-up writes to a texture whose key `same` accepts.
-    pub fn writes_to(&self, same: impl Fn(&str) -> bool) -> bool {
-        match self {
-            Follow::FormatReset { key } => same(key),
-            Follow::PresetPin { pairs, .. } => pairs.iter().any(|(k, ..)| same(k)),
-        }
+    /// The keys of the textures the follow-up can write to.
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        let (one, pairs) = match self {
+            Follow::FormatReset { key } => (Some(key), &[][..]),
+            Follow::PresetPin { pairs, .. } => (None, &pairs[..]),
+        };
+        let all = one.into_iter().chain(pairs.iter().map(|(k, ..)| k));
+        all.map(String::as_str)
     }
 }
 
