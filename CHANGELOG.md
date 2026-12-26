@@ -168,6 +168,7 @@
 - Fixed: **1:1** in a texture's preview drew the texture too large at a display scale above 100 %. It is one texel per screen pixel now.
 - Fixed: a cubemap DDS that is kept as it is could be tiled with **Tile 3×3** in its preview, and the names of its faces couldn't be turned off.
 - Fixed: the **Lens** was squashed near the edge of the window and magnified a spot beside the pointer.
+- Fixed: **Search** in the Textures column lost the keyboard when a file changed on disk, and what you typed next worked as shortcuts.
 
 ## 3.6.0
 
