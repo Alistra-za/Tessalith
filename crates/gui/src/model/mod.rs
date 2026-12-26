@@ -1311,6 +1311,11 @@ pub struct AppModel {
     pick_cache: std::cell::RefCell<Option<(PickKey, Option<&'static str>)>>,
     /// Note RL5: what is on disk at the slot paths no output is written to.
     slot_look: slot_paths::SlotLook,
+    /// Note RL11: `deliver_queued` waits for `slot_look` (`deliver_looked`).
+    delivery_due: bool,
+    /// Tests: a look that has started gives no answer while this is on.
+    #[cfg(feature = "test-hooks")]
+    pub hold_slot_look: bool,
     retype_cache: std::cell::RefCell<Option<format_rule::TableAnswer>>,
     own_cache: std::cell::RefCell<file_tables::OwnCache>,
     /// K3: `review_json` for a view key, and when it was read; cleared with `review`.
@@ -1853,6 +1858,9 @@ impl AppModel {
             whole_views: Default::default(),
             pick_cache: Default::default(),
             slot_look: Default::default(),
+            delivery_due: false,
+            #[cfg(feature = "test-hooks")]
+            hold_slot_look: false,
             retype_cache: Default::default(),
             own_cache: Default::default(),
             review_json_cache: Default::default(),
@@ -2642,6 +2650,10 @@ impl AppModel {
         if !self.full_plan_pending() && !self.plan_failed {
             self.expand_scope_hosts();
         }
+        if self.export_queued() && !self.full_plan_pending() && self.queued_looks() {
+            self.delivery_due = true;
+            return;
+        }
         let (clicked, continued) = (
             std::mem::take(&mut self.export_after_plan),
             self.continue_after_plan.take(),
@@ -2665,6 +2677,31 @@ impl AppModel {
         if !self.full_plan_pending() {
             self.settle_queued();
         }
+    }
+
+    /// Note RL11: the export that waits needs an answer about a slot path of its own sets that the look on disk has not
+    /// given yet. An open dialog drops the export at once, whatever it needs.
+    fn queued_looks(&self) -> bool {
+        let of = match &self.queued_intent {
+            Some(i) => i.scope.as_ref().map(|s| self.hosted(s)),
+            None => self.export_scope().cloned(),
+        };
+        self.dialog.is_none() && slot_paths::answers_due(self, of.as_ref())
+    }
+
+    /// Note RL11: `deliver_queued` for what waited for the look on disk, once it has answered.
+    fn deliver_looked(&mut self) -> bool {
+        let due = self.delivery_due && !self.full_plan_pending() && self.export.running.is_none();
+        let waits = || match self.export_queued() {
+            true => self.queued_looks(),
+            false => slot_paths::answers_due(self, None),
+        };
+        if !due || waits() {
+            return false;
+        }
+        self.delivery_due = false;
+        self.deliver_queued();
+        true
     }
 
     /// Plan again on a worker; a newer plan supersedes (cancels) an older one. Sends no partial plan.
@@ -3118,6 +3155,7 @@ impl AppModel {
         changed |= self.refresh_checks();
         changed |= self.poll_old_names();
         changed |= self.poll_slot_look();
+        changed |= self.deliver_looked();
         changed
     }
 
@@ -3669,6 +3707,14 @@ impl AppModel {
         if let Some(why) = void {
             return self.drop_queued_overwrite(why);
         }
+        // Note RL11: its own export's end asked for a new look. A plan in flight drops it below, as before.
+        if !self.full_plan_pending() {
+            let scope = (self.export.queued.as_ref()).and_then(|i| i.scope.as_ref());
+            let scope = scope.map(|s| self.hosted(s));
+            if slot_paths::answers_due(self, scope.as_ref()) {
+                return;
+            }
+        }
         let Some(mut intent) = self.export.queued.take() else {
             return;
         };
@@ -4048,9 +4094,11 @@ impl AppModel {
         // Ruling 3c-25: what the click is is decided here, never inferred from the scope when a plan lands. Only a
         // whole-project click may wait for a write; a scoped one opens its scoped Review instead.
         let whole = self.export_scope().is_none();
-        if self.full_plan_pending() {
+        let looks = !self.full_plan_pending() && self.queued_looks();
+        if looks || self.full_plan_pending() {
             if whole && self.settled_writes_now {
                 self.arm();
+                self.delivery_due = looks;
             } else {
                 self.open_review();
             }
@@ -4168,6 +4216,11 @@ impl AppModel {
     /// E3: the answer of the last settled plan, kept while a plan is pending so the header label never flips
     /// under the user's eyes. Written together: the label's count belongs to the answer.
     fn hold_settled(&mut self) {
+        // Note RL11: with an answer still out this would hold "no"; `deliver_looked` comes back for it.
+        if slot_paths::answers_due(self, None) {
+            self.delivery_due = true;
+            return;
+        }
         // The count is read only when the label can use it (a write-now answer): the default, opted-in-never project
         // pays nothing per plan.
         // Whole-project, whatever scope an open Review has (ruling 3c-14: the header's answer is never a scope's).
@@ -4230,6 +4283,12 @@ impl AppModel {
             return;
         }
         self.expand_scope_hosts();
+        if slot_paths::answers_due(self, self.export_scope()) {
+            self.export_after_plan = true;
+            self.queued_intent = intent;
+            self.delivery_due = true;
+            return;
+        }
         self.export_checks_with(intent);
     }
 
@@ -4301,7 +4360,7 @@ impl AppModel {
             || self.also_runs()
             || self.export_folder_chosen().is_none()
             || self
-                .slot_paths_wait(bottom::flagged(self).questions)
+                .slot_paths_wait(self.export_scope(), || bottom::flagged(self).questions)
                 .is_some()
         {
             self.open_review_with(intent);

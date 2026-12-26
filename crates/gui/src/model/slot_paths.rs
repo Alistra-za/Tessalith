@@ -2,9 +2,12 @@
 //! name somewhere else. The set editor offers that file; Problems, Review and the export go by what the last scan and a
 //! look on disk have at the path.
 use super::cs_pbr::{Stamp, Supply};
+use super::export_scope::ExportScope;
+use super::pbr_export::writes_entry;
 use super::sets::{member_output_key, output_roots, projected_slot, views};
 use super::txst_map::slot_path_key;
 use super::{cached, AppModel};
+use crate::sets_doc::slot_path_mark;
 use crate::settings::MeshesSettings;
 use engine::manifest::Manifest;
 use engine::publish::path_key;
@@ -71,7 +74,12 @@ pub(super) struct Built {
     offers: Arc<PathHints>,
     /// What the hints need a look for.
     wanted: Arc<Wanted>,
+    asks: Arc<Asks>,
 }
+
+/// The set id and game slot of each path an export has to have an answer about, and the key its set runs under. Not one
+/// the user marked as intended, nor one no scan speaks of, which asks nothing whatever is on disk.
+type Asks = BTreeMap<(String, u8), String>;
 
 fn built(m: &AppModel) -> Built {
     let inner = super::bottom::problems_inner(m);
@@ -91,11 +99,16 @@ pub fn path_hints(m: &AppModel) -> Arc<PathHints> {
     built(m).hints
 }
 
-/// A look is out, so nobody knows yet whether a slot path needs an answer.
-pub(super) fn looking(m: &AppModel) -> bool {
-    let hints = path_hints(m);
-    let mut all = hints.values().flat_map(BTreeMap::values);
-    all.any(|h| h.state == PathState::Looking)
+/// Why an export waits for `answers_due`.
+pub(crate) const LOOKING: &str = "Looking for the files of the slot paths";
+
+/// Note RL11: an export of `scope` (`None`: the whole project) has to wait for the look on disk, because one of its own
+/// slot paths needs an answer and there is none for the plan, the exports' record, the places and the paths as they are.
+pub(super) fn answers_due(m: &AppModel, scope: Option<&ExportScope>) -> bool {
+    let b = built(m);
+    !b.asks.is_empty()
+        && !m.slot_look.answers(m, &b.wanted)
+        && b.asks.values().any(|key| m.in_run_of(key, scope))
 }
 
 /// Whether **Use {path}** still means what `offer` said of slot `n` of `set` when its row was drawn: the slot has that
@@ -119,7 +132,8 @@ fn file_name(path: &str) -> &str {
 fn build(m: &AppModel) -> Built {
     let views = views(m);
     let (mut hints, mut offers) = (PathHints::new(), PathHints::new());
-    let mut wanted = Wanted::new();
+    let (mut wanted, mut asks) = (Wanted::new(), Asks::new());
+    let answered = |mark| m.sets_doc.as_ref().is_some_and(|d| d.is_intended(&mark));
     let mut texts = (views.iter())
         .flat_map(|v| v.linked.iter().map(move |(n, l)| (v, *n, l)))
         .filter(|(_, _, l)| l.item.is_none() && l.broken.is_none())
@@ -169,6 +183,9 @@ fn build(m: &AppModel) -> Built {
             }
             Supply::Other => continue,
         };
+        if scan.is_some() && writes_entry(m, v) && !answered(slot_path_mark(&v.id, n, &l.path)) {
+            asks.insert((v.id.clone(), n), m.run_key(v).into_owned());
+        }
         let found = m.slot_look.found.get(&norm).copied();
         wanted.insert((norm, folder));
         let state = match found {
@@ -185,6 +202,7 @@ fn build(m: &AppModel) -> Built {
         hints: Arc::new(hints),
         offers: Arc::new(offers),
         wanted: Arc::new(wanted),
+        asks: Arc::new(asks),
     }
 }
 
@@ -221,18 +239,55 @@ struct Places {
     mo2: MeshesSettings,
 }
 
+impl Places {
+    fn of(m: &AppModel) -> Self {
+        let scan = m.scan_db.clone().filter(|_| !m.scan_store_unsettled);
+        Places {
+            scan: scan.map(|db| (db, m.scan_stamp)),
+            roots: output_roots(m),
+            prefix: m.plan_prefix(),
+            mo2: m.settings.meshes.clone(),
+        }
+    }
+}
+
+/// What a look is asked, and all its answer counts for (Note RL11).
+#[derive(Clone, PartialEq)]
+struct Request {
+    wanted: Arc<Wanted>,
+    generation: u64,
+    exports: u64,
+    places: Places,
+}
+
+impl Request {
+    fn of(m: &AppModel, wanted: &Arc<Wanted>) -> Self {
+        Request {
+            wanted: wanted.clone(),
+            generation: m.generation,
+            exports: m.export.revision,
+            places: Places::of(m),
+        }
+    }
+}
+
 /// What is on disk at the slot paths the hints are about.
 #[derive(Default)]
 pub(super) struct SlotLook {
+    /// The last answer. The rows show it until the next one is there, so they don't flicker; whether it still counts is
+    /// `answers`.
     found: BTreeMap<String, Found>,
     /// Counts the changes of `found`: part of the hints' key.
     pub(super) rev: u64,
-    places: Option<Places>,
-    /// The paths, the plan and the export the last look was for.
-    asked: Option<(Arc<Wanted>, u64, u64)>,
-    /// The hints and the MO2 settings the last poll saw.
-    seen: Option<(Arc<Wanted>, MeshesSettings)>,
-    out: Option<Receiver<Answer>>,
+    /// What `found` answers.
+    answered: Option<Request>,
+    /// The hints, the MO2 settings, the plan and the export `answered` was last found to be for, so an unchanged frame
+    /// builds no `Request`. The rest of one is in the hints' key.
+    seen: Option<(Arc<Wanted>, MeshesSettings, u64, u64)>,
+    /// The one look that runs. It is never stopped, and one that hangs on a drive starts no second.
+    out: Option<(Request, Receiver<Answer>)>,
+    #[cfg(feature = "test-hooks")]
+    started: u64,
 }
 
 type Answer = BTreeMap<String, Found>;
@@ -241,68 +296,96 @@ impl SlotLook {
     pub(super) fn out(&self) -> bool {
         self.out.is_some()
     }
+
+    fn seen(&self, m: &AppModel, wanted: &Arc<Wanted>) -> bool {
+        self.seen.as_ref().is_some_and(|(w, mo2, plan, exports)| {
+            Arc::ptr_eq(w, wanted)
+                && (*plan, *exports) == (m.generation, m.export.revision)
+                && *mo2 == m.settings.meshes
+        })
+    }
+
+    /// `found` is the answer to what the model would ask now.
+    fn answers(&self, m: &AppModel, wanted: &Arc<Wanted>) -> bool {
+        let now = |a: &Request| *a == Request::of(m, wanted);
+        self.seen(m, wanted) || self.answered.as_ref().is_some_and(now)
+    }
 }
 
 impl AppModel {
     /// Takes in what a look found, and starts the next one after a change of the paths, the plan, the scan, the export or
-    /// the MO2 instance. What the last one found stands until then, unless the places changed. True when a row may have.
+    /// the MO2 instance. An answer to anything but the present request is dropped. True when a row or a gate may have
+    /// changed.
     pub(super) fn poll_slot_look(&mut self) -> bool {
-        let mut changed = false;
-        if let Some(rx) = &self.slot_look.out {
-            let answer = match rx.try_recv() {
-                Err(TryRecvError::Empty) => None,
-                Ok(answer) => Some(answer),
-                Err(TryRecvError::Disconnected) => {
-                    let asked = self.slot_look.asked.iter().flat_map(|(w, ..)| w.iter());
-                    let unsure = asked.map(|(norm, _)| (norm.clone(), Found::Unsure));
-                    Some(unsure.collect())
-                }
+        if self.root.is_none() {
+            // A folder that was closed has no paths; what still runs for it is let go.
+            let rev = self.slot_look.rev + u64::from(self.slot_look.answered.is_some());
+            self.slot_look = SlotLook {
+                rev,
+                ..Default::default()
             };
-            if let Some(found) = answer {
-                let x = &mut self.slot_look;
-                (x.found, x.out) = (found, None);
-                x.rev += 1;
-                changed = true;
-            }
+            return false;
         }
         // The plan that lands and the export that ends ask again.
-        if self.root.is_none() || self.full_plan_pending() || self.export.running.is_some() {
-            return changed;
+        if self.full_plan_pending() || self.export.running.is_some() {
+            return false;
         }
         let wanted = built(self).wanted;
-        let mo2 = &self.settings.meshes;
-        let same = |(w, s): &(Arc<Wanted>, MeshesSettings)| Arc::ptr_eq(w, &wanted) && s == mo2;
-        if self.slot_look.seen.as_ref().is_some_and(same) {
-            return changed;
+        if self.slot_look.out.is_none() && self.slot_look.seen(self, &wanted) {
+            return false;
         }
-        self.slot_look.seen = Some((wanted.clone(), mo2.clone()));
-        let scan = self.scan_db.clone().filter(|_| !self.scan_store_unsettled);
-        let places = Places {
-            scan: scan.map(|db| (db, self.scan_stamp)),
-            roots: output_roots(self),
-            prefix: self.plan_prefix(),
-            mo2: mo2.clone(),
-        };
-        let asked = (wanted, self.generation, self.export.revision);
+        #[cfg(feature = "test-hooks")]
+        if self.slot_look.out.is_some() && self.hold_slot_look {
+            return false;
+        }
+        let now = Request::of(self, &wanted);
+        let mut changed = false;
         let x = &mut self.slot_look;
-        let moved = x.places.as_ref() != Some(&places);
-        if !moved && x.asked.as_ref() == Some(&asked) {
+        if (x.answered.take_if(|a| a.places != now.places)).is_some() && !x.found.is_empty() {
+            x.found.clear();
+            x.rev += 1;
+            changed = true;
+        }
+        if let Some((asked, rx)) = &x.out {
+            let found = match rx.try_recv() {
+                Err(TryRecvError::Empty) => return changed,
+                Ok(found) => found,
+                Err(TryRecvError::Disconnected) => {
+                    let unsure = |(norm, _): &(String, _)| (norm.clone(), Found::Unsure);
+                    asked.wanted.iter().map(unsure).collect()
+                }
+            };
+            let counts = *asked == now;
+            x.out = None;
+            changed = true;
+            if counts {
+                x.rev += u64::from(x.found != found);
+                (x.found, x.answered) = (found, Some(now.clone()));
+            }
+        }
+        if x.answered.as_ref() != Some(&now) && !wanted.is_empty() {
+            let (tx, rx) = channel();
+            let asked = now.clone();
+            std::thread::spawn(move || tx.send(asked.places.look(&asked.wanted)));
+            x.out = Some((now, rx));
+            #[cfg(feature = "test-hooks")]
+            {
+                x.started += 1;
+            }
             return changed;
         }
-        if moved || asked.0.is_empty() {
-            changed |= !x.found.is_empty();
-            x.rev += u64::from(!x.found.is_empty());
-            x.found.clear();
-        }
-        x.out = None;
-        if !asked.0.is_empty() {
-            let (tx, rx) = channel();
-            let (at, wanted) = (places.clone(), asked.0.clone());
-            std::thread::spawn(move || tx.send(at.look(&wanted)));
-            x.out = Some(rx);
-        }
-        (x.places, x.asked) = (Some(places), Some(asked));
+        x.answered = Some(now);
+        // The hints of this answer, or the frame would compare a whole `Request` for each of its gates.
+        let wanted = built(self).wanted;
+        let mo2 = self.settings.meshes.clone();
+        self.slot_look.seen = Some((wanted, mo2, self.generation, self.export.revision));
         changed
+    }
+
+    /// Tests: how many looks on disk were started.
+    #[cfg(feature = "test-hooks")]
+    pub fn slot_looks(&self) -> u64 {
+        self.slot_look.started
     }
 }
 

@@ -1,11 +1,13 @@
 //! Note RG: a slot path that names one of the project's own files follows that file, wherever it is written.
+use crate::not_written::{is_dds, read, tick_all, FOREIGN};
+use crate::overwrite_early::{hold, until};
 use crate::slot_links::{block_texts, cape_project, settle};
 use crate::support::*;
 use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use engine::shader::Shader;
-use sdc_gui::model::bottom::{flagged, kind, problems, At, BottomTab, Problem};
+use sdc_gui::model::bottom::{flagged, kind, problems, At, BottomTab, Level, Problem};
 use sdc_gui::model::bulk::MenuAction;
 use sdc_gui::model::cs_pbr::Statics;
 use sdc_gui::model::pbr_export::{export_asks, json_entries};
@@ -1753,6 +1755,167 @@ fn a_folder_that_cannot_be_read_leaves_the_path_unchecked() {
     settle(&mut m);
     assert_eq!((asked_rows(&m).len(), says(&m)), (0, vec![unchecked()]));
     assert!(m.review_gate().is_ok(), "{:?}", m.review_gate());
+}
+
+/// Why an export waits while the look on disk is out.
+const LOOKING: &str = "Looking for the files of the slot paths";
+
+/// `eye` with `WRONG` typed in slot 8 of STEEL, a scan that knows no such file, and one put into a scanned mod since:
+/// the look finds it, so there is no row. Returns that file, and the folder of the mod, which is outside the project.
+fn found_since(dir: &Path) -> (AppModel, std::path::PathBuf, tempfile::TempDir) {
+    let mut m = eye(dir);
+    let mods = tempfile::tempdir().unwrap();
+    let listed = mods.path().join("Listed");
+    let file = listed.join(WRONG.replace('\\', "/"));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"theirs").unwrap();
+    type_path(&mut m, STEEL, 8, WRONG);
+    store_scan(&mut m, dir, true, &[("textures/x.dds", &listed, false)]);
+    assert_eq!(asked_rows(&m), [""; 0], "premise: another mod has it");
+    (m, file, mods)
+}
+
+/// The full plan lands, and nothing after it.
+fn plan_lands(m: &mut AppModel) {
+    until(m, "the plan", |m| !m.full_plan_pending());
+}
+
+/// Note RL11: an export clicked while a plan runs waits for the look after that plan too, and goes by what that one
+/// finds: a file taken away since the last look is asked about, and one still there lets the export run by itself.
+#[test]
+fn a_queued_export_goes_by_the_look_after_its_plan() {
+    for (gone, header) in [(true, true), (true, false), (false, true), (false, false)] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, file, _mods) = found_since(d.path());
+        m.set_export_without_review(true);
+        settle(&mut m);
+        for p in problems(&m).iter().filter(|p| p.level == Level::Warning) {
+            m.mark_intended(p.mark.clone().unwrap(), true, "the row");
+        }
+        settle(&mut m);
+        assert!(m.header_answer().now, "premise: {:?}", m.review_gate());
+        if gone {
+            std::fs::remove_file(&file).unwrap();
+        }
+        m.hold_slot_look = true;
+        m.replan();
+        if header {
+            m.header_export_clicked();
+        } else {
+            m.export_clicked();
+        }
+        plan_lands(&mut m);
+        for _ in 0..20 {
+            m.poll();
+        }
+        assert!(m.export_queued() && m.busy(), "it waits for the look");
+        assert!(m.review.is_none() && m.export.running.is_none());
+        assert!(m.header_answer().now, "the button keeps its last answer");
+        assert_eq!(m.review_gate(), Err(LOOKING.into()));
+        m.hold_slot_look = false;
+        settle(&mut m);
+        let said: Vec<_> = m.messages.entries().map(|e| e.text.clone()).collect();
+        let why = format!("{header} {said:?} {:?}", m.review_gate());
+        assert_eq!(m.review.is_some(), gone, "{why}");
+        assert_eq!(m.export.summary.is_some(), !gone, "{why}");
+        assert_eq!(asked_rows(&m).len(), usize::from(gone));
+    }
+}
+
+/// Note RL11: an Overwrite chosen while an export runs starts by itself, and waits for the look after that export.
+#[test]
+fn an_early_overwrite_goes_by_the_look_after_its_export() {
+    for gone in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, file, _mods) = found_since(d.path());
+        export(&mut m);
+        let out = |m: &AppModel, key: String| {
+            let job = m.item(&key).unwrap().job.as_ref().unwrap();
+            job.output.clone()
+        };
+        let foreign = out(&m, format!("{PLATE}.png"));
+        let held = hold(&out(&m, format!("{PLATE}_n.png")));
+        std::fs::write(&foreign, FOREIGN).unwrap();
+        flat_png(
+            &d.path().join("textures/armor"),
+            "plate_n.png",
+            [90, 90, 255],
+        );
+        m.replan();
+        settle(&mut m);
+        export_through(&mut m);
+        until(&mut m, "the file is listed", |m| {
+            !m.export.not_written.is_empty()
+        });
+        tick_all(&mut m);
+        m.overwrite_not_written().unwrap();
+        if gone {
+            std::fs::remove_file(&file).unwrap();
+        }
+        drop(held);
+        settle(&mut m);
+        let said: Vec<_> = m.messages.entries().map(|e| e.text.clone()).collect();
+        assert_eq!(m.review.is_some(), gone, "{said:#?} {:?}", says(&m));
+        assert_eq!(is_dds(&foreign), !gone);
+        assert_eq!(read(&foreign) == FOREIGN, gone, "kept until it is answered");
+        assert_eq!(asked_rows(&m).len(), usize::from(gone));
+    }
+}
+
+/// Note RL11: the look for a path of STEEL holds up an export of STEEL and one of the whole project, and none of PLATE.
+#[test]
+fn a_look_holds_up_only_the_sets_it_is_for() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    store_scan(&mut m, d.path(), true, &[]);
+    m.hold_slot_look = true;
+    m.set_slot_command(STEEL, 8, SlotCommand::Path(WRONG.into()))
+        .unwrap();
+    until(&mut m, "the look starts", |m| m.slot_looks() > 0);
+    plan_lands(&mut m);
+    let looking = Err(LOOKING.to_string());
+    m.open_review();
+    assert_eq!(m.review_gate(), looking, "the whole project");
+    m.close_review();
+    for (set, waits) in [(PLATE, false), (STEEL, true)] {
+        let key = view(&m, set).key;
+        m.export_sets([key].into(), "Export set".into());
+        assert!(m.review.is_some());
+        assert_eq!(m.review_gate() == looking, waits, "{set}");
+        assert_eq!(m.review_gate().is_ok(), !waits, "{set}");
+        m.close_review();
+        m.poll();
+    }
+    m.hold_slot_look = false;
+    settle(&mut m);
+    assert_eq!(asked_rows(&m).len(), 1);
+}
+
+/// Note RL11: a look that hangs on a drive starts no second one, whatever is planned meanwhile. Its answer is to an older
+/// plan, so it is dropped, and one look more is made for the newest.
+#[test]
+fn one_look_runs_at_a_time_and_an_old_answer_is_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, file, _mods) = found_since(d.path());
+    let before = m.slot_looks();
+    m.hold_slot_look = true;
+    m.replan();
+    until(&mut m, "the look starts", |m| m.slot_looks() > before);
+    // Long enough for the look to have found the file.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::fs::remove_file(&file).unwrap();
+    for _ in 0..3 {
+        m.replan();
+        plan_lands(&mut m);
+        m.poll();
+    }
+    assert_eq!(m.slot_looks(), before + 1, "one at a time");
+    m.hold_slot_look = false;
+    m.poll();
+    assert_eq!(m.review_gate(), Err(LOOKING.into()), "the old answer");
+    settle(&mut m);
+    assert_eq!(m.slot_looks(), before + 2);
+    assert_eq!(asked_rows(&m).len(), 1);
 }
 
 /// The export waits only for a set whose PGPatcher entry it writes: not for one outside the export's sets, and not for

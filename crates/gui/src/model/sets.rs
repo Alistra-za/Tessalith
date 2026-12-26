@@ -3790,12 +3790,21 @@ impl AppModel {
     /// scope, true only for its sets; otherwise false for an excluded group's sets. Every gate and count that reads a
     /// texture's questions or files asks this.
     pub fn in_run(&self, set_key: &str) -> bool {
+        self.in_run_of(set_key, self.export_scope())
+    }
+
+    /// `in_run` for a run of `scope` (`None`: the whole project), whatever scope is set.
+    pub(super) fn in_run_of(
+        &self,
+        set_key: &str,
+        scope: Option<&super::export_scope::ExportScope>,
+    ) -> bool {
         #[cfg(feature = "test-hooks")]
         super::hot(super::Hot::RunAsks);
         if self.no_set_sets().contains(set_key) {
             return false;
         }
-        match self.export_scope() {
+        match scope {
             Some(s) => s.keys.contains(set_key),
             None => !self.excluded_sets().contains(set_key),
         }
