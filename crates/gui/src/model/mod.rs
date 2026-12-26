@@ -2998,7 +2998,14 @@ impl AppModel {
                 // landed here yet may not be: it is dropped, and that full plan lands behind it.
                 let landed = |k: &String| self.sets.iter().any(|s| &s.key == k);
                 let keys: BTreeSet<&String> = view.sets.iter().map(|s| &s.key).collect();
-                if scope.iter().all(|k| keys.contains(k)) && keys.iter().all(|k| landed(k)) {
+                // An item that stands for a job of another set too: the partial has the one of its own sets alone.
+                let shared = self.items.iter().any(|i| {
+                    !i.other_sources.is_empty() && view.items.iter().any(|new| new.key == i.key)
+                });
+                if scope.iter().all(|k| keys.contains(k))
+                    && keys.iter().all(|k| landed(k))
+                    && !shared
+                {
                     self.applied_seq = seq;
                     self.apply_partial(view, &scope);
                 }
