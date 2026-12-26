@@ -265,6 +265,32 @@ fn broken_shapes_are_told_and_nothing_else_is_lost() {
 
 /// The mesh's bounds are in its block, and its T body turns them by half a turn and moves them. The hull's plain body has
 /// a translation too, which doesn't count: `dump` shows both.
+/// A list can name one shape many times, and a file is read whenever it is opened.
+#[test]
+fn a_shape_that_is_slow_to_read_counts_as_more() {
+    let hull = |planes: u32| {
+        let w = W::default().u32(1).f(0.05).raw(&[0; 24]).u32(2);
+        let mut w = w.fs(&[1.0; 4]).fs(&[-1.0; 4]).u32(planes);
+        for i in 0..planes {
+            let (s, c) = (i as f32).sin_cos();
+            w = w.fs(&[s, c, 0.0, -1.0]);
+        }
+        ("bhkConvexVerticesShape", w)
+    };
+    let b = one(vec![list(&[4; 90_000]), hull(1000)]);
+    assert!((1..=8).contains(&b.solids.len()), "{}", b.solids.len());
+    assert_eq!(b.left_out, ["shapes past the limit of one file"]);
+    let b = one(vec![hull(1025)]);
+    assert_eq!(
+        (b.solids.len(), &b.left_out[..]),
+        (0, &["a hull of 1025 planes".to_string()][..])
+    );
+    let [shape, (kind, data)] = <[_; 2]>::try_from(mesh(2, 0, 0)).ok().unwrap();
+    let data = (kind, data.raw(&[0; 1 << 20]));
+    let b = one(vec![list(&[5; 90_000]), data, shape]);
+    assert!((2..=140).contains(&b.solids.len()), "{}", b.solids.len());
+}
+
 #[test]
 fn a_real_file() {
     let all = bodies(&fixture());

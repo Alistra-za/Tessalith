@@ -595,15 +595,13 @@ pub fn add(b: &[u8], p: &Plan) -> Result<Changed, Refused> {
         added,
         notes: vec![],
     };
-    let mut now_at = p.node;
     if let Some(old) = old {
         let cut = remove(&out.bytes, old.object as u32)?;
         let shift = |i: u32| i - cut.removed.iter().filter(|r| r.0 < i).count() as u32;
         out.added.iter_mut().for_each(|a| a.0 = shift(a.0));
-        now_at = shift(p.node);
         (out.bytes, out.removed) = (cut.bytes, cut.removed);
     }
-    flags((&h, b), &mut out, (now_at, p.for_use), &mut notes)?;
+    flags((&h, b), &mut out, (p.node, p.for_use), &mut notes)?;
     out.notes = notes;
     Ok(out)
 }
@@ -665,11 +663,17 @@ fn counted(h: &Header, b: &[u8]) -> Counted {
 fn flags(
     old: (&Header, &[u8]),
     out: &mut Changed,
+    // The node by its old number.
     (node, u): (u32, Use),
     notes: &mut Vec<Note>,
 ) -> Result<(), Refused> {
     let h = Header::parse(&out.bytes)?;
     let (was, now) = (counted(old.0, old.1), counted(&h, &out.bytes));
+    let at_root = old
+        .0
+        .roots(old.1)?
+        .first()
+        .is_none_or(|r| *r as u32 == node);
     let root = h.roots(&out.bytes)?.first().copied().unwrap_or(0) as u32;
     let all = all_links(&h, &out.bytes, false)?;
     let list = all.get(root as usize).ok_or(Refused::NoBlock(root))?;
@@ -697,7 +701,7 @@ fn flags(
         let before = if bsx.is_some() { was.objects } else { 0 };
         match (before, now.objects) {
             (a, b) if a == b => {}
-            (_, 1) => v |= ARTICULATED | if node == root { 0 } else { COMPLEX },
+            (_, 1) => v |= ARTICULATED | if at_root { 0 } else { COMPLEX },
             (_, _) => {
                 v |= COMPLEX;
                 if before == 1 && !now.constraint {

@@ -154,6 +154,44 @@ fn it_is_drawn_over_the_model_and_faintly_behind_it() {
     }
 }
 
+/// Seen aslant, a part of a surface has other depths than the whole.
+#[test]
+fn a_box_in_the_surface_of_the_model_is_seen_whole() {
+    let part = [[-0.83, 0.0, -0.61], [0.71, 0.0, -0.77], [0.13, 0.0, 0.87]];
+    let b = body(Kind::Fixed, vec![part], common::IDENT);
+    let mut r = loaded(vec![wall()], vec![b.clone()], true);
+    let mut s = scene(true);
+    s.camera = Camera::Orbit {
+        target: [0.0; 3],
+        yaw: 1.1,
+        pitch: 0.4,
+        distance: 3.0,
+    };
+    let seen = |r: &mut Renderer| {
+        let on = shot(r, &s);
+        let off = shot(
+            r,
+            &Scene {
+                collision: false,
+                ..s.clone()
+            },
+        );
+        let strong = |x: &u32| {
+            let (a, b) = (at(&on, x % SIZE, x / SIZE), at(&off, x % SIZE, x / SIZE));
+            (0..3).any(|k| (a[k] - b[k]).abs() > 30)
+        };
+        (0..SIZE * SIZE).filter(strong).count()
+    };
+    let within = seen(&mut r);
+    let mut near = b;
+    near.world[1][3] = -0.01;
+    let front = seen(&mut loaded(vec![wall()], vec![near], true));
+    assert!(
+        front > 100 && within.abs_diff(front) * 20 < front,
+        "{within} {front}"
+    );
+}
+
 #[test]
 fn switched_off_it_changes_nothing() {
     let b = body(Kind::Physics, patch(-1.0, 1.0), common::IDENT);

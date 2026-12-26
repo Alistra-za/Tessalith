@@ -8,6 +8,7 @@ use nif::collision::{read, Body, Kind, UNIT};
 use nif::graph::{place, read_graph, Mat3x4};
 use nif::header::Header;
 use nif::schema::{leaves, links};
+use nif::write::NifDoc;
 use std::collections::BTreeMap;
 
 const HULL: Fit = Fit::Hull { corners: 32 };
@@ -341,6 +342,13 @@ fn mass_and_inertia() {
     let body = of(&c, "bhkRigidBody");
     near(three(&c.bytes, body, "Center"), [4.0, 0.0, -1.0]);
     near(tensor(&c.bytes, body), [0.965, 9.065, 9.54]);
+    let small = cuboid([0.25; 3], &STILL);
+    let c = mass(plan(0, Use::Clutter, &[(Fit::Box, &s), (Fit::Box, &small)]));
+    let body = of(&c, "bhkRigidBody");
+    near(
+        three(&c.bytes, body, "Center"),
+        [3.0 * 8.0 / 9.0, 0.0, -8.0 / 9.0],
+    );
     for m in [0.0, -1.0, f32::NAN] {
         let p = plan(0, Use::Clutter, &[(Fit::Box, &s)]);
         assert!(add(&scene(None), &Plan { mass: Some(m), ..p }).is_err());
@@ -507,6 +515,14 @@ fn what_sticks_out_and_what_is_too_thin_is_told() {
     assert_eq!(told(&c)[0], "Crate:0: a box of 140.0 x 70.0 x 0.7 (the thinnest side a box can have is 0.7), in game units");
     let e = why(add(&scene(None), &plan(0, Use::Static, &[(HULL, &s)])));
     assert!(e.starts_with("Crate:0 is flat"), "{e}");
+    let s = cuboid([1.0, 0.5, 0.00004], &STILL);
+    let e = why(add(&scene(None), &plan(0, Use::Static, &[(HULL, &s)])));
+    assert!(e.starts_with("Crate:0 is flat"), "{e}");
+    // The radius rounds the edges, so it stays small on something big.
+    let s = cuboid([5.0; 3], &STILL);
+    let c = made(&scene(None), &plan(0, Use::Static, &[(HULL, &s)]));
+    let r = number(&c.bytes, of(&c, "bhkConvexVerticesShape"), "Radius");
+    assert!(r > 0.0 && r <= 0.05, "{r}");
 }
 
 #[test]
@@ -620,6 +636,11 @@ fn bsx_follows_the_count() {
     // A constraint keeps Articulated; the fixture has two objects already.
     let real = fixture("TestNifFile_Furniture_Col_SE.nif");
     assert_eq!(bsx(&with(&real, 0, Use::Clutter)), 202);
+    let one = with(&scene(Some(130)), 0, Use::Static).bytes;
+    let mut one = NifDoc::open(&one).unwrap();
+    let w = W::default().u32(2).i32(-1).i32(-1).u32(1).fs(&[0.0; 8]);
+    one.append(b"bhkBallAndSocketConstraint", w.0).unwrap();
+    assert_eq!(bsx(&with(&one.bytes(), 1, Use::Animated)), 138);
 }
 
 /// A file whose only object is that of `kind`, with a body, or a phantom.
@@ -675,6 +696,16 @@ fn a_constraint_a_phantom_and_a_blend_object_stop_it() {
         let e = why(change_use(b, node, Use::Static, None));
         assert!(e.contains(names), "{e}");
     }
+    // Two objects with one body.
+    let two = owned("bhkCollisionObject", "bhkRigidBody", &[]);
+    let mut two = NifDoc::open(&two).unwrap();
+    let object = W::default().i32(5).u16(129).i32(2).0;
+    two.append(b"bhkCollisionObject", object).unwrap();
+    let e = why(add(&two.bytes(), &p(0)));
+    assert!(
+        e.starts_with("block 6, a bhkCollisionObject, belongs"),
+        "{e}"
+    );
     // In a file with a skeleton's object only Havok is touched.
     let c = made(&blend, &p(5));
     assert_eq!((bsx(&c), c.notes.len()), (2, 1));

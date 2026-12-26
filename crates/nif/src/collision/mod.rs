@@ -49,9 +49,12 @@ pub struct Body {
     pub left_out: Vec<String>,
 }
 
-/// Shapes looked at and triangles made for one file at most: a list can name one shape many times.
+/// Shapes looked at and triangles made for one file at most: a list can name one shape many times. What costs more to
+/// read than its triangles tell counts as more of them.
 const MOST_SHAPES: usize = 100_000;
 const MOST_TRIANGLES: usize = 4_000_000;
+/// Of one hull.
+const MOST_PLANES: usize = 1024;
 /// Vanilla has four: a list, a transform, a MOPP and its mesh.
 const DEEPEST: usize = 16;
 
@@ -217,6 +220,7 @@ impl<'a> Reader<'a> {
                 let data = self
                     .raw(data)
                     .filter(|_| self.h.kind(data) == b"bhkCompressedMeshShapeData")?;
+                self.triangles += data.0.len() / 16;
                 let mut by: BTreeMap<u32, Vec<Triangle>> = BTreeMap::new();
                 for t in mesh::triangles(data.0).ok()? {
                     by.entry(t.material).or_default().push(t.corners);
@@ -248,6 +252,13 @@ impl<'a> Reader<'a> {
                 let corners = four(36, n)?;
                 let end = 36 + 16 * n;
                 let planes = four(end + 4, d.u32(end)? as usize)?;
+                // Each is cut by all others.
+                self.triangles += planes.len().pow(2) / 2;
+                if planes.len() > MOST_PLANES {
+                    let n = planes.len();
+                    out.left_out.push(format!("a hull of {n} planes"));
+                    return Some(());
+                }
                 let corners: Vec<_> = corners.iter().map(|c| [c[0], c[1], c[2]]).collect();
                 let t = fit::surface(&corners, &planes, r);
                 if t.is_empty() {

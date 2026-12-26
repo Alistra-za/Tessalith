@@ -8,6 +8,7 @@ use builder::scenes;
 use engine::api::CancelToken;
 use engine::dds::{dds_bytes, DdsDesc, Format, ResolvedHeader};
 use mo2::{bsa, instance_fixture, put};
+use sdc_gui::nif_cmd::npz;
 use sdc_gui::nif_cmd::rows::*;
 use sdc_gui::nif_cmd::{
     collision, render, set, CollisionRequest, Lookup, RenderRequest, SetRequest, WriteTo,
@@ -762,12 +763,13 @@ fn a_hidden_node_isnt_drawn() {
 }
 
 /// Gives a node of `file` a shape of wood, in place.
-fn solid(file: &Path, node: &str, for_use: &str, shape: (&str, &str)) {
+fn solid(file: &Path, node: &str, for_use: &str, shape: (&str, &str), from: Option<PathBuf>) {
     let req = CollisionRequest {
         node: node.into(),
         for_use: for_use.into(),
         shapes: vec![(shape.0.into(), shape.1.into())],
         materials: vec!["WOOD".into()],
+        from,
         ..CollisionRequest::default()
     };
     let out = tempfile::tempdir().unwrap();
@@ -784,8 +786,8 @@ fn solid(file: &Path, node: &str, for_use: &str, shape: (&str, &str)) {
 /// The door with a box around its leaf on the node that turns, and one around the post on the root.
 fn solid_doors(leaf: &str) -> (tempfile::TempDir, PathBuf) {
     let (d, file) = doors(&["Open"], false);
-    solid(&file, "Door", leaf, ("box", "Leaf"));
-    solid(&file, "Root", "static", ("box", "Post"));
+    solid(&file, "Door", leaf, ("box", "Leaf"), None);
+    solid(&file, "Root", "static", ("box", "Post"), None);
     (d, file)
 }
 
@@ -844,10 +846,18 @@ fn collision_is_drawn_over_the_model_or_alone() {
     assert!(bare.0 != over.0 && over.0 != only.0 && bare.0 != only.0);
     assert_eq!(bare.1, Vec::<String>::new());
 
-    // The frame holds a body that reaches past the model.
+    // The frame holds a body that reaches far past the model.
     put(d.path(), "meshes/one/door.nif", &scenes::door(&[], false));
     let one = d.path().join("meshes/one/door.nif");
-    solid(&one, "Root", "static", ("sphere", "all"));
+    let corner = |i: usize| [0, 1, 2].map(|a| if i >> a & 1 == 1 { 40.0 } else { -40.0 });
+    let big = npz::Array {
+        name: "Big_v".into(),
+        shape: vec![8, 3],
+        data: npz::Data::F32((0..8).flat_map(corner).collect()),
+    };
+    let from = d.path().join("big.npz");
+    std::fs::write(&from, npz::write(&[big]).unwrap()).unwrap();
+    solid(&one, "Root", "static", ("box", "Big"), Some(from));
     let edge = |c: Option<&str>| {
         let req = RenderRequest {
             collision: c.map(String::from),
@@ -858,12 +868,11 @@ fn collision_is_drawn_over_the_model_or_alone() {
         let (w, h) = image.dimensions();
         let rim = |x: u32, y: u32| x == 0 || y == 0 || x == w - 1 || y == h - 1;
         let blue = |p: &image::Rgb<u8>| i32::from(p.0[2]) > i32::from(p.0[0]) + 30;
-        image
-            .enumerate_pixels()
-            .filter(|(x, y, p)| rim(*x, *y) && blue(p))
-            .count()
+        let all = image.enumerate_pixels().filter(|(_, _, p)| blue(p));
+        let all: Vec<bool> = all.map(|(x, y, _)| rim(x, y)).collect();
+        (all.len() > 500, all.contains(&true))
     };
-    assert_eq!((edge(Some("over")), edge(Some("only"))), (0, 0));
+    assert_eq!([edge(Some("over")), edge(Some("only"))], [(true, false); 2]);
 }
 
 #[test]

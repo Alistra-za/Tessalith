@@ -18044,6 +18044,48 @@ fn an_open_choice_blocks_both_nif_routes() {
     assert_eq!(h.state().model.review_gate(), Err(PICK_TARGET.into()));
 }
 
+/// The project file may name the export folder, so no NIF goes anywhere else while it can't be read.
+#[test]
+fn a_broken_project_file_holds_back_the_nif() {
+    let (_t, _d, mut h) = user_config_app("", false);
+    let (_, out_path, _) = nif_out(&h);
+    let file = h
+        .state()
+        .model
+        .sets_doc
+        .as_ref()
+        .unwrap()
+        .path()
+        .to_path_buf();
+    let good = std::fs::read(&file).ok();
+    let reload = |h: &mut AppH| {
+        h.state_mut().model.reload_documents();
+        support::idle(&mut h.state_mut().model);
+        h.run_steps(4);
+    };
+    std::fs::write(&file, "[[sets]\nbroken").unwrap();
+    reload(&mut h);
+    let why = h.state().meshes.quick_export_block().expect("held");
+    assert!(
+        why.starts_with("sdc-project.toml can't be used:") && why.contains("at line 1"),
+        "{why}"
+    );
+    h.state_mut().meshes.request_quick_export();
+    h.run_steps(6);
+    assert!(!out_path.exists());
+
+    match good {
+        Some(b) => std::fs::write(&file, b).unwrap(),
+        None => std::fs::remove_file(&file).unwrap(),
+    }
+    reload(&mut h);
+    assert_eq!(h.state().meshes.quick_export_block(), None);
+    h.state_mut().meshes.request_quick_export();
+    h.run_steps(6);
+    support::idle(&mut h.state_mut().model);
+    assert!(out_path.exists());
+}
+
 /// The file changed after the plan, so nothing on screen knows. Catches a NIF written because the last plan was clean,
 /// and an Overwrite answer that outlives the refusal.
 #[test]
