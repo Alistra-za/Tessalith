@@ -233,13 +233,17 @@ type Said = io::Result<FromProgram>;
 
 /// What the thread that keeps the rules is told by the two that hold the pipes.
 enum Heard {
-    Said(Said),
+    /// With when it was read.
+    Said(Said, Instant),
     /// The program closed its stdout, or said what can't be read.
     End,
+    /// The token was set before the first byte of the request, so none was written.
+    NotAsked,
     /// The request, or the cancel, could not be written.
     NotSent {
         cancel: bool,
         why: io::Error,
+        at: Instant,
     },
 }
 
@@ -288,15 +292,16 @@ fn listen(from: impl Read, to: &Sender<Heard>) {
     // The result can be a long line, so no line has a limit.
     while let Some(said) = read_frame(&mut from, None).transpose() {
         let last = said.is_err();
-        if to.send(Heard::Said(said)).is_err() || last {
+        if to.send(Heard::Said(said, Instant::now())).is_err() || last {
             break;
         }
     }
     let _ = to.send(Heard::End);
 }
 
-/// Writes the request, then one cancel when the token is set, and keeps `to` open until `over` is closed. A failed write
-/// closes `to`, because the program could wait for the rest of the line, and is `told`.
+/// Writes the request, then one cancel when the token is set, and keeps `to` open until `over` is closed. With the token
+/// set before it writes nothing. A failed write closes `to`, because the program could wait for the rest of the line. Both
+/// are `told`.
 fn control(
     mut to: impl Write,
     request: &[u8],
@@ -304,12 +309,17 @@ fn control(
     over: &Receiver<()>,
     told: &Sender<Heard>,
 ) {
-    let not_sent = |cancel, why| {
-        let _ = told.send(Heard::NotSent { cancel, why });
-    };
-    if let Err(why) = to.write_all(request).and_then(|()| to.flush()) {
+    let not_sent = |to, cancel, why| {
+        let at = Instant::now();
         drop(to);
-        return not_sent(false, why);
+        let _ = told.send(Heard::NotSent { cancel, why, at });
+    };
+    if cancel.is_cancelled() {
+        let _ = told.send(Heard::NotAsked);
+        return;
+    }
+    if let Err(why) = to.write_all(request).and_then(|()| to.flush()) {
+        return not_sent(to, false, why);
     }
     // Before the first wait: a cancel that came with the request is sent, however fast the program is.
     while !cancel.is_cancelled() {
@@ -318,8 +328,7 @@ fn control(
         }
     }
     if let Err(why) = write_frame(&mut to, &ToProgram::Cancel) {
-        drop(to);
-        return not_sent(true, why);
+        return not_sent(to, true, why);
     }
     let _ = over.recv();
 }
@@ -354,50 +363,58 @@ fn talk(
         }
     };
     match first {
-        Heard::Said(Ok(FromProgram::Hello { protocol, version })) => {
+        Heard::Said(Ok(FromProgram::Hello { protocol, version }), _) => {
             if (protocol, version.as_str()) != (PROTOCOL, VERSION) {
                 return fail(format!(
                     "says it is version {version} with protocol {protocol}, and this sdc.exe is {VERSION} with {PROTOCOL}"
                 ));
             }
         }
-        Heard::Said(Err(e)) => return fail(format!("can't be understood: {e}")),
+        Heard::Said(Err(e), _) => return fail(format!("can't be understood: {e}")),
         Heard::End => return fail("ended before it said hello".into()),
         _ => return fail("did not say hello first".into()),
     }
-    if cancel.is_cancelled() {
-        return Err(HiddenError::Cancelled);
-    }
     greeted();
-    // When a cancel can't be written the program is most likely ending with its result, so it gets the time for that.
+    // When a cancel can't be written the program is most likely ending with its result, so it gets the time for that. It
+    // stays the last moment for all that follows.
     let mut unsent: Option<(Instant, io::Error)> = None;
-    let result = loop {
-        let left = unsent.as_ref().map_or(Duration::MAX, |(by, _)| left(*by));
-        match heard.recv_timeout(left) {
-            Ok(Heard::Said(Ok(FromProgram::Result(result)))) => break *result,
-            Ok(Heard::Said(Ok(FromProgram::Hello { .. }))) => {
+    let (result, until) = loop {
+        let by = unsent.as_ref().map(|(by, _)| *by);
+        let within = |until: Instant| by.map_or(until, |by| by.min(until));
+        let next = match heard.recv_timeout(by.map_or(Duration::MAX, left)) {
+            // It was read too late, however many messages waited before it.
+            Ok(Heard::Said(_, at)) if by.is_some_and(|by| at > by) => {
+                Err(RecvTimeoutError::Timeout)
+            }
+            next => next,
+        };
+        match next {
+            Ok(Heard::Said(Ok(FromProgram::Result(result)), at)) => {
+                break (*result, within(at + limits.end))
+            }
+            Ok(Heard::Said(Ok(FromProgram::Hello { .. }), _)) => {
                 return fail("said hello twice".into())
             }
-            Ok(Heard::Said(Ok(said))) => {
+            Ok(Heard::Said(Ok(said), _)) => {
                 let _ = pass.send(said);
             }
-            Ok(Heard::Said(Err(e))) => return fail(format!("can't be understood: {e}")),
-            Ok(Heard::NotSent { cancel: false, why }) => {
-                return fail(format!("can't be sent the request: {why}"))
-            }
-            Ok(Heard::NotSent { why, .. }) => unsent = Some((Instant::now() + limits.end, why)),
+            Ok(Heard::Said(Err(e), _)) => return fail(format!("can't be understood: {e}")),
+            Ok(Heard::NotAsked) => return Err(HiddenError::Cancelled),
+            Ok(Heard::NotSent {
+                cancel: false, why, ..
+            }) => return fail(format!("can't be sent the request: {why}")),
+            Ok(Heard::NotSent { why, at, .. }) => unsent = Some((at + limits.end, why)),
             Err(RecvTimeoutError::Timeout) => {
                 let why = unsent.map_or(String::new(), |(_, why)| why.to_string());
                 return fail(format!("can't be sent the cancel: {why}"));
             }
             Ok(Heard::End) | Err(RecvTimeoutError::Disconnected) => {
-                let code = ended(Instant::now() + limits.end);
+                let code = ended(within(Instant::now() + limits.end));
                 let code = code.map_or(String::new(), |code| format!(" (exit code {code})"));
                 return fail(format!("ended without a result{code}"));
             }
         }
     };
-    let until = Instant::now() + limits.end;
     let late = || {
         fail(format!(
             "gave a result and did not end within {} s, so it was ended",
@@ -408,9 +425,9 @@ fn talk(
         match heard.recv_timeout(left(until)) {
             Ok(Heard::End) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => return late(),
-            Ok(Heard::Said(_)) => return fail("said more after its result".into()),
+            Ok(Heard::Said(..)) => return fail("said more after its result".into()),
             // It has done its work and reads no more.
-            Ok(Heard::NotSent { .. }) => {}
+            Ok(Heard::NotSent { .. } | Heard::NotAsked) => {}
         }
     }
     match ended(until) {
@@ -580,7 +597,7 @@ pub mod tests {
     ) -> Result<CommandResult, HiddenError> {
         let (say, heard) = channel();
         for said in s.says {
-            say.send(Heard::Said(said)).unwrap();
+            say.send(Heard::Said(said, Instant::now())).unwrap();
         }
         // The sender lives until the end, as that of `control` does.
         if s.closes {
@@ -895,7 +912,24 @@ pub mod tests {
         }
     }
 
-    /// The program ended with its result before the thread came to look at the token.
+    /// Sets the token with the first byte.
+    struct Pressing {
+        to: PipeWriter,
+        cancel: CancelToken,
+    }
+
+    impl Write for Pressing {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.cancel.cancel();
+            self.to.write(b)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.to.flush()
+        }
+    }
+
+    /// The cancel comes while the request is written, and the program ended with its result before the thread came to look
+    /// at the token.
     #[test]
     fn a_cancel_follows_the_request_at_once() {
         let (running, over) = channel();
@@ -903,12 +937,143 @@ pub mod tests {
         let (told, heard) = channel();
         let (mut from, to) = io::pipe().unwrap();
         let cancel = CancelToken::default();
-        cancel.cancel();
+        let to = Pressing {
+            to,
+            cancel: cancel.clone(),
+        };
         control(to, b"the request\n", &cancel, &over, &told);
         let mut sent = String::new();
         from.read_to_string(&mut sent).unwrap();
         assert_eq!(sent, "the request\n\"cancel\"\n");
         assert!(heard.try_recv().is_err());
+    }
+
+    /// `talk` of a program that said hello and then `said`: how it ends, and until when its end was waited for.
+    fn heard(
+        said: Vec<Heard>,
+        end: Duration,
+    ) -> (Result<CommandResult, HiddenError>, Option<Instant>) {
+        let (say, heard) = channel();
+        let hello = Heard::Said(Ok(hello(PROTOCOL, VERSION)), Instant::now());
+        for h in std::iter::once(hello).chain(said) {
+            say.send(h).unwrap();
+        }
+        let limits = Limits { hello: LONG, end };
+        let mut waits = None;
+        let ended = |until| {
+            waits = Some(until);
+            Some(3)
+        };
+        let (pass, _passed) = channel();
+        let cancel = CancelToken::default();
+        let got = talk(&heard, &cancel, limits, || {}, ended, &pass);
+        (got, waits)
+    }
+
+    /// Every message waits in the queue when the talk comes to it. Catches a time that is taken there, a result that counts
+    /// though it was read behind the deadline, one that doesn't because it was looked at behind it, and a deadline that a
+    /// later one moves.
+    #[test]
+    fn the_clock_runs_from_when_it_happened() {
+        let now = Instant::now();
+        let failed = |at| {
+            let why = io::Error::other("no");
+            Heard::NotSent {
+                cancel: true,
+                why,
+                at,
+            }
+        };
+        let says = |m, at| Heard::Said(Ok(m), at);
+        let second = Duration::from_secs(1);
+
+        let (got, until) = heard(vec![says(result(), now), Heard::End], LONG);
+        assert_eq!((got.is_ok(), until), (true, Some(now + LONG)));
+
+        let late = vec![failed(now), says(result(), now + second), Heard::End];
+        let (got, until) = heard(late, LONG);
+        assert_eq!((got.is_ok(), until), (true, Some(now + LONG)));
+
+        let (got, until) = heard(vec![failed(now), Heard::End], LONG);
+        assert_eq!((got.is_err(), until), (true, Some(now + LONG)));
+
+        // No time at all: what was read by then counts.
+        let in_time = vec![failed(now), says(result(), now), Heard::End];
+        let (got, until) = heard(in_time, Duration::ZERO);
+        assert_eq!((got.is_ok(), until), (true, Some(now)));
+        for m in [progress(1), result()] {
+            let late = vec![
+                failed(now),
+                says(m, now + second),
+                says(result(), now + second),
+                Heard::End,
+            ];
+            let (got, until) = heard(late, Duration::ZERO);
+            let why = "tessalith.exe can't be sent the cancel: no";
+            assert_eq!(got.unwrap_err().to_string(), why);
+            assert_eq!(until, None);
+        }
+    }
+
+    /// The cancel comes behind the last look at the token before the thread that writes is there. Catches a request that is
+    /// sent under a set token, and a talk that waits for an answer to one that wasn't.
+    #[test]
+    fn a_cancel_before_the_first_byte_asks_nothing() {
+        watched(|| {
+            let (to, from, program) = stand_in(|mut stdin, mut stdout| {
+                write_frame(&mut stdout, &hello(PROTOCOL, VERSION)).unwrap();
+                assert_eq!(stdin.fill_buf().unwrap(), b"");
+            });
+            let cancel = CancelToken::default();
+            let pressed = cancel.clone();
+            let limits = Limits {
+                hello: LONG,
+                end: LONG,
+            };
+            let greeted = move || pressed.cancel();
+            let ended = |_| None;
+            let on = &mut |_| {};
+            let got = converse((to, from), export(), &cancel, limits, greeted, ended, on);
+            assert_eq!(got.unwrap_err().to_string(), CANCELLED);
+            program.join().unwrap();
+        });
+    }
+
+    /// The cancel can't be written, and the program closes its stdout later on without a result. Catches a wait for its end
+    /// that counts anew from there.
+    #[test]
+    fn a_failed_cancel_leaves_one_deadline() {
+        watched(|| {
+            let (closes, closed) = channel();
+            let (to, from, program) = stand_in(move |mut stdin, mut stdout| {
+                write_frame(&mut stdout, &hello(PROTOCOL, VERSION)).unwrap();
+                request(&mut stdin).unwrap();
+                write_frame(&mut stdout, &progress(0)).unwrap();
+                assert_eq!(stdin.fill_buf().unwrap(), b"");
+                closes.send(Instant::now()).unwrap();
+            });
+            let to = Failing {
+                to,
+                at: b"\"cancel",
+            };
+            let limits = Limits {
+                hello: LONG,
+                end: LONG,
+            };
+            let (say, waits) = channel();
+            let ended = move |until| {
+                say.send(until).unwrap();
+                None
+            };
+            let cancel = CancelToken::default();
+            let on = &mut |_| cancel.cancel();
+            let got = converse((to, from), export(), &cancel, limits, || {}, ended, on);
+            let why = "tessalith.exe ended without a result";
+            assert_eq!(got.unwrap_err().to_string(), why);
+            let closed: Instant = closed.recv().unwrap();
+            assert!(waits.recv().unwrap() <= closed + LONG);
+            program.join().unwrap();
+        });
     }
 
     fn export() -> Command {
