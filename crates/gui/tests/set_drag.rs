@@ -3338,3 +3338,77 @@ fn two_duplicates_in_a_row_write_two_outputs() {
     no_output_twice(&m, "b/bar", "a/bar_n.tga");
     no_output_twice(&m, "c/bar", "a/bar-2_n.png");
 }
+
+/// The Messages lines that say another file still fills a slot.
+fn still_fills(m: &AppModel) -> Vec<&str> {
+    let texts = m.messages.entries().map(|e| e.text.as_str());
+    texts.filter(|t| t.contains(" still fills ")).collect()
+}
+
+/// Note RU3: Replace takes out the one file its question names. Where another file of the set then fills the slot instead
+/// of the dropped one, a message names both; where the dropped file has the slot, there is none.
+#[test]
+fn a_replace_says_which_file_keeps_the_slot() {
+    const WALL: &str = "a/wall_n.png still fills the Normal slot of a/wall";
+    let files = [
+        "a/wall.png",
+        "a/wall_msn.png",
+        "a/wall_n.png",
+        "a/aged.png",
+        "a/aged_n.png",
+        "x/zinc.png",
+        "x/zinc_n.png",
+    ];
+    let own = |k: &str| Some(SlotFill::Own { item: k.into() });
+    for (src, choice, slot, said) in [
+        ("x/zinc_n.png", DropChoice::Move, "a/wall_n.png", true),
+        ("x/zinc_n.png", DropChoice::Duplicate, "a/wall_n.png", true),
+        ("a/aged_n.png", DropChoice::Move, "a/aged_n.png", false),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::textures_fixture(d.path(), &files, "");
+        m.decide(
+            "a/wall_msn.png",
+            sdc_gui::model::Answer::Subtype(engine::config::Subtype::Msn),
+        );
+        idle(&mut m);
+        let normal = |m: &AppModel| view(m, "a/wall").slots.get(&SlotKind::Normal).cloned();
+        assert_eq!(normal(&m), own("a/wall_msn.png"), "premise");
+        support::accept_drop(&mut m, src, "a/wall", choice).unwrap();
+        idle(&mut m);
+        assert!(m.is_no_set("a/wall_msn.png"));
+        assert!(!m.is_no_set("a/wall_n.png"), "nobody asked about it");
+        assert_eq!(normal(&m), own(slot), "{src}");
+        let said_now = still_fills(&m);
+        assert_eq!(said_now.len(), usize::from(said), "{src}: {said_now:?}");
+        assert!(said_now.iter().all(|t| t.starts_with(WALL)), "{said_now:?}");
+    }
+}
+
+/// Note RU3: the same where Replace drops a share and the set's own file, which it covered, comes back.
+#[test]
+fn a_replaced_share_says_which_own_file_comes_back() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [
+        "a/wall.png",
+        "a/wall_n.png",
+        "b/iron.png",
+        "b/iron_n.png",
+        "x/zinc.png",
+        "x/zinc_n.png",
+    ];
+    let mut m = support::textures_fixture(d.path(), &files, "");
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_borrow("a/wall", 2, Some("b/iron"))
+    });
+    idle(&mut m);
+    support::accept_drop(&mut m, "x/zinc_n.png", "a/wall", DropChoice::Move).unwrap();
+    idle(&mut m);
+    assert_eq!(still_fills(&m).len(), 1);
+    assert_eq!(
+        view(&m, "a/wall").slots.get(&SlotKind::Normal),
+        Some(&SlotFill::Own {
+            item: "a/wall_n.png".into()
+        })
+    );
+}

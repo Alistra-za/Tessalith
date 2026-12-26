@@ -4898,6 +4898,7 @@ impl AppModel {
         match choice {
             DropChoice::Move => {
                 let it = item.to_string();
+                let kept = self.keeps_slot(target, slot, existing.as_ref(), item);
                 let label = if existing.is_some() {
                     "Replace in"
                 } else {
@@ -4913,6 +4914,7 @@ impl AppModel {
                         s.retarget_slot_borrows(l, *n, &id);
                     }
                 });
+                self.note_kept(kept);
                 Ok(())
             }
             DropChoice::Share => {
@@ -4928,7 +4930,41 @@ impl AppModel {
                 });
                 Ok(())
             }
-            DropChoice::Duplicate => self.duplicate_into(item, &id, slot, existing),
+            DropChoice::Duplicate => {
+                let copy = self.duplicate_into(item, &id, slot, existing.clone())?;
+                self.note_kept(self.keeps_slot(target, slot, existing.as_ref(), &copy));
+                Ok(())
+            }
+        }
+    }
+
+    /// Note RU3: after a Replace that empties `slot` of `existing` and brings `new` in, the message naming the other file
+    /// of `target` that fills the slot, as the first of its kind by key does (`own_fills`). `None` when that is `new`.
+    fn keeps_slot(
+        &self,
+        target: &SetView,
+        slot: Option<SlotKind>,
+        existing: Option<&SlotFill>,
+        new: &str,
+    ) -> Option<String> {
+        let (slot, existing) = (slot?, existing?);
+        let left = match existing {
+            SlotFill::Own { item } => Some(item),
+            _ => None,
+        };
+        let kept = (target.members.iter())
+            .filter(|k| Some(*k) != left && k.as_str() < new && !self.is_no_set(k))
+            .find(|k| self.item(k).and_then(slot_of) == Some(slot))?;
+        Some(format!(
+            "{kept} still fills the {} slot of {}, not {new}. Take it out of the set to use the new file.",
+            target.slot_label(slot),
+            target.id
+        ))
+    }
+
+    fn note_kept(&mut self, kept: Option<String>) {
+        if let Some(text) = kept {
+            self.messages.notify(super::messages::Severity::Info, text);
         }
     }
 
@@ -5041,14 +5077,14 @@ impl AppModel {
         taken
     }
     /// Copy `item`'s source next to it under set `set`'s base name and move the copy in (spec §3.4); `existing`
-    /// first leaves `slot` (a replace). The copy is the kind of map its source is (Note RU1).
+    /// first leaves `slot` (a replace). The copy is the kind of map its source is (Note RU1). Returns its key.
     fn duplicate_into(
         &mut self,
         item: &str,
         set: &str,
         slot: Option<SlotKind>,
         existing: Option<SlotFill>,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         if !self.sets_editable() {
             return Err(self.sets_refusal());
         }
@@ -5167,10 +5203,10 @@ impl AppModel {
                     path: dst,
                     source: src,
                     sha256,
-                    key,
+                    key: key.clone(),
                     auto: Default::default(),
                 });
-                Ok(())
+                Ok(key)
             }
             None => {
                 let note = discard_copy(&dst, &sha256);
@@ -6441,6 +6477,9 @@ impl AppModel {
         if moves.is_empty() {
             return Err("nothing to fill".into());
         }
+        let kept: Vec<_> = (moves.iter())
+            .map(|(item, slot, old, _)| self.keeps_slot(&v, Some(*slot), old.as_ref(), item))
+            .collect();
         let (id, n) = (v.id, moves.len());
         self.edit_docs(&format!("Fill {id} from names"), None, true, move |_, s| {
             for (item, slot, existing, lent) in &moves {
@@ -6453,6 +6492,9 @@ impl AppModel {
                 }
             }
         });
+        for text in kept {
+            self.note_kept(text);
+        }
         Ok(n)
     }
 }
