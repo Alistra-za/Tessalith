@@ -1059,12 +1059,11 @@ fn a_helper_lent_by_a_pbr_set_leaves_the_other_sets_pack_alone() {
         let out = d.path().join(format!("out-{left_out}"));
         let tweak = |r: &mut BatchRequest, d: Option<&mut DeriveRequest>| {
             r.set_edits = vec![share.clone()];
-            let Some(d) = d.filter(|_| left_out) else {
-                return;
-            };
-            let s = d.sets.remove(0);
-            d.drop = s.members;
-            d.left_out.ids = [s.id].into();
+            if let Some(d) = d.filter(|_| left_out) {
+                let s = d.sets.remove(0);
+                d.drop = s.members;
+                d.left_out.ids = [s.id].into();
+            }
         };
         let (p, _) = cs_then(DeriveMode::Vanilla, &inp, &out, tweak);
         let packs: Vec<String> = (p.jobs.iter())
@@ -1839,15 +1838,14 @@ fn a_shared_height_makes_a_p_only_for_the_sets_that_are_derived() {
         }
         let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), |r, d| {
             r.set_edits = vec![share.clone()];
-            let (Some(d), Some(set)) = (d, left_out) else {
-                return;
-            };
-            let i = (d.sets.iter())
-                .position(|s| s.id.ends_with(set))
-                .expect("the set");
-            let s = d.sets.remove(i);
-            d.drop = s.members;
-            d.left_out.ids = [s.id].into();
+            if let (Some(d), Some(set)) = (d, left_out) {
+                let i = (d.sets.iter())
+                    .position(|s| s.id.ends_with(set))
+                    .expect("the set");
+                let s = d.sets.remove(i);
+                d.drop = s.members;
+                d.left_out.ids = [s.id].into();
+            }
         });
         let mut made: Vec<String> = (p.jobs.iter())
             .filter(|j| j.pack.is_some() && matches!(j.status, JobStatus::Ready))
