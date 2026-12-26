@@ -2249,7 +2249,7 @@ fn sync_rules(
     new: &[toml::Value],
 ) -> Result<(), String> {
     let mut destinations = vec![None; old.len()];
-    for (i, rule) in new.iter().enumerate() {
+    for (i, rule) in new.iter().enumerate().rev() {
         let same_rule = |other: &toml::Value| {
             let of = |key| match (other.get(key), rule.get(key)) {
                 (Some(a), Some(b)) => same(a, b),
@@ -2261,16 +2261,19 @@ fn sync_rules(
                 same(other, rule)
             }
         };
-        let mut matches = old
-            .iter()
-            .enumerate()
-            .filter(|(index, other)| destinations[*index].is_none() && same_rule(other));
-        // The editor edits or removes the first rule when a matcher is repeated.
-        let remaining = new[i..].iter().filter(|other| same_rule(other)).count();
-        let removed = matches.clone().count().saturating_sub(remaining);
-        if let Some((index, _)) = matches.nth(removed) {
-            destinations[index] = Some(i);
-        }
+        // Rules on one matcher keep their order, so this one stood before those already found.
+        let found = |j: &usize| destinations[*j].is_some() && same_rule(&old[*j]);
+        let end = (0..old.len()).find(found).unwrap_or(old.len());
+        let free: Vec<usize> = (0..end).rev().filter(|&j| same_rule(&old[j])).collect();
+        let wanted = new[..=i].iter().filter(|other| same_rule(other)).count();
+        let Some(removed) = free.len().checked_sub(wanted) else {
+            continue;
+        };
+        // A rule that reads as before is one the editor left alone, whichever went. Else the last: the editor edits or
+        // removes the first one it owns.
+        let mut near = free[..=removed].iter();
+        let index = near.find(|&&j| same(&old[j], rule)).unwrap_or(&free[0]);
+        destinations[*index] = Some(i);
     }
 
     let mut pending = Vec::new();

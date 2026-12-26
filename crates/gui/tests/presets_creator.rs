@@ -1545,3 +1545,68 @@ fn revert_on_an_unsaved_preset_goes_back_to_how_it_began() {
     let copy = std::fs::read_to_string(pm.save().expect("saved")).unwrap();
     assert!(copy.contains("shiny = 1"), "{copy}");
 }
+
+/// `text` after `edit` and Save.
+fn saved_after(text: &str, edit: impl FnOnce(&mut PresetsModel)) -> String {
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = opened(d.path(), text);
+    assert!(!pm.dirty(), "{text}");
+    edit(&mut pm);
+    assert_eq!(pm.status(), &Ok(()));
+    std::fs::read_to_string(pm.save().expect("saved")).unwrap()
+}
+
+const HEAD: &str =
+    "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
+
+/// Two rules match the same files and one goes: the other keeps its own text, whichever of them the editor removes. Catches
+/// the rule that is left written into the text of the one that went.
+#[test]
+fn of_two_rules_on_one_matcher_the_one_left_keeps_its_text() {
+    let matcher = "match = { suffix = \"d\", subtypes = [\"diffuse\"] }";
+    let theirs = format!("# By hand\n[[rules]] # mine\n{matcher}\nnote = 'odd' # why\noverrides = {{ resize = 'half' }} # kept\n");
+    let branch = format!(
+        "# The branch\n[[rules]]\n{matcher}\noverrides = {{ mips = {{ levels = 3 }} }} # goes\n"
+    );
+    let unusable = format!("# Unknown\n[[rules]]\n{matcher}\noverrides = {{ bogus = 1 }} # b\n");
+    let second =
+        format!("# Another\n[[rules]]\n{matcher}\noverrides = {{ mips = {{ levels = 4 }} }} # 4\n");
+    let clear: fn(&mut PresetsModel) =
+        |pm| pm.clear_branch_field(Subtype::Diffuse, "d", "mips.levels");
+    let edit: fn(&mut PresetsModel) =
+        |pm| pm.set_branch_field(Subtype::Diffuse, "d", "mips.levels", json!(5));
+    let text = |rules: &[&str]| format!("{HEAD}\n{}", rules.join("\n"));
+    for (rules, act, want) in [
+        (vec![&theirs, &branch], clear, vec![&theirs]),
+        (
+            vec![&theirs, &branch],
+            PresetsModel::reset_all,
+            vec![&theirs],
+        ),
+        (vec![&branch, &theirs], clear, vec![&theirs]),
+        (vec![&unusable, &branch], clear, vec![&unusable]),
+        (vec![&branch, &second], clear, vec![&second]),
+        (
+            vec![&theirs, &branch, &second],
+            clear,
+            vec![&theirs, &second],
+        ),
+    ] {
+        let rules: Vec<&str> = rules.iter().map(|r| r.as_str()).collect();
+        let want: Vec<&str> = want.iter().map(|r| r.as_str()).collect();
+        assert_eq!(saved_after(&text(&rules), act), text(&want));
+    }
+    // The first branch goes and the second is edited, in one Save.
+    let both = saved_after(&text(&[&theirs, &branch, &second]), |pm| {
+        clear(pm);
+        edit(pm);
+    });
+    let edited = second.replace("= 4 }", "= 5 }");
+    assert_eq!(both, text(&[&theirs, &edited]));
+    // None goes: each stays in its own place, also when the edit makes them alike.
+    let alike = saved_after(&text(&[&branch, &second]), |pm| {
+        pm.set_branch_field(Subtype::Diffuse, "d", "mips.levels", json!(4))
+    });
+    let edited = branch.replace("= 3 }", "= 4 }");
+    assert_eq!(alike, text(&[&edited, &second]));
+}
