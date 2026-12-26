@@ -293,8 +293,9 @@ impl History {
         self.follow_held.clear();
     }
     /// `clear` for a reload of an `sdc.toml` that couldn't be used (Note PV): beside it only the sets' crash restore can
-    /// be a step. That one stays, over the text just read, which its Undo and Redo then keep.
-    pub(super) fn clear_onto(&mut self, sdc_toml: &str) {
+    /// be a step. That one stays, over the text just read, whose places that can't be used are `skipped`: its Undo and Redo
+    /// then keep it.
+    pub(super) fn clear_onto(&mut self, sdc_toml: &str, skipped: &crate::project::SkipPaths) {
         let (mut undo, mut redo) = (
             std::mem::take(&mut self.undo),
             std::mem::take(&mut self.redo),
@@ -305,8 +306,10 @@ impl History {
             return;
         }
         for c in undo.iter_mut().chain(&mut redo) {
-            sdc_toml.clone_into(&mut c.before.sdc_toml);
-            sdc_toml.clone_into(&mut c.after.sdc_toml);
+            for state in [&mut c.before, &mut c.after] {
+                sdc_toml.clone_into(&mut state.sdc_toml);
+                state.skipped.clone_from(skipped);
+            }
         }
         (self.undo, self.redo) = (undo, redo);
     }

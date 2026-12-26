@@ -4894,7 +4894,7 @@ impl AppModel {
             self.drop_undo_note();
             self.forget_set_moves();
             match &self.project {
-                Some(p) if was_unusable => self.history.clear_onto(&p.text()),
+                Some(p) if was_unusable => self.history.clear_onto(&p.text(), &p.skip_paths()),
                 _ => self.history.clear(),
             }
             // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.

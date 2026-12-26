@@ -127,3 +127,45 @@ fn a_hand_edit_of_sdc_toml_keeps_restored_set_edits_and_their_recovery() {
     assert_eq!(std::fs::read_to_string(&sets).unwrap(), edits);
     assert!(!rec.exists());
 }
+
+/// Set edits restored beside a broken `sdc.toml` are taken back after its repair without a change to the repaired file,
+/// also when a type was recorded meanwhile on a texture whose entry had text that can't be used. Catches an Undo step that
+/// doesn't know those places and takes the recorded type.
+#[test]
+fn undo_of_a_restore_leaves_a_repaired_sdc_toml_as_it_is() {
+    let d = tempfile::tempdir().unwrap();
+    write_auto_decidable(d.path());
+    let root = d.path().join("textures");
+    let toml = root.join("sdc.toml");
+    std::fs::write(&toml, "target = = broken\n").unwrap();
+    let saved = "[project]\njson_name = \"saved\"\n";
+    let edits = "[project]\njson_name = \"crashed\"\n";
+    let rec = crashed(&root.join("sdc-project.toml"), saved, edits);
+    let mut m = unopened();
+    m.open_folder(root);
+    idle(&mut m);
+    assert_eq!(sets_text(&m), edits, "premise");
+    let repaired = "[files.\"teeth_n.png\"]\nbogus = 1\n";
+    std::fs::write(&toml, repaired).unwrap();
+    assert_eq!(m.check_sources(), 1);
+    idle(&mut m);
+    m.use_default(&["files", "teeth_n.png", "bogus"].map(String::from));
+    idle(&mut m);
+    let text = |m: &sdc_gui::model::AppModel| m.project.as_ref().unwrap().text();
+    assert!(
+        text(&m).contains("subtype = \"normal\""),
+        "premise: a type is recorded: {}",
+        text(&m)
+    );
+    m.undo();
+    idle(&mut m);
+    assert_eq!(text(&m), repaired, "the step over the restore");
+    m.undo();
+    idle(&mut m);
+    assert_eq!(text(&m), repaired, "the restore");
+    assert!(!sets_text(&m).contains("crashed") && rec.exists());
+    m.redo();
+    idle(&mut m);
+    assert_eq!(text(&m), repaired, "the restore again");
+    assert!(sets_text(&m).contains("crashed"));
+}
