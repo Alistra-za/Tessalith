@@ -178,13 +178,16 @@ fn hung(parts: &[Part], n: usize) -> Result<Vec<[u8; 12]>, String> {
             }
             let spot = out.get_mut(usize::from(*v));
             let spot = spot.ok_or("its skin partition names a vertex that isn't there")?;
-            // A place without a weight names any bone.
-            let pull = |r: &[u8; 12], k: usize| match [r[2 * k], r[2 * k + 1]] {
-                [0, 0] => None,
-                w => Some((w, r[8 + k])),
+            // A place without a weight names any bone, and each partition has its own order.
+            let pulls = |r: &[u8; 12]| {
+                let mut all = [0, 1, 2, 3].map(|k| match [r[2 * k], r[2 * k + 1]] {
+                    [0, 0] => None,
+                    w => Some((w, r[8 + k])),
+                });
+                all.sort_unstable();
+                all
             };
-            let other = |old: [u8; 12]| (0..4).any(|k| pull(&old, k) != pull(&record, k));
-            if spot.is_some_and(other) {
+            if spot.is_some_and(|old| pulls(&old) != pulls(&record)) {
                 return Err(format!(
                     "two skin partitions hang vertex {v} on different bones"
                 ));

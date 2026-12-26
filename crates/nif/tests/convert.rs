@@ -362,6 +362,11 @@ struct Skin {
     weights: [f32; 4],
     wide: u16,
     strips: u16,
+    /// The second partition names a vertex's bones in another order.
+    turned: bool,
+    /// Whether a partition says that it has weights, triangles and bones.
+    has: [u8; 3],
+    data: i32,
     kind: &'static str,
     shader: u32,
     second: bool,
@@ -375,6 +380,9 @@ fn skin() -> Skin {
         weights: [0.7, 0.2, 0.1, 0.0],
         wide: 4,
         strips: 0,
+        turned: false,
+        has: [1; 3],
+        data: 2,
         kind: "NiTriShape",
         shader: 0,
         second: false,
@@ -387,7 +395,7 @@ impl Skin {
         let (root, a) = (n.string("Root"), n.string("A"));
         let children = if self.second { &[1, 6][..] } else { &[1] };
         n.block("NiNode", node(root, children).0);
-        n.block(self.kind, old_shape(a, 2, 3, 5).0);
+        n.block(self.kind, old_shape(a, self.data, 3, 5).0);
         let q = Quad {
             triangles: vec![[2, 0, 3], [3, 1, 0]],
             ..quad()
@@ -404,7 +412,15 @@ impl Skin {
             [[1, 3, 2, 1], [0, 1, 2, 1], [1, 3, 2, 1]],
         ];
         let mut w = W::default().u32(2);
-        for ((map, bones), indices) in self.maps.iter().zip(&self.bones).zip(indices) {
+        for (p, ((map, bones), indices)) in
+            (0..).zip(self.maps.iter().zip(&self.bones).zip(indices))
+        {
+            let turn = |mut four: [u8; 4]| {
+                four.rotate_left(usize::from(self.turned && p == 1));
+                four
+            };
+            let mut weights = self.weights;
+            weights.rotate_left(usize::from(self.turned && p == 1));
             w = w
                 .u16(3)
                 .u16(1)
@@ -412,23 +428,22 @@ impl Skin {
                 .u16(self.strips)
                 .u16(self.wide);
             w = bones.iter().fold(w, |w, b| w.u16(*b)).u8(1);
-            w = map.iter().fold(w, |w, v| w.u16(*v)).u8(1);
-            let four = self
-                .weights
-                .into_iter()
-                .chain([0.0; 4])
-                .take(self.wide.into());
+            w = map.iter().fold(w, |w, v| w.u16(*v)).u8(self.has[0]);
+            let four = weights.into_iter().chain([0.0; 4]).take(self.wide.into());
             let four: Vec<f32> = four.collect();
-            w = (0..3).fold(w, |w, _| w.fs(&four));
+            let [weighed, faces, boned] = self.has.map(usize::from);
+            w = (0..3 * weighed).fold(w, |w, _| w.fs(&four));
             w = (0..self.strips)
                 .fold(w, |w, _| w.u16(3))
-                .u8(1)
-                .u16(0)
-                .u16(1)
-                .u16(2)
-                .u8(1);
-            for i in indices {
-                let i: Vec<u8> = i.into_iter().chain([0; 4]).take(self.wide.into()).collect();
+                .u8(self.has[1])
+                .raw(&[0, 0, 1, 0, 2, 0][..6 * faces])
+                .u8(self.has[2]);
+            for i in indices.into_iter().take(3 * boned) {
+                let i: Vec<u8> = turn(i)
+                    .into_iter()
+                    .chain([0; 4])
+                    .take(self.wide.into())
+                    .collect();
                 w = w.raw(&i);
             }
             w = w.u8(0).u8(0);
@@ -616,7 +631,11 @@ fn what_the_design_refuses() {
         let got = refused(&b);
         assert!(got.starts_with(want), "{got}");
     }
-    let cases: [(&dyn Fn(&mut Skin), &str); 8] = [
+    let cases: [(&dyn Fn(&mut Skin), &str); 12] = [
+        (&|s| s.has[0] = 0, "A: its skin partition has no weights"),
+        (&|s| s.has[1] = 0, "A: its skin partition has no triangles"),
+        (&|s| s.has[2] = 0, "A: its skin partition has no bones"),
+        (&|s| s.data = -1, "A: it has a skin and no vertices"),
         (&|s| s.parts[0] = -1, "A: its skin has no partition"),
         (
             &|s| (s.second, s.parts[1]) = (true, 4),
@@ -646,6 +665,10 @@ fn what_the_design_refuses() {
     let mut s = skin();
     s.weights = [1.0, 0.0, 0.0, 0.0];
     s.bones[1][2] = 0;
+    se(&s.file());
+    // And each partition may name the bones in its own order (rhino.nif of Beyond Skyrim).
+    let mut s = skin();
+    s.turned = true;
     se(&s.file());
 }
 
@@ -762,8 +785,13 @@ fn calculated_tangents_are_square_to_the_normal() {
         mirrored.bitangents[0]
     );
     assert!((mirrored.tangents[0][1] - 1.0).abs() < 0.005);
+    // One texture lies aslant, the other nowhere.
+    let aslant = uvs(CORNERS.map(|[x, y]| [x + 0.5 * y, y]));
+    assert!(aslant.tangents[0][0] < -0.4, "{:?}", aslant.tangents[0]);
     let flat = uvs([[0.5; 2]; 4]);
-    for (t, b) in flat.tangents.iter().zip(&flat.bitangents) {
+    let both = |a: &ShapeArrays| [a.tangents.clone(), a.bitangents.clone()];
+    let ([t, b], [u, c]) = (both(&aslant), both(&flat));
+    for (t, b) in t.iter().chain(&u).zip(b.iter().chain(&c)) {
         let dot = |a: &[f32; 3], b: &[f32; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
         assert!(t[2].abs() < 0.01 && b[2].abs() < 0.01 && dot(t, b).abs() < 0.02);
         assert!((dot(t, t) - 1.0).abs() < 0.02 && (dot(b, b) - 1.0).abs() < 0.02);
@@ -986,15 +1014,20 @@ fn every_vertex_keeps_its_bones(old: &[u8], new: &[u8], what: &str) {
             );
             for (k, v) in a.map.iter().enumerate() {
                 let v = usize::from(*v);
-                for (w, x) in a.weights[k].iter().zip(&a.indices[k]).enumerate() {
-                    let half = half::f16::from_f32(*x.0).to_f32();
-                    if half == 0.0 {
-                        continue;
-                    }
-                    assert_eq!(of.vertices.bone_weights[v][w], half, "{what}");
-                    let bone = a.bones[usize::from(*x.1)];
-                    assert_eq!(u16::from(of.vertices.bone_indices[v][w]), bone, "{what}");
-                }
+                // The places without a weight name any bone, and each partition has its own order.
+                let sorted = |all: &mut dyn Iterator<Item = (f32, u16)>| {
+                    let mut all: Vec<_> = all.filter(|x| x.0 != 0.0).collect();
+                    all.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.total_cmp(&b.0)));
+                    all
+                };
+                let old = a.weights[k].iter().zip(&a.indices[k]);
+                let mut old = old.map(|(w, i)| {
+                    let w = half::f16::from_f32(*w).to_f32();
+                    (w, a.bones[usize::from(*i)])
+                });
+                let (w, i) = (of.vertices.bone_weights[v], of.vertices.bone_indices[v]);
+                let mut new = w.into_iter().zip(i.map(u16::from));
+                assert_eq!(sorted(&mut old), sorted(&mut new), "{what}");
             }
         }
     }

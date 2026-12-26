@@ -220,6 +220,8 @@ mod nif_cmd;
 mod nif_cmd_corpus;
 #[path = "../nif_collision.rs"]
 mod nif_collision;
+#[path = "../nif_convert.rs"]
+mod nif_convert;
 #[path = "../nif_npz.rs"]
 mod nif_npz;
 #[path = "../nif_sources.rs"]
