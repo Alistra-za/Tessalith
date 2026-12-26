@@ -216,26 +216,23 @@ fn an_unusual_description_is_refused() {
 /// The numbers in the head disagree with the data: nothing may be written over what follows it.
 #[test]
 fn a_shape_whose_numbers_disagree_is_refused() {
-    let red = Channel::Color([1, 1, 1]);
+    let why = |b: &[u8], shape: u32| refused(change(b, shape, Channel::Color([1, 1, 1])));
+    let (numbers, layout) = ("the shape's numbers don't fit", "their layout is not one");
     let b = file(FURNITURE);
     let desc = shader_at(&b, 9) + 8;
     let size = u32::from_le_bytes(b[desc + 12..desc + 16].try_into().unwrap());
-    refused(change(
-        &patched(&b, desc + 12, &(size + 4).to_le_bytes()),
-        9,
-        red,
-    ));
+    let e = why(&patched(&b, desc + 12, &(size + 4).to_le_bytes()), 9);
+    assert!(e.contains(numbers), "{e}");
     // A skin beside data of its own: which of the two the game takes is not known.
-    let skinned = patched(&b, desc - 12, &1i32.to_le_bytes());
-    refused(change(&skinned, 9, red));
-    // Tangents without normals: readers leave them out, so every later place would be wrong.
-    let odd = 0x0011_0000_0040_0005u64.to_le_bytes();
-    refused(change(&patched(&b, desc, &odd), 9, red));
-    // A face shape has positions of its own, so it can look whole with an empty description.
+    let e = why(&patched(&b, desc - 12, &1i32.to_le_bytes()), 9);
+    assert!(e.contains(numbers), "{e}");
+    // A face shape has positions of its own, so it can look whole with an empty description. The last one has
+    // tangents without normals: readers leave them out, so every later place would be wrong.
     let face = file(FACE);
     let desc = shader_at(&face, 3) + 8;
-    for empty in [0u64, 0x0400_0000_0000_0000] {
-        refused(change(&patched(&face, desc, &empty.to_le_bytes()), 3, red));
+    for odd in [0u64, 0x0400_0000_0000_0000, 0x0001_1000_0040_0005] {
+        let e = why(&patched(&face, desc, &odd.to_le_bytes()), 3);
+        assert!(e.contains(layout), "{e}");
     }
 }
 

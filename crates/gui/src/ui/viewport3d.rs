@@ -463,7 +463,11 @@ fn problems(ui: &mut egui::Ui, v: &mut Viewport3d) {
                 ui.colored_label(ui.visuals().error_fg_color, format!("Error: {e}"));
             }
             // Nothing is drawn and nothing failed: the notes say why (Note KP).
-            let empty = r.shapes == 0 && r.errors.is_empty() && r.compile_errors.is_empty();
+            let shown = |s: &render3d::ShapeInfo| s.status != ShapeStatus::Hidden;
+            let empty = r.shapes == 0
+                && r.errors.is_empty()
+                && r.compile_errors.is_empty()
+                && !v.shapes.iter().any(shown);
             for w in r.warnings.iter().filter(|_| empty).take(MAX_LISTED) {
                 ui.colored_label(ui.visuals().warn_fg_color, w);
             }

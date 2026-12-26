@@ -1584,8 +1584,11 @@ impl Viewport3d {
         let (Some(loaded), None) = (self.loaded, self.pending_load) else {
             return;
         };
-        if self.held_frame || self.report.as_ref().is_some_and(|r| r.le_mesh) || !self.renderable()
-        {
+        if !self.renderable() {
+            self.drop_picture();
+            return;
+        }
+        if self.held_frame || self.report.as_ref().is_some_and(|r| r.le_mesh) {
             return;
         }
         let camera = self.orbit.camera(self.bounds);
@@ -1624,6 +1627,19 @@ impl Viewport3d {
             self.render_sent = id;
             self.state = V3State::Rendering;
         }
+    }
+
+    /// Nothing is left to draw (Note KP), so no frame comes that would replace the picture. A held one goes only when
+    /// the shapes themselves say so: a failed reload also has nothing to draw.
+    fn drop_picture(&mut self) {
+        let hidden = |s: &ShapeInfo| s.status == ShapeStatus::Hidden;
+        let all_hidden = !self.shapes.is_empty() && self.shapes.iter().all(hidden);
+        if self.held_frame && !all_hidden {
+            return;
+        }
+        self.held_frame = false;
+        self.frame = None;
+        self.last_sent = None;
     }
 
     /// Something may be drawn. Parsed/Builtin content follows the current shapes: any not Hidden (a Failed shape keeps its old draw or draws nothing, and a compile failure must never freeze the panel); an edit can un-hide or repair the
@@ -1788,10 +1804,6 @@ impl Viewport3d {
                         self.held_frame = false;
                     }
                     self.shapes = s;
-                    // The last shape went (Note KP): no frame comes that would replace the picture.
-                    if !self.held_frame && !self.renderable() {
-                        self.frame = None;
-                    }
                     // A load that leaves the current view not offered falls back to Lit.
                     if !self.offered().contains(&self.debug) {
                         self.set_debug(DebugView::Lit);
