@@ -427,12 +427,11 @@ fn slot_job<'a>(m: &'a AppModel, fill: Option<&SlotFill>) -> Option<&'a Resolved
 /// The Data-relative path of a job's output under `root`; with `vanilla`, the file the Vanilla folder gets for it: its
 /// place there, folded by TA12's `vanilla_rel` as the Also export's Vanilla phase does with its derived and kept files.
 fn texture_rel(root: &Path, job: &ResolvedJob, vanilla: Option<&Places>) -> Option<String> {
-    let rel = data_rel(root, &job.output)?;
     let Some(places) = vanilla else {
-        return Some(rel);
+        return data_rel(root, &job.output);
     };
-    let place = places.get(&job.output).map_or(Path::new(&rel), |p| p);
-    let file = vanilla_rel(place, &job.game_path);
+    let place = data_rel(root, places.get(&job.output).unwrap_or(&job.output))?;
+    let file = vanilla_rel(Path::new(&place), &job.game_path);
     Some(file.to_string_lossy().replace('\\', "/"))
 }
 

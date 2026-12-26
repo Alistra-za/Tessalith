@@ -2923,13 +2923,18 @@ impl<'a> DefaultOutputs<'a> {
     /// `item`'s default output key, `members` being its set's; `None` for a packed output without a job or a known
     /// first source.
     pub fn key(&self, item: &TextureItem, members: &[String]) -> Option<String> {
+        let output = self.output(item, members)?;
+        Some(engine::manifest::output_key(self.out_root, &output))
+    }
+
+    /// The file `key` names, as the engine spells it.
+    pub(super) fn output(&self, item: &TextureItem, members: &[String]) -> Option<PathBuf> {
         use engine::pack::plan::{files_stem, virtual_input, virtual_stem};
-        let output = if item.kind == ItemKind::Packed {
+        Some(if item.kind == ItemKind::Packed {
             let job = item.job.as_ref()?;
             let pk = job.pack.as_ref()?;
             if let Some(n) = &job.named {
-                let output = self.out_root.join(&n.rel).with_extension("dds");
-                return Some(engine::manifest::output_key(self.out_root, &output));
+                return Some(self.out_root.join(&n.rel).with_extension("dds"));
             }
             let first = pk.sources.first()?.path.strip_prefix(self.root).ok()?;
             let first = self
@@ -2947,8 +2952,7 @@ impl<'a> DefaultOutputs<'a> {
             virtual_input(anchor, pk.kind).output
         } else {
             self.files.get(&item.key)?.output.clone()
-        };
-        Some(engine::manifest::output_key(self.out_root, &output))
+        })
     }
 }
 /// What follows the base name of a member `stem` of a set: its Skyrim suffix or exporter term (`_n`, `_roughness`),

@@ -352,8 +352,8 @@ impl AppModel {
             .collect()
     }
 
-    /// The PBR folder's file of each `pbr_only` output → its path in the Vanilla folder, before TA12's fold
-    /// (`engine::derive::vanilla_rel`).
+    /// The PBR folder's file of each `pbr_only` output → where it would be without its explicit path: the Vanilla folder's
+    /// file has that place, folded (`engine::derive::vanilla_rel`).
     pub(super) fn vanilla_places(&self, views: &[SetView]) -> HashMap<PathBuf, PathBuf> {
         let moved = self.pbr_only(views);
         let Some(defaults) = sets::DefaultOutputs::new(self).filter(|_| !moved.is_empty()) else {
@@ -362,15 +362,13 @@ impl AppModel {
         let owners = sets::packed_owners(views);
         let members: HashMap<&str, &[String]> =
             views.iter().map(|v| (&*v.id, &*v.members)).collect();
-        let prefix = self.plan_prefix();
         (self.items.iter())
             .filter_map(|item| {
                 let key = sets::item_output_key_in(&owners, item)?;
                 let job = item.job.as_ref().filter(|_| moved.contains(&key))?;
                 let set = owners.get(&*item.key).and_then(|id| members.get(id));
-                let rel = defaults.key(item, set.copied().unwrap_or_default())?;
-                let rel = super::export_rel_in(&prefix, Path::new(&rel));
-                Some((job.output.clone(), rel))
+                let place = defaults.output(item, set.copied().unwrap_or_default())?;
+                Some((job.output.clone(), place))
             })
             .collect()
     }

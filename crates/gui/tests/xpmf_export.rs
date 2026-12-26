@@ -355,6 +355,34 @@ fn the_vanilla_copy_of_a_set_outside_pbr_names_the_vanilla_files() {
     }
 }
 
+/// A set under `textures/pbr` keeps the spelling of its files in the copy.
+#[test]
+fn the_vanilla_copy_spells_the_files_as_the_main_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_pbr_dir(d.path());
+    let folder = d.path().join("textures/pbr/landscape");
+    for f in std::fs::read_dir(&folder).unwrap().flatten() {
+        let name = f.file_name().to_string_lossy().replace("rock01", "Rock01");
+        std::fs::rename(f.path(), folder.join(name)).unwrap();
+    }
+    m.replan();
+    idle_long(&mut m);
+    m.sets_doc
+        .as_mut()
+        .unwrap()
+        .set_xpmf(PBR_ID, Some(Default::default()));
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    idle_long(&mut m);
+    let p = prepare(&m).unwrap();
+    let main: Json = serde_json::from_str(&p.files[0].1).unwrap();
+    let copy: Json = serde_json::from_str(&p.vanilla.unwrap().files[0].1).unwrap();
+    for key in ["diffuseTexture", "normalTexture", "noiseTexture"] {
+        let at = main[key].as_str().unwrap();
+        assert!(at.contains("/Rock01"), "premise: {at}");
+        assert_eq!(copy[key], json!(at.replace("/pbr/", "/")), "{key}");
+    }
+}
+
 /// Without the tick an export writes no Vanilla folder and no copy.
 #[test]
 fn no_vanilla_copy_without_the_tick() {
