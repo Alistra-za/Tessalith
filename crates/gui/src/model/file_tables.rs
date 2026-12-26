@@ -125,8 +125,13 @@ pub(super) fn spared(m: &AppModel) -> impl Fn(&str) -> bool + '_ {
             return false;
         };
         let tables = m.row_tables(key, "format");
-        let own = |t: &str| doc.has_skipped(&["files", t]).then_some(());
-        tables.any_table(&tables.own(doc), own).is_some()
+        let bad = |t: &str| doc.has_skipped(&["files", t]).then_some(());
+        // Under both names of a loose texture: a reset takes a setting from the one that has it.
+        let own = match &tables {
+            RowTables::Own(t) => Cow::Borrowed(&t.own[..]),
+            RowTables::Key(_) => tables.own(doc),
+        };
+        tables.any_table(&own, bad).is_some()
             // An automatic write finds its table by the key, one that another texture shares too.
             || (m.packed_job(key).is_none() && doc.entry_has_skipped(key))
             || (faces.get(key)).is_some_and(|f| f.iter().any(|f| doc.entry_has_skipped(f)))
