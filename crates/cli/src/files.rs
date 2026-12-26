@@ -6,7 +6,7 @@ use engine::publish::path_key;
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
-/// A folder a walk could not list to its end.
+/// A folder a walk could not list to its end, or an entry it could not look at, which may be a folder.
 pub struct Unlisted {
     pub dir: PathBuf,
     pub error: std::io::Error,
@@ -68,6 +68,16 @@ pub mod hook {
     }
 }
 
+/// What a walk finds at a path.
+enum At {
+    Folder,
+    File,
+    /// Nothing, or a link to nothing.
+    Missing,
+    /// It can't be looked at. The walk has put it into `unread`.
+    Unread,
+}
+
 /// One walk over what a PATTERN names.
 struct Walk<'a> {
     root: PathBuf,
@@ -120,16 +130,38 @@ impl Walk<'_> {
         got
     }
 
+    fn look(&mut self, p: &Path, deep: bool) -> At {
+        use std::io::ErrorKind::{InvalidFilename, NotADirectory, NotFound};
+        match std::fs::metadata(p) {
+            Ok(m) if m.is_dir() => At::Folder,
+            Ok(_) => At::File,
+            Err(e) if matches!(e.kind(), NotFound | NotADirectory | InvalidFilename) => At::Missing,
+            Err(error) => {
+                self.unread.push(Unlisted {
+                    dir: p.to_path_buf(),
+                    error,
+                    deep,
+                });
+                At::Unread
+            }
+        }
+    }
+
     /// Takes the wanted files in `dir` (and below it with `recursive`).
     fn files_in(&mut self, dir: &Path) {
         for e in self.entries(dir, 0, self.recursive) {
             let p = e.path();
-            if p.is_dir() {
-                if self.recursive {
-                    self.files_in(&p);
+            let wanted = (self.wanted)(&p);
+            if !wanted && !self.recursive {
+                continue;
+            }
+            match self.look(&p, self.recursive) {
+                At::Folder if self.recursive => self.files_in(&p),
+                // A link to nothing with a wanted name is named by the read that fails.
+                At::File | At::Missing if wanted => {
+                    self.found.insert(p);
                 }
-            } else if (self.wanted)(&p) {
-                self.found.insert(p);
+                _ => {}
             }
         }
     }
@@ -137,17 +169,20 @@ impl Walk<'_> {
     /// Follows `rest` (path components, some with `*` or `?`) below `base`, and takes the wanted files it names and those
     /// in the folders it names.
     fn follow(&mut self, base: PathBuf, rest: &[std::ffi::OsString]) {
+        let at = self.look(&base, true);
         let Some((first, tail)) = rest.split_first() else {
-            if base.is_dir() {
-                self.files_in(&base);
-            } else if base.exists() && (self.wanted)(&base) {
-                self.found.insert(base);
+            match at {
+                At::Folder => self.files_in(&base),
+                At::File if (self.wanted)(&base) => {
+                    self.found.insert(base);
+                }
+                _ => {}
             }
             return;
         };
         // A wildcard matches plain files too. They are no folders that can't be read, and Windows would take the parent of
         // one for the folder it lies in.
-        if !base.is_dir() {
+        if !matches!(at, At::Folder) {
             return;
         }
         let name = first.to_string_lossy().to_ascii_lowercase();

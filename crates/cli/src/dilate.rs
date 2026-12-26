@@ -61,8 +61,9 @@ fn is_image(p: &Path) -> bool {
 fn expand(pat: &str, recursive: bool, out: &mut BTreeSet<PathBuf>) -> (bool, files::Unread) {
     // Asked for a file in the folder: `is_skipped` looks at the folders above what it is given.
     let enter = |dir: &Path, root: &Path| !is_skipped(&dir.join("_"), root);
-    let (root, mut found, unread) = files::expand(pat, recursive, &enter, &is_image);
+    let (root, mut found, mut unread) = files::expand(pat, recursive, &enter, &is_image);
     found.retain(|p| !is_skipped(p, &root));
+    unread.retain(|u| enter(&u.dir, &root));
     let any = !found.is_empty();
     out.extend(found);
     (any, unread)

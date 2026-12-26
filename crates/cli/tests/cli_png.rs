@@ -29,10 +29,15 @@ struct Closed(PathBuf);
 impl Closed {
     /// `None` where the ACL can't be set or doesn't stop this process.
     fn new(dir: &Path) -> Option<Self> {
+        Self::with(dir, "RD")
+    }
+
+    /// `new` that denies `right` of `icacls`.
+    fn with(dir: &Path, right: &str) -> Option<Self> {
         std::fs::create_dir_all(dir).unwrap();
         let closed = Closed(dir.to_path_buf());
         // *S-1-1-0 is Everyone, whatever the system language.
-        closed.icacls(&["/deny", "*S-1-1-0:(RD)"]);
+        closed.icacls(&["/deny", &format!("*S-1-1-0:({right})")]);
         dir.read_dir().is_err().then_some(closed)
     }
 
@@ -734,6 +739,38 @@ fn a_folder_that_cannot_be_listed_is_named() {
     let (code, _, err) = run(&[&s(&closed.0)]);
     assert_eq!(code, 2, "{err}");
     assert!(err.starts_with(&line), "{err}");
+}
+
+/// `closed\sub` can't even be looked at, so it can't be told from a file. A folder without a `sub`, a plain file and a
+/// dangling link are passed over.
+#[test]
+fn an_entry_that_cannot_be_looked_at_is_named() {
+    let d = dir();
+    let tex = d.path().join("tex");
+    small(&tex.join("armor").join("sub").join("iron.dds"), 1);
+    std::fs::create_dir_all(tex.join("bare")).unwrap();
+    std::fs::write(tex.join("notes.txt"), b"x").unwrap();
+    let (gone, sub) = (d.path().join("gone"), tex.join("closed").join("sub"));
+    std::fs::create_dir_all(&gone).unwrap();
+    std::fs::create_dir_all(&sub).unwrap();
+    if junction(&tex.join("dangling"), &gone) {
+        std::fs::remove_dir(&gone).unwrap();
+    }
+    let pattern = s(&tex.join("*").join("sub").join("*.dds"));
+    let run_to = |out: &str| run(&[&pattern, "--out", &s(&d.path().join(out))]);
+    let (code, _, err) = run_to("quiet");
+    assert_eq!((code, err.as_str()), (0, ""));
+    // Dropped in reverse: icacls can't change `sub` while the folder above it denies listing.
+    let inner = Closed::with(&sub, "R");
+    let outer = Closed::new(&tex.join("closed"));
+    if inner.is_none() || outer.is_none() || std::fs::metadata(&sub).is_ok() {
+        eprintln!("skipped: the folder cannot be denied here");
+        return;
+    }
+    let (code, text, err) = run_to("named");
+    assert_eq!((code, text.lines().count()), (1, 1), "{err}");
+    let line = format!("{}: ", sub.display());
+    assert!(err.starts_with(&line) && err.lines().count() == 1, "{err}");
 }
 
 #[test]
