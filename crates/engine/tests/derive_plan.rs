@@ -130,11 +130,17 @@ fn vanilla_paths_fold_the_pbr_folder_below_textures() {
         vanilla_rel(Path::new("pbr/arm/steel.png"), gp),
         PathBuf::from("arm/steel.png")
     );
+    // Only the folder below its own `textures/`, whatever lies as deep as the source's.
+    assert_eq!(
+        vanilla_rel(Path::new("textures/pbr/kit/pbr/arm/iron.dds"), gp),
+        PathBuf::from("textures/kit/pbr/arm/iron.dds")
+    );
     // Not directly below `textures/`, or no `textures/`: nothing folds.
     for (rel, gp) in [
         ("textures/arm/pbr/steel.png", "textures/arm/pbr/steel.png"),
         ("pbr/steel.png", "pbr/steel.png"),
         ("textures/pbr.png", "textures/pbr.png"),
+        ("textures/kit/pbr/arm/iron.dds", gp),
     ] {
         assert_eq!(vanilla_rel(Path::new(rel), gp), PathBuf::from(rel));
     }
