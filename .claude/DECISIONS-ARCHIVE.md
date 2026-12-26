@@ -3516,6 +3516,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RC, 2026-12-24)
 
 ## Note NR — Encoder fixes for 3.5: weights, RDO, landscape, edges (owner and main team, 2026-12-12 and 2026-12-13)
 
+ARCHIVED (wording before the edit; superseded in part by backlog fix L220, 2026-12-26)
+- **NR8 A derived job that drops its source's format or tag says so (Q7, owner: "info").** Where IP2 drops a file- or path-scoped `format` or `color.tag` for a derived job, one Info `CFG-INHERIT-DROPPED` names the field, the value and the layer it came from ("the texture's own [files] entry", ...). A derived job is never blocked by an inherited value. `sdc convert` prints it as an info line. The guard cannot show an inherited bc7 default or a tag note while the format is kept (a test gap, backlog).
+
 ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-13)
   - `VERDICT: NR2 nm neither`: at the three shipped Bc7Data lambdas the pooled angle ratio against the RDO-off `nm` baseline is 1.051 / 1.098 / 1.200 uniform and 1.039 / 1.080 / 1.163 with block weights in the RDO error, over the budgets 1.025 / 1.050 / 1.100 at every level.
 
