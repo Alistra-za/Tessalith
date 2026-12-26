@@ -1163,16 +1163,24 @@ fn question_panel(
 }
 
 /// What a row's measured height depends on besides the question, its width and its font: the display scale, the row
-/// gap, the font's own row height and widest glyph, and the font definitions themselves (a fallback font can change a
-/// wrapped row while those two stay put).
-type RowGeometry = [u64; 5];
+/// gap, the font's own row height and widest glyph.
+type RowGeometry = [u64; 4];
 
 /// The rows' tops for one question at one width and font (the last entry is the total) and each row's text for the
-/// accessibility tree, laid out once.
+/// accessibility tree, laid out once. A fallback font can change a wrapped row while the geometry stays.
 struct QuestionLayout {
     key: (u64, i32, egui::FontId, RowGeometry),
+    fonts: egui::FontDefinitions,
     tops: Vec<f32>,
     texts: Vec<String>,
+}
+
+/// Whether nothing set other fonts since `kept` was cloned: what a clone shares can't be freed and its place used again.
+fn same_fonts(kept: &egui::FontDefinitions, now: &egui::FontDefinitions) -> bool {
+    let (a, b) = (&kept.font_data, &now.font_data);
+    let same =
+        |(a, b): ((&String, _), (&String, _))| a.0 == b.0 && std::sync::Arc::ptr_eq(a.1, b.1);
+    kept.families == now.families && a.len() == b.len() && a.iter().zip(b).all(same)
 }
 
 /// One row as a single label: name, size and date, fate and reason, with a foreign reason in the warning colour and
@@ -1222,12 +1230,10 @@ fn question_rows(ui: &mut egui::Ui, q: &Question) {
                 ui.visuals().weak_text_color(),
                 ui.visuals().warn_fg_color,
             ];
-            // The definitions are one allocation that `set_fonts` replaces, so their address names the generation.
-            let [row_height, glyph, fonts] = ui.fonts_mut(|f| {
+            let [row_height, glyph] = ui.fonts_mut(|f| {
                 [
                     f.row_height(&font).to_bits() as u64,
                     f.glyph_width(&font, 'W').to_bits() as u64,
-                    std::ptr::from_ref(f.definitions()) as usize as u64,
                 ]
             });
             let geometry = [
@@ -1235,13 +1241,12 @@ fn question_rows(ui: &mut egui::Ui, q: &Question) {
                 gap.to_bits() as u64,
                 row_height,
                 glyph,
-                fonts,
             ];
             let key = (q.serial, width.round() as i32, font.clone(), geometry);
             let slot = egui::Id::unique("archives-question-layout");
             let kept: Option<std::sync::Arc<QuestionLayout>> = ui.data(|d| d.get_temp(slot));
             let layout = match kept {
-                Some(k) if k.key == key => k,
+                Some(k) if k.key == key && ui.fonts(|f| same_fonts(&k.fonts, f.definitions())) => k,
                 _ => {
                     let mut tops = Vec::with_capacity(q.rows.len() + 1);
                     let mut texts = Vec::with_capacity(q.rows.len());
@@ -1255,7 +1260,12 @@ fn question_rows(ui: &mut egui::Ui, q: &Question) {
                         y += galley.size().y + gap;
                     }
                     tops.push(y);
-                    let built = std::sync::Arc::new(QuestionLayout { key, tops, texts });
+                    let built = std::sync::Arc::new(QuestionLayout {
+                        key,
+                        fonts: ui.fonts(|f| f.definitions().clone()),
+                        tops,
+                        texts,
+                    });
                     ui.data_mut(|d| d.insert_temp(slot, built.clone()));
                     built
                 }
@@ -2492,5 +2502,21 @@ mod tests {
             progress_text("Extracting", &at(3), &pace, now, Some("Stopping: soon.")),
             "Stopping: soon."
         );
+    }
+
+    #[test]
+    fn other_fonts_are_never_taken_for_the_kept_ones() {
+        let mut now = eframe::egui::FontDefinitions::default();
+        let kept = now.clone();
+        assert!(super::same_fonts(&kept, &now));
+        let first = now.font_data.values_mut().next().unwrap();
+        std::sync::Arc::make_mut(first).tweak.scale = 2.0;
+        assert!(!super::same_fonts(&kept, &now));
+        let mut other = kept.clone();
+        other.families.clear();
+        assert!(!super::same_fonts(&kept, &other));
+        other = kept.clone();
+        other.font_data.pop_last();
+        assert!(!super::same_fonts(&kept, &other));
     }
 }
