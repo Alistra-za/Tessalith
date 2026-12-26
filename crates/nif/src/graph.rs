@@ -203,6 +203,18 @@ pub fn world(g: &NodeGraph, shape_block: u32, shape_local: &Mat3x4) -> Mat3x4 {
     m
 }
 
+/// Where any node or shape is, root to block; `None` when its transform can't be read.
+pub fn place(g: &NodeGraph, h: &Header, b: &[u8], block: u32) -> Option<Mat3x4> {
+    let own = match g.local.get(&block) {
+        Some(own) => *own,
+        None => {
+            let mut c = block_cursor(h, b, block as usize).ok()?;
+            read_av_head(&mut c).ok()?.transform
+        }
+    };
+    Some(world(g, block, &own))
+}
+
 /// A block that takes PGPatcher's next 3D index: every [`ShapeKind`] (nifly's NiShape family plus the two particle
 /// systems sdc scans) and `NiMeshParticleSystem` (a nif.xml NiParticleSystem sdc does not scan; PGPatcher counts it).
 pub(crate) fn takes_index(kind: &[u8]) -> bool {
