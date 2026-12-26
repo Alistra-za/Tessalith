@@ -18,7 +18,7 @@ use crate::manifest::slash;
 use crate::pack::assemble::{check_file_sizes, PackError};
 use crate::pack::file_name as name;
 use crate::pack::plan::{
-    recipe_error_job, resized_warning, size_mismatch_warning, virtual_input_as,
+    recipe_error_job, resized_warning, size_mismatch_warning, virtual_input_as, virtual_stem_as,
 };
 use crate::pack::ChannelSource;
 use crate::policy::{
@@ -437,7 +437,13 @@ pub fn plan_derived(
             let mut input = match kind {
                 VanillaDiffuse | CmDiffuse | GrassStack => anchor.clone(),
                 LegacyN => normal.unwrap_or(anchor).clone(),
-                CmM | EnvM => virtual_input_as(anchor, "m"),
+                CmM | EnvM => {
+                    let mut m = virtual_input_as(anchor, "m");
+                    // Explicit paths can rename the outputs, and the `_m` belongs to the diffuse and the `_n` beside it.
+                    let stem = virtual_stem_as(&anchor.output, "m");
+                    m.output.set_file_name(format!("{stem}.dds"));
+                    m
+                }
             };
             let source_file = input.clone();
             let own = input.output.clone();

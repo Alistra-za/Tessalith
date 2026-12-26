@@ -89,6 +89,8 @@ Three folders side by side, where `<project>` is the opened folder's name:
 | PBR Landscape | landscape diffuse with a lighter AO factor and no metal factor, alpha = the `_p`; landscape `_n` with alpha from gloss × AO; the set's `_p` (for Terrain Helper) | `_m` with R = B = 0 |
 | PBR grass | the converted diffuse only | the complex-grass stack (diffuse on top, `_n` below) |
 
+**Where the files lie:** in the Vanilla and CM folders each file has the folder and base name of its source, without the `pbr` of `textures\pbr\`, because that is where vanilla meshes look. A [Rename](GUI-PGPatcher-JSON.md#rename) with a file name changes the PBR folder only; one with a whole path holds in all three. <!-- D:RL4 -->
+
 **Install** Vanilla alone, or CM on top of Vanilla. With keep metal brightness off, the CM folder holds only `_m` files (plus each PBR grass set's complex-grass stack).
 
 ### Where the folders go

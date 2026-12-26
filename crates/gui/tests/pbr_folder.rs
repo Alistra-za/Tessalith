@@ -580,6 +580,71 @@ fn the_also_folders_keep_the_normal_paths() {
     assert_eq!(dds_in(&pbr), NEW);
 }
 
+/// So does a set with an albedo whose sources are outside `textures\pbr`: no vanilla mesh reads that folder. A name for the
+/// outputs is the PBR folder's alone, a whole path holds in all three, and the `_m` has the name the diffuse has.
+#[test]
+fn an_albedo_set_outside_pbr_keeps_its_vanilla_and_cm_place() {
+    const WALL: &str = "textures/b/wall";
+    let d = tempfile::tempdir().unwrap();
+    let parts = &["", "_n", "_roughness", "_ao"];
+    let mut m = cape_project(d.path(), &[(WALL, parts, "")]);
+    assert!(view(&m, WALL).pbr, "premise");
+    m.set_also_tick(AlsoTarget::Cm, true);
+    for (rename, pbr_base, base) in [
+        (None, "textures/pbr/b/wall", WALL),
+        (Some("rip"), "textures/pbr/b/rip", WALL),
+        (Some(r"kit\rip"), "textures/kit/rip", "textures/kit/rip"),
+    ] {
+        m.set_output_name(WALL, rename).unwrap();
+        idle_long(&mut m);
+        let folders = m.also_folders();
+        for f in &folders {
+            let _ = std::fs::remove_dir_all(f);
+        }
+        export(&mut m);
+        let files = |base: &str, tails: &[&str]| -> Vec<String> {
+            tails.iter().map(|t| format!("{base}{t}.dds")).collect()
+        };
+        let [pbr, vanilla, cm] = folders.map(|f| dds_in(&f));
+        assert_eq!(pbr, files(pbr_base, &["", "_n", "_rmaos"]), "{rename:?}");
+        assert_eq!(vanilla, files(base, &["", "_n"]), "{rename:?}");
+        assert_eq!(cm, files(base, &["_m"]), "{rename:?}");
+    }
+}
+
+/// Files an export before that change left under `textures\pbr` in the Vanilla and CM folders: the next export copies them
+/// to their place, leaves them on disk, says so for each, and the Files tab lists them.
+#[test]
+fn the_old_vanilla_and_cm_files_are_copied_kept_and_listed() {
+    const WALL: &str = "textures/b/wall";
+    let d = tempfile::tempdir().unwrap();
+    let parts = &["", "_n", "_roughness", "_ao"];
+    let mut m = cape_project(d.path(), &[(WALL, parts, "")]);
+    m.set_also_tick(AlsoTarget::Cm, true);
+    m.set_json_value(WALL, "rename", Some(json!(r"pbr\b\wall")));
+    idle_long(&mut m);
+    export(&mut m);
+    let [_, vanilla, cm] = m.also_folders();
+    let old = |f: &str| format!("textures/pbr/b/{f}.dds");
+    let new = |f: &str| format!("textures/b/{f}.dds");
+    assert_eq!(dds_in(&vanilla), [old("wall"), old("wall_n")], "premise");
+    assert_eq!(dds_in(&cm), [old("wall_m")], "premise");
+    m.set_json_value(WALL, "rename", None);
+    idle_long(&mut m);
+    let done = export(&mut m);
+    assert_eq!((done.converted, done.copied), (3, 3));
+    let both = |f: &str| [new(f), old(f)];
+    assert_eq!(
+        dds_in(&vanilla),
+        [new("wall"), new("wall_n"), old("wall"), old("wall_n")]
+    );
+    assert_eq!(dds_in(&cm), both("wall_m"));
+    let kept = m.export.notes.iter();
+    let kept = kept.filter(|n| n.contains("not written by this export"));
+    assert_eq!(kept.count(), 3, "{:?}", m.export.notes);
+    assert_eq!(m.old_names.rows.len(), 3);
+}
+
 /// The slot row's own path of the set's RMAOS, typed by hand at the normal place, is offered the new one.
 #[test]
 fn a_typed_old_path_is_offered_the_new_one() {
@@ -822,8 +887,8 @@ fn borrow_normal(m: &mut AppModel, from: Option<&str>) {
     );
 }
 
-/// A set with an albedo that borrows this set's normal named the file before Note RL. The Vanilla and Complex Material
-/// folders keep it where that put it, whichever of the two sets comes first.
+/// A normal two sets use goes to its source's folder in Vanilla and Complex Material, whichever of the two sets names it in
+/// the PBR folder.
 #[test]
 fn a_shared_normal_keeps_its_vanilla_and_cm_place() {
     const WALL: &str = "textures/b/wall";
@@ -843,9 +908,8 @@ fn a_shared_normal_keeps_its_vanilla_and_cm_place() {
         let [_, vanilla, cm] = m.also_folders();
         seen.push((dds_in(&vanilla), dds_in(&cm)));
     }
-    // What Wall's own prefix gave before Note RL, whatever the order.
-    let vanilla = ["textures/pbr/b/wall.dds", "textures/pbr/b/wall_n.dds"];
-    let cm = ["textures/pbr/b/gate_m.dds", "textures/pbr/b/wall_m.dds"];
+    let vanilla = ["textures/a/gate_n.dds", "textures/b/wall.dds"];
+    let cm = ["textures/a/gate_m.dds", "textures/b/wall_m.dds"];
     for (got_vanilla, got_cm) in seen {
         assert_eq!(got_vanilla, vanilla);
         assert_eq!(got_cm, cm);

@@ -13,7 +13,7 @@ use engine::policy::ResolvedJob;
 use engine::sets::same_id;
 use engine::shader::Shader;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// The vendored schema's `$id`, written as `$schema` (XPMF ignores it; editors use it).
@@ -227,8 +227,11 @@ fn empty(v: &Value) -> bool {
 /// The set's profile (X2-X9): the block's values over the defaults from the set, null and empty values dropped,
 /// `specularMult` dropped while `pbr` is on. `Err` is the export note.
 pub fn profile(m: &AppModel, set: &SetEntry) -> Result<Map<String, Value>, String> {
-    profile_in(m, &views(m), set, false)
+    profile_in(m, &views(m), set, None)
 }
+
+/// `AppModel::vanilla_places`.
+type Places = HashMap<PathBuf, PathBuf>;
 
 /// `profile` with the set views computed once by the caller (`prepare`). `vanilla`: the copy for the Also export's
 /// Vanilla folder (Note GI27): `pbr` is false whatever the block says, so `specularMult` stays, and the default
@@ -237,7 +240,7 @@ fn profile_in(
     m: &AppModel,
     vs: &[SetView],
     set: &SetEntry,
-    vanilla: bool,
+    vanilla: Option<&Places>,
 ) -> Result<Map<String, Value>, String> {
     let mut doc = defaults_in(m, vs, set, vanilla)?;
     if let Some(b) = &set.xpmf {
@@ -250,7 +253,7 @@ fn profile_in(
                 .map(|(k, v)| (k.clone(), v.clone())),
         );
     }
-    if vanilla {
+    if vanilla.is_some() {
         doc.insert("pbr".into(), json!(false));
     }
     doc.retain(|_, v| !empty(v));
@@ -272,7 +275,7 @@ fn defaults_in(
     m: &AppModel,
     vs: &[SetView],
     set: &SetEntry,
-    vanilla: bool,
+    vanilla: Option<&Places>,
 ) -> Result<Map<String, Value>, String> {
     let Some(v) = vs
         .iter()
@@ -333,9 +336,9 @@ pub fn card_values(m: &AppModel, set: &str) -> std::sync::Arc<CardValues> {
             let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
             std::sync::Arc::new(match entries.iter().find(|e| same_id(&e.id, set)) {
                 Some(e) => {
-                    let profile = profile_in(m, &vs, e, false);
+                    let profile = profile_in(m, &vs, e, None);
                     CardValues {
-                        defaults: defaults_in(m, &vs, e, false),
+                        defaults: defaults_in(m, &vs, e, None),
                         refusal: profile
                             .as_ref()
                             .ok()
@@ -394,7 +397,7 @@ pub fn skipped_edids(m: &AppModel) -> Vec<(String, String, String)> {
             continue;
         }
         let (Ok(p), Some(v)) = (
-            profile_in(m, &vs, e, false),
+            profile_in(m, &vs, e, None),
             vs.iter().find(|v| same_id(&v.id, &e.id)),
         ) else {
             continue;
@@ -421,16 +424,16 @@ fn slot_job<'a>(m: &'a AppModel, fill: Option<&SlotFill>) -> Option<&'a Resolved
     m.item(fill?.item()?)?.job.as_ref()
 }
 
-/// The Data-relative path of a job's output under `root`; with `vanilla`, the file the Vanilla folder gets for it
-/// (TA12's `vanilla_rel`, as the Also export's Vanilla phase paths its derived and kept files).
-fn texture_rel(root: &std::path::Path, job: &ResolvedJob, vanilla: bool) -> Option<String> {
+/// The Data-relative path of a job's output under `root`; with `vanilla`, the file the Vanilla folder gets for it: its
+/// place there, folded by TA12's `vanilla_rel` as the Also export's Vanilla phase does with its derived and kept files.
+fn texture_rel(root: &Path, job: &ResolvedJob, vanilla: Option<&Places>) -> Option<String> {
     let rel = data_rel(root, &job.output)?;
-    Some(match vanilla {
-        true => vanilla_rel(std::path::Path::new(&rel), &job.game_path)
-            .to_string_lossy()
-            .replace('\\', "/"),
-        false => rel,
-    })
+    let Some(places) = vanilla else {
+        return Some(rel);
+    };
+    let place = places.get(&job.output).map_or(Path::new(&rel), |p| p);
+    let file = vanilla_rel(place, &job.game_path);
+    Some(file.to_string_lossy().replace('\\', "/"))
 }
 
 /// The file's text: `$schema`, then the keys sorted (serde_json's map is sorted and `$` sorts first), 2-space pretty
@@ -573,14 +576,18 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
     // shortcut: a typed path without its `textures/` or `.dds` is not matched to an output (so not checked); fold
     // those too if users type them.
     // The project's own outputs by folded Data-relative path; with `vanilla`, the Vanilla folder's names for them.
-    let outputs = |vanilla: bool| -> BTreeMap<String, String> {
+    let outputs = |vanilla: Option<&Places>| -> BTreeMap<String, String> {
         m.items
             .iter()
             .filter_map(|i| texture_rel(&p.root, i.job.as_ref()?, vanilla))
             .map(|r| (lower(&r), r))
             .collect()
     };
-    let (own_outputs, vanilla_outputs) = (outputs(false), outputs(true));
+    let places = match p.vanilla {
+        Some(_) => m.vanilla_places(&vs),
+        None => Places::new(),
+    };
+    let (own_outputs, vanilla_outputs) = (outputs(None), outputs(Some(&places)));
     for e in &blocks {
         let refuse = |note: &str| {
             const SAID: &str = "XPMF profile not written";
@@ -604,7 +611,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
         };
         let rel = format!("{FOLDER}/{name}");
         // The profile built for one folder, its text, and the texture paths among the outputs of that folder.
-        let build = |vanilla: bool, outputs: &BTreeMap<String, String>| {
+        let build = |vanilla: Option<&Places>, outputs: &BTreeMap<String, String>| {
             let doc = profile_in(m, &vs, e, vanilla)?;
             let text = refusal(&vs, &entries, e, &doc)?;
             let own: Vec<String> = TEXTURES
@@ -623,7 +630,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
         let copy = !skipped && keeps();
         let copy_skipped = for_export && skipped && p.vanilla.is_some() && keeps();
         let van = p.vanilla.as_mut().filter(|_| copy);
-        match build(false, &own_outputs) {
+        match build(None, &own_outputs) {
             Ok((text, own)) => {
                 if !own.is_empty() {
                     p.own_textures.insert(rel.clone(), own);
@@ -657,7 +664,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
             });
         }
         if let Some(van) = van {
-            match build(true, &vanilla_outputs) {
+            match build(Some(&places), &vanilla_outputs) {
                 Ok((text, own)) => {
                     if !own.is_empty() {
                         van.own_textures.insert(rel.clone(), own);

@@ -3977,3 +3977,8 @@ ARCHIVED (wording before the edit; superseded in part by Note RA, 2026-12-25)
 
 ARCHIVED (wording before the edit; superseded in part by Note KN, 2026-12-25)
 - Known limits: particle systems are not drawn; an effect stands still, as its file stores it; `NiBillboardNode` doesn't turn to the camera; in game the middle of a skinned shape comes from its bones' spheres, here from the shape's.
+
+## Note RL - A PBR set without a diffuse writes into textures\pbr (owner, 2026-12-25)
+
+ARCHIVED (wording before the edit; the main team's ruling on backlog T17, 2026-12-26)
+- **RL4 Vanilla and Complex Material keep the sources' folders.** An Also export's later folders start from the PBR folder's request, so its paths would have put `textures\pbr\` there. `AlsoSpec::pbr_only` lists the paths of RL1 and RL10. Those two folders take the path a set with a PBR albedo gives the same file instead (one that borrows it), and else none. The CLI plans no such path.

@@ -1025,6 +1025,38 @@ fn a_derived_set_with_a_shared_map_keeps_its_own_key() {
     }
 }
 
+/// The derived `_m` is named after the set's outputs, as the diffuse and the `_n` beside it, and not after the source.
+#[test]
+fn a_derived_m_has_the_name_of_the_sets_outputs() {
+    for mode in [DeriveMode::Vanilla, DeriveMode::Cm] {
+        for albedo in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let inputs = d.path().join("in");
+            let metal = Some([128, 255, 255, 255]);
+            steel(&inputs, "textures/pbr/arm", metal, false);
+            if !albedo {
+                std::fs::remove_file(inputs.join("textures/pbr/arm/steel.png")).unwrap();
+            }
+            let (p, _) = cs_then(mode, &inputs, d.path(), |r, d| {
+                for tail in ["", "_n", "_rmaos"] {
+                    let at = |name: &str, ext: &str| format!("textures/pbr/arm/{name}{tail}.{ext}");
+                    let key = engine::sets::OutputKey::File(at("steel", "png"));
+                    r.output_paths.insert(key, at("iron", "dds").into());
+                }
+                r.mesh_shaders = [("textures/arm/iron".into(), vec![Shader::Envmap])].into();
+                if let Some(d) = d {
+                    d.scanned = true;
+                }
+            });
+            let m: Vec<String> = (p.jobs.iter())
+                .filter(|j| j.profile.subtype.txst_slot() == Some(6))
+                .map(|j| slash(j.output.strip_prefix(&p.request.output_root).unwrap()))
+                .collect();
+            assert_eq!(m, ["textures/arm/iron_m.dds"], "{mode:?}, albedo {albedo}");
+        }
+    }
+}
+
 /// Review M1: DERIVE-NO-ALBEDO is a note on the `_n` under Vanilla, only with a CM diffuse under CM, and a skip
 /// for a set with no albedo and no `_n`.
 #[test]

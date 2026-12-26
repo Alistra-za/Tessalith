@@ -330,6 +330,31 @@ fn also_vanilla_gets_a_pbr_false_copy_and_the_two_maps() {
     );
 }
 
+/// The same for a set outside `textures/pbr`, whose files the PBR folder alone has there: the copy names the files the
+/// Vanilla folder got.
+#[test]
+fn the_vanilla_copy_of_a_set_outside_pbr_names_the_vanilla_files() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    set_block(&mut m, Some(json!({})));
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    export(&mut m);
+    let [pbr, van, _] = m.also_folders();
+    let main = read_doc(&pbr.join(FILE));
+    let copy = read_doc(&van.join(FILE));
+    for (key, file) in [
+        ("diffuseTexture", "rock01"),
+        ("normalTexture", "rock01_n"),
+        ("noiseTexture", "rock01_noise"),
+        ("detailNormalTexture", "rock01_detail"),
+    ] {
+        let at = format!("textures/landscape/{file}.dds");
+        assert_eq!(copy[key], json!(at), "{key}");
+        assert!(van.join(&at).is_file(), "{at}: {}", notes(&m));
+        assert_ne!(main[key], copy[key], "premise: {key}");
+    }
+}
+
 /// Without the tick an export writes no Vanilla folder and no copy.
 #[test]
 fn no_vanilla_copy_without_the_tick() {

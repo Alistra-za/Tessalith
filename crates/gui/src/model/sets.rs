@@ -2588,7 +2588,7 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
         .iter()
         .flat_map(|&i| views[i].slots.values().filter_map(SlotFill::item))
         .collect();
-    let owners: Ownership = owners_of(views, |it| items.contains(it), true);
+    let owners: Ownership = owners_of(views, |it| items.contains(it));
     let owns: Vec<Vec<SlotKind>> = marked
         .iter()
         .map(|&i| owns_of(&views[i], &owners))
@@ -2607,12 +2607,11 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
 type Ownership = Vec<((String, Vec<String>), Option<String>)>;
 
 fn owners(views: &[SetView]) -> Ownership {
-    owners_of(views, |_| true, true)
+    owners_of(views, |_| true)
 }
 
-/// `owners`, for the items `keep` takes only. Without `own`, only the sets with a PBR albedo name files, and those only
-/// what is in their slots.
-fn owners_of(views: &[SetView], keep: impl Fn(&str) -> bool, own: bool) -> Ownership {
+/// `owners`, for the items `keep` takes only.
+fn owners_of(views: &[SetView], keep: impl Fn(&str) -> bool) -> Ownership {
     let mut users: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
     for v in views {
         for (kind, f) in &v.slots {
@@ -2620,10 +2619,8 @@ fn owners_of(views: &[SetView], keep: impl Fn(&str) -> bool, own: bool) -> Owner
                 if !keep(item) {
                     continue;
                 }
-                let names_own = own
-                    && v.own_prefix
-                    && *kind != SlotKind::Diffuse
-                    && matches!(f, SlotFill::Own { .. });
+                let names_own =
+                    v.own_prefix && *kind != SlotKind::Diffuse && matches!(f, SlotFill::Own { .. });
                 users
                     .entry(item.to_string())
                     .or_default()
@@ -2634,7 +2631,7 @@ fn owners_of(views: &[SetView], keep: impl Fn(&str) -> bool, own: bool) -> Owner
             v.slots.get(&SlotKind::Diffuse),
             Some(SlotFill::Borrowed { .. })
         );
-        if own && v.own_prefix && !v.pbr && !lent_diffuse {
+        if v.own_prefix && !v.pbr && !lent_diffuse {
             for (_, item) in v.displaced.iter().filter(|(_, item)| keep(item)) {
                 users
                     .entry(item.clone())
@@ -3165,22 +3162,6 @@ pub fn shader_options(target: Target) -> Vec<Shader> {
 /// the export root). Duplicate paths are kept here; `engine_inputs` drops them and `path_collisions` reports them.
 /// A path that fails `check_rel_path` is never a candidate: the engine joins these under the export folder as given.
 pub fn output_candidates(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey, PathBuf)> {
-    candidates_of(m, views, owners(views))
-}
-
-/// `output_candidates` when only the sets with a PBR albedo name files (Note RL4).
-pub(super) fn albedo_candidates(
-    m: &AppModel,
-    views: &[SetView],
-) -> Vec<(String, OutputKey, PathBuf)> {
-    candidates_of(m, views, owners_of(views, |_| true, false))
-}
-
-fn candidates_of(
-    m: &AppModel,
-    views: &[SetView],
-    owners: Ownership,
-) -> Vec<(String, OutputKey, PathBuf)> {
     // Every view of an id with its position, in display order: the first one is what a linear `find` would give.
     let mut by_id: HashMap<&str, Vec<(usize, &SetView)>> = HashMap::new();
     for (n, v) in views.iter().enumerate() {
@@ -3188,7 +3169,7 @@ fn candidates_of(
     }
     let pos = |id: &str| by_id.get(id).map_or(usize::MAX, |vs| vs[0].0);
     let mut out = vec![];
-    for ((item_key, users), owner) in owners {
+    for ((item_key, users), owner) in owners(views) {
         let Some(owner) = owner else { continue };
         let Some(&(_, ov)) = by_id.get(owner.as_str()).and_then(|vs| vs.first()) else {
             continue;

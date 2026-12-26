@@ -48,9 +48,9 @@ pub struct AlsoSpec {
     pub location: PathBuf,
     /// The mesh votes were read (TA13).
     pub scanned: bool,
-    /// Note RL4: the `output_paths` the PBR folder alone takes. Vanilla and CM write these files to the path given here,
-    /// or without one where they would be with no explicit path. The CLI has none.
-    pub pbr_only: BTreeMap<OutputKey, Option<PathBuf>>,
+    /// Note RL4: the `output_paths` the PBR folder alone takes. Vanilla and CM write these files where they would be with
+    /// no explicit path. The CLI has none.
+    pub pbr_only: BTreeSet<OutputKey>,
 }
 
 /// A PBR set's fate in Vanilla and CM that the report lists (a skipped set, ...).
@@ -1289,12 +1289,9 @@ fn run_phases(
             r.target = Some(Target::Vanilla);
             r.set_export(folders[i].clone());
             r.skip_root = Some(spec.location.clone());
-            for (key, path) in &spec.pbr_only {
+            for key in &spec.pbr_only {
                 r.prefixed_outputs.remove(key);
-                match path {
-                    Some(p) => r.output_paths.insert(key.clone(), p.clone()),
-                    None => r.output_paths.remove(key),
-                };
+                r.output_paths.remove(key);
             }
             rebase_write_only(&mut r, &pbr_req.output_root);
             // P10: the low-detail check runs once, in the PBR phase.
