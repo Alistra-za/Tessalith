@@ -7,6 +7,7 @@ use super::super::sets::{views, SlotKind};
 use super::super::xpmf_json::{texture_rel, PendingXpmf, CLASH, NO_EDIDS};
 use super::super::AppModel;
 use super::check::excluded;
+use crate::project::toml_text;
 use engine::codes::Code;
 use engine::command_wire::Issue;
 use engine::outcome::{FileKind, Omission};
@@ -132,9 +133,11 @@ impl<'a> Foreseen<'a> {
         let diffuse = diffuse.and_then(|v| v.slots.get(&SlotKind::Diffuse)?.item());
         let namer = diffuse.or(item.map(|i| i.key.as_str())).unwrap_or_default();
         let ext = namer.rsplit_once('.').map_or("png", |(_, e)| e);
+        let (table, other) = (toml_text(namer), toml_text(&format!("{owner}_2.{ext}")));
+        let id = toml_text(&format!("{owner}_2"));
         let fix = format!(
-            "In sdc.toml, read {namer} under another file name, for example [inputs.{namer:?}] with as = \
-             \"{owner}_2.{ext}\", and give the set that name wherever sdc-project.toml has its id: \"{owner}_2\""
+            "In sdc.toml, read {namer} under another file name, for example [inputs.{table}] with as = {other}, and give \
+             the set that name wherever sdc-project.toml has its id: {id}"
         );
         of_set(set, what, why, fix)
     }
@@ -162,9 +165,9 @@ impl<'a> Foreseen<'a> {
 
     pub(super) fn hair(&self, p: &PendingHair) -> Vec<Issue> {
         let one = |(o, flow): (Omission, &Path)| {
-            let key = self.writer(flow).map_or("", |i| &i.key);
+            let key = toml_text(self.writer(flow).map_or("", |i| &i.key));
             let toml = format!(
-                "name the flow map {key:?} in remove, or give it a path of ASCII letters: in sdc.toml, [inputs.{key:?}] \
+                "name the flow map {key} in remove, or give it a path of ASCII letters: in sdc.toml, [inputs.{key}] \
                  with as = \"<path>\""
             );
             let fix = format!("In sdc-project.toml, {}", in_table(&o.set, toml));

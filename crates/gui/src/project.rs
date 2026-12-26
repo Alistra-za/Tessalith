@@ -310,6 +310,17 @@ fn put_back(text: &str, without: &str, with: &str) -> Option<String> {
     back.parse::<DocumentMut>().is_ok().then_some(back)
 }
 
+/// `text` as a string or a quoted key of a toml file, for a line someone is told to write there. Rust's `{:?}` makes
+/// escapes no TOML reader takes.
+pub(crate) fn toml_text(text: &str) -> String {
+    Value::from(text).to_string()
+}
+
+/// `list` as an array of strings, likewise.
+pub(crate) fn toml_list(list: &[String]) -> String {
+    Array::from_iter(list).to_string()
+}
+
 /// A planner decision may fill an absent field or replace a particular previously recorded value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoWrite {

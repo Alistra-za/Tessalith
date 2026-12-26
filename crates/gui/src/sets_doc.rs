@@ -816,12 +816,17 @@ fn fold_subject(subject: &str) -> String {
     subject.to_string()
 }
 
-fn push_intended(arr: &mut Array, key: &IntendedKey) {
+/// The line of `[project] intended` for `key`.
+pub(crate) fn intended_line(key: &IntendedKey) -> Value {
     let mut t = toml_edit::InlineTable::new();
     t.insert("code", key.code.as_str().into());
     t.insert("subject", key.subject.as_str().into());
     t.insert("sentence", key.sentence.as_str().into());
-    insert_element(arr, arr.len(), Value::InlineTable(t));
+    Value::InlineTable(t)
+}
+
+fn push_intended(arr: &mut Array, key: &IntendedKey) {
+    insert_element(arr, arr.len(), intended_line(key));
 }
 fn remove_entries(arr: &mut Array, gone: impl Fn(&Value) -> bool) {
     for i in (0..arr.len()).rev() {

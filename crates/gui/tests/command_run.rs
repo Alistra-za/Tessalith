@@ -141,6 +141,21 @@ fn a_missing_folder_exits_2() {
     assert!(!gone.exists());
 }
 
+/// The PGPatcher entry for `match1` as it was written below `out`, and the folder its paths are in.
+#[track_caller]
+fn written_entry(out: &Path, match1: &str) -> (PathBuf, serde_json::Value) {
+    let files = made(out);
+    let json = files
+        .iter()
+        .find(|p| p.iter().any(|part| part == "PBRNIFPatcher"));
+    let json = json.unwrap_or_else(|| panic!("no PGPatcher JSON: {files:#?}"));
+    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(json).unwrap()).unwrap();
+    let all = doc.get("entries").unwrap_or(&doc).as_array().unwrap();
+    let entry = all.iter().find(|e| e["match1"] == match1);
+    let entry = entry.unwrap_or_else(|| panic!("no entry {match1} in {doc:#}"));
+    (json.ancestors().nth(2).unwrap().into(), entry.clone())
+}
+
 fn dry(req: &ExportRequest) -> ExportResult {
     run(&ExportRequest {
         dry_run: true,
@@ -390,8 +405,12 @@ fn the_plan_has_the_pbr_paths_of_a_set_without_a_diffuse() {
         let [entry] = &entries[..] else {
             panic!("{entries:#?}");
         };
-        let slot2 = entry.entry.as_ref().unwrap()["slot2"].as_str().unwrap();
-        assert_eq!(slot2.replace('\\', "/"), PBR[0]);
+        let (folder, written) = written_entry(&d.path().join("export"), r"arch\gate\gate.dds");
+        for entry in [entry.entry.as_ref().unwrap(), &written] {
+            let slot2 = entry["slot2"].as_str().unwrap();
+            assert_eq!(slot2.replace('\\', "/"), PBR[0]);
+        }
+        assert!(folder.join(PBR[0]).is_file());
     }
 }
 
@@ -1010,7 +1029,8 @@ fn a_slot_path_without_a_file_is_a_question() {
         let entry = r.entries.iter().find(|e| e.set == STEEL).unwrap();
         entry.entry.as_ref().unwrap()["slot8"].clone()
     };
-    assert_eq!(slot(&said), json!(WRONG), "kept as typed");
+    let written = || written_entry(&d.path().join("export"), r"armor\steel.dds").1["slot8"].clone();
+    assert_eq!((slot(&said), written()), (json!(WRONG), json!(WRONG)));
 
     // Each half of the fix, written by hand.
     let toml = req.folder.join("sdc-project.toml");
@@ -1018,7 +1038,7 @@ fn a_slot_path_without_a_file_is_a_question() {
     let typed = format!("slot8 = '{WRONG}'");
     let typed = [typed, format!("slot8 = {WRONG:?}")];
     let typed = typed.iter().find(|t| had.contains(*t)).expect(&had);
-    let right = format!("slot8 = {RIGHT:?}");
+    let right = format!("slot8 = '{RIGHT}'");
     assert!(one.fix.contains(&format!("set {right}")), "{}", one.fix);
     std::fs::write(&toml, had.replace(typed, &right)).unwrap();
     let r = of(true, false);
@@ -1026,6 +1046,7 @@ fn a_slot_path_without_a_file_is_a_question() {
         (r.exit_code, &r.questions, slot(&r)),
         (0, &vec![], json!(RIGHT))
     );
+    assert_eq!((of(false, false).exit_code, written()), (0, json!(RIGHT)));
 
     let mark = one.fix.find("{ code").unwrap()..one.fix.find(" to the list").unwrap();
     let list = format!("intended = [{}]", &one.fix[mark]);
@@ -1039,6 +1060,62 @@ fn a_slot_path_without_a_file_is_a_question() {
         (r.exit_code, &r.questions, slot(&r)),
         (0, &vec![], json!(WRONG))
     );
+    assert_eq!((of(false, false).exit_code, written()), (0, json!(WRONG)));
+}
+
+fn toml_of(path: &Path) -> toml_edit::DocumentMut {
+    std::fs::read_to_string(path).unwrap().parse().unwrap()
+}
+
+/// The path has a no-break space, which a name may hold and Rust's way to quote a text makes `\u{a0}`. Catches an answer that
+/// no TOML reader takes.
+#[test]
+fn both_answers_of_a_slot_path_question_are_toml() {
+    const SET: &str = "textures/old\u{a0}kit/steel";
+    let d = tempfile::tempdir().unwrap();
+    let parts: &[&str] = &["_n", "_roughness", "_ao"];
+    let mut m = crate::slot_links::cape_project(d.path(), &[(SET, parts, "")]);
+    let wrong = format!("{SET}_rmaos.dds").replace('/', "\\");
+    crate::slot_follow::type_path(&mut m, SET, 8, &wrong);
+    crate::slot_follow::store_scan(&mut m, d.path(), true, &[]);
+    let req = ExportRequest {
+        out: Some(d.path().join("export")),
+        dry_run: true,
+        ..request(&saved(m))
+    };
+    let questions = || scanned(d.path(), &req).questions;
+    let fix = questions()[0].fix.clone();
+    let part = |from: &str, to: &str| {
+        let rest = fix
+            .split_once(from)
+            .unwrap_or_else(|| panic!("{from}: {fix}"))
+            .1;
+        rest.split_once(to)
+            .unwrap_or_else(|| panic!("{to}: {fix}"))
+            .0
+    };
+    let read = |text: String| -> toml_edit::DocumentMut {
+        text.parse().unwrap_or_else(|e| panic!("{e}: {fix}"))
+    };
+    let id = read(format!("id = {}", part("with id = ", " (add it")));
+    assert_eq!(id["id"].as_str(), Some(SET));
+    let slot = read(part("set ", ";").to_string());
+    let mark = read(format!(
+        "intended = [{}]",
+        part("is right, add ", " to the list")
+    ));
+
+    let toml = req.folder.join("sdc-project.toml");
+    let had = toml_of(&toml);
+    let mut one = had.clone();
+    let sets = one["sets"].as_array_of_tables_mut().unwrap();
+    sets.get_mut(0).unwrap()["slot8"] = slot["slot8"].clone();
+    let mut other = had;
+    other["project"]["intended"] = mark["intended"].clone();
+    for doc in [one, other] {
+        std::fs::write(&toml, doc.to_string()).unwrap();
+        assert_eq!(questions(), [], "{doc}");
+    }
 }
 
 /// With a file at the path nothing is said, and without a scan nobody knows: a note, which stops nothing. The dry run says
@@ -1202,7 +1279,7 @@ fn overwrite_foreign_replaces_dds_json_and_copies() {
 const OLDER: &str = "0.9.0";
 
 /// Of each line of the manifests below `out`: the manifest, the record, and the path of its output.
-fn records(out: &Path) -> Vec<(PathBuf, serde_json::Value, PathBuf)> {
+pub(crate) fn records(out: &Path) -> Vec<(PathBuf, serde_json::Value, PathBuf)> {
     let all = walkdir::WalkDir::new(out).into_iter().map(Result::unwrap);
     let manifests = all.filter(|e| e.file_name() == "manifest.jsonl");
     let of = |manifest: PathBuf| {
@@ -1219,7 +1296,7 @@ fn records(out: &Path) -> Vec<(PathBuf, serde_json::Value, PathBuf)> {
 }
 
 /// Makes the records of the files `is` picks those of an older encode version.
-fn age(out: &Path, is: impl Fn(&Path) -> bool) {
+pub(crate) fn age(out: &Path, is: impl Fn(&Path) -> bool) {
     let mut texts = BTreeMap::<PathBuf, String>::new();
     for (manifest, mut v, file) in records(out) {
         if is(&file) {
@@ -1234,7 +1311,7 @@ fn age(out: &Path, is: impl Fn(&Path) -> bool) {
 }
 
 /// The files whose last record is of that version.
-fn older(out: &Path) -> BTreeSet<PathBuf> {
+pub(crate) fn older(out: &Path) -> BTreeSet<PathBuf> {
     let last = records(out).into_iter().map(|(_, v, file)| (file, v));
     let last: BTreeMap<_, _> = last.collect();
     let old = last

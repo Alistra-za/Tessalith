@@ -16,6 +16,8 @@ use crate::pgp::prefix::{
 use crate::pgp::settings::{blocked_by, feature_key, feature_on, Feature, Settings, FEATURE_KEYS};
 use crate::pgp::validate::validate;
 use crate::pgp::writer::{document, to_text, EntryInput};
+use crate::project::toml_text;
+use crate::sets_doc::intended_line;
 use engine::config::Target;
 use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
 use engine::pack::plan::refused_name;
@@ -52,7 +54,8 @@ fn issue(v: &SetView, text: String, toml: impl std::fmt::Display) -> ExportIssue
 
 /// `toml` as a change of the set `id` in `sdc-project.toml`.
 pub(super) fn in_table(id: &str, toml: impl std::fmt::Display) -> String {
-    format!("in the [[sets]] table with id = {id:?} (add it if there is none), {toml}")
+    let id = toml_text(id);
+    format!("in the [[sets]] table with id = {id} (add it if there is none), {toml}")
 }
 
 fn general(text: String, toml: &str) -> ExportIssue {
@@ -820,14 +823,11 @@ pub fn export_asks(m: &AppModel) -> Vec<ExportIssue> {
             (ask.set_key, ask.set_id) = (key.clone(), id.clone());
         }
         if let (Some(Fix::UsePath(id, n, offer, _)), Some(mark)) = (&p.fix, &p.mark) {
-            let slot = format!("set slot{n} = {:?}", offer.now);
+            let slot = format!("set slot{n} = {}", toml_text(&offer.now));
             ask.toml = format!(
-                "{}; or, when the path is right, add {{ code = {:?}, subject = {:?}, sentence = {:?} }} to the list \
-                 intended in [project]",
+                "{}; or, when the path is right, add {} to the list intended in [project]",
                 in_table(id, slot),
-                mark.code,
-                mark.subject,
-                mark.sentence
+                intended_line(mark)
             );
         }
         ask

@@ -10,6 +10,7 @@ use super::super::target_mod::{overlaps, resolve_review_directory};
 use super::super::{also, cs_pbr, cs_pbr_export, recovery_kind, slot_paths, AppModel};
 use super::inventory::{Inspected, ObservedFile};
 use crate::crash_log::{discover, Recovery};
+use crate::project::{toml_list, toml_text};
 use engine::api::FolderGuard;
 use engine::codes::Code;
 use engine::command_wire::{Issue, ScanState};
@@ -453,8 +454,8 @@ fn slot_clashes(m: &AppModel, slots: &BTreeMap<&str, BTreeSet<&Path>>) -> Vec<Is
                 files.join(", ")
             ),
             fix: format!(
-                "In [project] of sdc-project.toml, name all of them but one in no_set, for example no_set = {:?}",
-                &files[1..]
+                "In [project] of sdc-project.toml, name all of them but one in no_set, for example no_set = {}",
+                toml_list(&files[1..])
             ),
         }
     };
@@ -560,9 +561,9 @@ fn apart(path: &Path, all: &[Writer]) -> String {
     } else if let Some(w) = all.last().filter(|w| w.kind.is_none()) {
         let (stem, ext) = w.from.rsplit_once('.').unwrap_or((&w.from, "png"));
         format!(
-            "In sdc.toml, give one of the files another name, for example [inputs.{:?}] with as = {:?}",
-            w.from,
-            format!("{stem}_2.{ext}")
+            "In sdc.toml, give one of the files another name, for example [inputs.{}] with as = {}",
+            toml_text(&w.from),
+            toml_text(&format!("{stem}_2.{ext}"))
         )
     } else {
         format!(
@@ -692,11 +693,13 @@ fn undecided(m: &AppModel, i: &super::super::TextureItem) -> Issue {
         tables
             .entry(table)
             .or_default()
-            .push(format!("allow = {all:?}"));
+            .push(format!("allow = {}", toml_list(&all)));
     }
     let write = tables.iter();
-    let write =
-        write.map(|(t, fields)| format!("in [files.{t:?}], write {}", fields.join(" and ")));
+    let write = write.map(|(t, fields)| {
+        let (table, fields) = (toml_text(t), fields.join(" and "));
+        format!("in [files.{table}], write {fields}")
+    });
     let set = i.set_key.as_ref().map(|key| set_id(&m.sets_root(), key));
     Issue {
         sets: set.into_iter().collect(),

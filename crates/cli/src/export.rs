@@ -1265,7 +1265,7 @@ mod tests {
         let text = format!(
             r"Slot 8: no file at textures\armor\steel_rmaos.dds. The scan of 2026-12-20 knows none, and {SKIPS}"
         );
-        let fix = r#"In sdc-project.toml, in the [[sets]] table with id = "textures/armor/steel" (add it if there is none), set slot8 = "textures\\pbr\\armor\\steel_rmaos.dds"; or, when the path is right, add { code = "SLOT-PATH-MISSING", subject = "set:textures/armor/steel", sentence = "slot 8: textures\\armor\\steel_rmaos.dds" } to the list intended in [project]; or pass --accept-questions, which keeps the entry as it is"#;
+        let fix = r#"In sdc-project.toml, in the [[sets]] table with id = "textures/armor/steel" (add it if there is none), set slot8 = 'textures\pbr\armor\steel_rmaos.dds'; or, when the path is right, add { code = "SLOT-PATH-MISSING", subject = "set:textures/armor/steel", sentence = 'slot 8: textures\armor\steel_rmaos.dds' } to the list intended in [project]; or pass --accept-questions, which keeps the entry as it is"#;
         let why =
             "Nothing was exported: questions are open. Answer them, or pass --accept-questions";
         let open = ExportResult {
