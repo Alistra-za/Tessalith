@@ -3214,12 +3214,16 @@ impl AppModel {
     }
 
     pub fn busy(&self) -> bool {
+        self.working() || self.slot_look.out()
+    }
+
+    /// `busy`, apart from a look at the slot paths: a disk that hangs may never let that one end.
+    fn working(&self) -> bool {
         self.full_plan_pending()
             || self.non_plan_busy()
             || !self.currency.workers.is_empty()
             || self.currency.pending.is_some()
             || self.old_names_looking()
-            || self.slot_look.out()
     }
 
     /// The work `busy()` and `edit_busy()` share besides the plan: an export, an Overwrite the next poll starts (Note

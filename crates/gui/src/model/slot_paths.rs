@@ -96,7 +96,7 @@ pub(super) fn unchecked(m: &AppModel) -> Vec<String> {
 /// What `answers_due` waits for, as a message to the user names it.
 pub(super) fn looked_for(m: &AppModel, scope: Option<&ExportScope>) -> String {
     let b = built(m);
-    let mut due = due(m, &b, scope);
+    let mut due = due(m, &b, &b.asks, scope);
     let first = due.next();
     match (first, due.count()) {
         (Some((set, n)), 0) => format!("the file in slot {n} of {set}"),
@@ -113,6 +113,8 @@ pub(super) struct Built {
     /// What the hints need a look for.
     wanted: Arc<Wanted>,
     asks: Arc<Asks>,
+    /// `asks` with the paths `unchecked` may have a note about.
+    told: Arc<Asks>,
 }
 
 /// The set id and game slot of each path an export has to have an answer about, and its set's run key and the path. Not one
@@ -149,20 +151,30 @@ pub(crate) const LOOKING: &str = "Looking for the files of the slot paths";
 /// Note RL11: an export of `scope` (`None`: the whole project) has to wait for the look on disk, because one of its own
 /// slot paths needs an answer and there is none for the plan, the exports' record, the places and the paths as they are.
 pub(super) fn answers_due(m: &AppModel, scope: Option<&ExportScope>) -> bool {
-    due(m, &built(m), scope).next().is_some()
+    let b = built(m);
+    let due = due(m, &b, &b.asks, scope).next().is_some();
+    due
 }
 
-/// The set and game slot of each path of an export of `scope` that has no answer.
+/// Note RL11: `sdc export` has to wait for the look on disk, for a question or for a note.
+pub(super) fn look_due(m: &AppModel) -> bool {
+    let b = built(m);
+    let due = due(m, &b, &b.told, None).next().is_some();
+    due
+}
+
+/// The set and game slot of each path among `paths` that has no answer and is of an export of `scope`.
 fn due<'a>(
     m: &'a AppModel,
     b: &'a Built,
+    paths: &'a Asks,
     scope: Option<&'a ExportScope>,
 ) -> impl Iterator<Item = &'a (String, u8)> {
     let look = &m.slot_look;
-    let asked = b.asks.is_empty() || look.is_asked(m, &b.wanted);
+    let asked = paths.is_empty() || look.is_asked(m, &b.wanted);
     let settled = asked && look.left.is_empty();
     let open = move |norm: &String| !asked || look.left.contains(norm);
-    (b.asks.iter())
+    (paths.iter())
         .take_while(move |_| !settled)
         .filter(move |(_, (key, norm))| open(norm) && m.in_run_of(key, scope))
         .map(|(at, _)| at)
@@ -189,7 +201,7 @@ fn file_name(path: &str) -> &str {
 fn build(m: &AppModel) -> Built {
     let views = views(m);
     let (mut hints, mut offers) = (PathHints::new(), PathHints::new());
-    let (mut wanted, mut asks) = (Wanted::new(), Asks::new());
+    let (mut wanted, mut asks, mut told) = (Wanted::new(), Asks::new(), Asks::new());
     let held = std::cell::OnceCell::new();
     let answered = |mark| m.sets_doc.as_ref().is_some_and(|d| d.is_intended(&mark));
     let mut texts = (views.iter())
@@ -243,9 +255,13 @@ fn build(m: &AppModel) -> Built {
         };
         let open = || !answered(slot_path_mark(&v.id, n, &l.path));
         let held = |v| held.get_or_init(|| held_entries(m))(v);
-        if scan.is_some() && writes_entry(m, v) && open() && !held(v) {
-            let key = m.run_key(v).into_owned();
-            asks.insert((v.id.clone(), n), (key, norm.clone()));
+        if writes_entry(m, v) && open() {
+            let at = (v.id.clone(), n);
+            let path = (m.run_key(v).into_owned(), norm.clone());
+            if scan.is_some() && !held(v) {
+                asks.insert(at.clone(), path.clone());
+            }
+            told.insert(at, path);
         }
         let found = m.slot_look.found.get(&norm).copied();
         wanted.insert((norm, folder));
@@ -264,6 +280,7 @@ fn build(m: &AppModel) -> Built {
         offers: Arc::new(offers),
         wanted: Arc::new(wanted),
         asks: Arc::new(asks),
+        told: Arc::new(told),
     }
 }
 

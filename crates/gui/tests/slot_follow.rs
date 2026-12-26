@@ -2097,6 +2097,32 @@ fn mods_that_hang_hold_up_no_other_folder_of_the_instance() {
     }
 }
 
+/// Note PX48: a path no scan speaks of is no question, and the command has a note about it. That one is waited for too.
+#[test]
+fn a_look_for_a_note_is_waited_for() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, mods) = (eye(d.path()), tempfile::tempdir().unwrap());
+    type_path(&mut m, STEEL, 8, WRONG);
+    let listed = mods.path().join("One");
+    std::fs::create_dir(&listed).unwrap();
+    store_scan(
+        &mut m,
+        d.path(),
+        false,
+        &[("textures/x.dds", &listed, false)],
+    );
+    assert_eq!(says(&m), [unchecked()], "premise");
+    let hung = HungDisk::at(mods.path());
+    m.replan();
+    plan_lands(&mut m);
+    m.poll();
+    hung.reached();
+    assert!(!m.settled());
+    drop(hung);
+    until(&mut m, "the note's answer", |m| m.settled());
+    assert_eq!(says(&m), [unchecked()]);
+}
+
 /// A frame that waits for an answer builds no request: that reads the project's folders, however many frames pass.
 #[test]
 fn a_frame_that_waits_for_a_look_builds_no_request() {
