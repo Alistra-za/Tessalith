@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 
 /// The most files one list shows.
 pub const LIST_MAX: usize = 20;
+/// The last line of a run's text.
+pub const MORE: &str = "Add --verbose for a line per file, or --json for every event.\n";
 /// The title of the folder entries discovery could not read.
 const UNREADABLE: &str = "Could not be read";
 /// The most names one problem shows.
@@ -85,7 +87,7 @@ struct Counts {
     any_planned: bool,
     /// The DDS files `inspect` has read, and all of them.
     dds: Option<(usize, usize)>,
-    /// The files `inspect` has read and plans next, for a plan whose events do not come here.
+    /// The files `inspect` or `export` plans, for a plan whose events do not come here.
     planning: Option<usize>,
     /// Outputs written or found up to date.
     done: usize,
@@ -213,7 +215,7 @@ impl Summary {
         progress_point();
     }
 
-    /// `inspect` has read its DDS files and goes on to plan its `files`.
+    /// `inspect` has read its DDS files, or `export` has opened its project, and goes on to plan `files`.
     pub fn planning(&self, files: usize) {
         self.counts().planning = Some(files);
         progress_point();
@@ -325,7 +327,7 @@ impl Summary {
         } else {
             let _ = writeln!(t, "{}", done_line(end.validated, s, s.cancelled.len()));
         }
-        t.push_str("Add --verbose for a line per file, or --json for every event.\n");
+        t.push_str(MORE);
         (t, outputs)
     }
 
@@ -684,7 +686,7 @@ fn deal(sizes: &[usize]) -> Vec<usize> {
     shown
 }
 
-fn plural(n: usize, what: &str) -> String {
+pub fn plural(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
@@ -777,7 +779,7 @@ fn slashed(p: &Path) -> String {
 }
 
 /// `p` below `root`, or whole when it is `root` or not under it.
-fn below(root: &Path, p: &Path) -> String {
+pub fn below(root: &Path, p: &Path) -> String {
     match p.strip_prefix(root) {
         Ok(rest) if !rest.as_os_str().is_empty() => slashed(rest),
         _ => slashed(p),

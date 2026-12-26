@@ -155,3 +155,54 @@ fn an_exe_without_the_mode_is_never_started() {
     let says = format!("{exe} has no version information. {needs}");
     b.refuses(&["export", r"..\project"], &says);
 }
+
+/// `export` says the engine's texts in words of its own, and `convert` shares the code: its flags stay in its text.
+#[test]
+fn converts_text_is_unchanged() {
+    let b = Bench::new();
+    let textures = b.at.join("work/in/textures/a");
+    std::fs::create_dir_all(&textures).unwrap();
+    for name in ["wall_n.png", "odd_zork.png"] {
+        image::RgbImage::from_pixel(8, 8, image::Rgb([128, 128, 255]))
+            .save(textures.join(name))
+            .unwrap();
+    }
+    const LACKS: &str = "is in the set (nothing is generated)";
+    const TYPE: &str = "SUG-LOW-CONFIDENCE unknown suffix: assign a type with --set file:<path>.subtype=<type> or a \
+                        [files] entry";
+    let command = [
+        "convert",
+        "in",
+        "-o",
+        "out",
+        "--recursive",
+        "--accept-suggestions",
+        "high",
+    ];
+    let (code, out, err) = b.run(&command);
+    assert_eq!((code, out.as_str()), (1, ""));
+    let warning = TYPE.strip_prefix("SUG-LOW-CONFIDENCE ").unwrap();
+    assert_eq!(
+        err,
+        format!(
+            "in: 2 files, 2 sets (2 default)\n\n\
+             blocking SUG-LOW-CONFIDENCE (1): The type or alpha is not confirmed - set it in sdc.toml or with --set; \
+             --accept-suggestions high takes the sure suggestions\n  textures/a/odd_zork.png: {warning}\n\
+             warning SHADER-MISSING-MAP (3): This set lacks a map its shader needs - add it or change the shader\n  \
+             textures/a/odd_zork: the default shader needs diffuse; none {LACKS}\n  textures/a/wall\n\
+             warning SHADER-EXTRA-MAP (1): This set has a map its shader doesn't read - remove it or change the shader\n  \
+             textures/a/odd_zork: odd_zork.dds is not used by the default shader; it is still converted\n\n\
+             Not converted (1):\n  textures/a/odd_zork.png: {TYPE}\n\n\
+             done: 1 converted, 0 up to date, 1 skipped (0 on purpose), 0 failed, validation off, 0 cancelled\n\
+             Add --verbose for a line per file, or --json for every event.\n"
+        )
+    );
+    let (code, _, err) = b.run(&[&command[..], &["--verbose"]].concat());
+    assert_eq!(code, 1);
+    for line in [
+        &format!("skip  in\\textures\\a\\odd_zork.png: {TYPE}"),
+        "done: 0 converted, 1 up to date, 1 skipped (0 on purpose), 0 failed, validation off, 0 cancelled",
+    ] {
+        assert!(err.replace('/', "\\").contains(&line.replace('/', "\\")), "{line}\n{err}");
+    }
+}

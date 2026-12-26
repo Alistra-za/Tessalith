@@ -3912,6 +3912,10 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
 - **PX45 `sdc export --json` prints the event lines of `convert --json`, then one last object, after the program has ended.** It is the `ExportResult` with `kind: "result"`, whatever its exit code. Without a result (a usage error of `sdc` itself, no usable `tessalith.exe`, PX44's failures, `NoCommand`) it is `kind: "error"` (PT7).
   - `sdc` makes the project folder and `-o` whole before it sends them. It refuses a folder that isn't there, a blank path, a whole drive and a path that is not valid Unicode, with exit 2.
   - `--verbose` and `--json` exclude each other, unlike for `convert`.
+- **PX46 The text of `sdc export` is on stderr and starts with why, whenever the exit code isn't 0**: the result's message, or the counts of what is kept, failed, cancelled, left out, not recorded or undecided. A dry run says what of it would happen. Blocks and questions come next, each with its fix, then `convert`'s text for the textures (`closing_text`, unchanged), then a list for each other part of the result that has rows.
+  - A list stops at 20 rows. `--verbose` prints a line per file as it comes and every row of every list; it also adds what only it lists (files written, a dry run's files and entries, sets left out on purpose, all notes). Without it a note that a list or a count already says is dropped, and so is the window's line that names a button.
+  - A dry run's file whose state is `DecidedByRun` is listed as "decided by the run", with one line on what that means.
+- **PX47 `export` names no flag it doesn't have.** The engine's advice is written for `convert` (`--set`, `--allow`, `--accept-suggestions`), so `export::words` replaces those phrases in its finished text and in its `--verbose` lines with the key of `sdc.toml`. The event lines keep the engine's text (PT6). `export::tests::no_advice_names_a_flag_the_command_lacks` reads the advice of every code.
 
 ## Note KB - NIF commands: info, check, diff, set (owner, 2026-12-23)
 

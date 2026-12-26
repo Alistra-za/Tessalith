@@ -13,6 +13,8 @@ pub struct HumanSink {
     kept: Mutex<(u32, u32)>,
     /// Whether the run validates (`sdc convert --validate`); the done line names the validation count accordingly.
     validated: bool,
+    /// Turns a line's words into those of the command.
+    words: fn(String) -> String,
 }
 
 impl HumanSink {
@@ -21,7 +23,14 @@ impl HumanSink {
             err: Mutex::new(std::io::stderr()),
             kept: Mutex::new((0, 0)),
             validated: false,
+            words: |line| line,
         }
+    }
+
+    /// Sets what each line goes through; `new()` leaves it as it is.
+    pub fn wording(mut self, words: fn(String) -> String) -> Self {
+        self.words = words;
+        self
     }
 
     /// Sets whether the run validates its outputs (`new()` means not validating).
@@ -231,7 +240,7 @@ impl EventSink for HumanSink {
             }
             _ => None,
         };
-        if let Some(l) = line {
+        if let Some(l) = line.map(self.words) {
             let _ = writeln!(self.err.lock().unwrap_or_else(|e| e.into_inner()), "{l}");
         }
     }

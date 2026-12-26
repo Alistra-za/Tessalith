@@ -1,16 +1,29 @@
 //! `sdc export` (Note PX): the window's Export of a whole project, done by the hidden `tessalith.exe`.
 use crate::args::ExportArgs;
 use crate::hidden::HiddenError;
-use crate::{cancel, hidden};
-use engine::api::{CancelToken, EngineError};
-use engine::command_wire::{Command, CommandResult, ExportRequest, ExportResult, FromProgram};
-use engine::events::{EventSink, JsonLinesSink};
+use crate::human::{done_line, skip_line, HumanSink};
+use crate::summary::{below, plural, Outcome, Progress, Summary, LIST_MAX, MORE};
+use crate::{also_outcome, also_totals, cancel, closing_text, hidden, not_written};
+use engine::also::{AlsoSummary, NOT_WRITTEN, NO_PBR_SETS};
+use engine::api::{BatchSummary, CancelToken, EngineError};
+use engine::command_wire::{
+    BatchTotals, Choice, Command, CommandResult, EntryPreview, ExportRequest, ExportResult,
+    FromProgram, Issue, PlannedFile, RunPhase, RunTotals, ScanState,
+};
+use engine::discover::effective_output_root;
+use engine::events::{EventKind, EventSink, JsonLinesSink};
+use engine::inventory::OutputState;
+use engine::outcome::{FileKind, FileState, Omission};
+use engine::unmade::Why;
+use serde_json::Value;
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The exit code of an export that has a result. `Err`: there is none.
 pub fn run(a: &ExportArgs) -> Result<i32, EngineError> {
-    let command = Command::Export(request(a).map_err(EngineError::Usage)?);
+    let request = request(a).map_err(EngineError::Usage)?;
     let cancel = CancelToken::default();
     if let Err(e) = cancel::install(cancel.clone(), cancel::FILES_NOTE) {
         err!(
@@ -18,9 +31,13 @@ pub fn run(a: &ExportArgs) -> Result<i32, EngineError> {
         );
     }
     let program = hidden::find().map_err(EngineError::Usage)?;
-    report(a, std::io::stdout, |on| {
-        hidden::run(program, command, &cancel, on)
-    })
+    report(
+        a,
+        request,
+        std::io::stdout,
+        std::io::stderr(),
+        |command, on| hidden::run(program, command, &cancel, on),
+    )
 }
 
 /// The request, with whole paths: the program has a working folder of its own.
@@ -61,19 +78,39 @@ fn whole(what: &str, p: &Path) -> Result<PathBuf, String> {
     Ok(whole)
 }
 
-/// Runs the command with `ask` and prints what it says. With `--json` the result is the last line of `out`; an `Err` has
+/// Asks for `request` with `ask` and prints what is said. With `--json` the result is the last line of `out`; an `Err` has
 /// none, and `main` prints its object.
 fn report<W: Write + Send>(
     a: &ExportArgs,
+    request: ExportRequest,
     out: impl Fn() -> W,
-    ask: impl FnOnce(&mut dyn FnMut(FromProgram)) -> Result<CommandResult, HiddenError>,
+    mut err: impl Write,
+    ask: impl FnOnce(Command, &mut dyn FnMut(FromProgram)) -> Result<CommandResult, HiddenError>,
 ) -> Result<i32, EngineError> {
     let lines = a.json.then(|| JsonLinesSink::new(out()));
-    let got = ask(&mut |said| {
-        if let (Some(lines), FromProgram::Event(e)) = (&lines, &said) {
-            lines.emit(e);
+    let summary = Arc::new(Summary::new(std::slice::from_ref(&request.folder), true));
+    let each = a.verbose.then(|| HumanSink::new().wording(words));
+    let progress = (!a.verbose).then(|| Progress::watch(&summary));
+    let got = ask(Command::Export(request), &mut |said| match said {
+        FromProgram::Event(e) => {
+            if let Some(lines) = &lines {
+                lines.emit(&e);
+            }
+            match &each {
+                // Whether the run validates, which its line of totals needs, comes with the result.
+                Some(_) if matches!(e.kind, EventKind::BatchDone { .. }) => {}
+                Some(each) => each.emit(&e),
+                None => summary.emit(&e),
+            }
         }
+        FromProgram::Progress {
+            phase: RunPhase::Opening | RunPhase::Checking,
+            total,
+            ..
+        } if total > 0 => summary.planning(total),
+        _ => {}
     });
+    let _quiet = progress.as_ref().map(Progress::finish);
     let fatal = |why: String| Err(EngineError::Fatal(why));
     let r = match got {
         Ok(CommandResult::Export(r)) => r,
@@ -83,7 +120,8 @@ fn report<W: Write + Send>(
         }
         Err(e) => return fatal(e.to_string()),
     };
-    err_raw!("{}", text(&r));
+    // Nor is there anyone to tell when stderr is closed.
+    let _ = err.write_all(text(a, &summary, &r).as_bytes());
     if a.json {
         let line = match object(&r) {
             Ok(line) => line,
@@ -102,19 +140,506 @@ fn object(r: &ExportResult) -> serde_json::Result<String> {
     Ok(line.to_string())
 }
 
-fn text(r: &ExportResult) -> String {
-    let mut lines = Vec::from_iter(r.message.iter().map(|why| format!("sdc: {why}\n")));
-    for (title, issues) in [("Blocks", &r.blocks), ("Questions", &r.questions)] {
-        if !issues.is_empty() {
-            lines.push(format!("{title} ({}):\n", issues.len()));
-        }
-        lines.extend(
-            issues
+/// How to replace the files that were kept. The second is for an export that had the flag.
+const KEPT_HINT: &str = "run again with --overwrite-foreign";
+const STILL_KEPT_HINT: &str =
+    "run again; --overwrite-foreign replaces a file as it is when the export looks at it, and never a link";
+
+/// What the engine's texts say about `convert`'s flags, and what holds for this command.
+const WORDS: [(&str, &str); 8] = [
+    (
+        " or with --set; --accept-suggestions high takes the sure suggestions",
+        "",
+    ),
+    (" or --set", ""),
+    (
+        "assign a type with --set file:<path>.subtype=<type> or a [files] entry",
+        "set its subtype in a [files] entry of sdc.toml",
+    ),
+    (
+        "--allow CFG-UNAVAILABLE",
+        "allow = [\"CFG-UNAVAILABLE\"] in its [files] entry of sdc.toml",
+    ),
+    (
+        "--allow <code>",
+        "allow = [\"<code>\"] in its [files] entry of sdc.toml",
+    ),
+    (" (--ev re-encodes)", ""),
+    (" (--ev re-encodes it)", ""),
+    (NO_PBR_SETS, "no PBR sets to derive; no CM folder written"),
+];
+
+fn words(text: String) -> String {
+    let said = |t: String, (theirs, ours): (&str, &str)| match t.contains(theirs) {
+        true => t.replace(theirs, ours),
+        false => t,
+    };
+    WORDS.into_iter().fold(text, said)
+}
+
+/// The kinds in the order the counts have them.
+const KINDS: [(FileKind, &str); 8] = [
+    (FileKind::Dds, "DDS"),
+    (FileKind::PgPatcher, "PGPatcher"),
+    (FileKind::CsPbr, "CS PBR"),
+    (FileKind::ComplexMaterial, "complex material"),
+    (FileKind::Xpmf, "XPMF"),
+    (FileKind::CsSkin, "CS skin"),
+    (FileKind::Hair, "hair"),
+    (FileKind::Copy, "borrowed copies"),
+];
+
+fn kind_name(kind: FileKind) -> &'static str {
+    let named = KINDS.iter().find(|(k, _)| *k == kind);
+    named.map_or("", |(_, name)| name)
+}
+
+fn state_name(state: FileState) -> &'static str {
+    match state {
+        FileState::Written => "written",
+        FileState::Created => "created",
+        FileState::Replaced => "replaced",
+        FileState::Current => "up to date",
+        FileState::Kept => "kept",
+        FileState::Failed => "failed",
+        FileState::Cancelled => "cancelled",
+    }
+}
+
+/// The word for a planned file, and why it is not simply written.
+fn plan_state(state: &OutputState) -> (&'static str, String) {
+    match state {
+        OutputState::WillWrite { exists: false } => ("to create", String::new()),
+        OutputState::WillWrite { exists: true } => ("to replace", String::new()),
+        OutputState::Current => ("up to date", String::new()),
+        OutputState::DecidedByRun(why) => (BY_RUN, why.clone()),
+        OutputState::Kept(why) => ("kept", why.clone()),
+        OutputState::NotMade { code, reason, .. } => ("not made", skip_line(*code, reason)),
+        OutputState::Duplicate(owners) => {
+            let owners = owners
                 .iter()
-                .map(|i| format!("  {}\n    {}\n", i.text, i.fix)),
+                .map(|o| format!("{} ({})", o.source.display(), o.set));
+            let owners = Vec::from_iter(owners).join(" and ");
+            ("not made", format!("the same path as {owners}"))
+        }
+        OutputState::Failed(why) => ("failing", why.clone()),
+    }
+}
+
+const BY_RUN: &str = "decided by the run";
+
+/// `DDS 3 to create, 1 kept; PGPatcher 1 to create`, the states in the order of `states`.
+fn tally(files: &[(FileKind, &str)], states: &[&str]) -> String {
+    let of = |kind: FileKind| {
+        let count = |state: &&str| files.iter().filter(|f| **f == (kind, *state)).count();
+        let counts = states.iter().map(|s| (count(s), s)).filter(|(n, _)| *n > 0);
+        Vec::from_iter(counts.map(|(n, s)| format!("{n} {s}"))).join(", ")
+    };
+    let kinds = KINDS.iter().map(|(kind, name)| (name, of(*kind)));
+    let kinds = kinds.filter(|(_, counts)| !counts.is_empty());
+    Vec::from_iter(kinds.map(|(name, counts)| format!("{name} {counts}"))).join("; ")
+}
+
+struct Text {
+    t: String,
+    /// The most rows of one list.
+    max: usize,
+}
+
+impl Text {
+    fn line(&mut self, line: &str) {
+        self.t += line;
+        self.t.push('\n');
+    }
+
+    /// Nothing without rows, else `title (N):`, the rows, what to do about them, and an empty line.
+    fn list(&mut self, title: &str, rows: impl IntoIterator<Item = String>, hint: &str) {
+        let rows = Vec::from_iter(rows);
+        if rows.is_empty() {
+            return;
+        }
+        self.line(&format!("{title} ({}):", rows.len()));
+        for row in rows.iter().take(self.max) {
+            self.line(&format!("  {}", row.replace('\n', "\n    ")));
+        }
+        if rows.len() > self.max {
+            self.line(&format!("  and {} more", rows.len() - self.max));
+        }
+        if !hint.is_empty() {
+            self.line(hint);
+        }
+        self.line("");
+    }
+}
+
+/// What the user reads. `summary` had the events of the run; with `--verbose` they were printed as they came.
+fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
+    let max = if a.verbose { usize::MAX } else { LIST_MAX };
+    let mut t = Text {
+        t: String::new(),
+        max,
+    };
+    if let Some(why) = why(r) {
+        t.line(&format!("sdc: {why}\n"));
+    }
+    let hint = match a.overwrite_foreign {
+        true => STILL_KEPT_HINT,
+        false => KEPT_HINT,
+    };
+    let issue = |i: &Issue, fix: bool| {
+        let named = i.sets.iter().all(|s| i.text.contains(s));
+        let sets = match named {
+            true => String::new(),
+            false => format!("{}: ", i.sets.join(", ")),
+        };
+        let fix = match fix {
+            true => format!("\nFix: {}", i.fix),
+            false => String::new(),
+        };
+        format!("{sets}{}{fix}", i.text)
+    };
+    t.list("Blocks", r.blocks.iter().map(|i| issue(i, true)), "");
+    let (title, fix) = match a.accept_questions {
+        true => ("Questions accepted", a.verbose),
+        false => ("Questions", true),
+    };
+    t.list(title, r.questions.iter().map(|i| issue(i, fix)), "");
+
+    let ran = r.run != RunTotals::None;
+    let planned = r.dry_run && !r.planned.is_empty();
+    let shown = if ran {
+        let shown = engine_part(a, summary, r, hint);
+        t.t += &shown;
+        if !shown.is_empty() {
+            t.line("");
+        }
+        shown
+    } else {
+        String::new()
+    };
+    if planned {
+        plan(&mut t, a, r, hint);
+    }
+    json_files(&mut t, a, r, hint);
+
+    let (lost, chosen): (Vec<_>, Vec<_>) = r.omissions.iter().partition(|o| o.failure);
+    let row = |o: &Omission| format!("{}: {}: {}", o.set, kind_name(o.kind), o.why);
+    t.list("Sets left out", lost.into_iter().map(row), "");
+    if a.verbose {
+        t.list("Sets left out on purpose", chosen.into_iter().map(row), "");
+    } else if !chosen.is_empty() {
+        let n = chosen.len();
+        t.line(&format!(
+            "Sets left out on purpose: {n} (--verbose lists them)\n"
+        ));
+    }
+    let lost = r.record_failures.iter();
+    t.list(
+        "Written, but not recorded",
+        lost.map(|f| format!("{}: {}", f.path.display(), f.why)),
+        "the next export takes these files for someone else's and keeps them",
+    );
+    let choice = |c: &Choice| match &c.value {
+        Some(value) => format!("{}: {} = {value}", c.key, c.field),
+        None => format!("{}: no {}", c.key, c.field),
+    };
+    t.list(
+        "Chosen for this run, not saved",
+        r.choices.iter().map(choice),
+        "",
+    );
+    // Those of sdc.toml are in the run's events too.
+    let skipped = r.skipped_settings.iter().filter(|s| !shown.contains(*s));
+    t.list("Settings skipped", skipped.cloned(), "");
+    let paths = |all: &[PathBuf]| Vec::from_iter(all.iter().map(|p| p.display().to_string()));
+    t.list(
+        "Changed on disk during the export, which used the text from before",
+        paths(&r.changed_on_disk),
+        "",
+    );
+    t.list(
+        "Crash backups that wait for the window",
+        paths(&r.recovery),
+        "",
+    );
+    t.list(
+        "Crash backups that can't be read",
+        paths(&r.recovery_unread),
+        "",
+    );
+    t.list("Mesh edits that are not exported", paths(&r.nif_drafts), "");
+    let more = notes(a, r, &t.t);
+    t.list("Notes", more, "");
+    // Without a look at the project nothing is known of its scan.
+    if ran || planned || !r.blocks.is_empty() || !r.questions.is_empty() {
+        t.line(&match &r.scan {
+            ScanState::From { modified } => format!("Mesh scan: database from {modified}"),
+            ScanState::None => format!("Mesh scan: none{WITHOUT_SCAN}"),
+            ScanState::OtherVersion => {
+                format!(
+                    "Mesh scan: database from another version of Tessalith, not read{WITHOUT_SCAN}"
+                )
+            }
+        });
+    }
+    if ran || planned {
+        let folders = paths(&r.roots).join(", ");
+        t.line(&format!("Export folder: {folders}"));
+        if !a.verbose {
+            t.t += MORE;
+        }
+    }
+    let end = t.t.trim_end().len();
+    t.t.truncate(end);
+    t.line("");
+    words(t.t)
+}
+
+const WITHOUT_SCAN: &str =
+    ". The choices it helps with were made without it: shaders, alpha, Tree Anim subsurface, entries for statics";
+
+/// Why the exit code isn't 0: what stopped the export, or what it leaves out.
+fn why(r: &ExportResult) -> Option<String> {
+    if r.exit_code == 0 {
+        return None;
+    }
+    let mut short = vec![];
+    let mut count = |n: usize, what: &str, rest: &str| {
+        if n > 0 {
+            short.push(format!("{}{rest}", plural(n, what)));
+        }
+    };
+    if r.dry_run {
+        let states = Vec::from_iter(r.planned.iter().map(|f| plan_state(&f.state).0));
+        for state in ["kept", "not made", "failing"] {
+            let n = states.iter().filter(|s| **s == state).count();
+            count(n, "file", &format!(" {state}"));
+        }
+        let without = r.entries.iter().filter(|e| e.entry.is_none());
+        count(without.count(), "set", " without a PGPatcher entry");
+    } else {
+        for state in [FileState::Kept, FileState::Failed, FileState::Cancelled] {
+            let n = r.files.iter().filter(|f| f.state == state).count();
+            count(n, "file", &format!(" {}", state_name(state)));
+        }
+        let lost = r.omissions.iter().filter(|o| o.failure);
+        let lost: BTreeSet<&String> = lost.map(|o| &o.set).collect();
+        count(lost.len(), "set", " left out");
+        count(r.record_failures.len(), "file", " not recorded");
+        let batches: Vec<&BatchTotals> = match &r.run {
+            RunTotals::Plain { summary, .. } => vec![summary],
+            RunTotals::Also(s) => s.phases.iter().map(|(_, b)| b).collect(),
+            _ => vec![],
+        };
+        let of = |why| {
+            let unmade = batches.iter().flat_map(|b| &b.unmade);
+            unmade.filter(|u| u.why == why).count()
+        };
+        count(of(Why::NotConverted), "texture", " without a decision");
+        count(of(Why::Unreadable), "source", " that can't be read");
+        let invalid = batches
+            .iter()
+            .map(|b| b.validation_failed + b.checked_failed);
+        count(
+            invalid.sum::<u32>() as usize,
+            "file",
+            " that failed validation",
         );
     }
-    lines.concat()
+    let short = short.join(", ");
+    let short = match (r.dry_run, short.as_str()) {
+        (true, "") => "The export would not be whole".to_string(),
+        (true, _) => format!("The export would not be whole: {short}"),
+        (false, "") => "Not everything was exported".to_string(),
+        (false, _) if r.exit_code == 4 => format!("Everything was exported, with {short}"),
+        (false, _) => format!("Not everything was exported: {short}"),
+    };
+    Some(match &r.message {
+        None => short,
+        // The block itself follows.
+        Some(m) if r.blocks.iter().any(|b| b.text == *m) => "Nothing was exported".into(),
+        Some(m) if r.dry_run && !r.planned.is_empty() => format!("{m}\n{short}"),
+        Some(m) => m.clone(),
+    })
+}
+
+/// The folder the lists show files below.
+fn out_folder(r: &ExportResult) -> &Path {
+    let first = r.roots.first();
+    let folder = match r.roots.len() {
+        1 => first.map(PathBuf::as_path),
+        _ => first.and_then(|f| f.parent()),
+    };
+    folder.unwrap_or(&r.project)
+}
+
+/// `convert`'s text for the engine's part, without its last line; with `--verbose` the files it kept and the totals.
+fn engine_part(a: &ExportArgs, summary: &Summary, r: &ExportResult, hint: &str) -> String {
+    let (mut sum, mut unmade, mut also) = (None, &[][..], None);
+    match &r.run {
+        RunTotals::None => {}
+        RunTotals::Plain { summary, .. } => sum = Some(BatchSummary::from(summary.clone())),
+        RunTotals::Also(s) => also = Some(s),
+        RunTotals::Stopped {
+            unmade: u, also: s, ..
+        } => (unmade, also) = (u, s.as_ref()),
+    }
+    let also = also.map(|s| AlsoSummary::from(s.clone()));
+    let all = also.as_ref().map(also_totals);
+    let roots = r.roots.iter();
+    let roots = roots.map(|out| effective_output_root(&r.project, out, &r.roots));
+    let roots: Vec<PathBuf> = roots.collect();
+    let plain = Outcome {
+        sum: sum.as_ref(),
+        unmade: sum.as_ref().map_or(unmade, |s| &s.unmade),
+        out: out_folder(r),
+        roots: &roots,
+        project: Some(&r.project),
+        dry_run: false,
+        validated: r.validated,
+        sets: &[],
+        copied: 0,
+        stopped: None,
+    };
+    let end = match (&also, &all) {
+        (Some(s), Some(all)) => also_outcome(s, all, &roots, plain),
+        _ => plain,
+    };
+    if a.verbose {
+        let kept = end.sum.map_or(&[][..], |s| &s.not_written);
+        let kept = not_written::section(kept, hint, usize::MAX).0;
+        let done = end
+            .sum
+            .map(|s| done_line(r.validated, s, s.cancelled.len()));
+        let lines = end.stopped.into_iter().chain(done);
+        return kept + &String::from_iter(lines.map(|line| line + "\n"));
+    }
+    closing_text(summary, &end, hint).0.replacen(MORE, "", 1)
+}
+
+/// The files the run made after the DDS files.
+fn json_files(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str) {
+    let files = Vec::from_iter(r.files.iter().filter(|f| f.kind != FileKind::Dds));
+    if files.is_empty() {
+        return;
+    }
+    let title = match files.iter().any(|f| f.kind == FileKind::Copy) {
+        true => "JSON files and copies",
+        false => "JSON files",
+    };
+    let of = |state: FileState| {
+        let files = files.iter().filter(move |f| f.state == state);
+        files.map(|f| {
+            let why = f.why.as_deref().unwrap_or(kind_name(f.kind));
+            format!("{}: {why}", below(out_folder(r), &f.path))
+        })
+    };
+    use FileState::{Cancelled, Created, Current, Failed, Kept, Replaced, Written};
+    if a.verbose {
+        for state in [Created, Replaced, Current] {
+            t.list(&format!("{title} {}", state_name(state)), of(state), "");
+        }
+    }
+    t.list(&format!("{title} kept"), of(Kept), hint);
+    t.list(&format!("{title} failed"), of(Failed), "");
+    t.list(&format!("{title} cancelled"), of(Cancelled), "");
+    let states = [Written, Created, Replaced, Current, Kept, Failed, Cancelled].map(state_name);
+    let files = Vec::from_iter(files.iter().map(|f| (f.kind, state_name(f.state))));
+    t.line(&format!("{title}: {}\n", tally(&files, &states)));
+}
+
+/// What a dry run foretells: the files that need a look, and the count of all.
+fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str) {
+    t.line(&format!(
+        "{}: dry run, nothing was written\n",
+        r.project.display()
+    ));
+    let files = r.planned.iter().map(|f| (f, plan_state(&f.state)));
+    let files: Vec<(&PlannedFile, (&str, String))> = files.collect();
+    let of = |state: &'static str| {
+        let files = files.iter().filter(move |(_, (s, _))| *s == state);
+        files.map(|(f, (_, why))| {
+            let file = below(out_folder(r), &f.output);
+            match why.as_str() {
+                "" => file,
+                why => format!("{file}: {why}"),
+            }
+        })
+    };
+    const DONE: [(&str, &str); 3] = [
+        ("To create", "to create"),
+        ("To replace", "to replace"),
+        ("Up to date", "up to date"),
+    ];
+    if a.verbose {
+        for (title, state) in DONE {
+            t.list(title, of(state), "");
+        }
+    }
+    t.list("Would be kept", of("kept"), hint);
+    t.list("Would not be made", of("not made"), "");
+    t.list("Would fail", of("failing"), "");
+    t.list(
+        "Decided by the run",
+        of(BY_RUN),
+        "decided by the run: only the finished textures show whether such a file is written or stays as it is",
+    );
+    let (with, without): (Vec<_>, Vec<_>) = r.entries.iter().partition(|e| e.entry.is_some());
+    let why = |e: &EntryPreview| e.why.clone().unwrap_or_default();
+    if a.verbose {
+        let row = |e: &EntryPreview| {
+            let entry = e.entry.as_ref().map(Value::to_string).unwrap_or_default();
+            let run = e.why.iter().map(|why| format!(" ({BY_RUN}: {why})"));
+            format!("{}: {entry}{}", e.set, String::from_iter(run))
+        };
+        t.list("PGPatcher entries", with.iter().map(|e| row(e)), "");
+    }
+    let rows = without.iter().map(|e| format!("{}: {}", e.set, why(e)));
+    t.list("Sets without a PGPatcher entry", rows, "");
+    let states = DONE.map(|(_, state)| state).into_iter();
+    let states = states.chain([BY_RUN, "kept", "not made", "failing"]);
+    let count = Vec::from_iter(files.iter().map(|(f, (s, _))| (f.kind, *s)));
+    let count = tally(&count, &Vec::from_iter(states));
+    let entries = match with.len() {
+        0 => String::new(),
+        1 => "; 1 PGPatcher entry".to_string(),
+        n => format!("; {n} PGPatcher entries"),
+    };
+    t.line(&format!("Plan: {count}{entries}\n"));
+}
+
+/// The lines about the plan and the notes, but those that `shown` or a count of it says already. With `--verbose` all.
+fn notes(a: &ExportArgs, r: &ExportResult, shown: &str) -> Vec<String> {
+    let mut all: Vec<String> = match &r.run {
+        RunTotals::Plain { lines, .. } | RunTotals::Stopped { lines, .. } => lines.clone(),
+        RunTotals::Also(s) => s.helper_lines.clone(),
+        RunTotals::None => vec![],
+    };
+    // The window's own line for what the totals count, with a button in it.
+    let notes = r.notes.iter().filter(|n| !n.contains(": tick "));
+    if a.verbose {
+        all.extend(notes.cloned());
+        return all;
+    }
+    let files = r.files.iter().filter(|f| f.state.is_failure());
+    let whys = files.filter_map(|f| f.why.as_deref());
+    let whys = whys.chain(r.omissions.iter().map(|o| o.why.as_str()));
+    let mut told: Vec<&str> = whys.filter(|why| !why.is_empty()).collect();
+    told.extend([" written: ", "copied "]);
+    if let RunTotals::Also(s) = &r.run {
+        told.extend(s.sets.iter().map(|n| n.why.as_str()));
+        told.extend(s.error.iter().map(|(_, why, _)| why.as_str()));
+        told.push("Also export cancelled ");
+    }
+    let listed = |n: &str| {
+        let file = n
+            .strip_suffix(NOT_WRITTEN)
+            .and_then(|n| n.strip_suffix(": "));
+        file.is_some_and(|file| shown.contains(file))
+    };
+    let new = notes.filter(|n| !listed(n) && !told.iter().any(|why| n.contains(why)));
+    all.extend(new.cloned());
+    all
 }
 
 #[cfg(test)]
@@ -123,10 +648,13 @@ mod tests {
     use crate::args::{Cli, Command as Verb};
     use crate::hidden::tests::{broken, good, tell};
     use clap::Parser;
-    use engine::command_wire::{Issue, RunTotals, ScanState, RESULT_SCHEMA};
-    use engine::events::{EngineEvent, EventKind};
-    use serde_json::Value;
-    use std::sync::{Arc, Mutex};
+    use engine::also::Phase;
+    use engine::command_wire::{RecordFailure, RESULT_SCHEMA};
+    use engine::events::EngineEvent;
+    use engine::outcome::FileOutcome;
+    use engine::unmade::Unmade;
+    use std::io::sink;
+    use std::sync::Mutex;
 
     fn args(rest: &[&str]) -> ExportArgs {
         let all = ["sdc", "export"].iter().chain(rest);
@@ -214,6 +742,10 @@ mod tests {
         }
     }
 
+    fn asked(a: &ExportArgs) -> ExportRequest {
+        request(a).unwrap()
+    }
+
     #[derive(Clone, Default)]
     struct Out(Arc<Mutex<Vec<u8>>>);
 
@@ -255,7 +787,13 @@ mod tests {
             let events = events.count().min(1);
             let seen = out.clone();
             let ended = move || assert_eq!(seen.kinds(), vec!["batch_started"; events]);
-            let got = report(&json, || out.clone(), |on| tell(story, ended, on));
+            let got = report(
+                &json,
+                asked(&json),
+                || out.clone(),
+                sink(),
+                |_, on| tell(story, ended, on),
+            );
             assert_eq!(got.unwrap_err().exit_code(), 3, "{why}");
             assert_eq!(out.kinds(), vec!["batch_started"; events], "{why}");
         }
@@ -280,7 +818,13 @@ mod tests {
             event(),
             done(CommandResult::Export(Box::new(r.clone()))),
         ];
-        let got = report(&json, || out.clone(), |on| tell(good(says, 1), ended, on));
+        let got = report(
+            &json,
+            asked(&json),
+            || out.clone(),
+            sink(),
+            |_, on| tell(good(says, 1), ended, on),
+        );
         assert_eq!(got.unwrap(), 1);
         assert_eq!(out.kinds(), ["batch_started", "batch_started", "result"]);
         let mut last = out.lines().pop().unwrap();
@@ -291,17 +835,777 @@ mod tests {
         let out = Out::default();
         let says = vec![event(), done(CommandResult::Export(Box::new(r)))];
         let plain = args(&["."]);
-        let got = report(&plain, || out.clone(), |on| tell(good(says, 1), || {}, on));
+        let got = report(
+            &plain,
+            asked(&plain),
+            || out.clone(),
+            sink(),
+            |_, on| tell(good(says, 1), || {}, on),
+        );
         assert_eq!((got.unwrap(), out.lines()), (1, vec![]));
 
         // An answer to something that wasn't asked.
         let says = vec![done(CommandResult::NoCommand(
             "a message is cut off".into(),
         ))];
-        let got = report(&json, Out::default, |on| tell(good(says, 3), || {}, on));
+        let got = report(&json, asked(&json), Out::default, sink(), |_, on| {
+            tell(good(says, 3), || {}, on)
+        });
         assert_eq!(
             got.unwrap_err().to_string(),
             "tessalith.exe gave no result of an export: a message is cut off"
         );
+    }
+
+    const OUT: &str = r"X:\out";
+
+    /// A result of a run of `X:\Mod` into `X:\out`.
+    fn ran(run: RunTotals) -> ExportResult {
+        ExportResult {
+            project: r"X:\Mod".into(),
+            roots: vec![OUT.into()],
+            run,
+            scan: ScanState::From {
+                modified: "2026-12-20T10:00:00Z".into(),
+            },
+            ..nothing()
+        }
+    }
+
+    fn plain(summary: BatchSummary) -> RunTotals {
+        RunTotals::Plain {
+            summary: summary.into(),
+            lines: vec![],
+        }
+    }
+
+    /// `BatchStarted` of 9 files, and two sets.
+    fn events() -> Vec<EngineEvent> {
+        let FromProgram::Event(started) = event() else {
+            unreachable!()
+        };
+        let set = |id: &str| EngineEvent {
+            set: Some(format!(r"{OUT}\{id}")),
+            kind: EventKind::SetResolved {
+                members: vec![],
+                pbr: false,
+                bake: false,
+                recipes: vec![],
+                shader: None,
+                warnings: vec![],
+            },
+            ..(*started).clone()
+        };
+        let sets = [set("textures/a/rock"), set("textures/a/wall")];
+        std::iter::once(*started).chain(sets).collect()
+    }
+
+    /// What `sdc export X:\Mod <flags>` prints for `r` after a run with `events`.
+    fn said(flags: &[&str], events: &[EngineEvent], r: &ExportResult) -> String {
+        let a = args(&[&[r"X:\Mod"], flags].concat());
+        let summary = Summary::new(std::slice::from_ref(&a.folder), true);
+        events.iter().for_each(|e| summary.emit(e));
+        text(&a, &summary, r)
+    }
+
+    fn file(kind: FileKind, name: &str, state: FileState) -> FileOutcome {
+        FileOutcome::new(kind, None, &Path::new(OUT).join(name), state)
+    }
+
+    fn block(set: &str, text: &str, fix: &str) -> Issue {
+        Issue {
+            sets: vec![set.into()],
+            text: text.into(),
+            fix: fix.into(),
+        }
+    }
+
+    const DONE_9: &str = "done: 9 converted, 0 up to date, 0 skipped (0 on purpose), 0 failed, validation off, 0 cancelled\n";
+    const FIRST: &str = "X:\\Mod: 9 files, 2 sets (2 no shader)\n\n";
+    const LAST: &str = "Mesh scan: database from 2026-12-20T10:00:00Z\nExport folder: X:\\out\nAdd --verbose for a line per file, or --json for every event.\n";
+
+    fn nine() -> BatchSummary {
+        BatchSummary {
+            converted: 9,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_clean_project() {
+        use FileState::{Created, Current, Replaced};
+        let r = ExportResult {
+            files: vec![
+                file(FileKind::Dds, "a.dds", FileState::Written),
+                file(FileKind::CsSkin, "b.json", Current),
+                file(FileKind::CsSkin, "a.json", Created),
+                file(FileKind::PgPatcher, "Mod.json", Replaced),
+                file(FileKind::CsSkin, "c.json", Current),
+            ],
+            // Those of a mod without a sdc.toml.
+            choices: (10..99)
+                .map(|i| Choice {
+                    key: format!("textures/architecture/whiterun/wrwalls{i}_n.png"),
+                    field: "subtype".into(),
+                    value: Some("normal".into()),
+                })
+                .collect(),
+            // What the window lists of a good export says nothing the counts don't.
+            notes: vec![
+                r"PGPatcher JSON written: X:\out\Mod.json (3 entries)".into(),
+                "2 kept from an older encode version: tick Re-encode every output (Tools) to encode them again".into(),
+            ],
+            ..ran(plain(nine()))
+        };
+        let t = said(&[], &events(), &r);
+        let json = "JSON files: PGPatcher 1 replaced; CS skin 1 created, 2 up to date\n\n";
+        let chosen = (10..30).map(|i| {
+            format!("  textures/architecture/whiterun/wrwalls{i}_n.png: subtype = \"normal\"\n")
+        });
+        let chosen = String::from_iter(chosen);
+        assert_eq!(
+            t,
+            format!(
+                "{FIRST}{DONE_9}\n{json}Chosen for this run, not saved (89):\n{chosen}  and 69 more\n\n{LAST}"
+            )
+        );
+        assert!(t.len() < 2048, "{}", t.len());
+    }
+
+    /// The set is named in front where the text doesn't name it. A failed plan is its own block, and is said once.
+    #[test]
+    fn what_stops_an_export() {
+        let mut r = ExportResult {
+            exit_code: 1,
+            message: Some("Nothing was exported: correct what blocks the export".into()),
+            blocks: vec![
+                block("a/rock", "a/rock has no normal", "In sdc.toml, do this"),
+                block(
+                    "a/wall",
+                    "two files on one path",
+                    "In sdc-project.toml, do that",
+                ),
+            ],
+            ..ran(RunTotals::None)
+        };
+        assert_eq!(
+            said(&[], &[], &r),
+            "sdc: Nothing was exported: correct what blocks the export\n\nBlocks (2):\n  a/rock has no normal\n    Fix: In \
+             sdc.toml, do this\n  a/wall: two files on one path\n    Fix: In sdc-project.toml, do that\n\nMesh scan: \
+             database from 2026-12-20T10:00:00Z\n"
+        );
+        r.exit_code = 3;
+        r.blocks = vec![general("Planning failed: no space", "Make room")];
+        r.message = Some("Planning failed: no space".into());
+        r.scan = ScanState::None;
+        assert_eq!(
+            said(&[], &[], &r),
+            "sdc: Nothing was exported\n\nBlocks (1):\n  Planning failed: no space\n    Fix: Make room\n\nMesh scan: none. The \
+             choices it helps with were made without it: shaders, alpha, Tree Anim subsurface, entries for statics\n"
+        );
+        // Of a project that wasn't looked at there is no more to say.
+        let r = ExportResult {
+            exit_code: 2,
+            message: Some("The export stops: no export folder is chosen".into()),
+            ..nothing()
+        };
+        assert_eq!(
+            said(&[], &[], &r),
+            "sdc: The export stops: no export folder is chosen\n"
+        );
+    }
+
+    fn general(text: &str, fix: &str) -> Issue {
+        Issue {
+            sets: vec![],
+            ..block("", text, fix)
+        }
+    }
+
+    #[test]
+    fn questions_open_and_accepted() {
+        let ask = block(
+            "a/rock",
+            "a/rock.png: its type is not known",
+            "In sdc.toml, write subtype",
+        );
+        let mut r = ExportResult {
+            exit_code: 1,
+            message: Some(
+                "Nothing was exported: questions are open. Answer them, or pass --accept-questions"
+                    .into(),
+            ),
+            questions: vec![ask],
+            ..ran(RunTotals::None)
+        };
+        assert_eq!(
+            said(&[], &[], &r),
+            "sdc: Nothing was exported: questions are open. Answer them, or pass --accept-questions\n\nQuestions (1):\n  \
+             a/rock.png: its type is not known\n    Fix: In sdc.toml, write subtype\n\nMesh scan: database from \
+             2026-12-20T10:00:00Z\n"
+        );
+        r.message = None;
+        let waits = Unmade {
+            why: Why::NotConverted,
+            input: Some(r"X:\Mod\a\rock.png".into()),
+            output: Some(r"X:\out\a\rock.dds".into()),
+            code: None,
+            reason: "unknown suffix: assign a type with --set file:<path>.subtype=<type> or a [files] entry"
+                .into(),
+        };
+        r.run = plain(BatchSummary {
+            converted: 8,
+            skipped: 1,
+            unmade: vec![waits],
+            ..Default::default()
+        });
+        let t = said(&["--accept-questions"], &events(), &r);
+        assert_eq!(
+            t,
+            format!(
+                "sdc: Not everything was exported: 1 texture without a decision\n\nQuestions accepted (1):\n  a/rock.png: its type \
+                 is not known\n\n{FIRST}Not converted (1):\n  a/rock.png: unknown suffix: set its subtype in a [files] entry of \
+                 sdc.toml\n\ndone: 8 converted, 0 up to date, 1 skipped (0 on purpose), 0 failed, validation off, 0 cancelled\n\n\
+                 {LAST}"
+            )
+        );
+    }
+
+    #[test]
+    fn kept_files_name_the_flag() {
+        let kept = not_written::existing(Path::new(r"X:\out\a.dds"));
+        let why = kept.reason.to_string();
+        let r = ExportResult {
+            exit_code: 1,
+            files: vec![
+                file(FileKind::Dds, "a.dds", FileState::Kept).because(&*why),
+                file(FileKind::PgPatcher, "Mod.json", FileState::Kept).because(&*why),
+            ],
+            notes: vec![
+                format!(r"X:\out\Mod.json kept as edited outside Tessalith ({why})"),
+                format!("Mod.json: {NOT_WRITTEN}"),
+                format!("old.dds: {NOT_WRITTEN}"),
+            ],
+            ..ran(plain(BatchSummary {
+                skipped: 1,
+                not_written: vec![kept],
+                ..nine()
+            }))
+        };
+        let done = "done: 9 converted, 0 up to date, 1 skipped (0 on purpose), 0 failed, validation off, 0 cancelled\n";
+        let of = |hint: &str| {
+            format!(
+                "sdc: Not everything was exported: 2 files kept\n\n{FIRST}{done}Not written (1):\n  X:\\out\\a.dds: exists, and \
+                 Tessalith has no record of writing it\n{hint}\n\nJSON files kept (1):\n  Mod.json: exists, and Tessalith has no \
+                 record of writing it\n{hint}\n\nJSON files: PGPatcher 1 kept\n\nNotes (1):\n  old.dds: not written by this \
+                 export; kept as it is\n\n{LAST}"
+            )
+        };
+        assert_eq!(
+            said(&[], &events(), &r),
+            of("run again with --overwrite-foreign")
+        );
+        // It had the flag, so the flag alone is no advice.
+        assert_eq!(
+            said(&["--overwrite-foreign"], &events(), &r),
+            of(STILL_KEPT_HINT)
+        );
+    }
+
+    #[test]
+    fn what_the_json_files_lack() {
+        let failed = file(FileKind::CsSkin, "h.csskin.json", FileState::Failed);
+        let r = ExportResult {
+            exit_code: 1,
+            files: vec![
+                failed.because("disk full"),
+                file(FileKind::PgPatcher, "Mod.json", FileState::Created),
+            ],
+            omissions: vec![
+                Omission::failure(FileKind::PgPatcher, "a/rock", "rock_n.dds is not exported"),
+                Omission {
+                    failure: false,
+                    ..Omission::failure(FileKind::CsSkin, "a/wall", "left out of this export")
+                },
+            ],
+            record_failures: vec![RecordFailure {
+                path: r"X:\out\Mod.json".into(),
+                why: "another Tessalith writes the records".into(),
+            }],
+            choices: vec![
+                Choice {
+                    key: "a/rock_n.png".into(),
+                    field: "subtype".into(),
+                    value: Some("normal".into()),
+                },
+                Choice {
+                    key: "a/wall.png".into(),
+                    field: "format".into(),
+                    value: None,
+                },
+            ],
+            skipped_settings: vec!["sdc-project.toml: skipped \"colour = 5\": unknown key".into()],
+            notes: vec![
+                r"X:\out\h.csskin.json: hair JSON not written: disk full".into(),
+                "Settings were not read, defaults are used: gui.toml: no".into(),
+            ],
+            recovery: vec![r"X:\r\one.toml".into()],
+            recovery_unread: vec![r"X:\r\two.toml".into()],
+            nif_drafts: vec![r"X:\Mod\_sdc\nif-edits\a.sdc-nifedit.toml".into()],
+            changed_on_disk: vec![r"X:\Mod\sdc.toml".into()],
+            scan: ScanState::OtherVersion,
+            ..ran(plain(nine()))
+        };
+        assert_eq!(
+            said(&[], &events(), &r),
+            format!(
+                "sdc: Not everything was exported: 1 file failed, 1 set left out, 1 file not recorded\n\n{FIRST}{DONE_9}\n\
+                 JSON files failed (1):\n  h.csskin.json: disk full\n\n\
+                 JSON files: PGPatcher 1 created; CS skin 1 failed\n\n\
+                 Sets left out (1):\n  a/rock: PGPatcher: rock_n.dds is not exported\n\n\
+                 Sets left out on purpose: 1 (--verbose lists them)\n\n\
+                 Written, but not recorded (1):\n  X:\\out\\Mod.json: another Tessalith writes the records\nthe next export takes \
+                 these files for someone else's and keeps them\n\n\
+                 Chosen for this run, not saved (2):\n  a/rock_n.png: subtype = \"normal\"\n  a/wall.png: no format\n\n\
+                 Settings skipped (1):\n  sdc-project.toml: skipped \"colour = 5\": unknown key\n\n\
+                 Changed on disk during the export, which used the text from before (1):\n  X:\\Mod\\sdc.toml\n\n\
+                 Crash backups that wait for the window (1):\n  X:\\r\\one.toml\n\n\
+                 Crash backups that can't be read (1):\n  X:\\r\\two.toml\n\n\
+                 Mesh edits that are not exported (1):\n  X:\\Mod\\_sdc\\nif-edits\\a.sdc-nifedit.toml\n\n\
+                 Notes (1):\n  Settings were not read, defaults are used: gui.toml: no\n\n\
+                 Mesh scan: database from another version of Tessalith, not read. The choices it helps with were made without it: \
+                 shaders, alpha, Tree Anim subsurface, entries for statics\nExport folder: X:\\out\n{MORE}"
+            )
+        );
+    }
+
+    #[test]
+    fn a_cancelled_export() {
+        let json = file(FileKind::PgPatcher, "Mod.json", FileState::Cancelled);
+        let r = ExportResult {
+            exit_code: 1,
+            message: Some("The export was cancelled".into()),
+            files: vec![json.because("the export did not finish")],
+            ..ran(plain(BatchSummary {
+                converted: 8,
+                cancelled: vec![r"X:\Mod\a\rock.png".into()],
+                cancelled_to: vec![(r"X:\Mod\a\rock.png".into(), r"X:\out\a\rock.dds".into())],
+                ..Default::default()
+            }))
+        };
+        assert_eq!(
+            said(&[], &events(), &r),
+            format!(
+                "sdc: The export was cancelled\n\n{FIRST}Cancelled (1):\n  a/rock.png -> a/rock.dds\n\ndone: 8 converted, 0 up to \
+                 date, 0 skipped (0 on purpose), 0 failed, validation off, 1 cancelled\n\nJSON files cancelled (1):\n  Mod.json: \
+                 the export did not finish\n\nJSON files: PGPatcher 1 cancelled\n\n{LAST}"
+            )
+        );
+    }
+
+    fn stopped_in_vanilla() -> AlsoSummary {
+        AlsoSummary {
+            phases: vec![(Phase::Pbr, nine()), (Phase::Vanilla, Default::default())],
+            copied: 2,
+            sets: vec![],
+            folders: ["PBR", "Vanilla", "CM"].map(|f| Path::new(OUT).join(f)),
+            notes: vec!["said twice".into()],
+            helper_lines: vec!["a helper line".into()],
+            cancelled_after: None,
+            error: Some((Phase::Vanilla, "manifest: no space".into(), 3)),
+            unmade: vec![Unmade {
+                why: Why::NotRun,
+                input: Some(r"X:\Mod\a\rock.png".into()),
+                output: Some(r"X:\out\Vanilla\a\rock.dds".into()),
+                code: None,
+                reason: "not started".into(),
+            }],
+            not_run: vec![Phase::Cm],
+        }
+    }
+
+    #[test]
+    fn an_also_export_stopped_in_vanilla() {
+        let r = ExportResult {
+            exit_code: 3,
+            message: Some("The Vanilla phase failed: manifest: no space".into()),
+            roots: ["PBR", "Vanilla", "CM"]
+                .map(|f| Path::new(OUT).join(f))
+                .into(),
+            notes: vec![
+                "said twice".into(),
+                "2 Vanilla files copied from the PBR folder".into(),
+                "Also export: the Vanilla phase failed (exit 3): manifest: no space".into(),
+            ],
+            ..ran(RunTotals::Also(stopped_in_vanilla().into()))
+        };
+        let last = LAST.replace(r"X:\out", r"X:\out\PBR, X:\out\Vanilla, X:\out\CM");
+        assert_eq!(
+            said(&[], &events(), &r),
+            format!(
+                "sdc: The Vanilla phase failed: manifest: no space\n\n{FIRST}Not run (1):\n  a/rock.png -> Vanilla/a/rock.dds\n\n\
+                 copied: 2 vanilla files from the PBR folder\nStopped: an error ended the export in the Vanilla folder. The CM \
+                 folder did not run. Totals are partial.\n{DONE_9}\nNotes (2):\n  a helper line\n  said twice\n\n{last}"
+            )
+        );
+    }
+
+    /// An engine error or a panic leaves lists and no totals, unless the folders of an Also export were done.
+    #[test]
+    fn a_fatal_end() {
+        let stopped = |also| RunTotals::Stopped {
+            exit_code: 3,
+            message: "internal error".into(),
+            unmade: vec![],
+            lines: vec!["a line of the plan".into()],
+            also,
+        };
+        let mut r = ExportResult {
+            exit_code: 3,
+            message: Some("internal error".into()),
+            ..ran(stopped(None))
+        };
+        let start = "sdc: internal error\n\n";
+        let notes = "Notes (1):\n  a line of the plan\n\n";
+        assert_eq!(said(&[], &events(), &r), format!("{start}{notes}{LAST}"));
+        let also = AlsoSummary {
+            error: None,
+            not_run: vec![],
+            unmade: vec![],
+            copied: 0,
+            ..stopped_in_vanilla()
+        };
+        r.run = stopped(Some(also.into()));
+        let t = said(&[], &events(), &r);
+        assert_eq!(t, format!("{start}{FIRST}{DONE_9}\n{notes}{LAST}"));
+    }
+
+    fn planned(kind: FileKind, name: &str, state: OutputState) -> PlannedFile {
+        PlannedFile {
+            kind,
+            phase: Phase::Pbr,
+            set: None,
+            source: None,
+            root: OUT.into(),
+            output: Path::new(OUT).join(name),
+            state,
+        }
+    }
+
+    fn dry() -> ExportResult {
+        use OutputState::{Current, DecidedByRun, Failed, Kept, NotMade, WillWrite};
+        let entry = |set: &str, entry: Option<Value>, why: Option<&str>| EntryPreview {
+            set: set.into(),
+            entry,
+            why: why.map(Into::into),
+        };
+        let undecided = NotMade {
+            code: Some(engine::codes::Code::SugLowConfidence),
+            reason: "no type".into(),
+            failed: false,
+        };
+        ExportResult {
+            dry_run: true,
+            planned: vec![
+                planned(FileKind::Dds, "a.dds", WillWrite { exists: false }),
+                planned(FileKind::Dds, "b.dds", WillWrite { exists: true }),
+                planned(FileKind::Dds, "c.dds", Current),
+                planned(
+                    FileKind::Dds,
+                    "d.dds",
+                    Kept("changed since Tessalith wrote it".into()),
+                ),
+                planned(FileKind::Dds, "e.dds", undecided),
+                planned(
+                    FileKind::Hair,
+                    "h.json",
+                    DecidedByRun("its text is made from a.dds".into()),
+                ),
+                planned(FileKind::PgPatcher, "Mod.json", WillWrite { exists: false }),
+                planned(
+                    FileKind::CsSkin,
+                    "s.json",
+                    Failed("it can't be read".into()),
+                ),
+            ],
+            entries: vec![
+                entry(
+                    "a/rock",
+                    Some(serde_json::json!({"match_normal": "rock"})),
+                    None,
+                ),
+                entry("a/wall", None, Some("wall_n.dds is not exported")),
+            ],
+            ..ran(RunTotals::None)
+        }
+    }
+
+    /// Catches a plan that ends with 1 and doesn't say why at its start.
+    #[test]
+    fn a_dry_run() {
+        let r = ExportResult {
+            exit_code: 1,
+            ..dry()
+        };
+        let short = "The export would not be whole: 1 file kept, 1 file not made, 1 file failing, 1 set without a PGPatcher \
+                     entry";
+        let plan = "Plan: DDS 1 to create, 1 to replace, 1 up to date, 1 kept, 1 not made; PGPatcher 1 to create; CS skin 1 \
+                    failing; hair 1 decided by the run; 1 PGPatcher entry";
+        let body = format!(
+            "X:\\Mod: dry run, nothing was written\n\n\
+             Would be kept (1):\n  d.dds: changed since Tessalith wrote it\nrun again with --overwrite-foreign\n\n\
+             Would not be made (1):\n  e.dds: SUG-LOW-CONFIDENCE no type\n\n\
+             Would fail (1):\n  s.json: it can't be read\n\n\
+             Decided by the run (1):\n  h.json: its text is made from a.dds\ndecided by the run: only the finished textures show \
+             whether such a file is written or stays as it is\n\n\
+             Sets without a PGPatcher entry (1):\n  a/wall: wall_n.dds is not exported\n\n\
+             {plan}\n\n{LAST}"
+        );
+        assert_eq!(
+            said(&["--dry-run"], &[], &r),
+            format!("sdc: {short}\n\n{body}")
+        );
+
+        let open = "Questions are open. Answer them, or pass --accept-questions";
+        let r = ExportResult {
+            message: Some(open.into()),
+            ..r
+        };
+        let t = said(&["--dry-run"], &[], &r);
+        assert_eq!(t, format!("sdc: {open}\n{short}\n\n{body}"));
+
+        // Nothing is wrong and nothing hangs on the run, so only the counts are left.
+        let mut r = dry();
+        r.planned
+            .retain(|f| matches!(plan_state(&f.state).0, "to create" | "to replace"));
+        r.entries.pop();
+        assert_eq!(
+            said(&["--dry-run"], &[], &r),
+            format!(
+                "X:\\Mod: dry run, nothing was written\n\nPlan: DDS 1 to create, 1 to replace; PGPatcher 1 to create; 1 PGPatcher \
+                 entry\n\n{LAST}"
+            )
+        );
+    }
+
+    #[test]
+    fn verbose_lists_everything() {
+        let t = said(&["--dry-run", "--verbose"], &[], &dry());
+        for part in [
+            "To create (2):\n  a.dds\n  Mod.json\n\nTo replace (1):\n  b.dds\n\nUp to date (1):\n  c.dds\n\n",
+            "PGPatcher entries (1):\n  a/rock: {\"match_normal\":\"rock\"}\n\n",
+        ] {
+            assert!(t.contains(part), "{part}\n{t}");
+        }
+        assert!(!t.contains(MORE), "{t}");
+
+        // The files were printed as they came, so the totals follow, with what the result alone knows.
+        let r = ExportResult {
+            validated: true,
+            files: vec![
+                file(FileKind::Dds, "a.dds", FileState::Written),
+                file(FileKind::PgPatcher, "Mod.json", FileState::Created),
+            ],
+            omissions: vec![Omission {
+                failure: false,
+                ..Omission::failure(FileKind::CsSkin, "a/wall", "left out of this export")
+            }],
+            notes: vec![r"PGPatcher JSON written: X:\out\Mod.json (3 entries)".into()],
+            ..ran(plain(nine()))
+        };
+        let done = DONE_9.replace("validation off", "0 failed validation");
+        let last = LAST.replace(MORE, "");
+        assert_eq!(
+            said(&["--verbose"], &events(), &r),
+            format!(
+                "{done}\nJSON files created (1):\n  Mod.json: PGPatcher\n\nJSON files: PGPatcher 1 created\n\nSets left out on \
+                 purpose (1):\n  a/wall: CS skin: left out of this export\n\nNotes (1):\n  PGPatcher JSON written: \
+                 X:\\out\\Mod.json (3 entries)\n\n{last}"
+            )
+        );
+    }
+
+    /// Each list of the export's own, with 23 rows.
+    #[test]
+    fn lists_stop_at_twenty_but_not_with_verbose() {
+        fn many<T>(of: impl Fn(String) -> T) -> Vec<T> {
+            (0..23).map(|i| of(format!("{i:02}"))).collect()
+        }
+        let of_run = ExportResult {
+            exit_code: 1,
+            files: [FileState::Kept, FileState::Failed, FileState::Cancelled]
+                .into_iter()
+                .flat_map(|s| many(|i| file(FileKind::Hair, &i, s).because(format!("why {i}"))))
+                .collect(),
+            omissions: many(|i| Omission::failure(FileKind::Hair, &i, "lost")),
+            record_failures: many(|i| RecordFailure {
+                path: i.into(),
+                why: "no".into(),
+            }),
+            choices: many(|key| Choice {
+                key,
+                field: "f".into(),
+                value: None,
+            }),
+            skipped_settings: many(|i| i),
+            notes: many(|i| format!("note {i}")),
+            recovery: many(PathBuf::from),
+            recovery_unread: many(PathBuf::from),
+            nif_drafts: many(PathBuf::from),
+            questions: many(|i| general(&i, "f")),
+            ..ran(plain(nine()))
+        };
+        let of_plan = ExportResult {
+            exit_code: 1,
+            blocks: many(|i| general(&i, "f")),
+            planned: many(|i| planned(FileKind::Dds, &i, OutputState::Kept("no".into()))),
+            entries: many(|set| EntryPreview {
+                set,
+                entry: None,
+                why: Some("no".into()),
+            }),
+            ..dry()
+        };
+        for (r, lists) in [(of_run, 12), (of_plan, 3)] {
+            let t = said(&[], &events(), &r);
+            assert_eq!(t.matches(" (23):\n").count(), lists, "{t}");
+            assert_eq!(t.matches("\n  and 3 more\n").count(), lists, "{t}");
+            assert!(!t.contains("22"), "{t}");
+            let t = said(&["--verbose"], &events(), &r);
+            assert_eq!(t.matches(" (23):\n").count(), lists, "{t}");
+            assert!(!t.contains(" more\n"), "{t}");
+        }
+    }
+
+    /// The program names files by the whole paths it was sent. Catches a list that shows them whole, as the folder was typed
+    /// `.` or `Mod`.
+    #[test]
+    fn lists_show_files_below_a_project_typed_as_a_relative_path() {
+        let a = args(&["src"]);
+        let sent = asked(&a);
+        let skip = EngineEvent {
+            path: Some(sent.folder.join("a/rock.png").display().to_string()),
+            kind: EventKind::Warning(engine::codes::Warning::new(
+                engine::codes::Code::CfgUnavailable,
+                "no",
+            )),
+            ..events().remove(0)
+        };
+        let r = ExportResult {
+            project: sent.folder.clone(),
+            ..ran(plain(nine()))
+        };
+        let done = FromProgram::Result(Box::new(CommandResult::Export(Box::new(r))));
+        let says = vec![FromProgram::Event(Box::new(skip)), done];
+        let mut err = vec![];
+        let got = report(&a, sent, sink, &mut err, |_, on| {
+            tell(good(says, 0), || {}, on)
+        });
+        assert_eq!(got.unwrap(), 0);
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains("\n  a/rock.png: no\n"), "{err}");
+    }
+
+    /// A borrowed copy is no JSON file.
+    #[test]
+    fn copies_are_named_in_the_title() {
+        let r = ExportResult {
+            files: vec![
+                file(FileKind::PgPatcher, "Mod.json", FileState::Created),
+                file(FileKind::Copy, "a.dds", FileState::Created),
+            ],
+            ..ran(plain(nine()))
+        };
+        let t = said(&[], &events(), &r);
+        let line = "\nJSON files and copies: PGPatcher 1 created; borrowed copies 1 created\n";
+        assert!(t.contains(line), "{t}");
+    }
+
+    /// The code is the result's, and a text that doesn't end with 0 starts with why.
+    #[test]
+    fn the_exit_code_is_the_results() {
+        for code in 0..5 {
+            let r = ExportResult {
+                exit_code: code,
+                ..ran(plain(BatchSummary {
+                    validation_failed: 2,
+                    ..nine()
+                }))
+            };
+            let done = FromProgram::Result(Box::new(CommandResult::Export(Box::new(r.clone()))));
+            let started = events()
+                .into_iter()
+                .map(|e| FromProgram::Event(Box::new(e)));
+            let story = good(started.chain([done]).collect(), code);
+            let (a, mut err) = (args(&["."]), vec![]);
+            let got = report(&a, asked(&a), sink, &mut err, |_, on| {
+                tell(story, || {}, on)
+            });
+            assert_eq!(got.unwrap(), code);
+            let err = String::from_utf8(err).unwrap();
+            let first = err.lines().next().unwrap();
+            let start = format!(
+                "{}: 9 files, 2 sets (2 no shader)",
+                asked(&a).folder.display()
+            );
+            let want = match code {
+                0 => start.as_str(),
+                4 => "sdc: Everything was exported, with 2 files that failed validation",
+                _ => "sdc: Not everything was exported: 2 files that failed validation",
+            };
+            assert_eq!(first, want, "{code}");
+        }
+    }
+
+    /// The flags an advice names are this command's. The engine's own warning for a file without a type is a real one.
+    #[test]
+    fn no_advice_names_a_flag_the_command_lacks() {
+        use clap::CommandFactory;
+        let cli = Cli::command();
+        let export = cli.find_subcommand("export").unwrap();
+        let own: Vec<&str> = export
+            .get_arguments()
+            .filter_map(|a| a.get_long())
+            .collect();
+        let check = |t: &str| {
+            let flags = t.split("--").skip(1).map(|rest| {
+                let end = rest.find(|c: char| !c.is_ascii_lowercase() && c != '-');
+                &rest[..end.unwrap_or(rest.len())]
+            });
+            for flag in flags.filter(|f| !f.is_empty()) {
+                assert!(own.contains(&flag), "--{flag}: {t}");
+            }
+        };
+        for &code in engine::codes::Code::ALL {
+            check(&words(crate::summary::fix_sentence(code).into_owned()));
+        }
+        let kept = BatchSummary {
+            kept_older_encode: 1,
+            ..nine()
+        };
+        check(&words(done_line(false, &kept, 0)));
+
+        let d = tempfile::tempdir().unwrap();
+        image::RgbImage::new(8, 8)
+            .save(d.path().join("a_zork.png"))
+            .unwrap();
+        let summary = Arc::new(Summary::new(&[d.path().into()], true));
+        let rep = engine::events::Reporter::new(summary.clone(), "b");
+        let target = engine::config::Target::Cs;
+        let req =
+            engine::api::BatchRequest::new(vec![d.path().into()], d.path().join("out"), target);
+        let engine = engine::api::Engine::new().unwrap();
+        let plan = engine.plan(req, &rep, &CancelToken::default()).unwrap();
+        let sum = engine
+            .run_listed(plan, &rep, &CancelToken::default())
+            .unwrap();
+        assert!(!sum.unmade.is_empty(), "guard");
+        let r = ExportResult {
+            project: d.path().into(),
+            ..ran(plain(sum))
+        };
+        let t = text(&args(&["."]), &summary, &r);
+        assert!(t.contains("SUG-LOW-CONFIDENCE (1)"), "guard: {t}");
+        check(&t);
     }
 }
