@@ -3350,6 +3350,12 @@ impl NifEdit {
         self.anim_end().is_some_and(|e| !e.is_finite())
     }
 
+    /// The shapes whose materials play: none while playback is off.
+    fn animated(&self) -> impl Iterator<Item = ShapeId> + '_ {
+        let on = !self.anim_invalid();
+        self.anim.iter().filter(move |_| on).map(|(id, _, _)| *id)
+    }
+
     /// The longest cycle in scene time, NaN or inf when a contributing controller's times are not finite.
     fn anim_end(&self) -> Option<f32> {
         if self.anim.is_empty() && self.motion.is_empty() {
@@ -4317,16 +4323,11 @@ impl MeshesModel {
         // A shape animated last frame that no longer is (a removed controller, B7's clip switch) shows its file
         // material again: nothing else resends it, its static material did not change.
         // The pass runs only when the animated set changed since last frame (the ordered ids are compared first).
-        let changed = |e: &NifEdit| {
-            !e.anim
-                .iter()
-                .map(|(id, _, _)| *id)
-                .eq(e.anim_last.iter().copied())
-        };
+        let changed = |e: &NifEdit| !e.animated().eq(e.anim_last.iter().copied());
         if let Some(e) = self.edit.as_mut().filter(|e| changed(e)) {
             #[cfg(feature = "test-hooks")]
             ANIM_SCANS.with(|n| n.set(n.get() + 1));
-            let now: Vec<ShapeId> = e.anim.iter().map(|(id, _, _)| *id).collect();
+            let now: Vec<ShapeId> = e.animated().collect();
             if e.anim_last.iter().any(|id| !now.contains(id)) {
                 let gone: Vec<_> = e
                     .materials() // clones the parse (F22): only on the frame a shape leaves the set
@@ -4388,7 +4389,8 @@ impl MeshesModel {
         }
         // Playback is off for an invalid clip: what an earlier one moved goes back.
         let valid = !e.anim_invalid();
-        for (id, m) in e.frame_materials(t) {
+        let materials = if valid { e.frame_materials(t) } else { vec![] };
+        for (id, m) in materials {
             // false: no load of this content sent yet (a reload); the next frame tries again.
             if !self.v3.set_material(id, m) {
                 return;

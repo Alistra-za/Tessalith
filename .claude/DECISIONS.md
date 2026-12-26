@@ -19,7 +19,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX, NB, NF, NC, LY, NH, LP, NG, NI, NK, NO, NQ, NR, NS, NU, NW, NX, PP, PQ, PR, PT, PU, PV, RB, RC, RG
 - Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV, NB, NC, LY, NH, LP, NG, NI, NK, NM, NL, IP, NN, NO, NP, IR, NQ, NR, NS, NU, NW, NY, NZ, PB, PC, PE, PO, PP, PQ, PR, PS, PU, PX, RC, RE, RL
 - Exports (PGPatcher, CS PBR, CM, XPMF, Also): P, V, AA, AB, AC, AD, AF, AG, AN, AT, BO, BR, BV, BY, CN, CO, CV, GE, GI, FM, FN, FO, FP, FT, FW, FV, HB, GV, GW, HL, HQ, HF, HJ, HT, HS, JH, JI, JN, JR, JS, JY, LB, LJ, NA, LY, NK, IO, NR, NS, NW, NX, PB, PC, PP, PQ, IZ, PT, PX, PW, PZ, RG, RL
-- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KJ, KM, KN, KP, KQ, KU
+- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KJ, KM, KN, KP, KQ, KU, KS
 - GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC, LY, NH, LP, NK, NP, NR, NS, NU, NW, NX, NZ, PA, PB, PJ, PM, PN, PP, PQ, PR, PT, PU, PX, PW, RD, PY, RC, PZ, RE, RJ, RH, RI, RF, RG, KI, RL, RA
 - GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM, PN, PP, PQ, IZ, PS, PU, PV, RB, PY, RC, PZ, RJ, RH, RG
 - GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN, IY, KB, KC, KD, PV, RB, KE, KF, KG, KH, KM, KN, KO, KU
@@ -30,7 +30,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, IW, PH, IX, IY, PO
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG
-- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU
+- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS
 - render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KU
 - pgpsim: AU, CM, GE, IG, IO, IX
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN
@@ -4253,7 +4253,7 @@ The owner asked for the bundle to go to 2.1, or its release candidate if it wasn
   - Nor does a skinned shape or an eye (type 16) whose NIF sets the flag: the shader has no `TexProj` there, and they weren't drawn.
 - **KK6 The reflection blur takes texel centres,** as `SpecularIrradianceCS.hlsl` does now, so texcore's `corner_dir` is gone.
 - **KK7 A TruePBR head (type 4) or eye (16) is drawn as a plain PBR shape** (`permutation::defines`), as CS's `BSLightingShaderMaterialPBR` gives every PBR shape the default type. With FACEGEN or EYE 2.1.3 doesn't compile, so such a shape wasn't drawn. Types 5 and 6 keep their technique, which compiles: no capture says which is right. Test `compile::bundled_pbr_heads_and_projected_skins_compile`.
-- Known limit: an eye (16) without a skin isn't drawn: Community Shaders' own code for it doesn't compile.
+- Known limit: some shapes without a skin aren't drawn, because Community Shaders' own code for them doesn't compile: an eye (type 16; 16 vanilla shapes, for example `clutter\quest\tgdrinkinghorn.nif`), and types 1, 6 and 11 with a model-space normal map and no TruePBR (no vanilla shape).
 - Known limits: the extra data 2.x reads from a NIF (`PBRFuzz`, `PBRThinSurface`, `CSHairNormalFlow`, and `AnisotropicAlphaMaterial`, which 1.9 read too) is not read. The goldens are captures of 1.9.0 and no longer match: they need new ones from the game with 2.1.3.
 - Tests: `material::pbr_flags_branch_table`, `material::a_pbr_shape_takes_the_defaults_of_cs_2`, `material::a_type_11_shape_names_its_fuzz_roughness`, `material::only_skinned_transparent_shapes_get_the_fabric_opacity`, `parallax::*`, `projected::render_projected_srgb_diffuse_is_decoded_once`, `projected::an_ordinary_mesh_compiles_the_pbr_layer`, `projected::render_projected_is_pbr_on_an_ordinary_mesh`, `projected::render_projected_type_edit_compiles_the_pbr_layer`, `projected::a_multilayer_shape_keeps_its_inner_layer`, `projected::a_coat_hair_or_fuzz_takes_no_projected_glint`, and the pinned pixels in `composite` and `hair_shadow`.
 
@@ -4364,3 +4364,18 @@ The first step of the approved NIF plans: faults of the 3D view and the NIF func
 - Known limit: a clip that shows a node which the file hides doesn't make its shapes appear.
 - Known limit: particles come from where their emitter is at rest, and a clip doesn't start or stop them.
 - Tests: `render3d` test `skins`, `effects::render_a_skinned_effect_like_one_that_is_not`, `particles::a_hidden_shape_isnt_drawn`, `nif_edit::a_shape_the_file_hides_shows_only_alone`; `nif` tests `a_hidden_node_hides_all_below_but_the_first_damage_stage_shows`, `a_manager_starts_after_it_stops`, `motion_types_have_the_engines_names`; for KU6 to KU9 `nif` test `motion`, `render3d` test `places` and `projected::render_projected_follows_a_shape_that_turns`, `render_nif` from `a_door_opens` on, `nif_edit` from `opening_sends_no_places` on, `viewport3d::places_reach_the_render_thread_and_outlast_a_lost_device`. Ignored, with `SDC_MESHES`: `transform_blocks_come_back`, `real_meshes_stay_where_they_were_loaded`.
+
+## Note KS - NIF commands read archives and load orders (owner, 2026-12-26)
+
+The owner approved it with the plans of 2026-12-26: a mesh had to be unpacked by hand before a command could read it. The details are agent rulings.
+
+- **KS1 An input can be a BSA, or a name in one:** `Mod.bsa\meshes\a\one.nif`, either separator, any case. The archive alone means each `.nif` in it. A wildcard or a trailing separator is a rule as `sdc bsa create --exclude` takes it (Note IW1); a name without one is that file alone. A folder named `x.bsa` is a folder.
+- **KS2 What isn't on disk and starts with `meshes` is looked up in the load order** that `Lookup` names (`data`, `mo2`, `profile`), as `render` finds textures (KJ6): the file the game would load. A rule gives each game path once. The rows show where it was found. In a mod's own folder `meshes\a.nif` is therefore the file there, the one its author works on; a wildcard always asks the load order.
+  - Without `data` or `mo2` that is a usage error which names both. An archive that can't be read is an error too, because it may hold the file.
+  - Links to folders are followed there, because mod managers deploy with them. A link that leads back up ends.
+- **KS3 Outputs keep the game path**, spelled as in the archive. A stored name that would leave the output folder is a failed row (`safe_rel`), also in a load order.
+- **KS4 A mesh that was looked up can't be written into a loose folder of that load order:** the next run would read the output. That counts a folder which a mod's `meshes` links to. A file named by its own path can.
+- **KS5 `dump`, `diff`, `copy`, `remove` and `set` with a block take one file:** no archive alone, no wildcard, no folder.
+- **KS6 `render` finds a packed mesh's textures** beside its archive, in it, then in `<name> - Textures.bsa`. With `data` or `mo2` only the load order counts.
+- Names are Windows-1252, as in the archive. A letter with an accent counts its case in an archive, not on disk. LE archives (version 104) are refused, as everywhere.
+- Tests: `nif_sources::*`, of which `real_archives_give_the_rows_of_the_extracted_files` (ignored) compares the game's archives with their extracted folder; `render_nif::a_packed_mesh_finds_its_textures`.

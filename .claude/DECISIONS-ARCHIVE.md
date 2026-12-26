@@ -3989,3 +3989,8 @@ ARCHIVED (wording before the edit, 2026-12-26)
 
 ARCHIVED (wording before the edit; superseded in part by Note KK7, 2026-12-26)
 - **GZ3 A PBR shape of type 3 or 11 gets the layer.** CS drops the parallax and MLP techniques under TruePBR (`permutation::defines`; the captured Arch_Eye_Moisture, a PBR shape (SLSF2.23) of type 11, has technique 0), so the `PROJECTED_UV` exclusion at Lighting.hlsl:1748 does not apply to it. A coat (SLSF2.24) or fuzz (SLSF2.25) shape keeps type 11 because its MultiLayer floats, which carry the coat and fuzz values (`write_pbr`), load only for type 11, so GZ1 alone missed every such coat. `projected_eligible` skips types 3 and 11 only on a non-PBR shape; FaceGen (4, 5), sparkle snow (14) and eye (16) keep their technique and stay skipped. Tests `eligible_shapes` (a PBR type 3 or 11 shape, with or without SLSF2.24, compiles the type 0 program on both stages) and `render_projected_rotated_static_and_coat` (a type 11 coat draws as a type 0 one; only the coat was rendered).
+
+## Note KK - The bundled shaders are Community Shaders 2.1.3 (owner, 2026-12-25)
+
+ARCHIVED (wording before the edit, 2026-12-26)
+- Known limit: an eye (16) without a skin isn't drawn: Community Shaders' own code for it doesn't compile.
