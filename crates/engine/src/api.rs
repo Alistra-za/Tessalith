@@ -6455,7 +6455,7 @@ fn map_members(
             continue;
         }
         // A refused output can have this file as its first source, also in another set, and is not its own job.
-        let own = |j: &&ResolvedJob| j.pack.is_none() && !pack::plan::key_refused(j);
+        let own = |j: &&ResolvedJob| j.pack.is_none() && pack::plan::refused_name(j).is_none();
         if let Some(j) = jobs.by_input(&f.path).find(own) {
             // Note DR: a skin `_f` packing input has no file-name role, so its job status leaves it out.
             if matches!(j.status, JobStatus::PackingInput { .. }) {
