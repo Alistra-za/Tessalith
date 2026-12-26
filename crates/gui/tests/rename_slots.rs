@@ -1158,3 +1158,91 @@ fn a_fixed_target_under_the_other_name_keeps_slot6_on_the_written_file() {
     );
     assert!(!listed(&m));
 }
+
+/// Another window gives a set settings, in a file this window has no change of, while this one has renamed the set: the
+/// save asks for both files, since the new name alone would leave the settings under the old id. Settings of a set that
+/// keeps its name ask nothing. Catches a save that writes the name and doesn't notice.
+#[test]
+fn a_rename_asks_when_another_window_saved_settings_under_the_old_name() {
+    use sdc_gui::sets_doc::SetsDoc;
+    const ROCK: &str = "landscape/rock01.png";
+    const X: &str = "landscape/x";
+    type Step = fn(&mut AppModel);
+    let states: [(&str, Step); 4] = [
+        ("not landed", |m| {
+            assert!(rename_inputs(m, &[(ROCK, "landscape/x.png")]))
+        }),
+        ("landed", |m| {
+            assert!(rename_inputs(m, &[(ROCK, "landscape/x.png")]));
+            idle(m);
+        }),
+        ("renamed twice", |m| {
+            assert!(rename_inputs(m, &[(ROCK, "landscape/y.png")]));
+            idle(m);
+            assert!(rename_inputs(m, &[(ROCK, "landscape/x.png")]));
+            idle(m);
+        }),
+        ("taken back and redone", |m| {
+            assert!(rename_inputs(m, &[(ROCK, "landscape/x.png")]));
+            idle(m);
+            m.undo();
+            idle(m);
+            m.redo();
+            idle(m);
+        }),
+    ];
+    for (state, rename) in states {
+        for (set, overwrite) in [(SET, false), (SET, true), ("landscape/leaf", false)] {
+            let what = format!("{state}, {set}, overwrite {overwrite}");
+            let d = tempfile::tempdir().unwrap();
+            let mut m = pbr_opened(d.path());
+            m.save().unwrap();
+            let root = m.root.clone().unwrap();
+            let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap();
+            rename(&mut m);
+            assert!(
+                !m.sets_doc.as_ref().unwrap().is_dirty(),
+                "{what}: premise: no entry"
+            );
+            let mut other = SetsDoc::open(&root);
+            other.set_value(set, "specular_level", Some(json!(0.5)));
+            other.save(false).unwrap();
+            let before = ["sdc.toml", "sdc-project.toml"].map(read);
+            if set != SET {
+                m.save().unwrap();
+                assert!(m.dialog.is_none(), "{what}: {:?}", m.dialog);
+                assert_eq!(read("sdc-project.toml"), before[1], "{what}");
+                continue;
+            }
+            assert!(m.save().is_err(), "{what}: the save didn't notice");
+            assert_eq!(m.dialog, Some(Dialog::RenameConflict), "{what}");
+            assert_eq!(
+                ["sdc.toml", "sdc-project.toml"].map(read),
+                before,
+                "{what}: written"
+            );
+            m.resolve_rename_conflict(overwrite);
+            idle(&mut m);
+            assert!(
+                m.dialog.is_none() && !m.is_dirty(),
+                "{what}: {:?}",
+                m.dialog
+            );
+            assert_eq!(
+                read("sdc-project.toml"),
+                before[1],
+                "{what}: the settings stay"
+            );
+            let ids: Vec<String> = set_views(&m).iter().map(|v| v.id.clone()).collect();
+            if overwrite {
+                assert!(ids.iter().any(|id| id == X), "{what}: {ids:?}");
+                assert!(read("sdc.toml").contains("landscape/x"), "{what}");
+            } else {
+                let v = set_views(&m).into_iter().find(|v| v.id == SET);
+                let level = v.and_then(|v| v.settings.get("specular_level").cloned());
+                assert_eq!(level, Some(json!(0.5)), "{what}: the set has its settings");
+                assert_eq!(read("sdc.toml"), before[0], "{what}");
+            }
+        }
+    }
+}

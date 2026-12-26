@@ -8496,7 +8496,52 @@ impl AppModel {
     // question for both files comes up too often.
     fn rename_unsaved(&self) -> bool {
         self.project.as_ref().is_some_and(ProjectDoc::names_unsaved)
-            && (self.sets_doc.as_ref()).is_some_and(crate::sets_doc::SetsDoc::sets_unsaved)
+            && (self.sets_doc.as_ref()).is_some_and(|s| s.sets_unsaved() || self.old_ids_on_disk(s))
+    }
+
+    /// Whether another program has put into `sdc-project.toml` what names a set by an id that an unsaved rename takes from
+    /// it. The rename itself changed nothing in `s` then, since the set had nothing there.
+    // shortcut: a rename that is no Undo step any more (a crash restore, or one kept over a reload of the sets alone) isn't
+    // seen; find its sets from the two `[inputs]` tables if that ever loses settings.
+    fn old_ids_on_disk(&self, s: &crate::sets_doc::SetsDoc) -> bool {
+        let Some(root) = self.root.as_ref().filter(|_| s.changed_on_disk()) else {
+            return false;
+        };
+        let mut disk = crate::sets_doc::SetsDoc::open(root);
+        let was = disk.text();
+        for moves in self.unsaved_set_moves() {
+            disk.retarget_autos(&moves);
+        }
+        disk.text() != was
+    }
+
+    /// The new ids each step gave its sets, from the names `sdc.toml` was saved with to those it has now; none where no
+    /// step leads there.
+    fn unsaved_set_moves(&self) -> Vec<crate::sets_doc::SetMoves> {
+        let names = |text: &str| ProjectDoc::from_snapshot(text).map(|p| p.read_as_all());
+        let Some(saved) = self.project.as_ref().map(|p| names(p.saved_text())) else {
+            return vec![];
+        };
+        // Newest first: each step's state on the far side, and its moves towards the present.
+        let since =
+            |steps: &mut dyn Iterator<Item = (&history::Snapshot, crate::sets_doc::SetMoves)>| {
+                let mut moves = vec![];
+                for (state, m) in steps {
+                    moves.push(m);
+                    if names(&state.sdc_toml) == saved {
+                        moves.reverse();
+                        return Some(moves);
+                    }
+                }
+                None
+            };
+        let (undo, redo) = (
+            self.history.undo.iter().rev(),
+            self.history.redo.iter().rev(),
+        );
+        since(&mut undo.map(|c| (&c.before, c.set_moves.clone())))
+            .or_else(|| since(&mut redo.map(|c| (&c.after, input_name::reversed(&c.set_moves)))))
+            .unwrap_or_default()
     }
 
     /// What keeps a save of such a rename from writing both files, asked before it writes one (Note PZ9).

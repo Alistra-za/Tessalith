@@ -3980,3 +3980,8 @@ ARCHIVED (wording before the edit; superseded in part by Note RA, 2026-12-25)
 
 ARCHIVED (wording before the edit; superseded in part by Note KN, 2026-12-25)
 - Known limits: particle systems are not drawn; an effect stands still, as its file stores it; `NiBillboardNode` doesn't turn to the camera; in game the middle of a skinned shape comes from its bones' spheres, here from the shape's.
+
+## Note PZ - The Match row, and a pick that names the set (owner and main team, 2026-12-24)
+
+ARCHIVED (wording before the edit; superseded in part by Note RP, 2026-12-26)
+  - A rename is unsaved while the `[inputs]` names or the ids under `[export] skip` differ from the file's, and so do the sets, the groups, their order or the intended marks (`AppModel::rename_unsaved`). Nothing is kept for it, so it holds over Undo, Redo and a crash recovery. Two such changes count too when no rename made them.
