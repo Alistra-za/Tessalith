@@ -2884,6 +2884,24 @@ pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, Pat
     out
 }
 
+/// The file `key` of the folder `root`, with the output that mirrors its name below `out_root`.
+fn mirrored(root: &Path, out_root: &Path, key: &str, dds: bool) -> engine::discover::InputFile {
+    use engine::discover::InputKind;
+    let rel = PathBuf::from(key);
+    engine::discover::InputFile {
+        path: root.join(&rel),
+        output: out_root.join(&rel).with_extension("dds"),
+        game_path: String::new(),
+        rel,
+        kind: if dds {
+            InputKind::Dds
+        } else {
+            InputKind::Image
+        },
+        real_rel: None,
+    }
+}
+
 /// Note HG: the default output key (`/`, lower case, relative to the export root) of every file when no output path
 /// is sent for it, from what is true now and as the engine accepts it: one `apply_read_as` over all the project's
 /// files with the project's `[inputs]` (so a refused alias leaves its file as it is, as in the plan), then
@@ -2899,26 +2917,14 @@ pub struct DefaultOutputs<'a> {
 impl<'a> DefaultOutputs<'a> {
     /// `None` without a root.
     pub fn new(m: &'a AppModel) -> Option<Self> {
-        use engine::discover::{apply_read_as, canonicalise_outputs, InputFile, InputKind};
+        use engine::discover::{apply_read_as, canonicalise_outputs, InputFile};
         let (root, out_root) = (m.root.as_deref()?, m.sets_root.as_deref()?);
         let (keys, mut list): (Vec<&str>, Vec<InputFile>) = m
             .items
             .iter()
             .filter(|i| i.kind != ItemKind::Packed)
             .map(|i| {
-                let rel = PathBuf::from(&i.key);
-                let f = InputFile {
-                    path: root.join(&rel),
-                    output: out_root.join(&rel).with_extension("dds"),
-                    game_path: String::new(),
-                    rel,
-                    kind: if i.kind == ItemKind::Dds {
-                        InputKind::Dds
-                    } else {
-                        InputKind::Image
-                    },
-                    real_rel: None,
-                };
+                let f = mirrored(root, out_root, &i.key, i.kind == ItemKind::Dds);
                 (i.key.as_str(), f)
             })
             .unzip();
@@ -4961,6 +4967,36 @@ impl AppModel {
             })
     }
 
+    /// The key of the output the file `key` writes by its name alone, as `job_key` spells it.
+    fn mirror_key(&self, key: &str) -> Option<String> {
+        let (root, out_root) = (self.root.as_deref()?, self.sets_root.as_deref()?);
+        let mut f = [mirrored(root, out_root, key, false)];
+        engine::discover::canonicalise_outputs(&mut f, &self.suffix_aliases);
+        Some(engine::manifest::output_key(out_root, &f[0].output))
+    }
+
+    /// Note RU2: the outputs a new file must not write: each file's own, in the last plan and by its name. A file in no
+    /// set, `leaving` (it goes to no set in the same step) and a DDS that isn't converted write none.
+    fn outputs_taken(&self, leaving: Option<&str>) -> HashSet<String> {
+        let named = DefaultOutputs::new(self);
+        let writers = (self.items.iter())
+            .filter(|i| writes_own_output(i))
+            .filter(|i| Some(i.key.as_str()) != leaving && !self.is_no_set(&i.key));
+        let mut taken: HashSet<String> = writers
+            .flat_map(|i| {
+                let mirror = (i.kind != ItemKind::Packed)
+                    .then(|| named.as_ref()?.key(i, &[]))
+                    .flatten();
+                [Some(i.job_key.clone()), mirror]
+            })
+            .flatten()
+            .collect();
+        // Copies made since the last plan.
+        let made = (self.history.undo.iter()).filter_map(|s| s.created_file.as_ref());
+        let new = made.filter(|c| self.item(&c.key).is_none());
+        taken.extend(new.filter_map(|c| self.mirror_key(&c.key)));
+        taken
+    }
     /// Copy `item`'s source next to it under set `set`'s base name and move the copy in (spec §3.4); `existing`
     /// first leaves `slot` (a replace). The copy is the kind of map its source is (Note RU1).
     fn duplicate_into(
@@ -5034,12 +5070,17 @@ impl AppModel {
             let job = self.item(item)?.job.as_ref()?;
             Some(serde_json::json!(job.profile.subtype))
         });
+        let taken = self.outputs_taken(match &existing {
+            Some(SlotFill::Own { item }) => Some(item),
+            _ => None,
+        });
         let spoken_for = |dst: &Path| {
             let (Some(p), Ok(rel)) = (self.project.as_ref(), dst.strip_prefix(&root)) else {
                 return false;
             };
             let key = rel.to_string_lossy().replace('\\', "/");
-            p.read_as(&key).is_some()
+            (self.mirror_key(&key)).is_some_and(|o| taken.contains(&o))
+                || p.read_as(&key).is_some()
                 || (p.file_table_key(&key).is_some()
                     && p.written(&key, "subtype")
                     && p.effective_value(&key, "subtype") != kind)

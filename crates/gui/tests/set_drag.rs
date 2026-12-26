@@ -3269,3 +3269,72 @@ fn a_choice_for_a_file_an_undo_took_back_is_refused() {
     assert_eq!(documents(&m), before);
     assert_eq!(m.history.redo.len(), redo);
 }
+
+/// Note RU2: the plan writes both the file the set's normal slot holds and the one that has the name the copy wanted.
+#[track_caller]
+fn no_output_twice(m: &AppModel, set: &str, normal: &str) {
+    let v = view(m, set);
+    assert_eq!(
+        v.slots.get(&SlotKind::Normal),
+        Some(&SlotFill::Own {
+            item: normal.into()
+        }),
+        "{set}"
+    );
+    let twice = |i: &&sdc_gui::model::items::TextureItem| {
+        (i.warnings.iter()).any(|w| w.code == engine::codes::Code::InDuplicate)
+    };
+    let twice: Vec<_> = m.items.iter().filter(twice).map(|i| &i.key).collect();
+    assert!(twice.is_empty(), "{twice:?}");
+}
+
+/// Note RU2: `bar_n.tga` and `bar_n.png` both write `bar_n.dds`, and so does `bar_normal.tga`, whatever set each is in.
+#[test]
+fn a_duplicate_takes_no_name_whose_output_another_file_writes() {
+    for (src, copy) in [
+        ("a/iron_n.tga", "a/bar-2_n.tga"),
+        ("a/iron_normal.tga", "a/bar-2_normal.tga"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let files = ["a/iron.png", src, "a/bar.png", "a/bar_n.png", "a/foo.png"];
+        let mut m = support::textures_fixture(d.path(), &files, "");
+        support::accept_drop(&mut m, "a/bar_n.png", "a/foo", DropChoice::Move).unwrap();
+        idle(&mut m);
+        support::accept_drop(&mut m, src, "a/bar", DropChoice::Duplicate).unwrap();
+        idle(&mut m);
+        no_output_twice(&m, "a/bar", copy);
+        no_output_twice(&m, "a/foo", "a/bar_n.png");
+    }
+}
+
+/// Note RU2: the file a Replace puts in no set writes nothing, so its name is free for the copy.
+#[test]
+fn a_duplicate_that_replaces_a_file_may_write_its_output() {
+    let d = tempfile::tempdir().unwrap();
+    let files = ["a/iron.png", "a/iron_n.tga", "a/bar.png", "a/bar_n.png"];
+    let mut m = support::textures_fixture(d.path(), &files, "");
+    support::accept_drop(&mut m, "a/iron_n.tga", "a/bar", DropChoice::Duplicate).unwrap();
+    idle(&mut m);
+    assert!(m.is_no_set("a/bar_n.png"));
+    no_output_twice(&m, "a/bar", "a/bar_n.tga");
+}
+
+/// Note RU2: a copy made before the plan has seen the last one.
+#[test]
+fn two_duplicates_in_a_row_write_two_outputs() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [
+        "a/iron.png",
+        "a/iron_n.tga",
+        "a/zinc.png",
+        "a/zinc_n.png",
+        "b/bar.png",
+        "c/bar.png",
+    ];
+    let mut m = support::textures_fixture(d.path(), &files, "");
+    support::accept_drop(&mut m, "a/iron_n.tga", "b/bar", DropChoice::Duplicate).unwrap();
+    support::accept_drop(&mut m, "a/zinc_n.png", "c/bar", DropChoice::Duplicate).unwrap();
+    idle(&mut m);
+    no_output_twice(&m, "b/bar", "a/bar_n.tga");
+    no_output_twice(&m, "c/bar", "a/bar-2_n.png");
+}
