@@ -1323,7 +1323,7 @@ fn the_item_and_set_menus_keep_their_rename_entries_in_order() {
         vec![
             (
                 MenuAction::RenameOutputs,
-                format!("Rename outputs…{f2}"),
+                "Rename outputs…".to_string(),
                 None
             ),
             (

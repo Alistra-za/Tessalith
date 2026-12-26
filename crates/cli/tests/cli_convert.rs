@@ -2312,6 +2312,7 @@ fn the_cli_and_the_engine_write_the_same_bytes() {
         },
         location: loc2.clone(),
         scanned: false,
+        pbr_only: Default::default(),
     };
     let s = run_also(
         &Engine::new().unwrap(),

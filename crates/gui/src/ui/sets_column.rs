@@ -18,10 +18,11 @@ use crate::model::picker::{PickerPurpose, PickerSpec};
 use crate::model::set_groups::GroupTarget;
 use crate::model::sets::{
     badge_text, chip_letter, fill_proposals, is_shareable_helper, kind_text, member_tail,
-    shader_options, shows_json_panel, slot_shown, view_row, BorrowOccupant, BorrowOutcome,
-    DropChoice, DropOutcome, FillProposal, Missing, SetView, SlotFill, SlotKind, SlotLink,
-    SlotShown, EDIT_MATCH_OFF,
+    own_file_hidden, shader_options, shows_json_panel, slot_shown, view_row, BorrowOccupant,
+    BorrowOutcome, DropChoice, DropOutcome, FillProposal, Missing, SetView, SlotFill, SlotKind,
+    SlotLink, SlotShown, EDIT_MATCH_OFF,
 };
+use crate::model::sets_filter::{with_part, Part};
 use crate::model::target_mod::{FileBase, MeshPath};
 use crate::model::txst_map::TargetPick;
 use crate::model::{AppModel, Selection, SetTarget};
@@ -339,6 +340,8 @@ enum Act {
     /// The warning badge: open Problems filtered to this set key.
     Problems(String),
     SelectItem(String),
+    /// Note RA3: a click on a picture (item) of a card (set id) while sets show on their mesh.
+    Picture(String, String),
     Expand(String),
     Drop(String, String, bool),
     ShareBorrow {
@@ -963,9 +966,12 @@ struct CardCtx<'a> {
     sel_items: &'a HashSet<String>,
     acts: &'a mut Vec<Act>,
     member_menu: &'a mut bool,
+    /// Note RA3: `PillLook`'s.
+    mesh: bool,
+    picked: Option<&'a str>,
 }
 
-/// The six fields of a `CardCtx`, the shared ones with the context's own lifetime so a result may outlive the borrow.
+/// Six fields of a `CardCtx`, the shared ones with the context's own lifetime so a result may outlive the borrow.
 type CardParts<'a, 'b> = (
     &'a AppModel,
     &'a SetView,
@@ -998,10 +1004,12 @@ fn member_chip(
     drag: ChipDrag<'_>,
     note: Option<&dyn Fn() -> String>,
 ) -> Option<egui::Response> {
+    let (mesh, picked) = (cx.mesh, cx.picked == Some(mk));
     let (model, v, sel_items, thumbs, acts, member_menu) = cx.parts();
     let item = model.item(mk)?;
     let (locked, pgp) = chip_locks(v, kind);
-    let r = member(ui, item, sel_items.contains(mk), locked, pgp, thumbs, note);
+    let selected = picked || sel_items.contains(mk);
+    let r = member(ui, item, selected, locked, pgp, thumbs, note);
     member_acts(
         model,
         Some(v),
@@ -1009,6 +1017,7 @@ fn member_chip(
         kind,
         remove,
         drag,
+        mesh,
         &r,
         acts,
         member_menu,
@@ -1174,10 +1183,18 @@ fn slot_box_menu(
     *member_menu |= open.is_some();
 }
 
-/// A card thumbnail opens its set unless Shift is held. A row in the overflow list opens its texture directly.
+/// Note RJ12: why member `mk` can't be taken out of `v`, for the entries that do it.
+fn remove_off(model: &AppModel, v: &SetView, mk: &str) -> Option<String> {
+    model
+        .sets_read_only_reason()
+        .or_else(|| model.member_stays(v, mk))
+}
+
+/// A card thumbnail opens its set unless Shift is held. A row in the overflow list (no `card`) opens its texture
+/// directly. With `mesh` both open the texture's settings beside the set's mesh (Note RA3).
 #[allow(
     clippy::too_many_arguments,
-    reason = "the model and card, the member key, slot kind, remove flag and drag of one chip, its response, and the act queue and menu flag the menu writes; they are the chip's own locals in the caller, so a struct would be built per chip only to be taken apart here"
+    reason = "the model and card, the member key, slot kind, remove flag and drag of one chip, whether it shows on a mesh, its response, and the act queue and menu flag the menu writes; they are the chip's own locals in the caller, so a struct would be built per chip only to be taken apart here"
 )]
 fn member_acts(
     model: &AppModel,
@@ -1186,6 +1203,7 @@ fn member_acts(
     kind: Option<SlotKind>,
     remove: bool,
     drag: ChipDrag<'_>,
+    mesh: bool,
     r: &egui::Response,
     acts: &mut Vec<Act>,
     member_menu: &mut bool,
@@ -1198,7 +1216,7 @@ fn member_acts(
                 slot_menu_ui(ui, model, v, k, acts);
             }
             if remove {
-                let off = model.sets_read_only_reason();
+                let off = remove_off(model, v, mk);
                 let b = ui.add_enabled(off.is_none(), egui::Button::new("Remove from set"));
                 let b = super::off_hover(b, off.as_deref());
                 if b.clicked() {
@@ -1219,7 +1237,20 @@ fn member_acts(
             ChipDrag::None => {}
         }
     }
-    if r.double_clicked() {
+    if let Some(v) = card.filter(|_| mesh) {
+        if r.clicked() {
+            let mods = r.ctx.input(|i| i.modifiers);
+            let ctrl = mods.command && !mods.shift;
+            if ctrl || (!mods.shift && super::by_key(r)) {
+                // A double-click is one click: its second one would take the set out again.
+                if !r.double_clicked() {
+                    acts.push(Act::Click(v.id.clone(), ctrl, false));
+                }
+            } else {
+                acts.push(Act::Picture(v.id.clone(), mk.to_string()));
+            }
+        }
+    } else if r.double_clicked() {
         acts.push(Act::Expand(mk.to_string()));
     } else if r.clicked() {
         let mods = r.ctx.input(|i| i.modifiers);
@@ -1259,12 +1290,13 @@ fn helper_tile(
     role: &str,
     detail: Option<&str>,
 ) -> Option<egui::Response> {
+    let (mesh, picked) = (cx.mesh, cx.picked == Some(mk));
     let (model, v, sel_items, thumbs, acts, member_menu) = cx.parts();
     let item = model.item(mk)?;
     let (hit, r) =
         ui.allocate_exact_size(egui::Vec2::splat(BADGE_HIT), egui::Sense::click_and_drag());
     let rect = egui::Rect::from_center_size(hit.center(), egui::Vec2::splat(BADGE));
-    paint_helper(ui, thumbs, item, rect, sel_items.contains(mk));
+    paint_helper(ui, thumbs, item, rect, picked || sel_items.contains(mk));
     r.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {role}", item.name))
     });
@@ -1275,6 +1307,7 @@ fn helper_tile(
         None,
         true,
         ChipDrag::Item,
+        mesh,
         &r,
         acts,
         member_menu,
@@ -1291,24 +1324,19 @@ fn helper_tile(
 }
 
 /// Note JW7: one row per hidden helper on this chip. Its name lists its folded fills in dock order.
-fn folded_row(
-    ui: &mut egui::Ui,
-    model: &AppModel,
-    v: &SetView,
-    helper: &FoldedHelper,
-    name: &str,
-    acts: &mut Vec<Act>,
-    member_menu: &mut bool,
-) {
+fn folded_row(ui: &mut egui::Ui, cx: &mut CardCtx<'_>, helper: &FoldedHelper, name: &str) {
+    let mesh = cx.mesh;
+    let (model, v, _, _, acts, member_menu) = cx.parts();
     ui.horizontal(|ui| {
         let r = ui.add(egui::Button::new(name).sense(egui::Sense::click_and_drag()));
         member_acts(
             model,
-            None,
+            mesh.then_some(v),
             &helper.key,
             None,
             false,
             ChipDrag::Item,
+            mesh,
             &r,
             acts,
             member_menu,
@@ -1458,8 +1486,9 @@ fn draw_docks(
 /// member behaviours (JX1-JX3). `+K` lists the folded helpers.
 /// `hits` are the clamped hit rects of `plan.cells`, in order.
 fn draw_dock(ui: &mut egui::Ui, cx: &mut CardCtx<'_>, plan: &DockPlan, hits: &[egui::Rect]) {
-    let (model, v, sel_items, thumbs, acts, member_menu) = cx.parts();
+    let (mesh, picked) = (cx.mesh, cx.picked);
     for ((pos, cell), &hit) in plan.cells.iter().zip(hits) {
+        let (model, v, sel_items, thumbs, acts, member_menu) = cx.parts();
         let (rect, _) = badge_rects(plan.chip, *pos);
         let pos = *pos;
         match cell {
@@ -1468,7 +1497,8 @@ fn draw_dock(ui: &mut egui::Ui, cx: &mut CardCtx<'_>, plan: &DockPlan, hits: &[e
                     .scope_id()
                     .with(("dock", &v.id, &d.helper, d.slot, d.channel));
                 let r = ui.interact(hit, id, egui::Sense::click_and_drag());
-                paint_helper(ui, thumbs, item, rect, sel_items.contains(&d.helper));
+                let selected = picked == Some(&d.helper) || sel_items.contains(&d.helper);
+                paint_helper(ui, thumbs, item, rect, selected);
                 let name = format!("{}, fills {}", item.name, fill_text(d.target));
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
                 member_acts(
@@ -1478,6 +1508,7 @@ fn draw_dock(ui: &mut egui::Ui, cx: &mut CardCtx<'_>, plan: &DockPlan, hits: &[e
                     None,
                     true,
                     ChipDrag::Item,
+                    mesh,
                     &r,
                     acts,
                     member_menu,
@@ -1549,7 +1580,7 @@ fn draw_dock(ui: &mut egui::Ui, cx: &mut CardCtx<'_>, plan: &DockPlan, hits: &[e
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
                         for (group, name) in groups.iter().zip(names.iter()) {
-                            folded_row(ui, model, v, group, name, acts, member_menu);
+                            folded_row(ui, cx, group, name);
                         }
                     });
                 r.on_hover_ui(|ui| {
@@ -1643,22 +1674,26 @@ fn filter_rows(ui: &mut egui::Ui, model: &mut AppModel) {
     let c = model.set_counts();
     ui.horizontal_wrapped(|ui| {
         let f = &mut model.sets_filter;
+        let mut turned_on = None;
         // The hover is (lead, what ready means), joined only when it shows.
-        for (on, text, n, hover) in [
+        for (on, part, text, n, hover) in [
             (
                 &mut f.attention,
+                Part::Attention,
                 format!("Not ready {}", c.attention),
                 c.attention,
                 ("Only sets that are not ready.", Some(NOT_READY_MEANS)),
             ),
             (
                 &mut f.ready,
+                Part::Ready,
                 format!("Ready {}", c.ready),
                 c.ready,
                 ("Only sets that are ready.", Some(READY_MEANS)),
             ),
             (
                 &mut f.no_json,
+                Part::NoJson,
                 format!("No JSON {}", c.no_json),
                 c.no_json,
                 ("Only sets that write no JSON", None),
@@ -1685,7 +1720,11 @@ fn filter_rows(ui: &mut egui::Ui, model: &mut AppModel) {
                 .clicked()
             {
                 *on = !*on;
+                turned_on = on.then_some(part);
             }
+        }
+        if let Some(p) = turned_on {
+            *f = with_part(f, p);
         }
         let (text, name) = match f.shader {
             None => ("Filter ▾", "Filter, Sets shader filter".to_string()),
@@ -2195,6 +2234,8 @@ pub fn draw(
     thumbs: &mut ThumbCache,
     st: &mut DropState,
     cmds: &mut SlotCmdState,
+    // Whether a set shows on its mesh once selected (`set_preview::mesh_shown`, the same for every card).
+    mesh: bool,
 ) {
     let modal = super::drop_blocked(ui.ctx(), model, st, cmds);
     if modal
@@ -2473,6 +2514,12 @@ pub fn draw(
                         selected,
                         bulk: sel_sets.len() >= 2,
                         id,
+                        mesh,
+                        picked: model.card_item.as_deref().filter(|_| {
+                            mesh && model.settings.set_settings_open
+                                && active.index == Some(index)
+                                && model.centre_front() == crate::model::CentreTab::Selection
+                        }),
                     };
                     let out = pill(
                         &unused,
@@ -2613,7 +2660,16 @@ pub fn draw(
     for a in acts {
         match a {
             // Note FC8 (BN3): a new selection waits a frame for a focused field to commit.
-            Act::SelectItem(k) => super::after_commit(&ctx, model, move |m| m.select_item(&k)),
+            // Asks for the texture's settings: Preview goes off, or its picture would be in their place.
+            Act::SelectItem(k) => super::after_commit(&ctx, model, move |m| {
+                if m.item(&k).is_some() {
+                    m.select_item(&k);
+                    m.collapse();
+                }
+            }),
+            Act::Picture(id, k) => after_card_commit(&ctx, model, id, move |m, target| {
+                m.pick_card_picture(target, &k)
+            }),
             Act::Click(id, ctrl, shift) => after_card_commit(&ctx, model, id, move |m, target| {
                 m.click_set(target, ctrl, shift)
             }),
@@ -3055,6 +3111,10 @@ struct PillLook<'a> {
     bulk: bool,
     /// The card's widget id: the stand-in drawn while it is off screen has the same one, so focus survives the swap.
     id: egui::Id,
+    /// A click on a picture opens the texture's settings beside the set's mesh (Note RA3).
+    mesh: bool,
+    /// The texture whose settings are open beside the mesh of this card's set: its picture has the selection outline.
+    picked: Option<&'a str>,
 }
 
 /// The y of the insertion line (None over the dragged pill itself, where nothing moves) when set `from` is dragged over the pill at `to` (whose rect is `r`): moving
@@ -3351,7 +3411,7 @@ fn pill(
                         });
                     }
                     if let Some(map) = &v.txst {
-                        record_line(ui, v, map, model.renames_outputs(v));
+                        record_line(ui, v, map, model.record_ignored(v));
                     }
                     // Note HP: the rects a badge's hit area must keep clear of: the combo, then every chip and tile.
                     let mut fixed: Vec<egui::Rect> = vec![];
@@ -3382,6 +3442,8 @@ fn pill(
                                     sel_items,
                                     acts,
                                     member_menu: &mut member_menu,
+                                    mesh: look.mesh,
+                                    picked: look.picked,
                                 };
                                 let (plans, fixed) = chip_row(
                                     ui,
@@ -3667,12 +3729,14 @@ fn chip_row<'a>(
         fixed.push(r.rect);
         paint_letter(ui, r.rect, &letter, false, f32::INFINITY);
         if from.is_some() {
-            ui.painter().rect_stroke(
-                r.rect,
-                2.0,
-                shared_stroke(ui.visuals(), 2.0),
-                egui::StrokeKind::Inside,
-            );
+            // Over the thumbnail's own border, so the outline of the picked picture (Note RA3) goes here.
+            let stroke = if cx.picked == Some(mk) {
+                egui::Stroke::new(2.0, ui.visuals().selection.stroke.color)
+            } else {
+                shared_stroke(ui.visuals(), 2.0)
+            };
+            ui.painter()
+                .rect_stroke(r.rect, 2.0, stroke, egui::StrokeKind::Inside);
             chip_link_mark(ui, r.rect);
         }
         let entries: Vec<&Docked> = dock.iter().filter(|d| d.slot == k).collect();
@@ -3739,12 +3803,7 @@ fn chip_row<'a>(
         let kind = v.slots.iter().find(|(_, f)| owns(f)).map(|(k, _)| *k);
         // A file the JSON does not write (its slot holds a link, or is cleared) draws no thumbnail: the slot's own
         // chip speaks for it (review E1). `chip_rows` does not count it either: it fills a slot.
-        if kind.is_some_and(|k| {
-            matches!(
-                slot_shown(v, k),
-                SlotShown::Replaced { .. } | SlotShown::Linked(_) | SlotShown::Cleared { .. }
-            )
-        }) {
+        if kind.is_some_and(|k| own_file_hidden(v, k)) {
             continue;
         }
         let Some(item) = model.item(mk) else {
@@ -3905,13 +3964,13 @@ fn combo_w(ui: &egui::Ui, shown: &str) -> (f32, f32) {
 /// here: it is a Textures-view command (Note LJ3).
 fn rename_entries(set: &str, outputs: bool) -> Vec<(String, &'static str, Act)> {
     let mut v = vec![(
-        "Rename…".to_string(),
+        format!("Rename…  {}", super::actions::keys_text("rename")),
         "Change the set's name only",
         Act::OpenRename(set.to_string()),
     )];
     if outputs {
         v.push((
-            format!("Rename outputs…  {}", super::actions::keys_text("rename")),
+            "Rename outputs…".to_string(),
             "Change the names of the files this set writes",
             Act::Bulk(MenuAction::RenameOutputs),
         ));
@@ -3992,7 +4051,7 @@ fn menu(
             r.on_disabled_hover_text(editing.why)
         }
     };
-    // Item 23: one "Rename" submenu; each entry says what it renames. F2 stays on Rename outputs.
+    // Item 23: one "Rename" submenu; each entry says what it renames. F2 is Rename… (Note RJ15).
     let rename = crate::look::menu_button_036(ui, "Rename", |ui| {
         for (label, hover, act) in rename_entries(&v.id, model.renames_outputs(v)) {
             let clicked = tip(ui.button(label).on_hover_text(hover)).clicked();
@@ -4015,8 +4074,10 @@ fn menu(
     let remove = crate::look::menu_button_036(ui, "Remove member", |ui| {
         for mk in &v.members {
             let name = model.item(mk).map_or(mk.as_str(), |i| i.name.as_str());
-            let clicked = ui.button(name).clicked();
-            click_act(ui, clicked, acts, || {
+            let off = remove_off(model, v, mk);
+            let r = ui.add_enabled(off.is_none(), egui::Button::new(name));
+            let r = super::off_hover(r, off.as_deref());
+            click_act(ui, r.clicked(), acts, || {
                 Act::RemoveMember(v.id.clone(), mk.clone())
             });
         }
@@ -4070,7 +4131,7 @@ fn menu(
         .is_some_and(|d| d.target_mod().is_some());
     let why_not = if model.known.records.is_empty() && !has_target {
         Some("Scan your mods first")
-    } else if model.renames_outputs(v) && !has_target {
+    } else if model.record_ignored(v) && !has_target {
         Some("PGPatcher PBR sets name their outputs in the JSON; use Rename outputs")
     } else {
         None
@@ -4435,8 +4496,9 @@ enum NameAnswer {
 
 /// The dialog of Rename and of the group names: one text box named `field_name`, the refusal `error` under it in red,
 /// Cancel and OK. The box takes focus when it has none, and Enter in it submits only after it lost focus, so the
-/// Enter that opened the dialog does not answer it. Only Esc or Cancel cancels: a click outside could lose the typed
-/// name (AG11). The caller says what a submit does.
+/// Enter that opened the dialog does not answer it. It opens with the text selected, so typing replaces an old name (Note
+/// RJ14). Only Esc or Cancel cancels: a click outside could lose the typed name (AG11). The caller says what a submit
+/// does.
 fn name_prompt(
     ctx: &egui::Context,
     id: &str,
@@ -4449,11 +4511,25 @@ fn name_prompt(
     let mut submit = false;
     // The field's own Enter accepts, so no button is the Default.
     let buttons = [("Cancel", Role::Plain, true), ("OK", Role::Plain, true)];
+    // Not on a later frame that gives the box its focus back: the user may be in the middle of the name.
+    let pass = ctx.cumulative_pass_nr();
+    let drawn = ctx.data_mut(|d| {
+        let last = d.get_temp_mut_or_default::<u64>(egui::Id::unique(("name-prompt-drawn", id)));
+        std::mem::replace(last, pass)
+    });
+    let opened = drawn + 1 < pass;
     let (keys, clicked) = super::dialogs::dialog(ctx, id, false, 420.0, title, &buttons, |ui| {
         let field = super::name_input(
             crate::look::text_box(ui, egui::TextEdit::singleline(text)),
             field_name,
         );
+        if opened {
+            use egui::text::{CCursor, CCursorRange};
+            let all = CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()));
+            let mut state = egui::TextEdit::load_state(ctx, field.id).unwrap_or_default();
+            state.cursor.set_char_range(Some(all));
+            state.store(ctx, field.id);
+        }
         if !field.has_focus() && !field.lost_focus() {
             field.request_focus();
         }
@@ -4793,7 +4869,7 @@ fn map_target_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
         .iter()
         .find(|v| engine::sets::same_id(&v.id, id))
         .map_or((false, false), |v| {
-            (model.renames_outputs(v), v.txst.is_some())
+            (model.record_ignored(v), v.txst.is_some())
         });
     let off = |p: &TargetPick| ignored && matches!(p, TargetPick::Record(_));
     let can_map = sel.as_ref().is_some_and(|p| !off(p));
@@ -5395,6 +5471,8 @@ mod tests {
                     sel_items: &HashSet::new(),
                     acts: &mut vec![],
                     member_menu: &mut false,
+                    mesh: false,
+                    picked: None,
                 };
                 chip_row(
                     ui,
@@ -5440,6 +5518,8 @@ mod tests {
                     sel_items: &HashSet::new(),
                     acts: &mut vec![],
                     member_menu: &mut false,
+                    mesh: false,
+                    picked: None,
                 };
                 let (_, fixed) = chip_row(
                     ui,

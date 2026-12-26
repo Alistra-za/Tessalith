@@ -3,6 +3,7 @@
 use super::code_text::counted;
 use super::history::{normalized_records, put_record, record_for, recorded_keys};
 use super::meshes::export::GuardChoice;
+use super::slot_paths::{answers_due, LOOKING};
 use super::{
     bottom::BottomTab, cm_json, cs_pbr_export, cs_skin_json, hair_json, pbr_export, xpmf_json,
     AppModel, Continue, ExportPress, ItemStatus,
@@ -29,6 +30,7 @@ pub(super) struct WholeTerms {
     blocks: usize,
     undecided: usize,
     problem_rows: usize,
+    questions: usize,
 }
 
 /// E3 (ruling 3c-28): the whole project's filesystem-derived display terms while a scope is set, in one drawing cache:
@@ -1618,6 +1620,11 @@ impl AppModel {
         self.gate_check(
             || pbr_export::export_blocks(self).len(),
             || {
+                self.slot_paths_wait(self.export_scope(), || {
+                    super::bottom::flagged(self).questions
+                })
+            },
+            || {
                 if self.also_runs() {
                     self.also_gate()
                 } else {
@@ -1627,12 +1634,13 @@ impl AppModel {
         )
     }
 
-    /// The gate's checks in A9's order. The caller says where its keyed term (the export blockers) comes from and what
-    /// the Also check answers (`Ok` when no Also export runs): the whole-project header reads the same checks with its
+    /// The gate's checks in A9's order. The caller says where its keyed terms (the export blockers and why the slot paths
+    /// wait) come from and what the Also check answers (`Ok` when no Also export runs): the whole-project header reads the same checks with its
     /// own sources (`whole_gate`), everything else live.
     fn gate_check(
         &self,
         blocks: impl FnOnce() -> usize,
+        slot_paths: impl FnOnce() -> Option<String>,
         also: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let unanswered = || self.unanswered_overwrites();
@@ -1697,7 +1705,22 @@ impl AppModel {
         if let Some(name) = unanswered().first() {
             return Err(format!("Answer Keep or Overwrite for {name}"));
         }
-        Ok(())
+        slot_paths().map_or(Ok(()), Err)
+    }
+
+    /// Notes RL6, RL11: why an export of `scope` (`None`: the whole project) with `questions` open slot path questions
+    /// waits. The questions are counted only once the look on disk has its answer.
+    pub(super) fn slot_paths_wait(
+        &self,
+        scope: Option<&super::export_scope::ExportScope>,
+        questions: impl FnOnce() -> usize,
+    ) -> Option<String> {
+        if answers_due(self, scope) {
+            return Some(LOOKING.into());
+        }
+        let n = Some(questions()).filter(|n| *n > 0)?;
+        let n = counted(n, "slot path question", "slot path questions");
+        Some(format!("Answer {n} first"))
     }
 
     /// Note FC5: the file names of the overwrite questions Review has no answer for: each NIF whose export path holds
@@ -1930,6 +1953,7 @@ impl AppModel {
             blocks: pbr_export::export_blocks(self).len(),
             undecided: self.undecided(),
             problem_rows: super::bottom::flagged(self).ready_rows,
+            questions: super::bottom::flagged(self).questions,
         });
         *self.whole_cache.borrow_mut() = Some((view.clone(), problems, t));
         t
@@ -1968,6 +1992,7 @@ impl AppModel {
         };
         self.gate_check(
             || t.blocks,
+            || self.slot_paths_wait(None, || t.questions),
             || {
                 if self.also_on() {
                     let toml = self.with_whole_disk(view, |w| w.toml_unwritable.clone());
@@ -2030,13 +2055,14 @@ impl AppModel {
     }
 
     /// E3 (rulings 3c-14, 3c-17, 3c-21, 3c-28): the header's Export button for this frame, computed once and passed
-    /// down. While a plan is pending the label is the last settled answer and count, so it never flips mid-plan (a
-    /// partial plan lands without settling); else the live rule of the whole project. The accent shows when a click
+    /// down. While a plan, or the look on disk after it (Note RL11), is pending the label is the last settled answer and
+    /// count, so it never flips mid-plan (a partial plan lands without settling); else the live rule of the whole
+    /// project. The accent shows when a click
     /// has something to write or review: the write-now answer or an open whole-project gate, and a count above zero
     /// (the label's files plus NIF edits). The rule and the gate are each read at most once.
     pub fn header_answer(&self) -> HeaderAnswer {
         let nifs = self.nif_rows.len();
-        let pending = self.full_plan_pending();
+        let pending = self.full_plan_pending() || answers_due(self, None);
         if pending && self.settled_writes_now {
             let files = self.settled_export_files;
             return HeaderAnswer {
@@ -2048,14 +2074,17 @@ impl AppModel {
         let whole = self.whole();
         let whole = whole.as_ref();
         let gate = std::cell::OnceCell::new();
-        let gate_ok = || *gate.get_or_init(|| self.whole_gate(whole).is_ok());
+        let gate = || gate.get_or_init(|| self.whole_gate(whole).err());
+        let gate_ok = || gate().is_none();
+        // The last check alone is still out: the button would only blink.
+        let looks = || gate().as_deref() == Some(LOOKING);
         // Pending with a held Review answer: the rule would read false (pending) too, so it is not read.
         let now = !pending && self.whole_rule(whole, gate_ok);
         let files = whole.map_or_else(|| self.export_files(), |(_, t)| t.files);
         HeaderAnswer {
             now,
             files,
-            accent: (now || gate_ok()) && files + nifs > 0,
+            accent: (now || gate_ok() || looks()) && files + nifs > 0,
         }
     }
 

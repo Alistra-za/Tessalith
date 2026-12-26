@@ -117,8 +117,7 @@ fn slots_of(
             SlotFill::Own { item } => (item, false),
             SlotFill::Empty => continue,
         };
-        // Note HL5: a no-albedo set's outputs stay at the mesh's own paths: the mapped output (a rel path under
-        // `textures`), else the file's game path.
+        // A file no explicit path places (Note RL2) is named where it is written: at its game path.
         let json_only = v.json && !v.pbr;
         let Some(it) = m.item(item) else { continue };
         let key = item_output_key(views, it);
@@ -809,13 +808,35 @@ pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
     out
 }
 
-/// What Review asks to acknowledge: the pitfalls of every PBR set.
+/// What an export asks: the pitfalls of every PBR set, and the slot paths with no file that have no answer (Note RL6),
+/// read from their Problems rows. Review's Export waits for the second kind alone.
 pub fn export_asks(m: &AppModel) -> Vec<ExportIssue> {
-    set_asks(m).to_vec()
+    let mut asks = pitfall_asks(m).to_vec();
+    let rows = super::bottom::problems(m);
+    asks.extend(super::bottom::questions(&rows).map(|p| {
+        let mut ask = general(p.text.clone(), "");
+        ask.fix.clone_from(&p.fix);
+        if let super::bottom::At::Set { key, id } = &p.at {
+            (ask.set_key, ask.set_id) = (key.clone(), id.clone());
+        }
+        if let (Some(Fix::UsePath(id, n, offer, _)), Some(mark)) = (&p.fix, &p.mark) {
+            let slot = format!("set slot{n} = {:?}", offer.now);
+            ask.toml = format!(
+                "{}; or, when the path is right, add {{ code = {:?}, subject = {:?}, sentence = {:?} }} to the list \
+                 intended in [project]",
+                in_table(id, slot),
+                mark.code,
+                mark.subject,
+                mark.sentence
+            );
+        }
+        ask
+    }));
+    asks
 }
 
 /// The PBR sets' pitfalls. Cached like `export_blocks`, plus `evidence_rev` (the mesh tree flags it reads).
-fn set_asks(m: &AppModel) -> Arc<Vec<ExportIssue>> {
+pub(super) fn pitfall_asks(m: &AppModel) -> Arc<Vec<ExportIssue>> {
     let rev = m.evidence_rev;
     super::cached(
         m,
@@ -919,6 +940,28 @@ fn dependency(
         refused: engine::pack::plan::refused_name(job).is_some(),
         command: number.filter(|_| matches!(f, JsonFile::Linked(..))),
     })
+}
+
+/// The packed outputs of refused recipes, each with its set's id.
+fn refused_packs(m: &AppModel) -> Vec<(String, &TextureItem)> {
+    let sets_root = m.sets_root();
+    let refused = |i: &&TextureItem| i.job.as_ref().is_some_and(|j| refused_name(j).is_some());
+    (m.items.iter())
+        .filter(refused)
+        .filter_map(|i| Some((engine::sets::set_id(&sets_root, i.set_key.as_ref()?), i)))
+        .collect()
+}
+
+/// Note RL6: tells of a set whether every export leaves its entry out, by the dependencies the JSON is written by
+/// (`prepare_for`, `json_text`): a link to a texture that is gone, or a refused recipe of its own. One of a set it borrows
+/// from is no such case: an export without that set takes the file of an earlier one (`dep_ok`).
+pub(super) fn held_entries(m: &AppModel) -> impl Fn(&SetView) -> bool + '_ {
+    let refused = refused_packs(m);
+    move |v| {
+        let mut own = refused.iter().filter(|(set, _)| same_id(set, &v.id));
+        json_files(v).any(|f| matches!(f, JsonFile::Broken(..)))
+            || own.any(|r| refused_dependencies(std::slice::from_ref(r), v).count() > 0)
+    }
 }
 
 /// The packed outputs of refused recipes, each with its set's id, that `v`'s entry would name: `v`'s own, or one it
@@ -1084,12 +1127,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson>
         Some(text.strip_prefix(&prefix).unwrap_or(&text).to_string())
     };
     let (mut entries, mut held, mut outside) = (vec![], vec![], BTreeSet::new());
-    let sets_root = m.sets_root();
-    let refused_pack = |i: &TextureItem| i.job.as_ref().is_some_and(|j| refused_name(j).is_some());
-    let refused_packs: Vec<(String, &TextureItem)> = (m.items.iter())
-        .filter(|i| refused_pack(i))
-        .filter_map(|i| Some((engine::sets::set_id(&sets_root, i.set_key.as_ref()?), i)))
-        .collect();
+    let refused_packs = refused_packs(m);
     // Design §5.1: a set with a texture-set block gets its entry only for the statics that use its diffuse.
     for v in views.iter().filter(|v| writes_entry(m, v)) {
         let commands = has_slot_link(&v.settings) || has_slot_clear(&v.settings);
@@ -1553,7 +1591,7 @@ pub fn json_issues(m: &AppModel, entry_ids: &[&str]) -> JsonIssues {
         place(i, true);
     }
     // Only the sets' pitfalls are asked.
-    for i in set_asks(m).iter().cloned() {
+    for i in pitfall_asks(m).iter().cloned() {
         place(i, false);
     }
     for i in views.iter().flat_map(broken_links) {

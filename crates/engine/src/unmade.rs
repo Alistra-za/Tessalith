@@ -4,7 +4,7 @@
 use crate::api::{unresolved_code, FailedFile, Plan, SkippedFile};
 use crate::codes::{Code, Warning};
 use crate::events::{SkipKind, Stage};
-use crate::manifest::{output_record, Manifest};
+use crate::manifest::{planned_record, Manifest};
 use crate::pack::{file_name, RecipeKind};
 use crate::policy::{allow_lifts, JobStatus, ResolvedJob, SourceStamp};
 use serde::{Deserialize, Serialize};
@@ -285,7 +285,7 @@ impl Plan {
             .filter(|s| self.lists(s.set.as_ref()))
             .filter(|s| {
                 !(dds(s)
-                    && output_record(&recorded, root, &s.path).is_some_and(|e| {
+                    && planned_record(&recorded, &self.request, &s.path).is_some_and(|e| {
                         e.output_stamp.is_some() && e.output_stamp == SourceStamp::of(&s.path)
                     }))
             })

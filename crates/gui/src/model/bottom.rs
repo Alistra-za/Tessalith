@@ -9,7 +9,7 @@ use super::{
     checks, code_text, counts_toward_badge, makes_a_row, pbr_export, sets, AppModel, ItemStatus,
 };
 use crate::pgp::settings::Feature;
-use crate::sets_doc::{normalise_sentence, IntendedKey};
+use crate::sets_doc::{normalise_sentence, slot_path_mark, IntendedKey};
 use engine::codes::Code;
 use engine::config_clean::{ChoiceId, Origin, Skipped};
 use nif::fields::Field;
@@ -277,7 +277,7 @@ pub mod kind {
     pub const SKIN_SKIP: &str = "SKIN-SKIP";
     /// Note RG2: a slot follows a texture the export does not write.
     pub const SLOT_LINK_GONE: &str = "SLOT-LINK-GONE";
-    /// Note RG6: a slot path nothing is at, while the project writes one file of that name.
+    /// Notes RG6, RL5: a slot path that may have no file, while the project writes one of that name.
     pub const SLOT_PATH_MISSING: &str = "SLOT-PATH-MISSING";
     pub const READ_ONLY_FLAG: &str = "READ-ONLY-FLAG";
     /// A skipped user preset's rows; the same string as the engine's `Code::CfgPresetSkipped`.
@@ -545,6 +545,8 @@ pub struct Problem {
     pub mark: Option<IntendedKey>,
     /// Review E10: the slot or file a set row's Go to set outlines; `None` lands on the set alone.
     pub target: Option<SlotTarget>,
+    /// Note RL6: the export waits until the row is fixed or marked as intended.
+    pub question: bool,
 }
 
 impl Problem {
@@ -739,9 +741,9 @@ pub(super) fn problems_inner(m: &AppModel) -> super::ProblemsKey {
         m.history.pushes,
         // Note HL6: the statics and texture-set rows read the scan database.
         m.scan_stamp,
-        // Note RG6: a scan that runs proves nothing, nor does one that could not read everything.
+        // Note RG6: a scan that runs proves nothing.
         m.scan_store_unsettled,
-        m.scan_read_all(),
+        m.slot_look.rev,
     )
 }
 
@@ -758,6 +760,13 @@ pub struct Flagged {
     pub ready_rows: usize,
     /// `Level::Check` rows (whether the Problems tab shows its `Checks` pill).
     pub check_rows: usize,
+    /// Rows the export waits for an answer to (`Problem::question`).
+    pub questions: usize,
+}
+
+/// The rows of `all` the export waits for an answer to (Note RL6).
+pub fn questions(all: &[Problem]) -> impl Iterator<Item = &Problem> {
+    all.iter().filter(|p| p.question && !p.intended)
 }
 
 /// `Flagged`, built once per `problems` build (R-a: a set card asks every frame). Fetch it once per frame and ask
@@ -779,6 +788,7 @@ pub fn flagged(m: &AppModel) -> Arc<Flagged> {
             continue;
         }
         f.ready_rows += 1;
+        f.questions += usize::from(p.question);
         match &p.at {
             At::Set { key, id } if key.is_empty() => f.keyless.insert(id.clone()),
             At::Set { key, .. } => f.sets.insert(key.clone()),
@@ -933,6 +943,7 @@ fn row(level: Level, at: At, text: String, code: Option<Code>) -> Problem {
         intended: false,
         mark: None,
         target: None,
+        question: false,
     }
 }
 
@@ -1330,7 +1341,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             ..row(Level::Decide, At::Texture(i.key.clone()), text, code)
         });
     }
-    for a in pbr_export::export_asks(m) {
+    for a in pbr_export::pitfall_asks(m).iter().cloned() {
         // A project-wide ask belongs to no set.
         let at = if a.set_id.is_empty() {
             At::Project
@@ -1513,9 +1524,17 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
     let hints = super::slot_paths::path_hints(m);
     for v in views.iter() {
         let of_set = hints.get(&v.id).into_iter().flatten();
-        for (n, h) in of_set.filter(|(_, h)| h.missing) {
-            let Some(l) = v.linked.get(n) else { continue };
-            let p = Problem {
+        for (n, h) in of_set {
+            let (Some(l), Some(text)) = (v.linked.get(n), h.problem(*n)) else {
+                continue;
+            };
+            let at = set_at(&v.key, &v.id);
+            // By the slot and its path: another scan, or none, changes the sentence and not what was answered.
+            let mark = slot_path_mark(&v.id, *n, &h.stored);
+            let missing = matches!(h.state, super::slot_paths::PathState::Missing(_));
+            out.push(Problem {
+                mark: Some(mark),
+                question: missing && m.view_in_run(v) && super::slot_paths::asks(m, &v.id, *n),
                 fix: Some(Fix::UsePath(
                     v.id.clone(),
                     *n,
@@ -1523,21 +1542,12 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                     v.locks.contains(n),
                 )),
                 target: l.row.map(SlotTarget::Slot),
-                ..row(
-                    Level::Warning,
-                    set_at(&v.key, &v.id),
-                    format!(
-                        "Slot {n} names {}, but the game finds no file there. This project writes {} at {}.",
-                        l.path, h.name, h.now
-                    ),
-                    None,
-                )
-            };
-            out.push(kinded(p, kind::SLOT_PATH_MISSING));
+                ..row(Level::Warning, at, text, None)
+            });
         }
     }
     // Note HG: a mapped set whose record's winning copy now names other paths than the stored ones.
-    for v in views.iter().filter(|v| !m.renames_outputs(v)) {
+    for v in views.iter().filter(|v| !m.record_ignored(v)) {
         let Some(map) = v.txst.as_ref().filter(|t| !t.is_base()) else {
             continue;
         };
@@ -1915,7 +1925,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
     // Note HG: a mapped set whose record is in no winning copy of a non-empty scan; the mapping and paths stay. An
     // empty scan says nothing (a scan that has not run is not a record that went away).
     if !m.known.records.is_empty() {
-        for v in views.iter().filter(|v| !m.renames_outputs(v)) {
+        for v in views.iter().filter(|v| !m.record_ignored(v)) {
             let Some(map) = v
                 .txst
                 .as_ref()
@@ -1955,7 +1965,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                 out.push(row(Level::Info, at(), statics_text(&s), None));
             }
         }
-        if m.cs_block(&v.id, Kind::Txst).is_some()
+        if v.cs_block(Kind::Txst).is_some()
             && set_key(v)
                 .and_then(|k| m.scan_facts(&k).ok())
                 .is_some_and(|f| f.txst_edids.is_empty())
@@ -2395,9 +2405,8 @@ fn in_set(p: &Problem, s: &Scope) -> bool {
 /// Review E4: one reason a set is not ready, as the set editor's first line names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reason {
+    /// The whole sentence: the line that draws it cuts it to its room (Note RJ14).
     pub text: String,
-    /// The whole sentence when `text` is cut (rule 3.4: the button's name and hover hold it).
-    pub full: Option<String>,
     pub go: ReasonGo,
 }
 
@@ -2514,18 +2523,13 @@ fn reason(v: &sets::SetView, p: &Problem, drawn: &[sets::SlotKind]) -> Reason {
         {
             Reason {
                 text: format!("no {} (Assign…)", unnested(v.slot_label(*kind))),
-                full: None,
                 go: ReasonGo::Slot(*kind),
             }
         }
-        _ => {
-            let (text, full) = reason_text(p);
-            Reason {
-                text,
-                full,
-                go: ReasonGo::Row(Box::new(p.clone())),
-            }
-        }
+        _ => Reason {
+            text: reason_text(p).to_string(),
+            go: ReasonGo::Row(Box::new(p.clone())),
+        },
     }
 }
 
@@ -2538,24 +2542,14 @@ fn unnested(label: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// A row reason's words: its code's sentence up to " — ", or a code-less row's text cut at 60 characters with "…";
-/// then the whole text when it was cut.
-fn reason_text(p: &Problem) -> (String, Option<String>) {
-    const MAX: usize = 60;
+/// A row reason's words: its code's sentence up to " — ", or a code-less row's text.
+fn reason_text(p: &Problem) -> &str {
     match p.code {
-        Some(c) => (
-            code_text::code_line(c)
-                .split(" — ")
-                .next()
-                .unwrap_or_default()
-                .to_string(),
-            None,
-        ),
-        None if p.text.chars().count() > MAX => {
-            let cut: String = p.text.chars().take(MAX).collect();
-            (format!("{cut}…"), Some(p.text.clone()))
-        }
-        None => (p.text.clone(), None),
+        Some(c) => code_text::code_line(c)
+            .split(" — ")
+            .next()
+            .unwrap_or_default(),
+        None => &p.text,
     }
 }
 
@@ -2646,6 +2640,7 @@ mod tests {
             intended: false,
             mark: None,
             target: None,
+            question: false,
         };
         let all = [
             row(Level::Info, "note", Some(Fix::UndoLast)),
@@ -2659,10 +2654,10 @@ mod tests {
         assert_eq!(texts, ["problem", "note"]);
     }
 
-    /// Review E4: a reason names a code's row by its sentence up to " — ", and a code-less row by its text, cut at 60
-    /// characters with "…"; a cut text keeps the whole one beside it (final review Important 1).
+    /// Review E4: a reason names a code's row by its sentence up to " — ", and a code-less row by its whole text (Note
+    /// RJ14).
     #[test]
-    fn a_reason_is_the_sentence_before_its_dash_or_the_text_cut_at_60() {
+    fn a_reason_is_the_sentence_before_its_dash_or_the_whole_text() {
         let row = |text: &str, code| Problem {
             level: Level::Warning,
             at: At::Project,
@@ -2677,18 +2672,14 @@ mod tests {
             intended: false,
             mark: None,
             target: None,
+            question: false,
         };
         assert_eq!(
             reason_text(&row("mip 3", Some(Code::ValMipError))),
-            ("A mip level strays from its source".to_string(), None)
+            "A mip level strays from its source"
         );
-        let long = "é".repeat(61);
-        assert_eq!(
-            reason_text(&row(&long, None)),
-            (format!("{}…", "é".repeat(60)), Some(long.clone()))
-        );
-        let sixty = "a".repeat(60);
-        assert_eq!(reason_text(&row(&sixty, None)), (sixty, None));
+        let long = format!("{} — do this", "é".repeat(61));
+        assert_eq!(reason_text(&row(&long, None)), long);
     }
 
     /// Pins the engine's IN-UNREADABLE message shape (`skipped: <path>: <error>`) that `unreadable_folder` parses.

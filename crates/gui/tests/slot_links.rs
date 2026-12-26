@@ -1013,15 +1013,22 @@ fn needs_albedo(m: &AppModel) -> bool {
 
 #[test]
 fn the_title_arrow_shows_only_when_files_go_there() {
-    for (set, arrow) in [(LEAF, false), ("arch/wall", true)] {
+    for (set, named, arrow) in [
+        (LEAF, false, true),
+        (LEAF, true, false),
+        ("arch/wall", false, true),
+    ] {
         let d = tempfile::tempdir().unwrap();
         let mut m = no_albedo_pair(d.path());
+        if named {
+            seed_output_name(&mut m, set, "own");
+        }
         select_set(&mut m, set);
         let h = harness(m);
         assert_eq!(
             h.query_by_label_contains("→ textures").is_some(),
             arrow,
-            "{set}: arrow only where files go"
+            "{set}, output name {named}: arrow only where files go"
         );
     }
 }
@@ -1675,6 +1682,45 @@ fn a_link_over_an_own_file_shows_the_link_and_unlink_restores_it() {
         h.query_by_label("Normal format").is_some(),
         "premise: the own file's row has the format control the linked row lacked"
     );
+}
+
+/// Note RJ17: the own file a link hides is converted all the same, so its controls stand under the rows until the link
+/// goes. Catches a list that asks which file fills the slot, not which one its row draws.
+#[test]
+fn the_own_file_under_a_link_has_its_controls_under_the_rows() {
+    use eframe::egui::accesskit::Role;
+    const WALL_N: &str = "arch/wall_n.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair(d.path());
+    let link = SlotCommand::Path(r"textures\other\x_n.dds".into());
+    m.set_slot_command("arch/wall", 2, link).unwrap();
+    idle(&mut m);
+    select_set(&mut m, "arch/wall");
+    let mut h = harness(m);
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "wall_n.png size");
+    h.get_by_role_and_label(Role::ComboBox, "wall_n.png format")
+        .click();
+    h.run();
+    h.query_all_by_role(Role::Button)
+        .find(|n| {
+            let name = n.accesskit_node().label();
+            name.is_some_and(|l| l.starts_with("RGB8 "))
+        })
+        .expect("RGB8 in the list")
+        .click();
+    h.run();
+    idle(h.state_mut());
+    h.run();
+    let own = |m: &AppModel, k: &str| m.project.as_ref().unwrap().file_value(k, "format");
+    assert_eq!(own(h.state(), WALL_N), Some(json!("rgb8")));
+    assert_eq!(own(h.state(), "arch/wall.png"), None);
+    h.get_by_label("Unlink Normal").click();
+    h.run();
+    idle(h.state_mut());
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Normal size");
+    assert!(h.query_by_label("wall_n.png size").is_none());
 }
 
 /// Owner, 2026-12-16: a linked row shows a texture, so its title has no slot number, with or without a file of the set's
@@ -2991,6 +3037,7 @@ fn export_takes_a_typed_path_over_a_clashing_slot_7_or_3() {
 fn export_takes_a_clear_over_a_fill_with_no_output_path() {
     let d = tempfile::tempdir().unwrap();
     let mut m = no_albedo_pair_with(d.path(), &extra());
+    m.set_shader("arch/bump", Some(Shader::Default));
     m.edit_docs("share", None, true, |_, s| {
         s.set_borrow(LEAF, 4, Some("arch/bump"))
     });
@@ -3374,8 +3421,8 @@ const LAYOUTS: &[Layout] = &[
         subtypes: &[],
         out_name: "q_rmaos.dds",
         slot: 6,
-        real: Some(r"textures\s\q_rmaos.dds"),
-        invented: &[],
+        real: Some(r"textures\pbr\s\q_rmaos.dds"),
+        invented: &[r"textures\s\q_rmaos.dds"],
         json: &[],
     },
     Layout {
@@ -3706,7 +3753,8 @@ fn excluded_slot7_clash_checks_both_jobs_under_their_mod() {
             "mod_a/textures/arch/lacq_cnr.png",
             "mod_a/textures/arch/lacq_f.png",
         ],
-        toml: "[[sets]]\nid = \"mod_a/textures/arch/lacq\"\nshader = \"pbr\"\n",
+        // An output name keeps the files where their sources are, under `mod_a`.
+        toml: "[[sets]]\nid = \"mod_a/textures/arch/lacq\"\nshader = \"pbr\"\noutput_name = \"lacq\"\n",
         subtypes: &[
             ("mod_a/textures/arch/lacq_cnr.png", Subtype::CoatNormal),
             ("mod_a/textures/arch/lacq_f.png", Subtype::PbrFuzz),
@@ -3752,8 +3800,21 @@ fn rock_height(root: &std::path::Path, input: &str, export: std::path::PathBuf) 
     m.decide(input, Answer::Subtype(Subtype::Height));
     let id = views(&m)[0].id.clone();
     m.set_shader(&id, Some(engine::shader::Shader::Pbr));
-    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     m
+}
+
+/// Maps the set of `rock_height` to a record that names no height, so that file keeps its own place (HG5d).
+fn map_without_a_height(m: &mut AppModel) {
+    let map = sdc_gui::sets_doc::TxstMap {
+        plugin: "a.esp".into(),
+        formid: "1".into(),
+        edid: "Rock".into(),
+        slots: [(1, "textures/armor/rock.dds".into())].into(),
+        base: None,
+    };
+    let id = views(m)[0].id.clone();
+    m.map_record(&id, map).unwrap();
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
 }
 
 #[test]
@@ -3765,6 +3826,7 @@ fn in_place_height_uses_its_job_beside_the_source() {
     let textures = data.join("textures");
     // The GUI's Export button refuses this layout. Exercise the finalizer with the engine's real rows.
     let mut m = rock_height(&textures, "armor/rock_p.png", textures.clone());
+    map_without_a_height(&mut m);
     let pending = prepare(&m).unwrap();
     let sink = std::sync::Arc::new(VecSink::default());
     let reporter = Reporter::new(sink.clone(), "in-place");
@@ -3794,14 +3856,19 @@ fn in_place_height_uses_its_job_beside_the_source() {
 }
 
 #[test]
-fn unmapped_height_keeps_the_source_game_paths_ascii_case() {
+fn a_height_from_a_folder_in_capitals_is_named_where_it_is_written() {
     let d = tempfile::tempdir().unwrap();
     let export = d.path().join("export");
     let mut m = rock_height(d.path(), "textures/Armor/rock_p.png", export.clone());
-    let doc = fresh_document(&mut m, "height");
-    let slot = disk_set(&doc, r"armor\rock.dds")["slot4"].as_str().unwrap();
-    assert!(export.join(slot).is_file());
-    assert_eq!(slot, r"textures\armor\rock_p.dds");
+    let check = |m: &mut AppModel, name: &str, want: &str| {
+        let doc = fresh_document(m, name);
+        let slot = disk_set(&doc, r"armor\rock.dds")["slot4"].as_str().unwrap();
+        assert!(export.join(slot).is_file(), "{name}");
+        assert_eq!(slot, want, "{name}");
+    };
+    check(&mut m, "unmapped", r"textures\pbr\Armor\rock_p.dds");
+    map_without_a_height(&mut m);
+    check(&mut m, "mapped", r"textures\armor\rock_p.dds");
 }
 
 #[cfg(windows)]
@@ -4383,6 +4450,8 @@ fn a_file_an_earlier_export_left_is_not_reported_missing() {
         );
         let rows = crate::slot_follow::no_file_rows(&m);
         assert_eq!(rows.len(), 1, "{name}: gone: {rows:?}");
+        let asks = sdc_gui::model::pbr_export::export_asks(&m);
+        assert!(asks.is_empty(), "{name}: its group is excluded: {asks:?}");
     }
 }
 

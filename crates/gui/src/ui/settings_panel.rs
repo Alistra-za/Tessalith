@@ -10,20 +10,20 @@ use crate::model::code_text::{
 };
 use crate::model::fields::{
     auto_subtype_reason, bc3_pair, channel_text, field_help, filter_option_lock,
-    filter_option_note, flow_lock, format_choices, format_option_lock, guard_channel_lock,
-    guard_on, is_weighting, landscape_bc1_lock, mips_on, packed_header_lock, packed_hover,
-    provenance_text, requested_pair, texture_format_choices, weighting_option_lock,
+    filter_option_note, flow_lock, format_choices, format_option_lock, green_view,
+    guard_channel_lock, guard_on, is_weighting, landscape_bc1_lock, mips_on, packed_header_lock,
+    packed_hover, provenance_text, requested_pair, texture_format_choices, weighting_option_lock,
     weighting_options, FieldView, BAKE_LIMIT, BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH,
     BC3_STORAGE_LABEL, CHANNEL_GUARD, EDGE_FIELD, EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS,
-    GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS, GUARD_RGB_HOVER, HEADER_OPTIONS, HELPER_HELP,
-    LEVELS_FIELD, NOT_VALID, PACKED_LOCK, PARALLAX_HOVER, UNIT_BASE_LABEL, VARIANCE_BAKE,
+    GREEN_FIELD, GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS, GUARD_RGB_HOVER, HEADER_OPTIONS,
+    HELPER_HELP, LEVELS_FIELD, NOT_VALID, PACKED_LOCK, PARALLAX_HOVER, UNIT_BASE_LABEL,
+    VARIANCE_BAKE,
 };
 use crate::model::format_rule::Retype;
 use crate::model::helpers::packed_flow;
 use crate::model::items::{Decision, ItemKind, ItemStatus};
 use crate::model::labels::{
-    bc3_custom_label, effort_choice, type_hover, variance_bake_help, GREEN_TO_DIRECTX,
-    GREEN_TO_OPENGL, UNORM_HOVER, UNORM_LABEL,
+    bc3_custom_label, effort_choice, type_hover, variance_bake_help, UNORM_HOVER, UNORM_LABEL,
 };
 use crate::model::nav::RevealField;
 use crate::model::panel_groups::{self, GroupSummary, PanelGroup, SummaryExtra};
@@ -36,7 +36,7 @@ use engine::config::{
     Profile, ResizeMode, Subtype, Target, ALPHA_THRESHOLD,
 };
 use engine::helper::HelperRole;
-use engine::policy::{offered, Provenance, ResolvedJob};
+use engine::policy::{offered, ResolvedJob};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -110,6 +110,9 @@ pub(super) const NOTE_MIN: f32 = 120.0;
 pub(super) const CONTROL_MIN: f32 = super::set_editor::COMBO_W;
 /// Note HI3: the controls' width in the preview's 280 px strip.
 pub const COMPACT_CONTROL_W: f32 = 140.0;
+
+/// The width of a row's ↺.
+const RESET_W: f32 = 19.0;
 /// A 4096 px side has 13 mip levels.
 const MAX_LEVELS: u32 = 13;
 
@@ -362,6 +365,10 @@ pub(super) fn picker_options(
                 "Marmoset right-handed or Substance (invert B)",
             ),
             opt(json!("invert_gb"), "Marmoset left-handed (invert G and B)"),
+        ],
+        f if f == GREEN_FIELD.0 => vec![
+            opt(json!(GreenConvention::Directx), "DirectX"),
+            opt(json!(GreenConvention::Opengl), "OpenGL (flip green)"),
         ],
         "color.content" => vec![
             opt(json!("srgb"), "sRGB-encoded colour"),
@@ -671,9 +678,10 @@ pub(super) fn combo_locked(
             }
         }
     });
-    // Rule 3.4: the BC3 row's Custom entry is longer than the combo, so the closed combo shows it whole on hover.
+    // Rule 3.4: the BC3 row's Custom entry is longer than the combo, and "OpenGL (flip green)" than a narrow centre's, so
+    // the closed combo shows it whole on hover.
     let custom = field == BC3_SEARCH && current.as_str() == Some(BC3_CUSTOM);
-    let full = (field == "resize_relative_to" || custom)
+    let full = (field == "resize_relative_to" || field == GREEN_FIELD.0 || custom)
         .then(|| options.iter().find(|(v, _)| v == current))
         .flatten()
         .map(|(_, l)| l.as_str());
@@ -728,7 +736,9 @@ pub(super) fn combo_locked(
         }),
         None => r,
     };
-    (picked.filter(|v| v != current), r)
+    // Note RJ18: a green direction that is only assumed can be picked as the user's own answer.
+    let picked = picked.filter(|v| v != current || field == GREEN_FIELD.0);
+    (picked, r)
 }
 
 /// A slider keeps its value locally while it is dragged and commits on release: every commit is a full re-plan.
@@ -1204,6 +1214,8 @@ pub struct Ctx<'a> {
     pub retype: Retype,
     /// The output's level count, as the size line shows it; `None` in the strip and while the size is not known.
     pub mips: Option<u32>,
+    /// Note RJ16: why the size floor keeps this texture's Resize from doing anything.
+    pub floor_stop: Option<&'a str>,
     /// Why an acknowledgement has no table to go to (`AppModel::ack_off`).
     pub ack_off: Option<&'static str>,
 }
@@ -1360,8 +1372,8 @@ fn row_label(ui: &mut egui::Ui, cx: &Ctx, label: &str, help: Option<&str>) -> eg
         // short with the whole text on hover, so a 140 px control fits the 280 px strip.
         let s = ui.spacing();
         let room = ui.clip_rect().right() - ui.cursor().min.x;
-        let w = (room - COMPACT_CONTROL_W - 2.0 * s.item_spacing.x - s.interact_size.y)
-            .max(s.interact_size.x);
+        let w =
+            (room - COMPACT_CONTROL_W - 2.0 * s.item_spacing.x - RESET_W).max(s.interact_size.x);
         let l = label_slot(ui, w, label, None);
         // Note HI18: the strip is narrow, so no `?` (it cut the strip's labels); the label carries the help.
         match help {
@@ -1494,8 +1506,16 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
                 .or_else(|| crate::model::fields::bake_limit_idle(cx.job, f.field, cx.mips))
         {
             hint_label(ui, reason);
+        } else if let Some(reason) = cx.floor_stop.filter(|_| f.field == "resize") {
+            hint_label(ui, reason);
         } else if cx.alpha_asked && f.field == "alpha.policy" {
             hint_label(ui, "proposed: confirm above");
+        } else if let Some(m) = (f.field == GREEN_FIELD.0)
+            .then(|| message_of(cx.warnings, Code::InGreenUnstated))
+            .flatten()
+        {
+            ui.label(egui::RichText::new(provenance_text(&f.provenance)).small())
+                .on_hover_ui(|ui| code_hover(ui, m, Code::InGreenUnstated.as_str()));
         } else if let Some(why) = (f.field == "subtype")
             .then(|| auto_subtype_reason(cx.job))
             .flatten()
@@ -1578,8 +1598,10 @@ fn hint_and_reset(
     // clear of it, or its click goes to the bar.
     let s = &ui.spacing().scroll;
     let bar = s.bar_width + s.bar_outer_margin;
+    // The strip's last cell holds the ↺ alone: it takes that room before it keeps clear of the bar.
+    let least = if edited { RESET_W } else { 0.0 };
     ui.scope(|ui| {
-        ui.set_max_width((ui.available_width() - bar).max(0.0));
+        ui.set_max_width((ui.available_width() - bar).max(least));
         egui::Sides::new()
             .shrink_left()
             .truncate()
@@ -1594,12 +1616,23 @@ fn hint_and_reset(
     .inner
 }
 
+/// A row grid's least column width. egui's own 40 px holds from a grid's second row on: in the strip, whose last column
+/// has `RESET_W`, that is past the edge, and the strip would scroll sideways.
+fn least_col(ui: &egui::Ui, cx: &Ctx) -> f32 {
+    if cx.compact {
+        0.0
+    } else {
+        ui.spacing().interact_size.x
+    }
+}
+
 /// What a screen reader calls a field's ↺ (rule 8.4), if it has a name of its own. A fixed text: every frame asks.
-// shortcut: the two bake rows only; upgrade by naming every row's, with the tests that find a reset by "↺".
+// shortcut: the two bake rows and Green direction only; upgrade by naming every row's, with the tests that find a reset by "↺".
 pub(super) fn reset_name(field: &str) -> Option<&'static str> {
     match field {
         VARIANCE_BAKE => Some("Reset Variance bake"),
         BAKE_LIMIT => Some("Reset Bake limit"),
+        f if f == GREEN_FIELD.0 => Some("Reset Green direction"),
         _ => None,
     }
 }
@@ -1926,6 +1959,7 @@ pub fn group_section(
     grouped(ui, cx, g, actions, |ui, actions| {
         egui::Grid::new((cx.key, g.id()))
             .num_columns(3)
+            .min_col_width(least_col(ui, cx))
             .show(ui, |ui| {
                 // Mipmaps draws its own three rows first; any other field routed to it takes the generic loop.
                 let own = [LEVELS_FIELD.0, FILTER_FIELD.0, EDGE_FIELD.0];
@@ -1958,7 +1992,8 @@ pub fn group_section(
 }
 
 /// The rows under the texture's name, before any group (Task 4): Texture type and the Helper rows (not in the strip),
-/// then Format, in `FIRST_SCREEN` order. While the Undecided card asks the type (`show_type` off) it has its own picker,
+/// then Format, in `FIRST_SCREEN` order, and a normal's Green direction (`green`, Note RJ18), with the check's guess on a
+/// line of its own under the rows: the strip has no notes. While the Undecided card asks the type (`show_type` off) it has its own picker,
 /// so the Texture type row is left out and the Helper rows stay (the card has no Helper tick; TPC-T4-1).
 fn first_screen(
     ui: &mut egui::Ui,
@@ -1966,10 +2001,12 @@ fn first_screen(
     views: &[FieldView],
     (tick, flow): (Option<&HelperTick>, &dyn Fn() -> bool),
     show_type: bool,
+    green: Option<&FieldView>,
     actions: &mut Vec<Action>,
 ) {
     egui::Grid::new((cx.key, "first-screen"))
         .num_columns(3)
+        .min_col_width(least_col(ui, cx))
         .show(ui, |ui| {
             // Note FK3: the rows wait.
             if cx.edit_off.is_some() {
@@ -1996,7 +2033,14 @@ fn first_screen(
                     helper_tick_row(ui, cx.key, t, &cx.edit_off, actions);
                 }
             }
+            if let Some(f) = green {
+                field_row(ui, cx, f, actions);
+            }
         });
+    if let Some(m) = green.and_then(|_| message_of(cx.warnings, Code::ChkGreenGuess)) {
+        ui.label(egui::RichText::new("Looks OpenGL (curl test)").small())
+            .on_hover_ui(|ui| code_hover(ui, m, Code::ChkGreenGuess.as_str()));
+    }
 }
 
 /// How many of this texture's problems the first screen lists before "+{n} more".
@@ -2081,6 +2125,10 @@ pub fn first_screen_problems(
 struct PanelCache {
     views: Vec<FieldView>,
     summaries: Vec<(PanelGroup, GroupSummary)>,
+    /// `AppModel::floor_stop_text`.
+    floor_stop: Option<String>,
+    /// `fields::green_view`.
+    green: Option<FieldView>,
 }
 
 /// A cache slot's inputs beside its value (rule 9.1): the drawn key and `AppModel::panel_cache_inputs`.
@@ -2103,7 +2151,7 @@ fn slot_id(cache: &'static str, surface: Surface) -> egui::Id {
 }
 
 /// The views and summaries of `key`'s panel, kept in one slot per `Surface` and rebuilt only when the drawn key or
-/// one of `AppModel::panel_cache_inputs` moves. A hit clones one `Arc` and compares a `String` with a `&str` and six
+/// one of `AppModel::panel_cache_inputs` moves. A hit clones one `Arc` and compares a `String` with a `&str` and
 /// plain values: no allocation.
 fn panel_cache(
     ctx: &egui::Context,
@@ -2141,7 +2189,7 @@ fn panel_cache(
         .any(Option::is_some)
         .then(|| lines.each_ref().map(|l| l.as_deref().unwrap_or("")));
     let extra = SummaryExtra { channels };
-    let summaries = PanelGroup::ALL
+    let mut summaries: Vec<_> = PanelGroup::ALL
         .into_iter()
         .map(|g| {
             (
@@ -2150,6 +2198,11 @@ fn panel_cache(
             )
         })
         .collect();
+    let floor_stop = model.floor_stop_text(job);
+    let size = summaries.iter_mut().find(|(g, _)| *g == PanelGroup::Size);
+    if let (Some(why), Some((_, s))) = (&floor_stop, size.filter(|(_, s)| !s.all_locked)) {
+        s.text.clone_from(why);
+    }
     // After the summaries, which leave a locked row out: the bake still runs.
     let wait = model.type_wait(&model.dirty_folded(), key);
     for v in views.iter_mut().filter(own) {
@@ -2159,7 +2212,18 @@ fn panel_cache(
         // A locked row keeps its ↺, which would edit by the old type too.
         v.edited &= !bake || wait.is_none();
     }
-    let cache = Arc::new(PanelCache { views, summaries });
+    let mut green = green_view(model.target, job);
+    if let Some(v) = &mut green {
+        // As above: the plan can have its value from an entry that no reset of this texture clears.
+        let tables = model.row_tables(key, v.field);
+        v.edited = doc.is_some_and(|p| tables.owns(p, v.field));
+    }
+    let cache = Arc::new(PanelCache {
+        views,
+        summaries,
+        floor_stop,
+        green,
+    });
     let slot = Arc::new(PanelSlot {
         key: key.to_owned(),
         inputs,
@@ -2816,8 +2880,10 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
     // this call draws (the centre and the strip draw two items in one frame). `draw_with_scan` observes it too, every
     // frame; this call covers a caller that draws the panel alone.
     model.observe_panel_selection();
-    // The latch holds groups for this draw only when it is the selected item's (read once: every header uses it).
-    let forced_here = matches!(&model.selection, Selection::Item(k) if k == key)
+    // The latch holds groups for this draw only when it is the selected item's (read once: every header uses it), and
+    // only in the full settings: beside a picture a group stays as the user left it (Note RA14).
+    let forced_here = surface == Surface::Centre
+        && matches!(&model.selection, Selection::Item(k) if k == key)
         && model.panel_forced.item == key;
     let Some(item) = model.item(key) else {
         ui.weak("This texture is no longer in the plan.");
@@ -2868,16 +2934,12 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
     let reencoding = model.reencode_on(key);
     let mut actions = vec![];
     if !compact {
-        let active = model.resolved_selection();
+        let views = crate::model::sets::views(model);
         let set_key = model.item(key).and_then(|i| i.set_key.as_deref());
-        let owner = if matches!(&active.selection, crate::model::Selection::Item(k) if k == key) {
-            active
-                .view()
-                .map(|v| v.key.as_str())
-                .filter(|k| Some(*k) == set_key)
-        } else {
-            set_key.filter(|k| crate::model::sets::has_card(model, k))
-        };
+        let owner = model
+            .owner_index(key)
+            .map(|i| views[i].key.as_str())
+            .filter(|k| Some(*k) == set_key);
         if let Some(sk) = owner {
             let label = super::columns::set_label(&super::columns::export_prefix(model), sk);
             if ui.link(format!("← {label}")).clicked() {
@@ -3021,6 +3083,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                 analysis: model.item(key).and_then(|i| i.analysis.as_deref()),
                 retype: model.retype_for(key),
                 mips: size.flatten().map(|s| s.mips),
+                floor_stop: pc.floor_stop.as_deref(),
                 ack_off: model.item(key).and_then(|i| model.ack_off(i)),
             };
             match &status {
@@ -3032,53 +3095,6 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                         .on_hover_text(error_codes(c));
                 }
                 _ => {}
-            }
-            let guess = message_of(&warnings, Code::ChkGreenGuess);
-            if let Some(m) = message_of(&warnings, Code::InGreenUnstated) {
-                // Note AW: an Info line, not a question; the OpenGL answer stays one click away.
-                let hint = if guess.is_some() {
-                    " Looks OpenGL (curl test)."
-                } else {
-                    ""
-                };
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new(format!("{m}{hint}")).small())
-                        .on_hover_ui(|ui| code_hover(ui, m, Code::InGreenUnstated.as_str()));
-                    if waiting_button(ui, &edit_off, GREEN_TO_OPENGL).clicked() {
-                        actions.push(Action::Decide(Answer::Green(GreenConvention::Opengl)));
-                    }
-                });
-            } else if let Some(m) = guess {
-                // No AW question was asked: the check's own line, same button, never an auto-flip.
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new(m).small())
-                        .on_hover_ui(|ui| code_hover(ui, m, Code::ChkGreenGuess.as_str()));
-                    if waiting_button(ui, &edit_off, GREEN_TO_OPENGL).clicked() {
-                        actions.push(Action::Decide(Answer::Green(GreenConvention::Opengl)));
-                    }
-                });
-            } else if job.profile.channels.green_convention == Some(GreenConvention::Opengl) {
-                // Note NS8: DirectX is written, so it also beats an OpenGL that a preset or a rule gives.
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Green: OpenGL (flipped)");
-                    if waiting_button(ui, &edit_off, GREEN_TO_DIRECTX).clicked() {
-                        actions.push(Action::Decide(Answer::Green(GreenConvention::Directx)));
-                    }
-                });
-            }
-            // Apart from the chain above: CHK-GREEN-GUESS can still fire on a DirectX the user wrote.
-            if job.profile.channels.green_convention == Some(GreenConvention::Directx)
-                && matches!(
-                    job.provenance.get("channels.green_convention"),
-                    Some(Provenance::ProjectFile | Provenance::User)
-                )
-            {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Green: DirectX (set here)");
-                    if waiting_button(ui, &edit_off, "Clear").clicked() {
-                        actions.push(Action::Clear("channels.green_convention"));
-                    }
-                });
             }
             if !decisions.is_empty() {
                 let likely = if decisions
@@ -3104,7 +3120,8 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                 .any(|d| matches!(d, Decision::Subtype { .. }));
             let flow = || takes_flow(model, key);
             let tick = (tick.as_ref(), &flow as &dyn Fn() -> bool);
-            first_screen(ui, &cx, &pc.views, tick, !asks_type, &mut actions);
+            let green = pc.green.as_ref();
+            first_screen(ui, &cx, &pc.views, tick, !asks_type, green, &mut actions);
             if let Some(size) = size {
                 size_line(ui, size, || model.dims_pending_for(key));
                 first_screen_problems(ui, &problems.rows, &problems.lines, &mut actions);
@@ -3179,6 +3196,12 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
             Action::Set("format", v) => {
                 if let Ok((f, t)) = serde_json::from_value::<(Format, ColorTag)>(v) {
                     model.set_format(key, f, t);
+                }
+            }
+            // Note NS8: a pick is written as it is, so DirectX beats an OpenGL that a preset or a rule gives.
+            Action::Set(f, v) if f == GREEN_FIELD.0 => {
+                if let Ok(g) = serde_json::from_value(v) {
+                    model.decide(key, Answer::Green(g));
                 }
             }
             Action::Set(f, v) => model.set_field(key, f, v),

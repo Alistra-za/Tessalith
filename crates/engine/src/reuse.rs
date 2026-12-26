@@ -27,7 +27,7 @@ pub(crate) struct Donor<'a> {
 }
 
 impl<'a> Donors<'a> {
-    /// `replaced` holds the output keys whose files this run writes again: reading one could make its write fail, and
+    /// `replaced` holds the recorded paths, folded, of the files this run writes again: reading one could make its write fail, and
     /// whether it is read before or after would be chance.
     pub(crate) fn index(
         req: &'a BatchRequest,

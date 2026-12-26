@@ -28,12 +28,12 @@ const CHANGED: &str = "the project changed";
 const CLOSING: &str = "the window was asked to close; if you keep exporting, click Overwrite again";
 
 /// The write of one output, held until this is dropped: the export cannot end before.
-struct Held {
+pub(crate) struct Held {
     _go: mpsc::Sender<()>,
     _hook: engine::publish::Hook,
 }
 
-fn hold(output: &Path) -> Held {
+pub(crate) fn hold(output: &Path) -> Held {
     let (go, wait) = mpsc::channel::<()>();
     let wait = Mutex::new(wait);
     Held {
@@ -44,7 +44,7 @@ fn hold(output: &Path) -> Held {
     }
 }
 
-fn until(m: &mut AppModel, what: &str, f: impl Fn(&AppModel) -> bool) {
+pub(crate) fn until(m: &mut AppModel, what: &str, f: impl Fn(&AppModel) -> bool) {
     let end = Instant::now() + Duration::from_secs(60);
     while !f(m) {
         assert!(Instant::now() < end, "{what}: not within 60 s");

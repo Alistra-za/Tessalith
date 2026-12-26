@@ -348,6 +348,7 @@ fn also_spec(d: &TempDir) -> AlsoSpec {
         },
         location: d.path().join("out"),
         scanned: false,
+        pbr_only: Default::default(),
     }
 }
 

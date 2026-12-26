@@ -24,6 +24,13 @@ pub const WIDE_WINDOW: f32 = 1280.0;
 /// Why Heatmap and Tile 3×3 are off for a cube (the cross is 4×3 faces, with no source image of that shape).
 const NOT_FOR_CUBES: &str = "Not for cubes";
 const GAP: f32 = 6.0;
+/// The narrowest Source and Encoded stand side by side; under it Encoded is below Source. The default columns leave
+/// them 157 px in the smallest window.
+const PANE_MIN: f32 = 150.0;
+/// The lowest one stands below the other; in less height they stand side by side at any width.
+const PANE_LOW: f32 = 48.0;
+/// The least height the two get (Note RA11): the notes below them scroll for it.
+const PICTURE_MIN: f32 = 72.0;
 const PANE_BG: Color32 = Color32::from_gray(38);
 const CHANNELS: [(Channel, &str); 6] = [
     (Channel::Rgba, "RGBA"),
@@ -54,6 +61,8 @@ pub struct PreviewUi {
     fit_view: Option<(f32, [f32; 2])>,
     /// The pixel readout of the texel under the cursor, shown in the notes strip (laid out before the viewports).
     readout: Option<Vec<String>>,
+    /// The height of the notes without the readout, as last drawn.
+    notes_rest: f32,
     /// The settings were opened from their strip, or the preview started in a wide window: they stay open until the
     /// preview closes (A10, Note FC8).
     settings_open: bool,
@@ -141,7 +150,6 @@ fn masked(view: &ViewState, info: &Info) -> ViewState {
 struct Requests {
     fit: bool,
     one_to_one: bool,
-    close: bool,
 }
 
 pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, state: &mut PreviewUi, gpu: &GpuStatus) {
@@ -156,10 +164,15 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, state: &mut PreviewUi, gpu:
     if !std::mem::replace(&mut state.started, true) {
         state.settings_open = ui.ctx().content_rect().width() >= WIDE_WINDOW;
     }
-    // A10: below that the viewports keep PREVIEW_MIN; the settings collapse to a strip rather than squeeze them.
-    if state.settings_open || ui.available_width() - SETTINGS_WIDTH >= PREVIEW_MIN {
+    // A10: the settings start as a strip where they would leave the viewports less than PREVIEW_MIN.
+    let settings = state.settings_open || ui.available_width() - SETTINGS_WIDTH >= PREVIEW_MIN;
+    // Before the settings: it spans the centre, so Preview stands where it does over a set (Note RA12).
+    let requests = toolbar_panel(ui, model, &info, view_controls(model, &info, gpu));
+    if settings {
+        // Open settings that leave no room for two panes give way to one (Note RA11).
+        let width = SETTINGS_WIDTH.min(ui.available_width() - PANE_MIN);
         super::panel_ids::right(ui, "preview-settings")
-            .exact_size(SETTINGS_WIDTH)
+            .exact_size(width)
             .show(ui, |ui| {
                 // I2: both axes, so settings wider than the panel scroll inside it instead of moving its left edge
                 // under the toolbar (egui cuts an over-wide right panel from the left). Thin bars show without hover.
@@ -190,25 +203,33 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, state: &mut PreviewUi, gpu:
                 }
             });
     }
-    let height = |ui: &egui::Ui| {
-        super::panel_ids::panel_rect(ui.ctx(), "preview-toolbar").map(|r| r.height())
-    };
-    let before = height(ui);
-    let controls = view_controls(model, &info, gpu);
-    let requests = super::panel_ids::top(ui, "preview-toolbar")
-        .show(ui, |ui| toolbar(ui, model, &info, controls))
-        .inner;
-    // The panel clips to last frame's height: a row the toolbar just gained (first draw) shows next frame.
-    if height(ui) != before {
+    let margin = egui::Frame::side_top_panel(ui.style())
+        .total_margin()
+        .sum()
+        .y;
+    let room = (ui.available_height() - PICTURE_MIN - margin).max(0.0);
+    let before = panel_height(ui, "preview-notes");
+    super::panel_ids::bottom(ui, "preview-notes").show(ui, |ui| {
+        ui.spacing_mut().scroll = crate::look::thin_scroll();
+        // Both heights: the panel offers what it was last frame, and the notes may have grown.
+        let out = egui::ScrollArea::vertical()
+            .auto_shrink([false, true])
+            .max_height(room)
+            .min_scrolled_height(room)
+            .show(ui, |ui| {
+                let lines = room - state.notes_rest;
+                notes(ui, model, &info, gpu, state.readout.as_deref(), lines)
+            });
+        let rest = out.content_size.y - out.inner;
+        if (rest - state.notes_rest).abs() > 0.5 {
+            state.notes_rest = rest;
+            ui.ctx().request_repaint();
+        }
+    });
+    // It starts where last frame's height put it.
+    if panel_height(ui, "preview-notes") != before {
         ui.ctx().request_repaint();
     }
-    if requests.close {
-        model.collapse();
-        return;
-    }
-    super::panel_ids::bottom(ui, "preview-notes").show(ui, |ui| {
-        notes(ui, model, &info, gpu, state.readout.as_deref())
-    });
     let rect = ui.available_rect_before_wrap();
     if viewports(ui, model, &info, gpu, rect, requests, state, &key) {
         model.collapse();
@@ -252,6 +273,33 @@ fn heat_drawn(model: &AppModel, info: &Info, gpu: &GpuStatus) -> bool {
     model.view.heatmap && gpu.heatmap && !info.cube_item
 }
 
+fn toolbar_panel(
+    ui: &mut egui::Ui,
+    model: &mut AppModel,
+    info: &Info,
+    controls: ViewControls,
+) -> Requests {
+    let before = panel_height(ui, "preview-toolbar");
+    // No margin but the one above the panes: Preview is in the centre's own corner.
+    let frame = egui::Frame::new().inner_margin(egui::Margin {
+        bottom: 2,
+        ..egui::Margin::ZERO
+    });
+    let requests = super::panel_ids::top(ui, "preview-toolbar")
+        .frame(frame)
+        .show(ui, |ui| toolbar(ui, model, info, controls))
+        .inner;
+    // The panel clips to last frame's height: a row the toolbar just gained (first draw) shows next frame.
+    if panel_height(ui, "preview-toolbar") != before {
+        ui.ctx().request_repaint();
+    }
+    requests
+}
+
+fn panel_height(ui: &egui::Ui, name: &str) -> Option<f32> {
+    super::panel_ids::panel_rect(ui.ctx(), name).map(|r| r.height())
+}
+
 fn toolbar(
     ui: &mut egui::Ui,
     model: &mut AppModel,
@@ -259,21 +307,8 @@ fn toolbar(
     controls: ViewControls,
 ) -> Requests {
     let mut requests = Requests::default();
-    ui.with_layout(UiLayout::right_to_left(Align::Min), |ui| {
-        if ui
-            .button("✕ Close")
-            .on_hover_text(format!(
-                "Close ({})",
-                super::actions::keys_text("close-preview")
-            ))
-            .clicked()
-        {
-            requests.close = true;
-        }
-        // Top-aligned: centring the wrapped rows in last frame's height never settles once they wrap.
-        ui.with_layout(UiLayout::left_to_right(Align::Min), |ui| {
-            ui.horizontal_wrapped(|ui| toolbar_row(ui, model, info, controls, &mut requests));
-        });
+    super::set_preview::beside_button(ui, model, |ui, model| {
+        ui.horizontal_wrapped(|ui| toolbar_row(ui, model, info, controls, &mut requests));
     });
     requests
 }
@@ -336,7 +371,7 @@ fn view_cluster(
     exposure: bool,
 ) {
     caption_label(ui, "View");
-    // `add_enabled`, not `add_enabled_ui`: a nested scope's first widget never wraps, so it ran under ✕ Close.
+    // `add_enabled`, not `add_enabled_ui`: a nested scope's first widget never wraps, so it would run under Preview.
     let heatmap = egui::Button::selectable(model.view.heatmap, "Heatmap");
     if ui
         .add_enabled(info.heatmap_possible(), heatmap)
@@ -390,6 +425,10 @@ fn view_cluster(
         .on_hover_text("One image pixel per screen pixel")
         .clicked();
     if exposure {
+        // The flow does not wrap a scope: it takes the next row where this one has no room for the slider and its box.
+        if ui.available_size_before_wrap().x < 170.0 {
+            ui.end_row();
+        }
         // Scoped: the mip slider after it keeps egui's width.
         ui.scope(|ui| {
             ui.spacing_mut().slider_width = 90.0;
@@ -434,10 +473,12 @@ fn mip_control(ui: &mut egui::Ui, view: &mut ViewState, info: &Info) {
     ui.label(format!("mip {} ({w}×{h}{per_face})", view.mip));
     if info.end - info.first > 1 {
         let mut mip = view.mip;
-        // The flow does not wrap a slider, so it takes what is left of the row (at least 40 pt) instead of running
-        // past the panel's edge at the doc-shot width.
-        let room =
-            ui.clip_rect().right() - ui.next_widget_position().x - ui.spacing().item_spacing.x;
+        // The flow does not wrap a slider: it takes what is left of the row, or the next row where that is under 40 pt.
+        let mut room = ui.available_size_before_wrap().x;
+        if room < 40.0 {
+            ui.end_row();
+            room = ui.available_size_before_wrap().x;
+        }
         ui.spacing_mut().slider_width = room.clamp(40.0, 100.0);
         let r = super::name_input(
             ui.add(
@@ -484,13 +525,15 @@ fn can_encode(model: &AppModel) -> bool {
     job && !encoding && matches!(model.preview.source, SourceState::Ready(_))
 }
 
+/// `room`: what the readout can reserve. Returns the height it took.
 fn notes(
     ui: &mut egui::Ui,
     model: &mut AppModel,
     info: &Info,
     gpu: &GpuStatus,
     readout: Option<&[String]>,
-) {
+    room: f32,
+) -> f32 {
     if model.view.heatmap && info.heatmap_possible() {
         let updating = model.heatmap_updating();
         legend(
@@ -501,10 +544,11 @@ fn notes(
         );
     }
     // A fixed height (the five lines of a normal map), so the viewports do not move as the pointer enters them;
-    // otherwise a pointer near their bottom edge would flip the strip on and off every frame.
-    ui.scope(|ui| {
+    // otherwise a pointer near their bottom edge would flip the strip on and off every frame. Less where the notes have
+    // no room for it: they then fill all they get, with or without a readout, so nothing moves either.
+    let readout = ui.scope(|ui| {
         let line = ui.text_style_height(&egui::TextStyle::Small) + ui.spacing().item_spacing.y;
-        ui.set_min_height(5.0 * line);
+        ui.set_min_height((5.0 * line).min(room).max(0.0));
         match readout {
             Some(lines) => {
                 for l in lines {
@@ -517,6 +561,7 @@ fn notes(
             }
         }
     });
+    let readout = readout.response.rect.height();
     let mut lines: Vec<String> = vec![];
     lines.extend(skipped_note(&info.dims, info.first));
     if let Some(UploadPath::CpuDecoded(why) | UploadPath::Skipped(why)) = gpu.encoded {
@@ -531,7 +576,7 @@ fn notes(
         ui.label(RichText::new(line).small());
     }
     let Some(out) = &info.shown else {
-        return;
+        return readout;
     };
     if out.result.rdo_skipped {
         ui.label(RichText::new(RDO_SKIPPED).small());
@@ -543,18 +588,24 @@ fn notes(
             ui.add_space(8.0);
         }
     });
+    readout
 }
 
 /// The heatmap's colour bar from 0 to the full scale, with ticks, and the full-scale slider (log, 0.005 to 0.5).
 fn legend(ui: &mut egui::Ui, full_scale: &mut f32, label: &str, updating: bool) {
     const STEPS: usize = 32;
-    ui.horizontal(|ui| {
+    // A slider doesn't wrap by itself.
+    let wide = ui.available_width() >= 540.0;
+    ui.horizontal_wrapped(|ui| {
         if updating {
             ui.label(RichText::new(format!("{label} updating…")).small());
         } else {
             ui.label(RichText::new(label).small());
         }
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(160.0, 22.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.max_rect().width().min(160.0), 22.0),
+            Sense::hover(),
+        );
         let bar = Rect::from_min_size(rect.min, egui::vec2(rect.width(), 10.0));
         let w = bar.width() / STEPS as f32;
         for i in 0..STEPS {
@@ -586,15 +637,26 @@ fn legend(ui: &mut egui::Ui, full_scale: &mut f32, label: &str, updating: bool) 
                 text,
             );
         }
-        let (lo, hi) = view::FULL_SCALE_RANGE;
-        ui.add(
-            egui::Slider::new(full_scale, lo..=hi)
-                .logarithmic(true)
-                .max_decimals(3)
-                .text("full scale"),
-        )
-        .on_hover_text("The difference drawn white; 0.1 is about 25 codes of 255");
+        if wide {
+            full_scale_slider(ui, full_scale);
+        }
     });
+    if !wide {
+        ui.horizontal(|ui| full_scale_slider(ui, full_scale));
+    }
+}
+
+fn full_scale_slider(ui: &mut egui::Ui, full_scale: &mut f32) {
+    // The number and the text stand beside the rail.
+    ui.spacing_mut().slider_width = (ui.available_width() - 120.0).clamp(20.0, 100.0);
+    let (lo, hi) = view::FULL_SCALE_RANGE;
+    ui.add(
+        egui::Slider::new(full_scale, lo..=hi)
+            .logarithmic(true)
+            .max_decimals(3)
+            .text("full scale"),
+    )
+    .on_hover_text("The difference drawn white; 0.1 is about 25 codes of 255");
 }
 
 /// Draws the two viewports and handles their input. True when the preview should collapse (a double-click).
@@ -612,12 +674,20 @@ fn viewports(
     state: &mut PreviewUi,
     key: &str,
 ) -> bool {
-    let half = ((rect.width() - GAP) / 2.0).max(1.0);
-    let left = Rect::from_min_size(rect.min, egui::vec2(half, rect.height()));
-    let right = Rect::from_min_size(
-        egui::pos2(rect.min.x + half + GAP, rect.min.y),
-        egui::vec2(half, rect.height()),
-    );
+    let half = ((rect.size() - egui::Vec2::splat(GAP)) / 2.0).max(egui::Vec2::splat(1.0));
+    let (pane, step) = if half.x >= PANE_MIN || half.y < PANE_LOW {
+        (
+            egui::vec2(half.x, rect.height()),
+            egui::vec2(half.x + GAP, 0.0),
+        )
+    } else {
+        (
+            egui::vec2(rect.width(), half.y),
+            egui::vec2(0.0, half.y + GAP),
+        )
+    };
+    let left = Rect::from_min_size(rect.min, pane);
+    let right = left.translate(step);
     let responses = [
         ui.allocate_rect(left, Sense::click_and_drag()),
         ui.allocate_rect(right, Sense::click_and_drag()),

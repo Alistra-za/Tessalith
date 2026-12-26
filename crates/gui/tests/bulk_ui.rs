@@ -1473,6 +1473,7 @@ fn a_third_group_of_reaches_reads_others_vary() {
             .zip([4, 3, 2, 3])
             .map(|(l, k)| (l.to_string(), serde_json::json!(l), k))
             .collect(),
+        floor_stop: None,
     };
     assert_eq!(f.note(), "A: 4 of 4 · B, D: 3 of 4 · others vary");
     // The widest group is never the one folded away: groups sort by reach, ties keep option order.
@@ -1862,9 +1863,8 @@ fn a_shared_source_lists_every_output_it_feeds() {
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     let tip = |k: &str| sdc_gui::ui::columns::tile_tooltip(&m, m.item(k).unwrap(), false);
     let outs: Vec<String> = ["a/rock_rmaos", "c/slab_rmaos"].map(tip).into();
-    // Why the two outputs sit in different folders: rock's own roughness makes its diffuse `pbr_albedo`, so its set
-    // owns the `textures\pbr\a\rock` prefix (`SetView::pbr`, AG90); slab's diffuse stays a diffuse, a PBR pick with
-    // no `pbr_albedo` (Note HL5), so its outputs keep their mirrored paths and its JSON entry names them by slot.
+    // rock's own roughness makes its diffuse `pbr_albedo`; slab's diffuse stays a diffuse, a PBR pick with no
+    // `pbr_albedo` (Note HL5). Both write under `textures\pbr\` (Note RL).
     let pbr_owner = |id: &str| {
         let views = sdc_gui::model::sets::views(&m);
         let v = views.iter().find(|v| v.id == id).unwrap();
@@ -1908,7 +1908,9 @@ fn a_shared_source_lists_every_output_it_feeds() {
         "{src}"
     );
     assert!(
-        src.contains("Packed into c/slab_rmaos.dds: changing this file changes c/slab_rmaos.dds."),
+        src.contains(
+            "Packed into pbr/c/slab_rmaos.dds: changing this file changes pbr/c/slab_rmaos.dds."
+        ),
         "{src}"
     );
     assert!(src.contains("Bulk edits skip this source"), "{src}");

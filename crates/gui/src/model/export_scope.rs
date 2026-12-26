@@ -29,7 +29,7 @@ impl AppModel {
     }
 
     /// The key `v`'s group and scope know it by: one without files of its own has none, so it is made from its id.
-    fn run_key<'a>(&self, v: &'a SetView) -> Cow<'a, str> {
+    pub(super) fn run_key<'a>(&self, v: &'a SetView) -> Cow<'a, str> {
         if v.key.is_empty() {
             set_key(&self.sets_root(), &v.id).into()
         } else {
@@ -198,9 +198,17 @@ impl AppModel {
 
     /// Resolve hosts after the plan settles, when mirrored jobs have their new output paths.
     pub(super) fn expand_scope_hosts(&mut self) {
-        if let Some(mut scope) = self.export_scope.clone() {
-            scope.keys = self.with_hosts(scope.requested.clone());
+        if let Some(scope) = &self.export_scope {
+            let scope = self.hosted(scope);
             self.set_scope(Some(scope));
+        }
+    }
+
+    /// `scope` with the sets it borrows from as they are now.
+    pub(super) fn hosted(&self, scope: &ExportScope) -> ExportScope {
+        ExportScope {
+            keys: self.with_hosts(scope.requested.clone()),
+            ..scope.clone()
         }
     }
 

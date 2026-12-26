@@ -465,12 +465,17 @@ pub struct SetView {
     /// Item keys of every member, packed outputs and raw sources included.
     pub members: Vec<String>,
     pub slots: BTreeMap<SlotKind, SlotFill>,
+    /// The set's own items whose slot a borrow fills, with that slot: they are written all the same (Note RL10).
+    pub displaced: Vec<(SlotKind, String)>,
     /// A TruePBR JSON set: the diffuse resolves to `pbr_albedo`. Not `skin_albedo` since AG90 (owner: Advanced skin
     /// sets get no PGPatcher JSON); the engine's PBR follow-ons still use [`is_pbr_diffuse`].
     pub pbr: bool,
     /// Note HL5: the set is written as a PGPatcher JSON entry: `pbr`, or a PBR-picked set with no `pbr_albedo`
-    /// (not a skin or shared set). `pbr` still names the prefix owner.
+    /// (not a skin or shared set).
     pub json: bool,
+    /// Note RL: the set's own files are written under `prefix` on Community Shaders: a set with a PBR albedo, and one
+    /// without that has an entry and whose files no mapping and no `output_name` places.
+    pub own_prefix: bool,
     /// Note HL5: what `derived_match` came from.
     pub match_from: Option<MatchFrom>,
     /// The diffuse resolves to `skin_albedo`: an Advanced skin set (no JSON, the skin card, AG90).
@@ -496,6 +501,9 @@ pub struct SetView {
     /// Slots whose finished output this set owns while another set borrows it.
     pub owns: Vec<SlotKind>,
     pub derived_match: Option<String>,
+    /// Note RL7: `derived_match` as the set's own files spell it, where it is the set's base path. It names the outputs
+    /// only (`path_match`).
+    pub spelled_match: Option<String>,
     /// The output prefix, or why there is none (shown, and an export block for a PBR set on CS).
     pub prefix: Option<String>,
     pub prefix_error: Option<String>,
@@ -769,6 +777,29 @@ pub fn slot_shown(v: &SetView, kind: SlotKind) -> SlotShown<'_> {
     }
 }
 
+/// Whether the link or clear on slot `kind` speaks for `v`'s own file there, so the card has no picture of that file.
+pub fn own_file_hidden(v: &SetView, kind: SlotKind) -> bool {
+    matches!(
+        slot_shown(v, kind),
+        SlotShown::Replaced { .. } | SlotShown::Linked(_) | SlotShown::Cleared { .. }
+    )
+}
+
+/// Whether `v`'s card has a picture of `item`: in one of its slots, or as a member beside them (docked, folded in a
+/// "+K" list or trailing).
+pub fn card_shows(v: &SetView, item: &str) -> bool {
+    let own = |f: &SlotFill| matches!(f, SlotFill::Own { item: i } if i == item);
+    view_row(v).iter().any(|c| match slot_shown(v, c.kind) {
+        SlotShown::Own { item: i } | SlotShown::Borrowed { item: i, .. } => i == item,
+        SlotShown::Linked(l) => l.item.as_deref() == Some(item),
+        _ => false,
+    }) || v.members.iter().any(|m| m == item)
+        && !v
+            .slots
+            .iter()
+            .any(|(k, f)| own(f) && own_file_hidden(v, *k))
+}
+
 /// A typed path's row: the kind the view already has on game slot `n`, else 1 Diffuse, 2 Normal, 3 Emissive,
 /// 4 Height, 6 Rmaos, 7 Coat, 8 Subsurface; `None` for 5.
 pub fn link_row_kind(v: &SetView, n: u8) -> Option<SlotKind> {
@@ -851,14 +882,28 @@ impl SetView {
         })
     }
 
+    /// The match the output prefix is made of when no `matchN` is typed.
+    pub(super) fn path_match(&self) -> &str {
+        let spelled = self.spelled_match.as_deref();
+        spelled.or(self.derived_match.as_deref()).unwrap_or("")
+    }
+
+    /// `item` is the set's own file for `slot`, also while a borrow fills that.
+    fn holds(&self, slot: SlotKind, item: &str) -> bool {
+        matches!(self.slots.get(&slot), Some(SlotFill::Own { item: own }) if own == item)
+            || (self.displaced.iter()).any(|(k, own)| *k == slot && own == item)
+    }
+
     pub(crate) fn new(key: String, id: String, members: Vec<String>) -> SetView {
         SetView {
             key,
             id,
             members,
             slots: BTreeMap::new(),
+            displaced: vec![],
             pbr: false,
             json: false,
+            own_prefix: false,
             match_from: None,
             skin: false,
             shared: false,
@@ -873,6 +918,7 @@ impl SetView {
             shared_helpers: vec![],
             owns: vec![],
             derived_match: None,
+            spelled_match: None,
             prefix: None,
             prefix_error: None,
             settings: Settings::new(),
@@ -2210,8 +2256,10 @@ fn entry_view(
         let hit = lent_file(from, *slot, &own, &lender_borrow, &mut vec![fold_id(id)]);
         match hit {
             Ok((kind, item, owner)) => {
-                v.slots
-                    .insert(kind, SlotFill::Borrowed { from: owner, item });
+                let lent = SlotFill::Borrowed { from: owner, item };
+                if let Some(SlotFill::Own { item }) = v.slots.insert(kind, lent) {
+                    v.displaced.push((kind, item));
+                }
             }
             Err(empty) => v.missing.push(Missing::Borrow {
                 slot: *slot,
@@ -2255,6 +2303,30 @@ fn set_match(v: &mut SetView, diffuse: Option<&str>) {
     v.match_from = from;
 }
 
+/// The id of `v` as its own files spell it when they agree, else as it is: an id has the folded name, and a diffuse that
+/// joins the set must not respell its files, which the exports' record goes by (LY19, Note RL7).
+fn spelled_id(m: &AppModel, v: &SetView) -> String {
+    let spelled = |key: &String| {
+        let item = m.item(key).filter(|i| i.kind != ItemKind::Packed)?;
+        let read = read_name(m, item);
+        let stem = Path::new(&read).file_stem()?.to_string_lossy();
+        let term = split_vocab(&stem).map(|(base, _)| base);
+        let suffix = engine::group::split_suffix_with(&stem, &m.suffix_aliases).base;
+        let dir = dir_of(&read);
+        (term.into_iter().chain([suffix]))
+            .map(|base| match dir {
+                "" => base,
+                dir => format!("{dir}/{base}"),
+            })
+            .find(|at| same_id(at, &v.id))
+    };
+    let mut all = v.members.iter().filter_map(spelled);
+    match all.next() {
+        Some(first) if all.all(|x| x == first) => first,
+        _ => v.id.clone(),
+    }
+}
+
 /// `v` as the next plan gives it with the setting `key` at `value` and its own diffuse read as `read`: the settings, the
 /// derived match and the output prefix.
 pub(super) fn proposed_view(v: &SetView, key: &str, value: Option<Value>, read: &str) -> SetView {
@@ -2269,10 +2341,24 @@ pub(super) fn proposed_view(v: &SetView, key: &str, value: Option<Value>, read: 
 /// `v` with the match and the output prefix it derives from its diffuse once that is read as `read`.
 fn view_read_as(mut v: SetView, read: &str) -> SetView {
     set_match(&mut v, Some(read));
-    let prefix = prefix_of(&v.settings, v.derived_match.as_deref().unwrap_or(""));
+    v.spelled_match = None;
+    set_prefix(&mut v);
+    v
+}
+
+/// The output prefix of `v`, or why there is none, and whether its own files are written under it. No scan is asked
+/// (Note RL2): a scan that ends must not move files.
+fn set_prefix(v: &mut SetView) {
+    let derived = v.derived_match.as_deref().unwrap_or("");
+    let no_entry = |v: &SetView| {
+        let txst = v.cs_block(super::cs_pbr::Kind::Txst);
+        txst.is_some_and(|b| b.statics == super::cs_pbr::Statics::Never)
+            || crate::pgp::prefix::matches_nothing(&v.settings, derived)
+    };
+    v.own_prefix = v.pbr || (v.json && v.txst.is_none() && v.output_name.is_none() && !no_entry(v));
+    let prefix = prefix_of(&v.settings, v.path_match());
     v.prefix_error = prefix.as_ref().err().map(|e| e.0.clone());
     v.prefix = prefix.ok();
-    v
 }
 
 /// `views` with `proposed`, whose diffuse is read as `read`, in the place of its set, in the order the next plan gives
@@ -2314,7 +2400,7 @@ fn finish_view(m: &AppModel, v: &mut SetView) {
     let st = diffuse
         .and_then(|i| i.job.as_ref())
         .map(|j| j.profile.subtype);
-    // AG90: everything that reads `pbr` is PGPatcher JSON (entries, blocks, pitfalls, prefixes, ownership, rename).
+    // AG90: everything that reads `pbr` is PGPatcher JSON.
     v.pbr = st == Some(Subtype::PbrAlbedo);
     v.skin = st == Some(Subtype::SkinAlbedo);
     v.shared = is_shared(v, &m.suffix_aliases);
@@ -2337,10 +2423,9 @@ fn finish_view(m: &AppModel, v: &mut SetView) {
         crate::pgp::settings::grass_view(&mut v.settings);
     }
     set_match(v, diffuse.map(|i| read_name(m, i)).as_deref());
-    match prefix_of(&v.settings, v.derived_match.as_deref().unwrap_or("")) {
-        Ok(p) => v.prefix = Some(p),
-        Err(e) => v.prefix_error = Some(e.0),
-    }
+    v.spelled_match =
+        (v.match_from == Some(MatchFrom::BasePath)).then(|| match_of_path(&spelled_id(m, v)));
+    set_prefix(v);
     // Output files shows the plan's exact spelling, which view_reads compares even for equivalent paths.
     v.outputs.clear();
     for (kind, fill) in &v.slots {
@@ -2478,8 +2563,13 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
     // The outputs whose users may have changed: every item the rebuilt views used before or use now.
     let mut touched: HashSet<String> = HashSet::new();
     for (&i, v) in affected.iter().zip(&rebuilt) {
-        for f in views[i].slots.values().chain(v.slots.values()) {
-            touched.extend(f.item().map(str::to_string));
+        for v in [&views[i], v] {
+            touched.extend(
+                v.slots
+                    .values()
+                    .filter_map(|f| f.item().map(str::to_string)),
+            );
+            touched.extend(v.displaced.iter().map(|(_, item)| item.clone()));
         }
     }
     for (&i, v) in affected.iter().zip(rebuilt) {
@@ -2498,7 +2588,7 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
         .iter()
         .flat_map(|&i| views[i].slots.values().filter_map(SlotFill::item))
         .collect();
-    let owners: Ownership = owners_of(views, |it| items.contains(it));
+    let owners: Ownership = owners_of(views, |it| items.contains(it), true);
     let owns: Vec<Vec<SlotKind>> = marked
         .iter()
         .map(|&i| owns_of(&views[i], &owners))
@@ -2508,34 +2598,58 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
     }
 }
 
-/// For each used output item: (item, the ids of the sets using it in display order) → the owner id, the first PBR
-/// set among them (spec §3.3); `None` when no user is a PBR set.
+/// For each used output item: (item, the ids of the sets using it in display order) → the owner id, the first set among
+/// them whose prefix may name it (spec §3.3), or `None`. A set with a PBR albedo names a file it borrows too; one
+/// without names only its own (Note RL3), so a map borrowed from a set that isn't PBR stays where that set reads it.
+/// Its own diffuse is no PBR texture and stays where the mesh has it (Note RL9). It names an own file
+/// a borrow displaced too (Note RL10), unless its diffuse is borrowed: its prefix is the lender's then. A set with a PBR
+/// albedo names no displaced file, for it may name the borrowed one at the same path.
 type Ownership = Vec<((String, Vec<String>), Option<String>)>;
 
 fn owners(views: &[SetView]) -> Ownership {
-    owners_of(views, |_| true)
+    owners_of(views, |_| true, true)
 }
 
-/// `owners`, for the items `keep` takes only.
-fn owners_of(views: &[SetView], keep: impl Fn(&str) -> bool) -> Ownership {
+/// `owners`, for the items `keep` takes only. Without `own`, only the sets with a PBR albedo name files, and those only
+/// what is in their slots.
+fn owners_of(views: &[SetView], keep: impl Fn(&str) -> bool, own: bool) -> Ownership {
     let mut users: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
     for v in views {
-        for f in v.slots.values() {
+        for (kind, f) in &v.slots {
             if let Some(item) = f.item() {
                 if !keep(item) {
                     continue;
                 }
+                let names_own = own
+                    && v.own_prefix
+                    && *kind != SlotKind::Diffuse
+                    && matches!(f, SlotFill::Own { .. });
                 users
                     .entry(item.to_string())
                     .or_default()
-                    .push((v.id.clone(), v.pbr));
+                    .push((v.id.clone(), v.pbr || names_own));
+            }
+        }
+        let lent_diffuse = matches!(
+            v.slots.get(&SlotKind::Diffuse),
+            Some(SlotFill::Borrowed { .. })
+        );
+        if own && v.own_prefix && !v.pbr && !lent_diffuse {
+            for (_, item) in v.displaced.iter().filter(|(_, item)| keep(item)) {
+                users
+                    .entry(item.clone())
+                    .or_default()
+                    .push((v.id.clone(), true));
             }
         }
     }
     users
         .into_iter()
         .map(|(item, us)| {
-            let owner = us.iter().find(|(_, pbr)| *pbr).map(|(id, _)| id.clone());
+            let owner = us
+                .iter()
+                .find(|(_, names)| *names)
+                .map(|(id, _)| id.clone());
             ((item, us.into_iter().map(|(id, _)| id).collect()), owner)
         })
         .collect()
@@ -2559,7 +2673,7 @@ pub(super) fn recipe_suffix(i: &TextureItem) -> Option<String> {
 
 /// The engine inputs of the current documents and plan (spec §2.1, DECISIONS P1–P2).
 pub fn engine_inputs(m: &AppModel) -> (Vec<SetEdit>, BTreeMap<OutputKey, PathBuf>) {
-    plan_outputs(m, &views(m), None)
+    plan_outputs(m, &views(m), None, None)
 }
 
 /// Membership edits in the order the engine applies them.
@@ -2606,11 +2720,13 @@ pub(super) fn membership_edits(doc: Option<&SetsDoc>) -> Vec<SetEdit> {
     edits
 }
 
-/// When submitting a plan, retain the game paths of the mappings and prefixes that win collision checks.
+/// When submitting a plan, retain the game paths of the mappings and prefixes that win collision checks. `prefixed` gets
+/// the outputs the prefix of a set without a PBR albedo names (`BatchRequest::prefixed_outputs`).
 pub(super) fn plan_outputs(
     m: &AppModel,
     views: &[SetView],
     mut game_paths: Option<&mut BTreeMap<OutputKey, PathBuf>>,
+    mut prefixed: Option<&mut BTreeSet<OutputKey>>,
 ) -> (Vec<SetEdit>, BTreeMap<OutputKey, PathBuf>) {
     #[cfg(feature = "test-hooks")]
     ENGINE_INPUT_BUILDS.with(|c| c.set(c.get() + 1));
@@ -2657,6 +2773,10 @@ pub(super) fn plan_outputs(
         // Note HQ6: explicit paths are under the export folder, job keys under the plan's output root.
         .map(|it| super::export_key_in(&prefix, &it.job_key))
         .collect();
+    let no_albedo: HashSet<&str> = match prefixed {
+        Some(_) => views.iter().filter(|v| !v.pbr).map(|v| &*v.id).collect(),
+        None => HashSet::new(),
+    };
     let mut seen = BTreeSet::new();
     let named = named.into_iter().map(|(k, rel)| (String::new(), k, rel));
     for (owner, key, rel) in named.chain(candidates) {
@@ -2678,6 +2798,12 @@ pub(super) fn plan_outputs(
                 if let Some(game) = game_paths.as_deref_mut() {
                     game.insert(key.clone(), rel.clone());
                 }
+                if let Some(own) = prefixed
+                    .as_deref_mut()
+                    .filter(|_| no_albedo.contains(&*owner))
+                {
+                    own.insert(key.clone());
+                }
             }
             paths.insert(key, rel);
         }
@@ -2696,7 +2822,7 @@ pub(super) fn plan_outputs(
 }
 
 /// F3b D2: the explicit path of every output of each set with an `output_name`: the output's own folder and Skyrim
-/// suffix, the new base name. A PBR set on CS is left out (its prefix and PGPatcher `rename` name its outputs), and
+/// suffix, the new base name. A PBR albedo set on CS is left out (its prefix and `rename` name its outputs), and
 /// so is a name `check_output_name` refuses (a hand edit).
 pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, PathBuf)> {
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
@@ -2874,7 +3000,7 @@ pub fn renamed_output(job_key: &str, name: &str, tails: Tails) -> Option<PathBuf
 pub fn renamed_prefix(v: &SetView, rename: &str) -> Result<String, String> {
     let mut s = v.settings.clone();
     s.insert("rename".into(), Value::String(rename.to_string()));
-    prefix_of(&s, v.derived_match.as_deref().unwrap_or("")).map_err(|e| e.0)
+    prefix_of(&s, v.path_match()).map_err(|e| e.0)
 }
 
 /// The `rename` PBR set `v` stores for `typed` (Note HJ5, HJ6): its last component alone when that gives the same
@@ -3039,6 +3165,22 @@ pub fn shader_options(target: Target) -> Vec<Shader> {
 /// the export root). Duplicate paths are kept here; `engine_inputs` drops them and `path_collisions` reports them.
 /// A path that fails `check_rel_path` is never a candidate: the engine joins these under the export folder as given.
 pub fn output_candidates(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey, PathBuf)> {
+    candidates_of(m, views, owners(views))
+}
+
+/// `output_candidates` when only the sets with a PBR albedo name files (Note RL4).
+pub(super) fn albedo_candidates(
+    m: &AppModel,
+    views: &[SetView],
+) -> Vec<(String, OutputKey, PathBuf)> {
+    candidates_of(m, views, owners_of(views, |_| true, false))
+}
+
+fn candidates_of(
+    m: &AppModel,
+    views: &[SetView],
+    owners: Ownership,
+) -> Vec<(String, OutputKey, PathBuf)> {
     // Every view of an id with its position, in display order: the first one is what a linear `find` would give.
     let mut by_id: HashMap<&str, Vec<(usize, &SetView)>> = HashMap::new();
     for (n, v) in views.iter().enumerate() {
@@ -3046,7 +3188,7 @@ pub fn output_candidates(m: &AppModel, views: &[SetView]) -> Vec<(String, Output
     }
     let pos = |id: &str| by_id.get(id).map_or(usize::MAX, |vs| vs[0].0);
     let mut out = vec![];
-    for ((item_key, users), owner) in owners(views) {
+    for ((item_key, users), owner) in owners {
         let Some(owner) = owner else { continue };
         let Some(&(_, ov)) = by_id.get(owner.as_str()).and_then(|vs| vs.first()) else {
             continue;
@@ -3065,11 +3207,9 @@ pub fn output_candidates(m: &AppModel, views: &[SetView]) -> Vec<(String, Output
             let source = users
                 .iter()
                 .find(|id| {
-                    by_id.get(id.as_str()).is_some_and(|vs| {
-                        vs.iter().any(|(_, v)| {
-                            matches!(v.slots.get(&slot), Some(SlotFill::Own { item }) if *item == item_key)
-                        })
-                    })
+                    by_id
+                        .get(id.as_str())
+                        .is_some_and(|vs| vs.iter().any(|(_, v)| v.holds(slot, &item_key)))
                 })
                 .cloned()
                 .unwrap_or(owner.clone());
@@ -3175,10 +3315,9 @@ pub(crate) mod linear {
                 let source = users
                     .iter()
                     .find(|id| {
-                        views.iter().any(|v| {
-                            &v.id == *id
-                                && matches!(v.slots.get(&slot), Some(SlotFill::Own { item }) if *item == item_key)
-                        })
+                        views
+                            .iter()
+                            .any(|v| &v.id == *id && v.holds(slot, &item_key))
                     })
                     .cloned()
                     .unwrap_or(owner.clone());
@@ -3282,6 +3421,7 @@ pub(super) const READ_ONLY: &str = "sdc-project.toml is read-only";
 pub const HELPER_DUPLICATE: &str = "a helper cannot be duplicated; share it instead";
 const PACKED_MOVE: &str =
     "a packed map follows its raw maps; move those, or share the finished map";
+const PACKED_REMOVE: &str = "a packed map follows its raw maps; remove those instead";
 const PACKED_DUPLICATE: &str =
     "A packed map cannot be duplicated. Share its finished output or move its raw maps.";
 const SHARED_SOURCE_CHANGED: &str = "The shared source changed. Drag the chip again.";
@@ -3311,6 +3451,13 @@ pub(super) fn lock_refusal(v: &SetView, slot: Option<SlotKind>) -> Result<(), St
         }
         _ => Ok(()),
     }
+}
+
+/// Why `item` cannot leave `v`, its set: it fills a locked slot there.
+fn leaves_locked_slot(v: &SetView, item: &str) -> Result<(), String> {
+    let own = |f: &SlotFill| matches!(f, SlotFill::Own { item: i } if i == item);
+    let slot = v.slots.iter().find(|(_, f)| own(f)).map(|(k, _)| *k);
+    lock_refusal(v, slot)
 }
 
 /// Why an edit that reads the plan is off when the last plan failed and none runs.
@@ -3686,12 +3833,21 @@ impl AppModel {
     /// scope, true only for its sets; otherwise false for an excluded group's sets. Every gate and count that reads a
     /// texture's questions or files asks this.
     pub fn in_run(&self, set_key: &str) -> bool {
+        self.in_run_of(set_key, self.export_scope())
+    }
+
+    /// `in_run` for a run of `scope` (`None`: the whole project), whatever scope is set.
+    pub(super) fn in_run_of(
+        &self,
+        set_key: &str,
+        scope: Option<&super::export_scope::ExportScope>,
+    ) -> bool {
         #[cfg(feature = "test-hooks")]
         super::hot(super::Hot::RunAsks);
         if self.no_set_sets().contains(set_key) {
             return false;
         }
-        match self.export_scope() {
+        match scope {
             Some(s) => s.keys.contains(set_key),
             None => !self.excluded_sets().contains(set_key),
         }
@@ -3723,13 +3879,6 @@ impl AppModel {
     /// The one check from a texture to its set: a no-set texture has none, because its set has no view.
     pub(crate) fn set_of_item(&self, item: &str) -> Option<SetView> {
         view_with_member(&views(self), item).cloned()
-    }
-
-    /// `set_of_item`'s engine key, for the callers that only open or reveal the set.
-    pub(crate) fn set_key_of_item(&self, item: &str) -> Option<String> {
-        #[cfg(feature = "test-hooks")]
-        super::count_identity_work();
-        self.set_of_item(item).map(|v| v.key)
     }
 
     /// Whether the set edits are taken: `project_editable`, and no set's new id waits for its plan (`renaming`).
@@ -3849,15 +3998,7 @@ impl AppModel {
         LOCK_SEARCHES.with(|c| c.set(c.get() + 1));
         // Borrowed from the cached views, not cloned: this runs per drawn row per frame.
         let views = views(self);
-        let Some(v) = view_with_member(&views, item) else {
-            return Ok(());
-        };
-        let slot = v
-            .slots
-            .iter()
-            .find(|(_, f)| matches!(f, SlotFill::Own { item: i } if i == item))
-            .map(|(k, _)| *k);
-        lock_refusal(v, slot)
+        view_with_member(&views, item).map_or(Ok(()), |v| leaves_locked_slot(v, item))
     }
 
     /// Note JN2 (B2-1): the slot `item` lends, as (its set's id, slot number `n`): a borrow of slot `n` from that set
@@ -5152,26 +5293,41 @@ impl AppModel {
         Ok(())
     }
 
-    /// Review E10: why `remove_member(id, item)` would refuse, or `None` (the Problems row's disabled hover).
+    /// Review E10: why `remove_member(id, item)` would refuse, or `None`.
     pub fn remove_member_refusal(&self, id: &str, item: &str) -> Option<String> {
         self.remove_member_check(id, item).err()
     }
 
-    /// `remove_member`'s refusals, in its order; the set's view when it may go ahead.
-    fn remove_member_check(&self, id: &str, item: &str) -> Result<SetView, String> {
+    /// `remove_member_refusal` for a member of `v`, whose view the caller has: a menu asks for each member, each frame.
+    pub fn member_stays(&self, v: &SetView, member: &str) -> Option<String> {
+        let ask = || {
+            self.removes_none(member)?;
+            leaves_locked_slot(v, member)
+        };
+        ask().err()
+    }
+
+    /// Why `item` can't be taken out of any set.
+    fn removes_none(&self, item: &str) -> Result<(), String> {
         if !self.sets_editable() {
             return Err(self.sets_refusal());
         }
         if self.is_packed(item) {
-            return Err(PACKED_MOVE.into());
+            return Err(PACKED_REMOVE.into());
         }
+        Ok(())
+    }
+
+    /// `remove_member`'s refusals, in its order; the set's view when it may go ahead.
+    fn remove_member_check(&self, id: &str, item: &str) -> Result<SetView, String> {
+        self.removes_none(item)?;
         let Some(v) = self.view_of(id) else {
             return Err(format!("no set {id}"));
         };
         if !v.members.iter().any(|k| k == item) {
             return Err(format!("{item} is not in {}", v.id));
         }
-        self.leaves_locked(item)?;
+        leaves_locked_slot(&v, item)?;
         Ok(v)
     }
 

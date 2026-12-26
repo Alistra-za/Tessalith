@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// What `[layout.widths]` may name: the Textures and Sets columns, the Meshes tree and the 2D preview's settings
-/// panel (fixed at 280 pt today, so its saved width changes nothing yet). The set 3D side panel (AG78) and the
+/// panel (fixed at 280 pt today, so its saved width changes nothing yet). The set 3D side panel and the
 /// Advanced drawer (Note JI7) are gone: an old `set-3d` or `advanced` width is ignored like any unknown name.
 pub const WIDTH_IDS: [&str; 4] = ["textures", "sets", "meshes-tree", "preview-settings"];
 /// The one Textures filter that is saved and restored, by its `gui.toml` name.

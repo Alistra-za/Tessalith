@@ -2908,6 +2908,7 @@ fn complex_m_gate_census() {
         },
         location: mods.clone(),
         scanned: false,
+        pbr_only: Default::default(),
     };
     let summary = crate::also::run_also(
         &engine,

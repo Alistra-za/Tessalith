@@ -261,8 +261,23 @@ pub fn draw_with_scan(
             .filter(|&p| sets_column::strip_owner_at(&previous_strip, p).is_none());
         sets_column::FileDrop { paths, pos }
     });
+    run_deferred(model);
+    if model.before_click.is_some() {
+        let left = ui.ctx().options(|o| o.input_options.max_double_click_delay)
+            - f64::from(ui.input(|i| i.pointer.time_since_last_click()));
+        if left > 0.0 {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(left));
+        } else {
+            model.end_pending_click();
+        }
+    }
+    model.follow_preview();
     // First, before any widget sees the keys (items 5 and 19).
-    actions::keys(ui.ctx(), model, state.drops.pending.is_some());
+    let mesh = mesh_up(model, &state.set3d);
+    actions::keys(ui.ctx(), model, state.drops.pending.is_some(), mesh);
+    // Before the columns get their widths and the new picture is compared below.
+    model.follow_preview();
     // The column sets it again if it draws; a hidden or collapsed column leaves Up and Down off.
     model.nav.cols = 0;
     if let Some(m) = scan {
@@ -293,8 +308,6 @@ pub fn draw_with_scan(
     if changed {
         model.centre_tab = CentreTab::Selection;
     }
-    // The 2D | 3D switch (AB4, AG78): in 3D the set's 3D view takes the centre in place of the set editor's body.
-    let three_d = state.set3d.enabled && set_preview::wanted(model);
     let window_clip = ui.clip_rect();
     // Note RJ8: a column's own height can be more than a small window has left, and its line is painted by this `ui`.
     ui.set_clip_rect(window_clip.intersect(ui.available_rect_before_wrap()));
@@ -302,8 +315,10 @@ pub fn draw_with_scan(
     if model.root.is_some() {
         let (thumbs, drops, cmds) = (&mut state.thumbs, &mut state.drops, &mut state.slot_cmds);
         // Each column stops at its minimum and leaves the columns after it theirs and the centre its floor. Note RI: the
-        // floor doesn't ask what is selected, so a click moves no column; the set editor fits what it gets.
-        let floor = centre_floor(ui.ctx(), model);
+        // floor doesn't ask what the centre shows, so a click moves no column; the set editor and the picture fit what they
+        // get.
+        let floor = set_preview::CENTRE_MIN;
+        let mesh = set_preview::cards_on_mesh(model, &state.set3d);
         let (hidden, collapsed) = Column::Sets.flags(&mut model.settings);
         let textures_max = ui.available_width() - sets_reserved(*hidden, *collapsed) - floor;
         column_panel(
@@ -324,10 +339,14 @@ pub fn draw_with_scan(
             model,
             |ui, model| {
                 drops.strip = previous_strip;
-                sets_column::draw(ui, model, thumbs, drops, cmds);
+                sets_column::draw(ui, model, thumbs, drops, cmds, mesh);
             },
         );
     }
+    model.check_card_item();
+    // Note RA2: after every click of the columns, so the first frame with a new selection shows it.
+    model.follow_preview();
+    let three_d = mesh_up(model, &state.set3d);
     let c = egui::CentralPanel::default().show(ui, |ui| centre(ui, model, state, three_d));
     ui.set_clip_rect(window_clip);
     ui.ctx()
@@ -336,6 +355,13 @@ pub fn draw_with_scan(
     // (spec §5.1).
     if let Some(f) = state.drops.file.take() {
         model.dropped(&f.paths);
+    }
+    if let Some(id) = model.rename_set.take() {
+        state.drops.pending = Some(sets_column::Pending::Rename {
+            text: id.clone(),
+            id,
+            error: None,
+        });
     }
     // Here, not in the Sets column: a hidden column must still show a drop's Replace prompt (item 17).
     sets_column::pending_modal(ui.ctx(), model, &mut state.drops);
@@ -356,6 +382,16 @@ pub fn draw_with_scan(
     model.reveal_centre = false;
 }
 
+/// Whether the centre shows a set on its mesh, for the selection as it is now.
+fn mesh_up(model: &AppModel, s: &crate::model::set_preview::SetPreview) -> bool {
+    let shown = if model.in_bulk() {
+        &Selection::None
+    } else {
+        &model.selection
+    };
+    set_preview::mesh_shown(model, s, shown)
+}
+
 /// Note FC8: runs `f` now, or, while a text field had the focus at this frame's start, ends the edit (the field
 /// commits on its focus loss when it draws this frame) and runs `f` first thing next frame. One click or key, never a
 /// second: the deferral is one frame, for a press and release that landed in one frame (a touchpad tap, a slow frame,
@@ -372,6 +408,13 @@ pub(crate) fn after_commit(
     ctx.memory_mut(|m| m.stop_text_input());
     model.after_commit.push(Box::new(f));
     ctx.request_repaint();
+}
+
+/// Note FC8: what waited last frame for a text field to commit; the field drew since, so it has.
+pub(crate) fn run_deferred(model: &mut AppModel) {
+    for f in std::mem::take(&mut model.after_commit) {
+        f(model);
+    }
 }
 
 /// `after_commit` for a click that replaces what the centre shows: the focused field, the set editor's or the docked
@@ -399,6 +442,14 @@ pub(crate) fn commit_click(
     }
 }
 
+/// Whether a click on `r` came from Enter or Space. `clicked()` is true for those as for the pointer; a screen reader's
+/// click counts as a pointer's.
+pub(crate) fn by_key(r: &egui::Response) -> bool {
+    r.has_focus()
+        && r.ctx
+            .input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space))
+}
+
 /// The accent (Note IN13): `b` filled with the selection colour, the header Review button's fill. It is the one place
 /// that colour is chosen for a button, and a page gives it to one control per state.
 pub(crate) fn accent_fill<'a>(ui: &egui::Ui, b: egui::Button<'a>) -> egui::Button<'a> {
@@ -410,8 +461,8 @@ pub(crate) fn accent_height(ui: &egui::Ui) -> f32 {
     2.0 * ui.spacing().interact_size.y
 }
 
-/// The ring a keyboard-focused accent button wears: 2 px in the selection stroke's colour, outside the button, since
-/// the button's own focus stroke is as light as the fill it sits on.
+/// The ring a keyboard-focused accent button or tile wears: 2 px in the selection stroke's colour, outside it, since the
+/// button's own focus stroke is as light as the fill it sits on, and a tile has none.
 pub(crate) fn accent_focus_ring(ui: &egui::Ui, r: &egui::Response) {
     if r.has_focus() {
         ui.painter().rect_stroke(
@@ -486,29 +537,11 @@ pub(crate) fn pointer_click(ui: &egui::Ui, r: &egui::Response) -> bool {
             || ui.input(|i| i.has_accesskit_action_request(r.id, egui::accesskit::Action::Click)))
 }
 
-/// The narrowest the centre gets: `CENTRE_MIN`, and while a texture is expanded enough for `PREVIEW_MIN` beside the
-/// collapsed settings strip (K8), or beside the open settings in a window where they start open (Note FC8). The 16 is
-/// `Frame::central_panel`'s 8 px margin a side. Review E24: the preview's part holds only while the Selection tab is in
-/// front; behind a centre tab the floor is `CENTRE_MIN`. Any other selection has that one floor (Note RI). The only
-/// caller sizes the columns.
-pub(crate) fn centre_floor(ctx: &egui::Context, model: &AppModel) -> f32 {
-    if model.expanded.is_some() && model.centre_front() == CentreTab::Selection {
-        let settings = if ctx.content_rect().width() >= preview::WIDE_WINDOW {
-            preview::SETTINGS_WIDTH
-        } else {
-            columns::STRIP_WIDTH
-        };
-        set_preview::CENTRE_MIN.max(preview::PREVIEW_MIN + settings + 16.0)
-    } else {
-        set_preview::CENTRE_MIN
-    }
-}
-
-/// Mirrors `centre`'s and `set_editor::draw`'s routing: true when the centre shows a set's editor (2D: a set still in
-/// the plan; 3D: the followed set's 3D view, also for a member texture, AG87) rather than the preview, the bulk panel
-/// or a hint. Callers add the 2D/3D side (`!three_d` = the set panel, `three_d` = the 3D settings window). Keep it in
-/// step with those two; `set_panel.rs::no_window_edge_strip_in_any_state` pins it against the set editor's tabs (public
-/// for the tests, which also ask it about 2D).
+/// Mirrors `centre`'s and `set_editor::draw`'s routing: true when the centre shows a set of the plan, its slot rows or
+/// its mesh, rather than a texture's picture, the bulk panel or a hint. Callers add the side (`!three_d` = the slot
+/// rows, `three_d` = the mesh and its settings window). Keep it in step with those two;
+/// `set_panel.rs::no_window_edge_strip_in_any_state` pins it against the set editor's tabs (public for the tests, which
+/// also ask it about the slot rows).
 pub fn set_editor_shown(model: &AppModel, three_d: bool) -> bool {
     model.root.is_some()
         && model.expanded.is_none()
@@ -692,20 +725,11 @@ fn centre(ui: &mut egui::Ui, model: &mut AppModel, state: &mut State, three_d: b
     }
     let active = model.resolved_selection();
     match &active.selection {
-        // AG87: on 3D, any member of a set opens or keeps that set's 3D view when 3D follows its set, its own
-        // settings in the settings window (AG132).
-        Selection::Item(key) if three_d => {
-            ui.horizontal_wrapped(|ui| {
-                set_preview::view_switch(ui, model);
-                let name = model.item(key).map_or(key.as_str(), |i| i.name.as_str());
-                ui.heading(name);
-                // AG132: its own settings are in the settings window, with the set's.
-                set_preview::settings_toggle(ui, model);
-            });
-            ui.separator();
-            set_preview::draw(ui, model, &mut state.set3d);
-        }
         Selection::Item(key) => {
+            if model.item(key).is_some() {
+                let line = egui::Layout::right_to_left(egui::Align::Min);
+                ui.with_layout(line, |ui| set_preview::preview_button(ui, model));
+            }
             // ui-rules 3.2 (Note JI7): a bar drawn without hover, so a panel taller than the window says so.
             ui.spacing_mut().scroll = crate::look::thin_scroll();
             let mut area = egui::ScrollArea::vertical()
@@ -720,7 +744,7 @@ fn centre(ui: &mut egui::Ui, model: &mut AppModel, state: &mut State, three_d: b
         }
         Selection::Set(_) | Selection::SetId(_) => {
             let view = set_editor::View {
-                switch: state.set3d.enabled,
+                switch: state.set3d.can_draw(model),
                 three_d,
                 noise_uv: three_d.then(|| state.set3d.mato_noise_uv_scale()).flatten(),
             };

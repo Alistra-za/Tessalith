@@ -2035,6 +2035,8 @@ fn a_partial_replan_agrees_with_the_full_plan() {
         for on in [false, true] {
             let mut want = [true; 3];
             want[n] = on;
+            // A picture that is open stays as it is: each round wants a new one.
+            m.collapse();
             m.expand(key);
             m.encode_now();
             idle(&mut m);

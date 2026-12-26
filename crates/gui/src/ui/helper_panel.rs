@@ -121,17 +121,14 @@ pub(super) fn combo(
 }
 
 pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, h: &HelperReport) {
-    let active = model.resolved_selection();
-    let selected = matches!(&active.selection, crate::model::Selection::Item(k) if k == key);
-    let fallback = (!selected).then(|| model.set_key_of_item(key)).flatten();
-    let owner = selected.then(|| active.view()).flatten();
+    let views = crate::model::sets::views(model);
+    // Note HF1: one check from a texture to its set; a no-set texture has none.
+    let owner = model.owner_index(key).map(|i| &views[i]);
     let Some(item) = model.item(key) else { return };
     let name = item.name.clone();
-    // Note HF1: one check from a texture to its set; a no-set texture has none.
-    let set_key = owner.map(|v| v.key.as_str()).or(fallback.as_deref());
     let ro = model.toml_read_only_reason();
     let mut edits = vec![];
-    if let Some(sk) = set_key.filter(|k| !k.is_empty()) {
+    if let Some(sk) = owner.map(|v| v.key.as_str()).filter(|k| !k.is_empty()) {
         let label = super::columns::set_label(&super::columns::export_prefix(model), sk);
         if ui.link(format!("← {label}")).clicked() {
             model.select_set(sk);
@@ -140,7 +137,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, h: &HelperReport
     ui.heading(&name);
     let tails = match owner {
         Some(v) if v.key == h.set_key => v.tails(),
-        None if selected && h.set_key.is_empty() => Tails::Plain,
+        None if h.set_key.is_empty() => Tails::Plain,
         _ => model.helper_tails(h),
     };
     ui.label(fills_job(h, tails, ui.style()));

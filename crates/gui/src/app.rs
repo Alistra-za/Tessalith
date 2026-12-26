@@ -852,7 +852,8 @@ impl eframe::App for SdcApp {
             // Textures, then the view; no project line and no "no project" banner.
             // The window's close prompt has the keyboard: no shortcut opens a palette over it. A sets-column box does
             // not block here: only Textures draws it, so it could not be closed.
-            crate::ui::actions::keys(&ctx, &mut self.model, self.archives.close_question);
+            let asks = self.archives.close_question;
+            crate::ui::actions::keys(&ctx, &mut self.model, asks, false);
             let modal = |s: &Self| {
                 s.model.nav.palette.is_some()
                     || s.model.nav.sheet
@@ -883,7 +884,7 @@ impl eframe::App for SdcApp {
         } else if crate::ui::header::meshes_view_active(&ctx) {
             // The Textures view reads its keys in `ui::draw_with_scan`, where a sets-column box blocks them: no other
             // view draws it.
-            crate::ui::actions::keys(&ctx, &mut self.model, false);
+            crate::ui::actions::keys(&ctx, &mut self.model, false, false);
             // C7: the one header in both views (MO2… framed with Mode), then the bottom panel (R7), then the view.
             crate::ui::header::draw(ui, &mut self.model, Some(&mut self.meshes));
             crate::ui::new_project_line(ui, &mut self.model);

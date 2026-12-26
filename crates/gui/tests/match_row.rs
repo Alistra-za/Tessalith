@@ -762,8 +762,8 @@ const EXPORTED: &str = r#"{
     {
       "match2": "arch\\leaf_n.dds",
       "slot1": "textures\\arch\\leaf.dds",
-      "slot2": "textures\\arch\\leaf_n.dds",
-      "slot6": "textures\\arch\\leaf_rmaos.dds"
+      "slot2": "textures\\pbr\\arch\\leaf_n.dds",
+      "slot6": "textures\\pbr\\arch\\leaf_rmaos.dds"
     },
     {
       "match1": "arch\\brick.dds",
@@ -2307,7 +2307,7 @@ fn refusals() -> [Refusal; 22] {
             "arch/leaf already writes textures/pbr/arch/eave_n.dds",
         ),
         (
-            // A plain diffuse: the set's files go where their names say.
+            // A vanilla set: its files go where their names say.
             |d| {
                 let brick = [
                     ("brick.png", [120, 90, 60], Subtype::Diffuse),
@@ -2341,6 +2341,8 @@ fn refusals() -> [Refusal; 22] {
                 m.edit_docs("t", None, true, |p, _| {
                     p.set_read_as("arch/lid.png", Some("pbr/arch/eave.png"));
                 });
+                idle(&mut m);
+                m.set_shader("pbr/arch/eave", Some(engine::shader::Shader::Default));
                 idle(&mut m);
                 m
             },

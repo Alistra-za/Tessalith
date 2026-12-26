@@ -155,6 +155,7 @@ fn paths_use_forward_slashes_and_every_kind_round_trips() {
                 entries: vec![],
                 unknown_suffix: false,
                 format_from_preset: false,
+                flip_green_forced: false,
                 bc1_alpha_before_storage: None,
                 read_by_non_pbr: false,
                 hdr_source: false,

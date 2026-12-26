@@ -72,13 +72,14 @@ A set with PBR maps (a lone `_f`, an `_rmaos`) but no `pbr_albedo` diffuse still
 
 - **The match key** comes from the first of these that exists: the mapping's base, the mapped record's slot 1, the set's diffuse (under its input name, when it has one), the set id's own path.
 - **Slot 1 is written**, as the mapping's slot 1 or else `textures\<that path>.dds`, so the mesh keeps its texture: PGPatcher skips a shape whose slot 1 points at a `textures\pbr` copy that doesn't exist.
+- **Its files go under `textures\pbr\`**, as for every PBR set. A mesh you edited by hand to name files outside that folder reads only those: to write there, give the set that path with *Whole path* ([Rename](#rename)). <!-- D:RL1 -->
 - **Every filled slot names its output path.** An empty slot 2 or 6 takes the mapped path, or else `lock_normal` / `lock_rmaos` is written. A `slotN` or lock you set yourself wins.
 - A vanilla diffuse isn't sRGB, so the mesh can look washed out; the set's info row in [Problems](GUI-Problems.md) says so. It works with PGPatcher 2.3.1 and Community Shaders (confirmed by the owner). <!-- D:HL7 -->
 - On another target the set stays "PBR, no JSON", and its badge says "PBR set (no JSON on this target)".
 
 ## Matching
 
-The entry applies when any of its matches fits. The **Match** row, under the set's name box in the 2D view, has a path box for each matched slot. The set's diffuse path is on by default and follows the set's name. <!-- D:PZ1 -->
+The entry applies when any of its matches fits. The **Match** row, under the set's name box while **Preview** is off, has a path box for each matched slot. The set's diffuse path is on by default and follows the set's name. <!-- D:PZ1 -->
 
 - **+**, beside the name box, adds a match on any slot that has none. A row with no path matches nothing and isn't written. <!-- D:PZ2 -->
 - **▾** lists the textures your scan found in that slot. A pick or a typed path here never renames the set. To name the set after the texture too, pick it in the [name box's list](GUI-Bulk-and-Rename.md#input-name-box).

@@ -190,7 +190,7 @@ The GUI raises these ([what each flags](Texture-Types.md#artist-checks)). They o
 
 | Code | Severity | Meaning | Fix |
 |---|---|---|---|
-| `CHK-GREEN-GUESS` | info | The normal map's slopes look like OpenGL green. | **Treat as OpenGL (flip green)**, or ignore. |
+| `CHK-GREEN-GUESS` | info | The normal map's slopes look like OpenGL green. | Set **Green direction** to OpenGL, or ignore. |
 | `CHK-Z-SIGN` | warning | A normal map's blue channel points the wrong way. | Check the source. |
 | `CHK-PARALLAX` | warning | A height map, judged against the set's neutral height (0.5, or 1.0 with a multilayer coat), uses little range, clips, is mostly white or is too steep. | Check the height map. |
 | `CHK-PARALLAX-SCALE` | warning | A landscape set's displacement scale is more than 2x from the others. | Make the scales match. |

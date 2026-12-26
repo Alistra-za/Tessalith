@@ -646,6 +646,8 @@ fn each_block_names_its_key() {
                 let height = engine::config::Subtype::Height;
                 let height = [("bump_p.png", [128u8, 128, 128], height)];
                 let mut m = support::no_albedo_pair_with(d, &height);
+                // A PBR set's file would have a path (Note RL3).
+                m.set_shader("arch/bump", Some(engine::shader::Shader::Default));
                 m.edit_docs("borrow", None, true, |_, s| {
                     s.set_borrow("arch/leaf", 4, Some("arch/bump"))
                 });

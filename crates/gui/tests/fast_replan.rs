@@ -104,6 +104,115 @@ fn a_partial_keeps_the_selection_behind_the_preview() {
     kept(&m);
 }
 
+/// Note RA5: a partial that lands alone ends the pick of a picture its card shows no more.
+#[test]
+fn a_partial_ends_the_pick_of_a_picture_that_left_its_card() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair_with(d.path(), &[]);
+    let (wall, normal) = ("arch/wall", "arch/wall_n.png");
+    let target = sdc_gui::model::SetTarget::view(&view_of(&m, wall));
+    m.pick_card_picture(target, normal);
+    m.set_slot_command(wall, 2, SlotCommand::Clear).unwrap();
+    m.hold_plan_results = true;
+    m.decide(normal, Answer::Green(GreenConvention::Opengl)); // a partial over arch/wall
+    let (partials, full) = collect(&mut m, 1, 0);
+    assert_eq!(m.card_item.as_deref(), Some(normal), "premise");
+    let applied = m.applied_seq;
+    deliver(&mut m, partials);
+    assert!(m.applied_seq > applied, "premise: the partial landed");
+    assert_eq!(m.card_item, None);
+    finish(&mut m, full);
+}
+
+/// Note RA7: a texture a partial drops closes its picture at once, not with the full plan behind it.
+#[test]
+fn a_texture_a_partial_drops_closes_its_picture() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    let packed = "landscape/rock01_rmaos";
+    m.expand(packed);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.hold_plan_results = true;
+    no_helpers(&mut m);
+    let (partials, full) = collect(&mut m, 1, 0);
+    assert_eq!(m.expanded.as_deref(), Some(packed), "premise");
+    deliver(&mut m, partials);
+    assert!(m.item(packed).is_none(), "premise: the partial dropped it");
+    assert_eq!(m.expanded, None);
+    m.follow_preview();
+    assert_eq!(m.expanded, None);
+    assert!(m.settings.set_view_3d);
+    finish(&mut m, full);
+}
+
+/// Note RA8: a plan that lands between the clicks of a double-click ends neither the selection nor Preview's state.
+#[test]
+fn a_plan_between_two_clicks_keeps_the_selection_they_come_back_to() {
+    for full in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = open(d.path(), |_| {});
+        m.set_preview_on(false);
+        m.click_item(ROCK, false, false);
+        m.click_item(LEAF, true, false);
+        m.bulk.report = Some("kept".into());
+        m.set_field(ROCK, "mips.levels", json!("none"));
+        let (partials, planned) = collect(&mut m, 1, 1);
+        let (between, after) = if full {
+            (planned, partials)
+        } else {
+            (partials, planned)
+        };
+        m.click_item(ROCK, false, false);
+        let generation = (m.generation(), m.applied_seq);
+        deliver(&mut m, between);
+        assert_ne!((m.generation(), m.applied_seq), generation, "premise");
+        m.double_click_item(ROCK);
+        assert_eq!(m.selected_items(), [ROCK, LEAF], "full {full}");
+        assert_eq!(m.selection, sdc_gui::model::Selection::Item(LEAF.into()));
+        assert_eq!(m.expanded.as_deref(), Some(ROCK));
+        assert_eq!(m.bulk.report.as_deref(), Some("kept"));
+        assert!(!m.settings.set_view_3d);
+        finish(&mut m, after);
+    }
+}
+
+/// The plan between the clicks can take a selected texture away, or the one that is clicked.
+#[test]
+fn a_texture_gone_between_two_clicks_is_not_selected_again() {
+    const PACKED: &str = "landscape/rock01_rmaos";
+    for clicked in [ROCK, PACKED] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened_plain(d.path());
+        m.set_preview_on(false);
+        m.click_item(ROCK, false, false);
+        m.click_item(LEAF, true, false);
+        m.click_item(PACKED, true, false);
+        m.click_item(clicked, false, false);
+        no_helpers(&mut m);
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert!(m.item(PACKED).is_none(), "premise: the plan dropped it");
+        m.double_click_item(clicked);
+        assert!(!m.settings.set_view_3d);
+        if clicked == ROCK {
+            assert_eq!(m.selected_items(), [ROCK, LEAF]);
+            assert_eq!(m.selection, sdc_gui::model::Selection::Item(LEAF.into()));
+            assert_eq!(m.expanded.as_deref(), Some(ROCK));
+        } else {
+            assert!(m.selected_items().is_empty() && m.expanded.is_none());
+        }
+    }
+}
+
+/// rock01's packed texture goes with the next plan.
+pub(crate) fn no_helpers(m: &mut AppModel) {
+    m.edit_docs("Use no helper", None, true, |p, _| {
+        for map in ["roughness", "ao"] {
+            let key = format!("landscape/rock01_{map}.png");
+            p.set_file_value(&key, "helper.fills", &json!([]));
+        }
+    });
+}
+
 /// The support fixture plus `extra`, opened with its export folder chosen, then holding plan results.
 fn open(dir: &Path, extra: impl FnOnce(&Path)) -> AppModel {
     let root = mod_folder(dir);
@@ -138,7 +247,11 @@ fn seq_of(x: &WorkerMsg) -> u64 {
 }
 
 /// Poll until at least `partials` partials and `planned` full plans are parked; returns them, partials by `seq`.
-fn collect(m: &mut AppModel, partials: usize, planned: usize) -> (Vec<WorkerMsg>, Vec<WorkerMsg>) {
+pub(crate) fn collect(
+    m: &mut AppModel,
+    partials: usize,
+    planned: usize,
+) -> (Vec<WorkerMsg>, Vec<WorkerMsg>) {
     let end = Instant::now() + Duration::from_secs(60);
     let mut got = vec![];
     loop {
@@ -163,7 +276,7 @@ fn collect(m: &mut AppModel, partials: usize, planned: usize) -> (Vec<WorkerMsg>
 }
 
 /// Handle `msgs` in this order, then poll with results still held (a plan message arriving meanwhile stays parked).
-fn deliver(m: &mut AppModel, msgs: Vec<WorkerMsg>) {
+pub(crate) fn deliver(m: &mut AppModel, msgs: Vec<WorkerMsg>) {
     for x in msgs {
         m.handle_held(x);
     }
@@ -171,7 +284,7 @@ fn deliver(m: &mut AppModel, msgs: Vec<WorkerMsg>) {
 }
 
 /// Deliver the rest and let every plan run through.
-fn finish(m: &mut AppModel, msgs: Vec<WorkerMsg>) {
+pub(crate) fn finish(m: &mut AppModel, msgs: Vec<WorkerMsg>) {
     m.hold_plan_results = false;
     for x in msgs {
         m.sender().send(x).unwrap();

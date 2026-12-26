@@ -1,0 +1,853 @@
+//! Note RL: a PBR set without a diffuse writes under `textures\pbr\` like every other PBR set.
+use crate::slot_links::{cape_project, settle};
+use crate::support::*;
+use engine::codes::Code;
+use engine::config::{GreenConvention, Subtype, Target};
+use engine::presets::AlsoTarget;
+use engine::shader::Shader;
+use sdc_gui::model::bottom::problems;
+use sdc_gui::model::bulk::MenuAction;
+use sdc_gui::model::cs_pbr::{Kind, Statics};
+use sdc_gui::model::known_paths::TxstRecord;
+use sdc_gui::model::pbr_export::export_blocks;
+use sdc_gui::model::rename::RenameMode;
+use sdc_gui::model::sets::{
+    engine_inputs, views, DropChoice, DropOutcome, SetView, SlotCommand, SlotFill, SlotKind,
+};
+use sdc_gui::model::{Answer, AppModel};
+use sdc_gui::sets_doc::TxstMap;
+use sdc_gui::worker::WorkerMsg;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// A PBR set with no diffuse, whose RMAOS is packed from its parts; `match1` is its entry's.
+const GATE: &str = "textures/arch/gate/Gate";
+const GATE_MATCH: &str = r"arch\gate\Gate.dds";
+const PARTS: &[&str] = &["_n", "_roughness", "_ao"];
+const NEW: [&str; 2] = [
+    "textures/pbr/arch/gate/Gate_n.dds",
+    "textures/pbr/arch/gate/Gate_rmaos.dds",
+];
+const OLD: [&str; 2] = [
+    "textures/arch/gate/Gate_n.dds",
+    "textures/arch/gate/Gate_rmaos.dds",
+];
+
+fn gate(dir: &Path, settings: &str) -> AppModel {
+    cape_project(dir, &[(GATE, PARTS, settings)])
+}
+
+fn view(m: &AppModel, id: &str) -> SetView {
+    let all = views(m);
+    let found = all.iter().find(|v| v.id.eq_ignore_ascii_case(id));
+    found.unwrap_or_else(|| panic!("no set {id}")).clone()
+}
+
+/// Every DDS under `root`, relative to it: `/`, as spelled on disk, sorted.
+fn dds_in(root: &Path) -> Vec<String> {
+    let files = walkdir::WalkDir::new(root).into_iter().flatten();
+    let mut out: Vec<String> = files
+        .filter(|e| e.path().extension().is_some_and(|x| x == "dds"))
+        .map(|e| {
+            let rel = e.path().strip_prefix(root).unwrap().to_string_lossy();
+            rel.replace('\\', "/")
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Where the plan writes the files of set `id`: under the export folder, `/`, spelled as planned (the exports' record goes
+/// by the exact spelling, LY19), sorted.
+fn planned(m: &AppModel, id: &str) -> Vec<String> {
+    let mut out: Vec<String> = (view(m, id).outputs.iter())
+        .map(|(_, _, p)| {
+            let rel = p.strip_prefix(m.output_root()).unwrap().to_string_lossy();
+            rel.replace('\\', "/")
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[track_caller]
+fn export(m: &mut AppModel) -> engine::api::BatchSummary {
+    export_through(m);
+    idle_long(m);
+    let kept: Vec<_> = m.export.not_written.iter().map(|r| &r.entry.path).collect();
+    assert!(kept.is_empty(), "not written: {kept:?}");
+    (m.export.summary.clone()).unwrap_or_else(|| panic!("no export: {:?}", problems(m)))
+}
+
+/// Paints `file` in one colour.
+fn paint(file: &Path, rgb: [u8; 3]) {
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    image::RgbImage::from_pixel(64, 64, image::Rgb(rgb))
+        .save(file)
+        .unwrap();
+}
+
+fn json_doc(m: &AppModel) -> Value {
+    let path = m
+        .output_root()
+        .join("PBRNIFPatcher")
+        .join(pgp_json_path(m).file_name().unwrap());
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn entry(doc: &Value, match1: &str) -> Value {
+    let all = doc["entries"].as_array().unwrap();
+    let found = all.iter().find(|e| {
+        e["match1"]
+            .as_str()
+            .is_some_and(|x| x.eq_ignore_ascii_case(match1))
+    });
+    found
+        .unwrap_or_else(|| panic!("no entry {match1} in {doc}"))
+        .clone()
+}
+
+fn slot(e: &Value, n: u8) -> String {
+    let path = e[format!("slot{n}")].as_str();
+    path.unwrap_or_else(|| panic!("no slot{n} in {e}"))
+        .replace('\\', "/")
+}
+
+/// PGPatcher run on entry `e` of `doc` patches a shape whose slot 1 is `diffuse`. The files that exist are the ones the
+/// export wrote and the game's own `theirs`, so a slot that names anything else skips the shape.
+fn patches(m: &AppModel, doc: &Value, e: &Value, diffuse: &str, theirs: &[&str]) {
+    let mut source = pgpsim::MaterialState::builtin_default();
+    source.set_slot_raw(0, diffuse);
+    let root = m.output_root();
+    let exists = |p: &str| {
+        theirs.iter().any(|t| t.eq_ignore_ascii_case(p))
+            || root.join(p.replace('\\', "/")).is_file()
+    };
+    let done = pgpsim::simulate(&pgpsim::SimInput {
+        entry: e,
+        default: &doc["default"],
+        nif_path: r"meshes\arch\a.nif",
+        source: &source,
+        exists: &exists,
+    });
+    assert!(
+        matches!(done, pgpsim::SimResult::Patched { .. }),
+        "{done:?}\n{e}"
+    );
+}
+
+/// Exports as before the update did: a stored output name of the set's own name keeps its files at the normal path.
+fn export_at_the_old_place(m: &mut AppModel) {
+    seed_output_name(m, GATE, "Gate");
+    let done = export(m);
+    assert_eq!(
+        (done.converted, dds_in(&m.output_root())),
+        (2, OLD.map(String::from).to_vec())
+    );
+    m.clear_output_name(GATE);
+    settle(m);
+}
+
+/// The owner's set, its shader by Auto. Catches a rule that moves the files but leaves the old paths in the JSON, one
+/// that moves only the files and not the packed one, and one that points slot 1 into `textures\pbr`.
+#[test]
+fn a_set_without_a_diffuse_writes_under_pbr_and_its_entry_names_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gate(d.path(), "slot1 = \"black.dds\"");
+    m.set_shader(GATE, None);
+    settle(&mut m);
+    assert!(view(&m, GATE).json, "premise: Auto makes it PBR");
+    assert_eq!(export(&mut m).converted, 2);
+    assert_eq!(dds_in(&m.export_root()), NEW);
+    let doc = json_doc(&m);
+    let e = entry(&doc, GATE_MATCH);
+    assert_eq!(e["slot1"], "black.dds", "as typed");
+    assert_eq!([slot(&e, 2), slot(&e, 6)], NEW);
+    patches(
+        &m,
+        &doc,
+        &e,
+        r"textures\arch\gate\gate.dds",
+        &["black.dds", r"textures\black.dds"],
+    );
+}
+
+/// With nothing in slot 1 the mesh keeps its own diffuse, at the normal path, and Problems names that one.
+#[test]
+fn with_nothing_in_slot_1_the_mesh_keeps_its_own_diffuse() {
+    const MESH: &str = r"textures\arch\gate\gate.dds";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gate(d.path(), "");
+    export(&mut m);
+    let doc = json_doc(&m);
+    let e = entry(&doc, GATE_MATCH);
+    assert_eq!(slot(&e, 1), MESH.replace('\\', "/"));
+    assert_eq!([slot(&e, 2), slot(&e, 6)], NEW);
+    patches(&m, &doc, &e, MESH, &[MESH]);
+    let rows = problems(&m);
+    let says = |p: &&sdc_gui::model::bottom::Problem| p.text.contains(&format!("keeps {MESH}."));
+    assert_eq!(rows.iter().filter(says).count(), 1, "{rows:?}");
+}
+
+/// A file of another mod at the normal path is none of the export's business.
+#[test]
+fn a_foreign_file_at_the_normal_path_is_left_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gate(d.path(), "");
+    let theirs = m.export_root().join(OLD[0]);
+    std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    std::fs::write(&theirs, b"theirs").unwrap();
+    assert_eq!(export(&mut m).converted, 2);
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+    let foreign = |w: &engine::codes::Warning| w.code == Code::OutUnknownExisting;
+    assert!(!m.export.rows.iter().any(|r| r.warnings.iter().any(foreign)));
+}
+
+/// **Rename > Outputs** is offered, takes a name and a whole path, and the entry follows.
+#[test]
+fn rename_outputs_works_on_a_set_without_a_diffuse() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gate(d.path(), "");
+    m.click_set(&view(&m, GATE).key, false, false);
+    assert_eq!(m.rename_keys(RenameMode::Outputs), [view(&m, GATE).id]);
+    let mut check = |name: &str, dir: &str| {
+        m.set_output_name(GATE, Some(name)).unwrap();
+        settle(&mut m);
+        let want = ["_n", "_rmaos"].map(|t| format!("{dir}{t}.dds"));
+        assert_eq!(planned(&m, GATE), want, "{name}");
+        export(&mut m);
+        let e = entry(&json_doc(&m), GATE_MATCH);
+        assert_eq!([slot(&e, 2), slot(&e, 6)], want, "{name}");
+        assert!(want.iter().all(|p| m.export_root().join(p).is_file()));
+    };
+    check("rip", "textures/pbr/arch/gate/rip");
+    check(r"kit\rip", "textures/kit/rip");
+}
+
+/// A whole path keeps a set where it was, for meshes edited by hand to the old paths. The record of the files there
+/// still counts: a changed source replaces them.
+#[test]
+fn a_whole_path_keeps_the_set_at_the_old_place() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gate(d.path(), "");
+    export_at_the_old_place(&mut m);
+    export(&mut m);
+    assert_eq!(planned(&m, GATE), NEW, "premise: it moved");
+    m.set_output_name(GATE, Some(r"arch\gate\Gate")).unwrap();
+    settle(&mut m);
+    assert_eq!(planned(&m, GATE), OLD);
+    assert_eq!(export(&mut m).up_to_date, 2);
+    let e = entry(&json_doc(&m), GATE_MATCH);
+    assert_eq!([slot(&e, 2), slot(&e, 6)], OLD);
+    let old = m.export_root().join(OLD[0]);
+    let before = std::fs::read(&old).unwrap();
+    let source = d.path().join(format!("{GATE}_n.png"));
+    image::RgbImage::from_pixel(64, 64, image::Rgb([150, 128, 250]))
+        .save(source)
+        .unwrap();
+    m.replan();
+    settle(&mut m);
+    // The normal, and the roughness that takes its variance.
+    assert_eq!(export(&mut m).converted, 2);
+    assert_ne!(std::fs::read(&old).unwrap(), before, "ours, so replaced");
+}
+
+/// The first export after the update copies the files to their new place instead of encoding them again.
+#[test]
+fn the_first_export_after_the_update_copies() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gate(d.path(), "");
+    export_at_the_old_place(&mut m);
+    let done = export(&mut m);
+    assert_eq!((done.converted, done.copied), (2, 2));
+    for (old, new) in OLD.iter().zip(NEW) {
+        let read = |p: &str| std::fs::read(m.export_root().join(p)).unwrap();
+        assert!(read(old) == read(new), "{new}");
+    }
+    assert_eq!(
+        m.old_names.rows.len(),
+        2,
+        "the Files tab lists the old ones"
+    );
+}
+
+/// A set with a height, a coat and a finished RMAOS, whose slot 8 names its own RMAOS under `textures\pbr`: as a plain
+/// old path, and linked. PGPatcher skips a shape for one missing texture, so every slot must name a written file.
+#[test]
+fn every_slot_of_a_coat_set_names_a_written_file() {
+    const LID: &str = "textures/arch/kit/lid";
+    let plain = r"slot8 = 'textures\pbr\arch\kit\lid_rmaos.dds'";
+    for linked in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut settings = String::from("slot1 = 'textures\\black.dds'\nmultilayer = true\n");
+        if !linked {
+            settings += plain;
+        }
+        let mut m = cape_project(
+            d.path(),
+            &[(LID, &["_n", "_p", "_cnr", "_rmaos"], &settings)],
+        );
+        let own = format!("{LID}_rmaos.png");
+        if linked {
+            // Stored while the set wrote to the normal place.
+            seed_output_name(&mut m, LID, "lid");
+            let link = MenuAction::SlotLink {
+                set: LID.into(),
+                n: 8,
+                item: own,
+            };
+            assert_eq!(m.run_menu(link), None);
+            settle(&mut m);
+            let at = view(&m, LID).settings["slot8"].clone();
+            assert_eq!(at, r"textures\arch\kit\lid_rmaos.dds", "premise");
+            m.clear_output_name(LID);
+            settle(&mut m);
+        }
+        export(&mut m);
+        let doc = json_doc(&m);
+        let e = entry(&doc, r"arch\kit\lid.dds");
+        for (n, tail) in [(2, "n"), (4, "p"), (6, "rmaos"), (7, "cnr"), (8, "rmaos")] {
+            let want = format!("textures/pbr/arch/kit/lid_{tail}.dds");
+            assert_eq!(slot(&e, n), want, "linked {linked}: slot {n}");
+            assert!(m.export_root().join(&want).is_file(), "{want}");
+        }
+        let black = r"textures\black.dds";
+        patches(&m, &doc, &e, r"textures\arch\kit\lid.dds", &[black]);
+    }
+}
+
+fn record(slots: &[(u8, &str)]) -> TxstMap {
+    TxstMap {
+        plugin: "a.esp".into(),
+        formid: "1".into(),
+        edid: "S".into(),
+        slots: slots.iter().map(|(n, p)| (*n, p.to_string())).collect(),
+        base: None,
+    }
+}
+
+/// A mapping and a stored output name place a set's files themselves, a file they say nothing about included. So does a
+/// set with no entry, by its match or by its statics, and every set outside the cs mode.
+#[test]
+fn a_set_placed_otherwise_or_without_an_entry_stays() {
+    let mapped = [OLD[1], "textures/z/a_n.dds"];
+    let based = ["textures/z/b_n.dds", "textures/z/b_rmaos.dds"];
+    let named = [
+        "textures/arch/gate/rip_n.dds",
+        "textures/arch/gate/rip_rmaos.dds",
+    ];
+    type Edit = fn(&mut AppModel);
+    let cases: [(&str, Edit, [&str; 2]); 6] = [
+        (
+            "a record of slot 2",
+            |m| {
+                m.map_record(GATE, record(&[(2, "textures/z/a_n.dds")]))
+                    .unwrap()
+            },
+            mapped,
+        ),
+        (
+            "a base file",
+            |m| {
+                let base = Some("textures/z/b".into());
+                m.map_record(
+                    GATE,
+                    TxstMap {
+                        base,
+                        ..TxstMap::default()
+                    },
+                )
+                .unwrap()
+            },
+            based,
+        ),
+        (
+            "an output name",
+            |m| seed_output_name(m, GATE, "rip"),
+            named,
+        ),
+        (
+            "matches nothing",
+            |m| m.set_json_value(GATE, "match1", Some(json!(""))),
+            OLD,
+        ),
+        (
+            "statics never",
+            |m| {
+                m.add_cs_block(GATE, Kind::Txst);
+                m.set_cs_statics(GATE, Statics::Never);
+            },
+            OLD,
+        ),
+        ("vanilla", |m| m.set_target(Target::Vanilla), ["", ""]),
+    ];
+    for (what, edit, want) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = gate(d.path(), "");
+        assert_eq!(planned(&m, GATE), NEW, "premise");
+        m.click_set(&view(&m, GATE).key, false, false);
+        assert_eq!(m.rename_keys(RenameMode::Outputs).len(), 1, "premise");
+        edit(&mut m);
+        settle(&mut m);
+        m.click_set(&view(&m, GATE).key, false, false);
+        let got = planned(&m, GATE);
+        if what == "vanilla" {
+            let under = |p: &String| p.starts_with("textures/pbr/");
+            assert!(!got.is_empty() && !got.iter().any(under), "{got:?}");
+        } else {
+            assert_eq!(got, want, "{what}");
+            assert!(m.rename_keys(RenameMode::Outputs).is_empty(), "{what}");
+        }
+    }
+}
+
+/// Statics alone take the entry away and bring it back: the files move at once, with no other edit.
+#[test]
+fn the_statics_choice_moves_the_files() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gate(d.path(), "");
+    m.add_cs_block(GATE, Kind::Txst);
+    settle(&mut m);
+    for (statics, want) in [
+        (Statics::Never, OLD),
+        (Statics::Always, NEW),
+        (Statics::Never, OLD),
+    ] {
+        m.set_cs_statics(GATE, statics);
+        settle(&mut m);
+        assert_eq!(planned(&m, GATE), want, "{statics:?}");
+    }
+}
+
+/// A set that renames its outputs can still be mapped: the picker shows where the record would put each file. Catches
+/// one question for "names its outputs" and "ignores a mapping".
+#[test]
+fn a_set_without_a_diffuse_can_still_be_mapped() {
+    let d = tempfile::tempdir().unwrap();
+    let m = gate(d.path(), "");
+    let r = TxstRecord {
+        plugin: "a.esp".into(),
+        winner: "a.esp".into(),
+        formid: "0x1".into(),
+        edid: "S".into(),
+        slots: [(2, "textures/z/a_n.dds".to_string())].into(),
+    };
+    let rows = m.record_preview(GATE, &r);
+    let to: Vec<_> = rows.iter().filter_map(|(_, p)| p.as_deref()).collect();
+    assert_eq!(to, ["textures/z/a_n.dds"], "{rows:?}");
+}
+
+/// A set that borrows this set's RMAOS names its new path, with an albedo and without.
+#[test]
+fn borrowed_maps_name_the_lenders_path() {
+    let lend = format!("[sets.borrow]\nslot6 = \"{GATE}\"");
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        d.path(),
+        &[
+            (GATE, PARTS, ""),
+            ("textures/arch/x/with", &["", "_n"], &lend),
+            ("textures/arch/x/without", &["_n"], &lend),
+        ],
+    );
+    m.decide(
+        "textures/arch/x/with.png",
+        Answer::Subtype(Subtype::PbrAlbedo),
+    );
+    settle(&mut m);
+    export(&mut m);
+    let doc = json_doc(&m);
+    for id in ["with", "without"] {
+        let e = entry(&doc, &format!(r"arch\x\{id}.dds"));
+        assert_eq!(slot(&e, 6), NEW[1], "{id}");
+    }
+    assert!(m.export_root().join(NEW[1]).is_file());
+}
+
+/// A map borrowed from a set that isn't PBR stays where that set's own meshes read it. Catches an owner rule that lets
+/// every PBR user of a file take it.
+#[test]
+fn borrowing_from_a_set_that_is_not_pbr_moves_none_of_its_files() {
+    const PLAIN: &str = "textures/arch/gate/plain";
+    let normal = format!("[sets.borrow]\nslot2 = \"{PLAIN}\"");
+    let d = tempfile::tempdir().unwrap();
+    let sets: [(_, &[&str], _); 2] = [
+        (GATE, &["_rmaos"], normal.as_str()),
+        (PLAIN, &["", "_n"], ""),
+    ];
+    let mut m = cape_project(d.path(), &sets);
+    m.decide(&format!("{PLAIN}.png"), Answer::Subtype(Subtype::Diffuse));
+    m.decide(&format!("{PLAIN}_n.png"), Answer::Subtype(Subtype::Normal));
+    m.set_shader(PLAIN, Some(Shader::Default));
+    settle(&mut m);
+    assert!(view(&m, GATE).json && !view(&m, PLAIN).json, "premise");
+    assert_eq!(planned(&m, GATE), [NEW[1]]);
+    assert_eq!(
+        planned(&m, PLAIN),
+        [format!("{PLAIN}.dds"), format!("{PLAIN}_n.dds")]
+    );
+}
+
+/// The fast re-plan and the full plan behind it send the same paths and show the same views.
+#[test]
+fn the_fast_replan_and_the_full_plan_give_the_same_paths() {
+    both_plans_agree("");
+    // The set's own normal, under a borrowed one (Note RL10).
+    both_plans_agree("[sets.borrow]\nslot2 = \"textures/arch/x/other\"");
+}
+
+fn both_plans_agree(settings: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let lender = ("textures/arch/x/other", &["", "_n"] as &[&str], "");
+    let mut m = cape_project(d.path(), &[(GATE, PARTS, settings), lender]);
+    let paths = |m: &AppModel| -> Vec<PathBuf> { engine_inputs(m).1.into_values().collect() };
+    let before = paths(&m);
+    assert_eq!(before.len(), 4, "{before:?}");
+    m.hold_plan_results = true;
+    m.decide(
+        &format!("{GATE}_n.png"),
+        Answer::Green(GreenConvention::Opengl),
+    );
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    let mut held = vec![];
+    while !(held.iter().any(|x| matches!(x, WorkerMsg::Partial { .. }))
+        && held.iter().any(|x| matches!(x, WorkerMsg::Planned { .. })))
+    {
+        assert!(std::time::Instant::now() < end, "no plan came");
+        m.poll();
+        held.extend(m.take_held());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (partial, full): (Vec<_>, Vec<_>) =
+        (held.into_iter()).partition(|x| matches!(x, WorkerMsg::Partial { .. }));
+    let applied = m.applied_seq;
+    partial.into_iter().for_each(|x| m.handle_held(x));
+    assert!(m.applied_seq > applied, "premise: the partial landed");
+    assert_eq!(
+        (paths(&m), planned(&m, GATE)),
+        (before.clone(), NEW.map(String::from).to_vec())
+    );
+    let spliced = views(&m);
+    m.invalidate_views();
+    assert_eq!(*spliced, *views(&m));
+    m.hold_plan_results = false;
+    full.into_iter().for_each(|x| m.handle_held(x));
+    settle(&mut m);
+    assert_eq!(
+        (paths(&m), planned(&m, GATE)),
+        (before, NEW.map(String::from).to_vec())
+    );
+}
+
+/// A diffuse that joins the set and leaves it again moves nothing.
+#[test]
+fn a_diffuse_added_and_taken_away_moves_nothing() {
+    const DIFFUSE: &str = "textures/arch/gate/Gate.png";
+    const OTHER: &str = "textures/arch/x/other";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(GATE, PARTS, ""), (OTHER, &["_n"], "")]);
+    assert_eq!(planned(&m, GATE), NEW);
+    image::RgbImage::from_pixel(64, 64, image::Rgb([90, 80, 70]))
+        .save(d.path().join(DIFFUSE))
+        .unwrap();
+    m.replan();
+    settle(&mut m);
+    m.decide(DIFFUSE, Answer::Subtype(Subtype::PbrAlbedo));
+    settle(&mut m);
+    assert!(view(&m, GATE).pbr, "premise: an albedo set");
+    let with = planned(&m, GATE);
+    assert_eq!(with.len(), 3);
+    assert!(NEW.iter().all(|p| with.iter().any(|w| w == p)), "{with:?}");
+    let moved = m.drop_choice(DIFFUSE, OTHER, DropChoice::Move);
+    assert_eq!(moved, DropOutcome::Joined);
+    settle(&mut m);
+    assert!(!view(&m, GATE).pbr, "premise: no albedo any more");
+    assert_eq!(planned(&m, GATE), NEW);
+}
+
+/// The Vanilla and Complex Material folders of an Also export keep the paths of the sources.
+#[test]
+fn the_also_folders_keep_the_normal_paths() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gate(d.path(), "");
+    m.set_also_tick(AlsoTarget::Cm, true);
+    idle_long(&mut m);
+    export(&mut m);
+    let [pbr, vanilla, cm] = m.also_folders();
+    assert_eq!(dds_in(&vanilla), ["textures/arch/gate/Gate_n.dds"]);
+    assert_eq!(dds_in(&cm), ["textures/arch/gate/Gate_m.dds"]);
+    assert_eq!(dds_in(&pbr), NEW);
+}
+
+/// The slot row's own path of the set's RMAOS, typed by hand at the normal place, is offered the new one.
+#[test]
+fn a_typed_old_path_is_offered_the_new_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gate(d.path(), "");
+    let old = r"textures\arch\gate\gate_rmaos.dds";
+    m.set_slot_command(GATE, 8, SlotCommand::Path(old.into()))
+        .unwrap();
+    settle(&mut m);
+    let hints = sdc_gui::model::slot_paths::path_hints(&m);
+    let of: Vec<_> = hints.values().flat_map(|h| h.values()).collect();
+    let now: Vec<&str> = of.iter().map(|h| h.now.as_str()).collect();
+    assert_eq!(now, [NEW[1].replace('/', "\\")]);
+}
+
+/// The folders and names of the sources are the spelling of the set's paths, with a diffuse and without: the exports'
+/// record goes by it (LY19), so a diffuse that joins or leaves makes no file foreign. Every export writes, copies or
+/// keeps each file.
+#[test]
+fn a_diffuse_that_joins_and_leaves_makes_no_file_foreign() {
+    const DIFFUSE: &str = "textures/arch/gate/Gate.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gate(d.path(), "");
+    assert_eq!(export(&mut m).converted, 2);
+    assert_eq!(dds_in(&m.export_root()), NEW);
+    paint(&d.path().join(DIFFUSE), [90, 80, 70]);
+    m.replan();
+    settle(&mut m);
+    m.decide(DIFFUSE, Answer::Subtype(Subtype::PbrAlbedo));
+    settle(&mut m);
+    let done = export(&mut m);
+    assert_eq!(
+        (done.converted, done.up_to_date),
+        (1, 2),
+        "the diffuse alone"
+    );
+    let with = ["textures/pbr/arch/gate/Gate.dds", NEW[0], NEW[1]];
+    assert_eq!(dds_in(&m.export_root()), with);
+    assert_eq!(planned(&m, GATE), with);
+    std::fs::remove_file(d.path().join(DIFFUSE)).unwrap();
+    m.replan();
+    settle(&mut m);
+    assert!(!view(&m, GATE).pbr, "premise: no albedo any more");
+    let done = export(&mut m);
+    assert_eq!((done.converted, done.up_to_date), (0, 2));
+    assert_eq!(planned(&m, GATE), NEW);
+}
+
+/// A folder opened below `textures`: the set's folder is beside the export's own output folder. The second export knows
+/// its files, a changed source replaces them, and a file somebody else changed is kept.
+#[test]
+fn a_project_opened_below_textures_knows_its_files_again() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("src/textures/arch");
+    for (tail, rgb) in [("n", [128, 128, 255]), ("rmaos", [90, 0, 255])] {
+        paint(&root.join(format!("gate_{tail}.png")), rgb);
+    }
+    let sets = "[[sets]]\nid = \"gate\"\nshader = \"pbr\"\nmatch1 = 'arch\\gate'\n";
+    std::fs::write(root.join("sdc-project.toml"), sets).unwrap();
+    let mut m = opened_as_the_app(root.clone(), d.path().join("out"));
+    for (file, subtype) in [
+        ("gate_n.png", Subtype::PbrNormal),
+        ("gate_rmaos.png", Subtype::Rmaos),
+    ] {
+        m.decide(file, Answer::Subtype(subtype));
+    }
+    m.decide("gate_n.png", Answer::Green(GreenConvention::Directx));
+    settle(&mut m);
+    let files = [
+        "textures/pbr/arch/gate_n.dds",
+        "textures/pbr/arch/gate_rmaos.dds",
+    ];
+    assert_eq!(export(&mut m).converted, 2);
+    assert_eq!(dds_in(&m.export_root()), files);
+    assert_eq!(export(&mut m).up_to_date, 2);
+    let normal = m.export_root().join(files[0]);
+    let before = std::fs::read(&normal).unwrap();
+    paint(&root.join("gate_n.png"), [150, 128, 250]);
+    m.replan();
+    settle(&mut m);
+    export(&mut m);
+    assert_ne!(std::fs::read(&normal).unwrap(), before, "ours, so replaced");
+    std::fs::write(&normal, b"theirs").unwrap();
+    paint(&root.join("gate_n.png"), [128, 150, 250]);
+    m.replan();
+    settle(&mut m);
+    export_through(&mut m);
+    idle_long(&mut m);
+    assert_eq!(m.export.not_written.len(), 1);
+    assert_eq!(std::fs::read(&normal).unwrap(), b"theirs");
+}
+
+/// An ordinary diffuse in a set picked PBR stays where the mesh has it: slot 1 names no copy under `textures\pbr`, and a
+/// name for the outputs leaves it.
+#[test]
+fn a_plain_diffuse_in_a_pbr_pick_keeps_its_place() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(GATE, &["", "_n", "_roughness", "_ao"], "")]);
+    m.decide(&format!("{GATE}.png"), Answer::Subtype(Subtype::Diffuse));
+    settle(&mut m);
+    let v = view(&m, GATE);
+    assert!(v.json && !v.pbr, "premise: a PBR pick without an albedo");
+    let diffuse = "textures/arch/gate/Gate.dds";
+    assert_eq!(planned(&m, GATE), [diffuse, NEW[0], NEW[1]]);
+    export(&mut m);
+    let doc = json_doc(&m);
+    let e = entry(&doc, GATE_MATCH);
+    assert_eq!(
+        [slot(&e, 1), slot(&e, 2), slot(&e, 6)],
+        ["textures/arch/gate/gate.dds", NEW[0], NEW[1]],
+        "slot 1 is the game path"
+    );
+    patches(&m, &doc, &e, r"textures\arch\gate\Gate.dds", &[]);
+    m.set_output_name(GATE, Some("rip")).unwrap();
+    settle(&mut m);
+    let rip = ["n", "rmaos"].map(|t| format!("textures/pbr/arch/gate/rip_{t}.dds"));
+    assert_eq!(planned(&m, GATE), [diffuse, &rip[0], &rip[1]]);
+}
+
+/// The scan has grass under the name a set's outputs are given. The set on Auto stays PBR: its diffuse is written where
+/// it was, so no lookup by its file name changes.
+#[test]
+fn an_output_name_of_a_grass_texture_leaves_the_shader_alone() {
+    const TILE: &str = "textures/plants/tile";
+    let d = tempfile::tempdir().unwrap();
+    let parts = &["", "_n", "_roughness", "_ao"];
+    let mut m = cape_project(d.path(), &[(TILE, parts, "")]);
+    m.decide(&format!("{TILE}.png"), Answer::Subtype(Subtype::Diffuse));
+    m.set_shader(TILE, None);
+    let scan = |m: &mut AppModel, grass: &str| {
+        let grass = engine::grass::path_key(grass);
+        m.gras_diffuses = [grass.clone()].into();
+        m.gras_all_diffuses = [grass].into();
+        m.replan();
+        settle(m);
+    };
+    scan(&mut m, "textures/plants/tile.dds");
+    assert!(!view(&m, TILE).json, "premise: grass by its own name");
+    let want = [
+        "textures/pbr/plants/fern_n.dds",
+        "textures/pbr/plants/fern_rmaos.dds",
+        "textures/plants/tile.dds",
+    ];
+    for grass in ["fern", "fern_n", "fern_rmaos"] {
+        m.set_output_name(TILE, None).unwrap();
+        scan(&mut m, &format!("textures/plants/{grass}.dds"));
+        let v = view(&m, TILE);
+        assert!(v.json && !v.pbr, "premise: Auto makes it PBR");
+        m.set_output_name(TILE, Some("fern")).unwrap();
+        settle(&mut m);
+        for _ in 0..3 {
+            assert_eq!(planned(&m, TILE), want, "{grass}");
+            assert!(view(&m, TILE).json, "{grass}");
+            m.replan();
+            settle(&mut m);
+        }
+    }
+    export(&mut m);
+}
+
+/// A borrow that takes a slot over leaves the set's own file in the set's folder: it is still written, **Rename >
+/// Outputs** moves it along, and another file at its place blocks the export.
+#[test]
+fn an_own_file_a_borrow_displaces_stays_in_the_sets_folder() {
+    const LENDER: &str = "textures/arch/x/other";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(GATE, PARTS, ""), (LENDER, &["", "_n"], "")]);
+    borrow_normal(&mut m, Some(LENDER));
+    assert_eq!(planned(&m, GATE), NEW, "displaced, and still in place");
+    export(&mut m);
+    assert!(m.export_root().join(NEW[0]).is_file());
+    assert!(!m.export_root().join(OLD[0]).exists());
+    m.set_output_name(GATE, Some("rip")).unwrap();
+    settle(&mut m);
+    let rip = ["n", "rmaos"].map(|t| format!("textures/pbr/arch/gate/rip_{t}.dds"));
+    assert_eq!(planned(&m, GATE), rip);
+    // Another set that is given the same name writes the same normal.
+    let same = r"pbr\arch\gate\rip";
+    m.set_output_name(LENDER, Some(same)).unwrap();
+    settle(&mut m);
+    let blocks = export_blocks(&m);
+    assert!(
+        blocks.iter().any(|b| b.text.contains("rip_n.dds")),
+        "{blocks:?}"
+    );
+    m.set_output_name(LENDER, None).unwrap();
+    m.set_output_name(GATE, None).unwrap();
+    borrow_normal(&mut m, None);
+    assert_eq!(planned(&m, GATE), NEW);
+}
+
+/// A set with an albedo names the normal it borrows when it comes before the lender. Its own normal at that path too
+/// would block an export that worked.
+#[test]
+fn a_displaced_file_of_an_albedo_set_stays_out_of_the_borrowed_ones_way() {
+    const LENDER: &str = "textures/arch/x/other";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        d.path(),
+        &[(GATE, &["", "_n"], ""), (LENDER, &["", "_n"], "")],
+    );
+    borrow_normal(&mut m, Some(LENDER));
+    assert!(view(&m, GATE).pbr, "premise");
+    assert_eq!(planned(&m, LENDER)[0], NEW[0], "premise: named by Gate");
+    let albedo = "textures/pbr/arch/gate/Gate.dds";
+    assert_eq!(planned(&m, GATE), [OLD[0], albedo]);
+    export(&mut m);
+}
+
+/// A set that borrows its diffuse has the lender's prefix. Its displaced normal is not written over the lender's.
+#[test]
+fn a_displaced_file_of_a_set_with_a_borrowed_diffuse_stays_out_of_the_lenders_way() {
+    const LENDER: &str = "textures/arch/x/other";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(GATE, PARTS, ""), (LENDER, &["", "_n"], "")]);
+    m.decide(&format!("{LENDER}.png"), Answer::Subtype(Subtype::Diffuse));
+    m.edit_docs("Borrow", None, true, |_, s| {
+        s.set_borrow(GATE, 1, Some(LENDER))
+    });
+    borrow_normal(&mut m, Some(LENDER));
+    let lent = view(&m, GATE);
+    assert!(lent.own_prefix && !lent.pbr, "premise");
+    let packed = "textures/pbr/arch/x/other_rmaos.dds";
+    assert_eq!(planned(&m, GATE), [OLD[0], packed]);
+    let blocks = export_blocks(&m);
+    assert!(
+        !blocks.iter().any(|b| b.text.contains("both write")),
+        "{blocks:?}"
+    );
+}
+
+fn borrow_normal(m: &mut AppModel, from: Option<&str>) {
+    m.edit_docs("Borrow", None, true, |_, s| s.set_borrow(GATE, 2, from));
+    settle(m);
+    let normal = &view(m, GATE).slots[&SlotKind::Normal];
+    assert_eq!(
+        matches!(normal, SlotFill::Borrowed { .. }),
+        from.is_some(),
+        "premise"
+    );
+}
+
+/// A set with an albedo that borrows this set's normal named the file before Note RL. The Vanilla and Complex Material
+/// folders keep it where that put it, whichever of the two sets comes first.
+#[test]
+fn a_shared_normal_keeps_its_vanilla_and_cm_place() {
+    const WALL: &str = "textures/b/wall";
+    const LENDER: &str = "textures/a/gate";
+    let lend = format!("[sets.borrow]\nslot2 = \"{LENDER}\"");
+    let mut seen = vec![];
+    for order in [[LENDER, WALL], [WALL, LENDER]] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = cape_project(d.path(), &[(LENDER, PARTS, ""), (WALL, &[""], &lend)]);
+        let order = order.map(String::from).to_vec();
+        m.edit_docs("Order", None, true, move |_, s| s.set_order(&order));
+        settle(&mut m);
+        assert!(view(&m, WALL).pbr && !view(&m, LENDER).pbr, "premise");
+        m.set_also_tick(AlsoTarget::Cm, true);
+        idle_long(&mut m);
+        export(&mut m);
+        let [_, vanilla, cm] = m.also_folders();
+        seen.push((dds_in(&vanilla), dds_in(&cm)));
+    }
+    // What Wall's own prefix gave before Note RL, whatever the order.
+    let vanilla = ["textures/pbr/b/wall.dds", "textures/pbr/b/wall_n.dds"];
+    let cm = ["textures/pbr/b/gate_m.dds", "textures/pbr/b/wall_m.dds"];
+    for (got_vanilla, got_cm) in seen {
+        assert_eq!(got_vanilla, vanilla);
+        assert_eq!(got_cm, cm);
+    }
+}

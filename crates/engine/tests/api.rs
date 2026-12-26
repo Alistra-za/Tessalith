@@ -108,6 +108,7 @@ fn an_output_folder_never_takes_a_project_files_place() {
             let mut req = request(d.path());
             req.dry_run = dry_run;
             let spec = AlsoSpec {
+                pbr_only: Default::default(),
                 cfg: ExportConfig {
                     also: vec![AlsoTarget::Vanilla],
                     ..Default::default()
@@ -179,6 +180,7 @@ fn an_output_folder_never_takes_the_place_of_a_configs_project_files() {
             }
             // The location is no project file; one of its folders is.
             let spec = AlsoSpec {
+                pbr_only: Default::default(),
                 cfg: ExportConfig {
                     also: vec![AlsoTarget::Vanilla],
                     names: FolderNames {

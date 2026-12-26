@@ -2,6 +2,7 @@
 //! [`actions`]; a menu that shows a shortcut takes its text from here ([`keys_text`]). DECISIONS AG22-AG26.
 use crate::model::nav::{rank, Hit, Palette, Pick, SCATTERED};
 use crate::model::picker::PickerPurpose;
+use crate::model::rename::RenameMode;
 use crate::model::AppModel;
 use eframe::egui::{self, Key, Modifiers};
 use std::fmt::Write as _;
@@ -67,6 +68,8 @@ impl Area {
             && self != JsonEditor
             && other != JsonEditor
             && !both(Grid, Sets)
+            && !both(Grid, Preview)
+            && !both(Sets, Preview)
     }
 }
 
@@ -301,13 +304,10 @@ pub static ACTIONS: &[Action] = &[
     }),
     a(
         "set-3d",
-        "Switch the set view between 2D and 3D",
+        "Turn Preview on or off",
         Global,
         &[],
-        |m, _| {
-            m.settings.set_view_3d = !m.settings.set_view_3d;
-            m.save_settings();
-        },
+        |m, _| m.preview_toggle()(m),
     ),
     a("live", "Turn Live encode on or off", Global, &[], |m, _| {
         let on = !m.preview.live;
@@ -342,14 +342,14 @@ pub static ACTIONS: &[Action] = &[
         "Select the texture to the left",
         Grid,
         &[key(Key::ArrowLeft)],
-        |m, _| m.grid_move(-1, false),
+        |m, _| m.side_move(-1),
     )),
     unlisted(a(
         "right",
         "Select the texture to the right",
         Grid,
         &[key(Key::ArrowRight)],
-        |m, _| m.grid_move(1, false),
+        |m, _| m.side_move(1),
     )),
     when(
         unlisted(a(
@@ -359,7 +359,7 @@ pub static ACTIONS: &[Action] = &[
             &[key(Key::ArrowUp)],
             |m, _| m.row_move(false),
         )),
-        AppModel::can_step_rows,
+        |m| m.can_step_rows() && !m.looks_over_several(),
     ),
     when(
         unlisted(a(
@@ -369,7 +369,7 @@ pub static ACTIONS: &[Action] = &[
             &[key(Key::ArrowDown)],
             |m, _| m.row_move(true),
         )),
-        AppModel::can_step_rows,
+        |m| m.can_step_rows() && !m.looks_over_several(),
     ),
     unlisted(a(
         "extend-left",
@@ -408,33 +408,37 @@ pub static ACTIONS: &[Action] = &[
     when(
         a(
             "open-preview",
-            "Open the expanded preview of the active texture",
+            "Turn the preview on for the selected texture",
             Grid,
             &[key(Key::Enter), key(Key::Space)],
             |m, _| m.open_active(),
         ),
-        |m| matches!(m.selection, crate::model::Selection::Item(_)),
+        |m| matches!(m.selection, crate::model::Selection::Item(_)) && m.expanded.is_none(),
+    ),
+    // `keys` also runs it on a mesh. The palette has `set-3d`.
+    when(
+        unlisted(a(
+            CLOSE_PREVIEW,
+            "Turn the preview off",
+            Grid,
+            &[key(Key::Escape)],
+            |m, _| m.collapse(),
+        )),
+        |m| m.expanded.is_some(),
     ),
     // Preview
-    a(
-        "close-preview",
-        "Close the preview",
-        Preview,
-        &[key(Key::Escape)],
-        |m, _| m.collapse(),
-    ),
     a(
         "prev-texture",
         "Previous texture",
         Preview,
-        &[key(Key::OpenBracket), key(Key::ArrowLeft)],
+        &[key(Key::OpenBracket)],
         |m, _| m.expand_step(-1),
     ),
     a(
         "next-texture",
         "Next texture",
         Preview,
-        &[key(Key::CloseBracket), key(Key::ArrowRight)],
+        &[key(Key::CloseBracket)],
         |m, _| m.expand_step(1),
     ),
     a(
@@ -510,21 +514,29 @@ pub static ACTIONS: &[Action] = &[
     // Sets
     a(
         "rename",
-        "Rename the outputs of the selected PGPatcher PBR sets, or the inputs of the selected textures",
+        "Rename the selected set, or the inputs of the selected textures",
         Sets,
         &[key(Key::F2)],
-        |m, _| {
-            use crate::model::rename::{RenameMode, INPUTS_IN_TEXTURES};
-            // Note LJ3: a set selection renames outputs (Note HJ1); with no PGPatcher PBR set in it F2 says where
-            // inputs are renamed. A texture selection renames inputs.
-            if m.inputs_rename_offered() {
+        |m, ctx| {
+            // Note RJ15 (owner): a set selection always renames the set. A texture selection renames inputs (Note LJ3).
+            if m.inputs_rename_offered() && !m.rename_keys(RenameMode::Inputs).is_empty() {
                 m.open_rename(RenameMode::Inputs);
-            } else if m.rename_keys(RenameMode::Outputs).is_empty() {
-                m.status_line = INPUTS_IN_TEXTURES.into();
             } else {
-                m.open_rename(RenameMode::Outputs);
+                m.ask_set_rename();
+                // The palette runs this after the frame has drawn the set dialogs.
+                ctx.request_repaint();
             }
         },
+    ),
+    when(
+        a(
+            RENAME_OUTPUTS,
+            "Rename outputs of the selected PGPatcher PBR sets",
+            Sets,
+            &[],
+            |m, _| m.open_rename(RenameMode::Outputs),
+        ),
+        |m| !m.inputs_rename_offered() && !m.rename_keys(RenameMode::Outputs).is_empty(),
     ),
     // 3D preview (ui::viewport3d handles them)
     listed(
@@ -580,8 +592,14 @@ pub static ACTIONS: &[Action] = &[
     ),
 ];
 
+/// The palette's Rename outputs.
+const RENAME_OUTPUTS: &str = "rename-outputs";
+
 /// The palette's own id: the one key that works from a text field.
 pub const PALETTE: &str = "palette";
+
+/// Esc on a picture or a mesh: it works wherever the focus is, but for a text field (Note RA10).
+const CLOSE_PREVIEW: &str = "close-preview";
 
 /// An action by id.
 pub fn action(id: &str) -> Option<&'static Action> {
@@ -640,9 +658,7 @@ fn live(area: Area, model: &AppModel, meshes_view: bool) -> bool {
         Area::Global => true,
         // Note FB7: a docked Presets or JSON tab in front owns the keys; the Selection under it stays put.
         Area::Grid | Area::Sets => {
-            !meshes_view
-                && model.expanded.is_none()
-                && model.centre_front() == crate::model::CentreTab::Selection
+            !meshes_view && model.centre_front() == crate::model::CentreTab::Selection
         }
         Area::Preview => {
             !meshes_view
@@ -653,8 +669,13 @@ fn live(area: Area, model: &AppModel, meshes_view: bool) -> bool {
     }
 }
 
+/// `(a widget had the focus, a text field had it)` when `keys` last ran.
 fn focus_id() -> egui::Id {
     egui::Id::unique("sdc-keys-focus")
+}
+
+fn focus_record(ctx: &egui::Context) -> (bool, bool) {
+    ctx.data(|d| d.get_temp(focus_id())).unwrap_or_default()
 }
 
 /// Note FC14: a text field has the keyboard focus (not any focused widget: a Problems row takes focus too). Save and
@@ -666,8 +687,7 @@ pub(crate) fn text_field_focused(ctx: &egui::Context) -> bool {
 
 /// Whether a widget had the keyboard focus when this frame's `keys` ran (its start).
 pub(crate) fn focused_at_start(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<bool>(focus_id()))
-        .unwrap_or(false)
+    focus_record(ctx).0
 }
 
 /// Run action `id` (the palette's pick).
@@ -710,19 +730,22 @@ fn dispatch(a: &Action, model: &mut AppModel, ctx: &egui::Context) -> Option<&'s
 /// reach a focused text field (egui's Ctrl+K deletes to the end of the line), and a key that runs an action is
 /// consumed so no widget acts on it too. Nothing fires while a dialog, a modal, a popup or a sets-column box
 /// (`set_modal`) is open, and only Ctrl+K and Ctrl+S while a widget has the keyboard focus (Task 2's guard; Ctrl+S
-/// commits the field first, Note FC8). Returns the id of the action that ran.
-pub fn keys(ctx: &egui::Context, model: &mut AppModel, set_modal: bool) -> Option<&'static str> {
-    // Note FC8: what waited last frame for a text field to commit; the field drew since, so it has.
-    for f in std::mem::take(&mut model.after_commit) {
-        f(model);
-    }
+/// commits the field first, Note FC8), and Esc while that widget is no text field (Note RA10). `mesh`: the centre shows a
+/// set on its mesh. Returns the id of the action that ran.
+pub fn keys(
+    ctx: &egui::Context,
+    model: &mut AppModel,
+    set_modal: bool,
+    mesh: bool,
+) -> Option<&'static str> {
+    super::run_deferred(model);
     // egui drops the focus on Esc before any widget runs, so a field focused at the last frame's start still owns
     // this frame's Esc (it only leaves the field).
-    let seen = focus_id();
-    let focused = ctx.egui_wants_keyboard_input();
-    let before = ctx.data(|d| d.get_temp::<bool>(seen)).unwrap_or(false);
-    ctx.data_mut(|d| d.insert_temp(seen, focused));
-    let text = focused || (before && ctx.input(|i| i.key_pressed(Key::Escape)));
+    let (focused, field) = (ctx.egui_wants_keyboard_input(), text_field_focused(ctx));
+    let before = focus_record(ctx);
+    ctx.data_mut(|d| d.insert_temp(focus_id(), (focused, field)));
+    let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+    let (text, in_field) = (focused || before.0 && esc, field || before.1 && esc);
     let blocked = set_modal
         || model.dialog.is_some()
         || egui::Popup::is_any_open(ctx)
@@ -733,7 +756,7 @@ pub fn keys(ctx: &egui::Context, model: &mut AppModel, set_modal: bool) -> Optio
     }
     // Note FC8 (supersedes AG23 and AG32's refusal): Ctrl+S in a text field ends the edit, which commits on its focus
     // loss this frame, and saves next frame if that left anything unsaved.
-    if text_field_focused(ctx) {
+    if field {
         let save = action("save").map_or(&[][..], |a| a.keys);
         if save
             .iter()
@@ -759,10 +782,13 @@ pub fn keys(ctx: &egui::Context, model: &mut AppModel, set_modal: bool) -> Optio
                 && !a.keys.is_empty()
                 && live(a.area, model, meshes)
                 && !(archives && off_in_archives(a))
-                && (!text || a.id == PALETTE || a.id == "save")
+                && (!text
+                    || a.id == PALETTE
+                    || a.id == "save"
+                    || a.id == CLOSE_PREVIEW && !in_field)
         })
         .flat_map(|a| {
-            let on = enabled(a, model, ctx);
+            let on = enabled(a, model, ctx) || mesh && a.id == CLOSE_PREVIEW;
             a.keys.iter().map(move |s| (a, *s, on))
         })
         .collect();
@@ -859,6 +885,8 @@ fn palette_actions(
                 && a.run.is_some()
                 && live(a.area, model, meshes_view)
                 && !(archives && off_in_archives(a))
+                // Note HJ1: absent, not greyed.
+                && (a.id != RENAME_OUTPUTS || (a.enabled)(model))
         })
         .partition(|a| enabled(a, model, ctx))
 }
@@ -900,6 +928,7 @@ fn why_off(id: &str, model: &AppModel) -> String {
         "undo" => "nothing to undo".into(),
         "redo" => "nothing to redo".into(),
         "save" => "nothing to save".into(),
+        "open-preview" if model.expanded.is_some() => "it is on".into(),
         "open-preview" => "select a texture first".into(),
         "open" => crate::model::picker::BUSY_HOVER.into(),
         "json-editor" => super::header::shows_json_editor(model)

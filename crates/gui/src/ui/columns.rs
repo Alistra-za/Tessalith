@@ -423,60 +423,64 @@ fn tile(
     let read_as = model
         .read_as_of(&key)
         .map(|a| a.rsplit(['/', '\\']).next().unwrap_or_default().to_string());
-    let resp = egui::Frame::default()
+    let frame = egui::Frame::default()
         .stroke(egui::Stroke::new(
             TILE_STROKE,
             tile_border(ui, &item.status, no_set),
         ))
         .fill(fill)
-        .inner_margin(TILE_MARGIN)
-        .show(ui, |ui| {
-            ui.style_mut().interaction.selectable_labels = false;
-            ui.set_width(size);
-            ui.set_height(inner_h);
-            ui.vertical_centered(|ui| {
-                match thumbs.get(ui.ctx(), item) {
-                    Some(t) => {
-                        ui.add(egui::Image::new(&t).fit_to_exact_size(egui::vec2(size, size)));
+        .inner_margin(TILE_MARGIN);
+    let mut frame = frame.begin(ui);
+    {
+        let ui = &mut frame.content_ui;
+        ui.style_mut().interaction.selectable_labels = false;
+        ui.set_width(size);
+        ui.set_height(inner_h);
+        ui.vertical_centered(|ui| {
+            match thumbs.get(ui.ctx(), item) {
+                Some(t) => {
+                    ui.add(egui::Image::new(&t).fit_to_exact_size(egui::vec2(size, size)));
+                }
+                None => {
+                    let (_, box_) = ui.allocate_space(egui::vec2(size, size));
+                    if item.unreadable {
+                        cant_read(ui, box_);
                     }
-                    None => {
-                        let (_, box_) = ui.allocate_space(egui::vec2(size, size));
-                        if item.unreadable {
-                            cant_read(ui, box_);
-                        }
-                    }
                 }
-                let shown = fit_name(ui, "tiles", &item.name, size);
-                ui.add(egui::Label::new(egui::RichText::new(&*shown).small()).truncate())
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &item.name));
-                let mut badges = vec![];
-                if no_set {
-                    badges.push("No set".to_string());
-                } else if crate::model::bottom::item_warned(model, item) {
-                    badges.push("⚠".to_string());
+            }
+            let shown = fit_name(ui, "tiles", &item.name, size);
+            ui.add(egui::Label::new(egui::RichText::new(&*shown).small()).truncate())
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &item.name));
+            let mut badges = vec![];
+            if no_set {
+                badges.push("No set".to_string());
+            } else if crate::model::bottom::item_warned(model, item) {
+                badges.push("⚠".to_string());
+            }
+            if let ItemStatus::PackedInto(j) = &item.status {
+                badges.push(format!("packed into {j}"));
+            }
+            if item.changed_on_disk {
+                badges.push("changed on disk".to_string());
+            }
+            if let Some(a) = &read_as {
+                badges.push(format!("read as {a}"));
+            }
+            let ready = !no_set && crate::model::bottom::tile_ready(model, item);
+            ui.horizontal(|ui| {
+                if ready {
+                    super::status::dot(ui, super::status::Status::Ready);
                 }
-                if let ItemStatus::PackedInto(j) = &item.status {
-                    badges.push(format!("packed into {j}"));
-                }
-                if item.changed_on_disk {
-                    badges.push("changed on disk".to_string());
-                }
-                if let Some(a) = &read_as {
-                    badges.push(format!("read as {a}"));
-                }
-                let ready = !no_set && crate::model::bottom::tile_ready(model, item);
-                ui.horizontal(|ui| {
-                    if ready {
-                        super::status::dot(ui, super::status::Status::Ready);
-                    }
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(badges.join("  ")).small()).truncate(),
-                    );
-                });
+                ui.add(egui::Label::new(egui::RichText::new(badges.join("  ")).small()).truncate());
             });
-        })
-        .response
-        .interact(egui::Sense::click_and_drag())
+        });
+    }
+    frame.paint(ui);
+    // Once, with the click sense: `Frame::show` takes the area for hovers first, and a widget seen that way loses the
+    // keyboard focus in every frame.
+    let area = frame.frame.outer_rect(frame.content_ui.min_rect());
+    let resp = ui
+        .allocate_rect(area, egui::Sense::click_and_drag())
         .on_hover_ui(|ui| {
             ui.set_max_width(ui.spacing().tooltip_width);
             ui.label(tile_tooltip(model, item, no_set));
@@ -512,6 +516,7 @@ fn tile(
             egui::StrokeKind::Inside,
         );
     }
+    super::accent_focus_ring(ui, &resp);
     resp.dnd_set_drag_payload(crate::ui::sets_column::DragItem(key.clone()));
     // F3a D4: a right-click on an unselected tile selects it alone first.
     if resp.secondary_clicked() {
@@ -529,17 +534,10 @@ fn tile(
     if let Some(a) = picked {
         model.menu_picked(a);
     } else if resp.double_clicked() {
-        super::after_commit(ui.ctx(), model, move |m| m.expand(&key));
+        super::after_commit(ui.ctx(), model, move |m| m.double_click_item(&key));
     } else if resp.clicked() {
         // Note FC8 (BN3): a new selection waits a frame for a focused field to commit.
-        let mods = ui.input(|i| i.modifiers);
-        super::after_commit(ui.ctx(), model, move |m| {
-            // Note IN12: a plain click selects this texture alone, so another one's preview must not cover it.
-            if !mods.command && !mods.shift {
-                m.close_other_preview(&key);
-            }
-            m.click_item(&key, mods.command, mods.shift)
-        });
+        select_or_open(&resp, model, key);
     }
 }
 
@@ -856,6 +854,20 @@ fn helper_row_height(ui: &egui::Ui) -> f32 {
 const HELPER_ROW_H: f32 = 24.0;
 const HELPER_THUMB: f32 = 20.0;
 
+/// A click on the tile or helper row of `key`. Enter and Space alone open its picture, as in the grid (Note RA10); with a
+/// modifier, or from a screen reader, they are clicks.
+fn select_or_open(r: &egui::Response, model: &mut AppModel, key: String) {
+    let mods = r.ctx.input(|i| i.modifiers);
+    let open = mods.is_none() && super::by_key(r);
+    super::after_commit(&r.ctx, model, move |m| {
+        if open {
+            m.expand(&key);
+        } else {
+            m.click_item(&key, mods.command, mods.shift);
+        }
+    });
+}
+
 /// Note DY16: one helper row in `rect`: a 20 px thumbnail and the file name on the left; where it goes ("→ targets"
 /// or "not used") and the role chip on the right. A click selects it as a tile click does.
 fn helper_row(
@@ -955,10 +967,7 @@ fn helper_row(
             );
     });
     if resp.clicked() {
-        let mods = ui.input(|i| i.modifiers);
-        super::after_commit(ui.ctx(), model, move |m| {
-            m.click_item(&key, mods.command, mods.shift)
-        });
+        select_or_open(&resp, model, key);
     }
 }
 
@@ -1224,7 +1233,8 @@ fn filter_popup(ui: &mut egui::Ui, model: &mut AppModel) {
 
 pub(super) fn status_word(s: RecipeStatus) -> &'static str {
     match s {
-        RecipeStatus::Run => "run",
+        // The recipe is planned as a job (Note RJ13).
+        RecipeStatus::Run => "packed on export",
         RecipeStatus::Conflict => "conflict",
         RecipeStatus::Failed => "failed",
         RecipeStatus::Disabled => "disabled",

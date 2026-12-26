@@ -4,9 +4,9 @@ For anyone with one texture selected who wants to change how it encodes, or to a
 
 ## Reading the panel
 
-The top shows the name, type, output format and size, the meshes that use it, and the problems. The other settings sit in groups: **Alpha**, **Mipmaps**, **Normal map**, **Size**, **Compression**, then **Cubemap** or **Channels** where they apply. A closed group sums up its rows (**Mipmaps** reads "Box, full chain"); open, it shows their values. A group shows **● changed** when you set a value in it, open or closed. Selecting a texture with a problem opens the group that holds it; **Go to** in Problems opens it at the setting. Open groups are remembered for every texture and project. <!-- D:JI3,LQ -->
+The top shows the name, type, output format and size, the meshes that use it, and the problems. The other settings sit in groups: **Alpha**, **Mipmaps**, **Normal map**, **Size**, **Compression**, then **Cubemap** or **Channels** where they apply. A closed group sums up its rows (**Mipmaps** reads "Box, full chain"); open, it shows their values. A group shows **● changed** when you set a value in it, open or closed. With **Preview** off, selecting a texture with a problem opens the group that holds it. **Go to** in Problems turns **Preview** off and opens the group at the setting. <!-- D:RA9 --> Open groups are remembered for every texture and project. <!-- D:JI3,LQ -->
 
-Each value says where it came from ("from sdc.toml", "suggested"). A line under Format gives the output format, size, mip count and VRAM; a greyed option gives its reason on hover.
+Each value says where it came from ("from sdc.toml", "suggested"). A line under **Format** (and a normal map's **Green direction**) gives the output format, size, mip count and VRAM; a greyed option gives its reason on hover.
 
 ![The settings of a fern texture.](../img/gui/GUI-Texture-Panel/texture-panel.png)
 
@@ -27,6 +27,7 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 | Mipmaps: Levels, Filter, Edge | `mips.levels`, `mips.filter`, `mips.edge` |
 | Size: Resize, Relative to, Size floor | `resize`, `resize_relative_to`, `resize_floor`: [below](#resize-and-size-floor) |
 | Format | `format` |
+| Green direction (normal maps, not `msn`) | `channels.green_convention`: **DirectX**, or **OpenGL (flip green)** for a map made for OpenGL. A pick wins over the convention of a preset or rule. The row is off where one sets `channels.flip_green`, which decides by itself. "Looks OpenGL (curl test)" under it is a [check](Texture-Types.md#artist-checks) that never flips by itself. <!-- D:RJ18 --> |
 | Input content, DDS tag (under Compression) | `color.content`, `color.tag` |
 | Effort | The search setting of the texture's format: [below](#effort) |
 | **Compression** / **Archive size** | Per-texture [`encoder.rdo`](Project-Config-Fields.md#encoder) override. If the level has no effect, the row shows why. <!-- D:LP8 --> |
@@ -90,7 +91,7 @@ A BC3 pair outside these choices reads **Custom: search fast, radius max**, with
 
 ### Resize and size floor
 
-**Resize** is `resize` (None, Half, Quarter, Eighth), **Relative to** is `resize_relative_to` (the texture's own size or one of the set's slots) and **Size floor** is `resize_floor`: the longer side a halving never goes below. A resized texture shows a `DIM-RESIZED` note. Values: [Project config](Project-Config-Fields.md#fields).
+**Resize** is `resize` (None, Half, Quarter, Eighth), **Relative to** is `resize_relative_to` (the texture's own size or one of the set's slots) and **Size floor** is `resize_floor`: the longer side a halving never goes below. When the floor stops the first halving, the row says so with the numbers ("no effect: 128 px is under the 512 px size floor"), and in a bulk edit when that holds for every texture. <!-- D:RJ16 --> A resized texture shows a `DIM-RESIZED` note. Values: [Project config](Project-Config-Fields.md#fields).
 
 ## Deciding
 
@@ -102,7 +103,6 @@ An **amber border** means the texture still needs an answer (a Medium or Low typ
 |---|---|
 | What kind of texture is this? | Likely-type buttons, a type dropdown and **Confirm** ([below](#picking-the-type)). |
 | What does the alpha channel mean? | An **Alpha** row with its dropdown set to the proposal, which the rows below already follow, and **Confirm**. Pick another, or Confirm the proposal. <!-- D:FM35 --> |
-| "IN-GREEN-UNSTATED" on a plain `_normal` | The map converts as DirectX. **Treat as OpenGL (flip green)** for an OpenGL map; **Treat as DirectX** then writes DirectX, which also wins over a preset or rule. A DirectX you set reads "Green: DirectX (set here)" with **Clear**. <!-- D:NS8 --> |
 | A blocking warning | **Acknowledge for this texture**, or **Drop the alpha anyway** when the format discards a varying alpha you confirmed: the export writes it without alpha. When a setting fixes it, **Go to {setting}** opens that row, and its group has a red dot. <!-- D:NS7 --> |
 | A type the mode doesn't have | A type dropdown and **Confirm**. No **Acknowledge**: it couldn't lift this one. <!-- D:JF3 --> |
 

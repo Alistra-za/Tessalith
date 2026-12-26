@@ -277,7 +277,7 @@ fn ctrl_s_in_a_focused_field_writes_a_project_whose_only_change_is_the_migration
         .with_size(egui::vec2(400.0, 300.0))
         .build_ui_state(
             |ui, (m, text): &mut (AppModel, String)| {
-                sdc_gui::ui::actions::keys(ui.ctx(), m, false);
+                sdc_gui::ui::actions::keys(ui.ctx(), m, false, false);
                 let r = ui.text_edit_singleline(text).accessible_name("Test field");
                 if !r.has_focus() {
                     r.request_focus();

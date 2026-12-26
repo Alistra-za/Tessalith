@@ -94,7 +94,7 @@ slot4 = "textures/b/cape"
 plugin = "a.esp"
 formid = "1"
 edid = "Cape"
-slot4 = "textures/b/cape_p.dds""#,
+slot4 = "textures/pbr/b/cape_p.dds""#,
             ),
         ],
     );

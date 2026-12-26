@@ -708,6 +708,7 @@ mod tests {
             },
             location: d.join("mods"),
             scanned: false,
+            pbr_only: Default::default(),
         }
     }
 

@@ -210,8 +210,9 @@ fn selecting_a_texture_shows_its_decisions_and_groups() {
         0
     );
     h.get_by_label("Undecided");
-    // egui 0.37 also names the tile with its hover text, which holds the message; the Info line is the shown one.
-    assert_eq!(shown_containing(&h, unstated.as_str()).len(), 1);
+    // Note RJ18: the message is on the hover of the Green direction row's note.
+    assert_eq!(shown_containing(&h, unstated.as_str()).len(), 0);
+    h.get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "Green direction");
     // Exact labels: "Input content" and "DDS tag" also name their `?` ("Help: Input content", Note HI9).
     for label in ["Input content", "DDS tag"] {
         h.get_by_label(label);
@@ -253,8 +254,8 @@ fn selecting_a_set_shows_its_recipe() {
     model.select_set(&key);
     let mut h = harness(model);
     h.run();
-    // The recipe line names the packed output and its status; the Sets column's pill says only "rmaos: run".
-    h.get_by_label_contains("rock01_rmaos.dds: run");
+    // Note RJ13: the recipe line says what happens to the packed output, not the plan's word for it.
+    h.get_by_label("rock01_rmaos.dds: packed on export");
 }
 
 fn settle(h: &mut Harness<'static, AppModel>) {
@@ -270,15 +271,25 @@ fn press(h: &mut Harness<'static, AppModel>, label: &str) {
     h.run();
 }
 
+/// Picks `entry` in the Green direction row (Note RJ18).
+fn pick_green(h: &mut Harness<'static, AppModel>, entry: &str) {
+    use eframe::egui::accesskit::Role;
+    h.get_by_role_and_label(Role::ComboBox, "Green direction")
+        .click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, entry).click();
+    h.run();
+    settle(h);
+}
+
 #[test]
-fn the_opengl_button_on_the_unstated_green_line_writes_an_explicit_value() {
+fn an_opengl_pick_on_an_unstated_normal_writes_an_explicit_value() {
     let d = tempfile::tempdir().unwrap();
     let mut model = opened(d.path());
     model.select_item("landscape/rock01_normal.png");
     let mut h = harness(model);
     h.run();
-    press(&mut h, "Treat as OpenGL (flip green)");
-    settle(&mut h);
+    pick_green(&mut h, "OpenGL (flip green)");
     let item = h.state().item("landscape/rock01_normal.png").unwrap();
     let job = item.job.as_ref().unwrap();
     assert_eq!(
@@ -286,9 +297,7 @@ fn the_opengl_button_on_the_unstated_green_line_writes_an_explicit_value() {
         Some(engine::config::GreenConvention::Opengl)
     );
     assert!(h.state().is_dirty());
-    // The assumption line and its button are gone; the sub-type question is still open, so the box stays.
-    assert!(h.query_by_label("Treat as OpenGL (flip green)").is_none());
-    h.get_by_label("Undecided");
+    h.get_by_label("Undecided"); // the sub-type question is still open
 }
 
 fn green_of(h: &Harness<'static, AppModel>) -> Option<engine::config::GreenConvention> {
@@ -297,36 +306,30 @@ fn green_of(h: &Harness<'static, AppModel>) -> Option<engine::config::GreenConve
 }
 
 #[test]
-fn undo_takes_the_opengl_button_back() {
+fn undo_takes_the_opengl_pick_back() {
     let d = tempfile::tempdir().unwrap();
     let mut model = opened(d.path());
     model.select_item("landscape/rock01_normal.png");
     let mut h = harness(model);
     h.run();
-    press(&mut h, "Treat as OpenGL (flip green)");
-    settle(&mut h);
+    pick_green(&mut h, "OpenGL (flip green)");
     assert!(green_of(&h).is_some());
     h.state_mut().undo();
     settle(&mut h);
     assert_eq!(green_of(&h), None);
-    h.get_by_label("Treat as OpenGL (flip green)");
 }
 
 #[test]
-fn the_treat_as_directx_button_writes_directx_over_an_own_opengl() {
+fn a_directx_pick_writes_directx_over_an_own_opengl() {
     let d = tempfile::tempdir().unwrap();
     let mut model = opened(d.path());
     model.select_item("landscape/rock01_normal.png");
     let mut h = harness(model);
     h.run();
-    press(&mut h, "Treat as OpenGL (flip green)");
-    settle(&mut h);
-    h.get_by_label_contains("Green: OpenGL (flipped)");
-    press(&mut h, "Treat as DirectX");
-    settle(&mut h);
+    pick_green(&mut h, "OpenGL (flip green)");
+    assert_eq!(green_of(&h), Some(engine::config::GreenConvention::Opengl));
+    pick_green(&mut h, "DirectX");
     assert_eq!(green_of(&h), Some(engine::config::GreenConvention::Directx));
-    assert!(h.query_by_label_contains("Green: OpenGL").is_none());
-    h.get_by_label("Green: DirectX (set here)");
 }
 
 #[test]
@@ -954,18 +957,18 @@ fn expanded_at(width: f32) -> (Harness<'static, AppModel>, tempfile::TempDir) {
     (h, d)
 }
 
-/// `extra`: conditional controls drawn after "Tile 3×3" and before the overlay toggle, by AccessKit name (none now).
+/// `extra`: conditional controls drawn after "1:1", by AccessKit name. The mip slider is asked for whenever there is a
+/// choice of mips.
 fn assert_toolbar_layout(h: &Harness<'static, AppModel>, extra: &[&str]) {
     let bar = toolbar_rect(h);
-    let tile = TOOLBAR_ORDER
-        .iter()
-        .position(|(l, _)| *l == "Tile 3×3")
-        .unwrap();
-    let order = TOOLBAR_ORDER[..=tile]
+    let last = TOOLBAR_ORDER.iter().position(|(l, _)| *l == "1:1").unwrap();
+    let (_, first, end) = h.state().preview_mips();
+    let order = TOOLBAR_ORDER[..=last]
         .iter()
         .copied()
         .chain(extra.iter().map(|l| (*l, false)))
-        .chain(TOOLBAR_ORDER[tile + 1..].iter().copied());
+        .chain(TOOLBAR_ORDER[last + 1..].iter().copied())
+        .chain((end - first > 1).then_some(("Mip level", false)));
     let rects: Vec<_> = order.map(|(l, c)| (l, toolbar_node(h, l, c))).collect();
     for w in rects.windows(2) {
         assert!(
@@ -977,17 +980,23 @@ fn assert_toolbar_layout(h: &Harness<'static, AppModel>, extra: &[&str]) {
             w[1].1
         );
     }
-    // ✕ Close stays on the right of the first row.
-    let close = toolbar_node(h, "✕ Close", false);
+    // The toolbar is as wide as the centre, less its margin of 8 px, and Preview is at the right of its first row.
+    let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap().shrink(8.0);
+    assert!(
+        (bar.left() - centre.left()).abs() < 0.5 && (bar.right() - centre.right()).abs() < 0.5,
+        "the toolbar {bar:?} in {centre:?}"
+    );
+    let preview = toolbar_node(h, "Preview", false);
+    assert!((preview.right() - bar.right()).abs() < 0.5, "{preview:?}");
     let first = rects[0].1;
     assert!(
-        close.y_range().contains(first.center().y),
-        "Close {close:?}"
+        preview.y_range().contains(first.center().y),
+        "Preview {preview:?}"
     );
     for (l, r) in &rects {
         assert!(
-            r.max.x <= close.min.x || r.min.y > close.max.y,
-            "{l} {r:?} under Close {close:?}"
+            r.max.x <= preview.min.x || r.min.y > preview.max.y,
+            "{l} {r:?} under Preview {preview:?}"
         );
     }
     // Every control lies inside the toolbar panel and is not clipped by it (skill §10.2-10.3). The finished pass is
@@ -1000,7 +1009,7 @@ fn assert_toolbar_layout(h: &Harness<'static, AppModel>, extra: &[&str]) {
             .map(|w| (w.rect, w.interact_rect))
             .collect()
     });
-    for (l, r) in rects.iter().chain([("✕ Close", close)].iter()) {
+    for (l, r) in rects.iter().chain([("Preview", preview)].iter()) {
         assert!(
             bar.contains_rect(*r),
             "{l} {r:?} outside the toolbar {bar:?}"
@@ -1020,7 +1029,7 @@ fn the_toolbar_groups_channels_view_and_encode() {
     assert_toolbar_layout(&h, &[]);
 }
 
-/// The toolbar sits inside the preview and never under ✕ Close, at 1100, 1280 and 1600 px.
+/// The toolbar sits inside the preview and never under Preview, at 1100, 1280 and 1600 px.
 #[test]
 fn the_toolbar_pin_holds_at_three_widths() {
     for width in [1100.0, 1280.0, 1600.0] {
@@ -1042,8 +1051,55 @@ fn the_toolbar_pin_holds_at_three_widths() {
     }
 }
 
-/// K8, K10 (shots 15/16/17): at 1200×800 the viewport keeps PREVIEW_MIN and the settings collapse (Note FC8: from
-/// 1280 they start open).
+/// Where the mip label leaves less than 40 px of its row, its slider takes the next one, all of it to be used.
+#[test]
+fn the_mip_slider_takes_the_next_row_when_there_is_no_room() {
+    let (mut h, _d) = expanded_at(1600.0);
+    let (_, first, end) = h.state().preview_mips();
+    assert!(end - first > 1, "premise: a choice of mips");
+    let (mut beside, mut below) = (0, 0);
+    for step in 0..40 {
+        h.set_size(eframe::egui::vec2(1600.0 - 12.0 * step as f32, 800.0));
+        h.run();
+        assert_toolbar_layout(&h, &[]);
+        let (label, slider) = (
+            toolbar_node(&h, "mip 0", true),
+            toolbar_node(&h, "Mip level", false),
+        );
+        if slider.top() > label.bottom() {
+            below += 1;
+            assert!(slider.width() >= 99.0, "{slider:?}");
+        } else {
+            beside += 1;
+        }
+    }
+    assert!(beside > 0 && below > 0, "{beside} beside, {below} below");
+}
+
+/// A tone-mapped picture has the exposure slider too, in the flow after **1:1**.
+#[test]
+fn the_exposure_slider_wraps_with_the_toolbar() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::preview_model::lamp(d.path(), "");
+    m.expand(crate::preview_model::LAMP);
+    m.set_format(
+        crate::preview_model::LAMP,
+        engine::config::Format::Bc6hUf16,
+        engine::config::ColorTag::NotApplicable,
+    );
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.encode_now();
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let mut h = harness(m);
+    for width in [960.0, 1100.0, 1280.0, 1600.0] {
+        h.set_size(eframe::egui::vec2(width, 800.0));
+        h.run();
+        assert_toolbar_layout(&h, &["Exposure"]);
+    }
+}
+
+/// K8, K10 (shots 15/16/17): at 1200×800 the settings start as a strip, which leaves the viewport PREVIEW_MIN (Note FC8:
+/// from 1280 they start open).
 #[test]
 fn at_1200x800_the_preview_keeps_its_width_and_the_toolbar_fits() {
     let (mut h, _d) = expanded_at_1200();
@@ -1051,16 +1107,174 @@ fn at_1200x800_the_preview_keeps_its_width_and_the_toolbar_fits() {
     let settled = toolbar_rect(&h);
     h.run_steps(5);
     assert_eq!(toolbar_rect(&h), settled);
-    // The toolbar spans the viewport's width (the settings or their strip are drawn first, on the right).
-    let bar = toolbar_rect(&h);
+    // The viewports get what the strip leaves of the toolbar's width.
+    let strip = support::panel(&h.ctx, "preview-settings-strip");
+    let width = strip.left() - toolbar_rect(&h).left();
     assert!(
-        bar.width() >= sdc_gui::ui::preview::PREVIEW_MIN,
-        "viewport {} < {}",
-        bar.width(),
+        width >= sdc_gui::ui::preview::PREVIEW_MIN,
+        "viewport {width} < {}",
         sdc_gui::ui::preview::PREVIEW_MIN
     );
     h.get_by_label("Preview settings");
     assert_toolbar_layout(&h, &[]);
+}
+
+/// A picture gets no more room than anything else in the centre (Note RI1): in the smallest window the toolbar, the
+/// panes and the heatmap's legend still fit beside the settings' strip, and under or beside the open settings.
+#[test]
+fn a_picture_fits_the_centre_at_every_width() {
+    for (size, open, stacked) in [
+        ([960.0, 600.0], false, false),
+        ([960.0, 600.0], true, true),
+        ([1100.0, 800.0], false, false),
+        ([1100.0, 800.0], true, true),
+        ([1280.0, 800.0], true, false),
+    ] {
+        let what = format!("{size:?}, settings open {open}");
+        let d = tempfile::tempdir().unwrap();
+        let mut m = opened(d.path());
+        m.expand("landscape/rock01_rmaos");
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        m.encode_now();
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        m.view.heatmap = true;
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(eframe::egui::Vec2::from(size))
+            .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
+        h.run();
+        if open && size[0] < sdc_gui::ui::preview::WIDE_WINDOW {
+            h.get_by_label("Preview settings").click();
+            h.run();
+        }
+        assert_toolbar_layout(&h, &[]);
+        let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+        let bar = toolbar_rect(&h);
+        assert!(centre.contains_rect(bar), "{what}: {bar:?} in {centre:?}");
+        let settings = support::panel(
+            &h.ctx,
+            if open {
+                "preview-settings"
+            } else {
+                "preview-settings-strip"
+            },
+        );
+        assert!(centre.contains_rect(settings), "{what}: {settings:?}");
+        assert!(!bar.shrink(0.5).intersects(settings), "{what}: {bar:?}");
+        // The panes' names stand at their top left.
+        let name = |l: &str| {
+            let mut on = h.query_all_by_label(l).map(|n| n.rect());
+            on.find(|r| r.min.y > bar.max.y && r.max.x < settings.min.x)
+                .unwrap_or_else(|| panic!("{what}: {l}"))
+        };
+        let (source, encoded) = (name("Source"), name("Encoded"));
+        let step = encoded.min - source.min;
+        if stacked {
+            assert!(step.x == 0.0 && step.y >= 60.0, "{what}: {step:?}");
+        } else {
+            assert!(step.y == 0.0 && step.x >= 150.0, "{what}: {step:?}");
+        }
+        // The slider, its number and its text.
+        for scale in h.query_all_by_label("full scale").map(|n| n.rect()) {
+            assert!(
+                scale.min.x >= centre.min.x && scale.max.x <= settings.min.x,
+                "{what}: {scale:?} beside {settings:?}"
+            );
+        }
+        assert!(h.query_all_by_label("full scale").count() > 0, "{what}");
+        // `ui::draw` keeps the preview's state for this thread until nothing is expanded.
+        h.state_mut().collapse();
+        h.run();
+    }
+}
+
+/// The bottom panel dragged up as far as it goes, a docked tool and the heatmap: the picture still has a usable height,
+/// and what is said below it scrolls.
+#[test]
+fn a_picture_keeps_a_usable_height_in_a_short_centre() {
+    for size in [[960.0, 600.0], [1280.0, 600.0], [1600.0, 900.0]] {
+        for open in [false, true] {
+            for heatmap in [false, true] {
+                let what = format!("{size:?}, settings open {open}, heatmap {heatmap}");
+                let d = tempfile::tempdir().unwrap();
+                let mut m = opened(d.path());
+                m.expand("landscape/rock01_rmaos");
+                assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+                m.encode_now();
+                assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+                m.view.heatmap = heatmap;
+                m.bottom.open = true;
+                m.open_settings_tab();
+                m.centre_tab = sdc_gui::model::CentreTab::Selection;
+                let mut h = Harness::builder()
+                    .with_context_setup(|ctx| {
+                        sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+                    })
+                    .with_size(eframe::egui::Vec2::from(size))
+                    .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
+                sdc_gui::ui::bottom::restore_height(&h.ctx, 800.0);
+                h.run();
+                if open && size[0] < sdc_gui::ui::preview::WIDE_WINDOW {
+                    h.get_by_label("Preview settings").click();
+                    h.run();
+                }
+                let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+                let bar = toolbar_rect(&h);
+                let notes = support::panel(&h.ctx, "preview-notes");
+                assert!(
+                    centre.contains_rect(notes),
+                    "{what}: {notes:?} in {centre:?}"
+                );
+                assert!(notes.height() >= 30.0, "{what}: {notes:?}");
+                let settings = support::panel(
+                    &h.ctx,
+                    if open || size[0] >= sdc_gui::ui::preview::WIDE_WINDOW {
+                        "preview-settings"
+                    } else {
+                        "preview-settings-strip"
+                    },
+                );
+                // The panes' names stand at their top left.
+                let name = |l: &str| {
+                    let mut on = h.query_all_by_label(l).map(|n| n.rect());
+                    on.find(|r| r.min.y >= bar.max.y && r.max.x < settings.min.x)
+                        .unwrap_or_else(|| panic!("{what}: {l}"))
+                };
+                let (source, encoded) = (name("Source"), name("Encoded"));
+                assert_eq!(source.min.y, encoded.min.y, "{what}: side by side");
+                assert!(encoded.min.x - source.min.x >= 70.0, "{what}");
+                assert!(
+                    notes.top() - bar.bottom() >= 70.0,
+                    "{what}: {bar:?} {notes:?}"
+                );
+                // What doesn't fit scrolls into sight, and nothing moves as the pointer enters the picture.
+                let at = source.center();
+                h.hover_at(notes.center());
+                h.run();
+                h.event(eframe::egui::Event::MouseWheel {
+                    unit: eframe::egui::MouseWheelUnit::Point,
+                    delta: eframe::egui::vec2(0.0, -2000.0),
+                    source: eframe::egui::MouseWheelSource::Wheel,
+                    phase: eframe::egui::TouchPhase::Move,
+                    modifiers: eframe::egui::Modifiers::NONE,
+                });
+                // The scroll is smooth.
+                h.run_steps(20);
+                let last = h.get_by_label("Minimum mip PSNR").rect();
+                assert!(
+                    last.bottom() <= notes.bottom() + 0.5 && last.bottom() > notes.top() + 12.0,
+                    "{what}: {last:?} in {notes:?}"
+                );
+                h.hover_at(at);
+                h.run();
+                assert_eq!(support::panel(&h.ctx, "preview-notes"), notes, "{what}");
+                h.state_mut().collapse();
+                h.run();
+            }
+        }
+    }
 }
 
 /// A6, A7, A10: the strip opens the settings, and they stay open for this preview.
@@ -1129,7 +1343,7 @@ fn preview_settings_open_at_1280() {
 }
 
 /// I2 (shots 15, 28): settings wider than the panel moved its left edge in, so the toolbar and viewports drew over its
-/// left strip. The centre ends at the panel's left edge, and the group headings start inside the panel.
+/// left strip. The picture ends at the panel's left edge, the toolbar above both, and the group headings start inside the panel.
 #[test]
 fn the_preview_settings_panel_is_never_drawn_under_the_toolbar() {
     for key in ["landscape/rock01_rmaos", "landscape/rock01_normal.png"] {
@@ -1150,14 +1364,19 @@ fn the_preview_settings_panel_is_never_drawn_under_the_toolbar() {
         let panel = support::panel(&h.ctx, "preview-settings");
         let bar = toolbar_rect(&h);
         assert!(
-            bar.right() <= panel.left() + 0.5,
+            bar.bottom() <= panel.top() + 0.5,
             "{key}: the toolbar {bar:?} runs under the settings {panel:?}"
+        );
+        let notes = support::panel(&h.ctx, "preview-notes");
+        assert!(
+            notes.right() <= panel.left() + 0.5,
+            "{key}: the picture's side {notes:?} runs under the settings {panel:?}"
         );
         assert!(
             panel.right() <= h.ctx.content_rect().right(),
             "{key}: the settings {panel:?} run off the window"
         );
-        // The toolbar beside the open settings is narrower, and nothing in it runs under ✕ Close.
+        // The toolbar is above the open settings too, and nothing in it runs under Preview.
         assert_toolbar_layout(&h, &[]);
         // The panel is the rightmost thing with these labels; its stored rect is where egui moved it.
         for g in ["Alpha", "Mipmaps", "Compression"] {
@@ -1211,8 +1430,9 @@ fn in_3d_the_preview_takes_the_drawers_width() {
         let (m, s) = h.state_mut();
         s.set3d.poll(&*m);
     }
+    let (m, s) = h.state();
     assert!(
-        h.state().1.set3d.enabled && sdc_gui::ui::set_preview::wanted(&h.state().0),
+        sdc_gui::ui::set_preview::mesh_shown(m, &s.set3d, &m.selection),
         "the set is shown in 3D"
     );
     let c = sdc_gui::ui::centre_rect(&h.ctx).expect("the centre is drawn");
@@ -1459,15 +1679,14 @@ fn a_stale_pending_member_click_does_not_replace_a_set_opened_later() {
 }
 
 #[test]
-fn the_preview_has_a_close_button_that_collapses_it() {
+fn the_preview_button_closes_the_picture() {
     let d = tempfile::tempdir().unwrap();
     let mut model = opened(d.path());
     model.expand("landscape/rock01_rmaos");
     assert!(model.wait_idle(std::time::Duration::from_secs(60)));
     let mut h = harness(model);
     h.run();
-    h.get_by_label("✕ Close");
-    press(&mut h, "✕ Close");
+    press(&mut h, "Preview");
     assert!(h.state().expanded.is_none());
 }
 

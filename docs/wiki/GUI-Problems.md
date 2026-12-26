@@ -17,7 +17,7 @@ Rows come blockers first, then undecided textures, then warnings, then checks. N
 | Green, a note | **Queued**: a fix that waits for the next export. <!-- D:JO9 --> |
 | Green, on a tile or card | Nothing to decide. |
 
-Click a row’s texture, set or file to open it; another texture's large preview closes. “Project” means the row has no file. Hover for the engine message and code (such as `LOSS-ALPHA-DATA`) used in Troubleshooting. After the action sentence come the fix, any second fix, **Mark as intended**, then **Go to set** on set rows. <!-- D:JO10,JO13,IN12 -->
+Click a row’s texture, set or file to open it, as [its tile or card](Previews.md#turn-the-preview-on) would. “Project” means the row has no file. Hover for the engine message and code (such as `LOSS-ALPHA-DATA`) used in Troubleshooting. After the action sentence come the fix, any second fix, **Mark as intended**, then **Go to set** on set rows. <!-- D:JO10,JO13,IN12 -->
 
 ## Problems and Notes
 
@@ -54,7 +54,7 @@ A row you must act on has its fix as a button.
 | *{file} is shared with a regular set, which reads its alpha as specular; its alpha is not kept* (a note) | **Keep alpha** writes `alpha.policy = "data"` for this normal. [When the button is available](#keep-alpha). |
 | *The file name and the contents point to different types* | **Set type…**, the type picker. <!-- D:JO15 --> |
 | *Slot {n} is linked to a texture that is not written…* | **Unlink**, or [link another file](GUI-Set-Editor.md#slot-menus). <!-- D:RG2 --> |
-| *Slot {n} names {path}, but the game finds no file there…* (only after a [scan](Mod-Scanning.md) of the whole mod list since Tessalith started, which could open every mod and archive) | **Use {path}** links the slot to your file of that name. <!-- D:RG6 --> |
+| *Slot {n}: no file at {path}…*, or *Slot {n} names {path}, which wasn't checked against the other mods…* (with no [scan](Mod-Scanning.md) of the whole mod list, or a folder that can't be read) | **Use {path}** links the slot to your file of that name. The export waits for the first one until you do that or click **Mark as intended**. <!-- D:RG6,RL5,RL6 --> |
 | *Parallax is on but the source has no alpha* | **Turn parallax off**, which writes `alpha.parallax = false`. <!-- D:JO15 --> |
 | A PGPatcher feature clash | **Turn off {feature}** for each of the two; neither is the default. <!-- D:FN5 --> |
 | *sdc.toml is read-only* (or `sdc-project.toml`) | **Clear read-only flag**, on that file only. <!-- D:FC10 --> |
@@ -104,7 +104,7 @@ Each click is one undo step. <!-- D:JO4 -->
 
 ### Go to set
 
-**Go to set** closes an expanded texture preview and opens the set in the [Set editor](GUI-Set-Editor.md). In **2D**, a missing or unused map scrolls to its slot or file and outlines it for two seconds if the editor draws that row. Whole-set rows and **3D** open the set without an outline. <!-- D:JO8,JO14 -->
+**Go to set** opens the set in the [Set editor](GUI-Set-Editor.md). Where the set shows its slots, a missing or unused map scrolls to its slot or file and outlines it for two seconds if the editor draws that row. Whole-set rows, and all rows while the set shows on a mesh, open the set without an outline. <!-- D:JO8,JO14 -->
 
 ### Unmatched [files] entries
 

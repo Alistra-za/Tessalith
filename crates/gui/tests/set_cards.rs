@@ -959,6 +959,7 @@ fn the_idle_sets_column_checks_bulk_membership_once_for_each_visible_summary_and
                     &mut state.thumbs,
                     &mut state.drops,
                     &mut state.slot_cmds,
+                    false,
                 );
             },
             (m, sdc_gui::ui::State::default()),
@@ -1207,7 +1208,7 @@ fn drag_double_click_and_menu_are_unchanged() {
         chip.click_modifiers(mods);
         h.run();
         assert_eq!(h.state().expanded.as_deref(), Some(diffuse.as_str()));
-        h.state_mut().expanded = None;
+        h.state_mut().collapse();
         h.run_steps(30);
     }
     on_card(&h, "D")[0].click_secondary();
@@ -1260,7 +1261,7 @@ fn the_long_badge_text_is_on_the_pill_hover() {
     h.run();
     h.get_by_label_contains(BADGE_PBR_LANDSCAPE_PGP_ONLY);
     // The recipe and missing-entry lines follow on the same hover.
-    h.get_by_label_contains("PBR RMAOS: run");
+    h.get_by_label_contains("PBR RMAOS: packed on export");
     h.get_by_label_contains("no file matches landscape/notes.txt");
 }
 

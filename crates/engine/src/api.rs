@@ -20,9 +20,9 @@ use crate::group::{
 use crate::image::SourceInfo;
 use crate::load::{load_image_meta, LoadError};
 use crate::manifest::{
-    bc6h_max_older, encode_version, output_key, planned_record, profile_sha256, recorded_route,
-    recorded_sources, sha256_file, slash, tag_name, Bc6hMaxNames, EncoderVersions, Manifest,
-    ManifestEntry, PresetRef, RecordedRoute, SourceRef, BC1_ENCODE_ID,
+    bc6h_max_older, encode_version, output_key, planned_record, profile_sha256, record_path,
+    recorded_route, recorded_sources, sha256_file, slash, tag_name, Bc6hMaxNames, EncoderVersions,
+    Manifest, ManifestEntry, PresetRef, RecordedRoute, SourceRef, BC1_ENCODE_ID,
 };
 use crate::overrides::{project_rel, to_patch, FileScopes, GlobHits, KeyForms, Scope, SetOverride};
 use crate::pack;
@@ -165,6 +165,9 @@ pub struct BatchRequest {
     pub set_edits: Vec<crate::sets::SetEdit>,
     /// GUI output paths (M3b, DECISIONS P1), relative to `output_root`. Empty for the CLI.
     pub output_paths: BTreeMap<crate::sets::OutputKey, PathBuf>,
+    /// GUI (Note RL9): the `output_paths` that the prefix of a PBR set without an albedo gives its own files. The shader
+    /// pick asks for grass under the names these files have without them. Empty for the CLI.
+    pub prefixed_outputs: BTreeSet<crate::sets::OutputKey>,
     /// Explicit R7 exclusions for callers that flag shared sets off without resolved slots.
     pub shared_roughness: BTreeSet<String>,
     /// GUI slot-6 outputs with multiple users, including their effective Normal slots.
@@ -311,6 +314,7 @@ impl BatchRequest {
             file_allow: BTreeMap::new(),
             set_edits: vec![],
             output_paths: BTreeMap::new(),
+            prefixed_outputs: BTreeSet::new(),
             shared_roughness: BTreeSet::new(),
             shared_roughness_groups: Vec::new(),
             borrowed_normal: BTreeMap::new(),
@@ -413,6 +417,7 @@ impl BatchRequest {
             file_allow,
             set_edits,
             output_paths,
+            prefixed_outputs,
             shared_roughness,
             shared_roughness_groups,
             borrowed_normal,
@@ -447,7 +452,7 @@ impl BatchRequest {
             keep_lost: _,
             folder_guard: _,
         } = self;
-        let fields: [&dyn std::fmt::Debug; 38] = [
+        let fields: [&dyn std::fmt::Debug; 39] = [
             inputs,
             output_root,
             target,
@@ -463,6 +468,7 @@ impl BatchRequest {
             file_allow,
             set_edits,
             output_paths,
+            prefixed_outputs,
             shared_roughness,
             shared_roughness_groups,
             borrowed_normal,
@@ -2751,6 +2757,8 @@ pub(crate) struct Prepared {
     details: Arc<Vec<Vec<usize>>>,
     pub(crate) gen_replaced: Arc<Vec<SkippedFile>>,
     pub(crate) packed_outputs: Arc<BTreeMap<(String, String), PathBuf>>,
+    /// Note RL9: the output each file of `BatchRequest::prefixed_outputs` has without its explicit path, by input path.
+    own_names: Arc<BTreeMap<PathBuf, PathBuf>>,
     /// The entries discovery could not read. `plan_full` moves them to its plan, so no skeleton copies them.
     unreadable: Vec<String>,
 }
@@ -3614,11 +3622,12 @@ impl Engine {
         );
         // Note HQ1: explicit paths are under the export folder, which may hold the output root.
         let paths_root = req.export_root.as_deref().unwrap_or(&req.output_root);
-        crate::sets::apply_output_paths(
+        let own_names = crate::sets::apply_output_paths(
             &mut files,
             scope_root.as_deref(),
             paths_root,
             &req.output_paths,
+            &req.prefixed_outputs,
         );
         // Read by 3b too (CO102): a DDS at a packed output's explicit path is that output's earlier export.
         let packed_outputs =
@@ -3727,6 +3736,7 @@ impl Engine {
             details: Arc::new(details),
             gen_replaced: Arc::new(gen_replaced),
             packed_outputs: Arc::new(packed_outputs),
+            own_names: Arc::new(own_names),
             unreadable,
         })
     }
@@ -4102,6 +4112,7 @@ impl Engine {
                     explicit.get(&s.key).copied(),
                     &req.mesh_shaders,
                     &req.gras_all_diffuses,
+                    &p.own_names,
                     txst.contains(&crate::sets::fold_id(&crate::sets::set_id(
                         &req.output_root,
                         &s.key,
@@ -5965,7 +5976,7 @@ impl Engine {
                 .iter()
                 .filter_map(|w| match w {
                     Work::Encode(job, _, input) if input.presence != Presence::Absent => {
-                        Some(key(&job.output))
+                        Some(record_path(&req.output_root, &job.output).to_lowercase())
                     }
                     _ => None,
                 })

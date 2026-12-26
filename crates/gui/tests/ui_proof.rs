@@ -296,6 +296,14 @@ fn popped_json_show_opens_the_second_borrower_from_meshes() {
     assert!(h
         .query_all_by_label(id)
         .any(|n| centre.contains(n.rect().center())));
+    // Preview is on from the texture's picture: the set shows on its mesh, which has no tabs.
+    let up = |h: &app_harness::H, l| h.query_by_label(l).is_some();
+    assert!(
+        up(&h, sdc_gui::model::viewport3d::FRAME_LABEL)
+            || up(&h, sdc_gui::ui::set_preview::PREPARING)
+    );
+    h.state_mut().model.set_preview_on(false);
+    h.run_steps(4);
     h.get_by_label("Also export").scroll_to_me();
     h.run_steps(4);
     assert!(centre.contains(h.get_by_label("Also export").rect().center()));

@@ -264,6 +264,8 @@ mod partial_export;
 mod pbr_bc5_pickers;
 #[path = "../pbr_export.rs"]
 mod pbr_export;
+#[path = "../pbr_folder.rs"]
+mod pbr_folder;
 #[path = "../pbr_landscape.rs"]
 mod pbr_landscape;
 #[path = "../pbr_members.rs"]
@@ -286,6 +288,8 @@ mod presets_branches;
 mod presets_creator;
 #[path = "../presets_window.rs"]
 mod presets_window;
+#[path = "../preview_button.rs"]
+mod preview_button;
 #[path = "../preview_model.rs"]
 mod preview_model;
 #[path = "../preview_readout.rs"]

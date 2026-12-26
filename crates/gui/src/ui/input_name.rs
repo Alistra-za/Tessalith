@@ -29,6 +29,8 @@ pub const ALL_SLOTS: &str = "All slots";
 const MIN_W: f32 = 160.0;
 /// What the box needs besides its text: its margins, the ▾ and the spacing between them.
 const CHROME: f32 = 44.0;
+/// The least the box and its ▾ take of a row.
+pub(super) const NAME_LEAST: f32 = MIN_W + CHROME;
 /// The room the Match menu and + take after the box, each with the spacing before it.
 const MENU_W: f32 = 82.0;
 const ADD_W: f32 = 26.0;
@@ -326,10 +328,25 @@ pub fn add_match(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView) {
 
 /// The set's input name box, which also names the set (Note BH1); a set without an own diffuse shows its path.
 /// `matching`: draw the Note DO match selector (a JSON set's 2D view; the 3D view's header row has no room). `plus`:
-/// `add_match` follows in the row.
-pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bool, plus: bool) {
+/// `add_match` follows in the row. `reserve`: what the caller draws after the name takes of the row, spacing included.
+pub fn picker(
+    ui: &mut egui::Ui,
+    model: &mut AppModel,
+    v: &SetView,
+    matching: bool,
+    plus: bool,
+    reserve: f32,
+) {
     let Some((current, tail)) = model.input_name_parts_of(v) else {
-        ui.heading(&v.id);
+        if reserve > 0.0 {
+            let room = ui.available_size_before_wrap().x - reserve;
+            ui.scope(|ui| {
+                ui.set_max_width(room);
+                ui.add(egui::Label::new(egui::RichText::new(&v.id).heading()).truncate());
+            });
+        } else {
+            ui.heading(&v.id);
+        }
         return;
     };
     let why = model
@@ -365,7 +382,8 @@ pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bo
             .x
     };
     let json = matching && is_json_set(v, model.target);
-    let chrome = CHROME + if json { MENU_W } else { 0.0 } + if plus { ADD_W } else { 0.0 };
+    let chrome =
+        CHROME + reserve + if json { MENU_W } else { 0.0 } + if plus { ADD_W } else { 0.0 };
     // Note BH1: the box alone names the set (no heading beside it). With too little room left in the row it starts
     // the next one (decided here: the enabled scope below is one block). AO5.
     if ui.available_size_before_wrap().x < MIN_W + chrome {
@@ -574,7 +592,7 @@ pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bo
         }
         let err = plan_error(ui, model, v, id, &text, &current);
         // The box is at least 160 pt and grows with its text and ghost, up to the room left in the row and 480 pt (AO5).
-        // `room` leaves the margins, the Match menu, the ▾ and +.
+        // `room` leaves the margins, the Match menu, the ▾, + and `reserve`.
         let room = ui.available_size_before_wrap().x - chrome;
         let want = width(&text) + ghost.as_deref().map_or(0.0, width) + 24.0;
         let box_w = want.min(room).clamp(MIN_W, 480.0);

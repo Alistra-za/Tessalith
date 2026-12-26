@@ -2205,6 +2205,86 @@ fn a_settled_bulk_frame_with_a_picked_type_looks_no_texture_up_and_copies_no_key
 // frame, 180 now). 2767 * 1.10 = 3044, rounded up to two significant figures.
 const BULK_PICKED_FRAME_CALLS: u64 = 3_100;
 
+/// The members no slot row shows in the large-set test.
+const EXTRAS: usize = 500;
+
+/// Note RJ17, RJ12: a set with 500 members no slot row shows. A settled editor frame looks each up a fixed number of times,
+/// not once for each of the others to tell equal names apart, and the open Remove member submenu asks for each entry
+/// without a copy of the set.
+#[test]
+fn a_set_with_many_members_under_its_rows_asks_for_each_a_few_times() {
+    use sdc_gui::model::{hot_calls, Hot};
+    use std::fmt::Write as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let root = tmp.path().join("textures");
+    std::fs::create_dir_all(root.join("armor")).unwrap();
+    let extras: Vec<String> = (0..EXTRAS)
+        .map(|i| format!("armor/worn{i:03}.png"))
+        .collect();
+    let mut toml = String::new();
+    for f in extras.iter().map(String::as_str).chain(["armor/steel.png"]) {
+        std::fs::write(root.join(f), support::png_4x4()).unwrap();
+        let _ = write!(toml, "[files.\"{f}\"]\nsubtype = \"diffuse\"\n");
+    }
+    std::fs::write(root.join("sdc.toml"), toml).unwrap();
+    let mut m = support::opened_as_the_app(root, tmp.path().join("export"));
+    m.edit_docs("t", None, true, |_, s| {
+        for f in &extras {
+            s.add_member("armor/steel", f);
+        }
+    });
+    support::idle(&mut m);
+    let v = sdc_gui::model::sets::set_views(&m)
+        .into_iter()
+        .find(|v| v.id == "armor/steel")
+        .expect("the steel set");
+    assert_eq!(v.members.len(), EXTRAS + 1, "premise");
+    m.select_set(&v.key);
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    let last = format!("worn{:03}.png size", EXTRAS - 1);
+    h.get_by_role_and_label(Role::ComboBox, &last);
+    let before = hot_calls(Hot::ItemLookups);
+    for _ in 0..5 {
+        h.step();
+    }
+    let lookups = (hot_calls(Hot::ItemLookups) - before) as usize;
+    eprintln!("5 editor frames over {EXTRAS} members under the rows: {lookups} item lookups");
+    assert!(
+        lookups <= MANY_MEMBERS_LOOKUPS,
+        "{lookups} item lookups in 5 frames"
+    );
+
+    let sets = support::panel(&h.ctx, "sets");
+    h.query_all_by_label("armor/steel")
+        .find(|n| sets.contains(n.rect().center()))
+        .expect("the set's card")
+        .click_secondary();
+    h.run_steps(12);
+    let closed = *five_frames(&mut h).iter().max().unwrap();
+    h.get_by_label_contains("Remove member").click();
+    h.run_steps(12);
+    let entry = format!("worn{:03}.png", EXTRAS - 1);
+    assert!(
+        h.query_all_by_role_and_label(Role::Button, &entry).count() > 0,
+        "the submenu is not open, so the frames would not measure it"
+    );
+    let open = *five_frames(&mut h).iter().max().unwrap();
+    eprintln!("the open Remove member submenu: {open} calls a frame, {closed} without it");
+    let each = open.saturating_sub(closed) as usize / EXTRAS;
+    assert!(
+        each <= REMOVE_ENTRY_CALLS,
+        "{each} allocation calls for each entry of the open submenu"
+    );
+}
+// Measured 2026-12-25, 5 frames: 17,565 lookups (about 7 a member and frame); 1,270,065 with each member compared with all
+// the others. 17565 * 1.10 = 19322, rounded up to two significant figures.
+const MANY_MEMBERS_LOOKUPS: usize = 20_000;
+// Measured 2026-12-26: 6 to 10 calls for each entry, because it is the small difference of two frames of 1.8 million calls;
+// 1,544 with the set's view copied for each, which is what this limit has to catch.
+const REMOVE_ENTRY_CALLS: usize = 50;
+
 /// A Meshes frame's own harness: the view alone, with the system fonts as the app has them.
 fn meshes_harness(
     m: sdc_gui::model::meshes::MeshesModel,

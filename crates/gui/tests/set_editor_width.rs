@@ -278,10 +278,9 @@ fn the_assign_menu_header_is_the_slot_label() {
     assert_eq!(h.query_all_by_label("Emissive (slot 3)").count(), 2);
 }
 
-/// Review E24, the preview's floor (K8, Note FC8): a texture expanded behind a centre tab does not take the preview's
-/// floor. The floor is 776 px from 1280 px up, 520 below.
+/// Review E24: a texture expanded behind a centre tab doesn't take room from the side columns.
 #[test]
-fn a_centre_tab_in_front_does_not_take_the_previews_floor() {
+fn a_centre_tab_in_front_keeps_the_side_columns() {
     for w in [1057.0, 1280.0] {
         for open in [
             AppModel::open_presets,

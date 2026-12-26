@@ -210,6 +210,7 @@ fn cube_section_alone(
         analysis: None,
         retype: sdc_gui::model::format_rule::Retype::No,
         mips: None,
+        floor_stop: None,
         ack_off: None,
     };
     let head = sdc_gui::ui::group::GroupHead {

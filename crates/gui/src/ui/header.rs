@@ -680,7 +680,7 @@ fn tools_menu(ui: &mut egui::Ui, model: &mut AppModel) {
             Err(why) => r.on_disabled_hover_text(why),
         };
         if r.clicked() {
-            model.open_json_editor();
+            super::after_commit(ui.ctx(), model, AppModel::open_json_editor);
             ui.close();
         }
         marker_item(ui, model);
@@ -1010,7 +1010,7 @@ fn preset_menu(ui: &mut egui::Ui, model: &mut AppModel) {
         .on_hover_text("Make and edit your own presets (saved in %APPDATA%\\sdc\\presets)")
         .clicked()
     {
-        model.open_presets();
+        super::after_commit(ui.ctx(), model, AppModel::open_presets);
         ui.close();
     }
 }

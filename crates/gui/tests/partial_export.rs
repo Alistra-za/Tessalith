@@ -1218,7 +1218,8 @@ fn guard_project(dir: &Path) -> AppModel {
 /// Captured on the task's base (3c919443).
 const GUARD_BLOCKS: &[&str] = &["arch/lacq: _cnr and _f both use slot 7"];
 
-/// Captured on the task's base (3c919443): `iron` (statics Never) has no entry, `lacq` (excluded) none yet.
+/// Captured on the task's base (3c919443), `leaf`'s files under `textures\pbr\` since (Note RL): `iron` (statics Never)
+/// has no entry, `lacq` (excluded) none yet.
 const GUARD_JSON: &str = r#"{
   "$schema": "https://raw.githubusercontent.com/hakasapl/PGPatcher/main/schema/pbr.schema.json",
   "default": {
@@ -1234,9 +1235,9 @@ const GUARD_JSON: &str = r#"{
       "match1": "arch\\leaf.dds",
       "parallax": true,
       "slot1": "textures\\arch\\leaf.dds",
-      "slot2": "textures\\arch\\leaf_n.dds",
+      "slot2": "textures\\pbr\\arch\\leaf_n.dds",
       "slot4": "textures\\pbr\\arch\\stone_p.dds",
-      "slot6": "textures\\arch\\leaf_rmaos.dds"
+      "slot6": "textures\\pbr\\arch\\leaf_rmaos.dds"
     },
     {
       "match1": "arch\\stone.dds",
@@ -1285,7 +1286,7 @@ fn with_no_link_and_no_clear_export_blocks_and_writes_what_it_did() {
 }
 
 /// Ruling 3b-F12: `textures/arch` with no stored slot command anywhere. `lacq` gets `_cnr` + `_f` and `stone` turns
-/// emissive on with no `_g`, after a first export wrote their files (`lacq_f` was a height then).
+/// emissive on with no `_g`, after earlier exports wrote their files (`lacq_f` was a height then, `lacq_cnr` another).
 fn no_command_project(dir: &Path) -> AppModel {
     use engine::config::{GreenConvention, Subtype};
     let mut m = no_albedo_pair_with(
@@ -1303,7 +1304,7 @@ fn no_command_project(dir: &Path) -> AppModel {
 }
 
 /// Captured with the same steps on the code before fix round 1 (06035d6c, main's rule for a set with no slot command):
-/// `task-15a-fix2-f12-capture-06035d6c.log`.
+/// `task-15a-fix2-f12-capture-06035d6c.log`. `leaf` and `lacq` write under `textures\pbr\` since (Note RL).
 const NO_COMMAND_JSON: &str = r#"{
   "$schema": "https://raw.githubusercontent.com/hakasapl/PGPatcher/main/schema/pbr.schema.json",
   "default": {
@@ -1326,7 +1327,7 @@ const NO_COMMAND_JSON: &str = r#"{
       "coat_strength": 1.0,
       "coat_normal": true,
       "slot1": "textures\\arch\\lacq.dds",
-      "slot7": "textures\\arch\\lacq_f.dds"
+      "slot7": "textures\\pbr\\arch\\lacq_f.dds"
     },
     {
       "match1": "arch\\stone.dds",
@@ -1337,8 +1338,8 @@ const NO_COMMAND_JSON: &str = r#"{
     {
       "match1": "arch\\leaf.dds",
       "slot1": "textures\\arch\\leaf.dds",
-      "slot2": "textures\\arch\\leaf_n.dds",
-      "slot6": "textures\\arch\\leaf_rmaos.dds"
+      "slot2": "textures\\pbr\\arch\\leaf_n.dds",
+      "slot6": "textures\\pbr\\arch\\leaf_rmaos.dds"
     },
     {
       "match1": "arch\\wall.dds"
@@ -1357,6 +1358,10 @@ fn with_no_slot_command_an_excluded_set_is_written_as_main_writes_it() {
     let mut m = no_command_project(d.path());
     whole(&mut m);
     m.decide("arch/lacq_f.png", Answer::Subtype(Subtype::PbrFuzz));
+    m.decide("arch/lacq_cnr.png", Answer::Subtype(Subtype::Height));
+    idle_long(&mut m);
+    whole(&mut m);
+    m.decide("arch/lacq_cnr.png", Answer::Subtype(Subtype::CoatNormal));
     m.set_json_value("arch/stone", "emissive", Some(json!(true)));
     idle_long(&mut m);
     let blocks = |m: &AppModel| -> Vec<String> {

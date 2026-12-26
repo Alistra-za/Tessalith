@@ -433,6 +433,16 @@ fn button(ui: &mut egui::Ui, text: &str, tip: &str, off: Option<&str>) -> bool {
 /// Review E2: **Mark as intended** on a problem row, **Undo mark** on an intended one, named for the row (rule 8.4)
 /// and off with `off` as its hover. `Some` when clicked.
 fn mark_button(ui: &mut egui::Ui, p: &Problem, off: Option<&str>) -> Option<Act> {
+    let (key, on, row) = mark_click(ui, p, off)?;
+    Some(Act::Mark(key, on, row))
+}
+
+/// `mark_button`'s click as `AppModel::mark_intended` takes it.
+pub(super) fn mark_click(
+    ui: &mut egui::Ui,
+    p: &Problem,
+    off: Option<&str>,
+) -> Option<(IntendedKey, bool, String)> {
     let key = p.mark.as_ref()?;
     let (text, tip) = match (p.intended, p.is_note()) {
         (true, _) => ("Undo mark", "Move this row back to Problems."),
@@ -449,7 +459,7 @@ fn mark_button(ui: &mut egui::Ui, p: &Problem, off: Option<&str>) -> Option<Act>
     });
     super::off_or_tip(b, off, tip)
         .clicked()
-        .then(|| Act::Mark(key.clone(), !p.intended, row_name(p)))
+        .then(|| (key.clone(), !p.intended, row_name(p)))
 }
 
 /// A button that writes to disk: a pointer or AccessKit click only, never Enter or Space on focus (FC5, Notes FC10, KI).
@@ -1364,7 +1374,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 model.filter.hide_helpers = false;
                 model.nav.reveal_item = Some(k.clone());
             }
-            model.select_clicked(&k);
+            model.select_item(&k);
             super::header::set_meshes_view(ctx, false);
             // Once, on the click: the request and the group's forced open come after `select_item`, which clears any
             // older request.

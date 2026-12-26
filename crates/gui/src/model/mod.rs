@@ -340,6 +340,16 @@ impl Selection {
             Self::None | Self::Item(_) => None,
         }
     }
+
+    /// Where the set this names is in `views`; for a texture, the set it is a member of.
+    pub(crate) fn set_index(&self, views: &[sets::SetView]) -> Option<usize> {
+        match self {
+            Self::Set(k) => views.iter().position(|v| !k.is_empty() && v.key == *k),
+            Self::SetId(id) => views.iter().position(|v| engine::sets::same_id(&v.id, id)),
+            Self::Item(k) => views.iter().position(|v| v.members.iter().any(|m| m == k)),
+            Self::None => None,
+        }
+    }
 }
 
 #[cfg(feature = "test-hooks")]
@@ -423,11 +433,13 @@ pub enum Hot {
     OldNameChecks,
     /// `AppModel::slot_command_off`, for which the caller has to find the set's view.
     SlotOffAsks,
+    /// The files a look for a slot's path asks the disk for.
+    SlotFileStats,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 23] = const { [const { std::cell::Cell::new(0) }; 23] };
+    static HOT: [std::cell::Cell<u64>; 24] = const { [const { std::cell::Cell::new(0) }; 24] };
 }
 
 #[cfg(feature = "test-hooks")]
@@ -505,15 +517,29 @@ impl AppModel {
         }
         #[cfg(feature = "test-hooks")]
         count_identity_work();
-        let index = match &self.selection {
-            Selection::Set(k) => views.iter().position(|v| !k.is_empty() && v.key == *k),
-            Selection::SetId(id) => views.iter().position(|v| engine::sets::same_id(&v.id, id)),
-            Selection::Item(k) => views.iter().position(|v| v.members.iter().any(|m| m == k)),
-            Selection::None => None,
-        };
+        let index = self.selection.set_index(&views);
         let hit = self.build_resolution(views, index);
         self.view_cache().borrow_mut().active = Some(hit.clone());
         hit
+    }
+
+    /// Where the set that has texture `key` as a member is in `sets::views`: looked up once per texture and view
+    /// revision, for the panel that shows it, whatever is selected (Note RA3). A no-set texture has none (Note HF1).
+    pub(crate) fn owner_index(&self, key: &str) -> Option<usize> {
+        let active = self.resolved_selection();
+        if matches!(&active.selection, Selection::Item(k) if k == key) {
+            return active.index;
+        }
+        let mut cache = self.view_cache().borrow_mut();
+        if let Some((_, index)) = cache.owner.as_ref().filter(|(k, _)| k == key) {
+            return *index;
+        }
+        #[cfg(feature = "test-hooks")]
+        count_identity_work();
+        let has = |v: &sets::SetView| v.members.iter().any(|m| m == key);
+        let index = active.views.iter().position(has);
+        cache.owner = Some((key.to_string(), index));
+        index
     }
 }
 
@@ -727,6 +753,7 @@ pub enum Answer {
 struct EngineInputs {
     set_edits: Vec<engine::sets::SetEdit>,
     output_paths: std::collections::BTreeMap<engine::sets::OutputKey, PathBuf>,
+    prefixed_outputs: std::collections::BTreeSet<engine::sets::OutputKey>,
     shared_roughness: Vec<engine::api::SharedRoughness>,
     borrowed_normal: std::collections::BTreeMap<String, String>,
     // Note NP3: a plan that changes a type can move the borrow to another file, and the settled plan must block that
@@ -744,11 +771,14 @@ struct EngineInputs {
 
 impl EngineInputs {
     fn of(m: &AppModel) -> Self {
-        let (set_edits, output_paths) = sets::engine_inputs(m);
+        let mut prefixed_outputs = Default::default();
+        let own = Some(&mut prefixed_outputs);
+        let (set_edits, output_paths) = sets::plan_outputs(m, &sets::views(m), None, own);
         let (borrowed_normal, borrowed_normal_input) = sets::borrowed_normals(m);
         EngineInputs {
             set_edits,
             output_paths,
+            prefixed_outputs,
             shared_roughness: sets::shared_roughness(m),
             borrowed_normal,
             borrowed_normal_input,
@@ -792,8 +822,8 @@ fn read_only_banner(project: &ProjectDoc, planned: bool) -> Option<String> {
 }
 
 /// `(evidence_rev, project.rev(), export.revision, export running, history.pushes, scan_stamp, scan_store_unsettled,
-/// scan_read_all())`.
-type ProblemsKey = (u64, u64, u64, bool, u64, cs_pbr::Stamp, bool, bool);
+/// slot_look.rev)`.
+type ProblemsKey = (u64, u64, u64, bool, u64, cs_pbr::Stamp, bool, u64);
 
 /// `ViewCache::set_reasons`: (the `problems` build, the set id, the hidden kinds, the reasons, the row that says the set
 /// matches nothing).
@@ -813,6 +843,8 @@ pub(crate) struct ViewCache {
     pub key: Option<ViewKey>,
     pub views: Option<Arc<Vec<sets::SetView>>>,
     active: Option<Arc<ResolvedSelection>>,
+    /// The texture [`AppModel::owner_index`] was last asked for that is not the selection, and its answer.
+    owner: Option<(String, Option<usize>)>,
     root_inputs: Option<RootInputs>,
     /// Note HF1: the set keys whose files are all in no set.
     pub no_set_sets: Option<Arc<std::collections::HashSet<String>>>,
@@ -824,8 +856,8 @@ pub(crate) struct ViewCache {
     pub problems: Option<(ProblemsKey, Arc<Vec<bottom::Problem>>)>,
     /// Note RG7: `AppModel::slot_link_rows` of one set (by id) and game slot, and what else than the view key they read.
     slot_link_rows: Option<(String, u8, bulk::LinkRowsKey, Arc<bulk::LinkRows>)>,
-    /// Note RG6: `slot_paths::path_hints`, under the same key.
-    path_hints: Option<(ProblemsKey, Arc<slot_paths::PathHints>)>,
+    /// Note RG6: `slot_paths::path_hints` and what they look for, under the same key.
+    path_hints: Option<(ProblemsKey, slot_paths::Built)>,
     /// Review E2: `bottom::cached_tab_counts`, keyed on the `problems` build it counted (held, so its address is never
     /// reused) and the hidden kinds.
     pub tab_counts: Option<(
@@ -1199,11 +1231,6 @@ pub struct AppModel {
     /// Trace-debug wave 2 #6: a Meshes scan is running, or the last one was cancelled or failed, so the store has every
     /// origin disabled and reads empty; the mesh evidence and "Used by meshes" keep what they have. Set by the app.
     pub scan_store_unsettled: bool,
-    /// Note RG6: the scan database this session's last scan filled with every mod and archive read. The database itself
-    /// has no record of what a scan could not open, so one from before this session is never here.
-    /// shortcut: a scan another program makes into the same database meanwhile is not seen; keep the coverage in the
-    /// database when the NIF team adds it there.
-    whole_scan: Option<PathBuf>,
     /// What `scan_store_unsettled` was when the running scan started (Note CW2: an error raised before `begin_scan` restores it).
     unsettled_before_scan: bool,
     /// Note FC13: a Meshes scan is running now, between `scan_started` and `scan_finished`; with
@@ -1211,6 +1238,7 @@ pub struct AppModel {
     pub scan_running: bool,
     /// `scan_db`'s stamp, taken once per frame in `poll` (REPORT #9: `view_key` does not stat it per call).
     scan_stamp: cs_pbr::Stamp,
+    scans_finished: u64,
     /// The last scan-database read error logged (audit GM-5: each distinct error once).
     scan_db_error: Option<String>,
     /// S-shader-10: `shader::mesh_key` → what the scanned meshes report; sent as `BatchRequest::mesh_shaders`.
@@ -1332,8 +1360,15 @@ pub struct AppModel {
     whole_views: std::cell::RefCell<ViewCache>,
     /// Ruling 3b-F24: the From another set rows' settled check (`settled_wait`) and the key it was computed under.
     pick_cache: std::cell::RefCell<Option<(PickKey, Option<&'static str>)>>,
-    /// Note RG6: `slot_paths::mod_folders`.
-    export_mods: std::cell::RefCell<Option<slot_paths::ModFolders>>,
+    /// Note RL5: what is on disk at the slot paths no output is written to.
+    slot_look: slot_paths::SlotLook,
+    /// Note RL11: `deliver_queued` waits for `slot_look` (`deliver_looked`).
+    delivery_due: bool,
+    /// Since when the export that waits for it does, and whether the user was told (`tell_look_wait`).
+    look_wait: Option<(Instant, bool)>,
+    /// Tests: a look that has started gives no answer while this is on.
+    #[cfg(feature = "test-hooks")]
+    pub hold_slot_look: bool,
     retype_cache: std::cell::RefCell<Option<format_rule::TableAnswer>>,
     own_cache: std::cell::RefCell<file_tables::OwnCache>,
     /// K3: `review_json` for a view key, and when it was read; cleared with `review`.
@@ -1502,7 +1537,14 @@ pub struct AppModel {
     pub last_recipe: rename::Recipe,
     /// The Copy JSON settings clipboard (SM-R1): kept across opening another project, never saved.
     pub json_clip: Option<set_json_copy::JsonClip>,
+    /// The texture whose picture the centre shows. Never saved; it follows the selection (`follow_preview`).
     pub expanded: Option<String>,
+    pub(crate) before_click: Option<bulk::BeforeClick>,
+    /// Where `multi_in_effect` last found the active entry in `multi.keys`.
+    multi_active_at: std::cell::Cell<usize>,
+    /// Note RA3: the picture picked on the selected set's card: the texture whose settings the 3D view's settings window
+    /// shows above the set's. Never saved. Every other selection clears it, as does its picture leaving the card.
+    pub card_item: Option<String>,
     /// The slot each set's Match menu shows, by set id. Never saved: a slot the user chose is in
     /// `GuiSettings::match_slots` too (Note FC12).
     pub match_menu: BTreeMap<String, u8>,
@@ -1545,7 +1587,7 @@ pub struct AppModel {
     /// (AG128).
     pub stats: std::cell::RefCell<shell::StatCache>,
     /// Note FC8: clicks and keys that waited one frame for a focused text field to commit (`ui::after_commit`); run
-    /// first thing next frame, by `ui::actions::keys`.
+    /// first thing next frame, by `ui::run_deferred`.
     pub after_commit: Vec<AfterCommit>,
     /// Note NF4: the follow-ups queued for the settled plan, each with the history merge key of the step that queued it
     /// (`history::Follow`): a Format reset over an own BC1/BC3 weights pick, a preset switch's pins (Note NC5). The
@@ -1578,6 +1620,8 @@ pub struct AppModel {
     pub choose_preset: Option<u64>,
     /// Note RH2: the palette asked for the header's MO2… menu, at this `Context::cumulative_pass_nr`.
     pub open_mo2: Option<u64>,
+    /// Note RJ15: F2 asked for the Rename dialog of the set with this id; the next frame opens it.
+    pub rename_set: Option<String>,
     /// The most recent automatic recording, shown under Notes.
     pub(crate) auto_note: Option<auto_record::AutoNote>,
     /// Fuzz-8: the settled plan after an open clears a `skin_albedo` recorded only because of a fuzz map. On by
@@ -1829,10 +1873,10 @@ impl AppModel {
             scan_db: None,
             shader_cache: None,
             scan_store_unsettled: false,
-            whole_scan: None,
             unsettled_before_scan: false,
             scan_running: false,
             scan_stamp: None,
+            scans_finished: 0,
             scan_db_error: None,
             mesh_votes: Default::default(),
             mesh_alpha: Default::default(),
@@ -1888,7 +1932,11 @@ impl AppModel {
             views: Default::default(),
             whole_views: Default::default(),
             pick_cache: Default::default(),
-            export_mods: Default::default(),
+            slot_look: Default::default(),
+            delivery_due: false,
+            look_wait: None,
+            #[cfg(feature = "test-hooks")]
+            hold_slot_look: false,
             retype_cache: Default::default(),
             own_cache: Default::default(),
             review_json_cache: Default::default(),
@@ -1995,6 +2043,9 @@ impl AppModel {
             last_recipe: Default::default(),
             json_clip: None,
             expanded: None,
+            before_click: None,
+            multi_active_at: Default::default(),
+            card_item: None,
             match_menu: Default::default(),
             pending_diffuse: Default::default(),
             all_slots: Default::default(),
@@ -2064,6 +2115,7 @@ impl AppModel {
             nif_tab_request: None,
             choose_preset: None,
             open_mo2: None,
+            rename_set: None,
             auto_note: None,
             switch_fuzz_on_open: true,
             fuzz_switch: None,
@@ -2263,6 +2315,7 @@ impl AppModel {
         self.reset_multi();
         self.bulk = Default::default();
         self.expanded = None;
+        self.card_item = None;
         self.match_menu.clear();
         self.pending_diffuse.clear();
         self.set_moves.clear();
@@ -2467,7 +2520,8 @@ impl AppModel {
         req.project_skips = project.skipped().to_vec();
         req.user_config.clone_from(&self.user_config);
         req.user_presets.clone_from(&self.user_presets);
-        let (edits, paths) = sets::plan_outputs(self, &sets::views(self), game);
+        let own = Some(&mut req.prefixed_outputs);
+        let (edits, paths) = sets::plan_outputs(self, &sets::views(self), game, own);
         req.set_edits = edits;
         req.output_paths = paths;
         req.shared_roughness_groups = sets::shared_roughness(self);
@@ -2574,6 +2628,7 @@ impl AppModel {
             !completed
         };
         if completed {
+            self.scans_finished += 1;
             self.refresh_mesh_votes(false);
             self.refresh_known_paths();
             self.refresh_target_mod();
@@ -2587,18 +2642,7 @@ impl AppModel {
 
     /// `scan_finished` for the Meshes view's scan that just ended.
     pub fn mesh_scan_finished(&mut self, scan: &meshes::MeshesModel) {
-        // A scan that never touched the store leaves the one before it standing.
-        if !scan.store_untouched {
-            let report = scan.report.as_ref().filter(|_| scan.scan_completed);
-            let whole = report.is_some_and(slot_paths::read_everything);
-            self.whole_scan = scan.store_path.clone().filter(|_| whole);
-        }
         self.scan_finished(scan.scan_completed, scan.store_untouched);
-    }
-
-    /// Note RG6: whether a scan of this session read every mod and archive into the scan database in use.
-    fn scan_read_all(&self) -> bool {
-        self.whole_scan.is_some() && self.whole_scan == self.scan_db
     }
 
     /// The mesh keys `refresh_mesh_votes` reads: each colour member's (by `shader::colour_mesh_key`); while a tick
@@ -2717,6 +2761,10 @@ impl AppModel {
         if !self.full_plan_pending() && !self.plan_failed {
             self.expand_scope_hosts();
         }
+        if self.export_queued() && !self.full_plan_pending() && self.queued_looks() {
+            self.delivery_due = true;
+            return;
+        }
         let (clicked, continued) = (
             std::mem::take(&mut self.export_after_plan),
             self.continue_after_plan.take(),
@@ -2740,6 +2788,56 @@ impl AppModel {
         if !self.full_plan_pending() {
             self.settle_queued();
         }
+    }
+
+    /// Note RL11: the export that waits needs an answer about a slot path of its own sets that the look on disk has not
+    /// given yet. An open dialog drops the export at once, whatever it needs.
+    fn queued_looks(&self) -> bool {
+        self.dialog.is_none() && slot_paths::answers_due(self, self.queued_scope().as_ref())
+    }
+
+    /// The sets of the export that waits.
+    fn queued_scope(&self) -> Option<export_scope::ExportScope> {
+        match &self.queued_intent {
+            Some(i) => i.scope.as_ref().map(|s| self.hosted(s)),
+            None => self.export_scope().cloned(),
+        }
+    }
+
+    /// Note RL11: `deliver_queued` for what waited for the look on disk, once it has answered.
+    fn deliver_looked(&mut self) -> bool {
+        let due = self.delivery_due && !self.full_plan_pending() && self.export.running.is_none();
+        let waits = || match self.export_queued() {
+            true => self.queued_looks(),
+            false => slot_paths::answers_due(self, None),
+        };
+        if !due {
+            return false;
+        }
+        if waits() {
+            return self.tell_look_wait();
+        }
+        (self.delivery_due, self.look_wait) = (false, None);
+        self.deliver_queued();
+        true
+    }
+
+    /// Note RL11: one message for each Export click that waits long enough to look like nothing happened.
+    fn tell_look_wait(&mut self) -> bool {
+        const SILENT: Duration = Duration::from_millis(500);
+        if !self.export_queued() {
+            self.look_wait = None;
+            return false;
+        }
+        let (since, told) = self.look_wait.get_or_insert((Instant::now(), false));
+        if *told || since.elapsed() < SILENT {
+            return false;
+        }
+        *told = true;
+        let what = slot_paths::looked_for(self, self.queued_scope().as_ref());
+        let text = format!("Looking for {what} first; the export goes on after that");
+        self.messages.notify(messages::Severity::Info, text);
+        true
     }
 
     /// Plan again on a worker; a newer plan supersedes (cancels) an older one. Sends no partial plan.
@@ -2792,6 +2890,7 @@ impl AppModel {
         let inputs = Some(EngineInputs {
             set_edits: req.set_edits.clone(),
             output_paths: req.output_paths.clone(),
+            prefixed_outputs: req.prefixed_outputs.clone(),
             shared_roughness: req.shared_roughness_groups.clone(),
             borrowed_normal: req.borrowed_normal.clone(),
             borrowed_normal_input: req.borrowed_normal_input.clone(),
@@ -3069,6 +3168,7 @@ impl AppModel {
             || !self.currency.workers.is_empty()
             || self.currency.pending.is_some()
             || self.old_names_looking()
+            || self.slot_look.out()
     }
 
     /// The work `busy()` and `edit_busy()` share besides the plan: an export, an Overwrite the next poll starts (Note
@@ -3152,7 +3252,7 @@ impl AppModel {
             self.open_review();
             changed = true;
         }
-        self.scan_stamp = cs_pbr::stamp(self.scan_db.as_deref());
+        self.scan_stamp = cs_pbr::stamp(self.scan_db.as_deref(), self.scans_finished);
         self.cs_pbr.new_frame();
         for d in self.picker.take() {
             changed = true;
@@ -3191,6 +3291,8 @@ impl AppModel {
         // Last, so a plan that landed above is checked in this poll (K1).
         changed |= self.refresh_checks();
         changed |= self.poll_old_names();
+        changed |= self.poll_slot_look();
+        changed |= self.deliver_looked();
         changed
     }
 
@@ -3756,6 +3858,14 @@ impl AppModel {
         if let Some(why) = void {
             return self.drop_queued_overwrite(why);
         }
+        // Note RL11: its own export's end asked for a new look. A plan in flight drops it below, as before.
+        if !self.full_plan_pending() {
+            let scope = (self.export.queued.as_ref()).and_then(|i| i.scope.as_ref());
+            let scope = scope.map(|s| self.hosted(s));
+            if slot_paths::answers_due(self, scope.as_ref()) {
+                return;
+            }
+        }
         let Some(mut intent) = self.export.queued.take() else {
             return;
         };
@@ -3933,6 +4043,7 @@ impl AppModel {
         self.export_click_ends_overwrite();
         self.export_after_plan = false;
         self.continue_after_plan = None;
+        self.look_wait = None;
     }
 
     /// Note LY: the overwrite Review's preview shows: the one Review holds, or the one its pressed Export carries
@@ -4138,9 +4249,11 @@ impl AppModel {
         // Ruling 3c-25: what the click is is decided here, never inferred from the scope when a plan lands. Only a
         // whole-project click may wait for a write; a scoped one opens its scoped Review instead.
         let whole = self.export_scope().is_none();
-        if self.full_plan_pending() {
+        let looks = !self.full_plan_pending() && self.queued_looks();
+        if looks || self.full_plan_pending() {
             if whole && self.settled_writes_now {
                 self.arm();
+                self.delivery_due = looks;
             } else {
                 self.open_review();
             }
@@ -4258,6 +4371,11 @@ impl AppModel {
     /// E3: the answer of the last settled plan, kept while a plan is pending so the header label never flips
     /// under the user's eyes. Written together: the label's count belongs to the answer.
     fn hold_settled(&mut self) {
+        // Note RL11: with an answer still out this would hold "no"; `deliver_looked` comes back for it.
+        if slot_paths::answers_due(self, None) {
+            self.delivery_due = true;
+            return;
+        }
         // The count is read only when the label can use it (a write-now answer): the default, opted-in-never project
         // pays nothing per plan.
         // Whole-project, whatever scope an open Review has (ruling 3c-14: the header's answer is never a scope's).
@@ -4320,6 +4438,12 @@ impl AppModel {
             return;
         }
         self.expand_scope_hosts();
+        if slot_paths::answers_due(self, self.export_scope()) {
+            self.export_after_plan = true;
+            self.queued_intent = intent;
+            self.delivery_due = true;
+            return;
+        }
         self.export_checks_with(intent);
     }
 
@@ -4374,8 +4498,8 @@ impl AppModel {
         false
     }
 
-    /// The export checks, then the export itself. C2: a clean project exports without Review; blocks, `export_asks`
-    /// pitfalls or undecided textures open Review instead (R1).
+    /// The export checks, then the export itself. C2: a clean project exports without Review; blocks, an open slot
+    /// path question or undecided textures open Review instead (R1).
     /// Note LY: an overwrite intent goes to Review or to the export's start; a stop drops it.
     fn export_checks_with(&mut self, intent: Option<ExportIntent>) {
         // Error dialog, or blocks: Review.
@@ -4390,6 +4514,9 @@ impl AppModel {
             || self.undecided() > 0
             || self.also_runs()
             || self.export_folder_chosen().is_none()
+            || self
+                .slot_paths_wait(self.export_scope(), || bottom::flagged(self).questions)
+                .is_some()
         {
             self.open_review_with(intent);
             return;
@@ -5442,8 +5569,7 @@ impl AppModel {
         }
     }
 
-    /// Select the texture whose output is `job_key`; a large preview of another texture closes (`select_clicked`).
-    /// False when no item has that output.
+    /// Select the texture whose output is `job_key`. False when no item has that output.
     pub fn select_job(&mut self, job_key: &str) -> bool {
         let Some(k) = self
             .items
@@ -5453,7 +5579,7 @@ impl AppModel {
         else {
             return false;
         };
-        self.select_clicked(&k);
+        self.select_item(&k);
         true
     }
 
@@ -5561,6 +5687,7 @@ impl AppModel {
             }
             _ => {}
         }
+        self.check_card_item();
         if let Some(k) = self.expanded.clone() {
             if self.item(&k).is_none() {
                 self.expanded = None;
@@ -5671,6 +5798,14 @@ impl AppModel {
             self.status_line.push_str(" · planning…");
         }
         self.prune_selection();
+        self.check_card_item();
+        if self
+            .expanded
+            .as_deref()
+            .is_some_and(|k| self.item(k).is_none())
+        {
+            self.close_picture();
+        }
         if expanded_in_scope {
             self.preview_after_plan();
         }
@@ -6185,6 +6320,7 @@ impl AppModel {
             self.panel_forced = ForcedOpen::default();
         }
         self.selection = next;
+        self.card_item = None;
         self.reset_multi();
         self.bulk = Default::default();
         // Note FB7: also a click on the texture already selected brings it to the front of the centre.
@@ -6194,22 +6330,8 @@ impl AppModel {
         self.nav.reveal_field = None;
     }
 
-    /// A click-through to a texture (Files list, Problems, Review's name link): the centre draws the expanded texture
-    /// first, so the preview of another texture closes (Note IN12). Restores and walks keep `select_item`.
-    pub fn select_clicked(&mut self, key: &str) {
-        self.close_other_preview(key);
-        self.select_item(key);
-    }
-
-    /// Close the large preview unless it shows `key`.
-    pub fn close_other_preview(&mut self, key: &str) {
-        if self.expanded.as_deref().is_some_and(|e| e != key) {
-            self.collapse();
-        }
-    }
-
     /// Go to on a Problems row (after `select_item(key)`): ask the centre to focus `field`, and force its group open
-    /// (`panel_forced` rule 3). The latch's `seen` is set whenever it is rewritten, or `observe_panel_selection` would
+    /// (`panel_forced` rule 3). Preview goes off: the settings beside a picture don't hold every field (Note RA9). The latch's `seen` is set whenever it is rewritten, or `observe_panel_selection` would
     /// take the write for a new selection and reset it.
     pub fn go_to_field(&mut self, key: &str, field: &'static str, pass: u64) {
         // Note NF4: a weighting row stands for both; the texture's format says which one the panel shows.
@@ -6217,6 +6339,7 @@ impl AppModel {
             Some(j) if fields::is_weighting(field) => fields::weighting_row(&j.profile),
             _ => field,
         };
+        self.set_preview_on(false);
         self.nav.reveal_field = Some(nav::RevealField {
             item: key.to_string(),
             field,
@@ -6253,7 +6376,7 @@ impl AppModel {
 
     pub fn go_to_target(&mut self, target: SetTarget, slot: Option<nav::SlotTarget>) {
         if self.expanded.is_some() {
-            self.collapse();
+            self.close_picture();
         }
         self.nav.reveal_field = None;
         self.nav.reveal_slot = slot.map(|slot| nav::RevealSlot {
@@ -6261,28 +6384,120 @@ impl AppModel {
             target: slot,
         });
         self.selection = target.selection();
+        self.card_item = None;
         self.reset_multi();
         self.bulk = Default::default();
         self.centre_tab = CentreTab::Selection;
         self.reveal_centre = true;
     }
 
-    /// Open the large preview of `key`, which selects it. Two or more selected entries stay selected instead, for
-    /// `collapse` to come back to (Note RH5).
+    /// Note RA3: a click on the picture of `item` on the card of `target`, which shows on its mesh: that set stays or
+    /// becomes the selection, and the settings window opens with the texture's own settings.
+    pub fn pick_card_picture(&mut self, target: SetTarget, item: &str) {
+        self.go_to_target(target, None);
+        self.card_item = Some(item.to_string());
+        if !self.settings.set_settings_open {
+            self.settings.set_settings_open = true;
+            self.save_settings();
+        }
+    }
+
+    /// Drops `card_item` when the selected set's card has that picture no more, or the plan has no such texture.
+    pub(crate) fn check_card_item(&mut self) {
+        let Some(k) = &self.card_item else { return };
+        let active = self.resolved_selection();
+        if self.item(k).is_none() || !active.view().is_some_and(|v| sets::card_shows(v, k)) {
+            self.card_item = None;
+        }
+    }
+
+    /// The Preview button's state (Note RA7), saved when it changes. The picture follows at `follow_preview`.
+    pub fn set_preview_on(&mut self, on: bool) {
+        if self.settings.set_view_3d != on {
+            self.settings.set_view_3d = on;
+            self.save_settings();
+        }
+    }
+
+    /// A press of the Preview button, and its command, decided now and run when it may act (Note RA12): a picture over
+    /// several selected entries only closes, whatever a plan does to that selection meanwhile; else Preview turns on or
+    /// off.
+    pub fn preview_toggle(&self) -> impl FnOnce(&mut AppModel) + use<> {
+        let look = self.expanded.clone().filter(|_| self.in_bulk());
+        let on = self.settings.set_view_3d || self.expanded.is_some();
+        move |m| match look {
+            Some(k) if m.expanded.as_ref() == Some(&k) => m.close_picture(),
+            Some(_) => {}
+            None => {
+                m.set_preview_on(!on);
+                if on {
+                    m.close_picture();
+                }
+            }
+        }
+    }
+
+    /// The user opens the picture of `key`: it is selected and Preview goes on. Two or more selected entries stay
+    /// selected instead and Preview stays as it is: a look, for `collapse` to come back from (Note RH5). A key can wait a
+    /// frame (Note FC8), so a texture that is in the plan no more changes nothing.
     pub fn expand(&mut self, key: &str) {
+        if self.item(key).is_none() {
+            return;
+        }
         if self.in_bulk() {
             self.centre_tab = CentreTab::Selection;
         } else {
             self.select_item(key);
+            self.set_preview_on(true);
         }
-        self.expanded = Some(key.to_string());
-        self.view.mip = 0;
-        self.preview_open(key);
+        // An open picture keeps its mip, zoom, face and encode.
+        if self.expanded.as_deref() != Some(key) {
+            self.open_picture(key.to_string());
+        }
     }
 
+    /// The user turns Preview off; a look over several selected entries only ends (Note RH5).
     pub fn collapse(&mut self) {
+        if !self.in_bulk() {
+            self.set_preview_on(false);
+        }
+        self.close_picture();
+    }
+
+    fn open_picture(&mut self, key: String) {
+        self.view.mip = 0;
+        // Before `preview_open`: the reads it starts look the texture up there.
+        self.expanded = Some(key.clone());
+        self.preview_open(&key);
+    }
+
+    /// Closes the picture; Preview stays as it is.
+    pub(crate) fn close_picture(&mut self) {
         self.expanded = None;
         self.preview_close();
+    }
+
+    /// Note RA7: the picture is the selected texture's while Preview is on, else none. Over several selected entries a
+    /// picture is a look the user asked for, and stays; a click on its tile, which ends that selection, leaves it until
+    /// no second click can follow. Runs three times a frame: it allocates only when the picture changes.
+    pub fn follow_preview(&mut self) {
+        let want = match &self.selection {
+            Selection::Item(k) if self.settings.set_view_3d && self.root.is_some() => {
+                Some(k.as_str())
+            }
+            _ => None,
+        };
+        if want == self.expanded.as_deref()
+            || self.in_bulk()
+            || want.is_none() && self.click_holds_the_picture()
+        {
+            return;
+        }
+        match want.filter(|k| self.item(k).is_some()).map(str::to_string) {
+            Some(k) => self.open_picture(k),
+            None if self.expanded.is_some() => self.close_picture(),
+            None => {}
+        }
     }
 
     fn snapshot_of(
@@ -6479,6 +6694,7 @@ impl AppModel {
             follow,
             auto_fixed: Vec::new(),
             set_moves: Vec::new(),
+            id: 0,
         });
         self.auto_replans = 0;
         self.doc_edits += 1;
@@ -7020,6 +7236,7 @@ impl AppModel {
                 .take_if(|n| n.lines.iter().any(|l| l.starts_with(&line)));
         }
         self.apply_snapshot(&c, false);
+        self.messages.delete_undone(c.id);
         self.history
             .follow_held
             .extend(c.auto_fixed.iter().cloned());
@@ -9282,7 +9499,7 @@ mod tests {
         std::fs::write(&db, "not a database").unwrap();
         let mut m = bare_model();
         m.scan_db = Some(db.clone());
-        m.scan_stamp = cs_pbr::stamp(Some(&db));
+        m.scan_stamp = cs_pbr::stamp(Some(&db), 0);
         m.refresh_mesh_votes(false);
         assert!(m.plan_wait(), "a scan-finished read greys");
         let read = m.votes_gen;
@@ -9303,7 +9520,7 @@ mod tests {
         m.export_after_plan = false;
         m.dialog = None;
         std::fs::write(&db, "another database, longer").unwrap();
-        m.scan_stamp = cs_pbr::stamp(Some(&db));
+        m.scan_stamp = cs_pbr::stamp(Some(&db), 0);
         m.refresh_mesh_votes(true);
         assert!(m.plan_wait(), "a changed stamp must grey");
     }
