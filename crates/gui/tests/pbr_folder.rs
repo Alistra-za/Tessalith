@@ -705,7 +705,8 @@ fn a_plain_diffuse_in_a_pbr_pick_keeps_its_place() {
 fn an_output_name_of_a_grass_texture_leaves_the_shader_alone() {
     const TILE: &str = "textures/plants/tile";
     let d = tempfile::tempdir().unwrap();
-    let mut m = cape_project(d.path(), &[(TILE, &["", "_n"], "")]);
+    let parts = &["", "_n", "_roughness", "_ao"];
+    let mut m = cape_project(d.path(), &[(TILE, parts, "")]);
     m.decide(&format!("{TILE}.png"), Answer::Subtype(Subtype::Diffuse));
     m.set_shader(TILE, None);
     let scan = |m: &mut AppModel, grass: &str| {
@@ -717,17 +718,24 @@ fn an_output_name_of_a_grass_texture_leaves_the_shader_alone() {
     };
     scan(&mut m, "textures/plants/tile.dds");
     assert!(!view(&m, TILE).json, "premise: grass by its own name");
-    scan(&mut m, "textures/plants/fern.dds");
-    let v = view(&m, TILE);
-    assert!(v.json && !v.pbr, "premise: Auto makes it PBR");
-    m.set_output_name(TILE, Some("fern")).unwrap();
-    settle(&mut m);
-    let want = ["textures/pbr/plants/fern_n.dds", "textures/plants/tile.dds"];
-    for _ in 0..3 {
-        assert_eq!(planned(&m, TILE), want);
-        assert!(view(&m, TILE).json);
-        m.replan();
+    let want = [
+        "textures/pbr/plants/fern_n.dds",
+        "textures/pbr/plants/fern_rmaos.dds",
+        "textures/plants/tile.dds",
+    ];
+    for grass in ["fern", "fern_n", "fern_rmaos"] {
+        m.set_output_name(TILE, None).unwrap();
+        scan(&mut m, &format!("textures/plants/{grass}.dds"));
+        let v = view(&m, TILE);
+        assert!(v.json && !v.pbr, "premise: Auto makes it PBR");
+        m.set_output_name(TILE, Some("fern")).unwrap();
         settle(&mut m);
+        for _ in 0..3 {
+            assert_eq!(planned(&m, TILE), want, "{grass}");
+            assert!(view(&m, TILE).json, "{grass}");
+            m.replan();
+            settle(&mut m);
+        }
     }
     export(&mut m);
 }

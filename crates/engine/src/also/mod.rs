@@ -1290,6 +1290,7 @@ fn run_phases(
             r.set_export(folders[i].clone());
             r.skip_root = Some(spec.location.clone());
             for (key, path) in &spec.pbr_only {
+                r.prefixed_outputs.remove(key);
                 match path {
                     Some(p) => r.output_paths.insert(key.clone(), p.clone()),
                     None => r.output_paths.remove(key),

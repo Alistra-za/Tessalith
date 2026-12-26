@@ -2650,7 +2650,7 @@ pub(super) fn recipe_suffix(i: &TextureItem) -> Option<String> {
 
 /// The engine inputs of the current documents and plan (spec §2.1, DECISIONS P1–P2).
 pub fn engine_inputs(m: &AppModel) -> (Vec<SetEdit>, BTreeMap<OutputKey, PathBuf>) {
-    plan_outputs(m, &views(m), None)
+    plan_outputs(m, &views(m), None, None)
 }
 
 /// Membership edits in the order the engine applies them.
@@ -2697,11 +2697,13 @@ pub(super) fn membership_edits(doc: Option<&SetsDoc>) -> Vec<SetEdit> {
     edits
 }
 
-/// When submitting a plan, retain the game paths of the mappings and prefixes that win collision checks.
+/// When submitting a plan, retain the game paths of the mappings and prefixes that win collision checks. `prefixed` gets
+/// the outputs the prefix of a set without a PBR albedo names (`BatchRequest::prefixed_outputs`).
 pub(super) fn plan_outputs(
     m: &AppModel,
     views: &[SetView],
     mut game_paths: Option<&mut BTreeMap<OutputKey, PathBuf>>,
+    mut prefixed: Option<&mut BTreeSet<OutputKey>>,
 ) -> (Vec<SetEdit>, BTreeMap<OutputKey, PathBuf>) {
     #[cfg(feature = "test-hooks")]
     ENGINE_INPUT_BUILDS.with(|c| c.set(c.get() + 1));
@@ -2748,6 +2750,10 @@ pub(super) fn plan_outputs(
         // Note HQ6: explicit paths are under the export folder, job keys under the plan's output root.
         .map(|it| super::export_key_in(&prefix, &it.job_key))
         .collect();
+    let no_albedo: HashSet<&str> = match prefixed {
+        Some(_) => views.iter().filter(|v| !v.pbr).map(|v| &*v.id).collect(),
+        None => HashSet::new(),
+    };
     let mut seen = BTreeSet::new();
     let named = named.into_iter().map(|(k, rel)| (String::new(), k, rel));
     for (owner, key, rel) in named.chain(candidates) {
@@ -2768,6 +2774,12 @@ pub(super) fn plan_outputs(
             if !owner.is_empty() {
                 if let Some(game) = game_paths.as_deref_mut() {
                     game.insert(key.clone(), rel.clone());
+                }
+                if let Some(own) = prefixed
+                    .as_deref_mut()
+                    .filter(|_| no_albedo.contains(&*owner))
+                {
+                    own.insert(key.clone());
                 }
             }
             paths.insert(key, rel);

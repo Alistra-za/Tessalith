@@ -1,7 +1,7 @@
 //! M6 Track A (spec 2026-10-11-sdc-m6-shader-modes-design.md, DECISIONS Note S): the per-set shader table as data, auto-pick, member defaults and the extra/missing map check. The CLI and GUI read it; neither duplicates it.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use schemars::JsonSchema;
@@ -819,7 +819,7 @@ impl<'a> JobIndex<'a> {
 /// `mesh` the scanned votes keyed by `mesh_key`, `gras` the GRAS slot-0 diffuses (`grass::path_key` keys), `cs_txst` whether the set has a texture-set block.
 #[allow(
     clippy::too_many_arguments,
-    reason = "one set's plan-time pick inputs, each from a different owner: the resolve context, the set and its files, the pass-1 job index, the explicit shader, and the request's mesh and GRAS tables plus the texture-set flag"
+    reason = "one set's plan-time pick inputs, each from a different owner: the resolve context, the set and its files, the pass-1 job index, the explicit shader, and the request's mesh and GRAS tables with the names GRAS is asked by plus the texture-set flag"
 )]
 pub fn pick_for_set(
     ctx: &crate::policy::ResolveCtx,
@@ -829,6 +829,7 @@ pub fn pick_for_set(
     explicit: Option<Shader>,
     mesh: &BTreeMap<String, Vec<Shader>>,
     gras: &BTreeSet<String>,
+    own_names: &BTreeMap<PathBuf, PathBuf>,
     cs_txst: bool,
 ) -> ShaderPick {
     let first = set.members.first().map(|&i| &files[i]);
@@ -884,10 +885,11 @@ pub fn pick_for_set(
         }),
         gras: set.members.iter().any(|&m| {
             let f = &files[m];
-            let output = jobs
-                .by_input(&f.path)
-                .next()
-                .map_or(f.output.as_path(), |j| j.output.as_path());
+            // Note RL9: a file moved because its set is a PBR set is looked up as the meshes name it, or the move could
+            // make the set PBR grass, which takes the move away.
+            let named = own_names.get(&f.path).map(PathBuf::as_path);
+            let output = named.or_else(|| Some(jobs.by_input(&f.path).next()?.output.as_path()));
+            let output = output.unwrap_or(&f.output);
             gras.contains(&gras_key(&f.game_path, output))
         }),
         cs_txst,

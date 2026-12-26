@@ -708,6 +708,7 @@ pub enum Answer {
 struct EngineInputs {
     set_edits: Vec<engine::sets::SetEdit>,
     output_paths: std::collections::BTreeMap<engine::sets::OutputKey, PathBuf>,
+    prefixed_outputs: std::collections::BTreeSet<engine::sets::OutputKey>,
     shared_roughness: Vec<engine::api::SharedRoughness>,
     borrowed_normal: std::collections::BTreeMap<String, String>,
     // Note NP3: a plan that changes a type can move the borrow to another file, and the settled plan must block that
@@ -725,11 +726,14 @@ struct EngineInputs {
 
 impl EngineInputs {
     fn of(m: &AppModel) -> Self {
-        let (set_edits, output_paths) = sets::engine_inputs(m);
+        let mut prefixed_outputs = Default::default();
+        let own = Some(&mut prefixed_outputs);
+        let (set_edits, output_paths) = sets::plan_outputs(m, &sets::views(m), None, own);
         let (borrowed_normal, borrowed_normal_input) = sets::borrowed_normals(m);
         EngineInputs {
             set_edits,
             output_paths,
+            prefixed_outputs,
             shared_roughness: sets::shared_roughness(m),
             borrowed_normal,
             borrowed_normal_input,
@@ -2410,7 +2414,8 @@ impl AppModel {
         req.project_skips = project.skipped().to_vec();
         req.user_config.clone_from(&self.user_config);
         req.user_presets.clone_from(&self.user_presets);
-        let (edits, paths) = sets::plan_outputs(self, &sets::views(self), game);
+        let own = Some(&mut req.prefixed_outputs);
+        let (edits, paths) = sets::plan_outputs(self, &sets::views(self), game, own);
         req.set_edits = edits;
         req.output_paths = paths;
         req.shared_roughness_groups = sets::shared_roughness(self);
@@ -2754,6 +2759,7 @@ impl AppModel {
         let inputs = Some(EngineInputs {
             set_edits: req.set_edits.clone(),
             output_paths: req.output_paths.clone(),
+            prefixed_outputs: req.prefixed_outputs.clone(),
             shared_roughness: req.shared_roughness_groups.clone(),
             borrowed_normal: req.borrowed_normal.clone(),
             borrowed_normal_input: req.borrowed_normal_input.clone(),

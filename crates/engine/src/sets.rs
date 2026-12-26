@@ -286,23 +286,30 @@ fn stays_under(rel: &Path) -> bool {
 
 /// Give each file named by an `OutputKey::File` (`one_file`) the output `output_root/<path>`. Keys that match no file are
 /// ignored (the GUI computes them from the previous plan; a vanished file is reported by its set edit, if any), and
-/// so are paths that would leave the output root (absolute, or with `..`).
+/// so are paths that would leave the output root (absolute, or with `..`). Returns the output each file of `prefixed` had
+/// before, by its input path (Note RL9).
 pub fn apply_output_paths(
     files: &mut [InputFile],
     root: Option<&Path>,
     output_root: &Path,
     paths: &BTreeMap<OutputKey, PathBuf>,
-) {
+    prefixed: &BTreeSet<OutputKey>,
+) -> BTreeMap<PathBuf, PathBuf> {
+    let mut before = BTreeMap::new();
     let Some(root) = root.filter(|_| !paths.is_empty()) else {
-        return;
+        return before;
     };
     let index = KeyIndex::new(root, files);
     for (k, rel) in paths.iter().filter(|(_, rel)| stays_under(rel)) {
         let OutputKey::File(key) = k else { continue };
         for &i in one_file(root, files, index.hits(key), key) {
-            files[i].output = output_root.join(rel);
+            let from = std::mem::replace(&mut files[i].output, output_root.join(rel));
+            if prefixed.contains(k) {
+                before.insert(files[i].path.clone(), from);
+            }
         }
     }
+    before
 }
 
 /// The file of `hits` whose project-relative path is `key`, else all of them. A key also names a file whose name without
