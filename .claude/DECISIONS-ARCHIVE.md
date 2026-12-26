@@ -13,6 +13,9 @@ Live rulings for Tessalith 2.x. Three files hold the record:
 
 ## Note FM — Tessalith 2.0 (main team, 2026-11-02)
 
+ARCHIVED (wording before the edit; superseded in part by backlog fix T38, 2026-12-26)
+  - **The check follows the pick.** The default `r` and `luma` assume a grey source: `CHAN-NOT-GRAY` means R, G and B differ by more than 4/255 and names the pick ("keeping R"). A `g`, `b` or `a` pick is never the default, so it is the user's data: it is reported only when the picked channel is flat (range within 4/255, one shared constant `analyse::FLAT_CODES` and `is_flat`, used by `policy` and the pack assembly), or for `a` when the source has no alpha channel. When the picked R, G, B or A is flat and another channel varies, the message adds the first varying channel in R, G, B, A order and the setting that picks it. The pack assembly makes the same test per source, on the channel it packed. The analysis cache key already holds `PackJob::gray`, so no cached entry is read under another pick and `ANALYSIS_VERSION` stays 3. The luma helper moved from `pack::assemble` to `image::luma`, so `config` no longer depends on `pack`.
+
 ARCHIVED (wording before the edit; superseded in part by Note RM, 2026-12-26)
   - **Exempt textures.** `mips.levels = "none"` skips `pot_dims` (`resize::pot_exempt`): the texture keeps its size and gets `DIM-NPOT`, now a **Warning**, raised only there. `resize` still shrinks an exempt texture. A cube's source is never resized (`target_dims` returns it unchanged); its default face is `pot_dims((cell, cell))`, at most 4096, so a cell within 5 % of the next power of two now rounds up (a 1500×250 strip, cell 250 → face 256). An explicit `cubemap.face_size` is unchanged.
 

@@ -3947,6 +3947,46 @@ fn chan_not_gray_reads_the_channels_after_the_swizzle() {
     assert!(m.len() == 1 && m[0].contains("G is flat"), "{m:?}");
 }
 
+/// A constant beside moved channels decides by their ranges, also for a source that is grey itself.
+#[test]
+fn chan_not_gray_judges_a_constant_beside_a_channel() {
+    let mut ramp = Rgba32F::new(64, 64, [0.0, 0.0, 0.0, 1.0]);
+    for (i, px) in ramp.px.iter_mut().enumerate() {
+        px[..3].fill((i % 64) as f32 / 63.0);
+    }
+    let mut dark = ramp.clone();
+    for px in &mut dark.px {
+        *px = [px[0] * 3.0 / 255.0, px[0], 0.5, 1.0];
+    }
+    for (what, img, swizzle, grey) in [
+        ("a grey ramp", &ramp, "rgb1", true),
+        ("a grey ramp", &ramp, "grb1", true),
+        ("a grey ramp", &ramp, "0gg1", false),
+        ("a grey ramp", &ramp, "rr11", false),
+        ("a grey ramp without alpha", &ramp, "rga1", false),
+        ("a dark R", &dark, "0rr1", true),
+        ("a dark R", &dark, "0r01", true),
+        ("a dark R", &dark, "1rr1", false),
+    ] {
+        let j = run_info(
+            Target::Cs,
+            "textures/a/x_p.png",
+            Some("p"),
+            &["p"],
+            img.clone(),
+            &SourceInfo {
+                has_alpha: false,
+                ..RGBA8
+            },
+            &["subtype=height", &format!("channels.swizzle={swizzle}")],
+            &[],
+        );
+        let notes = j.warnings.iter().filter(|w| w.code == Code::ChanNotGray);
+        let notes: Vec<_> = notes.map(|w| w.message.as_str()).collect();
+        assert_eq!(notes.is_empty(), grey, "{what} {swizzle}: {notes:?}");
+    }
+}
+
 /// Note FM38: rgb8 stores no alpha, so a texture that keeps its alpha cannot be written as one.
 #[test]
 fn rgb8_is_refused_when_alpha_is_kept() {

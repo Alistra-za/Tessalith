@@ -2750,25 +2750,39 @@ fn cube_checks(p: &Profile, add: &mut impl FnMut(Code, String)) {
     }
 }
 
-/// `CHAN-NOT-GRAY`'s text for a grayscale map (Note FM36), or `None` when its pick fits the source. The channels it
-/// judges and names are the ones `channels.swizzle` leaves, which the pick reads. R and luma assume R = G = B, as before. A G, B or A pick is never the default, so it is the user's: it is
-/// named only when that channel is flat (an A pick on a source with no alpha channel reads 255). When the picked
-/// R, G, B or A is flat and another channel varies, the first varying one in R, G, B, A order is suggested.
+/// `CHAN-NOT-GRAY`'s text for a grayscale map (Note FM36), or `None` when its pick fits the source. It judges and names the
+/// channels that `channels.swizzle` leaves, which the pick reads. R and luma assume R = G = B. A G, B or A pick is never
+/// the default, so it is the user's: it is named only when that channel is flat (an A pick on a source with no alpha
+/// channel reads 255). When the picked R, G, B or A is flat and another channel varies, the first varying one in R, G, B, A
+/// order is suggested.
+// shortcut: where a swizzle mixes varying channels (`rgg1`), R, G and B of the source are compared in their place, because
+// the analysis holds no other pair; store the pairs' spreads when its version moves for another reason.
 fn gray_pick_problem(p: &Profile, a: &Analysis, has_alpha: bool) -> Option<String> {
     let pick = p.channels.grayscale_source;
     let has_alpha = has_alpha && crate::ops::reads_source_alpha(p);
     let swizzle = p.channels.swizzle.as_deref().unwrap_or("rgba");
     let letter = |c: usize| swizzle.chars().nth(c);
-    // A missing letter, `0`, `1` and an alpha that isn't read are constant.
-    let flat = |c: usize| match letter(c).and_then(|l| "rgba".find(l)) {
-        None => true,
-        Some(3) if !has_alpha => true,
-        Some(from) => crate::analyse::is_flat(a.channels[from].min, a.channels[from].max),
+    // An alpha that isn't read is 1, and a missing letter 0 (`ops::swizzle`).
+    let range = |c: usize| match letter(c) {
+        Some('a') if has_alpha => (a.channels[3].min, a.channels[3].max),
+        Some('1' | 'a') => (1.0, 1.0),
+        Some(l) => "rgb".find(l).map_or((0.0, 0.0), |from| {
+            let (min, max, _) = colour_lane(p, a, from);
+            (min, max)
+        }),
+        None => (0.0, 0.0),
     };
+    let flat = |c: usize| crate::analyse::is_flat(range(c).0, range(c).1);
     let one = letter(0) == letter(1) && letter(1) == letter(2);
-    let gray = match one {
-        true => !flat(0) || (a.grayscale && matches!(letter(0), Some('r' | 'g' | 'b'))),
-        false => a.grayscale,
+    let lanes = [0, 1, 2].map(range);
+    let colours = (0..3).all(|c| matches!(letter(c), Some('r' | 'g' | 'b')));
+    let gray = if one {
+        !flat(0) || (a.grayscale && colours)
+    } else {
+        let constant = lanes.iter().any(|(min, max)| min == max);
+        let min = lanes.iter().fold(f32::MAX, |min, lane| min.min(lane.0));
+        let max = lanes.iter().fold(f32::MIN, |max, lane| max.max(lane.1));
+        crate::analyse::is_flat(min, max) || (a.grayscale && (colours || !constant))
     };
     let picked = match pick {
         GraySource::R => Some(0),
