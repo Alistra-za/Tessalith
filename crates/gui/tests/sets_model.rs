@@ -6503,3 +6503,78 @@ fn a_clear_after_a_failed_plan_passes_a_borrower_on_to_a_set_that_has_the_file()
         );
     }
 }
+
+/// Note NS15: a rebuild of the cards reads each lending set of a chain of shares once, so a chain twice as long takes twice the
+/// work, not four times, whichever end is shown first.
+#[test]
+fn a_long_chain_of_shares_is_walked_once() {
+    use sdc_gui::model::sets::LENT_HOPS;
+    let hops = |len: usize, from_the_top: bool| {
+        let d = tempfile::tempdir().unwrap();
+        let id = |i: usize| format!("a/s{i:02}");
+        let owner = if from_the_top { 0 } else { len - 1 };
+        let normal = id(owner) + "_n.png";
+        let files: Vec<String> = (0..len).map(|i| id(i) + ".png").collect();
+        let mut files: Vec<&str> = files.iter().map(String::as_str).collect();
+        files.push(&normal);
+        let mut m = textures_fixture(d.path(), &files, "");
+        m.edit_docs("chain", None, true, |_, s| {
+            for i in (0..len).filter(|i| *i != owner) {
+                let from = if from_the_top { i - 1 } else { i + 1 };
+                s.set_borrow(&id(i), 2, Some(&id(from)));
+            }
+        });
+        idle(&mut m);
+        m.invalidate_views();
+        LENT_HOPS.set(0);
+        let views = set_views(&m);
+        let hops = LENT_HOPS.get();
+        for i in (0..len).filter(|i| *i != owner) {
+            let lent = SlotFill::Borrowed {
+                from: id(owner),
+                item: normal.clone(),
+            };
+            let slots = &view(&views, &id(i)).slots;
+            assert_eq!(slots.get(&SlotKind::Normal), Some(&lent), "{i}");
+        }
+        hops
+    };
+    for top in [true, false] {
+        assert_eq!((hops(20, top), hops(40, top)), (19, 39), "{top}");
+    }
+}
+
+/// Note NS15: two sets that share a slot from each other: what a third set reads depends on which of them it shares from,
+/// so neither answer stands for the other.
+#[test]
+fn a_loop_of_shares_gives_each_borrower_its_own_file() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [
+        "a/s1.png",
+        "a/s2.png",
+        "a/s2_n.png",
+        "a/s3.png",
+        "a/s3_n.png",
+        "a/s4.png",
+    ];
+    let mut m = textures_fixture(d.path(), &files, "");
+    m.edit_docs("loop", None, true, |_, s| {
+        for (id, from) in [("s1", "s2"), ("s2", "s3"), ("s3", "s2"), ("s4", "s3")] {
+            s.set_borrow(&format!("a/{id}"), 2, Some(&format!("a/{from}")));
+        }
+    });
+    idle(&mut m);
+    let views = set_views(&m);
+    for (id, owner) in [("s1", "s3"), ("s2", "s3"), ("s3", "s2"), ("s4", "s2")] {
+        assert_eq!(
+            view(&views, &format!("a/{id}"))
+                .slots
+                .get(&SlotKind::Normal),
+            Some(&SlotFill::Borrowed {
+                from: format!("a/{owner}"),
+                item: format!("a/{owner}_n.png"),
+            }),
+            "{id}"
+        );
+    }
+}

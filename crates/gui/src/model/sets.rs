@@ -1633,6 +1633,12 @@ thread_local! {
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
+    /// Tests: the sets `lent_file` read on this thread to find what a borrow line leads to.
+    pub static LENT_HOPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
     /// Tests: game paths worked out from a job's output on this thread (`projected_slot`).
     pub static SLOT_PATHS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -1791,21 +1797,22 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
         .iter()
         .map(|v| (v.id.clone(), v.slots.clone()))
         .collect();
-    let own = |from: &str| {
-        own_slots
-            .iter()
-            .find(|(id, _)| same_id(m.doc_id(id), from))
-            .map(|(_, s)| s.clone())
-    };
+    let mut own_of: HashMap<String, usize> = HashMap::with_capacity(own_slots.len());
+    for (i, (id, _)) in own_slots.iter().enumerate() {
+        own_of.entry(fold_id(m.doc_id(id))).or_insert(i);
+    }
+    let own =
+        |from: &str, n: u8| (own_of.get(&fold_id(from))).map(|&i| own_in_slot(&own_slots[i].1, n));
     // A borrow names a set as the documents do.
     let lender_borrow = |id: &str, n: u8| {
         let e = &entries[*first_of.get(&fold_id(id))?];
         e.borrow.get(&n).cloned()
     };
     let by_key = ItemsByKey::new(&m.items);
+    let mut lent = Lent::new();
     for v in &mut views {
         if let Some(e) = first_entry(&v.id) {
-            entry_view(m, &by_key, v, e, own, lender_borrow);
+            entry_view(m, &by_key, v, e, &own, &lender_borrow, &mut lent);
         }
     }
     fill_from_records(m, &mut views, &entries, &own_slots);
@@ -2145,39 +2152,69 @@ fn drop_unreadable_maps(m: &AppModel, v: &mut SetView) {
 }
 
 /// The own file a numbered borrow reads, including the first kind when two kinds share a number.
-fn own_in_slot(slots: BTreeMap<SlotKind, SlotFill>, n: u8) -> Option<(SlotKind, String)> {
-    slots.into_iter().find_map(|(k, f)| match f {
-        SlotFill::Own { item } if k.slot_number() == Some(n) => Some((k, item)),
+fn own_in_slot(slots: &BTreeMap<SlotKind, SlotFill>, n: u8) -> Option<(SlotKind, String)> {
+    slots.iter().find_map(|(k, f)| match f {
+        SlotFill::Own { item } if k.slot_number() == Some(n) => Some((*k, item.clone())),
         _ => None,
     })
 }
 
+/// What `lent_file` answers.
+type LentFile = Result<(SlotKind, String, String), bool>;
+
+/// The answers of `lent_file` during one rebuild of the views, by lender as the line spells it (the owner's id is spelled
+/// as a line does too) and slot.
+type Lent = HashMap<(String, u8), LentFile>;
+
 /// Note NS15: the file set `lender` exports for slot `n`, as (kind, item, the set that owns it): what its own entry
 /// has there. The set follows its own `borrow.slot<n>` line first, and keeps its own file when that line leads to
 /// none (a loop, a gone set, or sets with no file there). So a borrower gets the file its lender's PGPatcher entry
-/// names. `seen` holds the sets already on the walk, the borrower first. `Err(empty)`: `lender` is gone (`!empty`), or
+/// names. `own` gives a set's own file in a slot, `None` for no such set. `Err(empty)`: `lender` is gone (`!empty`), or
 /// exports no file. `shared_alpha::shared_into_regular` walks the same chain and must give the same answer.
 fn lent_file(
+    borrower: &str,
     lender: &str,
     n: u8,
-    own: &impl Fn(&str) -> Option<BTreeMap<SlotKind, SlotFill>>,
+    own: &impl Fn(&str, u8) -> Option<Option<(SlotKind, String)>>,
     lender_borrow: &impl Fn(&str, u8) -> Option<String>,
-    seen: &mut Vec<String>,
-) -> Result<(SlotKind, String, String), bool> {
-    let folded = fold_id(lender);
-    if seen.contains(&folded) {
-        return Err(true);
+    lent: &mut Lent,
+) -> LentFile {
+    let mut seen = HashSet::from([fold_id(borrower)]);
+    let mut walk = vec![];
+    let mut next = Some(lender.to_string());
+    let mut looped = false;
+    let mut hit = Err(true);
+    while let Some(id) = next {
+        if !seen.insert(fold_id(&id)) {
+            looped = true;
+            break;
+        }
+        let key = (id, n);
+        if let Some(known) = lent.get(&key) {
+            hit.clone_from(known);
+            break;
+        }
+        #[cfg(feature = "test-hooks")]
+        LENT_HOPS.with(|c| c.set(c.get() + 1));
+        let Some(file) = own(&key.0, n) else {
+            hit = Err(false);
+            break;
+        };
+        next = lender_borrow(&key.0, n);
+        walk.push((key, file));
     }
-    let src = own(lender).ok_or(false)?;
-    seen.push(folded);
-    if let Some(next) = lender_borrow(lender, n) {
-        if let Ok(hit) = lent_file(&next, n, own, lender_borrow, seen) {
-            return Ok(hit);
+    for (key, file) in walk.into_iter().rev() {
+        if hit.is_err() {
+            hit = file
+                .map(|(kind, item)| (kind, item, key.0.clone()))
+                .ok_or(true);
+        }
+        // A loop ends where its walk began, so another borrower gets another answer.
+        if !looped {
+            lent.insert(key, hit.clone());
         }
     }
-    own_in_slot(src, n)
-        .map(|(kind, item)| (kind, item, lender.to_string()))
-        .ok_or(true)
+    hit
 }
 
 /// The plan's items by the forms a `[files]`-style key matches (Note N2), built when the first line needs it: the first
@@ -2212,15 +2249,16 @@ impl<'a> ItemsByKey<'a> {
     }
 }
 
-/// Entry data: created flag, settings, missing members, borrowed slots. `own` gives a set's own slots by id (`None`
-/// for no such set); `lender_borrow` gives set `id`'s own `borrow.slot<n>` line (Note NS15: a chain is followed).
+/// Entry data: created flag, settings, missing members, borrowed slots. `own` is `lent_file`'s; `lender_borrow` gives set
+/// `id`'s own `borrow.slot<n>` line (Note NS15: a chain is followed).
 fn entry_view(
     m: &AppModel,
     items: &ItemsByKey,
     v: &mut SetView,
     e: &SetEntry,
-    own: impl Fn(&str) -> Option<BTreeMap<SlotKind, SlotFill>>,
-    lender_borrow: impl Fn(&str, u8) -> Option<String>,
+    own: &impl Fn(&str, u8) -> Option<Option<(SlotKind, String)>>,
+    lender_borrow: &impl Fn(&str, u8) -> Option<String>,
+    lent: &mut Lent,
 ) {
     v.created = e.created;
     v.settings = e.settings.clone();
@@ -2253,7 +2291,7 @@ fn entry_view(
         .collect();
     let id = m.doc_id(&v.id);
     for (slot, from) in &e.borrow {
-        let hit = lent_file(from, *slot, &own, &lender_borrow, &mut vec![fold_id(id)]);
+        let hit = lent_file(id, from, *slot, own, lender_borrow, lent);
         match hit {
             Ok((kind, item, owner)) => {
                 let lent = SlotFill::Borrowed { from: owner, item };
@@ -2525,10 +2563,10 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
         .filter(|v| scope.contains(&v.key))
         .map(|v| v.id.clone())
         .collect();
-    // A set's own slots by id, from the plan (what `build_views` reads before any borrow).
-    let own = |from: &str| {
+    // From the plan, as `build_views` reads them before any borrow.
+    let own = |from: &str, n: u8| {
         let v = views.iter().find(|v| same_id(&v.id, from))?;
-        Some(set_of(&v.key).map_or_else(BTreeMap::new, |s| base_view(m, &root, s).slots))
+        Some(set_of(&v.key).and_then(|s| own_in_slot(&own_fills(m, &s.members), n)))
     };
     let lender_borrow =
         |id: &str, n: u8| entry_of(&entries, id).and_then(|e| e.borrow.get(&n).cloned());
@@ -2559,6 +2597,7 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
         .collect();
     let mut rebuilt = vec![];
     let by_key = ItemsByKey::new(&m.items);
+    let mut lent = Lent::new();
     for &i in &affected {
         let old = &views[i];
         let mut v = match set_of(&old.key) {
@@ -2566,7 +2605,7 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
             None => SetView::new(old.key.clone(), old.id.clone(), vec![]),
         };
         if let Some(e) = entry_of(&entries, &v.id) {
-            entry_view(m, &by_key, &mut v, e, own, lender_borrow);
+            entry_view(m, &by_key, &mut v, e, &own, &lender_borrow, &mut lent);
         }
         finish_view(m, &mut v);
         v.short.clone_from(&old.short);
@@ -4081,7 +4120,7 @@ impl AppModel {
             .iter()
             .find(|(_, f)| matches!(f, SlotFill::Own { item: i } if i == item))
             .and_then(|(k, _)| k.slot_number())?;
-        let (_, first) = own_in_slot(own, n)?;
+        let (_, first) = own_in_slot(&own, n)?;
         (first == item).then_some((v, n))
     }
 
