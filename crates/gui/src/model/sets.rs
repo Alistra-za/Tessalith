@@ -5140,12 +5140,13 @@ impl AppModel {
             && !doc.is_some_and(|d| d.entries().iter().any(renamed_to))
     }
 
-    /// Note RU2: the outputs a new file must not write: each file's own, in the last plan and by its name. A file in no
-    /// set, `leaving` (it goes to no set in the same step) and a DDS that isn't converted write none.
+    /// Note RU2: the outputs a new file must not write: each file's own, in the last plan and by its name, also when the
+    /// file failed (the engine counts it as a duplicate all the same). A file in no set, `leaving` (it goes to no set in
+    /// the same step) and a DDS that isn't converted write none.
     fn outputs_taken(&self, leaving: Option<&str>) -> HashSet<String> {
         let named = DefaultOutputs::new(self);
         let writers = (self.items.iter())
-            .filter(|i| writes_own_output(i))
+            .filter(|i| writes_own_output(i) || matches!(i.status, ItemStatus::Failed(_)))
             .filter(|i| Some(i.key.as_str()) != leaving && !self.is_no_set(&i.key));
         let mut taken: HashSet<String> = writers
             .flat_map(|i| {

@@ -3408,6 +3408,27 @@ fn a_duplicate_brings_no_file_back_from_no_set() {
     }
 }
 
+/// Note RU2: a file that can't be read still has its output, and the plan counts it.
+#[test]
+fn a_duplicate_takes_no_output_of_a_damaged_file() {
+    let d = tempfile::tempdir().unwrap();
+    let files = ["a/iron.png", "a/iron_n.tga", "a/bar.png", "a/bar_n.png"];
+    let mut m = support::textures_fixture(d.path(), &files, "");
+    std::fs::write(m.root.as_ref().unwrap().join("a/bar_n.png"), b"no image").unwrap();
+    m.reload_changed();
+    idle(&mut m);
+    assert!(m.item("a/bar_n.png").unwrap().job.is_none(), "premise");
+    support::accept_drop(&mut m, "a/iron_n.tga", "a/bar", DropChoice::Duplicate).unwrap();
+    idle(&mut m);
+    let normal = SlotFill::Own {
+        item: "a/bar-2_n.tga".into(),
+    };
+    assert_eq!(
+        view(&m, "a/bar").slots.get(&SlotKind::Normal),
+        Some(&normal)
+    );
+}
+
 /// The Messages lines that say another file still fills a slot.
 fn still_fills(m: &AppModel) -> Vec<&str> {
     let texts = m.messages.entries().map(|e| e.text.as_str());
