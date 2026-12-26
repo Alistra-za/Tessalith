@@ -131,8 +131,7 @@ fn table_min(ui: &egui::Ui) -> f32 {
 /// What a pointer click asks of the model, applied once the page is drawn.
 enum Act {
     Pick,
-    /// A recent archive's link, by its place in the list.
-    OpenRecent(usize),
+    OpenRecent(std::path::PathBuf),
     Folder(Option<usize>),
     Click(usize, bool, bool),
     Sort(Column),
@@ -389,13 +388,19 @@ fn empty_state(ui: &mut egui::Ui, recent: &[RecentRow], picking: bool, act: &mut
         }
         ui.add_space(ui.spacing().item_spacing.y * 2.0);
         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-            for (i, row) in recent.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let link = ui.link(&row.name);
-                    if link.on_hover_text(row.path.to_string_lossy()).clicked() {
-                        *act = Some(Act::OpenRecent(i));
-                    }
-                    ui.add(egui::Label::new(egui::RichText::new(&row.folder).weak()).truncate());
+            for row in recent {
+                // An id of the path: a missing archive above can leave the list while this link has the focus.
+                let id = egui::Id::unique(("recent-archive", &row.path));
+                ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
+                    ui.horizontal(|ui| {
+                        let link = ui.link(&row.name);
+                        if link.on_hover_text(row.path.to_string_lossy()).clicked() {
+                            *act = Some(Act::OpenRecent(row.path.clone()));
+                        }
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&row.folder).weak()).truncate(),
+                        );
+                    });
                 });
             }
         });
@@ -427,7 +432,7 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
         Some(Act::Pick) => {
             m.pick_archive(ui.ctx());
         }
-        Some(Act::OpenRecent(i)) => m.open_recent(i),
+        Some(Act::OpenRecent(path)) => m.open(path),
         Some(Act::Folder(row)) => m.select_folder(row),
         Some(Act::Click(item, ctrl, shift)) => m.click_row(item, ctrl, shift),
         Some(Act::Sort(column)) => m.sort_by_column(column),

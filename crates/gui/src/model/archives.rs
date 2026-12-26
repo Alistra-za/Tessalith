@@ -1994,13 +1994,6 @@ impl ArchivesModel {
         self.recent = recent.iter().map(|p| RecentRow::new(p)).collect();
     }
 
-    /// A click on recent archive `i`, which opens it.
-    pub fn open_recent(&mut self, i: usize) {
-        if let Some(path) = self.recent.get(i).map(|r| r.path.clone()) {
-            self.open(path);
-        }
-    }
-
     /// Tests: the flag that tells the open worker to stop; a newer open has its own.
     #[cfg(feature = "test-hooks")]
     pub fn open_stop_flag(&self) -> Arc<AtomicBool> {

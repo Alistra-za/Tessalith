@@ -1058,6 +1058,16 @@ fn look_started(started: &std::sync::mpsc::Receiver<HeldLook>) -> HeldLook {
     look.expect("a look at a recent archive")
 }
 
+/// The archive the page shows or opens.
+fn archive_shown(h: &app_harness::H) -> Option<std::path::PathBuf> {
+    use sdc_gui::model::archives::Browse;
+    match &h.state().archives.browse {
+        Browse::Open(o) => Some(o.archive.path().to_path_buf()),
+        Browse::Opening(p) => Some(p.clone()),
+        _ => None,
+    }
+}
+
 /// Note IN14: a recent archive on a share that takes long to answer holds up no frame, and each is looked at once. Its
 /// link stands until the answer. Catches a look on the window's thread, and one in each frame.
 #[test]
@@ -1109,6 +1119,41 @@ fn an_older_look_does_not_drop_an_archive_that_has_opened() {
     h.run_steps(1);
     assert_eq!(h.state().model.recent_archives.late, 1);
     assert_eq!(h.state().model.settings.archives.recent, [bsa]);
+}
+
+/// Enter opens the recent archive that has the focus, also in the frame that drops a missing one above it. Catches a
+/// link known by its place in the list, or by its file name.
+#[test]
+fn enter_opens_the_focused_recent_archive_as_one_above_it_goes() {
+    let d = tempfile::tempdir().unwrap();
+    let [a, b] = ["a", "b"].map(|n| {
+        let dir = d.path().join(n);
+        std::fs::create_dir(&dir).unwrap();
+        small_archive(&dir)
+    });
+    assert_eq!(a.file_name(), b.file_name(), "premise: one file name");
+    let gone = d.path().join("gone.bsa");
+    let (mut h, started) = recent_archives_app(&[gone.clone(), a.clone(), b]);
+    let mut looks: Vec<HeldLook> = (0..3).map(|_| look_started(&started)).collect();
+    looks.sort_by_key(|(p, _)| *p != gone);
+    for (_, there) in &looks[1..] {
+        there.send(true).unwrap();
+    }
+    h.state().model.recent_archives.wait_for_answers(2);
+    h.run_steps(1);
+    let name = a.file_name().unwrap().to_str().unwrap();
+    h.query_all_by_label(name)
+        .min_by(|x, y| x.rect().top().total_cmp(&y.rect().top()))
+        .unwrap()
+        .focus();
+    h.run_steps(2);
+    looks[0].1.send(false).unwrap();
+    h.state().model.recent_archives.wait_for_answers(1);
+    h.key_press(Key::Enter);
+    h.run_steps(1);
+    assert!(h.query_by_label("gone.bsa").is_none(), "premise: it goes");
+    h.run_steps(2);
+    assert_eq!(archive_shown(&h), Some(a));
 }
 
 /// The project's edited document, as a test reads it.
