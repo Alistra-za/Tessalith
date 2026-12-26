@@ -861,6 +861,41 @@ fn choose_destination_and_input_use_picker() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Note RQ1: a Name and Destination the dialog filled in belong to the folder they were made for; a value the user set
+/// stays. Catches a pick that changes the folder alone, which packs mod B over mod A's archives.
+#[test]
+fn choosing_another_folder_moves_the_default_name_and_destination() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let (b, c) = (d.path().join("B"), d.path().join("C"));
+    let mut m = model(&input);
+    m.open_pack_dialog();
+    let mut h = harness(m);
+    let choose = |h: &mut H, p: &Path| {
+        let (backend, _) = support::recording_picker(Some(p.to_owned()));
+        h.state().picker.set_backend(backend);
+        h.get_by_label("Choose the folder to pack").click();
+        h.run();
+        support::wait_picker(h.state_mut());
+        h.run();
+    };
+    choose(&mut h, &b);
+    let draft = &h.state().pack.draft;
+    assert_eq!(draft.input, b);
+    assert_eq!(draft.name, "B");
+    assert_eq!(draft.dest, d.path().join("B packed"));
+
+    h.state_mut().pack.draft.name = "Typed".into();
+    choose(&mut h, &c);
+    let draft = &h.state().pack.draft;
+    assert_eq!(draft.name, "Typed", "a typed name stays");
+    assert_eq!(
+        draft.dest,
+        d.path().join("C packed"),
+        "the default beside it still follows"
+    );
+}
+
 #[test]
 fn drawer_button_disabled_while_export_runs() {
     let d = tempfile::tempdir().unwrap();

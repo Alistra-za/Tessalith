@@ -237,10 +237,18 @@ impl AppModel {
         {
             return;
         }
+        let d = &mut self.pack.draft;
         if input {
-            self.pack.draft.input = path;
+            // Note RQ1: kept at the old folder's default, they would pack this mod over the last one's archives.
+            if d.name.is_empty() || d.name == default_name(&d.input) {
+                d.name = default_name(&path);
+            }
+            if d.dest == packed_beside(&d.input) {
+                d.dest = packed_beside(&path);
+            }
+            d.input = path;
         } else {
-            self.pack.draft.dest = path;
+            d.dest = path;
         }
     }
 
