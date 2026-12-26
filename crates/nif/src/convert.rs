@@ -468,8 +468,8 @@ impl Work<'_> {
             let kind = self.doc.set_kind(i as u32, b"BSDynamicTriShape");
             kind.map_err(|e| e.to_string())?;
             body.extend((n as u32 * 16).to_le_bytes());
-            for v in 0..n {
-                body.extend(d.positions[v].iter().flat_map(|x| x.to_le_bytes()));
+            for (v, at) in d.positions.iter().enumerate() {
+                body.extend(at.iter().flat_map(|x| x.to_le_bytes()));
                 body.extend(across(v));
             }
         }

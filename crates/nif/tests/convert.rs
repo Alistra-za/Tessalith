@@ -631,7 +631,8 @@ fn what_the_design_refuses() {
         let got = refused(&b);
         assert!(got.starts_with(want), "{got}");
     }
-    let cases: [(&dyn Fn(&mut Skin), &str); 12] = [
+    type Case<'a> = (&'a dyn Fn(&mut Skin), &'a str);
+    let cases: [Case; 12] = [
         (&|s| s.has[0] = 0, "A: its skin partition has no weights"),
         (&|s| s.has[1] = 0, "A: its skin partition has no triangles"),
         (&|s| s.has[2] = 0, "A: its skin partition has no bones"),
