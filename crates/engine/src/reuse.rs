@@ -215,43 +215,52 @@ mod tests {
         }
     }
 
-    /// Records of one first source and one profile that differ in their other sources, as cubes with one first face do:
-    /// each job looks at the one with its own list. Those an older version wrote aren't looked at.
+    /// Records of one profile and one first source that differ in a later source, as cubes with one first face do: each job
+    /// looks at the record with its own list alone and gets that one's file. Those an older version wrote aren't looked at.
     #[test]
     fn files_that_share_a_first_source_look_at_their_own_records_alone() {
+        const FILES: usize = 50;
         let d = tempfile::tempdir().unwrap();
         let (req, job, mut records) = equal_textures(d.path(), false, 0);
-        records.truncate(200);
+        records.truncate(FILES);
         let face = SourceRef::of(&job.input).unwrap();
         let list = |i: usize| {
             let sha256 = format!("{i:064}");
-            vec![SourceRef {
+            let own = SourceRef {
                 sha256,
                 ..face.clone()
-            }]
+            };
+            vec![face.clone(), own]
         };
         for (i, r) in records.iter_mut().enumerate() {
+            let (file, bytes) = (req.output_root.join(&r.output), format!("file {i:03}"));
+            std::fs::write(&file, &bytes).unwrap();
+            r.output_sha256 = Some(sha256_file(&file).unwrap());
+            r.output_stamp.as_mut().unwrap().size = bytes.len() as u64;
             r.sources = list(i);
         }
         let enc = EncoderVersions::current(crate::encode::route(&job));
         let bc6h = Bc6hMaxNames::current();
         let sha = sha256_file(&job.input).unwrap();
         let profile = profile_sha256(&job.profile).unwrap();
-        let looks = |records: &[ManifestEntry]| {
+        // The file found for each list, and the records looked at for it.
+        let looks = |records: &[ManifestEntry]| -> Vec<(Option<String>, u64)> {
             let donors = Donors::index(&req, &enc, &bc6h, records.iter(), &HashSet::new());
-            visits::reset();
-            for i in 0..records.len() {
-                let cancel = CancelToken::default();
-                // No file has these names, so every look fails.
-                assert!((donors.find(&job, &profile, &sha, &list(i), &cancel)).is_none());
-            }
-            visits::get(Row::DonorVisits)
+            let cancel = CancelToken::default();
+            let look = |i| {
+                visits::reset();
+                let donor = donors.find(&job, &profile, &sha, &list(i), &cancel);
+                let text = donor.map(|d| String::from_utf8(d.bytes).unwrap());
+                (text, visits::get(Row::DonorVisits))
+            };
+            (0..FILES).map(look).collect()
         };
-        assert_eq!([looks(&records[..100]), looks(&records)], [100, 200]);
+        let own = |i| (Some(format!("file {i:03}")), 1);
+        assert_eq!(looks(&records), (0..FILES).map(own).collect::<Vec<_>>());
         for r in &mut records {
             r.encode_version = Some("3.4.0".into());
         }
-        assert_eq!(looks(&records), 0, "older records");
+        assert_eq!(looks(&records), vec![(None, 0); FILES], "older records");
     }
 
     #[test]
