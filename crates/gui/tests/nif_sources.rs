@@ -451,7 +451,7 @@ fn a_game_path_without_a_load_order_says_what_is_missing() {
     assert!(e.contains("--mo2"), "{e}");
 }
 
-/// One bad name is one row, and what is below it in the order isn't taken for the winner.
+/// One bad name is one row, and the others go on.
 #[test]
 fn a_bad_stored_name_in_the_load_order_is_a_failed_row() {
     let (m, lookup) = order();
@@ -519,6 +519,22 @@ fn a_slip_in_a_path_is_told() {
     assert!(e.contains("meshes\\x\\**"), "{e}");
     let e = rows(&m.path().join("mods\\*.nif"), &lookup).unwrap_err();
     assert!(e.contains("wildcard") && e.contains("--recursive"), "{e}");
+    // What is missing isn't called a wildcard.
+    let (none, cancel) = (Lookup::default(), CancelToken::default());
+    for gone in ["gone\\", "gone\\a.nif", "Gone.bsa\\meshes\\*.nif"] {
+        let gone = m.path().join(gone);
+        let e = alone(&gone).unwrap_err();
+        assert!(!e.contains("wildcard") || e.contains("not found"), "{e}");
+        let verbatim = PathBuf::from(format!("\\\\?\\{}", gone.display()));
+        let e = dump(&verbatim, None, false, &none, &cancel, &mut |_| ());
+        let e = e.unwrap_err().text;
+        assert!(!e.contains("one file, not"), "{e}");
+    }
+    // Windows would find `x` under these names.
+    for dotted in ["meshes\\x.\\*.nif", "meshes\\x \\old.nif"] {
+        let e = rows(Path::new(dotted), &lookup).unwrap_err();
+        assert!(e.contains("Data folder"), "{e}");
+    }
 }
 
 /// The next run would read what this one wrote.
@@ -579,7 +595,8 @@ fn a_linked_meshes_folder_is_walked() {
         && junction(&at(&["real", "sub", "up"]), &at(&["real"]))
         && junction(&at(&["real", "more"]), &at(&["other"]))
         && junction(&at(&["other", "back"]), &at(&["third"]))
-        && junction(&at(&["third", "on"]), &at(&["other"]));
+        && junction(&at(&["third", "on"]), &at(&["other"]))
+        && junction(&at(&["other", "home"]), &at(&["real"]));
     if !linked {
         eprintln!("skipped: no junction could be made here");
         return;
@@ -590,6 +607,9 @@ fn a_linked_meshes_folder_is_walked() {
     };
     let r = rows(Path::new("meshes\\**"), &lookup).unwrap();
     assert_eq!(names(&r), ["a.nif", "d.nif", "c.nif", "b.nif"]);
+    // Also when the walk starts below the link that something leads back to.
+    let r = rows(Path::new("meshes\\more\\**"), &lookup).unwrap();
+    assert_eq!(names(&r), ["d.nif", "c.nif"]);
 }
 
 /// The same rows from the archives as from their extracted folder: `SDC_BSAS` names the archives, `;` between them,
