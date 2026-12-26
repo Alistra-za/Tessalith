@@ -20,18 +20,36 @@ mod version_info;
 /// How long the program may take for one step, on a busy machine too.
 const LIMIT: Duration = Duration::from_secs(120);
 
+/// Ends the program with the test, also when that fails.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Running {
+    /// The exit code, once it has ended by itself.
+    #[track_caller]
+    fn code(&mut self) -> i32 {
+        let since = Instant::now();
+        loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                return status.code().unwrap();
+            }
+            assert!(since.elapsed() < LIMIT, "the program does not end");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 struct Program {
-    child: Child,
+    child: Running,
     /// `None` once it is closed.
     stdin: Option<ChildStdin>,
     lines: Receiver<Result<FromProgram, String>>,
-}
-
-impl Drop for Program {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 impl Program {
@@ -63,7 +81,7 @@ impl Program {
         });
         let program = Program {
             stdin: child.stdin.take(),
-            child,
+            child: Running(child),
             lines,
         };
         let hello = FromProgram::Hello {
@@ -98,14 +116,7 @@ impl Program {
     #[track_caller]
     fn end(&mut self) -> (Vec<FromProgram>, i32) {
         let all = std::iter::from_fn(|| self.next()).collect();
-        let since = Instant::now();
-        loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                return (all, status.code().unwrap());
-            }
-            assert!(since.elapsed() < LIMIT, "the program does not end");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        (all, self.child.code())
     }
 
     /// The one result, which is the last message and has the code of the process; and the messages before it.
@@ -162,7 +173,7 @@ fn it_waits_for_a_request_and_ends_when_stdin_closes() {
     let mut p = Program::start(d.path(), &[]);
     let early = p.lines.recv_timeout(Duration::from_millis(500));
     assert_eq!(early, Err(RecvTimeoutError::Timeout));
-    assert_eq!(p.child.try_wait().unwrap(), None);
+    assert_eq!(p.child.0.try_wait().unwrap(), None);
     p.stdin = None;
     assert_eq!(p.end(), (vec![], 3));
     assert_eq!(disk(d.path()).len(), 1, "nothing but the folder itself");
@@ -272,7 +283,7 @@ fn a_command_that_cannot_hear_a_cancel_does_not_start() {
 fn a_window_that_cannot_open_is_an_exit_code() {
     let app = tempfile::tempdir().unwrap();
     let start = |reads: bool| {
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_tessalith"))
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_tessalith"))
             .env("APPDATA", app.path().join("roaming"))
             .env("LOCALAPPDATA", app.path().join("local"))
             .env("SDC_TEST_NO_WINDOW", "1")
@@ -281,14 +292,16 @@ fn a_window_that_cannot_open_is_an_exit_code() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let err = child.stderr.take().unwrap();
-        let said = reads.then(|| std::io::read_to_string(err).unwrap());
-        (child.wait().unwrap().code(), said)
+        let mut child = Running(child);
+        let err = child.0.stderr.take().filter(|_| reads);
+        // Read once it has ended: a window that opens all the same must not hang the test.
+        let code = child.code();
+        (code, err.map(|err| std::io::read_to_string(err).unwrap()))
     };
     let (code, said) = start(true);
-    assert_eq!(code, Some(1));
+    assert_eq!(code, 1);
     assert!(said.unwrap().contains("SDC_TEST_NO_WINDOW"));
-    assert_eq!(start(false).0, Some(1));
+    assert_eq!(start(false), (1, None));
 }
 
 /// Waits until a program held at `<folder>/reached` is there: its process id.
@@ -322,8 +335,8 @@ fn a_cancel_a_bad_line_and_the_end_of_stdin_stop_the_run() {
         let hold = format!("{place}:{}", hooks.path().display());
         let mut p = Program::start(app.path(), &[("SDC_TEST_HOLD", &hold)]);
         p.ask(&export_of(&root));
-        assert_eq!(reached(hooks.path()), p.child.id());
-        assert_eq!(p.child.try_wait().unwrap(), None, "{place}");
+        assert_eq!(reached(hooks.path()), p.child.0.id());
+        assert_eq!(p.child.0.try_wait().unwrap(), None, "{place}");
         match line {
             Some(line) => p.write(line.as_bytes()),
             None => p.stdin = None,
