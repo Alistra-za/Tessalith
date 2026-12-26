@@ -109,6 +109,9 @@ pub struct AnalyseHints {
     pub curl: bool,
     /// The steep-step share of this channel.
     pub steps: Option<usize>,
+    /// The planner reads an OpenEXR as stored, its colours not divided by alpha (Note PP): another image, so another
+    /// cache entry. [`analyse_with`] doesn't look at it.
+    pub exr_straight: bool,
 }
 
 /// DECISIONS Note L: source alpha whose minimum is at least 251/255 (no texel below 251) is opaque within BC
@@ -579,6 +582,7 @@ mod tests {
                 bands: true,
                 curl: true,
                 steps: Some(0),
+                ..Default::default()
             },
         );
         let e = e.checks.unwrap();
@@ -597,6 +601,7 @@ mod tests {
                 bands: true,
                 curl: true,
                 steps: Some(0),
+                ..Default::default()
             },
         )
         .checks

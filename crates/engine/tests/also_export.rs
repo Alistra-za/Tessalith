@@ -245,6 +245,75 @@ fn plain_sets_are_copied_and_their_bytes_match_the_pbr_folder() {
     }
 }
 
+/// Note RM1: a PBR file from 3.6 whose size Direct3D 11 refuses is encoded into the Vanilla folder, not copied. A copy that
+/// is there already stays as the PBR file does.
+#[test]
+fn a_pbr_file_direct3d_refuses_is_not_copied() {
+    let (_d, m, loc) = project(|m| {
+        let at = m.join("textures/clutter/cup_n.png");
+        png(&at, 30, 30, [128, 128, 255, 255]);
+    });
+    let mut req = request(&m, &loc);
+    req.on_existing = OnExisting::IfChanged;
+    req.overrides.push(parse_set("mips.levels=none").unwrap());
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let key = "textures/clutter/cup_n.dds";
+    let folders = ["Mod PBR", "Mod Vanilla"].map(|f| loc.join(f));
+    assert_eq!(also(req.clone(), &sp).0.unwrap().copied, 1);
+    let mut twin = serde_json::Value::Null;
+    for folder in &folders {
+        let path = folder.join(key);
+        let mut bytes = std::fs::read(&path).unwrap();
+        for at in [12, 16] {
+            assert_eq!(bytes[at..at + 4], 32u32.to_le_bytes(), "premise");
+            bytes[at..at + 4].copy_from_slice(&30u32.to_le_bytes());
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        let mut old = record(folder, key).raw;
+        old["engine_version"] = "3.6.0".into();
+        old["output_sha256"] = engine::publish::sha256_hex(&bytes).into();
+        let stamp = engine::policy::SourceStamp::of(&path);
+        old["output_stamp"] = serde_json::to_value(stamp).unwrap();
+        if !twin.is_null() {
+            old["copied_from"] = twin.clone();
+        }
+        twin = old["output_stamp"].clone();
+        std::fs::write(folder.join("_sdc/manifest.jsonl"), format!("{old}\n")).unwrap();
+    }
+    let s = also(req.clone(), &sp).0.unwrap();
+    assert_eq!((s.copied, s.combined().converted), (0, 0), "{s:#?}");
+    assert_eq!(s.combined().up_to_date, 2, "{s:#?}");
+
+    let van = folders[1].join(key);
+    let manifest = folders[1].join("_sdc/manifest.jsonl");
+    let records = std::fs::read(&manifest).unwrap();
+    let encoded = |s: AlsoSummary| {
+        assert_eq!(s.exit_code(), 0, "{s:#?}");
+        let dds = engine::dds::read_dds(&std::fs::read(&van).unwrap()).unwrap();
+        assert_eq!((dds.width, dds.height), (32, 32));
+        assert!(record(&folders[1], key).raw["copied_from"].is_null());
+    };
+    std::fs::remove_file(&van).unwrap();
+    encoded(also(req.clone(), &sp).0.unwrap());
+
+    // The same with the PBR file held by another program while the copies are chosen: its size is unknown then.
+    #[cfg(windows)]
+    {
+        std::fs::remove_file(&van).unwrap();
+        std::fs::write(&manifest, records).unwrap();
+        let sink = Arc::new(LockOnPbrDone {
+            path: folders[0].join(key),
+            held: Default::default(),
+            sink: VecSink::default(),
+        });
+        let holder = sink.clone();
+        let _hook = engine::publish::on_before_copies(&folders[1], move || {
+            holder.held.lock().unwrap().take().expect("premise: held");
+        });
+        encoded(also_with(req, &sp, sink, &CancelToken::default()).unwrap());
+    }
+}
+
 /// Note LG: all three phases follow the request's `validate`, except that the CM phase's complex `_m` is always
 /// validated; a copied Vanilla output carries its PBR twin's `validation`, `skipped` included.
 #[test]

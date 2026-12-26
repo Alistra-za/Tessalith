@@ -124,15 +124,7 @@ pub fn write_projected(w: &mut CbWriter, l: &ProjectedLayer, pbr: bool, model: &
         &[l.colour[0], l.colour[1], l.colour[2], 1.0],
     );
     w.set("ProjectedUVParams3", &projected_uv_params_3(l));
-    // Rows 0-1: the captured matrix (they feed TexCoord0.zw, unused on the triplanar path). Row 2: the VS turns it
-    // into World3x3 · row, and the model's row 2 makes that s²·world up for any rotation (Note GZ2).
-    let up = &model[2];
-    w.set(
-        "TextureProj",
-        &[
-            0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, up[0], up[1], up[2], 0.0,
-        ],
-    );
+    write_up(w, model);
     let glint = l.glint.as_ref().map(|g| {
         [
             g.screen_space_scale,
@@ -264,7 +256,9 @@ pub fn perm_material(m: &MaterialState) -> Material {
         specular_strength: m.params.specular_strength,
         projected: false,
         projected_glint: false,
-        wetness: matches!(m.shader_type, 4 | 5) && m.skin().wet_on(),
+        // Skin alone: a TruePBR head compiles without FACEGEN.
+        wetness: (m.shader_type == 5 || m.shader_type == 4 && m.slsf2 & (1 << 23) == 0)
+            && m.skin().wet_on(),
     }
 }
 
@@ -505,7 +499,6 @@ pub fn write_material(
         "ExtraShaderDescriptor",
         &[1 | if m.blend() { 1 << 8 } else { 0 }],
     );
-    write_bones(w);
     // Last: it replaces MaterialObjectRGBScale and ORs into PBRFlags.
     if let Some((l, model, srgb)) = projected.filter(|_| projected_eligible(m)) {
         write_projected(w, l, pbr, model);
@@ -518,14 +511,31 @@ pub fn write_material(
     }
 }
 
-/// Identity bones for all 240 rows (P0 bind pose); the camera-relative shift is BonesPivot (Scene).
-pub(crate) fn write_bones(w: &mut CbWriter) {
-    let bones: Vec<f32> = (0..80)
-        .flat_map(|_| [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
-        .collect();
-    w.set("Bones", &bones);
-    w.set("PreviousBones", &bones);
+/// `bones`, or the shape's place for every bone: a skin at rest (Note KU). The camera-relative shift is BonesPivot
+/// (Scene). False when the program has no bones.
+pub(crate) fn write_bones(w: &mut CbWriter, world: &Mat3x4, bones: Option<&[Mat3x4]>) -> bool {
+    let all = bones.unwrap_or_default().iter().take(BONES);
+    let rest = std::iter::repeat_n(world, BONES - all.len());
+    let bones: Vec<f32> = all.chain(rest).flatten().flatten().copied().collect();
+    let now = w.set("Bones", &bones);
+    w.set("PreviousBones", &bones) || now
 }
+
+/// Which way is up for the projected layer.
+pub(crate) fn write_up(w: &mut CbWriter, model: &Mat3x4) -> bool {
+    // Rows 0-1: the captured matrix (they feed TexCoord0.zw, unused on the triplanar path). Row 2: the VS turns it
+    // into World3x3 · row, and the model's row 2 makes that s²·world up for any rotation (Note GZ2).
+    let up = &model[2];
+    w.set(
+        "TextureProj",
+        &[
+            0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, up[0], up[1], up[2], 0.0,
+        ],
+    )
+}
+
+/// How many bones the shaders have room for.
+pub const BONES: usize = 80;
 
 /// How a material change reaches the screen (03 §1.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,22 +1,24 @@
 //! `remove` and `copy`: whole blocks out of a NIF, or from one into another (Note KC).
-use super::files::collect;
+use super::files::{one, Input};
 use super::out::{kept, no_clash, real_output, usage, write, WriteTo};
 use super::rows::{Done, Finding, Row, SetState, Usage};
-use super::{guarded, named_files, read, Tally};
+use super::sources::Sources;
+use super::{guarded, read, Lookup, Tally};
 use nif::blocks::{Changed, Note, Refused};
 use nif::edit::validate::validate;
 use nif::header::Header;
 use nif::model::read_model;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// `file` without `block` and what only it used. One [`Row::Blocks`].
 pub fn remove(
     file: &Path,
     block: u32,
+    lookup: &Lookup,
     to: &WriteTo,
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
-    change(&[file], block, to, row, |b| {
+    change(&[file], block, lookup, to, row, |b| {
         nif::blocks::remove(&b[0], block)
     })
 }
@@ -28,11 +30,12 @@ pub fn copy(
     block: u32,
     into: &Path,
     under: &str,
+    lookup: &Lookup,
     to: &WriteTo,
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
     let under = nif::text::win1252(under).or_else(usage)?;
-    change(&[from, into], block, to, row, |b| {
+    change(&[from, into], block, lookup, to, row, |b| {
         nif::blocks::copy(&b[0], block, &b[1], &under)
     })
 }
@@ -41,16 +44,17 @@ pub fn copy(
 fn change(
     inputs: &[&Path],
     block: u32,
+    lookup: &Lookup,
     to: &WriteTo,
     row: &mut dyn FnMut(Row),
     f: impl FnOnce(&[Vec<u8>]) -> Result<Changed, Refused>,
 ) -> Result<Done, Usage> {
-    named_files(inputs)?;
-    let paths: Vec<PathBuf> = inputs.iter().map(|p| p.to_path_buf()).collect();
-    let (files, _) = collect(&paths, false)?;
-    let out = real_output(&to.out, &paths)?;
+    let sources = Sources::new(lookup)?;
+    let files = inputs.iter().map(|p| one(p, &sources));
+    let files = files.collect::<Result<Vec<_>, _>>()?;
+    let out = real_output(&to.out, &[])?;
     let last = files.len() - 1;
-    no_clash(&to.out, &out, &files[last..], &files)?;
+    no_clash(&to.out, &out, &files[last..], &files, &sources)?;
 
     let mut tally = Tally::default();
     tally.0.files = 1;
@@ -59,18 +63,18 @@ fn change(
         row(r);
         Ok(std::mem::take(&mut tally).done())
     };
-    let failed = |p: &Path, why: String| Row::Failed {
-        path: p.display().to_string(),
+    let failed = |f: &Input, why: String| Row::Failed {
+        path: f.path.display().to_string(),
         why,
     };
     let dest = out.join(&files[last].rel);
     // Looked at before the files are read, so that one that appears or changes meanwhile is kept.
     let kept = kept(&out, &dest, to.overwrite);
     let mut bytes = vec![];
-    for (i, p) in inputs.iter().enumerate() {
-        let b = std::fs::read(p).map_err(|e| e.to_string());
+    for (i, f) in files.iter().enumerate() {
+        let b = f.read();
         if let (0, Ok(Ok(h))) = (i, b.as_ref().map(|b| Header::parse(b))) {
-            in_range(p, &h, block)?;
+            in_range(&f.path, &h, block)?;
         }
         let good = b.and_then(|b| {
             guarded(|| read_model(&b).map_err(|e| e.to_string()))?;
@@ -78,17 +82,17 @@ fn change(
         });
         match good {
             Ok(b) => bytes.push(b),
-            Err(why) => return end(failed(p, why)),
+            Err(why) => return end(failed(f, why)),
         }
     }
     let kept = match kept {
         Ok(k) => k,
-        Err(why) => return end(failed(inputs[last], why)),
+        Err(why) => return end(failed(&files[last], why)),
     };
     let result = guarded(|| {
         let (c, refused) = match f(&bytes) {
             Ok(c) => (c, None),
-            Err(e) => (Changed::default(), Some(why(inputs, &e))),
+            Err(e) => (Changed::default(), Some(why(&files, &e))),
         };
         let (state, findings) = match refused {
             Some(why) => (SetState::Refused(why), vec![]),
@@ -102,7 +106,7 @@ fn change(
             }
         };
         Ok(Row::Blocks {
-            path: inputs[last].display().to_string(),
+            path: files[last].path.display().to_string(),
             out: to.out.join(&files[last].rel).display().to_string(),
             state,
             removed: c.removed,
@@ -111,7 +115,7 @@ fn change(
             findings,
         })
     });
-    end(result.unwrap_or_else(|why| failed(inputs[last], why)))
+    end(result.unwrap_or_else(|why| failed(&files[last], why)))
 }
 
 /// A block number the file doesn't have can't start a command.
@@ -127,12 +131,12 @@ pub(super) fn in_range(file: &Path, h: &Header, block: u32) -> Result<(), Usage>
     }
 }
 
-fn why(inputs: &[&Path], e: &Refused) -> String {
+fn why(inputs: &[Input], e: &Refused) -> String {
     match e {
         // `copy` reads two files.
         Refused::RawBlock { into, .. } => {
-            let file = inputs[if *into { inputs.len() - 1 } else { 0 }];
-            format!("{}: {e}", file.display())
+            let file = &inputs[if *into { inputs.len() - 1 } else { 0 }];
+            format!("{}: {e}", file.path.display())
         }
         e => e.to_string(),
     }

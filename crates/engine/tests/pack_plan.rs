@@ -316,6 +316,60 @@ fn prefer_raw_replaces_the_prepacked_file() {
     assert_eq!((s.skipped, s.skipped_intentional, s.exit_code()), (1, 1, 0));
 }
 
+/// Note M9: the pre-packed file's own path given explicitly (the GUI sends it for a set already in `textures\pbr`) is no
+/// rival writer; `packing.prefer` decides, as it does without a path.
+#[test]
+fn an_explicit_path_equal_to_the_prepacked_files_own_leaves_the_choice_to_prefer() {
+    for prefer in ["raw", "prepacked"] {
+        let d = tempfile::tempdir().unwrap();
+        prepacked(d.path());
+        put(d.path(), "iron_roughness.png", 64, |x, _| x as u8 * 4);
+        let set = format!("packing.prefer={prefer}");
+        let mut req = request(d.path(), Target::Cs, &[set.as_str()]);
+        let packed = |set: &str| engine::sets::OutputKey::Packed {
+            set: set.into(),
+            suffix: "rmaos".into(),
+        };
+        let own = "textures/a/iron_rmaos.dds";
+        req.output_paths
+            .insert(packed("textures/a/iron"), own.into());
+        let (p, ev) = plan_of(req.clone());
+        assert!(
+            !(p.skipped.iter()).any(|s| s.code == Some(Code::InDuplicate)),
+            "{prefer}: {:?}",
+            p.skipped
+        );
+        assert_eq!(recipes(&ev)[0].status, RecipeStatus::Conflict, "{prefer}");
+        if prefer == "raw" {
+            let j = job(&p, "iron_roughness.png");
+            assert!(j.pack.is_some());
+            assert!(j.output.ends_with(own), "{:?}", j.output);
+            assert!(!p.jobs.iter().any(|j| j.input.ends_with("iron_rmaos.png")));
+            let replaced = |s: &SkippedFile| {
+                s.path.ends_with("iron_rmaos.png") && s.code == Some(Code::PackConflict)
+            };
+            assert!(p.skipped.iter().any(replaced), "{:?}", p.skipped);
+        } else {
+            assert!(codes(job(&p, "iron_rmaos.png")).contains(&Code::PackConflict));
+            assert_eq!(
+                codes(job(&p, "iron_roughness.png")),
+                [Code::PackUnusedInput]
+            );
+        }
+
+        // Another set's packed output sent to that path is a second writer still.
+        put(d.path(), "wood_roughness.png", 64, |x, _| x as u8 * 4);
+        req.output_paths
+            .insert(packed("textures/a/wood"), own.into());
+        let (p, _) = plan_of(req);
+        assert!(
+            (p.skipped.iter()).any(|s| s.code == Some(Code::InDuplicate)),
+            "{prefer}: {:?}",
+            p.skipped
+        );
+    }
+}
+
 /// DECISIONS Note M9: a recipe that cannot be packed never costs the user the file they had. With
 /// `packing.prefer = raw` and sources of different aspect ratios the pre-packed file stays a job (no `PACK-CONFLICT`
 /// skip) and the recipe fails with `PACK-SIZE-MISMATCH`.

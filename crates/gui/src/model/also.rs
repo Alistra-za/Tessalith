@@ -1,13 +1,15 @@
 //! Track A (DECISIONS Note CN): "Also export as" Vanilla and Complex Material in the GUI model (Task 11, C1 under
 //! layout v2). The ticks and settings are `[export]` in `sdc.toml` (TA9), the location is `[project] also_location`
 //! in `sdc-project.toml` (TA10). Review opens whenever a tick is on, and its Export is the only way out (CA2).
+use super::sets::SetView;
 use super::{messages, sets, AppModel, SetTarget};
 use crate::project::ProjectDoc;
 use engine::also::{AlsoSpec, AlsoSummary, Phase};
 use engine::config::Target;
 use engine::presets::{AlsoTarget, ExportConfig};
+use engine::sets::OutputKey;
 use engine::shader::Shader;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// TA20, the engine's refusal text: a project in the vanilla mode has no PBR folder to derive from.
@@ -328,24 +330,71 @@ impl AppModel {
         cfg
     }
 
-    /// What `run_also` needs besides the request: the config, the location, TA13's `scanned` and the paths that a set
-    /// without a PBR albedo names (Note RL4), each with the one a set with an albedo gives the same file.
-    pub fn also_spec(&self) -> AlsoSpec {
-        let views = sets::views(self);
-        let albedo = sets::albedo_candidates(self, &views).into_iter();
-        let albedo: BTreeMap<_, _> = albedo.map(|(_, key, path)| (key, path)).collect();
+    /// The outputs whose path the PBR folder alone takes, each with the one the Vanilla and CM folders take instead (Note
+    /// RL4). There a file lies at its own set's place: the one the user typed, else its source's. The `pbr` folder of a
+    /// path goes in the engine (`engine::derive::vanilla_rel`).
+    fn pbr_only(&self, views: &[SetView]) -> BTreeMap<OutputKey, Option<PathBuf>> {
+        let homes = sets::packed_owners(views);
+        let mut by_id: HashMap<&str, &SetView> = HashMap::new();
+        for v in views {
+            by_id.entry(&*v.id).or_insert(v);
+        }
+        let names: BTreeMap<_, _> = sets::output_name_paths(self, views).into_iter().collect();
         let sent = self.last_inputs.as_ref().map(|l| &l.output_paths);
-        // A path of a mapping is not in the candidates and stays.
-        let named = (sets::output_candidates(self, &views).into_iter())
-            .filter(|(_, key, path)| sent.is_none_or(|s| s.get(key) == Some(path)))
-            .filter(|(_, key, path)| albedo.get(key) != Some(path));
+        let mut out = BTreeMap::new();
+        for (owner, key, path) in sets::output_candidates(self, views) {
+            // A path of a mapping is not in the candidates and stays.
+            if sent.is_some_and(|s| s.get(&key) != Some(&path)) {
+                continue;
+            }
+            let home = match &key {
+                OutputKey::File(file) => homes.get(&**file).copied(),
+                OutputKey::Packed { set, .. } => Some(&**set),
+            };
+            let typed = home.and_then(|id| sets::typed_prefix(self, by_id.get(id)?));
+            let place = match typed {
+                Some(_) if home == Some(&*owner) => continue,
+                Some(prefix) => (by_id.get(&*owner))
+                    .and_then(|v| path.to_str()?.get(v.prefix.as_ref()?.len()..))
+                    .map(|suffix| format!("{}{suffix}", prefix.replace('\\', "/")).into()),
+                None => names.get(&key).cloned(),
+            };
+            out.insert(key, place);
+        }
+        out
+    }
+
+    /// The PBR folder's file of each `pbr_only` output → where the Vanilla folder has it, before the fold of
+    /// `engine::derive::vanilla_rel`.
+    pub(super) fn vanilla_places(&self, views: &[SetView]) -> HashMap<PathBuf, PathBuf> {
+        let moved = self.pbr_only(views);
+        let Some(defaults) = sets::DefaultOutputs::new(self).filter(|_| !moved.is_empty()) else {
+            return HashMap::new();
+        };
+        let owners = sets::packed_owners(views);
+        let members: HashMap<&str, &[String]> =
+            views.iter().map(|v| (&*v.id, &*v.members)).collect();
+        let root = self.output_root();
+        (self.items.iter())
+            .filter_map(|item| {
+                let key = sets::item_output_key_in(&owners, item)?;
+                let job = item.job.as_ref()?;
+                let place = match moved.get(&key)? {
+                    Some(path) => root.join(path),
+                    None => {
+                        let set = owners.get(&*item.key).and_then(|id| members.get(id));
+                        defaults.output(item, set.copied().unwrap_or_default())?
+                    }
+                };
+                Some((job.output.clone(), place))
+            })
+            .collect()
+    }
+
+    /// What `run_also` needs besides the request: the config, the location, TA13's `scanned` and `pbr_only`.
+    pub fn also_spec(&self) -> AlsoSpec {
         AlsoSpec {
-            pbr_only: named
-                .map(|(_, key, _)| {
-                    let path = albedo.get(&key).cloned();
-                    (key, path)
-                })
-                .collect(),
+            pbr_only: self.pbr_only(&sets::views(self)),
             cfg: self.also_run_config(),
             location: self.also_location(),
             scanned: !self.mesh_votes.is_empty(),

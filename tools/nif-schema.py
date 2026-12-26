@@ -32,6 +32,14 @@ WORDS = {"ADD": "+", "SUB": "-", "MUL": "*", "DIV": "/", "AND": "&&", "OR": "||"
 OPS = {"||": (1, "Or"), "&&": (2, "And"), "==": (3, "Eq"), "!=": (3, "Ne"), "<": (4, "Lt"), ">": (4, "Gt"),
        "<=": (4, "Le"), ">=": (4, "Ge"), "|": (5, "BitOr"), "&": (6, "BitAnd"), "<<": (7, "Shl"), ">>": (7, "Shr"),
        "+": (8, "Add"), "-": (8, "Sub"), "*": (9, "Mul"), "/": (9, "Div")}
+# Lists nif.xml has from another Havok than Skyrim's. A number without a sure name has none.
+ENUMS = {
+    # CommonLibSSE-NG, RE/H/hkpMotion.h: hkpMotion::MotionType.
+    "hkMotionType": {0: "INVALID", 1: "DYNAMIC", 2: "SPHERE_INERTIA", 3: "BOX_INERTIA", 4: "KEYFRAMED", 5: "FIXED",
+                     6: "THIN_BOX_INERTIA", 7: "CHARACTER"},
+    # From the game's own meshes: static bodies have 0, animated ones 1, movable ones 4.
+    "hkQualityType": {0: "FIXED", 1: "KEYFRAMED", 4: "MOVING"},
+}
 SPLIT = re.compile(r"(\(|\)|\|\||&&|==|!=|<=|>=|<<|>>|<|>|&|\||!|(?<=\s)[-+*/](?=\s))")
 
 
@@ -288,7 +296,8 @@ class Schema:
         out += ["];", "", f"pub(super) static ENUMS: [Enum; {len(self.kinds['enum'])}] = ["]
         for n in self.kinds["enum"]:
             e = self.el[n]
-            o = ", ".join(f"({int(x.get('value'), 0)}, {text(x.get('name'))})" for x in e.findall("option"))
+            o = ENUMS.get(n) or {int(x.get("value"), 0): x.get("name") for x in e.findall("option")}
+            o = ", ".join(f"({k}, {text(v)})" for k, v in o.items())
             out.append(f"    Enum {{ name: {text(n)}, store: {PRIMS[e.get('storage')]}, options: &[{o}] }},")
         out += ["];", "", f"pub(super) static FLAGS: [Flags; {len(self.kinds['bitflags'])}] = ["]
         for n in self.kinds["bitflags"]:

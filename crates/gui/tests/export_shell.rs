@@ -3092,6 +3092,104 @@ fn the_plain_export_after_a_hand_edit_plans_once_and_writes_the_new_outputs() {
     );
 }
 
+/// Notes AE3, NW8: unsaved edits of `sdc-project.toml` alone don't keep a hand edit of the clean `sdc.toml` from being
+/// taken, by Export or by the return to the window. The set edits stay and are saved; Undo ends, as after any reload.
+/// Catches an export that writes with the settings the user has replaced.
+#[test]
+fn a_hand_edit_of_sdc_toml_is_taken_beside_unsaved_set_edits() {
+    for by_export in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::opened_chosen_decided(d.path());
+        let root = m.root.clone().unwrap();
+        let toml = root.join("sdc.toml");
+        taken_baseline(&mut m, &toml);
+        m.set_json_name("other");
+        assert!(
+            m.unsaved() && !m.project.as_ref().unwrap().is_dirty(),
+            "guard: only sdc-project.toml is unsaved"
+        );
+        move_a_by_hand(&toml);
+        if !by_export {
+            assert_eq!(m.check_sources(), 1, "the return to the window");
+            assert!(m.wait_idle(Duration::from_secs(120)));
+        }
+        let steps = m.history.undo.iter().chain(&m.history.redo);
+        assert_eq!(
+            steps.filter(|c| c.label == "JSON name").count(),
+            usize::from(by_export)
+        );
+        assert!(m.unsaved(), "the set edit waits for a save");
+        m.export_clicked();
+        assert!(m.wait_idle(Duration::from_secs(120)));
+        assert!(m.dialog.is_none(), "{by_export}: {:?}", m.dialog);
+        assert!(
+            exported(d.path(), "textures/pbr/g/a.dds") && !exported(d.path(), "textures/g/a.dds"),
+            "{by_export}: the export used the old sdc.toml"
+        );
+        let steps = m.history.undo.iter().chain(&m.history.redo);
+        assert_eq!(steps.filter(|c| c.label == "JSON name").count(), 0);
+        let sets = std::fs::read_to_string(root.join("sdc-project.toml")).unwrap();
+        assert!(
+            sets.contains("json_name = \"other\""),
+            "the set edit is saved: {sets}"
+        );
+    }
+}
+
+/// An Export click that waits for the plan of edits goes with those edits when the save conflict's Reload from disk drops
+/// them: nothing is written from the reloaded project unasked. Catches a reload that leaves the header's click, or the
+/// plain Export's, to the plan of the reloaded files.
+#[test]
+fn reload_from_disk_drops_an_export_waiting_for_the_dropped_edits() {
+    use sdc_gui::model::DocKind;
+    for (which, header) in [
+        (DocKind::SdcToml, true),
+        (DocKind::SdcToml, false),
+        (DocKind::Project, true),
+        (DocKind::Project, false),
+    ] {
+        let what = format!("{which:?}, header {header}");
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::opened_chosen_decided(d.path());
+        m.set_export_without_review(true);
+        let root = m.root.clone().unwrap();
+        taken_baseline(&mut m, &root.join("sdc.toml"));
+        assert_eq!(
+            m.header_export_text(),
+            "Export 4 files now",
+            "{what}: guard"
+        );
+        m.hold_plan_results = true;
+        match which {
+            DocKind::SdcToml => m.set_field("g/u.png", "mips.levels", serde_json::json!(3)),
+            DocKind::Project => m.edit_docs("Set edit", None, true, |_, s| {
+                s.set_json_name(Some("other"))
+            }),
+        }
+        assert!(m.full_plan_pending() && m.unsaved(), "{what}: guard");
+        if header {
+            m.header_export_clicked();
+        } else {
+            m.export_clicked();
+        }
+        assert!(m.export_queued(), "{what}: guard: the click waits");
+        edit_sdc_toml_by_hand(&root.join(which.file()), "# by hand\n");
+        assert!(m.save().is_err(), "{what}: guard");
+        assert_eq!(m.dialog, Some(Dialog::ExternalChange(which)), "{what}");
+        m.resolve_external_change(which, false);
+        assert!(!m.export_queued(), "{what}: the click still waits");
+        m.hold_plan_results = false;
+        for x in m.take_held() {
+            m.handle_held(x);
+        }
+        assert!(m.wait_idle(Duration::from_secs(120)));
+        assert!(
+            m.export.summary.is_none() && nothing_written(d.path()),
+            "{what}: it wrote"
+        );
+    }
+}
+
 /// Note NW8: Review's own Export (`continue_review`) over rows a hand edit has outdated plans once and writes nothing
 /// until the user presses on the new rows.
 #[test]

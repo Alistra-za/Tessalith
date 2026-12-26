@@ -1140,9 +1140,26 @@ pub fn source_reads() -> usize {
     SOURCE_READS.with(std::cell::Cell::get)
 }
 
-/// Every file `item`'s job reads, with the stamp the plan took: its pack's sources or its input, the helper its alpha is
-/// filled from, a cube's faces and the normal it bakes from.
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static FOLLOW_FOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: how many keys of waiting edits `dirty_folded` has lower-cased on this thread.
+#[cfg(feature = "test-hooks")]
+pub fn follow_folds() -> usize {
+    FOLLOW_FOLDS.with(std::cell::Cell::get)
+}
+
+/// Every file the plan reads for `item`, with the stamp it took: its job's, and those of the jobs it stands for.
 fn planned_sources(item: &TextureItem) -> impl Iterator<Item = (&Path, Option<SourceStamp>)> {
+    let others = item.other_sources.iter().map(|(p, s)| (p.as_path(), *s));
+    job_sources(item).chain(others)
+}
+
+/// Every file `item`'s job reads: its pack's sources or its input, the helper its alpha is filled from, a cube's faces and
+/// the normal it bakes from.
+fn job_sources(item: &TextureItem) -> impl Iterator<Item = (&Path, Option<SourceStamp>)> {
     item.job.iter().flat_map(|job| {
         let pack = job.pack.iter().flat_map(|pk| &pk.sources);
         let input = job
@@ -1746,6 +1763,8 @@ pub struct AppModel {
     /// A known-paths read of `known_gen` is in flight; a scan start that drops it sets `known_reread` (NW10).
     known_pending: bool,
     known_reread: bool,
+    /// A mesh-evidence read was answered with what is kept, because a scan had the store unsettled.
+    votes_reread: bool,
     /// Note FL6: the inputs (mesh keys, database, its stamp) of the pending read, and of the last read that landed
     /// from the database. A post-plan read with the landed read's inputs lands at once (`refresh_mesh_votes`).
     votes_inputs: Option<VoteInputs>,
@@ -2140,6 +2159,7 @@ impl AppModel {
             known_gen: 0,
             known_pending: false,
             known_reread: false,
+            votes_reread: false,
             votes_inputs: None,
             votes_read: None,
             generation: 0,
@@ -2571,6 +2591,7 @@ impl AppModel {
         if self.scan_store_unsettled || same {
             if !same {
                 self.votes_inputs = None;
+                self.votes_reread = true;
             }
             let kept = MeshEvidence {
                 votes: self.mesh_votes.clone(),
@@ -2632,12 +2653,18 @@ impl AppModel {
             self.refresh_mesh_votes(false);
             self.refresh_known_paths();
             self.refresh_target_mod();
-        } else if self.known_reread && !self.scan_store_unsettled {
-            // A cancelled or paused scan left the database intact: the read its start dropped is made again. An
-            // unsettled store keeps `known` as it is until the next settled scan reads it (NW10).
-            self.refresh_known_paths();
+        } else if !self.scan_store_unsettled {
+            // A cancelled or paused scan left the database intact: the reads its start dropped are made again. An
+            // unsettled store keeps what is known as it is until the next settled scan reads it (NW10).
+            if self.known_reread {
+                self.refresh_known_paths();
+            }
+            if self.votes_reread {
+                self.refresh_mesh_votes(false);
+            }
         }
         self.known_reread = false;
+        self.votes_reread = false;
     }
 
     /// `scan_finished` for the Meshes view's scan that just ended.
@@ -2646,21 +2673,25 @@ impl AppModel {
     }
 
     /// The mesh keys `refresh_mesh_votes` reads: each colour member's (by `shader::colour_mesh_key`); while a tick
-    /// is on also its vanilla key (`derive::vanilla_game_path`, TA13), the one the env-map gate looks up.
+    /// is on also that of the file the Vanilla folder gets for it (TA13), the one the env-map gate looks up.
     pub fn mesh_vote_keys(&self) -> std::collections::BTreeSet<String> {
-        let also = self.also_on();
+        let places = (self.also_on()).then(|| self.vanilla_places(&sets::views(self)));
+        let root = self.output_root();
         self.items
             .iter()
             .filter_map(|i| i.job.as_ref())
             .filter(|j| j.pack.is_none())
             .flat_map(|j| {
-                let key = |g: &str| {
-                    engine::shader::colour_mesh_key(g, &j.output, Some(j.profile.subtype))
+                let key = |g: &str, file: &Path| {
+                    engine::shader::colour_mesh_key(g, file, Some(j.profile.subtype))
                 };
-                let vanilla = also
-                    .then(|| key(&engine::derive::vanilla_game_path(&j.game_path)))
-                    .flatten();
-                key(&j.game_path).into_iter().chain(vanilla)
+                let vanilla = places.as_ref().and_then(|places| {
+                    let file = xpmf_json::texture_rel(&root, j, Some(places));
+                    let file = file.map_or_else(|| j.output.clone(), PathBuf::from);
+                    let game = engine::derive::vanilla_file_path(&file, &j.game_path);
+                    key(&game, &file)
+                });
+                key(&j.game_path, &j.output).into_iter().chain(vanilla)
             })
             .collect()
     }
@@ -2939,9 +2970,8 @@ impl AppModel {
         self.status_line = NOT_PLANNED.into();
     }
 
-    /// Whatever waited for the plan that failed or was given up goes with it.
-    fn no_plan_lands(&mut self) {
-        self.next_step_pending = false;
+    /// Every export that waits for a plan is dropped, with its overwrite approval.
+    fn drop_waiting_export(&mut self) {
         self.export_after_plan = false;
         let approval = self.queued_intent.take().is_some();
         self.disarm_write();
@@ -2951,6 +2981,12 @@ impl AppModel {
             .is_some_and(|c| c.carries_intent());
         // Review's preview shows the approval a waiting press carries; it is gone with the press.
         self.intent_dropped(carried || approval);
+    }
+
+    /// Whatever waited for the plan that failed or was given up goes with it.
+    fn no_plan_lands(&mut self) {
+        self.next_step_pending = false;
+        self.drop_waiting_export();
         self.plan_failed = true;
         self.waits_epoch += 1;
         self.forget_new_sets();
@@ -3029,7 +3065,14 @@ impl AppModel {
                 // landed here yet may not be: it is dropped, and that full plan lands behind it.
                 let landed = |k: &String| self.sets.iter().any(|s| &s.key == k);
                 let keys: BTreeSet<&String> = view.sets.iter().map(|s| &s.key).collect();
-                if scope.iter().all(|k| keys.contains(k)) && keys.iter().all(|k| landed(k)) {
+                // An item that stands for a job of another set too: the partial has the one of its own sets alone.
+                let shared = self.items.iter().any(|i| {
+                    !i.other_sources.is_empty() && view.items.iter().any(|new| new.key == i.key)
+                });
+                if scope.iter().all(|k| keys.contains(k))
+                    && keys.iter().all(|k| landed(k))
+                    && !shared
+                {
                     self.applied_seq = seq;
                     self.apply_partial(view, &scope);
                 }
@@ -3112,6 +3155,10 @@ impl AppModel {
                 self.sets_doc = None;
                 self.forget_new_sets();
                 self.last_inputs = None;
+                // The crash edits the open restored (Note FB5): their files stay for the next open of the folder.
+                self.history.clear();
+                self.crash_restore = None;
+                self.messages.crash_restore_gone();
                 // An export queued behind the cancelled plan has no folder to run on (AG129).
                 self.export_after_plan = false;
                 self.queued_intent = None;
@@ -3196,9 +3243,12 @@ impl AppModel {
     /// full plan's settle writes it), or an edit since the last plan that landed (partial or full) is still planning
     /// and its partial either is out with `key`'s own `[files]` entry among the changed ones, or is not coming (a
     /// global edit, a `NeedsFull`), so every texture waits for the full plan. Otherwise a landed partial is current: it
-    /// planned every `[files]` entry changed since the last full plan. `dirty` is `dirty_folded()`, taken once for all
+    /// planned every `[files]` entry changed since the last full plan. `behind` is `dirty_folded()`, taken once for all
     /// the textures asked about.
-    pub(crate) fn plan_behind(&self, dirty: &HashSet<String>, key: &str) -> bool {
+    pub(crate) fn plan_behind(&self, behind: &HashSet<String>, key: &str) -> bool {
+        if self.applied_seq < self.edit_seq && !self.partial_pending {
+            return true;
+        }
         // An entry names its texture as `engine::overrides::path_key_matches` tells: any case (Note BF), and also
         // without the extension. A packed output's is in its virtual name alone.
         let full = match self.packed_job(key) {
@@ -3206,22 +3256,22 @@ impl AppModel {
             None => key.to_lowercase(),
         };
         let stem = crate::project::without_ext(&full);
-        let same = |d: &str| {
-            let d = d.to_lowercase();
-            d == full || stem == Some(d.as_str())
-        };
-        if self.follow.iter().any(|(f, _)| f.writes_to(same)) {
-            return true;
-        }
-        if self.applied_seq >= self.edit_seq {
-            return false;
-        }
-        !self.partial_pending || dirty.contains(&full) || stem.is_some_and(|s| dirty.contains(s))
+        behind.contains(&full) || stem.is_some_and(|s| behind.contains(s))
     }
 
-    /// `dirty_keys` in lower case, for `plan_behind`.
+    /// The keys whose entries wait, in lower case, for `plan_behind`: the follow-ups', and the changed ones while an
+    /// edit's partial is out.
     pub(crate) fn dirty_folded(&self) -> HashSet<String> {
-        self.dirty_keys.iter().map(|d| d.to_lowercase()).collect()
+        let queued = self.follow.iter().flat_map(|(f, _)| f.keys());
+        let edited = (self.applied_seq < self.edit_seq).then_some(&self.dirty_keys);
+        queued
+            .chain(edited.into_iter().flatten().map(String::as_str))
+            .map(|d| {
+                #[cfg(feature = "test-hooks")]
+                FOLLOW_FOLDS.with(|c| c.set(c.get() + 1));
+                d.to_lowercase()
+            })
+            .collect()
     }
 
     /// Note FL: a full plan (or the scan-database votes) is still out; Review says "Planning…" and an Export click
@@ -4957,12 +5007,13 @@ impl AppModel {
     /// `check_sources` without the replan: the number of changed items and whether a hand edit of `sdc.toml` was
     /// reloaded. The export path calls it so the one replan it makes is its own (Note NW8).
     fn read_sources(&mut self) -> (usize, bool) {
-        // A hand edit of a clean `sdc.toml` is simply taken (nothing to lose): the next plan reads it. With unsaved
-        // edits the save dialog still asks (audit 2026-10-14 finding 3). Automatic types alone are recorded again
-        // (Note FI4). Note PV: one the engine can't use is taken beside unsaved set edits too, which its Reload would drop.
-        let hand_edited = self.project.as_ref().is_some_and(|p| {
-            (!self.unsaved() || (p.read_only() && !p.needs_save())) && p.changed_on_disk()
-        });
+        // A hand edit of an `sdc.toml` with nothing to save is simply taken: the next plan reads it. Unsaved edits of
+        // `sdc-project.toml` stay beside it (Note PV). With unsaved edits in `sdc.toml` itself the save dialog still asks
+        // (audit 2026-10-14 finding 3). Automatic types alone are recorded again (Note FI4).
+        let hand_edited = self
+            .project
+            .as_ref()
+            .is_some_and(|p| (!self.unsaved() || !p.needs_save()) && p.changed_on_disk());
         if hand_edited {
             let was_unusable = self.toml_unusable();
             if let Some(p) = self.project.as_mut() {
@@ -4973,7 +5024,7 @@ impl AppModel {
             self.drop_undo_note();
             self.forget_set_moves();
             match &self.project {
-                Some(p) if was_unusable => self.history.clear_onto(&p.text()),
+                Some(p) if was_unusable => self.history.clear_onto(&p.text(), &p.skip_paths()),
                 _ => self.history.clear(),
             }
             // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
@@ -5513,6 +5564,8 @@ impl AppModel {
         // stays, and the user sees the report.
         if matches!(self.dialog, Some(Dialog::ExportRunning(_))) {
             self.dialog = None;
+            // An answer to an earlier question goes too: left armed, it would act on the next export.
+            self.after_export = None;
             return false;
         }
         let action = self.after_export.take();
@@ -7269,6 +7322,8 @@ impl AppModel {
         use crate::crash_log::{discard_chosen, discover, Recovery};
         const LABEL: &str = "Restore crash edits";
         self.crash_restore = None;
+        // Its notice names no folder: left on screen, its Undo would take back the restore made below.
+        self.messages.crash_restore_gone();
         self.recovery_unread.clear();
         // Each unread path and the document it was looked for; the folder is named once for both documents.
         let mut unread: std::collections::BTreeMap<PathBuf, PathBuf> = Default::default();
@@ -8260,7 +8315,9 @@ impl AppModel {
     /// Raise the dialog for a failed save of `kind`; the error text names the file.
     fn save_failed(&mut self, kind: DocKind, e: &SaveError) {
         self.dialog = Some(match e {
-            SaveError::ChangedOnDisk if self.rename_unsaved() => Dialog::RenameConflict,
+            SaveError::ChangedOnDisk if self.rename_unsaved().unwrap_or(true) => {
+                Dialog::RenameConflict
+            }
             SaveError::ChangedOnDisk => Dialog::ExternalChange(kind),
             // Note FC10 (item 27): a Problems row with `Clear read-only flag`, not a dead-end dialog.
             SaveError::ReadOnlyFlag => {
@@ -8505,6 +8562,7 @@ impl AppModel {
         if restore {
             self.apply_recovery();
         }
+        self.refresh_target_mod();
         self.say_dropped_pgp_keys();
         self.refresh_banner();
         self.replan();
@@ -8547,9 +8605,85 @@ impl AppModel {
     /// `sdc.toml`, and the ids that go with them in `sdc-project.toml`.
     // shortcut: a change of the one beside any change of the sets counts, made by a rename or not; compare the ids if the
     // question for both files comes up too often.
-    fn rename_unsaved(&self) -> bool {
-        self.project.as_ref().is_some_and(ProjectDoc::names_unsaved)
-            && (self.sets_doc.as_ref()).is_some_and(crate::sets_doc::SetsDoc::sets_unsaved)
+    fn rename_unsaved(&self) -> Result<bool, SaveError> {
+        let (Some(p), Some(s)) = (self.project.as_ref(), self.sets_doc.as_ref()) else {
+            return Ok(false);
+        };
+        if !p.names_unsaved() {
+            return Ok(false);
+        }
+        if s.sets_unsaved() {
+            return Ok(true);
+        }
+        self.old_ids_on_disk(s)
+    }
+
+    /// Whether another program has put into `sdc-project.toml` what names a set by an id that an unsaved rename takes from
+    /// it, also where the new id has an entry and what is there couldn't follow. The rename itself changed nothing in `s`
+    /// then, since the set had nothing there. An error says why the file can't be read: then nobody knows.
+    // shortcut: a rename that is no Undo step any more (a crash restore, or one kept over a reload of the sets alone) isn't
+    // seen; find its sets from the two `[inputs]` tables if that ever loses settings.
+    fn old_ids_on_disk(&self, s: &crate::sets_doc::SetsDoc) -> Result<bool, SaveError> {
+        let Some(root) = self.root.as_ref().filter(|_| s.changed_on_disk()) else {
+            return Ok(false);
+        };
+        let ids = self.ids_renamed_since_save();
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        let mut disk = crate::sets_doc::SetsDoc::open(root);
+        if let Some(why) = disk.error() {
+            return Err(SaveError::Io(why.into()));
+        }
+        let was = disk.text();
+        // To names no set can have, so each move of something shows.
+        let away = |(n, id)| (id, format!("<{n}>"));
+        disk.retarget_autos(&ids.into_iter().enumerate().map(away).collect::<Vec<_>>());
+        Ok(disk.text() != was)
+    }
+
+    /// The ids of the sets that have another one now than under the names `sdc.toml` was saved with; none where no step
+    /// leads there.
+    fn ids_renamed_since_save(&self) -> Vec<String> {
+        use engine::sets::fold_id;
+        let names = |text: &str| ProjectDoc::from_snapshot(text).map(|p| p.read_as_all());
+        let Some(saved) = self.project.as_ref().map(|p| names(p.saved_text())) else {
+            return vec![];
+        };
+        // Newest first: each step's state on the far side, and its moves towards the present.
+        let since =
+            |steps: &mut dyn Iterator<Item = (&history::Snapshot, crate::sets_doc::SetMoves)>| {
+                let mut moves = vec![];
+                for (state, m) in steps {
+                    moves.push(m);
+                    if names(&state.sdc_toml) == saved {
+                        return Some(moves);
+                    }
+                }
+                None
+            };
+        let (undo, redo) = (
+            self.history.undo.iter().rev(),
+            self.history.redo.iter().rev(),
+        );
+        let steps = since(&mut undo.map(|c| (&c.before, c.set_moves.clone())))
+            .or_else(|| since(&mut redo.map(|c| (&c.after, input_name::reversed(&c.set_moves)))));
+        // By the folded id a set has after each step, the one it was saved under.
+        let mut saved_as: HashMap<String, String> = HashMap::new();
+        for moves in steps.unwrap_or_default().into_iter().rev() {
+            let step: Vec<_> = moves
+                .into_iter()
+                .map(|(from, to)| {
+                    (
+                        fold_id(&to),
+                        saved_as.remove(&fold_id(&from)).unwrap_or(from),
+                    )
+                })
+                .collect();
+            saved_as.extend(step);
+        }
+        saved_as.retain(|now, was| *now != fold_id(was));
+        saved_as.into_values().collect()
     }
 
     /// What keeps a save of such a rename from writing both files, asked before it writes one (Note PZ9).
@@ -8561,7 +8695,10 @@ impl AppModel {
             // `sdc.toml` is written first, so it stops the save itself.
             false => s.write_off()?,
         };
-        self.rename_unsaved().then_some(e)
+        match self.rename_unsaved() {
+            Ok(unsaved) => unsaved.then_some(e),
+            Err(why) => Some(why),
+        }
     }
 
     /// Save pending edits to `sdc.toml`, then persist any pending sets text, including an automatic listing.
@@ -8688,6 +8825,8 @@ impl AppModel {
                     }
                 } else {
                     p.reload();
+                    // K5: the click was for the edits being dropped.
+                    self.drop_waiting_export();
                     self.reset_type_follow();
                     self.drop_follow_ups();
                     self.drop_undo_note();
@@ -8714,11 +8853,13 @@ impl AppModel {
                     }
                 } else {
                     s.reload();
+                    self.drop_waiting_export();
                     self.reset_cleanup();
                     self.say_dropped_pgp_keys();
                     self.drop_undo_note();
                     self.forget_set_moves();
                     self.history.clear_keeping_switch();
+                    self.refresh_target_mod();
                     self.refresh_banner();
                     self.replan();
                 }

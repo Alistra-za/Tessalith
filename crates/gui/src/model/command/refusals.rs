@@ -35,12 +35,20 @@ impl<'a> Foreseen<'a> {
     fn writer(&self, output: &Path) -> Option<&'a TextureItem> {
         let all = self.outputs.get_or_init(|| {
             let m = self.m;
-            let folders = m.also_runs().then(|| (m.output_root(), m.also_folders()));
+            let folders = (m.also_runs()).then(|| {
+                (
+                    m.output_root(),
+                    m.also_folders(),
+                    m.vanilla_places(&views(m)),
+                )
+            });
             let jobs = m.items.iter().filter_map(|i| Some((i, i.job.as_ref()?)));
             let files = jobs.flat_map(|(i, job)| {
-                let vanilla = folders.as_ref().and_then(|(root, [_, vanilla, _])| {
-                    Some(vanilla.join(texture_rel(root, job, true)?))
-                });
+                let vanilla = folders
+                    .as_ref()
+                    .and_then(|(root, [_, vanilla, _], places)| {
+                        Some(vanilla.join(texture_rel(root, job, Some(places))?))
+                    });
                 let all = [Some(path_key(&job.output)), vanilla.map(|p| path_key(&p))];
                 all.into_iter().flatten().map(move |key| (key, i))
             });

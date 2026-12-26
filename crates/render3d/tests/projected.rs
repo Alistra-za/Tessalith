@@ -777,6 +777,45 @@ fn render_projected_rotated_static_and_coat() {
     assert_eq!((off11, on11), (off, on));
 }
 
+/// The layer lies on what faces up now, not on what did when the mesh was loaded (Note KU).
+#[test]
+fn render_projected_follows_a_shape_that_turns() {
+    let cache = tempfile::tempdir().unwrap();
+    let Some(mut r) = cs_renderer(cache.path()) else {
+        return;
+    };
+    let mut wall = up_quad(0, grey_pbr());
+    wall.mesh = std::sync::Arc::new(render3d::builtin_mesh(render3d::Builtin::Plane));
+    wall.world = IDENT;
+    let lies = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+    ];
+    let red = common::dds_rgba8(1, 1, &[[255, 0, 0, 255]]);
+    let mut shot = |world: Option<[[f32; 4]; 3]>, places: &[render3d::Place]| {
+        let mut s = wall.clone();
+        s.world = world.unwrap_or(IDENT);
+        let parsed = render3d::ParsedNif {
+            shapes: vec![s],
+            ..Default::default()
+        };
+        r.set_projected_layer(Some(ash()), &|p| (p == DIFFUSE).then(|| red.clone()));
+        r.load_parsed(&parsed, &grey_textures);
+        r.set_places(places);
+        centre(&r.render(&top_scene(), 64, 64).unwrap(), 64, 64)
+    };
+    let turned = render3d::Place {
+        id: ShapeId(0),
+        world: lies,
+        hidden: false,
+        bones: None,
+    };
+    let want = shot(Some(lies), &[]);
+    assert!(want[0] > want[1], "the layer is red: {want:?}");
+    assert_eq!(shot(None, &[turned]), want);
+}
+
 /// CS 2 decodes the projected diffuse itself unless its format already does: an sRGB file and a plain one with the
 /// same bytes draw the same.
 #[test]

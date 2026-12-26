@@ -31,6 +31,9 @@ fn av_head_reads_transform_and_stops_before_the_subclass_fields() {
     assert_eq!(
         av,
         AvHead {
+            hidden: false,
+            rotation: [0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            scale: 2.0,
             transform: [
                 [0.0, 2.0, 0.0, 1.0],
                 [2.0, 0.0, 0.0, 2.0],

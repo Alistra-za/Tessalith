@@ -251,6 +251,63 @@ fn also_vanilla_gets_a_pbr_false_copy_and_the_two_maps() {
     );
 }
 
+/// The same for a set outside `textures/pbr`, whose files the PBR folder alone has there: the copy names the files the
+/// Vanilla folder got.
+#[test]
+fn the_vanilla_copy_of_a_set_outside_pbr_names_the_vanilla_files() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    set_block(&mut m, Some(json!({})));
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    for name in ["rock01", "stone"] {
+        m.set_output_name(ID, (name != "rock01").then_some(name))
+            .unwrap();
+        export(&mut m);
+        let [pbr, van, _] = m.also_folders();
+        let main = read_doc(&pbr.join(FILE));
+        let copy = read_doc(&van.join(FILE));
+        for (key, tail) in [
+            ("diffuseTexture", ""),
+            ("normalTexture", "_n"),
+            ("noiseTexture", "_noise"),
+            ("detailNormalTexture", "_detail"),
+        ] {
+            let at = format!("textures/landscape/{name}{tail}.dds");
+            assert_eq!(copy[key], json!(at), "{key}");
+            assert!(van.join(&at).is_file(), "{at}: {}", notes(&m));
+            assert_ne!(main[key], copy[key], "premise: {key}");
+        }
+    }
+}
+
+/// A set under `textures/pbr` keeps the spelling of its files in the copy.
+#[test]
+fn the_vanilla_copy_spells_the_files_as_the_main_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_pbr_dir(d.path());
+    let folder = d.path().join("textures/pbr/landscape");
+    for f in std::fs::read_dir(&folder).unwrap().flatten() {
+        let name = f.file_name().to_string_lossy().replace("rock01", "Rock01");
+        std::fs::rename(f.path(), folder.join(name)).unwrap();
+    }
+    m.replan();
+    idle_long(&mut m);
+    m.sets_doc
+        .as_mut()
+        .unwrap()
+        .set_xpmf(PBR_ID, Some(Default::default()));
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    idle_long(&mut m);
+    let p = prepare(&m).unwrap();
+    let main: Json = serde_json::from_str(&p.files[0].1).unwrap();
+    let copy: Json = serde_json::from_str(&p.vanilla.unwrap().files[0].1).unwrap();
+    for key in ["diffuseTexture", "normalTexture", "noiseTexture"] {
+        let at = main[key].as_str().unwrap();
+        assert!(at.contains("/Rock01"), "premise: {at}");
+        assert_eq!(copy[key], json!(at.replace("/pbr/", "/")), "{key}");
+    }
+}
+
 /// Without the tick an export writes no Vanilla folder and no copy.
 #[test]
 fn no_vanilla_copy_without_the_tick() {

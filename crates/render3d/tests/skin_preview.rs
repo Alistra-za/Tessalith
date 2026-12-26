@@ -105,6 +105,17 @@ fn a_picked_rfaos_replaces_the_guess_and_auto_brings_the_guess_back() {
     );
 }
 
+/// Without FACEGEN the wetness code is the general rain's (Note KK7).
+#[test]
+fn a_pbr_head_takes_no_wetness() {
+    let mut m = nif::material::MaterialState::builtin_default();
+    m.shader_type = 4;
+    m.skin_preview = Some(Box::new(preview(None, None, 0.5)));
+    assert!(render3d::material::perm_material(&m).wetness);
+    m.slsf2 |= 1 << 23;
+    assert!(!render3d::material::perm_material(&m).wetness);
+}
+
 #[test]
 fn the_wet_amount_compiles_wetness_effects_and_moves_per_geometry_wetness() {
     let cache = tempfile::tempdir().unwrap();
