@@ -1,43 +1,165 @@
 //! Which files a NIF command works on.
+use super::out::usage;
 use super::rows::{Row, Usage};
+use super::sources::Sources;
 use crate::model::meshes::edit_doc::doc_path;
 use engine::publish::{is_reparse_point, link_at};
+use nif::path::{canon_mesh, canon_model};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use vfs::archive::{check_exclude, excluded, rule_key, safe_rel, Archive};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct Input {
+    /// What the rows show. A packed one is the archive with the name in it.
     pub path: PathBuf,
-    /// Its path below the folder that was given; the file name for a file that was named itself.
+    /// Its path below the folder that was given; the file name for a file that was named itself, and the game path for
+    /// one from an archive or a load order.
     pub rel: PathBuf,
+    /// The archive that holds it, and which of its files it is.
+    pub packed: Option<(Rc<Archive>, usize)>,
+    /// It was looked up in a load order.
+    pub found: bool,
 }
 
-fn is_nif(p: &Path) -> bool {
+impl Input {
+    fn named(path: PathBuf, rel: PathBuf) -> Input {
+        Input {
+            path,
+            rel,
+            packed: None,
+            found: false,
+        }
+    }
+
+    pub(super) fn found(path: PathBuf, rel: PathBuf) -> Input {
+        Input {
+            found: true,
+            ..Input::named(path, rel)
+        }
+    }
+
+    /// File `i` of an archive; the error names a stored name that can't be a path below the output folder.
+    pub(super) fn packed(archive: &Rc<Archive>, i: usize) -> Result<Input, String> {
+        let item = &archive.items()[i];
+        let rel = safe_rel(&archive.folders()[item.folder as usize], &item.name)
+            .map_err(|e| format!("its name in the archive isn't a path: {e}"))?;
+        Ok(Input {
+            packed: Some((archive.clone(), i)),
+            ..Input::named(archive.path().join(archive.stored_name(i)), rel)
+        })
+    }
+
+    pub fn read(&self) -> Result<Vec<u8>, String> {
+        match &self.packed {
+            None => std::fs::read(&self.path).map_err(|e| e.to_string()),
+            Some((archive, i)) => archive.read(*i).map_err(|e| e.to_string()),
+        }
+    }
+
+    /// As the game names it, lower case with `/`; it starts with `meshes/` when any folder above it is named so.
+    pub fn game_path(&self) -> String {
+        // Named from inside its folder, a file doesn't say where it is.
+        let full = std::path::absolute(&self.path).unwrap_or_else(|_| self.path.clone());
+        canon_model(full.to_string_lossy().as_bytes())
+    }
+}
+
+/// Which files of an archive or a load order are meant: a name, or a rule as `sdc bsa create --exclude` takes them.
+pub struct Pick {
+    /// Empty for every file.
+    text: String,
+    rule: Option<String>,
+}
+
+impl Pick {
+    pub fn new(text: &str) -> Result<Pick, String> {
+        let rule = is_rule(text)
+            .then(|| check_exclude(text).and_then(|()| rule_key(text)))
+            .transpose()?;
+        Ok(Pick {
+            text: canon_mesh(text),
+            rule,
+        })
+    }
+
+    /// `key` is a [`canon_mesh`].
+    pub fn takes(&self, key: &str) -> bool {
+        match &self.rule {
+            Some(rule) => {
+                let rule = std::slice::from_ref(rule);
+                excluded(rule, &[], &[], &key.replace('/', "\\"))
+            }
+            None => self.text.is_empty() || self.text == key,
+        }
+    }
+}
+
+/// A name with a wildcard, or a folder with its separator behind it.
+fn is_rule(text: &str) -> bool {
+    text.contains(['*', '?']) || text.ends_with(['\\', '/'])
+}
+
+/// The archive in `arg`, and what follows it: a name or rule in it, or nothing.
+fn in_archive(arg: &Path) -> Option<(PathBuf, String)> {
+    let bsa = |p: &&Path| {
+        let named = p.extension().is_some_and(|x| x.eq_ignore_ascii_case("bsa"));
+        named && p.is_file()
+    };
+    let archive = arg.ancestors().find(bsa)?;
+    let mut rest = arg
+        .strip_prefix(archive)
+        .ok()?
+        .to_string_lossy()
+        .into_owned();
+    // The parts of a path don't keep it.
+    if !rest.is_empty() && arg.to_string_lossy().ends_with(['\\', '/']) {
+        rest.push('\\');
+    }
+    Some((archive.to_path_buf(), rest))
+}
+
+/// A path below the game's Data folder.
+fn is_game(arg: &Path) -> bool {
+    let first = arg.components().next();
+    first.is_some_and(|c| c.as_os_str().eq_ignore_ascii_case("meshes"))
+}
+
+pub(super) fn is_nif(p: &Path) -> bool {
     p.extension().is_some_and(|x| x.eq_ignore_ascii_case("nif"))
 }
 
 /// The `.nif` files of `inputs` in the order given, a folder's own files before those of the folders below it, each by
 /// name; and a [`Row::Failed`] for each folder that couldn't be read. Links to folders are not followed below an input.
-pub fn collect(inputs: &[PathBuf], recursive: bool) -> Result<(Vec<Input>, Vec<Row>), Usage> {
-    let usage = |text: String| {
-        Err(Usage {
-            text,
-            ..Usage::default()
-        })
-    };
+/// An input can be an archive, or a name or rule in one; what isn't on disk and starts with `meshes` is looked up in
+/// the load order (Note KS).
+pub fn collect(
+    inputs: &[PathBuf],
+    recursive: bool,
+    sources: &Sources,
+) -> Result<(Vec<Input>, Vec<Row>), Usage> {
     if inputs.is_empty() {
         return usage("name a .nif file or a folder".into());
     }
     let (mut files, mut failed) = (vec![], vec![]);
     for input in inputs {
         let shown = input.display();
+        if let Some((archive, name)) = in_archive(input) {
+            unpacked(&archive, &name, &mut files, &mut failed)?;
+            continue;
+        }
         match std::fs::metadata(input) {
+            Err(_) if is_game(input) => match looked_up(input, sources) {
+                Ok(v) => files.extend(v),
+                Err(e) => return usage(format!("{shown}: {e}")),
+            },
             Err(e) => return usage(format!("{shown}: {e}")),
             Ok(m) if m.is_dir() => below(input, Path::new(""), recursive, &mut files, &mut failed),
             Ok(_) if !is_nif(input) => return usage(format!("{shown}: not a .nif file")),
-            Ok(_) => files.push(Input {
-                path: input.clone(),
-                rel: input.file_name().map(PathBuf::from).unwrap_or_default(),
-            }),
+            Ok(_) => {
+                let rel = input.file_name().map(PathBuf::from).unwrap_or_default();
+                files.push(Input::named(input.clone(), rel));
+            }
         }
     }
     if files.is_empty() && failed.is_empty() {
@@ -48,6 +170,97 @@ pub fn collect(inputs: &[PathBuf], recursive: bool) -> Result<(Vec<Input>, Vec<R
         return usage(format!("no .nif file found{hint}"));
     }
     Ok((files, failed))
+}
+
+fn unpacked(
+    file: &Path,
+    name: &str,
+    files: &mut Vec<Input>,
+    failed: &mut Vec<Row>,
+) -> Result<(), Usage> {
+    let shown = file.display();
+    let archive = Archive::open(file).map_err(|e| Usage {
+        text: format!("{shown}: {e}"),
+        ..Usage::default()
+    })?;
+    let archive = Rc::new(archive);
+    let pick = Pick::new(name).or_else(|e| usage(format!("{shown}: {e}")))?;
+    let before = files.len() + failed.len();
+    let (mut below, mut other) = (false, false);
+    let folder = format!("{}/", pick.text);
+    for i in 0..archive.items().len() {
+        let key = canon_mesh(&archive.stored_name(i));
+        below |= key.starts_with(&folder);
+        if !pick.takes(&key) {
+            continue;
+        }
+        if !is_nif(Path::new(&key)) {
+            other = true;
+            continue;
+        }
+        match Input::packed(&archive, i) {
+            Ok(f) => files.push(f),
+            Err(why) => failed.push(Row::Failed {
+                path: file.join(archive.stored_name(i)).display().to_string(),
+                why,
+            }),
+        }
+    }
+    if files.len() + failed.len() > before {
+        return Ok(());
+    }
+    usage(match name {
+        "" => format!("{shown}: no .nif file in it"),
+        _ if other && pick.rule.is_none() => format!("{shown}: {name} is not a .nif file"),
+        _ if below => format!("{shown}: {name} is a folder in it; write {name}\\**"),
+        _ => format!("{shown}: no mesh {name} in it"),
+    })
+}
+
+fn looked_up(arg: &Path, sources: &Sources) -> Result<Vec<Input>, String> {
+    if !sources.any() {
+        return Err("not found; --data or --mo2 names the load order to look in".into());
+    }
+    let mut name = arg.to_string_lossy().into_owned();
+    if !is_rule(&name) {
+        if !is_nif(arg) {
+            return Err("not a .nif file".into());
+        }
+        let hit = sources.find(&name)?;
+        return hit.map(|f| vec![f]).ok_or("not in the load order".into());
+    }
+    name = name.replace('/', "\\");
+    let all = sources.matching(&Pick::new(&name)?)?;
+    match all.is_empty() {
+        true => Err("no such mesh in the load order".into()),
+        false => Ok(all),
+    }
+}
+
+/// For a command that takes one file alone.
+pub(super) fn one(arg: &Path, sources: &Sources) -> Result<Input, Usage> {
+    let shown = arg.display();
+    if arg.is_dir() {
+        return usage(format!("{shown}: a folder; name a .nif file"));
+    }
+    let name = match in_archive(arg) {
+        Some((_, name)) if name.is_empty() => {
+            return usage(format!("{shown}: an archive; name a .nif file in it"))
+        }
+        Some((_, name)) => name,
+        None => arg.to_string_lossy().into_owned(),
+    };
+    if is_rule(&name) {
+        return usage(format!(
+            "{shown}: this command takes one file, not a wildcard"
+        ));
+    }
+    let (mut files, failed) = collect(&[arg.to_path_buf()], false, sources)?;
+    match (files.pop(), files.is_empty(), failed.first()) {
+        (Some(f), true, None) => Ok(f),
+        (_, _, Some(Row::Failed { why, .. })) => usage(format!("{shown}: {why}")),
+        _ => usage(format!("{shown}: the archive holds it twice")),
+    }
 }
 
 fn below(dir: &Path, rel: &Path, recursive: bool, files: &mut Vec<Input>, failed: &mut Vec<Row>) {
@@ -75,7 +288,7 @@ fn below(dir: &Path, rel: &Path, recursive: bool, files: &mut Vec<Input>, failed
             }
         } else if is_nif(&path) && !path.is_dir() {
             let rel = rel.join(&name);
-            files.push(Input { path, rel });
+            files.push(Input::named(path, rel));
         }
     }
     for name in dirs {

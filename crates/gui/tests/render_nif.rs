@@ -9,7 +9,7 @@ use engine::api::CancelToken;
 use engine::dds::{dds_bytes, DdsDesc, Format, ResolvedHeader};
 use mo2::{bsa, instance_fixture, put};
 use sdc_gui::nif_cmd::rows::*;
-use sdc_gui::nif_cmd::{render, set, RenderRequest, SetRequest, WriteTo};
+use sdc_gui::nif_cmd::{render, set, Lookup, RenderRequest, SetRequest, WriteTo};
 use std::path::{Path, PathBuf};
 
 const RED: [u8; 3] = [255, 0, 0];
@@ -57,6 +57,13 @@ fn small() -> RenderRequest {
         show: Some("albedo".into()),
         cache: Path::new(env!("CARGO_TARGET_TMPDIR")).join("render_nif-shaders"),
         ..RenderRequest::default()
+    }
+}
+
+fn mo2(instance: &Path) -> Lookup {
+    Lookup {
+        mo2: Some(instance.into()),
+        ..Lookup::default()
     }
 }
 
@@ -212,7 +219,7 @@ fn a_texture_comes_from_where_the_game_takes_it() {
     let (d, m) = (data(), profile());
     let input = [d.path().join("meshes/a.nif")];
     let mut req = RenderRequest {
-        mo2: Some(m.path().into()),
+        lookup: mo2(m.path()),
         ..small()
     };
     let colours = |req: &RenderRequest| {
@@ -234,7 +241,7 @@ fn a_texture_comes_from_where_the_game_takes_it() {
     put(x.path(), "textures/white.dds", &dds(GREEN));
     put(y.path(), "textures/white.dds", &dds(RED));
     put(y.path(), "textures/gray.dds", &dds(BLUE));
-    req.data = vec![x.path().into(), y.path().into()];
+    req.lookup.data = vec![x.path().into(), y.path().into()];
     assert_eq!(colours(&req), [false, true, true, false]);
 }
 
@@ -244,7 +251,7 @@ fn an_archive_that_cannot_be_read_is_told() {
     put(m.path(), "Game/Data/Skyrim - Textures1.bsa", b"BSA\0 cut");
     let out = tempfile::tempdir().unwrap();
     let req = RenderRequest {
-        mo2: Some(m.path().into()),
+        lookup: mo2(m.path()),
         allow_missing: true,
         ..small()
     };
@@ -532,17 +539,23 @@ fn what_cannot_work_is_refused_before_anything_is_drawn() {
     assert!(text.contains("would both be written"), "{text}");
     refused(small(), &meshes.join("out"));
     let no_profile = RenderRequest {
-        profile: Some("Default".into()),
+        lookup: Lookup {
+            profile: Some("Default".into()),
+            ..Lookup::default()
+        },
         ..small()
     };
     assert!(refused(no_profile, out.path()).contains("--mo2"));
     let no_folder = RenderRequest {
-        data: vec![d.path().join("none")],
+        lookup: Lookup {
+            data: vec![d.path().join("none")],
+            ..Lookup::default()
+        },
         ..small()
     };
     refused(no_folder, out.path());
     let no_instance = RenderRequest {
-        mo2: Some(d.path().into()),
+        lookup: mo2(d.path()),
         ..small()
     };
     refused(no_instance, out.path());
@@ -730,6 +743,36 @@ fn a_time_needs_a_clip_and_is_a_number() {
     }
 }
 
+/// Note KS: a mesh in an archive finds its textures loose beside the archive, in it, and in the one that belongs to it;
+/// and it is a face by its name in there.
+#[test]
+fn a_packed_mesh_finds_its_textures() {
+    let d = tempfile::tempdir().unwrap();
+    let nif = mesh();
+    let archive = bsa(&[
+        ("meshes\\a", "Two.nif", &nif),
+        ("textures", "white.dds", &dds(GREEN)),
+    ]);
+    put(d.path(), "Mod.bsa", &archive);
+    let other = [
+        ("textures", "gray.dds", &dds(BLUE)[..]),
+        ("textures", "white.dds", &dds(YELLOW)),
+    ];
+    put(d.path(), "Mod - Textures.bsa", &bsa(&other));
+    let input = [d.path().join("Mod.bsa/meshes/a/two.nif")];
+    let colours = || {
+        let out = tempfile::tempdir().unwrap();
+        let r = run(&input, &small(), out.path());
+        assert_eq!(r.done.exit_code, 0, "{:?}", r.rows);
+        let p = picture(&r.rows[0]);
+        assert_eq!(Path::new(&p.out), out.path().join("meshes/a/Two_front.png"));
+        [RED, GREEN, BLUE, YELLOW].map(|c| share(&p.out, c) > 100)
+    };
+    assert_eq!(colours(), [false, true, true, false]);
+    put(d.path(), "textures/white.dds", &dds(RED));
+    assert_eq!(colours(), [true, false, true, false]);
+}
+
 /// Real meshes, for a look by eye. `SDC_RENDER` is a JSON object: `inputs`, `out`, and any of `data`, `mo2`, `views`,
 /// `clip`, `at`, `hdri`, `look_at`, `together`, `show`, `size`, `recursive`. Reads the inputs alone; the rows go to `<out>/rows.json`.
 #[test]
@@ -750,8 +793,11 @@ fn render_real_meshes() {
             all.iter().map(|t| t.as_f64().unwrap() as f32).collect()
         }),
         together: v["together"] == true,
-        data: paths("data"),
-        mo2: text("mo2").map(PathBuf::from),
+        lookup: Lookup {
+            data: paths("data"),
+            mo2: text("mo2").map(PathBuf::from),
+            profile: text("profile"),
+        },
         hdri: text("hdri").map(PathBuf::from),
         show: text("show"),
         size: text("size"),
