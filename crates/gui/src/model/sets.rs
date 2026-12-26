@@ -2562,6 +2562,7 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
 /// For each used output item: (item, the ids of the sets using it in display order) → the owner id, the first set among
 /// them whose prefix may name it (spec §3.3), or `None`. A set with a PBR albedo names a file it borrows too; one
 /// without names only its own (Note RL3), so a map borrowed from a set that isn't PBR stays where that set reads it.
+/// Its own diffuse is no PBR texture and stays where the mesh has it (Note RL9).
 type Ownership = Vec<((String, Vec<String>), Option<String>)>;
 
 fn owners(views: &[SetView]) -> Ownership {
@@ -2572,12 +2573,12 @@ fn owners(views: &[SetView]) -> Ownership {
 fn owners_of(views: &[SetView], keep: impl Fn(&str) -> bool) -> Ownership {
     let mut users: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
     for v in views {
-        for f in v.slots.values() {
+        for (kind, f) in &v.slots {
             if let Some(item) = f.item() {
                 if !keep(item) {
                     continue;
                 }
-                let own = matches!(f, SlotFill::Own { .. });
+                let own = matches!(f, SlotFill::Own { .. }) && *kind != SlotKind::Diffuse;
                 users
                     .entry(item.to_string())
                     .or_default()

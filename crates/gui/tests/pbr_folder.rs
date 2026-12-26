@@ -658,3 +658,58 @@ fn a_project_opened_below_textures_knows_its_files_again() {
     assert_eq!(m.export.not_written.len(), 1);
     assert_eq!(std::fs::read(&normal).unwrap(), b"theirs");
 }
+
+/// An ordinary diffuse in a set picked PBR stays where the mesh has it: slot 1 names no copy under `textures\pbr`, and a
+/// name for the outputs leaves it.
+#[test]
+fn a_plain_diffuse_in_a_pbr_pick_keeps_its_place() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(GATE, &["", "_n", "_roughness", "_ao"], "")]);
+    m.decide(&format!("{GATE}.png"), Answer::Subtype(Subtype::Diffuse));
+    settle(&mut m);
+    let v = view(&m, GATE);
+    assert!(v.json && !v.pbr, "premise: a PBR pick without an albedo");
+    let diffuse = "textures/arch/gate/Gate.dds";
+    assert_eq!(planned(&m, GATE), [diffuse, NEW[0], NEW[1]]);
+    export(&mut m);
+    let doc = json_doc(&m);
+    let e = entry(&doc, GATE_MATCH);
+    assert_eq!(
+        [slot(&e, 1), slot(&e, 2), slot(&e, 6)],
+        ["textures/arch/gate/gate.dds", NEW[0], NEW[1]],
+        "slot 1 is the game path"
+    );
+    patches(&m, &doc, &e, r"textures\arch\gate\Gate.dds", &[]);
+    m.set_output_name(GATE, Some("rip")).unwrap();
+    settle(&mut m);
+    let rip = ["n", "rmaos"].map(|t| format!("textures/pbr/arch/gate/rip_{t}.dds"));
+    assert_eq!(planned(&m, GATE), [diffuse, &rip[0], &rip[1]]);
+}
+
+/// The scan has grass under the name a set's outputs are given. The set on Auto stays PBR: its diffuse is written where
+/// it was, so no lookup by its file name changes.
+#[test]
+fn an_output_name_of_a_grass_texture_leaves_the_shader_alone() {
+    const TILE: &str = "textures/plants/tile";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(TILE, &["", "_n"], "")]);
+    m.decide(&format!("{TILE}.png"), Answer::Subtype(Subtype::Diffuse));
+    m.set_shader(TILE, None);
+    let grass = engine::grass::path_key("textures/plants/fern.dds");
+    m.gras_diffuses.insert(grass.clone());
+    m.gras_all_diffuses.insert(grass);
+    m.replan();
+    settle(&mut m);
+    let v = view(&m, TILE);
+    assert!(v.json && !v.pbr, "premise: Auto makes it PBR");
+    m.set_output_name(TILE, Some("fern")).unwrap();
+    settle(&mut m);
+    let want = ["textures/pbr/plants/fern_n.dds", "textures/plants/tile.dds"];
+    for _ in 0..3 {
+        assert_eq!(planned(&m, TILE), want);
+        assert!(view(&m, TILE).json);
+        m.replan();
+        settle(&mut m);
+    }
+    export(&mut m);
+}
