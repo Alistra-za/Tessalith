@@ -547,7 +547,7 @@ impl Work<'_> {
                     let other = old.and_then(|(_, p)| {
                         let mut all = s.blocks.iter().enumerate();
                         let same = |r: &CtrlBlockOut| {
-                            let name = self.h.string(r.node).map(|n| lossy(n));
+                            let name = self.h.string(r.node).map(lossy);
                             name.is_some_and(|n| n.eq_ignore_ascii_case(&t.node))
                         };
                         let moves = |i: usize| p.tracks.iter().any(|t| t.record == i);
