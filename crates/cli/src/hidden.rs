@@ -7,12 +7,12 @@ use engine::command_wire::{
 };
 use std::fmt;
 use std::fs::File;
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, PipeReader, PipeWriter, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::Child;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
@@ -55,7 +55,9 @@ pub struct Program {
 pub enum HiddenError {
     /// The user cancelled before the program was asked for anything. Exit 1.
     Cancelled,
-    /// The program could not be started, broke the rules of the messages or had to be ended. Exit 3.
+    /// Windows doesn't start the file. A usage error, as every fault `find` sees.
+    Unusable(String),
+    /// The program has no job or pipes, broke the rules of the messages or had to be ended. Exit 3.
     Broken(String),
 }
 
@@ -63,6 +65,7 @@ impl fmt::Display for HiddenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             HiddenError::Cancelled => f.write_str("The command was cancelled before it began"),
+            HiddenError::Unusable(why) => f.write_str(why),
             HiddenError::Broken(why) => write!(f, "{NAME} {why}"),
         }
     }
@@ -76,11 +79,13 @@ pub fn find() -> Result<Program, String> {
     find_in(sdc.parent().unwrap_or(&sdc))
 }
 
+/// What is wrong with the program, and which one is needed.
+fn wrong(why: String) -> String {
+    format!("{why}. sdc runs this command with the {NAME} in its own folder, and both must come from the same release")
+}
+
 fn find_in(folder: &Path) -> Result<Program, String> {
     let path = folder.join(NAME);
-    let wrong = |why: String| {
-        format!("{why}. sdc runs this command with the {NAME} in its own folder, and both must come from the same release")
-    };
     let held = hold(&path).map_err(|e| {
         wrong(match e.kind() {
             io::ErrorKind::NotFound => format!("There is no {NAME} in {}", folder.display()),
@@ -185,17 +190,25 @@ impl Running {
     }
 }
 
-/// Starts `command` with pipes and without a window. `join` puts it in the job; when that fails the child is ended.
+/// Starts `command` without a window, and gives the ends of its stdin and stdout. `join` puts it in the job; when that
+/// fails the child is ended.
 fn start(
     mut command: std::process::Command,
     join: impl FnOnce(&Child) -> io::Result<()>,
-) -> Result<Running, HiddenError> {
-    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+) -> Result<(Running, (PipeWriter, PipeReader)), HiddenError> {
+    // Made here and not by `spawn`, whose error is then one of the program's file.
+    let pipe = || io::pipe().map_err(|e| Broken(format!("needs a pipe, which failed: {e}")));
+    let ((stdin, to), (from, stdout)) = (pipe()?, pipe()?);
+    command.stdin(stdin).stdout(stdout);
     let child = command.creation_flags(CREATE_NO_WINDOW).spawn();
-    let child = child.map_err(|e| Broken(format!("can't be started: {e}")))?;
+    let child = child.map_err(|e| {
+        let path = Path::new(command.get_program()).display();
+        HiddenError::Unusable(wrong(format!("{path} can't be started: {e}")))
+    })?;
     let running = Running(child);
     join(&running.0).map_err(|e| Broken(format!("can't be put in a job: {e}")))?;
-    Ok(running)
+    // `command` ends here, and with it `sdc`'s copies of the program's own ends.
+    Ok((running, (to, from)))
 }
 
 /// Runs `command` with `program` and gives its result once the program has ended as it should. `on` gets every message
@@ -211,9 +224,7 @@ pub fn run(
     let Program { path, held } = program;
     let mut exe = std::process::Command::new(path);
     exe.arg("--tessalith-headless");
-    let mut child = start(exe, |child| job.take(child))?;
-    let pipes = child.0.stdin.take().zip(child.0.stdout.take());
-    let pipes = pipes.ok_or_else(|| Broken("has no pipes".into()))?;
+    let (mut child, pipes) = start(exe, |child| job.take(child))?;
     let ends = move |until| child.ended(until);
     converse(pipes, command, cancel, LIMITS, || drop(held), ends, on)
 }
@@ -416,7 +427,7 @@ fn talk(
 pub mod tests {
     use super::*;
     use engine::command_wire::RunPhase;
-    use std::io::{BufRead, PipeReader, PipeWriter};
+    use std::io::BufRead;
     use std::os::windows::io::{AsHandle, RawHandle};
     use std::sync::Arc;
     use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
@@ -987,11 +998,10 @@ pub mod tests {
     #[test]
     fn the_child_gets_no_job_or_parent_pipe_handle() {
         let job = Job::new().unwrap();
-        let running = start(minute(), |child| job.take(child)).unwrap();
-        let (stdin, stdout) = (&running.0.stdin, &running.0.stdout);
+        let (_running, (to, from)) = start(minute(), |child| job.take(child)).unwrap();
         assert!(!inherited(job.0.as_raw_handle()));
-        assert!(!inherited(stdin.as_ref().unwrap().as_raw_handle()));
-        assert!(!inherited(stdout.as_ref().unwrap().as_raw_handle()));
+        assert!(!inherited(to.as_raw_handle()));
+        assert!(!inherited(from.as_raw_handle()));
         let held = hold(&system("ping.exe")).unwrap();
         assert!(!inherited(held.as_raw_handle()));
     }
@@ -1025,10 +1035,25 @@ pub mod tests {
     fn the_end_of_the_job_ends_the_child() {
         let since = Instant::now();
         let job = Job::new().unwrap();
-        let mut running = start(minute(), |child| job.take(child)).unwrap();
+        let (mut running, _pipes) = start(minute(), |child| job.take(child)).unwrap();
         assert_eq!(running.ended(Instant::now() + SHORT), None);
         drop(job);
         assert!(running.ended(since + Duration::from_secs(45)).is_some());
+    }
+
+    /// Its resource can be right all the same, as that of a damaged exe. Catches a message that names no file.
+    #[test]
+    fn a_program_that_windows_does_not_start_is_named() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join(NAME);
+        std::fs::write(&path, "no program").unwrap();
+        let held = hold(&path).unwrap();
+        let program = Program { path, held };
+        let start = format!("{} can't be started: ", program.path.display());
+        let got = run(program, export(), &CancelToken::default(), &mut |_| {});
+        let said = got.unwrap_err().to_string();
+        assert!(said.starts_with(&start), "{said}");
+        assert!(said.ends_with("must come from the same release"), "{said}");
     }
 
     /// Between the look and the start nobody can put another file there, and the start itself is not in its way.
@@ -1041,7 +1066,8 @@ pub mod tests {
         assert!(File::options().write(true).open(&exe).is_err());
         assert!(std::fs::rename(&exe, d.path().join("b.exe")).is_err());
         assert!(std::fs::remove_file(&exe).is_err());
-        let mut running = start(std::process::Command::new(&exe), |_| Ok(())).unwrap();
+        let exe_alone = std::process::Command::new(&exe);
+        let (mut running, _pipes) = start(exe_alone, |_| Ok(())).unwrap();
         assert!(running.ended(Instant::now() + LONG).is_some());
         drop(held);
         std::fs::rename(&exe, d.path().join("b.exe")).unwrap();

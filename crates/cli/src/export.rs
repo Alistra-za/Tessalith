@@ -129,6 +129,7 @@ fn report<W: Write + Send>(
             }
             return Ok(1);
         }
+        Err(HiddenError::Unusable(why)) => return Err(EngineError::Usage(why)),
         Err(e) => return fatal(e.to_string()),
     };
     // Nor is there anyone to tell when stderr is closed.
@@ -887,6 +888,10 @@ mod tests {
         let mut last = out.lines().pop().unwrap();
         last.as_object_mut().unwrap().remove("kind");
         assert_eq!(last, serde_json::to_value(&r).unwrap());
+
+        let refused = |_, _: &mut dyn FnMut(FromProgram)| Err(HiddenError::Unusable("no".into()));
+        let got = report(&json, asked(&json), Out::default, sink(), refused);
+        assert_eq!(got.unwrap_err().exit_code(), 2);
 
         // A cancel before the program was asked for anything.
         for (a, count) in [(&json, 1), (&args(&["."]), 0)] {
