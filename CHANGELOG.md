@@ -108,6 +108,7 @@
 - Fixed: in **Advanced TruePBR settings** the **Mesh path contains** and **Rename** boxes were too narrow to read a path in.
 - After an export that copied files to new names, the **Files** tab lists the old files under **Old names**, each with its new name, its size and **Show in Explorer**. Tessalith doesn't move or delete them: another mod or mesh may still use one.
 - Fixed: a click on a button that only a click can press (a red dialog button such as **Discard and reload**, a fix in **Problems** such as **Remove match**, or **Overwrite** and **Keep** under **Not written**) did nothing when Enter or Space was pressed at the same moment. Enter and Space alone still do nothing on these buttons.
+- Fixed: after a mod scan, **Problems** and the set editor could go on showing what the scan before it had found, until the next scan or a restart.
 
 ## 3.6.0
 

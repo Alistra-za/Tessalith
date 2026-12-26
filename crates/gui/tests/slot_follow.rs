@@ -1422,7 +1422,6 @@ fn a_path_nothing_is_at_is_a_warning_only_with_proof() {
         h.query_by_label_contains("This project writes").is_none(),
         "another mod's file is what the path means"
     );
-    // Its open database would keep the next scan out of the file.
     drop(h);
     let e = tempfile::tempdir().unwrap();
     let mut m = eye(e.path());
@@ -1454,6 +1453,27 @@ fn a_path_nothing_is_at_is_a_warning_only_with_proof() {
     h.run();
     settle(h.state_mut());
     follows(h.state(), STEEL, 8, PACK, "used from Problems");
+}
+
+/// A reader that still has the database open when a scan ends (the path pickers' own, say) keeps SQLite from writing the
+/// scan into the file itself, whose date and size stay. What the scan found shows all the same.
+#[test]
+fn a_scan_that_ends_beside_an_open_reader_is_seen() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    type_path(&mut m, STEEL, 8, WRONG);
+    scan(&mut m, d.path(), true, &[]);
+    assert_eq!(no_file_rows(&m).len(), 1, "nobody has the file");
+    let db = d.path().join("scan.db");
+    let reader = modscan::store::Store::open_read_only(&db).unwrap();
+    let file = || std::fs::metadata(&db).unwrap();
+    let before = (file().modified().unwrap(), file().len());
+    let (wrong, bsa) = (WRONG.replace('\\', "/"), d.path().join("Other.bsa"));
+    scan(&mut m, d.path(), true, &[(&wrong, &bsa, true)]);
+    let after = (file().modified().unwrap(), file().len());
+    assert_eq!(after, before, "premise: the scan is beside the file");
+    assert_eq!(no_file_rows(&m), [""; 0], "an archive has it");
+    drop(reader);
 }
 
 /// Note RG6: the warning goes by a scan of this session that could open every archive and folder. An older scan's

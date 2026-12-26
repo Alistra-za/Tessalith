@@ -605,12 +605,14 @@ pub enum Supply {
     Other,
 }
 
-/// The scan database file's (mtime, length); `None` without one.
-pub(crate) type Stamp = Option<(Option<SystemTime>, u64)>;
+/// The scan database file's (mtime, length) and the scans finished in this session; `None` without a file.
+pub(crate) type Stamp = Option<(Option<SystemTime>, u64, u64)>;
 
-pub(crate) fn stamp(db: Option<&Path>) -> Stamp {
+/// `scans` is there because the file alone can miss a scan: while any reader has the database open, SQLite leaves what
+/// the scan wrote in the `-wal` beside it.
+pub(crate) fn stamp(db: Option<&Path>, scans: u64) -> Stamp {
     let md = std::fs::metadata(db?).ok().filter(|m| m.is_file())?;
-    Some((md.modified().ok(), md.len()))
+    Some((md.modified().ok(), md.len(), scans))
 }
 
 /// The scan reads of the CS PBR section, the statics rule and the badges, for the session. shortcut: read on the UI

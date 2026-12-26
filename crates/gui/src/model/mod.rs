@@ -1185,6 +1185,7 @@ pub struct AppModel {
     pub scan_running: bool,
     /// `scan_db`'s stamp, taken once per frame in `poll` (REPORT #9: `view_key` does not stat it per call).
     scan_stamp: cs_pbr::Stamp,
+    scans_finished: u64,
     /// The last scan-database read error logged (audit GM-5: each distinct error once).
     scan_db_error: Option<String>,
     /// S-shader-10: `shader::mesh_key` → what the scanned meshes report; sent as `BatchRequest::mesh_shaders`.
@@ -1792,6 +1793,7 @@ impl AppModel {
             unsettled_before_scan: false,
             scan_running: false,
             scan_stamp: None,
+            scans_finished: 0,
             scan_db_error: None,
             mesh_votes: Default::default(),
             mesh_alpha: Default::default(),
@@ -2503,6 +2505,7 @@ impl AppModel {
             !completed
         };
         if completed {
+            self.scans_finished += 1;
             self.refresh_mesh_votes(false);
             self.refresh_known_paths();
             self.refresh_target_mod();
@@ -3081,7 +3084,7 @@ impl AppModel {
             self.open_review();
             changed = true;
         }
-        self.scan_stamp = cs_pbr::stamp(self.scan_db.as_deref());
+        self.scan_stamp = cs_pbr::stamp(self.scan_db.as_deref(), self.scans_finished);
         self.cs_pbr.new_frame();
         for d in self.picker.take() {
             changed = true;
@@ -9177,7 +9180,7 @@ mod tests {
         std::fs::write(&db, "not a database").unwrap();
         let mut m = bare_model();
         m.scan_db = Some(db.clone());
-        m.scan_stamp = cs_pbr::stamp(Some(&db));
+        m.scan_stamp = cs_pbr::stamp(Some(&db), 0);
         m.refresh_mesh_votes(false);
         assert!(m.plan_wait(), "a scan-finished read greys");
         let read = m.votes_gen;
@@ -9198,7 +9201,7 @@ mod tests {
         m.export_after_plan = false;
         m.dialog = None;
         std::fs::write(&db, "another database, longer").unwrap();
-        m.scan_stamp = cs_pbr::stamp(Some(&db));
+        m.scan_stamp = cs_pbr::stamp(Some(&db), 0);
         m.refresh_mesh_votes(true);
         assert!(m.plan_wait(), "a changed stamp must grey");
     }
