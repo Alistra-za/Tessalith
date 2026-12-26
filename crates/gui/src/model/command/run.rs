@@ -6,7 +6,7 @@ use super::super::review::DiskState;
 use super::super::{AppModel, Approvals, PLAN_CHANGED};
 use super::check::{check, written};
 use super::inventory::{inspect, Inspected};
-use super::ready::{entries, planned};
+use super::ready;
 use engine::api::{BatchSummary, CancelToken, CHECKED_IN_PLACE_FAILED};
 use engine::command_wire::{
     ExportRequest, ExportResult, FromProgram, PlannedFile, RunPhase, RunTotals, ScanState,
@@ -275,8 +275,7 @@ impl Export<'_> {
     /// What the run would do, and the code it would end with (Note PX34).
     fn plan(&self, r: &mut ExportResult, seen: &Inspected) -> Result<(), Stop> {
         let m = &*self.m;
-        let planned = planned(m, seen);
-        let (entries, lacks) = entries(m, seen);
+        let (planned, entries) = ready::plan(m, seen);
         // A cancelled look has a part of the files, which would read as all of them.
         self.go_on()?;
         (r.planned, r.entries) = (planned, entries);
@@ -290,6 +289,7 @@ impl Export<'_> {
             let why = "Questions are open. Answer them, or pass --accept-questions";
             r.message = Some(why.into());
         }
+        let lacks = r.entries.iter().any(|e| e.failed);
         let short = lacks || !m.unreadable.is_empty() || m.undecided() > 0;
         r.exit_code = i32::from(open || short || r.planned.iter().any(stays));
         Ok(())

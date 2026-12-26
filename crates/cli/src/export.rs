@@ -335,8 +335,19 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
     let (lost, chosen): (Vec<_>, Vec<_>) = r.omissions.iter().partition(|o| o.failure);
     let row = |o: &Omission| format!("{}: {}: {}", o.set, kind_name(o.kind), o.why);
     t.list("Sets left out", lost.into_iter().map(row), "");
+    // A dry run has them in its entries instead.
+    let entry = |e: &EntryPreview| {
+        let why = e.why.as_deref().unwrap_or_default();
+        format!("{}: {}: {why}", e.set, kind_name(FileKind::PgPatcher))
+    };
+    let entries = r.entries.iter().filter(|e| e.entry.is_none() && !e.failed);
+    let chosen: Vec<_> = chosen
+        .into_iter()
+        .map(row)
+        .chain(entries.map(entry))
+        .collect();
     if a.verbose {
-        t.list("Sets left out on purpose", chosen.into_iter().map(row), "");
+        t.list("Sets left out on purpose", chosen, "");
     } else if !chosen.is_empty() {
         let n = chosen.len();
         t.line(&format!(
@@ -425,8 +436,8 @@ fn why(r: &ExportResult) -> Option<String> {
             let n = states.iter().filter(|s| **s == state).count();
             count(n, "file", &format!(" {state}"));
         }
-        let without = r.entries.iter().filter(|e| e.entry.is_none());
-        count(without.count(), "set", " without a PGPatcher entry");
+        let failed = r.entries.iter().filter(|e| e.failed);
+        count(failed.count(), "set", " without a PGPatcher entry");
     } else {
         for state in [FileState::Kept, FileState::Failed, FileState::Cancelled] {
             let n = r.files.iter().filter(|f| f.state == state).count();
@@ -600,7 +611,7 @@ fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str) {
         of(BY_RUN),
         "decided by the run: only the finished textures show whether such a file is written or stays as it is",
     );
-    let (with, without): (Vec<_>, Vec<_>) = r.entries.iter().partition(|e| e.entry.is_some());
+    let with = Vec::from_iter(r.entries.iter().filter(|e| e.entry.is_some()));
     let why = |e: &EntryPreview| e.why.clone().unwrap_or_default();
     if a.verbose {
         let row = |e: &EntryPreview| {
@@ -610,7 +621,8 @@ fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str) {
         };
         t.list("PGPatcher entries", with.iter().map(|e| row(e)), "");
     }
-    let rows = without.iter().map(|e| format!("{}: {}", e.set, why(e)));
+    let failed = r.entries.iter().filter(|e| e.failed);
+    let rows = failed.map(|e| format!("{}: {}", e.set, why(e)));
     t.list("Sets without a PGPatcher entry", rows, "");
     let states = DONE.map(|(_, state)| state).into_iter();
     let states = states.chain([BY_RUN, "kept", "not made", "failing"]);
@@ -1311,6 +1323,7 @@ mod tests {
         use OutputState::{Current, DecidedByRun, Failed, Kept, NotMade, WillWrite};
         let entry = |set: &str, entry: Option<Value>, why: Option<&str>| EntryPreview {
             set: set.into(),
+            failed: set == "a/wall",
             entry,
             why: why.map(Into::into),
         };
@@ -1350,6 +1363,7 @@ mod tests {
                     None,
                 ),
                 entry("a/wall", None, Some("wall_n.dds is not exported")),
+                entry("a/leaf", None, Some("statics = never")),
             ],
             ..ran(RunTotals::None)
         }
@@ -1374,7 +1388,7 @@ mod tests {
              Decided by the run (1):\n  h.json: its text is made from a.dds\ndecided by the run: only the finished textures show \
              whether such a file is written or stays as it is\n\n\
              Sets without a PGPatcher entry (1):\n  a/wall: wall_n.dds is not exported\n\n\
-             {plan}\n\n{LAST}"
+             {plan}\n\nSets left out on purpose: 1 (--verbose lists them)\n\n{LAST}"
         );
         assert_eq!(
             said(&["--dry-run"], &[], &r),
@@ -1393,7 +1407,7 @@ mod tests {
         let mut r = dry();
         r.planned
             .retain(|f| matches!(plan_state(&f.state).0, "to create" | "to replace"));
-        r.entries.pop();
+        r.entries.truncate(1);
         assert_eq!(
             said(&["--dry-run"], &[], &r),
             format!(
@@ -1409,6 +1423,7 @@ mod tests {
         for part in [
             "To create (2):\n  a.dds\n  Mod.json\n\nTo replace (1):\n  b.dds\n\nUp to date (1):\n  c.dds\n\n",
             "PGPatcher entries (1):\n  a/rock: {\"match_normal\":\"rock\"}\n\n",
+            "Sets left out on purpose (1):\n  a/leaf: PGPatcher: statics = never\n\n",
         ] {
             assert!(t.contains(part), "{part}\n{t}");
         }
@@ -1478,6 +1493,7 @@ mod tests {
                 set,
                 entry: None,
                 why: Some("no".into()),
+                failed: true,
             }),
             ..dry()
         };

@@ -148,6 +148,7 @@ fn result(run: RunTotals, at: &dyn Fn(&str) -> PathBuf) -> ExportResult {
             set: "a/rock".into(),
             entry: Some(json!({"match": "rock", "slots": [1, null]})),
             why: Some("new".into()),
+            failed: true,
         }],
         choices: vec![Choice {
             key: "a/rock_n.png".into(),

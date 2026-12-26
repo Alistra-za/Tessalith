@@ -4,7 +4,7 @@ use crate::file_outcomes::{Case, CASES};
 use crate::support;
 use engine::api::CancelToken;
 use engine::command_wire::{
-    ExportRequest, ExportResult, FromProgram, PlannedFile, RunPhase, RunTotals,
+    EntryPreview, ExportRequest, ExportResult, FromProgram, PlannedFile, RunPhase, RunTotals,
 };
 use engine::events::{EngineEvent, EventKind};
 use engine::inventory::OutputState;
@@ -330,6 +330,7 @@ fn the_plan_knows_which_json_goes_without_its_texture() {
         .map(|e| (&*e.set, e.entry.is_none()))
         .collect();
     assert_eq!(without, [("textures/pbr/arm/steel", true)]);
+    assert!(entries[0].failed);
 
     // A normal that can't be decoded is in no set, so the entry goes without it.
     let d = tempfile::tempdir().unwrap();
@@ -457,6 +458,28 @@ fn a_first_dry_run_shows_the_entries() {
     let shown: Vec<_> = said.entries.into_iter().filter_map(|e| e.entry).collect();
     assert!(!shown.is_empty());
     assert_eq!(shown, written);
+}
+
+/// A set the user left out of the PGPatcher JSON is no failure of the export; one whose texture is kept is
+/// (`the_plan_knows_which_json_goes_without_its_texture`). Catches a plan that can't tell the two apart.
+#[test]
+fn an_entry_left_out_on_purpose_is_no_failure() {
+    const ROCK: &str = "landscape/rock01";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::cs_pbr_export::with_blocks(d.path());
+    m.set_cs_statics(ROCK, Statics::Never);
+    let root = saved(m);
+    let req = ExportRequest {
+        accept_questions: true,
+        ..request(&root)
+    };
+    let never = EntryPreview {
+        set: ROCK.into(),
+        entry: None,
+        why: Some("statics = never".into()),
+        failed: false,
+    };
+    assert_eq!(dry(&req).entries, [never]);
 }
 
 /// It is the block it is for a run. Catches a manifest that can't be read taken for an empty one.

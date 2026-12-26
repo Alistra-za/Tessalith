@@ -219,6 +219,8 @@ pub struct EntryPreview {
     pub set: String,
     pub entry: Option<Value>,
     pub why: Option<String>,
+    /// The export counts the missing entry as a failure; `false` for one left out on purpose, as `Omission::failure` is.
+    pub failed: bool,
 }
 
 /// An automatic choice for one `[files]` table.

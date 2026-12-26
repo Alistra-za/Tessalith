@@ -40,10 +40,12 @@ struct Foretold<'a> {
     also: bool,
 }
 
-/// One row per output, JSON file and copy of the next export. `seen` is the look at its files that `check` found no block in,
-/// so every folder was read. A file the finishers were to look at only, and are not to write, has no row. Cut short when the
-/// command is cancelled.
-pub fn planned(m: &AppModel, seen: &Inspected) -> Vec<PlannedFile> {
+/// One row per output, JSON file and copy of the next export, and what becomes of each set's entry in the PGPatcher JSON.
+/// `seen` is the look at its files that `check` found no block in, so every folder was read. A file the finishers were to
+/// look at only, and are not to write, has no row. The entries are those the JSON gets, in its order, then the sets without
+/// one; an entry with a `why` too is one the run decides about. Delete sections belong to no set and are not there. Cut
+/// short when the command is cancelled.
+pub fn plan(m: &AppModel, seen: &Inspected) -> (Vec<PlannedFile>, Vec<EntryPreview>) {
     let named = |p: &PathBuf| (!p.as_os_str().is_empty()).then(|| p.clone());
     let output = |o: &PlannedOutput| PlannedFile {
         kind: FileKind::Dds,
@@ -55,7 +57,7 @@ pub fn planned(m: &AppModel, seen: &Inspected) -> Vec<PlannedFile> {
         state: o.state.clone(),
     };
     let mut out: Vec<PlannedFile> = seen.outputs.iter().map(output).collect();
-    let mut contents = contents(m, &Foretold::new(m, seen));
+    let (mut contents, entries) = contents(m, &Foretold::new(m, seen));
     let foreign = m.export_mode.as_ref().is_some_and(|mode| mode.foreign);
     let approved = match foreign {
         true => approvals(seen),
@@ -77,42 +79,16 @@ pub fn planned(m: &AppModel, seen: &Inspected) -> Vec<PlannedFile> {
             state,
         })
     }));
-    out
+    (out, entries)
 }
 
-/// The entry of each set in the PGPatcher JSON the next export writes, in the file's order, then the sets without one, and
-/// whether one of those is a failure of the export. An entry with a `why` too is one the run decides about. Delete sections
-/// belong to no set and are not here.
-pub fn entries(m: &AppModel, seen: &Inspected) -> (Vec<EntryPreview>, bool) {
-    let run = Foretold::new(m, seen);
-    let (mut out, mut fails) = (vec![], false);
-    let without = |set: &str, why: &str| EntryPreview {
+fn without(set: &str, why: &str, failed: bool) -> EntryPreview {
+    EntryPreview {
         set: set.to_string(),
         entry: None,
         why: Some(why.to_string()),
-    };
-    if let Some(p) = pbr_export::prepare_for(m, true) {
-        for (set, deps, e) in p.entries.iter().filter(|(_, _, e)| !e.section) {
-            let ok = pbr_export::entry_ok(&p, &run.rows, deps, e, &|f| run.exists(f));
-            fails |= ok.is_err() && !p.outside.contains(set);
-            out.push(match ok {
-                Ok(()) => EntryPreview {
-                    set: set.clone(),
-                    entry: Some(entry_node(e).to_value()),
-                    why: run.decided(pbr_export::files_of(deps)),
-                },
-                Err(why) => without(set, &why),
-            });
-        }
-        out.extend(p.held.iter().map(|(set, why)| without(set, why)));
+        failed,
     }
-    let left_out = cs_pbr_export::prepare_for(m, true).map(|p| p.omissions);
-    let left_out = left_out.into_iter().flatten();
-    for o in left_out.filter(|o| o.kind == FileKind::PgPatcher) {
-        fails |= o.failure;
-        out.push(without(&o.set, &o.why));
-    }
-    (out, fails)
 }
 
 impl<'a> Foretold<'a> {
@@ -266,14 +242,14 @@ fn state(f: &ObservedFile, content: Content, approved: &Approvals) -> Option<Out
 /// Each file of the finishers, with the texture a copy is made of.
 type Contents = HashMap<(FileKind, PathBuf), (Option<PathBuf>, Content)>;
 
-fn contents(m: &AppModel, run: &Foretold) -> Contents {
-    let mut out = Contents::new();
+fn contents(m: &AppModel, run: &Foretold) -> (Contents, Vec<EntryPreview>) {
+    let (mut out, mut entries) = (Contents::new(), vec![]);
     let exists = |p: &Path| run.exists(p);
     let changes = |p: &Path| run.changes(p);
     if let Some(p) = pbr_export::prepare_for(m, true) {
         for (src, dst, owner_key, _) in &p.copies {
             if m.command_cancelled() {
-                return out;
+                return (out, entries);
             }
             let content = if let Some(why) = run.decided([src.as_path()]) {
                 Content::Run(why)
@@ -294,7 +270,19 @@ fn contents(m: &AppModel, run: &Foretold) -> Contents {
             .iter()
             .flat_map(|(_, d, _)| pbr_export::files_of(d));
         let decided = files.find_map(|f| run.decided([f]));
-        let text = pbr_export::json_text(&p, &run.rows, &exists, &mut vec![], None);
+        let ok = pbr_export::entries_ok(&p, &run.rows, &exists);
+        let mut omitted = vec![];
+        let text = pbr_export::json_text(&p, &ok, &mut vec![], Some(&mut omitted));
+        let written = p.entries.iter().zip(&ok).filter(|(_, ok)| ok.is_ok());
+        let written = written.filter(|((_, _, e), _)| !e.section);
+        entries.extend(written.map(|((set, deps, e), _)| EntryPreview {
+            set: set.clone(),
+            entry: Some(entry_node(e).to_value()),
+            why: run.decided(pbr_export::files_of(deps)),
+            failed: false,
+        }));
+        entries.extend(omitted.iter().map(|o| without(&o.set, &o.why, o.failure)));
+        entries.extend(p.held.iter().map(|(set, why)| without(set, why, false)));
         let content = match (text, decided) {
             (Ok(_), Some(why)) => Content::Run(why),
             (Ok((text, _)), None) => Content::Known(Due::Text(text)),
@@ -311,6 +299,9 @@ fn contents(m: &AppModel, run: &Foretold) -> Contents {
             let text = Due::Text(text.clone());
             put(FileKind::CsPbr, p.root.join(rel), Content::Known(text));
         }
+        let left_out = p.omissions.iter();
+        let left_out = left_out.filter(|o| o.kind == FileKind::PgPatcher);
+        entries.extend(left_out.map(|o| without(&o.set, &o.why, o.failure)));
     }
     if let Some(p) = cm_json::prepare_for(m, true) {
         for (rel, text) in &p.files {
@@ -363,5 +354,5 @@ fn contents(m: &AppModel, run: &Foretold) -> Contents {
             put(FileKind::Hair, path, by_run(due));
         }
     }
-    out
+    (out, entries)
 }

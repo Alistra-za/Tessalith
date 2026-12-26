@@ -1196,7 +1196,7 @@ pub(super) fn copy_ok(
 }
 
 /// Whether the PGPatcher JSON gets the entry `e`, or which of its `deps` keeps it out.
-pub(super) fn entry_ok(
+fn entry_ok(
     p: &PendingJson,
     rows: &[Row],
     deps: &[JsonDependency],
@@ -1359,13 +1359,22 @@ pub fn copy_files(
     done
 }
 
-/// The PGPatcher JSON text `finish` writes after a run with these `rows`, and its entry count. `Err` (with its note)
-/// when it writes none: why, or `None` when no set in the run was to have an entry. `omitted` gets each set left out of
-/// the text, but not those `held` back: the export has them from its start. `exists`: a file is on disk by then.
-pub(super) fn json_text(
+/// [`entry_ok`] of each of `p.entries`, after a run with these `rows`. `exists`: a file is on disk by then.
+pub(super) fn entries_ok(
     p: &PendingJson,
     rows: &[Row],
     exists: &dyn Fn(&Path) -> bool,
+) -> Vec<Result<(), String>> {
+    let ok = |(_, deps, e): &(_, Vec<_>, _)| entry_ok(p, rows, deps, e, exists);
+    p.entries.iter().map(ok).collect()
+}
+
+/// The PGPatcher JSON text `finish` writes when `ok` is what became of `p.entries` ([`entries_ok`]), and its entry count.
+/// `Err` (with its note) when it writes none: why, or `None` when no set in the run was to have an entry. `omitted` gets
+/// each set left out of the text, but not those `held` back: the export has them from its start.
+pub(super) fn json_text(
+    p: &PendingJson,
+    ok: &[Result<(), String>],
     notes: &mut Vec<String>,
     mut omitted: Option<&mut Vec<Omission>>,
 ) -> Result<(String, usize), Option<String>> {
@@ -1379,8 +1388,8 @@ pub(super) fn json_text(
         return Err(None);
     }
     let mut kept = vec![];
-    for (id, deps, e) in &p.entries {
-        match entry_ok(p, rows, deps, e, exists) {
+    for ((id, _, e), ok) in p.entries.iter().zip(ok) {
+        match ok {
             Ok(()) => {
                 for key in crate::pgp::prefix::malformed_colours(&e.settings) {
                     notes.push(format!(
@@ -1390,12 +1399,12 @@ pub(super) fn json_text(
                 kept.push(e.clone());
             }
             Err(why) => {
-                notes.push(left_out(id, &why));
+                notes.push(left_out(id, why));
                 if let Some(o) = omitted.as_deref_mut() {
                     o.push(Omission {
                         kind: FileKind::PgPatcher,
                         set: id.clone(),
-                        why,
+                        why: why.clone(),
                         failure: !p.outside.contains(id),
                     });
                 }
@@ -1442,9 +1451,9 @@ pub fn finish(
     fin: &mut Finishing,
 ) -> Finish {
     use engine::publish::{publish, Claim, Outcome};
-    let on_disk = |f: &Path| f.is_file();
+    let ok = entries_ok(p, rows, &|f| f.is_file());
     let omitted = Some(&mut fin.omissions);
-    let (text, kept) = match json_text(p, rows, &on_disk, &mut fin.notes, omitted) {
+    let (text, kept) = match json_text(p, &ok, &mut fin.notes, omitted) {
         Ok(t) => t,
         Err(why) => return why.map_or(Finish::Nothing, Finish::Failed),
     };
