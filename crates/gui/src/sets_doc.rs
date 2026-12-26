@@ -1251,6 +1251,7 @@ thread_local! {
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static LIST_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LIST_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Tests (Note PB5): how many times this thread has read one of the whole lists of what Tessalith wrote (`auto_pbr`,
@@ -1263,6 +1264,20 @@ pub fn list_reads() -> usize {
 fn list_read() {
     #[cfg(feature = "test-hooks")]
     LIST_READS.with(|c| c.set(c.get() + 1));
+}
+
+/// Tests (Note PB5): how many times this thread has written one of those lists into a document.
+#[cfg(feature = "test-hooks")]
+pub fn list_writes() -> usize {
+    LIST_WRITES.with(std::cell::Cell::get)
+}
+
+/// Counts a write of `[project] key` where that is one of the lists.
+fn list_write(_key: &str) {
+    #[cfg(feature = "test-hooks")]
+    if _key.starts_with("auto_") {
+        LIST_WRITES.with(|c| c.set(c.get() + 1));
+    }
 }
 
 impl SetsDoc {
@@ -1837,7 +1852,11 @@ impl SetsDoc {
     }
 
     fn set_project(&mut self, key: &str, v: Option<Value>) {
-        if !self.read_only() && put_project(&mut self.f.doc, key, v) {
+        if self.read_only() {
+            return;
+        }
+        list_write(key);
+        if put_project(&mut self.f.doc, key, v) {
             self.f.touch();
         }
     }
@@ -1851,6 +1870,7 @@ impl SetsDoc {
         let stored = self.f.doc.get_mut("project").and_then(|p| p.get_mut(key));
         match (stored.and_then(Item::as_value_mut), v) {
             (Some(old), Some(v)) if old.type_name() == v.type_name() => {
+                list_write(key);
                 if old.to_string() != v.to_string() {
                     *old = v;
                     self.f.touch();
@@ -2462,6 +2482,7 @@ impl SetsDoc {
         }
     }
     fn listed(&self, list: &str, key: &str) -> bool {
+        list_read();
         let l = self.f.doc.get("project").and_then(|p| p.get(list));
         l.and_then(Item::as_array)
             .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(key)))

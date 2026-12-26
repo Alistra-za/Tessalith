@@ -1020,6 +1020,9 @@ fn a_bulk_bare_pick_clears_the_weighting_the_new_format_ignores() {
     assert_eq!(file(&m, LEAF, WEIGHTING), None);
 }
 
+/// `auto_pbr`, `auto_skin`, `auto_type`, `auto_normal` and `auto_data`: a bulk call writes each once at most.
+const LISTS: usize = 5;
+
 /// The counts one bulk call makes (Note PB5), read on this thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Work {
@@ -1028,6 +1031,7 @@ struct Work {
     doc_texts: [usize; 2],
     key_walks: usize,
     list_reads: usize,
+    list_writes: usize,
     config_parses: usize,
 }
 
@@ -1037,6 +1041,7 @@ fn work(m: &AppModel) -> Work {
         doc_texts: sdc_gui::project::doc_texts(),
         key_walks: sdc_gui::project::key_walks(),
         list_reads: sdc_gui::sets_doc::list_reads(),
+        list_writes: sdc_gui::sets_doc::list_writes(),
         config_parses: sdc_gui::project::config_parses(),
     }
 }
@@ -1048,6 +1053,7 @@ impl Work {
             doc_texts: [0, 1].map(|i| self.doc_texts[i] - before.doc_texts[i]),
             key_walks: self.key_walks - before.key_walks,
             list_reads: self.list_reads - before.list_reads,
+            list_writes: self.list_writes - before.list_writes,
             config_parses: self.config_parses - before.config_parses,
         }
     }
@@ -1058,6 +1064,8 @@ impl Work {
             && self.doc_texts.iter().all(|n| *n <= 1)
             && self.key_walks == few.key_walks
             && self.list_reads == few.list_reads
+            && self.list_writes == few.list_writes
+            && self.list_writes <= LISTS
             && self.config_parses == few.config_parses
     }
 }
