@@ -49,25 +49,6 @@ pub fn unseen_in<'a>(
         })
 }
 
-/// Test seam: what the walks list on this thread, and a folder whose listing fails after some entries.
-#[cfg(test)]
-pub mod hook {
-    use std::cell::RefCell;
-    use std::path::{Path, PathBuf};
-
-    thread_local! {
-        pub static LISTED: RefCell<Vec<PathBuf>> = const { RefCell::new(vec![]) };
-        pub static CUT: RefCell<Option<(PathBuf, usize)>> = const { RefCell::new(None) };
-    }
-
-    pub fn cut(dir: &Path, got: usize) -> std::io::Result<()> {
-        CUT.with_borrow(|c| match c {
-            Some((d, n)) if d == dir && *n == got => Err(std::io::Error::other("cut")),
-            _ => Ok(()),
-        })
-    }
-}
-
 /// What a walk finds at a path.
 enum At {
     Folder,
@@ -289,4 +270,23 @@ pub fn encode_png(
         .write_image(bytes, w, h, ct)
         .map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+/// Test seam: what the walks list on this thread, and a folder whose listing fails after some entries.
+#[cfg(test)]
+pub mod hook {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    thread_local! {
+        pub static LISTED: RefCell<Vec<PathBuf>> = const { RefCell::new(vec![]) };
+        pub static CUT: RefCell<Option<(PathBuf, usize)>> = const { RefCell::new(None) };
+    }
+
+    pub fn cut(dir: &Path, got: usize) -> std::io::Result<()> {
+        CUT.with_borrow(|c| match c {
+            Some((d, n)) if d == dir && *n == got => Err(std::io::Error::other("cut")),
+            _ => Ok(()),
+        })
+    }
 }
