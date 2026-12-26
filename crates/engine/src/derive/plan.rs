@@ -419,6 +419,12 @@ pub fn plan_derived(
                 .into(),
             });
         }
+        if normal.is_none() && grass && d.mode == DeriveMode::Cm {
+            out.lost.push(SetNote {
+                id: set.id.clone(),
+                why: "no _n, so the CM folder has no complex-grass texture".into(),
+            });
+        }
         // TA11: members that feed no slot are reported once, on the Vanilla plan.
         if d.mode == DeriveMode::Vanilla {
             let used: BTreeSet<&Path> = reads(set).collect();
