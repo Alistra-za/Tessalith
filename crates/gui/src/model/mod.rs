@@ -2876,9 +2876,8 @@ impl AppModel {
         self.status_line = NOT_PLANNED.into();
     }
 
-    /// Whatever waited for the plan that failed or was given up goes with it.
-    fn no_plan_lands(&mut self) {
-        self.next_step_pending = false;
+    /// Every export that waits for a plan is dropped, with its overwrite approval.
+    fn drop_waiting_export(&mut self) {
         self.export_after_plan = false;
         let approval = self.queued_intent.take().is_some();
         self.disarm_write();
@@ -2888,6 +2887,12 @@ impl AppModel {
             .is_some_and(|c| c.carries_intent());
         // Review's preview shows the approval a waiting press carries; it is gone with the press.
         self.intent_dropped(carried || approval);
+    }
+
+    /// Whatever waited for the plan that failed or was given up goes with it.
+    fn no_plan_lands(&mut self) {
+        self.next_step_pending = false;
+        self.drop_waiting_export();
         self.plan_failed = true;
         self.waits_epoch += 1;
         self.forget_new_sets();
@@ -8593,6 +8598,8 @@ impl AppModel {
                     }
                 } else {
                     p.reload();
+                    // K5: the click was for the edits being dropped.
+                    self.drop_waiting_export();
                     self.reset_type_follow();
                     self.drop_follow_ups();
                     self.drop_undo_note();
@@ -8619,6 +8626,7 @@ impl AppModel {
                     }
                 } else {
                     s.reload();
+                    self.drop_waiting_export();
                     self.reset_cleanup();
                     self.say_dropped_pgp_keys();
                     self.drop_undo_note();
