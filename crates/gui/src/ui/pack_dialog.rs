@@ -57,11 +57,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
                 ("Don't replace", Role::Default, true),
             ];
             let (k, clicked) = dialog(ctx, "pack", false, WIDTH, TITLE, &buttons, |ui| {
-                let rows = found.iter().map(|a| {
-                    let when = a.modified.and_then(vfs::local_date_time);
-                    let when = when.as_deref().unwrap_or("no date");
-                    format!("{}  {}  {when}", a.name, vfs::human(a.bytes))
-                });
+                let rows = found.iter().map(|a| a.row.as_str());
                 question_body(ui, &model.pack.draft.dest, rows);
             });
             if clicked == Some(0) {
@@ -296,10 +292,10 @@ fn editing(ctx: &egui::Context, model: &mut AppModel, act: &mut Option<Act>) {
 }
 
 /// The question about the archives of an earlier Pack in `dest`, one row each (Note RQ2).
-fn question_body(
+fn question_body<'a>(
     ui: &mut egui::Ui,
     dest: &std::path::Path,
-    rows: impl ExactSizeIterator<Item = String>,
+    rows: impl ExactSizeIterator<Item = &'a str>,
 ) {
     ui.label(format!(
         "{} already holds {} that Tessalith packed under this name:",

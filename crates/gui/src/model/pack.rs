@@ -75,7 +75,8 @@ impl From<PackError> for PackFailure {
 /// Replace approves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Packed {
-    pub name: String,
+    /// The question's line, made once: the name, the size and the date.
+    pub row: String,
     pub bytes: u64,
     pub modified: Option<SystemTime>,
 }
@@ -125,11 +126,16 @@ fn packed_before(dest: &Path, name: &str) -> Result<Vec<Packed>, String> {
         }
         let path = dest.join(&file);
         match std::fs::symlink_metadata(&path) {
-            Ok(m) => found.push(Packed {
-                name: file,
-                bytes: m.len(),
-                modified: m.modified().ok(),
-            }),
+            Ok(m) => {
+                let (bytes, modified) = (m.len(), m.modified().ok());
+                let when = modified.and_then(vfs::local_date_time);
+                let when = when.as_deref().unwrap_or("no date");
+                found.push(Packed {
+                    row: format!("{file}  {}  {when}", vfs::human(bytes)),
+                    bytes,
+                    modified,
+                });
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return failed(&path, e),
         }
