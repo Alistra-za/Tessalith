@@ -90,6 +90,7 @@ impl Surface {
 /// Note HI4: an image's Helper row. `on` is the ticked box before a role is picked, held only in egui temp data (HI5);
 /// `none` is a file the user unticked (`helper.role = "none"`).
 struct HelperTick {
+    id: egui::Id,
     on: bool,
     none: bool,
 }
@@ -1837,7 +1838,6 @@ fn helper_role_row(
 /// user unticked says so, with the way back to the guessed role.
 fn helper_tick_row(
     ui: &mut egui::Ui,
-    key: &str,
     t: &HelperTick,
     edit_off: &Option<String>,
     actions: &mut Vec<Action>,
@@ -1848,12 +1848,11 @@ fn helper_tick_row(
         super::helper_panel::helper_tick(ui, t.on, 0, edit_off)
     });
     if r.changed() {
-        let id = super::helper_panel::tick_id(key);
         ui.data_mut(|d| {
             if t.on {
-                d.remove_temp::<bool>(id);
+                d.remove_temp::<bool>(t.id);
             } else {
-                d.insert_temp(id, true);
+                d.insert_temp(t.id, true);
             }
         });
     }
@@ -2044,7 +2043,7 @@ fn first_screen(
                     field_row(ui, cx, f, actions);
                 }
                 if let Some(t) = tick {
-                    helper_tick_row(ui, cx.key, t, &cx.edit_off, actions);
+                    helper_tick_row(ui, t, &cx.edit_off, actions);
                 }
             }
             if let Some(f) = green {
@@ -2991,11 +2990,10 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
     // Note HI4 (DY17): any image can be made a helper from its Helper tick, one with no helper suffix too (HI15: one in
     // no set as well). A file the user unticked (`helper.role = "none"`) reads unticked, "set by you".
     let tick = (kind == ItemKind::Image && !compact).then(|| {
-        let on = ui
-            .data(|d| d.get_temp::<bool>(super::helper_panel::tick_id(key)))
-            .unwrap_or(false);
+        let id = super::helper_panel::tick_id(model, key);
         HelperTick {
-            on,
+            id,
+            on: ui.data(|d| d.get_temp(id)).unwrap_or(false),
             none: model
                 .project
                 .as_ref()
@@ -3050,7 +3048,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                             let flow = || takes_flow(model, key);
                             helper_role_row(ui, key, &flow, &edit_off, &mut actions);
                         }
-                        helper_tick_row(ui, key, t, &edit_off, &mut actions);
+                        helper_tick_row(ui, t, &edit_off, &mut actions);
                     });
             }
         }
@@ -3233,7 +3231,8 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
             Action::ShowAllInMeshes(t) => model.show_in_meshes = Some(t),
             Action::Reencode(on) => model.set_reencode(&[key.to_string()], on),
             Action::HelperRole(r) => {
-                ui.data_mut(|d| d.remove_temp::<bool>(super::helper_panel::tick_id(key)));
+                let id = super::helper_panel::tick_id(model, key);
+                ui.data_mut(|d| d.remove_temp::<bool>(id));
                 model.set_helper_role(key, r);
             }
             Action::SetGroupOpen(g, open) => set_group_open(model, g, open),
