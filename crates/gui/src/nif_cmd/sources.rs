@@ -1,8 +1,8 @@
 //! Where a command finds a mesh by its game path, and `render` the textures of one: the way the game does, a loose
 //! file before an archive, the higher mod before the lower one, the later archive before the earlier one (Notes KJ, KS).
-use super::files::{is_nif, Input, Pick};
+use super::files::{is_nif, resolved, Input, Pick};
 use super::out::usage;
-use super::rows::Usage;
+use super::rows::{Row, Usage};
 use engine::publish::{is_reparse_point, path_key};
 use modscan::archives::active_bsas;
 use modscan::mo2::{loose_origins, Instance};
@@ -95,11 +95,11 @@ impl Sources {
         !self.own
     }
 
-    /// What the game loads for `game`, a path that starts with `meshes`. An archive that can't be read is an error: it
+    /// What the game loads for `game`, a path that starts with `meshes`, without doubled separators. An archive that can't be read is an error: it
     /// may hold the file.
     pub fn find(&self, game: &str) -> Result<Option<Input>, String> {
         let key = canon_mesh(game);
-        let rel: PathBuf = Path::new(&game.replace('/', "\\")).components().collect();
+        let rel = PathBuf::from(game);
         if !inside(&rel) {
             return Err("it leads out of the Data folder".into());
         }
@@ -110,26 +110,34 @@ impl Sources {
         for a in &self.archives {
             let (archive, names) = a.index().as_ref().map_err(String::clone)?;
             if let Some(&i) = names.get(&key) {
-                let hit = Input::packed(archive, i)?;
-                return Ok(Some(Input { found: true, ..hit }));
+                return match Input::packed(archive, i) {
+                    Ok(hit) => Ok(Some(Input { found: true, ..hit })),
+                    Err((path, why)) => Err(format!("{path}: {why}")),
+                };
             }
         }
         Ok(None)
     }
 
-    /// Every mesh whose game path `pick` takes, once, from where the game loads it; by game path.
-    pub fn matching(&self, pick: &Pick) -> Result<Vec<Input>, String> {
-        let mut all: BTreeMap<String, Input> = BTreeMap::new();
+    /// Every mesh whose game path `pick` takes, once, from where the game loads it, by game path; and the rows of those
+    /// whose names are no paths.
+    pub fn matching(&self, pick: &Pick) -> Result<(Vec<Input>, Vec<Row>), String> {
+        let folder = pick.folder();
+        if !inside(&folder) {
+            return Err("it leads out of the Data folder".into());
+        }
+        let mut all: BTreeMap<String, Result<Input, (String, String)>> = BTreeMap::new();
         for root in &self.roots {
-            let dir = root.join("meshes");
+            let dir = root.join(&folder);
             if !dir.is_dir() {
                 continue;
             }
             let seen = vec![real(&dir)?];
-            walk(&dir, Path::new("meshes"), &seen, &mut |path, rel| {
+            walk(&dir, &folder, &seen, &mut |path, rel| {
                 let key = canon_mesh(&rel.to_string_lossy());
                 if pick.takes(&key) {
-                    all.entry(key).or_insert_with(|| Input::found(path, rel));
+                    all.entry(key)
+                        .or_insert_with(|| Ok(Input::found(path, rel)));
                 }
             })?;
         }
@@ -140,20 +148,33 @@ impl Sources {
             });
             for (key, i) in hits {
                 if !all.contains_key(key) {
-                    let hit = Input::packed(archive, *i)?;
-                    all.insert(key.clone(), Input { found: true, ..hit });
+                    let hit = Input::packed(archive, *i);
+                    let hit = hit.map(|hit| Input { found: true, ..hit });
+                    all.insert(key.clone(), hit);
                 }
             }
         }
-        Ok(all.into_values().collect())
+        let (mut files, mut failed) = (vec![], vec![]);
+        for f in all.into_values() {
+            match f {
+                Ok(f) => files.push(f),
+                Err((path, why)) => failed.push(Row::Failed { path, why }),
+            }
+        }
+        Ok((files, failed))
     }
 
-    /// The loose folder of the load order that `out` is, or is below. `out` is resolved.
+    /// The loose folder of the load order that `out` is, or is below, or that gets its meshes through a link.
     pub fn holds(&self, out: &Path) -> Option<&Path> {
-        let out = format!("{}/", path_key(out).trim_end_matches('/'));
+        let key = |p: PathBuf| {
+            let real = resolved(&p).unwrap_or(p);
+            format!("{}/", path_key(&real).trim_end_matches('/'))
+        };
+        let with_meshes = |p: &Path| [key(p.to_path_buf()), key(p.join("meshes"))];
+        let outs = with_meshes(out);
         let holds = |r: &&PathBuf| {
-            let key = std::fs::canonicalize(r).map(|r| path_key(&r));
-            key.is_ok_and(|k| out.starts_with(&format!("{}/", k.trim_end_matches('/'))))
+            let roots = with_meshes(r);
+            outs.iter().any(|o| roots.iter().any(|r| o.starts_with(r)))
         };
         self.roots.iter().find(holds).map(PathBuf::as_path)
     }
@@ -166,12 +187,15 @@ impl Sources {
         nifs: &[Input],
         problems: &'a RefCell<Vec<String>>,
     ) -> impl Fn(&str) -> Option<Vec<u8>> + 'a {
-        let (mut own, mut beside) = (vec![], vec![]);
+        let (mut own, mut beside) = (vec![], Vec::<Archive>::new());
         for n in nifs.iter().filter(|_| self.own) {
             match &n.packed {
                 None => own.extend(data_folder(&n.path)),
                 Some((a, _)) => {
                     let file = a.path();
+                    if beside.iter().any(|b| b.path == file) {
+                        continue;
+                    }
                     own.extend(file.parent().map(Path::to_path_buf));
                     let mut name = file.file_stem().unwrap_or_default().to_os_string();
                     name.push(" - Textures.bsa");
@@ -257,7 +281,7 @@ fn walk(
                 seen.push(to);
             }
             walk(&path, &rel, &seen, f)?;
-        } else if is_nif(&path) && path.is_file() {
+        } else if is_nif(&path) && (!link || path.is_file()) {
             f(path, rel);
         }
     }

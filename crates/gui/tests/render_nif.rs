@@ -772,8 +772,7 @@ fn a_time_needs_a_clip_and_is_a_number() {
     }
 }
 
-/// Note KS: a mesh in an archive finds its textures loose beside the archive, in it, and in the one that belongs to it;
-/// and it is a face by its name in there.
+/// Note KS: a mesh in an archive finds its textures loose beside the archive, in it, and in the one that belongs to it.
 #[test]
 fn a_packed_mesh_finds_its_textures() {
     let d = tempfile::tempdir().unwrap();
@@ -800,6 +799,12 @@ fn a_packed_mesh_finds_its_textures() {
     assert_eq!(colours(), [false, true, true, false]);
     put(d.path(), "textures/white.dds", &dds(RED));
     assert_eq!(colours(), [true, false, true, false]);
+    // What isn't there may be in the load order.
+    std::fs::remove_file(d.path().join("Mod - Textures.bsa")).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let r = run(&input, &small(), out.path());
+    let told = &picture(&r.rows[0]).problems;
+    assert!(told.iter().any(|p| p.contains("--mo2")), "{told:?}");
 }
 
 /// Real meshes, for a look by eye. `SDC_RENDER` is a JSON object: `inputs`, `out`, and any of `data`, `mo2`, `views`,

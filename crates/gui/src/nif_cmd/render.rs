@@ -602,7 +602,10 @@ fn load(
     let missing = rep.missing_textures;
     if !missing.is_empty() {
         let n = counted(missing.len(), "texture", "textures");
-        let text = format!("{n} not found; a missing colour is drawn magenta");
+        let mut text = format!("{n} not found; a missing colour is drawn magenta");
+        if !textures.any() && files.iter().any(|f| f.packed.is_some()) {
+            text.push_str("; --mo2 or --data names the load order to look in");
+        }
         match req.allow_missing {
             true => notes.push(text),
             false => problems.push(text),
