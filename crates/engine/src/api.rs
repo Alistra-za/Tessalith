@@ -4220,8 +4220,9 @@ impl Engine {
         // Spec §6.4 (M2.5): channel packing. Pass 1 decides the recipes; pass 2 assembles, analyses and resolves
         // each under the same memory admission and panic isolation as the files above.
         let failed_paths: Vec<PathBuf> = failed.iter().map(|f| f.path.clone()).collect();
-        // Note CN26 (O6): the raw heights whose landscape `_p` a Vanilla derive keeps.
-        let derive_heights: BTreeSet<PathBuf> = req
+        // Note CN26 (O6): the raw heights whose landscape `_p` a Vanilla derive keeps, each with its set's key (a height can
+        // be lent to a set that is left out).
+        let derive_heights: BTreeSet<(String, PathBuf)> = req
             .derive
             .iter()
             .filter(|d| d.mode == crate::derive::DeriveMode::Vanilla)
@@ -4232,7 +4233,7 @@ impl Engine {
                     path,
                     role: crate::config::RawMap::Height,
                     ..
-                }) => Some(path.clone()),
+                }) => Some((crate::sets::set_key(&req.output_root, &s.id), path.clone())),
                 _ => None,
             })
             .collect();

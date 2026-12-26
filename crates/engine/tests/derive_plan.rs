@@ -1811,6 +1811,53 @@ fn a_landscape_height_becomes_the_vanilla_p() {
         .is_none_or(|pk| pk.kind != RecipeKind::Parallax)));
 }
 
+/// A height two landscapes share gives each its own `_p` in the Vanilla folder. One that is left out, or that can't be
+/// derived, gets none, and the other keeps its own.
+#[test]
+fn a_shared_height_makes_a_p_only_for_the_sets_that_are_derived() {
+    let share = engine::sets::SetEdit::Share {
+        file: "textures/landscape/dirt_height.png".into(),
+        to: "textures/landscape/mud".into(),
+    };
+    for (left_out, unmade, want) in [
+        (None, None, vec!["dirt_p", "mud_p"]),
+        (Some("mud"), None, vec!["dirt_p"]),
+        (Some("dirt"), None, vec!["mud_p"]),
+        (None, Some("mud"), vec!["dirt_p"]),
+        (None, Some("dirt"), vec!["mud_p"]),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let inputs = d.path().join("in");
+        for base in ["dirt", "mud"] {
+            landscape(&inputs, base, false);
+        }
+        let at = |name: &str| inputs.join(format!("textures/landscape/{name}.png"));
+        png(&at("dirt_height"), 16, 16, [100, 100, 100, 255]);
+        if let Some(set) = unmade {
+            // Another shape than the set's other maps.
+            png(&at(&format!("{set}_rmaos")), 32, 16, [204, 255, 128, 255]);
+        }
+        let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), |r, d| {
+            r.set_edits = vec![share.clone()];
+            let (Some(d), Some(set)) = (d, left_out) else {
+                return;
+            };
+            let i = (d.sets.iter())
+                .position(|s| s.id.ends_with(set))
+                .expect("the set");
+            let s = d.sets.remove(i);
+            d.drop = s.members;
+            d.left_out.ids = [s.id].into();
+        });
+        let mut made: Vec<String> = (p.jobs.iter())
+            .filter(|j| j.pack.is_some() && matches!(j.status, JobStatus::Ready))
+            .map(|j| j.output.file_stem().unwrap().to_string_lossy().into_owned())
+            .collect();
+        made.sort();
+        assert_eq!(made, want, "left out {left_out:?}, not derived {unmade:?}");
+    }
+}
+
 /// Final review M4a: a no-albedo PBR landscape set under `textures/pbr/` keeps its `_p` (O6), and that `_p` gets no
 /// misleading `DERIVE-NOT-CONVERTED`: its kept job ends it.
 #[test]

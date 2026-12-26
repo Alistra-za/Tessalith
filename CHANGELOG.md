@@ -47,6 +47,7 @@
   - The next export copies unchanged files from the old place. The old files stay there: the export notes name them, and **Old names** in the **Files** tab lists the ones it copied. Delete them before you pack the folders.
 - Fixed: with **Also export**, a set that isn't PBR lost its packed `_m` in the Vanilla folder without a message when it shared a map of a PBR set.
 - Fixed: **Also export as Complex material** says so when a PBR grass set gets no complex-grass texture because it has no `_n`.
+- Fixed: with **Also export as Vanilla** on, a PBR landscape set that was left out or couldn't be converted still got a `_p` in the Vanilla folder when it used the height map of another landscape, and that other set could lose its own `_p`.
 - Fixed: a normal map whose type was picked by hand had no green check once another map filled its alpha.
 - Fixed: a detail map that couldn't be read was counted as failed and as skipped when its set had a second one.
 - Fixed: **Export group** also writes the CS PBR files of a set that has no textures of its own, and such a set in an excluded group no longer blocks the export.

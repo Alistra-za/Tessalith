@@ -199,23 +199,30 @@ pub fn plan_derived(
             .chain(s.kept_maps.iter().map(PathBuf::as_path))
             .collect()
     }
-    let keep: BTreeSet<&Path> = d
-        .sets
-        .iter()
-        .filter(|s| d.keeps_landscape(s))
-        .flat_map(kept_of)
-        .collect();
-    let holds = |keep: &BTreeSet<&Path>, j: &ResolvedJob| match &j.pack {
-        None => keep.contains(j.input.as_path()),
-        Some(p) => {
-            p.kind == crate::pack::RecipeKind::Parallax
-                && p.sources.iter().any(|s| keep.contains(s.path.as_path()))
+    let id_key = |s: &DeriveSet| set_key(&req.output_root, &s.id);
+    let mut keep: BTreeMap<&Path, BTreeSet<String>> = BTreeMap::new();
+    for s in d.sets.iter().filter(|s| d.keeps_landscape(s)) {
+        for p in kept_of(s) {
+            keep.entry(p).or_default().insert(id_key(s));
+        }
+    }
+    // For a set that is not in `lost`. A `_p` packed from a height is its own set's alone: another set can share the height.
+    let holds = |lost: &BTreeSet<String>, j: &ResolvedJob| {
+        let by = |p: &Path| keep.get(p).into_iter().flatten();
+        match &j.pack {
+            None => by(&j.input).any(|k| !lost.contains(k)),
+            Some(p) => {
+                p.kind == crate::pack::RecipeKind::Parallax
+                    && !lost.contains(&j.set_key)
+                    && (p.sources.iter()).any(|s| by(&s.path).any(|k| *k == j.set_key))
+            }
         }
     };
-    let kept = |j: &ResolvedJob| holds(&keep, j);
+    let kept = |j: &ResolvedJob| holds(&BTreeSet::new(), j);
     // A packed job goes by its own set: its sources can be a helper another set shares with it (Note HH).
-    let ids = d.sets.iter().map(|s| &s.id).chain(d.left_out.ids.iter());
-    let gone_sets: BTreeSet<String> = ids.map(|id| set_key(&req.output_root, id)).collect();
+    let left_out = d.left_out.ids.iter();
+    let left_out = left_out.map(|id| set_key(&req.output_root, id));
+    let gone_sets: BTreeSet<String> = d.sets.iter().map(id_key).chain(left_out).collect();
     jobs.retain(|j| {
         kept(j)
             || match j.pack {
@@ -560,15 +567,14 @@ pub fn plan_derived(
     // Final review M4b: a kept `_p` follows its set. A set with no derived candidate (a failed member, only error
     // jobs) drops it, and `report_unread` ends it as not converted.
     let derived: BTreeSet<&str> = out.candidates.iter().map(|c| c.set_key.as_str()).collect();
-    let lost: BTreeSet<&Path> = d
+    let lost: BTreeSet<String> = d
         .sets
         .iter()
         .zip(&set_keys)
         .filter(|(_, k)| k.as_deref().is_none_or(|k| !derived.contains(k)))
-        .flat_map(|(s, _)| kept_of(s))
-        .filter(|p| keep.contains(p))
+        .map(|(s, _)| id_key(s))
         .collect();
-    jobs.retain(|j| !holds(&lost, j));
+    jobs.retain(|j| !kept(j) || holds(&lost, j));
     out
 }
 

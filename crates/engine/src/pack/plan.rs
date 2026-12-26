@@ -1252,7 +1252,7 @@ pub fn plan_packing(
     cancelled: &[PathBuf],
     skipped: &mut Vec<SkippedFile>,
     packed_outputs: &BTreeMap<(String, String), PathBuf>,
-    derive_heights: &BTreeSet<PathBuf>,
+    derive_heights: &BTreeSet<(String, PathBuf)>,
     flat_b: &BTreeSet<PathBuf>,
     flat_a: &BTreeSet<PathBuf>,
     fills: &crate::helper::plan::FillPlan,
@@ -1477,10 +1477,9 @@ pub fn plan_packing(
         } = set_recipes(ctx.target, &raw, choice, complex, &sel, false);
         out.skipped_targets
             .extend((refused.into_iter()).map(|(p, why)| ((set.key.clone(), p), why)));
-        if let Some(i) = unused
-            .iter()
-            .position(|u| u.role == RawMap::Height && derive_heights.contains(&u.path))
-        {
+        if let Some(i) = unused.iter().position(|u| {
+            u.role == RawMap::Height && derive_heights.contains(&(set.key.clone(), u.path.clone()))
+        }) {
             let h = unused.remove(i);
             recipes.push(super::Recipe {
                 kind: RecipeKind::Parallax,
