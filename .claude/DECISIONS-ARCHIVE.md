@@ -3857,6 +3857,9 @@ ARCHIVED (wording before the edit; superseded in part by Note PU, 2026-12-23)
 
 ## Note PU - The variance bake's switch is on the texture it changes (owner and main team, 2026-12-22 and 2026-12-23)
 
+ARCHIVED (wording before the edit; superseded in part by Note RO, 2026-12-26; an item of PU11)
+  - **A loose texture's other rows** keep the one table their key finds (`ProjectDoc::file_value`), which another texture can share.
+
 ARCHIVED (wording before the edit; superseded in part by Note PU, 2026-12-23)
 - **PU11 Which table a bake edit reaches.** The two rows read, write and reset the `[files]` tables the engine applies to that texture. A packed output matches by its virtual file name (`iron_rmaos.png`), so the dot in `rock_rmaos.v2_rmaos` is part of the name and the table of `rock_rmaos` is another texture's. A pick writes the last table that is the texture's own, else a new one; a reset clears the field from every table of its own. A table that also matches another texture is never changed, and where one would still decide after a pick, the pick is refused with a reason (`model::file_tables`, shared with the size of PA4). Copy settings offers and copies neither field of a source that has no job (it left the plan). The bulk reset also counts a texture whose pick is refused this way. The other rows still resolve by the item key alone.
 

@@ -3724,7 +3724,7 @@ PGPatcher deprecated `texture`, `match_diffuse`, `match_normal` and `path_contai
   - **A type that takes the recipe along** (Note DQ) is refused as a whole, with the table's reason, when the recipe or a fill it moves has no table to go to: from the Texture type row, a decision, a shader pick, a bulk edit and Copy settings. A recipe the maps cannot build, `_rfaos` or `_rmaos`, is no refusal: the type is set and no recipe or fill is touched (DQ2). It is judged by the engine's `recipes_for_sel` on the set's helpers with the role and fills `sdc.toml` requests of each (`AppModel::recipe_unbuildable`). A fuzz map counts only with a role set by hand: whether the engine counts another depends on rules, the set's shader and what the same edit types. So a set only such a map could switch changes its type alone, and if the engine then packs the other output by itself, the fills stay under the old name. Beside a pre-packed image, which keeps its own layout (CO109), no recipe is followed: only the type is set.
   - **The type** of a packed output is its recipe's, and a `subtype` in its table is never asked. Its Texture type row is off with that reason, the model refuses a pick, and Copy settings neither offers nor copies it; a stale one can still be reset. The guard's A counts as one setting under both its names in each table.
   - **Copy settings, Reset all and bulk.** A texture, loose or packed, that left the plan while a dialog named it is skipped and named in the report, and its key is never looked up; with the source of a copy gone, nothing can be copied. A Reset all of a texture whose settings are all in tables it shares counts it as skipped, with the reason. The bulk reset also counts a texture whose pick is refused this way.
-  - **A loose texture's other rows** keep the one table their key finds (`ProjectDoc::file_value`), which another texture can share.
+  - **A loose texture's other rows** go to one name's tables that are the texture's own (RO2).
 
 ## Note KA - The scan store takes scan.db as its own (owner, 2026-12-22)
 
@@ -4344,7 +4344,7 @@ The owner asked for the vertex data that isn't 3D modelling (colours, eye data) 
 - `info` doesn't show the three names: a shape has thousands of these values. `dump` shows them.
 - Tests: `nif` test `vertex`, `nif_cmd::a_whole_shape_gets_vertex_colours`. By hand on vanilla: 51,166 shapes given a colour kept every other vertex value, and `sides` gave every real eye its own bytes back.
 
-## Note RO - A `[files]` table that two textures share (backlog rows L63, L66, L97, 2026-12-26)
+## Note RO - A `[files]` table that two textures share (main team, 2026-12-26)
 
 A key in `[files]` names each file whose name, or name without its last extension, it is: `wall` names `wall.png` and `wall.tga`, and `wall_n.png` names `wall_n.png.tga` too.
 
