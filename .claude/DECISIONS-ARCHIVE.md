@@ -4009,6 +4009,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RP, 2026-12-26)
 ARCHIVED (wording before the edit; superseded in part by backlog fix L12, 2026-12-26)
 - **RL8 An output beside the output root has its record.** In a project opened inside `textures` the output root is a folder below the export folder, and RL1's paths, like a *Whole path* name, can lie beside it. Such a record holds the absolute path and is looked up by it (`manifest::planned_record`, for a file inside the export folder), so it never equals the record of a file in the output root, which is relative. A record that holds a relative export folder's whole path as it was typed, from before this rule, reads as a path in the output root: it owns nothing beside it, and the file there is kept and listed. The spelling is exact (LY19), and the hash decides ownership as LY1 says. The command line plans no such path.
 
+ARCHIVED (wording before the edit; the main team's ruling on backlog T17, 2026-12-26)
+- **RL4 Vanilla and Complex Material keep the sources' folders.** An Also export's later folders start from the PBR folder's request, so its paths would have put `textures\pbr\` there. `AlsoSpec::pbr_only` lists the paths of RL1 and RL10. Those two folders take the path a set with a PBR albedo gives the same file instead (one that borrows it), and else none. The CLI plans no such path.
+
 ## Note KU - The parts of a mesh stand as in game (owner, 2026-12-26)
 
 ARCHIVED (wording before the edit, 2026-12-26)

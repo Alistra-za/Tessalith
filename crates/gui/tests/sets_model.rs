@@ -4337,7 +4337,7 @@ fn switching_mode_falls_back_and_back() {
 
 /// A scan database where `tex` (a `textures/…` path with `.dds`) is slot 0 of these shapes:
 /// (lighting shader type, SLSF2, shader kind, derived copy, enabled origin).
-fn scan_db(db: &std::path::Path, tex: &str, shapes: &[(u32, u32, i32, bool, bool)]) {
+pub(crate) fn scan_db(db: &std::path::Path, tex: &str, shapes: &[(u32, u32, i32, bool, bool)]) {
     let s = modscan::store::Store::open(db).unwrap();
     let c = s.conn();
     c.execute("INSERT INTO path(id, p) VALUES (1, ?1)", [tex])
