@@ -33,6 +33,7 @@ use crate::quantize::{prepare_encoder_levels, Bc6hMipRef, EncoderInput};
 use crate::rdo;
 use crate::reuse::{Donor, Donors};
 use crate::session::first_level_within;
+use crate::sources::Sources;
 use crate::validate::{
     always_validated, validate, ValidationInput, ValidationReport, ValidationSummary,
 };
@@ -736,7 +737,7 @@ pub(crate) fn encode_levels(
 /// 3); every other refusal follows from the sources, identities, profile and route the record was matched by.
 #[allow(
     clippy::too_many_arguments,
-    reason = "one file's whole conversion: the job, request, preset, cancel token, reporter, manifest, claim, first observation and donors from the batch worker, and the tracker its caller reads after a panic, each with a different owner"
+    reason = "one file's whole conversion: the job, request, preset, cancel token, reporter, manifest, claim, first observation, donors and sources from the batch worker, and the tracker its caller reads after a panic, each with a different owner"
 )]
 pub fn process_file(
     job: &ResolvedJob,
@@ -750,6 +751,7 @@ pub fn process_file(
     first: Option<Observation>,
     bc6h: &Bc6hMaxNames,
     donors: Option<&Donors>,
+    dds_sources: &Sources,
 ) -> Result<FileResult, FileError> {
     let enter = |st: Stage| tracker.stage.set(st);
     enter(Stage::Load);
@@ -957,6 +959,17 @@ pub fn process_file(
     // Again, after the last read of a source or an old file: a source saved since it was hashed would put this output
     // beside the hash of another image, and a later export would take or copy it for that image (Note RE6).
     timed_stamps(job)?;
+
+    // Note PX53: the claim's record alone tells an earlier output; an overwrite answer does not.
+    let own = Claim {
+        recorded_sha256: claim.recorded_sha256,
+        legacy_stamp: claim.legacy_stamp,
+        ..Claim::default()
+    };
+    let ours = |sha: &str| crate::publish::judge(&job.output, sha, &own).is_ok();
+    if let Some(why) = dds_sources.refuses(&job.output, ours) {
+        return Err(fail(Stage::Write)(why));
+    }
 
     let published = {
         let _span = profile::span(Timing::Write);

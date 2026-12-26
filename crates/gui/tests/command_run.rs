@@ -865,6 +865,61 @@ fn a_dry_run_looks_again_when_a_toml_file_changes() {
     );
 }
 
+/// Note PX53: the folder of an output, and of a borrowed copy, is a link back into the project, to a texture of the same
+/// name. The dry run and the run name the source, exit 1 and leave it, whatever they may overwrite. Catches a guard of the
+/// engine's files alone.
+#[test]
+fn a_source_behind_a_link_outlives_every_answer() {
+    let dds = |d: &Path| {
+        let root = small(d, "", "");
+        let folder = d.join("out/textures/a");
+        (root, folder.join("wall_n.dds"), FileKind::Dds)
+    };
+    let copy = |d: &Path| {
+        let (m, _, copy) = crate::pbr_export::vanilla_borrow(d);
+        (saved(m), copy, FileKind::Copy)
+    };
+    for make in [
+        &dds as &dyn Fn(&Path) -> (PathBuf, PathBuf, FileKind),
+        &copy,
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let (root, at, kind) = make(d.path());
+        let source = root.join("other").join(at.file_name().unwrap());
+        let source: PathBuf = source.components().collect();
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, b"theirs").unwrap();
+        let folder = at.parent().unwrap();
+        std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        dir_link(folder, source.parent().unwrap());
+        let out = (kind == FileKind::Dds).then(|| d.path().join("out"));
+        let req = ExportRequest {
+            out,
+            accept_questions: true,
+            overwrite_foreign: true,
+            ..request(&root)
+        };
+        let named = |why: &str| {
+            let why = why.replace('/', r"\");
+            why.contains(&source.display().to_string())
+        };
+        let r = dry(&req);
+        let not_made = |f: &&PlannedFile| {
+            f.kind == kind
+                && matches!(&f.state, OutputState::NotMade { failed: true, reason, .. } if named(reason))
+        };
+        assert_eq!(r.planned.iter().filter(not_made).count(), 1, "{r:#?}");
+        assert_eq!(r.exit_code, 1, "{r:#?}");
+        let r = run(&req);
+        assert_eq!(std::fs::read(&source).unwrap(), b"theirs", "{r:#?}");
+        let failed = |f: &&FileOutcome| {
+            (f.kind, f.state) == (kind, FileState::Failed) && f.why.as_deref().is_some_and(named)
+        };
+        assert_eq!(r.files.iter().filter(failed).count(), 1, "{r:#?}");
+        assert_eq!(r.exit_code, 1, "{r:#?}");
+    }
+}
+
 /// Exit 0, each file with its set, and every event as the engine gave it. The second run finds all of it up to date: what
 /// the first one wrote is recorded. Catches a list from the engine's counts alone, a row without its set, and a project
 /// file that is saved.

@@ -5302,6 +5302,13 @@ impl AppModel {
         }
     }
 
+    /// Note PX53: the project's DDS files, which no writer of the export may replace.
+    pub(super) fn dds_sources(&self) -> engine::sources::Sources {
+        let dds = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds"));
+        let dds = self.items.iter().filter(|i| dds(&i.input));
+        engine::sources::Sources::new(dds.map(|i| (i.input.as_path(), i.job.is_some())))
+    }
+
     /// The vanilla borrowed-slot copies, and their hash records (Note BV3).
     fn copy_files(&mut self, p: &pbr_export::PendingJson) {
         let mut fin = export::Finishing::default();
@@ -5311,6 +5318,7 @@ impl AppModel {
                 &self.export.rows,
                 &mut Default::default(),
                 &self.export.approvals,
+                &self.dds_sources(),
                 &mut fin,
             );
             self.export.take_in(fin);
@@ -5325,6 +5333,7 @@ impl AppModel {
             &self.export.rows,
             &mut shas,
             &self.export.approvals,
+            &self.dds_sources(),
             &mut fin,
         );
         self.export.take_in(fin);

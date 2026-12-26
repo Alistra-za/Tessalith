@@ -71,6 +71,7 @@ pub mod session;
 pub mod sets;
 pub mod shader;
 pub mod skeleton;
+pub mod sources;
 pub mod suggest;
 pub(crate) mod sysmem;
 #[cfg(test)]

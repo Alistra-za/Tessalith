@@ -653,7 +653,7 @@ Questions (1):
 - **Run one export of a project at a time,** in the GUI or here. Of two at once the last one's hashes count, so the next export can list a file under `Not written`.
 - **`--overwrite-foreign` also replaces a DDS that another program puts there while the export runs.** A JSON file that changes in that time is kept.
 - **Don't edit sources or presets while an export starts.** One that is added in that moment is exported unchecked.
-- **A link to another folder inside the export folder is followed.** Two paths that lead to one file through links aren't noticed.
+- **A link to another folder inside the export folder is followed.** Two paths that lead to one file through links aren't noticed. A DDS file of the project is never replaced that way: the export lists the output as failed and names the source. <!-- D:PX53 -->
 - **Mesh edits aren't exported,** and crash backups are left for the GUI. Both are listed.
 
 ## sdc inspect

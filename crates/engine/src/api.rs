@@ -34,6 +34,7 @@ use crate::publish::{observe, NotWritten, NotWrittenReason, Observation, Removed
 use crate::reuse::Donors;
 use crate::session::{fill_cache_key, pack_cache_key, AnalysisCache, PackEntry};
 use crate::shader::{MeshAlpha, Shader, ShaderPick};
+use crate::sources::Sources;
 use crate::suggest::{is_pbr_set, SuggestContext};
 use crate::unmade::{outcome, FailedRecipe, Unmade, CANCELLED};
 use serde::{Deserialize, Serialize};
@@ -745,6 +746,8 @@ pub struct Plan {
     /// Note PX: the detail maps that lost the one slot of their set, a list per set ([`crate::group::duplicate_details`]).
     /// Their skips name different outputs.
     pub(crate) lost_details: Vec<Vec<PathBuf>>,
+    /// Note PX53: the DDS sources, which no output may replace. Empty for a `plan_only` request.
+    pub(crate) sources: Sources,
 }
 
 /// Note NS20: Vanilla output -> its PBR twin's record, which holds an `output_sha256`, and the twin's job with that
@@ -818,6 +821,7 @@ impl Plan {
             lost_sets: vec![],
             lost_cubes: BTreeMap::new(),
             lost_details: vec![],
+            sources: Sources::default(),
         }
     }
 
@@ -4044,6 +4048,10 @@ impl Engine {
         // Pass-1 jobs, with the work index, analysis and source info each one needs to be re-resolved (6c).
         let mut pass1_jobs: Vec<ResolvedJob> = vec![];
         let mut pass1 = vec![];
+        // Note PX53. A plan that is only looked at asks the disk nothing for it.
+        let dds = files.iter().filter(|f| f.kind == InputKind::Dds);
+        let dds = dds.filter(|_| !req.plan_only);
+        let sources = Sources::new(dds.map(|f| (f.path.as_path(), reencodes(&ctx, f))));
         let mut failed = vec![];
         failed.extend(self_overwrite);
         let mut cancelled = vec![];
@@ -4974,6 +4982,36 @@ impl Engine {
             });
             false
         });
+        // Note PX53.
+        let cm = (req.derive.as_ref()).is_some_and(|d| d.mode == crate::derive::DeriveMode::Cm);
+        let records = std::cell::LazyCell::new(|| {
+            // An unreadable manifest ends the run, which reads it again.
+            Manifest::at(&req.output_root).read().unwrap_or_default()
+        });
+        jobs.retain(|j: &ResolvedJob| {
+            // The CM folder gets the derived files alone.
+            if !matches!(j.status, JobStatus::Ready)
+                || no_set_sets.contains(&j.set_key)
+                || cm && j.derive.is_none()
+            {
+                return true;
+            }
+            let ours = |sha: &str| {
+                let own = planned_record(&records, req, &j.output);
+                own.is_some_and(|e| e.wrote(&j.output, sha))
+            };
+            let Some(error) = sources.refuses(&j.output, ours) else {
+                return true;
+            };
+            failed.push(FailedFile {
+                path: j.input.clone(),
+                output: j.output.clone(),
+                stage: Stage::Write,
+                error,
+                set: Some(j.set_key.clone()),
+            });
+            false
+        });
         // Not run on a partial, as above.
         if scope.is_none() {
             let writes = |j: &ResolvedJob| !no_set_sets.contains(&j.set_key);
@@ -5498,6 +5536,7 @@ impl Engine {
             lost_sets,
             lost_cubes,
             lost_details,
+            sources,
             cancelled_to,
         };
         Ok((plan, pbr_sets, f_sets))
@@ -5789,6 +5828,7 @@ impl Engine {
 
         // Carry 8: the encoders' tables (bc7e, the BC6H profiles) are global state; set them once before any encode.
         encoders_sys::init();
+        plan.sources.look_again();
         let manifest = Manifest::at(&req.output_root);
         let start = || {
             req.guard_folders(plan.ready_jobs().map(|j| j.output.as_path()))?;
@@ -6033,7 +6073,7 @@ impl Engine {
                     continue;
                 }
                 let (state, manifest, bc6h) = (&state, &manifest, &bc6h);
-                let donors = donors.as_ref();
+                let (donors, sources) = (donors.as_ref(), &plan.sources);
                 scope.spawn(move |_| {
                     let _admitted = admitted;
                     if cancel.is_cancelled() {
@@ -6046,7 +6086,7 @@ impl Engine {
                         }
                         Work::Encode(_, ref preset, ref input) => run_one(
                             run_call, job, req, preset, cancel, rep, manifest, state, input, bc6h,
-                            donors,
+                            donors, sources,
                         ),
                     }
                 });
@@ -6294,7 +6334,7 @@ fn fail(state: &Mutex<BatchSummary>, job: &ResolvedJob, stage: Stage, error: &st
 /// at the last stage the file entered (review M10).
 #[allow(
     clippy::too_many_arguments,
-    reason = "one file's call from the batch worker, whose job, request, preset, cancel token, reporter, manifest, summary state, claim inputs and donors each have a different owner; most go on unchanged to process_file"
+    reason = "one file's call from the batch worker, whose job, request, preset, cancel token, reporter, manifest, summary state, claim inputs, donors and sources each have a different owner; most go on unchanged to process_file"
 )]
 fn run_one(
     run_call: Option<u32>,
@@ -6308,6 +6348,7 @@ fn run_one(
     input: &ClaimInput,
     bc6h: &Bc6hMaxNames,
     donors: Option<&Donors>,
+    sources: &Sources,
 ) {
     let (set, path) = (Some(job.set_key.as_str()), Some(job.input.as_path()));
     let key = output_key(&req.output_root, &job.output);
@@ -6342,6 +6383,7 @@ fn run_one(
             spec.first.clone(),
             bc6h,
             donors.filter(|_| input.creates(req)),
+            sources,
         )
     }));
     let (stage, error) = match r {

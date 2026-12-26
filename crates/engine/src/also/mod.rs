@@ -1017,13 +1017,15 @@ fn do_copies(
     copies: &[Copy],
     existing: &BTreeMap<String, ManifestEntry>,
     encoders: &EncoderVersions,
-    req: &BatchRequest,
+    plan: &Plan,
     rep: &Reporter,
     cancel: &CancelToken,
     sum: &mut BatchSummary,
 ) -> u32 {
+    let req = &plan.request;
     let root = &req.output_root;
     crate::publish::before_copies(root);
+    plan.sources.look_again();
     let manifest = Manifest::at(root);
     let mut copied = 0;
     for c in copies {
@@ -1103,6 +1105,12 @@ fn do_copies(
                 continue;
             }
         };
+        // Note PX53, as `process_file`.
+        let ours = |sha: &str| mine.is_some_and(|e| e.wrote(&job.output, sha));
+        if let Some(why) = plan.sources.refuses(&job.output, ours) {
+            fail(sum, Stage::Write, why);
+            continue;
+        }
         let (kind, sha256, stamp) =
             match publish(&job.output, &bytes, &spec.claim(), spec.first.clone()) {
                 Ok(Outcome::Done {
@@ -1776,7 +1784,7 @@ fn run_phases(
         &copies,
         &van_records,
         &encoders,
-        &vreq,
+        &vplan,
         &vrep,
         cancel,
         &mut vsum,

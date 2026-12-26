@@ -6,7 +6,7 @@ use crate::overrides::absolute_or_same;
 use crate::policy::SourceStamp;
 use crate::presets::{PresetFile, PresetRegistry, Provenance};
 use crate::profile::{self, Stage as Timing};
-use crate::publish::{is_reparse_point, FileLock};
+use crate::publish::{is_reparse_point, judge, Claim, FileLock};
 use crate::validate::ValidationSummary;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -549,6 +549,16 @@ impl ManifestEntry {
     /// Not known to be of an encode by 3.7.0 or later: a version that can't be read counts too.
     pub(crate) fn is_through_3_6(&self) -> bool {
         record_age(&self.engine_version, [3, 6, u32::MAX]) != RecordAge::New
+    }
+
+    /// Whether the record vouches for the file at `output`, whose bytes hash to `sha256` (Note P1's rule).
+    pub(crate) fn wrote(&self, output: &Path, sha256: &str) -> bool {
+        let claim = Claim {
+            recorded_sha256: self.output_sha256.as_deref(),
+            legacy_stamp: self.output_stamp.filter(|_| self.output_sha256.is_none()),
+            ..Claim::default()
+        };
+        judge(output, sha256, &claim).is_ok()
     }
 
     fn uses_legacy_spelling(&self) -> bool {

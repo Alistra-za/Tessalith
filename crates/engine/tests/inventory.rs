@@ -1933,3 +1933,149 @@ fn converts_dry_run_does_no_new_reads() {
     }
     assert_eq!(manifests, [2, 1, 1]);
 }
+
+/// `p` with the system's separators alone.
+fn own(p: &Path) -> PathBuf {
+    p.components().collect()
+}
+
+/// A folder link. `mklink` takes a `/` in a path for a switch.
+fn dir_link(link: &Path, target: &Path) {
+    let (link, target) = (own(link), own(target));
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    #[cfg(windows)]
+    {
+        let mut cmd = std::process::Command::new("cmd");
+        let made = cmd.args(["/C", "mklink", "/J"]).arg(&link).arg(&target);
+        let made = made.output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+    #[cfg(not(windows))]
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+const WALL: &str = "textures/a/wall_n.dds";
+
+/// `a/wall_n.png`, and the finished texture `b/wall_n.dds` beside it.
+fn wall(m: &Path) {
+    let d = tempfile::tempdir().unwrap();
+    png(&d.path().join("b/wall_n.png"), 16, 16, [90, 128, 220, 255]);
+    let made = plain(request(d.path(), &d.path().join("out"))).0;
+    assert_eq!(made.converted, 1, "{made:?}");
+    std::fs::create_dir_all(m.join("textures/b")).unwrap();
+    let dds = d.path().join("out/b/wall_n.dds");
+    let dds = std::fs::copy(&dds, m.join("textures/b/wall_n.dds"));
+    dds.unwrap();
+    png(
+        &m.join("textures/a/wall_n.png"),
+        16,
+        16,
+        [128, 128, 255, 255],
+    );
+}
+
+/// The folder of an output leads to a source of the same name: the plan refuses the file and names the source, in the
+/// export folder and in an Also folder, whether the source is only found or encoded too, and whatever answer was given.
+/// Catches a run that replaces the source, and one that calls it an earlier output.
+#[test]
+fn a_source_behind_a_link_is_never_replaced() {
+    for (reencode, on_existing) in [
+        (false, OnExisting::IfChanged),
+        (false, OnExisting::Overwrite),
+        (true, OnExisting::Overwrite),
+    ] {
+        let (_d, m, loc) = project(wall);
+        let source = own(&m.join("textures/b/wall_n.dds"));
+        let bytes = std::fs::read(&source).unwrap();
+        let of = |out: &Path| {
+            let mut req = request(&m, out);
+            req.on_existing = on_existing;
+            if reencode {
+                let set = "file:**/b/wall_n.dds.reencode=true";
+                req.overrides.push(parse_set(set).unwrap());
+            }
+            req
+        };
+        let refused = |rows: &[PlannedOutput], path: &str| {
+            let state = state(rows, path);
+            let NotMade { failed, reason, .. } = &state else {
+                panic!("{path}: {state:?}");
+            };
+            assert!(
+                *failed && reason.contains(&source.display().to_string()),
+                "{reason}"
+            );
+        };
+        let out = loc.join("out");
+        dir_link(&out.join("textures/a"), &m.join("textures/b"));
+        let rows = listed_then_run(&of(&out), None);
+        refused(&rows, &format!("Pbr {WALL}"));
+        assert!(std::fs::read(&source).unwrap() == bytes, "{on_existing:?}");
+        if reencode {
+            assert_eq!(state(&rows, "Pbr textures/b/wall_n.dds"), NEW);
+        }
+
+        dir_link(&loc.join("Mod Vanilla/textures/a"), &m.join("textures/b"));
+        let rows = listed_then_run(&of(&loc), Some(&spec(&loc, BOTH)));
+        assert_eq!(state(&rows, &format!("Pbr {WALL}")), NEW);
+        refused(&rows, &format!("Vanilla {WALL}"));
+        assert!(std::fs::read(&source).unwrap() == bytes, "{on_existing:?}");
+    }
+}
+
+/// The link comes between the plan and the write, or before the Also export's copies. Catches a check in the plan alone.
+#[test]
+fn a_link_that_comes_after_the_plan_is_seen_at_the_write() {
+    let (_d, m, loc) = project(wall);
+    let source = own(&m.join("textures/b/wall_n.dds"));
+    let bytes = std::fs::read(&source).unwrap();
+    let mut req = request(&m, &loc.join("out"));
+    req.on_existing = OnExisting::Overwrite;
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), new_batch_id());
+    let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
+    let plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
+    dir_link(&loc.join("out/textures/a"), &m.join("textures/b"));
+    let sum = engine.run(plan, &rep, &cancel).unwrap();
+    assert_eq!((sum.converted, sum.failed), (0, 1), "{sum:?}");
+    let named = |ev: &[EngineEvent]| {
+        ev.iter().any(|e| {
+            matches!(&e.kind, EventKind::FileFailed { stage: Stage::Write, error }
+                if error.contains(&source.display().to_string()))
+        })
+    };
+    assert!(named(&sink.take()));
+    assert!(std::fs::read(&source).unwrap() == bytes, "the run");
+
+    let vanilla = loc.join("Mod Vanilla");
+    let _hook = engine::publish::on_before_copies(&vanilla, {
+        let (link, target) = (vanilla.join("textures/a"), m.join("textures/b"));
+        move || dir_link(&link, &target)
+    });
+    let mut req = request(&m, &loc);
+    req.on_existing = OnExisting::Overwrite;
+    let (sum, ev) = also(req, &spec(&loc, &[AlsoTarget::Vanilla]));
+    let sum = sum.unwrap();
+    assert_eq!((sum.error.is_none(), sum.copied), (true, 0), "{sum:?}");
+    assert!(named(&ev), "{ev:#?}");
+    assert!(std::fs::read(&source).unwrap() == bytes, "the copies");
+}
+
+/// What Tessalith wrote into the project through a link is found again as a DDS file and is still its own: the next run
+/// has nothing to do, and one with a new source replaces it. Catches a refusal of every file a link leads to.
+#[test]
+fn an_earlier_output_behind_a_link_stays_tessaliths() {
+    let (_d, m, loc) = project(cup);
+    let out = loc.join("out");
+    dir_link(&out.join("textures"), &m.join("textures"));
+    let req = request(&m, &out);
+    let run = || {
+        let rows = listed_then_run(&req, None);
+        state(&rows, &format!("Pbr {CUP}"))
+    };
+    assert_eq!(run(), NEW);
+    assert_eq!(run(), Current);
+    png(&m.join("textures/clutter/cup.png"), 16, 16, [9, 9, 9, 255]);
+    assert_eq!(run(), REPLACED);
+    assert_eq!(run(), Current);
+}

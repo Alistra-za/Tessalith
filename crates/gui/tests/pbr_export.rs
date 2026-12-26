@@ -766,6 +766,7 @@ fn finish_copies_borrowed_slots_and_skips_what_did_not_export() {
         &rows,
         &mut Default::default(),
         &Default::default(),
+        &Default::default(),
         &mut fin,
     );
     assert_eq!(finish(&p, &rows, None, None, &mut fin), Finish::Nothing);
@@ -1456,7 +1457,14 @@ fn a_recorded_copy_follows_its_owner() {
         })
         .collect();
     let mut fin = Finishing::default();
-    copy_files(&p, &rows, &mut shas, &Default::default(), &mut fin);
+    copy_files(
+        &p,
+        &rows,
+        &mut shas,
+        &Default::default(),
+        &Default::default(),
+        &mut fin,
+    );
     let notes = fin.notes;
     assert_eq!(
         std::fs::read(&want).unwrap(),

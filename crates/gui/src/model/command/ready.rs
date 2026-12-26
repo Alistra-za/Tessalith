@@ -16,7 +16,7 @@ use engine::inventory::{kept, replaces, OutputState, PlannedOutput};
 use engine::manifest::output_key;
 use engine::outcome::FileKind;
 use engine::publish::{judge, path_key, sha256_hex, Claim, NotWrittenReason};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// What the run puts in a file of the finishers, as far as it is known.
@@ -267,9 +267,14 @@ fn contents(
     let changes = |p: &Path| run.changes(p);
     go_on()?;
     if let Some(p) = pbr_export::prepare_for(m, true) {
+        let recorded: BTreeMap<_, _> = seen.json.iter().map(|f| (&f.path, &f.recorded)).collect();
+        let sources = m.dds_sources();
         for (src, dst, owner_key, _) in &p.copies {
             go_on()?;
-            let content = if let Some(why) = run.decided([src.as_path()]) {
+            let ours = |sha: &str| (recorded.get(dst)).is_some_and(|r| r.as_deref() == Some(sha));
+            let content = if let Some(why) = sources.refuses(dst, ours) {
+                Content::Known(Due::Not(why))
+            } else if let Some(why) = run.decided([src.as_path()]) {
                 Content::Run(why)
             } else if let Err(why) = pbr_export::copy_ok(&p, &run.rows, owner_key, src, &exists) {
                 Content::Known(Due::Not(why))

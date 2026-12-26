@@ -3930,7 +3930,7 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
   - Of two exports of one project at the same time, the later hash record of a JSON file wins, even if it is that of the older file. The next export then keeps the file as someone else's.
   - Under `foreign` a DDS file or an engine copy that another program puts there after the look is replaced, since the engine judges it when its worker comes to it, as `convert --overwrite-foreign` does. A JSON file or borrowed copy is not (PX23). The window's **Overwrite** replaces only the bytes its row showed.
   - The worker plans once more when it starts (NW8). A source that was added or a user preset that was edited in that moment is exported without the checks.
-  - A link inside an export folder is followed, and two paths that lead to one file through links aren't compared as one.
+  - A link inside an export folder is followed, and two paths that lead to one file through links aren't compared as one. Only the project's own DDS files are safe from that (PX53).
   - A record that only `sdc-project.toml` holds stays hidden beside a table of its kind in the sidecar (PX1).
   - The folder of `sdc.exe` has to be one that only the user can write to: the command starts the `tessalith.exe` that lies there. PX43's look at its version tells an old or a wrong file, not a hostile one.
   - A window that has the project open keeps its hashes until it opens or reloads the project (PX3), so its next export can keep the command's new files as someone else's.
@@ -3938,6 +3938,11 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
 - **PX52 However `sdc export` is stopped, nothing of it runs on and no file under its own name is cut** (main team, 2026-12-26). `export_stops` stops the built programs before the textures, before the JSON files and before the walk of the Also folders: with one Ctrl+Break (exit 1), with two (exit 3), by ending `sdc.exe`, and by closing its console. Its processes are gone within 5 s, every file equals that of an undisturbed export and has its record, and the next export finishes the work with exit 0.
   - A kill between the publish of a DDS and its manifest record leaves a file without one. The next export keeps it and ends with 1 (K, LY7), although its bytes are its own, because the engine looks at a file before it encodes; its set then has no PGPatcher entry. `--overwrite-foreign` settles it. That stays: no record is written before the file (coordinator, 2026-12-26). JSON files and copies are compared by their bytes, so they are taken as they are.
   - Each `sdc.exe` that a test stops is in a job of the test's own, which ends with the test. No process is looked for by its name.
+
+- **PX53 No run writes to a DDS file it found as a source, whatever the overwrite answer** (main team, 2026-12-26). `engine::sources::Sources` holds the DDS files of a plan by the folder they really lie in, and refuses an output that leads to one through a junction, a linked folder or another spelling of its path. The plan asks, so a dry run lists the file as not made and names the source; the run asks again right before each publish: an encode (`process_file`), an Also copy (`do_copies`) and a borrowed copy (`pbr_export::copy_files`). The file counts as failed. A folder is resolved once for a plan and once for its run, and a project without DDS files costs nothing. The window's live plan does not ask, since it only looks (`plan_only`).
+  - What Tessalith itself wrote among the sources is found as a DDS file too (BC2). Its record tells it from a source, so another export through the same link finds it up to date.
+  - In a conversion in place (BC) an output that is spelled as the DDS file beside its source goes by the overwrite answer, as before. The window and `sdc export` refuse such a folder.
+  - A hard link leads to no source: a publish replaces the name, not the file behind it.
 
 ## Note KB - NIF commands: info, check, diff, set (owner, 2026-12-23)
 

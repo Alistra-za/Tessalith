@@ -22,6 +22,7 @@ use engine::config::Target;
 use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
 use engine::pack::plan::refused_name;
 use engine::sets::{same_id, OutputKey};
+use engine::sources::Sources;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -1337,13 +1338,14 @@ pub(super) fn copy_may_write(
 /// After a successful export, the vanilla borrowed-slot copies (P4, P22). A copy replaces only a file it wrote
 /// before (its hash is in `shas`, found by `history::record_for`, FS-C31), one the export's `approvals` name by hash, or
 /// one with the same bytes. Any other file is kept, with a note and a `Copy` row in `fin` (Note LY); a destination
-/// that appears late is kept the same way. `shas` gets the hash of each copy written, and `fin` each copy's outcome;
-/// returns the copies written or adopted.
+/// that appears late is kept the same way. None goes to one of the project's `sources` (Note PX53). `shas` gets the hash
+/// of each copy written, and `fin` each copy's outcome; returns the copies written or adopted.
 pub fn copy_files(
     p: &PendingJson,
     rows: &[Row],
     shas: &mut std::collections::BTreeMap<String, String>,
     approvals: &super::json_finish::Approvals,
+    sources: &Sources,
     fin: &mut Finishing,
 ) -> Vec<std::path::PathBuf> {
     use super::export::{NotWrittenRow, RowKind};
@@ -1373,10 +1375,13 @@ pub fn copy_files(
         // FS-C31: only the record written for this very file grants; the export's approval for this exact path alone
         // decides (spec C9). `publish` observes the destination once and re-reads it before replacing (cost: one
         // observation and one pre-replace read per borrowed copy on every export).
-        let claim = copy_publish_claim(
-            super::json_finish::approved_for(approvals, dst),
-            super::history::record_for(shas, dst),
-        );
+        let recorded = super::history::record_for(shas, dst);
+        if let Some(why) = sources.refuses(dst, |sha| recorded == Some(sha)) {
+            failed(fin, why);
+            continue;
+        }
+        let approved = super::json_finish::approved_for(approvals, dst);
+        let claim = copy_publish_claim(approved, recorded);
         match publish(dst, &bytes, &claim, None) {
             Ok(Outcome::Done { kind, sha256, .. }) => {
                 super::history::put_record(shas, dst, sha256);
@@ -1698,6 +1703,7 @@ mod tests {
             &[],
             &mut shas,
             &Default::default(),
+            &Default::default(),
             &mut fin,
         );
         let Finishing { notes, refused, .. } = fin;
@@ -1726,6 +1732,7 @@ mod tests {
             &copy_only(&src, &dst),
             &[],
             &mut shas,
+            &Default::default(),
             &Default::default(),
             &mut fin,
         );
@@ -1758,7 +1765,14 @@ mod tests {
             (vec![row(RowState::UpToDate)], "not exported yet"),
         ] {
             let (mut shas, mut fin) = (Default::default(), Finishing::default());
-            copy_files(&p, &rows, &mut shas, &Default::default(), &mut fin);
+            copy_files(
+                &p,
+                &rows,
+                &mut shas,
+                &Default::default(),
+                &Default::default(),
+                &mut fin,
+            );
             let notes = fin.notes;
             for dst in [&one, &two] {
                 let want = format!("could not copy {} → {} (", src.display(), dst.display());
@@ -1776,6 +1790,7 @@ mod tests {
             &p,
             &rows,
             &mut Default::default(),
+            &Default::default(),
             &Default::default(),
             &mut fin,
         );
