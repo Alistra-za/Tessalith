@@ -87,7 +87,10 @@ pub fn clock_controls(ui: &mut egui::Ui, v: &mut Viewport3d) {
         let (label, hover) = if c.playing {
             ("Pause", "Pause the animation")
         } else {
-            ("Play", "Play the shader and alpha controllers")
+            (
+                "Play",
+                "Play the shader and alpha controllers and the particles",
+            )
         };
         if ui.button(label).on_hover_text(hover).clicked() {
             if c.playing {

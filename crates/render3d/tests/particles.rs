@@ -1,4 +1,9 @@
 //! Particle systems (Note KN) against particles the game drew: frame 330972 of the owner's captures.
+#[path = "../../nif/tests/builder/mod.rs"]
+mod builder;
+mod common;
+
+use builder::scenes;
 use nif::graph::IDENTITY;
 use render3d::particles::*;
 
@@ -243,6 +248,67 @@ fn the_same_mesh_gives_the_same_picture() {
     // Fainter than 1 in 20 is not drawn.
     s.emitter.colour[3] = 0.049;
     assert!(quads(&s, 3.0).is_empty());
+}
+
+/// Read from a file: what the system is, and that it is drawn where its emitter is.
+#[test]
+fn a_flame_is_read_and_drawn() {
+    let p = render3d::parse(&scenes::flame(false));
+    assert_eq!(
+        (p.warnings.len(), p.errors.len()),
+        (0, 0),
+        "{:?}",
+        p.warnings
+    );
+    let e = &p.effects[0];
+    let s = e.particles.as_ref().unwrap();
+    assert_eq!((s.most, s.atlas.len(), s.again), (200, 4, None));
+    assert_eq!(s.atlas[1], [0.5, 0.5, 0.0, 0.5]);
+    let up: Vec<f32> = e.mesh.positions.iter().map(|p| p[2]).collect();
+    let (lo, hi) = up
+        .iter()
+        .fold((f32::MAX, f32::MIN), |a, z| (a.0.min(*z), a.1.max(*z)));
+    // Born at 3 +- 0.5, 14 higher at the end of a life, and 2 more to the edge of a quad.
+    near(lo, 1.2, 0.8);
+    near(hi, 19.0, 1.0);
+    // As the game's own flames: VC TEXCOORD TCINDEX TEXTURE INDEXEDTEX ADD PARTICLES.
+    assert_eq!(render3d::effect::descriptor(e), 0x14C7);
+}
+
+/// The clip in which it emits is the one shown, and it starts over when it is done.
+#[test]
+fn a_clip_drives_its_particles() {
+    let p = render3d::parse(&scenes::flame(true));
+    let s = p.effects[0].particles.as_ref().expect("Burn is found");
+    near(s.again.unwrap(), 1.9, 0.1);
+    assert!((0.5..1.0).contains(&s.still), "{}", s.still);
+}
+
+#[test]
+fn particles_move_with_their_time_alone() {
+    use render3d::scene::Scene;
+    let cache = tempfile::tempdir().unwrap();
+    let source = render3d::ShaderSource::Bundled;
+    let mut r = render3d::Renderer::with_source(source, cache.path().to_path_buf()).unwrap();
+    let p = render3d::parse(&scenes::flame(false));
+    r.load_parsed_sync(&p, &|_| None);
+    let mut at = |particles, effects| {
+        let s = Scene {
+            effects,
+            particles,
+            ..Scene::neutral()
+        };
+        r.render(&s, 96, 96).unwrap()
+    };
+    let (still, none) = (at(0.0, true), at(0.0, false));
+    let differ = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b).count();
+    assert!(differ(&still, &none) > 300, "{}", differ(&still, &none));
+    assert!(differ(&at(0.4, true), &still) > 100);
+    assert_eq!(
+        differ(&at(0.0, true), &still),
+        0,
+        "back to the still picture"
+    );
 }
 
 fn burst(until: f32) -> Curve {

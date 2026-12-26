@@ -4,7 +4,7 @@ For mod authors animating glow, colour or alpha: play a NIF's clips and edit the
 
 ## Playback
 
-When the edited NIF has a controller that animates, two rows sit under the 3D view: **Play** (or **Pause**), **Loop** ("Start again at the end"), **Speed** (0.1× to 4×; 1× is game speed), then the **Time** slider in seconds. Moving the slider jumps to that time and pauses. Without Loop, playback stops at the end, and Play starts again from the start. The slider runs from 0 to the end of the longest controller at its frequency (twice as long for a Reverse cycle). A controller whose times are not numbers gets no controls, only the amber line "This animation has invalid times: playback is off." **In game** pauses the clock and hides these rows; press **Play** again after switching back to **Source**.
+When the edited NIF has a controller that animates, or particles, two rows sit under the 3D view: **Play** (or **Pause**), **Loop** ("Start again at the end"), **Speed** (0.1× to 4×; 1× is game speed), then the **Time** slider in seconds. Moving the slider jumps to that time and pauses. Without Loop, playback stops at the end, and Play starts again from the start. The slider runs from 0 to the end of the longest controller at its frequency (twice as long for a Reverse cycle), or 10 s when only particles move. Particles run on when the time loops. A controller whose times are not numbers gets no controls, only the amber line "This animation has invalid times: playback is off." **In game** pauses the clock and hides these rows; press **Play** again after switching back to **Source**.
 
 ## The Controllers tab
 

@@ -336,6 +336,8 @@ impl Orbit {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Clock {
     pub t: f32,
+    /// Seconds the particles have run: as `t`, but a loop doesn't set them back (Note KN).
+    pub particles: f32,
     pub playing: bool,
     pub looping: bool,
     /// Playback speed, [`Clock::RATE_RANGE`]; 1 = game speed.
@@ -354,6 +356,7 @@ impl Clock {
     pub fn new(range: (f32, f32)) -> Clock {
         Clock {
             t: range.0,
+            particles: 0.0,
             playing: false,
             looping: true,
             rate: 1.0,
@@ -365,6 +368,7 @@ impl Clock {
     pub fn play(&mut self) {
         if !self.looping && self.t >= self.range.1 {
             self.t = self.range.0;
+            self.particles = 0.0;
         }
         self.playing = true;
     }
@@ -372,6 +376,7 @@ impl Clock {
     /// The Time slider: jumps to `t` (clamped to the range) and pauses.
     pub fn scrub(&mut self, t: f32) {
         self.t = t.clamp(self.range.0, self.range.1);
+        self.particles = self.t - self.range.0;
         self.playing = false;
     }
 
@@ -383,7 +388,9 @@ impl Clock {
         }
         let (a, b) = self.range;
         let old = self.t;
-        let t = self.t + dt.clamp(0.0, Self::MAX_DT) * self.rate;
+        let step = dt.clamp(0.0, Self::MAX_DT) * self.rate;
+        let t = self.t + step;
+        self.particles += step;
         self.t = if t <= b {
             t
         } else if self.looping && b > a {
@@ -675,6 +682,8 @@ pub enum V3Cmd {
         look: Look,
         /// Scene time (`Scene.time`, CS's `Timer`): the clock's, else 1.0.
         time: f32,
+        /// `Scene::particles`: the clock's, else 0.
+        particles: f32,
         /// The loaded HDRI, sent in Hdri mode only (`Look::scene` draws Solid without it).
         env: Option<Arc<render3d::hdri::Environment>>,
     },
@@ -836,7 +845,7 @@ pub struct Viewport3d {
     held_frame: bool,
     loaded: Option<u64>,
     pending_load: Option<u64>,
-    last_sent: Option<(Camera, u32, u32, u64, Look, f32)>,
+    last_sent: Option<(Camera, u32, u32, u64, Look, Times)>,
     /// The environment of the last `Render` (Hdri mode only), compared by `Arc::ptr_eq`.
     last_env: Option<Arc<render3d::hdri::Environment>>,
     /// The HDRI file decoded for this panel and its environment (the other panel holds the same `Arc`, Note IH2).
@@ -1577,8 +1586,8 @@ impl Viewport3d {
         let camera = self.orbit.camera(self.bounds);
         let mut look = self.look;
         look.effects &= !self.solo;
-        let time = self.clock.map_or(1.0, |c| c.t);
-        let want = (camera, w, h, loaded, look, time);
+        let (time, particles) = self.clock.map_or((1.0, 0.0), |c| (c.t, c.particles));
+        let want = (camera, w, h, loaded, look, (time, particles));
         let env = match look.mode {
             BgMode::Hdri => self.hdri.as_ref().map(|(_, e)| e.clone()),
             BgMode::Solid | BgMode::Gradient => None,
@@ -1600,6 +1609,7 @@ impl Viewport3d {
                 h,
                 look,
                 time,
+                particles,
                 env: env.clone(),
             })
             .is_ok()
@@ -2069,13 +2079,16 @@ impl Drop for ReconfAck<'_> {
     }
 }
 
-/// The camera, size, look, scene time and HDRI of the last frame drawn.
+/// The scene time and the particles' seconds.
+type Times = (f32, f32);
+
+/// The camera, size, look, times and HDRI of the last frame drawn.
 type DrawnView = (
     Camera,
     u32,
     u32,
     Look,
-    f32,
+    Times,
     Option<Arc<render3d::hdri::Environment>>,
 );
 
@@ -2298,9 +2311,10 @@ fn render_loop(
                     h,
                     look,
                     time,
+                    particles,
                     env,
                 } => {
-                    render = Some((id, camera, w, h, look, time, env));
+                    render = Some((id, camera, w, h, look, (time, particles), env));
                     None
                 }
             };
@@ -2435,7 +2449,7 @@ fn render_loop(
         };
         let mut scene = look.scene(camera, r.bounds(), env.as_ref());
         view = Some((camera, w, h, look, time, env));
-        scene.time = time;
+        (scene.time, scene.particles) = time;
         let mut result = r.render(&scene, w, h);
         #[cfg(feature = "test-hooks")]
         if std::mem::take(&mut lose_device) {

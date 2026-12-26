@@ -11266,6 +11266,44 @@ fn playback_is_cbuffer_only() {
     assert!((renders[29] - 0.5).abs() < 1e-4);
 }
 
+/// Note KN: a mesh whose particles alone move gets the clip clock, still until Play. They run on when it loops.
+#[test]
+fn particles_play_with_the_clip_clock() {
+    let (_d, mut m, cmds) = session_on(&scenes::flame(false));
+    assert_eq!(m.v3.clock, None, "nothing is known to move");
+    let report = m.v3.report.as_mut().unwrap();
+    (report.shapes, report.particles) = (1, 1);
+    m.tick_anim(0.0);
+    let c = m.v3.clock.expect("a clock");
+    assert_eq!(
+        (c.t, c.particles, c.playing, c.range),
+        (0.0, 0.0, false, (0.0, 10.0))
+    );
+    let sent = |m: &mut MeshesModel| {
+        m.v3.request_frame(64, 64);
+        cmds.try_iter()
+            .filter_map(|c| match c {
+                V3Cmd::Render { particles, .. } => Some(particles),
+                _ => None,
+            })
+            .last()
+    };
+    assert_eq!(sent(&mut m), Some(0.0));
+    m.v3.clock.as_mut().unwrap().play();
+    for _ in 0..660 {
+        m.tick_anim(1.0 / 60.0);
+    }
+    let c = m.v3.clock.unwrap();
+    assert!(
+        (c.t - 1.0).abs() < 0.01 && (c.particles - 11.0).abs() < 0.01,
+        "{c:?}"
+    );
+    assert_eq!(sent(&mut m), Some(c.particles));
+    m.v3.clock.as_mut().unwrap().scrub(2.5);
+    m.tick_anim(1.0 / 60.0);
+    assert_eq!(sent(&mut m), Some(2.5));
+}
+
 /// H14: a settled animation (same animated set, the time shown) runs no departure pass per tick; a change of the set
 /// still restores the shapes that left it.
 #[test]

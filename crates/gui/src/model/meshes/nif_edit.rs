@@ -3701,6 +3701,9 @@ pub fn block_check_count() -> usize {
     CHECKS.with(std::cell::Cell::get)
 }
 
+/// The Time slider of a mesh that moves nothing but particles, in seconds.
+const PARTICLES_RANGE: (f32, f32) = (0.0, 10.0);
+
 /// How many times `tick_anim` ran its departure and restoration pass on this thread (H14's test: a settled
 /// animation runs none).
 #[cfg(feature = "test-hooks")]
@@ -4292,7 +4295,15 @@ impl MeshesModel {
             e.anim_last = now;
         }
         let in_game = self.edit.as_ref().is_some_and(|e| e.in_game.is_some());
-        let Some(range) = self.edit.as_ref().and_then(NifEdit::anim_range) else {
+        let particles = self.v3.report.as_ref().is_some_and(|r| r.particles > 0);
+        let range = match self.edit.as_ref() {
+            Some(e) if particles && !e.anim_invalid() => {
+                Some(e.anim_range().unwrap_or(PARTICLES_RANGE))
+            }
+            Some(e) => e.anim_range(),
+            None => None,
+        };
+        let Some(range) = range else {
             self.v3.clock = None;
             // C-P34 (b): a zero-length range (held values only) has no clock, but its values still show.
             let held = self

@@ -3884,6 +3884,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RB7, 2026-12-25)
 
 ## Note KJ - NIF command: render (owner, 2026-12-25)
 
+ARCHIVED (wording before the edit; superseded in part by Note KN, 2026-12-25)
+  - Particles, and a shape without a shader, aren't drawn, as in the 3D view: a note names each. Effects are drawn (Note KM).
+
 ARCHIVED (wording before the edit; superseded in part by Note KM, 2026-12-25)
   - A shape without a lighting shader (effects, particles) isn't drawn, as in the 3D view: a note names it.
 
@@ -3891,3 +3894,8 @@ ARCHIVED (wording before the edit; superseded in part by Note KM, 2026-12-25)
 
 ARCHIVED (wording before the edit; superseded in part by Note RF, 2026-12-25)
 - Old files that no set writes any more stay where they are.
+
+## Note KM - Effect shader shapes in the 3D view (owner, 2026-12-25)
+
+ARCHIVED (wording before the edit; superseded in part by Note KN, 2026-12-25)
+- Known limits: particle systems are not drawn; an effect stands still, as its file stores it; `NiBillboardNode` doesn't turn to the camera; in game the middle of a skinned shape comes from its bones' spheres, here from the shape's.

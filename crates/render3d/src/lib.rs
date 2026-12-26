@@ -137,6 +137,8 @@ pub struct LoadReport {
     pub shapes: usize,
     /// Of `shapes`, how many are waiting for a background compile.
     pub pending: usize,
+    /// Of `shapes`, how many are particle systems, which can be played (Note KN).
+    pub particles: usize,
     /// Texture paths (canonical `textures/…`) the resolver did not return; their registers get defaults.
     pub missing_textures: Vec<String>,
     /// Paths the caller moved out of `missing_textures` because another tool supplies them at run time (the GUI's
@@ -2024,7 +2026,7 @@ impl Renderer {
                 e.draw = Some(d);
                 e.wanted = None;
                 if let Some(m) = &mut e.moving {
-                    m.inputs = p.vs.reflection.inputs.clone();
+                    m.inputs.clone_from(&p.vs.reflection.inputs);
                     m.drawn = None;
                 }
             }
@@ -2443,6 +2445,9 @@ impl Renderer {
         let (drawing, waiting) = self.effect_counts();
         rep.pending += waiting;
         rep.shapes += drawing + waiting;
+        let moving =
+            |e: &&EffectState| e.moving.is_some() && (e.draw.is_some() || e.wanted.is_some());
+        rep.particles = self.effects.iter().filter(moving).count();
         rep
     }
 
