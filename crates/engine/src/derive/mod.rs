@@ -4,6 +4,7 @@ pub mod plan;
 pub mod recipe;
 
 use crate::config::{GraySource, Subtype};
+use crate::manifest::slash;
 use crate::pack::ChannelSource;
 use crate::policy::SourceStamp;
 use crate::shader::Shader;
@@ -101,26 +102,23 @@ fn pbr_depth(game_path: &str) -> Option<usize> {
 }
 
 /// TA12: `rel` (or any path that ends with the game path's tail, such as an output) without the `pbr` component
-/// that sits directly below the game path's `textures/`. Unchanged when the game path has no such folder, or the
-/// component at that position is not `pbr` (ASCII case-insensitive).
+/// that sits directly below the game path's `textures/`, or below its own leading `textures/` where an explicit path put it
+/// (Note RL4). Else unchanged. ASCII case-insensitive.
 pub fn vanilla_rel(rel: &Path, game_path: &str) -> PathBuf {
     let comps: Vec<Component> = rel.components().collect();
-    match pbr_depth(game_path) {
-        Some(n)
-            if comps.len() >= n
-                && comps[comps.len() - n]
-                    .as_os_str()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case("pbr") =>
-        {
-            let cut = comps.len() - n;
-            comps
-                .iter()
-                .enumerate()
-                .filter(|&(i, _)| i != cut)
-                .map(|(_, c)| c.as_os_str())
-                .collect()
-        }
+    let is_pbr = |i: &usize| {
+        let name = comps[*i].as_os_str().to_string_lossy();
+        name.eq_ignore_ascii_case("pbr")
+    };
+    let mirrored = pbr_depth(game_path).and_then(|n| comps.len().checked_sub(n));
+    let explicit = || pbr_depth(&slash(rel)).map(|_| 1);
+    match mirrored.filter(is_pbr).or_else(explicit) {
+        Some(cut) => comps
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != cut)
+            .map(|(_, c)| c.as_os_str())
+            .collect(),
         _ => rel.to_path_buf(),
     }
 }

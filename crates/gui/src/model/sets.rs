@@ -2346,6 +2346,24 @@ fn view_read_as(mut v: SetView, read: &str) -> SetView {
     v
 }
 
+/// The prefix of `v` where something the user typed gives it (a rename, a match, a mapping, the set's own name) and not the
+/// place of its files (Note RL4).
+pub(super) fn typed_prefix<'a>(m: &AppModel, v: &'a SetView) -> Option<&'a str> {
+    let prefix = v.prefix.as_deref().filter(|_| v.own_prefix)?;
+    let named_so = |key: &String| {
+        let item = m.item(key).filter(|i| i.kind != ItemKind::Packed);
+        item.is_some_and(|i| same_id(&auto_id(&read_name(m, i)), &v.id))
+    };
+    let from_files = match v.match_from {
+        Some(MatchFrom::Albedo) => true,
+        Some(MatchFrom::BasePath) => v.members.iter().any(named_so),
+        _ => false,
+    };
+    let automatic = prefix_of(&Settings::new(), v.path_match());
+    let typed = !(from_files && automatic.is_ok_and(|a| a.eq_ignore_ascii_case(prefix)));
+    typed.then_some(prefix)
+}
+
 /// The output prefix of `v`, or why there is none, and whether its own files are written under it. No scan is asked
 /// (Note RL2): a scan that ends must not move files.
 fn set_prefix(v: &mut SetView) {

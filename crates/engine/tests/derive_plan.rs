@@ -1108,6 +1108,43 @@ fn a_derived_m_has_the_name_of_the_sets_outputs() {
     }
 }
 
+/// Explicit paths under `textures/pbr` whose sources are elsewhere lose that folder as mirrored ones do. A texture that is
+/// at the place already is kept, and the set says what it could not write.
+#[test]
+fn an_explicit_path_under_pbr_is_folded_wherever_its_source_is() {
+    for taken in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let inputs = d.path().join("in");
+        steel(&inputs, "textures/raw", Some([128, 0, 255, 255]), false);
+        if taken {
+            let plain = inputs.join("textures/arm/iron.png");
+            png(&plain, 16, 16, [90, 90, 90, 255]);
+        }
+        let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), |r, _| {
+            for tail in ["", "_n", "_rmaos"] {
+                let key = engine::sets::OutputKey::File(format!("textures/raw/steel{tail}.png"));
+                let at = format!("textures/pbr/arm/iron{tail}.dds");
+                r.output_paths.insert(key, at.into());
+            }
+            let shader = Shader::Pbr;
+            r.set_shaders.insert("textures/raw/steel".into(), shader);
+        });
+        let n = out_job(&p, "textures/arm/iron_n.dds").expect("the `_n`");
+        assert!(n.derive.is_some(), "taken: {taken}");
+        let at = |j: &&ResolvedJob| slash(&j.output).ends_with("/textures/arm/iron.dds");
+        let there: Vec<_> = p.jobs.iter().filter(at).collect();
+        let ready: Vec<_> = (there.iter())
+            .filter(|j| !matches!(j.status, JobStatus::Error { .. }))
+            .collect();
+        assert_eq!(ready.len(), 1, "taken: {taken}");
+        assert_eq!(ready[0].derive.is_none(), taken);
+        // A refusal is keyed by the member's own path.
+        let own = out_job(&p, "textures/pbr/arm/iron.dds");
+        let refused = own.is_some_and(|j| has(j, Code::DerivePathConflict));
+        assert_eq!((own.is_some(), refused), (taken, taken));
+    }
+}
+
 /// Review M1: DERIVE-NO-ALBEDO is a note on the `_n` under Vanilla, only with a CM diffuse under CM, and a skip
 /// for a set with no albedo and no `_n`.
 #[test]

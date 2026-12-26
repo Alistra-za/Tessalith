@@ -9,7 +9,7 @@ use engine::config::Target;
 use engine::presets::{AlsoTarget, ExportConfig};
 use engine::sets::OutputKey;
 use engine::shader::Shader;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// TA20, the engine's refusal text: a project in the vanilla mode has no PBR folder to derive from.
@@ -329,31 +329,42 @@ impl AppModel {
         cfg
     }
 
-    /// The outputs whose path the PBR folder alone takes (Note RL4): those a set's prefix names, less a set's own files
-    /// where the user typed the whole path.
-    fn pbr_only(&self, views: &[SetView]) -> BTreeSet<OutputKey> {
-        let whole = |v: &&SetView| {
-            let rename = v.settings.get("rename").and_then(|r| r.as_str());
-            rename.is_some_and(|r| r.contains(['/', '\\']))
-        };
-        let typed: HashMap<&str, &SetView> =
-            (views.iter().filter(whole).map(|v| (&*v.id, v))).collect();
+    /// The outputs whose path the PBR folder alone takes, each with the one the Vanilla and CM folders take instead (Note
+    /// RL4). There a file lies at its own set's place: the one the user typed, else its source's. The `pbr` folder of a
+    /// path goes in the engine (`engine::derive::vanilla_rel`).
+    fn pbr_only(&self, views: &[SetView]) -> BTreeMap<OutputKey, Option<PathBuf>> {
+        let homes = sets::packed_owners(views);
+        let mut by_id: HashMap<&str, &SetView> = HashMap::new();
+        for v in views {
+            by_id.entry(&*v.id).or_insert(v);
+        }
+        let names: BTreeMap<_, _> = sets::output_name_paths(self, views).into_iter().collect();
         let sent = self.last_inputs.as_ref().map(|l| &l.output_paths);
-        // A path of a mapping is not in the candidates and stays.
-        (sets::output_candidates(self, views).into_iter())
-            .filter(|(_, key, path)| sent.is_none_or(|s| s.get(key) == Some(path)))
-            .filter(|(owner, key, _)| {
-                !typed.get(&**owner).is_some_and(|v| match key {
-                    OutputKey::File(file) => v.members.contains(file),
-                    OutputKey::Packed { set, .. } => set == owner,
-                })
-            })
-            .map(|(_, key, _)| key)
-            .collect()
+        let mut out = BTreeMap::new();
+        for (owner, key, path) in sets::output_candidates(self, views) {
+            // A path of a mapping is not in the candidates and stays.
+            if sent.is_some_and(|s| s.get(&key) != Some(&path)) {
+                continue;
+            }
+            let home = match &key {
+                OutputKey::File(file) => homes.get(&**file).copied(),
+                OutputKey::Packed { set, .. } => Some(&**set),
+            };
+            let typed = home.and_then(|id| sets::typed_prefix(self, by_id.get(id)?));
+            let place = match typed {
+                Some(_) if home == Some(&*owner) => continue,
+                Some(prefix) => (by_id.get(&*owner))
+                    .and_then(|v| path.to_str()?.get(v.prefix.as_ref()?.len()..))
+                    .map(|suffix| format!("{}{suffix}", prefix.replace('\\', "/")).into()),
+                None => names.get(&key).cloned(),
+            };
+            out.insert(key, place);
+        }
+        out
     }
 
-    /// The PBR folder's file of each `pbr_only` output → where it would be without its explicit path: the Vanilla folder's
-    /// file has that place, folded (`engine::derive::vanilla_rel`).
+    /// The PBR folder's file of each `pbr_only` output → where the Vanilla folder has it, before the fold of
+    /// `engine::derive::vanilla_rel`.
     pub(super) fn vanilla_places(&self, views: &[SetView]) -> HashMap<PathBuf, PathBuf> {
         let moved = self.pbr_only(views);
         let Some(defaults) = sets::DefaultOutputs::new(self).filter(|_| !moved.is_empty()) else {
@@ -362,12 +373,18 @@ impl AppModel {
         let owners = sets::packed_owners(views);
         let members: HashMap<&str, &[String]> =
             views.iter().map(|v| (&*v.id, &*v.members)).collect();
+        let root = self.output_root();
         (self.items.iter())
             .filter_map(|item| {
                 let key = sets::item_output_key_in(&owners, item)?;
-                let job = item.job.as_ref().filter(|_| moved.contains(&key))?;
-                let set = owners.get(&*item.key).and_then(|id| members.get(id));
-                let place = defaults.output(item, set.copied().unwrap_or_default())?;
+                let job = item.job.as_ref()?;
+                let place = match moved.get(&key)? {
+                    Some(path) => root.join(path),
+                    None => {
+                        let set = owners.get(&*item.key).and_then(|id| members.get(id));
+                        defaults.output(item, set.copied().unwrap_or_default())?
+                    }
+                };
                 Some((job.output.clone(), place))
             })
             .collect()

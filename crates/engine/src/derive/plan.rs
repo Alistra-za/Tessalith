@@ -223,8 +223,14 @@ pub fn plan_derived(
                 Some(_) => !gone_sets.contains(&j.set_key),
             }
     });
+    // Below the export folder, where an explicit path starts.
+    let root = req.export_root.as_ref().unwrap_or(&req.output_root);
+    let place = |output: &Path, game_path: &str| match output.strip_prefix(root) {
+        Ok(rel) => root.join(vanilla_rel(rel, game_path)),
+        Err(_) => vanilla_rel(output, game_path),
+    };
     for j in jobs.iter_mut().filter(|j| kept(j)) {
-        j.output = vanilla_rel(&j.output, &j.game_path);
+        j.output = place(&j.output, &j.game_path);
         j.game_path = vanilla_game_path(&j.game_path);
     }
     skipped.retain(|s| !(s.code == Some(Code::PackConflict) && gone.contains(s.path.as_path())));
@@ -457,7 +463,7 @@ pub fn plan_derived(
             };
             let source_file = input.clone();
             let own = input.output.clone();
-            input.output = vanilla_rel(&input.output, &input.game_path);
+            input.output = place(&input.output, &input.game_path);
             input.game_path = vanilla_game_path(&input.game_path);
             input.path.clone_from(&job.sources[0].path);
             // Note PT: here, not only where the candidate is resolved, which one refused below never is.

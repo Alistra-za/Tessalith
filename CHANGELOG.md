@@ -42,7 +42,7 @@
 - Fixed: after a crash, a backup of `sdc-project.toml` that differed only in Tessalith's own file records counted as unsaved edits. It could hide an older backup with real edits, and the next **Save** deleted both. Such a backup is now skipped, and the older one is restored.
 - Fixed: with **Also export as Vanilla** on, **Export set**, **Export n sets** and **Export group** no longer rewrite the landscape (XPMF) profile in the Vanilla folder.
 - Fixed: **Also export** from the GUI put the Vanilla and Complex material files of a PBR set under `textures\pbr\` when its sources are elsewhere, and no vanilla mesh reads them there. They now go to the source's folder under its base name, as `sdc` writes them, and the landscape (XPMF) profile in the Vanilla folder names them there. [Where the files lie](docs/wiki/Set-Shaders.md#what-you-get)
-  - A file name from **Rename > Outputs** now changes the PBR folder only. A *Whole path* still holds in all three folders, and the `_m` files follow it too.
+  - A **Rename > Outputs** name or a match you typed holds in all three folders, also for the `_m` files, and the Vanilla and Complex material folders leave out `pbr`: a match of `armor\steel` gives `textures\armor\steel.dds` there.
   - The next export copies unchanged files from the old place. The old files stay there: the export notes name them, and **Old names** in the **Files** tab lists the ones it copied. Delete them before you pack the folders.
 - Fixed: with **Also export**, a set that isn't PBR lost its packed `_m` in the Vanilla folder without a message when it shared a map of a PBR set.
 - Fixed: **Also export as Complex material** says so when a PBR grass set gets no complex-grass texture because it has no `_n`.
