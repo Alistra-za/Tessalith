@@ -1171,16 +1171,37 @@ fn choice_row<'m>(
     })
 }
 
+/// Review E2: a row with no code is marked by its kind, named where it is built.
+fn kinded(p: Problem, kind: &str) -> Problem {
+    Problem {
+        mark: Some(intended_key(&p.at, kind, &p.shown())),
+        ..p
+    }
+}
+
+/// The row of a PGPatcher pitfall. What the export asks of it goes by this row's mark (`pbr_export::export_asks`).
+pub(super) fn pitfall_row(a: pbr_export::ExportIssue) -> Problem {
+    // A project-wide ask belongs to no set.
+    let at = if a.set_id.is_empty() {
+        At::Project
+    } else {
+        At::Set {
+            key: a.set_key,
+            id: a.set_id,
+        }
+    };
+    let p = Problem {
+        carried: true,
+        ..row(Level::Warning, at, a.text, None)
+    };
+    kinded(p, kind::PGP_PITFALL)
+}
+
 fn build_problems(m: &AppModel) -> Vec<Problem> {
     let views = sets::views(m);
     let set_at = |key: &str, id: &str| At::Set {
         key: key.into(),
         id: id.into(),
-    };
-    // Review E2: a row with no code is marked by its kind, named where it is built.
-    let kinded = |p: Problem, kind: &str| Problem {
-        mark: Some(intended_key(&p.at, kind, &p.shown())),
-        ..p
     };
     // Review E2: the Info row of a warning that is a note, for the item, set and File loops alike; `None` for a
     // problem. FC7 (CN3), controller ruling 4: a `_curves`/cavity map no recipe reads is Also export's input, not a
@@ -1341,19 +1362,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             ..row(Level::Decide, At::Texture(i.key.clone()), text, code)
         });
     }
-    for a in pbr_export::pitfall_asks(m).iter().cloned() {
-        // A project-wide ask belongs to no set.
-        let at = if a.set_id.is_empty() {
-            At::Project
-        } else {
-            set_at(&a.set_key, &a.set_id)
-        };
-        let p = Problem {
-            carried: true,
-            ..row(Level::Warning, at, a.text, None)
-        };
-        out.push(kinded(p, kind::PGP_PITFALL));
-    }
+    out.extend((pbr_export::pitfall_asks(m).iter().cloned()).map(pitfall_row));
     for i in m
         .items
         .iter()

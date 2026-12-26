@@ -2033,6 +2033,69 @@ fn waiting_edits_and_mesh_drafts_are_named() {
     }
 }
 
+/// What Problems keeps as intended is answered: a pitfall, and one whose sentence is no longer the one marked asks again.
+/// Catches a question that only `--accept-questions` ends.
+#[test]
+fn a_pitfall_marked_as_intended_is_no_question() {
+    use sdc_gui::model::bottom::problems;
+    let asked = |d: &Path, root: &Path| -> Vec<String> {
+        let (_, said) = look(d, root, None);
+        assert_eq!(said.usage, None);
+        let of_rock = said.questions.iter().filter(|q| q.sets == [ROCK]);
+        of_rock.map(|q| q.text.clone()).collect()
+    };
+    for (on, sentence) in [
+        (
+            [
+                ("alphaprop_delete", json!(true)),
+                ("alphaprop_thresh", json!(10)),
+            ],
+            "Delete wins; the other alpha keys of this entry do nothing",
+        ),
+        (
+            [
+                ("subsurface", json!(true)),
+                ("subsurface_foliage", json!(true)),
+            ],
+            "subsurface and subsurface_foliage are both on; pick Standard or Foliage",
+        ),
+    ] {
+        for marked in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = support::pbr_ready(d.path());
+            for (key, value) in &on {
+                m.set_json_value(ROCK, key, Some(value.clone()));
+            }
+            idle_long(&mut m);
+            let rows = problems(&m);
+            let row = rows.iter().find(|p| p.text.ends_with(sentence));
+            let mark = row.expect("guard: the row").mark.clone().unwrap();
+            if marked {
+                m.mark_intended(mark, true, "row");
+            }
+            let root = saved(m);
+            let said = asked(d.path(), &root);
+            if !marked {
+                assert_eq!(said, [format!("{ROCK}: {sentence}")]);
+                continue;
+            }
+            assert_eq!(said, [""; 0], "{sentence}");
+            if on[0].0 == "alphaprop_delete" {
+                let toml = root.join("sdc-project.toml");
+                let had = std::fs::read_to_string(&toml).unwrap();
+                let now = had.replace("alphaprop_delete = true\n", "");
+                assert_ne!(had, now, "guard");
+                std::fs::write(&toml, now).unwrap();
+                let said = asked(d.path(), &root);
+                assert!(
+                    matches!(&said[..], [one] if one.contains("alphaprop_create") || one.contains("NiAlphaProperty")),
+                    "{said:?}"
+                );
+            }
+        }
+    }
+}
+
 /// A backup that holds only what the app chose by itself since: the window offers it, since it looks before it plans.
 /// Catches a comparison with the text as the plan changed it.
 #[test]

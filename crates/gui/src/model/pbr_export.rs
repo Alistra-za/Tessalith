@@ -812,10 +812,15 @@ pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
     out
 }
 
-/// What an export asks: the pitfalls of every PBR set, and the slot paths with no file that have no answer (Note RL6),
-/// read from their Problems rows. Review's Export waits for the second kind alone.
+/// What an export asks: the pitfalls of every PBR set, and the slot paths with no file (Note RL6), read from their Problems
+/// rows. One the project marks as intended has its answer. Review's Export waits for the second kind alone.
 pub fn export_asks(m: &AppModel) -> Vec<ExportIssue> {
-    let mut asks = pitfall_asks(m).to_vec();
+    let doc = m.sets_doc.as_ref();
+    let open = |a: &&ExportIssue| {
+        let mark = super::bottom::pitfall_row((*a).clone()).mark;
+        !doc.zip(mark).is_some_and(|(d, mark)| d.is_intended(&mark))
+    };
+    let mut asks: Vec<ExportIssue> = pitfall_asks(m).iter().filter(open).cloned().collect();
     let rows = super::bottom::problems(m);
     asks.extend(super::bottom::questions(&rows).map(|p| {
         let mut ask = general(p.text.clone(), "");
