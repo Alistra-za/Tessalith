@@ -255,6 +255,8 @@ enum Act {
     ChooseExport,
     /// The button of a setting that needs a choice, a Problems row's own fix.
     Fix(Fix, At),
+    /// A slot path question's **Mark as intended**: the key, and the row's name.
+    Mark(crate::sets_doc::IntendedKey, bool, String),
     Skip(String, bool),
     Recipe,
     GoTo(String),
@@ -1107,8 +1109,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 });
             });
         });
-    // Note FB4: the missing export folder counts, because the gate enforces it; Note FC5: so does an unanswered NIF
-    // overwrite question.
+    let open_questions = crate::model::bottom::flagged(m).questions;
+    // Note FB4: the missing export folder counts, because the gate enforces it; Notes FC5, RL6: so does an unanswered
+    // question.
     let also_row = also_err
         .as_deref()
         .filter(|why| Some(*why) != toml_row.as_deref());
@@ -1120,7 +1123,8 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         + usize::from(!folder_chosen)
         + choices.len()
         + usize::from(toml_row.is_some())
-        + m.unanswered_overwrites().len();
+        + m.unanswered_overwrites().len()
+        + open_questions;
     let questions = nif_rows
         .iter()
         .any(|r| r.blocked.is_none() && r.foreign.is_some());
@@ -1193,6 +1197,27 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                         act = Some(Act::GoTo(b.set_key.clone()));
                     }
                 });
+            }
+            // Note RL6: Export waits for one of the two answers to each. The count spares a clean project the walk.
+            if open_questions > 0 {
+                let rows = crate::model::bottom::problems(m);
+                let mark_off = m.mark_off_reason();
+                for p in crate::model::bottom::questions(&rows) {
+                    ui.horizontal_wrapped(|ui| {
+                        let text = super::problems::row_name(p);
+                        ui.colored_label(ui.visuals().warn_fg_color, text);
+                        if let Some(f) = p.fix.as_ref().and_then(|fix| {
+                            super::problems::fix_click(ui, m, p, fix, off.as_deref(), None)
+                        }) {
+                            act = Some(Act::Fix(f, p.at.clone()));
+                        }
+                        if let Some((key, on, row)) =
+                            super::problems::mark_click(ui, p, mark_off.as_deref())
+                        {
+                            act = Some(Act::Mark(key, on, row));
+                        }
+                    });
+                }
             }
             // Note FC5 (C4): Export waits for an answer to each NIF overwrite question; none is picked until clicked.
             // An edited PGPatcher JSON asks nothing here: the export lists it as not written (spec C9).
@@ -1330,6 +1355,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
             model.pick_export_folder(ui.ctx());
         }
         Some(Act::Fix(fix, at)) => super::problems::run_fix(ui.ctx(), model, fix, at),
+        Some(Act::Mark(key, on, row)) => model.mark_intended(key, on, &row),
         Some(Act::Skip(id, on)) => model.set_skip_also(&id, on),
         // Note JI2: the set's Also export tab, in 2D (the set editor is not drawn in 3D or over a preview).
         Some(Act::Recipe) => super::navigate(ui.ctx(), model, |ctx, model| {

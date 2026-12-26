@@ -27,7 +27,7 @@ use crate::model::sets::{
     slot_of, slot_shown, views, LinkOnly, SetView, SlotCell, SlotCommand, SlotFill, SlotKind,
     SlotLink, SlotShown, DETAIL_NORMAL_HOVER,
 };
-use crate::model::slot_paths::path_hints;
+use crate::model::slot_paths::{path_hints, PathState};
 use crate::model::txst_map::record_fill_blocked;
 use crate::model::AppModel;
 use crate::pgp::prefix::{lock_key, pgp_locked};
@@ -2126,11 +2126,18 @@ fn path_hint(ui: &mut egui::Ui, model: &AppModel, v: &SetView, n: u8, acts: &mut
     let Some(h) = hints.get(&v.id).and_then(|s| s.get(&n)) else {
         return;
     };
-    if let Some(l) = v.linked.get(&n).filter(|_| h.missing) {
-        let text = egui::RichText::new(format!("No file at {}.", l.path))
+    let line = match h.state {
+        PathState::Missing(_) => Some(format!("No file at {}.", h.stored)),
+        PathState::Unchecked => Some("Not checked against the other mods.".into()),
+        PathState::Looking | PathState::Ours => None,
+    };
+    if let Some(line) = line {
+        let text = egui::RichText::new(line)
             .small()
             .color(ui.visuals().warn_fg_color);
-        ui.add(egui::Label::new(text).truncate());
+        ui.add(egui::Label::new(text).truncate()).on_hover_ui(|ui| {
+            ui.label(h.problem(n).unwrap_or_default());
+        });
     }
     let text = format!("This project writes {} at {}.", h.name, h.now);
     ui.add(egui::Label::new(egui::RichText::new(text).small()).truncate());

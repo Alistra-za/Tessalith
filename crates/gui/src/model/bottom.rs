@@ -277,7 +277,7 @@ pub mod kind {
     pub const SKIN_SKIP: &str = "SKIN-SKIP";
     /// Note RG2: a slot follows a texture the export does not write.
     pub const SLOT_LINK_GONE: &str = "SLOT-LINK-GONE";
-    /// Note RG6: a slot path nothing is at, while the project writes one file of that name.
+    /// Notes RG6, RL5: a slot path that may have no file, while the project writes one of that name.
     pub const SLOT_PATH_MISSING: &str = "SLOT-PATH-MISSING";
     pub const READ_ONLY_FLAG: &str = "READ-ONLY-FLAG";
     /// A skipped user preset's rows; the same string as the engine's `Code::CfgPresetSkipped`.
@@ -545,6 +545,8 @@ pub struct Problem {
     pub mark: Option<IntendedKey>,
     /// Review E10: the slot or file a set row's Go to set outlines; `None` lands on the set alone.
     pub target: Option<SlotTarget>,
+    /// Note RL6: the export waits until the row is fixed or marked as intended.
+    pub question: bool,
 }
 
 impl Problem {
@@ -739,9 +741,9 @@ pub(super) fn problems_inner(m: &AppModel) -> super::ProblemsKey {
         m.history.pushes,
         // Note HL6: the statics and texture-set rows read the scan database.
         m.scan_stamp,
-        // Note RG6: a scan that runs proves nothing, nor does one that could not read everything.
+        // Note RG6: a scan that runs proves nothing.
         m.scan_store_unsettled,
-        m.scan_read_all(),
+        m.slot_look.rev,
     )
 }
 
@@ -758,6 +760,13 @@ pub struct Flagged {
     pub ready_rows: usize,
     /// `Level::Check` rows (whether the Problems tab shows its `Checks` pill).
     pub check_rows: usize,
+    /// Rows the export waits for an answer to (`Problem::question`).
+    pub questions: usize,
+}
+
+/// The rows of `all` the export waits for an answer to (Note RL6).
+pub fn questions(all: &[Problem]) -> impl Iterator<Item = &Problem> {
+    all.iter().filter(|p| p.question && !p.intended)
 }
 
 /// `Flagged`, built once per `problems` build (R-a: a set card asks every frame). Fetch it once per frame and ask
@@ -779,6 +788,7 @@ pub fn flagged(m: &AppModel) -> Arc<Flagged> {
             continue;
         }
         f.ready_rows += 1;
+        f.questions += usize::from(p.question);
         match &p.at {
             At::Set { key, id } if key.is_empty() => f.keyless.insert(id.clone()),
             At::Set { key, .. } => f.sets.insert(key.clone()),
@@ -933,6 +943,7 @@ fn row(level: Level, at: At, text: String, code: Option<Code>) -> Problem {
         intended: false,
         mark: None,
         target: None,
+        question: false,
     }
 }
 
@@ -1330,7 +1341,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             ..row(Level::Decide, At::Texture(i.key.clone()), text, code)
         });
     }
-    for a in pbr_export::export_asks(m) {
+    for a in pbr_export::pitfall_asks(m).iter().cloned() {
         // A project-wide ask belongs to no set.
         let at = if a.set_id.is_empty() {
             At::Project
@@ -1513,9 +1524,18 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
     let hints = super::slot_paths::path_hints(m);
     for v in views.iter() {
         let of_set = hints.get(&v.id).into_iter().flatten();
-        for (n, h) in of_set.filter(|(_, h)| h.missing) {
-            let Some(l) = v.linked.get(n) else { continue };
-            let p = Problem {
+        for (n, h) in of_set {
+            let (Some(l), Some(text)) = (v.linked.get(n), h.problem(*n)) else {
+                continue;
+            };
+            let at = set_at(&v.key, &v.id);
+            // By the slot and its path: another scan, or none, changes the sentence and not what was answered.
+            let path = super::txst_map::slot_path_key(&h.stored);
+            let mark = intended_key(&at, kind::SLOT_PATH_MISSING, &format!("slot {n}: {path}"));
+            let missing = matches!(h.state, super::slot_paths::PathState::Missing(_));
+            out.push(Problem {
+                mark: Some(mark),
+                question: missing && m.view_in_run(v) && pbr_export::writes_entry(m, v),
                 fix: Some(Fix::UsePath(
                     v.id.clone(),
                     *n,
@@ -1523,17 +1543,8 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                     v.locks.contains(n),
                 )),
                 target: l.row.map(SlotTarget::Slot),
-                ..row(
-                    Level::Warning,
-                    set_at(&v.key, &v.id),
-                    format!(
-                        "Slot {n} names {}, but the game finds no file there. This project writes {} at {}.",
-                        l.path, h.name, h.now
-                    ),
-                    None,
-                )
-            };
-            out.push(kinded(p, kind::SLOT_PATH_MISSING));
+                ..row(Level::Warning, at, text, None)
+            });
         }
     }
     // Note HG: a mapped set whose record's winning copy now names other paths than the stored ones.
@@ -2646,6 +2657,7 @@ mod tests {
             intended: false,
             mark: None,
             target: None,
+            question: false,
         };
         let all = [
             row(Level::Info, "note", Some(Fix::UndoLast)),
@@ -2677,6 +2689,7 @@ mod tests {
             intended: false,
             mark: None,
             target: None,
+            question: false,
         };
         assert_eq!(
             reason_text(&row("mip 3", Some(Code::ValMipError))),

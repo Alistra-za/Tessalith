@@ -756,13 +756,24 @@ pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
     out
 }
 
-/// What Review asks to acknowledge: the pitfalls of every PBR set.
+/// What an export asks: the pitfalls of every PBR set, and the slot paths with no file that have no answer (Note RL6),
+/// read from their Problems rows. Review's Export waits for the second kind alone.
 pub fn export_asks(m: &AppModel) -> Vec<ExportIssue> {
-    set_asks(m).to_vec()
+    let mut asks = pitfall_asks(m).to_vec();
+    let rows = super::bottom::problems(m);
+    asks.extend(super::bottom::questions(&rows).map(|p| {
+        let mut ask = general(p.text.clone());
+        ask.fix.clone_from(&p.fix);
+        if let super::bottom::At::Set { key, id } = &p.at {
+            (ask.set_key, ask.set_id) = (key.clone(), id.clone());
+        }
+        ask
+    }));
+    asks
 }
 
 /// The PBR sets' pitfalls. Cached like `export_blocks`, plus `evidence_rev` (the mesh tree flags it reads).
-fn set_asks(m: &AppModel) -> Arc<Vec<ExportIssue>> {
+pub(super) fn pitfall_asks(m: &AppModel) -> Arc<Vec<ExportIssue>> {
     let rev = m.evidence_rev;
     super::cached(
         m,
@@ -1438,7 +1449,7 @@ pub fn json_issues(m: &AppModel, entry_ids: &[&str]) -> JsonIssues {
         place(i, true);
     }
     // Only the sets' pitfalls are asked.
-    for i in set_asks(m).iter().cloned() {
+    for i in pitfall_asks(m).iter().cloned() {
         place(i, false);
     }
     // Note RG2: never a block, but the file does not get the entry shown.

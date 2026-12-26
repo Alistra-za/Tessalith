@@ -1,13 +1,31 @@
-//! Note RG6: a slot path that no output of the project is written to, while the project writes one file of that name
-//! somewhere else. The set editor offers that file, and Problems too once a scan shows that nothing is at the path.
-use super::cs_pbr::Supply;
+//! Notes RG6, RL5: a slot path that no output of the project is written to, while the project writes one file of that
+//! name somewhere else. The set editor offers that file; Problems, Review and the export go by what the last scan and a
+//! look on disk have at the path.
+use super::cs_pbr::{Stamp, Supply};
 use super::sets::{member_output_key, output_roots, projected_slot, views};
 use super::txst_map::slot_path_key;
 use super::{cached, AppModel};
+use crate::settings::MeshesSettings;
 use engine::manifest::Manifest;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use engine::publish::path_key;
+use modscan::store::Store;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
+
+/// What is at a slot's path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathState {
+    /// The look on disk has not answered yet.
+    Looking,
+    /// A file, in the export.
+    Ours,
+    /// Nothing that was found, but no scan of a whole game says so, or a folder could not be read.
+    Unchecked,
+    /// Nothing, by the scan and on disk. Holds what the scan says, as a row starts its second sentence.
+    Missing(String),
+}
 
 /// The one file of the project with the name a slot's path ends in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,17 +36,37 @@ pub struct PathHint {
     pub now: String,
     /// The path the slot has.
     pub stored: String,
-    /// Proven: a scan of this session that read every folder and archive has no file at the slot's path, and neither has
-    /// the export.
-    pub missing: bool,
+    pub state: PathState,
+}
+
+impl PathHint {
+    /// What Problems and Review say of game slot `n`; `None` when there is nothing to say.
+    pub fn problem(&self, n: u8) -> Option<String> {
+        let PathHint {
+            name, now, stored, ..
+        } = self;
+        const SKIPS: &str = "PGPatcher skips a mesh when one texture is missing";
+        let what = match &self.state {
+            PathState::Looking | PathState::Ours => return None,
+            PathState::Unchecked => {
+                format!("Slot {n} names {stored}, which wasn't checked against the other mods. {SKIPS}.")
+            }
+            PathState::Missing(scan) => format!("No file at {stored}. {scan}, and {SKIPS}."),
+        };
+        Some(format!("{what} This project writes {name} at {now}."))
+    }
 }
 
 /// The hints by set id and game slot.
 pub type PathHints = BTreeMap<String, BTreeMap<u8, PathHint>>;
 
-/// The hints of the current plan, scan and export (built with `problems`, so an unchanged frame builds nothing). A file
-/// put at a path or taken away outside Tessalith shows after the next of the three; `still_offered` looks again.
-pub fn path_hints(m: &AppModel) -> Arc<PathHints> {
+/// A game path to look for on disk (canonical), and the folder the scan's one loose copy was in.
+type Wanted = BTreeSet<(String, Option<PathBuf>)>;
+
+/// `ViewCache::path_hints`' value: the hints, and what they need a look for.
+pub(super) type Built = (Arc<PathHints>, Arc<Wanted>);
+
+fn built(m: &AppModel) -> Built {
     let inner = super::bottom::problems_inner(m);
     cached(
         m,
@@ -37,45 +75,63 @@ pub fn path_hints(m: &AppModel) -> Arc<PathHints> {
             (*k == inner).then(|| h.clone())
         },
         |c, h| c.path_hints = Some((inner, h)),
-        || Arc::new(build(m)),
+        || build(m),
     )
 }
 
-/// Whether what `offer` said of slot `n` of `set` when its row was drawn is still so, looked up anew. What does not hold
-/// any more is forgotten, so the rows are made again.
-pub(super) fn still_offered(m: &AppModel, set: &str, n: u8, offer: &PathHint) -> bool {
-    let now = build(m).remove(set).and_then(|mut s| s.remove(&n));
+/// The hints of the current plan, scan, export and look (built with `problems`, so an unchanged frame builds nothing).
+pub fn path_hints(m: &AppModel) -> Arc<PathHints> {
+    built(m).0
+}
+
+/// A look is out, so nobody knows yet whether a slot path needs an answer.
+pub(super) fn looking(m: &AppModel) -> bool {
+    let hints = path_hints(m);
+    let mut all = hints.values().flat_map(BTreeMap::values);
+    all.any(|h| h.state == PathState::Looking)
+}
+
+/// Whether what `offer` said of slot `n` of `set` when its row was drawn is still so. A row about a missing file is
+/// checked in the export, and where the scan had its one loose copy: a few files, at a click. What does not hold any more
+/// is looked for anew.
+pub(super) fn still_offered(m: &mut AppModel, set: &str, n: u8, offer: &PathHint) -> bool {
+    let (hints, wanted) = built(m);
+    let now = hints.get(set).and_then(|s| s.get(&n));
     let holds = now.is_some_and(|h| {
         PathHint {
-            missing: h.missing && offer.missing,
-            ..h
+            state: offer.state.clone(),
+            ..h.clone()
         } == *offer
     });
     if !holds {
-        for cache in [&m.views, &m.whole_views] {
-            let mut c = cache.borrow_mut();
-            c.path_hints = None;
-            c.problems = None;
-            c.flagged = None;
-        }
-        m.whole_cache.take();
+        return false;
     }
-    holds
+    let norm = slot_path_key(&offer.stored).replace('\\', "/");
+    let export = export_files(&output_roots(m), &m.slot_look.mods, &norm);
+    let scanned = (wanted.iter())
+        .filter(|(at, _)| *at == norm)
+        .filter_map(|(_, folder)| Some(folder.as_ref()?.join(&norm)));
+    let back = offer.problem(n).is_some()
+        && (export.into_iter().chain(scanned)).any(|p| file_at(&p) == Some(true));
+    if back {
+        m.slot_look.forget();
+    }
+    !back
 }
 
 fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
-fn build(m: &AppModel) -> PathHints {
+fn build(m: &AppModel) -> Built {
     let views = views(m);
-    let mut out = PathHints::new();
+    let (mut out, mut wanted) = (PathHints::new(), Wanted::new());
     let mut texts = (views.iter())
         .flat_map(|v| v.linked.iter().map(move |(n, l)| (v, *n, l)))
         .filter(|(_, _, l)| l.item.is_none() && l.broken.is_none())
         .peekable();
     if texts.peek().is_none() {
-        return out;
+        return Built::default();
     }
     let roots = output_roots(m);
     // By folded file name: the output, or `None` when two items write that name.
@@ -101,88 +157,240 @@ fn build(m: &AppModel) -> PathHints {
             continue;
         };
         let norm = slot_path_key(&l.path).replace('\\', "/");
-        let gone = || m.scan_read_all() && in_export(m, &roots, &norm) == Some(false);
-        let missing = match m.scan_supply(&norm) {
-            Supply::Unknown => false,
-            Supply::Nothing => gone(),
-            Supply::Loose(root) => match file_at(&root.join(&norm)) {
-                // The one loose copy can be this project's own, from an earlier export.
-                Some(true) if in_export(m, &roots, &norm) == Some(true) => false,
-                Some(true) => continue,
-                Some(false) => gone(),
-                None => false,
-            },
+        let (scan, folder) = match m.scan_supply(&norm) {
+            Supply::Unknown => (None, None),
+            Supply::Nothing => (Some(format!("{} knows none", scan_of(m))), None),
+            Supply::Loose(folder) => {
+                let gone = format!("The one {} had is gone", scan_of(m).replacen('T', "t", 1));
+                (Some(gone), Some(folder))
+            }
             Supply::Other => continue,
         };
+        let state = match m.slot_look.found.get(&norm) {
+            None => PathState::Looking,
+            Some(Found::Theirs) => {
+                wanted.insert((norm, folder));
+                continue;
+            }
+            Some(Found::Ours) => PathState::Ours,
+            Some(Found::Nothing) => scan.map_or(PathState::Unchecked, PathState::Missing),
+            Some(Found::Unsure) => PathState::Unchecked,
+        };
+        wanted.insert((norm, folder));
         let hint = PathHint {
             item: item.to_string(),
             name: file_name(now).to_string(),
             now: now.clone(),
             stored: l.path.clone(),
-            missing,
+            state,
         };
         out.entry(v.id.clone()).or_default().insert(n, hint);
     }
-    out
+    (Arc::new(out), Arc::new(wanted))
 }
 
-/// Whether the scan behind `report` read every mod and archive for its textures. `problems` has no kinds: a mesh that
-/// would not parse is named by its game path (`meshes/…`) and hides no texture, anything else is a folder or an archive
-/// that could not be opened.
-pub fn read_everything(report: &modscan::scan::Report) -> bool {
-    let mesh = |(at, _): &(String, String)| at.starts_with("meshes/");
-    !report.tainted && report.missing_mods.is_empty() && report.problems.iter().all(mesh)
+/// `The scan of {date}`.
+// shortcut: the date of the database file, which a scan made beside an open reader of it leaves as it was; ask the
+// database once a scan writes its own time there (NIF team).
+fn scan_of(m: &AppModel) -> String {
+    let at = m.scan_stamp.and_then(|(at, ..)| at);
+    let at = at.and_then(vfs::fmt::local_date_time);
+    let day = at.as_deref().and_then(|t| t.split(' ').next());
+    day.map_or("The last scan".into(), |d| format!("The scan of {d}"))
+}
+
+/// What a look found at a game path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Found {
+    /// A file, in a folder of another mod.
+    Theirs,
+    /// A file, in the export.
+    Ours,
+    Nothing,
+    /// No file, but a folder could not be read.
+    Unsure,
+}
+
+/// The places a look goes by; another scan, folder or MO2 instance makes what it found void.
+#[derive(Clone, PartialEq)]
+struct Places {
+    /// The scan database, unless a scan is writing it.
+    scan: Option<(PathBuf, Stamp)>,
+    roots: [PathBuf; 2],
+    /// The plan's folder between an output folder and the exports' record.
+    prefix: PathBuf,
+    mo2: MeshesSettings,
+}
+
+/// What is on disk at the slot paths the hints are about.
+#[derive(Default)]
+pub(super) struct SlotLook {
+    found: BTreeMap<String, Found>,
+    /// The mod folders in the export that an export wrote to.
+    mods: Vec<PathBuf>,
+    /// Counts the changes of `found`: part of the hints' key.
+    pub(super) rev: u64,
+    places: Option<Places>,
+    /// The paths, the plan and the export the last look was for.
+    asked: Option<(Arc<Wanted>, u64, u64)>,
+    /// The hints and the MO2 settings the last poll saw.
+    seen: Option<(Arc<Wanted>, MeshesSettings)>,
+    out: Option<Receiver<Answer>>,
+}
+
+type Answer = (BTreeMap<String, Found>, Vec<PathBuf>);
+
+impl SlotLook {
+    fn forget(&mut self) {
+        *self = SlotLook {
+            rev: self.rev + 1,
+            ..Default::default()
+        };
+    }
+
+    pub(super) fn out(&self) -> bool {
+        self.out.is_some()
+    }
+}
+
+impl AppModel {
+    /// Takes in what a look found, and starts the next one after a change of the paths, the plan, the scan, the export or
+    /// the MO2 instance. What the last one found stands until then, unless the places changed. True when a row may have.
+    pub(super) fn poll_slot_look(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(rx) = &self.slot_look.out {
+            let answer = match rx.try_recv() {
+                Err(TryRecvError::Empty) => None,
+                Ok(answer) => Some(answer),
+                Err(TryRecvError::Disconnected) => {
+                    let asked = self.slot_look.asked.iter().flat_map(|(w, ..)| w.iter());
+                    let unsure = asked.map(|(norm, _)| (norm.clone(), Found::Unsure));
+                    Some((unsure.collect(), vec![]))
+                }
+            };
+            if let Some((found, mods)) = answer {
+                let x = &mut self.slot_look;
+                (x.found, x.mods, x.out) = (found, mods, None);
+                x.rev += 1;
+                changed = true;
+            }
+        }
+        // The plan that lands and the export that ends ask again.
+        if self.root.is_none() || self.full_plan_pending() || self.export.running.is_some() {
+            return changed;
+        }
+        let (_, wanted) = built(self);
+        let mo2 = &self.settings.meshes;
+        let same = |(w, s): &(Arc<Wanted>, MeshesSettings)| Arc::ptr_eq(w, &wanted) && s == mo2;
+        if self.slot_look.seen.as_ref().is_some_and(same) {
+            return changed;
+        }
+        self.slot_look.seen = Some((wanted.clone(), mo2.clone()));
+        let scan = self.scan_db.clone().filter(|_| !self.scan_store_unsettled);
+        let places = Places {
+            scan: scan.map(|db| (db, self.scan_stamp)),
+            roots: output_roots(self),
+            prefix: self.plan_prefix(),
+            mo2: mo2.clone(),
+        };
+        let asked = (wanted, self.generation, self.export.revision);
+        let x = &mut self.slot_look;
+        let moved = x.places.as_ref() != Some(&places);
+        if !moved && x.asked.as_ref() == Some(&asked) {
+            return changed;
+        }
+        if moved || asked.0.is_empty() {
+            changed |= !x.found.is_empty();
+            x.rev += u64::from(!x.found.is_empty());
+            x.found.clear();
+        }
+        x.out = None;
+        if !asked.0.is_empty() {
+            let (tx, rx) = channel();
+            let (at, wanted) = (places.clone(), asked.0.clone());
+            std::thread::spawn(move || tx.send(at.look(&wanted)));
+            x.out = Some(rx);
+        }
+        (x.places, x.asked) = (Some(places), Some(asked));
+        changed
+    }
+}
+
+impl Places {
+    fn look(&self, wanted: &Wanted) -> Answer {
+        let mods = recorded_folders(&self.prefix, &self.roots);
+        let others = self.others();
+        let sure = mods.is_ok() && others.is_ok();
+        let (mods, others) = (mods.unwrap_or_default(), others.unwrap_or_default());
+        let found = wanted.iter().map(|(norm, folder)| {
+            let export = export_files(&self.roots, &mods, norm);
+            let own: HashSet<String> = export.iter().map(|p| path_key(p)).collect();
+            let theirs = folder.iter().chain(&others).map(|f| f.join(norm));
+            let mut theirs = theirs.filter(|p| !own.contains(&path_key(p)));
+            let mut sure = sure;
+            let mut there = |p: PathBuf| {
+                let found = file_at(&p);
+                sure &= found.is_some();
+                found == Some(true)
+            };
+            let what = if theirs.any(&mut there) {
+                Found::Theirs
+            } else if export.into_iter().any(&mut there) {
+                Found::Ours
+            } else if sure {
+                Found::Nothing
+            } else {
+                Found::Unsure
+            };
+            (norm.clone(), what)
+        });
+        (found.collect(), mods)
+    }
+
+    /// The folders the game may read a loose file from: those of the scan's mods, and those the MO2 instance has by now.
+    /// An error when one of the lists, or the folder that holds a mod's (a drive that isn't there), can't be read.
+    fn others(&self) -> Result<Vec<PathBuf>, ()> {
+        let mut all: Vec<PathBuf> = vec![];
+        if let Some((db, _)) = self.scan.as_ref().filter(|(db, _)| db.is_file()) {
+            let scanned = Store::open_read_only(db).and_then(|s| s.enabled_scan_roots());
+            all.extend(scanned.map_err(drop)?.into_iter().map(|(_, r)| r.into()));
+        }
+        if let Some(root) = &self.mo2.instance {
+            let mo2 = modscan::mo2::Instance::load(root, self.mo2.profile.as_deref());
+            let now = mo2.and_then(|i| modscan::mo2::loose_origins(&i));
+            all.extend(now.map_err(drop)?.0.into_iter().map(|o| o.root));
+        }
+        let mut seen = HashSet::new();
+        all.retain(|f| seen.insert(path_key(f)));
+        let above: BTreeSet<&Path> = all.iter().filter_map(|f| f.parent()).collect();
+        let known = above.iter().all(|f| f.is_dir());
+        known.then_some(all).ok_or(())
+    }
 }
 
 /// Whether a file is at `path`; `None` when the system can't say, which proves nothing.
 fn file_at(path: &Path) -> Option<bool> {
     use std::io::ErrorKind::{NotADirectory, NotFound};
+    #[cfg(feature = "test-hooks")]
+    super::hot(super::Hot::SlotFileStats);
     match std::fs::metadata(path) {
         Ok(at) => Some(at.is_file()),
         Err(e) => matches!(e.kind(), NotFound | NotADirectory).then_some(false),
     }
 }
 
-/// Whether a file is at game path `norm` in an output folder: under it, under a mod folder in it that an export wrote to
-/// (`mod_a\textures\…`), or in it when it is itself a `textures` folder. `None` when that can't be told.
-fn in_export(m: &AppModel, roots: &[PathBuf; 2], norm: &str) -> Option<bool> {
-    // An export that runs is still writing, and its record with it.
-    if m.export.running.is_some() {
-        return None;
-    }
+/// Where the export would have the file of game path `norm`: under an output folder, in it when it is itself a `textures`
+/// folder, or under one of `mods` (`mod_a\textures\…`).
+fn export_files(roots: &[PathBuf; 2], mods: &[PathBuf], norm: &str) -> Vec<PathBuf> {
     let inner = norm.strip_prefix("textures/").unwrap_or(norm);
-    let mut known = true;
-    let mut at = |path: PathBuf| {
-        let found = file_at(&path);
-        known &= found.is_some();
-        found == Some(true)
-    };
-    let found = (roots.iter()).any(|r| at(r.join(norm)) || at(r.join(inner)))
-        || mod_folders(m, roots)?.iter().any(|f| at(f.join(norm)));
-    (found || known).then_some(found)
+    let under = roots.iter().flat_map(|r| [r.join(norm), r.join(inner)]);
+    under.chain(mods.iter().map(|f| f.join(norm))).collect()
 }
-
-/// The output folders of one revision of the export, and `mod_folders`' answer for them.
-pub(super) type ModFolders = (u64, PathBuf, [PathBuf; 2], Option<Arc<BTreeSet<PathBuf>>>);
 
 /// The folders in `roots` that hold the `textures` folder of an exported file, by the exports' own record: a file is
-/// written under each `mod_a\textures` its source is under. Read once per export: the record holds every output. `None`
-/// when a record can't be read.
-fn mod_folders(m: &AppModel, roots: &[PathBuf; 2]) -> Option<Arc<BTreeSet<PathBuf>>> {
-    let (revision, prefix) = (m.export.revision, m.plan_prefix());
-    if let Some((r, p, at, found)) = &*m.export_mods.borrow() {
-        if (*r, p, at) == (revision, &prefix, roots) {
-            return found.clone();
-        }
-    }
-    let found = recorded_folders(&prefix, roots).ok().map(Arc::new);
-    let key = (revision, prefix, roots.clone(), found.clone());
-    *m.export_mods.borrow_mut() = Some(key);
-    found
-}
-
-/// `mod_folders`, read; `prefix` is the plan's folder between an output folder and its record.
-fn recorded_folders(prefix: &Path, roots: &[PathBuf; 2]) -> std::io::Result<BTreeSet<PathBuf>> {
+/// written under each `mod_a\textures` its source is under. `prefix` is the plan's folder between an output folder and its
+/// record.
+fn recorded_folders(prefix: &Path, roots: &[PathBuf; 2]) -> std::io::Result<Vec<PathBuf>> {
     let mut found = BTreeSet::new();
     for root in roots {
         let written = Manifest::at(&root.join(prefix)).read()?;
@@ -195,5 +403,5 @@ fn recorded_folders(prefix: &Path, roots: &[PathBuf; 2]) -> std::io::Result<BTre
             }
         }
     }
-    Ok(found)
+    Ok(found.into_iter().collect())
 }

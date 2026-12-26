@@ -708,29 +708,6 @@ fn scanned_with(oak: Option<&[u8]>) -> (tempfile::TempDir, MeshesModel) {
     (d, m)
 }
 
-/// Note RG6: what a real scan reports tells a mesh that would not parse (no texture is hidden) from an archive that
-/// would not open (its textures are). The report's problems have no kinds, so this pins how the scanner names them.
-#[test]
-fn a_bad_mesh_leaves_the_textures_read_and_a_bad_archive_does_not() {
-    use sdc_gui::model::slot_paths::read_everything;
-    let (d, mut m) = scanned_with(Some(b"not a mesh"));
-    let bad = m.report.clone().unwrap();
-    assert_eq!(bad.problems.len(), 1, "premise: {:?}", bad.problems);
-    assert!(read_everything(&bad), "{:?}", bad.problems);
-    put(
-        d.path(),
-        "Game/Data/Skyrim - Textures0.bsa",
-        Some(b"not an archive"),
-    );
-    m.request_scan();
-    assert!(m.take_request());
-    m.start();
-    wait(&mut m);
-    let bad = m.report.clone().unwrap();
-    assert_eq!(bad.problems.len(), 2, "premise: {:?}", bad.problems);
-    assert!(!read_everything(&bad), "{:?}", bad.problems);
-}
-
 /// The visible rows as (path, mod).
 fn rows_of(m: &mut MeshesModel) -> Vec<(String, String)> {
     m.visible_nifs()

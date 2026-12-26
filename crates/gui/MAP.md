@@ -177,7 +177,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - `src/model/skin.rs` - Advanced skin card fields (CS SkinProfile) per set; `SkinField`, `skin_field`, `skin_values`, `set_skin_value`, `bad_skin_values`.
 - `src/model/target_mod.rs` - the target mod folder (read-only: plugins, mesh textures, files); `TargetMod`, `read`, `set_target_mod`, `target_picked`, `overlaps`.
 - `src/model/texture_view.rs` - Textures column filters, sort, tile size, cached list; `Filter`, `SetFilter`, `SortKey`.
-- `src/model/slot_paths.rs` - the file of the project a wrong slot path means: `path_hints` (Note RG6).
+- `src/model/slot_paths.rs` - the file of the project a wrong slot path means: `path_hints` (Note RG6), and what is on disk at that path: `SlotLook`, `poll_slot_look` (Note RL5).
 - `src/model/txst_map.rs` - what each `slotN` path names (`link_slots`, `follow`: Note RG), and a set mapped to a TXST record: outputs written at record paths, slots; `record_paths`, `record_entries`, `record_slot`, `filter_records`, `defining_plugin`.
 - `src/model/used_by.rs` - "Used by N meshes" list read on a worker; `UsedBy`, `UsedByState`, `MeshUser`, `read_users`.
 - `src/model/view.rs` - pure preview maths (pan, zoom, uv, channel, exposure); `ViewState`, `Channel`, `uv_at`, `texel_at`, `exposure_factor`.

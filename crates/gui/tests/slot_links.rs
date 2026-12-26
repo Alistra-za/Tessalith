@@ -4395,6 +4395,8 @@ fn a_file_an_earlier_export_left_is_not_reported_missing() {
         );
         let rows = crate::slot_follow::no_file_rows(&m);
         assert_eq!(rows.len(), 1, "{name}: gone: {rows:?}");
+        let asks = sdc_gui::model::pbr_export::export_asks(&m);
+        assert!(asks.is_empty(), "{name}: its group is excluded: {asks:?}");
     }
 }
 

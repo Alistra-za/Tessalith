@@ -77,7 +77,7 @@ Right-click a slot row, or a member chip on a card. **Show in Explorer** there s
 
 A link follows its texture: rename it, map it or change its matches, and the slot names the new path. If the texture is no longer written, the slot says why, and the set stays out of the PGPatcher JSON until you **Unlink** it or pick another. A path that two of your files are written to stays as typed. <!-- D:RG1,RG2,RG3 -->
 
-Where a typed path names none of your files, but one of them has that file name in another folder, the row says where it is written and offers **Use {path}**. Tessalith never changes the path by itself: another mod may have a file there. <!-- D:RG6 -->
+Where a typed path names none of your files, but one of them has that file name in another folder, the row says where it is written and offers **Use {path}**. Tessalith never changes the path by itself: another mod may have a file there. <!-- D:RG6 --> If nobody has one, [the export asks first](GUI-Problems.md#rows-and-their-fixes).
 
 **Slot commands…** on a row is the same list plus *Pin slot N*. A path you apply there while Tessalith is planning is written when the plan has finished; keep the window open. <!-- D:RG4 -->
 

@@ -27,6 +27,7 @@ pub(super) struct WholeTerms {
     blocks: usize,
     undecided: usize,
     problem_rows: usize,
+    questions: usize,
 }
 
 /// E3 (ruling 3c-28): the whole project's filesystem-derived display terms while a scope is set, in one drawing cache:
@@ -1572,6 +1573,7 @@ impl AppModel {
     fn live_gate(&self) -> Result<(), String> {
         self.gate_check(
             || pbr_export::export_blocks(self).len(),
+            || super::bottom::flagged(self).questions,
             || {
                 if self.also_runs() {
                     self.also_gate()
@@ -1582,12 +1584,13 @@ impl AppModel {
         )
     }
 
-    /// The gate's checks in A9's order. The caller says where its keyed term (the export blockers) comes from and what
-    /// the Also check answers (`Ok` when no Also export runs): the whole-project header reads the same checks with its
+    /// The gate's checks in A9's order. The caller says where its keyed terms (the export blockers and the open slot path
+    /// questions) come from and what the Also check answers (`Ok` when no Also export runs): the whole-project header reads the same checks with its
     /// own sources (`whole_gate`), everything else live.
     fn gate_check(
         &self,
         blocks: impl FnOnce() -> usize,
+        questions: impl FnOnce() -> usize,
         also: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let unanswered = || self.unanswered_overwrites();
@@ -1652,7 +1655,17 @@ impl AppModel {
         if let Some(name) = unanswered().first() {
             return Err(format!("Answer Keep or Overwrite for {name}"));
         }
-        Ok(())
+        self.slot_paths_wait(questions()).map_or(Ok(()), Err)
+    }
+
+    /// Note RL6: why an export with `questions` open slot path questions waits. It waits for a look on disk that is still
+    /// out too, which may find one.
+    pub(super) fn slot_paths_wait(&self, questions: usize) -> Option<String> {
+        if questions > 0 {
+            let n = counted(questions, "slot path question", "slot path questions");
+            return Some(format!("Answer {n} first"));
+        }
+        super::slot_paths::looking(self).then(|| "Looking for the files of the slot paths".into())
     }
 
     /// Note FC5: the file names of the overwrite questions Review has no answer for: each NIF whose export path holds
@@ -1885,6 +1898,7 @@ impl AppModel {
             blocks: pbr_export::export_blocks(self).len(),
             undecided: self.undecided(),
             problem_rows: super::bottom::flagged(self).ready_rows,
+            questions: super::bottom::flagged(self).questions,
         });
         *self.whole_cache.borrow_mut() = Some((view.clone(), problems, t));
         t
@@ -1923,6 +1937,7 @@ impl AppModel {
         };
         self.gate_check(
             || t.blocks,
+            || t.questions,
             || {
                 if self.also_on() {
                     let toml = self.with_whole_disk(view, |w| w.toml_unwritable.clone());

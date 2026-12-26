@@ -1120,6 +1120,7 @@ fn problem_row(text: &str) -> Problem {
         intended: false,
         mark: None,
         target: None,
+        question: false,
     }
 }
 
