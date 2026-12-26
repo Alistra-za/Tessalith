@@ -1227,6 +1227,114 @@ pub fn skinned_tris(skins: &[[f32; 4]], effect_shader: bool) -> Vec<u8> {
     n.bytes()
 }
 
+/// Root (0) with "Door" (1), a node at (10, 0, 0), and "Post" (2), a green triangle from there to -X. The door's "Leaf"
+/// (4), a red one, goes to +X; with `skin` it hangs on the door as its only bone. Each of `clips` lasts a second and
+/// opens the door by 90 degrees about z; one named "Vanish" hides it at the half.
+pub fn door(clips: &[&str], skin: bool) -> Vec<u8> {
+    use nif::keys::{encode_transform, encode_transform_interp};
+    use nif::keys::{Key, KeyGroup, Rotation, TransformInterp, TransformKeys};
+    let mut n = Nif::new(100);
+    let names = ["Root", "Door", "Post", "Leaf"].map(|s| n.string(s));
+    let turn = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    let leaf: &[i32] = if skin { &[1, 2, 4] } else { &[1, 2] };
+    n.block("NiNode", node(names[0], &[], leaf));
+    let w = net(names[1]).u32(14).fs(&[10.0, 0.0, 0.0]).fs(&turn);
+    let w = w.f(1.0).i32(-1).u32(u32::from(!skin));
+    let w = if skin { w } else { w.i32(4) };
+    n.block("NiNode", w.u32(0).0);
+    let tri = |name: i32, x: [f32; 2], shader: i32, skin: i32| {
+        let w = avobj(net(name)).fs(&[0.0; 4]).i32(skin).i32(shader).i32(-1);
+        // Vertex, and four weights and four bones for a skin.
+        let (flags, size) = if skin < 0 { (0x01, 16) } else { (0x41, 28) };
+        let w = w.u64((flags << 44) | u64::from(size / 4 as u32));
+        let w = w.u16(2).u16(3).u32(3 * size + 12);
+        let at = [[x[0], 0.0, 0.0], [x[1], 0.0, 0.0], [x[0], 0.0, 10.0]];
+        let w = at.iter().fold(w, |w, p| {
+            let w = w.fs(p).f(0.0);
+            // 1.0 as a half float, then the bones.
+            if skin < 0 {
+                w
+            } else {
+                w.u16(0x3C00).u16(0).u32(0).u32(0)
+            }
+        });
+        w.u16(0).u16(1).u16(2).u16(0).u16(2).u16(1).u32(0).0
+    };
+    n.block("BSTriShape", tri(names[2], [10.0, 0.0], 3, -1));
+    n.block("BSLightingShaderProperty", lsp(0, 6));
+    let x = if skin { [10.0, 20.0] } else { [0.0, 10.0] };
+    n.block("BSTriShape", tri(names[3], x, 5, if skin { 8 } else { -1 }));
+    n.block("BSLightingShaderProperty", lsp(0, 7));
+    n.block("BSShaderTextureSet", texset(&["textures\\green.dds"]));
+    n.block("BSShaderTextureSet", texset(&["textures\\red.dds"]));
+    if skin {
+        let w = W::default().i32(9).i32(-1).i32(0).u32(1).i32(1);
+        n.block("NiSkinInstance", w.0);
+        let w = W::default().fs(&turn).fs(&[0.0; 3]).f(1.0).u32(1).u8(0);
+        let w = w.fs(&turn).fs(&[-10.0, 0.0, 0.0]).f(1.0);
+        n.block("NiSkinData", w.fs(&[0.0; 4]).u16(0).0);
+    }
+    let group = |keys: &[(f32, f32)]| KeyGroup {
+        key_type: Some(1),
+        keys: keys
+            .iter()
+            .map(|(time, value)| Key {
+                time: *time,
+                value: *value,
+                forward: None,
+                backward: None,
+                tbc: None,
+            })
+            .collect(),
+    };
+    let mut sequences = vec![];
+    for clip in clips {
+        let (interp, kind) = match *clip {
+            "Vanish" => {
+                let w = W::default().u32(2).u32(5);
+                let data = n.block("NiBoolData", w.f(0.0).u8(1).f(0.5).u8(0).0);
+                let w = W::default().u8(2).i32(data);
+                (n.block("NiBoolInterpolator", w.0), "NiVisController")
+            }
+            _ => {
+                let quarter = std::f32::consts::FRAC_PI_2;
+                let still = || group(&[(0.0, 0.0)]);
+                let keys = TransformKeys {
+                    rotation: Rotation::Xyz([
+                        still(),
+                        still(),
+                        group(&[(0.0, 0.0), (1.0, quarter)]),
+                    ]),
+                    translation: KeyGroup::default(),
+                    scale: KeyGroup::default(),
+                };
+                let own = TransformInterp {
+                    translation: [f32::MIN; 3],
+                    rotation: [f32::MIN; 4],
+                    scale: f32::MIN,
+                    data: n.block("NiTransformData", encode_transform(&keys)),
+                };
+                let own = encode_transform_interp(&own);
+                let interp = n.block("NiTransformInterpolator", own);
+                (interp, "NiTransformController")
+            }
+        };
+        let (name, kind) = (n.string(clip), n.string(kind));
+        let w = W::default().i32(name).u32(1).u32(1).i32(interp).i32(-1);
+        let w = w.u8(0).i32(names[1]).i32(-1).i32(kind).i32(-1).i32(-1);
+        let w = w.f(1.0).i32(-1).u32(2).f(1.0).f(0.0).f(1.0);
+        let w = w.i32(-1).i32(-1).u16(0);
+        sequences.push(n.block("NiControllerSequence", w.0));
+    }
+    if !clips.is_empty() {
+        let w = W::default().u8(0).u32(sequences.len() as u32);
+        let w = sequences.iter().fold(w, |w, s| w.i32(*s)).i32(-1);
+        n.block("NiControllerManager", ctrl_body(-1, 0x4C, 0, w));
+    }
+    n.roots = vec![0];
+    n.bytes()
+}
+
 /// Root (0) with "Flame" (1), a particle system: a red-hot flame of 2 x 2 atlas frames, 40 particles a second that live
 /// 1 s, rise with 10 and are pushed up by 5. Its emitter is moved up by 3. With `clip`, only the sequence "Burn" (13)
 /// makes it emit, from 0 to 1 s and not after; "Still" (11), listed before it, doesn't.

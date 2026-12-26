@@ -1,4 +1,6 @@
 //! Shapes moved, hidden and bent after they were loaded (Note KU): the picture is that of a mesh that was made so.
+#[path = "../../nif/tests/builder/mod.rs"]
+mod builder;
 mod common;
 
 use nif::geom::Mesh;
@@ -156,6 +158,95 @@ fn bent(id: ShapeId, bones: [M; 2]) -> Place {
         bones: Some(Arc::new(bones.to_vec())),
         ..to(id, common::IDENT)
     }
+}
+
+/// Where the nodes are at rest, every shape and particle system is where it was loaded.
+fn at_rest(b: &[u8]) -> Result<usize, String> {
+    let nif = render3d::parse(b);
+    let h = nif::header::Header::parse(b).map_err(|e| e.to_string())?;
+    let rig = render3d::places::Rig::new(&h, b, &nif);
+    let pose = nif::motion::Motion::default().pose(&rig.graph, 0.0);
+    let lit = nif
+        .shapes
+        .iter()
+        .map(|s| (s.id, s.world, s.material.hidden));
+    let fx = nif.effects.iter().map(|e| (e.id, e.world, false));
+    let all: Vec<_> = lit.chain(fx).collect();
+    let places = rig.places(&pose);
+    assert_eq!(places.len(), all.len());
+    for ((id, world, hidden), p) in all.iter().zip(&places) {
+        let bits = |m: &M| {
+            m.as_flattened()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>()
+        };
+        // A shape's own flag is its material's: the pose knows the nodes'.
+        let gone = p.hidden && !hidden;
+        if p.id != *id || gone || bits(&p.world) != bits(world) {
+            return Err(format!("{id:?}: {world:?} {hidden} is not {p:?}"));
+        }
+    }
+    Ok(all.len())
+}
+
+#[test]
+fn a_mesh_at_rest_stays_where_it_was_loaded() {
+    use builder::scenes;
+    let mut flame = scenes::flame(true);
+    // A particle system with a place of its own.
+    let h = nif::header::Header::parse(&flame).unwrap();
+    let at = h.offsets[1] + 4 + 4 + 4 + 4;
+    flame[at..at + 4].copy_from_slice(&5f32.to_le_bytes());
+    assert_eq!(render3d::parse(&flame).effects[0].world[0][3], 5.0);
+    for b in [
+        flame,
+        scenes::door(&["Open"], false),
+        scenes::door(&[], true),
+    ] {
+        assert!(at_rest(&b).unwrap() > 0);
+    }
+}
+
+/// Every mesh below `SDC_MESHES`.
+#[test]
+#[ignore = "needs SDC_MESHES"]
+fn real_meshes_stay_where_they_were_loaded() {
+    let mut dirs = vec![std::path::PathBuf::from(
+        std::env::var("SDC_MESHES").unwrap(),
+    )];
+    let mut files = vec![];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
+            match e.is_dir() {
+                true => dirs.push(e),
+                false if e.extension().is_some_and(|x| x.eq_ignore_ascii_case("nif")) => {
+                    files.push(e)
+                }
+                false => (),
+            }
+        }
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let wrong = std::sync::Mutex::new(vec![]);
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(f) = files.get(i) else { break };
+                if let Err(e) = at_rest(&std::fs::read(f).unwrap()) {
+                    wrong.lock().unwrap().push(format!("{}: {e}", f.display()));
+                }
+            });
+        }
+    });
+    let wrong = wrong.into_inner().unwrap();
+    println!("{} files, {} wrong", files.len(), wrong.len());
+    assert!(
+        files.len() > 1000 && wrong.is_empty(),
+        "{:#?}",
+        &wrong[..wrong.len().min(10)]
+    );
 }
 
 /// Near and back, out of the range the loaded place gives, and far away; and there and back again.

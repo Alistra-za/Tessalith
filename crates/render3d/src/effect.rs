@@ -188,16 +188,31 @@ fn placed(p: &[f32; 3], world: &Mat3x4) -> [f32; 3] {
 }
 
 /// Where the vertices of a shape are, by its place or by its bones.
-pub(crate) fn points<'a>(
+pub fn points<'a>(
     mesh: &'a Mesh,
     world: &'a Mat3x4,
     bones: Option<&'a [Mat3x4]>,
-) -> impl Iterator<Item = [f32; 3]> + 'a {
+) -> impl Iterator<Item = [f32; 3]> + Clone + 'a {
     let at = move |(i, p): (usize, &[f32; 3])| match bones {
         Some(b) => nif::geom::bend(mesh, i, b),
         None => placed(p, world),
     };
     mesh.positions.iter().enumerate().map(at)
+}
+
+/// The sphere around `points`, its middle that of their box, and the lowest of them.
+pub fn around(points: impl Iterator<Item = [f32; 3]> + Clone) -> Option<(([f32; 3], f32), f32)> {
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    let mut any = false;
+    for q in points.clone() {
+        any = true;
+        for k in 0..3 {
+            (lo[k], hi[k]) = (lo[k].min(q[k]), hi[k].max(q[k]));
+        }
+    }
+    let c = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    let far = |p: [f32; 3]| (0..3).map(|k| (p[k] - c[k]).powi(2)).sum::<f32>().sqrt();
+    any.then(|| ((c, points.map(far).fold(0.0, f32::max)), lo[2]))
 }
 
 /// The bounding sphere of a shape; `None` when it has no vertex, or its place is no finite number.

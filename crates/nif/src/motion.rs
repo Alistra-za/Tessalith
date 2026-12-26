@@ -192,19 +192,17 @@ fn euler(x: f32, y: f32, z: f32) -> Turn {
 fn matrix(q: [f32; 4]) -> Option<Turn> {
     let long = q.iter().map(|v| v * v).sum::<f32>().sqrt();
     let [w, x, y, z] = q.map(|v| v / long);
-    (long > 1e-6 && long.is_finite()).then(|| {
-        [
-            1.0 - 2.0 * (y * y + z * z),
-            2.0 * (x * y - w * z),
-            2.0 * (x * z + w * y),
-            2.0 * (x * y + w * z),
-            1.0 - 2.0 * (x * x + z * z),
-            2.0 * (y * z - w * x),
-            2.0 * (x * z - w * y),
-            2.0 * (y * z + w * x),
-            1.0 - 2.0 * (x * x + y * y),
-        ]
-    })
+    (long > 1e-6 && long.is_finite()).then_some([
+        1.0 - 2.0 * (y * y + z * z),
+        2.0 * (x * y - w * z),
+        2.0 * (x * z + w * y),
+        2.0 * (x * y + w * z),
+        1.0 - 2.0 * (x * x + z * z),
+        2.0 * (y * z - w * x),
+        2.0 * (x * z - w * y),
+        2.0 * (y * z + w * x),
+        1.0 - 2.0 * (x * x + y * y),
+    ])
 }
 
 /// The short way from key to key, evenly; a constant key holds until the next one.
@@ -231,10 +229,13 @@ fn quaternion(g: &KeyGroup<[f32; 4]>, t: f32) -> Option<Turn> {
     matrix([0, 1, 2, 3].map(|c| a.value[c] * p + b.value[c] * q * sign))
 }
 
+/// Keys, and the names of the channels left out.
+type Kept = (Arc<TransformKeys>, Vec<&'static str>);
+
 /// The key data that was read, by block: a small file can name a large one from many places.
 #[derive(Default)]
 struct Read {
-    transforms: HashMap<i32, Option<(Arc<TransformKeys>, Vec<&'static str>)>>,
+    transforms: HashMap<i32, Option<Kept>>,
     bools: HashMap<i32, Option<Arc<KeyData>>>,
 }
 
@@ -297,7 +298,7 @@ impl<'a> File<'a> {
     }
 
     /// The keys of a data block without the channels that hold a number that is none, and which those are.
-    fn transform(&mut self, data: i32) -> Option<(Arc<TransformKeys>, Vec<&'static str>)> {
+    fn transform(&mut self, data: i32) -> Option<Kept> {
         let (h, b) = (self.h, self.b);
         let read = || {
             let mut k = read_transform(h, b, usize::try_from(data).ok()?).ok()?;

@@ -3210,40 +3210,22 @@ impl Renderer {
         rest: bool,
         keep: impl Fn(&ShapeState) -> bool,
     ) -> Option<(([f32; 3], f32), f32)> {
-        let points = || {
-            self.shapes
-                .values()
-                .filter(|s| {
-                    let waits =
-                        matches!(s.status, ShapeStatus::Pending { .. } | ShapeStatus::Hidden);
-                    s.draw.is_some() || waits
-                })
-                .filter(|s| keep(s))
-                .flat_map(|s| {
-                    let (world, bones) = match rest {
-                        true => (&s.stand.rest, None),
-                        false => (&s.stand.world, s.stand.bones()),
-                    };
-                    effect::points(&s.mesh, world, bones)
-                })
-        };
-        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        let mut any = false;
-        for q in points() {
-            any = true;
-            for k in 0..3 {
-                lo[k] = lo[k].min(q[k]);
-                hi[k] = hi[k].max(q[k]);
-            }
-        }
-        if !any {
-            return None;
-        }
-        let c = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
-        let r = points()
-            .map(|p| ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2)).sqrt())
-            .fold(0.0f32, f32::max);
-        Some(((c, r), lo[2]))
+        let points = self
+            .shapes
+            .values()
+            .filter(|s| {
+                let waits = matches!(s.status, ShapeStatus::Pending { .. } | ShapeStatus::Hidden);
+                s.draw.is_some() || waits
+            })
+            .filter(|s| keep(s))
+            .flat_map(|s| {
+                let (world, bones) = match rest {
+                    true => (&s.stand.rest, None),
+                    false => (&s.stand.world, s.stand.bones()),
+                };
+                effect::points(&s.mesh, world, bones)
+            });
+        effect::around(points)
     }
 
     /// The bounds of the shapes that draw, where they are now.
