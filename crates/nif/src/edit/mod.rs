@@ -15,6 +15,7 @@ mod structural;
 pub use compact::compact;
 pub use structural::trailer_defaults;
 pub mod validate;
+pub mod vertex;
 
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

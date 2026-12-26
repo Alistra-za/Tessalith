@@ -198,13 +198,21 @@ pub fn parse_again(nif_bytes: &[u8], old: &ParsedNif) -> ParsedNif {
         let world = nif::graph::world(&graph, row.block, &mesh.transform);
         let mesh = Arc::new(mesh);
         match &row.shader {
-            Shader::Lighting(lighting, slots) => out.shapes.push(ParsedShape {
-                id,
-                name: label,
-                world,
-                mesh,
-                material: MaterialState::from_lighting(&row.head, lighting, slots, row.alpha),
-            }),
+            Shader::Lighting(lighting, slots) => {
+                let material = MaterialState::from_lighting(&row.head, lighting, slots, row.alpha);
+                if material.heat_haze() {
+                    out.warnings.push(format!(
+                        "{short}: not drawn, it only bends what is behind it (heat haze, the Refraction flag)"
+                    ));
+                }
+                out.shapes.push(ParsedShape {
+                    id,
+                    name: label,
+                    world,
+                    mesh,
+                    material,
+                });
+            }
             Shader::Effect(e) => {
                 let mut state = MaterialState::builtin_default();
                 (state.slsf1, state.slsf2, state.alpha) = (e.slsf1, e.slsf2, row.alpha);

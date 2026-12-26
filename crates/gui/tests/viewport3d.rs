@@ -28,6 +28,34 @@ fn harness(v: Viewport3d) -> Harness<'static, Viewport3d> {
     h
 }
 
+/// Note KP: a mesh of heat haze alone says why nothing is to be seen, without opening Details.
+#[test]
+fn an_empty_view_shows_its_notes() {
+    let mut v = Viewport3d::with_state(V3State::Ready);
+    let note = "Heat: not drawn";
+    let mut report = render3d::LoadReport {
+        warnings: vec![note.into()],
+        ..Default::default()
+    };
+    v.report = Some(report.clone());
+    let mut h = harness(v);
+    h.run();
+    h.get_by_label(note);
+    // The flag was switched off since: the shape shows, and the load's note no longer holds.
+    let mut v = Viewport3d::with_state(V3State::Ready);
+    v.report = Some(report.clone());
+    v.shapes = vec![info(ShapeStatus::Drawing)];
+    let mut h = harness(v);
+    h.run();
+    assert!(h.query_by_label(note).is_none(), "the shape is on show");
+    report.shapes = 1;
+    let mut v = Viewport3d::with_state(V3State::Ready);
+    v.report = Some(report);
+    let mut h = harness(v);
+    h.run();
+    assert!(h.query_by_label(note).is_none(), "in Details, as before");
+}
+
 #[test]
 fn le_mesh_message_and_no_frame() {
     let mut v = Viewport3d::with_state(V3State::Ready);
@@ -871,6 +899,85 @@ fn a_stale_material_reply_does_not_touch_the_new_contents_edits() {
         result: Ok(EditKind::Same),
     });
     assert!(!v.busy());
+}
+
+/// Note KP: nothing is left to draw, so no new picture comes: the old one may not stay, however the view got empty.
+#[test]
+fn an_empty_view_keeps_no_picture() {
+    let picture = || {
+        Arc::new(v3::Frame {
+            width: 2,
+            height: 2,
+            rgba: vec![255; 16],
+            id: 1,
+        })
+    };
+    let shapes = |s| v3::V3Reply::Shapes(vec![info(s)]);
+    let (_d, mut v, cmds) = confirmed();
+    loaded_parsed(&mut v, &cmds, 1, 1);
+    v.frame = Some(picture());
+    v.handle(shapes(ShapeStatus::Drawing));
+    v.request_frame(64, 64);
+    assert!(v.frame.is_some());
+    v.handle(shapes(ShapeStatus::Hidden));
+    v.request_frame(64, 64);
+    assert!(v.frame.is_none(), "the last shape was hidden");
+    // A render that was asked for before the shape went answers with the empty background.
+    v.handle(v3::V3Reply::Frame {
+        frame: picture(),
+        timing: Default::default(),
+    });
+    v.request_frame(64, 64);
+    assert!(v.frame.is_none(), "a late picture");
+    // Effects are on show; the hidden shape alone is asked for, and back.
+    let effects = v3::V3Reply::Effects {
+        drawing: 1,
+        waiting: 0,
+    };
+    v.handle(effects);
+    while cmds.try_recv().is_ok() {}
+    v.request_frame(64, 64);
+    assert!(matches!(cmds.try_recv(), Ok(v3::V3Cmd::Render { .. })));
+    v.frame = Some(picture());
+    v.solo = true;
+    v.request_frame(64, 64);
+    assert!(v.frame.is_none(), "only the hidden shape");
+    v.solo = false;
+    v.request_frame(64, 64);
+    assert!(matches!(cmds.try_recv(), Ok(v3::V3Cmd::Render { .. })));
+}
+
+/// The picture that stays while a reload compiles goes too when its shape is hidden.
+#[test]
+fn hiding_the_last_shape_ends_a_held_picture() {
+    let (_d, mut v, cmds) = confirmed();
+    loaded_parsed(&mut v, &cmds, 1, 1);
+    v.frame = Some(Arc::new(v3::Frame {
+        width: 2,
+        height: 2,
+        rgba: vec![255; 16],
+        id: 1,
+    }));
+    let nif = Arc::new(render3d::ParsedNif::default());
+    v.set_content(Some(parsed(2, &nif, &[])), true);
+    v.request_frame(64, 64);
+    let id = std::iter::from_fn(|| cmds.try_recv().ok())
+        .find_map(|c| match c {
+            v3::V3Cmd::LoadParsed { id, .. } => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    let report = render3d::LoadReport {
+        shapes: 1,
+        pending: 1,
+        ..Default::default()
+    };
+    loaded(&mut v, id, report);
+    v.request_frame(64, 64);
+    assert!(v.frame.is_some(), "held while the reload compiles");
+    v.handle(v3::V3Reply::Shapes(vec![info(ShapeStatus::Hidden)]));
+    v.request_frame(64, 64);
+    assert!(v.frame.is_none());
 }
 
 #[test]

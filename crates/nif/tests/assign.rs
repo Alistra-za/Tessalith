@@ -62,7 +62,7 @@ fn every_name_reads_back() {
     files.extend([83, 100].map(scenes::effects));
     files.push(scenes::turned(&scenes::two(100), 1, scenes::TILTED));
     let known = names();
-    assert_eq!(known.len(), 9 + 1 + 14 + 25 + 64 + 11 + 3 + 1);
+    assert_eq!(known.len(), 9 + 1 + 14 + 25 + 64 + 11 + 3 + 1 + 3);
     let one_each: std::collections::BTreeSet<_> = known.iter().collect();
     assert_eq!(one_each.len(), known.len());
     let mut seen = std::collections::BTreeSet::new();
@@ -82,6 +82,7 @@ fn every_name_reads_back() {
     let missing: Vec<_> = known
         .iter()
         .filter(|n| !n.starts_with("flag.") && !n.starts_with("slot") && *n != "name")
+        .filter(|n| !n.starts_with("vertex_") && *n != "eye_data")
         .filter(|n| !seen.contains(*n))
         .collect();
     assert_eq!(missing, Vec::<&String>::new(), "names no fixture shows");
@@ -135,7 +136,9 @@ fn every_name_changes_the_value_it_shows() {
         }
     }
     for n in names() {
-        if n != "shader_type" && n != "name" && !n.starts_with("flag.") {
+        // The vertex names set thousands of values and show none: tests/vertex.rs.
+        let vertex = n.starts_with("vertex_") || n == "eye_data";
+        if n != "shader_type" && n != "name" && !vertex && !n.starts_with("flag.") {
             assert!(done.contains(&n), "{n} was not tried");
         }
     }
@@ -589,4 +592,28 @@ fn new_values_are_checked_before_a_file_is_read() {
         );
     }
     assert_eq!(given("NAME= Two words").name, "name");
+}
+
+#[test]
+fn vertex_names_take_bytes_sides_or_a_number() {
+    use nif::edit::assign::What;
+    use nif::edit::vertex::{Channel, Eye};
+    let what = |s: &str| parse(s).map(|a| a.what).map_err(|e| e.text);
+    let is = |s: &str, c: Channel| assert_eq!(what(s), Ok(What::Vertex(c)), "{s}");
+    is("vertex_color=255, 0,7", Channel::Color([255, 0, 7]));
+    is("Vertex_Alpha=128", Channel::Alpha(128));
+    is("eye_data=Sides", Channel::Eye(Eye::Sides));
+    is("eye_data=0.25", Channel::Eye(Eye::All(0.25)));
+    for bad in [
+        "vertex_color=1,2",
+        "vertex_color=1,2,3,4",
+        "vertex_color=1,2,256",
+        "vertex_color=0.5,0.5,0.5",
+        "vertex_alpha=",
+        "vertex_alpha=-1",
+        "eye_data=left",
+        "eye_data=nan",
+    ] {
+        assert!(what(bad).unwrap_err().contains(" takes "), "{bad}");
+    }
 }
