@@ -3,7 +3,7 @@
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use flate2::{Compression, Crc};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 
 /// Values of one array, or of all that a file gives.
@@ -125,26 +125,40 @@ fn npy(a: &Array) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// The arrays that `wanted` names, in the order of the file; the others are not unpacked, and none with more than
-/// `most` values or letters is. float64 becomes float32, and Fortran order the usual one.
-pub fn read(b: &[u8], wanted: &dyn Fn(&str) -> bool, most: usize) -> Result<Vec<Array>, String> {
-    let mut out: Vec<Array> = vec![];
-    for e in directory(b).ok_or("not a zip file, or a damaged one")? {
-        let Some(name) = e.name.strip_suffix(".npy").filter(|n| wanted(n)) else {
-            continue;
-        };
-        if out.iter().any(|a| a.name == name) {
-            return Err(format!("{name}: it is in there twice"));
+/// An npz file; its arrays are unpacked one by one.
+pub struct Npz<'a> {
+    entries: HashMap<String, Entry<'a>>,
+    /// Of the arrays, without ".npy", in the order of the file.
+    pub names: Vec<String>,
+}
+
+impl<'a> Npz<'a> {
+    pub fn open(b: &'a [u8]) -> Result<Npz<'a>, String> {
+        let (mut entries, mut names) = (HashMap::new(), vec![]);
+        for (name, e) in directory(b).ok_or("not a zip file, or a damaged one")? {
+            let Some(name) = name.strip_suffix(".npy") else {
+                continue;
+            };
+            if entries.insert(name.to_string(), e).is_some() {
+                return Err(format!("{name}: it is in there twice"));
+            }
+            names.push(name.to_string());
         }
-        let (shape, data) = unpack(&e, most).map_err(|why| format!("{name}: {why}"))?;
-        let name = name.to_string();
-        out.push(Array { name, shape, data });
+        Ok(Npz { entries, names })
     }
-    Ok(out)
+
+    /// Refused when it has more than `most` values or letters. float64 becomes float32, and Fortran order the usual one.
+    pub fn get(&self, name: &str, most: usize) -> Result<Option<Array>, String> {
+        let Some(e) = self.entries.get(name) else {
+            return Ok(None);
+        };
+        let (shape, data) = unpack(e, most).map_err(|why| format!("{name}: {why}"))?;
+        let name = name.to_string();
+        Ok(Some(Array { name, shape, data }))
+    }
 }
 
 struct Entry<'a> {
-    name: String,
     deflated: bool,
     crc: u32,
     /// Its size unpacked, as the directory says.
@@ -159,7 +173,7 @@ fn number(b: &[u8], at: usize, len: usize) -> Option<usize> {
 
 /// The directory at the end, because numpy leaves the sizes out of the local headers. It must fill its place exactly,
 /// and the local headers must have the same names, or a changed byte would rename an array without a word.
-fn directory(b: &[u8]) -> Option<Vec<Entry<'_>>> {
+fn directory(b: &[u8]) -> Option<Vec<(String, Entry<'_>)>> {
     // The end record: 22 bytes and a comment, whose length it says.
     let first = b.len().saturating_sub(22 + 0xFFFF);
     let end = (first..=b.len().checked_sub(22)?).rev().find(|at| {
@@ -188,13 +202,13 @@ fn directory(b: &[u8]) -> Option<Vec<Entry<'_>>> {
             return None;
         }
         let packed = b.get(body..body.checked_add(n(20, 4)?)?)?;
-        out.push(Entry {
-            name: String::from_utf8(raw.to_vec()).ok()?,
+        let entry = Entry {
             deflated: method == 8,
             crc: n(16, 4)? as u32,
             size: n(24, 4)?,
             packed,
-        });
+        };
+        out.push((String::from_utf8(raw.to_vec()).ok()?, entry));
         at += 46 + name + n(30, 2)? + n(32, 2)?;
     }
     (at == end).then_some(out)
@@ -343,6 +357,14 @@ mod tests {
         include_bytes!("../../tests/fixtures/numpy_compressed.npz"),
     ];
 
+    fn read(b: &[u8], wanted: &dyn Fn(&str) -> bool, most: usize) -> Result<Vec<Array>, String> {
+        let npz = Npz::open(b)?;
+        let names = npz.names.iter().filter(|n| wanted(n));
+        names
+            .map(|n| npz.get(n, most).map(|a| a.unwrap()))
+            .collect()
+    }
+
     fn array(name: &str, shape: &[usize], data: Data) -> Array {
         Array {
             name: name.into(),
@@ -376,8 +398,8 @@ mod tests {
         // The arrays of the fixture that are stored as we write them, byte for byte.
         let stored = |name: &str| {
             let all = directory(FILES[0]).unwrap();
-            let e = all.into_iter().find(|e| e.name == name).unwrap();
-            e.packed.to_vec()
+            let e = all.into_iter().find(|e| e.0 == name).unwrap();
+            e.1.packed.to_vec()
         };
         let eye = array("a_eye", &[2], Data::F32(vec![0.0, 1.0]));
         assert!(npy(&eye).unwrap() == stored("a_eye.npy"));

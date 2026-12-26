@@ -405,3 +405,22 @@ fn an_le_skin_without_weights_is_an_error() {
     let e = one(&with_body(&b, data, body), 3).unwrap_err();
     assert!(e.contains("no weights"), "{e}");
 }
+
+/// Seven shapes of mods have an empty copy of their vertices in the shape's own block, and no triangles there.
+#[test]
+fn an_empty_copy_beside_the_partition_is_passed_over() {
+    let b = fixture("TestNifFile_Skinned_Dynamic_SE.nif");
+    let start = Header::parse(&b).unwrap().offsets[3];
+    let mut body = own(&b, 3);
+    let [triangles, size] = ["Num Triangles", "Data Size"].map(|f| at(&b, 3, f).0 - start);
+    body[triangles..triangles + 2].copy_from_slice(&[0, 0]);
+    // The size of a record, in fours.
+    let desc = at(&b, 3, "Vertex Desc").0 - start;
+    let copy = 136 * 4 * usize::from(body[desc] % 16);
+    assert!(copy > 0);
+    body[size..size + 4].copy_from_slice(&(copy as u32).to_le_bytes());
+    body.splice(size + 4..size + 4, vec![0; copy]);
+    let with = one(&with_body(&b, 3, body), 3).unwrap();
+    assert_eq!(with, one(&b, 3).unwrap());
+    assert_eq!(with.triangles.len(), 68);
+}

@@ -292,7 +292,7 @@ fn skinned(
     let n = bones.len();
     let wide = bones.iter().map(|b| b.len()).max().unwrap_or(0);
     if (vertices + wide) * n > room {
-        return Err(format!("{vertices} vertices with {n} bones are too many"));
+        return Err(format!("{vertices} vertices with {n} bones are too many, or the names of the bones are too long"));
     }
     let mut weights = vec![0.0; vertices * n];
     for (v, bone, w) in each {

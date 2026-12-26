@@ -39,6 +39,13 @@ fn to(out: PathBuf) -> WriteTo {
     }
 }
 
+fn read(b: &[u8]) -> Vec<Array> {
+    let npz = npz::Npz::open(b).unwrap();
+    let all = npz.names.iter();
+    all.map(|n| npz.get(n, npz::MOST).unwrap().unwrap())
+        .collect()
+}
+
 /// The arrays of one mesh, and its row.
 fn exported(b: &[u8]) -> (Vec<Array>, Row) {
     let d = tempfile::tempdir().unwrap();
@@ -46,7 +53,7 @@ fn exported(b: &[u8]) -> (Vec<Array>, Row) {
     let (_, mut rows) = run(&[nif], &to(d.path().join("out"))).unwrap();
     let row = rows.remove(0);
     let arrays = match std::fs::read(d.path().join("out/a.npz")) {
-        Ok(b) => npz::read(&b, &|_| true, npz::MOST).unwrap(),
+        Ok(b) => read(&b),
         Err(_) => vec![],
     };
     (arrays, row)
@@ -614,9 +621,14 @@ fn an_array_larger_than_the_mesh_is_not_unpacked() {
     let want = format!("cylinder_1_c: more than {} values", b.len());
     assert!(why(&row).contains(&want), "{row:?}");
     let (mut a, _) = exported(&b);
+    // Another text in `source` is a note, however long.
     let s = array(&mut a, "source");
-    (s.shape, s.data) = (vec![65], Data::Text(vec!["x".into(); 65]));
-    assert!(why(&given(&b, &a).0).contains("source: more than 64"));
+    (s.shape, s.data) = (vec![], Data::Text(vec!["x".repeat(65)]));
+    let (row, _) = given(&b, &a);
+    assert_eq!(
+        (state(&row).0, state(&row).1.len()),
+        (&SetState::Unchanged, 1)
+    );
 }
 
 /// Root (0), "Low" (1) at 5 units up with "A" (2), and "B" (3) under the root.
@@ -660,6 +672,14 @@ fn what_can_not_be_read_is_named() {
     let (mut a, row) = exported(&broken(&b, 1));
     assert!(skipped(&row)[0].starts_with("block 1: a node"), "{row:?}");
     assert_eq!(texts(&mut a, "nodes"), ["Root"]);
+    // A skeleton keeps its other nodes.
+    let mut n = Nif::new(100);
+    let names = ["Root", "Arm"].map(|s| n.string(s));
+    n.block("NiNode", scenes::node(names[0], &[], &[1]));
+    n.block("NiNode", scenes::node(names[1], &[], &[]));
+    let (mut a, row) = exported(&broken(&n.bytes(), 1));
+    assert!(skipped(&row)[0].starts_with("block 1: a node"), "{row:?}");
+    assert_eq!(texts(&mut a, "nodes"), ["Root"]);
     // Nothing is left: no file.
     let (a, row) = exported(&broken(&broken(&b, 2), 3));
     assert!(
@@ -683,10 +703,17 @@ fn a_number_is_only_good_for_the_file_it_came_from() {
     assert!(given(&b, &with("S#1")).1.is_some());
     assert!(why(&given(&later, &with("S#1")).0).starts_with("S#1: the NIF changed"));
     assert!(given(&later, &with("Other")).1.is_some());
+    // The same npz once more: what a number names has the values already.
+    let once = given(&b, &with("S#1")).1.unwrap();
+    assert_eq!(state(&given(&once, &with("S#1")).0).0, &SetState::Unchanged);
 }
 
 #[test]
 fn a_name_too_long_for_an_array_is_refused() {
+    let mut b = triangles(&[&"~".repeat(150)]);
+    b.iter_mut().filter(|c| **c == b'~').for_each(|c| *c = 0xE9);
+    let names = texts(&mut exported(&b).0, "names");
+    assert_eq!(names, ["\u{e9}".repeat(150)]);
     let long = "x".repeat(300);
     let (_, row) = exported(&triangles(&["A", &long]));
     assert!(why(&row).starts_with("block 1: its name"), "{row:?}");
