@@ -163,6 +163,7 @@
   - An older `ui_sky` or `hdr_sky` file is kept until you ask for it: `sdc convert <project> --recursive --on-existing if-changed --ev --property ui_sky --property hdr_sky`. A file of another type without mips counts as up to date. If its size isn't a multiple of 4, delete the DDS and export again.
 - Fixed: **Duplicate the source for this set** could make a copy that was another kind of map than its source, with **Replace** already done. A `_wet` map came in as a second diffuse. A type you set by hand and a name set with **Rename inputs** were lost too.
 - Fixed: **Duplicate the source for this set** could give the copy a name whose DDS another file already writes (`bar_n.tga` beside `bar_n.png`), so neither was converted.
+- Fixed: Undo of **Duplicate the source for this set** said it was done but left the copy in the folder when another program had it open. It now stops with the reason, and works once the file is free.
 
 ## 3.6.0
 

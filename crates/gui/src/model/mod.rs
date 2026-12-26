@@ -7165,15 +7165,16 @@ impl AppModel {
     }
 
     /// Undo one step. A step that created a file (Duplicate source) deletes it first, and only if it is unchanged
-    /// (spec §3.4); otherwise the undo is refused with the reason.
+    /// (spec §3.4). Where it changed, or can't be checked or deleted, the undo is refused with the reason and the step
+    /// stays.
     pub fn undo(&mut self) {
         let Some(c) = self.history.undo_step() else {
             return;
         };
         if let Some(cf) = &c.created_file {
-            if let Err(why) = remove_created(cf) {
+            if let Some(why) = sets::discard_copy(&cf.path, &cf.sha256) {
                 self.history.refuse_undo();
-                self.dialog = Some(Dialog::Error(why));
+                self.dialog = Some(Dialog::Error(format!("Not undone: {why}")));
                 return;
             }
             // Note RH3: before the snapshot, which is compared with the baseline.
@@ -8875,19 +8876,6 @@ fn copy_again(cf: &history::CreatedFile) -> Result<String, String> {
         })
 }
 
-/// Delete a file a command created, if it still has the SHA-256 it was created with.
-fn remove_created(cf: &history::CreatedFile) -> Result<(), String> {
-    match history::sha256_of(&cf.path) {
-        None => Ok(()), // already gone
-        Some(h) if h == cf.sha256 => std::fs::remove_file(&cf.path)
-            .map_err(|e| format!("could not delete {}: {e}", cf.path.display())),
-        Some(_) => Err(format!(
-            "{} has changed since it was duplicated, so undo keeps it. Delete it yourself if you no longer need it.",
-            cf.path.display()
-        )),
-    }
-}
-
 pub fn export_finished_text(result: &export::ExportResult) -> String {
     format!("Export finished: {}", export::result_line(result))
 }
@@ -8932,14 +8920,8 @@ mod tests {
             Some(&sha256),
             history::sha256_of(&path.with_extension("moved")).as_ref()
         );
-        let copy = history::CreatedFile {
-            source: dir.path().join("source.png"),
-            path: path.clone(),
-            sha256,
-            key: "copy.png".into(),
-            auto: Default::default(),
-        };
-        assert!(remove_created(&copy).unwrap_err().contains("undo keeps it"));
+        let note = sets::discard_copy(&path, &sha256).unwrap();
+        assert!(note.contains("kept"), "{note}");
         assert_eq!(std::fs::read(path).unwrap(), b"foreign");
     }
 

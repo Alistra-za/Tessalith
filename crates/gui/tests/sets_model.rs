@@ -776,6 +776,54 @@ fn duplicating_a_source_copies_it_and_undo_deletes_it_only_when_unchanged() {
     assert!(matches!(m.dialog, Some(sdc_gui::model::Dialog::Error(_))));
 }
 
+/// SC-45: a copy that can't be checked is still there, so Undo is refused, and works once the file is free.
+#[cfg(windows)]
+#[test]
+fn undo_of_a_duplicate_is_refused_while_another_program_holds_the_copy() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    let odd = key_of(&m, "odd.png");
+    let id = m.drop_new_set(&odd).unwrap();
+    idle(&mut m);
+    let normal = key_of(&m, "rock01_normal.png");
+    let dir = m.root.clone().unwrap().join("landscape");
+    let state = |m: &sdc_gui::model::AppModel| {
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        files.sort();
+        let toml = m.project.as_ref().unwrap().text();
+        (files, toml, m.sets_doc.as_ref().unwrap().text())
+    };
+    let before = state(&m);
+    assert_eq!(
+        m.drop_choice(&normal, &id, DropChoice::Duplicate),
+        DropOutcome::Joined
+    );
+    idle(&mut m);
+    let after = state(&m);
+    let copy = after.0.iter().find(|f| !before.0.contains(f)).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(dir.join(copy))
+        .unwrap();
+    m.undo();
+    let Some(sdc_gui::model::Dialog::Error(why)) = m.dialog.take() else {
+        panic!("Undo says nothing about {copy:?}");
+    };
+    assert!(why.contains(&*copy.to_string_lossy()), "{why}");
+    assert!(m.can_undo() && !m.can_redo());
+    drop(held);
+    assert_eq!(state(&m), after);
+    m.undo();
+    assert_eq!(m.dialog, None);
+    assert_eq!(state(&m).0, before.0);
+    assert_eq!(state(&m).2, before.2);
+}
+
 #[test]
 fn coat_and_fuzz_cannot_share_a_set() {
     assert!(slot_conflict(&[SlotKind::Fuzz], SlotKind::Coat).is_some());

@@ -6574,10 +6574,9 @@ pub(crate) fn item_output_key_in(
     Some(OutputKey::Packed { set, suffix })
 }
 
-/// Remove the copy a Duplicate wrote when no undo step will own it, only while it still has the bytes written
-/// (`remove_if`). The text says where a file that stays is, or `None` when there is nothing to tell: it is gone, or
-/// was never there.
-fn discard_copy(dst: &Path, sha256: &str) -> Option<String> {
+/// Remove the copy a Duplicate wrote, only while it still has the bytes written (`remove_if`). The text says why a file
+/// stays and where it is, or `None` when there is nothing to tell: it is gone, or was never there.
+pub(super) fn discard_copy(dst: &Path, sha256: &str) -> Option<String> {
     use engine::publish::Removed;
     let shown = dst.display();
     match engine::publish::remove_if(dst, sha256) {
