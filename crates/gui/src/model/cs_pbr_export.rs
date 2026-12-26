@@ -75,9 +75,8 @@ fn blocks(e: &SetEntry) -> impl Iterator<Item = (Kind, &CsBlock)> {
     .filter_map(|(k, b)| Some((k, b?)))
 }
 
-/// Per (set id, kind, EDID as typed): why that file is not written (design §5, ruling R5). Two sets binding one
-/// EDID of one kind both refuse it; EDIDs compare case-insensitively because Windows file names do.
-pub fn refusals(entries: &[SetEntry]) -> BTreeMap<(String, Kind, String), String> {
+/// The sets that bind each EDID, by its kind and its name in lower case.
+pub(super) fn binders(entries: &[SetEntry]) -> BTreeMap<(Kind, String), Vec<&str>> {
     let mut owners: BTreeMap<(Kind, String), Vec<&str>> = BTreeMap::new();
     for e in entries {
         for (kind, b) in blocks(e) {
@@ -89,6 +88,13 @@ pub fn refusals(entries: &[SetEntry]) -> BTreeMap<(String, Kind, String), String
             }
         }
     }
+    owners
+}
+
+/// Per (set id, kind, EDID as typed): why that file is not written (design §5, ruling R5). Two sets binding one
+/// EDID of one kind both refuse it; EDIDs compare case-insensitively because Windows file names do.
+pub fn refusals(entries: &[SetEntry]) -> BTreeMap<(String, Kind, String), String> {
+    let owners = binders(entries);
     let mut out = BTreeMap::new();
     for e in entries {
         for (kind, b) in blocks(e) {

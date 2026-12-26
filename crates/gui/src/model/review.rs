@@ -8,7 +8,9 @@ use super::{
     bottom::BottomTab, cm_json, cs_pbr_export, cs_skin_json, hair_json, pbr_export, xpmf_json,
     AppModel, Continue, ExportPress, ItemStatus,
 };
+use engine::also::Phase;
 use engine::api::{CancelToken, PreviewVerdict};
+use engine::inventory::{OutputState, PlannedOutput};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -74,6 +76,8 @@ pub struct Review {
 
 /// Note NW8: the gate's reason while a plan runs.
 pub const REVIEW_PLANNING: &str = "Planning…";
+/// Note RJ7: the gate's reason for a folder with no texture and no JSON to write.
+pub const REVIEW_NOTHING: &str = "Nothing to export";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsonKind {
@@ -111,21 +115,36 @@ pub struct JsonLine {
 
 /// What is at `path` against the hash recorded for Tessalith's last write there.
 pub fn disk_state(path: &Path, recorded: Option<&str>) -> DiskState {
-    match std::fs::read(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => DiskState::New,
-        Err(_) => DiskState::Unreadable,
-        Ok(b) if recorded == Some(engine::publish::sha256_hex(&b).as_str()) => DiskState::Ours,
-        Ok(_) => DiskState::Edited,
-    }
+    look_at(path, recorded, false).0
 }
 
 /// The state Review shows for a JSON row (FS-C50): `Link` when `link` (the entry itself, `engine::publish::link_at`,
 /// asked by the caller), else `disk_state`. The link check comes first, so a dangling link is never `New`.
 pub fn row_state(path: &Path, recorded: Option<&str>, link: bool) -> DiskState {
+    look_at(path, recorded, link).0
+}
+
+/// `row_state` with the hash of the bytes it judged, from the same read: an approval names them (Note PX). `Err`: why they
+/// could not be read.
+pub(super) fn look_at(
+    path: &Path,
+    recorded: Option<&str>,
+    link: bool,
+) -> (DiskState, Result<Option<String>, String>) {
     if link {
-        DiskState::Link
-    } else {
-        disk_state(path, recorded)
+        return (DiskState::Link, Ok(None));
+    }
+    match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (DiskState::New, Ok(None)),
+        Err(e) => (DiskState::Unreadable, Err(e.to_string())),
+        Ok(b) => {
+            let sha = engine::publish::sha256_hex(&b);
+            let state = match recorded == Some(sha.as_str()) {
+                true => DiskState::Ours,
+                false => DiskState::Edited,
+            };
+            (state, Ok(Some(sha)))
+        }
     }
 }
 
@@ -838,17 +857,7 @@ impl AppModel {
             self.primary_items()
                 .filter_map(|i| i.job.as_ref().map(|j| (i, j)))
         };
-        // The Vanilla and CM folders of a whole-project Also run: the engine plans and writes their files.
-        let also_folders: Vec<PathBuf> = if self.also_runs() {
-            let folders = self.also_folders();
-            let cm = self.also_ticks().1;
-            [Some(folders[1].clone()), cm.then(|| folders[2].clone())]
-                .into_iter()
-                .flatten()
-                .collect()
-        } else {
-            vec![]
-        };
+        let also_folders = self.derived_folders();
         // A row for every job in the run, whatever its state (the engine reports each one). A dependency outside these
         // is decided now.
         let run_keys: std::collections::HashSet<String> = self
@@ -982,7 +991,12 @@ impl AppModel {
                 if changes {
                     json.push((p.path.clone(), true));
                 }
-            } else if let Ok((text, _)) = pbr_export::json_text(p, &[], &mut vec![], None) {
+            } else if let Ok((text, _)) = pbr_export::json_text(
+                p,
+                &pbr_export::entries_ok(p, &pbr_export::Ran::new(&[]), &|f| f.is_file()),
+                &mut vec![],
+                None,
+            ) {
                 if self.pgp_writes(p, &text, approved, link) {
                     self.writes_fs_query();
                     // `finish` gives an old spelling that is the same file the new name (C14).
@@ -1166,8 +1180,7 @@ impl AppModel {
         let out = self.output_root();
         // The engine plans into `export/<root prefix>` (Note HQ1), and its manifest lives there. It is written whenever
         // the export runs, but may come out as it was: marked.
-        if let Some(root) = &self.root {
-            let planned = engine::discover::effective_output_root(root, &out);
+        if let Some(planned) = self.planned_root(&out) {
             put(
                 WriteKind::Other,
                 planned.join("_sdc").join("manifest.jsonl"),
@@ -1244,6 +1257,38 @@ impl AppModel {
         let last = self.pgp_record(&p.path);
         let ours = super::history::recorded(approved.or(last.as_deref()));
         super::json_finish::preview_writes(&p.path, text.as_bytes(), link, ours)
+    }
+
+    /// The Vanilla and CM folders of a whole-project Also run: the engine plans and writes their files.
+    fn derived_folders(&self) -> Vec<PathBuf> {
+        if !self.also_runs() {
+            return vec![];
+        }
+        let folders = self.also_folders();
+        let cm = self.also_ticks().1;
+        [Some(folders[1].clone()), cm.then(|| folders[2].clone())]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// Whether the run may write the file at a path (`Produced`). `listed`: every output of the run as the inventory has it.
+    /// Its rows say which files of the Vanilla and CM folders there will be; without them each path there may be one.
+    pub(super) fn run_writes(&self, listed: Option<&[PlannedOutput]>) -> impl Fn(&Path) -> bool {
+        let folders = match listed {
+            Some(_) => vec![],
+            None => self.derived_folders(),
+        };
+        let mut produced = self.produced(&folders);
+        let there = |o: &&PlannedOutput| {
+            use OutputState::{Current, DecidedByRun, WillWrite};
+            let made = matches!(o.state, WillWrite { .. } | Current | DecidedByRun(_));
+            o.phase != Phase::Pbr && made
+        };
+        for o in listed.into_iter().flatten().filter(there) {
+            produced.add(&o.output);
+        }
+        move |p| produced.has(p)
     }
 
     /// Ruling 3c-55: `Produced` before the copies: the output of every job in the run, whatever its state, and the
@@ -1616,7 +1661,7 @@ impl AppModel {
             }
             if !self.nif_rows_written() {
                 let none = match self.nif_due.open {
-                    true => "Nothing to export",
+                    true => REVIEW_NOTHING,
                     false => "Open a folder first",
                 };
                 return Err(self.nif_due.unread.unwrap_or(none).into());
@@ -1636,7 +1681,7 @@ impl AppModel {
             && unanswered().is_empty()
             && !self.json_due()
         {
-            return Err(nif.unread.unwrap_or("Nothing to export").into());
+            return Err(nif.unread.unwrap_or(REVIEW_NOTHING).into());
         }
         // Note FB1: never write to a folder nobody chose (the `sdc-out` fallback is only a name).
         if self.export_folder_chosen().is_none() {
@@ -1670,6 +1715,10 @@ impl AppModel {
         scope: Option<&super::export_scope::ExportScope>,
         questions: impl FnOnce() -> usize,
     ) -> Option<String> {
+        // The command has waited for the look (`settled`), and lists the questions itself (Note PX48).
+        if self.export_mode.is_some() {
+            return None;
+        }
         if answers_due(self, scope) {
             return Some(LOOKING.into());
         }

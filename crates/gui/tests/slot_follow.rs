@@ -24,7 +24,7 @@ use std::path::Path;
 type SlotWindow = Harness<'static, (AppModel, SlotCmdState)>;
 
 /// A PBR set with no diffuse of its own, whose RMAOS is packed from its parts.
-const STEEL: &str = "textures/armor/steel";
+pub(crate) const STEEL: &str = "textures/armor/steel";
 const PACK: &str = "textures/armor/steel_rmaos";
 /// A PBR set with an albedo.
 const PLATE: &str = "textures/armor/plate";
@@ -72,7 +72,7 @@ fn pick(m: &mut AppModel, set: &str, n: u8, item: &str) {
     settle(m);
 }
 
-fn type_path(m: &mut AppModel, set: &str, n: u8, path: &str) {
+pub(crate) fn type_path(m: &mut AppModel, set: &str, n: u8, path: &str) {
     m.set_slot_command(set, n, SlotCommand::Path(path.into()))
         .unwrap_or_else(|e| panic!("{path}: {e}"));
     settle(m);
@@ -135,7 +135,7 @@ fn on_disk(m: &AppModel, doc: &Value, match1: &str, n: u8) -> String {
     slot
 }
 
-fn eye(dir: &Path) -> AppModel {
+pub(crate) fn eye(dir: &Path) -> AppModel {
     cape_project(dir, &[(PLATE, &["", "_n"], ""), (STEEL, PARTS, "")])
 }
 
@@ -1294,8 +1294,8 @@ fn a_set_that_writes_nothing_offers_no_own_file() {
 }
 
 /// Where `STEEL`'s RMAOS is not (it was, before Note RL), and where it is.
-const WRONG: &str = r"textures\armor\steel_rmaos.dds";
-const RIGHT: &str = r"textures\pbr\armor\steel_rmaos.dds";
+pub(crate) const WRONG: &str = r"textures\armor\steel_rmaos.dds";
+pub(crate) const RIGHT: &str = r"textures\pbr\armor\steel_rmaos.dds";
 
 /// The unanswered rows about a slot path that may have no file.
 fn path_rows(m: &AppModel) -> Vec<Problem> {
@@ -1328,7 +1328,7 @@ fn asked_rows(m: &AppModel) -> Vec<String> {
 const ASKS: &str = "Answer 1 slot path question first";
 
 /// What a row says of `WRONG` in slot 8 with the scan database in `dir`.
-fn no_file(dir: &Path) -> String {
+pub(crate) fn no_file(dir: &Path) -> String {
     no_file_in(8, dir)
 }
 
@@ -1343,7 +1343,7 @@ fn no_file_in(n: u8, dir: &Path) -> String {
 }
 
 /// What a row says of `WRONG` in slot 8 when the other mods were not looked through.
-fn unchecked() -> String {
+pub(crate) fn unchecked() -> String {
     format!(
         "Slot 8 names {WRONG}, which wasn't checked against the other mods. PGPatcher skips a mesh when one texture is missing. This project writes steel_rmaos.dds at {RIGHT}."
     )
@@ -1384,7 +1384,7 @@ fn scan_ended(m: &mut AppModel, dir: &Path, report: &modscan::scan::Report) {
 }
 
 /// What a scan leaves in the database, with no scan in this session.
-fn store_scan(m: &mut AppModel, dir: &Path, game: bool, textures: &[Scanned]) {
+pub(crate) fn store_scan(m: &mut AppModel, dir: &Path, game: bool, textures: &[Scanned]) {
     use modscan::store::{OriginSpec, Store, KIND_BSA, KIND_MOD};
     // Drops the frame's open database, as the app's next frame does.
     m.poll();
@@ -1976,6 +1976,20 @@ fn one_look_runs_at_a_time_and_an_old_answer_is_dropped() {
     assert_eq!(m.slot_looks(), before + 2);
     assert_eq!(asked_rows(&m).len(), 1);
     assert_eq!(waiting, gates(&m, ASKS), "a frame that waits costs no more");
+}
+
+/// Note PX48: `sdc export` waits for a look that is due, also before a frame has started it. Catches a wait for the running
+/// one alone.
+#[test]
+fn a_look_that_is_due_is_waited_for() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    type_path(&mut m, STEEL, 8, WRONG);
+    store_scan(&mut m, d.path(), true, &[]);
+    until(&mut m, "the first look", |m| m.settled());
+    m.settings.meshes = mo2(&d.path().join("mo2"), "+Nowhere\n");
+    assert!(!m.settled(), "another instance asks again");
+    until(&mut m, "the second look", |m| m.settled());
 }
 
 /// A mod MO2 lists whose folder is there and can't be read may have the file: that is no proof, while one with no

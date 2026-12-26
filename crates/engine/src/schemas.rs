@@ -2,7 +2,8 @@
 //!
 //! The committed files in `schema/` are exactly [`schema_json`]'s output; `tests/schemas.rs` regenerates them
 //! and compares byte for byte, so a type change without a schema update fails CI. Output is deterministic
-//! (object keys sorted, LF line endings, one trailing newline).
+//! (object keys sorted, LF line endings, one trailing newline). The one exception is [`SchemaKind::Project`]: the GUI
+//! reads that file, so its generator is there (`gui::pgp::project_schema`), and this crate includes the committed text.
 use crate::config::Profile;
 use crate::events::EngineEvent;
 use crate::manifest::ManifestRecord;
@@ -21,6 +22,8 @@ pub enum SchemaKind {
     Profile,
     Preset,
     Config,
+    /// `sdc-project.toml`, which only the GUI reads.
+    Project,
     /// One line of `--json` output of `convert` (and the plan events of `inspect`).
     Event,
     /// One line of `<output_root>/_sdc/manifest.jsonl`.
@@ -33,10 +36,11 @@ pub enum SchemaKind {
 
 impl SchemaKind {
     /// Every kind that has a schema file (everything but `All`), in publication order.
-    pub const FILES: [SchemaKind; 7] = [
+    pub const FILES: [SchemaKind; 8] = [
         SchemaKind::Profile,
         SchemaKind::Preset,
         SchemaKind::Config,
+        SchemaKind::Project,
         SchemaKind::Event,
         SchemaKind::Manifest,
         SchemaKind::DdsInfo,
@@ -50,6 +54,7 @@ impl SchemaKind {
             SchemaKind::Profile => "profile",
             SchemaKind::Preset => "preset",
             SchemaKind::Config => "config",
+            SchemaKind::Project => "project",
             SchemaKind::Event => "event",
             SchemaKind::Manifest => "manifest",
             SchemaKind::DdsInfo => "dds-info",
@@ -98,6 +103,9 @@ fn schema_value(kind: SchemaKind) -> Value {
         SchemaKind::Profile => serde_json::to_value(schemars::schema_for!(Profile)),
         SchemaKind::Preset => serde_json::to_value(preset_schema()),
         SchemaKind::Config => serde_json::to_value(schemars::schema_for!(ConfigFile)),
+        SchemaKind::Project => {
+            serde_json::from_str(include_str!("../../../schema/project.schema.json"))
+        }
         SchemaKind::Event => serde_json::to_value(schemars::schema_for!(EngineEvent)),
         SchemaKind::Manifest => serde_json::to_value(schemars::schema_for!(ManifestRecord)),
         SchemaKind::DdsInfo => serde_json::to_value(schemars::schema_for!(DdsInfo)),

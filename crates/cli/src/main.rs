@@ -39,7 +39,9 @@ mod bsa;
 mod cancel;
 mod dilate;
 mod errors;
+mod export;
 mod files;
+mod hidden;
 mod human;
 mod not_written;
 mod pack;
@@ -47,6 +49,7 @@ mod png;
 mod summary;
 mod uv;
 mod verbs;
+mod version_info;
 
 use args::*;
 use clap::Parser;
@@ -296,7 +299,10 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         }
         // `run_also` returns no `Err` for this one, so `main` can't add the object (Note PT).
         if let (true, Some((phase, error, code))) = (a.batch.json, &sum.error) {
-            errors::object(*code, &format!("{phase:?} phase failed: {error}"));
+            out!(
+                "{}",
+                errors::object(*code, &format!("{phase:?} phase failed: {error}"))
+            );
         }
         return Ok(sum.exit_code_of(&all));
     }
@@ -346,6 +352,7 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
 fn run(cli: Cli) -> Result<i32, EngineError> {
     match cli.cmd {
         Command::Convert(a) => convert(a),
+        Command::Export(a) => export::run(&a),
         Command::Inspect(a) => verbs::inspect(a),
         Command::Validate(a) => verbs::validate_files(a),
         Command::Presets(c) => verbs::presets(c),
@@ -362,7 +369,7 @@ fn run(cli: Cli) -> Result<i32, EngineError> {
 fn fail(json: bool, code: i32, message: &str) -> ExitCode {
     err!("sdc: {message}");
     if json {
-        errors::object(code, message);
+        out!("{}", errors::object(code, message));
     }
     ExitCode::from(code as u8)
 }
@@ -378,7 +385,7 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             if json {
-                errors::object(2, e.render().to_string().trim_end());
+                out!("{}", errors::object(2, e.render().to_string().trim_end()));
             }
             return ExitCode::from(2);
         }

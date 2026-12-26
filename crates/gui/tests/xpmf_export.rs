@@ -2,8 +2,6 @@
 //! rows (FC11).
 use crate::support;
 use engine::presets::AlsoTarget;
-use image::{ImageBuffer, Luma, Rgb};
-use sdc_gui::model::cs_pbr::Kind;
 use sdc_gui::model::history::{record_key, sha256_of};
 use sdc_gui::model::review::{DiskState, JsonKind};
 use sdc_gui::model::xpmf_json::prepare;
@@ -11,32 +9,11 @@ use sdc_gui::model::AppModel;
 use serde_json::{json, Value as Json};
 use std::path::{Path, PathBuf};
 use support::idle_long;
+use support::projects::xpmf::opened_pbr_dir_with;
+pub(crate) use support::projects::xpmf::{opened, opened_pbr_dir, set_block, PBR_ID};
 
 const ID: &str = "landscape/rock01";
 const FILE: &str = "SKSE/Plugins/XPMF/tessalith_rock01.json";
-
-/// As `xpmf_json.rs`: `support::pbr_opened` (rock01 auto PBR Landscape on CS) with a `_noise` and a `_detail` and a
-/// `cs_mato` block `[MatoA, MatoB]`; no `[sets.xpmf]` block yet.
-pub(crate) fn opened(dir: &Path) -> AppModel {
-    let r = dir.join("textures/landscape");
-    std::fs::create_dir_all(&r).unwrap();
-    ImageBuffer::from_fn(64, 64, |x, y| Luma([((x + y) * 2) as u8]))
-        .save(r.join("rock01_noise.png"))
-        .unwrap();
-    ImageBuffer::from_pixel(64, 64, Rgb([128u8, 128, 255]))
-        .save(r.join("rock01_detail.png"))
-        .unwrap();
-    let mut m = support::pbr_opened(dir);
-    m.add_cs_block(ID, Kind::Mato);
-    m.set_cs_edids(ID, Kind::Mato, &["MatoA".into(), "MatoB".into()]);
-    idle_long(&mut m);
-    m
-}
-
-pub(crate) fn set_block(m: &mut AppModel, b: Option<Json>) {
-    let b = b.map(|v| v.as_object().unwrap().clone());
-    m.sets_doc.as_mut().unwrap().set_xpmf(ID, b);
-}
 
 fn export(m: &mut AppModel) {
     idle_long(m);
@@ -174,62 +151,6 @@ fn an_orphaned_profile_is_left_in_place_with_a_note() {
         "{}",
         notes(&m)
     );
-}
-
-/// As `opened`, but the set lives under `textures/pbr/landscape/`, so the Vanilla folder's paths differ from the PBR
-/// folder's (TA12): set `pbr/landscape/rock01`, shader PBR Landscape, with a `cs_mato` block.
-pub(crate) const PBR_ID: &str = "pbr/landscape/rock01";
-
-pub(crate) fn opened_pbr_dir(dir: &Path) -> AppModel {
-    opened_pbr_dir_with(dir, |_| {})
-}
-
-/// `opened_pbr_dir` with `extra(<the set's folder>)` run before the folder is opened.
-fn opened_pbr_dir_with(dir: &Path, extra: impl FnOnce(&Path)) -> AppModel {
-    use engine::config::{GreenConvention, Subtype};
-    use sdc_gui::model::Answer;
-    let r = dir.join("textures/pbr/landscape");
-    std::fs::create_dir_all(&r).unwrap();
-    ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 90u8]))
-        .save(r.join("rock01.png"))
-        .unwrap();
-    ImageBuffer::from_pixel(64, 64, Rgb([128u8, 128, 255]))
-        .save(r.join("rock01_normal.png"))
-        .unwrap();
-    ImageBuffer::from_fn(64, 64, |x, y| Luma([((x + y) * 2) as u8]))
-        .save(r.join("rock01_noise.png"))
-        .unwrap();
-    ImageBuffer::from_pixel(64, 64, Rgb([128u8, 128, 255]))
-        .save(r.join("rock01_detail.png"))
-        .unwrap();
-    extra(&r);
-    let settings = sdc_gui::settings::GuiSettings {
-        export_folder: Some(dir.join("export")),
-        ..Default::default()
-    };
-    let mut m = AppModel::new(settings, None, support::session());
-    m.accept = engine::policy::AcceptSuggestions::None;
-    m.open_folder(dir.join("textures"));
-    idle_long(&mut m);
-    support::choose_export(&mut m, dir.join("export"));
-    m.decide(
-        "pbr/landscape/rock01.png",
-        Answer::Subtype(Subtype::PbrAlbedo),
-    );
-    m.decide(
-        "pbr/landscape/rock01_normal.png",
-        Answer::Subtype(Subtype::PbrNormal),
-    );
-    m.decide(
-        "pbr/landscape/rock01_normal.png",
-        Answer::Green(GreenConvention::Directx),
-    );
-    m.set_shader(PBR_ID, Some(engine::shader::Shader::PbrLandscape));
-    idle_long(&mut m);
-    m.add_cs_block(PBR_ID, Kind::Mato);
-    m.set_cs_edids(PBR_ID, Kind::Mato, &["MatoA".into(), "MatoB".into()]);
-    idle_long(&mut m);
-    m
 }
 
 fn read_doc(p: &Path) -> Json {

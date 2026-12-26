@@ -1418,3 +1418,28 @@ fn the_question_for_both_files_answers_for_both() {
         assert_eq!(docs_text(&root) != before, written, "{button}");
     }
 }
+
+/// **Don't save** drops restored crash edits too, so the close is not asked about again. Catches a reload that brings
+/// them back.
+#[test]
+fn dont_save_does_not_restore_crash_edits_again() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let toml = root.join("sdc.toml");
+    std::fs::write(&toml, "target = \"vanilla\"\n").unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+    let f = std::fs::File::options().write(true).open(&toml).unwrap();
+    f.set_modified(old).unwrap();
+    drop(f);
+    sdc_gui::crash_log::write_recovery_one(&toml, "target = \"cs\"\n").unwrap();
+    let mut m = AppModel::new(Default::default(), None, session());
+    m.open_folder(root);
+    support::idle(&mut m);
+    assert!(m.unsaved(), "premise: the crash edits are restored");
+    m.dialog = Some(Dialog::CloseUnsaved);
+    let mut h = harness(m);
+    h.run_steps(2);
+    h.get_by_label("Don't save").click();
+    h.run_steps(3);
+    assert!(h.state_mut().request_close(), "nothing left to ask about");
+}

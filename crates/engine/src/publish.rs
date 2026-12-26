@@ -52,6 +52,7 @@ pub enum Observation {
 
 /// Read and hash `path` once. A missing file (or folder on its way) is `Absent`; any other error is `Unreadable`.
 pub fn observe(path: &Path) -> Observation {
+    reading(path);
     match File::open(path).and_then(hash_reader) {
         Ok(sha256) => Observation::Present { sha256 },
         Err(e) if e.kind() == io::ErrorKind::NotFound => Observation::Absent,
@@ -95,7 +96,7 @@ pub struct Claim<'a> {
 }
 
 /// Why a file was not written.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NotWrittenReason {
     Unrecorded,
     Changed,
@@ -138,7 +139,7 @@ impl fmt::Display for NotWrittenReason {
 /// A file Tessalith would have written but did not. `disk_sha256` is the hash seen there, when it could be read.
 /// `staged_left` is Tessalith's own temporary file for it, left in place because the drive gives only the 64-bit
 /// fallback file id, which never authorizes a delete (review r2 item 2); the text names it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NotWritten {
     pub path: PathBuf,
     pub reason: NotWrittenReason,
@@ -454,7 +455,11 @@ fn at_destination(path: &Path, e: io::Error) -> io::Error {
 
 /// Why an existing file whose bytes hash to `disk` is not ours under `claim`, or `Ok` when it is. `Ok(Some(stamp))`
 /// when the legacy stamp alone vouched for it: the final re-check then asks it of the file it holds (review T3).
-fn judge(path: &Path, disk: &str, claim: &Claim) -> Result<Option<SourceStamp>, NotWrittenReason> {
+pub fn judge(
+    path: &Path,
+    disk: &str,
+    claim: &Claim,
+) -> Result<Option<SourceStamp>, NotWrittenReason> {
     // An approval alone decides: a record, a stamp or a shape cannot rescue a file approved under another hash.
     if let Some(approved) = claim.approved_sha256 {
         return if approved == disk {
@@ -1640,6 +1645,7 @@ enum Kind {
     WalkFolder,
     DonorRead,
     Hash,
+    Read,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -1759,6 +1765,18 @@ pub fn on_hash(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
 /// The `on_hash` seam.
 pub(crate) fn hashing(path: &Path) {
     run_hook(Kind::Hash, path);
+}
+
+/// Run `f` each time `observe` reads the output at `path`, an Also copy reads its PBR file there, or the manifest there is
+/// read.
+#[cfg(feature = "test-hooks")]
+pub fn on_read(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
+    add_hook(Kind::Read, path, f)
+}
+
+/// The `on_read` seam.
+pub(crate) fn reading(path: &Path) {
+    run_hook(Kind::Read, path);
 }
 
 /// Run `f` in an Also export once its copies are chosen and before the first is made; keyed by the Vanilla output root.

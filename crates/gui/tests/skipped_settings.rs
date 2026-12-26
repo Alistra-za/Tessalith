@@ -1048,6 +1048,13 @@ fn a_format_is_not_cleaned_up_beside_unusable_text() {
         assert_eq!(!text_of(&m).contains("bc7"), cleaned, "{}", text_of(&m));
         assert!(text_of(&m).contains(bad));
     }
+    // The text that can't be used is under the texture's other name.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    let split = "[defaults]\nformat = \"bc7\"\n\n[files.\"g/a\"]\nformat = \"bc77\" # mine\n\n[files.\"g/a.png\"]\nsubtype = \"pbr_albedo\"\ncolor.tag = \"unorm\"\n";
+    project_text(&mut m, d.path(), split);
+    // The type of the set's normal is recorded behind it.
+    assert!(text_of(&m).starts_with(split), "{}", text_of(&m));
 }
 
 /// An automatic type written once the user removed the text must not go into, or be listed for, the Undo state that
