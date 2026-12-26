@@ -11,7 +11,7 @@ use sdc_gui::model::AppModel;
 use sdc_gui::settings::{GuiSettings, MeshesSettings};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use support::*;
 
@@ -20,6 +20,7 @@ struct Fake {
     answers: Mutex<Receiver<Option<PathBuf>>>,
     /// The `start` of every spec the dialog was asked with.
     starts: Mutex<Vec<Option<PathBuf>>>,
+    opened: Condvar,
 }
 
 fn fake() -> (Arc<Fake>, Sender<Option<PathBuf>>) {
@@ -28,6 +29,7 @@ fn fake() -> (Arc<Fake>, Sender<Option<PathBuf>>) {
         Arc::new(Fake {
             answers: Mutex::new(rx),
             starts: Mutex::new(vec![]),
+            opened: Condvar::new(),
         }),
         tx,
     )
@@ -36,6 +38,7 @@ fn fake() -> (Arc<Fake>, Sender<Option<PathBuf>>) {
 impl PickerBackend for Fake {
     fn pick(&self, spec: &PickerSpec) -> Option<PathBuf> {
         self.starts.lock().unwrap().push(spec.start.clone());
+        self.opened.notify_all();
         self.answers
             .lock()
             .unwrap()
@@ -52,11 +55,9 @@ impl PickerBackend for Fake {
 
 /// Waits until the fake dialog is up: the look for its start folder is over.
 fn wait_dialog(f: &Fake) {
-    let end = Instant::now() + Duration::from_secs(10);
-    while f.starts.lock().unwrap().is_empty() {
-        assert!(Instant::now() < end, "the dialog never opened");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let (starts, limit) = (f.starts.lock().unwrap(), Duration::from_secs(30));
+    let waited = f.opened.wait_timeout_while(starts, limit, |s| s.is_empty());
+    assert!(!waited.unwrap().1.timed_out(), "the dialog never opened");
 }
 
 fn wait_closed(p: &Picker) {

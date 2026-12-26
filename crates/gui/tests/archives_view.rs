@@ -3,7 +3,7 @@
 #[path = "../../vfs/tests/common/mod.rs"]
 mod bsa_fixture;
 
-use crate::support::{click_with_key, wait_dialog_open};
+use crate::support::click_with_key;
 use bsa_fixture::{build, compressible, noise, Rec};
 use eframe::egui::{self, accesskit::Role, Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -1945,13 +1945,14 @@ use sdc_gui::model::picker::{PickerBackend, PickerSpec, BUSY_HOVER};
 use sdc_gui::ui::archives::{CLOSE_QUESTION, STOPPING_HOVER};
 use sdc_gui::ui::archives::{DEST_NAME, OPEN_WHEN_DONE};
 use std::collections::{BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use vfs::archive::{ExtractReport, Scope};
 
 /// A folder dialog: it records its title, waits for the test's gate when it has one, then answers the next queued
 /// path (a cancel once the queue is empty). While it waits the shared picker is busy, so a request shows at once.
 struct Dialogs {
     asked: Mutex<Vec<String>>,
+    opened: Condvar,
     answers: Mutex<VecDeque<Option<PathBuf>>>,
     gate: Option<Mutex<std::sync::mpsc::Receiver<()>>>,
 }
@@ -1960,6 +1961,7 @@ impl PickerBackend for Dialogs {
     fn pick(&self, spec: &PickerSpec) -> Option<PathBuf> {
         let title = spec.title.unwrap_or_default().to_string();
         self.asked.lock().unwrap().push(title);
+        self.opened.notify_all();
         if let Some(g) = &self.gate {
             let _ = g.lock().unwrap().recv();
         }
@@ -1974,6 +1976,7 @@ fn install(
 ) -> Arc<Dialogs> {
     let d = Arc::new(Dialogs {
         asked: Mutex::new(Vec::new()),
+        opened: Condvar::new(),
         answers: Mutex::new(answers.into()),
         gate: gate.map(Mutex::new),
     });
@@ -1990,6 +1993,13 @@ fn dialogs(m: &ArchivesModel, answers: Vec<Option<PathBuf>>) -> Arc<Dialogs> {
 fn gated_dialogs(m: &ArchivesModel, answers: Vec<Option<PathBuf>>) -> (Arc<Dialogs>, Sender<()>) {
     let (gate, rx) = channel();
     (install(m, answers, Some(rx)), gate)
+}
+
+/// Waits until the first dialog is up: the look for its start folder is over.
+fn wait_dialog(d: &Dialogs) {
+    let (asked, limit) = (d.asked.lock().unwrap(), Duration::from_secs(30));
+    let waited = d.opened.wait_timeout_while(asked, limit, |a| a.is_empty());
+    assert!(!waited.unwrap().1.timed_out(), "the dialog never opened");
 }
 
 fn asked(d: &Dialogs) -> Vec<String> {
@@ -2251,10 +2261,10 @@ fn the_extract_button_says_why_it_is_off() {
     let mut h = open_done(five(&fx));
     assert_eq!(off(&h, "Extract all 5 files"), None);
     // A file dialog is open.
-    let (_d, gate) = gated_dialogs(h.state(), vec![]);
+    let (d, gate) = gated_dialogs(h.state(), vec![]);
     let ctx = h.ctx.clone();
     assert!(h.state().pick_extract_folder(&ctx));
-    wait_dialog_open(&h.state().picker);
+    wait_dialog(&d);
     h.run();
     assert_eq!(off(&h, "Extract all 5 files").as_deref(), Some(BUSY_HOVER));
     drop(gate);
@@ -3454,10 +3464,10 @@ fn create_says_why_it_is_off() {
     assert_eq!(off(&h, CREATE_BUTTON).as_deref(), Some("the name is empty"));
     retype(&mut h, Role::TextInput, "Name", &["MyMod"]);
     // A file dialog is open.
-    let (_d, gate) = gated_dialogs(h.state(), vec![]);
+    let (d, gate) = gated_dialogs(h.state(), vec![]);
     let ctx = h.ctx.clone();
     assert!(h.state_mut().pick_create_dest(&ctx));
-    wait_dialog_open(&h.state().picker);
+    wait_dialog(&d);
     h.run();
     assert_eq!(off(&h, CREATE_BUTTON).as_deref(), Some(BUSY_HOVER));
     drop(gate);

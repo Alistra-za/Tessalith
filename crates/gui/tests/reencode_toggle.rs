@@ -275,7 +275,12 @@ fn bulk_reencode_takes_one_of_two_dds_files_with_one_output() {
     );
     h.get_by_label("Re-encode 1 DDS file").click();
     idle(&mut h);
-    assert_eq!(toml(h.state()).matches("reencode = true").count(), 1);
+    let t = toml(h.state());
+    assert_eq!(t.matches("reencode = true").count(), 1);
+    assert!(
+        t.contains("[files.\"iron.dds\"]\nreencode = true"),
+        "the first one: {t}"
+    );
     assert!(
         !problems(h.state())
             .iter()

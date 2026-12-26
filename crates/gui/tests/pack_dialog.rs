@@ -373,10 +373,14 @@ fn a_click_with_a_key_in_the_same_frame_starts_pack() {
 fn off_buttons_give_their_reason() {
     use sdc_gui::model::picker::{PickerBackend, PickerSpec, BUSY_HOVER};
     use std::sync::Mutex;
-    struct Blocked(Mutex<std::sync::mpsc::Receiver<()>>);
+    struct Blocked(
+        std::sync::mpsc::Sender<()>,
+        Mutex<std::sync::mpsc::Receiver<()>>,
+    );
     impl PickerBackend for Blocked {
         fn pick(&self, _: &PickerSpec) -> Option<PathBuf> {
-            let _ = self.0.lock().unwrap().recv();
+            let _ = self.0.send(());
+            let _ = self.1.lock().unwrap().recv();
             None
         }
     }
@@ -384,12 +388,15 @@ fn off_buttons_give_their_reason() {
     let input = twelve(d.path());
     let mut h = harness(ready(&input, &d.path().join("out")));
     let (release, wait) = channel();
+    let (open, opened) = channel();
     h.state()
         .picker
-        .set_backend(std::sync::Arc::new(Blocked(Mutex::new(wait))));
+        .set_backend(std::sync::Arc::new(Blocked(open, Mutex::new(wait))));
     h.get_by_label("Choose the folder to pack").click();
     h.run();
-    support::wait_dialog_open(&h.state().picker);
+    opened
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the dialog opens");
     h.run();
     for b in ["Choose the folder to pack", "Choose the destination folder"] {
         assert!(disabled(&h, b), "{b}");
