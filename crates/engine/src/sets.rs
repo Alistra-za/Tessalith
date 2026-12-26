@@ -284,7 +284,7 @@ fn stays_under(rel: &Path) -> bool {
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
-/// Give each file named by an `OutputKey::File` the output `output_root/<path>`. Keys that match no file are
+/// Give each file named by an `OutputKey::File` (`one_file`) the output `output_root/<path>`. Keys that match no file are
 /// ignored (the GUI computes them from the previous plan; a vanished file is reported by its set edit, if any), and
 /// so are paths that would leave the output root (absolute, or with `..`).
 pub fn apply_output_paths(
@@ -299,10 +299,21 @@ pub fn apply_output_paths(
     let index = KeyIndex::new(root, files);
     for (k, rel) in paths.iter().filter(|(_, rel)| stays_under(rel)) {
         let OutputKey::File(key) = k else { continue };
-        for &i in index.hits(key) {
+        for &i in one_file(root, files, index.hits(key), key) {
             files[i].output = output_root.join(rel);
         }
     }
+}
+
+/// The file of `hits` whose project-relative path is `key`, else all of them. A key also names a file whose name without
+/// its last extension it is (`wall_n.png` and `wall_n.png.tga`): one output path for both would make them duplicates.
+fn one_file<'a>(root: &Path, files: &[InputFile], hits: &'a [usize], key: &str) -> &'a [usize] {
+    let named = |i: &&usize| {
+        let rel = crate::overrides::project_rel(root, &files[**i]);
+        rel.is_some_and(|r| r.to_lowercase() == key.to_lowercase())
+    };
+    let exact = hits.iter().filter(|_| hits.len() > 1).find(named);
+    exact.map_or(hits, std::slice::from_ref)
 }
 
 /// The packed-output paths by (set key, recipe suffix), absolute, for `plan_packing`: set keys under `output_root`,

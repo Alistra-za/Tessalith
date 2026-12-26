@@ -326,6 +326,36 @@ fn two_files_given_one_output_path_are_duplicates() {
     assert_eq!(dup.len(), 2, "{:?}", p.skipped);
 }
 
+/// A `[files]` key also names a file whose name without its last extension it is. An output path is for one file, so the
+/// other keeps its own output: at one path both would be skipped as duplicates.
+#[test]
+fn an_output_path_is_for_the_file_of_that_exact_name() {
+    let d = fixture();
+    rgb(
+        &d.path().join("in"),
+        "landscape/rock01_n.png.png",
+        [128, 128, 255],
+    );
+    let mut r = req(&d);
+    let to = |key: &str| {
+        let to = PathBuf::from("textures/pbr/landscape/rock01_n.dds");
+        BTreeMap::from([(OutputKey::File(key.into()), to)])
+    };
+    r.output_paths = to("landscape/Rock01_n.png");
+    let (p, _) = plan_events(r.clone());
+    let o = outputs(&p);
+    for tail in [
+        "out/textures/pbr/landscape/rock01_n.dds",
+        "out/landscape/rock01_n.png.dds",
+    ] {
+        assert!(o.iter().any(|x| x.ends_with(tail)), "{tail}: {o:?}");
+    }
+    r.output_paths = to("landscape/rock02_n");
+    let (p, _) = plan_events(r);
+    let o = outputs(&p);
+    assert!(!o.iter().any(|x| x.ends_with("/rock02_n.dds")), "{o:?}");
+}
+
 /// Audit 2026-10-14 finding 4: a packed output path equal to another job's output is a duplicate, not two jobs
 /// racing for one file.
 #[test]

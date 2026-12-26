@@ -115,6 +115,7 @@
 - A PBR set without a diffuse writes its files into `textures\pbr\`, like every other PBR set, and its PGPatcher entry names them there. The first export copies a file to the new place when it is up to date and its record from the last export matches it. It encodes the others again: changed ones, and those last exported with 3.2.0 or earlier. The old files stay. Meshes you edited by hand to the old paths keep using the old files. To keep such a set where it was, use **Rename > Outputs** with *Whole path*, which works on these sets too.
 - Fixed: in a project opened on a folder inside `textures`, files that a **Rename > Outputs** path sends to another folder beside it were written once and then listed under **Not written** at every later export.
 - A slot path that names a file nobody has stops the export until you answer. PGPatcher leaves out a whole shape when one of its textures is missing. The row in Problems and Review says which scan knows no such file, also one from an earlier session, and offers **Use {path}** and **Mark as intended**. Tessalith also looks in your mod folders for a file added since that scan. With no scan it only warns.
+- Fixed: with `wall_n.png` in a PBR set and a `wall_n.png.tga` beside it, neither file was written, because both got the PBR set's path. Each now has its own.
 
 ## 3.6.0
 
