@@ -4,6 +4,9 @@
 
 - The 3D view draws particles: flames, smoke, sparks. They stand still until you press **Play** under the 3D view of the NIF editor. Ribbon-like trails are not drawn.
 - The 3D view draws shapes with an effect shader: smoke, haze, glow and flame, standing still. Turn them off with **Effects** in **View ▾**; that hides particles too.
+- Fixed: in the 3D view the parts of some clothes and armour stood apart, for example a hood above its mask or shoes above the ankles. They now stand together, as in game.
+- The 3D view no longer shows shapes that the mesh file hides (the *Hidden* flag), as in game. A note names them.
+- Fixed: the mesh editor warned "Start is after stop" about every mesh with clips.
 - The 3D view no longer shows heat haze as a solid card, for example over a campfire. In game it only bends what is behind it.
 - The 3D view shows Community Shaders' Subsurface Scattering on skin.
 - The 3D view uses the shaders of Community Shaders 2.1.3 (it was 1.9.0). Metal looks shinier, and a PBR snow or ash layer looks darker and is PBR on ordinary meshes too, as in the game with that version. Glass, cobwebs and other blended meshes without a skeleton no longer get the fabric look that Community Shaders gives clothes. The mesh editor names two more PBR flags, **Thin surface** and **Foliage**.
