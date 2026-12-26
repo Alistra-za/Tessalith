@@ -1390,3 +1390,25 @@ fn a_template_keeps_the_unknown_glint_members_and_comments() {
         assert_eq!(rest(&now), after);
     }
 }
+
+/// Catches a top-level list that is taken out of a table named `""` instead.
+#[test]
+fn a_table_without_a_name_keeps_what_it_holds() {
+    let theirs = "\"\" = { sets = [\"keep\"], groups = [\"keep\"], pgp_sections = [\"keep\"] }\n";
+    let (_d, mut s) = doc(Some(&format!(
+        "{theirs}sets = []\ngroups = []\npgp_sections = []\n"
+    )));
+    s.create_set("a/x");
+    s.move_to_group(
+        &["a/x".into()],
+        &sdc_gui::model::set_groups::GroupTarget::New("G".into()),
+    );
+    s.add_section(&[("smooth_angle".to_string(), json!(60.0))].into());
+    let now = s.text();
+    assert!(now.contains(theirs.trim_end()), "{now}");
+    assert_eq!(s.entries().len(), 1, "{now}");
+    assert_eq!((s.groups().len(), s.sections().len()), (1, 1), "{now}");
+    let file = s.path().parent().unwrap().to_path_buf();
+    s.save(false).unwrap();
+    assert!(!SetsDoc::open(&file).read_only());
+}

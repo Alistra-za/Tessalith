@@ -170,7 +170,9 @@ fn take_out(doc: &mut toml_edit::DocumentMut, up: &str, key: &str) {
         }
         doc.get_mut(up)?.as_table_like_mut()
     }
-    let inline = doc.get_mut(up).and_then(Item::as_inline_table_mut);
+    // A table can have the name `""` too.
+    let inline = doc.get_mut(up).filter(|_| !up.is_empty());
+    let inline = inline.and_then(Item::as_inline_table_mut);
     if let Some(t) = inline {
         remove_key(t, key);
         return;
