@@ -1264,6 +1264,58 @@ mod tests {
         );
     }
 
+    /// Note RL, with the texts as the program gives them: the set is named in front, for the text's own path has other
+    /// slashes. Catches a fix that goes with the accepted question, and a note that is taken for one a list has.
+    #[test]
+    fn a_slot_path_question_and_the_note_without_a_scan() {
+        const SKIPS: &str = "PGPatcher skips a mesh when one texture is missing. This project writes steel_rmaos.dds at \
+             textures\\pbr\\armor\\steel_rmaos.dds.";
+        const SET: &str = "textures/armor/steel";
+        let text = format!(
+            r"Slot 8: no file at textures\armor\steel_rmaos.dds. The scan of 2026-12-20 knows none, and {SKIPS}"
+        );
+        let fix = r#"In sdc-project.toml, in the [[sets]] table with id = "textures/armor/steel" (add it if there is none), set slot8 = "textures\\pbr\\armor\\steel_rmaos.dds"; or, when the path is right, add { code = "SLOT-PATH-MISSING", subject = "set:textures/armor/steel", sentence = "slot 8: textures\\armor\\steel_rmaos.dds" } to the list intended in [project]; or pass --accept-questions, which keeps the entry as it is"#;
+        let why =
+            "Nothing was exported: questions are open. Answer them, or pass --accept-questions";
+        let open = ExportResult {
+            exit_code: 1,
+            message: Some(why.into()),
+            questions: vec![block(SET, &text, fix)],
+            ..ran(RunTotals::None)
+        };
+        let scan = "Mesh scan: database from 2026-12-20T10:00:00Z\n";
+        let row = format!("  {SET}: {text}\n");
+        let fix = format!("    Fix: {fix}\n");
+        let want = format!("sdc: {why}\n\nQuestions (1):\n{row}{fix}\n{scan}");
+        assert_eq!(said(&[], &[], &open), want);
+
+        let accepted = ExportResult {
+            exit_code: 0,
+            message: None,
+            run: plain(nine()),
+            ..open
+        };
+        let t = said(&["--accept-questions"], &events(), &accepted);
+        let list = format!("Questions accepted (1):\n{row}\n");
+        assert_eq!(t, format!("{list}{FIRST}{DONE_9}\n{LAST}"));
+        let t = said(&["--accept-questions", "--verbose"], &[], &accepted);
+        let list = format!("Questions accepted (1):\n{row}{fix}\n");
+        assert!(t.starts_with(&list), "{t}");
+
+        let note = format!(
+            r"{SET}: Slot 8 names textures\armor\steel_rmaos.dds, which wasn't checked against the other mods. {SKIPS}"
+        );
+        let r = ExportResult {
+            notes: vec![note.clone()],
+            scan: ScanState::None,
+            ..ran(plain(nine()))
+        };
+        for flags in [&[][..], &["--verbose"]] {
+            let t = said(flags, &events(), &r);
+            assert!(t.contains(&format!("Notes (1):\n  {note}\n\n")), "{t}");
+        }
+    }
+
     #[test]
     fn kept_files_name_the_flag() {
         let kept = not_written::existing(Path::new(r"X:\out\a.dds"));
