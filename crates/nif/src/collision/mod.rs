@@ -53,6 +53,7 @@ pub struct Body {
 /// read than its triangles tell counts as more of them.
 const MOST_SHAPES: usize = 100_000;
 const MOST_TRIANGLES: usize = 4_000_000;
+const PAST: &str = "shapes past the limit of one file";
 /// Of one hull.
 const MOST_PLANES: usize = 1024;
 /// Vanilla has four: a list, a transform, a MOPP and its mesh.
@@ -119,7 +120,23 @@ pub fn read(h: &Header, b: &[u8]) -> Vec<Body> {
         triangles: 0,
     };
     let objects = (0..h.sizes.len()).filter(|i| is_a(h.kind(*i), "bhkNiCollisionObject"));
-    objects.filter_map(|i| r.body(i)).collect()
+    objects.filter_map(|i| r.object(i)).collect()
+}
+
+/// Of all that [`read`] looks at: what it gives is the same while this is.
+pub fn stamp(h: &Header, b: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut s = DefaultHasher::new();
+    let r = Reader {
+        h,
+        b,
+        shapes: 0,
+        triangles: 0,
+    };
+    for i in (0..h.sizes.len()).filter(|i| h.kind(*i).starts_with(b"bhk")) {
+        (i, h.kind(i), r.raw(i).map(|d| d.0)).hash(&mut s);
+    }
+    s.finish()
 }
 
 impl<'a> Reader<'a> {
@@ -128,10 +145,23 @@ impl<'a> Reader<'a> {
         Some(Raw(self.b.get(at..at.checked_add(size as usize)?)?))
     }
 
-    fn body(&mut self, object: usize) -> Option<Body> {
+    /// None for an object that is on nothing or has no body.
+    fn object(&mut self, object: usize) -> Option<Body> {
         let o = self.raw(object)?;
         let node = u32::try_from(o.i32(0)?).ok()?;
         let body = usize::try_from(o.i32(6)?).ok()?;
+        Some(self.body(object, node, body).unwrap_or_else(|| Body {
+            object: object as u32,
+            node,
+            body: body as u32,
+            kind: Kind::Fixed,
+            layer: 0,
+            solids: vec![],
+            left_out: vec!["a body that can't be read".into()],
+        }))
+    }
+
+    fn body(&mut self, object: usize, node: u32, body: usize) -> Option<Body> {
         let d = self.raw(body)?;
         let kind = self.h.kind(body);
         let (what, place) = match kind {
@@ -172,9 +202,7 @@ impl<'a> Reader<'a> {
     fn shape(&mut self, block: i32, place: &Mat3x4, depth: usize, out: &mut Body) {
         self.shapes += 1;
         if depth > DEEPEST || self.shapes > MOST_SHAPES || self.triangles > MOST_TRIANGLES {
-            out.left_out
-                .push("shapes past the limit of one file".into());
-            return;
+            return out.left_out.push(PAST.into());
         }
         let i = usize::try_from(block).ok();
         let Some((i, d)) = i.and_then(|i| Some((i, self.raw(i)?))) else {
@@ -222,7 +250,12 @@ impl<'a> Reader<'a> {
                     .filter(|_| self.h.kind(data) == b"bhkCompressedMeshShapeData")?;
                 self.triangles += data.0.len() / 16;
                 let mut by: BTreeMap<u32, Vec<Triangle>> = BTreeMap::new();
-                for t in mesh::triangles(data.0).ok()? {
+                let most = MOST_TRIANGLES.saturating_sub(self.triangles);
+                let Some(all) = mesh::triangles(data.0, most).ok()? else {
+                    out.left_out.push(PAST.into());
+                    return Some(());
+                };
+                for t in all {
                     by.entry(t.material).or_default().push(t.corners);
                 }
                 for (material, t) in by {
@@ -253,7 +286,7 @@ impl<'a> Reader<'a> {
                 let end = 36 + 16 * n;
                 let planes = four(end + 4, d.u32(end)? as usize)?;
                 // Each is cut by all others.
-                self.triangles += planes.len().pow(2) / 2;
+                self.triangles += planes.len().pow(2) / 2 + corners.len();
                 if planes.len() > MOST_PLANES {
                     let n = planes.len();
                     out.left_out.push(format!("a hull of {n} planes"));

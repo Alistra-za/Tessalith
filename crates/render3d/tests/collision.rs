@@ -305,3 +305,26 @@ fn a_file_has_its_bodies_where_their_nodes_are() {
         assert!(!c.body.solids.is_empty());
     }
 }
+
+/// An editor parses at each step of a drag; the places of the nodes are new each time.
+#[test]
+fn an_edit_beside_the_collision_does_not_read_it_again() {
+    let b = include_bytes!("../../nif/tests/fixtures/TestNifFile_Furniture_Col_SE.nif");
+    let first = render3d::parse(b);
+    let h = nif::header::Header::parse(b).unwrap();
+    let mut moved = b.to_vec();
+    let node = first.collision[0].body.node as usize;
+    // Behind the name, the extra data, the controller and the flags.
+    let at = nif::net::read_net(&h, b, node).unwrap().end + 4;
+    let x = f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    moved[at..at + 4].copy_from_slice(&(x + 7.0).to_le_bytes());
+    let again = render3d::parse_again(&moved, &first);
+    let (old, new) = (&first.collision[0], &again.collision[0]);
+    assert!(std::sync::Arc::ptr_eq(&old.body, &new.body));
+    assert_ne!(old.world, new.world);
+    // A changed layer is read.
+    let at = h.offsets()[old.body.body as usize] + 4;
+    moved[at] ^= 1;
+    let again = render3d::parse_again(&moved, &again);
+    assert_eq!(again.collision[0].body.layer, old.body.layer ^ 1);
+}

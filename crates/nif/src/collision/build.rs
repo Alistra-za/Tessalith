@@ -332,6 +332,14 @@ impl Weight {
             depth: width / 3.0,
         }
     }
+
+    fn finite(self) -> Result<Weight, Refused> {
+        let all = [&self.tensor[..], &self.centre, &[self.mass, self.depth]];
+        match all.concat().iter().all(|v| v.is_finite()) {
+            true => Ok(self),
+            false => no("its shape is too large to have an inertia"),
+        }
+    }
 }
 
 /// The numbers of `Weight` and `Values` by their place in the block.
@@ -482,6 +490,16 @@ pub fn add(b: &[u8], p: &Plan) -> Result<Changed, Refused> {
         }
     }
     let node = place(&g, &h, b, p.node).ok_or(Refused::NoBlock(p.node))?;
+    let [x, y, z] = [0, 1, 2].map(|r| [node[r][0], node[r][1], node[r][2]]);
+    let across = [
+        x[1] * y[2] - x[2] * y[1],
+        x[2] * y[0] - x[0] * y[2],
+        x[0] * y[1] - x[1] * y[0],
+    ];
+    if dot(across, z) < 0.0 {
+        let name = lossy(&name_of(&h, b, p.node as usize));
+        return no(format!("{name} is mirrored, and a body can't be"));
+    }
     let parts = p
         .shapes
         .iter()
@@ -525,8 +543,8 @@ pub fn add(b: &[u8], p: &Plan) -> Result<Changed, Refused> {
         false => {
             let mut d = (refs.len() as u32).to_le_bytes().to_vec();
             refs.iter().for_each(|i| d.extend(i.to_le_bytes()));
-            let one = parts.iter().all(|x| x.material == parts[0].material);
-            d.extend(if one { parts[0].material } else { 0 }.to_le_bytes());
+            // Most of the game's lists have that of their first shape too.
+            d.extend(parts[0].material.to_le_bytes());
             d.extend(PROPERTY.repeat(2));
             d.extend(0u32.to_le_bytes()); // filters
             append(b"bhkListShape", d)?
@@ -563,7 +581,7 @@ pub fn add(b: &[u8], p: &Plan) -> Result<Changed, Refused> {
     };
     let (v, w) = (
         values(p.for_use),
-        Weight::of(p.for_use, p.mass, half, width, centre),
+        Weight::of(p.for_use, p.mass, half, width, centre).finite()?,
     );
     let (kind, at, turn): (&[u8], _, _) = match placed {
         true => (
@@ -783,7 +801,9 @@ pub fn change_use(b: &[u8], node: u32, u: Use, mass: Option<f32>) -> Result<Chan
                 has.left_out.join(", ")
             ))
         }
-        false => measured(&own, h.kind(old.body), has, u, mass).ok_or_else(short)?,
+        false => measured(&own, h.kind(old.body), has, u, mass)
+            .ok_or_else(short)?
+            .finite()?,
     };
     // What physics moves already keeps its own, unless a mass is asked for.
     if has.kind == Kind::Physics && u.moves() && mass.is_none() {

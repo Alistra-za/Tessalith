@@ -54,6 +54,8 @@ pub struct ParsedNif {
     pub effects: Vec<ParsedEffect>,
     /// What Havok has, drawn when it is asked for.
     pub collision: Vec<ParsedBody>,
+    /// [`nif::collision::stamp`] of what `collision` was read from.
+    pub havok: u64,
     /// The particle systems as they were simulated, for [`parse_again`].
     pub systems: Settled,
     pub skipped: Vec<(ShapeId, String)>,
@@ -115,13 +117,25 @@ pub fn parse_again(nif_bytes: &[u8], old: &ParsedNif) -> ParsedNif {
     let graph = nif::graph::read_graph(&header, nif_bytes);
     out.warnings
         .extend(graph.problems.iter().map(|p| format!("NIF: {p}")));
-    let place = |body: Body| ParsedBody {
+    let place = |body: Arc<Body>| ParsedBody {
         id: ShapeId(body.object),
         world: nif::graph::place(&graph, &header, nif_bytes, body.node).unwrap_or(IDENTITY),
-        body: Arc::new(body),
+        body,
     };
-    let bodies = nif::collision::read(&header, nif_bytes);
-    out.collision = bodies.into_iter().map(place).collect();
+    // An editor parses at each step of a drag, and some collision takes long to read.
+    out.havok = nif::collision::stamp(&header, nif_bytes);
+    out.collision = match out.havok == old.havok {
+        true => old
+            .collision
+            .iter()
+            .map(|c| c.body.clone())
+            .map(place)
+            .collect(),
+        false => {
+            let bodies = nif::collision::read(&header, nif_bytes);
+            bodies.into_iter().map(Arc::new).map(place).collect()
+        }
+    };
     use nif::shape_head::ShapeKind::{BSStripParticleSystem, NiParticleSystem};
     let drawn = |r: &nif::scan::ShapeRow| {
         r.head.kind == NiParticleSystem

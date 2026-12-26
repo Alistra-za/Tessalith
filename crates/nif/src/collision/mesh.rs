@@ -41,7 +41,8 @@ pub fn layers(data: &[u8]) -> Result<Vec<usize>, NifError> {
     Ok((0..n).map(|i| from + 8 * i + 4).collect())
 }
 
-pub fn triangles(data: &[u8]) -> Result<Vec<MeshTriangle>, String> {
+/// None when there may be more than `most`.
+pub fn triangles(data: &[u8], most: usize) -> Result<Option<Vec<MeshTriangle>>, String> {
     let mut c = Cursor::new(data, 0);
     let bits = |e: NifError| e.to_string();
     let read = |c: &mut Cursor| -> Result<_, NifError> {
@@ -69,13 +70,11 @@ pub fn triangles(data: &[u8]) -> Result<Vec<MeshTriangle>, String> {
     let places = list(&mut c, 32).map_err(bits)?.as_chunks::<32>().0;
     let corners = list(&mut c, 16).map_err(bits)?.as_chunks::<16>().0;
     let mut out = vec![];
-    for (i, t) in list(&mut c, 12)
-        .map_err(bits)?
-        .as_chunks::<12>()
-        .0
-        .iter()
-        .enumerate()
-    {
+    let big = list(&mut c, 12).map_err(bits)?.as_chunks::<12>().0;
+    if big.len() > most {
+        return Ok(None);
+    }
+    for (i, t) in big.iter().enumerate() {
         let corner =
             |k: usize| corners.get(usize::from(u16::from_le_bytes([t[2 * k], t[2 * k + 1]])));
         let all = [corner(0), corner(1), corner(2)];
@@ -97,6 +96,10 @@ pub fn triangles(data: &[u8]) -> Result<Vec<MeshTriangle>, String> {
         let indices = words(list(&mut c, 2).map_err(bits)?);
         let strips = words(list(&mut c, 2).map_err(bits)?);
         list(&mut c, 2).map_err(bits)?; // welding
+                                        // A triangle takes one index at least.
+        if out.len() + indices.len() > most {
+            return Ok(None);
+        }
         if refer != 0xFFFF {
             return Err("a chunk that stands for another".into());
         }
@@ -141,5 +144,5 @@ pub fn triangles(data: &[u8]) -> Result<Vec<MeshTriangle>, String> {
             });
         }
     }
-    Ok(out)
+    Ok(Some(out))
 }

@@ -375,7 +375,8 @@ pub fn fit(points: &[[f32; 3]], f: Fit) -> Result<Fitted, String> {
             // The straight part reaches as far as the round end leaves a point outside.
             let reach =
                 |p: P| (p[a] - middle[a]).abs() - (r * r - from_line(p).powi(2)).max(0.0).sqrt();
-            let long = farthest(&reach);
+            // The shortest of the game's: without a length it would have no direction.
+            let long = farthest(&reach).max(0.005 / f64::from(super::UNIT));
             let end = |s: f64| {
                 let mut e = middle;
                 e[a] += s * long;
@@ -717,5 +718,23 @@ mod tests {
         assert!(surface(&cube([1.0; 3]), &sides[..3], 0.1).is_empty());
         assert!(surface(&[[f32::NAN; 3]; 8], &sides, 0.1).is_empty());
         assert!(surface(&[], &sides, 0.1).is_empty());
+    }
+
+    /// Without a length it would have no direction.
+    #[test]
+    fn a_capsule_around_a_ball_has_a_straight_part() {
+        let ball = |i: usize| {
+            let z = 1.0 - 2.0 * (i as f32 + 0.5) / 500.0;
+            let (s, c) = (2.4 * i as f32).sin_cos();
+            let r = (1.0 - z * z).sqrt();
+            [r * c, r * s, z]
+        };
+        let points: Vec<_> = (0..500).map(ball).collect();
+        let f = fit(&points, Fit::Capsule).unwrap();
+        let Shape::Capsule { a, b, .. } = f.shape else {
+            panic!("{f:?}")
+        };
+        let long = (0..3).map(|i| (a[i] - b[i]).abs()).sum::<f32>();
+        assert!(long * crate::collision::UNIT >= 0.0099, "{long}");
     }
 }

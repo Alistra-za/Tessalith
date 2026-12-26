@@ -231,8 +231,13 @@ fn made(b: &[u8], a: &Asked) -> Result<Changed, Refused> {
     }
     // More than five stop before anything is measured.
     if wanted.len() <= 5 {
-        for (shape, _) in &a.materials {
-            let shape = find(shape)?;
+        let mut seen = BTreeSet::new();
+        for (text, _) in &a.materials {
+            let shape = find(text)?;
+            // By its name and by its number.
+            if !seen.insert(shape) {
+                return no(format!("{}: two materials for the same shape", label(text)));
+            }
             if !wanted.iter().any(|w| w.1 == shape) {
                 return no(format!(
                     "{}: a material for a shape that isn't made",
