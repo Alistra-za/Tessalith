@@ -10,7 +10,6 @@ use super::{cached, AppModel};
 use crate::sets_doc::slot_path_mark;
 use crate::settings::MeshesSettings;
 use engine::manifest::Manifest;
-use engine::publish::path_key;
 use modscan::store::Store;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -242,7 +241,8 @@ enum Found {
 struct Places {
     /// The scan database, unless a scan is writing it.
     scan: Option<(PathBuf, Stamp)>,
-    roots: [PathBuf; 2],
+    /// The output folders: one without an Also export, else two.
+    roots: Vec<PathBuf>,
     /// The plan's folder between an output folder and the exports' record.
     prefix: PathBuf,
     mo2: MeshesSettings,
@@ -253,7 +253,7 @@ impl Places {
         let scan = m.scan_db.clone().filter(|_| !m.scan_store_unsettled);
         Places {
             scan: scan.map(|db| (db, m.scan_stamp)),
-            roots: output_roots(m),
+            roots: once_each(output_roots(m)),
             prefix: m.plan_prefix(),
             mo2: m.settings.meshes.clone(),
         }
@@ -401,25 +401,24 @@ impl AppModel {
 impl Places {
     fn look(&self, wanted: &Wanted) -> Answer {
         let mods = recorded_folders(&self.prefix, &self.roots);
-        let others = self.others();
-        let sure = mods.is_ok() && others.is_ok();
-        let (mods, others) = (mods.unwrap_or_default(), others.unwrap_or_default());
+        let (others, complete) = self.others();
+        let complete = complete && mods.is_ok();
+        let mods = mods.unwrap_or_default();
         let found = wanted.iter().map(|(norm, folder)| {
             let export = export_files(&self.roots, &mods, norm);
-            let own: HashSet<String> = export.iter().map(|p| path_key(p)).collect();
             let theirs = folder.iter().chain(&others).map(|f| f.join(norm));
-            let mut theirs = theirs.filter(|p| !own.contains(&path_key(p)));
-            let mut sure = sure;
+            let theirs = once_each(theirs.filter(|p| !export.contains(p)));
+            let mut complete = complete;
             let mut there = |p: PathBuf| {
                 let found = file_at(&p);
-                sure &= found.is_some();
+                complete &= found.is_some();
                 found == Some(true)
             };
-            let what = if theirs.any(&mut there) {
+            let what = if theirs.into_iter().any(&mut there) {
                 Found::Theirs
             } else if export.into_iter().any(&mut there) {
                 Found::Ours
-            } else if sure {
+            } else if complete {
                 Found::Nothing
             } else {
                 Found::Unsure
@@ -430,24 +429,40 @@ impl Places {
     }
 
     /// The folders the game may read a loose file from: those of the scan's mods, and those the MO2 instance has by now.
-    /// An error when one of the lists, or the folder that holds a mod's (a drive that isn't there), can't be read.
-    fn others(&self) -> Result<Vec<PathBuf>, ()> {
-        let mut all: Vec<PathBuf> = vec![];
+    /// And whether that is all of them: not when one of the lists, a listed mod's folder, or the folder above one (a
+    /// drive that isn't there) can't be read. A file in one of the others counts all the same.
+    fn others(&self) -> (Vec<PathBuf>, bool) {
+        let (mut all, mut complete) = (vec![], true);
         if let Some((db, _)) = self.scan.as_ref().filter(|(db, _)| db.is_file()) {
             let scanned = Store::open_read_only(db).and_then(|s| s.enabled_scan_roots());
-            all.extend(scanned.map_err(drop)?.into_iter().map(|(_, r)| r.into()));
+            complete &= scanned.is_ok();
+            let scanned = scanned.unwrap_or_default().into_iter();
+            all.extend(scanned.map(|(_, r)| PathBuf::from(r)));
         }
         if let Some(root) = &self.mo2.instance {
             let mo2 = modscan::mo2::Instance::load(root, self.mo2.profile.as_deref());
-            let now = mo2.and_then(|i| modscan::mo2::loose_origins(&i));
-            all.extend(now.map_err(drop)?.0.into_iter().map(|o| o.root));
+            let now = mo2.and_then(|i| Ok((modscan::mo2::loose_origins(&i)?, i)));
+            complete &= now.is_ok();
+            if let Ok(((origins, missing), inst)) = now {
+                all.extend(origins.into_iter().map(|o| o.root));
+                // A folder it could not ask about is among those it calls missing.
+                let known = |name: &String| file_at(&inst.mods.join(name)).is_some();
+                complete &= missing.iter().all(known);
+            }
         }
-        let mut seen = HashSet::new();
-        all.retain(|f| seen.insert(path_key(f)));
+        let all = once_each(all);
         let above: BTreeSet<&Path> = all.iter().filter_map(|f| f.parent()).collect();
-        let known = above.iter().all(|f| f.is_dir());
-        known.then_some(all).ok_or(())
+        complete &= above.iter().all(|f| f.is_dir());
+        (all, complete)
     }
+}
+
+/// `paths` without repeats. Two are one only when spelled alike: a folder may keep names apart that `publish::path_key`
+/// joins, and a file in the second would be missed.
+fn once_each(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    let new = |p: &PathBuf| seen.insert(p.clone());
+    paths.into_iter().filter(new).collect()
 }
 
 /// Whether a file is at `path`; `None` when the system can't say, which proves nothing.
@@ -463,16 +478,16 @@ fn file_at(path: &Path) -> Option<bool> {
 
 /// Where the export would have the file of game path `norm`: under an output folder, in it when it is itself a `textures`
 /// folder, or under one of `mods` (`mod_a\textures\…`).
-fn export_files(roots: &[PathBuf; 2], mods: &[PathBuf], norm: &str) -> Vec<PathBuf> {
+fn export_files(roots: &[PathBuf], mods: &[PathBuf], norm: &str) -> Vec<PathBuf> {
     let inner = norm.strip_prefix("textures/").unwrap_or(norm);
     let under = roots.iter().flat_map(|r| [r.join(norm), r.join(inner)]);
-    under.chain(mods.iter().map(|f| f.join(norm))).collect()
+    once_each(under.chain(mods.iter().map(|f| f.join(norm))))
 }
 
 /// The folders in `roots` that hold the `textures` folder of an exported file, by the exports' own record: a file is
 /// written under each `mod_a\textures` its source is under. `prefix` is the plan's folder between an output folder and its
 /// record.
-fn recorded_folders(prefix: &Path, roots: &[PathBuf; 2]) -> std::io::Result<Vec<PathBuf>> {
+fn recorded_folders(prefix: &Path, roots: &[PathBuf]) -> std::io::Result<Vec<PathBuf>> {
     let mut found = BTreeSet::new();
     for root in roots {
         let written = Manifest::at(&root.join(prefix)).read()?;
@@ -486,4 +501,45 @@ fn recorded_folders(prefix: &Path, roots: &[PathBuf; 2]) -> std::io::Result<Vec<
         }
     }
     Ok(found.into_iter().collect())
+}
+
+#[cfg(all(test, feature = "test-hooks"))]
+mod tests {
+    use super::super::{hot_calls, Hot};
+    use super::*;
+
+    /// One mod folder that the scan and MO2 both name, and no Also export, so the output folder comes twice: each place
+    /// is asked once. Those are the mod, the game's folder, MO2's `overwrite`, and two in the output folder.
+    #[test]
+    fn a_look_asks_for_a_file_once_in_each_place() {
+        let d = tempfile::tempdir().unwrap();
+        let inst = d.path().join("mo2");
+        for folder in ["Game/Data", "mods/One", "overwrite", "profiles/Default"] {
+            std::fs::create_dir_all(inst.join(folder)).unwrap();
+        }
+        let game = inst
+            .join("Game")
+            .display()
+            .to_string()
+            .replace('\\', "\\\\");
+        let ini = format!("[General]\ngamePath=@ByteArray({game})\n");
+        std::fs::write(inst.join("ModOrganizer.ini"), ini).unwrap();
+        std::fs::write(inst.join("profiles/Default/modlist.txt"), "+One\n").unwrap();
+        let out = d.path().join("out");
+        let places = Places {
+            scan: None,
+            roots: once_each([out.clone(), out]),
+            prefix: PathBuf::new(),
+            mo2: MeshesSettings {
+                instance: Some(inst.clone()),
+                profile: Some("Default".into()),
+                folder: None,
+            },
+        };
+        let path = "textures/a.dds".to_string();
+        let wanted = [(path.clone(), Some(inst.join("mods/One")))].into();
+        let before = hot_calls(Hot::SlotFileStats);
+        assert_eq!(places.look(&wanted), [(path, Found::Nothing)].into());
+        assert_eq!(hot_calls(Hot::SlotFileStats) - before, 5);
+    }
 }

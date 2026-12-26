@@ -1918,6 +1918,68 @@ fn one_look_runs_at_a_time_and_an_old_answer_is_dropped() {
     assert_eq!(asked_rows(&m).len(), 1);
 }
 
+/// A mod MO2 lists whose folder is there and can't be read may have the file: that is no proof, while one with no
+/// folder at all has nothing.
+#[test]
+fn a_listed_mod_that_cannot_be_read_leaves_the_path_unchecked() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    type_path(&mut m, STEEL, 8, WRONG);
+    store_scan(&mut m, d.path(), true, &[]);
+    let inst = d.path().join("mo2");
+    m.settings.meshes = mo2(&inst, "+Nowhere\n");
+    settle(&mut m);
+    assert_eq!(asked_rows(&m).len(), 1, "no such folder");
+    // A name no file system takes: asking for it is an error, as it is for a folder that may not be opened.
+    mo2(&inst, &format!("+{}\n", "x".repeat(300)));
+    m.replan();
+    settle(&mut m);
+    assert_eq!((asked_rows(&m).len(), says(&m)), (0, vec![unchecked()]));
+}
+
+/// A file that is found settles the path, whatever else can't be read: the instance was moved, so the folders of the
+/// last scan are gone, and a mod of its own has the file now.
+#[test]
+fn a_file_found_wins_over_a_folder_that_is_gone() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    type_path(&mut m, STEEL, 8, WRONG);
+    let old = d.path().join("moved/mods/Listed");
+    store_scan(&mut m, d.path(), true, &[("textures/x.dds", &old, false)]);
+    let inst = d.path().join("mo2");
+    m.settings.meshes = mo2(&inst, "+Added\n");
+    settle(&mut m);
+    assert_eq!(says(&m), [unchecked()], "premise");
+    let file = inst.join("mods/Added").join(WRONG.replace('\\', "/"));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"theirs").unwrap();
+    m.replan();
+    settle(&mut m);
+    assert_eq!(says(&m), [""; 0]);
+}
+
+/// NTFS keeps `\u{3c3}` and `\u{3c2}` apart, which `publish::path_key` does not: both mods are looked in.
+#[test]
+fn two_mods_whose_names_fold_alike_are_both_looked_in() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    type_path(&mut m, STEEL, 8, WRONG);
+    store_scan(&mut m, d.path(), true, &[]);
+    let inst = d.path().join("mo2");
+    m.settings.meshes = mo2(&inst, "+\u{3c3}\n+\u{3c2}\n");
+    for holder in ["\u{3c3}", "\u{3c2}"] {
+        let of = |name: &str| inst.join("mods").join(name).join(WRONG.replace('\\', "/"));
+        for name in ["\u{3c3}", "\u{3c2}"] {
+            std::fs::create_dir_all(of(name).parent().unwrap()).unwrap();
+        }
+        std::fs::write(of(holder), b"theirs").unwrap();
+        m.replan();
+        settle(&mut m);
+        assert_eq!(says(&m), [""; 0], "{holder}");
+        std::fs::remove_file(of(holder)).unwrap();
+    }
+}
+
 /// The export waits only for a set whose PGPatcher entry it writes: not for one outside the export's sets, and not for
 /// one whose entry is switched off. The row stays.
 #[test]
