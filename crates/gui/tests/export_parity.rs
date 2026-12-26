@@ -426,6 +426,22 @@ same_files! {
     }, false, ["textures PBR/SKSE/Plugins/XPMF/tessalith_rock01.json", "textures Vanilla/SKSE/Plugins/XPMF/tessalith_rock01.json"];
     a_pbr_set_without_a_diffuse: |d| crate::pbr_folder::gate(d, ""), false,
         ["textures/pbr/arch/gate/Gate_n.dds", "textures/pbr/arch/gate/Gate_rmaos.dds"];
+    typed_names_outside_textures_pbr: |d| {
+        use crate::pbr_folder::GATE;
+        const WALL: &str = "textures/b/wall";
+        let parts = &["_n", "_roughness", "_ao"];
+        let wall = &["", "_n", "_roughness", "_ao"];
+        let mut m = crate::slot_links::cape_project(d, &[(GATE, parts, ""), (WALL, wall, "rename = \"rip\"")]);
+        m.set_also_tick(AlsoTarget::Vanilla, true);
+        m.set_also_tick(AlsoTarget::Cm, true);
+        idle_long(&mut m);
+        m.rename_set(GATE, "textures/arch/gate/Door").unwrap();
+        m
+    }, false, [
+        "Mod PBR/textures/pbr/arch/gate/door_n.dds", "Mod PBR/textures/pbr/b/rip.dds",
+        "Mod Vanilla/textures/arch/gate/door_n.dds", "Mod Vanilla/textures/b/rip.dds",
+        "Mod CM/textures/arch/gate/door_m.dds", "Mod CM/textures/b/rip_m.dds",
+    ];
     a_linked_slot: |d| {
         use crate::slot_follow::{eye, STEEL};
         let mut m = eye(d);

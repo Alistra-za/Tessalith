@@ -130,7 +130,7 @@ pub(crate) struct Listing {
     pbr_writes: Option<HashSet<PathBuf>>,
     /// Who wants each path that some owner lost in the phase at hand, by `path_key`.
     claims: BTreeMap<String, Vec<Claim>>,
-    /// Those who lost the one detail slot of their set in that phase, a list per set.
+    /// Those who want the one detail slot of their set in that phase and get none, a list per set.
     details: Vec<Vec<Owner>>,
 }
 
@@ -174,7 +174,11 @@ impl Listing {
         let own = |s: &SkippedFile| claim(s.set.as_ref(), &s.path, Some(s.reason.clone()));
         let losers = |maps: &Vec<PathBuf>| {
             let of = |s: &&SkippedFile| duplicate(s) && maps.contains(&s.path);
-            plan.skipped.iter().filter(of).map(own).collect()
+            let lost = plan.skipped.iter().filter(of).map(own);
+            // One that can't be read wants the slot too, and the run fails it instead of skipping it.
+            let failed = plan.failed.iter().filter(|f| maps.contains(&f.path));
+            let failed = failed.map(|f| claim(f.set.as_ref(), &f.path, Some(failure(f))));
+            lost.chain(failed).collect()
         };
         self.details = plan.lost_details.iter().map(losers).collect();
         for s in plan.skipped.iter().filter(|s| duplicate(s)) {

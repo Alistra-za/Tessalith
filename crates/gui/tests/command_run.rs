@@ -985,6 +985,32 @@ fn scanned(d: &Path, req: &ExportRequest) -> ExportResult {
     export(&mut m, req, CancelToken::default(), &mut |_| {})
 }
 
+/// Note GW1, where only a mesh makes the set a landscape and one of its two detail maps can't be read. Catches a map that
+/// is left out for the slot and named by nothing.
+#[test]
+fn a_detail_map_beside_an_unreadable_one_is_a_block() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    support::colour(&root.join("a/dirt.png"), 60);
+    let maps = ["a/dirt_detail.png", "a/dirt_detailnorm.png"];
+    support::flat(&root.join(maps[1]));
+    std::fs::write(root.join(maps[0]), b"no image").unwrap();
+    // A shape of the landscape type.
+    let mesh = [(8, 0, 1, false, true)];
+    crate::sets_model::scan_db(&d.path().join("scan.db"), "textures/a/dirt.dds", &mesh);
+    let req = ExportRequest {
+        out: Some(d.path().join("export")),
+        ..request(&root)
+    };
+    let r = scanned(d.path(), &req);
+    let [one] = &r.blocks[..] else {
+        panic!("{r:#?}");
+    };
+    let text = "a/dirt has one slot for a detail map and 2 for it, so none is written: ";
+    assert_eq!(one.text, format!("{text}{}", maps.join(", ")));
+    assert_eq!((r.exit_code, &r.run), (1, &RunTotals::None));
+}
+
 /// The window's gate waits for an answer; here it is one question, whose fix is what the window's two buttons write. The
 /// dry run says the same. Catches a gate that stops the export although the question is accepted, and a fix that isn't
 /// one.

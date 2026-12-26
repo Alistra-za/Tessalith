@@ -413,11 +413,13 @@ fn file_key(m: &AppModel, file: &Path) -> String {
 }
 
 /// The files that lost the one detail slot of their set to each other (Note GW1), by the set. The engine says that as it
-/// says a lost path, though each file has a path of its own.
+/// says a lost path, though each file has a path of its own. One that failed names nobody and is named by the others.
 fn lost_slots(seen: &Inspected) -> BTreeMap<&str, BTreeSet<&Path>> {
     // A texture of no set has no slot.
-    let lost =
-        |o: &&PlannedOutput| matches!(o.state, OutputState::Duplicate(_)) && !o.set.is_empty();
+    let failed = |o: &PlannedOutput| matches!(o.state, OutputState::NotMade { failed: true, .. });
+    let lost = |o: &&PlannedOutput| {
+        (matches!(o.state, OutputState::Duplicate(_)) || failed(o)) && !o.set.is_empty()
+    };
     let mut by_set: BTreeMap<(u8, &str), Vec<(String, &PlannedOutput)>> = BTreeMap::new();
     for o in seen.outputs.iter().filter(lost) {
         let lost = by_set.entry((o.phase as u8, &o.set)).or_default();
@@ -433,7 +435,8 @@ fn lost_slots(seen: &Inspected) -> BTreeMap<&str, BTreeSet<&Path>> {
     for ((_, set), lost) in by_set {
         for (n, (at, a)) in lost.iter().enumerate() {
             for (other, b) in &lost[n + 1..] {
-                if at != other && names(a, b) && names(b, a) {
+                let each = (names(a, b) || failed(a)) && (names(b, a) || failed(b));
+                if at != other && each && !(failed(a) && failed(b)) {
                     let files = [a.source.as_path(), b.source.as_path()];
                     out.entry(set).or_default().extend(files);
                 }

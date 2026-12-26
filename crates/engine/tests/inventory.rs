@@ -1058,6 +1058,113 @@ fn detail_maps_of_one_slot_name_each_other() {
     }
 }
 
+/// One of two detail maps can't be read: the run fails that one and skips the other for the slot, which names it.
+#[test]
+fn a_detail_map_that_failed_is_named_by_the_other() {
+    let (_d, m, loc) = project(|m| {
+        gradient(&m.join("textures/a/dirt.png"));
+        let map = image::RgbImage::from_pixel(16, 16, image::Rgb([128, 128, 255]));
+        map.save(m.join("textures/a/dirt_detailnorm.png")).unwrap();
+        std::fs::write(m.join("textures/a/dirt_detail.png"), b"no image").unwrap();
+    });
+    let set = "textures/a/dirt";
+    let mut req = request(&m, &loc);
+    req.set_shaders.clear();
+    req.mesh_shaders = [(set.into(), vec![Shader::Landscape])].into();
+    let rows = listed_then_run(&req, None);
+    let failed = state(&rows, "Pbr textures/a/dirt_detail.dds");
+    let NotMade {
+        reason,
+        failed: true,
+        ..
+    } = &failed
+    else {
+        panic!("{failed:?}");
+    };
+    let rival = owner(set, &m.join("textures/a/dirt_detail.png"), Some(reason));
+    let other = state(&rows, "Pbr textures/a/dirt_detailnorm.dds");
+    assert_eq!(other, Duplicate(vec![rival]));
+}
+
+/// Notes RM1, RE8: a PBR file of a size that Direct3D 11 refuses, or of a size nobody can read now, is no twin: the Vanilla
+/// file is an encode of its own. A copy that is there stays.
+#[test]
+fn a_twin_that_may_not_be_copied_is_not_listed_as_one() {
+    let (_d, m, loc) = project(|m| {
+        let at = m.join("textures/clutter/cup_n.png");
+        png(&at, 30, 30, [128, 128, 255, 255]);
+    });
+    let mut req = request(&m, &loc);
+    req.on_existing = OnExisting::IfChanged;
+    req.overrides.push(parse_set("mips.levels=none").unwrap());
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let folders = ["Mod PBR", "Mod Vanilla"].map(|f| loc.join(f));
+    let vanilla = |rows: &[PlannedOutput]| {
+        let of = |r: &&PlannedOutput| r.phase == Phase::Vanilla && r.output.ends_with(CUP_N);
+        let row = rows.iter().find(of).unwrap();
+        (row.state.clone(), row.copied_from.is_some())
+    };
+    assert_eq!(vanilla(&listed_then_run(&req, Some(&sp))), (NEW, true));
+    let van = folders[1].join(CUP_N);
+    #[cfg(windows)]
+    {
+        std::fs::remove_file(&van).unwrap();
+        assert_eq!(vanilla(&look(&req, Some(&sp)).unwrap()), (NEW, true));
+        let _held = lock(&folders[0].join(CUP_N));
+        assert_eq!(vanilla(&listed_then_run(&req, Some(&sp))), (NEW, false));
+    }
+
+    // Both files as 3.6 left them.
+    let mut twin = serde_json::Value::Null;
+    for folder in &folders {
+        let path = folder.join(CUP_N);
+        let mut bytes = std::fs::read(&path).unwrap();
+        for at in [12, 16] {
+            assert_eq!(bytes[at..at + 4], 32u32.to_le_bytes(), "premise");
+            bytes[at..at + 4].copy_from_slice(&30u32.to_le_bytes());
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        let mut old = record(folder, CUP_N).raw;
+        old["engine_version"] = "3.6.0".into();
+        old["output_sha256"] = sha256_hex(&bytes).into();
+        let stamp = engine::policy::SourceStamp::of(&path);
+        old["output_stamp"] = serde_json::to_value(stamp).unwrap();
+        old["copied_from"] = twin;
+        twin = old["output_stamp"].clone();
+        std::fs::write(folder.join("_sdc/manifest.jsonl"), format!("{old}\n")).unwrap();
+    }
+    assert_eq!(vanilla(&listed_then_run(&req, Some(&sp))), (Current, false));
+    std::fs::remove_file(&van).unwrap();
+    assert_eq!(vanilla(&listed_then_run(&req, Some(&sp))), (NEW, false));
+}
+
+/// Note RL8: a record of 3.6 that could be the one of a file beside the output root owns no file, so the list has it as
+/// somebody else's. One of this version owns its file.
+#[test]
+fn a_file_with_an_old_record_that_can_mean_two_is_kept() {
+    let (_d, m, loc) = project(|m| {
+        let at = m.join("textures/arch/gate_n.png");
+        png(&at, 16, 16, [128, 128, 255, 255]);
+    });
+    let mut req = request(&m.join("textures/arch"), &loc.join("out"));
+    assert!(req.output_root.ends_with("out/textures/arch"), "premise");
+    let below = "a/textures/pbr/arch/gate_n.dds";
+    let place = Path::new("textures/arch").join(below);
+    let key = OutputKey::File("gate_n.png".into());
+    req.output_paths.insert(key, place);
+    export(&req, None);
+    let source = m.join("textures/arch/gate_n.png");
+    png(&source, 16, 16, [150, 128, 250, 255]);
+    let manifest = req.output_root.join("_sdc/manifest.jsonl");
+    let row = format!("Pbr {below}");
+    assert_eq!(state(&look(&req, None).unwrap(), &row), REPLACED);
+    let mut old = record(&req.output_root, below).raw;
+    old["engine_version"] = "3.6.0".into();
+    std::fs::write(&manifest, format!("{old}\n")).unwrap();
+    let want = Kept(NotWrittenReason::Unrecorded.to_string());
+    assert_eq!(state(&listed_then_run(&req, None), &row), want);
+}
+
 /// The first writer in plan order keeps a path only the final names collide on, also when its set is left out.
 #[test]
 fn a_path_kept_by_a_set_left_out_is_lost() {
