@@ -138,6 +138,9 @@ pub struct LookSettings {
     /// "Accurate (deferred)" (v2 D8); None = on.
     #[serde(deserialize_with = "lenient")]
     pub deferred: Option<bool>,
+    /// "Effects" (Note KM); None = on.
+    #[serde(deserialize_with = "lenient")]
+    pub effects: Option<bool>,
 }
 
 impl LookSettings {

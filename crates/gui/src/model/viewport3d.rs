@@ -449,6 +449,8 @@ pub struct Look {
     pub sun_yaw: f32,
     /// Opaque shapes through CS's deferred pass (v2 D8); `false` = forward.
     pub deferred: bool,
+    /// Shapes with an effect shader are drawn: smoke, haze, glow (Note KM).
+    pub effects: bool,
 }
 
 impl Look {
@@ -475,6 +477,7 @@ impl Look {
             env_yaw: self.sun_yaw,
             // Always on in the preview (Note IH3); `Scene::neutral` keeps them off for the renderer's pins.
             shadows: true,
+            effects: self.effects,
             ..Scene::neutral()
         };
         let [x, y, z] = s.dir_light.direction;
@@ -515,6 +518,7 @@ impl Look {
             radius: s.radius.unwrap_or(d.radius),
             sun_yaw: s.sun_yaw.unwrap_or(d.sun_yaw),
             deferred: s.deferred.unwrap_or(d.deferred),
+            effects: s.effects.unwrap_or(d.effects),
         }
     }
 }
@@ -531,6 +535,7 @@ impl crate::settings::LookSettings {
             radius: Some(l.radius),
             sun_yaw: Some(l.sun_yaw),
             deferred: Some(l.deferred),
+            effects: Some(l.effects),
         }
     }
 }
@@ -545,6 +550,7 @@ impl Default for Look {
             radius: 2.0,
             sun_yaw: 0.0,
             deferred: true,
+            effects: true,
         }
     }
 }
@@ -728,6 +734,11 @@ pub enum V3Reply {
     Reconfigured(u64),
     /// The shapes of the loaded `Parsed`/`Builtin` content: after each load and after each batch of edits.
     Shapes(Vec<ShapeInfo>),
+    /// `Renderer::effect_counts`, before every `Shapes`.
+    Effects {
+        drawing: usize,
+        waiting: usize,
+    },
     /// One `SetMaterial` applied: its kind (`Cbuffer`/`Textures` compile nothing), or why it failed (the old draw
     /// stays).
     MaterialSet {
@@ -783,6 +794,10 @@ pub struct Viewport3d {
     pub bounds: Option<([f32; 3], f32)>,
     /// Shapes of the loaded `Parsed`/`Builtin` content (empty for a `Mesh`).
     pub shapes: Vec<ShapeInfo>,
+    /// The effects that draw and that wait for a shader; `None` until the render thread says.
+    effects: Option<(usize, usize)>,
+    /// The NIF editor shows one shape alone, so no effect either.
+    pub solo: bool,
     /// The `Parsed` content is the NIF editor's (v2 A16): its failed shapes are listed like a mesh's.
     pub nif_view: bool,
     /// The edit preview's animation clock; `None` when the content has no animated controller (v2 B3). Owned by
@@ -885,6 +900,8 @@ impl Viewport3d {
             bounds: None,
             content: None,
             shapes: vec![],
+            effects: None,
+            solo: false,
             nif_view: false,
             clock: None,
             swap_errors: vec![],
@@ -1015,13 +1032,14 @@ impl Viewport3d {
         if self.thread.is_none() {
             return 0;
         }
-        if self.shapes.is_empty() {
+        if self.shapes.is_empty() && self.effects.is_none() {
             return self.report.as_ref().map_or(0, |r| r.pending);
         }
         self.shapes
             .iter()
             .filter(|s| matches!(s.status, ShapeStatus::Pending { .. }))
             .count()
+            + self.effects.map_or(0, |e| e.1)
     }
 
     /// Whether to draw the busy spinner at `now`: only after `SPINNER_DELAY` of continuous work, so an ordinary frame
@@ -1098,6 +1116,7 @@ impl Viewport3d {
         self.render_done = self.render_sent;
         self.edits_done = self.edits_sent;
         self.shapes.clear();
+        self.effects = None;
         self.render_error = None;
         self.last_sent = None;
         self.kept_view = keep_view && !le;
@@ -1556,7 +1575,8 @@ impl Viewport3d {
             return;
         }
         let camera = self.orbit.camera(self.bounds);
-        let look = self.look;
+        let mut look = self.look;
+        look.effects &= !self.solo;
         let time = self.clock.map_or(1.0, |c| c.t);
         let want = (camera, w, h, loaded, look, time);
         let env = match look.mode {
@@ -1597,7 +1617,9 @@ impl Viewport3d {
         let n = self.report.as_ref().map_or(0, |r| r.shapes);
         match self.content {
             Some(Content::Parsed { .. } | Content::Builtin { .. }) if !self.shapes.is_empty() => {
+                let effects = self.effects.is_some_and(|(d, w)| d + w > 0);
                 self.shapes.iter().any(|s| s.status != ShapeStatus::Hidden)
+                    || (effects && !self.solo)
             }
             _ => n > 0,
         }
@@ -1727,6 +1749,11 @@ impl Viewport3d {
             V3Reply::Reconfigured(n) => {
                 self.reconf_done = (self.reconf_done + n).min(self.reconf_sent)
             }
+            V3Reply::Effects { drawing, waiting } => {
+                if self.pending_load.is_none() && self.loaded.is_some() {
+                    self.effects = Some((drawing, waiting));
+                }
+            }
             V3Reply::Shapes(s) => {
                 // Only for the loaded content: a reply for content replaced since is dropped.
                 if self.pending_load.is_none() && self.loaded.is_some() {
@@ -1738,7 +1765,9 @@ impl Viewport3d {
                             }
                         )
                     };
-                    if s.iter().any(|x| x.status == ShapeStatus::Drawing)
+                    let (drawing, waiting) = self.effects.unwrap_or_default();
+                    if (drawing > 0 || s.iter().any(|x| x.status == ShapeStatus::Drawing))
+                        && waiting == 0
                         && !s.iter().any(first_time)
                     {
                         self.held_frame = false;
@@ -2069,13 +2098,18 @@ fn render_loop(
         r.set_features_on(features);
         Ok(r)
     };
+    let send_shapes = |r: &Renderer| {
+        let (drawing, waiting) = r.effect_counts();
+        send(V3Reply::Effects { drawing, waiting });
+        send(V3Reply::Shapes(r.shapes()));
+    };
     let loaded = |r: &Renderer, id: u64, report: LoadReport| {
         send(V3Reply::Loaded {
             id,
             report,
             bounds: r.bounds(),
         });
-        send(V3Reply::Shapes(r.shapes()));
+        send_shapes(r);
     };
     let mut r = match make(features) {
         Ok(r) => r,
@@ -2339,7 +2373,7 @@ fn render_loop(
                     }
                     send(V3Reply::MaterialSet { content, result });
                 }
-                send(V3Reply::Shapes(r.shapes()));
+                send_shapes(&r);
             }
         }
         let swapped = !tex_cmds.is_empty();
@@ -2394,7 +2428,7 @@ fn render_loop(
             }
             _ => {
                 if shapes_due {
-                    send(V3Reply::Shapes(r.shapes()));
+                    send_shapes(&r);
                 }
                 continue;
             }
@@ -2461,7 +2495,7 @@ fn render_loop(
             Err(_) => {}
         }
         if shapes_due {
-            send(V3Reply::Shapes(r.shapes()));
+            send_shapes(&r);
         }
     }
 }

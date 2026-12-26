@@ -4027,7 +4027,10 @@ impl MeshesModel {
         }
         let mut nif = e.preview_nif();
         nif.head_part = store.is_head_part_mesh(&e.data_path).unwrap_or(false); // shading only, as mesh_spec
-        let textures = texture_sources(store, &slot_paths(&nif.shapes)).map_err(db_err)?;
+        let mut paths = slot_paths(&nif.shapes);
+        let fx = nif.effects.iter().map(|e| &e.effect);
+        paths.extend(fx.map(|e| (0, vec![e.source.norm.clone(), e.greyscale.norm.clone()])));
+        let textures = texture_sources(store, &paths).map_err(db_err)?;
         Ok(Some(Content::Parsed {
             key: next_key(),
             nif: Arc::new(nif),
