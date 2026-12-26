@@ -201,3 +201,26 @@ fn a_kept_dds_is_found_by_its_game_path() {
         assert_eq!(found("textures/mor/plate.dds"), None, "{root}");
     }
 }
+
+/// Notes BQ8, BF1: a kept DDS is found by its whole game path as the engine reads it. That starts at the first `textures`
+/// below the project, so a file in a nested one is another texture, and it folds ASCII letters alone.
+#[test]
+fn a_kept_dds_is_found_by_the_engines_game_path() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("mod");
+    let nested = "textures/a/textures/armor/plate.dds";
+    let plain = "textures/armor/plate.dds";
+    // The name stays as it is on disk; the exported copy is `boot_n.dds`.
+    let normal = "textures/armor/boot_normal.dds";
+    for f in [nested, plain, normal, "textures/\u{c9}tain.dds"] {
+        bc1_dds(&root.join(f));
+    }
+    let m = opened_as_the_app(root, d.path().join("export"));
+    for f in [plain, nested, normal] {
+        assert_eq!(m.item_for_game_path(f).as_deref(), Some(f));
+    }
+    assert_eq!(
+        m.item_for_game_path("Textures/\u{c9}TAIN.dds").as_deref(),
+        Some("textures/\u{c9}tain.dds")
+    );
+}

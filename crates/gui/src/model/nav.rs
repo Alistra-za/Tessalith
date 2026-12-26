@@ -1,6 +1,6 @@
 //! Keyboard navigation (item 5) and the command palette's search (item 19). The keys themselves are in
 //! `ui::actions`; this is what they do to the model.
-use super::items::{ItemKind, TextureItem};
+use super::items::ItemKind;
 use super::preview::SourceState;
 use super::sets::SlotKind;
 use super::view::Channel;
@@ -215,31 +215,13 @@ impl AppModel {
                 _ => p,
             }
         }
-        // A job's game path is already lower case with `/`.
+        // An item's game path is already lower case with `/`.
         let norm = norm.replace('\\', "/");
         let want = stem(&norm);
-        let job = |i: &&TextureItem| {
-            i.job
-                .as_ref()
-                .is_some_and(|j| stem(&j.game_path).eq_ignore_ascii_case(want))
-        };
-        // A kept DDS has no job; its output key, under the export folder, is lower case and ends in its game path. The
-        // file name is compared first, which allocates nothing.
-        let want_low = want.to_ascii_lowercase();
-        let prefix = std::cell::LazyCell::new(|| self.plan_prefix());
-        let name = |p: &str| p.rfind('/').map_or(0, |i| i + 1);
-        let kept = |i: &&TextureItem| {
-            let own = stem(&i.job_key);
-            if !i.kept_dds() || own[name(own)..] != want_low[name(&want_low)..] {
-                return false;
-            }
-            let key = super::export_key_in(&prefix, &i.job_key);
-            let above = stem(&key).strip_suffix(want_low.as_str());
-            want_low.starts_with("textures/")
-                && above.is_some_and(|a| a.is_empty() || a.ends_with('/'))
-        };
-        (self.items.iter().find(job))
-            .or_else(|| self.items.iter().find(kept))
+        let is = |path: &str| stem(path).eq_ignore_ascii_case(want);
+        (self.items.iter())
+            .find(|i| i.job.as_ref().is_some_and(|j| is(&j.game_path)))
+            .or_else(|| (self.items.iter()).find(|i| i.game_path.as_deref().is_some_and(is)))
             .map(|i| i.key.clone())
     }
 
