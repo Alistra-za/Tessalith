@@ -1618,21 +1618,23 @@ fn bc5_lent_to(
     accept: AcceptSuggestions,
     name: &str,
 ) -> ResolvedJob {
-    lent_to(Format::Bc5, shader, extra, accept, name)
+    let pbr = engine::shader::Shader::Pbr;
+    lent_to(Format::Bc5, pbr, shader, extra, accept, name)
 }
 
-/// A PBR lender `02/cloak` with an opaque `format` normal `02/<name>`, and a borrower `07/cloak` read under `shader`;
-/// `extra` overrides follow the lender's format. The lender normal's job.
+/// A lender `02/cloak` under `own` with an opaque `format` normal `02/<name>`, and a borrower `07/cloak` read under
+/// `shader`; `extra` overrides follow the lender's format. The lender normal's job.
 fn lent_to(
     format: Format,
+    own: engine::shader::Shader,
     shader: engine::shader::Shader,
     extra: &[&str],
     accept: AcceptSuggestions,
     name: &str,
 ) -> ResolvedJob {
     let d = tempfile::tempdir().unwrap();
-    let own = format!("file:**/02/{name}.format={}", format.id());
-    let sets: Vec<&str> = std::iter::once(own.as_str())
+    let set = format!("file:**/02/{name}.format={}", format.id());
+    let sets: Vec<&str> = std::iter::once(set.as_str())
         .chain(extra.iter().copied())
         .collect();
     let mut r = req(d.path(), &sets);
@@ -1641,8 +1643,7 @@ fn lent_to(
     normal(d.path(), &format!("textures/pbr/02/{name}"), 64, 64);
     gray(d.path(), &format!("{lender}_d.png"), 100);
     gray(d.path(), &format!("{borrower}_d.png"), 100);
-    r.set_shaders
-        .insert(lender.into(), engine::shader::Shader::Pbr);
+    r.set_shaders.insert(lender.into(), own);
     r.set_shaders.insert(borrower.into(), shader);
     r.borrowed_normal.insert(borrower.into(), lender.into());
     let (p, _) = plan(r);
@@ -1664,6 +1665,7 @@ fn an_rg8_pbr_n_is_judged_by_its_borrower_as_bc5_is() {
     ] {
         let n = lent_to(
             Format::Rg8,
+            Shader::Pbr,
             shader,
             &[],
             AcceptSuggestions::High,
@@ -1736,6 +1738,28 @@ fn a_bc5_pbr_n_lent_to_a_non_pbr_set_still_blocks() {
         ok.warnings
     );
     assert_eq!(ok.status, JobStatus::Ready);
+}
+
+/// Note IP2: a PBR Grass lender changes its members' defaults, so its `_n` is resolved again after the picks, and the
+/// borrower's block is added to that second resolve.
+#[test]
+fn a_bc5_n_of_a_pbr_grass_lender_blocks_after_its_second_resolve() {
+    use engine::shader::Shader;
+    for (shader, status) in [
+        (
+            Shader::Default,
+            JobStatus::Blocked {
+                codes: vec![Code::FmtBc5Normal],
+            },
+        ),
+        (Shader::Pbr, JobStatus::Ready),
+    ] {
+        let high = AcceptSuggestions::High;
+        let own = Shader::PbrGrass;
+        let n = lent_to(Format::Bc5, own, shader, &[], high, "cloak_n.png");
+        assert_eq!(n.status, status, "{shader:?}: {:?}", n.warnings);
+        assert_eq!(n.read_by_non_pbr, shader == Shader::Default, "{shader:?}");
+    }
 }
 
 /// Note IR: Advanced Skin rebuilds a two-channel normal's Z like TruePBR (CS PR 3404), so an Advanced Skin borrower no
